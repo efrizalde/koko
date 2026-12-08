@@ -21,8 +21,9 @@ import { useAccessibilityDisplay } from '../platform/material.ts'
 import { solidReason } from '../platform/osDisplay.ts'
 import { raisedFill, useGlass } from '../platform/glass.ts'
 import {
-  BLUR_MAX, BLUR_MIN, OPACITY_MIN, SURFACE_DEFAULT, SURFACE_MIN, VIBRANCY_EQUIVALENT_BLUR, advancedDefaults, isAdvancedDefault, isSidebarOnly, type ThemeVariant,
+  BLUR_MAX, BLUR_MIN, SURFACE_DEFAULT, VIBRANCY_EQUIVALENT_BLUR, advancedDefaults, isAdvancedDefault, isSidebarOnly, type ThemeVariant,
 } from '../platform/translucency.ts'
+import { opacityMinimums } from '../theme.ts'
 import { useBlurUnavailable } from '../shell/windowMaterial.ts'
 import { BLUR_STRENGTH, DESKTOP_MATERIAL, WINDOW_MATERIAL_DESCRIPTION } from '../platform/desktopMaterial.ts'
 import { previewWindowMaterial, setAppearance, setWindowMaterial, useAppearance } from './appearance.ts'
@@ -102,9 +103,10 @@ function VariantSection({ variant, active, save }: { variant: ThemeVariant; acti
   const content = useLiveValue((value) => previewWindowMaterial(variant, { contentOpacity: value }), (value) => patch({ contentOpacity: value }))
   const surface = useLiveValue((value) => previewWindowMaterial(variant, { surfaceOpacity: value }), (value) => patch({ surfaceOpacity: value }))
   const blur = useLiveValue((value) => previewWindowMaterial(variant, { blur: value }), (value) => patch({ blur: value }))
-  const sidebarValue = sidebar.live ?? m.sidebarOpacity
-  const contentValue = content.live ?? m.contentOpacity
-  const surfaceValue = surface.live ?? m.surfaceOpacity ?? SURFACE_DEFAULT[variant]
+  const minimums = opacityMinimums(variant)
+  const sidebarValue = Math.max(minimums.coat, sidebar.live ?? m.sidebarOpacity)
+  const contentValue = Math.max(minimums.coat, content.live ?? m.contentOpacity)
+  const surfaceValue = Math.max(minimums.surface, surface.live ?? m.surfaceOpacity ?? SURFACE_DEFAULT[variant])
   const blurValue = blur.live ?? m.blur
   // The Sidebar only switch follows the content slider live, from the value being previewed.
   const sidebarOnly = isSidebarOnly({ contentOpacity: contentValue })
@@ -118,7 +120,7 @@ function VariantSection({ variant, active, save }: { variant: ThemeVariant; acti
   const accessory = active ? <Label color={t.textSecondary} size={13} lineHeight={18}>In use now</Label>
     : <><Label color={t.textSecondary} size={13} lineHeight={18}>{inactive}</Label><Button variant="secondary" size="sm" testId={`settings-use-${variant}`} onClick={() => save(() => setAppearance({ theme: variant }))}>{`Use ${variant} theme`}</Button></>
   const backdrop = DESKTOP_MATERIAL === 'dwm' ? (m.blur === null ? 'Mica' : 'Acrylic') : `Blur ${m.blur === null ? 'Auto' : m.blur}`
-  const summary = `Sidebar ${m.sidebarOpacity}% · Content ${m.contentOpacity}% · Surface ${m.surfaceOpacity ?? SURFACE_DEFAULT[variant]}%${DESKTOP_MATERIAL === 'vibrancy' || DESKTOP_MATERIAL === 'dwm' ? ` · ${backdrop}` : ''}`
+  const summary = `Sidebar ${sidebarValue}% · Content ${contentValue}% · Surface ${surfaceValue}%${DESKTOP_MATERIAL === 'vibrancy' || DESKTOP_MATERIAL === 'dwm' ? ` · ${backdrop}` : ''}`
 
   return <Section title={`${Name} theme`} accessory={accessory}>
     <Row title="Window" description={WINDOW_MATERIAL_DESCRIPTION} status={status}>
@@ -128,16 +130,16 @@ function VariantSection({ variant, active, save }: { variant: ThemeVariant; acti
       <Switch aria-label={`${Name} theme translucent sidebar only`} testId={`settings-sidebar-only-${variant}`} checked={sidebarOnly} onCheckedChange={(next) => patch({ sidebarOnly: next })} />
     </Row></div>}
     {translucent && <div key="advanced" paintTransform={rise}><AdvancedRow testId={`settings-advanced-${variant}`} open={open} summary={summary} label={`${Name} theme advanced window settings`} onToggle={toggleAdvanced} /></div>}
-    {translucent && open && <div key="sidebar-opacity" paintTransform={advanced}><Row title="Sidebar opacity" description="How much color covers your desktop behind the sidebar and window frame. Very low values stop where text stays readable.">
-      <Slider testId={`settings-sidebar-opacity-${variant}`} aria-label={`${Name} theme sidebar opacity`} ariaValueText={`${sidebarValue} percent`} value={sidebarValue} min={OPACITY_MIN} max={100} valueLabel={`${sidebarValue}%`} onChange={sidebar.onChange} onCommit={sidebar.onCommit} />
+    {translucent && open && <div key="sidebar-opacity" paintTransform={advanced}><Row title="Sidebar opacity" description="Lower values reveal more of the backdrop. The minimum keeps text readable.">
+      <Slider testId={`settings-sidebar-opacity-${variant}`} aria-label={`${Name} theme sidebar opacity`} ariaValueText={`${sidebarValue} percent`} value={sidebarValue} min={minimums.coat} max={100} valueLabel={`${sidebarValue}%`} onChange={sidebar.onChange} onCommit={sidebar.onCommit} />
     </Row></div>}
     {translucent && open && <div key="content-opacity" paintTransform={advanced}><Row title="Content opacity" description="How much color covers your desktop behind the conversation. At 100%, only the sidebar is translucent.">
-      <Slider testId={`settings-content-opacity-${variant}`} aria-label={`${Name} theme content opacity`} ariaValueText={`${contentValue} percent`} value={contentValue} min={OPACITY_MIN} max={100} valueLabel={`${contentValue}%`} onChange={content.onChange} onCommit={content.onCommit} />
+      <Slider testId={`settings-content-opacity-${variant}`} aria-label={`${Name} theme content opacity`} ariaValueText={`${contentValue} percent`} value={contentValue} min={minimums.coat} max={100} valueLabel={`${contentValue}%`} onChange={content.onChange} onCommit={content.onCommit} />
     </Row></div>}
     {translucent && open && <div key="surface-opacity" paintTransform={advanced}><Row title="Surface opacity" description="How solid the composer, menus and cards are on glass. Applies once content opacity is below 100%.">
-      <Slider testId={`settings-surface-opacity-${variant}`} aria-label={`${Name} theme surface opacity`} ariaValueText={`${surfaceValue} percent`} value={surfaceValue} min={SURFACE_MIN} max={100} valueLabel={`${surfaceValue}%`} onChange={surface.onChange} onCommit={surface.onCommit} />
+      <Slider testId={`settings-surface-opacity-${variant}`} aria-label={`${Name} theme surface opacity`} ariaValueText={`${surfaceValue} percent`} value={surfaceValue} min={minimums.surface} max={100} valueLabel={`${surfaceValue}%`} disabled={sidebarOnly} onChange={surface.onChange} onCommit={surface.onCommit} />
     </Row></div>}
-    {translucent && open && DESKTOP_MATERIAL === 'dwm' && <div key="backdrop" paintTransform={advanced}><Row title="Backdrop" description="Mica tints Koko with your desktop wallpaper. Acrylic also blurs the windows behind it. Windows sets the strength of both.">
+    {translucent && open && DESKTOP_MATERIAL === 'dwm' && <div key="backdrop" paintTransform={advanced}><Row title="Backdrop" description="Mica adds a subtle wallpaper tint. Acrylic gives you frosted glass that blurs what’s behind Koko.">
       <Segmented testId={`settings-backdrop-${variant}`} aria-label={`${Name} theme window backdrop`} options={DWM_OPTIONS} value={m.blur === null ? 'mica' : 'acrylic'} onChange={(value) => patch({ blur: value === 'mica' ? null : m.blur ?? VIBRANCY_EQUIVALENT_BLUR })} />
     </Row></div>}
     {translucent && open && BLUR_STRENGTH && <div key="blur" paintTransform={advanced}><Row title="Blur" description="How much your desktop is blurred behind the whole window. Auto uses the macOS material.">
