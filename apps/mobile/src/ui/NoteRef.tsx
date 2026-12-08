@@ -1,6 +1,7 @@
 import { router } from "expo-router";
+import { useEffect } from "react";
 import { Text, View } from "react-native";
-import { useNote, useNotesKnown } from "../state/notes";
+import { ensureNoteRefFresh, useNote, useNoteRefFreshness } from "../state/notes";
 import { Icon } from "./primitives";
 import { writtenRefLabel } from "./TaskRef";
 import { useTheme } from "./theme";
@@ -8,15 +9,22 @@ import { useTheme } from "./theme";
 /**
  * A `koko://note/<id>` link in a message, drawn as a live reference: a note
  * icon and the note's title, which follows a rename and opens the note on tap.
- * Before the list arrives it shows the link's own label; a note that is gone
- * reads "Deleted note" and stops being a link.
+ * Before the list arrives it shows the link's own label. A note missing from
+ * the list may only be new on another machine, so the reference stays a link
+ * while one fresh list read checks; it reads "Deleted note" and stops being
+ * a link only once that read still lacks the note, or the note itself
+ * carries `deleted_at`.
  */
 export function NoteRef({ id, label }: { id: string; label: string }) {
   const note = useNote(id);
-  const known = useNotesKnown();
+  const freshness = useNoteRefFreshness(id);
+  const missing = !note || !!note.deleted_at;
+  useEffect(() => {
+    if (missing) ensureNoteRefFresh(id);
+  }, [id, missing]);
   const { colors } = useTheme();
   const written = writtenRefLabel(label);
-  if ((!note || note.deleted_at) && known)
+  if (freshness === "deleted")
     return <Text style={{ color: colors.muted }}>Deleted note</Text>;
   const title = note?.title.trim() || written || (note ? "Untitled note" : "Note");
   return (
