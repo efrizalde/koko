@@ -3753,6 +3753,9 @@ pub struct Diff {
     /// members with no changes. `from`/`to` above are the primary member's.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repos: Vec<RepoDiff>,
+    /// Branch source only: the base branch the merge-base was taken against.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
 }
 
 /// One member's totals in a group thread's diff.

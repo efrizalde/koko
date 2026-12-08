@@ -14,6 +14,7 @@ use koko_drivers::{
     AgentSession, DriverEvent, DriverRuntimeTask, DriverRuntimeTaskUpdate, RewindPoint, SessionConfig, SpawnedSession, TurnAnchors,
 };
 use koko_git::{Repo, checkpoint_ref};
+use koko_protocol::methods::{DiffSource, GitLogEntry, GitLogResult};
 use koko_protocol::*;
 use koko_store::{Store, TurnUsageRow};
 use tokio::sync::{Mutex, Notify, Semaphore};
@@ -4455,9 +4456,14 @@ impl Orchestrator {
         }
     }
 
-    pub async fn diff(&self, thread_id: ThreadId, turn_id: Option<TurnId>, include_patch: bool, path: Option<&str>) -> Result<Diff> {
+    pub async fn diff(&self, thread_id: ThreadId, source: DiffSource, include_patch: bool, path: Option<&str>) -> Result<Diff> {
         let thread = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread not found"))?;
         if group_git::is_group(&thread) {
+            let turn_id = match &source {
+                DiffSource::Thread => None,
+                DiffSource::Turn { turn_id } => Some(*turn_id),
+                _ => return Err(anyhow!("this diff source is not available for group threads yet")),
+            };
             return group_git::group_diff(&self.inner.store, &thread, turn_id, include_patch, path, group_git::DiffCaps::UNLIMITED_FILES)
                 .await;
         }
@@ -4465,16 +4471,18 @@ impl Orchestrator {
         if !Repo::check(std::path::Path::new(&thread.cwd)).await? {
             return Err(anyhow!("project is not a git repository"));
         }
-        let (from, to) = match turn_id {
-            Some(turn) => {
-                let c = self.inner.store.checkpoint_get(turn)?.ok_or_else(|| anyhow!("no checkpoint for that turn"))?;
+        // The empty tree: the parent of a root commit, and the base of a repo with no commits yet.
+        const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+        let (from, to, base) = match &source {
+            DiffSource::Turn { turn_id } => {
+                let c = self.inner.store.checkpoint_get(*turn_id)?.ok_or_else(|| anyhow!("no checkpoint for that turn"))?;
                 let to = match c.after {
                     Some(a) => a,
                     None => repo.snapshot("koko diff (in progress)").await?,
                 };
-                (c.before, to)
+                (c.before, to, None)
             }
-            None => {
+            DiffSource::Thread => {
                 let first = self
                     .inner
                     .store
@@ -4482,10 +4490,52 @@ impl Orchestrator {
                     .into_iter()
                     .next()
                     .ok_or_else(|| anyhow!("thread has no checkpoints yet"))?;
-                (first.before, repo.snapshot("koko diff (now)").await?)
+                (first.before, repo.snapshot("koko diff (now)").await?, None)
+            }
+            DiffSource::Uncommitted => {
+                let from = repo.head().await.unwrap_or_else(|| EMPTY_TREE.to_string());
+                (from, repo.snapshot("koko diff (uncommitted)").await?, None)
+            }
+            DiffSource::Branch { base } => {
+                let base_name = match base {
+                    Some(name) => name.clone(),
+                    None => repo.default_branch().await.unwrap_or_else(|| "main".to_string()),
+                };
+                let base_ref = match repo.rev_parse(&format!("origin/{base_name}")).await {
+                    Ok(sha) => sha,
+                    Err(_) => repo.rev_parse(&base_name).await.map_err(|_| anyhow!("base branch {base_name} not found"))?,
+                };
+                let head = repo.head().await.ok_or_else(|| anyhow!("branch has no commits yet"))?;
+                let from = repo.merge_base(&base_ref, &head).await?;
+                (from, repo.snapshot("koko diff (branch)").await?, Some(base_name))
+            }
+            DiffSource::Commit { commit } => {
+                let to = repo.rev_parse(commit).await.map_err(|_| anyhow!("commit {commit} not found"))?;
+                let from = repo.rev_parse(&format!("{to}^")).await.unwrap_or_else(|_| EMPTY_TREE.to_string());
+                (from, to, None)
             }
         };
-        repo.diff_with_options(&from, &to, include_patch, path).await
+        let mut diff = repo.diff_with_options(&from, &to, include_patch, path).await?;
+        diff.base = base;
+        Ok(diff)
+    }
+
+    /// The newest commits of a thread's branch, for the diff source picker.
+    pub async fn git_log(&self, thread_id: ThreadId, limit: Option<u32>) -> Result<GitLogResult> {
+        let thread = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread not found"))?;
+        let repo = Repo::new(&thread.cwd);
+        if !Repo::check(std::path::Path::new(&thread.cwd)).await? {
+            return Err(anyhow!("project is not a git repository"));
+        }
+        let limit = limit.unwrap_or(30).clamp(1, 200) as usize;
+        let (entries, branch) = tokio::try_join!(repo.log(limit), async { Ok::<_, anyhow::Error>(repo.current_branch().await) })?;
+        Ok(GitLogResult {
+            commits: entries
+                .into_iter()
+                .map(|e| GitLogEntry { hash: e.hash, author: e.author, date: e.date, subject: e.subject })
+                .collect(),
+            branch,
+        })
     }
 
     /// Reset the working tree to the snapshot taken before `turn_id`.
@@ -6654,6 +6704,7 @@ mod tests {
     use crate::settings::SettingsStore;
     use koko_drivers::registry::DriverRegistry;
     use koko_drivers::{AgentSession, DriverEvent, DriverRuntimeTask, DriverRuntimeTaskUpdate, TurnAnchors};
+    use koko_protocol::methods::DiffSource;
     use koko_protocol::*;
     use koko_store::Store;
     use serde_json::json;
@@ -11700,6 +11751,7 @@ for line in sys.stdin:
     include!("orchestrator/browser_open_tests.rs");
     include!("orchestrator/lead_git_tests.rs");
     include!("orchestrator/group_git_tests.rs");
+    include!("orchestrator/diff_sources_tests.rs");
     include!("orchestrator/group_pr_tests.rs");
     include!("orchestrator/pull_links_tests.rs");
     include!("orchestrator/capabilities_tests.rs");

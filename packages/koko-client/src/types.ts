@@ -1431,6 +1431,8 @@ export interface Diff {
   patch_truncated?: boolean;
   /** Group threads: per-member totals in project order, including included members with no changes. */
   repos?: RepoDiff[];
+  /** Branch source only: the base branch the merge-base was taken against. */
+  base?: string | null;
 }
 
 export interface RepoDiff {
@@ -2861,11 +2863,37 @@ export interface ThreadsCheckpointsResult {
   checkpoints: Checkpoint[];
 }
 
+/** What a diff compares. Absent `source` keeps the legacy `turn_id` reading. */
+export type DiffSource =
+  | { kind: "thread" }
+  | { kind: "turn"; turn_id: TurnId }
+  | { kind: "uncommitted" }
+  | { kind: "branch"; base?: string | null }
+  | { kind: "commit"; commit: string };
+
 export interface ThreadsDiffParams {
   thread_id: ThreadId;
   turn_id?: TurnId;
+  source?: DiffSource;
   include_patch?: boolean;
   path?: string;
+}
+
+export interface GitLogParams {
+  thread_id: ThreadId;
+  limit?: number;
+}
+
+export interface GitLogEntry {
+  hash: string;
+  author: string;
+  date: string;
+  subject: string;
+}
+
+export interface GitLogResult {
+  commits: GitLogEntry[];
+  branch?: string | null;
 }
 
 export interface ThreadsRevertParams {
@@ -5752,6 +5780,7 @@ export interface Methods {
   "usage.summary": [UsageSummaryParams, UsageSummaryResult];
   "usage.limits": [UsageLimitsParams, UsageLimitsResult];
   "git.status": [GitStatusParams, GitStatus];
+  "git.log": [GitLogParams, GitLogResult];
   "git.branches": [GitBranchesParams, GitBranchesResult];
   "git.commit": [GitCommitParams, GitCommitResult];
   "github.pr.create": [PrCreateParams, PullRequest];
