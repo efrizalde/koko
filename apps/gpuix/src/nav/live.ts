@@ -37,6 +37,7 @@ import { gpuixConfigDir } from '../platform/os.ts'
 import { machineHub } from '../machines/index.ts'
 import { followCursorUpdate } from './cursorUpdate.ts'
 import { isWindowVisible, onWindowVisibility } from '../native/visibility.ts'
+import { isWindowFocused } from '../shell/window.ts'
 import { reloadComposerCatalogs } from '../composer/store.ts'
 import { RemoteLive, activityMaps, withRemote } from './remoteLive.ts'
 import { remoteChildStore } from './remoteChildren.ts'
@@ -259,6 +260,8 @@ export async function loadProviders(forceRefresh = false) {
 
 /** Ask the daemon for plan limits; `refresh` re-reads every provider now (the card does on open). */
 export function askLimits(refresh = false) {
+  // Windows provider probes can open consoles from their own subprocesses.
+  if (!refresh && process.platform === 'win32' && !isWindowFocused()) return
   const client = getClient()
   if (!client) return
   void client.call('usage.limits', { cached: true, ...(refresh ? { refresh: true } : {}) }).then((result) => { if (getClient() === client) applyLimits(result) }, () => {})
@@ -438,7 +441,6 @@ export function startLive() {
     if (status === 'open' && getClient() === client) onOpen()
   }))
   if (client.status === 'open') onOpen()
-  // The rail rings stay current while the window is up (`usageLimits.ts` polls each minute).
   limitsTimer ??= setInterval(() => askLimits(), LIMITS_POLL_MS)
 }
 

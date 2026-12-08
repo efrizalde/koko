@@ -275,7 +275,14 @@ pub async fn read_account_limits(
 ) -> Option<Vec<koko_protocol::UsageLimit>> {
     let bin = resolve(ProviderKind::Codex, binary).ok()?;
     let mut cmd = crate::binary::command(bin).no_window();
-    cmd.current_dir(cwd).arg("app-server").envs(env);
+    cmd.current_dir(cwd).envs(env);
+    if cfg!(windows) {
+        // Plugin marketplace discovery can start Git and SSH during app-server startup.
+        for feature in &ONE_SHOT_FEATURES_OFF[..3] {
+            cmd.args(["-c", feature]);
+        }
+    }
+    cmd.arg("app-server");
     let child = NdjsonChild::spawn(cmd).ok()?;
     let initialized = catalog_call(
         &child,

@@ -787,6 +787,9 @@ pub async fn read_account_limits(
     let context = ProbeContext { binary: Some(bin.clone()), cwd: Some(cwd.to_path_buf()), env: env.clone() };
     let mut cmd = contextual_command(&bin, &context);
     cmd.args(["-p", "--output-format", "stream-json", "--input-format", "stream-json", "--verbose", "--no-session-persistence"]);
+    if cfg!(windows) {
+        cmd.args(["--strict-mcp-config", "--settings", r#"{"disableAllHooks":true}"#]);
+    }
     let child = NdjsonChild::spawn(cmd).map_err(|_| usage_unavailable("Claude Code native /usage could not start"))?;
     child
         .write(&json!({ "type": "user", "message": { "role": "user", "content": "/usage" } }))

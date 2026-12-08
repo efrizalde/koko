@@ -38,6 +38,11 @@ fn main() {
         return;
     }
     if let Some(usage) = std::env::var_os("KOKO_TEST_CLAUDE_USAGE") {
+        if cfg!(windows) {
+            let args = std::env::args().collect::<Vec<_>>();
+            assert!(args.iter().any(|arg| arg == "--strict-mcp-config"));
+            assert!(args.windows(2).any(|pair| pair == ["--settings", r#"{"disableAllHooks":true}"#]));
+        }
         let mut stdout = std::io::stdout().lock();
         let _ = std::io::stdin().lock().lines().next();
         let result = match usage.to_string_lossy().as_ref() {
