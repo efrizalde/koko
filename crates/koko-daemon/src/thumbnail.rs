@@ -147,8 +147,18 @@ mod tests {
         DynamicImage::ImageRgb8(source).write_to(&mut original, ImageFormat::Png).unwrap();
         let original = original.into_inner();
         let thumb = make(&original).unwrap();
-        eprintln!("thumbnail benchmark: original {} bytes, thumbnail {} bytes ({:.1}× smaller)", original.len(), thumb.len(), original.len() as f64 / thumb.len() as f64);
-        assert!(thumb.len() * 4 < original.len(), "thumbnail {} should be at least 4× smaller than original {}", thumb.len(), original.len());
+        eprintln!(
+            "thumbnail benchmark: original {} bytes, thumbnail {} bytes ({:.1}× smaller)",
+            original.len(),
+            thumb.len(),
+            original.len() as f64 / thumb.len() as f64
+        );
+        assert!(
+            thumb.len() * 4 < original.len(),
+            "thumbnail {} should be at least 4× smaller than original {}",
+            thumb.len(),
+            original.len()
+        );
     }
 
     #[test]

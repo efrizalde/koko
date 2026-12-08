@@ -57,8 +57,9 @@ async function load(threadId: string, source: string, signal: AbortSignal, previ
   const owner = threadClient(threadId)
   if (!owner) throw imageFailure(0, '')
   const response = await owner.fetch(threadImageUrl(threadId, source, preview), { signal })
-  // No static preview for this image (or an older daemon): the tile falls back to the original.
-  if (preview && (response.status === 422 || response.status === 404)) return load(threadId, source, signal, false)
+  // No static preview could be made for this image: the tile falls back to the original. A 404 stays a 404 — the
+  // image itself is gone, and asking again for the original would only repeat the miss.
+  if (preview && response.status === 422) return load(threadId, source, signal, false)
   if (!response.ok) throw imageFailure(response.status, await response.text().catch(() => ''))
   const media = response.headers.get('content-type')?.split(';')[0] ?? ''
   if (!media.startsWith('image/')) throw imageFailure(415, '')

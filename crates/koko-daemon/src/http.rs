@@ -282,15 +282,15 @@ async fn get_asset(State(state): State<AppState>, headers: HeaderMap, Path(id): 
 
 /// The asset-read gate shared by the original and its thumbnail: any
 /// authenticated client with `OrchestrationRead`.
-fn asset_read_gate(state: &AppState, headers: &HeaderMap) -> Result<(), Response> {
+fn asset_read_gate(state: &AppState, headers: &HeaderMap) -> Result<(), Box<Response>> {
     let Some(raw) = bearer(headers).or_else(|| headers.get("x-koko-token").and_then(|v| v.to_str().ok())) else {
-        return Err((StatusCode::UNAUTHORIZED, "missing token").into_response());
+        return Err(Box::new((StatusCode::UNAUTHORIZED, "missing token").into_response()));
     };
     let scope = koko_protocol::Scope::OrchestrationRead;
     match authenticate(&state.store, raw) {
         Ok(Some(p)) if p.has(scope) && crate::auth::effective_scopes(state, &p).contains(&scope) => Ok(()),
-        Ok(Some(_)) => Err((StatusCode::FORBIDDEN, "token cannot read assets").into_response()),
-        _ => Err((StatusCode::UNAUTHORIZED, "invalid token").into_response()),
+        Ok(Some(_)) => Err(Box::new((StatusCode::FORBIDDEN, "token cannot read assets").into_response())),
+        _ => Err(Box::new((StatusCode::UNAUTHORIZED, "invalid token").into_response())),
     }
 }
 
@@ -298,7 +298,7 @@ fn asset_read_gate(state: &AppState, headers: &HeaderMap) -> Result<(), Response
 /// (`/assets/<sha256>`, issue #298), for any authenticated client.
 async fn get_asset_inner(state: AppState, headers: HeaderMap, id: String) -> Response {
     if let Err(response) = asset_read_gate(&state, &headers) {
-        return response;
+        return *response;
     }
     if koko_store::is_media_hash(&id) {
         return get_media(&state, &id).await;
@@ -341,7 +341,7 @@ const THUMB_CACHE_KEEP: usize = 512;
 
 async fn get_asset_thumb_inner(state: AppState, headers: HeaderMap, id: String) -> Response {
     if let Err(response) = asset_read_gate(&state, &headers) {
-        return response;
+        return *response;
     }
     // The asset file and its media type, for an upload or stored media alike.
     let (file_name, media_type) = if koko_store::is_media_hash(&id) {
