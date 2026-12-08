@@ -2684,6 +2684,7 @@ pub async fn run() -> Result<()> {
                 .call::<ThreadsDiff>(ThreadsDiffParams {
                     thread_id: thread.parse()?,
                     turn_id: turn.map(|t| t.parse()).transpose()?,
+                    source: None,
                     include_patch: !stat,
                     path: None,
                 })
