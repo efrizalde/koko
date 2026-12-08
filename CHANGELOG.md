@@ -1,5 +1,16 @@
 # Versions and what shipped
 
+### Stable 0.1.6
+
+GitLab pipeline and job views now normalize pipeline states, ordered stages, paginated jobs, live traces, and downstream triggers. Desktop appearance controls match the effective readability range with adjustable Windows backdrop tinting, mobile threads resolve project labels across machines, and Windows background usage probes avoid spawning helper consoles. This release also aligns the secret-scanning history baseline after the repository refresh.
+
+- [Appearance opacity and Windows backdrops](https://github.com/efrizalde/koko/pull/28)
+- [GitLab pipeline and job views](https://github.com/efrizalde/koko/pull/29)
+- [Mobile project labels across machines](https://github.com/efrizalde/koko/pull/30)
+- [Refreshed security scan baseline](https://github.com/efrizalde/koko/pull/31)
+- [Windows background usage-probe console suppression](https://github.com/efrizalde/koko/pull/32)
+- [Published macOS, Windows, Linux, and Android assets](https://github.com/efrizalde/koko/releases/tag/release-v0.1.6)
+
 ### Stable 0.1.5
 
 GitLab merge request reviews now paginate diffs, populate timelines with commits and notes, and reflect pipeline and merge status accurately. Windows hides daemon and helper console windows via `conhost.exe --headless` and `no_window`, and OMP background tasks reconcile cleanly when turns finish. This release also updates `serde_json` to `1.0.157` (`RUSTSEC-2026-0649`), pins the updated GPUIX native fork, refreshes onboarding copy, and rewrites the Koko handbooks.
