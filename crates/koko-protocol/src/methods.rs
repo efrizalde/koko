@@ -1654,10 +1654,10 @@ pub struct ThreadsSearchParams {
     pub archived_only: bool,
     /// Only threads updated at or after this time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub updated_after: Option<DateTime<Utc>>,
+    pub updated_after: Option<chrono::DateTime<chrono::Utc>>,
     /// Only threads updated before this time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub updated_before: Option<DateTime<Utc>>,
+    pub updated_before: Option<chrono::DateTime<chrono::Utc>>,
     /// Only threads that changed files: some turn's checkpoint ends on a different commit than it started.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub has_changes: bool,
