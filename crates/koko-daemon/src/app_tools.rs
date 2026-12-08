@@ -184,8 +184,7 @@ impl AppTools {
             project_id,
             preferred_project_id,
             args.query.as_deref(),
-            args.include_archived,
-            &koko_store::ThreadSearchFilters::default(),
+            &koko_store::ThreadSearchFilters { include_archived: args.include_archived, ..Default::default() },
             args.cursor.as_deref(),
             args.limit.unwrap_or(50),
         )?)?)

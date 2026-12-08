@@ -99,7 +99,6 @@ impl Store {
         project_id: Option<ProjectId>,
         preferred_project_id: Option<ProjectId>,
         query: Option<&str>,
-        include_archived: bool,
         filters: &ThreadSearchFilters,
         cursor: Option<&str>,
         limit: u32,
@@ -109,7 +108,7 @@ impl Store {
             bail!("preferred_project_id is only valid for an all-project search");
         }
         let query = query.unwrap_or_default().trim().to_lowercase();
-        let scope = search_scope_fingerprint(project_id, preferred_project_id, include_archived, filters, &query);
+        let scope = search_scope_fingerprint(project_id, preferred_project_id, filters, &query);
         self.with(|connection| {
             let decoded = cursor.map(decode_cursor).transpose()?;
             if let Some(decoded) = &decoded {
@@ -117,7 +116,7 @@ impl Store {
             }
             let (snapshot_second, snapshot_id) = match decoded.as_ref() {
                 Some(cursor) => (cursor.snapshot_second, cursor.snapshot_id.clone()),
-                None => search_snapshot(connection, project_id, include_archived, filters, &query)?,
+                None => search_snapshot(connection, project_id, filters, &query)?,
             };
             if snapshot_id.is_empty() {
                 return Ok(ThreadHistorySearchPage { threads: Vec::new(), next_cursor: None });
@@ -132,7 +131,7 @@ impl Store {
             let mut rows = statement.query(named_params! {
                 ":project": project,
                 ":preferred": preferred,
-                ":include_archived": include_archived,
+                ":include_archived": filters.include_archived,
                 ":archived_only": filters.archived_only,
                 ":updated_after": filters.updated_after.map(|at| at.to_rfc3339()),
                 ":updated_before": filters.updated_before.map(|at| at.to_rfc3339()),
@@ -290,7 +289,6 @@ fn search_sql() -> String {
 fn search_snapshot(
     connection: &Connection,
     project_id: Option<ProjectId>,
-    include_archived: bool,
     filters: &ThreadSearchFilters,
     query: &str,
 ) -> Result<(i64, String)> {
@@ -307,7 +305,7 @@ fn search_snapshot(
             &sql,
             named_params! {
                 ":project": project_id.map(|id| id.to_string()),
-                ":include_archived": include_archived,
+                ":include_archived": filters.include_archived,
                 ":archived_only": filters.archived_only,
                 ":updated_after": filters.updated_after.map(|at| at.to_rfc3339()),
                 ":updated_before": filters.updated_before.map(|at| at.to_rfc3339()),
@@ -496,7 +494,6 @@ fn json_prefix_bytes(text: &str, budget: usize) -> Result<usize> {
 fn search_scope_fingerprint(
     project_id: Option<ProjectId>,
     preferred_project_id: Option<ProjectId>,
-    include_archived: bool,
     filters: &ThreadSearchFilters,
     query: &str,
 ) -> u64 {
@@ -505,7 +502,7 @@ fn search_scope_fingerprint(
         "{}|{}|{}|{}|{}|{}|{}|{}",
         project_id.map_or(String::new(), |id| id.to_string()),
         preferred_project_id.map_or(String::new(), |id| id.to_string()),
-        include_archived,
+        filters.include_archived,
         filters.archived_only,
         filters.updated_after.map_or(String::new(), |at| at.to_rfc3339()),
         filters.updated_before.map_or(String::new(), |at| at.to_rfc3339()),
@@ -689,17 +686,17 @@ mod tests {
         let ids = |page: &ThreadHistorySearchPage| page.threads.iter().map(|hit| hit.thread.id).collect::<Vec<_>>();
 
         let archived_only = ThreadSearchFilters { archived_only: true, ..Default::default() };
-        let page = store.search_thread_history(Some(project), None, None, false, &archived_only, None, 10).unwrap();
+        let page = store.search_thread_history(Some(project), None, None, &archived_only, None, 10).unwrap();
         assert_eq!(ids(&page).len(), 2);
         assert!(ids(&page).contains(&archived_changed.id) && ids(&page).contains(&archived_plain.id));
 
         let recent =
             ThreadSearchFilters { archived_only: true, updated_after: Some(now - chrono::Duration::days(7)), ..Default::default() };
-        let page = store.search_thread_history(Some(project), None, None, false, &recent, None, 10).unwrap();
+        let page = store.search_thread_history(Some(project), None, None, &recent, None, 10).unwrap();
         assert_eq!(ids(&page), vec![archived_changed.id]);
 
-        let changed = ThreadSearchFilters { has_changes: true, ..Default::default() };
-        let page = store.search_thread_history(Some(project), None, None, true, &changed, None, 10).unwrap();
+        let changed = ThreadSearchFilters { include_archived: true, has_changes: true, ..Default::default() };
+        let page = store.search_thread_history(Some(project), None, None, &changed, None, 10).unwrap();
         assert_eq!(ids(&page).len(), 2);
         assert!(ids(&page).contains(&archived_changed.id) && ids(&page).contains(&active_changed.id));
 
@@ -710,11 +707,11 @@ mod tests {
             updated_before: Some(now - chrono::Duration::days(1)),
             ..Default::default()
         };
-        let page = store.search_thread_history(Some(project), None, None, false, &both, None, 1).unwrap();
+        let page = store.search_thread_history(Some(project), None, None, &both, None, 1).unwrap();
         assert_eq!(ids(&page), vec![archived_changed.id]);
-        let paged = store.search_thread_history(Some(project), None, None, false, &archived_only, None, 1).unwrap();
+        let paged = store.search_thread_history(Some(project), None, None, &archived_only, None, 1).unwrap();
         let cursor = paged.next_cursor.unwrap();
-        assert!(store.search_thread_history(Some(project), None, None, false, &both, Some(&cursor), 1).is_err());
+        assert!(store.search_thread_history(Some(project), None, None, &both, Some(&cursor), 1).is_err());
     }
 
     #[test]
@@ -747,25 +744,23 @@ mod tests {
             )
             .unwrap();
 
-        let page =
-            store.search_thread_history(Some(project), None, Some("needle"), false, &ThreadSearchFilters::default(), None, 1).unwrap();
+        let page = store.search_thread_history(Some(project), None, Some("needle"), &ThreadSearchFilters::default(), None, 1).unwrap();
         assert_eq!(page.threads[0].thread.id, first.id);
         assert!(page.threads[0].snippet.as_deref().unwrap().contains("needle"));
 
-        let page = store.search_thread_history(Some(project), None, None, false, &ThreadSearchFilters::default(), None, 1).unwrap();
+        let page = store.search_thread_history(Some(project), None, None, &ThreadSearchFilters::default(), None, 1).unwrap();
         let cursor = page.next_cursor.unwrap();
         first.updated_at = now + chrono::Duration::hours(1);
         store.thread_upsert(&first).unwrap();
-        let next =
-            store.search_thread_history(Some(project), None, None, false, &ThreadSearchFilters::default(), Some(&cursor), 1).unwrap();
+        let next = store.search_thread_history(Some(project), None, None, &ThreadSearchFilters::default(), Some(&cursor), 1).unwrap();
         assert_eq!(next.threads.len(), 1);
         assert_ne!(next.threads[0].thread.id, page.threads[0].thread.id);
         assert!(
             store
-                .search_thread_history(Some(project), None, Some("other"), false, &ThreadSearchFilters::default(), Some(&cursor), 1)
+                .search_thread_history(Some(project), None, Some("other"), &ThreadSearchFilters::default(), Some(&cursor), 1)
                 .is_err()
         );
-        assert!(store.search_thread_history(Some(project), None, None, false, &ThreadSearchFilters::default(), Some("💥"), 1).is_err());
+        assert!(store.search_thread_history(Some(project), None, None, &ThreadSearchFilters::default(), Some("💥"), 1).is_err());
     }
 
     fn subagent_info(root: ThreadId, task_id: &str) -> SubagentInfo {
@@ -838,11 +833,10 @@ mod tests {
         assert!(store.thread_get(child.id).unwrap().unwrap().subagent.is_some());
 
         assert_eq!(store.threads_list(None, false).unwrap().len(), 2);
-        let page =
-            store.search_thread_history(Some(project), None, Some("needle"), false, &ThreadSearchFilters::default(), None, 10).unwrap();
+        let page = store.search_thread_history(Some(project), None, Some("needle"), &ThreadSearchFilters::default(), None, 10).unwrap();
         assert_eq!(page.threads.len(), 1);
         assert_eq!(page.threads[0].thread.id, root.id);
-        let page = store.search_thread_history(Some(project), None, None, false, &ThreadSearchFilters::default(), None, 10).unwrap();
+        let page = store.search_thread_history(Some(project), None, None, &ThreadSearchFilters::default(), None, 10).unwrap();
         assert!(page.threads.iter().all(|hit| hit.thread.subagent.is_none()));
     }
 

@@ -574,6 +574,7 @@ async fn dispatch_part_5(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             }
             let preferred_project_id = p.all_projects.then_some(p.project_id).flatten();
             let filters = koko_store::ThreadSearchFilters {
+                include_archived: p.include_archived,
                 archived_only: p.archived_only,
                 updated_after: p.updated_after,
                 updated_before: p.updated_before,
@@ -585,7 +586,6 @@ async fn dispatch_part_5(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     project_id,
                     preferred_project_id,
                     p.query.as_deref(),
-                    p.include_archived,
                     &filters,
                     p.cursor.as_deref(),
                     p.limit,
