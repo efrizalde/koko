@@ -1,6 +1,7 @@
 import { closeActiveTab, closeFocusedPane, cycleTabs, focusGroupToward, numberTab, reopenTab, splitActive } from '../tabs/open.ts'
 import { paneRects } from '../split/Workspace.tsx'
-// Window shortcuts (`App.tsx` `useHotkey` + `state/navigation.ts`): ⌘N new chat,
+// Window shortcuts (`App.tsx` `useHotkey` + `state/navigation.ts`): F6 / Shift+F6 cycle the workspace's
+// focus areas (sidebar, conversation, composer, dock; Settings: section list, content), ⌘N new chat,
 // ⌘B thread panel, ⌘K search, ⌘[ / ⌘] back and forward, ⌘↑ a subagent's
 // parent, ⌘, Settings. In-thread tabs (ADE-54): ⌘1 the chat, ⌘2–⌘9 the tabs (⌘9 the
 // last), ⌃Tab / ⌃⇧Tab cycle, ⌘W closes the tab (never the thread; on a split's chat
@@ -28,6 +29,8 @@ import { goBack, goForward, newThread, openThread } from './history.ts'
 import { getNav, setNav } from './store.ts'
 import { isAltOnly, isBackKey, isFocusGroupModifier, isForwardKey, isMacKeys, isOpenParentKey, isOtherCommand, isPrimary, isPrimaryChord } from '../platform/keys.ts'
 import { terminalHasFocus } from '../terminal/focus.ts'
+import { kitOverlayOpen } from '../kit/AlertDialog.tsx'
+import { cycleFocusRegion } from './focusRegions.ts'
 import { resetZoom, zoomIn, zoomKey, zoomOut } from '../shell/uiZoom.ts'
 
 type Handler = (event: EventPayload) => boolean | void
@@ -72,6 +75,21 @@ function historyShortcut(event: EventPayload): boolean {
     return true
   }
   return false
+}
+
+/**
+ * F6 / Shift+F6 cycle focus through the workspace's areas (sidebar,
+ * conversation, composer, dock; in Settings, its section list and content).
+ * A focused terminal keeps F6 for its own program, and an open dialog or
+ * palette keeps focus inside itself.
+ */
+function regionShortcut(event: EventPayload): boolean {
+  const m = event.modifiers
+  if (event.key !== 'f6' || m?.cmd || m?.ctrl || m?.alt) return false
+  if (terminalHasFocus() || kitOverlayOpen()) return false
+  const nav = getNav()
+  if (nav.paletteOpen || nav.sessions || nav.archived || nav.handoff) return false
+  return cycleFocusRegion(m?.shift ? -1 : 1)
 }
 
 function zoomShortcut(event: EventPayload): boolean {
@@ -134,11 +152,12 @@ export function onWindowKeyDown(event: EventPayload) {
   // Mark the change as keyboard-driven before it lands, so nothing it opens animates.
   const before = getNav().keyboardNav
   if (isShortcut(event)) setNav({ keyboardNav: true })
-  if (!shortcut(event) && !historyShortcut(event) && !tabShortcut(event) && !zoomShortcut(event) && !before) setNav({ keyboardNav: false })
+  if (!shortcut(event) && !historyShortcut(event) && !tabShortcut(event) && !regionShortcut(event) && !zoomShortcut(event) && !before) setNav({ keyboardNav: false })
 }
 
 const isShortcut = (event: EventPayload) => {
   const m = event.modifiers
+  if (event.key === 'f6' && !m?.cmd && !m?.ctrl && !m?.alt) return true
   if (m?.ctrl && !m.cmd && !m.alt && event.key === 'tab') return true
   if (isFocusGroupModifier(m, 'any') && ARROWS.has(event.key ?? '')) return true
   if (isBackKey(event) || isForwardKey(event) || isOpenParentKey(event)) return true
