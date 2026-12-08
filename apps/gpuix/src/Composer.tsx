@@ -89,6 +89,7 @@ import { PanelEnter, PanelPresence } from './requests/Panel.tsx'
 import { useThreadCommands } from './composer/commands.ts'
 import { tokenIcon } from './composer/token-icons.ts'
 import { accountLead, ModelPicker, ModelTriggerLabel } from './composer/ModelPicker.tsx'
+import { EffortBars } from './composer/EffortBars.tsx'
 import { PermissionPicker } from './composer/PermissionPicker.tsx'
 import { onlyFullAccess } from '../../../packages/koko-client/src/permissionModes.ts'
 import { MachinePicker } from './composer/MachinePicker.tsx'
@@ -668,8 +669,13 @@ export function ComposerView(input: ComposerViewProps) {
   const submitLatest = useRef<() => Promise<void>>(async () => {})
   const [promptMode, setPromptMode] = useState<'queue' | 'steer'>('queue')
   const [changingModel, setChangingModel] = useState(false)
+  const pickerOpen = useRef<(() => void) | null>(null)
   const registerModelPicker = useCallback(
-    (open: () => void) => (props.currentThreadId ? registerThreadModelPicker(props.currentThreadId, open) : undefined),
+    (open: () => void) => {
+      pickerOpen.current = open
+      const unregister = props.currentThreadId ? registerThreadModelPicker(props.currentThreadId, open) : undefined
+      return () => { if (pickerOpen.current === open) pickerOpen.current = null; unregister?.() }
+    },
     [props.currentThreadId],
   )
   const editor = useRef<PublicInstance | null>(null)
@@ -1013,7 +1019,11 @@ export function ComposerView(input: ComposerViewProps) {
   const traits = triggerTraits(current, model)
   const qualifier = modelQualifier(models, current)
   const effortLabel = effort ?? selectorEffort(current, model) ?? selectedVariant(current, model)?.default_effort ?? current?.default_effort ?? null
+  // The bar indicator's levels: exactly the active model's, as the picker's effort card computes them.
+  const effortVariant = selectedVariant(current, model)
+  const effortLevels = current ? (effortVariant?.efforts?.length ? effortVariant.efforts : current.efforts ?? []) : status?.supported_efforts ?? []
   const canPickModel = !!props.onModelChange
+  const showEffortBars = canPickModel && effortLevels.length > 1
   const canReload = canPickModel && !!status?.available && status.supports_model_switch
   const canPickProvider = !!props.onProviderChange
   const busyRun = async (work: () => Promise<void>) => {
@@ -1221,6 +1231,15 @@ export function ComposerView(input: ComposerViewProps) {
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 4, flexGrow: 1, minWidth: 0 }}>
             {props.machinePicker}
             {provider && props.currentThreadId && <StatusGlyph provider={provider} running={running} />}
+            {provider && showEffortBars && (
+              <EffortBars
+                efforts={effortLevels}
+                value={effortLabel}
+                disabled={changingModel}
+                onChange={(next) => busyRun(() => props.onModelChange!(variantSelector(current, model) ?? model ?? undefined, next))}
+                onOpenPicker={() => pickerOpen.current?.()}
+              />
+            )}
             {provider && (
               <ModelPicker
                 provider={provider}
@@ -1238,7 +1257,7 @@ export function ComposerView(input: ComposerViewProps) {
                 accountFollowsDefaults={props.accountFollowsDefaults}
                 accountKept={props.accountKept}
                 onAccountChange={props.onAccountChange ? (instance) => busyRun(() => props.onAccountChange!(instance)) : undefined}
-                onRegisterOpen={props.currentThreadId ? registerModelPicker : undefined}
+                onRegisterOpen={registerModelPicker}
                 onOpenChange={(open) => {
                   // Self-heal a stale catalog without re-probing on every open.
                   if (!open || !canReload || Date.now() - lastModelRefresh.current < 60_000) return
@@ -1267,7 +1286,7 @@ export function ComposerView(input: ComposerViewProps) {
                     model={modelName}
                     qualifier={qualifier}
                     fast={traits.fast}
-                    effort={(current?.display_name ?? model) && effortLabel ? formatEffort(effortLabel) : null}
+                    effort={!showEffortBars && (current?.display_name ?? model) && effortLabel ? formatEffort(effortLabel) : null}
                     traits={traits.labels}
                   />
                 )}
