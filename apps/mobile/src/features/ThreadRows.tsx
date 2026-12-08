@@ -3,10 +3,11 @@
 // agent · state, time) and its attention (a waiting request badge, an unread
 // dot), plus nested delegated/subagent children and their disclosure.
 import { threadAttention } from "../../../../packages/koko-client/src/threadAttention";
+import { searchSegments, searchTextMatch } from "../../../../packages/koko-client/src/searchText";
 import { childState, delegationRoleLabel } from "../../../../packages/koko-client/src/delegations";
 import { router } from "expo-router";
 import { memo } from "react";
-import { View } from "react-native";
+import { Text, View } from "react-native";
 import { attentionSignals, dismissAttention, markRead, markUnread, useListState } from "../state/listState";
 import { count } from "../state/format";
 import { providerDisplayName, type Thread, type ThreadActivitySummary } from "../state/protocol";
@@ -55,6 +56,7 @@ function AttentionBadge({ text }: { text: string }) {
  */
 function CompactThreadRow({
   title,
+  titleRanges,
   subtitle,
   mark,
   unread,
@@ -67,6 +69,7 @@ function CompactThreadRow({
   onPress,
 }: {
   title: string;
+  titleRanges?: readonly { start: number; end: number }[];
   subtitle: string;
   mark: React.ReactNode;
   unread: boolean;
@@ -91,7 +94,17 @@ function CompactThreadRow({
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
         <T variant="label" numberOfLines={1} style={{ flex: 1 }}>
-          {title}
+          {titleRanges?.length
+            ? searchSegments(title, titleRanges).map((segment, index) =>
+                segment.matched ? (
+                  <Text key={index} style={{ color: colors.accent, fontWeight: "600" }}>
+                    {segment.text}
+                  </Text>
+                ) : (
+                  segment.text
+                ),
+              )
+            : title}
         </T>
         {unread ? <View accessible={false} style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: colors.accent }} /> : null}
         {badge ? (
@@ -176,6 +189,8 @@ function AgentMark({ thread, unread }: { thread: Thread; unread: boolean }) {
 export type ThreadRowContext = {
   /** Phone list: project shown in the subtitle, swipe actions. Sidebar: grouped by project already. */
   variant: "list" | "sidebar";
+  /** The active search query; title matches highlight while it is set. */
+  query?: string;
   activeId?: string;
   projectName: (projectId: string) => string;
   /** Where a thread lives, with more than one machine; its glyph and greyed state follow. */
@@ -330,6 +345,7 @@ function ThreadListRowView({
       <View style={{ paddingStart: indent }}>
         <CompactThreadRow
           title={untitled(thread)}
+          titleRanges={ctx.query ? searchTextMatch(untitled(thread), ctx.query)?.ranges : undefined}
           subtitle={subtitle}
           mark={mark}
           unread={unread}
@@ -351,6 +367,7 @@ function ThreadListRowView({
     <View style={{ paddingStart: indent }}>
       <ListRow
         title={untitled(thread)}
+        titleRanges={ctx.query ? searchTextMatch(untitled(thread), ctx.query)?.ranges : undefined}
         subtitle={subtitle}
         subtitleLines={1}
         leading={leading}

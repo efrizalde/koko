@@ -21,6 +21,8 @@ import type { GitBranchesResult, MachineId, Project, ProjectId, TaskItem } from 
 import type { ReactNode } from 'react'
 import { useApp } from '../state.ts'
 import { PickerChip } from '../kit/PickerChip.tsx'
+import { prepareSearchQuery, rankSearchMatches } from '../../../../packages/koko-client/src/searchText.ts'
+import { HighlightedLabel } from '../kit/HighlightedLabel.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import { G } from './glyphs.ts'
 import { CheckMark, muted, PickerItem, PickerLabel, PickerMenu, PickerSeparator } from './Menu.tsx'
@@ -229,8 +231,9 @@ export function BranchTrayChip({
   const t = useTheme()
   const [query, setQuery] = useState('')
   const shown = baseBranch ?? branches?.current ?? 'Current branch'
-  const search = query.trim().toLowerCase()
-  const matches = branches?.branches.filter((b) => !search || b.name.toLowerCase().includes(search)) ?? []
+  const ranked = query.trim() ? rankSearchMatches(branches?.branches ?? [], (b) => b.name, prepareSearchQuery(query)) : null
+  const rangesByBranch = new Map(ranked?.map((entry) => [entry.item.name, entry.match.ranges]))
+  const matches = ranked ? ranked.map((entry) => entry.item) : (branches?.branches ?? [])
   return (
     <PickerMenu
       testId="tray-branch"
@@ -277,9 +280,7 @@ export function BranchTrayChip({
           {matches.map((b) => (
             <PickerItem key={b.name} id={`branch:${b.name}`} onSelect={() => onBranch(b.name === branches.current ? null : b.name)}>
               <Icon source={G.branch} size={14} color={t.text} />
-              <Label color={t.text} truncate style={{ flexGrow: 1 }}>
-                {b.name}
-              </Label>
+              <HighlightedLabel text={b.name} ranges={rangesByBranch.get(b.name)} color={t.text} style={{ flexGrow: 1 }} />
               {(b.is_current || b.remote) && (
                 <Label color={muted(t, 0.7)} style={{ flexShrink: 0 }}>
                   {b.is_current ? 'current' : 'remote'}

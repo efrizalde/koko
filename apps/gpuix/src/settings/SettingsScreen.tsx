@@ -15,6 +15,7 @@ import { DURATION, EASE } from '../motion/tokens.ts'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { SectionEnter, settingsOverlayOwnsEscape } from './controls.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
+import { prepareSearchQuery, rankSearchMatches } from '../../../../packages/koko-client/src/searchText.ts'
 import { Button } from '../kit/Button.tsx'
 import { refreshSettings, useSettings, useSettingsConnection } from './store.ts'
 import { aimAt, SettingsList, type SettingsSectionId } from './anchor.ts'
@@ -95,7 +96,7 @@ export function SettingsScreen() {
   const select = (next: Tab, key = false) => { openSettingsTab(next); setKeyboard(key); setPointerSwitch(!key && next !== tab); setQuery('') }
   const close = (fromKeyboard = false) => setNav({ settingsOpen: false, keyboardNav: fromKeyboard, panelInstant: fromKeyboard })
   const current = TABS.find((item) => item[0] === tab)!
-  const matches = TABS.filter((item) => `${item[1]} ${item[2]} ${item[4]}`.toLowerCase().includes(query.trim().toLowerCase()))
+  const matches = query.trim() ? rankSearchMatches(TABS, (item) => `${item[1]} ${item[2]} ${item[4]}`, prepareSearchQuery(query)).map((entry) => entry.item) : TABS
   const rows: ({ group: string } | { item: typeof TABS[number] })[] = []
   for (const group of GROUPS) {
     const items = matches.filter((item) => group.ids.includes(item[0]))

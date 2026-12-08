@@ -3,6 +3,7 @@
 // order, which children nest under them, and how projects are ordered. Pure, so
 // it runs in tests; callers pass what "working" means (runtime activity).
 import { nestedThreadRows } from "../../../../packages/koko-client/src/threadRows.ts";
+import { matchSearchText, prepareSearchQuery, prepareSearchText } from "../../../../packages/koko-client/src/searchText.ts";
 import { isChildThread, visibleSubagentThreads } from "../../../../packages/koko-client/src/subagents.ts";
 import { inSpace } from "../../../../packages/koko-client/src/spaces.ts";
 import { splitOlder } from "../../../../packages/koko-client/src/older.ts";
@@ -53,7 +54,8 @@ export function filterThreads({
   filter: ThreadFilter;
   isWorking: (thread: Thread) => boolean;
 }): Thread[] {
-  const needle = filter.query.trim().toLowerCase();
+  const query = prepareSearchQuery(filter.query);
+  const exactById = new Map<string, boolean>();
   return threads
     .filter((t) => {
       if (isChildThread(t)) return false;
@@ -62,11 +64,19 @@ export function filterThreads({
       if (filter.agent && t.provider.kind !== filter.agent) return false;
       if (filter.scope === "pinned" && !t.pinned) return false;
       if (filter.scope === "working" && !isWorking(t)) return false;
-      if (!needle) return true;
+      if (!query.folded) return true;
       const project = projects.find((p) => p.id === t.project_id)?.name ?? "";
-      return `${t.title} ${project} ${providerDisplayName(t.provider.kind) ?? ""}`.toLowerCase().includes(needle);
+      const match = matchSearchText(
+        prepareSearchText(`${t.title} ${project} ${providerDisplayName(t.provider.kind) ?? ""}`),
+        query,
+      );
+      if (!match) return false;
+      exactById.set(t.id, match.exact);
+      return true;
     })
-    .sort(byPinnedThenRecent);
+    // Exact-accent matches first; within a tier the pinned/recent order is
+    // unchanged, so plain ASCII searches keep their previous order.
+    .sort((a, b) => Number(exactById.get(b.id) ?? true) - Number(exactById.get(a.id) ?? true) || byPinnedThenRecent(a, b));
 }
 
 export type ThreadRow = {

@@ -1,6 +1,7 @@
 // Pure note logic: ordering, change folding, search, and grouping for the list.
 // Keep this file free of React and native imports so it stays unit-testable.
 import type { NoteSummary, Project } from "./protocol";
+import { matchSearchText, prepareSearchQuery, prepareSearchText } from "../../../../packages/koko-client/src/searchText.ts";
 
 /** Matches RpcError CONFLICT from the daemon. */
 export const NOTES_CONFLICT = -32004;
@@ -71,22 +72,15 @@ export function filterNotes(
   query: string,
   hits: SearchHit[] = [],
 ) {
-  const needle = query.trim().toLowerCase();
-  if (!needle) return { notes, snippets: new Map<string, string>() };
+  const prepared = prepareSearchQuery(query);
+  if (!prepared.folded) return { notes, snippets: new Map<string, string>() };
+  const localMatch = (note: NoteSummary) =>
+    matchSearchText(prepareSearchText(note.title), prepared) !== null ||
+    matchSearchText(prepareSearchText(note.preview), prepared) !== null;
   const snippets = new Map(hits.map((hit) => [hit.id, hit.snippet]));
-  const matched = notes.filter(
-    (note) =>
-      note.title.toLowerCase().includes(needle) ||
-      note.preview.toLowerCase().includes(needle) ||
-      (!note.deleted_at && snippets.has(note.id)),
-  );
+  const matched = notes.filter((note) => localMatch(note) || (!note.deleted_at && snippets.has(note.id)));
   // A title or preview match reads better than a body snippet of the same note.
-  for (const note of matched)
-    if (
-      note.title.toLowerCase().includes(needle) ||
-      note.preview.toLowerCase().includes(needle)
-    )
-      snippets.delete(note.id);
+  for (const note of matched) if (localMatch(note)) snippets.delete(note.id);
   return { notes: matched, snippets };
 }
 

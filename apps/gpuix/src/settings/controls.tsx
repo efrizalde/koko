@@ -17,6 +17,8 @@ import { SwapOnChange, enterTransform } from '../motion/kit.tsx'
 
 
 import { SearchField } from '../kit/SearchField.tsx'
+import { prepareSearchQuery, rankSearchMatches } from '../../../../packages/koko-client/src/searchText.ts'
+import { HighlightedLabel } from '../kit/HighlightedLabel.tsx'
 import { SharedMark } from './Mixed.tsx'
 import { SelectTrigger } from '../kit/SelectTrigger.tsx'
 import { EASE } from '../motion/tokens.ts'
@@ -47,12 +49,14 @@ export function Select({ value, onChange, options, label, disabled, testId, comp
   const [query, setQuery] = useState('')
   const [open, setOpen] = useState(false)
   useEffect(() => { if (!open) return; openSelects++; return () => { openSelects--; selectClosedAt = Date.now() } }, [open])
-  const filtered = options.filter((o) => o.label.toLowerCase().includes(query.toLowerCase()))
+  const ranked = query.trim() ? rankSearchMatches(options, (o) => o.label, prepareSearchQuery(query)) : null
+  const rangesByValue = new Map(ranked?.map((entry) => [entry.item.value, entry.match.ranges]))
+  const filtered = ranked ? ranked.map((entry) => entry.item) : options
   const current = options.find((o) => o.value === value)
   return <PickerMenu open={open} testId={testId} disabled={disabled} side="bottom" align="end" minWidth={190} onOpenChange={(next) => { setOpen(next); setQuery('') }} trigger={() => <SelectTrigger label={label} mark={current?.mark} open={open} disabled={disabled} minWidth={compact ? 96 : 144} maxWidth={248}>{current?.label ?? value}</SelectTrigger>}>
     {options.length > 10 && <SearchField label={`Search ${label}`} value={query} onChange={setQuery} width={230} />}
     <virtual-list style={{ width: 250, height: Math.max(28, Math.min(filtered.length, 9) * 28) }}>
-      {filtered.map((option) => <PickerItem key={option.value} id={option.value} testId={testId ? `${testId}-${option.value}` : undefined} disabled={option.disabled} onSelect={() => onChange(option.value)} style={{ height: 28 }}>{option.mark && <ProviderMark kind={option.mark} size={12} />}<Label color={t.text} size={12} truncate style={{ flexGrow: 1 }}>{option.label}</Label><CheckMark color={t.text} visible={option.value === value} /></PickerItem>)}
+      {filtered.map((option) => <PickerItem key={option.value} id={option.value} testId={testId ? `${testId}-${option.value}` : undefined} disabled={option.disabled} onSelect={() => onChange(option.value)} style={{ height: 28 }}>{option.mark && <ProviderMark kind={option.mark} size={12} />}<HighlightedLabel text={option.label} ranges={rangesByValue.get(option.value)} color={t.text} size={12} style={{ flexGrow: 1 }} /><CheckMark color={t.text} visible={option.value === value} /></PickerItem>)}
     </virtual-list>
   </PickerMenu>
 }

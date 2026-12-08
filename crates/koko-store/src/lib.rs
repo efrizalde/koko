@@ -15,6 +15,7 @@ mod projection;
 mod reply_preview;
 mod schedules;
 mod schema;
+mod search_fold;
 mod secrets;
 mod space_replica;
 mod spaces;
@@ -270,6 +271,7 @@ fn prepare_connection(conn: &Connection) -> Result<()> {
     conn.pragma_update(None, "synchronous", "NORMAL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    search_fold::register_search_functions(conn)?;
     Ok(())
 }
 

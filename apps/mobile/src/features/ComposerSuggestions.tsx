@@ -1,5 +1,6 @@
 import { agentCommandSkills, nativeCommandSpecs } from "../../../../packages/koko-client/src/nativeCommands";
 import { providerDisplayName } from "../../../../packages/koko-client/src/types";
+import { matchSearchText, prepareSearchQuery, prepareSearchText } from "../../../../packages/koko-client/src/searchText";
 // The composer's completion panel. `/` lists actions, commands and skills; `$` skills;
 // `@` threads, notes, tasks, files and plugins, with a filter at the top and typed
 // prefixes (`@note:login`, `@task:ADE-12`, `@thread:`) as on the desktop (parity P2-6).
@@ -171,8 +172,8 @@ export function ComposerSuggestions({
       clearTimeout(timer);
     };
   }, [projectId, wantsFiles, parsed.term]);
-  const term = parsed.term.toLowerCase();
-  const matches = (s: string) => s.toLowerCase().includes(term);
+  const preparedTerm = prepareSearchQuery(parsed.term);
+  const matches = (s: string) => !preparedTerm.folded || matchSearchText(prepareSearchText(s), preparedTerm) !== null;
   const rows = useMemo(() => {
     const take = (list: Row[], k: Row["kind"]) =>
       list.slice(0, kind === null && mention ? PER_KIND : kind === k || !mention ? LIMIT : 0);
@@ -236,7 +237,7 @@ export function ComposerSuggestions({
       ...take(fileRows, "file"),
       ...(kind === null || kind === ("plugin" as string) ? plugins.slice(0, kind === null ? PER_KIND : LIMIT) : []),
     ];
-  }, [mention, trigger.marker, actions, commands, skills, files, app.threads, lists.projects, notes.notes, tasks.tasks, kind, term, threadId, projectId]);
+  }, [mention, trigger.marker, actions, commands, skills, files, app.threads, lists.projects, notes.notes, tasks.tasks, kind, preparedTerm, threadId, projectId]);
   return (
     <View
       style={{

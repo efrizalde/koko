@@ -2,6 +2,7 @@ import { router, useLocalSearchParams } from "expo-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ScrollView, useWindowDimensions, View } from "react-native";
 import { threadReferencePart } from "../../../packages/koko-client/src/threadReferences";
+import { searchTextMatch } from "../../../packages/koko-client/src/searchText";
 import { addContext } from "../src/state/draft";
 import type { Thread, ThreadSearchHit } from "../src/state/protocol";
 import {
@@ -180,6 +181,7 @@ export default function ThreadPicker() {
                 <ListRow
                   key={thread.id}
                   title={thread.title || "Untitled conversation"}
+                  titleRanges={query.trim() ? searchTextMatch(thread.title || "Untitled conversation", query)?.ranges : undefined}
                   subtitle={[
                     providerDisplayName(thread.provider.kind),
                     thread.status === "archived" ? "Archived" : "",
