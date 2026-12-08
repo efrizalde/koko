@@ -38,6 +38,7 @@ export function Dispatch({ target, workflows, defaultBranch, ownBranch, initial,
   const t = useTheme()
   const member = target.repo ? { repo: target.repo } : {}
   const runnable = workflows.filter(w => w.state === 'active')
+  const gitlab = runnable.some(w => w.path === '.gitlab-ci.yml')
   const [workflow, setWorkflow] = useState(() => runnable.find(w => String(w.id) === initial) ? initial : String(runnable[0]?.id ?? ''))
   const [ref, setRef] = useState(defaultBranch)
   const [appliedRef, setAppliedRef] = useState(defaultBranch)
@@ -69,7 +70,7 @@ export function Dispatch({ target, workflows, defaultBranch, ownBranch, initial,
     void prCall(target.projectId, 'github.actions.dispatch', { project_id: target.projectId, ...member, workflow, ref: ref.trim(), inputs: values }).then(() => {
       toast.success(`${name} started on ${ref.trim()}`, { description: 'It appears in the list in a few seconds.' })
       onStarted()
-      void findDispatched(target, workflow, ref.trim(), started).then(id => {
+      if (!gitlab) void findDispatched(target, workflow, ref.trim(), started).then(id => {
         if (id !== null) { onStarted(); focusActions({ ...target, runId: id }) }
       })
     }, e => { setError(problemSentence(e, { action: 'start the workflow' })); setBusy(false) })
@@ -78,22 +79,22 @@ export function Dispatch({ target, workflows, defaultBranch, ownBranch, initial,
   return <div testId="actions-dispatch" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0 }}>
     <div style={{ ...row, gap: 6, minHeight: 46, flexShrink: 0, paddingLeft: 12, paddingRight: 12, borderBottomWidth: 1, borderColor: t.border }}>
       {showBack && <IconButton icon={N.arrowLeft} label="Back to runs" onClick={onClose} />}
-      <Label color={t.text} size={14} weight={500} style={{ paddingLeft: showBack ? 0 : 8 }}>Run workflow</Label>
+      <Label color={t.text} size={14} weight={500} style={{ paddingLeft: showBack ? 0 : 8 }}>{gitlab ? 'Run pipeline' : 'Run workflow'}</Label>
     </div>
     <div style={{ ...column, flexGrow: 1, minHeight: 0, overflowY: 'scroll' }}>
       <div style={{ ...column, gap: 20, width: '100%', maxWidth: 520, paddingLeft: 24, paddingRight: 24, paddingTop: 20, paddingBottom: 24 }}>
         {runnable.length === 0 ? <Label color={t.textSecondary} size={13} lineHeight={20}>This repository has no active workflows.</Label> : <>
-          <Field label="Workflow">
+          {!gitlab && <Field label="Workflow">
             <Select testId="actions-dispatch-workflow" label="Workflow" value={workflow} options={runnable.map(w => ({ value: String(w.id), label: w.name }))} onValueChange={setWorkflow} />
-          </Field>
-          <Field label="Branch or tag" help={`The workflow file is read from this branch.${ownBranch && ownBranch !== ref ? ` You're on ${ownBranch}.` : ''}`}>
+          </Field>}
+          <Field label="Branch or tag" help={gitlab ? undefined : `The workflow file is read from this branch.${ownBranch && ownBranch !== ref ? ` You're on ${ownBranch}.` : ''}`}>
             <TextField testId="actions-dispatch-ref" label="Branch or tag" mono value={ref} placeholder={defaultBranch || 'main'} onChange={setRef} onBlur={() => setAppliedRef(ref.trim())} onKeyDown={e => { if (e.key === 'enter') setAppliedRef(ref.trim()) }} />
           </Field>
           <div style={{ height: 1, backgroundColor: t.surfaceDivider }} />
           {!shown ? <div style={{ ...column, gap: 10 }}><Skeleton width="40%" height={13} /><Skeleton width="100%" height={28} /></div>
             : shown.error ? <Label color={t.red} size={13} lineHeight={20}>{`${shown.error} Check the branch name and try again.`}</Label>
             : !shown.result!.dispatchable ? <div testId="actions-dispatch-unavailable"><Label color={t.textSecondary} size={13} lineHeight={20}>{`${name} can’t be started by hand: its file on ${appliedRef} has no workflow_dispatch trigger.`}</Label></div>
-            : fields.length === 0 ? <Label color={t.textSecondary} size={13} lineHeight={20}>This workflow takes no inputs.</Label>
+            : fields.length === 0 && !gitlab ? <Label color={t.textSecondary} size={13} lineHeight={20}>This workflow takes no inputs.</Label>
             : fields.map(input => <Field key={input.name} label={input.name} required={input.required} help={input.description}>
               {input.kind === 'boolean'
                 ? <div style={{ ...row, gap: 8 }}><Switch aria-label={input.name} checked={values[input.name] === 'true'} onCheckedChange={on => setValues(v => ({ ...v, [input.name]: on ? 'true' : 'false' }))} /><Label color={t.textSecondary} size={13}>{values[input.name] === 'true' ? 'On' : 'Off'}</Label></div>
@@ -104,7 +105,7 @@ export function Dispatch({ target, workflows, defaultBranch, ownBranch, initial,
           {error && <div role="alert"><Label color={t.red} size={13} lineHeight={20}>{error}</Label></div>}
           <div style={{ ...row, gap: 8, justifyContent: 'flex-end' }}>
             <Button onClick={onClose}>Cancel</Button>
-            <Button variant="primary" testId="actions-dispatch-run" busy={busy} disabled={!canRun} onClick={run}>Run workflow</Button>
+            <Button variant="primary" testId="actions-dispatch-run" busy={busy} disabled={!canRun} onClick={run}>{gitlab ? 'Run pipeline' : 'Run workflow'}</Button>
           </div>
         </>}
       </div>

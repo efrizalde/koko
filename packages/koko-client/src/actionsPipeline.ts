@@ -2,7 +2,7 @@
 // `needs` graph (columns by dependency depth, the failing path from its root to the final job), the geometry of that graph,
 // the run list grouped by branch with one bead per run, and the facts the run header states. GPUIX draws them; mobile can
 // reuse them as they are. Nothing here reads the clock except where a function takes `now`.
-import { runBucket, type RunBucket } from "./actions.ts"
+import { runBucket, runWord, type RunBucket } from "./actions.ts"
 import type { BranchPull, WorkflowJob, WorkflowJobSpec, WorkflowRun } from "./types.ts"
 
 // ---- matching GitHub's jobs to the workflow file ----
@@ -88,6 +88,8 @@ export interface JobGraph {
   fallback: boolean
   /** Failed jobs no failed job leads to: where the failure starts. */
   failureOrigins: number[]
+  /** Column labels for a GitLab stage graph. */
+  stages?: string[]
 }
 
 /** Each declared job's depth: 0 without `needs`, else one past its deepest need; null on a cycle. */
@@ -226,6 +228,29 @@ function finish(nodes: GraphNode[], edges: GraphEdge[], columns: number, fallbac
   return { nodes, edges, columns, rows, fallback, failureOrigins }
 }
 
+export function buildStageGraph(jobs: readonly WorkflowJob[], stageOrder: readonly string[] = []): JobGraph {
+  const byStage = new Map<string, WorkflowJob[]>()
+  for (const job of jobs) {
+    const stage = job.stage || ""
+    const group = byStage.get(stage)
+    if (group) group.push(job)
+    else byStage.set(stage, [job])
+  }
+  const stages = [...new Set([...stageOrder, ...[...byStage.keys()].sort()])].filter(stage => byStage.has(stage))
+  const nodes = stages.flatMap((stage, column) => byStage.get(stage)!
+    .sort((a, b) => a.name.localeCompare(b.name) || a.id - b.id)
+    .map((job, row) => ({ job, column, row, bucket: runBucket(job) })))
+  return {
+    nodes,
+    edges: [],
+    columns: stages.length,
+    rows: Math.max(0, ...[...byStage.values()].map(group => group.length)),
+    fallback: false,
+    failureOrigins: nodes.filter(n => n.bucket === "failed" && !n.job.allow_failure).map(n => n.job.id),
+    stages: stages.map(stage => stage || "Unassigned"),
+  }
+}
+
 /**
  * Turn the failure path red and return where it starts. The path runs from the graph's roots through every job the first
  * failure waited on, then on through the failed jobs it took down (the final `CI` gate); edges into passing or skipped
@@ -287,7 +312,7 @@ export function placeGraph(graph: JobGraph, m: GraphMetrics): GraphLayout {
   const nodes = new Map<number, PlacedNode>()
   for (const n of graph.nodes) {
     const width = m.columnWidths[n.column] ?? m.columnWidths.at(-1) ?? 0
-    const top = (height - (perColumn(n.column) * pitch - m.rowGap)) / 2
+    const top = graph.stages ? 0 : (height - (perColumn(n.column) * pitch - m.rowGap)) / 2
     nodes.set(n.job.id, { id: n.job.id, x: xs[n.column]!, y: top + n.row * pitch, width, height: m.nodeHeight })
   }
   const loop = graph.fallback ? 24 : 0
@@ -336,7 +361,7 @@ export function columnWidths(graph: JobGraph, measure: (text: string) => number,
 
 /** How many unfinished jobs a waiting job still waits for. */
 export function waitsFor(graph: JobGraph, node: GraphNode): number {
-  if (node.bucket !== "queued") return 0
+  if (node.bucket !== "queued" || graph.edges.length === 0) return 0
   const open = new Set(graph.nodes.filter(n => n.bucket === "running" || n.bucket === "queued").map(n => n.job.id))
   return graph.edges.filter(e => e.to === node.job.id && open.has(e.from)).length
 }
@@ -348,7 +373,7 @@ export function nodeTime(graph: JobGraph, node: GraphNode): string {
     case "cancelled": return "Cancelled"
     case "queued": {
       const n = waitsFor(graph, node)
-      return n ? `Waits for ${n} ${n === 1 ? "job" : "jobs"}` : "Queued"
+      return n ? `Waits for ${n} ${n === 1 ? "job" : "jobs"}` : runWord(node.job)
     }
     default: return ""
   }

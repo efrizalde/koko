@@ -8,7 +8,7 @@ type Statused = Pick<WorkflowRun | WorkflowJob | WorkflowStep, "status" | "concl
 
 /** One bucket per run, job or step: what colour and mark it gets. */
 export function runBucket(item: Statused): RunBucket {
-  if (item.status !== "completed") return item.status === "in_progress" ? "running" : "queued"
+  if (item.status !== "completed") return item.status === "in_progress" || item.status === "canceling" ? "running" : "queued"
   switch (item.conclusion) {
     case "success": return "passed"
     case "cancelled": return "cancelled"
@@ -27,15 +27,28 @@ export const RUN_WORDS: Record<RunBucket, string> = {
 }
 
 /** The word for a run, with GitHub's finer conclusions where they say more than "Failed". */
-export function runWord(item: Statused): string {
-  if (item.status === "waiting") return "Waiting"
+export function runWord(item: Statused & Pick<WorkflowJob, "allow_failure">): string {
+  switch (item.status) {
+    case "waiting": return "Waiting"
+    case "created": return "Created"
+    case "manual": return "Manual"
+    case "scheduled": return "Scheduled"
+    case "preparing": return "Preparing"
+    case "canceling": return "Canceling"
+    case "waiting_for_callback": return "Waiting for callback"
+    case "waiting_for_resource": return "Waiting for resource"
+    case "unknown": return "Unknown"
+  }
+  if (item.allow_failure && item.conclusion === "failure") return "Failed (allowed)"
   if (item.status === "completed" && item.conclusion === "timed_out") return "Timed out"
   if (item.status === "completed" && item.conclusion === "action_required") return "Needs approval"
   if (item.status === "completed" && item.conclusion === "startup_failure") return "Couldn't start"
   return RUN_WORDS[runBucket(item)]
 }
 
-export const isActive = (item: Pick<WorkflowRun, "status">) => item.status !== "completed"
+export const isActive = (item: Pick<WorkflowRun, "status">) => !["completed", "manual", "unknown"].includes(item.status)
+
+export const isGitLabRun = (run?: WorkflowRun) => run?.provider === "gitlab" || run?.workflow_path === ".gitlab-ci.yml"
 
 /** The tone a bucket draws in (`kit/tone.ts`). */
 export const BUCKET_TONE = { failed: "danger", running: "warning", queued: "neutral", passed: "success", skipped: "neutral", cancelled: "neutral" } as const satisfies Record<RunBucket, string>
@@ -45,7 +58,9 @@ export function eventWord(event: string): string {
   switch (event) {
     case "push": return "Push"
     case "pull_request": case "pull_request_target": return "Pull request"
-    case "workflow_dispatch": return "Manual"
+    case "merge_request_event": return "Merge request"
+    case "workflow_dispatch": case "web": return "Manual"
+    case "parent_pipeline": return "Parent pipeline"
     case "schedule": return "Scheduled"
     case "release": return "Release"
     case "merge_group": return "Merge queue"
@@ -245,7 +260,7 @@ export function fixPrompt(run: WorkflowRun, job: WorkflowJob, excerpt: readonly 
     `Branch: ${run.head_branch} at ${run.head_sha.slice(0, 12)}`,
     ...(step ? [`Failed step: ${step.name}`] : []),
     "",
-    log ? `End of the job's log:\n\`\`\`\n${log}\n\`\`\`` : "GitHub has no log for this job yet. Read the run with `gh run view` first.",
+    log ? `End of the job's log:\n\`\`\`\n${log}\n\`\`\`` : isGitLabRun(run) ? `Read the trace on GitLab: ${job.url}` : "GitHub has no log for this job yet. Read the run with `gh run view` first.",
     "",
     "Find the cause, fix it on this branch and run the relevant checks locally. Report what failed, what you changed and how you verified it. Leave pushing and rerunning CI to the human.",
   ].join("\n")

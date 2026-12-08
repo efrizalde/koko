@@ -21,6 +21,28 @@ export const CI_SPECS: WorkflowJobSpec[] = [
 ]
 
 const SHA = '6fb63cd31f2a0e7d5c4b3a291807f6e5d4c3b2a1'
+export function gitlabPipeline(): ActionsRunResult {
+  const id = 35580
+  const base = 'https://gitlab.example.com/team/mobile/-'
+  const job = (id: number, name: string, stage: string, over: Partial<WorkflowJob>): WorkflowJob => ({
+    id, name, stage, url: `${base}/jobs/${id}`, status: 'completed', conclusion: 'success', steps: [], ...over,
+  })
+  return {
+    run: run(id, {
+      provider: 'gitlab', workflow_id: 0, workflow_name: 'GitLab CI', workflow_path: '.gitlab-ci.yml',
+      title: 'Android release', status: 'in_progress', conclusion: '', url: `${base}/pipelines/${id}`,
+    }),
+    stage_order: ['package', 'checks', 'production'],
+    jobs: [
+      job(10, 'android:package', 'package', { started_at: at(3 * MIN), completed_at: at(2 * MIN) }),
+      job(20, 'lint', 'checks', {}),
+      job(21, 'unit tests', 'checks', { status: 'in_progress', conclusion: '', started_at: at(MIN) }),
+      job(30, 'android:production', 'production', { status: 'manual', conclusion: '' }),
+      job(31, 'deploy docs', 'production', { trigger: true, downstream_url: `${base}/pipelines/42` }),
+    ],
+  }
+}
+
 function run(id: number, over: Partial<WorkflowRun>): WorkflowRun {
   return {
     id, number: id, attempt: 1, workflow_name: 'CI', workflow_id: 1, workflow_path: '.github/workflows/ci.yml', title: 'Fix the importer',

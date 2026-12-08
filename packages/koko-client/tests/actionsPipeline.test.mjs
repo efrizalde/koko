@@ -3,6 +3,7 @@ import test from "node:test";
 import {
   bead,
   buildGraph,
+  buildStageGraph,
   clock,
   columnWidths,
   depths,
@@ -21,6 +22,24 @@ import {
   sameRow,
   usualDuration,
 } from "../src/actionsPipeline.ts";
+
+test("GitLab graphs use pipeline stage order and stack parallel jobs without inferring dependencies", () => {
+  const jobs = [
+    { id: 5, name: "deploy", stage: "release", status: "manual" },
+    { id: 4, name: "unit", stage: "verify", status: "completed", conclusion: "failure", allow_failure: true },
+    { id: 3, name: "lint", stage: "verify", status: "completed", conclusion: "success" },
+    { id: 2, name: "compile", stage: "compile", status: "in_progress" },
+  ];
+  const graph = buildStageGraph(jobs, ["compile", "verify", "release"]);
+  assert.deepEqual(graph.stages, ["compile", "verify", "release"]);
+  assert.deepEqual(graph.nodes.map(n => [n.job.id, n.column, n.row]), [[2, 0, 0], [3, 1, 0], [4, 1, 1], [5, 2, 0]]);
+  assert.deepEqual(graph.edges, []);
+  assert.deepEqual(graph.failureOrigins, []);
+  assert.equal(nodeTime(graph, graph.nodes[3]), "Manual");
+  const layout = placeGraph(graph, { columnWidths: [208, 208, 208], nodeHeight: 32, rowGap: 8, columnGap: 48 });
+  assert.equal(layout.nodes.get(5).y, 0);
+  assert.deepEqual(buildStageGraph(jobs).stages, ["compile", "release", "verify"]);
+});
 
 // What the daemon's parser reads from koko's own workflow files (crates/koko-daemon/src/github_actions.rs tests).
 const CI = [

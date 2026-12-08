@@ -4049,6 +4049,8 @@ method!(IssueCommentCreate, "github.issue.comment", Some(Scope::OrchestrationOpe
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct WorkflowRun {
     pub id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
     /// The run's number within its workflow (`#695`).
     pub number: u64,
     pub attempt: u32,
@@ -4077,6 +4079,9 @@ pub struct WorkflowRun {
     /// RFC 3339; the current attempt's start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<String>,
+    /// Provider-reported execution time, when available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_seconds: Option<u64>,
     /// RFC 3339.
     pub updated_at: String,
     /// Who started this attempt (a rerun names the person who reran it).
@@ -4173,6 +4178,16 @@ pub struct WorkflowJob {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<String>,
     pub steps: Vec<WorkflowStep>,
+    /// The GitLab stage this job belongs to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stage: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_failure: bool,
+    /// A GitLab trigger job, which has no runner trace.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub trigger: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downstream_url: Option<String>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ActionsRunParams {
@@ -4193,12 +4208,15 @@ pub struct ActionsRunParams {
 pub struct ActionsRunResult {
     /// The run as of the attempt read (`attempt`, else the latest).
     pub run: WorkflowRun,
-    /// That attempt's jobs, in GitHub's order (first 100).
+    /// That attempt's jobs.
     pub jobs: Vec<WorkflowJob>,
     /// The jobs the workflow file declares at the run's commit, for the job graph; empty when the file can't be read
     /// (a dynamic workflow, a fork's commit) and the client lays the jobs out in run order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workflow_jobs: Vec<WorkflowJobSpec>,
+    /// GitLab stages in pipeline order, empty when stage ordering is unavailable.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stage_order: Vec<String>,
     /// Every attempt's outcome, oldest first, when the run has more than one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attempts: Vec<RunAttempt>,
