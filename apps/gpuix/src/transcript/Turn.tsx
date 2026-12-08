@@ -27,6 +27,7 @@ import { AgentItemCard } from '../coordinator/AgentItem.tsx'
 import { SubagentDivider } from '../subagents/Page.tsx'
 import { Fragment, memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import { useFindInside, useFindMark, useFindTarget, useOpenForFind } from '../find/mark.ts'
+import { anyVisible, useTranscriptDensity } from './density.ts'
 import { N } from '../nav/glyphs.ts'
 import { calendarDateKey, calendarDateLabel, elapsedSince, plural } from '../shared/lib/format.ts'
 import { clockTime } from './clock.ts'
@@ -182,7 +183,11 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
   }, [roots, tasksByToolCall, group.answer])
   const [expanded, setExpanded] = useRowState(`work:${group.turnId}`, false)
   // Find in thread: a match in the folded work opens "Worked for"; one in the prompt marks the bubble.
-  useOpenForFind(useFindInside(running ? null : settled.disclosureBlocks), expanded, setExpanded)
+  const foldFindInside = useFindInside(running ? null : settled.disclosureBlocks)
+  useOpenForFind(foldFindInside, expanded, setExpanded)
+  // Density (`density.ts`): a fold whose contents all fold away hides its header too; Find reveals it.
+  const density = useTranscriptDensity()
+  const foldVisible = settled.disclosureBlocks.length > 0 && (density === 'all' || !!foldFindInside || anyVisible(settled.disclosureBlocks, density, group.liveThinkingId))
   const promptTarget = useFindTarget(group.user?.seq, 'message')
   const promptMark = useFindMark(promptTarget, promptTarget?.occurrence ?? null)
   const markPrompt = promptMark.ref
@@ -242,10 +247,10 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
         </div>
       )}
 
-      {!running && (settled.agentBlocks.length > 0 || settled.disclosureBlocks.length > 0) && (
+      {!running && (settled.agentBlocks.length > 0 || foldVisible) && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginBottom: 12 }}>
           {settled.agentBlocks.length > 0 && <WorkRows compact blocks={settled.agentBlocks} ctx={ctx} />}
-          {settled.disclosureBlocks.length > 0 && (
+          {foldVisible && (
             <div style={{ display: 'flex', flexDirection: 'column', paddingTop: 4, paddingBottom: 4 }}>
               <div testId={`worked-${group.turnId}`} onClick={() => { if (!expanded) markTreeOpen(); setExpanded(!expanded) }} style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
                 {(expanded || folding) && <TreeLines shape={HEADER_STEM} />}
