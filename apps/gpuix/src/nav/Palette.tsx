@@ -272,6 +272,9 @@ function PaletteDialog() {
         icon: <Icon source={N.archive} size={15} color={muted(t, 1)} />,
         meta: (
           <>
+            <div style={{ display: 'flex', alignItems: 'center', height: 18, paddingLeft: 6, paddingRight: 6, borderRadius: 9, borderWidth: 1, borderColor: t.border, flexShrink: 0 }}>
+              <Label color={muted(t, 0.79)} size={10}>Archived</Label>
+            </div>
             <div style={{ display: 'flex', width: 96, justifyContent: 'flex-end', flexShrink: 0 }}>
               <Label color={muted(t, 0.79)} size={12} truncate>
                 {projectName(thread.project_id)}

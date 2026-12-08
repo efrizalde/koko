@@ -1,0 +1,42 @@
+// Archive search filters compose into one daemon call; hits say why they matched.
+import { expect, test } from 'bun:test'
+import type { ThreadSearchHit } from '../../../../packages/koko-client/src/types.ts'
+import { EMPTY_ARCHIVE_FILTERS, archiveSearchParams, filtersActive, matchReason, updatedAfterFor } from './archiveSearch.ts'
+
+const now = new Date('2026-12-08T12:00:00Z')
+
+test('date ranges bound the search from now', () => {
+  expect(updatedAfterFor('any', now)).toBeNull()
+  expect(updatedAfterFor('week', now)).toBe('2026-12-01T12:00:00.000Z')
+  expect(updatedAfterFor('quarter', now)).toBe('2026-09-09T12:00:00.000Z')
+})
+
+test('filters compose into archived-only search params', () => {
+  const params = archiveSearchParams({ query: '  needle ', allProjects: true, dateRange: 'month', hasChanges: true }, 'p1', now, 'cur')
+  expect(params).toEqual({
+    project_id: 'p1',
+    all_projects: true,
+    query: 'needle',
+    include_archived: true,
+    archived_only: true,
+    updated_after: '2026-11-08T12:00:00.000Z',
+    has_changes: true,
+    cursor: 'cur',
+    limit: 50,
+  })
+  expect(archiveSearchParams(EMPTY_ARCHIVE_FILTERS, 'p1', now).query).toBeNull()
+})
+
+test('a hit says whether its title or a message matched', () => {
+  const hit = (title: string, snippet?: string) => ({ thread: { title }, snippet }) as unknown as ThreadSearchHit
+  expect(matchReason(hit('Fix the Needle bug'), 'needle')).toBe('title')
+  expect(matchReason(hit('Something else', '…a needle in the log…'), 'needle')).toBe('message')
+  expect(matchReason(hit('Something else'), 'needle')).toBeNull()
+  expect(matchReason(hit('Needle'), '')).toBeNull()
+})
+
+test('the empty state knows whether filters narrowed anything', () => {
+  expect(filtersActive(EMPTY_ARCHIVE_FILTERS)).toBe(false)
+  expect(filtersActive({ ...EMPTY_ARCHIVE_FILTERS, hasChanges: true })).toBe(true)
+  expect(filtersActive({ ...EMPTY_ARCHIVE_FILTERS, query: '  ' })).toBe(false)
+})

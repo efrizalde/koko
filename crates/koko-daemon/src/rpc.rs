@@ -573,6 +573,12 @@ async fn dispatch_part_5(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                 require_project(&ctx.principal, pid)?;
             }
             let preferred_project_id = p.all_projects.then_some(p.project_id).flatten();
+            let filters = koko_store::ThreadSearchFilters {
+                archived_only: p.archived_only,
+                updated_after: p.updated_after,
+                updated_before: p.updated_before,
+                has_changes: p.has_changes,
+            };
             let mut page = state
                 .store
                 .search_thread_history(
@@ -580,6 +586,7 @@ async fn dispatch_part_5(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     preferred_project_id,
                     p.query.as_deref(),
                     p.include_archived,
+                    &filters,
                     p.cursor.as_deref(),
                     p.limit,
                 )

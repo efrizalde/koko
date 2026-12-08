@@ -2204,6 +2204,14 @@ export interface ThreadsSearchParams {
   all_projects?: boolean;
   query?: string | null;
   include_archived?: boolean;
+  /** Only archived threads (the archive search). Implies archived threads are in scope. */
+  archived_only?: boolean;
+  /** Only threads updated at or after this time. */
+  updated_after?: DateTime | null;
+  /** Only threads updated before this time. */
+  updated_before?: DateTime | null;
+  /** Only threads that changed files: some turn's checkpoint ends on a different commit than it started. */
+  has_changes?: boolean;
   cursor?: string | null;
   limit?: number;
 }

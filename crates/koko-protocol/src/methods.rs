@@ -1649,6 +1649,18 @@ pub struct ThreadsSearchParams {
     pub query: Option<String>,
     #[serde(default)]
     pub include_archived: bool,
+    /// Only archived threads (the archive search). Implies archived threads are in scope.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived_only: bool,
+    /// Only threads updated at or after this time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_after: Option<DateTime<Utc>>,
+    /// Only threads updated before this time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_before: Option<DateTime<Utc>>,
+    /// Only threads that changed files: some turn's checkpoint ends on a different commit than it started.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_changes: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
     #[serde(default = "default_thread_search_limit")]
