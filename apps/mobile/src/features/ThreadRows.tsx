@@ -1,0 +1,379 @@
+// One thread row for the phone Threads screen and the iPad sidebar: the kit's
+// ListRow with the thread's anatomy (status or agent mark, title, project ·
+// agent · state, time) and its attention (a waiting request badge, an unread
+// dot), plus nested delegated/subagent children and their disclosure.
+import { threadAttention } from "../../../../packages/koko-client/src/threadAttention";
+import { childState, delegationRoleLabel } from "../../../../packages/koko-client/src/delegations";
+import { router } from "expo-router";
+import { memo } from "react";
+import { View } from "react-native";
+import { attentionSignals, dismissAttention, markRead, markUnread, useListState } from "../state/listState";
+import { count } from "../state/format";
+import { providerDisplayName, type Thread, type ThreadActivitySummary } from "../state/protocol";
+import type { ThreadMachine } from "../state/machineLists";
+import { errorText, isThreadCached, mutate, refresh, threadHasActivity, useApp } from "../state/runtime";
+import { markThreadTap } from "../state/devTiming";
+import type { StatusPhase } from "../state/status";
+import { relativeTime, type ThreadRow } from "../state/threadList";
+import { ContextMenu } from "../ui/ActionMenu";
+import { DisclosureRow, ListRow, rowInset, type SwipeAction } from "../ui/List";
+import type { MenuItem } from "../ui/menuModel";
+import { Icon, T, Tap } from "../ui/primitives";
+import { ProviderMark } from "../ui/ProviderMark";
+import { StatusGlyph } from "../ui/TaskGlyphs";
+import { radius, space, useTheme } from "../ui/theme";
+import { useSettings } from "../state/settings";
+import { originLabel } from "../../../../packages/koko-client/src/forkMachine";
+import { archiveThread, threadMenuItems } from "./threadActions";
+import { threadMachineWord } from "../state/threadMachineModel";
+
+const untitled = (thread: Thread) => thread.title.trim() || "Untitled thread";
+
+/** "Needs input" / "Pending approval": the one coloured word in a row. */
+function AttentionBadge({ text }: { text: string }) {
+  const { colors } = useTheme();
+  return (
+    <View
+      style={{
+        paddingHorizontal: space.sm,
+        paddingVertical: space["2xs"],
+        borderRadius: radius.full,
+        backgroundColor: colors.warningSoft,
+      }}
+    >
+      <T variant="caption" tone="warning" numberOfLines={1} style={{ fontWeight: "600" }}>
+        {text}
+      </T>
+    </View>
+  );
+}
+
+/**
+ * The iPad sidebar's thread row, at the density of the original tablet sidebar (129bd40): the title in `label` with its
+ * time in `caption`, and below it a 12 pt mark (agent, or the live status) with the subtitle in `caption`. No leading
+ * column, no per-row fill: only the selected row draws its rounded pill. Long-press opens the same menu as the list.
+ */
+function CompactThreadRow({
+  title,
+  subtitle,
+  mark,
+  unread,
+  meta,
+  badge,
+  selected,
+  dimmed,
+  label,
+  menu,
+  onPress,
+}: {
+  title: string;
+  subtitle: string;
+  mark: React.ReactNode;
+  unread: boolean;
+  meta?: string;
+  badge: string | null;
+  selected: boolean;
+  dimmed?: boolean;
+  label: string;
+  menu: readonly MenuItem[];
+  onPress: () => void;
+}) {
+  const { colors } = useTheme();
+  const fill = selected ? colors.raised : "transparent";
+  const body = (onLongPress?: Parameters<Parameters<typeof ContextMenu>[0]["children"]>[0]["onLongPress"]) => (
+    <Tap
+      label={label}
+      selected={selected}
+      feedback="highlight"
+      onPress={onPress}
+      onLongPress={onLongPress}
+      style={{ paddingStart: 12, paddingEnd: 10, paddingVertical: 8, minHeight: 0, borderRadius: 11, gap: 3, backgroundColor: fill, ...(dimmed ? { opacity: 0.55 } : null) }}
+    >
+      <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+        <T variant="label" numberOfLines={1} style={{ flex: 1 }}>
+          {title}
+        </T>
+        {unread ? <View accessible={false} style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: colors.accent }} /> : null}
+        {badge ? (
+          <AttentionBadge text={badge} />
+        ) : meta ? (
+          <T variant="caption" tone="muted" style={{ fontVariant: ["tabular-nums"] }}>
+            {meta}
+          </T>
+        ) : null}
+      </View>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
+        <View style={{ width: 12, alignItems: "center" }}>{mark}</View>
+        <T variant="caption" tone="secondary" numberOfLines={1} style={{ flex: 1 }}>
+          {subtitle}
+        </T>
+      </View>
+    </Tap>
+  );
+  if (!menu.length) return body();
+  return (
+    <ContextMenu items={menu} title={title} surface={fill} radius={11}>
+      {({ onLongPress }) => body(onLongPress)}
+    </ContextMenu>
+  );
+}
+
+/** The sidebar's "3 helpers ›": a quiet caption that folds a thread's children. */
+function CompactDisclosure({ title, open, onToggle }: { title: string; open: boolean; onToggle: () => void }) {
+  const { colors } = useTheme();
+  return (
+    <Tap
+      label={`${title}, ${open ? "expanded" : "collapsed"}`}
+      expanded={open}
+      feedback="highlight"
+      onPress={onToggle}
+      style={{ flexDirection: "row", alignItems: "center", gap: 5, paddingStart: 12, paddingEnd: 10, minHeight: 32, borderRadius: 9 }}
+    >
+      <T variant="caption" tone="secondary">
+        {title}
+      </T>
+      <Icon name={open ? "chevron.down" : "chevron.right"} size={9} color={colors.muted} />
+    </Tap>
+  );
+}
+
+/** A project's "Older" fold under its main threads: one tap opens or folds it. */
+export function OlderDisclosure({ variant, open, onToggle }: { variant: ThreadRowContext["variant"]; open: boolean; onToggle: () => void }) {
+  if (variant === "sidebar") return <CompactDisclosure title="Older" open={open} onToggle={onToggle} />;
+  return (
+    <View style={{ minHeight: 44, justifyContent: "center" }}>
+      <DisclosureRow title="Older" open={open} onToggle={onToggle} />
+    </View>
+  );
+}
+
+/** The agent's mark, with an accent dot when a finished turn hasn't been seen. */
+function AgentMark({ thread, unread }: { thread: Thread; unread: boolean }) {
+  const { colors } = useTheme();
+  return (
+    <View>
+      <ProviderMark kind={thread.provider.kind} size={20} />
+      {unread ? (
+        <View
+          accessible={false}
+          style={{
+            position: "absolute",
+            top: -3,
+            end: -4,
+            width: 10,
+            height: 10,
+            borderRadius: 5,
+            borderWidth: 1.5,
+            borderColor: colors.background,
+            backgroundColor: colors.accent,
+          }}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+export type ThreadRowContext = {
+  /** Phone list: project shown in the subtitle, swipe actions. Sidebar: grouped by project already. */
+  variant: "list" | "sidebar";
+  activeId?: string;
+  projectName: (projectId: string) => string;
+  /** Where a thread lives, with more than one machine; its glyph and greyed state follow. */
+  machine?: (threadId: string) => ThreadMachine | undefined;
+  /** Live work of every machine's threads. Without it the computer's own activity is used. */
+  activity?: readonly ThreadActivitySummary[];
+  onToggleChildren: (threadId: string, open: boolean) => void;
+  onError?: (message: string) => void;
+};
+
+function open(thread: Thread, variant: ThreadRowContext["variant"]) {
+  markThreadTap(thread.id, isThreadCached(thread.id));
+  const target = { pathname: "/thread/[id]" as const, params: { id: thread.id } };
+  if (variant === "sidebar") router.navigate(target);
+  else router.push(target);
+}
+
+/** A row of `threadRows()`: a top-level thread or a nested child, then its disclosure. */
+export const ThreadListRow = memo(ThreadListRowView, sameRow);
+
+/**
+ * `threadRows()` makes fresh row objects on every recompute, so a plain memo never
+ * hit and a fold or "Show more" re-rendered every visible row. Compare what the
+ * row shows instead.
+ */
+function sameRow(a: { row: ThreadRow; ctx: ThreadRowContext }, b: { row: ThreadRow; ctx: ThreadRowContext }) {
+  return (
+    a.ctx === b.ctx &&
+    a.row.thread === b.row.thread &&
+    a.row.depth === b.row.depth &&
+    a.row.childCount === b.row.childCount &&
+    a.row.open === b.row.open &&
+    a.row.child === b.row.child
+  );
+}
+
+function ThreadListRowView({
+  row,
+  ctx,
+}: {
+  row: ThreadRow;
+  ctx: ThreadRowContext;
+}) {
+  const app = useApp();
+  const list = useListState();
+  // A computer that groups inactive threads (0.25) reports `older_after`.
+  const older = useSettings().settings?.older_after !== undefined;
+  const { thread, depth, childCount, open: childrenOpen, child } = row;
+  const indent = Math.min(depth, 2) * space.lg;
+  const home = ctx.machine?.(thread.id);
+  const agent = providerDisplayName(thread.provider.kind) ?? thread.provider.kind;
+  const fail = (e: unknown) => ctx.onError?.(errorText(e, "change the thread"));
+
+  let leading;
+  // The sidebar's 12 pt mark: the same status or agent, smaller.
+  let mark: React.ReactNode;
+  let unread = false;
+  let subtitle: string;
+  let badge: string | null = null;
+  let label: string;
+  const menu: MenuItem[] = [];
+  let swipe: { leading?: SwipeAction[]; trailing?: SwipeAction[] } | undefined;
+
+  if (child) {
+    const pending = list.pending[thread.id]?.own ?? null;
+    const state = childState(thread, pending);
+    leading = (
+      <StatusGlyph phase={state.phase as StatusPhase} animated={state.phase === "working" || state.phase === "waiting"} />
+    );
+    mark = <StatusGlyph phase={state.phase as StatusPhase} size={12} animated={state.phase === "working" || state.phase === "waiting"} />;
+    const kind = thread.delegation ? delegationRoleLabel(thread.delegation.role) : "Subagent";
+    subtitle = `${kind} · ${state.word}`;
+    label = `${untitled(thread)}, ${subtitle}`;
+  } else {
+    const attention = threadAttention(thread, attentionSignals(list));
+    badge = attention.badge;
+    const running = threadHasActivity(thread, ctx.activity ?? app.activity);
+    const waiting = attention.kind === "blocked" || thread.status === "awaiting-approval";
+    const failed = attention.kind === "failed";
+    const word = waiting ? null : running ? "Working" : failed ? "Failed" : null;
+    leading = waiting ? (
+      <StatusGlyph phase="waiting" animated />
+    ) : running ? (
+      <StatusGlyph phase="working" animated />
+    ) : failed ? (
+      <StatusGlyph phase="failed" />
+    ) : (
+      <AgentMark thread={thread} unread={attention.unread} />
+    );
+    mark = waiting ? (
+      <StatusGlyph phase="waiting" size={12} animated />
+    ) : running ? (
+      <StatusGlyph phase="working" size={12} animated />
+    ) : failed ? (
+      <StatusGlyph phase="failed" size={12} />
+    ) : (
+      <ProviderMark kind={thread.provider.kind} size={12} />
+    );
+    unread = attention.unread;
+    const parts = ctx.variant === "list" ? [ctx.projectName(thread.project_id), agent] : [agent];
+    // A thread another machine started by a fork or a delegation says where it came from.
+    const from = originLabel(thread);
+    if (from) parts.push(from);
+    if (home?.offline) parts.push("Offline");
+    if (word) parts.push(word);
+    // Where the thread lives, in the same quiet line after the agent ("Claude Code · SatyaMas"), only for a machine
+    // other than the one the phone is paired with. VoiceOver hears it as "On SatyaMas".
+    const where = threadMachineWord(home);
+    const shown = where ? [...parts.slice(0, ctx.variant === "list" ? 2 : 1), where, ...parts.slice(ctx.variant === "list" ? 2 : 1)] : parts;
+    subtitle = shown.join(" · ");
+    label = [untitled(thread), parts.join(" · "), where ? `On ${home!.name}` : "", badge, attention.unread ? "Unread" : "", thread.pinned ? "Pinned" : ""]
+      .filter(Boolean)
+      .join(", ");
+
+    menu.push(...threadMenuItems(thread, { refresh: () => refresh(home?.machineId), onError: ctx.onError, older }));
+    if (thread.status !== "archived")
+      menu.splice(1, 0, attention.unread
+        ? { title: "Mark as read", icon: "checkmark.circle", onPress: () => markRead(thread.id) }
+        : { title: "Mark as unread", icon: "circle", onPress: () => markUnread(thread.id) });
+    if (attention.kind === "blocked" || attention.kind === "failed")
+      menu.splice(2, 0, { title: "Dismiss", icon: "xmark.circle", onPress: () => dismissAttention([thread]) });
+
+    if (ctx.variant === "list" && thread.status !== "archived")
+      swipe = {
+        leading: [
+          {
+            title: thread.pinned ? "Unpin" : "Pin",
+            icon: "pin",
+            tone: "accent",
+            full: true,
+            onPress: () => {
+              void mutate("threads.update", { thread_id: thread.id, pinned: !thread.pinned }).catch(fail);
+            },
+          },
+        ],
+        trailing: [
+          {
+            title: "Archive",
+            icon: "archivebox",
+            tone: "neutral",
+            full: true,
+            onPress: () => {
+              void archiveThread(thread.id).catch(fail);
+            },
+          },
+        ],
+      };
+  }
+
+  if (ctx.variant === "sidebar")
+    return (
+      <View style={{ paddingStart: indent }}>
+        <CompactThreadRow
+          title={untitled(thread)}
+          subtitle={subtitle}
+          mark={mark}
+          unread={unread}
+          meta={child ? undefined : relativeTime(thread.updated_at)}
+          badge={badge}
+          selected={ctx.activeId === thread.id}
+          dimmed={home?.offline}
+          label={label}
+          menu={menu}
+          onPress={() => open(thread, ctx.variant)}
+        />
+        {childCount > 0 ? (
+          <CompactDisclosure title={count(childCount, "helper")} open={childrenOpen} onToggle={() => ctx.onToggleChildren(thread.id, !childrenOpen)} />
+        ) : null}
+      </View>
+    );
+
+  return (
+    <View style={{ paddingStart: indent }}>
+      <ListRow
+        title={untitled(thread)}
+        subtitle={subtitle}
+        subtitleLines={1}
+        leading={leading}
+        meta={child ? undefined : relativeTime(thread.updated_at)}
+        trailing={badge ? <AttentionBadge text={badge} /> : undefined}
+        dimmed={home?.offline}
+        selected={ctx.activeId === thread.id}
+        label={label}
+        onPress={() => open(thread, ctx.variant)}
+        menu={menu.length ? menu : undefined}
+        menuTitle={untitled(thread)}
+        swipe={swipe}
+      />
+      {childCount > 0 ? (
+        <View style={{ minHeight: 36, justifyContent: "center" }}>
+          <DisclosureRow
+            title={count(childCount, "helper")}
+            open={childrenOpen}
+            indent={rowInset(true) - space.lg}
+            onToggle={() => ctx.onToggleChildren(thread.id, !childrenOpen)}
+          />
+        </View>
+      ) : null}
+    </View>
+  );
+}

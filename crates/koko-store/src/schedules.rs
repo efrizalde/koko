@@ -1,0 +1,387 @@
+//! Schedules (#297) and their runs. The scheduler in the daemon owns the timing; this module keeps the rows
+//! and makes claiming a due time atomic.
+
+use anyhow::Result;
+use chrono::{DateTime, SecondsFormat, Utc};
+use koko_protocol::{Schedule, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunOutcome, ThreadId};
+use rusqlite::{Connection, OptionalExtension, params};
+use uuid::Uuid;
+
+use crate::{Store, other, parse_time, parse_uuid};
+
+/// A fixed-width UTC time, so stored times also sort as text.
+fn ts(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+fn outcome_str(outcome: ScheduleRunOutcome) -> &'static str {
+    match outcome {
+        ScheduleRunOutcome::Starting => "starting",
+        ScheduleRunOutcome::Started => "started",
+        ScheduleRunOutcome::Skipped => "skipped",
+        ScheduleRunOutcome::Failed => "failed",
+    }
+}
+
+/// What claiming a run needs besides the run itself.
+#[derive(Debug, Clone)]
+pub struct ScheduleClaim {
+    /// The due time the caller read. The claim fails when `next_run_at` moved on since (another claim, an
+    /// edit, a pause). `None` for Run now, which leaves the timing alone.
+    pub expected_due: Option<DateTime<Utc>>,
+    /// The next due time after this claim.
+    pub next_run_at: Option<DateTime<Utc>>,
+    /// The message id the run sends, fixed now so that finishing it after a restart sends nothing twice.
+    pub message_id: Uuid,
+}
+
+const COLUMNS: &str = "id, config, enabled, next_run_at, thread_id, thread_machine_id, created_at, updated_at";
+
+fn read_schedule(c: &Connection, r: &rusqlite::Row<'_>) -> rusqlite::Result<Schedule> {
+    let id: ScheduleId = parse_uuid(r.get(0)?)?;
+    let draft: ScheduleDraft = serde_json::from_str(&r.get::<_, String>(1)?).map_err(other)?;
+    let last_run = c
+        .query_row(
+            "SELECT run FROM schedule_runs WHERE schedule_id = ?1 ORDER BY started_at DESC, id DESC LIMIT 1",
+            [id.to_string()],
+            |r| r.get::<_, String>(0),
+        )
+        .optional()?
+        .map(|json| serde_json::from_str::<ScheduleRun>(&json).map_err(other))
+        .transpose()?;
+    Ok(Schedule {
+        id,
+        name: draft.name,
+        prompt: draft.prompt,
+        project_id: draft.project_id,
+        provider: draft.provider,
+        model: draft.model,
+        effort: draft.effort,
+        permission_mode: draft.permission_mode,
+        machine: draft.machine,
+        timing: draft.timing,
+        time_zone: draft.time_zone,
+        thread_policy: draft.thread_policy,
+        missed: draft.missed,
+        enabled: r.get::<_, i64>(2)? != 0,
+        next_run_at: r.get::<_, Option<String>>(3)?.map(parse_time).transpose()?,
+        thread_id: r.get::<_, Option<String>>(4)?.map(parse_uuid).transpose()?,
+        thread_machine_id: r.get(5)?,
+        last_run,
+        created_at: parse_time(r.get(6)?)?,
+        updated_at: parse_time(r.get(7)?)?,
+        home_machine_id: String::new(),
+    })
+}
+
+fn config_json(schedule: &Schedule) -> Result<String> {
+    let mut draft = schedule.draft();
+    // `enabled` lives in its column.
+    draft.enabled = true;
+    Ok(serde_json::to_string(&draft)?)
+}
+
+impl Store {
+    pub fn schedule_insert(&self, schedule: &Schedule) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "INSERT INTO schedules(id, project_id, config, enabled, next_run_at, thread_id, thread_machine_id, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    schedule.id.to_string(),
+                    schedule.project_id.to_string(),
+                    config_json(schedule)?,
+                    schedule.enabled as i64,
+                    schedule.next_run_at.map(ts),
+                    schedule.thread_id.map(|id| id.to_string()),
+                    schedule.thread_machine_id,
+                    ts(schedule.created_at),
+                    ts(schedule.updated_at),
+                ],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Write what a person changed: the settings, `enabled`, `next_run_at` and the kept thread.
+    pub fn schedule_save(&self, schedule: &Schedule) -> Result<bool> {
+        self.with(|c| {
+            let changed = c.execute(
+                "UPDATE schedules SET project_id = ?2, config = ?3, enabled = ?4, next_run_at = ?5, thread_id = ?6,
+                        thread_machine_id = ?7, updated_at = ?8
+                 WHERE id = ?1",
+                params![
+                    schedule.id.to_string(),
+                    schedule.project_id.to_string(),
+                    config_json(schedule)?,
+                    schedule.enabled as i64,
+                    schedule.next_run_at.map(ts),
+                    schedule.thread_id.map(|id| id.to_string()),
+                    schedule.thread_machine_id,
+                    ts(schedule.updated_at),
+                ],
+            )?;
+            Ok(changed == 1)
+        })
+    }
+
+    pub fn schedule_get(&self, id: ScheduleId) -> Result<Option<Schedule>> {
+        self.with(|c| {
+            Ok(c.query_row(&format!("SELECT {COLUMNS} FROM schedules WHERE id = ?1"), [id.to_string()], |r| read_schedule(c, r))
+                .optional()?)
+        })
+    }
+
+    /// Every schedule, oldest first, or one project's.
+    pub fn schedules_list(&self, project_id: Option<Uuid>) -> Result<Vec<Schedule>> {
+        self.with(|c| {
+            let mut statement =
+                c.prepare(&format!("SELECT {COLUMNS} FROM schedules WHERE ?1 IS NULL OR project_id = ?1 ORDER BY created_at, id"))?;
+            let rows = statement.query_map([project_id.map(|id| id.to_string())], |r| read_schedule(c, r))?;
+            Ok(rows.collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    /// Store a schedule another machine handed over, with its runs, in one transaction. A copy stored under the same
+    /// id before (a repeated hand-over) is replaced, runs included.
+    pub fn schedule_adopt(&self, schedule: &Schedule, runs: &[ScheduleRun]) -> Result<()> {
+        self.with(|c| {
+            let tx = c.unchecked_transaction()?;
+            tx.execute("DELETE FROM schedules WHERE id = ?1", [schedule.id.to_string()])?;
+            tx.execute(
+                "INSERT INTO schedules(id, project_id, config, enabled, next_run_at, thread_id, thread_machine_id, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    schedule.id.to_string(),
+                    schedule.project_id.to_string(),
+                    config_json(schedule)?,
+                    schedule.enabled as i64,
+                    schedule.next_run_at.map(ts),
+                    schedule.thread_id.map(|id| id.to_string()),
+                    schedule.thread_machine_id,
+                    ts(schedule.created_at),
+                    ts(schedule.updated_at),
+                ],
+            )?;
+            for run in runs.iter().filter(|run| run.schedule_id == schedule.id) {
+                // The message id only finishes a run a restart cut off, and a handed-over run has started already.
+                tx.execute(
+                    "INSERT OR IGNORE INTO schedule_runs(id, schedule_id, due_at, message_id, outcome, started_at, run)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![
+                        run.id.to_string(),
+                        run.schedule_id.to_string(),
+                        run.due_at.map(ts),
+                        Uuid::now_v7().to_string(),
+                        outcome_str(run.outcome),
+                        ts(run.started_at),
+                        serde_json::to_string(run)?,
+                    ],
+                )?;
+            }
+            tx.commit()?;
+            Ok(())
+        })
+    }
+
+    pub fn schedule_delete(&self, id: ScheduleId) -> Result<bool> {
+        self.with(|c| Ok(c.execute("DELETE FROM schedules WHERE id = ?1", [id.to_string()])? == 1))
+    }
+
+    /// Record a run and move the schedule to its next due time, in one transaction. Returns `false`, and
+    /// writes nothing, when the schedule is gone, paused, has moved past `expected_due`, or already has a run
+    /// for that due time.
+    pub fn schedule_claim(&self, run: &ScheduleRun, claim: &ScheduleClaim) -> Result<bool> {
+        self.with(|c| {
+            let tx = c.unchecked_transaction()?;
+            let moved = match claim.expected_due {
+                Some(due) => tx.execute(
+                    "UPDATE schedules SET next_run_at = ?3 WHERE id = ?1 AND enabled = 1 AND next_run_at = ?2",
+                    params![run.schedule_id.to_string(), ts(due), claim.next_run_at.map(ts)],
+                )?,
+                None => tx.execute("UPDATE schedules SET id = id WHERE id = ?1", [run.schedule_id.to_string()])?,
+            };
+            if moved != 1 {
+                return Ok(false);
+            }
+            let inserted = tx.execute(
+                "INSERT OR IGNORE INTO schedule_runs(id, schedule_id, due_at, message_id, outcome, started_at, run)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    run.id.to_string(),
+                    run.schedule_id.to_string(),
+                    run.due_at.map(ts),
+                    claim.message_id.to_string(),
+                    outcome_str(run.outcome),
+                    ts(run.started_at),
+                    serde_json::to_string(run)?,
+                ],
+            )?;
+            if inserted != 1 {
+                return Ok(false);
+            }
+            tx.commit()?;
+            Ok(true)
+        })
+    }
+
+    /// Write a run's outcome, machine and thread.
+    pub fn schedule_run_update(&self, run: &ScheduleRun) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE schedule_runs SET outcome = ?2, run = ?3 WHERE id = ?1",
+                params![run.id.to_string(), outcome_str(run.outcome), serde_json::to_string(run)?],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Keep `thread_id` (on `machine_id`, empty for this one) as the thread later runs continue. Writes only while
+    /// the row is the one the run read (`read_at` is its `updated_at`): an edit made during the run (another
+    /// project, machine or thread mode) is not undone. Returns whether it was written.
+    pub fn schedule_keep_thread(
+        &self,
+        id: ScheduleId,
+        thread_id: Option<ThreadId>,
+        machine_id: &str,
+        read_at: DateTime<Utc>,
+    ) -> Result<bool> {
+        self.with(|c| {
+            Ok(c.execute(
+                "UPDATE schedules SET thread_id = ?2, thread_machine_id = ?3 WHERE id = ?1 AND updated_at = ?4",
+                params![id.to_string(), thread_id.map(|id| id.to_string()), machine_id, ts(read_at)],
+            )? == 1)
+        })
+    }
+
+    pub fn schedule_run_get(&self, id: ScheduleRunId) -> Result<Option<ScheduleRun>> {
+        self.with(|c| {
+            c.query_row("SELECT run FROM schedule_runs WHERE id = ?1", [id.to_string()], |r| r.get::<_, String>(0))
+                .optional()?
+                .map(|json| Ok(serde_json::from_str(&json)?))
+                .transpose()
+        })
+    }
+
+    /// A schedule's runs, newest first.
+    pub fn schedule_runs(&self, id: ScheduleId, limit: u32) -> Result<Vec<ScheduleRun>> {
+        self.with(|c| {
+            let mut statement =
+                c.prepare("SELECT run FROM schedule_runs WHERE schedule_id = ?1 ORDER BY started_at DESC, id DESC LIMIT ?2")?;
+            let rows = statement.query_map(params![id.to_string(), limit], |r| r.get::<_, String>(0))?;
+            rows.map(|json| Ok(serde_json::from_str(&json?)?)).collect()
+        })
+    }
+
+    /// Runs a daemon claimed but did not finish starting, with their message ids.
+    pub fn schedule_runs_starting(&self) -> Result<Vec<(ScheduleRun, Uuid)>> {
+        self.with(|c| {
+            let mut statement = c.prepare("SELECT run, message_id FROM schedule_runs WHERE outcome = 'starting' ORDER BY started_at")?;
+            let rows = statement.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+            rows.map(|row| {
+                let (json, message_id) = row?;
+                Ok((serde_json::from_str(&json)?, message_id.parse()?))
+            })
+            .collect()
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::schema;
+    use koko_protocol::*;
+
+    fn at(text: &str) -> DateTime<Utc> {
+        DateTime::parse_from_rfc3339(text).unwrap().with_timezone(&Utc)
+    }
+
+    #[test]
+    fn the_schedules_migration_applies_to_an_existing_database() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        schema::migrate_to(&conn, schema::migration_count() - 1).unwrap();
+        conn.execute("INSERT INTO projects(id, name, path, is_git, created_at, updated_at) VALUES ('p', 'n', '/x', 1, 'a', 'a')", [])
+            .unwrap();
+        schema::migrate(&conn).unwrap();
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), schema::migration_count() as i64);
+        conn.execute(
+            "INSERT INTO schedules(id, project_id, config, enabled, created_at, updated_at) VALUES ('s', 'p', '{}', 1, 'a', 'a')",
+            [],
+        )
+        .unwrap();
+        // Deleting the project takes its schedules with it.
+        conn.execute("DELETE FROM projects WHERE id = 'p'", []).unwrap();
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM schedules", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        schema::migrate(&conn).unwrap();
+    }
+
+    #[test]
+    fn a_due_time_is_claimed_once() {
+        let store = Store::open_in_memory().unwrap();
+        let project_id = Uuid::now_v7();
+        store
+            .with(|c| {
+                c.execute(
+                    "INSERT INTO projects(id, name, path, is_git, created_at, updated_at) VALUES (?1, 'p', '/scratch-schedules', 0, 'a', 'a')",
+                    [project_id.to_string()],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let due = at("2026-11-29T10:00:00Z");
+        let schedule = Schedule {
+            id: Uuid::now_v7(),
+            name: "Nightly".into(),
+            prompt: "Check CI".into(),
+            project_id,
+            provider: ProviderInstance::default_for(ProviderKind::Codex),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            machine: ScheduleMachine::Home,
+            timing: ScheduleTiming::Daily { time: "10:00".into() },
+            time_zone: "UTC".into(),
+            thread_policy: ScheduleThreadPolicy::NewEach,
+            missed: ScheduleMissed::RunOnce,
+            enabled: true,
+            next_run_at: Some(due),
+            thread_id: None,
+            thread_machine_id: String::new(),
+            last_run: None,
+            created_at: due,
+            updated_at: due,
+            home_machine_id: String::new(),
+        };
+        store.schedule_insert(&schedule).unwrap();
+        let run = |id| ScheduleRun {
+            id,
+            schedule_id: schedule.id,
+            due_at: Some(due),
+            occurrences: 1,
+            trigger: ScheduleRunTrigger::Scheduled,
+            started_at: due,
+            machine_id: String::new(),
+            machine_name: String::new(),
+            thread_id: None,
+            outcome: ScheduleRunOutcome::Starting,
+            reason: None,
+            ended_at: None,
+        };
+        let claim = ScheduleClaim { expected_due: Some(due), next_run_at: Some(at("2026-11-30T10:00:00Z")), message_id: Uuid::now_v7() };
+        assert!(store.schedule_claim(&run(Uuid::now_v7()), &claim).unwrap());
+        // The same due time again (a second loop pass, a restart that read the old row) claims nothing.
+        assert!(!store.schedule_claim(&run(Uuid::now_v7()), &claim).unwrap());
+        let stored = store.schedule_get(schedule.id).unwrap().unwrap();
+        assert_eq!(stored.next_run_at, Some(at("2026-11-30T10:00:00Z")));
+        assert_eq!(stored.last_run.unwrap().outcome, ScheduleRunOutcome::Starting);
+        assert_eq!(store.schedule_runs_starting().unwrap().len(), 1);
+        assert_eq!(stored.name, "Nightly");
+        // A run binds its thread only to the row it read: an edit saved since then wins.
+        let thread = Uuid::now_v7();
+        assert!(!store.schedule_keep_thread(schedule.id, Some(thread), "", due - chrono::Duration::seconds(1)).unwrap());
+        assert!(store.schedule_keep_thread(schedule.id, Some(thread), "", due).unwrap());
+        assert_eq!(store.schedule_get(schedule.id).unwrap().unwrap().thread_id, Some(thread));
+    }
+}

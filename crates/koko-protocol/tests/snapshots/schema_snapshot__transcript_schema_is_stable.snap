@@ -1,0 +1,2710 @@
+---
+source: crates/koko-protocol/tests/schema_snapshot.rs
+expression: schema_for!(TranscriptEntry)
+---
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "TranscriptEntry",
+  "description": "Rendered transcript entries, projected from events by the daemon.",
+  "oneOf": [
+    {
+      "description": "A page a command asked to open (`BrowserOpenRequested`), with how it ended.",
+      "type": "object",
+      "properties": {
+        "turn_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "request": {
+          "$ref": "#/$defs/BrowserOpenRequest"
+        },
+        "resolution": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/BrowserOpenResolution"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "role": {
+          "type": "string",
+          "const": "browser_open"
+        }
+      },
+      "required": [
+        "role",
+        "turn_id",
+        "seq",
+        "at",
+        "request"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "turn_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "visual": {
+          "$ref": "#/$defs/HtmlVisual"
+        },
+        "answer": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VisualAnswerRecord"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "role": {
+          "type": "string",
+          "const": "visual"
+        }
+      },
+      "required": [
+        "role",
+        "turn_id",
+        "seq",
+        "at",
+        "visual"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "turn_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "origin": {
+          "$ref": "#/$defs/EventOrigin"
+        },
+        "source": {
+          "type": "string"
+        },
+        "media": {
+          "description": "Set when the image is stored outside the event log; `source` is then empty.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MediaRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "role": {
+          "type": "string",
+          "const": "image"
+        }
+      },
+      "required": [
+        "role",
+        "id",
+        "turn_id",
+        "seq",
+        "at",
+        "origin",
+        "source"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "turn_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "int64",
+          "default": 0
+        },
+        "message": {
+          "$ref": "#/$defs/UserMessage"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "role": {
+          "type": "string",
+          "const": "user"
+        }
+      },
+      "required": [
+        "role",
+        "id",
+        "turn_id",
+        "message",
+        "at"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "turn_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "int64",
+          "default": 0
+        },
+        "origin": {
+          "$ref": "#/$defs/EventOrigin",
+          "default": {
+            "kind": "root"
+          }
+        },
+        "segment": {
+          "description": "Segment index within one `message_id`. A provider can keep a single\nmessage id across a tool call (Claude streams preamble → tool →\nanswer under one id); the projection splits the text at each\nrow-making event so post-tool prose is its own entry, ordered after\nthe tool. `0` is the first/only segment. `(id, segment)` is the\nstable identity a client keys on.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "text": {
+          "type": "string"
+        },
+        "thinking": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "thinking_complete": {
+          "description": "The provider closed this segment's reasoning before the message\ncompleted. Only meaningful while `complete` is false.",
+          "type": "boolean"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "role": {
+          "type": "string",
+          "const": "assistant"
+        }
+      },
+      "required": [
+        "role",
+        "id",
+        "turn_id",
+        "text",
+        "at",
+        "complete"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "turn_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "int64",
+          "default": 0
+        },
+        "origin": {
+          "$ref": "#/$defs/EventOrigin",
+          "default": {
+            "kind": "root"
+          }
+        },
+        "call": {
+          "$ref": "#/$defs/ToolCall"
+        },
+        "output": true,
+        "output_omitted": {
+          "description": "Settled result exists in the event log but was not inlined here.",
+          "type": "boolean"
+        },
+        "stream_omitted": {
+          "description": "Settled output-delta stream exists in the event log but was not\ninlined here. Fetch it through `threads.tool_output`.",
+          "type": "boolean"
+        },
+        "is_error": {
+          "type": "boolean"
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "mcp_app": {
+          "description": "The MCP App this call opened (`McpAppAttached`). Older clients show the plain result.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpApp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "role": {
+          "type": "string",
+          "const": "tool_call"
+        }
+      },
+      "required": [
+        "role",
+        "turn_id",
+        "call",
+        "is_error",
+        "complete",
+        "at"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "turn_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "int64",
+          "default": 0
+        },
+        "approval": {
+          "$ref": "#/$defs/ApprovalRequest"
+        },
+        "decision": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ApprovalDecision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "auto": {
+          "description": "Allowed by Full access without asking the user.",
+          "type": "boolean"
+        },
+        "answered_by": {
+          "description": "The delegating agent that answered for the user.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestAnswerer"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "role": {
+          "type": "string",
+          "const": "approval"
+        }
+      },
+      "required": [
+        "role",
+        "turn_id",
+        "approval"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "turn_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "int64",
+          "default": 0
+        },
+        "stop_reason": {
+          "$ref": "#/$defs/StopReason"
+        },
+        "usage": {
+          "$ref": "#/$defs/Usage"
+        },
+        "cost_usd": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "duration_ms": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "terminal_message_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "problem": {
+          "description": "The classified cause of `error`, when Koko could tell (from `TurnFailed::problem`).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Problem"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "role": {
+          "type": "string",
+          "const": "turn_summary"
+        }
+      },
+      "required": [
+        "role",
+        "turn_id",
+        "stop_reason",
+        "usage",
+        "duration_ms",
+        "at"
+      ]
+    },
+    {
+      "description": "Stable launch row for a provider-owned task. Later snapshots update the\ntask in place; `seq` remains the first event that made it visible.",
+      "type": "object",
+      "properties": {
+        "turn_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "int64",
+          "default": 0
+        },
+        "task": {
+          "$ref": "#/$defs/RuntimeTask"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "role": {
+          "type": "string",
+          "const": "runtime_task"
+        }
+      },
+      "required": [
+        "role",
+        "turn_id",
+        "task",
+        "at"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "turn_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "int64",
+          "default": 0
+        },
+        "level": {
+          "$ref": "#/$defs/NoticeLevel"
+        },
+        "text": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "data": {
+          "description": "What the provider notice carried (a fork notice names its machine and thread). Absent for plain notices."
+        },
+        "problem": {
+          "description": "The classified cause of an error notice (from `ProviderNotice::problem`).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Problem"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "role": {
+          "type": "string",
+          "const": "notice"
+        }
+      },
+      "required": [
+        "role",
+        "turn_id",
+        "level",
+        "text",
+        "at"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "turn_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "int64",
+          "default": 0
+        },
+        "commit": {
+          "type": "string"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "role": {
+          "type": "string",
+          "const": "reverted"
+        }
+      },
+      "required": [
+        "role",
+        "turn_id",
+        "commit",
+        "at"
+      ]
+    },
+    {
+      "description": "Deselected repositories of a group worktree thread changed outside its\nworktree during this turn. Koko never reverts them; clients show a quiet warning.",
+      "type": "object",
+      "properties": {
+        "turn_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "int64",
+          "default": 0
+        },
+        "repos": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/OutsideRepoChange"
+          }
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "role": {
+          "type": "string",
+          "const": "outside_repo_changed"
+        }
+      },
+      "required": [
+        "role",
+        "turn_id",
+        "repos",
+        "at"
+      ]
+    },
+    {
+      "description": "A pull request this turn created or pushed to; clients draw a live card under the turn.",
+      "type": "object",
+      "properties": {
+        "turn_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "int64",
+          "default": 0
+        },
+        "link": {
+          "$ref": "#/$defs/PullRequestLink"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "role": {
+          "type": "string",
+          "const": "pull_request_linked"
+        }
+      },
+      "required": [
+        "role",
+        "turn_id",
+        "link",
+        "at"
+      ]
+    },
+    {
+      "description": "A Coordinator context refresh. `pending` while the old session is still\nwriting its handoff; then the outcome, with the handoff the user may edit.",
+      "type": "object",
+      "properties": {
+        "turn_id": {
+          "description": "The turn the refresh followed (nil before the first turn).",
+          "type": "string",
+          "format": "uuid"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "int64",
+          "default": 0
+        },
+        "rotation_id": {
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/$defs/RotationReason"
+        },
+        "pending": {
+          "type": "boolean"
+        },
+        "used_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "window_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "handoff": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "handoff_status": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HandoffStatus"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "edited": {
+          "description": "The user edited the handoff after the refresh.",
+          "type": "boolean"
+        },
+        "carried": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RotationCarried"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "from": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HarnessRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "to": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/HarnessRef"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "role": {
+          "type": "string",
+          "const": "rotation"
+        }
+      },
+      "required": [
+        "role",
+        "turn_id",
+        "rotation_id",
+        "reason",
+        "pending",
+        "used_tokens",
+        "at"
+      ]
+    },
+    {
+      "description": "`/clear`: a fresh provider session began here. Shown as a \"New session\" divider after the turn it followed.",
+      "type": "object",
+      "properties": {
+        "turn_id": {
+          "description": "The turn the clear followed.",
+          "type": "string",
+          "format": "uuid"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "int64",
+          "default": 0
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "role": {
+          "type": "string",
+          "const": "session_cleared"
+        }
+      },
+      "required": [
+        "role",
+        "turn_id",
+        "at"
+      ]
+    },
+    {
+      "description": "The model or effort changed before the next turn (`TurnSettingsChanged`), shown after the turn it followed.",
+      "type": "object",
+      "properties": {
+        "turn_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "int64",
+          "default": 0
+        },
+        "provider": {
+          "$ref": "#/$defs/ProviderInstance"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "previous_model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "previous_effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "role": {
+          "type": "string",
+          "const": "settings_changed"
+        }
+      },
+      "required": [
+        "role",
+        "turn_id",
+        "provider",
+        "at"
+      ]
+    },
+    {
+      "description": "What a thread moved here with \"Continue on…\" said and did on its first machine.",
+      "type": "object",
+      "properties": {
+        "turn_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "int64",
+          "default": 0
+        },
+        "from_machine": {
+          "type": "string"
+        },
+        "from_machine_name": {
+          "type": "string"
+        },
+        "from_thread": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "from_title": {
+          "type": "string"
+        },
+        "items": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HistoryItem"
+          }
+        },
+        "omitted": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "role": {
+          "type": "string",
+          "const": "history"
+        }
+      },
+      "required": [
+        "role",
+        "turn_id",
+        "from_machine",
+        "from_machine_name",
+        "from_thread",
+        "from_title",
+        "items",
+        "at"
+      ]
+    }
+  ],
+  "$defs": {
+    "BrowserOpenRequest": {
+      "description": "A web page a command in the agent's session tried to open (`BROWSER`, `xdg-open`, `open`, … run\n`koko open-url`). It waits as a row in the thread on every connected client until someone opens\nit there, dismisses it, or the thread is archived; nothing opens it by itself.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "url": {
+          "description": "The page, `http` or `https`, at most 4096 characters.",
+          "type": "string"
+        },
+        "host": {
+          "description": "The page's host, for the row's headline.",
+          "type": "string"
+        },
+        "machine_id": {
+          "description": "The machine whose agent asked, when it is in a machine network.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "machine_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "opener": {
+          "description": "The program that was asked to open it (`xdg-open`, `open`, `browser`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "callback": {
+          "description": "Set when the page sends the browser back to a loopback port on the agent's machine (an OAuth\n`redirect_uri` on `localhost`): a client on another computer catches it there with\n`browser.handoff` before it opens the page.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LoginHandoff"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "url",
+        "host"
+      ]
+    },
+    "LoginHandoff": {
+      "description": "The loopback address a harness's sign-in redirects to on its own machine.",
+      "type": "object",
+      "properties": {
+        "port": {
+          "type": "integer",
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "path": {
+          "description": "The redirect's path (`/callback`, `/auth/callback`).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "port",
+        "path"
+      ]
+    },
+    "BrowserOpenResolution": {
+      "type": "object",
+      "properties": {
+        "outcome": {
+          "$ref": "#/$defs/BrowserOpenOutcome"
+        },
+        "opened_on": {
+          "description": "The computer it was opened on, as the client named it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "outcome",
+        "at"
+      ]
+    },
+    "BrowserOpenOutcome": {
+      "description": "How a page row ended.",
+      "type": "string",
+      "enum": [
+        "opened",
+        "dismissed"
+      ]
+    },
+    "HtmlVisual": {
+      "description": "A durable, sandboxed HTML reply. Source bytes are stored separately from events.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "title": {
+          "type": "string"
+        },
+        "height": {
+          "description": "Agent-requested height cap in CSS pixels.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "heights": {
+          "description": "Content heights measured at publish, ascending by width. Empty when the\npreview browser was not installed or measuring exceeded its budget.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/VisualHeight"
+          }
+        },
+        "ask": {
+          "description": "Set when the agent waits for the reader's answer (`koko_html_publish`\nwith `await_answer`). The pending question is a [`VISUAL_ANSWER_TOOL`] card.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/VisualAsk"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "height"
+      ]
+    },
+    "VisualHeight": {
+      "description": "One content height measured at a frame width, in CSS pixels.",
+      "type": "object",
+      "properties": {
+        "width": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "height": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "width",
+        "height"
+      ]
+    },
+    "VisualAsk": {
+      "description": "What a visual asks the reader.",
+      "type": "object",
+      "properties": {
+        "schema": {
+          "description": "JSON Schema the answer must match, when the agent gave one."
+        }
+      }
+    },
+    "VisualAnswerRecord": {
+      "description": "The receipt under an answered visual.",
+      "type": "object",
+      "properties": {
+        "status": {
+          "$ref": "#/$defs/VisualAnswerStatus"
+        },
+        "answer": true,
+        "label": {
+          "description": "The words the visual gave the answer (\"Layout B · Side panel\").",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "status",
+        "at"
+      ]
+    },
+    "VisualAnswerStatus": {
+      "description": "How a visual's question ended.",
+      "oneOf": [
+        {
+          "description": "The reader sent an answer from the visual.",
+          "type": "string",
+          "const": "answered"
+        },
+        {
+          "description": "The reader typed a message instead.",
+          "type": "string",
+          "const": "replied"
+        },
+        {
+          "description": "The reader chose Skip.",
+          "type": "string",
+          "const": "skipped"
+        },
+        {
+          "description": "The turn ended first.",
+          "type": "string",
+          "const": "cancelled"
+        },
+        {
+          "description": "Nobody answered in time.",
+          "type": "string",
+          "const": "timed_out"
+        }
+      ]
+    },
+    "EventOrigin": {
+      "description": "Ownership of provider output after it has been normalized by a driver.\nRoot output is eligible for the parent transcript; agent-owned output is\nretained as activity metadata and must never be promoted to the root answer.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "root"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "task_id": {
+              "type": "string"
+            },
+            "provider_thread_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "type": "string",
+              "const": "agent"
+            }
+          },
+          "required": [
+            "kind",
+            "task_id"
+          ]
+        }
+      ]
+    },
+    "MediaRef": {
+      "description": "Image or document bytes kept outside the event log, in the data folder's\n`assets/<hash>`, named by the SHA-256 of the bytes so a repeat is stored\nonce. Clients fetch them from the machine that owns the thread with\n`GET /assets/{hash}`; the event never carries a URL.",
+      "type": "object",
+      "properties": {
+        "hash": {
+          "description": "Lowercase hex SHA-256 of the bytes.",
+          "type": "string"
+        },
+        "mime": {
+          "type": "string"
+        },
+        "size": {
+          "description": "Byte length of the file.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "encoding": {
+          "description": "How the value it replaced was written, so it can be restored exactly.",
+          "$ref": "#/$defs/MediaEncoding"
+        }
+      },
+      "required": [
+        "hash",
+        "mime",
+        "size"
+      ]
+    },
+    "MediaEncoding": {
+      "oneOf": [
+        {
+          "description": "Plain base64 of the bytes.",
+          "type": "string",
+          "const": "base64"
+        },
+        {
+          "description": "`data:<mime>;base64,<base64>`.",
+          "type": "string",
+          "const": "data_url"
+        }
+      ]
+    },
+    "UserMessage": {
+      "type": "object",
+      "properties": {
+        "parts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ContentPart"
+          }
+        }
+      },
+      "required": [
+        "parts"
+      ]
+    },
+    "ContentPart": {
+      "description": "One piece of a user message.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "text"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ]
+        },
+        {
+          "description": "Inline image. `data` is base64 of the raw bytes.",
+          "type": "object",
+          "properties": {
+            "media_type": {
+              "type": "string"
+            },
+            "data": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "image"
+            }
+          },
+          "required": [
+            "type",
+            "media_type",
+            "data"
+          ]
+        },
+        {
+          "description": "An image stored outside the event log (see [`MediaRef`]). The daemon\nwrites this in place of a large `Image` and inlines it again for the\nprovider; clients show it from the asset route.",
+          "type": "object",
+          "properties": {
+            "media": {
+              "$ref": "#/$defs/MediaRef"
+            },
+            "type": {
+              "type": "string",
+              "const": "media"
+            }
+          },
+          "required": [
+            "type",
+            "media"
+          ]
+        },
+        {
+          "description": "Uploaded attachment served by the daemon's HTTP asset route.",
+          "type": "object",
+          "properties": {
+            "asset_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "name": {
+              "type": "string"
+            },
+            "media_type": {
+              "type": "string"
+            },
+            "size": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "type": {
+              "type": "string",
+              "const": "attachment"
+            }
+          },
+          "required": [
+            "type",
+            "asset_id",
+            "name",
+            "media_type",
+            "size"
+          ]
+        },
+        {
+          "description": "`@path` mention resolved relative to the thread cwd.",
+          "type": "object",
+          "properties": {
+            "path": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "file_mention"
+            }
+          },
+          "required": [
+            "type",
+            "path"
+          ]
+        },
+        {
+          "description": "Inert reference to an existing Koko thread. Selecting or rendering it\nnever reads, wakes, or sends to the referenced thread.",
+          "type": "object",
+          "properties": {
+            "thread_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "title": {
+              "type": "string"
+            },
+            "project_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            },
+            "type": {
+              "type": "string",
+              "const": "thread_reference"
+            }
+          },
+          "required": [
+            "type",
+            "thread_id",
+            "title"
+          ]
+        },
+        {
+          "description": "A user-selected agent skill. Drivers translate this into the provider's\nnative invocation syntax instead of treating a lookalike `$NAME` as a\nskill accidentally.",
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "path": {
+              "description": "Canonical `SKILL.md` path returned by the provider catalog. Codex\nrequires it for its structured `skill` turn input; other drivers\nmay use only the name.",
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "skill"
+            }
+          },
+          "required": [
+            "type",
+            "name",
+            "path"
+          ]
+        },
+        {
+          "description": "A provider plugin or app the user pulled in with `@name`, such as\nCodex's Computer Use. `path` is the provider's own id for it\n(`plugin://name@marketplace` or `app://connector-id`); drivers without\na structured form send the mention as text.",
+          "type": "object",
+          "properties": {
+            "name": {
+              "type": "string"
+            },
+            "path": {
+              "type": "string"
+            },
+            "display_name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "mention"
+            }
+          },
+          "required": [
+            "type",
+            "name",
+            "path"
+          ]
+        },
+        {
+          "description": "A message from another thread (or from Koko itself when\n`from_thread_id` is `None`). Providers receive it as flattened text; see\n[`thread_message_text`].",
+          "type": "object",
+          "properties": {
+            "message_id": {
+              "description": "The `thread_messages` row id; also the queued or steered message id.",
+              "type": "string",
+              "format": "uuid"
+            },
+            "from_thread_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            },
+            "from_title": {
+              "type": "string"
+            },
+            "purpose": {
+              "$ref": "#/$defs/ThreadMessagePurpose"
+            },
+            "reply_to": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            },
+            "body": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "thread_message"
+            }
+          },
+          "required": [
+            "type",
+            "message_id",
+            "from_title",
+            "purpose",
+            "body"
+          ]
+        },
+        {
+          "description": "A batch of delegated-agent outcomes delivered to the delegating thread.\nProviders receive it as flattened text; see [`agent_results_text`].",
+          "type": "object",
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/AgentResultItem"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "agent_results"
+            }
+          },
+          "required": [
+            "type",
+            "items"
+          ]
+        },
+        {
+          "description": "A row Koko itself adds to a conversation, such as \"Setup started\".\nClients draw it as a small system row, never a user bubble; it may sit in\nfront of the user's own parts. Providers never receive it as written:\nthe daemon swaps in its own instructions for the provider's copy, and a\ndriver that meets one flattens `text`.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "$ref": "#/$defs/SystemRowKind"
+            },
+            "text": {
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "system_row"
+            }
+          },
+          "required": [
+            "type",
+            "kind",
+            "text"
+          ]
+        }
+      ]
+    },
+    "ThreadMessagePurpose": {
+      "description": "Why a message exists. `Task` is a delegation brief; `Warning` comes from\nKoko itself (for example a file ownership clash).",
+      "type": "string",
+      "enum": [
+        "task",
+        "message",
+        "question",
+        "reply",
+        "warning"
+      ]
+    },
+    "AgentResultItem": {
+      "description": "One delegated agent's outcome inside an [`ContentPart::AgentResults`] batch.",
+      "type": "object",
+      "properties": {
+        "task_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "thread_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "title": {
+          "type": "string"
+        },
+        "provider": {
+          "$ref": "#/$defs/ProviderKind"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "$ref": "#/$defs/DelegationRole",
+          "default": "general"
+        },
+        "status": {
+          "$ref": "#/$defs/DelegationStatus"
+        },
+        "result": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "workspace": {
+          "$ref": "#/$defs/DelegationWorkspace",
+          "default": "shared"
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "head_commit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "base_commit": {
+          "description": "Worktree: the commit the worktree was seeded from.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "diffstat": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DiffStat"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "files_touched": {
+          "description": "At most 50.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "conflicts": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/DelegationConflict"
+          }
+        }
+      },
+      "required": [
+        "task_id",
+        "thread_id",
+        "title",
+        "provider",
+        "status"
+      ]
+    },
+    "ProviderKind": {
+      "description": "Coding agent backends the daemon can drive. Each has its own native driver.",
+      "type": "string",
+      "enum": [
+        "claude-code",
+        "codex",
+        "opencode",
+        "pi",
+        "omp",
+        "cursor",
+        "antigravity",
+        "grok-build",
+        "acp"
+      ]
+    },
+    "DelegationRole": {
+      "description": "What the delegating agent asked this child to be.",
+      "type": "string",
+      "enum": [
+        "implementation",
+        "research",
+        "review",
+        "design",
+        "test",
+        "general"
+      ]
+    },
+    "DelegationStatus": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "running",
+            "completed",
+            "failed",
+            "cancelled"
+          ]
+        },
+        {
+          "description": "Cut off by a daemon restart.",
+          "type": "string",
+          "const": "interrupted"
+        }
+      ]
+    },
+    "DelegationWorkspace": {
+      "description": "Where a delegated child works.",
+      "oneOf": [
+        {
+          "description": "The parent's checkout and branch.",
+          "type": "string",
+          "const": "shared"
+        },
+        {
+          "description": "Its own git worktree on `koko/<child-id>`, seeded from the parent's\ncurrent uncommitted state.",
+          "type": "string",
+          "const": "worktree"
+        }
+      ]
+    },
+    "DiffStat": {
+      "description": "Files and lines changed between two commits.",
+      "type": "object",
+      "properties": {
+        "files": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "additions": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "deletions": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "files",
+        "additions",
+        "deletions"
+      ]
+    },
+    "DelegationConflict": {
+      "description": "A shared-checkout edit that landed on a path a sibling delegation owns.",
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "Repo-relative path that was edited.",
+          "type": "string"
+        },
+        "owner_thread_id": {
+          "description": "The sibling thread whose `owns` globs cover `path`.",
+          "type": "string",
+          "format": "uuid"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "path",
+        "owner_thread_id",
+        "at"
+      ]
+    },
+    "SystemRowKind": {
+      "description": "What a [`ContentPart::SystemRow`] announces.",
+      "oneOf": [
+        {
+          "description": "The Coordinator's setup interview began (a new Coordinator without a\nbrief, or \"Redo setup\").",
+          "type": "string",
+          "const": "coordinator_setup"
+        },
+        {
+          "description": "The user chose \"Tidy notes\": the Coordinator was asked to check outdated\nmemory notes. The provider's copy carries the instructions.",
+          "type": "string",
+          "const": "coordinator_tidy_notes"
+        },
+        {
+          "description": "A schedule started this run (\"From schedule Nightly triage\"). Only the\nrow is Koko's; the prompt that follows is the provider's copy.",
+          "type": "string",
+          "const": "schedule"
+        }
+      ]
+    },
+    "ToolCall": {
+      "description": "A tool invocation as shown in the transcript.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "input": true,
+        "parent_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "input"
+      ]
+    },
+    "McpApp": {
+      "description": "An MCP App (SEP-1865) that an MCP tool call opened. Its `ui://` document is\nsnapshotted with the thread (in `html_visuals`, under `id`), so it stays viewable\nafter the agent stops; it is interactive only while the thread's session is live.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "The stored snapshot of the app's document.",
+          "type": "string",
+          "format": "uuid"
+        },
+        "server": {
+          "description": "The MCP server's name as the harness knows it.",
+          "type": "string"
+        },
+        "tool": {
+          "description": "The tool's own name on that server (not the harness's prefixed name).",
+          "type": "string"
+        },
+        "resource_uri": {
+          "description": "The tool's `_meta.ui.resourceUri` (`ui://…`).",
+          "type": "string"
+        },
+        "csp": {
+          "description": "The resource's `_meta.ui.csp`, already filtered to plain origins.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpAppCsp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "permissions": {
+          "description": "The resource's `_meta.ui.permissions`.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/McpAppPermissions"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "prefers_border": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "server",
+        "tool",
+        "resource_uri"
+      ]
+    },
+    "McpAppCsp": {
+      "description": "Origins an MCP App declared (`_meta.ui.csp`). An empty list keeps that directive at its default.",
+      "type": "object",
+      "properties": {
+        "connect_domains": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "resource_domains": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "frame_domains": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "base_uri_domains": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "McpAppPermissions": {
+      "description": "Browser features an MCP App asked for (`_meta.ui.permissions`).",
+      "type": "object",
+      "properties": {
+        "camera": {
+          "type": "boolean"
+        },
+        "microphone": {
+          "type": "boolean"
+        },
+        "geolocation": {
+          "type": "boolean"
+        },
+        "clipboard_write": {
+          "type": "boolean"
+        }
+      }
+    },
+    "ApprovalRequest": {
+      "description": "A pending or resolved request for the user to approve a tool call.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "thread_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "turn_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "tool_call_id": {
+          "description": "Provider's tool-call id, when the provider exposes one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool_name": {
+          "type": "string"
+        },
+        "input": {
+          "description": "Provider-native input, rendered by the client (command, file path, diff, ...)."
+        },
+        "summary": {
+          "description": "Human-readable one-line summary, e.g. `bash: git status`.",
+          "type": "string"
+        },
+        "suggestions": {
+          "description": "Provider-suggested \"always allow\" rules the client may offer.",
+          "type": "array",
+          "items": true,
+          "default": []
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "questions": {
+          "description": "The request's questions in one shape for every harness (see\n[`crate::user_input_questions`]); empty when it is not a question.\nOlder clients keep reading `input`.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UserInputQuestion"
+          }
+        }
+      },
+      "required": [
+        "id",
+        "thread_id",
+        "turn_id",
+        "tool_name",
+        "input",
+        "summary",
+        "created_at"
+      ]
+    },
+    "UserInputQuestion": {
+      "description": "One question of a request, whatever harness asked it.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "The key the answer goes under: the question text for Claude, the harness's id otherwise.",
+          "type": "string"
+        },
+        "header": {
+          "description": "A very short label, e.g. \"Layout\".",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "question": {
+          "description": "The question. Markdown.",
+          "type": "string"
+        },
+        "options": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/UserInputOption"
+          },
+          "default": []
+        },
+        "multi_select": {
+          "type": "boolean",
+          "default": false
+        },
+        "allow_custom": {
+          "description": "The user may write their own answer.",
+          "type": "boolean",
+          "default": false
+        },
+        "secret": {
+          "description": "The answer is hidden in the transcript (Codex `isSecret`).",
+          "type": "boolean",
+          "default": false
+        },
+        "attachments": {
+          "description": "The harness can take files and images with the answer (as paths in the text).",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "id",
+        "question"
+      ]
+    },
+    "UserInputOption": {
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string"
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "preview": {
+          "description": "Text or code to show while the option is focused (Claude's `preview`). Markdown.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "value": {
+          "description": "The harness's own id for the option, when it answers with ids (Cursor).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "label"
+      ]
+    },
+    "ApprovalDecision": {
+      "oneOf": [
+        {
+          "description": "Answer a structured question or form using the provider-native payload.",
+          "type": "object",
+          "properties": {
+            "response": true,
+            "decision": {
+              "type": "string",
+              "const": "submit"
+            }
+          },
+          "required": [
+            "decision",
+            "response"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "decision": {
+              "type": "string",
+              "const": "allow_once"
+            }
+          },
+          "required": [
+            "decision"
+          ]
+        },
+        {
+          "description": "Allow and, where the provider supports it, remember for the session.",
+          "type": "object",
+          "properties": {
+            "decision": {
+              "type": "string",
+              "const": "allow_always"
+            }
+          },
+          "required": [
+            "decision"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "reason": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "decision": {
+              "type": "string",
+              "const": "deny"
+            }
+          },
+          "required": [
+            "decision"
+          ]
+        }
+      ]
+    },
+    "RequestAnswerer": {
+      "description": "Who answered a request when it was not the user: a delegating agent.",
+      "type": "object",
+      "properties": {
+        "thread_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "title": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "thread_id",
+        "title"
+      ]
+    },
+    "StopReason": {
+      "type": "string",
+      "enum": [
+        "completed",
+        "interrupted",
+        "max_turns",
+        "error"
+      ]
+    },
+    "Usage": {
+      "type": "object",
+      "properties": {
+        "input_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "output_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "cache_read_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        },
+        "cache_write_tokens": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0,
+          "default": 0
+        }
+      },
+      "required": [
+        "input_tokens",
+        "output_tokens"
+      ]
+    },
+    "Problem": {
+      "description": "What went wrong in terms a person can act on, sent as an RPC error's `data.problem` (and in\nresults that report per-item failures). Additive: `message` stays the readable fallback, and\nclients that don't know a `kind` show `message`. Clients prefer their own copy keyed by\n`kind` and `subject`; `title` and `hint` are the daemon's fallback copy.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ProblemKind"
+        },
+        "subject": {
+          "description": "What the problem is about, e.g. `gh` for the GitHub CLI.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "hint": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "action": {
+          "description": "The one action that fixes it, when there is one.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProblemAction"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "secondary": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProblemAction"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "detail": {
+          "description": "The full technical error, for a Details disclosure; never the headline.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "retryable": {
+          "description": "Trying the same call again can succeed once the cause is fixed.",
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "required": [
+        "kind"
+      ]
+    },
+    "ProblemKind": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "conflict",
+            "invalid_input",
+            "not_found",
+            "update_needed",
+            "internal"
+          ]
+        },
+        {
+          "description": "A program Koko needs isn't installed or can't be found.",
+          "type": "string",
+          "const": "tool_missing"
+        },
+        {
+          "description": "Nobody is signed in where the call needs an account.",
+          "type": "string",
+          "const": "signed_out"
+        },
+        {
+          "description": "The account is signed in but not allowed to do this.",
+          "type": "string",
+          "const": "permission"
+        },
+        {
+          "description": "A machine or service can't be reached.",
+          "type": "string",
+          "const": "offline"
+        }
+      ]
+    },
+    "ProblemAction": {
+      "description": "A button a client can offer. `id` is what the client does (`install_tool`, `sign_in`,\n`retry`, ...); `params` carry what it needs, e.g. `{ \"tool\": \"gh\" }`.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "label": {
+          "type": "string"
+        },
+        "params": true
+      },
+      "required": [
+        "id",
+        "label"
+      ]
+    },
+    "RuntimeTask": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "description": "Provider-stable task, child-thread, tool-call, or process id.",
+          "type": "string"
+        },
+        "thread_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "origin_turn_id": {
+          "description": "Koko turn that launched this task. Background work can outlive it.",
+          "type": "string",
+          "format": "uuid"
+        },
+        "started_seq": {
+          "description": "Event sequence that first anchored this task in the transcript. Older\nstored payloads use zero and are repaired by the event projector.",
+          "type": "integer",
+          "format": "int64",
+          "default": 0
+        },
+        "updated_seq": {
+          "description": "Sequence of the latest accepted task snapshot. Progress updates change\nthis value without changing `started_seq` or the row's visual position.",
+          "type": "integer",
+          "format": "int64",
+          "default": 0
+        },
+        "kind": {
+          "$ref": "#/$defs/RuntimeTaskKind"
+        },
+        "status": {
+          "$ref": "#/$defs/RuntimeTaskStatus"
+        },
+        "title": {
+          "type": "string"
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider_type": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "parent_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool_call_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provider_thread_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "backgrounded": {
+          "type": "boolean",
+          "default": false
+        },
+        "last_tool_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Usage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "stats": {
+          "$ref": "#/$defs/RuntimeTaskStats",
+          "default": {}
+        },
+        "capabilities": {
+          "$ref": "#/$defs/RuntimeTaskCapabilities",
+          "default": {
+            "stop": false,
+            "background": false
+          }
+        },
+        "started_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "completed_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "thread_id",
+        "origin_turn_id",
+        "kind",
+        "status",
+        "title",
+        "started_at",
+        "updated_at"
+      ]
+    },
+    "RuntimeTaskKind": {
+      "description": "A durable unit of work started by the provider while handling a thread.\n\nProviders expose different names for these (subagent, task, background\ncommand, monitor). Koko preserves the provider type while normalizing the\nlifecycle so every client can render the same activity surface.",
+      "type": "string",
+      "enum": [
+        "agent",
+        "process",
+        "monitor"
+      ]
+    },
+    "RuntimeTaskStatus": {
+      "type": "string",
+      "enum": [
+        "pending",
+        "running",
+        "waiting",
+        "stopping",
+        "completed",
+        "failed",
+        "stopped",
+        "interrupted"
+      ]
+    },
+    "RuntimeTaskStats": {
+      "type": "object",
+      "properties": {
+        "token_count": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "tool_uses": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "duration_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "cpu_percent": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "rss_kb": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      }
+    },
+    "RuntimeTaskCapabilities": {
+      "type": "object",
+      "properties": {
+        "stop": {
+          "description": "The provider exposes a targeted stop operation for this task.",
+          "type": "boolean",
+          "default": false
+        },
+        "background": {
+          "description": "The provider can detach this foreground task without interrupting it.",
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "NoticeLevel": {
+      "type": "string",
+      "enum": [
+        "info",
+        "warning",
+        "error"
+      ]
+    },
+    "OutsideRepoChange": {
+      "description": "A deselected member whose original checkout changed during a turn of a\ngroup worktree thread (see `EventPayload::OutsideRepoChanged`).",
+      "type": "object",
+      "properties": {
+        "repo": {
+          "description": "Member path, relative to the project folder.",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "source_path": {
+          "description": "Absolute path of the original checkout that changed.",
+          "type": "string"
+        },
+        "dirty_files": {
+          "description": "Files `git status --porcelain` reported changed at the end of the turn.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "head_moved": {
+          "description": "HEAD moved during the turn (a commit, checkout or reset).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "repo",
+        "name",
+        "source_path"
+      ]
+    },
+    "PullRequestLink": {
+      "description": "A GitHub pull request a turn created or pushed to (see `EventPayload::PullRequestLinked`).",
+      "type": "object",
+      "properties": {
+        "owner": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        },
+        "number": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "url": {
+          "description": "`https://github.com/<owner>/<repo>/pull/<number>`.",
+          "type": "string"
+        },
+        "reason": {
+          "$ref": "#/$defs/PullRequestLinkReason"
+        }
+      },
+      "required": [
+        "owner",
+        "repo",
+        "number",
+        "url",
+        "reason"
+      ]
+    },
+    "PullRequestLinkReason": {
+      "oneOf": [
+        {
+          "description": "`gh pr create` printed its URL, or Koko's Create pull request opened it.",
+          "type": "string",
+          "const": "created"
+        },
+        {
+          "description": "The turn pushed to a branch that has an open pull request.",
+          "type": "string",
+          "const": "pushed"
+        }
+      ]
+    },
+    "RotationReason": {
+      "description": "Why a Coordinator's provider session was replaced (`ContextRotationStarted`).",
+      "oneOf": [
+        {
+          "description": "The session's context passed the rotation budget at the end of a turn.",
+          "type": "string",
+          "const": "budget"
+        },
+        {
+          "description": "The session was released for idleness past half the budget.",
+          "type": "string",
+          "const": "idle"
+        },
+        {
+          "description": "The user asked for a refresh (`coordinator.refresh_context`).",
+          "type": "string",
+          "const": "manual"
+        },
+        {
+          "description": "The Coordinator moved to another harness, model or account.",
+          "type": "string",
+          "const": "harness_switch"
+        }
+      ]
+    },
+    "HandoffStatus": {
+      "description": "Whether the old session wrote a handoff that passed validation.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "status": {
+              "type": "string",
+              "const": "written"
+            }
+          },
+          "required": [
+            "status"
+          ]
+        },
+        {
+          "description": "No usable handoff; the fresh session gets the facts and recent messages only.",
+          "type": "object",
+          "properties": {
+            "why": {
+              "type": "string"
+            },
+            "status": {
+              "type": "string",
+              "const": "missing"
+            }
+          },
+          "required": [
+            "status",
+            "why"
+          ]
+        }
+      ]
+    },
+    "RotationCarried": {
+      "description": "Counts of what the daemon carried into a fresh Coordinator session.",
+      "type": "object",
+      "properties": {
+        "children": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "pull_requests": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "tasks": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "commits": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "head": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RepoHead"
+          }
+        }
+      },
+      "required": [
+        "children",
+        "pull_requests",
+        "tasks",
+        "commits"
+      ]
+    },
+    "RepoHead": {
+      "description": "One repository's HEAD when a rotation happened.",
+      "type": "object",
+      "properties": {
+        "repo": {
+          "type": "string"
+        },
+        "branch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sha": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "repo",
+        "sha"
+      ]
+    },
+    "HarnessRef": {
+      "description": "The harness and model on one side of a rotation.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ProviderKind"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind"
+      ]
+    },
+    "ProviderInstance": {
+      "description": "A configured account/instance of a provider. `default` is created implicitly.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ProviderKind"
+        },
+        "instance": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "instance"
+      ]
+    },
+    "HistoryItem": {
+      "description": "One entry of the conversation a moved thread brings along.",
+      "type": "object",
+      "properties": {
+        "role": {
+          "$ref": "#/$defs/HistoryRole"
+        },
+        "text": {
+          "type": "string"
+        },
+        "at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "tool": {
+          "description": "The tool's name, for `tool` items.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "role",
+        "text"
+      ]
+    },
+    "HistoryRole": {
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "user",
+            "assistant"
+          ]
+        },
+        {
+          "description": "A tool call, as a one-line summary without its output.",
+          "type": "string",
+          "const": "tool"
+        },
+        {
+          "description": "A notice the thread showed (compaction, a fork or move link).",
+          "type": "string",
+          "const": "notice"
+        }
+      ]
+    }
+  }
+}

@@ -1,0 +1,16 @@
+# Local and CI builds. dist's release build sets RUSTFLAGS, which replaces this,
+# so the shipped kokod and koko get the same /STACK from crates/koko/build.rs.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "link-arg=/STACK:8000000"]
+
+# Rust 1.96's debug stripping can misalign this proc-macro's Mach-O string
+# table, so macOS 27 rejects it as E0463. Keep the build-time library loadable.
+# https://github.com/rust-lang/rust/issues/157750
+[profile.dev.package.tauri-macros]
+strip = "none"
+
+# The Linux musl releases compile libdbus from source (keyring's Secret Service backend,
+# `dbus-secret-service/vendored`). On aarch64 the C compiler emits outline-atomics calls
+# (`__aarch64_ldadd4_sync`) that musl's toolchain doesn't provide, so the link fails.
+[env]
+CFLAGS_aarch64_unknown_linux_musl = "-mno-outline-atomics"

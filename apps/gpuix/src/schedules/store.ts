@@ -1,0 +1,333 @@
+// Schedules (#297): the list the Schedules page shows, kept fresh by `schedules.changed`. A schedule lives on the daemon of the
+// machine that keeps it (`homes.ts`): this computer's, or another machine's in the network. The list is every reachable
+// machine's schedules together, each machine's last list kept for when it is away.
+import { useEffect, useSyncExternalStore } from 'react'
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import path from 'node:path'
+import { configDir } from '../environments/registry.ts'
+import type {
+  KokoClient,
+} from '../../../../packages/koko-client/src/client.ts'
+import type {
+  ProjectId,
+  Schedule,
+  ScheduleDraft,
+  ScheduleRun,
+  ScheduleTiming,
+  SchedulesChangedNotification,
+} from '../../../../packages/koko-client/src/types.ts'
+import { NETWORK_FEATURES } from '../../../../packages/koko-client/src/types.ts'
+import { OfflineError } from '../../../../packages/koko-client/src/machineClient.ts'
+import { failure, type Failure } from '../problems/Line.tsx'
+import { toastProblem } from '../problems/toast.ts'
+import { getClient, useApp } from '../state.ts'
+import { machineHub, useMachines } from '../machines/index.ts'
+import { toast } from '../shell/toasts.tsx'
+import { openThread } from '../nav/history.ts'
+import { listKey, mergeLists, type Holder, type ListedSchedule, type MachineList, type Machines, type ProjectCopies } from './homes.ts'
+
+export type { ListedSchedule } from './homes.ts'
+
+/** A new schedule being written, before its first save. */
+export interface NewSchedule {
+  prompt: string
+  projectId: ProjectId | null
+  /** Changes each time "New schedule" or "Schedule…" opens one, so the editor starts over. */
+  nonce: number
+  /** An example's name and timing (the empty page's examples). */
+  name?: string
+  timing?: ScheduleTiming
+}
+
+interface State {
+  /** Every machine's schedules, keyed by `listKey`. */
+  schedules: Record<string, ListedSchedule>
+  loaded: boolean
+  error: Failure | null
+  /** The home machine's time zone, for new schedules. */
+  timeZone: string
+  /** The open schedule's list key. */
+  openId: string | null
+  creating: NewSchedule | null
+  /** The schedule whose delete is being confirmed (its list key). */
+  deleting: string | null
+}
+
+let state: State = { schedules: {}, loaded: false, error: null, timeZone: '', openId: null, creating: null, deleting: null }
+const listeners = new Set<() => void>()
+export const scheduleState = () => state
+export function setSchedules(patch: Partial<State>) {
+  state = { ...state, ...patch }
+  listeners.forEach((l) => l())
+}
+export function useSchedules<T>(selector: (s: State) => T) {
+  return useSyncExternalStore(
+    (l) => {
+      listeners.add(l)
+      return () => listeners.delete(l)
+    },
+    () => selector(state),
+  )
+}
+
+/** Each machine's last list: `''` is this computer. The other machines' lists are saved, so a machine that is away when the app
+ * starts still shows its rows, marked unavailable. */
+const lists: Record<Holder, MachineList> = {}
+const cacheFile = () => path.join(configDir(), 'schedules-cache.json')
+let cacheLoaded = false
+function loadCache() {
+  if (cacheLoaded) return
+  cacheLoaded = true
+  try {
+    const saved = JSON.parse(readFileSync(cacheFile(), 'utf8')) as Record<string, Schedule[]>
+    for (const [holder, schedules] of Object.entries(saved)) if (holder && Array.isArray(schedules) && !lists[holder]) lists[holder] = { schedules, offline: true }
+  } catch {}
+}
+function saveCache() {
+  try {
+    const out = Object.fromEntries(Object.entries(lists).filter(([holder]) => holder).map(([holder, list]) => [holder, list.schedules]))
+    mkdirSync(configDir(), { recursive: true })
+    const file = cacheFile()
+    writeFileSync(`${file}.tmp`, JSON.stringify(out))
+    renameSync(`${file}.tmp`, file)
+  } catch {}
+}
+function publish(patch: Partial<State> = {}) {
+  setSchedules({ schedules: mergeLists(lists), ...patch })
+}
+function putIn(holder: Holder, schedule: Schedule) {
+  const list = lists[holder] ?? { schedules: [], offline: false }
+  lists[holder] = { ...list, schedules: [...list.schedules.filter((s) => s.id !== schedule.id), schedule] }
+}
+function dropFrom(holder: Holder, id: string) {
+  const list = lists[holder]
+  if (list) lists[holder] = { ...list, schedules: list.schedules.filter((s) => s.id !== id) }
+}
+
+export function openSchedule(key: string | null) {
+  setSchedules({ openId: key, creating: null })
+}
+
+/** "New schedule", or "Schedule…" on a task with its text as the prompt. */
+export function newSchedule(prompt = '', projectId: ProjectId | null = null, example?: { name: string; timing: ScheduleTiming }) {
+  setSchedules({ openId: null, creating: { prompt, projectId, nonce: Date.now(), ...example } })
+}
+
+/** Newest first by creation, as the list shows them. */
+export function sortedSchedules(map: Record<string, ListedSchedule>): ListedSchedule[] {
+  return Object.values(map).sort((a, b) => b.created_at.localeCompare(a.created_at))
+}
+
+// ---- the machines ----
+
+/** The machines as `homes.ts` needs them. */
+export function machinesNow(): Machines {
+  const hub = machineHub()
+  return {
+    localId: hub.localMachineId,
+    keeps: (id) => !!hub.set.connection(id)?.info?.features?.includes(NETWORK_FEATURES.schedulesHome),
+  }
+}
+
+/** Every project with each machine's copy of it, and the id the window lists it under. */
+export function projectCopies(): ProjectCopies[] {
+  const hub = machineHub()
+  const local = hub.localMachineId
+  return hub.view().projects.map((logical) => ({
+    listed: logical.instances.find((i) => i.machineId === local)?.project.id ?? logical.primary.project.id,
+    copies: logical.instances.map((i) => ({ machineId: i.machineId, projectId: i.project.id })),
+  }))
+}
+
+/** The other machines whose schedules the list reads: members of the network that this window reaches. */
+function remoteHolders(): string[] {
+  const hub = machineHub()
+  if (hub.machineCount <= 1) return []
+  const local = hub.localMachineId
+  return hub.connections().filter((c) => c.record.member && c.record.machineId !== local).map((c) => c.record.machineId)
+}
+
+/** The client of the machine that keeps a schedule. Throws a readable error when it is away. */
+export function holderClient(holder: Holder): KokoClient {
+  if (!holder) {
+    const c = getClient()
+    if (!c) throw new Error('Reconnect and try again.')
+    return c
+  }
+  return machineHub().clientFor(holder)
+}
+
+let generation = 0
+async function readList(holder: Holder, token: number): Promise<void> {
+  try {
+    const result = await holderClient(holder).call('schedules.list', {})
+    if (token !== generation) return
+    lists[holder] = { schedules: result.schedules, offline: false }
+    if (!holder) publish({ timeZone: result.time_zone, loaded: true, error: null })
+    else {
+      saveCache()
+      publish()
+    }
+  } catch (error) {
+    if (token !== generation) return
+    if (!holder) return publish({ loaded: true, error: failure('load the schedules', error) })
+    // Away (or a Koko without schedules): its last list stays, marked unavailable.
+    if (lists[holder]) lists[holder] = { ...lists[holder]!, offline: true }
+    publish()
+  }
+}
+
+export async function refreshSchedules() {
+  const token = ++generation
+  await Promise.all(['', ...remoteHolders()].map((holder) => readList(holder, token)))
+}
+
+/** Mounted with the Schedules page: every machine's list and every change to it. */
+export function useSchedulesFeed() {
+  const status = useApp((s) => s.status)
+  const machines = useMachines()
+  const reachable = machines.filter((m) => !m.isLocal && m.member && !m.offline).map((m) => m.machineId).sort().join()
+  useEffect(() => {
+    const offs: (() => void)[] = []
+    const listen = (holder: Holder, client: KokoClient) =>
+      offs.push(client.onNotification('schedules.changed', (value) => {
+        const event = value as SchedulesChangedNotification
+        if (event.deleted_id) {
+          dropFrom(holder, event.deleted_id)
+          const gone = listKey(holder, event.deleted_id)
+          publish({ openId: state.openId === gone ? null : state.openId })
+        }
+        if (event.schedule) putIn(holder, event.schedule)
+        if (holder) saveCache()
+        publish()
+      }))
+    const local = getClient()
+    if (local) listen('', local)
+    for (const holder of remoteHolders()) {
+      try {
+        listen(holder, machineHub().set.handleFor(holder))
+      } catch {}
+    }
+    // A machine that left the network takes its rows with it.
+    loadCache()
+    const members = new Set(remoteHolders())
+    // Only once the machines are known: at startup the list of members may not have loaded yet.
+    if (machineHub().localMachineId) {
+      for (const holder of Object.keys(lists)) if (holder && !members.has(holder)) delete lists[holder]
+      saveCache()
+    }
+    for (const holder of members) if (!machines.find((m) => m.machineId === holder && !m.offline) && lists[holder]) lists[holder] = { ...lists[holder]!, offline: true }
+    void refreshSchedules()
+    return () => {
+      offs.forEach((off) => off())
+      generation++
+    }
+  }, [status, reachable])
+}
+
+// ---- changes, each sent to the machine that keeps the schedule ----
+
+/** The holder a schedule the local daemon handed over lives on now. */
+function holderOf(schedule: Schedule): Holder {
+  const local = machineHub().localMachineId
+  return schedule.home_machine_id && schedule.home_machine_id !== local ? schedule.home_machine_id : ''
+}
+
+/** Create on this computer; the daemon hands a schedule for a machine that keeps its own over to it. */
+export async function createSchedule(draft: ScheduleDraft): Promise<ListedSchedule> {
+  const schedule = await holderClient('').call('schedules.create', draft)
+  const holder = holderOf(schedule)
+  putIn(holder, schedule)
+  publish({ openId: listKey(holder, schedule.id), creating: null })
+  return { ...schedule, holder }
+}
+
+/** Save changes where the schedule lives. */
+export async function saveSchedule(listed: ListedSchedule, draft: ScheduleDraft): Promise<ListedSchedule> {
+  const open = state.openId === listKey(listed.holder, listed.id)
+  const schedule = await holderClient(listed.holder).call('schedules.update', { id: listed.id, draft })
+  return settle(listed, schedule, open)
+}
+
+/** Move to `machineId` (this computer's id for here), with `draft`'s changes. */
+export async function moveSchedule(listed: ListedSchedule, machineId: string, draft?: ScheduleDraft): Promise<ListedSchedule> {
+  const open = state.openId === listKey(listed.holder, listed.id)
+  const schedule = await holderClient(listed.holder).call('schedules.move', { id: listed.id, machine_id: machineId, ...(draft ? { draft } : {}) })
+  return settle(listed, schedule, open)
+}
+
+/**
+ * Record where a saved schedule lives now: the same machine, or another one it moved to. `open`: it was open when the save
+ * started, so it stays open on its new machine (the old copy's delete notice may have closed it meanwhile).
+ */
+function settle(before: ListedSchedule, schedule: Schedule, open: boolean): ListedSchedule {
+  const fromHolder = before.holder
+  const holder = schedule.home_machine_id ? holderOf(schedule) : fromHolder
+  if (holder !== fromHolder) dropFrom(fromHolder, before.id)
+  putIn(holder, schedule)
+  const key = listKey(holder, schedule.id)
+  const still = state.openId === null || state.openId === listKey(fromHolder, before.id)
+  publish(open && still && !state.creating ? { openId: key } : {})
+  return { ...schedule, holder }
+}
+
+export async function setScheduleEnabled(schedule: ListedSchedule, enabled: boolean) {
+  try {
+    putIn(schedule.holder, await holderClient(schedule.holder).call('schedules.set_enabled', { id: schedule.id, enabled }))
+    publish()
+  } catch (error) {
+    toastProblem(error, { action: enabled ? 'resume the schedule' : 'pause the schedule' })
+  }
+}
+
+export async function runScheduleNow(schedule: ListedSchedule): Promise<ScheduleRun | null> {
+  try {
+    const run = await holderClient(schedule.holder).call('schedules.run', { id: schedule.id })
+    if (run.outcome === 'started' && run.thread_id) {
+      const threadId = run.thread_id
+      // A run's machine is named from the keeping machine's side: empty is that machine.
+      const machine = run.machine_id || schedule.holder || undefined
+      toast(`${schedule.name} started`, { action: { label: 'Open', onClick: () => openThread(threadId, machine) } })
+    } else {
+      toast(run.reason ?? 'The run didn’t start')
+    }
+    return run
+  } catch (error) {
+    toastProblem(error, { action: 'run the schedule' })
+    return null
+  }
+}
+
+/** A copy, paused, so it never runs twice by accident. Made on this computer, as a new schedule is. */
+export async function duplicateSchedule(schedule: ListedSchedule, projectId: ProjectId) {
+  const { id: _id, next_run_at: _next, thread_id: _thread, thread_machine_id: _machine, last_run: _last, created_at: _created, updated_at: _updated, home_machine_id: _home, holder: _holder, unavailable: _unavailable, ...draft } = schedule
+  try {
+    await createSchedule({ ...draft, project_id: projectId, name: `${schedule.name} copy`, enabled: false })
+    toast('Copy created, paused')
+  } catch (error) {
+    toastProblem(error, { action: 'duplicate the schedule' })
+  }
+}
+
+export async function deleteSchedule(key: string) {
+  const schedule = state.schedules[key]
+  if (!schedule) return
+  try {
+    await holderClient(schedule.holder).call('schedules.delete', { id: schedule.id })
+    dropFrom(schedule.holder, schedule.id)
+    publish({ openId: state.openId === key ? null : state.openId })
+    toast(`${schedule.name} deleted`)
+  } catch (error) {
+    toastProblem(error, { action: 'delete the schedule' })
+  }
+}
+
+export async function loadRuns(schedule: ListedSchedule): Promise<ScheduleRun[]> {
+  const result = await holderClient(schedule.holder).call('schedules.get', { id: schedule.id, run_limit: 50 })
+  putIn(schedule.holder, result.schedule)
+  publish()
+  return result.runs
+}
+
+/** Whether an error means the keeping machine is away. */
+export const isAway = (error: unknown) => error instanceof OfflineError

@@ -1,0 +1,63 @@
+# Publish a Koko build
+
+The candidate originates on main. A feature branch may be integrated directly into development, then independently proposed to main through a PR. Development never merges back into main. Routine PR CI runs on Ubuntu. A push alone does not run that workflow, so record an explicit full check before tagging a stable commit.
+
+## Pick the distribution channel
+
+| Ref pattern | Required branch | Published result |
+| :--- | :--- | :--- |
+| `release-vX.Y.Z` | main | A signed GitHub release and the stable `latest.json` update feed |
+| `nightly-vX.Y.Z` | main | A signed prerelease for manual installation |
+| `staging-vX.Y.Z` | development | Daemon and CLI archives and checksums in Actions artifacts, with no public release or desktop signing |
+
+The tag number has three decimal SemVer parts with no leading zeroes. It matches the workspace version in the tagged Cargo manifest. Update `Cargo.lock` in the version PR. Mobile versions separately.
+
+## Validate, tag, and inspect
+
+1. Resolve the exact branch commit that will ship. Dispatch `gh workflow run ci.yml --ref <branch>` and confirm the result applies to this SHA. A PR result or a check for another SHA cannot satisfy the publication gate.
+2. Confirm the candidate contains the release workflow. Make and push one annotated tag for its channel.
+3. Follow the release run through asset inventory. Staging archives appear under `artifacts-build-local-*` and `artifacts-build-global`. For a public channel, check the signatures and final asset names. A failed public candidate has no unsigned publication path.
+
+```sh
+git fetch origin main --tags
+git tag -a release-v1.2.3 <verified-sha> -m "Koko 1.2.3"
+git push origin refs/tags/release-v1.2.3
+```
+
+The gate verifies ancestry, version, and the latest qualifying manual or branch-push run at the tagged commit. Stable expects the complete job list from [check-release-ci.mjs](scripts/check-release-ci.mjs). Nightly and staging accept scoped runs when both `CI` and `security / security` pass. Required skipped, failed, or absent jobs block the release. Use a full dispatch on development before tagging staging and protect main with its required CI status.
+
+## How notes and retries work
+
+The publisher holds a channel lock from release lookup through final publication. A newer pending run can replace an older one. Retrying is appropriate for an unpublished version above the channel’s highest published version. Never move a release tag.
+
+The baseline is the highest non-draft published version in that channel, with its tag still an ancestor. A first release uses history through its tag. Later releases enumerate merged main PRs between the two tags without duplicates, and both the feed and GitHub notes show links and author handles. Restore a missing published tag before retrying. Inspect a leftover draft before clearing it. A published version is final. Use the existing release or cut a higher one.
+
+<a id="update-behavior-and-installers"></a>
+
+## What the installed clients trust
+
+Stable GPUIX retrieves [latest.json](https://github.com/efrizalde/koko/releases/latest/download/latest.json). Existing Dev-track installations also check the legacy `dev-feed` when it exists and use the greater version. The publisher leaves that legacy feed in place. The nightly `latest-nightly.json` describes one release and does not subscribe the client to future nightlies. Stable with the same numeric version cannot automatically replace a manually installed nightly.
+
+The desktop updater pins the minisign key in its updater configuration, with daemon-side installs enforcing their configured key. macOS, Linux, and remote installers accept `--version X.Y.Z` for stable, a full nightly tag, or an explicit legacy `vX.Y.Z` tag. Packaged desktop releases carry their full tag for SSH installation so the archive and signature come from the same source. Legacy builds without tag metadata keep their historical pin. Desktop and daemon ship together at the tagged version.
+
+## Protect credentials before publishing
+
+The destination must enforce protected tags, separate deployment reviewers, and GitHub artifact attestations. Use a repository and plan that can enforce all three.
+
+- Protect main with required CI and review. Permit authorized direct integration commits on development. Restrict creation of release, nightly, and staging tags to release maintainers. Block tag changes and deletions. Legacy release-like names stay readable for old installations but should remain closed to new tag creation.
+- Configure `koko-desktop-release-signing` and `koko-release-publication` with selected **Tag** patterns for stable and nightly only. Exclude branches, staging, legacy tags, and PR refs. Require an independent reviewer, disable self-review and bypass, and confirm the commit’s workflow at approval.
+- Keep Actions defaults read-only and prevent untrusted workflows from obtaining a writing token. Only the authorized publisher writes GitHub releases. A tag runs the workflow from its own commit, including historical definitions.
+- Supply `KOKO_RELEASE_SIGNING_KEY` only through the publication environment. Supply `TAURI_SIGNING_PRIVATE_KEY`, its optional password, and the `MACOS_SIGNING_P12_BASE64` / `MACOS_SIGNING_P12_PASSWORD` pair only through desktop signing. Keep all of them outside broad repository or organization secret scope.
+- Grant the protected publisher `contents: write`, `id-token: write`, and `attestations: write` as needed for publication and attestations.
+
+For SSH installs, provision the separate RSA public key in `~/.config/koko/release-public.pem` or through `KOKO_RELEASE_PUBLIC_KEY`. Set `KOKO_REPO` to the real release destination. Trust the signed archive after verification using that independently provisioned key. A daemon build needs a trusted source before the production feed can be enabled.
+
+The Mac bundles use the persistent self-signed Koko identity. macOS may ask about access again after an update. Both Mac architectures and the manifest are mandatory. If a Windows or Linux beta fails, its updater entry is omitted. On cold runners, provide approved read access to the pinned GPUIX and Zed forks. Do not substitute source or expose signing secrets to solve a fork fetch.
+
+## Maintain the workflow and mobile version
+
+Regenerate the cargo-dist 0.32.0 CI baseline in a scratch directory with `dist generate --mode=ci` after temporarily removing `allow-dirty`. Update [release-workflow.patch](scripts/release-workflow.patch) and run `node scripts/check-release-workflow.mjs` to verify the complete generated result. Cache warmers and the GPUIX canary are dispatch-only. Release jobs can call GPUIX WPE.
+
+Mobile uses `expo.version` in `apps/mobile/app.json`. EAS advances preview and production build numbers, while publication and OTA remain manual. OTA depends on the configured project and signing certificate. Native changes need a new binary, and a mobile change that requires daemon support should ship after that support. [Mobile build and OTA setup](apps/mobile/README.md#eas) gives the commands.
+
+Bump `PROTOCOL_VERSION` when introducing a breaking wire change, and update the daemon and both clients together.

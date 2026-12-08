@@ -1,0 +1,1704 @@
+//! Project file listing for @mentions: `git ls-files` where there is a
+//! repository (so ignores apply), a bounded walk otherwise.
+
+use koko_protocol::process::NoWindow;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+
+pub(crate) const MAX_FILES: usize = 20_000;
+const MAX_INDEX_SLOTS: usize = 8;
+const INDEX_CACHE_TTL: Duration = Duration::from_secs(3);
+pub(crate) const SKIP_DIRS: &[&str] =
+    &[".git", "node_modules", "target", ".next", "dist", "build", ".venv", "venv", "__pycache__", ".cache"];
+
+struct CachedIndex {
+    loaded_at: Instant,
+    files: Arc<Vec<String>>,
+}
+
+type IndexSlot = Arc<tokio::sync::Mutex<Option<CachedIndex>>>;
+
+struct SlotEntry {
+    last_used: Instant,
+    slot: IndexSlot,
+}
+
+/// Short-lived file indexes shared by composer searches.
+///
+/// The path map and the cached indexes are both bounded. Each index also drops
+/// its file list after the TTL without needing another search to trigger
+/// cleanup, so a one-off search of a large repository does not set the
+/// daemon's idle memory floor.
+#[derive(Clone, Default)]
+pub struct FileIndexCache {
+    slots: Arc<tokio::sync::Mutex<HashMap<PathBuf, SlotEntry>>>,
+}
+
+impl FileIndexCache {
+    async fn slot(&self, root: &Path) -> IndexSlot {
+        let now = Instant::now();
+        let mut slots = self.slots.lock().await;
+        slots.retain(|_, entry| now.duration_since(entry.last_used) < INDEX_CACHE_TTL || Arc::strong_count(&entry.slot) > 1);
+        if let Some(entry) = slots.get_mut(root) {
+            entry.last_used = now;
+            return Arc::clone(&entry.slot);
+        }
+        if slots.len() >= MAX_INDEX_SLOTS
+            && let Some(oldest) = slots.iter().min_by_key(|(_, entry)| entry.last_used).map(|(path, _)| path.clone())
+        {
+            slots.remove(&oldest);
+        }
+        let slot = Arc::new(tokio::sync::Mutex::new(None));
+        slots.insert(root.to_path_buf(), SlotEntry { last_used: now, slot: Arc::clone(&slot) });
+        slot
+    }
+
+    /// Relative paths of files under `root`.
+    pub async fn list(&self, root: &Path) -> Result<Arc<Vec<String>>> {
+        let slot = self.slot(root).await;
+        let mut cached = slot.lock().await;
+        if let Some(index) = cached.as_ref()
+            && index.loaded_at.elapsed() < INDEX_CACHE_TTL
+        {
+            return Ok(Arc::clone(&index.files));
+        }
+
+        let files = Arc::new(list_uncached(root).await?);
+        let loaded_at = Instant::now();
+        *cached = Some(CachedIndex { loaded_at, files: Arc::clone(&files) });
+        drop(cached);
+
+        // Expire the payload even if this repository is never searched again.
+        // A later refresh changes `loaded_at`, so an older cleanup task cannot
+        // discard the newer index.
+        // Do not keep an LRU-evicted slot alive until the timer fires.
+        let expiring = Arc::downgrade(&slot);
+        tokio::spawn(async move {
+            tokio::time::sleep(INDEX_CACHE_TTL).await;
+            if let Some(slot) = expiring.upgrade() {
+                Self::expire(&slot, loaded_at).await;
+            }
+        });
+        Ok(files)
+    }
+
+    async fn expire(slot: &IndexSlot, loaded_at: Instant) {
+        let mut cached = slot.lock().await;
+        if cached.as_ref().is_some_and(|index| index.loaded_at == loaded_at) {
+            *cached = None;
+        }
+    }
+}
+
+async fn list_uncached(root: &Path) -> Result<Vec<String>> {
+    if let Some(mut files) = git_files(root).await {
+        // A repository folder that holds other repositories (a group folder that
+        // is itself a member) lists each nested one as `name/`: list its files too.
+        let nested: Vec<String> =
+            files.iter().filter(|f| f.ends_with('/') && root.join(f.trim_end_matches('/')).join(".git").exists()).cloned().collect();
+        files.retain(|f| !f.ends_with('/'));
+        for repo in nested {
+            add_nested(&mut files, root, repo.trim_end_matches('/')).await;
+        }
+        files.truncate(MAX_FILES);
+        return Ok(files);
+    }
+    let walk_root = root.to_path_buf();
+    let (mut files, repos) = tokio::task::spawn_blocking(move || walk(&walk_root)).await?;
+    // A folder of repositories (a group project): each one's own ignores apply.
+    for repo in repos {
+        if files.len() >= MAX_FILES {
+            break;
+        }
+        add_nested(&mut files, root, &repo).await;
+    }
+    files.sort();
+    files.truncate(MAX_FILES);
+    Ok(files)
+}
+
+/// `git ls-files` of a repository, or `None` when `dir` is not one.
+async fn git_files(dir: &Path) -> Option<Vec<String>> {
+    let out = tokio::process::Command::new("git")
+        .no_window()
+        .args(["-C"])
+        .arg(dir)
+        .args(["ls-files", "--cached", "--others", "--exclude-standard", "-z"])
+        .output()
+        .await
+        .ok()?;
+    out.status
+        .success()
+        .then(|| out.stdout.split(|b| *b == 0).filter(|s| !s.is_empty()).map(|s| String::from_utf8_lossy(s).to_string()).collect())
+}
+
+/// Add the files of the repository at `rel` (a '/'-separated path under `root`), prefixed.
+async fn add_nested(files: &mut Vec<String>, root: &Path, rel: &str) {
+    let dir = rel.split('/').fold(root.to_path_buf(), |dir, part| dir.join(part));
+    let Some(nested) = git_files(&dir).await else { return };
+    let room = MAX_FILES.saturating_sub(files.len());
+    files.extend(nested.into_iter().filter(|f| !f.ends_with('/')).take(room).map(|f| format!("{rel}/{f}")));
+}
+
+/// Files under a folder that is not a repository, and the repositories inside
+/// it ('/'-separated, relative), which are listed with git instead of walked.
+fn walk(root: &Path) -> (Vec<String>, Vec<String>) {
+    let mut out = Vec::new();
+    let mut repos = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name().to_string_lossy().to_string();
+            if path.is_dir() {
+                if SKIP_DIRS.contains(&name.as_str()) || name.starts_with('.') {
+                    continue;
+                }
+                if path.join(".git").exists()
+                    && let Ok(rel) = path.strip_prefix(root)
+                {
+                    repos.push(rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect::<Vec<_>>().join("/"));
+                } else {
+                    stack.push(path);
+                }
+            } else if let Ok(rel) = path.strip_prefix(root) {
+                out.push(relative_wire_path(rel));
+                if out.len() >= MAX_FILES {
+                    return (out, repos);
+                }
+            }
+        }
+    }
+    out.sort();
+    repos.sort();
+    (out, repos)
+}
+
+/// Score paths against a query: file-name prefix, then file-name contains,
+/// then a subsequence match on the whole path. Shorter paths win ties.
+pub fn rank(files: &[String], query: &str, limit: usize) -> Vec<String> {
+    let query = query.trim().to_ascii_lowercase();
+    let mut scored: Vec<(u32, usize, &str)> = files
+        .iter()
+        .filter_map(|path| {
+            let lower = path.to_ascii_lowercase();
+            let name = lower.rsplit('/').next().unwrap_or(&lower).to_string();
+            let score = if query.is_empty() {
+                1
+            } else if name.starts_with(&query) {
+                4
+            } else if name.contains(&query) {
+                3
+            } else if lower.contains(&query) {
+                2
+            } else if is_subsequence(&query, &lower) {
+                1
+            } else {
+                return None;
+            };
+            Some((score, path.len(), path.as_str()))
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)).then(a.2.cmp(b.2)));
+    scored.into_iter().take(limit).map(|(_, _, path)| path.to_string()).collect()
+}
+
+pub(crate) fn relative_wire_path(path: &Path) -> String {
+    path.components().map(|part| part.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
+}
+
+/// Resolve a file or folder someone named: a file tab, a chat link, an agent's
+/// read. Anything inside the project opens, dot-folders such as
+/// `.koko-artifacts/` and `.screenshots/` and generated folders included,
+/// except what [`refusal`] keeps closed. The canonical path must stay inside
+/// the canonical root and pass the same check, so a symlink cannot reach
+/// `.git` or `.env` either, and the verified canonical path is returned so later
+/// handle opens never re-traverse unverified links.
+pub(crate) fn resolve(root: &Path, rel: &str) -> Result<std::path::PathBuf> {
+    let rel = rel.trim_matches('/');
+    let mut path = root.to_path_buf();
+    let parts: Vec<&str> = rel.split('/').filter(|p| !p.is_empty()).collect();
+    for part in &parts {
+        if *part == ".." || *part == "." || part.contains('\\') {
+            anyhow::bail!("Use the path from the workspace root, without `.`, `..` or backslashes.");
+        }
+        path.push(part);
+    }
+    if let Some(reason) = refusal(&parts) {
+        anyhow::bail!(reason);
+    }
+    let canon_root = std::fs::canonicalize(root)?;
+    let canon = std::fs::canonicalize(&path)
+        .map_err(|_| anyhow::anyhow!("{rel} does not exist. Check the path or ask the agent to recreate it."))?;
+    let real = canon.strip_prefix(&canon_root).map_err(|_| anyhow::anyhow!(OUTSIDE))?;
+    let real: Vec<String> = real.components().map(|part| part.as_os_str().to_string_lossy().into_owned()).collect();
+    if let Some(reason) = refusal(&real.iter().map(String::as_str).collect::<Vec<_>>()) {
+        anyhow::bail!(reason);
+    }
+    Ok(canon)
+}
+
+#[cfg(unix)]
+fn c_component(part: &std::ffi::OsStr) -> Result<std::ffi::CString> {
+    use std::os::unix::ffi::OsStrExt;
+    std::ffi::CString::new(part.as_bytes()).map_err(|_| anyhow::anyhow!("Invalid NUL byte in path component."))
+}
+
+#[cfg(unix)]
+fn openat_fd(
+    dir_fd: Option<std::os::fd::RawFd>,
+    name: &std::ffi::OsStr,
+    flags: libc::c_int,
+    mode: libc::mode_t,
+) -> std::io::Result<std::os::fd::OwnedFd> {
+    use std::os::fd::FromRawFd;
+    let c_name = c_component(name).map_err(std::io::Error::other)?;
+    // SAFETY: `c_name` is a valid NUL-terminated string; when `dir_fd` is `None`, `AT_FDCWD` is valid.
+    let raw = unsafe {
+        match dir_fd {
+            Some(dfd) => libc::openat(dfd, c_name.as_ptr(), flags, mode as libc::c_uint),
+            None => libc::open(c_name.as_ptr(), flags, mode as libc::c_uint),
+        }
+    };
+    if raw < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    // SAFETY: `raw` is a freshly opened owned file descriptor from `open`/`openat`.
+    Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(raw) })
+}
+
+#[cfg(unix)]
+fn openat_verified_regular(dir_fd: Option<std::os::fd::RawFd>, name: &std::ffi::OsStr) -> std::io::Result<std::fs::File> {
+    use std::os::fd::AsRawFd;
+    let fd = openat_fd(dir_fd, name, libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC, 0)?;
+    let file = std::fs::File::from(fd);
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
+    let raw = file.as_raw_fd();
+    // SAFETY: `raw` remains open while `file` is in scope; clears `O_NONBLOCK` after confirming regular file.
+    let flags = unsafe { libc::fcntl(raw, libc::F_GETFL) };
+    if flags < 0 || unsafe { libc::fcntl(raw, libc::F_SETFL, flags & !libc::O_NONBLOCK) } < 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(file)
+}
+
+#[cfg(unix)]
+fn walk_verified_unix(canon_base: &Path, rel_parts: &[std::ffi::OsString], leaf_is_dir: bool) -> Result<std::os::fd::OwnedFd> {
+    use std::os::fd::AsRawFd;
+    let dir_flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    let mut current = openat_fd(None, canon_base.as_os_str(), dir_flags, 0)?;
+    if rel_parts.is_empty() {
+        anyhow::ensure!(leaf_is_dir, "not a file");
+        return Ok(current);
+    }
+    for component in &rel_parts[..rel_parts.len() - 1] {
+        current = openat_fd(Some(current.as_raw_fd()), component.as_os_str(), dir_flags, 0)?;
+    }
+    let leaf = rel_parts.last().expect("non-empty relative components");
+    if leaf_is_dir {
+        Ok(openat_fd(Some(current.as_raw_fd()), leaf.as_os_str(), dir_flags, 0)?)
+    } else {
+        Ok(openat_verified_regular(Some(current.as_raw_fd()), leaf.as_os_str())?.into())
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn handle_final_path(handle: std::os::windows::io::BorrowedHandle<'_>) -> Result<std::path::PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{FILE_NAME_NORMALIZED, GetFinalPathNameByHandleW};
+
+    let raw = handle.as_raw_handle();
+    // SAFETY: `raw` is a borrowed OS file/directory handle alive for the call; null output queries required buffer size.
+    let needed = unsafe { GetFinalPathNameByHandleW(raw, std::ptr::null_mut(), 0, FILE_NAME_NORMALIZED) };
+    anyhow::ensure!(needed > 0, std::io::Error::last_os_error());
+    let mut buf = vec![0u16; needed as usize];
+    // SAFETY: `buf` is allocated to `needed` UTF-16 code units.
+    let written = unsafe { GetFinalPathNameByHandleW(raw, buf.as_mut_ptr(), needed, FILE_NAME_NORMALIZED) };
+    anyhow::ensure!(written > 0 && (written as usize) < buf.len(), std::io::Error::last_os_error());
+    Ok(std::path::PathBuf::from(std::ffi::OsString::from_wide(&buf[..written as usize])))
+}
+
+fn verify_path_refusal(canon_root: Option<&Path>, final_path: &Path, check_refusal: bool) -> Result<()> {
+    let checked = match canon_root {
+        Some(root) => final_path.strip_prefix(root).map_err(|_| anyhow::anyhow!(OUTSIDE))?,
+        None => final_path,
+    };
+    if check_refusal {
+        let parts: Vec<String> = checked
+            .components()
+            .filter_map(|part| match part {
+                std::path::Component::Normal(name) => Some(name.to_string_lossy().into_owned()),
+                _ => None,
+            })
+            .collect();
+        if let Some(reason) = refusal(&parts.iter().map(String::as_str).collect::<Vec<_>>()) {
+            anyhow::bail!(reason);
+        }
+    }
+    Ok(())
+}
+
+/// Open a regular file for reading and verify from the opened OS handle that it lives inside
+/// `canon_root` (when `Some`) and passes `refusal`.
+/// When `allowed_root` is `None`, `target` must already be canonical and is opened without
+/// re-canonicalization or symlink traversal so a swap after prior authorization cannot redirect it.
+pub(crate) fn open_verified_file(allowed_root: Option<&Path>, target: &Path, check_refusal: bool) -> Result<std::fs::File> {
+    let canon_root = allowed_root.map(std::fs::canonicalize).transpose()?;
+    let expected_target = match canon_root.as_deref() {
+        Some(root) => {
+            let canon_target = std::fs::canonicalize(target)?;
+            verify_path_refusal(Some(root), &canon_target, check_refusal)?;
+            canon_target
+        }
+        None => {
+            anyhow::ensure!(target.is_absolute(), OUTSIDE);
+            verify_path_refusal(None, target, check_refusal)?;
+            target.to_path_buf()
+        }
+    };
+    #[cfg(unix)]
+    {
+        let (base, rel_path) = match canon_root.as_deref() {
+            Some(root) => (root, expected_target.strip_prefix(root).map_err(|_| anyhow::anyhow!(OUTSIDE))?),
+            None => (Path::new("/"), expected_target.as_path()),
+        };
+        let parts: Vec<std::ffi::OsString> = rel_path
+            .components()
+            .filter_map(|part| match part {
+                std::path::Component::Normal(name) => Some(name.to_os_string()),
+                _ => None,
+            })
+            .collect();
+        let fd = walk_verified_unix(base, &parts, false)?;
+        let file = std::fs::File::from(fd);
+        anyhow::ensure!(file.metadata()?.is_file(), "not a file");
+        Ok(file)
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsHandle;
+        let file = std::fs::OpenOptions::new().read(true).open(&expected_target)?;
+        let final_path = handle_final_path(file.as_handle())?;
+        if canon_root.is_none() {
+            anyhow::ensure!(final_path == expected_target, OUTSIDE);
+        }
+        verify_path_refusal(canon_root.as_deref(), &final_path, check_refusal)?;
+        anyhow::ensure!(file.metadata()?.is_file(), "not a file");
+        Ok(file)
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        if canon_root.is_none() {
+            anyhow::ensure!(std::fs::symlink_metadata(&expected_target)?.file_type().is_file(), "not a file");
+        }
+        let file = std::fs::OpenOptions::new().read(true).open(&expected_target)?;
+        anyhow::ensure!(file.metadata()?.is_file(), "not a file");
+        Ok(file)
+    }
+}
+
+pub(crate) fn open_verified_read(root: &Path, target: &Path) -> Result<std::fs::File> {
+    open_verified_file(Some(root), target, true)
+}
+
+#[cfg(unix)]
+type DirGuard = std::os::fd::OwnedFd;
+#[cfg(windows)]
+type DirGuard = std::fs::File;
+#[cfg(not(any(unix, windows)))]
+type DirGuard = ();
+
+fn open_verified_dir(root: &Path, dir: &Path) -> Result<(PathBuf, PathBuf, DirGuard)> {
+    let canon_root = std::fs::canonicalize(root)?;
+    let canon_dir = std::fs::canonicalize(dir)?;
+    verify_path_refusal(Some(&canon_root), &canon_dir, true)?;
+    #[cfg(unix)]
+    {
+        let rel = canon_dir.strip_prefix(&canon_root).map_err(|_| anyhow::anyhow!(OUTSIDE))?;
+        let parts: Vec<std::ffi::OsString> = rel
+            .components()
+            .filter_map(|part| match part {
+                std::path::Component::Normal(name) => Some(name.to_os_string()),
+                _ => None,
+            })
+            .collect();
+        let fd = walk_verified_unix(&canon_root, &parts, true)?;
+        Ok((canon_root, canon_dir, fd))
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsHandle;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+        let handle = std::fs::OpenOptions::new().read(true).custom_flags(FILE_FLAG_BACKUP_SEMANTICS).open(&canon_dir)?;
+        let final_path = handle_final_path(handle.as_handle())?;
+        anyhow::ensure!(final_path == canon_dir, OUTSIDE);
+        verify_path_refusal(Some(&canon_root), &final_path, true)?;
+        anyhow::ensure!(handle.metadata()?.is_dir(), "not a directory");
+        Ok((canon_root, canon_dir, handle))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        anyhow::ensure!(canon_dir.is_dir(), "not a directory");
+        Ok((canon_root, canon_dir, ()))
+    }
+}
+
+pub(crate) const OUTSIDE: &str = "This path leads outside the project. Use a path inside the workspace.";
+
+/// Folders that hold credentials rather than project files.
+pub(crate) const CREDENTIAL_DIRS: &[&str] = &[".ssh", ".gnupg", ".aws"];
+
+/// Why Koko will not open the file or folder at `parts` (relative to the
+/// project root), whoever names it: the repository's own `.git`, credential
+/// folders, and env files. `.env.example` and similar templates are meant to
+/// be shared and stay open.
+pub(crate) fn refusal(parts: &[&str]) -> Option<String> {
+    for part in parts {
+        let lower = part.to_ascii_lowercase();
+        if lower == ".git" {
+            return Some("Koko doesn't open files inside .git. Use git in a terminal to inspect the repository.".into());
+        }
+        if CREDENTIAL_DIRS.contains(&lower.as_str()) {
+            return Some(format!("{part} holds credentials, so Koko doesn't open it. Open it in your own editor if you need it."));
+        }
+    }
+    let name = parts.last()?;
+    let lower = name.to_ascii_lowercase();
+    let template = [".example", ".sample", ".template"].iter().any(|suffix| lower.ends_with(suffix));
+    ((lower.starts_with(".env") || lower.ends_with(".env")) && !template).then(|| {
+        format!(
+            "{name} may hold secrets, so Koko doesn't open it. Open it in your own editor, or ask the agent for the variable names instead."
+        )
+    })
+}
+
+/// Generated output, which Koko opens but does not save into.
+fn generated_folder<'a>(parts: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
+    parts.into_iter().find(|part| *part != ".git" && SKIP_DIRS.contains(part))
+}
+
+const HIDDEN_ALLOWED: &[&str] = &[".github", ".claude", ".env.example", ".gitignore", ".editorconfig", ".npmrc", ".nvmrc"];
+
+/// The project root, or the workspace of one of the project's threads.
+pub(crate) fn listing_root(
+    project_id: koko_protocol::ProjectId,
+    project_path: &str,
+    thread: Option<(koko_protocol::ProjectId, &str)>,
+) -> Result<PathBuf> {
+    match thread {
+        None => Ok(PathBuf::from(project_path)),
+        Some((thread_project, _)) if thread_project != project_id => {
+            anyhow::bail!("This conversation belongs to another project. Open the project's own conversation and try again.")
+        }
+        Some((_, cwd)) => Ok(PathBuf::from(cwd)),
+    }
+}
+
+#[cfg(unix)]
+fn list_verified_dir_entries(
+    canon_root: &Path,
+    canon_dir: &Path,
+    rel: &str,
+    dir_guard: &DirGuard,
+) -> Result<Vec<koko_protocol::methods::FileEntry>> {
+    use koko_protocol::methods::{FileEntry, FileEntryKind};
+    use std::os::fd::AsRawFd;
+    use std::os::unix::ffi::OsStrExt;
+
+    struct DirHandle(*mut libc::DIR);
+    impl Drop for DirHandle {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: `self.0` is an open `DIR*` returned by `fdopendir`.
+                unsafe { libc::closedir(self.0) };
+            }
+        }
+    }
+
+    // SAFETY: `dir_guard` is an open directory descriptor; `F_DUPFD_CLOEXEC` duplicates it for `fdopendir`.
+    let dup_fd = unsafe { libc::fcntl(dir_guard.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+    anyhow::ensure!(dup_fd >= 0, std::io::Error::last_os_error());
+    // SAFETY: `dup_fd` is newly owned; if `fdopendir` returns null we close it immediately.
+    let raw_dir = unsafe { libc::fdopendir(dup_fd) };
+    if raw_dir.is_null() {
+        let err = std::io::Error::last_os_error();
+        // SAFETY: `fdopendir` failed so it did not take ownership of `dup_fd`.
+        unsafe { libc::close(dup_fd) };
+        return Err(err.into());
+    }
+    let dir_ptr = DirHandle(raw_dir);
+    let mut out = Vec::new();
+    loop {
+        // SAFETY: `dir_ptr.0` is valid and synchronized inside `spawn_blocking`.
+        let ent = unsafe { libc::readdir(dir_ptr.0) };
+        if ent.is_null() {
+            break;
+        }
+        // SAFETY: `d_name` in `dirent` returned by `readdir` is NUL-terminated.
+        let c_raw = unsafe { std::ffi::CStr::from_ptr((*ent).d_name.as_ptr()) };
+        let os_name = std::ffi::OsStr::from_bytes(c_raw.to_bytes());
+        if os_name == "." || os_name == ".." {
+            continue;
+        }
+        let name = os_name.to_string_lossy().to_string();
+        if name.starts_with('.') && !HIDDEN_ALLOWED.contains(&name.as_str()) {
+            continue;
+        }
+        if verify_path_refusal(Some(canon_root), &canon_dir.join(os_name), true).is_err() {
+            continue;
+        }
+        // SAFETY: `dir_guard` is open and `c_raw` is a NUL-terminated entry name within it.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe { libc::fstatat(dir_guard.as_raw_fd(), c_raw.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } < 0 {
+            continue;
+        }
+        let mode_kind = st.st_mode & libc::S_IFMT;
+        let (is_dir, size) = if mode_kind == libc::S_IFLNK {
+            let Ok(canon_entry) = std::fs::canonicalize(canon_dir.join(os_name)) else { continue };
+            if !canon_entry.starts_with(canon_root) || verify_path_refusal(Some(canon_root), &canon_entry, true).is_err() {
+                continue;
+            }
+            let Ok(rel_canon) = canon_entry.strip_prefix(canon_root) else { continue };
+            let parts: Vec<std::ffi::OsString> = rel_canon
+                .components()
+                .filter_map(|part| match part {
+                    std::path::Component::Normal(part_name) => Some(part_name.to_os_string()),
+                    _ => None,
+                })
+                .collect();
+            let dir_flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+            let Ok(mut cur) = openat_fd(None, canon_root.as_os_str(), dir_flags, 0) else { continue };
+            let mut walk_ok = !parts.is_empty();
+            if parts.len() > 1 {
+                for comp in &parts[..parts.len() - 1] {
+                    match openat_fd(Some(cur.as_raw_fd()), comp.as_os_str(), dir_flags, 0) {
+                        Ok(next) => cur = next,
+                        Err(_) => {
+                            walk_ok = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            if !walk_ok {
+                continue;
+            }
+            let leaf = parts.last().expect("non-empty relative parts");
+            let Ok(leaf_fd) = openat_fd(
+                Some(cur.as_raw_fd()),
+                leaf.as_os_str(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC,
+                0,
+            ) else {
+                continue;
+            };
+            let Ok(meta) = std::fs::File::from(leaf_fd).metadata() else { continue };
+            if !meta.is_dir() && !meta.is_file() {
+                continue;
+            }
+            (meta.is_dir(), meta.len())
+        } else if mode_kind == libc::S_IFDIR {
+            (true, st.st_size as u64)
+        } else if mode_kind == libc::S_IFREG {
+            (false, st.st_size as u64)
+        } else {
+            continue;
+        };
+        if is_dir && SKIP_DIRS.contains(&name.as_str()) {
+            continue;
+        }
+        let path = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+        out.push(FileEntry {
+            name,
+            path,
+            kind: if is_dir { FileEntryKind::Directory } else { FileEntryKind::File },
+            size: if is_dir { None } else { Some(size) },
+        });
+    }
+    Ok(out)
+}
+
+#[cfg(not(unix))]
+fn list_verified_dir_entries(
+    canon_root: &Path,
+    canon_dir: &Path,
+    rel: &str,
+    _dir_guard: &DirGuard,
+) -> Result<Vec<koko_protocol::methods::FileEntry>> {
+    use koko_protocol::methods::{FileEntry, FileEntryKind};
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsHandle;
+        anyhow::ensure!(handle_final_path(_dir_guard.as_handle())? == canon_dir, OUTSIDE);
+    }
+    let mut out = Vec::new();
+    for entry in std::fs::read_dir(canon_dir)? {
+        let entry = match entry {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.starts_with('.') && !HIDDEN_ALLOWED.contains(&name.as_str()) {
+            continue;
+        }
+        let Ok(canon_entry) = std::fs::canonicalize(entry.path()) else {
+            continue;
+        };
+        if !canon_entry.starts_with(canon_root) || verify_path_refusal(Some(canon_root), &canon_entry, true).is_err() {
+            continue;
+        }
+        let Ok(meta) = std::fs::metadata(&canon_entry) else {
+            continue;
+        };
+        let is_dir = meta.is_dir();
+        if !is_dir && !meta.is_file() {
+            continue;
+        }
+        if is_dir && SKIP_DIRS.contains(&name.as_str()) {
+            continue;
+        }
+        let path = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+        out.push(FileEntry {
+            name,
+            path,
+            kind: if is_dir { FileEntryKind::Directory } else { FileEntryKind::File },
+            size: if is_dir { None } else { Some(meta.len()) },
+        });
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsHandle;
+        anyhow::ensure!(handle_final_path(_dir_guard.as_handle())? == canon_dir, OUTSIDE);
+    }
+    Ok(out)
+}
+
+/// One level of a project directory: directories first, then files, by name.
+pub async fn list_dir(root: &Path, rel: &str) -> Result<Vec<koko_protocol::methods::FileEntry>> {
+    use koko_protocol::methods::{FileEntry, FileEntryKind};
+    let root = root.to_path_buf();
+    let rel = rel.trim_matches('/').to_string();
+    let entries = tokio::task::spawn_blocking(move || -> Result<Vec<FileEntry>> {
+        let dir = resolve(&root, &rel)?;
+        let (canon_root, canon_dir, dir_guard) = open_verified_dir(&root, &dir)?;
+        let mut out = list_verified_dir_entries(&canon_root, &canon_dir, &rel, &dir_guard)?;
+        out.sort_by(|a, b| {
+            let da = a.kind == FileEntryKind::Directory;
+            let db = b.kind == FileEntryKind::Directory;
+            db.cmp(&da).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+        });
+        Ok(out)
+    })
+    .await??;
+    Ok(entries)
+}
+
+/// What a chat link or file reference names in a thread's workspace.
+pub(crate) enum Reference {
+    /// An openable file, relative to the workspace root.
+    Found(String),
+    /// A file that exists but lies outside the workspace, by its canonical path.
+    Outside(std::path::PathBuf),
+    /// A file inside the workspace that Koko keeps closed, and why.
+    Refused(String),
+    /// A relative path that more than one workspace file ends with.
+    Ambiguous,
+    Missing,
+}
+
+/// `path` without a trailing line location (`#L10`, `#L10-L20`, `#L10C2`, `:10`, `:10:5`), and the line it named.
+pub fn split_location(path: &str) -> (&str, Option<u32>) {
+    fn digits(text: &str) -> Option<u32> {
+        (!text.is_empty() && text.bytes().all(|b| b.is_ascii_digit())).then(|| text.parse().ok()).flatten()
+    }
+    // `10`, `10C2`, `10-L20`, `10-20C3`: a line, then an optional column, then an optional end line.
+    fn fragment(text: &str) -> Option<u32> {
+        let (start, end) = match text.split_once('-') {
+            Some((start, end)) => (start, Some(end.strip_prefix('L').unwrap_or(end))),
+            None => (text, None),
+        };
+        let line =
+            |part: &str| digits(part.split_once('C').map_or(part, |(line, column)| if digits(column).is_some() { line } else { "" }));
+        let first = line(start)?;
+        end.is_none_or(|end| line(end).is_some()).then_some(first)
+    }
+    if let Some(at) = path.rfind("#L")
+        && let Some(line) = fragment(&path[at + 2..])
+    {
+        return (&path[..at], Some(line));
+    }
+    if let Some((rest, last)) = path.rsplit_once(':')
+        && let Some(line) = digits(last)
+    {
+        // `file:10:5` names a column too.
+        if let Some((file, middle)) = rest.rsplit_once(':')
+            && let Some(line) = digits(middle)
+        {
+            return (file, Some(line));
+        }
+        return (rest, Some(line));
+    }
+    (path, None)
+}
+
+/// Resolve one reference against the workspace root. The root is the only base: a link is written for the reader of the
+/// conversation, and the folder the agent's shell happened to be in (`cd apps/gpuix/src` in a turn) is not recorded
+/// anywhere the daemon can see. A path that does not exist from the root still opens when exactly one workspace file ends
+/// with it, which is how an agent's `sidebar/rows.tsx` (written from its shell folder) finds `apps/gpuix/src/sidebar/rows.tsx`.
+pub(crate) async fn resolve_reference(
+    indexes: &FileIndexCache,
+    cwd: &Path,
+    root: &Path,
+    index: &mut Option<Arc<Vec<String>>>,
+    path: &str,
+) -> Result<Reference> {
+    let path = path.trim();
+    if path.is_empty() || path.contains('\0') || (cfg!(unix) && path.contains('\\')) {
+        return Ok(Reference::Missing);
+    }
+    // A file really named `a:1` or `a#L1` wins over the location reading.
+    let (clean, _) = split_location(path);
+    for candidate in [path, clean] {
+        if candidate.is_empty() {
+            continue;
+        }
+        match existing_file(root, candidate).await {
+            Some(Ok(found)) => return Ok(Reference::Found(found)),
+            Some(Err(reason)) => return Ok(Reference::Refused(reason)),
+            None => {}
+        }
+        if let Ok(canon) = tokio::fs::canonicalize(root.join(candidate)).await
+            && canon.is_file()
+            && !canon.starts_with(root)
+        {
+            return Ok(Reference::Outside(canon));
+        }
+    }
+    if clean.is_empty() || clean.starts_with(['/', '\\']) || Path::new(clean).is_absolute() {
+        return Ok(Reference::Missing);
+    }
+    if index.is_none() {
+        *index = Some(indexes.list(cwd).await?);
+    }
+    let normalized = if cfg!(windows) { clean.replace('\\', "/") } else { clean.into() };
+    let name = normalized.trim_start_matches("./");
+    let suffix = format!("/{name}");
+    let mut matches = index.as_ref().unwrap().iter().filter(|file| *file == name || file.ends_with(&suffix));
+    Ok(match (matches.next(), matches.next()) {
+        (Some(only), None) if resolve(root, only).is_ok_and(|path| path.is_file()) => Reference::Found(only.clone()),
+        (Some(_), Some(_)) => Reference::Ambiguous,
+        _ => Reference::Missing,
+    })
+}
+
+/// Resolve chat links against the thread's workspace root (its worktree, when it has one). Canonical containment also
+/// rejects symlinks escaping the workspace; the existing file browser policy still applies. `source` may carry a
+/// `#L10` or `:10` location, which only the client uses.
+pub async fn read_thread_file(
+    indexes: &FileIndexCache,
+    cwd: &Path,
+    source: &str,
+    max_bytes: u64,
+    if_version: Option<&str>,
+    outside: &crate::files_outside::OutsideAccess,
+) -> Result<koko_protocol::methods::FilesReadResult> {
+    let root = tokio::fs::canonicalize(cwd).await?;
+    match resolve_reference(indexes, cwd, &root, &mut None, source).await? {
+        Reference::Found(relative) => read_file(&root, &relative, max_bytes.clamp(1, MAX_WRITE_BYTES as u64), if_version).await,
+        // A file the user allowed opens read-only; nothing else outside the workspace does.
+        Reference::Outside(file) if outside.allows(&file) => {
+            crate::files_outside::read_outside(&file, max_bytes.clamp(1, MAX_WRITE_BYTES as u64), if_version, outside).await
+        }
+        other => Err(reference_error(other)),
+    }
+}
+
+/// Why a reference does not open.
+pub(crate) fn reference_error(reference: Reference) -> anyhow::Error {
+    match reference {
+        Reference::Found(_) | Reference::Missing => anyhow::anyhow!("File not found. Check the path or ask the agent to recreate it."),
+        Reference::Outside(_) => {
+            anyhow::anyhow!("This file is outside the conversation's workspace. Ask the agent to copy it into the workspace.")
+        }
+        Reference::Refused(reason) => anyhow::anyhow!(reason),
+        Reference::Ambiguous => anyhow::anyhow!("Several files match this path. Ask the agent for the path from the workspace root."),
+    }
+}
+
+/// `source` (relative to the thread cwd or absolute inside it) as a path
+/// relative to the canonical cwd. Canonical containment rejects symlinks that
+/// escape the workspace. Writes use this exact form only: a tab saves the root-relative
+/// path `threads.files.resolve` gave it, never a suffix match.
+async fn thread_relative(root: &Path, source: &str) -> Result<(std::path::PathBuf, String)> {
+    let root = tokio::fs::canonicalize(root).await?;
+    let candidate = root.join(source);
+    let path = tokio::fs::canonicalize(candidate)
+        .await
+        .map_err(|_| anyhow::anyhow!("File not found. Check the path or ask the agent to recreate it."))?;
+    let relative =
+        relative_wire_path(path.strip_prefix(&root).map_err(|_| {
+            anyhow::anyhow!("This file is outside the conversation's workspace. Ask the agent to copy it into the workspace.")
+        })?);
+    Ok((root, relative))
+}
+
+/// Save an existing file of a conversation workspace; see `write_file`.
+pub async fn write_thread_file(
+    root: &Path,
+    source: &str,
+    content: String,
+    expected_version: Option<&str>,
+) -> Result<koko_protocol::methods::FilesWriteResult> {
+    let (root, relative) = thread_relative(root, source).await?;
+    write_file(&root, &relative, content, expected_version).await
+}
+
+/// Most paths one `threads.files.resolve` call may ask about.
+pub const MAX_RESOLVE_PATHS: usize = 200;
+
+/// Which of an answer's file references name a file `read_thread_file` can
+/// open, as paths relative to the thread cwd. A path that exists under the cwd
+/// (or an absolute one inside it) resolves to itself; otherwise a relative
+/// path or bare file name resolves when exactly one indexed file ends with it.
+pub async fn resolve_thread_files(indexes: &FileIndexCache, cwd: &Path, paths: &[String]) -> Result<Vec<Option<String>>> {
+    let root = tokio::fs::canonicalize(cwd).await?;
+    let mut index = None;
+    let mut out = Vec::with_capacity(paths.len());
+    for path in paths {
+        out.push(match resolve_reference(indexes, cwd, &root, &mut index, path).await? {
+            Reference::Found(found) => Some(found),
+            _ => None,
+        });
+    }
+    Ok(out)
+}
+
+/// `path` under `root` (canonical) when it is a file inside it: its relative
+/// path when it opens, or why it is refused.
+async fn existing_file(root: &Path, path: &str) -> Option<Result<String, String>> {
+    let canon = tokio::fs::canonicalize(root.join(path)).await.ok()?;
+    let relative = relative_wire_path(canon.strip_prefix(root).ok()?);
+    canon.is_file().then(|| resolve(root, &relative).map(|_| relative).map_err(|error| error.to_string()))
+}
+
+/// Largest file a client may save (the editor's syntax limit).
+pub const MAX_WRITE_BYTES: usize = 2 * 1024 * 1024;
+
+/// An opaque on-disk version: modification time (ns), size and, on Unix, the inode and change time. Cheap to read. Timestamps
+/// can be coarse (a same-length save within one clock tick keeps both), so the inode is what makes an atomic replace always
+/// change it, and the change time catches in-place writes that restore the old modification time.
+fn file_version(meta: &std::fs::Metadata) -> String {
+    let modified =
+        meta.modified().ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()).map(|time| time.as_nanos()).unwrap_or(0);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        format!("{modified:x}-{:x}-{:x}-{:x}.{:x}", meta.len(), meta.ino(), meta.ctime(), meta.ctime_nsec())
+    }
+    #[cfg(not(unix))]
+    format!("{modified:x}-{:x}", meta.len())
+}
+
+/// Read up to `max_bytes` from an already-opened, verified regular file handle.
+pub(crate) fn read_verified_handle(
+    mut file: std::fs::File,
+    max_bytes: u64,
+    if_version: Option<&str>,
+    read_only: bool,
+) -> Result<koko_protocol::methods::FilesReadResult> {
+    use std::io::Read;
+    let meta = file.metadata()?;
+    anyhow::ensure!(meta.is_file(), "not a file");
+    let size = meta.len();
+    let version = file_version(&meta);
+    if if_version == Some(version.as_str()) {
+        return Ok(koko_protocol::methods::FilesReadResult {
+            content: String::new(),
+            truncated: false,
+            binary: false,
+            size,
+            version: Some(version),
+            unchanged: true,
+            read_only,
+        });
+    }
+    let mut buf = Vec::with_capacity(size.min(max_bytes) as usize);
+    file.by_ref().take(max_bytes).read_to_end(&mut buf)?;
+    let probe = &buf[..buf.len().min(8192)];
+    let binary = probe.contains(&0);
+    Ok(koko_protocol::methods::FilesReadResult {
+        content: if binary { String::new() } else { String::from_utf8_lossy(&buf).into_owned() },
+        truncated: size > max_bytes,
+        binary,
+        size,
+        version: Some(version),
+        unchanged: false,
+        read_only,
+    })
+}
+
+/// Read up to `max_bytes` of a project file; binary files return no content.
+/// When the file's version still equals `if_version`, nothing is read.
+pub async fn read_file(
+    root: &Path,
+    rel: &str,
+    max_bytes: u64,
+    if_version: Option<&str>,
+) -> Result<koko_protocol::methods::FilesReadResult> {
+    let root = root.to_path_buf();
+    let rel = rel.to_string();
+    let if_version = if_version.map(str::to_owned);
+    tokio::task::spawn_blocking(move || -> Result<koko_protocol::methods::FilesReadResult> {
+        let canon_root = std::fs::canonicalize(&root)?;
+        let target = resolve(&canon_root, &rel)?;
+        let file = open_verified_read(&canon_root, &target)?;
+        read_verified_handle(file, max_bytes, if_version.as_deref(), false)
+    })
+    .await?
+}
+
+#[cfg(unix)]
+fn write_and_replace_verified(
+    dir_guard: &DirGuard,
+    _dir: &Path,
+    target: &Path,
+    temp_name: &str,
+    content: &[u8],
+    existing_meta: &std::fs::Metadata,
+) -> Result<std::fs::Metadata> {
+    use std::io::Write;
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::MetadataExt;
+
+    let target_name = target.file_name().ok_or_else(|| anyhow::anyhow!("missing target file name"))?;
+    let c_target = c_component(target_name)?;
+    let c_temp = c_component(std::ffi::OsStr::new(temp_name))?;
+    let verify_target_not_swapped = || -> Result<()> {
+        // SAFETY: `dir_guard` is an open directory fd; `stat` is zeroed C struct populated on success.
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        let rc = unsafe { libc::fstatat(dir_guard.as_raw_fd(), c_target.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) };
+        anyhow::ensure!(rc == 0, std::io::Error::last_os_error());
+        anyhow::ensure!(
+            (st.st_mode & libc::S_IFMT) == libc::S_IFREG
+                && st.st_dev as u64 == existing_meta.dev()
+                && st.st_ino as u64 == existing_meta.ino(),
+            "The file changed or was replaced while saving."
+        );
+        Ok(())
+    };
+    verify_target_not_swapped()?;
+    let temp_fd = openat_fd(
+        Some(dir_guard.as_raw_fd()),
+        std::ffi::OsStr::new(temp_name),
+        libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        0o600,
+    )?;
+    let mut temp_file = std::fs::File::from(temp_fd);
+    let outcome = (|| -> Result<std::fs::Metadata> {
+        temp_file.set_permissions(existing_meta.permissions())?;
+        temp_file.write_all(content)?;
+        temp_file.sync_all()?;
+        verify_target_not_swapped()?;
+        // SAFETY: both `c_temp` and `c_target` are NUL-terminated names under the verified `dir_guard`.
+        if unsafe { libc::renameat(dir_guard.as_raw_fd(), c_temp.as_ptr(), dir_guard.as_raw_fd(), c_target.as_ptr()) } < 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        let reopened = openat_verified_regular(Some(dir_guard.as_raw_fd()), target_name)?;
+        Ok(reopened.metadata()?)
+    })();
+    if outcome.is_err() {
+        // SAFETY: cleanup best-effort on the verified parent directory fd.
+        unsafe { libc::unlinkat(dir_guard.as_raw_fd(), c_temp.as_ptr(), 0) };
+    }
+    outcome
+}
+
+#[cfg(not(unix))]
+fn write_and_replace_verified(
+    _dir_guard: &DirGuard,
+    dir: &Path,
+    target: &Path,
+    temp_name: &str,
+    content: &[u8],
+    existing_meta: &std::fs::Metadata,
+) -> Result<std::fs::Metadata> {
+    use std::io::Write;
+    let temp = dir.join(temp_name);
+    let outcome = (|| -> Result<std::fs::Metadata> {
+        {
+            let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
+            #[cfg(windows)]
+            {
+                use std::os::windows::io::AsHandle;
+                let final_temp = handle_final_path(file.as_handle())?;
+                anyhow::ensure!(final_temp.parent() == Some(dir), "Temporary file escaped verified directory.");
+            }
+            file.set_permissions(existing_meta.permissions())?;
+            file.write_all(content)?;
+            file.sync_all()?;
+        }
+        let sym = std::fs::symlink_metadata(target)?;
+        anyhow::ensure!(!sym.file_type().is_symlink() && std::fs::canonicalize(target)? == target, "Target changed before rename.");
+        std::fs::rename(&temp, target)?;
+        let mut opt = std::fs::OpenOptions::new();
+        opt.read(true);
+        let reopened = opt.open(target)?;
+        #[cfg(windows)]
+        {
+            use std::os::windows::io::AsHandle;
+            anyhow::ensure!(handle_final_path(reopened.as_handle())? == target, "Target changed after rename.");
+        }
+        Ok(reopened.metadata()?)
+    })();
+    if outcome.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    outcome
+}
+
+/// Replace an existing project file with `content`: same directory temp file,
+/// fsync, permissions kept, then an atomic rename over the original. Paths go
+/// through `resolve` (no `..`, `.git`, secrets or symlink escapes), and
+/// generated folders are not saved into. A symlinked file is written through
+/// to its target, which must itself pass both checks, so a link cannot reach
+/// `.env` or `.git`. With `expected_version`, a file that changed since is
+/// left alone and the write fails with a conflict; daemon saves are serialized
+/// so two clients racing on one version cannot both win.
+pub async fn write_file(
+    root: &Path,
+    rel: &str,
+    content: String,
+    expected_version: Option<&str>,
+) -> Result<koko_protocol::methods::FilesWriteResult> {
+    anyhow::ensure!(content.len() <= MAX_WRITE_BYTES, "This file is over 2 MiB. Edit it in your editor instead.");
+    let root = root.to_path_buf();
+    let expected = expected_version.map(str::to_owned);
+    let rel = rel.to_string();
+    tokio::task::spawn_blocking(move || -> Result<koko_protocol::methods::FilesWriteResult> {
+        use std::io::Read;
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        static SAVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _saving = SAVING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let canon_root = std::fs::canonicalize(&root)?;
+        let target = resolve(&canon_root, &rel)?;
+        let real = target.strip_prefix(&canon_root).map_err(|_| anyhow::anyhow!(OUTSIDE))?;
+        let named = rel.split('/').chain(real.components().filter_map(|part| part.as_os_str().to_str()));
+        if let Some(folder) = generated_folder(named) {
+            anyhow::bail!("{folder} holds generated files, so Koko doesn't save into it. Change the source that generates it instead.");
+        }
+        let mut existing_file = open_verified_read(&canon_root, &target)?;
+        let meta = existing_file.metadata()?;
+        if let Some(expected) = expected
+            && expected != file_version(&meta)
+        {
+            return Err(WriteConflict.into());
+        }
+        let mut existing = Vec::with_capacity((meta.len() as usize).min(4 * MAX_WRITE_BYTES));
+        existing_file.by_ref().take(4 * MAX_WRITE_BYTES as u64).read_to_end(&mut existing)?;
+        drop(existing_file);
+        anyhow::ensure!(!existing[..existing.len().min(8192)].contains(&0), "This is a binary file. Edit it in your editor instead.");
+        anyhow::ensure!(
+            std::str::from_utf8(&existing).map_or_else(|error| error.error_len().is_none(), |_| true),
+            "This file is not UTF-8 text. Edit it in your editor instead."
+        );
+        let dir = target.parent().ok_or_else(|| anyhow::anyhow!("not a file: {rel}"))?;
+        let (_, canon_dir, dir_guard) = open_verified_dir(&canon_root, dir)?;
+        let target_name = target.file_name().ok_or_else(|| anyhow::anyhow!("not a file: {rel}"))?;
+        let name = target_name.to_string_lossy();
+        let unique = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let temp_name = format!(".{name}.koko-{}-{unique}.tmp", std::process::id());
+        let new_meta = write_and_replace_verified(&dir_guard, &canon_dir, &target, &temp_name, content.as_bytes(), &meta)?;
+        Ok(koko_protocol::methods::FilesWriteResult { version: file_version(&new_meta), size: new_meta.len() })
+    })
+    .await?
+}
+
+/// The file changed on disk after the client read it.
+#[derive(Debug)]
+pub struct WriteConflict;
+impl std::fmt::Display for WriteConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("The file changed on disk since you opened it. Reload it, or save again to overwrite.")
+    }
+}
+impl std::error::Error for WriteConflict {}
+
+fn is_subsequence(needle: &str, haystack: &str) -> bool {
+    let mut chars = needle.chars();
+    let mut current = chars.next();
+    for c in haystack.chars() {
+        if Some(c) == current {
+            current = chars.next();
+            if current.is_none() {
+                return true;
+            }
+        }
+    }
+    current.is_none()
+}
+
+/// Browse on the host that will execute the project, including directories
+/// outside existing projects. No shell expansion or subprocess is involved.
+pub async fn browse_directories(path: Option<String>) -> anyhow::Result<koko_protocol::methods::ProjectsBrowseResult> {
+    use koko_protocol::methods::{ProjectDirectory, ProjectsBrowseResult};
+    let home = directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_owned());
+    let root = match path.as_deref().filter(|value| !value.is_empty()) {
+        None | Some("~") => home.clone().ok_or_else(|| anyhow::anyhow!("Enter an absolute directory path"))?,
+        Some(value) if value.starts_with("~/") => home.ok_or_else(|| anyhow::anyhow!("Home directory is unavailable"))?.join(&value[2..]),
+        Some(value) => std::path::PathBuf::from(value),
+    };
+    anyhow::ensure!(root.is_absolute(), "Enter an absolute directory path on this environment");
+    let root = tokio::fs::canonicalize(root).await?;
+    let mut reader = tokio::fs::read_dir(&root).await?;
+    let mut directories = Vec::new();
+    let mut has_more = false;
+    while let Some(entry) = reader.next_entry().await? {
+        let kind = entry.file_type().await?;
+        if kind.is_dir() || (kind.is_symlink() && tokio::fs::metadata(entry.path()).await.is_ok_and(|metadata| metadata.is_dir())) {
+            if directories.len() >= 1000 {
+                has_more = true;
+                break;
+            }
+            directories
+                .push(ProjectDirectory { name: entry.file_name().to_string_lossy().into(), path: entry.path().to_string_lossy().into() });
+        }
+    }
+    directories.sort_by_key(|directory| directory.name.to_lowercase());
+    Ok(ProjectsBrowseResult {
+        path: root.to_string_lossy().into(),
+        parent: root.parent().map(|path| path.to_string_lossy().into()),
+        directories,
+        has_more,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use crate::files_outside::OutsideAccess;
+
+    use super::{
+        CachedIndex, FileIndexCache, MAX_INDEX_SLOTS, WriteConflict, list_dir, listing_root, rank, read_file, read_thread_file,
+        resolve_thread_files, split_location, write_file, write_thread_file,
+    };
+
+    #[tokio::test]
+    async fn writes_replace_files_atomically_and_detect_changes_on_disk() {
+        let base = std::env::temp_dir().join(format!("koko-write-test-{}", uuid::Uuid::new_v4()));
+        let root = base.join("project");
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::write(root.join("src/app.ts"), "const a = 1;\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(root.join("src/app.ts"), std::fs::Permissions::from_mode(0o750)).unwrap();
+        }
+        let read = read_file(&root, "src/app.ts", 1024, None).await.unwrap();
+        let version = read.version.clone().unwrap();
+        // A matching `if_version` skips the read.
+        let same = read_file(&root, "src/app.ts", 1024, Some(&version)).await.unwrap();
+        assert!(same.unchanged && same.content.is_empty());
+
+        let saved = write_file(&root, "src/app.ts", "const a = 2;\n".into(), Some(&version)).await.unwrap();
+        assert_ne!(saved.version, version);
+        assert_eq!(saved.size, 13);
+        assert_eq!(std::fs::read_to_string(root.join("src/app.ts")).unwrap(), "const a = 2;\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(root.join("src/app.ts")).unwrap().permissions().mode() & 0o777, 0o750);
+        }
+        let after = read_file(&root, "src/app.ts", 1024, Some(&version)).await.unwrap();
+        assert!(!after.unchanged);
+        assert_eq!(after.version.as_deref(), Some(saved.version.as_str()));
+        // No temp file is left behind.
+        assert_eq!(std::fs::read_dir(root.join("src")).unwrap().count(), 1);
+
+        // The old version is stale now: a write based on it is a conflict and changes nothing.
+        let conflict = write_file(&root, "src/app.ts", "lost".into(), Some(&version)).await.unwrap_err();
+        assert!(conflict.is::<WriteConflict>());
+        assert_eq!(std::fs::read_to_string(root.join("src/app.ts")).unwrap(), "const a = 2;\n");
+        // Without a version the write overwrites ("Keep mine").
+        write_file(&root, "src/app.ts", "mine".into(), None).await.unwrap();
+        assert_eq!(std::fs::read_to_string(root.join("src/app.ts")).unwrap(), "mine");
+
+        std::fs::write(root.join(".env"), "SECRET=1").unwrap();
+        std::fs::write(root.join("blob.bin"), b"\0\x01").unwrap();
+        std::fs::write(root.join("latin1.txt"), b"caf\xe9\n").unwrap();
+        std::fs::write(base.join("outside.ts"), "x").unwrap();
+        std::fs::create_dir_all(root.join("node_modules/pkg")).unwrap();
+        std::fs::write(root.join("node_modules/pkg/index.js"), "x").unwrap();
+        for path in ["../outside.ts", ".env", "missing.ts", "src", "node_modules/pkg/index.js", "blob.bin", "latin1.txt"] {
+            assert!(write_file(&root, path, "x".into(), None).await.is_err(), "{path} must not be writable");
+        }
+        assert!(write_file(&root, "src/app.ts", "x".repeat(super::MAX_WRITE_BYTES + 1), None).await.is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(base.join("outside.ts"), root.join("escape.ts")).unwrap();
+            assert!(write_file(&root, "escape.ts", "x".into(), None).await.is_err());
+            assert!(write_thread_file(&root, "escape.ts", "x".into(), None).await.is_err());
+            assert_eq!(std::fs::read_to_string(base.join("outside.ts")).unwrap(), "x");
+            // A link inside the project may not reach a hidden or generated file either.
+            std::os::unix::fs::symlink(root.join(".env"), root.join("src/env.ts")).unwrap();
+            assert!(write_file(&root, "src/env.ts", "x".into(), None).await.is_err());
+            assert_eq!(std::fs::read_to_string(root.join(".env")).unwrap(), "SECRET=1");
+            std::fs::remove_file(root.join("src/env.ts")).unwrap();
+        }
+
+        // Thread files resolve against the cwd, absolute paths inside it included.
+        let absolute = std::fs::canonicalize(root.join("src/app.ts")).unwrap();
+        let indexes = FileIndexCache::default();
+        let thread = read_thread_file(&indexes, &root, &absolute.to_string_lossy(), 1024, None, &OutsideAccess::none()).await.unwrap();
+        let saved = write_thread_file(&root, &absolute.to_string_lossy(), "thread".into(), thread.version.as_deref()).await.unwrap();
+        assert_eq!(std::fs::read_to_string(&absolute).unwrap(), "thread");
+        assert!(write_thread_file(&root, "../outside.ts", "x".into(), None).await.is_err());
+        assert!(write_thread_file(&root, "src/app.ts", "x".into(), thread.version.as_deref()).await.unwrap_err().is::<WriteConflict>());
+        assert!(
+            read_thread_file(&indexes, &root, "src/app.ts", 1024, Some(&saved.version), &OutsideAccess::none()).await.unwrap().unchanged
+        );
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    #[tokio::test]
+    async fn resolves_answer_file_references_against_the_workspace() {
+        let base = std::env::temp_dir().join(format!("koko-resolve-test-{}", uuid::Uuid::new_v4()));
+        let dir = &base.join("workspace");
+        for file in
+            ["src/dashboard/UnlockPremium.tsx", "src/server/email/templates.ts", "a/index.ts", "b/index.ts", ".env", "docs/My File.md"]
+        {
+            std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(file), "x").unwrap();
+        }
+        std::fs::create_dir_all(dir.join("panduan")).unwrap();
+        std::fs::write(base.join("secret.ts"), "x").unwrap();
+        let canonical = std::fs::canonicalize(dir).unwrap();
+        let paths = [
+            "src/dashboard/UnlockPremium.tsx",
+            "UnlockPremium.tsx",
+            "email/templates.ts",
+            "index.ts",
+            "/panduan",
+            "/api/health",
+            "panduan",
+            ".env",
+            "docs/My File.md",
+            &canonical.join("src/server/email/templates.ts").to_string_lossy(),
+            &base.join("secret.ts").to_string_lossy(),
+            "../secret.ts",
+            "test.everlace.cc",
+        ]
+        .map(String::from);
+        let resolved = resolve_thread_files(&FileIndexCache::default(), dir, &paths).await.unwrap();
+        assert_eq!(
+            resolved,
+            [
+                Some("src/dashboard/UnlockPremium.tsx"),
+                Some("src/dashboard/UnlockPremium.tsx"),
+                Some("src/server/email/templates.ts"),
+                None,
+                None,
+                None,
+                None,
+                None,
+                Some("docs/My File.md"),
+                Some("src/server/email/templates.ts"),
+                None,
+                None,
+                None,
+            ]
+            .map(|path| path.map(String::from))
+        );
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// ADE-74: agents link files in dot-folders such as `.koko-artifacts/` and `.screenshots/`. Naming one opens it;
+    /// `.git`, credential folders and env files stay closed, with the reason instead of "not found".
+    #[tokio::test]
+    async fn named_files_in_dot_folders_open_and_git_and_secrets_stay_closed() {
+        let base = std::env::temp_dir().join(format!("koko-dot-folder-test-{}", uuid::Uuid::new_v4()));
+        let dir = &base.join("workspace");
+        for file in [
+            ".koko-artifacts/ade-74/mockup.html",
+            ".screenshots/home.png",
+            ".claude/notes/plan.md",
+            ".git/config",
+            ".git/HEAD",
+            ".ssh/id_ed25519",
+            ".env",
+            ".env.local",
+            ".envrc",
+            "apps/web/.env.production",
+            "deploy/prod.env",
+            ".env.example",
+            "apps/web/.env.sample",
+            "src/app.ts",
+            "dist/report.html",
+        ] {
+            std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(file), format!("<!-- {file} -->")).unwrap();
+        }
+        std::fs::write(base.join("outside.html"), "x").unwrap();
+        let indexes = FileIndexCache::default();
+        let read = |source: &str| {
+            let (indexes, source) = (indexes.clone(), source.to_string());
+            async move {
+                read_thread_file(&indexes, dir, &source, 1024, None, &OutsideAccess::none())
+                    .await
+                    .map(|file| file.content)
+                    .map_err(|e| e.to_string())
+            }
+        };
+
+        // Chat links, project reads and saves all open agent dot-folders, and generated output opens to read.
+        for file in [
+            ".koko-artifacts/ade-74/mockup.html",
+            ".screenshots/home.png",
+            ".claude/notes/plan.md",
+            ".env.example",
+            "apps/web/.env.sample",
+            "dist/report.html",
+        ] {
+            assert_eq!(read(file).await, Ok(format!("<!-- {file} -->")), "{file}");
+            assert_eq!(read(&format!("{file}#L1")).await, Ok(format!("<!-- {file} -->")), "{file} with a location");
+            assert!(read_file(dir, file, 1024, None).await.is_ok(), "{file} through files.read");
+        }
+        let resolved =
+            resolve_thread_files(&indexes, dir, &[".koko-artifacts/ade-74/mockup.html".into(), ".env".into(), ".git/config".into()])
+                .await
+                .unwrap();
+        assert_eq!(resolved, [Some(".koko-artifacts/ade-74/mockup.html".to_string()), None, None]);
+        let read_back = read_file(dir, ".koko-artifacts/ade-74/mockup.html", 1024, None).await.unwrap();
+        write_thread_file(dir, ".koko-artifacts/ade-74/mockup.html", "<p>edited</p>".into(), read_back.version.as_deref()).await.unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join(".koko-artifacts/ade-74/mockup.html")).unwrap(), "<p>edited</p>");
+        let saved = write_file(dir, "dist/report.html", "x".into(), None).await.unwrap_err().to_string();
+        assert!(saved.contains("generated files"), "{saved}");
+
+        // Refusals say why, and never that an existing file is missing.
+        let refused = |message: &str, reason: &str| {
+            assert!(message.contains(reason), "{message:?} should say {reason:?}");
+            assert!(!message.contains("not found") && !message.contains("does not exist"), "{message:?}");
+        };
+        for file in [".git/config", ".git/HEAD"] {
+            refused(&read(file).await.unwrap_err(), "inside .git");
+            refused(&read_file(dir, file, 1024, None).await.unwrap_err().to_string(), "inside .git");
+            refused(&write_thread_file(dir, file, "x".into(), None).await.unwrap_err().to_string(), "inside .git");
+        }
+        refused(&read(".ssh/id_ed25519").await.unwrap_err(), "holds credentials");
+        for file in [".env", ".env.local", ".envrc", "apps/web/.env.production", "deploy/prod.env"] {
+            refused(&read(file).await.unwrap_err(), "may hold secrets");
+            refused(&read_file(dir, file, 1024, None).await.unwrap_err().to_string(), "may hold secrets");
+            refused(&write_file(dir, file, "x".into(), None).await.unwrap_err().to_string(), "may hold secrets");
+        }
+        // `..` through an agent folder reaches the same refusal, and leaving the project is still refused.
+        refused(&read(".koko-artifacts/../.env").await.unwrap_err(), "may hold secrets");
+        refused(&read_file(dir, ".koko-artifacts/../.env", 1024, None).await.unwrap_err().to_string(), "without `.`, `..`");
+        refused(&read_file(dir, "../outside.html", 1024, None).await.unwrap_err().to_string(), "without `.`, `..`");
+        assert!(read("../outside.html").await.unwrap_err().contains("outside the conversation's workspace"));
+        // A missing file is still reported as missing.
+        assert!(read(".koko-artifacts/ade-74/gone.html").await.unwrap_err().starts_with("File not found"));
+        assert!(read_file(dir, ".screenshots/gone.png", 1024, None).await.unwrap_err().to_string().contains("does not exist"));
+
+        #[cfg(unix)]
+        {
+            // Links inside the project cannot reach .git, secrets or the outside, whatever they are called.
+            std::os::unix::fs::symlink(dir.join(".env"), dir.join("src/settings.txt")).unwrap();
+            std::os::unix::fs::symlink(dir.join(".git"), dir.join("src/repo")).unwrap();
+            std::os::unix::fs::symlink(base.join("outside.html"), dir.join(".koko-artifacts/escape.html")).unwrap();
+            refused(&read("src/settings.txt").await.unwrap_err(), "may hold secrets");
+            refused(&read_file(dir, "src/settings.txt", 1024, None).await.unwrap_err().to_string(), "may hold secrets");
+            refused(&write_file(dir, "src/settings.txt", "x".into(), None).await.unwrap_err().to_string(), "may hold secrets");
+            refused(&read("src/repo/config").await.unwrap_err(), "inside .git");
+            refused(&read_file(dir, "src/repo/config", 1024, None).await.unwrap_err().to_string(), "inside .git");
+            refused(&read_file(dir, ".koko-artifacts/escape.html", 1024, None).await.unwrap_err().to_string(), "outside the project");
+            assert!(read(".koko-artifacts/escape.html").await.unwrap_err().contains("outside the conversation's workspace"));
+            assert_eq!(std::fs::read_to_string(dir.join(".env")).unwrap(), "<!-- .env -->");
+        }
+
+        // The tree still hides dotfiles, but a named agent folder lists, and .git does not.
+        let names = |entries: Vec<koko_protocol::methods::FileEntry>| entries.into_iter().map(|entry| entry.name).collect::<Vec<_>>();
+        let top = names(list_dir(dir, "").await.unwrap());
+        assert!(!top.iter().any(|name| name == ".koko-artifacts" || name == ".git" || name == ".env"), "{top:?}");
+        assert!(top.iter().any(|name| name == ".env.example"), "{top:?}");
+        assert_eq!(names(list_dir(dir, ".koko-artifacts").await.unwrap()), ["ade-74"]);
+        refused(&list_dir(dir, ".git").await.unwrap_err().to_string(), "inside .git");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_thread_lists_its_own_worktree_and_cannot_leave_it() {
+        let base = std::env::temp_dir().join(format!("koko-list-root-test-{}", uuid::Uuid::new_v4()));
+        let (project, worktree) = (base.join("repo"), base.join("worktrees/abc"));
+        for (root, file) in [(&project, "main-only.txt"), (&worktree, "dist/out.pdf"), (&worktree, "src/branch.rs")] {
+            std::fs::create_dir_all(root.join(file).parent().unwrap()).unwrap();
+            std::fs::write(root.join(file), "x").unwrap();
+        }
+        let (id, other) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let (project_path, worktree_path) = (project.to_string_lossy().into_owned(), worktree.to_string_lossy().into_owned());
+        let names = |entries: Vec<koko_protocol::methods::FileEntry>| entries.into_iter().map(|entry| entry.path).collect::<Vec<_>>();
+
+        assert_eq!(listing_root(id, &project_path, None).unwrap(), project);
+        let root = listing_root(id, &project_path, Some((id, &worktree_path))).unwrap();
+        assert_eq!(names(list_dir(&root, "").await.unwrap()), ["src"], "dist is skipped in the tree, as in the project");
+        assert_eq!(names(list_dir(&root, "dist").await.unwrap()), ["dist/out.pdf"], "but lists when asked by name");
+        // Paths stay inside the thread's workspace: no `..`, and no link out of it.
+        assert!(list_dir(&root, "../../repo").await.is_err());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&project, worktree.join("src/main")).unwrap();
+            assert!(list_dir(&root, "src/main").await.unwrap_err().to_string().contains("outside the project"));
+        }
+        // A thread of another project never roots a listing.
+        assert!(listing_root(other, &project_path, Some((id, &worktree_path))).is_err());
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn splits_line_locations_off_a_path() {
+        for (path, expected) in [
+            ("apps/gpuix/src/sidebar/rows.tsx#L390", ("apps/gpuix/src/sidebar/rows.tsx", Some(390))),
+            ("rows.tsx#L10-L20", ("rows.tsx", Some(10))),
+            ("rows.tsx#L10-20", ("rows.tsx", Some(10))),
+            ("rows.tsx#L10C4-L12C2", ("rows.tsx", Some(10))),
+            ("src/a.rs:42", ("src/a.rs", Some(42))),
+            ("src/a.rs:42:7", ("src/a.rs", Some(42))),
+            ("src/a.rs", ("src/a.rs", None)),
+            ("src/a.rs#readme", ("src/a.rs#readme", None)),
+            ("src/a.rs#L", ("src/a.rs#L", None)),
+            ("src/a.rs#L1x", ("src/a.rs#L1x", None)),
+            ("src/a.rs:", ("src/a.rs:", None)),
+        ] {
+            assert_eq!(split_location(path), expected, "{path}");
+        }
+    }
+
+    /// ADE-66: the agent had `cd`'d into `apps/gpuix/src` and wrote its links from there.
+    #[tokio::test]
+    async fn opens_links_from_the_workspace_root_whatever_folder_the_agent_was_in() {
+        let base = std::env::temp_dir().join(format!("koko-thread-file-test-{}", uuid::Uuid::new_v4()));
+        let dir = &base.join("workspace");
+        for file in ["apps/gpuix/src/sidebar/rows.tsx", "apps/gpuix/src/ui.tsx", "crates/x/src/ui.tsx", "weird:3.txt"] {
+            std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(file), format!("// {file}")).unwrap();
+        }
+        std::fs::write(base.join("outside.png"), "x").unwrap();
+        let indexes = FileIndexCache::default();
+        let read = |source: String| {
+            let indexes = indexes.clone();
+            async move {
+                read_thread_file(&indexes, dir, &source, 1024, None, &OutsideAccess::none())
+                    .await
+                    .map(|file| file.content)
+                    .map_err(|e| e.to_string())
+            }
+        };
+        let rows = "// apps/gpuix/src/sidebar/rows.tsx";
+        // From the root, with and without a location.
+        assert_eq!(read("apps/gpuix/src/sidebar/rows.tsx".into()).await.as_deref(), Ok(rows));
+        assert_eq!(read("apps/gpuix/src/sidebar/rows.tsx#L390".into()).await.as_deref(), Ok(rows));
+        assert_eq!(read("apps/gpuix/src/sidebar/rows.tsx:390:2".into()).await.as_deref(), Ok(rows));
+        assert_eq!(read("./apps/gpuix/src/sidebar/rows.tsx#L3-L9".into()).await.as_deref(), Ok(rows));
+        // Absolute, inside the workspace.
+        let absolute = std::fs::canonicalize(dir).unwrap().join("apps/gpuix/src/sidebar/rows.tsx");
+        assert_eq!(read(format!("{}#L1", absolute.display())).await.as_deref(), Ok(rows));
+        // Written from the shell's folder: the only file that ends with it.
+        assert_eq!(read("sidebar/rows.tsx#L390".into()).await.as_deref(), Ok(rows));
+        // Two files end with it: say so instead of guessing.
+        assert!(read("src/ui.tsx".into()).await.unwrap_err().starts_with("Several files match"));
+        assert_eq!(read("gpuix/src/ui.tsx".into()).await.as_deref(), Ok("// apps/gpuix/src/ui.tsx"));
+        // A file whose name contains a location-like suffix still opens as itself.
+        assert_eq!(read("weird:3.txt".into()).await.as_deref(), Ok("// weird:3.txt"));
+        // Missing and outside answer differently, and a relative escape stays refused.
+        assert!(read("sidebar/missing.tsx#L1".into()).await.unwrap_err().starts_with("File not found"));
+        assert!(read(base.join("outside.png").display().to_string()).await.unwrap_err().contains("outside the conversation's workspace"));
+        assert!(read("../outside.png".into()).await.unwrap_err().contains("outside the conversation's workspace"));
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn ranks_file_name_matches_first() {
+        let files = vec!["src/views/sidebar.rs".into(), "docs/side-notes.md".into(), "src/app.rs".into(), "README.md".into()];
+        let ranked = rank(&files, "side", 10);
+        assert_eq!(ranked, vec!["docs/side-notes.md", "src/views/sidebar.rs"]);
+    }
+
+    #[test]
+    fn subsequence_matches_paths() {
+        let files = vec!["crates/koko-app/src/views/composer.rs".into(), "Cargo.toml".into()];
+        let ranked = rank(&files, "kacomp", 10);
+        assert_eq!(ranked, vec!["crates/koko-app/src/views/composer.rs"]);
+    }
+
+    #[test]
+    fn empty_query_keeps_short_paths_first() {
+        let files = vec!["src/very/deep/file.rs".into(), "a.rs".into()];
+        assert_eq!(rank(&files, "", 10), vec!["a.rs", "src/very/deep/file.rs"]);
+    }
+
+    #[tokio::test]
+    async fn reuses_a_recent_project_file_index() {
+        let dir = std::env::temp_dir().join(format!("koko-file-cache-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("one.txt"), "one").unwrap();
+        let cache = FileIndexCache::default();
+        let first = cache.list(&dir).await.unwrap();
+        let second = cache.list(&dir).await.unwrap();
+        assert!(Arc::ptr_eq(&first, &second));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn bounds_project_file_index_slots() {
+        let cache = FileIndexCache::default();
+        for index in 0..MAX_INDEX_SLOTS + 3 {
+            cache.slot(std::path::Path::new(&format!("/project-{index}"))).await;
+        }
+        assert_eq!(cache.slots.lock().await.len(), MAX_INDEX_SLOTS);
+    }
+
+    #[tokio::test]
+    async fn expiry_timer_does_not_retain_an_evicted_slot() {
+        let root = std::env::temp_dir().join(format!("koko-index-eviction-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("one.txt"), "one").unwrap();
+        let cache = FileIndexCache::default();
+        let files = cache.list(&root).await.unwrap();
+        let evicted = Arc::downgrade(&cache.slot(&root).await);
+        for index in 0..MAX_INDEX_SLOTS {
+            cache.slot(std::path::Path::new(&format!("/other-project-{index}"))).await;
+        }
+        assert!(evicted.upgrade().is_none(), "expiry task must not retain the evicted index");
+        assert_eq!(files.as_slice(), ["one.txt"], "active callers retain their shared result");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[tokio::test]
+    async fn keeps_an_in_flight_index_slot_past_the_ttl() {
+        let cache = FileIndexCache::default();
+        let root = std::path::Path::new("/slow-project");
+        let in_flight = cache.slot(root).await;
+        cache.slots.lock().await.get_mut(root).unwrap().last_used = std::time::Instant::now() - super::INDEX_CACHE_TTL;
+        let reused = cache.slot(root).await;
+        assert!(Arc::ptr_eq(&in_flight, &reused));
+    }
+
+    #[tokio::test]
+    async fn expiry_releases_only_the_matching_file_index() {
+        let cache = FileIndexCache::default();
+        let slot = cache.slot(std::path::Path::new("/project")).await;
+        let first_at = std::time::Instant::now();
+        *slot.lock().await = Some(CachedIndex { loaded_at: first_at, files: Arc::new(vec!["large/file.txt".into()]) });
+        FileIndexCache::expire(&slot, first_at).await;
+        assert!(slot.lock().await.is_none());
+
+        let newer_at = std::time::Instant::now();
+        *slot.lock().await = Some(CachedIndex { loaded_at: newer_at, files: Arc::new(vec!["new/file.txt".into()]) });
+        FileIndexCache::expire(&slot, first_at).await;
+        assert_eq!(slot.lock().await.as_ref().unwrap().files[0], "new/file.txt");
+    }
+
+    #[tokio::test]
+    async fn a_folder_of_repositories_is_indexed_with_each_repository_s_ignores() {
+        let root = std::env::temp_dir().join(format!("koko-files-group-{}", uuid::Uuid::now_v7()));
+        let git = |dir: &std::path::Path, args: &[&str]| {
+            assert!(std::process::Command::new("git").arg("-C").arg(dir).args(args).status().unwrap().success());
+        };
+        for member in ["api", "services/web"] {
+            let dir = root.join(member);
+            std::fs::create_dir_all(dir.join("target")).unwrap();
+            git(&dir, &["init", "-q"]);
+            std::fs::write(dir.join(".gitignore"), "target/\n").unwrap();
+            std::fs::write(dir.join("main.rs"), "").unwrap();
+            std::fs::write(dir.join("target/big.o"), "").unwrap();
+        }
+        std::fs::write(root.join("AGENTS.md"), "").unwrap();
+        let files = super::list_uncached(&root).await.unwrap();
+        assert_eq!(files, ["AGENTS.md", "api/.gitignore", "api/main.rs", "services/web/.gitignore", "services/web/main.rs"]);
+
+        // The group folder itself a repository: nested repositories are listed, not skipped.
+        git(&root, &["init", "-q"]);
+        let mut files = super::list_uncached(&root).await.unwrap().to_vec();
+        files.sort();
+        assert_eq!(files, ["AGENTS.md", "api/.gitignore", "api/main.rs", "services/web/.gitignore", "services/web/main.rs"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn k11_resolve_returns_canonical_path_and_handle_guard_blocks_swaps_and_reparse_escapes() {
+        let base = std::env::temp_dir().join(format!("koko-k11-test-{}", uuid::Uuid::now_v7()));
+        let workspace = base.join("workspace");
+        let outside = base.join("outside");
+        std::fs::create_dir_all(workspace.join("sub")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(workspace.join("sub/ok.txt"), "hello").unwrap();
+        std::fs::write(workspace.join(".env"), "SECRET=1").unwrap();
+        std::fs::write(outside.join("secret.txt"), "topsecret").unwrap();
+        let canon_ws = std::fs::canonicalize(&workspace).unwrap();
+
+        // 1. resolve() always returns the canonical path inside canon_root.
+        let resolved = super::resolve(&workspace, "sub/ok.txt").unwrap();
+        assert_eq!(resolved, canon_ws.join("sub/ok.txt"));
+
+        // 2. open_verified_read rejects handles outside canon_root or targeting refused files.
+        assert!(super::open_verified_read(&canon_ws, &outside.join("secret.txt")).is_err());
+        assert!(super::open_verified_read(&canon_ws, &workspace.join(".env")).is_err());
+        assert!(super::open_verified_read(&canon_ws, &canon_ws.join("sub/ok.txt")).is_ok());
+
+        // 3. Swapping a workspace directory for a reparse point / symlink pointing outside or into .env is blocked.
+        let link_dir = workspace.join("escape_dir");
+        #[cfg(windows)]
+        {
+            junction::create(&outside, &link_dir).unwrap();
+        }
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside, &link_dir).unwrap();
+        }
+        assert!(super::resolve(&workspace, "escape_dir/secret.txt").is_err());
+        assert!(read_file(&workspace, "escape_dir/secret.txt", 1024, None).await.is_err());
+        assert!(write_file(&workspace, "escape_dir/secret.txt", "overwrite".into(), None).await.is_err());
+        assert!(list_dir(&workspace, "escape_dir").await.is_err());
+        assert_eq!(std::fs::read_to_string(outside.join("secret.txt")).unwrap(), "topsecret");
+
+        // Swapping after resolution (passing an un-canonicalized path inside workspace) still fails at handle open.
+        let swapped_target = canon_ws.join("escape_dir/secret.txt");
+        assert!(super::open_verified_read(&canon_ws, &swapped_target).is_err());
+
+        // Junction / symlink inside workspace targeting a refused credential folder (.ssh) is also refused on read/write/open.
+        std::fs::create_dir_all(workspace.join(".ssh")).unwrap();
+        std::fs::write(workspace.join(".ssh/id_rsa"), "PRIVATE").unwrap();
+        let cred_link = workspace.join("alias_keys");
+        #[cfg(windows)]
+        junction::create(workspace.join(".ssh"), &cred_link).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(workspace.join(".ssh"), &cred_link).unwrap();
+        assert!(read_file(&workspace, "alias_keys/id_rsa", 1024, None).await.is_err());
+        assert!(write_file(&workspace, "alias_keys/id_rsa", "bad".into(), None).await.is_err());
+        assert!(super::open_verified_read(&canon_ws, &canon_ws.join("alias_keys/id_rsa")).is_err());
+
+        // Dangling junctions / symlinks and escaping entries are skipped without breaking `list_dir`.
+        let gone_target = outside.join("gone");
+        std::fs::create_dir_all(&gone_target).unwrap();
+        let broken_link = workspace.join("broken_dir");
+        #[cfg(windows)]
+        junction::create(&gone_target, &broken_link).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&gone_target, &broken_link).unwrap();
+        std::fs::remove_dir_all(&gone_target).unwrap();
+        let entries = list_dir(&workspace, "").await.unwrap();
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, vec!["sub"], "escaping/refused/broken links must be excluded: {names:?}");
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+}

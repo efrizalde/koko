@@ -1,0 +1,38 @@
+/target
+/dist
+**/*.rs.bk
+.DS_Store
+/.idea/
+/apps/mobile/node_modules
+/apps/mobile/.expo
+*.snap.new
+
+# Claude Code agent worktrees
+/.claude/worktrees/
+
+# Internal design notes and research.
+/docs/
+
+# Local performance investigation artifacts (screenshots, measurements).
+/perf-artifacts/
+/.koko-artifacts/
+/.koko-artifacts/
+
+# Keep product documentation; leave internal notes and agent instructions local.
+*.md
+!/AGENTS.md
+!/.agents/skills/koko-task/SKILL.md
+!README*.md
+!/CHANGELOG.md
+!/CONTRIBUTING.md
+!/GUIDE.md
+!/RELEASING.md
+!/SECURITY.md
+!/THIRD_PARTY_NOTICES.md
+!/NETWORK.md
+/.cursor/skills/
+/apps/gpuix/perf/bench/results/
+.env
+.env.*
+!.env.example
+/.release-keys/

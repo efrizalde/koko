@@ -1,0 +1,130 @@
+import { clockTime } from '../transcript/clock.ts'
+import { MatrixLoader } from '../MatrixLoader.tsx'
+import { Icon } from '../icons.tsx'
+import { T } from '../transcript/glyphs.ts'
+import { Elapsed } from './Elapsed.tsx'
+import { motion } from '@gpuix/react'
+import { SwapOnChange, EASE } from '../motion/kit.tsx'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import type { Thread } from '../../../../packages/koko-client/src/types.ts'
+import { formatTokenCount, isSubagentQueued, subagentBarState, subagentSpan, subagentThreadPhase, subagentTokenCount } from '../../../../packages/koko-client/src/subagents.ts'
+import { useNav } from '../nav/store.ts'
+import { parentMachineOf } from '../nav/remoteChildren.ts'
+import { openThread } from '../nav/history.ts'
+import { controlSubagent } from '../requests/Activity.tsx'
+import { getThreadOpen, subscribe, useApp, usePaneAccess, PaneProvider, type AppState } from '../state.ts'
+import { Para, muted } from '../transcript/kit.tsx'
+import { Button } from '../kit/Button.tsx'
+import { copyText } from '../transcript/store.ts'
+import { Label, ProviderMark, REDUCED_MOTION, useTheme } from '../ui.tsx'
+import { PATCHED_NATIVE } from '../native/local-build.ts'
+
+/** Keyboard history is instant. Pointer navigation follows the parent/child
+ * hierarchy with a short native left/opacity tween; no JS animation loop. */
+export function SubagentPageMotion({ children }: { children: ReactNode }) {
+  const pane = usePaneAccess()
+  const id = useApp(s => s.selectedId)
+  const thread = useApp(s => s.open.thread)
+  useApp(s => process.env.KOKO_STREAM_ISOLATE === '0' ? s.open : null)
+  const child = useNav(s => id ? s.children[id] : undefined)
+  const keyboard = useNav(s => s.keyboardNav)
+  const t = useTheme()
+  const live = pane.get()
+  const previous = useRef<{ id: string | null; snapshot: AppState }>({ id, snapshot: live })
+  // Keep the outgoing capture fresh without rendering the page shell for each
+  // text delta. On navigation the old session still exists during publication.
+  useEffect(() => pane.frozen ? undefined : subscribe(() => {
+    const current = pane.get(), before = previous.current
+    if (current.selectedId === before.id) before.snapshot = current
+    else if (before.id) {
+      const open = getThreadOpen(before.id)
+      if (open) before.snapshot = { ...before.snapshot, open }
+    }
+  }), [pane])
+  const [exit, setExit] = useState<{ id: string | null; snapshot: AppState; direction: number; token: number } | null>(null)
+  const entrance = useRef({ id, direction: 0, token: 0 })
+  if (previous.current.id !== id) {
+    const before = previous.current
+    const target = thread ?? child
+    const direction = before.snapshot.open.thread?.subagent && before.snapshot.open.thread.parent_thread_id === id ? -1 : target?.subagent && target.parent_thread_id === before.id ? 1 : 0
+    const play = !keyboard && !REDUCED_MOTION && direction !== 0
+    entrance.current = { id, direction: play ? direction : 0, token: entrance.current.token + 1 }
+    setExit(play ? { ...before, direction, token: entrance.current.token } : null)
+  }
+  previous.current = { id, snapshot: live }
+  const token = entrance.current.token
+  const pages = [...(exit && exit.id !== id ? [{ id: exit.id, snapshot: exit.snapshot, outgoing: true }] : []), { id, snapshot: undefined, outgoing: false }]
+  return <div testId="page-motion" style={{ display: 'flex', flexGrow: 1, minHeight: 0, position: 'relative', overflow: 'hidden' }}>
+    {pages.map(page => <motion.div key={page.id ?? 'draft'} testId={page.outgoing ? 'page-outgoing' : 'page-incoming'}
+      initial={page.outgoing || !entrance.current.direction ? false : { translateX: entrance.current.direction * 64, opacity: .4 }}
+      animate={{ translateX: page.outgoing ? -exit!.direction * 64 : 0, opacity: page.outgoing ? 0 : 1 }}
+      transition={{ type: 'spring', duration: entrance.current.direction ? .26 : 0, bounce: .08 }}
+      onMotionComplete={() => { if (page.outgoing) setExit(current => current?.token === token ? null : current) }}
+      style={{ display: 'flex', flexDirection: 'column', position: page.outgoing ? 'absolute' : 'relative', top: 0, left: 0, width: '100%', height: '100%', flexGrow: 1, minHeight: 0, backgroundColor: t.content, pointerEvents: page.outgoing ? 'none' : 'auto' }}>
+      <PaneProvider id={pane.id} snapshot={page.snapshot}>{children}</PaneProvider>
+    </motion.div>)}
+  </div>
+}
+
+/** Open the thread a subagent runs for: on the subagent's machine, the one its page is open on. */
+function useOpenParent(thread: Thread): (() => void) | undefined {
+  const machineId = useApp(s => s.selectedMachineId)
+  const parentId = thread.parent_thread_id
+  return parentId ? () => openThread(parentId, parentMachineOf(thread) ?? machineId) : undefined
+}
+
+export function SubagentBar({ thread, embedded = false }: { thread: Thread; embedded?: boolean }) {
+  const t = useTheme(), info = thread.subagent!, phase = subagentThreadPhase(thread)
+  const openParent = useOpenParent(thread)
+  const span = subagentSpan(thread)
+  // Lifecycle timestamps are sufficient here: the transcript already owns the
+  // live elapsed clock. Settled values never wake React or GPUI.
+  const elapsed = span?.endedAt != null ? span.endedAt - span.startedAt : null
+  const state = subagentBarState(thread, elapsed)
+  const tokens = formatTokenCount(subagentTokenCount(thread))
+  // Actions that appear because the child changed state fade in; a bar first rendered in that state shows them at once.
+  const [firstPhase] = useState(phase)
+  const settled = phase !== firstPhase
+  return <div testId="subagent-bar" style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8, width: '100%', minHeight: 48, padding: 8, paddingLeft: 16, borderRadius: embedded ? 0 : 19.2, borderWidth: embedded ? 0 : 1, borderColor: t.border, backgroundColor: embedded ? undefined : t.surface }}>
+    {/* Loader → check / alert and "Working" → "Done" cross-swap when the child settles (`IconSwap` / `TextSwap`). */}
+    <SwapOnChange kind="icon" active={phase} style={{ width: 14, height: 14, flexShrink: 0 }}>
+      {phase === 'working' ? <MatrixLoader /> : <Icon source={phase === 'failed' ? T.alert : T.check} size={14} color={muted(t)} />}
+    </SwapOnChange>
+    <SwapOnChange active={isSubagentQueued(thread) ? 'Starting' : state.label} style={{ flexShrink: 0 }}>
+      <Label color={phase === 'failed' ? t.red : t.text} size={13}>{isSubagentQueued(thread) ? 'Starting' : state.label}</Label>
+    </SwapOnChange>
+    {phase === 'working' && span && !isSubagentQueued(thread) && <Elapsed startedAt={span.startedAt} endedAt={null} />}
+    <div style={{ height: 16, width: 1, backgroundColor: t.border }} />
+    <ProviderMark kind={thread.provider.kind} size={12} />
+    <Label color={muted(t)} size={12} truncate>{[thread.model, thread.effort, tokens].filter(Boolean).join(' · ')}</Label>
+    <div style={{ flexGrow: 1 }} />
+    {phase === 'failed' && (info.result || info.detail) && <BarAction play={settled}><Button variant="ghost" size="sm" onClick={() => copyText(info.result || info.detail || '')}>Copy error</Button></BarAction>}
+    {openParent && <Button variant="ghost" size="sm" testId="subagent-open-parent" onClick={openParent}>Open parent</Button>}
+    {phase === 'working' && info.capabilities?.background && !info.backgrounded && <Button variant="ghost" size="sm" testId="subagent-run-background" onClick={() => void controlSubagent(thread, 'background')}>Run in background</Button>}
+    {phase === 'working' && info.capabilities?.stop !== false && <Button size="sm" testId="subagent-stop" onClick={() => void controlSubagent(thread, 'stop')}>Stop</Button>}
+  </div>
+}
+
+export function SubagentDivider({ thread, end = false }: { thread: Thread; end?: boolean }) {
+  const t = useTheme()
+  const parent = useApp(s => s.threads.find(t => t.id === thread.parent_thread_id))
+  const childParent = useNav(s => thread.parent_thread_id ? s.children[thread.parent_thread_id] : undefined)
+  const openParent = useOpenParent(thread)
+  const name = parent?.title || childParent?.title || 'its parent'
+  const phase = subagentThreadPhase(thread)
+  if (end && phase === 'working') return null
+  const label = end ? phase === 'done' ? `Result returned to ${name}` : phase === 'failed' ? `Failure reported to ${name}` : 'Stopped' : `Subagent of ${name}`
+  return <div testId={end ? 'subagent-end' : 'subagent-divider'} style={{ display: 'flex', alignItems: 'center', gap: 12, paddingTop: end ? 22 : 8, paddingBottom: end ? 8 : 18 }}><div style={{ height: 1, flexGrow: 1, backgroundColor: t.border }} /><div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>{!end && <ProviderMark kind={thread.provider.kind} size={11} />}<div onClick={openParent} style={{ cursor: openParent ? 'pointer' : 'default', maxWidth: '75%' }}><Para color={phase === 'failed' && end ? t.red : muted(t)} size={11}>{`${label}${!end && thread.subagent?.started_at ? ` · ${clockTime(thread.subagent.started_at)}` : ''}`}</Para></div></div><div style={{ height: 1, flexGrow: 1, backgroundColor: t.border }} /></div>
+}
+
+/** `sa-bar-action`: a bar action that appears because the child changed state fades in from a 2 px blur over 150 ms (`--ease-out`). */
+function BarAction({ play, children }: { play: boolean; children: ReactNode }) {
+  return (
+    <div
+      paintTransform={play && PATCHED_NATIVE ? REDUCED_MOTION ? { initial: { opacity: 0 }, animate: { opacity: 1 }, transition: { duration: 0.15, ease: [...EASE.out] } } : { initial: { opacity: 0, blur: 2 }, animate: { opacity: 1, blur: 0 }, transition: { duration: 0.15, ease: [...EASE.out] } } : undefined}
+      style={{ display: 'flex' }}
+    >
+      {children}
+    </div>
+  )
+}

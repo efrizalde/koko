@@ -1,0 +1,364 @@
+//! A video in an agent's reply (`![demo](out/demo.mp4)`). `threads.videos.get` finds the file the way an image
+//! reference is found (`thread_image::resolve`: any folder on this computer's own disks, never a network share or a
+//! device folder) and, to play it, mints a preview ticket for that one file. The ticket is the only credential of the
+//! two routes a web view loads: `GET /video/{ticket}`, a page that is nothing but a `<video controls>`, and
+//! `GET /video/{ticket}/media`, the file by byte range with no size limit (a player asks for the part it plays).
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::extract::{Path as UrlPath, RawQuery, State};
+use axum::http::{HeaderMap, HeaderName, Response, StatusCode, header};
+use koko_protocol::codes;
+use koko_protocol::methods::{ThreadVideoParams, ThreadVideoResult};
+use koko_protocol::rpc::{Problem, ProblemKind, RpcError};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
+
+use crate::previews::files::{RangeOutcome, host_for_csp, parse_range};
+use crate::previews::tickets::{PreviewTickets, TicketKind};
+use crate::state::AppState;
+
+/// How long finding or opening the file may take: a hung disk can hold any step.
+const READ_TIMEOUT: Duration = Duration::from_secs(15);
+const EXPIRED: &str = "This video closed. Open it again from the conversation.";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum VideoError {
+    /// It names no regular file on this computer's own disks.
+    NotFound,
+    /// Not an MP4, WebM or QuickTime file, by its name or its content.
+    NotVideo,
+}
+
+#[derive(Debug)]
+pub(crate) struct Video {
+    pub path: PathBuf,
+    pub name: String,
+    pub size: u64,
+    pub mime: &'static str,
+}
+
+/// The video a reference names: a regular file whose extension and first bytes are an MP4/QuickTime or WebM
+/// container. `root` is the thread's folder, `home` the user's (`~/`). Blocks.
+pub(crate) fn find(root: &Path, home: Option<&Path>, reference: &str) -> Result<Video, VideoError> {
+    let (path, meta) = crate::thread_image::resolve(root, home, reference).ok_or(VideoError::NotFound)?;
+    let mime = video_mime(&path).ok_or(VideoError::NotVideo)?;
+    let (_, size) = open_video(&path, &meta, mime)?;
+    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
+    Ok(Video { name, size, mime, path })
+}
+
+fn open_video(path: &Path, meta: &std::fs::Metadata, mime: &str) -> Result<(std::fs::File, u64), VideoError> {
+    use std::io::{Read, Seek};
+    let mut file = crate::thread_image::open_regular(path, meta).map_err(|_| VideoError::NotFound)?;
+    let mut header = [0; 8];
+    let len = if mime == "video/webm" { 4 } else { header.len() };
+    file.read_exact(&mut header[..len]).map_err(|_| VideoError::NotVideo)?;
+    if !container(mime, &header[..len]) {
+        return Err(VideoError::NotVideo);
+    }
+    file.rewind().map_err(|_| VideoError::NotFound)?;
+    let len = file.metadata().map_err(|_| VideoError::NotFound)?.len();
+    Ok((file, len))
+}
+
+/// The media type a video's extension names: the formats the embedded web views play.
+pub(crate) fn video_mime(path: &Path) -> Option<&'static str> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "mp4" => Some("video/mp4"),
+        "webm" => Some("video/webm"),
+        "mov" => Some("video/quicktime"),
+        _ => None,
+    }
+}
+
+/// Whether the first bytes are the container the extension promises. MP4 and QuickTime share their box layout (a
+/// size, then `ftyp`, or `moov`/`mdat`/`wide`/`free` in older QuickTime files); WebM is EBML.
+fn container(mime: &str, header: &[u8]) -> bool {
+    if mime == "video/webm" {
+        return header.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]);
+    }
+    matches!(header.get(4..8), Some(b"ftyp" | b"moov" | b"mdat" | b"wide" | b"free" | b"skip" | b"pnot"))
+}
+
+/// `threads.videos.get`: the video's name, size and type, and with `play` a ticket for its player.
+pub(crate) async fn get(
+    state: &AppState,
+    principal: Option<uuid::Uuid>,
+    thread: &koko_protocol::Thread,
+    params: ThreadVideoParams,
+) -> Result<ThreadVideoResult, RpcError> {
+    let home = directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf());
+    let cwd = PathBuf::from(&thread.cwd);
+    let reference = params.path.clone();
+    let found = tokio::task::spawn_blocking(move || {
+        let root = std::fs::canonicalize(&cwd).unwrap_or(cwd);
+        find(&root, home.as_deref(), &reference)
+    });
+    let video = match tokio::time::timeout(READ_TIMEOUT, found).await {
+        Ok(Ok(Ok(video))) => video,
+        Ok(Ok(Err(VideoError::NotFound))) => {
+            return Err(problem(
+                codes::NOT_FOUND,
+                ProblemKind::NotFound,
+                "Video not found",
+                "Check the path, or retry once the agent has saved it.",
+                &params.path,
+            ));
+        }
+        Ok(Ok(Err(VideoError::NotVideo))) => {
+            return Err(problem(
+                codes::INVALID_PARAMS,
+                ProblemKind::InvalidInput,
+                "This file isn't a video Koko can play",
+                "Save it as an MP4, WebM or MOV file.",
+                &params.path,
+            ));
+        }
+        Ok(Err(_)) | Err(_) => {
+            return Err(problem(
+                codes::INTERNAL_ERROR,
+                ProblemKind::Internal,
+                "Unable to read the video",
+                "Check that its disk is connected, then retry.",
+                &params.path,
+            ));
+        }
+    };
+    let ticket =
+        params.play.then(|| state.previews.mint(TicketKind::Video { path: video.path.clone(), mime: video.mime }, thread.id, principal));
+    Ok(ThreadVideoResult { name: video.name, size: video.size, mime: video.mime.to_string(), ticket })
+}
+
+fn problem(code: i32, kind: ProblemKind, title: &str, hint: &str, path: &str) -> RpcError {
+    let message = format!("{title}. {hint}");
+    RpcError::new(code, message).with_problem(&Problem::new(kind, path).with_subject("video").with_copy(title, hint))
+}
+
+/// `GET /video/{ticket}`: the player page. `?hold` is the same page without the video, the first page a viewer loads
+/// while it sets up its frame (the desktop then loads the player itself, so the video starts once).
+pub async fn serve_player(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    UrlPath(ticket): UrlPath<String>,
+    RawQuery(query): RawQuery,
+) -> Response<Body> {
+    let port = state.port.load(std::sync::atomic::Ordering::Relaxed);
+    player(&state.previews, port, &headers, &ticket, query.as_deref() == Some("hold"))
+}
+
+fn player(tickets: &PreviewTickets, port: u16, headers: &HeaderMap, ticket: &str, hold: bool) -> Response<Body> {
+    let Some(TicketKind::Video { .. }) = tickets.lookup(ticket).map(|info| info.kind) else {
+        return plain(StatusCode::NOT_FOUND, EXPIRED);
+    };
+    // A ticket is a UUID; nothing else reaches the page or its policy.
+    if uuid::Uuid::parse_str(ticket).is_err() {
+        return plain(StatusCode::NOT_FOUND, EXPIRED);
+    }
+    let media = format!("/video/{ticket}/media");
+    let video = if hold { String::new() } else { format!(r#"<video controls autoplay playsinline preload="auto" src="{media}"></video>"#) };
+    let html = format!(
+        "<!doctype html><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><style>html,body{{margin:0;width:100%;height:100%;overflow:hidden;background:#000}}video{{display:block;width:100%;height:100%;object-fit:contain;background:#000}}</style>{video}"
+    );
+    // Sandboxed (an opaque origin), no page script, and the one media address of this ticket. `allow-scripts` is
+    // there for the browser's own media controls, which some engines run as script; `script-src 'none'` still
+    // refuses every script of the page.
+    let policy = format!(
+        "sandbox allow-scripts; default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; media-src http://{}{media}; base-uri 'none'; form-action 'none'",
+        host_for_csp(headers, port)
+    );
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .header(header::CONTENT_SECURITY_POLICY, policy)
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::REFERRER_POLICY, "no-referrer")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .body(Body::from(html))
+        .unwrap_or_default()
+}
+
+/// `GET /video/{ticket}/media`: the video's bytes, a single byte range or all of it, with its own media type.
+pub async fn serve_media(State(state): State<AppState>, headers: HeaderMap, UrlPath(ticket): UrlPath<String>) -> Response<Body> {
+    media(&state.previews, &headers, &ticket).await
+}
+
+pub(crate) async fn media(tickets: &PreviewTickets, headers: &HeaderMap, ticket: &str) -> Response<Body> {
+    let Some(TicketKind::Video { path, mime }) = tickets.lookup(ticket).map(|info| info.kind) else {
+        return plain(StatusCode::NOT_FOUND, EXPIRED);
+    };
+    let opened = tokio::task::spawn_blocking(move || {
+        let (resolved, meta) = crate::thread_image::resolve_local_file(&path).ok_or(VideoError::NotFound)?;
+        if resolved != path {
+            return Err(VideoError::NotFound);
+        }
+        open_video(&path, &meta, mime)
+    });
+    let (file, len) = match tokio::time::timeout(READ_TIMEOUT, opened).await {
+        Ok(Ok(Ok(opened))) => opened,
+        Ok(Ok(Err(_))) => return plain(StatusCode::NOT_FOUND, "The video was moved or deleted."),
+        _ => return plain(StatusCode::GATEWAY_TIMEOUT, "Reading the video took too long. Check that its disk is connected, then retry."),
+    };
+    let range = match headers.get(header::RANGE).and_then(|value| value.to_str().ok()).map(|value| parse_range(value, len)) {
+        Some(RangeOutcome::Unsatisfiable) => {
+            return Response::builder()
+                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                .header(header::CONTENT_RANGE, format!("bytes */{len}"))
+                .body(Body::empty())
+                .unwrap_or_default();
+        }
+        Some(RangeOutcome::Range(start, end)) => Some((start, end)),
+        _ => None,
+    };
+    let (start, end) = range.unwrap_or((0, len.saturating_sub(1)));
+    let count = if len == 0 { 0 } else { end - start + 1 };
+    let mut file = tokio::fs::File::from_std(file);
+    if start > 0 && file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
+        return plain(StatusCode::INTERNAL_SERVER_ERROR, "Unable to read the video. Try again.");
+    }
+    let mut builder = Response::builder()
+        .status(if range.is_some() { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK })
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CONTENT_LENGTH, count)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::CACHE_CONTROL, "no-store")
+        .header(header::REFERRER_POLICY, "no-referrer")
+        .header(HeaderName::from_static("cross-origin-resource-policy"), "cross-origin");
+    if range.is_some() {
+        builder = builder.header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{len}"));
+    }
+    builder.body(Body::from_stream(tokio_util::io::ReaderStream::with_capacity(file.take(count), 64 * 1024))).unwrap_or_default()
+}
+
+fn plain(status: StatusCode, message: &'static str) -> Response<Body> {
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from(message))
+        .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    /// The start of an MP4 file: a 24-byte `ftyp` box.
+    const MP4: &[u8] = b"\0\0\0\x18ftypisom\0\0\x02\0isomiso2";
+
+    struct Dir(PathBuf);
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    fn dir() -> Dir {
+        let path = std::env::temp_dir().join(format!("koko-video-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&path).unwrap();
+        Dir(std::fs::canonicalize(path).unwrap())
+    }
+
+    async fn body(response: Response<Body>) -> Vec<u8> {
+        axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap().to_vec()
+    }
+
+    #[test]
+    fn a_video_is_an_mp4_webm_or_mov_by_name_and_content() {
+        let dir = dir();
+        let movie = [MP4, &[7u8; 1000][..]].concat();
+        std::fs::write(dir.0.join("demo.mp4"), &movie).unwrap();
+        std::fs::write(dir.0.join("clip.webm"), [0x1a, 0x45, 0xdf, 0xa3, 1, 2, 3, 4]).unwrap();
+        std::fs::write(dir.0.join("take.MOV"), b"\0\0\0\x08wide\0\0\0\0mdat").unwrap();
+        std::fs::write(dir.0.join("fake.mp4"), b"<html>not a video</html>").unwrap();
+        std::fs::write(dir.0.join("demo.mkv"), &movie).unwrap();
+        let video = find(&dir.0, None, "demo.mp4").unwrap();
+        assert_eq!((video.name.as_str(), video.size, video.mime), ("demo.mp4", movie.len() as u64, "video/mp4"));
+        assert_eq!(find(&dir.0, None, "clip.webm").unwrap().mime, "video/webm");
+        assert_eq!(find(&dir.0, None, &dir.0.join("take.MOV").to_string_lossy()).unwrap().mime, "video/quicktime");
+        assert_eq!(find(&dir.0, None, "fake.mp4").unwrap_err(), VideoError::NotVideo);
+        assert_eq!(find(&dir.0, None, "demo.mkv").unwrap_err(), VideoError::NotVideo);
+        assert_eq!(find(&dir.0, None, "missing.mp4").unwrap_err(), VideoError::NotFound);
+    }
+
+    // The image route's path rules hold: no device or kernel files, not even through a link named like a video.
+    #[cfg(unix)]
+    #[test]
+    fn device_files_are_refused() {
+        let dir = dir();
+        std::os::unix::fs::symlink("/dev/zero", dir.0.join("zero.mp4")).unwrap();
+        assert_eq!(find(&dir.0, None, "zero.mp4").unwrap_err(), VideoError::NotFound);
+        assert_eq!(find(&dir.0, None, "/dev/zero").unwrap_err(), VideoError::NotFound);
+        assert_eq!(find(&dir.0, None, "/proc/self/environ").unwrap_err(), VideoError::NotFound);
+    }
+
+    #[tokio::test]
+    async fn media_is_served_by_range_with_its_type_and_no_size_limit() {
+        let dir = dir();
+        // Larger than the 50 MB image and preview limits.
+        let len: u64 = 60 * 1024 * 1024;
+        let path = dir.0.join("big.mp4");
+        // Sparse: only the header is written.
+        let mut file = std::fs::File::create(&path).unwrap();
+        std::io::Write::write_all(&mut file, MP4).unwrap();
+        file.set_len(len).unwrap();
+        let tickets = PreviewTickets::new();
+        let ticket = tickets.mint(TicketKind::Video { path: path.clone(), mime: "video/mp4" }, uuid::Uuid::new_v4(), None);
+
+        let mut headers = HeaderMap::new();
+        headers.insert(header::RANGE, HeaderValue::from_static("bytes=4-11"));
+        let response = media(&tickets, &headers, &ticket).await;
+        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "video/mp4");
+        assert_eq!(response.headers()[header::ACCEPT_RANGES], "bytes");
+        assert_eq!(response.headers()[header::CONTENT_RANGE], format!("bytes 4-11/{len}").as_str());
+        assert_eq!(body(response).await, b"ftypisom");
+
+        // The end of a file over every other route's limit.
+        headers.insert(header::RANGE, HeaderValue::from_static("bytes=-16"));
+        let response = media(&tickets, &headers, &ticket).await;
+        assert_eq!(response.headers()[header::CONTENT_RANGE], format!("bytes {}-{}/{len}", len - 16, len - 1).as_str());
+        assert_eq!(body(response).await, [0u8; 16]);
+
+        // No range: the whole file, announced by its length (not read here).
+        let response = media(&tickets, &HeaderMap::new(), &ticket).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_LENGTH], len.to_string().as_str());
+
+        headers.insert(header::RANGE, HeaderValue::from_str(&format!("bytes={len}-")).unwrap());
+        assert_eq!(media(&tickets, &headers, &ticket).await.status(), StatusCode::RANGE_NOT_SATISFIABLE);
+
+        // A ticket of another kind, or none, serves nothing.
+        let folder = tickets.mint(TicketKind::Files { root: dir.0.clone() }, uuid::Uuid::new_v4(), None);
+        assert_eq!(media(&tickets, &HeaderMap::new(), &folder).await.status(), StatusCode::NOT_FOUND);
+        assert_eq!(media(&tickets, &HeaderMap::new(), &uuid::Uuid::new_v4().to_string()).await.status(), StatusCode::NOT_FOUND);
+        // If the file changed, a valid ticket still only streams a video.
+        std::fs::write(&path, b"not a video").unwrap();
+        assert_eq!(media(&tickets, &HeaderMap::new(), &ticket).await.status(), StatusCode::NOT_FOUND);
+        // A file deleted since the ticket was minted.
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(media(&tickets, &HeaderMap::new(), &ticket).await.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn the_player_page_loads_only_its_own_video() {
+        let tickets = PreviewTickets::new();
+        let ticket = tickets.mint(TicketKind::Video { path: PathBuf::from("/x/demo.mp4"), mime: "video/mp4" }, uuid::Uuid::new_v4(), None);
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1:4294"));
+        let response = player(&tickets, 4294, &headers, &ticket, false);
+        assert_eq!(response.status(), StatusCode::OK);
+        let policy = response.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap().to_string();
+        assert!(policy.starts_with("sandbox allow-scripts;") && !policy.contains("allow-same-origin"), "{policy}");
+        assert!(policy.contains("script-src 'none'"), "{policy}");
+        assert!(policy.contains(&format!("media-src http://127.0.0.1:4294/video/{ticket}/media;")), "{policy}");
+        let page = String::from_utf8(body(response).await).unwrap();
+        assert!(page.contains(&format!(r#"src="/video/{ticket}/media""#)) && page.contains("<video controls"), "{page}");
+        let held = String::from_utf8(body(player(&tickets, 4294, &headers, &ticket, true)).await).unwrap();
+        assert!(!held.contains("<video"), "{held}");
+        assert_eq!(player(&tickets, 4294, &headers, "nope", false).status(), StatusCode::NOT_FOUND);
+    }
+}

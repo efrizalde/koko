@@ -1,0 +1,45 @@
+# cargo-nextest settings. CI runs `cargo nextest run --workspace --profile ci`
+# (.github/workflows/ci.yml). Locally, `cargo test --workspace` works as before,
+# and `cargo nextest run --workspace` uses the default profile: no retries.
+
+[profile.default]
+retries = 0
+
+[profile.ci]
+# Quarantine instead of block: a test that fails and then passes on its retry
+# does not fail the job. scripts/report-flaky-tests.mjs lists it in the job
+# summary and, on pushes to main, files or updates its `flaky` issue, which
+# still has to be fixed. A test that fails both attempts fails CI.
+retries = 1
+# Report every failure in one run.
+fail-fast = false
+failure-output = "immediate-final"
+# A test that hangs is stopped after five minutes instead of holding the job.
+slow-timeout = { period = "60s", terminate-after = 5 }
+
+[profile.ci.junit]
+# target/nextest/ci/junit.xml: flaky tests appear as passing test cases with
+# <flakyFailure> attempts.
+path = "junit.xml"
+
+[profile.security]
+retries = 0
+fail-fast = false
+slow-timeout = { period = "60s", terminate-after = 3 }
+default-filter = '''
+package(koko-daemon) & (
+  test(=access::tests::pairing_limits_guesses_and_expires_codes)
+  | test(=access::tests::tickets_expire_and_cannot_revive_revoked_devices)
+  | test(=access::tests::pairing_respects_roles_expiry_and_allow_lists_and_step_up_expires)
+  | test(=network::broker::tests::k05_broker_opt_in_replay_ttl_revocation_and_secrets_guards)
+  | test(=network::broker::secrets::tests::only_a_harness_credential_variable_can_be_wired_by_a_push)
+  | test(=remote_tests::remote_privileged_ops_require_step_up_and_succeed_after_bootstrap_confirmation)
+  | test(=self_update::tests::release_archive_requires_an_authentic_detached_signature)
+  | test(=app_tools::tests::read_file_rejects_traversal_and_bounds_output)
+  | test(=previews::tests::public_and_tricky_hosts_are_not_local)
+  | test(=previews::tests::outside_files_need_a_grant_that_persists)
+  | test(=network::relay::tests::the_relay_carries_no_onward_hops_and_no_handshakes)
+  | test(=network::relay::tests::a_relayed_path_stays_on_the_daemon_and_is_checked_after_normalization)
+  | test(=network::relay::tests::a_withdrawn_capability_ends_the_streams_served_for_it_and_nothing_else)
+)
+'''

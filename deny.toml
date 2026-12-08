@@ -1,0 +1,20 @@
+[advisories]
+ignore = [
+  { id = "RUSTSEC-2026-0543", reason = "Chrono is unmaintained; this notice describes no vulnerability. Keep other Chrono advisories blocking while the persisted time types still depend on it." },
+]
+
+[licenses]
+include-dev = true
+allow = ["MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib", "CDLA-Permissive-2.0"]
+exceptions = [
+  { name = "option-ext", version = "=0.2.0", allow = ["MPL-2.0"] },
+]
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

@@ -1,0 +1,1289 @@
+//! Schedules (#297): the daemon runs a prompt on a chosen harness, model and machine at set times.
+//!
+//! **Firing.** One loop per daemon ([`Orchestrator::schedules_run`]) wakes at the earliest due time, at most
+//! every 30 s (so a clock jump or a wake from sleep is noticed), and after every change. A due run is claimed
+//! by moving the schedule's `next_run_at` on in the same transaction that records the run, guarded by the due
+//! time it read, so a due time runs once even across a restart. The new thread's id and the message id are
+//! fixed at the claim. A daemon that stops between the claim and the start marks the run failed when it is
+//! back (T3 Code's rule), unless the run's message did reach its thread here; the next due time still runs.
+//!
+//! **Missed runs** (T3 Code's rule, with the choice made per schedule). A run that starts more than
+//! [`MISSED_GRACE`] after its due time was missed: the daemon was off or asleep. All the due times that passed
+//! are one run (`occurrences` counts them), and the next due time is the first one after now. `run_once` runs
+//! it then, as a catch-up; `skip` records it as skipped.
+//!
+//! **Overlap** (T3 Code's rule). A run for the kept thread waits in that thread's queue while a turn is in
+//! progress, and starts when it ends. One run of a schedule waits there at most: while it does, later runs are
+//! skipped instead of piling up prompts. A run that starts a new thread always starts.
+//!
+//! **Thread modes.** `new_each` starts a thread per run. `continue` and `fresh_session` keep the thread the first
+//! run made; `fresh_session` clears the agent session before each later run (`threads.session.clear`, which
+//! leaves a "New session" divider), so every run starts without the earlier runs' context.
+//!
+//! **Outcome** (T3 Code's rule). A run is `started` once its thread has the prompt; when that turn fails or is
+//! stopped, the run becomes `failed` with the reason. A one-time schedule whose run at (or after) its time
+//! completed is spent and removed; its thread stays. A run on another machine gets its outcome from that machine:
+//! when the turn ends there, it queues `peer.schedules.report` in its outbox for the home machine (so a home
+//! machine that is offline gets it later), which records it here as for a run of its own. A run that ended takes
+//! no second report, and one for a deleted schedule is dropped. A machine without `schedules.report.v1` reports
+//! nothing: its runs stay `started`, with a reason saying so.
+//!
+//! **Home.** The machine that keeps a schedule (stores it, fires its timer, records its runs) is its home. A schedule
+//! whose Runs on is a fixed member listing `schedules.home.v1` lives on that member: `schedules.create` here hands
+//! it over with `peer.schedules.adopt`, a `schedules.update` that changes Runs on to such a member moves it, and
+//! `schedules.move` moves one explicitly (the editor's "Move to …" for a schedule made before). A move pauses the
+//! copy here, hands the settings and run history over, then deletes the copy here; a member that refuses gets the
+//! copy back as it was, and one that didn't answer leaves it paused so it never fires twice. The target matches its
+//! own checkout of the project as `peer.schedules.start` does. "This computer", "any machine" and a member without
+//! the flag keep their home where the schedule was made.
+//!
+//! **Machines.** `home` runs here. `fixed` runs on that member through `peer.schedules.start`, which finds the
+//! member's own checkout of the repository; for a group project, its copy of the group (`group`: the group sync
+//! lineage, else the same repositories; `schedules.group.v1`), where the run starts as a local group chat does.
+//! Offline, the run is skipped with the reason. `any` takes this
+//! machine when it has the project, then the online members in name order, the first that has a checkout. A
+//! kept thread lives on the machine of the run that made it, so later runs go there.
+
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use anyhow::{Result, anyhow};
+use chrono::{DateTime, Utc};
+use koko_protocol::methods::{self, Empty, Method, PeerSchedulesAdopt, PeerSchedulesStart};
+use koko_protocol::*;
+use koko_store::ScheduleClaim;
+use tokio::sync::{Notify, broadcast};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use super::Orchestrator;
+use super::group_transfer::MatchFor;
+use super::remote_delegation::CallFailure;
+use crate::schedules::timing;
+
+/// A run later than this after its due time counts as missed.
+pub(crate) const MISSED_GRACE: chrono::Duration = chrono::Duration::minutes(10);
+/// The loop looks at the clock at least this often.
+const LOOP_TICK: Duration = Duration::from_secs(30);
+/// Missed due times are counted up to this many.
+const CATCH_UP_CAP: u32 = 10_000;
+const NAME_MAX_CHARS: usize = 120;
+const PROMPT_MAX_BYTES: usize = 64 * 1024;
+/// The most repositories a group in `peer.schedules.start` names (as a group transfer).
+const MAX_GROUP_REPOS: usize = 64;
+
+#[derive(Default)]
+pub(super) struct ScheduleState {
+    changed: Option<broadcast::Sender<SchedulesChangedNotification>>,
+    kick: Notify,
+    /// Runs being started now, so the loop and a recovery never start one twice at once.
+    launching: Mutex<HashSet<ScheduleRunId>>,
+}
+
+impl ScheduleState {
+    pub(super) fn new() -> Self {
+        Self { changed: Some(broadcast::channel(256).0), ..Default::default() }
+    }
+}
+
+/// A failure a person can act on.
+#[derive(Debug, thiserror::Error)]
+pub enum ScheduleError {
+    #[error("{0}")]
+    Invalid(String),
+    #[error("This schedule was deleted.")]
+    NotFound,
+}
+
+/// Where one run goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Placement {
+    Here,
+    Peer { id: String, name: String },
+}
+
+fn first_line(prompt: &str) -> String {
+    let line = prompt.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("Schedule");
+    let mut name: String = line.chars().take(NAME_MAX_CHARS).collect();
+    if line.chars().count() > NAME_MAX_CHARS {
+        name.push('…');
+    }
+    name
+}
+
+/// What the thread receives: a "From schedule …" row, then the prompt. Providers get only the prompt.
+pub(crate) fn run_message(name: &str, prompt: &str) -> UserMessage {
+    UserMessage {
+        parts: vec![
+            ContentPart::SystemRow { kind: SystemRowKind::Schedule, text: format!("From schedule {name}") },
+            ContentPart::Text { text: prompt.to_string() },
+        ],
+    }
+}
+
+pub(crate) fn is_schedule_row(part: &ContentPart) -> bool {
+    matches!(part, ContentPart::SystemRow { kind: SystemRowKind::Schedule, .. })
+}
+
+impl Orchestrator {
+    pub fn subscribe_schedules(&self) -> broadcast::Receiver<SchedulesChangedNotification> {
+        match &self.inner.schedules.changed {
+            Some(sender) => sender.subscribe(),
+            None => broadcast::channel(1).1,
+        }
+    }
+
+    fn publish_schedule(&self, id: ScheduleId) {
+        let schedule = self.inner.store.schedule_get(id).ok().flatten().map(|schedule| self.stamp(schedule));
+        let notification = match schedule {
+            Some(schedule) => SchedulesChangedNotification { schedule: Some(schedule), deleted_id: None },
+            None => SchedulesChangedNotification { schedule: None, deleted_id: Some(id) },
+        };
+        if let Some(sender) = &self.inner.schedules.changed {
+            let _ = sender.send(notification);
+        }
+        self.inner.schedules.kick.notify_one();
+    }
+
+    fn validate_draft(&self, draft: &mut ScheduleDraft) -> Result<jiff::tz::TimeZone> {
+        draft.prompt = draft.prompt.trim().to_string();
+        if draft.prompt.is_empty() {
+            return Err(ScheduleError::Invalid("Write the prompt the agent should run.".into()).into());
+        }
+        if draft.prompt.len() > PROMPT_MAX_BYTES {
+            return Err(ScheduleError::Invalid("The prompt is too long. Keep it under 64 KB.".into()).into());
+        }
+        draft.name = draft.name.trim().chars().take(NAME_MAX_CHARS).collect();
+        if draft.name.is_empty() {
+            draft.name = first_line(&draft.prompt);
+        }
+        if draft.time_zone.trim().is_empty() {
+            draft.time_zone = timing::local_zone_name();
+        }
+        let zone = timing::zone(&draft.time_zone).map_err(ScheduleError::Invalid)?;
+        timing::validate(&draft.timing).map_err(ScheduleError::Invalid)?;
+        let project = self
+            .inner
+            .store
+            .project_get(draft.project_id)?
+            .ok_or_else(|| ScheduleError::Invalid("Choose a project for this schedule.".into()))?;
+        if is_free_chat_project(project.id) {
+            return Err(ScheduleError::Invalid("Choose a project for this schedule.".into()).into());
+        }
+        if let ScheduleMachine::Fixed { machine_id, .. } = &draft.machine
+            && self.remote_hub().is_none_or(|hub| hub.self_id() != *machine_id && hub.target(machine_id).is_none())
+        {
+            return Err(ScheduleError::Invalid("That machine is no longer in your network. Choose another one.".into()).into());
+        }
+        // An ACP agent is an account of this machine alone: its id means nothing on another machine.
+        if draft.provider.kind == ProviderKind::Acp {
+            let here = matches!(&draft.machine, ScheduleMachine::Home)
+                || matches!(&draft.machine, ScheduleMachine::Fixed { machine_id, .. } if self.remote_hub().is_none_or(|hub| hub.self_id() == *machine_id));
+            let known = self
+                .inner
+                .settings
+                .get()
+                .providers
+                .get(&ProviderKind::Acp)
+                .is_some_and(|provider| provider.accounts.contains_key(&draft.provider.instance));
+            if !known {
+                return Err(ScheduleError::Invalid("Choose one of this machine's ACP agents for this schedule.".into()).into());
+            }
+            if !here {
+                return Err(
+                    ScheduleError::Invalid("ACP agents run on the machine they were added on. Run this schedule there.".into()).into()
+                );
+            }
+        }
+        Ok(zone)
+    }
+
+    fn first_due(draft: &ScheduleDraft, zone: &jiff::tz::TimeZone, now: DateTime<Utc>) -> Result<Option<DateTime<Utc>>> {
+        if !draft.enabled {
+            return Ok(None);
+        }
+        // A one-time schedule set a moment in the past (the editor rounds to the minute) still runs once.
+        if let ScheduleTiming::Once { at } = &draft.timing
+            && *at <= now
+        {
+            return Ok((now - *at < MISSED_GRACE).then_some(*at));
+        }
+        timing::next_after(&draft.timing, zone, now).map_err(|error| ScheduleError::Invalid(error).into())
+    }
+
+    /// A schedule as clients get it: `home_machine_id` names this machine.
+    pub fn stamp(&self, mut schedule: Schedule) -> Schedule {
+        schedule.home_machine_id = self.remote_hub().map(|hub| hub.self_id()).unwrap_or_default();
+        schedule
+    }
+
+    pub fn schedules_list(&self, project_id: Option<ProjectId>) -> Result<SchedulesListResult> {
+        let schedules = self.inner.store.schedules_list(project_id)?.into_iter().map(|schedule| self.stamp(schedule)).collect();
+        Ok(SchedulesListResult { schedules, time_zone: timing::local_zone_name() })
+    }
+
+    pub fn schedule_detail(&self, params: SchedulesGetParams) -> Result<ScheduleDetail> {
+        let schedule = self.stamp(self.inner.store.schedule_get(params.id)?.ok_or(ScheduleError::NotFound)?);
+        let runs = self.inner.store.schedule_runs(params.id, params.run_limit.unwrap_or(50).clamp(1, 500))?;
+        Ok(ScheduleDetail { schedule, runs })
+    }
+
+    /// `schedules.create`: here, or on the fixed member it runs on when that member keeps its own schedules.
+    pub async fn schedule_create_routed(&self, draft: ScheduleDraft) -> Result<Schedule> {
+        match self.adopting_member(&draft.machine) {
+            Some(target) => {
+                let schedule = self.new_schedule(draft)?;
+                Ok(self.schedule_hand_over(&schedule, &[], &target).await.map_err(HandOver::into_error)?)
+            }
+            None => self.schedule_create(draft).map(|schedule| self.stamp(schedule)),
+        }
+    }
+
+    /// `schedules.update`: a change of Runs on to a member that keeps its own schedules moves the schedule there.
+    pub async fn schedule_update_routed(&self, params: SchedulesUpdateParams) -> Result<Schedule> {
+        let schedule = self.inner.store.schedule_get(params.id)?.ok_or(ScheduleError::NotFound)?;
+        if schedule.machine != params.draft.machine
+            && let Some(target) = self.adopting_member(&params.draft.machine)
+        {
+            return self.schedule_move(SchedulesMoveParams { id: params.id, machine_id: target.id, draft: Some(params.draft) }).await;
+        }
+        self.schedule_update(params).map(|schedule| self.stamp(schedule))
+    }
+
+    /// The member a schedule with this Runs on is kept by, when that isn't this machine: a fixed member that lists
+    /// `schedules.home.v1`. One that doesn't (or hasn't said yet) leaves the schedule here.
+    fn adopting_member(&self, machine: &ScheduleMachine) -> Option<super::remote_delegation::RemoteTarget> {
+        let ScheduleMachine::Fixed { machine_id, .. } = machine else { return None };
+        let hub = self.remote_hub()?;
+        if hub.self_id() == *machine_id {
+            return None;
+        }
+        hub.target(machine_id).filter(|target| has_feature(target, features::SCHEDULES_HOME_V1))
+    }
+
+    /// `schedules.move`: hand the schedule (with `draft`'s changes) and its run history to another member, then delete
+    /// it here. See **Home** above.
+    pub async fn schedule_move(&self, params: SchedulesMoveParams) -> Result<Schedule> {
+        let store = &self.inner.store;
+        let schedule = store.schedule_get(params.id)?.ok_or(ScheduleError::NotFound)?;
+        let hub = self.remote_hub().ok_or_else(|| ScheduleError::Invalid("Turn on the machine network to move this schedule.".into()))?;
+        if params.machine_id == hub.self_id() {
+            return Err(ScheduleError::Invalid("This schedule is already on this machine.".into()).into());
+        }
+        let target = hub
+            .target(&params.machine_id)
+            .ok_or_else(|| ScheduleError::Invalid("That machine is no longer in your network. Choose another one.".into()))?;
+        if target.features.is_some() && !has_feature(&target, features::SCHEDULES_HOME_V1) {
+            return Err(ScheduleError::Invalid(format!("Update Koko on {} to keep schedules there.", target.name)).into());
+        }
+        if !target.online || target.paused {
+            return Err(ScheduleError::Invalid(format!("{} is offline. Move this schedule when it’s back.", target.name)).into());
+        }
+        let mut draft = params.draft.unwrap_or_else(|| {
+            let mut draft = schedule.draft();
+            draft.machine = ScheduleMachine::Fixed { machine_id: target.id.clone(), name: target.name.clone() };
+            draft
+        });
+        let zone = self.validate_draft(&mut draft)?;
+        let runs = store.schedule_runs(schedule.id, 500)?;
+        if runs.iter().any(|run| run.outcome == ScheduleRunOutcome::Starting) {
+            return Err(ScheduleError::Invalid("A run is starting. Try again in a moment.".into()).into());
+        }
+        let now = Utc::now();
+        let timing_changed = schedule.timing != draft.timing || schedule.time_zone != draft.time_zone || schedule.enabled != draft.enabled;
+        let keeps_thread = schedule.thread_policy.keeps_thread() == draft.thread_policy.keeps_thread()
+            && schedule.project_id == draft.project_id
+            && schedule.machine == draft.machine;
+        let mut moved = Schedule {
+            next_run_at: if timing_changed { Self::first_due(&draft, &zone, now)? } else { schedule.next_run_at },
+            name: draft.name,
+            prompt: draft.prompt,
+            project_id: draft.project_id,
+            provider: draft.provider,
+            model: draft.model,
+            effort: draft.effort,
+            permission_mode: draft.permission_mode,
+            machine: draft.machine,
+            timing: draft.timing,
+            time_zone: draft.time_zone,
+            thread_policy: draft.thread_policy,
+            missed: draft.missed,
+            enabled: draft.enabled,
+            updated_at: now,
+            last_run: None,
+            ..schedule.clone()
+        };
+        if !keeps_thread {
+            moved.thread_id = None;
+            moved.thread_machine_id.clear();
+        }
+        // Paused here first, so this copy never fires while the other machine may already have its own.
+        let paused = Schedule { enabled: false, next_run_at: None, updated_at: now, ..schedule.clone() };
+        store.schedule_save(&paused)?;
+        self.publish_schedule(schedule.id);
+        match self.schedule_hand_over(&moved, &runs, &target).await {
+            Ok(adopted) => {
+                store.schedule_delete(schedule.id)?;
+                self.publish_schedule(schedule.id);
+                Ok(adopted)
+            }
+            Err(HandOver::Refused(reason)) => {
+                store.schedule_save(&schedule)?;
+                self.publish_schedule(schedule.id);
+                Err(ScheduleError::Invalid(reason).into())
+            }
+            Err(HandOver::NoAnswer) => Err(ScheduleError::Invalid(format!(
+                "{} didn’t answer, so this schedule is paused here. Move it again when {} is back.",
+                target.name, target.name
+            ))
+            .into()),
+        }
+    }
+
+    /// Send a schedule (and its runs) to `target` to keep. The result is the schedule as `target` stored it.
+    async fn schedule_hand_over(
+        &self,
+        schedule: &Schedule,
+        runs: &[ScheduleRun],
+        target: &super::remote_delegation::RemoteTarget,
+    ) -> Result<Schedule, HandOver> {
+        let hub = self
+            .remote_hub()
+            .ok_or_else(|| HandOver::Refused("Turn on the machine network to keep a schedule on another machine.".into()))?;
+        if !target.online || target.paused {
+            return Err(HandOver::Refused(format!(
+                "{} is offline. Save this schedule when it’s back, or choose another computer.",
+                target.name
+            )));
+        }
+        let project = self
+            .inner
+            .store
+            .project_get(schedule.project_id)
+            .map_err(|error| HandOver::Refused(format!("{error:#}")))?
+            .ok_or_else(|| HandOver::Refused("Choose a project for this schedule.".into()))?;
+        // A group is kept with the target's copy of the group, which only machines with the group flag can find.
+        let group = if project.kind == ProjectKind::Group {
+            if !has_feature(target, features::SCHEDULES_GROUP_V1) {
+                return Err(HandOver::Refused(format!("Update Koko on {} to keep this group’s schedules there.", target.name)));
+            }
+            Some(self.group_match(&project).await).filter(|group| !group.repos.is_empty())
+        } else {
+            None
+        };
+        let primary = group.as_ref().and_then(|group| group.repos.first()).map(|repo| repo.repo.clone());
+        let Some(repo) = project.repo.clone().filter(|repo| !repo.is_empty()).or(primary) else {
+            return Err(HandOver::Refused(format!(
+                "{} isn’t a git repository, so {} can’t find it. Add it there, or keep this schedule on this computer.",
+                project.name, target.name
+            )));
+        };
+        let params =
+            PeerSchedulesAdoptParams { repo, project_name: project.name.clone(), schedule: schedule.clone(), runs: runs.to_vec(), group };
+        let value = serde_json::to_value(params).map_err(|error| HandOver::Refused(error.to_string()))?;
+        match hub.call(&target.id, PeerSchedulesAdopt::NAME, value).await {
+            Ok(value) => serde_json::from_value(value).map_err(|error| HandOver::Refused(error.to_string())),
+            Err(CallFailure::Offline(_)) => Err(HandOver::NoAnswer),
+            Err(CallFailure::Gone(reason)) => Err(HandOver::Refused(reason)),
+            Err(CallFailure::Remote(error)) if error.code == codes::METHOD_NOT_FOUND => {
+                Err(HandOver::Refused(format!("Update Koko on {} to keep schedules there.", target.name)))
+            }
+            Err(CallFailure::Remote(error)) => Err(HandOver::Refused(error.message)),
+        }
+    }
+
+    /// `peer.schedules.adopt`: machine `from` hands this one a schedule to keep. It runs in this machine's checkout of
+    /// the project; machine ids are turned from `from`'s view into this one's.
+    pub(super) async fn peer_schedules_adopt(&self, from: &str, params: PeerSchedulesAdoptParams) -> Result<Schedule, RpcError> {
+        let internal = super::remote_delegation::internal;
+        let this_machine = self.remote_hub().map(|hub| hub.self_name()).unwrap_or_else(crate::rpc::hostname);
+        let self_id = self.remote_hub().map(|hub| hub.self_id()).unwrap_or_default();
+        let asker = MatchFor::Schedule { project: &params.project_name };
+        let project = match &params.group {
+            Some(group) => {
+                if group.repos.len() > MAX_GROUP_REPOS || group.lineage.as_ref().is_some_and(|lineage| lineage.len() > 256) {
+                    return Err(RpcError::invalid_params("a group has to name at most 64 repositories"));
+                }
+                self.match_group(&group.repos, group.lineage.as_deref(), Some(&params.project_name), &this_machine, asker).await?.project
+            }
+            None => self.match_project(&params.repo, Some(&params.project_name), &this_machine, asker).await?,
+        };
+        let here = |id: &str| -> String {
+            if id.is_empty() {
+                from.to_string()
+            } else if id == self_id {
+                String::new()
+            } else {
+                id.to_string()
+            }
+        };
+        let mut schedule = params.schedule;
+        schedule.project_id = project.id;
+        schedule.thread_machine_id = if schedule.thread_id.is_some() { here(&schedule.thread_machine_id) } else { String::new() };
+        schedule.last_run = None;
+        schedule.home_machine_id.clear();
+        let mut draft = schedule.draft();
+        self.validate_draft(&mut draft).map_err(|error| match error.downcast_ref::<ScheduleError>() {
+            Some(ScheduleError::Invalid(reason)) => RpcError::invalid_params(reason.clone()),
+            _ => internal(error),
+        })?;
+        let runs: Vec<ScheduleRun> = params
+            .runs
+            .into_iter()
+            .filter(|run| run.schedule_id == schedule.id)
+            .map(|mut run| {
+                run.machine_id = here(&run.machine_id);
+                if run.outcome == ScheduleRunOutcome::Starting {
+                    run.outcome = ScheduleRunOutcome::Failed;
+                    run.reason = Some("The schedule moved before this run started.".into());
+                }
+                run
+            })
+            .collect();
+        self.inner.store.schedule_adopt(&schedule, &runs).map_err(internal)?;
+        self.publish_schedule(schedule.id);
+        let stored = self.inner.store.schedule_get(schedule.id).map_err(internal)?.ok_or_else(|| internal(anyhow!("schedule vanished")))?;
+        Ok(self.stamp(stored))
+    }
+
+    /// A new schedule from `draft`, validated, not stored yet.
+    fn new_schedule(&self, mut draft: ScheduleDraft) -> Result<Schedule> {
+        let zone = self.validate_draft(&mut draft)?;
+        let now = Utc::now();
+        if let ScheduleTiming::EveryHours { from, .. } = &mut draft.timing
+            && *from < now - chrono::Duration::days(366)
+        {
+            *from = now;
+        }
+        if let ScheduleTiming::Once { at } = &draft.timing
+            && draft.enabled
+            && now - *at >= MISSED_GRACE
+        {
+            return Err(ScheduleError::Invalid("That time has passed. Pick a time in the future.".into()).into());
+        }
+        let schedule = Schedule {
+            id: Uuid::now_v7(),
+            next_run_at: Self::first_due(&draft, &zone, now)?,
+            name: draft.name,
+            prompt: draft.prompt,
+            project_id: draft.project_id,
+            provider: draft.provider,
+            model: draft.model,
+            effort: draft.effort,
+            permission_mode: draft.permission_mode,
+            machine: draft.machine,
+            timing: draft.timing,
+            time_zone: draft.time_zone,
+            thread_policy: draft.thread_policy,
+            missed: draft.missed,
+            enabled: draft.enabled,
+            thread_id: None,
+            thread_machine_id: String::new(),
+            last_run: None,
+            created_at: now,
+            updated_at: now,
+            home_machine_id: String::new(),
+        };
+        Ok(schedule)
+    }
+
+    pub fn schedule_create(&self, draft: ScheduleDraft) -> Result<Schedule> {
+        let schedule = self.new_schedule(draft)?;
+        self.inner.store.schedule_insert(&schedule)?;
+        self.publish_schedule(schedule.id);
+        Ok(schedule)
+    }
+
+    pub fn schedule_update(&self, params: SchedulesUpdateParams) -> Result<Schedule> {
+        let mut draft = params.draft;
+        let zone = self.validate_draft(&mut draft)?;
+        let mut schedule = self.inner.store.schedule_get(params.id)?.ok_or(ScheduleError::NotFound)?;
+        let now = Utc::now();
+        // Only a change to when it runs (or resuming) moves the next due time; a new prompt keeps it.
+        let timing_changed = schedule.timing != draft.timing || schedule.time_zone != draft.time_zone || schedule.enabled != draft.enabled;
+        // Switching between the two one-thread modes keeps the thread (T3 Code's rule).
+        let policy_changed = schedule.thread_policy.keeps_thread() != draft.thread_policy.keeps_thread()
+            || schedule.project_id != draft.project_id
+            || schedule.machine != draft.machine;
+        let next = if timing_changed { Self::first_due(&draft, &zone, now)? } else { schedule.next_run_at };
+        schedule = Schedule {
+            name: draft.name,
+            prompt: draft.prompt,
+            project_id: draft.project_id,
+            provider: draft.provider,
+            model: draft.model,
+            effort: draft.effort,
+            permission_mode: draft.permission_mode,
+            machine: draft.machine,
+            timing: draft.timing,
+            time_zone: draft.time_zone,
+            thread_policy: draft.thread_policy,
+            missed: draft.missed,
+            enabled: draft.enabled,
+            next_run_at: next,
+            updated_at: now,
+            ..schedule
+        };
+        if policy_changed {
+            // The kept thread belonged to the old project, machine or policy: the next run starts a new one.
+            schedule.thread_id = None;
+            schedule.thread_machine_id.clear();
+        }
+        if !self.inner.store.schedule_save(&schedule)? {
+            return Err(ScheduleError::NotFound.into());
+        }
+        self.publish_schedule(schedule.id);
+        self.inner.store.schedule_get(schedule.id)?.ok_or_else(|| ScheduleError::NotFound.into())
+    }
+
+    pub fn schedule_set_enabled(&self, params: SchedulesSetEnabledParams) -> Result<Schedule> {
+        let schedule = self.inner.store.schedule_get(params.id)?.ok_or(ScheduleError::NotFound)?;
+        if schedule.enabled == params.enabled {
+            return Ok(schedule);
+        }
+        let mut draft = schedule.draft();
+        draft.enabled = params.enabled;
+        // Resuming a one-time schedule whose time passed would never run: say so.
+        if let ScheduleTiming::Once { at } = &draft.timing
+            && params.enabled
+            && Utc::now() - *at >= MISSED_GRACE
+        {
+            return Err(ScheduleError::Invalid("Its time has passed. Pick a new time, then resume it.".into()).into());
+        }
+        self.schedule_update(SchedulesUpdateParams { id: params.id, draft })
+    }
+
+    pub fn schedule_delete(&self, id: ScheduleId) -> Result<()> {
+        if !self.inner.store.schedule_delete(id)? {
+            return Err(ScheduleError::NotFound.into());
+        }
+        self.publish_schedule(id);
+        Ok(())
+    }
+
+    pub fn schedule_preview(&self, params: SchedulesPreviewParams) -> SchedulesPreviewResult {
+        let zone = match timing::zone(&params.time_zone) {
+            Ok(zone) => zone,
+            Err(error) => return SchedulesPreviewResult { times: Vec::new(), error: Some(error) },
+        };
+        let count = params.count.unwrap_or(3).clamp(1, 10) as usize;
+        match timing::upcoming(&params.timing, &zone, Utc::now(), count) {
+            Ok(times) => SchedulesPreviewResult { times, error: None },
+            Err(error) => SchedulesPreviewResult { times: Vec::new(), error: Some(error) },
+        }
+    }
+
+    // ---- firing ----
+
+    /// The scheduler loop. Finishes the runs a restart cut off, then fires due runs until `shutdown`.
+    pub async fn schedules_run(self, shutdown: CancellationToken) {
+        self.schedules_recover().await;
+        loop {
+            let now = Utc::now();
+            if let Err(error) = self.schedules_fire_due(now).await {
+                tracing::warn!(error = format!("{error:#}"), "could not run due schedules");
+            }
+            let wait = self
+                .inner
+                .store
+                .schedules_list(None)
+                .ok()
+                .and_then(|schedules| schedules.iter().filter(|s| s.enabled).filter_map(|s| s.next_run_at).min())
+                .map(|next| (next - Utc::now()).to_std().unwrap_or_default().min(LOOP_TICK))
+                .unwrap_or(LOOP_TICK);
+            tokio::select! {
+                _ = shutdown.cancelled() => return,
+                _ = tokio::time::sleep(wait) => {}
+                _ = self.inner.schedules.kick.notified() => {}
+            }
+        }
+    }
+
+    /// Settle the runs a daemon claimed and did not finish starting (T3 Code's rule: they failed). One whose
+    /// message reached a thread on this machine before the stop did start, and is recorded so.
+    pub(crate) async fn schedules_recover(&self) {
+        let starting = match self.inner.store.schedule_runs_starting() {
+            Ok(starting) => starting,
+            Err(error) => return tracing::warn!(%error, "could not read the schedule runs a restart cut off"),
+        };
+        for (mut run, message_id) in starting {
+            let delivered = if run.machine_id.is_empty() { self.delivered_thread(message_id) } else { None };
+            match delivered {
+                Some(thread_id) => {
+                    run.outcome = ScheduleRunOutcome::Started;
+                    run.thread_id = Some(thread_id);
+                    run.reason = None;
+                    self.track_schedule_message(message_id, run.id);
+                    if let Ok(Some(schedule)) = self.inner.store.schedule_get(run.schedule_id)
+                        && schedule.thread_policy.keeps_thread()
+                        && schedule.thread_id != Some(thread_id)
+                    {
+                        let _ = self.inner.store.schedule_keep_thread(schedule.id, Some(thread_id), "", schedule.updated_at);
+                    }
+                }
+                None => {
+                    run.outcome = ScheduleRunOutcome::Failed;
+                    run.reason = Some(RESTART_REASON.into());
+                    // It never reached a thread, so it has none to open.
+                    run.thread_id = None;
+                }
+            }
+            if let Err(error) = self.inner.store.schedule_run_update(&run) {
+                tracing::warn!(schedule = %run.schedule_id, %error, "could not record a schedule run a restart cut off");
+            }
+            self.publish_schedule(run.schedule_id);
+        }
+    }
+
+    /// The thread on this machine that got `message_id`, sent or waiting in its queue.
+    fn delivered_thread(&self, message_id: Uuid) -> Option<ThreadId> {
+        if let Ok(Some((thread_id, _, _))) = self.inner.store.turn_started_receipt(message_id) {
+            return Some(thread_id);
+        }
+        self.inner.store.queue_receipt(message_id).ok().flatten().map(|queued| queued.thread_id)
+    }
+
+    /// Fire every schedule due at `now`. Each due time is claimed before anything starts.
+    pub(crate) async fn schedules_fire_due(&self, now: DateTime<Utc>) -> Result<()> {
+        for schedule in self.inner.store.schedules_list(None)? {
+            let Some(due) = schedule.next_run_at.filter(|due| schedule.enabled && *due <= now) else { continue };
+            let zone = match timing::zone(&schedule.time_zone) {
+                Ok(zone) => zone,
+                Err(error) => {
+                    tracing::warn!(schedule = %schedule.id, %error, "a schedule's time zone is unknown here; reading it as UTC");
+                    jiff::tz::TimeZone::UTC
+                }
+            };
+            let (occurrences, next) = match timing::catch_up(&schedule.timing, &zone, due, now, CATCH_UP_CAP) {
+                Ok(counted) => counted,
+                Err(error) => {
+                    tracing::warn!(schedule = %schedule.id, %error, "a schedule's timing no longer parses; pausing it");
+                    (1, None)
+                }
+            };
+            let late = now - due > MISSED_GRACE;
+            let skip = late && schedule.missed == ScheduleMissed::Skip;
+            let mut run = ScheduleRun {
+                id: Uuid::now_v7(),
+                schedule_id: schedule.id,
+                due_at: Some(due),
+                occurrences,
+                trigger: if late { ScheduleRunTrigger::CatchUp } else { ScheduleRunTrigger::Scheduled },
+                started_at: now,
+                machine_id: String::new(),
+                machine_name: String::new(),
+                thread_id: None,
+                outcome: if skip { ScheduleRunOutcome::Skipped } else { ScheduleRunOutcome::Starting },
+                reason: skip.then(|| missed_reason(occurrences)),
+                ended_at: None,
+            };
+            if !skip && schedule.thread_policy == ScheduleThreadPolicy::NewEach {
+                run.thread_id = Some(Uuid::now_v7());
+            }
+            let message_id = Uuid::now_v7();
+            let claim = ScheduleClaim { expected_due: Some(due), next_run_at: next, message_id };
+            if !self.inner.store.schedule_claim(&run, &claim)? {
+                continue;
+            }
+            self.publish_schedule(schedule.id);
+            if !skip {
+                let this = self.clone();
+                let schedule = Schedule { next_run_at: next, ..schedule };
+                tokio::spawn(async move { this.schedule_launch(&schedule, run, message_id).await });
+            }
+        }
+        Ok(())
+    }
+
+    /// Run now: one run outside the timing. Waits until it started (or was skipped) and returns it.
+    pub async fn schedule_run_now(&self, id: ScheduleId) -> Result<ScheduleRun> {
+        let schedule = self.inner.store.schedule_get(id)?.ok_or(ScheduleError::NotFound)?;
+        let now = Utc::now();
+        let run = ScheduleRun {
+            id: Uuid::now_v7(),
+            schedule_id: id,
+            due_at: None,
+            occurrences: 1,
+            trigger: ScheduleRunTrigger::Manual,
+            started_at: now,
+            machine_id: String::new(),
+            machine_name: String::new(),
+            thread_id: (schedule.thread_policy == ScheduleThreadPolicy::NewEach).then(Uuid::now_v7),
+            outcome: ScheduleRunOutcome::Starting,
+            reason: None,
+            ended_at: None,
+        };
+        let message_id = Uuid::now_v7();
+        if !self.inner.store.schedule_claim(&run, &ScheduleClaim { expected_due: None, next_run_at: None, message_id })? {
+            return Err(ScheduleError::NotFound.into());
+        }
+        Ok(self.schedule_launch(&schedule, run, message_id).await)
+    }
+
+    /// Start one claimed run and record how it went. Never fails: a failure is the run's outcome.
+    async fn schedule_launch(&self, schedule: &Schedule, mut run: ScheduleRun, message_id: Uuid) -> ScheduleRun {
+        if !self.inner.schedules.launching.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(run.id) {
+            return run;
+        }
+        let (outcome, reason) = match self.schedule_launch_inner(schedule, &mut run, message_id).await {
+            // A started run may carry a note (a machine that won't report how it ends).
+            Ok(None) => (ScheduleRunOutcome::Started, run.reason.take()),
+            Ok(Some(skipped)) => (ScheduleRunOutcome::Skipped, Some(skipped)),
+            Err(error) => {
+                tracing::warn!(schedule = %schedule.id, error = format!("{error:#}"), "a schedule run did not start");
+                (ScheduleRunOutcome::Failed, Some(run_failure(&error)))
+            }
+        };
+        run.outcome = outcome;
+        run.reason = reason;
+        if outcome != ScheduleRunOutcome::Started {
+            let _ = self.inner.store.meta_delete_prefix(&format!("{RUN_MESSAGE_PREFIX}{message_id}"));
+            if schedule.thread_policy == ScheduleThreadPolicy::NewEach {
+                run.thread_id = None;
+            }
+        }
+        if let Err(error) = self.inner.store.schedule_run_update(&run) {
+            tracing::warn!(schedule = %schedule.id, %error, "could not record a schedule run");
+        }
+        self.inner.schedules.launching.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&run.id);
+        self.publish_schedule(schedule.id);
+        run
+    }
+
+    /// `Ok(Some(reason))` when the run was skipped.
+    async fn schedule_launch_inner(&self, schedule: &Schedule, run: &mut ScheduleRun, message_id: Uuid) -> Result<Option<String>> {
+        let project = self
+            .inner
+            .store
+            .project_get(schedule.project_id)?
+            .ok_or_else(|| anyhow!("The schedule's project was removed. Choose another project."))?;
+        let keep = schedule.thread_policy.keeps_thread();
+        let kept = schedule.thread_id.filter(|_| keep);
+        let mut launch = ScheduleLaunch {
+            schedule_id: schedule.id,
+            schedule_name: schedule.name.clone(),
+            prompt: schedule.prompt.clone(),
+            provider: schedule.provider.clone(),
+            model: schedule.model.clone(),
+            effort: schedule.effort.clone(),
+            permission_mode: schedule.permission_mode,
+            // A kept thread that was archived or removed is replaced by one with the run's own id.
+            thread_id: run.thread_id.unwrap_or(run.id),
+            message_id,
+            continue_thread: kept,
+            fresh_session: schedule.thread_policy == ScheduleThreadPolicy::FreshSession,
+            run_id: None,
+        };
+        let candidates = if !run.machine_id.is_empty() {
+            // A run a restart cut off goes back where it was sent, where its ids dedupe.
+            vec![self.placement_of(&run.machine_id, &run.machine_name)]
+        } else if let Some(_thread) = kept {
+            vec![self.placement_of(&schedule.thread_machine_id, "")]
+        } else {
+            match self.schedule_candidates(schedule, &project) {
+                Ok(candidates) => candidates,
+                Err(reason) => return Ok(Some(reason)),
+            }
+        };
+        let mut last_skip = None;
+        for placement in candidates {
+            (run.machine_id, run.machine_name) = match &placement {
+                Placement::Here => (String::new(), self.home_name()),
+                Placement::Peer { id, name } => (id.clone(), name.clone()),
+            };
+            // Saved before the start, so a restart sends a cut-off run to the same machine.
+            self.inner.store.schedule_run_update(run)?;
+            // Followed from before the send: the turn starts inside it.
+            if placement == Placement::Here {
+                self.track_schedule_message(message_id, run.id);
+            }
+            let result = match &placement {
+                Placement::Here => self.schedule_launch_here(project.id, &launch).await.map_err(LaunchFailure::Error),
+                Placement::Peer { id, name } => {
+                    let reports = self
+                        .remote_hub()
+                        .and_then(|hub| hub.target(id))
+                        .is_some_and(|target| has_feature(&target, features::SCHEDULES_REPORT_V1));
+                    launch.run_id = reports.then_some(run.id);
+                    if !reports {
+                        run.reason = Some(format!("Result not reported by {name} (update Koko there)"));
+                    }
+                    self.schedule_launch_peer(id, name, &project, &launch).await
+                }
+            };
+            match result {
+                Ok(ScheduleLaunchResult::Started { thread_id }) => {
+                    run.thread_id = Some(thread_id);
+                    if keep && schedule.thread_id != Some(thread_id) {
+                        let machine = match &placement {
+                            Placement::Here => String::new(),
+                            Placement::Peer { id, .. } => id.clone(),
+                        };
+                        // An edit during the run (another project, machine or mode) wins over this binding.
+                        self.inner.store.schedule_keep_thread(schedule.id, Some(thread_id), &machine, schedule.updated_at)?;
+                    }
+                    return Ok(None);
+                }
+                Ok(ScheduleLaunchResult::Busy) => {
+                    run.thread_id = kept;
+                    return Ok(Some("The previous run hadn't started yet, so this one was skipped.".into()));
+                }
+                Err(LaunchFailure::Skip(reason)) => last_skip = Some(reason),
+                // `any`: a member without a checkout is not a failure; the next one may have it.
+                Err(LaunchFailure::NoCheckout(reason)) if schedule.machine == ScheduleMachine::Any => last_skip = Some(reason),
+                Err(LaunchFailure::NoCheckout(reason)) => return Err(anyhow!(reason)),
+                Err(LaunchFailure::Error(error)) => return Err(error),
+            }
+            launch.continue_thread = kept;
+            run.reason = None;
+        }
+        run.machine_id.clear();
+        run.machine_name.clear();
+        Ok(Some(match schedule.machine {
+            ScheduleMachine::Any => "No online machine has this project, so the run was skipped.".into(),
+            _ => last_skip.unwrap_or_else(|| "No machine could run it.".into()),
+        }))
+    }
+
+    fn home_name(&self) -> String {
+        self.remote_hub().map(|hub| hub.self_name()).unwrap_or_else(crate::rpc::hostname)
+    }
+
+    fn placement_of(&self, machine_id: &str, name: &str) -> Placement {
+        match self.remote_hub() {
+            Some(hub) if !machine_id.is_empty() && hub.self_id() != machine_id => Placement::Peer {
+                id: machine_id.to_string(),
+                name: hub
+                    .target(machine_id)
+                    .map(|target| target.name)
+                    .unwrap_or_else(|| if name.is_empty() { machine_id.to_string() } else { name.to_string() }),
+            },
+            _ => Placement::Here,
+        }
+    }
+
+    /// The machines a run may start on, in the order to try them, or why there is none.
+    pub(super) fn schedule_candidates(&self, schedule: &Schedule, project: &Project) -> Result<Vec<Placement>, String> {
+        match &schedule.machine {
+            ScheduleMachine::Home => Ok(vec![Placement::Here]),
+            ScheduleMachine::Fixed { machine_id, name } => Ok(vec![self.placement_of(machine_id, name)]),
+            ScheduleMachine::Any => {
+                let mut out = Vec::new();
+                if Path::new(&project.path).is_dir() {
+                    out.push(Placement::Here);
+                }
+                if let Some(hub) = self.remote_hub()
+                    && (project.repo.as_ref().is_some_and(|repo| !repo.is_empty()) || !project.repos.is_empty())
+                {
+                    let mut targets: Vec<_> = hub.targets().into_iter().filter(|target| target.online && !target.paused).collect();
+                    targets.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then(a.id.cmp(&b.id)));
+                    out.extend(targets.into_iter().map(|target| Placement::Peer { id: target.id, name: target.name }));
+                }
+                if out.is_empty() {
+                    return Err("No online machine has this project, so the run was skipped.".into());
+                }
+                Ok(out)
+            }
+        }
+    }
+
+    async fn schedule_launch_peer(
+        &self,
+        id: &str,
+        name: &str,
+        project: &Project,
+        launch: &ScheduleLaunch,
+    ) -> Result<ScheduleLaunchResult, LaunchFailure> {
+        let hub = self.remote_hub().ok_or_else(|| LaunchFailure::Skip(format!("{name} can't be reached: the machine network is off.")))?;
+        let Some(target) = hub.target(id) else {
+            return Err(LaunchFailure::Error(anyhow!("{name} is no longer in your network. Choose another machine for this schedule.")));
+        };
+        if !target.online || target.paused {
+            return Err(LaunchFailure::Skip(format!("{} was offline, so the run was skipped.", target.name)));
+        }
+        if launch.fresh_session && launch.continue_thread.is_some() && !has_feature(&target, features::SCHEDULES_FRESH_SESSION_V1) {
+            return Err(LaunchFailure::NoCheckout(format!("Update Koko on {} to run this schedule there.", target.name)));
+        }
+        // A group is matched to the target's copy of the group, which only machines with the flag can do: an older
+        // one would look for a checkout of the primary repository alone.
+        let group = if project.kind == ProjectKind::Group {
+            if !has_feature(&target, features::SCHEDULES_GROUP_V1) {
+                return Err(LaunchFailure::NoCheckout(format!("Update Koko on {} to run this group's schedules there.", target.name)));
+            }
+            Some(self.group_match(project).await).filter(|group| !group.repos.is_empty())
+        } else {
+            None
+        };
+        let primary = group.as_ref().and_then(|group| group.repos.first()).map(|repo| repo.repo.clone());
+        let Some(repo) = project.repo.clone().filter(|repo| !repo.is_empty()).or(primary) else {
+            return Err(LaunchFailure::NoCheckout(format!(
+                "{} isn't a git repository, so it can run only on {}.",
+                project.name,
+                self.home_name()
+            )));
+        };
+        let params = PeerSchedulesStartParams { repo, project_name: project.name.clone(), launch: launch.clone(), group };
+        let value = serde_json::to_value(params).map_err(|error| LaunchFailure::Error(error.into()))?;
+        match hub.call(id, PeerSchedulesStart::NAME, value).await {
+            Ok(value) => serde_json::from_value(value).map_err(|error| LaunchFailure::Error(error.into())),
+            Err(CallFailure::Offline(_)) => Err(LaunchFailure::Skip(format!("{} was offline, so the run was skipped.", target.name))),
+            Err(CallFailure::Gone(reason)) => Err(LaunchFailure::Error(anyhow!(reason))),
+            Err(CallFailure::Remote(error)) if error.code == codes::METHOD_NOT_FOUND => {
+                Err(LaunchFailure::NoCheckout(format!("Update Koko on {} to run schedules there.", target.name)))
+            }
+            Err(CallFailure::Remote(error)) if error.code == codes::NOT_FOUND => Err(LaunchFailure::NoCheckout(error.message)),
+            Err(CallFailure::Remote(error)) => Err(LaunchFailure::Error(anyhow!(error.message))),
+        }
+    }
+
+    /// Start or continue a run's thread on this machine. Repeating it with the same ids starts nothing new.
+    pub(crate) async fn schedule_launch_here(&self, project_id: ProjectId, launch: &ScheduleLaunch) -> Result<ScheduleLaunchResult> {
+        let message = run_message(&launch.schedule_name, &launch.prompt);
+        if let Some(thread_id) = launch.continue_thread
+            && let Some(thread) = self.inner.store.thread_get(thread_id)?
+            && thread.status != ThreadStatus::Archived
+            && thread.moved.is_none()
+        {
+            // Sent or queued already: a repeated request after a lost answer.
+            if self.inner.store.turn_started_receipt(launch.message_id)?.is_some()
+                || self.inner.store.queue_receipt(launch.message_id)?.is_some()
+            {
+                return Ok(ScheduleLaunchResult::Started { thread_id });
+            }
+            if matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) || self.is_rotating(thread_id) {
+                // T3 Code queues a run behind the turn in progress, one of a schedule's runs at most.
+                if self.schedule_waiting_in_queue(thread_id, launch.schedule_id)? {
+                    return Ok(ScheduleLaunchResult::Busy);
+                }
+                let marker = format!("{}{}", launch.schedule_id, if launch.fresh_session { FRESH_SUFFIX } else { "" });
+                self.inner.store.meta_set(&queued_key(launch.message_id), &marker)?;
+                self.enqueue(methods::QueuedMessage { id: launch.message_id, thread_id, message })?;
+                return Ok(ScheduleLaunchResult::Started { thread_id });
+            }
+            if launch.fresh_session {
+                self.schedule_fresh_session(thread_id).await?;
+            }
+            self.send_client_message(methods::ThreadsSendParams { thread_id, message, message_id: Some(launch.message_id) }).await?;
+            return Ok(ScheduleLaunchResult::Started { thread_id });
+        }
+        let provider = self.schedule_provider_here(&launch.provider);
+        let thread = self
+            .create_thread(methods::ThreadsCreateParams {
+                pin_account: provider.instance != "default",
+                project_id: Some(project_id),
+                provider,
+                model: launch.model.clone(),
+                effort: launch.effort.clone(),
+                permission_mode: launch.permission_mode,
+                use_worktree: None,
+                base_branch: None,
+                title: Some(launch.schedule_name.clone()),
+                message: Some(message),
+                thread_id: Some(launch.thread_id),
+                message_id: Some(launch.message_id),
+                members: None,
+                base_branches: None,
+            })
+            .await?;
+        Ok(ScheduleLaunchResult::Started { thread_id: thread.id })
+    }
+
+    /// The schedule's account when this machine has it, else the harness's default account here.
+    fn schedule_provider_here(&self, provider: &ProviderInstance) -> ProviderInstance {
+        if provider.instance == "default" {
+            return provider.clone();
+        }
+        let settings = self.inner.settings.get();
+        let known = settings.providers.get(&provider.kind).is_some_and(|config| config.accounts.contains_key(&provider.instance));
+        if known { provider.clone() } else { ProviderInstance::default_for(provider.kind) }
+    }
+
+    /// `peer.schedules.start`: another machine's schedule runs here, in this machine's checkout of the repository.
+    pub(super) async fn peer_schedules_start(
+        &self,
+        from: &str,
+        params: PeerSchedulesStartParams,
+    ) -> Result<ScheduleLaunchResult, RpcError> {
+        let this_machine = self.remote_hub().map(|hub| hub.self_name()).unwrap_or_else(crate::rpc::hostname);
+        let asker = MatchFor::Schedule { project: &params.project_name };
+        let project = match &params.group {
+            Some(group) => {
+                if group.repos.len() > MAX_GROUP_REPOS || group.lineage.as_ref().is_some_and(|lineage| lineage.len() > 256) {
+                    return Err(RpcError::invalid_params("a group has to name at most 64 repositories"));
+                }
+                self.match_group(&group.repos, group.lineage.as_deref(), Some(&params.project_name), &this_machine, asker).await?.project
+            }
+            None => self.match_project(&params.repo, Some(&params.project_name), &this_machine, asker).await?,
+        };
+        let launch = &params.launch;
+        // Followed from before the send, as a run of this machine's own is; a repeated request whose turn already
+        // started follows nothing new.
+        let follow = launch.run_id.filter(|_| self.inner.store.turn_started_receipt(launch.message_id).ok().flatten().is_none());
+        if let Some(run_id) = follow {
+            let home = RemoteRun { run_id, schedule_id: launch.schedule_id, home: from.to_string() };
+            self.follow_run_message(launch.message_id, &home.encode());
+        }
+        let result = self.schedule_launch_here(project.id, launch).await;
+        if follow.is_some() && !matches!(result, Ok(ScheduleLaunchResult::Started { .. })) {
+            let _ = self.inner.store.meta_delete_prefix(&format!("{RUN_MESSAGE_PREFIX}{}", launch.message_id));
+        }
+        result.map_err(super::remote_delegation::thread_error)
+    }
+
+    /// `peer.schedules.report`: machine `from` ran one of this machine's runs, and its turn ended. Recorded as for a
+    /// run here; a run that ended already, is somewhere else, or whose schedule was deleted takes nothing.
+    pub(super) fn peer_schedules_report(&self, from: &str, params: PeerSchedulesReportParams) -> Result<Empty, RpcError> {
+        let store = &self.inner.store;
+        let internal = super::remote_delegation::internal;
+        let Some(run) = store.schedule_run_get(params.run_id).map_err(internal)? else { return Ok(Empty {}) };
+        if run.schedule_id != params.schedule_id || run.machine_id != from {
+            return Ok(Empty {});
+        }
+        if run.outcome == ScheduleRunOutcome::Starting {
+            // The report beat the answer to `peer.schedules.start`: the outbox tries again in a moment.
+            return Err(RpcError::new(codes::NOT_AVAILABLE, "This run is still being recorded. Try again in a moment."));
+        }
+        self.schedule_run_ended(run, Some(params.thread_id), params.failure).map_err(internal)?;
+        Ok(Empty {})
+    }
+}
+
+impl Orchestrator {
+    /// Whether one of this schedule's runs waits in the thread's queue.
+    fn schedule_waiting_in_queue(&self, thread_id: ThreadId, schedule_id: ScheduleId) -> Result<bool> {
+        for queued in self.inner.store.queue_list(Some(thread_id))? {
+            if self.inner.store.meta_get(&queued_key(queued.id))?.is_some_and(|marker| marker.starts_with(&schedule_id.to_string())) {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Before a queued message starts its turn: a `fresh_session` run clears the session first.
+    pub(super) async fn schedule_before_queued_send(&self, thread_id: ThreadId, message_id: MessageId) {
+        let key = queued_key(message_id);
+        let Ok(Some(marker)) = self.inner.store.meta_get(&key) else { return };
+        if marker.ends_with(FRESH_SUFFIX)
+            && let Err(error) = self.schedule_fresh_session(thread_id).await
+        {
+            tracing::warn!(%thread_id, error = format!("{error:#}"), "a fresh-session schedule run continues the current session");
+        }
+        let _ = self.inner.store.meta_delete_prefix(&key);
+    }
+
+    /// Start the thread's next turn in a new agent session, once: a retry after a clear clears nothing more.
+    async fn schedule_fresh_session(&self, thread_id: ThreadId) -> Result<()> {
+        let latest = self.inner.store.latest_event_of_kinds(thread_id, &["turn_started", "session_cleared"])?;
+        if latest.is_none_or(|event| matches!(event.payload, EventPayload::SessionCleared { .. })) {
+            return Ok(());
+        }
+        self.clear_session(thread_id).await.map_err(|error| match error.downcast_ref::<super::ClearRefused>() {
+            Some(_) => anyhow!("Work from the previous run was still going, so this run couldn't start a new session."),
+            None => error,
+        })
+    }
+
+    /// Follow the turn `message_id` starts, so the run records how it ended.
+    fn track_schedule_message(&self, message_id: Uuid, run_id: ScheduleRunId) {
+        self.follow_run_message(message_id, &run_id.to_string());
+    }
+
+    /// `run` is a run id here, or an encoded [`RemoteRun`] for another machine's run.
+    fn follow_run_message(&self, message_id: Uuid, run: &str) {
+        if let Err(error) = self.inner.store.meta_set(&format!("{RUN_MESSAGE_PREFIX}{message_id}"), run) {
+            tracing::warn!(%error, "could not follow a schedule run's turn");
+        }
+    }
+
+    /// From `emit`: a run's turn started or ended. A failed or stopped turn fails its run; a completed one spends a
+    /// one-time schedule.
+    pub(super) fn schedule_track_turn(&self, event: &ThreadEvent) {
+        if let Err(error) = self.schedule_track_turn_inner(event) {
+            tracing::warn!(thread_id = %event.thread_id, error = format!("{error:#}"), "could not record a schedule run's outcome");
+        }
+    }
+
+    fn schedule_track_turn_inner(&self, event: &ThreadEvent) -> Result<()> {
+        let store = &self.inner.store;
+        let Some(turn_id) = event.turn_id else { return Ok(()) };
+        if let EventPayload::TurnStarted { message_id, .. } = &event.payload {
+            let key = format!("{RUN_MESSAGE_PREFIX}{message_id}");
+            if let Some(run_id) = store.meta_get(&key)?.filter(|value| !value.is_empty()) {
+                store.meta_set(&format!("{RUN_TURN_PREFIX}{turn_id}"), &run_id)?;
+                store.meta_delete_prefix(&key)?;
+            }
+            return Ok(());
+        }
+        let failure = match &event.payload {
+            EventPayload::TurnCompleted { stop_reason: StopReason::Completed | StopReason::MaxTurns, .. } => None,
+            EventPayload::TurnCompleted { stop_reason: StopReason::Interrupted, .. } => Some("The run was stopped.".to_string()),
+            EventPayload::TurnCompleted { stop_reason: StopReason::Error, .. } => Some("The run failed.".to_string()),
+            EventPayload::TurnFailed { problem, .. } => Some(turn_failure(problem.as_ref())),
+            _ => return Ok(()),
+        };
+        let key = format!("{RUN_TURN_PREFIX}{turn_id}");
+        let Some(value) = store.meta_get(&key)?.filter(|value| !value.is_empty()) else { return Ok(()) };
+        store.meta_delete_prefix(&key)?;
+        if let Some(remote) = RemoteRun::decode(&value) {
+            // The schedule moved here since the run started: it is a run of this machine's own now.
+            if let Some(run) = store.schedule_run_get(remote.run_id)? {
+                return self.schedule_run_ended(run, Some(event.thread_id), failure);
+            }
+            return self.schedule_report_home(remote, event.thread_id, failure);
+        }
+        let Some(run) = store.schedule_run_get(value.parse()?)? else { return Ok(()) };
+        self.schedule_run_ended(run, None, failure)
+    }
+
+    /// Queue the report of another machine's run for it: the outbox delivers it when that machine is online.
+    fn schedule_report_home(&self, remote: RemoteRun, thread_id: ThreadId, failure: Option<String>) -> Result<()> {
+        let params = PeerSchedulesReportParams { schedule_id: remote.schedule_id, run_id: remote.run_id, thread_id, failure };
+        let now = Utc::now();
+        let item = OutboxItem {
+            id: Uuid::now_v7(),
+            // One report per run: the outbox keeps the first.
+            operation_id: remote.run_id,
+            target: remote.home,
+            kind: OutboxKind::ScheduleReport,
+            payload: serde_json::to_value(&params)?,
+            origin: None,
+            state: OutboxState::Queued,
+            attempts: 0,
+            next_attempt_at: None,
+            last_error: None,
+            result: None,
+            created_at: now,
+            expires_at: now + chrono::Duration::days(self.outbox_expiry_days()),
+            updated_at: now,
+        };
+        self.inner.store.outbox_insert(&item)?;
+        if let Some(hub) = self.remote_hub() {
+            hub.kick();
+        }
+        Ok(())
+    }
+
+    /// A run's turn ended: completed (`failure` is `None`), failed or stopped. Only a started run that hasn't ended
+    /// changes, so a repeated or late report changes nothing.
+    fn schedule_run_ended(&self, mut run: ScheduleRun, thread_id: Option<ThreadId>, failure: Option<String>) -> Result<()> {
+        let store = &self.inner.store;
+        if run.outcome != ScheduleRunOutcome::Started || run.ended_at.is_some() {
+            return Ok(());
+        }
+        // A report for a deleted schedule is dropped.
+        if store.schedule_get(run.schedule_id)?.is_none() {
+            return Ok(());
+        }
+        run.ended_at = Some(Utc::now());
+        if run.thread_id.is_none() {
+            run.thread_id = thread_id;
+        }
+        let failed = failure.is_some();
+        if let Some(reason) = failure {
+            run.outcome = ScheduleRunOutcome::Failed;
+            run.reason = Some(reason);
+        }
+        store.schedule_run_update(&run)?;
+        self.publish_schedule(run.schedule_id);
+        if failed {
+            return Ok(());
+        }
+        // A one-time schedule is spent by a completed run at or after its time; Run now before it leaves it.
+        if let Some(schedule) = store.schedule_get(run.schedule_id)?
+            && let ScheduleTiming::Once { at } = schedule.timing
+            && schedule.next_run_at.is_none()
+            && run.started_at >= at
+            && schedule.last_run.as_ref().is_some_and(|last| last.id == run.id)
+            && store.schedule_delete(schedule.id)?
+        {
+            self.publish_schedule(schedule.id);
+        }
+        Ok(())
+    }
+}
+
+/// `meta` key of a run waiting in a thread's queue; the value is its schedule id, with [`FRESH_SUFFIX`] for a
+/// `fresh_session` run.
+fn queued_key(message_id: Uuid) -> String {
+    format!("schedule_queued:{message_id}")
+}
+const FRESH_SUFFIX: &str = ":fresh";
+/// `meta` keys that follow a run's turn: its message id, then its turn id, to the run id.
+const RUN_MESSAGE_PREFIX: &str = "schedule_run_message:";
+const RUN_TURN_PREFIX: &str = "schedule_run_turn:";
+const RESTART_REASON: &str = "Koko stopped before this run started. The next run is on schedule.";
+
+/// The failure's headline when Koko could word it; the thread shows the rest.
+fn turn_failure(problem: Option<&koko_protocol::rpc::Problem>) -> String {
+    match problem.and_then(|problem| problem.title.as_deref()).map(str::trim).filter(|title| !title.is_empty()) {
+        Some(title) => title.chars().take(400).collect(),
+        None => "The run failed. Open its thread to see why.".into(),
+    }
+}
+
+/// Another machine's run this machine follows: the value of its `meta` keys, `remote:<run id>:<schedule id>:<home>`.
+struct RemoteRun {
+    run_id: ScheduleRunId,
+    schedule_id: ScheduleId,
+    home: String,
+}
+
+impl RemoteRun {
+    const PREFIX: &str = "remote:";
+
+    fn encode(&self) -> String {
+        format!("{}{}:{}:{}", Self::PREFIX, self.run_id, self.schedule_id, self.home)
+    }
+
+    fn decode(value: &str) -> Option<Self> {
+        let mut parts = value.strip_prefix(Self::PREFIX)?.splitn(3, ':');
+        let run_id = parts.next()?.parse().ok()?;
+        let schedule_id = parts.next()?.parse().ok()?;
+        let home = parts.next().filter(|home| !home.is_empty())?.to_string();
+        Some(Self { run_id, schedule_id, home })
+    }
+}
+
+fn has_feature(target: &super::remote_delegation::RemoteTarget, feature: &str) -> bool {
+    target.features.as_ref().is_some_and(|list| list.iter().any(|listed| listed == feature))
+}
+
+/// Why a hand-over to another machine did not happen.
+enum HandOver {
+    /// It didn't take it, saying why.
+    Refused(String),
+    /// The request may or may not have arrived.
+    NoAnswer,
+}
+
+impl HandOver {
+    fn into_error(self) -> anyhow::Error {
+        match self {
+            Self::Refused(reason) => ScheduleError::Invalid(reason).into(),
+            Self::NoAnswer => ScheduleError::Invalid("That computer didn’t answer. Check that it’s online, then try again.".into()).into(),
+        }
+    }
+}
+
+enum LaunchFailure {
+    /// The machine can't take it now (offline): the run is skipped.
+    Skip(String),
+    /// The machine has no checkout of the project (or can't run schedules).
+    NoCheckout(String),
+    Error(anyhow::Error),
+}
+
+fn missed_reason(occurrences: u32) -> String {
+    match occurrences {
+        1 => "Koko wasn't running at that time, so the run was skipped.".into(),
+        n => format!("Koko wasn't running for {n} runs, so they were skipped."),
+    }
+}
+
+fn run_failure(error: &anyhow::Error) -> String {
+    let text = format!("{error}");
+    let line = text.lines().next().unwrap_or("The run didn't start.").trim();
+    if line.is_empty() { "The run didn't start.".into() } else { line.chars().take(400).collect() }
+}

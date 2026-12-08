@@ -1,0 +1,5 @@
+{
+  "name": "@koko/client",
+  "private": true,
+  "type": "module"
+}

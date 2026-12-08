@@ -1,0 +1,36 @@
+---
+source: crates/koko-protocol/tests/schema_snapshot.rs
+expression: schema_for!(PeerSchedulesReportParams)
+---
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PeerSchedulesReportParams",
+  "description": "`peer.schedules.report`: the machine that ran a run tells its home machine how the run's turn ended. Queued in\nthe runner's outbox (it waits for a home machine that is offline) and idempotent: a run that ended already, or\nwhose schedule was deleted, takes nothing from it.",
+  "type": "object",
+  "properties": {
+    "schedule_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "run_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "thread_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "failure": {
+      "description": "Why the turn failed or was stopped; `None` when it completed.",
+      "type": [
+        "string",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "schedule_id",
+    "run_id",
+    "thread_id"
+  ]
+}

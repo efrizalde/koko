@@ -1,0 +1,35 @@
+# Report and handle security issues
+
+## Send a private report
+
+In the publishing repository, choose **Security → Advisories → Report a vulnerability**. For upstream builds, use [the private advisory form](https://github.com/efrizalde/koko/security/advisories/new). Maintainers must enable private vulnerability reporting for the form to work. If it is unavailable, wait for a private channel before disclosing details.
+
+Include the Koko version, relevant platform, observable impact, and a safe way to investigate. Use systems you own or have permission to test. Leave out real tokens, private conversations, and other people’s data.
+
+## When a credential appears in history
+
+A CI scan fetches refs and examines reachable branches and tags with Gitleaks 8.24.3. The pinned action is v3.0.0 at `e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e`. Reports contain commit, path, rule, and location information only.
+
+1. Rotate or revoke the exposed value with its issuer, including values absent from the current checkout.
+2. Record affected refs, target systems, and owners privately using redacted evidence.
+3. Remove the exposed value from source or fixtures and correct the path that introduced it.
+4. Arrange any history rewrite with repository owners and affected downstream users. CI only reports findings.
+5. Check old clones, mirrors, caches, logs, and release artifacts. Verify replacement credentials before closing the incident.
+
+## Stay on a supported release
+
+Fixes target the most recent stable version. Update the daemon as well as the desktop client. An older or development build may miss fixes.
+
+## Checks in CI
+
+The advisory gate covers GPUIX and mobile’s pnpm locks and the Cursor SDK’s npm lock. It examines runtime, native, development, optional, and build dependencies. High or critical advisories fail the check. An exception must name one package and advisory and include an expiry. Registry failures, scanner failures, and expired exceptions also block the gate.
+
+Other checks cover selected regressions, license terms, and common credential patterns. Their coverage does not amount to a security certification.
+
+## Know which process has authority
+
+A fresh phone pairing normally gets the `agent` role. It can supervise threads and use configured agent tools. Direct terminal RPCs and administration of accounts, machine membership, or other device credentials require broader authority. Elevated `operator` and `admin` pairings require explicit consent. An upgrade retains stored token scopes and treats unrecognized role metadata as absent.
+
+Koko’s project scopes protect RPC access. Processes still run with the host user’s applicable permissions. For host isolation, use a dedicated user, VM, container, or firewall. Treat connected machines and full-access provider processes as trusted for the data they can see, and revoke access when a device changes hands.
+
+Read [permission boundaries](GUIDE.md#security-boundaries-and-untrusted-inputs), [network destinations](NETWORK.md), and [release verification](RELEASING.md#update-behavior-and-installers) for the separate controls.

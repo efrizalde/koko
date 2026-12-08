@@ -1,0 +1,11 @@
+import "../../../packages/koko-client/tests/steering.test.mjs";
+import "../../../packages/koko-client/tests/thread-attention.test.mjs";
+import "../../../packages/koko-client/tests/tool-activity.test.mjs";
+import "../../../packages/koko-client/tests/tool-surface.test.mjs";
+import "../../../packages/koko-client/tests/agent-item-tools.test.mjs";
+import "../../../packages/koko-client/tests/work-run.test.mjs";
+import "../../../packages/koko-client/tests/sign-in.test.mjs";
+import "../../../packages/koko-client/tests/display-command.test.mjs";
+import "../../../packages/koko-client/tests/pending-sends.test.mjs";
+import "../../../packages/koko-client/tests/status-words.test.mjs";
+import "../../../packages/koko-client/tests/pull-requests.test.mjs";

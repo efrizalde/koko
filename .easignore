@@ -1,0 +1,32 @@
+# Keep the mobile app and shared client sources in the EAS monorepo archive.
+# Everything else at the root stays out, local artifacts and traces especially:
+# they can hold screenshots of private conversations.
+/target/
+/dist/
+/artifacts/
+/.artifacts/
+/perf-artifacts/
+/.koko-artifacts/
+/.koko-artifacts/
+/previews/
+/.screenshots/
+/.cursor/
+/CONTEXT.md
+/docs/
+/assets/
+/crates/
+/fixtures/
+/scripts/
+/.claude/
+/.github/
+/.cargo/
+/apps/gpuix/
+**/node_modules/
+/apps/mobile/.expo/
+/apps/mobile/dist/
+/apps/mobile/ios/
+/apps/mobile/android/
+/apps/mobile/expo-env.d.ts
+**/.DS_Store
+**/.env.local
+**/.env.*.local

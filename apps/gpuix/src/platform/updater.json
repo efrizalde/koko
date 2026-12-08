@@ -1,0 +1,7 @@
+{
+  "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IERDN0JGNkFEN0U3OTRBNTEKUldSUlNubCtyZlo3M05OcGJqQ0ducnN5Ukd6NUhvRHo2MkZkNVVoejNUemxCZElxUE01ME9MeHkK",
+  "endpoints": [
+    "https://github.com/efrizalde/koko/releases/latest/download/latest.json"
+  ],
+  "devEndpoints": []
+}

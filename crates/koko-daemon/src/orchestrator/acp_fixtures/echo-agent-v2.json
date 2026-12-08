@@ -1,0 +1,42 @@
+{
+  "agent": "Koko's ACP echo agent on protocol V2 (draft schema 1.5.0): the V1 recording's turn in V2's shapes. Modes are a config option, tool calls start at their first update, the edit's diff is a bare git_patch hunk, the answer streams a draft that its whole agent_message replaces, the prompt is acknowledged at once and the turn ends with state_update idle and the prompt's usage.",
+  "initialize": {
+    "protocolVersion": 2,
+    "info": { "name": "echo-acp", "title": "Echo", "version": "0.2.0" },
+    "capabilities": { "session": { "prompt": { "image": {} }, "mcp": { "http": {} } } },
+    "authMethods": [{ "type": "env_var", "methodId": "echo-key", "name": "Echo API key", "vars": [{ "name": "ECHO_API_KEY", "label": "Echo key" }] }]
+  },
+  "session/new": {
+    "sessionId": "echo-session-2",
+    "configOptions": [
+      { "configId": "mode", "name": "Mode", "category": "mode", "type": "select", "currentValue": "default",
+        "options": [{ "value": "default", "name": "Ask" }, { "value": "yolo", "name": "Allow everything" }] },
+      { "configId": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "echo-small",
+        "options": [{ "value": "echo-small", "name": "Echo small" }, { "value": "echo-large", "name": "Echo large" }] }
+    ]
+  },
+  "session/set_config_option": { "configOptions": [] },
+  "session/prompt": [[
+    { "reply": {} },
+    { "update": { "sessionUpdate": "state_update", "state": "running" } },
+    { "update": { "sessionUpdate": "agent_thought_chunk", "messageId": "t1", "content": { "type": "text", "text": "Reading the file first." } } },
+    { "update": { "sessionUpdate": "tool_call_update", "toolCallId": "read-1", "name": "read", "title": "Read README.md", "kind": "read", "status": "pending", "locations": [{ "path": "README.md" }] } },
+    { "ask": { "method": "session/request_permission", "params": { "sessionId": "$SESSION", "title": "Read README.md",
+      "subject": { "type": "tool_call", "toolCall": { "toolCallId": "read-1", "title": "Read README.md", "kind": "read", "locations": [{ "path": "README.md" }] } },
+      "options": [{ "optionId": "read-once", "name": "Allow", "kind": "allow_once" }, { "optionId": "read-no", "name": "Reject", "kind": "reject_once" }] } } },
+    { "update": { "sessionUpdate": "tool_call_content_chunk", "toolCallId": "read-1", "content": { "type": "content", "content": { "type": "text", "text": "# Fixture" } } } },
+    { "update": { "sessionUpdate": "tool_call_update", "toolCallId": "read-1", "status": "completed" } },
+    { "update": { "sessionUpdate": "tool_call_update", "toolCallId": "edit-1", "name": "edit", "title": "Edit /tmp/outside.txt", "kind": "edit", "status": "pending", "locations": [{ "path": "/tmp/koko-acp-outside.txt" }] } },
+    { "ask": { "method": "session/request_permission", "params": { "sessionId": "$SESSION", "title": "Edit /tmp/outside.txt",
+      "subject": { "type": "tool_call", "toolCall": { "toolCallId": "edit-1", "title": "Edit /tmp/outside.txt", "kind": "edit", "locations": [{ "path": "/tmp/koko-acp-outside.txt" }] } },
+      "options": [{ "optionId": "edit-once", "name": "Allow", "kind": "allow_once" }, { "optionId": "edit-always", "name": "Always", "kind": "allow_always" }, { "optionId": "edit-no", "name": "Reject", "kind": "reject_once" }] } } },
+    { "update": { "sessionUpdate": "tool_call_content_chunk", "toolCallId": "edit-1", "content": { "type": "diff",
+      "changes": [{ "operation": "modify", "path": "/tmp/koko-acp-outside.txt" }],
+      "patch": { "format": "git_patch", "text": "@@ -1 +1 @@\n-before\n+after\n" } } } },
+    { "update": { "sessionUpdate": "tool_call_update", "toolCallId": "edit-1", "status": "completed" } },
+    { "update": { "sessionUpdate": "agent_message_chunk", "messageId": "m1", "content": { "type": "text", "text": "echo: dra" } } },
+    { "update": { "sessionUpdate": "agent_message", "messageId": "m1", "content": [{ "type": "text", "text": "echo: $PROMPT" }] } },
+    { "update": { "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn",
+      "usage": { "totalTokens": 150, "inputTokens": 120, "outputTokens": 30, "cachedReadTokens": 100 } } }
+  ]]
+}

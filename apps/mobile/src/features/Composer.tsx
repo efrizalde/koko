@@ -1,0 +1,1146 @@
+import {
+  buildStructuredTextParts,
+  convertTypedSlashSkills,
+  partToken,
+  structuredSegments,
+} from "../../../../packages/koko-client/src/composerTokens";
+import { useLists } from "../state/useLists";
+import { threadReferenceLabel } from "../../../../packages/koko-client/src/threadReferences";
+import * as DocumentPicker from "expo-document-picker";
+import * as ImagePicker from "expo-image-picker";
+import { ComposerCamera } from "./ComposerCamera";
+import { File } from "expo-file-system";
+import * as Haptics from "expo-haptics";
+import { router } from "expo-router";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Image,
+  Keyboard,
+  Platform,
+  ScrollView,
+  TextInput,
+  Text,
+  View,
+  useWindowDimensions,
+} from "react-native";
+import {
+  clearContext,
+  setDraft,
+  useContextParts,
+  useDraft,
+} from "../state/draft";
+import {
+  type ContentPart,
+  type Thread,
+  type SkillInfo,
+  type UserMessage,
+} from "../state/protocol";
+import {
+  composerTrigger,
+  replaceComposerTrigger,
+  insertComposerPart,
+} from "../state/capabilities";
+import { inlineTokenSources, isInlinePart } from "../state/inlineMessage";
+import { ComposerSuggestions } from "./ComposerSuggestions";
+import { ComposerControls } from "./ComposerControls";
+import {
+  loadThread,
+  problemFor,
+  rpc,
+  supportsSessionClear,
+  useThreadValue,
+} from "../state/runtime";
+import type { ErrorValue } from "../ui/Problem";
+import { uploadAsset, type RequestOwner } from "../state/machineRequests";
+import { useMachineTarget } from "../state/machineTarget";
+import {
+  ErrorBanner,
+  Icon,
+  IconButton,
+  styles,
+  T,
+  Tap,
+} from "../ui/primitives";
+import { gutter, radius, useTextScale, useTheme, useType } from "../ui/theme";
+import { MenuPanel, type MenuItem } from "../ui/ActionMenu";
+import { measureTrigger } from "../ui/measure";
+import { providerDisplayName } from "../state/protocol";
+import { SendButton } from "./ComposerControls";
+import type { ThreadState } from "../state/transcript";
+import Animated, {
+  FadeIn,
+  FadeOut,
+  LinearTransition,
+  useAnimatedStyle,
+  useAnimatedRef,
+  useReducedMotion,
+  useSharedValue,
+  withSequence,
+  withSpring,
+} from "react-native-reanimated";
+import {
+  measureSendView,
+  useSendTransition,
+} from "../components/liquid/SendTransition";
+import {
+  sendPartKey,
+  type SendRect,
+  type SendReceipt,
+  type SendSource,
+} from "../state/sendTransition";
+import { imageSource } from "./MessagePart";
+import {
+  MorphingMenu,
+  type MenuOrigin,
+} from "../components/liquid/MorphingMenu";
+
+const COMPOSER_REFLOW = LinearTransition.springify()
+  .duration(300)
+  .dampingRatio(0.8);
+const ATTACH_ENTER = FadeIn.duration(140);
+const ATTACH_EXIT = FadeOut.duration(120);
+const selectCommands = (state: ThreadState) => state.providerCommands;
+
+/** "Reply to Claude…": the agent's short name. */
+const agentName = (kind: Thread["provider"]["kind"]) => providerDisplayName(kind).replace(/ Code$/, "");
+
+function contextLabel(part: ContentPart) {
+  if (part.type === "thread_reference") return threadReferenceLabel(part);
+  if (part.type === "mention") return part.display_name || part.name;
+  if (part.type === "skill" || part.type === "attachment") return part.name;
+  if (part.type === "file_mention") return part.path;
+  return "Attachment";
+}
+
+export const Composer = memo(function Composer({
+  thread,
+  onSend,
+  onSteer,
+  onStop,
+  disabled,
+  prompt,
+  promptAttachments,
+  onPromptConsumed,
+  placeholder: placeholderOverride,
+}: {
+  thread?: Thread | null;
+  onSend: (message: UserMessage) => Promise<SendReceipt | void>;
+  onSteer?: (message: UserMessage) => Promise<SendReceipt | void>;
+  onStop?: () => void;
+  disabled?: boolean;
+  prompt?: string;
+  /** Attachments that come back with `prompt` (editing a message that was not sent). */
+  promptAttachments?: ContentPart[];
+  onPromptConsumed?: () => void;
+  /** Replaces the context placeholder (a finished subagent says so). */
+  placeholder?: string;
+}) {
+  const { colors } = useTheme();
+  const type = useType();
+  const { textScale } = useTextScale();
+  const { width: windowWidth, fontScale } = useWindowDimensions();
+  const reduced = useReducedMotion();
+  const sendTransition = useSendTransition();
+  const inputBounds = useRef<View>(null);
+  const attachmentViews = useRef(new Map<string, View>());
+  const attachmentUris = useRef(new Map<string, string>());
+  const inputContentHeight = useRef(22);
+  const sendLock = useRef(false);
+  const [departed, setDeparted] = useState(false);
+  const modeButton = useRef<View>(null);
+  const [modeOrigin, setModeOrigin] = useState<SendRect | null>(null);
+  const [modeOpen, setModeOpen] = useState(false);
+  const recoil = useSharedValue(1);
+  const composerMotion = useAnimatedStyle(() => ({
+    transform: [{ scale: recoil.get() }],
+  }));
+  const addButton = useAnimatedRef<View>();
+  const composerBounds = useRef<View>(null);
+  const attachmentScroll = useRef<ScrollView>(null);
+  const [cameraOrigin, setCameraOrigin] = useState<SendRect | null>(null);
+  const [landingAsset, setLandingAsset] = useState<string | null>(null);
+  const pendingLanding = useRef<{
+    key: string;
+    resolve: (rect: SendRect | null) => void;
+  } | null>(null);
+  const finishCamera = useCallback(() => {
+    setCameraOrigin(null);
+    setLandingAsset(null);
+  }, []);
+  useEffect(
+    () => () => {
+      pendingLanding.current?.resolve(null);
+      pendingLanding.current = null;
+    },
+    [],
+  );
+  async function openCamera() {
+    Keyboard.dismiss();
+    const rect = await measureSendView(composerBounds.current);
+    if (rect) setCameraOrigin(rect);
+  }
+  async function landPhoto(uri: string): Promise<SendRect | null> {
+    const part = await uploadAttachment({
+      uri,
+      name: `Photo-${Date.now()}.jpg`,
+      mimeType: "image/jpeg",
+    });
+    attachmentUris.current.set(part.asset_id, uri);
+    setLandingAsset(part.asset_id);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        pendingLanding.current = null;
+        resolve(null);
+      }, 1000);
+      pendingLanding.current = {
+        key: sendPartKey(part, 0),
+        resolve: (rect) => {
+          clearTimeout(timer);
+          resolve(rect);
+        },
+      };
+      setAttachments((previous) => [...previous, part]);
+    });
+  }
+  function measureLanding() {
+    const pending = pendingLanding.current;
+    if (!pending) return;
+    void measureSendView(attachmentViews.current.get(pending.key) ?? null).then(
+      (rect) => {
+        if (!rect || pendingLanding.current !== pending) return;
+        pendingLanding.current = null;
+        pending.resolve(rect);
+      },
+    );
+  }
+  const [addOrigin, setAddOrigin] = useState<MenuOrigin | null>(null);
+  const afterAddClose = useRef<(() => void) | null>(null);
+  const finishAddClose = useCallback(() => {
+    setAddOrigin(null);
+    const action = afterAddClose.current;
+    afterAddClose.current = null;
+    action?.();
+  }, []);
+  function chooseAddAction(action: () => void) {
+    if (afterAddClose.current) return;
+    afterAddClose.current = action;
+    setAdding(false);
+  }
+  const draft = useDraft();
+  // Attachments are uploaded to the machine that will own the thread: the thread's own, or the one
+  // the new chat is sent to (a send queued for an offline machine uploads to the member it queues on).
+  // Home's list (the same machine filter), so the draft's project is found while the paired computer is away.
+  const { projects } = useLists();
+  const machineTarget = useMachineTarget(
+    thread ? undefined : projects.find((p) => p.id === draft.projectId),
+  );
+  const uploadOwner: RequestOwner = thread
+    ? { threadId: thread.id }
+    : machineTarget.chosen
+      ? { machineId: machineTarget.chosen.machineId }
+      : {};
+  const [text, setText] = useState("");
+  const [selection, setSelection] = useState({ start: 0, end: 0 });
+  const [requestedSelection, setRequestedSelection] = useState<{
+    start: number;
+    end: number;
+  }>();
+  const moveCaret = useCallback((caret: number) => {
+    const next = { start: caret, end: caret };
+    setSelection(next);
+    setRequestedSelection(next);
+  }, []);
+  const [dismissed, setDismissed] = useState("");
+  const commands = useThreadValue(thread?.id ?? "", selectCommands);
+  const trigger = composerTrigger(text, selection);
+  const triggerKey = trigger
+    ? `${trigger.start}:${trigger.marker}:${trigger.query}`
+    : "";
+  const [adding, setAdding] = useState(false);
+  const [attachments, setAttachments] = useState<ContentPart[]>([]);
+  const [selectedParts, setSelectedParts] = useState<ContentPart[]>([]);
+  const [skillCatalog, setSkillCatalog] = useState<SkillInfo[]>([]);
+  const tokenSources = useMemo(
+    () => inlineTokenSources(selectedParts),
+    [selectedParts],
+  );
+  const segments = useMemo(
+    () =>
+      structuredSegments(text, tokenSources.mentions, [
+        ...skillCatalog,
+        ...tokenSources.skills,
+      ]),
+    [text, tokenSources, skillCatalog],
+  );
+  const inputScrollY = useSharedValue(0);
+  const highlightMotion = useAnimatedStyle(() => ({
+    transform: [{ translateY: -inputScrollY.get() }],
+  }));
+  const androidHighlight =
+    Platform.OS === "android" &&
+    segments.some((segment) => segment.kind === "token");
+  // Android keeps a native editor; styling uses a separate paint layer.
+  // Paint its inline styling in a scroll-synchronized, noninteractive layer.
+  const highlightedText = (
+    <Text key={`${fontScale}:${textScale}`} style={type.body}>
+      {segments.map((segment, index) => (
+        <Text
+          key={index}
+          style={{
+            color: segment.kind === "token" ? colors.accent : colors.ink,
+            backgroundColor:
+              segment.kind === "token" ? colors.accentSoft : "transparent",
+          }}
+        >
+          {segment.text}
+        </Text>
+      ))}
+    </Text>
+  );
+  const replaceTrigger = useRef(false);
+  const contextParts = useContextParts(thread?.id ?? "new");
+  useEffect(() => {
+    if (!contextParts.length) return;
+    setAttachments((prev) => [
+      ...prev,
+      ...contextParts.filter((part) => !isInlinePart(part)),
+    ]);
+    const inline = contextParts.filter(isInlinePart);
+    setSelectedParts((prev) => [
+      ...prev,
+      ...inline.filter((part) => partToken(part) !== null),
+    ]);
+    let next = { text, caret: selection.end };
+    for (const [index, part] of inline.entries()) {
+      next = insertComposerPart(
+        next.text,
+        index === 0 ? selection : { start: next.caret, end: next.caret },
+        part,
+        index === 0 && replaceTrigger.current,
+      );
+    }
+    if (inline.length) {
+      setText(next.text);
+      moveCaret(next.caret);
+    }
+    replaceTrigger.current = false;
+    clearContext(thread?.id ?? "new");
+  }, [contextParts, thread?.id, text, selection, moveCaret]);
+  const [busy, setBusy] = useState(false);
+  const [promptMode, setPromptMode] = useState<"queue" | "steer">("queue");
+  const [uploading, setUploading] = useState(false);
+  const [error, setError] = useState<ErrorValue>("");
+  const input = useRef<TextInput>(null);
+  const lastPrompt = useRef("");
+  useEffect(() => {
+    if (prompt && prompt !== lastPrompt.current) {
+      lastPrompt.current = prompt;
+      setText(prompt);
+      input.current?.focus();
+    }
+  }, [prompt]);
+  const lastPromptAttachments = useRef<ContentPart[] | undefined>(undefined);
+  useEffect(() => {
+    if (promptAttachments?.length && promptAttachments !== lastPromptAttachments.current) {
+      lastPromptAttachments.current = promptAttachments;
+      setAttachments(promptAttachments);
+    }
+  }, [promptAttachments]);
+  const running =
+    thread?.status === "running" || thread?.status === "awaiting-approval";
+  const steering = running && !!onSteer && promptMode === "steer";
+  async function send() {
+    if (
+      sendLock.current ||
+      disabled ||
+      busy ||
+      uploading ||
+      (!text.trim() && !attachments.length)
+    )
+      return;
+    sendLock.current = true;
+    setBusy(true);
+    setDeparted(false);
+    setError("");
+    void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    const sentText = text;
+    const sentAttachments = attachments;
+    const visualMessage: UserMessage = {
+      parts: [
+        ...sentAttachments,
+        ...convertTypedSlashSkills(
+          buildStructuredTextParts(sentText, tokenSources.mentions, [
+            ...skillCatalog,
+            ...tokenSources.skills,
+          ]),
+          skillCatalog,
+        ),
+      ],
+    };
+    // `$skill`, `@mention` and a typed `/skill` all need the computer's skill list.
+    const structured = /(?:^|\s)[$@/]/.test(sentText);
+    let outgoingId: number | undefined;
+    try {
+      const sources: Record<string, SendSource> = {};
+      if (!reduced && !structured) {
+        await Promise.all([
+          measureSendView(inputBounds.current).then((rect) => {
+            if (rect && sentText.trim())
+              sources.text = {
+                rect: {
+                  x: rect.x + 9,
+                  y: rect.y + 8,
+                  width: rect.width - 18,
+                  height: Math.max(
+                    22,
+                    Math.min(rect.height - 16, inputContentHeight.current),
+                  ),
+                },
+              };
+          }),
+          ...visualMessage.parts.map(async (part, index) => {
+            if (part.type === "text") return;
+            const key = sendPartKey(part, index);
+            const rect = await measureSendView(
+              attachmentViews.current.get(key) ?? null,
+            );
+            if (rect)
+              sources[key] = {
+                rect,
+                uri:
+                  part.type === "attachment"
+                    ? attachmentUris.current.get(part.asset_id)
+                    : undefined,
+              };
+          }),
+        ]);
+      }
+      if (!running) {
+        outgoingId = sendTransition.begin(
+          thread?.id,
+          thread?.last_seq ?? 0,
+          visualMessage,
+          sources,
+        );
+        // Snapshot first, then clear. The overlay owns the outgoing content
+        // while the destination mounts and the keyboard begins closing.
+        setDeparted(true);
+        setText("");
+        setAttachments([]);
+        // The flight dismisses the keyboard when its destination is ready,
+        // so detachment and keyboard movement begin together.
+        if (!reduced)
+          recoil.set(
+            withSequence(
+              withSpring(0.985, { duration: 100, dampingRatio: 1 }),
+              withSpring(1, { duration: 300, dampingRatio: 0.8 }),
+            ),
+          );
+      }
+      const skillItems = structured
+        ? (
+            await rpc("skills.list", {
+              project_id: thread?.project_id ?? draft.projectId,
+              provider: thread?.provider.kind ?? draft.provider,
+              instance: thread?.provider.instance ?? draft.instance,
+            })
+          ).skills
+        : [];
+      const message: UserMessage = {
+        parts: [
+          ...sentAttachments,
+          ...convertTypedSlashSkills(
+            buildStructuredTextParts(sentText, tokenSources.mentions, [
+              ...skillItems,
+              ...tokenSources.skills,
+            ]),
+            skillItems,
+          ),
+        ],
+      };
+      const receipt = await (steering ? onSteer! : onSend)(message);
+      if (outgoingId !== undefined) {
+        if (receipt) sendTransition.confirm(outgoingId, receipt, message);
+        else sendTransition.cancel(outgoingId);
+      } else {
+        if (receipt) sendTransition.start(receipt, message, sources);
+        setText("");
+        setAttachments([]);
+      }
+      setSelectedParts([]);
+      attachmentUris.current.clear();
+      lastPrompt.current = "";
+      onPromptConsumed?.();
+    } catch (e) {
+      if (outgoingId !== undefined) {
+        sendTransition.cancel(outgoingId);
+        setText(sentText);
+        setAttachments(sentAttachments);
+        moveCaret(sentText.length);
+      }
+      setError(problemFor(e, { action: "send your message", note: "Your message is still here." }, { params: thread ? { thread_id: thread.id } : { project_id: draft.projectId } }));
+    } finally {
+      sendLock.current = false;
+      setDeparted(false);
+      setBusy(false);
+    }
+  }
+  async function uploadAttachment(asset: {
+    uri: string;
+    name: string;
+    mimeType?: string;
+    size?: number;
+  }): Promise<Extract<ContentPart, { type: "attachment" }>> {
+    const file = new File(asset.uri);
+    if ((asset.size ?? file.size ?? 0) > 25 * 1024 * 1024)
+      throw new Error("Choose a file smaller than 25 MB.");
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 30000);
+    try {
+      const result = await uploadAsset(
+        file,
+        { name: asset.name, mimeType: asset.mimeType, signal: controller.signal },
+        uploadOwner,
+      );
+      return {
+        type: "attachment",
+        asset_id: result.id,
+        name: result.name,
+        media_type: result.media_type,
+        size: result.size,
+      };
+    } catch (e) {
+      if (controller.signal.aborted)
+        throw new Error(
+          "Upload timed out. Check your connection and try again.",
+        );
+      throw e;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+  async function attach(photos = false) {
+    try {
+      const picked = photos
+        ? await ImagePicker.launchImageLibraryAsync({
+            mediaTypes: ["images"],
+            allowsMultipleSelection: true,
+            quality: 1,
+          })
+        : await DocumentPicker.getDocumentAsync({
+            multiple: true,
+            copyToCacheDirectory: true,
+          });
+      if (picked.canceled) return;
+      setUploading(true);
+      setError("");
+      for (const asset of picked.assets) {
+        const part = await uploadAttachment({
+          uri: asset.uri,
+          name:
+            "name" in asset
+              ? asset.name
+              : (asset.fileName ?? `Photo-${Date.now()}.jpg`),
+          mimeType: asset.mimeType,
+          size:
+            "size" in asset
+              ? asset.size
+              : "fileSize" in asset
+                ? asset.fileSize
+                : undefined,
+        });
+        attachmentUris.current.set(part.asset_id, asset.uri);
+        setAttachments((previous) => [...previous, part]);
+      }
+    } catch (e) {
+      setError(problemFor(e, "attach that file", { params: thread ? { thread_id: thread.id } : { project_id: draft.projectId } }));
+    } finally {
+      setUploading(false);
+    }
+  }
+  function openCapabilities(category = "Skills", fromTrigger = false) {
+    replaceTrigger.current = fromTrigger;
+    setAdding(false);
+    router.push({
+      pathname: "/capabilities",
+      params: { ...(thread ? { threadId: thread.id } : {}), category },
+    });
+  }
+  // `/clear` needs a daemon with `session.clear.v1` on the thread's machine.
+  const canClear = !!thread && !thread.subagent && supportsSessionClear(thread.id);
+  const canCompact =
+    !!thread?.provider_session_id &&
+    (["codex", "pi", "omp", "opencode", "cursor", "claude-code"].includes(thread.provider.kind));
+  const actions = [
+    { name: "resume", description: "Continue a saved session" },
+    { name: "sessions", description: "Browse saved sessions" },
+    { name: "attach", description: "Attach files or images" },
+    { name: "settings", description: "Open settings" },
+    ...(thread
+      ? [
+          { name: "new", description: "Start a new thread in this project" },
+          { name: "activity", description: "Show agents and background tasks" },
+          { name: "files", description: "Browse project files" },
+          { name: "terminal", description: "Open this thread’s terminal" },
+          { name: "changes", description: "Review changes" },
+          ...(running
+            ? [{ name: "stop", description: "Interrupt the running turn" }]
+            : [
+                {
+                  name: "reconnect",
+                  description:
+                    "Release the idle agent; resume on your next message",
+                },
+              ]),
+          ...(canCompact && !running
+            ? [
+                {
+                  name: "compact",
+                  description: "Compact context and keep the conversation",
+                },
+              ]
+            : []),
+          ...(canClear && !running
+            ? [{ name: "clear", description: "Start a fresh agent session; the transcript stays" }]
+            : []),
+        ]
+      : []),
+  ];
+  function runAction(name: string) {
+    if (trigger) {
+      const next = replaceComposerTrigger(text, trigger);
+      setText(next.text);
+      moveCaret(next.caret);
+    }
+    if (name === "attach") {
+      void attach();
+      return;
+    }
+    if (name === "settings") {
+      router.push("/settings");
+      return;
+    }
+    if (name === "resume" || name === "sessions") {
+      router.push("/sessions");
+      return;
+    }
+    if (!thread) return;
+    if (name === "new") {
+      setDraft({ projectId: thread.project_id });
+      router.dismissTo("/");
+      return;
+    }
+    if (name === "activity") {
+      router.push({ pathname: "/tasks", params: { threadId: thread.id } });
+      return;
+    }
+    if (name === "stop") {
+      onStop?.();
+      return;
+    }
+    if (name === "clear") {
+      void rpc("threads.session.clear", { thread_id: thread.id })
+        .then(() => loadThread(thread.id))
+        .catch((e) => setError(problemFor(e, "start a new session", { params: { thread_id: thread.id } })));
+      return;
+    }
+    if (name === "compact" || name === "reconnect") {
+      void rpc(name === "compact" ? "threads.compact" : "threads.release", {
+        thread_id: thread.id,
+      })
+        .then(() => loadThread(thread.id))
+        .catch((e) => setError(problemFor(e, name === "compact" ? "compact the conversation" : "release the session", { params: { thread_id: thread.id } })));
+      return;
+    }
+    router.push({
+      pathname: "/workspace",
+      params: {
+        threadId: thread.id,
+        tab:
+          name === "files"
+            ? "Files"
+            : name === "terminal"
+              ? "Terminal"
+              : "Changes",
+      },
+    });
+  }
+  const projectFiles = () =>
+    router.push({
+      pathname: "/workspace",
+      params: thread ? { threadId: thread.id, tab: "Files" } : { projectId: draft.projectId, tab: "Files" },
+    });
+  const addItems: MenuItem[] = [
+    {
+      title: "Attach",
+      inline: true,
+      children: [
+        { title: "Camera", icon: "camera", onPress: () => void openCamera() },
+        { title: "Photos", icon: "photo", onPress: () => void attach(true) },
+        { title: "Files", icon: "paperclip", onPress: () => void attach() },
+      ],
+    },
+    {
+      title: "Workspace",
+      inline: true,
+      children: [
+        { title: "Project files", icon: "folder", onPress: projectFiles },
+        ...(thread
+          ? [
+              {
+                title: "Terminal",
+                icon: "terminal" as const,
+                onPress: () => router.push({ pathname: "/workspace", params: { threadId: thread.id, tab: "Terminal" } }),
+              },
+            ]
+          : []),
+      ],
+    },
+    {
+      title: "Reference",
+      inline: true,
+      children: [
+        {
+          title: "Conversation",
+          icon: "text.bubble",
+          onPress: () =>
+            router.push({
+              pathname: "/thread-picker",
+              params: thread ? { threadId: thread.id, projectId: thread.project_id } : { projectId: draft.projectId },
+            }),
+        },
+        { title: "Skills and plugins", icon: "puzzlepiece.extension", onPress: () => openCapabilities("Skills") },
+      ],
+    },
+  ];
+  const modeItems: MenuItem[] = [
+    ...(onSteer
+      ? [
+          {
+            title: "Steer now",
+            subtitle: "Guide the current turn",
+            icon: "arrow.up.right" as const,
+            checked: promptMode === "steer",
+            onPress: () => setPromptMode("steer"),
+          },
+        ]
+      : []),
+    {
+      title: "Queue follow-up",
+      subtitle: "Send when this turn ends",
+      icon: "arrow.turn.down.right",
+      checked: promptMode === "queue",
+      onPress: () => setPromptMode("queue"),
+    },
+    ...(onStop ? [{ title: "Stop agent", icon: "stop.fill" as const, destructive: true, onPress: onStop }] : []),
+  ];
+  const empty = !text.trim() && !attachments.length;
+  return (
+    <View
+      style={{
+        paddingHorizontal: gutter(windowWidth),
+        paddingTop: 8,
+        paddingBottom: 8,
+        width: "100%",
+        maxWidth: 760,
+        alignSelf: "center",
+        gap: 6,
+      }}
+    >
+      <ErrorBanner error={error} />
+      {cameraOrigin && (
+        <ComposerCamera
+          origin={cameraOrigin}
+          onAttach={landPhoto}
+          onClosed={finishCamera}
+        />
+      )}
+      {addOrigin && (
+        <MorphingMenu
+          origin={addOrigin}
+          anchorRef={addButton}
+          open={adding}
+          placement="above"
+          preferredWidth={224}
+          sourceIcon="plus"
+          closingMotion="attachment"
+          dismissLabel="Dismiss attachment menu"
+          scrim
+          onClose={() => setAdding(false)}
+          onClosed={finishAddClose}
+        >
+          <MenuPanel items={addItems} onSelect={(item) => chooseAddAction(item.onPress ?? (() => {}))} />
+        </MorphingMenu>
+      )}
+      {modeOrigin && (
+        <MorphingMenu
+          origin={modeOrigin}
+          open={modeOpen}
+          placement="above"
+          sourceIcon="chevron.down"
+          dismissLabel="Close send options"
+          scrim
+          onClose={() => setModeOpen(false)}
+          onClosed={() => setModeOrigin(null)}
+        >
+          <MenuPanel
+            items={modeItems}
+            onSelect={(item) => {
+              setModeOpen(false);
+              item.onPress?.();
+            }}
+          />
+        </MorphingMenu>
+      )}
+      {trigger && triggerKey !== dismissed && !disabled && (
+        <ComposerSuggestions
+          trigger={trigger}
+          projectId={thread?.project_id ?? draft.projectId}
+          provider={thread?.provider.kind ?? draft.provider}
+          instance={thread?.provider.instance ?? draft.instance}
+          threadId={thread?.id}
+          commands={(commands ?? []).filter(
+            (c) => c.name !== "compact" || !canCompact || (thread.provider.kind === "omp" && !!c.subcommands?.length),
+          )}
+          actions={actions}
+          onAction={runAction}
+          onCatalog={setSkillCatalog}
+          onDismiss={() => setDismissed(triggerKey)}
+          onPick={(part) => {
+            const next = insertComposerPart(text, selection, part);
+            setText(next.text);
+            moveCaret(next.caret);
+            if (partToken(part) !== null)
+              setSelectedParts((previous) => [...previous, part]);
+            else if (part.type !== "text")
+              setAttachments((previous) => [...previous, part]);
+            input.current?.focus();
+          }}
+        />
+      )}
+
+      <Animated.View
+        ref={composerBounds}
+        collapsable={false}
+        style={[
+          composerMotion,
+          {
+            borderRadius: 24,
+            overflow: "hidden",
+            backgroundColor: colors.surface,
+            borderWidth: 1,
+            borderColor: colors.line,
+            padding: 6,
+            boxShadow: `0 3px 12px ${colors.backdrop.slice(0, 7)}08`,
+          },
+        ]}
+      >
+        {attachments.length > 0 && (
+          <View>
+            <ScrollView
+              ref={attachmentScroll}
+              onContentSizeChange={() => {
+                if (pendingLanding.current) {
+                  attachmentScroll.current?.scrollToEnd({ animated: false });
+                  requestAnimationFrame(() =>
+                    requestAnimationFrame(measureLanding),
+                  );
+                }
+              }}
+              keyboardShouldPersistTaps="always"
+              style={{ maxHeight: 160, flexGrow: 0 }}
+              contentContainerStyle={{
+                flexDirection: "row",
+                flexWrap: "wrap",
+                alignItems: "center",
+                gap: 8,
+                padding: 4,
+              }}
+            >
+              {attachments.map((part, index) => {
+                const key = sendPartKey(part, index);
+                const source = imageSource(
+                  part,
+                  part.type === "attachment"
+                    ? attachmentUris.current.get(part.asset_id)
+                    : undefined,
+                );
+                return (
+                  <Animated.View
+                    key={key}
+                    style={{
+                      opacity:
+                        part.type === "attachment" &&
+                        part.asset_id === landingAsset
+                          ? 0
+                          : 1,
+                    }}
+                    layout={
+                      reduced || landingAsset || busy
+                        ? undefined
+                        : COMPOSER_REFLOW
+                    }
+                    entering={landingAsset ? undefined : ATTACH_ENTER}
+                    exiting={busy ? undefined : ATTACH_EXIT}
+                  >
+                    <Tap
+                      label={`Remove ${contextLabel(part)}`}
+                      disabled={busy}
+                      onPress={() => {
+                        setAttachments((previous) =>
+                          previous.filter((_, i) => i !== index),
+                        );
+                      }}
+                      style={{
+                        borderRadius: 16,
+                        backgroundColor: colors.raised,
+                        overflow: "hidden",
+                      }}
+                    >
+                      <View
+                        collapsable={false}
+                        ref={(view) => {
+                          if (view) attachmentViews.current.set(key, view);
+                          else attachmentViews.current.delete(key);
+                        }}
+                        style={
+                          source
+                            ? { width: 72, height: 72 }
+                            : {
+                                ...styles.line,
+                                paddingLeft: 12,
+                                paddingRight: 28,
+                                maxWidth: Math.min(300, windowWidth - 72),
+                              }
+                        }
+                      >
+                        {source ? (
+                          <Image
+                            source={source}
+                            accessibilityLabel={contextLabel(part)}
+                            style={{
+                              width: 72,
+                              height: 72,
+                              borderRadius: 16,
+                            }}
+                            resizeMode="cover"
+                          />
+                        ) : (
+                          <>
+                            <Icon
+                              name={
+                                part.type === "thread_reference"
+                                  ? "text.bubble"
+                                  : part.type === "skill"
+                                  ? "sparkles"
+                                  : part.type === "file_mention"
+                                    ? "doc.text"
+                                    : "paperclip"
+                              }
+                              size={14}
+                            />
+                            <T
+                              variant="footnote"
+                              numberOfLines={1}
+                              style={{ flexShrink: 1 }}
+                            >
+                              {contextLabel(part)}
+                            </T>
+                          </>
+                        )}
+                      </View>
+                      <View
+                        pointerEvents="none"
+                        style={
+                          source
+                            ? {
+                                position: "absolute",
+                                right: 3,
+                                top: 3,
+                                borderRadius: 12,
+                                padding: 5,
+                                backgroundColor: colors.surface,
+                              }
+                            : { position: "absolute", right: 3, top: 3 }
+                        }
+                      >
+                        <Icon name="xmark" size={11} />
+                      </View>
+                    </Tap>
+                  </Animated.View>
+                );
+              })}
+            </ScrollView>
+          </View>
+        )}
+
+        <View
+          ref={inputBounds}
+          collapsable={false}
+          style={{ overflow: "hidden" }}
+        >
+          <TextInput
+            underlineColorAndroid="transparent"
+            ref={input}
+            accessibilityLabel={running ? "Follow-up message" : "Message"}
+            placeholder={
+              departed && sendTransition.flight
+                ? ""
+                : (placeholderOverride ??
+                  (steering
+                    ? "Guide the current turn…"
+                    : running
+                      ? "Ask for follow-up changes…"
+                      : thread
+                        ? `Reply to ${agentName(thread.provider.kind)}…`
+                        : "Ask Koko to build something…"))
+            }
+            placeholderTextColor={colors.muted}
+            value={Platform.OS === "android" ? text : undefined}
+            selection={requestedSelection}
+            onScroll={(event) =>
+              inputScrollY.set(event.nativeEvent.contentOffset.y)
+            }
+            onChangeText={(value) => {
+              if (sendLock.current) return;
+              setRequestedSelection(undefined);
+              setText(value);
+              setDismissed("");
+            }}
+            onSelectionChange={(event) => {
+              const next = event.nativeEvent.selection;
+              setSelection(next);
+              if (
+                next.start === requestedSelection?.start &&
+                next.end === requestedSelection.end
+              )
+                setRequestedSelection(undefined);
+            }}
+            onContentSizeChange={(event) => {
+              inputContentHeight.current = Math.max(
+                22,
+                event.nativeEvent.contentSize.height - 16,
+              );
+            }}
+            multiline
+            editable={!departed}
+            selectionColor={colors.accent}
+            style={[
+              type.body,
+              { letterSpacing: 0,
+                color: androidHighlight ? "transparent" : colors.ink,
+                textAlignVertical: "top",
+                minHeight: 44,
+                maxHeight: 180,
+                paddingHorizontal: 9,
+                paddingTop: 8,
+                paddingBottom: 8,
+              },
+            ]}
+          >
+            {Platform.OS === "android" ? undefined : highlightedText}
+          </TextInput>
+          {androidHighlight && (
+            <Animated.View
+              pointerEvents="none"
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+              style={[
+                {
+                  position: "absolute",
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  paddingHorizontal: 9,
+                  paddingVertical: 8,
+                },
+                highlightMotion,
+              ]}
+            >
+              {highlightedText}
+            </Animated.View>
+          )}
+        </View>
+        <ComposerControls
+          thread={thread}
+          disabled={disabled}
+          leading={
+            <Animated.View ref={addButton} collapsable={false}>
+              <IconButton
+                name="plus"
+                label={adding ? "Close attachment menu" : "Add to message"}
+                onPress={() => {
+                  if (adding) {
+                    setAdding(false);
+                    return;
+                  }
+                  measureTrigger(addButton.current, (rect) => {
+                    setAddOrigin(rect);
+                    setAdding(true);
+                  });
+                }}
+                disabled={disabled || uploading || busy}
+              />
+            </Animated.View>
+          }
+          trailing={
+            <View style={[styles.line, { gap: 0 }]}>
+              {running && (
+                <View ref={modeButton} collapsable={false}>
+                  <Tap
+                    label={`${steering ? "Steer now" : "Queue follow-up"}. Change send mode`}
+                    disabled={busy}
+                    onPress={() => {
+                      measureTrigger(modeButton.current, (rect) => {
+                        setModeOrigin(rect);
+                        setModeOpen(true);
+                      });
+                    }}
+                    style={{ width: 44, alignItems: "center" }}
+                  >
+                    <Icon
+                      name={
+                        steering ? "arrow.up.right" : "arrow.turn.down.right"
+                      }
+                      size={18}
+                      color={colors.secondary}
+                    />
+                  </Tap>
+                </View>
+              )}
+              <SendButton
+                state={running && onStop && empty ? "stop" : empty ? "empty" : "ready"}
+                icon={running && !steering ? "arrow.turn.down.right" : "arrow.up"}
+                label={
+                  running && onStop && empty
+                    ? "Stop agent"
+                    : steering
+                      ? "Steer now"
+                      : running
+                        ? "Queue follow-up"
+                        : "Send message"
+                }
+                onPress={() => {
+                  if (running && onStop && empty) onStop();
+                  else void send();
+                }}
+                disabled={disabled || busy || uploading || (empty && !(running && onStop))}
+              />
+            </View>
+          }
+        />
+      </Animated.View>
+      {(uploading || (busy && running)) && (
+        <T variant="footnote" tone="secondary">
+          {uploading
+            ? "Attaching files…"
+            : steering
+              ? "Steering…"
+              : running
+                ? "Queueing follow-up…"
+                : "Sending…"}
+        </T>
+      )}
+    </View>
+  );
+});

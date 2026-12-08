@@ -1,0 +1,36 @@
+[package]
+name = "koko-cli"
+description = "Command-line client for the koko daemon"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+koko-protocol.workspace = true
+koko-client.workspace = true
+koko-drivers.workspace = true
+anyhow.workspace = true
+base64.workspace = true
+chrono.workspace = true
+clap.workspace = true
+directories.workspace = true
+image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "tiff", "bmp"] }
+futures.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tokio-tungstenite.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+uuid.workspace = true
+# The same store and version the desktop shell uses; `koko credentials` reads and writes its entries.
+keyring = { version = "=3.6.3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+
+# The shipped Linux builds are static musl binaries: libdbus is compiled in (feature unification through keyring) instead
+# of linked from the system, so `koko` still starts on a machine without it. Not `keyring/vendored`, which also locks OpenSSL.
+[target.'cfg(target_os = "linux")'.dependencies]
+dbus-secret-service = { version = "4.1.0", features = ["vendored"] }

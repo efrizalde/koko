@@ -1,0 +1,4 @@
+packages: []
+patchedDependencies:
+  '@gpuix/native@0.11.0': patches/@gpuix__native@0.11.0.patch
+  '@gpuix/react@0.11.0': patches/@gpuix__react@0.11.0.patch

@@ -1,0 +1,122 @@
+import { afterEach, beforeEach, describe, expect, test } from 'bun:test'
+import type { EventPayload } from '@gpuix/react'
+import { createTurnGrouper, emptyThreadState, prependThreadHistory, seedFromGet, type ThreadState } from '../../../../packages/koko-client/src/transcript.ts'
+import type { ThreadFindHit, ThreadsGetResult, TranscriptEntry } from '../../../../packages/koko-client/src/types.ts'
+import { setKeyPlatform } from '../platform/keys.ts'
+import { getFocusedPaneId, set } from '../state.ts'
+import { noteTerminalFocus, terminalHasFocus } from '../terminal/focus.ts'
+import { editorHasFocus, noteEditorFocus } from '../dock/editorFocus.ts'
+import { setNav } from '../nav/store.ts'
+import { findRowIndex, pageInTarget, type FindRowInfo } from './jump.ts'
+import { nthMatch, stepIndex, targetOf } from './model.ts'
+import { closeFind, getFind } from './store.ts'
+import { onFindKey } from './keys.ts'
+
+const hit = (seq: number, part: ThreadFindHit['part'], offset: number): ThreadFindHit => ({ seq, part, item_id: `item-${seq}`, offset, length: 5, snippet: '' })
+
+describe('stepping through hits', () => {
+  test('a hit knows which match of its block it is, and stepping wraps', () => {
+    const hits = [hit(4, 'message', 0), hit(9, 'reasoning', 3), hit(9, 'message', 2), hit(9, 'message', 40), hit(12, 'tool_output', 7)]
+    expect(targetOf(hits, 3, 1)).toMatchObject({ seq: 9, part: 'message', occurrence: 1 })
+    expect(targetOf(hits, 2, 1)).toMatchObject({ seq: 9, part: 'message', occurrence: 0 })
+    expect(stepIndex(4, 5, false)).toBe(0)
+    expect(stepIndex(0, 5, true)).toBe(4)
+    expect(stepIndex(-1, 5, true)).toBe(4)
+    // The block shows fewer matches than the daemon counted (Markdown hid one): the last shown one is active.
+    expect(nthMatch('Zebra and zebra', 'zebra', false, 5)).toBe(10)
+  })
+})
+
+// A thread of `turns` turns: a prompt and an answer each, with sequence numbers in order.
+const at = '2026-11-29T00:00:00Z'
+function entries(from: number, to: number): TranscriptEntry[] {
+  const rows: TranscriptEntry[] = []
+  for (let turn = from; turn < to; turn++) {
+    rows.push({ role: 'user', id: `u${turn}`, turn_id: `t${turn}`, seq: turn * 10 + 1, message: { parts: [{ type: 'text', text: `Prompt ${turn}` }] }, at } as TranscriptEntry)
+    rows.push({ role: 'assistant', id: `a${turn}`, turn_id: `t${turn}`, seq: turn * 10 + 2, origin: { kind: 'root' }, segment: 0, text: `Answer ${turn} zebra`, at, complete: true } as TranscriptEntry)
+    rows.push({ role: 'turn_summary', turn_id: `t${turn}`, seq: turn * 10 + 3, stop_reason: 'completed', usage: {}, duration_ms: 1000, terminal_message_id: `a${turn}`, at } as unknown as TranscriptEntry)
+  }
+  return rows
+}
+const page = (from: number, to: number, nextBefore: number | null): ThreadsGetResult => ({
+  thread: { id: 'thread', last_seq: 200 } as never, transcript: entries(from, to), pending_approvals: [], next_before_seq: nextBefore ?? undefined,
+} as unknown as ThreadsGetResult)
+
+describe('jumping to a match in unloaded history', () => {
+  test('older pages come in one at a time until the block is loaded, and loaded turns keep their identity', async () => {
+    let state: ThreadState = { ...seedFromGet(page(7, 10, 71)), nextBeforeSeq: 71 }
+    const group = createTurnGrouper()
+    const before = group(state.blocks)
+    let pages = 0
+    const loadEarlier = async () => {
+      // Two turns per page, as `loadEarlier` folds a `threads.get` page with `prependThreadHistory`.
+      const cursor = state.nextBeforeSeq!, to = Math.floor(cursor / 10), from = Math.max(0, to - 2)
+      state = { ...prependThreadHistory(state, page(from, to, from > 0 ? from * 10 + 1 : null), []), nextBeforeSeq: from > 0 ? from * 10 + 1 : null }
+      pages++
+    }
+    const target = { seq: 12 }
+    const used = await pageInTarget(target, { blocks: () => state.blocks, hasEarlier: () => state.nextBeforeSeq != null, loadEarlier, cancelled: () => false })
+    expect(used).toBe(3)
+    expect(pages).toBe(3)
+    expect(state.blocks.some((block) => block.seq === 12)).toBe(true)
+    expect(state.nextBeforeSeq).not.toBeNull()
+    // The turns that were already on screen are the same objects: their rows keep their keys and do not remount.
+    const after = group(state.blocks)
+    for (const turn of before) expect(after.find((other) => other.turnId === turn.turnId)).toBe(turn)
+    // The row to reveal is the answer piece of turn 1.
+    const rows: FindRowInfo[] = after.flatMap((turn) => [{ turn, main: true }, ...(turn.answer ? [{ turn, answer: { start: 0, end: turn.answer.text.length, partKey: 'p' } }] : [])])
+    const index = findRowIndex(rows, { seq: 12, part: 'message', itemId: 'a1', occurrence: 0, generation: 1 }, 'zebra').index
+    expect(rows[index]).toMatchObject({ answer: { partKey: 'p' } })
+    expect(rows[index]!.turn.turnId).toBe('t1')
+  })
+
+  test('a page that brings nothing ends the walk', async () => {
+    const state = { ...emptyThreadState(), blocks: seedFromGet(page(5, 6, 51)).blocks }
+    let calls = 0
+    const used = await pageInTarget({ seq: 2 }, { blocks: () => state.blocks, hasEarlier: () => true, loadEarlier: async () => { calls++ }, cancelled: () => false })
+    expect(used).toBe(1)
+    expect(calls).toBe(1)
+  })
+})
+
+const press = (key: string, modifiers: Partial<NonNullable<EventPayload['modifiers']>>) => onFindKey({ key, modifiers: { cmd: false, ctrl: false, alt: false, shift: false, ...modifiers } } as unknown as EventPayload)
+
+describe('⌘F', () => {
+  let restore: (() => void) | null = null
+  beforeEach(() => {
+    restore = setKeyPlatform('darwin')
+    setNav({ page: 'home', settingsOpen: false, paletteOpen: false })
+    set({ selectedId: 'thread-1' })
+  })
+  afterEach(() => {
+    restore?.(); restore = null
+    closeFind(getFocusedPaneId())
+    while (terminalHasFocus()) noteTerminalFocus(false)
+    while (editorHasFocus()) noteEditorFocus(false)
+  })
+
+  test('opens find on the focused thread', () => {
+    expect(press('f', { cmd: true })).toBe(true)
+    expect(getFind(getFocusedPaneId())?.threadId).toBe('thread-1')
+  })
+
+  test('a focused terminal or file editor keeps its own ⌘F and ⌘G', () => {
+    noteTerminalFocus(true)
+    expect(press('f', { cmd: true })).toBe(false)
+    noteTerminalFocus(false)
+    noteEditorFocus(true)
+    expect(press('f', { cmd: true })).toBe(false)
+    expect(getFind(getFocusedPaneId())).toBeNull()
+    noteEditorFocus(false)
+    press('f', { cmd: true })
+    noteEditorFocus(true)
+    expect(press('g', { cmd: true })).toBe(false)
+  })
+
+  test('Ctrl+F off macOS, and ⌃F on macOS is not find', () => {
+    expect(press('f', { ctrl: true })).toBe(false)
+    restore?.()
+    restore = setKeyPlatform('linux')
+    expect(press('f', { ctrl: true })).toBe(true)
+  })
+})

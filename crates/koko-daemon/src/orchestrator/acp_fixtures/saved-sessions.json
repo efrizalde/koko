@@ -1,0 +1,25 @@
+{
+  "agent": "An ACP agent with two saved sessions it lists and loads, and no session/new: a read must not open one.",
+  "initialize": {
+    "protocolVersion": 1,
+    "agentInfo": { "name": "saved-acp", "title": "Saved", "version": "0.1.0" },
+    "agentCapabilities": { "loadSession": true, "sessionCapabilities": { "list": {} } }
+  },
+  "session/list": {
+    "sessions": [
+      { "sessionId": "saved-1", "cwd": "$CWD", "title": "Fix the login", "updatedAt": "2026-11-20T10:00:00Z" },
+      { "sessionId": "saved-2", "cwd": "$CWD", "title": "Write the docs", "updatedAt": "2026-11-21T10:00:00Z" }
+    ]
+  },
+  "session/load": {
+    "saved-1": [
+      { "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": "Why does login fail?" } },
+      { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "The token " } },
+      { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "expired." } }
+    ],
+    "saved-2": [
+      { "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": "Write the docs" } },
+      { "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Done." } }
+    ]
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "exceptions": [
+    {
+      "id": "GHSA-fixture-high",
+      "package": "fixture-package",
+      "reviewedAt": "2026-01-01",
+      "expires": "2026-12-05",
+      "owner": "security",
+      "reason": "Fixture for expiry validation."
+    }
+  ]
+}

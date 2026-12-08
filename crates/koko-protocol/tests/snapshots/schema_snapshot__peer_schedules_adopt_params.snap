@@ -1,0 +1,599 @@
+---
+source: crates/koko-protocol/tests/schema_snapshot.rs
+expression: schema_for!(PeerSchedulesAdoptParams)
+---
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PeerSchedulesAdoptParams",
+  "description": "`peer.schedules.adopt`: another machine hands this one a schedule to keep and fire (`schedules.home.v1`), new\nor moved with its run history. This machine finds its own checkout of the project, as `peer.schedules.start`\ndoes, and stores the schedule under the same id; a repeated request replaces the copy it stored. Machine ids in\nthe schedule and its runs are the sender's view: empty means the sender.",
+  "type": "object",
+  "properties": {
+    "repo": {
+      "$ref": "#/$defs/RepoIdentity"
+    },
+    "project_name": {
+      "description": "The project's name on the sending machine, to choose between several checkouts.",
+      "type": "string",
+      "default": ""
+    },
+    "schedule": {
+      "$ref": "#/$defs/Schedule"
+    },
+    "runs": {
+      "description": "Its runs, newest first.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ScheduleRun"
+      }
+    },
+    "group": {
+      "description": "Set for a group project (as `PeerSchedulesStartParams::group`): the schedule is kept with this machine's copy of\nthe group, and `repo` is the group's primary member.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/GroupMatch"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "repo",
+    "schedule"
+  ],
+  "$defs": {
+    "RepoIdentity": {
+      "description": "What makes two checkouts the same logical project on different machines.",
+      "type": "object",
+      "properties": {
+        "root_commit": {
+          "description": "The smallest hash in `git rev-list --max-parents=0 HEAD`. Absent for a shallow clone, whose\n\"root\" is only where the history was cut.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "root_commits": {
+          "description": "Every root commit, sorted. A repository with several roots (merged histories) matches a\ncheckout that shares any of them. Empty from a daemon that predates this field.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "remote": {
+          "description": "The `origin` URL normalized to `host/owner/repo`: lowercase, no scheme, user or `.git`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "Schedule": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "name": {
+          "type": "string"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "project_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "provider": {
+          "$ref": "#/$defs/ProviderInstance"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "permission_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PermissionMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "machine": {
+          "$ref": "#/$defs/ScheduleMachine"
+        },
+        "timing": {
+          "$ref": "#/$defs/ScheduleTiming"
+        },
+        "time_zone": {
+          "type": "string"
+        },
+        "thread_policy": {
+          "$ref": "#/$defs/ScheduleThreadPolicy"
+        },
+        "missed": {
+          "$ref": "#/$defs/ScheduleMissed"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "next_run_at": {
+          "description": "The next due time; `None` when paused or when a one-time schedule has run.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "thread_id": {
+          "description": "`continue`: the kept thread, once the first run made it.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "thread_machine_id": {
+          "description": "The machine the kept thread is on; empty for the home machine.",
+          "type": "string"
+        },
+        "last_run": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScheduleRun"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "home_machine_id": {
+          "description": "The machine that keeps this schedule (stores it and fires its timer), as that machine's daemon says.\nEmpty from a daemon outside a network or from before `schedules.home.v1`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "prompt",
+        "project_id",
+        "provider",
+        "machine",
+        "timing",
+        "time_zone",
+        "thread_policy",
+        "missed",
+        "enabled",
+        "created_at",
+        "updated_at"
+      ]
+    },
+    "ProviderInstance": {
+      "description": "A configured account/instance of a provider. `default` is created implicitly.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ProviderKind"
+        },
+        "instance": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "instance"
+      ]
+    },
+    "ProviderKind": {
+      "description": "Coding agent backends the daemon can drive. Each has its own native driver.",
+      "type": "string",
+      "enum": [
+        "claude-code",
+        "codex",
+        "opencode",
+        "pi",
+        "omp",
+        "cursor",
+        "antigravity",
+        "grok-build",
+        "acp"
+      ]
+    },
+    "PermissionMode": {
+      "description": "The four permission modes.",
+      "oneOf": [
+        {
+          "description": "Every tool call that mutates or executes asks for approval.",
+          "type": "string",
+          "const": "supervised"
+        },
+        {
+          "description": "File edits proceed; shell and network still ask.",
+          "type": "string",
+          "const": "accept-edits"
+        },
+        {
+          "description": "The provider decides with its own safety heuristics; asks only when unsure.",
+          "type": "string",
+          "const": "auto"
+        },
+        {
+          "description": "Nothing asks. Sandboxing is the provider's problem.",
+          "type": "string",
+          "const": "full-access"
+        }
+      ]
+    },
+    "ScheduleMachine": {
+      "description": "Which machine a run starts on.",
+      "oneOf": [
+        {
+          "description": "The schedule's home machine.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "home"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Always this member of the network.",
+          "type": "object",
+          "properties": {
+            "machine_id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "fixed"
+            }
+          },
+          "required": [
+            "kind",
+            "machine_id",
+            "name"
+          ]
+        },
+        {
+          "description": "Any online machine with the project, the home machine first.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "any"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "ScheduleTiming": {
+      "description": "When a schedule runs. Wall-clock rules (`daily`, `weekly`, `cron`) are read in the schedule's\n`time_zone`, so 09:00 stays 09:00 across daylight-saving changes.",
+      "oneOf": [
+        {
+          "description": "One run at this moment.",
+          "type": "object",
+          "properties": {
+            "at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "kind": {
+              "type": "string",
+              "const": "once"
+            }
+          },
+          "required": [
+            "kind",
+            "at"
+          ]
+        },
+        {
+          "description": "Every `hours` hours of elapsed time, counted from `from`.",
+          "type": "object",
+          "properties": {
+            "hours": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "from": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "kind": {
+              "type": "string",
+              "const": "every_hours"
+            }
+          },
+          "required": [
+            "kind",
+            "hours",
+            "from"
+          ]
+        },
+        {
+          "description": "Every day at `time` (`HH:MM`).",
+          "type": "object",
+          "properties": {
+            "time": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "daily"
+            }
+          },
+          "required": [
+            "kind",
+            "time"
+          ]
+        },
+        {
+          "description": "On the chosen weekdays (0 is Sunday) at `time` (`HH:MM`).",
+          "type": "object",
+          "properties": {
+            "days": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "uint8",
+                "minimum": 0,
+                "maximum": 255
+              }
+            },
+            "time": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "weekly"
+            }
+          },
+          "required": [
+            "kind",
+            "days",
+            "time"
+          ]
+        },
+        {
+          "description": "A five-field cron line: minute, hour, day of month, month, day of week.",
+          "type": "object",
+          "properties": {
+            "expr": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "cron"
+            }
+          },
+          "required": [
+            "kind",
+            "expr"
+          ]
+        }
+      ]
+    },
+    "ScheduleThreadPolicy": {
+      "oneOf": [
+        {
+          "description": "Every run is a message in one kept thread.",
+          "type": "string",
+          "const": "continue"
+        },
+        {
+          "description": "Every run starts its own thread.",
+          "type": "string",
+          "const": "new_each"
+        },
+        {
+          "description": "Every run is a message in one kept thread, in a new agent session: the thread shows a \"New session\"\ndivider before it, and the agent starts without the earlier runs' context (T3 Code's `fresh_session`).",
+          "type": "string",
+          "const": "fresh_session"
+        }
+      ]
+    },
+    "ScheduleMissed": {
+      "description": "What happens to a due time that passed while the daemon was off or asleep.",
+      "oneOf": [
+        {
+          "description": "Run once when the daemon is back, however many times were missed.",
+          "type": "string",
+          "const": "run_once"
+        },
+        {
+          "description": "Skip them and wait for the next time.",
+          "type": "string",
+          "const": "skip"
+        }
+      ]
+    },
+    "ScheduleRun": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "schedule_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "due_at": {
+          "description": "The due time it ran for; `None` for Run now.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "occurrences": {
+          "description": "How many due times this run stands for (missed ones coalesce into one run).",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 1
+        },
+        "trigger": {
+          "$ref": "#/$defs/ScheduleRunTrigger"
+        },
+        "started_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "machine_id": {
+          "description": "Where it ran (or would have); empty for the home machine.",
+          "type": "string"
+        },
+        "machine_name": {
+          "type": "string",
+          "default": ""
+        },
+        "thread_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "outcome": {
+          "$ref": "#/$defs/ScheduleRunOutcome"
+        },
+        "reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ended_at": {
+          "description": "When its turn ended (completed, failed or stopped), here or as the machine that ran it reported. A run\nthat ended takes no further report.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "schedule_id",
+        "trigger",
+        "started_at",
+        "outcome"
+      ]
+    },
+    "ScheduleRunTrigger": {
+      "oneOf": [
+        {
+          "description": "At its due time.",
+          "type": "string",
+          "const": "scheduled"
+        },
+        {
+          "description": "Late, after the daemon was off or asleep at the due time.",
+          "type": "string",
+          "const": "catch_up"
+        },
+        {
+          "description": "Run now.",
+          "type": "string",
+          "const": "manual"
+        }
+      ]
+    },
+    "ScheduleRunOutcome": {
+      "oneOf": [
+        {
+          "description": "Claimed and being started. A daemon that stops here marks it failed when it is back (T3 Code's rule).",
+          "type": "string",
+          "const": "starting"
+        },
+        {
+          "description": "The thread got the prompt (or queued it behind the turn in progress).",
+          "type": "string",
+          "const": "started"
+        },
+        {
+          "description": "Nothing ran; `reason` says why.",
+          "type": "string",
+          "const": "skipped"
+        },
+        {
+          "description": "It did not start, or its turn failed or was stopped; `reason` says why.",
+          "type": "string",
+          "const": "failed"
+        }
+      ]
+    },
+    "GroupMatch": {
+      "description": "Which group project a request is for, without any work: the group's repositories and its group sync\nlineage. The target takes its group in the same lineage, else its group of exactly the same repositories.",
+      "type": "object",
+      "properties": {
+        "repos": {
+          "description": "Every repository of the sender's group project.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GroupRepo"
+          }
+        },
+        "lineage": {
+          "description": "The sender's group sync lineage for this group, when it has synced.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "repos"
+      ]
+    },
+    "GroupRepo": {
+      "description": "One member repository of a group project, named as its people know it.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "repo": {
+          "$ref": "#/$defs/RepoIdentity"
+        }
+      },
+      "required": [
+        "name",
+        "repo"
+      ]
+    }
+  }
+}

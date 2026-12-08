@@ -1,0 +1,194 @@
+{
+ "agent": "ACP V2: text, a tool call, more text under another message id, then the whole message of the text after the tool; then text, a tool call and the whole message of that same id. T3 Code segments by message id, and a tool call does not end a named segment: a whole message replaces only, and all of, its own.",
+ "initialize": {
+  "protocolVersion": 2,
+  "info": {
+   "name": "echo-acp",
+   "title": "Echo",
+   "version": "0.2.0"
+  },
+  "capabilities": {
+   "session": {
+    "prompt": {
+     "image": {}
+    },
+    "mcp": {
+     "http": {}
+    }
+   }
+  },
+  "authMethods": [
+   {
+    "type": "env_var",
+    "methodId": "echo-key",
+    "name": "Echo API key",
+    "vars": [
+     {
+      "name": "ECHO_API_KEY",
+      "label": "Echo key"
+     }
+    ]
+   }
+  ]
+ },
+ "session/new": {
+  "sessionId": "echo-session-2",
+  "configOptions": [
+   {
+    "configId": "mode",
+    "name": "Mode",
+    "category": "mode",
+    "type": "select",
+    "currentValue": "default",
+    "options": [
+     {
+      "value": "default",
+      "name": "Ask"
+     },
+     {
+      "value": "yolo",
+      "name": "Allow everything"
+     }
+    ]
+   },
+   {
+    "configId": "model",
+    "name": "Model",
+    "category": "model",
+    "type": "select",
+    "currentValue": "echo-small",
+    "options": [
+     {
+      "value": "echo-small",
+      "name": "Echo small"
+     },
+     {
+      "value": "echo-large",
+      "name": "Echo large"
+     }
+    ]
+   }
+  ]
+ },
+ "session/set_config_option": {
+  "configOptions": []
+ },
+ "session/prompt": [
+  [
+   {
+    "reply": {}
+   },
+   {
+    "update": {
+     "sessionUpdate": "state_update",
+     "state": "running"
+    }
+   },
+   {
+    "update": {
+     "sessionUpdate": "agent_message_chunk",
+     "messageId": "m1",
+     "content": {
+      "type": "text",
+      "text": "Checking the README."
+     }
+    }
+   },
+   {
+    "update": {
+     "sessionUpdate": "tool_call_update",
+     "toolCallId": "read-1",
+     "name": "read",
+     "title": "Read README.md",
+     "kind": "read",
+     "status": "pending",
+     "locations": [
+      {
+       "path": "README.md"
+      }
+     ]
+    }
+   },
+   {
+    "update": {
+     "sessionUpdate": "tool_call_update",
+     "toolCallId": "read-1",
+     "status": "completed"
+    }
+   },
+   {
+    "update": {
+     "sessionUpdate": "agent_message_chunk",
+     "messageId": "m2",
+     "content": {
+      "type": "text",
+      "text": "It says: dra"
+     }
+    }
+   },
+   {
+    "update": {
+     "sessionUpdate": "agent_message",
+     "messageId": "m2",
+     "content": [
+      {
+       "type": "text",
+       "text": "It says: $PROMPT"
+      }
+     ]
+    }
+   },
+   {
+    "update": {
+     "sessionUpdate": "agent_message_chunk",
+     "messageId": "m3",
+     "content": {
+      "type": "text",
+      "text": "Then "
+     }
+    }
+   },
+   {
+    "update": {
+     "sessionUpdate": "tool_call_update",
+     "toolCallId": "read-2",
+     "name": "read",
+     "title": "Read NOTES.md",
+     "kind": "read",
+     "status": "pending",
+     "locations": [
+      {
+       "path": "NOTES.md"
+      }
+     ]
+    }
+   },
+   {
+    "update": {
+     "sessionUpdate": "tool_call_update",
+     "toolCallId": "read-2",
+     "status": "completed"
+    }
+   },
+   {
+    "update": {
+     "sessionUpdate": "agent_message",
+     "messageId": "m3",
+     "content": [
+      {
+       "type": "text",
+       "text": "Then the notes."
+      }
+     ]
+    }
+   },
+   {
+    "update": {
+     "sessionUpdate": "state_update",
+     "state": "idle",
+     "stopReason": "end_turn"
+    }
+   }
+  ]
+ ]
+}

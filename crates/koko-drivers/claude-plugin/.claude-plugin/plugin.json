@@ -1,0 +1,6 @@
+{
+  "name": "koko-tool-loading",
+  "version": "0.1.0",
+  "author": { "name": "Koko" },
+  "description": "Lists Claude Code's rarely used built-in tools behind ToolSearch so Koko threads send fewer prompt tokens per request."
+}

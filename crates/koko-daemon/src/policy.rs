@@ -1,0 +1,233 @@
+use koko_protocol::methods;
+use koko_protocol::methods::{Method, NoteId, NoteSummary, TaskItem, TaskItemId, TerminalInfo, scope_for};
+use koko_protocol::*;
+
+use crate::auth::{Principal, effective_scopes};
+use crate::problem::internal_rpc as internal;
+use crate::state::AppState;
+
+pub(crate) fn authorize(state: &AppState, principal: &Principal, method: &str) -> Result<(), RpcError> {
+    match scope_for(method) {
+        None => Err(RpcError::method_not_found(method)),
+        Some(Some(scope)) if !principal.has(scope) || !effective_scopes(state, principal).contains(&scope) => Err(refused(state, scope)),
+        Some(Some(scope)) if requires_step_up(state, principal, method, scope) && !state.step_up.is_confirmed(principal.token_id) => {
+            Err(step_up_required())
+        }
+        Some(_) => Ok(()),
+    }
+}
+
+pub(crate) fn require_project(principal: &crate::auth::Principal, project_id: ProjectId) -> Result<(), RpcError> {
+    if principal.allows_project(project_id) { Ok(()) } else { Err(RpcError::forbidden("project access restricted")) }
+}
+
+pub(crate) fn require_thread_project(
+    state: &AppState,
+    principal: &crate::auth::Principal,
+    thread_id: ThreadId,
+) -> Result<Thread, RpcError> {
+    let thread = state.store.thread_get(thread_id).map_err(internal)?.ok_or_else(|| RpcError::not_found("thread"))?;
+    require_project(principal, thread.project_id)?;
+    Ok(thread)
+}
+
+pub(crate) fn require_note_summary_project(principal: &crate::auth::Principal, summary: &NoteSummary) -> Result<(), RpcError> {
+    if principal.allowed_projects.is_none() {
+        return Ok(());
+    }
+    match summary.project_id {
+        Some(pid) => require_project(principal, pid),
+        None => Err(RpcError::forbidden("project access restricted")),
+    }
+}
+
+pub(crate) fn require_note_ids_project(state: &AppState, principal: &crate::auth::Principal, note_ids: &[NoteId]) -> Result<(), RpcError> {
+    if principal.allowed_projects.is_none() {
+        return Ok(());
+    }
+    for &note_id in note_ids {
+        let Some(note) = state.store.note_get(note_id).map_err(internal)? else {
+            return Err(RpcError::forbidden("project access restricted"));
+        };
+        require_note_summary_project(principal, &note.summary)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn require_federated_scope(principal: &crate::auth::Principal, machine: Option<&str>) -> Result<(), RpcError> {
+    let Some(machine) = machine.map(str::trim).filter(|m| !m.is_empty()) else {
+        return Ok(());
+    };
+    if principal.allowed_projects.is_some() {
+        return Err(RpcError::forbidden("project access restricted"));
+    }
+    if principal.allowed_machines.is_some() && (machine.eq_ignore_ascii_case("all") || machine == "*" || !principal.allows_machine(machine))
+    {
+        return Err(RpcError::forbidden("machine access restricted"));
+    }
+    Ok(())
+}
+
+pub(crate) fn require_machine(state: &AppState, principal: &crate::auth::Principal, target_ref: &str) -> Result<(), RpcError> {
+    if principal.allowed_machines.is_none() {
+        return Ok(());
+    }
+    let trimmed = target_ref.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("all") || trimmed == "*" {
+        return Err(RpcError::forbidden("machine access restricted"));
+    }
+    if trimmed == state.environment_id {
+        return if principal.allows_machine(&state.environment_id) {
+            Ok(())
+        } else {
+            Err(RpcError::forbidden("machine access restricted"))
+        };
+    }
+    if let Some(membership) = state.network.membership() {
+        let proj = membership.projection();
+        if let Some((id, _)) = proj.members().find(|(id, e)| *id == trimmed || e.descriptor.name.eq_ignore_ascii_case(trimmed)) {
+            return if principal.allows_machine(id) { Ok(()) } else { Err(RpcError::forbidden("machine access restricted")) };
+        }
+    }
+    if principal.allows_machine(trimmed) { Ok(()) } else { Err(RpcError::forbidden("machine access restricted")) }
+}
+
+pub(crate) fn require_message_mentions_project(
+    state: &AppState,
+    principal: &crate::auth::Principal,
+    message: &UserMessage,
+) -> Result<(), RpcError> {
+    if principal.allowed_projects.is_none() {
+        return Ok(());
+    }
+    for part in &message.parts {
+        match part {
+            ContentPart::ThreadReference { thread_id, project_id, .. } => {
+                if let Some(pid) = project_id {
+                    require_project(principal, *pid)?;
+                }
+                require_thread_project(state, principal, *thread_id)?;
+            }
+            ContentPart::Mention { path, .. } => {
+                if let Some(raw_id) = path.strip_prefix("koko://note/").or_else(|| path.strip_prefix("koko://note/")) {
+                    let note_id = raw_id.parse::<NoteId>().map_err(|_| RpcError::forbidden("project access restricted"))?;
+                    require_note_ids_project(state, principal, &[note_id])?;
+                } else if let Some(raw_id) = path.strip_prefix("koko://task/").or_else(|| path.strip_prefix("koko://task/")) {
+                    let task_id = raw_id.parse::<TaskItemId>().map_err(|_| RpcError::forbidden("project access restricted"))?;
+                    let task = state
+                        .store
+                        .task_item_get(task_id)
+                        .map_err(internal)?
+                        .ok_or_else(|| RpcError::forbidden("project access restricted"))?;
+                    require_task_project(principal, &task)?;
+                } else if let Some(raw_thread) = path.strip_prefix("koko://thread/").or_else(|| path.strip_prefix("koko://thread/")) {
+                    let tid_str = raw_thread.rsplit('/').next().unwrap_or(raw_thread);
+                    let tid = tid_str.parse::<ThreadId>().map_err(|_| RpcError::forbidden("project access restricted"))?;
+                    require_thread_project(state, principal, tid)?;
+                }
+            }
+            ContentPart::Text { text } => {
+                for token in text.split_whitespace() {
+                    let clean = token.trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != ':' && c != '/' && c != '-');
+                    if let Some(raw_id) = clean.strip_prefix("koko://note/").or_else(|| clean.strip_prefix("koko://note/")) {
+                        if let Ok(note_id) = raw_id.parse::<NoteId>() {
+                            require_note_ids_project(state, principal, &[note_id])?;
+                        }
+                    } else if let Some(raw_id) = clean.strip_prefix("koko://task/").or_else(|| clean.strip_prefix("koko://task/"))
+                        && let Ok(task_id) = raw_id.parse::<TaskItemId>()
+                    {
+                        let task = state
+                            .store
+                            .task_item_get(task_id)
+                            .map_err(internal)?
+                            .ok_or_else(|| RpcError::forbidden("project access restricted"))?;
+                        require_task_project(principal, &task)?;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn require_task_project(principal: &crate::auth::Principal, task: &TaskItem) -> Result<(), RpcError> {
+    if principal.allowed_projects.is_none() {
+        return Ok(());
+    }
+    match task.project_id {
+        Some(pid) => require_project(principal, pid),
+        None => Err(RpcError::forbidden("project access restricted")),
+    }
+}
+
+pub(crate) fn require_cwd_project(state: &AppState, principal: &crate::auth::Principal, cwd: &str) -> Result<(), RpcError> {
+    if principal.allowed_projects.is_none() {
+        return Ok(());
+    }
+    let cwd_path = std::fs::canonicalize(cwd).unwrap_or_else(|_| std::path::PathBuf::from(cwd));
+    let projects = state.store.projects_list().map_err(internal)?;
+    let allowed = projects.into_iter().any(|p| {
+        if !principal.allows_project(p.id) {
+            return false;
+        }
+        let proj_path = std::fs::canonicalize(&p.path).unwrap_or_else(|_| std::path::PathBuf::from(&p.path));
+        cwd_path.starts_with(&proj_path)
+    });
+    if allowed { Ok(()) } else { Err(RpcError::forbidden("project access restricted")) }
+}
+
+pub(crate) fn require_terminal_project(state: &AppState, principal: &crate::auth::Principal, info: &TerminalInfo) -> Result<(), RpcError> {
+    if principal.allowed_projects.is_none() {
+        return Ok(());
+    }
+    if let Some(tid) = info.thread_id {
+        return require_thread_project(state, principal, tid).map(|_| ());
+    }
+    require_cwd_project(state, principal, &info.cwd)
+}
+fn requires_step_up(state: &AppState, principal: &Principal, method: &str, scope: Scope) -> bool {
+    if crate::auth::is_bootstrap(state, principal) {
+        return false;
+    }
+    if matches!(
+        method,
+        methods::DaemonShutdown::NAME
+            | methods::AppUpdaterAttach::NAME
+            | methods::AppUpdaterReport::NAME
+            | methods::AccessStepUpConfirm::NAME
+    ) {
+        return false;
+    }
+    if scope == Scope::TerminalOperate {
+        return !matches!(method, methods::TerminalsList::NAME | methods::TerminalsSubscribe::NAME | methods::TerminalsUnsubscribe::NAME);
+    }
+    matches!(scope, Scope::NetworkAdmin | Scope::AccountsWrite | Scope::AccessWrite)
+}
+
+fn step_up_required() -> RpcError {
+    let message = "Step-up confirmation required for this privileged operation";
+    let problem = koko_protocol::rpc::Problem::new(koko_protocol::rpc::ProblemKind::Permission, message)
+        .with_subject("step_up_required")
+        .with_copy("Confirm this action on your computer", "Approve the step-up confirmation on the host computer, then try again.");
+    RpcError::new(codes::STEP_UP_REQUIRED, message).with_data(serde_json::json!({ "code": "step_up_required" })).with_problem(&problem)
+}
+
+/// A call the token's scopes don't cover. Signing accounts in on another machine (`accounts:write`) says which
+/// machine and what to do: a device token minted before 0.27.2, or for an older desktop, lacks the scope.
+fn refused(state: &AppState, scope: Scope) -> RpcError {
+    let error = RpcError::forbidden(scope.as_str());
+    if scope != Scope::AccountsWrite {
+        return error;
+    }
+    let name = state
+        .network
+        .membership()
+        .and_then(|membership| membership.projection().entry(&membership.machine_id()).map(|entry| entry.descriptor.name.clone()))
+        .unwrap_or_else(crate::rpc::hostname);
+    let hint = format!("This computer isn't allowed to change accounts on {name}. Update Koko here and on {name}, then try again.");
+    let problem = koko_protocol::rpc::Problem::new(koko_protocol::rpc::ProblemKind::Permission, error.message.clone())
+        .with_subject("accounts_write")
+        .with_copy(format!("Couldn't change accounts on {name}"), hint);
+    error.with_problem(&problem)
+}

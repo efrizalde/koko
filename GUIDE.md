@@ -1,0 +1,258 @@
+# Koko field guide
+
+Start with [installation and a first session](README.md#start-a-session). Return here when you need to divide work between agents, move a conversation to another account, or connect to a machine outside your desk.
+
+| Goal | Jump to |
+| :--- | :--- |
+| Inspect a thread from the shell | [Terminal commands](#command-line) |
+| Bring back a native session | [Import and continue](#resume-a-conversation-started-elsewhere) |
+| Give an agent the right amount of access | [Permissions](#full-access) |
+| Organize an ongoing project | [Coordinator](#the-project-coordinator) |
+| Run from a phone or another desktop | [Device pairing](#connect-to-another-machine-over-tailscale) |
+| Understand disk use | [Storage](#check-storage) |
+
+## Work on two changes at once
+
+Use a separate checkout when an agent is going to edit. For a first handoff, let one agent implement a small change and let a second inspect the diff against the same acceptance criteria. A reviewer can work from the change and its tests without inheriting an implementation agent’s uncommitted edits. Use a task for a durable owner and status, and a note for a decision you will need later.
+
+```mermaid
+sequenceDiagram
+    actor Dev as You
+    participant App as Desktop or CLI
+    participant Host as Koko daemon
+    participant Agent as Native harness
+    Dev->>App: Pick a project and start a conversation
+    App->>Host: Request a thread in the selected checkout
+    Host->>Agent: Start the turn
+    Agent-->>Host: Report actions, questions, and updates
+    Host-->>App: Project the transcript and changed files
+    App-->>Dev: Show the result for review
+```
+
+<a id="command-line"></a>
+
+## Use the same daemon from a shell
+
+Enable the terminal command from **Settings → About**. The Mac symlink goes to an existing on-PATH `~/.local/bin` or, with administrator confirmation, `/usr/local/bin`. On Windows the installer adds the app’s `bin` folder to your user Path, so open a new terminal. On Linux the link lives in `~/.local/bin`, pointing to the package installation or the AppImage-managed CLI copy. The About row detects a competing older `koko` earlier on PATH.
+
+```sh
+koko providers
+koko new -p . --worktree "Trace how the first screen opens."
+koko threads
+koko send <thread-id> "Summarize the changes and their checks."
+koko ls <project-id> src
+koko terminal run <thread-id> "git status"
+koko watch
+```
+
+<a id="check-storage"></a>
+
+## Find out what is using disk
+
+**Settings → Storage** and `koko storage stats` describe the connected daemon host. Use `--json` for before/after records. `koko storage reclaim` compacts unused database pages and preserves conversations. For build products, use the project’s own cleanup tools. Before removing a Git worktree, check its branch, active use, and local changes. An unmerged checkout can be the only copy of an agent’s work.
+
+<a id="resume-a-conversation-started-elsewhere"></a>
+
+## Import and continue an existing session
+
+Use **Resume session**, `/resume`, `/sessions`, the project menu, or the command palette. Filter saved sessions by harness and project, then search by title, directory, or native ID. Choosing an already imported session reopens its Koko thread, including archived ones. The import reads existing messages and tool history up to 64 MB. It keeps the original working directory and does not rerun tools, reconstruct old checkpoints, or attribute historical costs to Koko.
+
+Claude Code, Codex, OpenCode, Pi, Oh My Pi, and Cursor are supported by this picker. Cursor SDK IDs begin with `cursor-sdk:`. Its older CLI sessions retain the ACP path. Cursor editor/cloud-only history stays outside this local import. The original project folder must exist. Close another process that has the native session open if it refuses continuation.
+
+```sh
+koko sessions --provider codex --query "session picker"
+koko resume --provider codex <native-session-id>
+koko send <returned-thread-id> "Pick up the investigation from here."
+```
+
+<a id="full-access"></a>
+
+## Decide how much authority each agent gets
+
+The default for new threads and imports is Supervised where supported. Explicit permission requests either map to an enforceable provider mode or fail. A provider that lacks a restricted mode cannot silently obtain Full access. This is relevant for legacy Antigravity, Pi/OMP Auto, and interactive approval modes on Cursor SDK.
+
+| Harness | Full access behavior |
+| :--- | :--- |
+| Claude Code | Launches with `--permission-mode bypassPermissions --allow-dangerously-skip-permissions`. |
+| Codex | Uses approval policy `never` and `danger-full-access` sandbox policy. |
+| OpenCode | Applies a wildcard allow rule. |
+| Pi and OMP | Uses their yolo approval behavior. |
+| Cursor SDK | Disables its sandbox and automatic review. |
+
+Koko records automatic tool approvals in Full access. Provider questions, plan confirmation, forms, elicitations, and secret delivery still await an answer. For idle threads, Claude and OMP resume under the new mode, while Codex, Pi, Cursor, and OpenCode 2 can switch in place. OpenCode 1 keeps its launch-time rules and Koko handles resulting approvals. During a running turn, the new launch mode begins after the turn while Koko allows permission requests already arriving.
+
+<a id="security-boundaries-and-untrusted-inputs"></a>
+
+### Git isolation and operating-system access
+
+Git checkouts separate edits. Providers still have the filesystem, network, environment, and credentials permitted to their processes. Use a dedicated user, VM, container, or firewall for workloads that require a host boundary. Give high-privilege sessions minimal credentials and avoid ambient deploy or SSH authority. On Windows, Cursor Auto-review does not provide filesystem sandboxing. Pi’s extension and OMP’s approval tiers operate inside the provider. On Windows their temporary files inherit the temp directory’s ACLs, so use a locked-down user and directory when that matters.
+
+A repository, preview, build log, or MCP response can contain instructions you did not authorize. Keep explicit approval for high-impact actions and constrain access independently of what the agent says. See [the disclosure policy](SECURITY.md) and [traffic inventory](NETWORK.md).
+
+<a id="opencode-versions"></a>
+
+### Match the provider version
+
+Koko supports OpenCode 1.10+ in the 1.x line and 2.2+ in the 2.x line. OpenCode 2.0 and 2.1 lack the expected API, and 3.x needs separate support. Use `opencode upgrade` when the provider list reports an unsupported version. OpenCode’s last matching permission wins.
+
+| Requested mode | OpenCode 1 | OpenCode 2 |
+| :--- | :--- | :--- |
+| Supervised | Ask by default, with allowances for read/glob/grep/list/todowrite/question/skill/task/lsp. | Ask by default and allow read/glob/grep/list/question/skill/subagent. |
+| Accept edits | Allow by default and ask for bash, webfetch, websearch, external_directory, and doom_loop. | Apply the same pattern with shell in place of bash and no doom_loop rule. |
+| Auto | Allow by default, with external_directory and doom_loop requiring approval. | Allow by default and ask about external_directory. |
+| Full access | All operations receive an allow rule. | The same wildcard allow applies. |
+
+OpenCode 2 accepts session instruction entries and in-place mode changes. Its forms use the standard question UI. Neither branch offers Koko effort controls.
+
+<a id="cursor-sdk"></a>
+
+### Authenticate Cursor’s SDK
+
+Install Node.js 22.13+ and npm on the daemon host. **Settings → Agent providers → Cursor** installs and signs in the local SDK. The browser opens on the client machine. The process uses the official SDK login independent from Cursor app or CLI sign-in, or the configured `CURSOR_API_KEY`, which takes precedence.
+
+```sh
+koko cursor install
+koko cursor login
+koko cursor status
+```
+
+Fresh SDK sessions use Auto-review by default unless configured for Full access. The SDK offers automatic review and Full access. It cannot implement human tool approval prompts, and old ACP sessions continue using their own controls. Koko’s per-app computer-use consent is separate. The [Cursor implementation reference](crates/koko-drivers/src/cursor/README.md) lists the exact pin, installation paths, supported inputs, and unsupported capabilities.
+
+<a id="pi-and-oh-my-pi"></a>
+
+### Configure Pi or Oh My Pi
+
+Install and sign in to the chosen CLI on the daemon computer. `koko providers` shows the separate Pi and OMP entries. For OMP, choose environment, unnamed default, or named profile under **Settings → Agents → OMP profiles**. Project profiles override the provider environment, then the daemon environment. `PI_PROFILE` is only consulted when `OMP_PROFILE` is absent. The worktree follows its registered project, and an existing chat keeps the profile from its first start. Importing and listing saved sessions should use that same project/profile.
+
+```json
+{
+  "providers": {
+    "omp": {
+      "env": {
+        "OMP_PROFILE": "personal"
+      },
+      "project_profiles": {
+        "/path/to/registered-project": "work"
+      }
+    }
+  }
+}
+```
+
+A profile is chosen before a conversation starts. A daemon that frees a warm provider process still restores a saved session with the bound profile. Select the registered project when listing or resuming from the CLI so discovery reads the correct profile. New names use the harness’s lowercase naming syntax.
+
+<a id="antigravity"></a>
+
+### Set up Antigravity
+
+Install and authenticate Google’s `agy` CLI on the machine running Koko. Version 1.5.0 or later can provide ACP and approval requests. The fallback transport works only with Full access. Confirm the detected version and permission selection before starting a new thread.
+
+<a id="working-with-other-threads"></a>
+
+## Delegate from a conversation
+
+Ask a thread to start a helper for work it can hand off. The sidebar and **Agents** panel list the linked conversations. Use **Main thread** to return from a worker. New editing workers start from a Git commit in their own checkout and do not acquire the parent’s uncommitted files. Research and review can also run outside Git. Review the worker’s changed files before combining them.
+
+Mention a past thread through the desktop `@` picker or the mobile composer to give it as a reference. Reading context does not wake the referenced thread. A request sent to a busy thread queues and carries the original sender. An isolated worker cannot wake a thread in the main checkout and can return its result to its parent. The default concurrency limits are four ordinary helpers, six Coordinator helpers per project, and two delegation levels.
+
+<a id="the-project-coordinator"></a>
+
+### Use a Coordinator when work recurs
+
+A project can have one resumable Coordinator. Open it from the project, set its harness and mode in the draft, and send your first brief. An abandoned draft creates nothing. Archiving a Coordinator opens the slot for another. Its setup interview can create or update the Brief and propose settings for you to confirm. **Redo setup** starts that interview again.
+
+| Project note | Owner and purpose |
+| :--- | :--- |
+| Brief | The user edits a pinned description of goals and rules. |
+| Setup | The Coordinator researches and writes build and test instructions, or delegates the research. |
+| Memory | Shared working notes. An agent can fully edit notes it created and append to the rest. |
+
+A Coordinator delegates mutations rather than editing directly. Claude Code, OpenCode, and Pi/OMP restrict its native tool list. Codex and Cursor cannot enforce that tool subset, so the app discloses that their Coordinator edits are not blocked by the provider. The Coordinator starts each child with references and the project note index. You can opt to attach the brief to all new project threads. Later updates reach the Coordinator on its next message.
+
+Use Delegation settings to choose when to ask for a plan, where children work, and which harness/model/effort each specialty receives. The Coordinator reviews and commits via Koko Git tools. Push and PR creation request approval unless you enable their explicit setting. PR merges always ask. A stopped or idle Coordinator can switch harness without losing its Koko conversation. Legacy Coordinator records were archived with their brief, setup, and worker history retained.
+
+```sh
+koko coordinator get <project-id>
+koko coordinator open <project-id> --provider claude-code --message "Keep changes small and testable."
+koko coordinator setup <project-id>
+koko history read <thread-id> --limit 50
+```
+
+Opening again returns the existing thread. `--message-file -` reads an opening message from standard input. History can page backward or within long content with `--before-seq`, `--message-seq`, and `--text-offset`.
+
+<a id="asking-for-secrets"></a>
+
+## Enter a credential through its own card
+
+`koko_request_secret` shows a label, reason, and masked entry. Saving replaces only the requested variable in an ignored workspace file, normally `.env`. The agent receives whether you saved it and the transcript uses `[redacted]`. A tracked destination or a file Git would include must be corrected before the tool writes. Declining leaves it unwritten.
+
+## Choose an account and understand what keeps running
+
+Named provider accounts keep native session and sign-in directories. Set a harness default, then override it per project or conversation when needed. Existing turns, admitted queued work, and background services retain their original account. Following defaults chooses the account on the next message, while favorites and recent choices stay with each account.
+
+Moving to another account or harness keeps the Koko thread, draft, files, and tasks. A compatible native session can catch up. When it cannot, Koko starts a new provider session with bounded attributed context. The move does not bring underlying processes, tool state, or hidden reasoning. **Switch and continue** offers a choice after a confirmed quota interruption. Account rotation remains explicit.
+
+| Background control | Initial setting | Behavior |
+| :--- | :--- | :--- |
+| `session_idle_minutes` | 10 minutes | Release an idle provider process while retaining resumable history. |
+| `max_idle_sessions` | 4 | Keep the most recently used idle processes warm. |
+| `terminal_idle_minutes` | 60 minutes | Close unattended terminals when they have no foreground work. |
+| `daemon_idle_exit_minutes` | 0, disabled | Optional exit for desktop-started daemons. External clients cannot restart one that exits. |
+
+`koko activity` shows clients, provider processes, terminals, and queued work. On a machine network, **Keep reachable** can register a per-user Windows scheduled task, macOS LaunchAgent, or Linux user service/autostart entry. Leaving the network or turning off `network.keep_reachable` removes it. Reachable daemons stay exempt from idle exit and reconnect promptly on wake or peer recovery. `koko machines doctor` checks registration and the Linux `OOMPolicy=continue` setting.
+
+### Lend credentials only between trusted machines
+
+Prefer separate native logins. Cross-machine logins and secrets depend on peer scopes and lender provider opt-in, and picking a lender does not re-enable a disabled permission. A loan lasts at most eight hours and renewal checks account, peer, generation, and revocation. Use `login.broker.status` to inspect a lease or `login.broker.revoke` to end it. Pushed secrets cannot replace a local secret, plaintext settings entry, or another peer’s pushed value.
+
+The borrowing host keeps active credentials in memory and can supply them to the native child. A same-user process or host diagnostic may still inspect that environment. Only lend to a host you trust. A default native account sign-out requires a local bootstrap client.
+
+<a id="reviews-and-visual-replies"></a>
+
+## Review changes and rich output
+
+Use **Pull requests** or the conversation’s Review panel. Drafts stay tied to the exact reviewed head, so recheck a changed head before sending. Submit edits, comments, changes requested, merge, and close as separate actions. **Send to agent** forwards selected findings and can reuse its repair conversation. For GitLab sign in with `glab` on the repository host. GitLab.com is recognized directly. For a self-hosted forge, add its HTTPS hostname to `koko.gitLabHost` and sign in to that host.
+
+```sh
+git config --global --add koko.gitLabHost gitlab.example.com
+glab auth login --hostname gitlab.example.com
+```
+
+Thread worktree removal checks running work, shared ownership, processes, terminals, and ignored files. Confirmed recovery retains tracked and untracked work for a future continuation. Automatic cleanup is opt-in and limited to eligible archived threads.
+
+### Diagrams, local previews, and Claude publication
+
+Desktop Mermaid blocks can switch between Preview and Source, open a larger view, or copy the definition. Incomplete, invalid, or oversized diagrams retain readable source. Strict rendering and lazy document lifetime keep the rendering context separate from the thread.
+
+The built-in HTML tools can return a screenshot and console diagnostics or publish a durable, inline visual. Preview uses the pinned headless browser when needed. The sandbox runs its own scripts, pauses when hidden, and supports inspection and saving. Users can open supported source assets directly from artifacts. OMP answer recovery appends a correction only after matching the native session’s text, reasoning, and tool order. Original events stay intact.
+
+```sh
+koko visuals preview <thread-id> report.html --screenshot report.png
+koko visuals publish <thread-id> report.html --title "Review summary"
+```
+
+For Claude or Codex, use **Integrations** on desktop or the conversation’s connector/plugin menu on mobile. Provider installation and sign-in scopes remain in force. A Claude plugin install uses native user scope for a new install and preserves scopes for existing ones. Restart the agent session after changing plugins. The composer exposes installed skills and connected apps when supported.
+
+Claude’s **Artifacts** view previews HTML, Markdown, or SVG from files up to 1 MB within the thread’s workspace. Local HTML/SVG blocks remote requests and has an isolated origin. Hosted publishing only works when the Claude account and CLI expose the native tool and return a successful receipt. **Share and versions** opens the hosted page, where Claude manages permissions, connectors, and versions.
+
+<a id="connect-to-another-machine-over-tailscale"></a>
+
+## Pair over a private network
+
+Run `koko pair --tailscale` on a daemon host already on your tailnet to make its listener reachable over the private Tailscale interface. The equivalent desktop setting is **Reachable over Tailscale** in the device pairing screen. For HTTPS over the same network, run Tailscale Serve in front of the loopback listener. Koko detects a matching active proxy but does not configure it or open firewalls.
+
+A code works once for ten minutes. Generate one per client. Paste the full invitation into **Switch environment → Add environment** on desktop, or scan it from mobile. When a daemon already serves work, generate a new code with the CLI rather than starting a second process against the data directory.
+
+New pairings use the scoped Agent role. Legacy Operator and Admin require explicit consent and add terminal or management capabilities. An upgrade preserves stored scopes and daemon-side checks apply across transport and clients.
+
+### Use a tunnel or an existing HTTPS proxy
+
+For an SSH tunnel, leave the daemon on the remote host’s loopback interface and forward a local port from your desktop.
+
+```sh
+ssh -N -L 14173:127.0.0.1:4173 user@your-vps
+```
+
+Use `http://127.0.0.1:14173` for that desktop and the code issued by the daemon. A phone needs a route it can reach from its own network. If an HTTPS proxy already exists, pass its URL using `kokod --advertise-url https://koko.example.com --pair`. That advertises the address. TLS termination and forwarding stay with the proxy configuration.
+
+For examples of host identity, proxy behavior, and relay diagnostics, see [network implementation and measurements](crates/koko-daemon/src/network/README.md).

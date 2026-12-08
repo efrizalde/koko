@@ -1,0 +1,84 @@
+// The reader's list preferences for one computer, kept across launches in a small
+// JSON file (unread marks, dismissed attention, project order, open Older groups). Losing it is
+// harmless: every field falls back to "nothing marked".
+import { Directory, File, Paths } from "expo-file-system";
+import { Platform } from "react-native";
+
+export type ListPrefs = {
+  /** Threads whose turn finished while nobody was looking. */
+  unread: Record<string, true>;
+  /** `last_seq` at which the reader waved a blocked or failed thread off. */
+  attentionDismissals: Record<string, number>;
+  /** Project ids in the reader's order; projects not listed follow by name. */
+  projectOrder: string[];
+  /** Projects whose Older group the reader opened; the rest stay folded. */
+  olderOpen: Record<string, true>;
+};
+
+export const EMPTY_PREFS: ListPrefs = { unread: {}, attentionDismissals: {}, projectOrder: [], olderOpen: {} };
+
+const fileFor = (environmentId: string) =>
+  new File(Paths.document, `koko-list-${environmentId.replace(/[^A-Za-z0-9-]/g, "")}.json`);
+
+export function readPrefs(environmentId: string): ListPrefs {
+  if (Platform.OS === "web") return EMPTY_PREFS;
+  try {
+    const file = fileFor(environmentId);
+    if (!file.exists) return EMPTY_PREFS;
+    const value = JSON.parse(file.textSync()) as Partial<ListPrefs>;
+    return {
+      unread: value.unread && typeof value.unread === "object" ? value.unread : {},
+      attentionDismissals:
+        value.attentionDismissals && typeof value.attentionDismissals === "object" ? value.attentionDismissals : {},
+      projectOrder: Array.isArray(value.projectOrder) ? value.projectOrder.filter((id) => typeof id === "string") : [],
+      olderOpen: value.olderOpen && typeof value.olderOpen === "object" ? value.olderOpen : {},
+    };
+  } catch {
+    return EMPTY_PREFS;
+  }
+}
+
+let pending: ReturnType<typeof setTimeout> | undefined;
+/** Writes soon after the last change, once. */
+export function writePrefs(environmentId: string, prefs: ListPrefs) {
+  if (Platform.OS === "web") return;
+  clearTimeout(pending);
+  pending = setTimeout(() => {
+    try {
+      const file = fileFor(environmentId);
+      if (!file.exists) file.create();
+      file.writeSync(JSON.stringify(prefs));
+    } catch {
+      // Preferences are a convenience; the next change tries again.
+    }
+  }, 400);
+}
+
+/** Cancel any pending write and delete every saved machine list prefs file on disk. */
+export function clearAllPrefs() {
+  clearTimeout(pending);
+  pending = undefined;
+  if (Platform.OS === "web") return;
+  try {
+    for (const entry of new Directory(Paths.document).list()) {
+      if (entry instanceof File && entry.name.startsWith("koko-list-") && entry.name.endsWith(".json")) {
+        entry.delete();
+      }
+    }
+  } catch {
+    // Best-effort cleanup on cache wipe.
+  }
+}
+
+/** Cancel any pending write and delete this machine's saved list preferences on disk. */
+export function clearPrefs(environmentId: string) {
+  clearTimeout(pending);
+  pending = undefined;
+  if (Platform.OS === "web") return;
+  try {
+    const file = fileFor(environmentId);
+    if (file.exists) file.delete();
+  } catch {
+    // Best-effort cleanup on machine removal.
+  }
+}

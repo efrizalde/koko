@@ -1,0 +1,360 @@
+---
+source: crates/koko-protocol/tests/schema_snapshot.rs
+expression: schema_for!(SchedulesMoveParams)
+---
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SchedulesMoveParams",
+  "description": "`schedules.move`: hand a schedule to another machine of the network, which keeps and fires it from then on\n(`schedules.home.v1`). Its settings (with `draft`'s changes) and run history go along; the copy here is\ndeleted once that machine has it. The result is the schedule as the new home stores it.",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "machine_id": {
+      "description": "The new home.",
+      "type": "string"
+    },
+    "draft": {
+      "description": "Changes saved with the move, as `schedules.update` takes them (`project_id` is this machine's). Absent: the\nsettings as they are, running on the new home.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ScheduleDraft"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "id",
+    "machine_id"
+  ],
+  "$defs": {
+    "ScheduleDraft": {
+      "description": "Everything a person sets on a schedule.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "description": "Empty: the prompt's first line.",
+          "type": "string",
+          "default": ""
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "project_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "provider": {
+          "$ref": "#/$defs/ProviderInstance"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "permission_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PermissionMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "machine": {
+          "$ref": "#/$defs/ScheduleMachine"
+        },
+        "timing": {
+          "$ref": "#/$defs/ScheduleTiming"
+        },
+        "time_zone": {
+          "description": "IANA name, such as `Europe/Berlin`. Empty: the home machine's zone.",
+          "type": "string",
+          "default": ""
+        },
+        "thread_policy": {
+          "$ref": "#/$defs/ScheduleThreadPolicy",
+          "default": "new_each"
+        },
+        "missed": {
+          "$ref": "#/$defs/ScheduleMissed",
+          "default": "run_once"
+        },
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        }
+      },
+      "required": [
+        "prompt",
+        "project_id",
+        "provider",
+        "machine",
+        "timing"
+      ]
+    },
+    "ProviderInstance": {
+      "description": "A configured account/instance of a provider. `default` is created implicitly.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ProviderKind"
+        },
+        "instance": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "instance"
+      ]
+    },
+    "ProviderKind": {
+      "description": "Coding agent backends the daemon can drive. Each has its own native driver.",
+      "type": "string",
+      "enum": [
+        "claude-code",
+        "codex",
+        "opencode",
+        "pi",
+        "omp",
+        "cursor",
+        "antigravity",
+        "grok-build",
+        "acp"
+      ]
+    },
+    "PermissionMode": {
+      "description": "The four permission modes.",
+      "oneOf": [
+        {
+          "description": "Every tool call that mutates or executes asks for approval.",
+          "type": "string",
+          "const": "supervised"
+        },
+        {
+          "description": "File edits proceed; shell and network still ask.",
+          "type": "string",
+          "const": "accept-edits"
+        },
+        {
+          "description": "The provider decides with its own safety heuristics; asks only when unsure.",
+          "type": "string",
+          "const": "auto"
+        },
+        {
+          "description": "Nothing asks. Sandboxing is the provider's problem.",
+          "type": "string",
+          "const": "full-access"
+        }
+      ]
+    },
+    "ScheduleMachine": {
+      "description": "Which machine a run starts on.",
+      "oneOf": [
+        {
+          "description": "The schedule's home machine.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "home"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        },
+        {
+          "description": "Always this member of the network.",
+          "type": "object",
+          "properties": {
+            "machine_id": {
+              "type": "string"
+            },
+            "name": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "fixed"
+            }
+          },
+          "required": [
+            "kind",
+            "machine_id",
+            "name"
+          ]
+        },
+        {
+          "description": "Any online machine with the project, the home machine first.",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "any"
+            }
+          },
+          "required": [
+            "kind"
+          ]
+        }
+      ]
+    },
+    "ScheduleTiming": {
+      "description": "When a schedule runs. Wall-clock rules (`daily`, `weekly`, `cron`) are read in the schedule's\n`time_zone`, so 09:00 stays 09:00 across daylight-saving changes.",
+      "oneOf": [
+        {
+          "description": "One run at this moment.",
+          "type": "object",
+          "properties": {
+            "at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "kind": {
+              "type": "string",
+              "const": "once"
+            }
+          },
+          "required": [
+            "kind",
+            "at"
+          ]
+        },
+        {
+          "description": "Every `hours` hours of elapsed time, counted from `from`.",
+          "type": "object",
+          "properties": {
+            "hours": {
+              "type": "integer",
+              "format": "uint32",
+              "minimum": 0
+            },
+            "from": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "kind": {
+              "type": "string",
+              "const": "every_hours"
+            }
+          },
+          "required": [
+            "kind",
+            "hours",
+            "from"
+          ]
+        },
+        {
+          "description": "Every day at `time` (`HH:MM`).",
+          "type": "object",
+          "properties": {
+            "time": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "daily"
+            }
+          },
+          "required": [
+            "kind",
+            "time"
+          ]
+        },
+        {
+          "description": "On the chosen weekdays (0 is Sunday) at `time` (`HH:MM`).",
+          "type": "object",
+          "properties": {
+            "days": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "format": "uint8",
+                "minimum": 0,
+                "maximum": 255
+              }
+            },
+            "time": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "weekly"
+            }
+          },
+          "required": [
+            "kind",
+            "days",
+            "time"
+          ]
+        },
+        {
+          "description": "A five-field cron line: minute, hour, day of month, month, day of week.",
+          "type": "object",
+          "properties": {
+            "expr": {
+              "type": "string"
+            },
+            "kind": {
+              "type": "string",
+              "const": "cron"
+            }
+          },
+          "required": [
+            "kind",
+            "expr"
+          ]
+        }
+      ]
+    },
+    "ScheduleThreadPolicy": {
+      "oneOf": [
+        {
+          "description": "Every run is a message in one kept thread.",
+          "type": "string",
+          "const": "continue"
+        },
+        {
+          "description": "Every run starts its own thread.",
+          "type": "string",
+          "const": "new_each"
+        },
+        {
+          "description": "Every run is a message in one kept thread, in a new agent session: the thread shows a \"New session\"\ndivider before it, and the agent starts without the earlier runs' context (T3 Code's `fresh_session`).",
+          "type": "string",
+          "const": "fresh_session"
+        }
+      ]
+    },
+    "ScheduleMissed": {
+      "description": "What happens to a due time that passed while the daemon was off or asleep.",
+      "oneOf": [
+        {
+          "description": "Run once when the daemon is back, however many times were missed.",
+          "type": "string",
+          "const": "run_once"
+        },
+        {
+          "description": "Skip them and wait for the next time.",
+          "type": "string",
+          "const": "skip"
+        }
+      ]
+    }
+  }
+}

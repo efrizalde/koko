@@ -1,0 +1,42 @@
+# Check the public release rather than attaching unsigned repairs after publication.
+name: Release assets
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Verify published asset inventory
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          release="$(gh release view "$TAG" --json assets,isPrerelease)"
+          names="$(jq -r '.assets[].name' <<< "$release")"
+          case "$TAG" in
+            release-*) feed=latest.json; jq -e '.isPrerelease == false' <<< "$release" >/dev/null ;;
+            nightly-*)
+              feed=latest-nightly.json
+              jq -e '.isPrerelease == true' <<< "$release" >/dev/null
+              if grep -Fxq -- latest.json <<< "$names"; then exit 1; fi
+              ;;
+            *) exit 1 ;;
+          esac
+          missing=0
+          for file in dist-manifest.json sha256.sum "$feed"; do
+            grep -Fxq -- "$file" <<< "$names" || { echo "::error::$TAG is missing $file"; missing=1; }
+          done
+          while IFS= read -r file; do
+            case "$file" in *.koko.sig) continue ;; esac
+            grep -Fxq -- "$file.koko.sig" <<< "$names" || { echo "::error::$TAG is missing $file.koko.sig"; missing=1; }
+          done <<< "$names"
+          exit "$missing"

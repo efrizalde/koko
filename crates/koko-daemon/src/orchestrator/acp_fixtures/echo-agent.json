@@ -1,0 +1,34 @@
+{
+  "agent": "Koko's ACP echo agent: one turn that reads, asks to edit outside the workspace (its diff as old and new text), and answers in two messages, each with its own messageId. The prompt's answer carries its usage.",
+  "initialize": {
+    "protocolVersion": 1,
+    "agentInfo": { "name": "echo-acp", "title": "Echo", "version": "0.1.0" },
+    "agentCapabilities": { "loadSession": false, "promptCapabilities": { "image": false }, "mcpCapabilities": { "http": true } },
+    "authMethods": [{ "id": "echo-key", "name": "Echo API key", "type": "env_var", "vars": [{ "name": "ECHO_API_KEY", "label": "Echo key" }] }]
+  },
+  "session/new": {
+    "sessionId": "echo-session-1",
+    "modes": { "currentModeId": "default", "availableModes": [{ "id": "default", "name": "Ask" }, { "id": "yolo", "name": "Allow everything" }] },
+    "configOptions": [
+      { "id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "echo-small",
+        "options": [{ "value": "echo-small", "name": "Echo small" }, { "value": "echo-large", "name": "Echo large" }] }
+    ]
+  },
+  "session/prompt": [[
+    { "update": { "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "Reading the file first." } } },
+    { "update": { "sessionUpdate": "tool_call", "toolCallId": "read-1", "title": "Read README.md", "kind": "read", "status": "pending", "locations": [{ "path": "README.md" }] } },
+    { "ask": { "method": "session/request_permission", "params": { "sessionId": "$SESSION",
+      "toolCall": { "toolCallId": "read-1", "title": "Read README.md", "kind": "read", "locations": [{ "path": "README.md" }] },
+      "options": [{ "optionId": "read-once", "name": "Allow", "kind": "allow_once" }, { "optionId": "read-no", "name": "Reject", "kind": "reject_once" }] } } },
+    { "update": { "sessionUpdate": "tool_call_update", "toolCallId": "read-1", "status": "completed", "content": [{ "type": "content", "content": { "type": "text", "text": "# Fixture" } }] } },
+    { "update": { "sessionUpdate": "tool_call", "toolCallId": "edit-1", "title": "Edit /tmp/outside.txt", "kind": "edit", "status": "pending", "locations": [{ "path": "/tmp/koko-acp-outside.txt" }] } },
+    { "ask": { "method": "session/request_permission", "params": { "sessionId": "$SESSION",
+      "toolCall": { "toolCallId": "edit-1", "title": "Edit /tmp/outside.txt", "kind": "edit", "locations": [{ "path": "/tmp/koko-acp-outside.txt" }] },
+      "options": [{ "optionId": "edit-once", "name": "Allow", "kind": "allow_once" }, { "optionId": "edit-always", "name": "Always", "kind": "allow_always" }, { "optionId": "edit-no", "name": "Reject", "kind": "reject_once" }] } } },
+    { "update": { "sessionUpdate": "tool_call_update", "toolCallId": "edit-1", "status": "completed",
+      "content": [{ "type": "diff", "path": "/tmp/koko-acp-outside.txt", "oldText": "before\n", "newText": "after\n" }] } },
+    { "update": { "sessionUpdate": "agent_message_chunk", "messageId": "a1", "content": { "type": "text", "text": "Edited." } } },
+    { "update": { "sessionUpdate": "agent_message_chunk", "messageId": "a2", "content": { "type": "text", "text": "echo: $PROMPT" } } },
+    { "reply": { "stopReason": "end_turn", "usage": { "totalTokens": 150, "inputTokens": 120, "outputTokens": 30, "cachedReadTokens": 100 } } }
+  ]]
+}

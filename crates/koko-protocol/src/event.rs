@@ -1,0 +1,677 @@
+//! Event-sourced thread log. Every state change to a thread is an event; the
+//! daemon persists them in order and clients subscribe to the stream.
+
+use chrono::{DateTime, Utc};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::model::*;
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadEvent {
+    pub seq: EventSeq,
+    pub thread_id: ThreadId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<TurnId>,
+    pub at: DateTime<Utc>,
+    #[serde(flatten)]
+    pub payload: EventPayload,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum EventPayload {
+    ThreadCreated {
+        thread: Thread,
+    },
+    /// Title, model, permission mode, pin, status or session changed.
+    ThreadUpdated {
+        thread: Thread,
+    },
+    ThreadArchived,
+    /// Worktree metadata stays on the thread; this ref retains the recoverable source.
+    WorktreeCleaned {
+        branch: String,
+        recovery_commit: String,
+    },
+    WorktreeRestored {
+        branch: String,
+    },
+    /// A saved native conversation was adopted without replaying its tools.
+    SessionImported {
+        provider: ProviderKind,
+        session_id: String,
+    },
+    MessageQueued {
+        message: crate::methods::QueuedMessage,
+    },
+    MessageRemoved {
+        message_id: MessageId,
+    },
+    MessageQueueUpdated {
+        message: crate::methods::QueuedMessage,
+    },
+    SubagentMessageUpdated {
+        message: SubagentMessage,
+    },
+    MessageSteered {
+        message_id: MessageId,
+        message: UserMessage,
+    },
+    ThreadNotesUpdated {
+        notes: crate::methods::ThreadNotes,
+    },
+    /// A message another thread sent this one is waiting for the user to
+    /// deliver or dismiss. Emitted on the recipient thread.
+    ThreadMessageHeld {
+        message: ThreadMessageRecord,
+    },
+    /// A held message was delivered or dismissed. Emitted on the recipient thread.
+    ThreadMessageResolved {
+        message_id: MessageId,
+        resolution: HeldResolution,
+    },
+    /// A thread message changed state after it was created (queued, steered,
+    /// delivered, answered, dismissed or failed). Emitted on the sender's
+    /// thread (when it has one) and on the recipient's.
+    ThreadMessageUpdated {
+        message: ThreadMessageRecord,
+    },
+    TurnStarted {
+        message_id: MessageId,
+        message: UserMessage,
+    },
+    /// Native provider output resumed a settled turn without a new user message.
+    /// Its next completion replaces the summary with cumulative accounting.
+    TurnResumed,
+    /// Provider assigned or confirmed its own session id.
+    ProviderSessionBound {
+        session_id: String,
+        model: Option<String>,
+    },
+    /// The daemon closed the agent process while the thread was idle. The
+    /// next message resumes the provider session; nothing is lost.
+    ProviderSessionReleased {
+        reason: SessionReleaseReason,
+    },
+    AssistantTextDelta {
+        message_id: MessageId,
+        #[serde(default)]
+        origin: EventOrigin,
+        delta: String,
+    },
+    ImageReceived {
+        id: String,
+        origin: EventOrigin,
+        /// A URL, a path or an inline `data:` URL. Empty when `media` holds the image.
+        source: String,
+        /// The image, stored outside the event log (events since 0.24.0).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        media: Option<MediaRef>,
+    },
+    AssistantThinkingDelta {
+        message_id: MessageId,
+        #[serde(default)]
+        origin: EventOrigin,
+        delta: String,
+    },
+    /// The provider closed the reasoning it was streaming into this message.
+    /// The message itself may continue with text or tool calls.
+    AssistantThinkingCompleted {
+        message_id: MessageId,
+        #[serde(default)]
+        origin: EventOrigin,
+    },
+    AssistantMessageCompleted {
+        message_id: MessageId,
+        #[serde(default)]
+        origin: EventOrigin,
+        text: String,
+        thinking: Option<String>,
+    },
+    /// Explicit native OMP boundaries recovered without rewriting old events.
+    AssistantMessageBlocksRecovered {
+        message_id: MessageId,
+        session_id: String,
+        native_entry_id: String,
+        blocks: Vec<RecoveredAssistantBlock>,
+        terminal_message_id: MessageId,
+    },
+    HtmlPublished {
+        visual: HtmlVisual,
+    },
+    /// A visual that asked the reader a question got its answer, or stopped
+    /// waiting. `message` is the reader's typed reply (`Replied`), shown as
+    /// their message.
+    VisualAnswered {
+        visual_id: uuid::Uuid,
+        status: VisualAnswerStatus,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answer: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message_id: Option<MessageId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<UserMessage>,
+    },
+    /// A command in the session asked to open a web page. It waits for the user (see
+    /// [`BrowserOpenRequest`]).
+    BrowserOpenRequested {
+        request: BrowserOpenRequest,
+    },
+    /// A page row was opened on a client or dismissed.
+    BrowserOpenResolved {
+        request_id: uuid::Uuid,
+        resolution: BrowserOpenResolution,
+    },
+    /// An MCP tool call opened an MCP App; its document was snapshotted with the thread.
+    McpAppAttached {
+        tool_call_id: String,
+        app: McpApp,
+    },
+    ToolCallStarted {
+        call: ToolCall,
+        #[serde(default)]
+        origin: EventOrigin,
+    },
+    ToolCallOutputDelta {
+        tool_call_id: String,
+        delta: String,
+    },
+    ToolCallCompleted {
+        tool_call_id: String,
+        output: Value,
+        /// Transport-only marker used by opt-in compact event subscriptions.
+        /// Persisted events always leave this false; clients fetch the exact
+        /// result through `threads.tool_output` when it is true.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        output_omitted: bool,
+        /// Transport-only capability marker for exact output-delta recovery.
+        /// Durable events leave this false; compact subscriptions set it when
+        /// the matching sequence-bounded RPC is available.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        stream_recoverable: bool,
+        is_error: bool,
+    },
+    /// A provider-owned subagent, process, or monitor became visible.
+    RuntimeTaskStarted {
+        task: RuntimeTask,
+    },
+    /// Full latest-state snapshot for an existing provider-owned task.
+    RuntimeTaskUpdated {
+        task: RuntimeTask,
+    },
+    /// Terminal snapshot retained in the event log for history and recovery.
+    RuntimeTaskCompleted {
+        task: RuntimeTask,
+    },
+    AsyncQuestionsRequested {
+        request: AsyncQuestionRequest,
+    },
+    AsyncQuestionsAnswered {
+        request_id: String,
+        answers: Vec<String>,
+        message_id: MessageId,
+        message: UserMessage,
+    },
+    UserInputRequested {
+        approval: ApprovalRequest,
+    },
+    ApprovalRequested {
+        approval: ApprovalRequest,
+    },
+    ApprovalResolved {
+        approval_id: ApprovalId,
+        decision: ApprovalDecision,
+        /// The delegating agent that answered for the user (`koko_answer_question`); absent when the user did.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        answered_by: Option<crate::RequestAnswerer>,
+    },
+    /// A harness permission request that Koko allowed without asking,
+    /// because the thread is in Full access. Never raised for questions.
+    ApprovalAutoAllowed {
+        approval: ApprovalRequest,
+    },
+    TurnCompleted {
+        stop_reason: StopReason,
+        usage: Usage,
+        cost_usd: Option<f64>,
+        duration_ms: u64,
+        /// Durable identity of the terminal non-empty root assistant message.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        terminal_message_id: Option<MessageId>,
+    },
+    TurnFailed {
+        error: String,
+        /// What the failure means for the person: signed out, the agent isn't installed, rate limited, and so
+        /// on. Absent on events from before it existed and when Koko can't tell; `error` is then all there is.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        problem: Option<crate::rpc::Problem>,
+    },
+    ProviderCommandsUpdated {
+        commands: Vec<crate::ProviderCommand>,
+    },
+    /// A same-thread native account/harness transition. Context telemetry and
+    /// commands from the outgoing session no longer describe the new session.
+    SessionTransitioned {
+        from: ProviderInstance,
+        to: ProviderInstance,
+        native_resume: bool,
+        text: String,
+    },
+    /// `/clear` (`threads.session.clear`): the agent process was closed and the next turn starts a fresh
+    /// provider session on the same harness, account, model, effort and mode. The transcript stays; clients
+    /// show a "New session" divider. A rewind to a turn before it resumes `previous_session_id` again.
+    SessionCleared {
+        /// The provider session the thread had before the clear, when it had one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous_session_id: Option<String>,
+        /// The harness account that session belongs to.
+        provider: ProviderInstance,
+    },
+    /// The thread's model or effort changed since its previous turn, on the same harness account (a harness or
+    /// account change shows `SessionTransitioned` instead). Emitted just before the turn that uses the new
+    /// selection; clients show one thin line ("Opus 5.5 · High").
+    TurnSettingsChanged {
+        provider: ProviderInstance,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        effort: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous_model: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        previous_effort: Option<String>,
+    },
+    /// The person moved the thread to another account of the same harness: its limit
+    /// ran out (`limit`, `threads.switch_continue`) or its account is not usable on this
+    /// machine (`unavailable`, `threads.target.set`). Koko never switches by itself
+    /// (provider terms). Undo is a normal `threads.target.set` back to `from`.
+    AccountSwitched {
+        from: ProviderInstance,
+        to: ProviderInstance,
+        reason: AccountSwitchReason,
+        /// The line clients show, with the account names.
+        #[serde(default)]
+        text: String,
+    },
+    /// The thread's own account is out of limit: the thread continues on it by itself at
+    /// `until` (its reset, plus a small margin), unless the person switches account first.
+    /// Cancelled with `threads.interrupt` or a new message.
+    AccountWait {
+        until: DateTime<Utc>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<ProviderInstance>,
+        #[serde(default)]
+        text: String,
+    },
+    /// A wait from `AccountWait` ended: cancelled (Stop, or a new message), or
+    /// the limit reset and the thread continues now.
+    AccountWaitEnded {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<ProviderInstance>,
+        cancelled: bool,
+        #[serde(default)]
+        text: String,
+    },
+    ProviderUsageUpdated {
+        usage: ProviderUsage,
+    },
+    /// Koko started this turn's compaction itself: the thread sat idle above
+    /// 200 000 tokens and its prompt cache was about to expire ("Compact idle
+    /// threads: Before the cache expires"). Clients show a notice row instead of
+    /// the `/compact` message and send no notification for the turn.
+    IdleCompactionStarted {
+        /// Context size when Koko decided to compact.
+        context_tokens: u64,
+        /// When the prompt cache would have expired.
+        cache_expires_at: DateTime<Utc>,
+        /// How long that cache lives after a request, when known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cache_ttl_seconds: Option<u64>,
+    },
+    /// Provider emitted an informational notice (compaction, status, warnings).
+    ProviderNotice {
+        level: NoticeLevel,
+        text: String,
+        data: Option<Value>,
+        /// Set on an error notice whose cause Koko could classify (see `TurnFailed::problem`).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        problem: Option<crate::rpc::Problem>,
+    },
+    /// A git checkpoint was taken or completed for this turn.
+    CheckpointUpdated {
+        checkpoint: Checkpoint,
+    },
+    /// The working tree was reset to the state before `turn_id`.
+    WorkspaceReverted {
+        to_turn_id: TurnId,
+        commit: String,
+    },
+    /// After a turn of a group worktree thread: these deselected members' original
+    /// checkouts changed (uncommitted files or HEAD) while the turn ran. Never reverted.
+    OutsideRepoChanged {
+        repos: Vec<OutsideRepoChange>,
+    },
+    /// After a turn: it created or pushed to this pull request. Written once per
+    /// pull request per turn, when the turn ends.
+    PullRequestLinked {
+        link: PullRequestLink,
+    },
+    /// A Coordinator's context refresh began: the old session is writing its
+    /// handoff. Sends queue and steering is refused until `ContextRotated`.
+    ContextRotationStarted {
+        rotation_id: String,
+        reason: RotationReason,
+        used_tokens: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        window_tokens: Option<u64>,
+    },
+    /// The provider session was replaced by a fresh one inside the same thread.
+    /// The next message carries the handoff and the facts Koko tracks.
+    ContextRotated {
+        rotation_id: String,
+        reason: RotationReason,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        handoff: Option<String>,
+        handoff_status: HandoffStatus,
+        carried: RotationCarried,
+        from: HarnessRef,
+        to: HarnessRef,
+        /// The refresh failed before the old session was released: that session
+        /// carries on, its context was not reset, and no seed waits.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        session_kept: bool,
+    },
+    /// The user corrected the latest rotation's handoff.
+    HandoffEdited {
+        rotation_id: String,
+        text: String,
+    },
+    /// A thread moved here with "Continue on…" brought the conversation it had on another machine
+    /// (design §7.2): the visible messages and tool call summaries, no large outputs. Clients show it
+    /// as a collapsed "Earlier on <machine>" block before the first turn.
+    HistoryImported {
+        from_machine: crate::MachineId,
+        from_machine_name: String,
+        from_thread: ThreadId,
+        from_title: String,
+        items: Vec<crate::HistoryItem>,
+        /// Older items left out to fit the size cap.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        omitted: u32,
+    },
+}
+
+fn is_zero(value: &u32) -> bool {
+    *value == 0
+}
+
+impl EventPayload {
+    /// The persisted/wire discriminant, without allocating or traversing payload data.
+    /// Keep this exhaustive: adding an event must also select its Serde wire tag.
+    pub const fn kind(&self) -> &'static str {
+        match self {
+            Self::ThreadCreated { .. } => "thread_created",
+            Self::ThreadUpdated { .. } => "thread_updated",
+            Self::ThreadArchived => "thread_archived",
+            Self::WorktreeCleaned { .. } => "worktree_cleaned",
+            Self::WorktreeRestored { .. } => "worktree_restored",
+            Self::SessionImported { .. } => "session_imported",
+            Self::MessageQueued { .. } => "message_queued",
+            Self::MessageRemoved { .. } => "message_removed",
+            Self::MessageQueueUpdated { .. } => "message_queue_updated",
+            Self::SubagentMessageUpdated { .. } => "subagent_message_updated",
+            Self::MessageSteered { .. } => "message_steered",
+            Self::ThreadNotesUpdated { .. } => "thread_notes_updated",
+            Self::ThreadMessageHeld { .. } => "thread_message_held",
+            Self::ThreadMessageResolved { .. } => "thread_message_resolved",
+            Self::ThreadMessageUpdated { .. } => "thread_message_updated",
+            Self::TurnStarted { .. } => "turn_started",
+            Self::TurnResumed => "turn_resumed",
+            Self::ProviderSessionBound { .. } => "provider_session_bound",
+            Self::ProviderSessionReleased { .. } => "provider_session_released",
+            Self::AssistantTextDelta { .. } => "assistant_text_delta",
+            Self::ImageReceived { .. } => "image_received",
+            Self::AssistantThinkingDelta { .. } => "assistant_thinking_delta",
+            Self::AssistantThinkingCompleted { .. } => "assistant_thinking_completed",
+            Self::AssistantMessageCompleted { .. } => "assistant_message_completed",
+            Self::AssistantMessageBlocksRecovered { .. } => "assistant_message_blocks_recovered",
+            Self::HtmlPublished { .. } => "html_published",
+            Self::VisualAnswered { .. } => "visual_answered",
+            Self::BrowserOpenRequested { .. } => "browser_open_requested",
+            Self::BrowserOpenResolved { .. } => "browser_open_resolved",
+            Self::McpAppAttached { .. } => "mcp_app_attached",
+            Self::ToolCallStarted { .. } => "tool_call_started",
+            Self::ToolCallOutputDelta { .. } => "tool_call_output_delta",
+            Self::ToolCallCompleted { .. } => "tool_call_completed",
+            Self::RuntimeTaskStarted { .. } => "runtime_task_started",
+            Self::RuntimeTaskUpdated { .. } => "runtime_task_updated",
+            Self::RuntimeTaskCompleted { .. } => "runtime_task_completed",
+            Self::AsyncQuestionsRequested { .. } => "async_questions_requested",
+            Self::AsyncQuestionsAnswered { .. } => "async_questions_answered",
+            Self::UserInputRequested { .. } => "user_input_requested",
+            Self::ApprovalRequested { .. } => "approval_requested",
+            Self::ApprovalResolved { .. } => "approval_resolved",
+            Self::ApprovalAutoAllowed { .. } => "approval_auto_allowed",
+            Self::TurnCompleted { .. } => "turn_completed",
+            Self::TurnFailed { .. } => "turn_failed",
+            Self::ProviderCommandsUpdated { .. } => "provider_commands_updated",
+            Self::SessionTransitioned { .. } => "session_transitioned",
+            Self::SessionCleared { .. } => "session_cleared",
+            Self::TurnSettingsChanged { .. } => "turn_settings_changed",
+            Self::AccountSwitched { .. } => "account_switched",
+            Self::AccountWait { .. } => "account_wait",
+            Self::AccountWaitEnded { .. } => "account_wait_ended",
+            Self::ProviderUsageUpdated { .. } => "provider_usage_updated",
+            Self::IdleCompactionStarted { .. } => "idle_compaction_started",
+            Self::ProviderNotice { .. } => "provider_notice",
+            Self::CheckpointUpdated { .. } => "checkpoint_updated",
+            Self::WorkspaceReverted { .. } => "workspace_reverted",
+            Self::OutsideRepoChanged { .. } => "outside_repo_changed",
+            Self::PullRequestLinked { .. } => "pull_request_linked",
+            Self::ContextRotationStarted { .. } => "context_rotation_started",
+            Self::ContextRotated { .. } => "context_rotated",
+            Self::HandoffEdited { .. } => "handoff_edited",
+            Self::HistoryImported { .. } => "history_imported",
+        }
+    }
+}
+
+/// One retained native text/thinking block, placed immediately before the next
+/// native tool invocation, or before the turn summary after the final tool.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RecoveredAssistantBlock {
+    pub message_id: MessageId,
+    pub content_index: u32,
+    pub text: String,
+    pub thinking: Option<String>,
+    pub before_tool_call_id: Option<String>,
+    pub seq: EventSeq,
+    pub at: DateTime<Utc>,
+}
+
+/// Why a thread moved to another account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountSwitchReason {
+    /// The account ran out of its 5-hour or weekly limit.
+    Limit,
+    /// The account is not signed in on this machine, or the machine it borrows from is unreachable.
+    Unavailable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum NoticeLevel {
+    Info,
+    Warning,
+    Error,
+}
+
+/// Params of the `event` notification.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct EventNotification {
+    pub subscription_id: SubscriptionId,
+    pub event: ThreadEvent,
+}
+
+/// Sent after all subscription replay events through `head_seq` have been queued.
+/// Live events for the connection cannot overtake this notification.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct EventsReadyNotification {
+    pub subscription_id: SubscriptionId,
+    pub head_seq: EventSeq,
+}
+
+#[cfg(test)]
+mod kind_tests {
+    use super::*;
+
+    #[test]
+    fn kind_matches_serde_for_empty_scalar_and_large_payload_events() {
+        let examples = [
+            EventPayload::ThreadArchived,
+            EventPayload::TurnResumed,
+            EventPayload::MessageRemoved { message_id: MessageId::nil() },
+            EventPayload::ToolCallOutputDelta { tool_call_id: "a:b".into(), delta: "😀\n\0".into() },
+            EventPayload::ToolCallCompleted {
+                tool_call_id: "a:b".into(),
+                output: serde_json::json!({ "nested": [null, true, "x".repeat(1024 * 1024)] }),
+                output_omitted: false,
+                stream_recoverable: false,
+                is_error: false,
+            },
+            EventPayload::AssistantTextDelta { message_id: MessageId::nil(), origin: Default::default(), delta: "é".into() },
+            EventPayload::AssistantThinkingDelta { message_id: MessageId::nil(), origin: Default::default(), delta: String::new() },
+            EventPayload::AssistantThinkingCompleted { message_id: MessageId::nil(), origin: Default::default() },
+            EventPayload::AssistantMessageCompleted {
+                message_id: MessageId::nil(),
+                origin: Default::default(),
+                text: "done".into(),
+                thinking: None,
+            },
+            EventPayload::ProviderNotice { level: NoticeLevel::Info, text: "notice".into(), data: None, problem: None },
+            EventPayload::TurnFailed {
+                error: "Invalid API key".into(),
+                problem: Some(crate::rpc::Problem::new(crate::rpc::ProblemKind::SignedOut, "Invalid API key")),
+            },
+            EventPayload::ProviderUsageUpdated { usage: Default::default() },
+            EventPayload::IdleCompactionStarted {
+                context_tokens: 240_000,
+                cache_expires_at: DateTime::<Utc>::default(),
+                cache_ttl_seconds: Some(3600),
+            },
+            EventPayload::ProviderCommandsUpdated { commands: Vec::new() },
+            EventPayload::WorkspaceReverted { to_turn_id: TurnId::nil(), commit: "abc".into() },
+            EventPayload::OutsideRepoChanged {
+                repos: vec![OutsideRepoChange {
+                    repo: "infra".into(),
+                    name: "infra".into(),
+                    source_path: "/work/acme/infra".into(),
+                    dirty_files: 2,
+                    head_moved: false,
+                }],
+            },
+            EventPayload::PullRequestLinked {
+                link: PullRequestLink {
+                    owner: "acme".into(),
+                    repo: "app".into(),
+                    number: 7,
+                    url: "https://github.com/acme/app/pull/7".into(),
+                    reason: PullRequestLinkReason::Created,
+                },
+            },
+            EventPayload::ThreadMessageResolved { message_id: MessageId::nil(), resolution: HeldResolution::Dismissed },
+            EventPayload::ContextRotationStarted {
+                rotation_id: "r1".into(),
+                reason: RotationReason::HarnessSwitch,
+                used_tokens: 210_000,
+                window_tokens: Some(1_000_000),
+            },
+            EventPayload::ContextRotated {
+                rotation_id: "r1".into(),
+                reason: RotationReason::Budget,
+                handoff: None,
+                handoff_status: HandoffStatus::Missing { why: "timed out".into() },
+                carried: RotationCarried::default(),
+                from: HarnessRef { kind: ProviderKind::ClaudeCode, model: None },
+                to: HarnessRef { kind: ProviderKind::Codex, model: Some("gpt".into()) },
+                session_kept: false,
+            },
+            EventPayload::HandoffEdited { rotation_id: "r1".into(), text: "## Goals".into() },
+            EventPayload::SessionCleared {
+                previous_session_id: Some("s1".into()),
+                provider: ProviderInstance::default_for(ProviderKind::ClaudeCode),
+            },
+            EventPayload::TurnSettingsChanged {
+                provider: ProviderInstance::default_for(ProviderKind::Codex),
+                model: Some("gpt".into()),
+                effort: Some("high".into()),
+                previous_model: None,
+                previous_effort: Some("low".into()),
+            },
+            EventPayload::HistoryImported {
+                from_machine: "m-1".into(),
+                from_machine_name: "Mac".into(),
+                from_thread: ThreadId::nil(),
+                from_title: "Fix login".into(),
+                items: vec![crate::HistoryItem { role: crate::HistoryRole::User, text: "hi".into(), at: None, tool: None }],
+                omitted: 0,
+            },
+            EventPayload::ThreadMessageHeld {
+                message: ThreadMessageRecord {
+                    id: MessageId::nil(),
+                    operation_id: uuid::Uuid::nil(),
+                    from_thread_id: None,
+                    to_thread_id: ThreadId::nil(),
+                    purpose: ThreadMessagePurpose::Question,
+                    reply_to: None,
+                    body: "hi".into(),
+                    delivery: ThreadMessageDelivery::Queue,
+                    state: ThreadMessageState::Held,
+                    held_reason: Some("permission".into()),
+                    created_at: chrono::Utc::now(),
+                    updated_at: chrono::Utc::now(),
+                },
+            },
+            EventPayload::ThreadMessageUpdated {
+                message: ThreadMessageRecord {
+                    id: MessageId::nil(),
+                    operation_id: uuid::Uuid::nil(),
+                    from_thread_id: Some(ThreadId::nil()),
+                    to_thread_id: ThreadId::nil(),
+                    purpose: ThreadMessagePurpose::Message,
+                    reply_to: None,
+                    body: "hi".into(),
+                    delivery: ThreadMessageDelivery::Queue,
+                    state: ThreadMessageState::Delivered,
+                    held_reason: None,
+                    created_at: chrono::Utc::now(),
+                    updated_at: chrono::Utc::now(),
+                },
+            },
+        ];
+        for event in examples {
+            let wire = serde_json::to_value(&event).unwrap();
+            let tag: &'static str = event.kind();
+            assert_eq!(wire["kind"].as_str(), Some(tag));
+            let restored: EventPayload = serde_json::from_value(wire).unwrap();
+            assert_eq!(restored.kind(), tag);
+        }
+    }
+
+    #[test]
+    fn legacy_tool_completion_defaults_to_full_output() {
+        let payload: EventPayload = serde_json::from_value(serde_json::json!({
+            "kind": "tool_call_completed",
+            "tool_call_id": "legacy",
+            "output": "ok",
+            "is_error": false,
+        }))
+        .unwrap();
+        assert!(matches!(payload, EventPayload::ToolCallCompleted { output_omitted: false, stream_recoverable: false, .. }));
+    }
+}

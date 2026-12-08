@@ -1,0 +1,538 @@
+import { splitFocusedPane, splitPane, closePane, maximizePane, canSplitPane, useSplitRoot, useGroup, collectThreadPanes } from '../split/store.ts'
+import { toastProblem } from '../problems/toast.ts'
+import { isLowerLeaf, usePaneNarrower, usePaneRects } from '../split/Workspace.tsx'
+import { GroupStrip, useThreadRecord } from '../tabs/Strip.tsx'
+import { useWindowWidth } from '../shell/layout.ts'
+import { TasksBar } from '../tasks/Header.tsx'
+import { SchedulesBar } from '../schedules/SchedulesPage.tsx'
+import { NoteEditorBar } from '../notes/EditorBar.tsx'
+import { NotesHeaderActions, NotesHeaderTitle } from '../notes/Header.tsx'
+import { useNotes } from '../notes/store.ts'
+import { showDialog } from '../dialogs/store.ts'
+import { forkTargetsOf } from '../fork/targets.ts'
+import type { StateThread } from '../machines/merged.ts'
+import { MachinePill } from '../machines/ThreadMachine.tsx'
+import { ThreadContextChips } from '../coordinator/Header.tsx'
+import { latestRotation, refreshContext } from '../coordinator/rotation.ts'
+import { formatTokens, ROTATION_COPY } from '../../../../packages/koko-client/src/rotation.ts'
+// The window title bar (`views/chrome.tsx` + the thread `Header` in
+// `views/Thread.tsx`): the sidebar toggle and back/forward (or New thread while
+// the panel is closed) after the traffic lights, then the route header over the
+// content column: provider mark, title (double-click renames), Hand off, the ⋯
+// thread menu, and the panel toggles. On Windows and Linux the window's own
+// buttons take the traffic lights' place (`WindowControls.tsx`): the leading
+// chrome starts and the trailing toggles end where they leave room.
+import { SettingsBreadcrumb } from '../settings/Breadcrumb.tsx'
+import { EnvironmentTrigger } from '../environment/Panel.tsx'
+import { ISLAND } from '../MatrixLoader.tsx'
+import { toggleDock, useDock } from '../dock/store.ts'
+import { motion } from '@gpuix/react'
+import { memo, useState, type ReactNode } from 'react'
+import { Swap, SwapOnChange } from '../motion/kit.tsx'
+import { isChildThread } from '../../../../packages/koko-client/src/subagents.ts'
+import { subagentPhase, subagentTypeLabel } from '../../../../packages/koko-client/src/subagents.ts'
+import type { Thread } from '../../../../packages/koko-client/src/types.ts'
+import { Icon } from '../icons.tsx'
+import { Button } from '../kit/Button.tsx'
+import { IconButton } from '../kit/IconButton.tsx'
+import { callThread, getState, set, useApp, usePaneAccess, focusPane, getFocusedPaneId } from '../state.ts'
+import { ink, Label, ProviderMark, REDUCED_MOTION, useTheme } from '../ui.tsx'
+import { archiveThread, updateThread } from './actions.ts'
+import { N } from './glyphs.ts'
+import { goBack, goForward, newThread, openThread, useNavigationAvailability } from './history.ts'
+import { Menu, MenuItem, MenuSeparator, muted, Tip } from './overlay.tsx'
+import { getNav, setNav, useNav } from './store.ts'
+import { parentMachineOf } from './remoteChildren.ts'
+import { providerLabel } from '../sidebar/model.ts'
+import { useSidebarDragging, useSidebarWidth } from '../shell/layout.ts'
+import { drawerSlide, fadeTo } from '../shell/motion.ts'
+import { SHORTCUT } from '../platform/keys.ts'
+import { useWindowControlsLayout, WindowControls } from './WindowControls.tsx'
+
+export const TITLEBAR = 46
+export const RAIL = 52
+export const SIDEBAR = 256
+
+
+/** Notes and Usage have no thread panel. Pull requests allow a temporary peek;
+ *  Tasks use their own sidebar. The saved Home preference is unchanged. */
+export function usePanelOpen(): boolean {
+  const sidebarOpen = useApp((s) => s.sidebarOpen)
+  const page = useNav((s) => s.page)
+  const peek = useNav((s) => s.pullsPeek)
+  if (page === 'notes' || page === 'usage') return false
+  if (page === 'pulls') return peek
+  return sidebarOpen
+}
+
+/** 28px square chrome control with a 16px glyph: the kit `IconButton`, with the tooltip and the dim that eases for a disabled one. */
+function ChromeIcon({
+  icon,
+  label,
+  tooltip,
+  onClick,
+  disabled,
+  glyph = 16,
+  pressed,
+  testId,
+  decorative = false,
+  size = 28,
+}: {
+  size?: number
+  decorative?: boolean
+  icon: string
+  label: string
+  tooltip?: string
+  onClick?: () => void
+  disabled?: boolean
+  glyph?: number
+  pressed?: boolean
+  testId?: string
+}) {
+  // Back and forward dim while there is nowhere to go; the opacity eases so a step does not flicker them (`transition-opacity duration-150`).
+  const dim = fadeTo(disabled ? 0.4 : 1)
+  const button = (
+    <div paintTransform={dim.paintTransform} style={{ display: 'flex', flexShrink: 0, ...dim.style }}>
+      <IconButton testId={testId} icon={icon} label={label} glyph={glyph} size={size === 28 ? 'md' : 'sm'} active={pressed} onClick={disabled ? undefined : onClick} style={{ pointerEvents: decorative || disabled ? 'none' : 'auto', cursor: disabled ? 'default' : 'pointer' }} />
+    </div>
+  )
+  // A disabled control shows no tooltip, as a disabled button gets no pointer events on the web.
+  return tooltip && !disabled ? (
+    <Tip label={tooltip} side="bottom">
+      {button}
+    </Tip>
+  ) : (
+    button
+  )
+}
+
+export function TitleBar({ panelOpen }: { panelOpen: boolean }) {
+  const splitRoot = useSplitRoot()
+  const t = useTheme()
+  const page = useNav((s) => s.page)
+  const settingsOpen = useNav((s) => s.settingsOpen)
+  const instant = useNav((s) => s.panelInstant)
+  const { canBack, canForward } = useNavigationAvailability()
+  const sidebarWidth = useSidebarWidth()
+  const resizing = useSidebarDragging()
+  const { leading, trailing } = useWindowControlsLayout()
+  const titleStart = panelOpen ? RAIL + sidebarWidth : leading + 84
+  const panelless = page === 'notes' || page === 'usage'
+  const toggle = () => {
+    setNav({ panelInstant: false })
+    if (getNav().page === 'pulls') setNav({ pullsPeek: !getNav().pullsPeek })
+    else set({ sidebarOpen: !getState().sidebarOpen })
+  }
+  return (
+    // A cached island (native/README.md): replays while the rest of the window animates.
+    <div {...ISLAND} windowDrag testId="titlebar-drag" style={{ display: 'flex', width: '100%', height: TITLEBAR, flexShrink: 0, position: 'relative' }}>
+      {!panelless && !settingsOpen && (
+        <div style={{ position: 'absolute', left: leading, top: 0, height: TITLEBAR, display: 'flex', alignItems: 'center' }}>
+          <ChromeIcon icon={N.layoutSidebar} label="Toggle thread sidebar" tooltip="Toggle sidebar (⌘B)" onClick={toggle} testId="sidebar-toggle" />
+          {/* `IconSwap`: back/forward give way to New thread while the panel is closed.
+              The incoming state fades up (kit `Swap`); ⌘B swaps at once. */}
+          <NavSwap panelOpen={panelOpen} instant={REDUCED_MOTION || instant}>
+            {panelOpen ? (
+              <>
+                <ChromeIcon icon={N.arrowLeft} label="Back" tooltip={`Back (${SHORTCUT.back})`} disabled={!canBack} onClick={() => goBack()} testId="nav-back" />
+                <ChromeIcon icon={N.arrowRight} label="Forward" tooltip={`Forward (${SHORTCUT.forward})`} disabled={!canForward} onClick={() => goForward()} testId="nav-forward" />
+              </>
+            ) : (
+              <ChromeIcon icon={N.newThread} label="New thread" tooltip="New thread" onClick={() => newThread()} testId="titlebar-new-thread" />
+            )}
+          </NavSwap>
+        </div>
+      )}
+      {panelOpen && !settingsOpen && (
+        // The 1×20 tick at the content column's leading edge.
+        <div style={{ position: 'absolute', left: RAIL + sidebarWidth, top: 13, width: 1, height: 20, backgroundColor: t.variant === 'dark' ? 'rgba(255, 255, 255, 0.09)' : 'rgba(0, 0, 0, 0.10)' }} />
+      )}
+      {settingsOpen && <SettingsBreadcrumb />}
+      {!settingsOpen && page === 'home' && splitRoot.kind === 'split' ? (
+        // Split (ADE-67): only the toggles, in the room `SplitStrips` leaves them. A drag region painted over the strips
+        // takes every press there first (bubble order is topmost first) and moves the window instead.
+        <>
+          <SplitStrips panelOpen={panelOpen} />
+          <div testId="split-toggles" style={{ position: 'absolute', top: 0, right: 8 + trailing, height: TITLEBAR, display: 'flex', alignItems: 'center', gap: 8, paddingRight: 12 }}>
+            <PanelToggles />
+          </div>
+        </>
+      ) : (
+        <motion.div
+          windowDrag
+          initial={false}
+          animate={{ left: panelless ? leading : titleStart }}
+          transition={REDUCED_MOTION || instant || resizing ? { duration: 0 } : drawerSlide(panelOpen)}
+          style={{ position: 'absolute', top: 0, right: 8 + trailing, height: TITLEBAR, display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 20, paddingRight: 12 }}
+        >
+          {!settingsOpen && page === 'home' && <ThreadHeader />}
+          {!settingsOpen && page === 'notes' && <NotesBar />}
+          {!settingsOpen && page === 'tasks' && <TasksBar />}
+          {!settingsOpen && page === 'schedules' && <SchedulesBar />}
+        </motion.div>
+      )}
+      <WindowControls side="left" />
+      <WindowControls side="right" />
+    </div>
+  )
+}
+
+/** The gallery's title-bar row; an open note draws its own header. */
+function NotesBar() {
+  const selected = useNotes((s) => s.selected)
+  const loaded = useNotes((s) => s.loaded)
+  const exists = useNotes((s) => !!s.selected && s.notes.some((n) => n.id === s.selected))
+  if (selected && (!loaded || exists)) return exists ? <NoteEditorBar id={selected} /> : null
+  return (
+    <div style={{ display: 'flex', flexGrow: 1, alignItems: 'center', gap: 8, paddingLeft: 12, paddingRight: 8 }}>
+      <NotesHeaderTitle />
+      <div style={{ flexGrow: 1 }} />
+      <NotesHeaderActions />
+    </div>
+  )
+}
+
+function NavSwap({ panelOpen, instant, children }: { panelOpen: boolean; instant: boolean; children: ReactNode }) {
+  const style = { width: 56, height: 28, justifyContent: panelOpen ? 'flex-start' : 'center' } as const
+  const active = panelOpen ? 'history' : 'new-thread'
+  // The first state shows without motion; each later swap plays unless it came from ⌘B.
+  const [shown, setShown] = useState({ active, play: false })
+  if (shown.active !== active) setShown({ active, play: !instant })
+  return (
+    <div style={{ display: 'flex', width: 56, height: 28 }}>
+      {!shown.play || shown.active !== active ? (
+        <div key={active} style={{ display: 'flex', alignItems: 'center', ...style }}>
+          {children}
+        </div>
+      ) : (
+        <Swap active={active} style={style}>
+          {children}
+        </Swap>
+      )}
+    </div>
+  )
+}
+
+/**
+ * `TextSwap` on the header title: a rename (or the agent's first title) rises in from 4px below with a 2px blur while the old title
+ * leaves up and out (250 / 150 ms). Opening another thread does not swap: the desktop remounts the header per thread, so a new
+ * `threadId` starts a fresh swap whose first title paints plainly (⌘[ / ⌘] included).
+ */
+function TitleSwap({ threadId, title, children }: { threadId: string; title: string; children: ReactNode }) {
+  return (
+    <SwapOnChange
+      key={threadId}
+      active={title}
+      style={{ minWidth: 0, flexShrink: 1, justifyContent: 'flex-start' }}
+      innerStyle={{ minWidth: 0, flexShrink: 1, justifyContent: 'flex-start' }}
+      leavingStyle={{ right: 0 }}
+    >
+      {children}
+    </SwapOnChange>
+  )
+}
+
+/** The thread on screen, from the lists, the child threads, or the open transcript. */
+function useSelectedThread(): Thread | null {
+  const selectedId = useApp((s) => s.selectedId)
+  const listed = useApp((s) => (s.selectedId ? s.threads.find((th) => th.id === s.selectedId) : undefined))
+  const child = useNav((s) => (selectedId ? s.children[selectedId] : undefined))
+  const open = useApp((s) => (s.open.thread?.id === selectedId ? s.open.thread : null))
+  return listed ?? child ?? open ?? null
+}
+
+/** The chain above a thread, topmost first (`subagentAncestors`). */
+function ancestorsOf(thread: Thread): Thread[] {
+  const chain: Thread[] = []
+  const seen = new Set([thread.id])
+  let parentId = thread.parent_thread_id
+  while (parentId && !seen.has(parentId)) {
+    seen.add(parentId)
+    const parent = getState().threads.find((t) => t.id === parentId) ?? getNav().children[parentId]
+    if (!parent) break
+    chain.unshift(parent)
+    parentId = parent.parent_thread_id
+  }
+  return chain
+}
+
+/** "Refresh context" for a project Coordinator, with the tokens in use on the right. Off while a turn or a refresh runs. No motion (menu item). */
+function RefreshContextItem({ thread }: { thread: Thread }) {
+  const used = useApp((s) => (s.open.thread?.id === thread.id ? s.open.providerUsage?.context?.used_tokens : undefined))
+  const rotating = useApp((s) => s.open.thread?.id === thread.id && (latestRotation(s.open.blocks, 64)?.pending ?? false))
+  return <MenuItem id="refresh-context" testId="header-refresh-context" icon={N.refresh} label={ROTATION_COPY.refreshMenu} detail={used ? formatTokens(used) : undefined} disabled={thread.status === 'running' || rotating} onSelect={() => void refreshContext(thread.id, (thread as StateThread).machineId)} />
+}
+
+/** The width under which "Hand off" shows its glyph only (spec §6). */
+const HANDOFF_COMPACT = 720
+
+/**
+ * A group's header (ADE-54): its tab strip (the chat tab is the title: provider mark + thread title, double click renames),
+ * then empty space that drags the window, Hand off and the ⋯ thread menu. Without `leafId` it is the single group's header
+ * in the title bar, followed by the panel toggles. `size="sm"`: the 32 px strip of a lower split group. A subagent's page
+ * keeps its breadcrumb instead of a strip.
+ */
+export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = 'md' }: { leafId?: string; size?: 'md' | 'sm' } = {}) {
+  const root = useSplitRoot()
+  const leafId = given ?? (root.kind === 'leaf' ? root.id : getFocusedPaneId())
+  const inSplit = !!given
+  const paneId = inSplit ? leafId : undefined
+  const split = (direction: 'horizontal' | 'vertical') => paneId ? splitPane(paneId, direction) : splitFocusedPane(direction)
+  const t = useTheme()
+  const group = useGroup(leafId)
+  const selected = useSelectedThread()
+  const groupThread = useThreadRecord(group.threadId)
+  const thread = inSplit ? groupThread : selected
+  const narrow = usePaneNarrower(leafId, HANDOFF_COMPACT)
+  const providers = useNav((s) => s.providers)
+  const [renaming, setRenaming] = useState(false)
+  const [title, setTitle] = useState('')
+  if (!thread) {
+    // Home: only the panel toggles (`SurfaceHeader minimal`).
+    return inSplit ? <div windowDrag style={{ flexGrow: 1, height: '100%' }} /> : (
+      <>
+        <div windowDrag style={{ flexGrow: 1, height: '100%' }} />
+        <PanelToggles />
+      </>
+    )
+  }
+  const ancestors = ancestorsOf(thread)
+  const mainThread = thread.subagent ? undefined : ancestors[0]
+  const others = providers.filter((p) => p.available && p.kind !== thread.provider.kind)
+  const compactHandoff = inSplit || narrow
+  const box = size === 'md' ? 28 : 24
+  const commitRename = () => {
+    setRenaming(false)
+    const next = title.trim()
+    if (next && next !== thread.title) void updateThread(thread.id, { title: next }).catch((e) => toastProblem(e, { action: 'rename the thread', projectId: thread.project_id }))
+  }
+  const strip = group.threadId === thread.id && !thread.subagent
+  return (
+    <>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 1, minWidth: 0, height: '100%' }}>
+        {thread.subagent ? (
+          <Breadcrumb thread={thread} ancestors={ancestors} />
+        ) : (
+          <>
+            {/* Where this child sits: its main thread (a ghost button that goes back), a chevron, then its own title. */}
+            {mainThread && size === 'md' && (
+              <>
+                <Tip label="Back to the main thread" side="bottom">
+                  <div style={{ display: 'flex', minWidth: 0, flexShrink: 1, pointerEvents: 'auto' }}>
+                    <HeaderChip testId="main-thread" onClick={() => openThread(mainThread.id)}>
+                      <ProviderMark kind={mainThread.provider.kind} size={12} />
+                      <Label color={t.textSecondary} truncate>
+                        {mainThread.title || 'Main thread'}
+                      </Label>
+                    </HeaderChip>
+                  </div>
+                </Tip>
+                <Icon source={N.chevronRight} size={12} color={ink(t, 0.32)} style={{ flexShrink: 0 }} />
+              </>
+            )}
+            {renaming ? (
+              <>
+                <ProviderMark kind={thread.provider.kind} size={14} tone="header" />
+                <input
+                  autoFocus
+                  value={title}
+                  onChange={(e) => setTitle(e.value ?? '')}
+                  onSubmit={commitRename}
+                  onBlur={commitRename}
+                  onKeyDown={(e) => {
+                    if (e.key === 'escape') setRenaming(false)
+                  }}
+                  testId="header-rename"
+                  style={{ width: 360, height: 22, paddingLeft: 4, paddingRight: 4, borderRadius: 6, borderWidth: 1, borderColor: t.v('--ring'), color: t.text, fontSize: 14 }}
+                />
+              </>
+            ) : strip ? (
+              <GroupStrip leafId={leafId} size={size} onRename={isChildThread(thread) ? undefined : () => { setTitle(thread.title); setRenaming(true) }} />
+            ) : (
+              <>
+                <ProviderMark kind={thread.provider.kind} size={14} tone="header" />
+                <div testId="header-title" style={{ display: 'flex', minWidth: 0, flexShrink: 1 }}>
+                  <TitleSwap threadId={thread.id} title={thread.title || 'Untitled'}>
+                    <Label color={t.text} truncate>{thread.title || 'Untitled'}</Label>
+                  </TitleSwap>
+                </div>
+              </>
+            )}
+            {!inSplit && !strip && <MachinePill machineId={(thread as StateThread).machineId} testId="header-machine" />}
+            {size === 'md' && !inSplit && <ThreadContextChips thread={thread} />}
+            {thread.coordinator_project_id && size === 'md' && !inSplit && (
+              <Label color={muted(t, 0.6)} size={10} weight={500} style={{ flexShrink: 0 }}>
+                Project coordinator
+              </Label>
+            )}
+          </>
+        )}
+      </div>
+      <div windowDrag style={{ flexGrow: 1, minWidth: 8, height: '100%' }} />
+      <div style={{ display: 'flex', alignItems: 'center', gap: size === 'md' ? 8 : 4, flexShrink: 0 }}>
+        {!thread.subagent && others.length > 0 && (
+          <Menu
+            align="end"
+            minWidth={192}
+            testId={paneId ? `handoff-menu-${paneId}` : 'handoff-menu'}
+            trigger={() => (
+              // No `pointerEvents: 'auto'`: it would occlude the menu's own trigger, so the press never opened it (ADE-67).
+              <Tip label="Hand off" side="bottom" disabled={!compactHandoff}>
+                <Button variant="ghost" icon="handoff" label="Hand off" size={size}>
+                  {compactHandoff ? undefined : 'Hand off'}
+                </Button>
+              </Tip>
+            )}
+          >
+            {others.map((p) => (
+              <MenuItem
+                key={p.kind}
+                id={p.kind}
+                iconNode={<ProviderMark kind={p.kind} size={14} />}
+                label={`Hand off to ${providerLabel(p.kind) ?? p.display_name}`}
+                onSelect={() => setNav({ handoff: { threadId: thread.id, target: p.kind } })}
+              />
+            ))}
+          </Menu>
+        )}
+        <Menu
+          align="end"
+          minWidth={208}
+          testId={paneId ? `pane-actions-${paneId}` : "thread-actions"}
+          trigger={(open) => <ChromeIcon decorative icon={N.ellipsis} label="Thread actions" pressed={open} size={box} />}
+        >
+
+          <MenuItem id="split-right" testId={paneId ? `pane-right-${paneId}` : "header-split-right"} disabled={paneId ? !canSplitPane(root, paneId, 'horizontal') : false} icon={N.splitRight} label="Split right" shortcut="⌘\" onSelect={() => split('horizontal')} />
+          <MenuItem id="split-down" testId={paneId ? `pane-down-${paneId}` : "header-split-down"} disabled={paneId ? !canSplitPane(root, paneId, 'vertical') : false} icon={N.splitDown} label="Split down" shortcut="⌘⇧\" onSelect={() => split('vertical')} />
+          {paneId && <><MenuItem id="expand-pane" label="Expand this pane" onSelect={() => maximizePane(paneId)} /><MenuItem id="close-pane" testId={`pane-close-${paneId}`} label="Close pane" icon={N.x} shortcut="⌘⇧W" onSelect={() => closePane(paneId)} /></>}
+          {thread.subagent && (
+            <>
+              <MenuSeparator />
+              <MenuItem id="parent" icon={N.backToParent} label="Open parent" shortcut={SHORTCUT.openParent} onSelect={() => thread.parent_thread_id && openThread(thread.parent_thread_id, parentMachineOf(thread))} />
+              {subagentPhase(thread.subagent.status) === 'working' && thread.subagent.capabilities?.stop !== false && (
+                <MenuItem id="stop" icon={N.stop} label="Stop" onSelect={() => void callThread(thread.id, 'tasks.stop', { thread_id: thread.id }).catch((e) => toastProblem(e, { action: 'stop the agent', projectId: thread.project_id }))} />
+              )}
+            </>
+          )}
+          {thread.worktree && !thread.subagent && <MenuItem id="cleanup" testId="header-worktree-cleanup" icon={N.worktree} label="Remove worktree…" onSelect={() => showDialog({ kind: 'worktree', threadId: thread.id, ...((thread as StateThread).machineId ? { machineId: (thread as StateThread).machineId! } : {}) })} />}
+          {thread.coordinator_project_id && !thread.subagent && <><MenuSeparator /><RefreshContextItem thread={thread} /></>}
+          {!thread.subagent && forkTargetsOf(thread as StateThread).length > 0 && <MenuItem id="fork-machine" testId="header-fork-machine" icon={N.laptop} label="Fork to another machine…" onSelect={() => showDialog({ kind: 'fork', threadId: thread.id, ...((thread as StateThread).machineId ? { machineId: (thread as StateThread).machineId! } : {}) })} />}
+          {!thread.subagent && !thread.moved && forkTargetsOf(thread as StateThread).length > 0 && <MenuItem id="move-machine" testId="header-move-machine" icon={N.laptop} label="Continue on another machine…" onSelect={() => showDialog({ kind: 'move', threadId: thread.id, ...((thread as StateThread).machineId ? { machineId: (thread as StateThread).machineId! } : {}) })} />}
+          {/* A subagent thread is read-only: it cannot be renamed, pinned or archived. */}
+          {!thread.subagent && (
+            <>
+              <MenuSeparator />
+              <MenuItem
+                id="rename"
+                icon={N.pencil}
+                label="Rename thread"
+                onSelect={() => {
+                  setTitle(thread.title)
+                  setRenaming(true)
+                }}
+              />
+              <MenuItem
+                id="pin"
+                icon={thread.pinned ? N.pinFilled : N.pin}
+                label={thread.pinned ? 'Unpin' : 'Pin'}
+                onSelect={() => void updateThread(thread.id, { pinned: !thread.pinned }).catch((e) => toastProblem(e, { action: thread.pinned ? 'unpin the thread' : 'pin the thread', projectId: thread.project_id }))}
+              />
+              <MenuSeparator />
+              <MenuItem
+                id="archive"
+                icon={N.archive}
+                label="Archive"
+                destructive
+                testId="header-archive"
+                onSelect={() => void archiveThread(thread.id).catch((e) => toastProblem(e, { action: 'archive the thread', projectId: thread.project_id }))}
+              />
+            </>
+          )}
+        </Menu>
+        {!inSplit && <PanelToggles />}
+      </div>
+    </>
+  )
+})
+
+/**
+ * Split: each top group's header sits in the title bar over its own column (its pane's measured window rect), with a 1 px
+ * tick between columns; lower groups draw a 32 px strip in their pane (`split/Workspace.tsx`). The panel toggles stay at the
+ * window's trailing edge.
+ */
+const TOGGLES_ROOM = 92
+function SplitStrips({ panelOpen }: { panelOpen: boolean }) {
+  const t = useTheme()
+  const root = useSplitRoot()
+  const rects = usePaneRects()
+  const windowWidth = useWindowWidth()
+  const leaves = collectThreadPanes(root).filter((leaf) => rects.has(leaf.id) && !isLowerLeaf(rects, leaf.id))
+  const { leading, trailing } = useWindowControlsLayout()
+  const minLeft = panelOpen ? 0 : leading + 84
+  const maxRight = windowWidth - 8 - trailing - TOGGLES_ROOM
+  return <>{leaves.map((leaf, index) => {
+    const r = rects.get(leaf.id)!
+    const left = Math.max(r.x, minLeft)
+    const right = Math.min(r.x + r.width, maxRight)
+    if (right - left < 60) return null
+    return <div key={leaf.id} windowDrag testId={`split-header-${leaf.id}`} onMouseDown={() => focusPane(leaf.id)}
+      style={{ position: 'absolute', left, top: 0, width: right - left, height: TITLEBAR, display: 'flex', alignItems: 'center', gap: 8, paddingLeft: index === 0 && !panelOpen ? 4 : 12, paddingRight: 8 }}>
+      {index > 0 && r.x >= minLeft && <div style={{ position: 'absolute', left: 0, top: 13, width: 1, height: 20, backgroundColor: t.variant === 'dark' ? 'rgba(255, 255, 255, 0.09)' : 'rgba(0, 0, 0, 0.10)' }} />}
+      <ThreadHeader leafId={leaf.id} />
+    </div>
+  })}</>
+}
+
+/** The Environment card and right dock toggles. */
+function PanelToggles() {
+  const pane = usePaneAccess()
+  const threadId = useApp((s) => s.selectedId)
+  const dock = useDock(threadId)
+  return (
+    <>
+      {threadId && <EnvironmentTrigger key={threadId} threadId={threadId} />}
+      <ChromeIcon icon={N.panelRight} label="Toggle right sidebar" tooltip={`${dock.open ? 'Close' : 'Open'} right sidebar (⌘J)`} pressed={dock.open} onClick={() => { focusPane(pane.id); toggleDock() }} testId="dock-toggle" />
+    </>
+  )
+}
+
+/** A plain header chip (`ChatHeaderButton tone="plain"`). Without `onClick` it is a menu trigger and leaves the press to the menu. */
+function HeaderChip({ children, onClick, testId }: { children: ReactNode; onClick?: () => void; testId?: string }) {
+  return (
+    <Button variant="ghost" testId={testId} onClick={onClick} style={{ gap: 6, maxWidth: 176, paddingLeft: 6, paddingRight: 6, ...(onClick ? { pointerEvents: 'auto' as const } : {}) }}>
+      {children}
+    </Button>
+  )
+}
+
+/** A subagent's location: its ancestors, then its title (`SubagentBreadcrumb`). */
+function Breadcrumb({ thread, ancestors }: { thread: Thread; ancestors: Thread[] }) {
+  const t = useTheme()
+  const visible = ancestors.length >= 3 ? [ancestors[0]!, ancestors.at(-1)!] : ancestors
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 2, minWidth: 0 }}>
+      {visible.map((ancestor, index) => (
+        <div key={ancestor.id} style={{ display: 'flex', alignItems: 'center', gap: 2, minWidth: 0 }}>
+          <HeaderChip onClick={() => openThread(ancestor.id)}>
+            {index === 0 && <ProviderMark kind={ancestor.provider.kind} size={12} />}
+            <Label color={t.textSecondary} truncate>
+              {ancestor.title || 'Untitled'}
+            </Label>
+          </HeaderChip>
+          {index === 0 && ancestors.length >= 3 && (
+            <Menu minWidth={200} trigger={() => <HeaderChip><Label color={t.textSecondary}>…</Label></HeaderChip>}>
+              {ancestors.slice(1, -1).map(parent => <MenuItem id={parent.id} key={parent.id} label={parent.title || 'Subagent'} onSelect={() => openThread(parent.id)} />)}
+            </Menu>
+          )}
+          <Icon source={N.chevronRight} size={12} color={ink(t, 0.32)} />
+        </div>
+      ))}
+      <div style={{ display: 'flex', paddingLeft: 4, paddingRight: 4, minWidth: 0 }}>
+        <Label color={t.text} truncate>
+          {thread.title || 'Subagent'}
+        </Label>
+        {subagentTypeLabel(thread.subagent?.agent_type) && <Label color={t.textSecondary} size={11} style={{ marginLeft: 8 }}>{subagentTypeLabel(thread.subagent?.agent_type)}</Label>}
+      </div>
+    </div>
+  )
+}

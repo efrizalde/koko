@@ -1,0 +1,508 @@
+//! Ordinary-thread cleanup, deliberately separate from delegation delivery.
+use super::*;
+use anyhow::ensure;
+use koko_protocol::methods::*;
+#[cfg(target_os = "macos")]
+use koko_protocol::process::NoWindow;
+use std::path::Path;
+
+pub(super) fn recovery_ref(id: ThreadId) -> String {
+    format!("refs/koko/worktree-recovery/{id}")
+}
+
+impl Orchestrator {
+    pub async fn worktree_inspect(&self, id: ThreadId) -> Result<WorktreeInspectResult> {
+        let thread = self.inner.store.thread_get(id)?.ok_or_else(|| anyhow!("thread not found"))?;
+        ensure!(thread.delegation.is_none() && thread.subagent.is_none(), "Use this agent’s worktree controls instead.");
+        let wt = thread.worktree.as_ref().ok_or_else(|| anyhow!("This thread uses the shared checkout. It has no worktree to remove."))?;
+        let project = self.inner.store.project_get(thread.project_id)?.ok_or_else(|| anyhow!("project not found"))?;
+        ensure!(
+            self.is_managed_worktree(Path::new(&wt.path), &thread.id.to_string()) && thread.cwd == wt.path,
+            "This folder is not a Koko-managed worktree. Remove it with Git after checking its owners."
+        );
+        let exists = Path::new(&wt.path).exists();
+        if exists {
+            let actual = std::fs::canonicalize(&wt.path)?;
+            let managed = std::fs::canonicalize(&self.inner.paths.worktrees)?;
+            ensure!(
+                actual.starts_with(managed) && !std::fs::symlink_metadata(&wt.path)?.file_type().is_symlink(),
+                "This worktree points outside the managed folders. Inspect it with Git before cleanup."
+            );
+            // A group container is checked member by member in `inspect_container`.
+            if !group_git::is_group(&thread) {
+                let source_common =
+                    crate::github::run(Path::new(&project.path), "git", &["rev-parse", "--path-format=absolute", "--git-common-dir"])
+                        .await?;
+                let tree_common =
+                    crate::github::run(Path::new(&wt.path), "git", &["rev-parse", "--path-format=absolute", "--git-common-dir"]).await?;
+                ensure!(
+                    std::fs::canonicalize(source_common)? == std::fs::canonicalize(tree_common)?,
+                    "This folder belongs to another repository. Inspect it with Git before cleanup."
+                );
+            }
+        }
+        let mut blockers = Vec::new();
+        if matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
+            blockers.push("Stop the running turn before removing its worktree.".into());
+        }
+        if !self.inner.store.queue_list(Some(id))?.is_empty() {
+            blockers.push("Remove queued messages before removing the worktree.".into());
+        }
+        let owners = self.inner.store.threads_list(Some(thread.project_id), true)?;
+        if owners.iter().any(|t| {
+            t.id != id
+                && t.subagent.is_none()
+                && (Path::new(&t.cwd).starts_with(&wt.path) || t.worktree.as_ref().is_some_and(|w| w.branch == wt.branch))
+        }) {
+            blockers.push("Another conversation owns this folder or branch. Keep the worktree while it is shared.".into());
+        }
+        for owner in &owners {
+            if Path::new(&owner.cwd).starts_with(&wt.path) && matches!(owner.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval)
+            {
+                blockers.push("Stop running sessions using this worktree first.".into());
+            }
+            if Path::new(&owner.cwd).starts_with(&wt.path)
+                && koko_store::project_runtime_tasks(&self.inner.store.events_for_thread(owner.id)?)
+                    .iter()
+                    .any(|task| task.status.is_active())
+            {
+                blockers.push("Stop agents and background processes using this worktree first.".into());
+                break;
+            }
+        }
+        let live = self.inner.sessions.lock().await.get(&id).cloned();
+        let idle_native_session = if let Some(live) = live {
+            let parked = self.session_parked(id, &live).await? && live.app_tool_requests.lock().await.is_empty() && !live.is_released();
+            if !parked {
+                blockers.push("Wait for the agent session and its tools to finish first.".into());
+            }
+            parked
+        } else {
+            false
+        };
+        if self.inner.app_tools.terminals().iter().any(|t| t.alive && Path::new(&t.cwd).starts_with(&wt.path)) {
+            blockers.push("Close terminals using this worktree first.".into());
+        }
+        let group = if group_git::is_group(&thread) { Some(self.inspect_container(&thread, &project).await?) } else { None };
+        let (clean, ignored_files) = if let Some(group) = group.as_ref() {
+            blockers.extend(group.blockers.iter().cloned());
+            if exists && processes_use_path(Path::new(&wt.path)).await? && !idle_native_session {
+                blockers.push("A process is using this worktree. Stop it or change its working directory first.".into());
+            }
+            (group.clean, group.ignored_files)
+        } else if exists {
+            if Repo::new(&wt.path).current_branch().await.as_deref() != Some(wt.branch.as_str()) {
+                blockers.push("The checked-out branch changed outside Koko. Restore the conversation’s branch before cleanup.".into());
+            }
+            let repo = Repo::new(&wt.path);
+            let clean = repo.is_clean().await?;
+            let ignored =
+                crate::github::run(Path::new(&wt.path), "git", &["ls-files", "--others", "--ignored", "--exclude-standard", "-z"]).await?;
+            let count = ignored.bytes().filter(|b| *b == 0).count() as u32;
+            if count > 0 {
+                blockers.push("Move or delete ignored files (including build output) before removing this worktree.".into());
+            }
+            // An owned idle process may hold this cwd. Removal/checkout closes it
+            // under admission, then performs an unconditional OS check before Git.
+            // An external process still prevents the final mutation.
+            if processes_use_path(Path::new(&wt.path)).await? && !idle_native_session {
+                blockers.push("A process is using this worktree. Stop it or change its working directory first.".into());
+            }
+            (clean, count)
+        } else {
+            (true, 0)
+        };
+        let merged = match group.as_ref() {
+            Some(group) => group.merged,
+            None => Repo::new(&project.path).is_ancestor(&wt.branch, "HEAD").await.unwrap_or(false),
+        };
+        let eligible = exists && clean && merged && ignored_files == 0 && blockers.is_empty();
+        Ok(WorktreeInspectResult {
+            path: wt.path.clone(),
+            branch: wt.branch.clone(),
+            exists,
+            clean,
+            merged,
+            ignored_files,
+            blockers,
+            eligible,
+        })
+    }
+
+    pub async fn worktree_remove(&self, p: WorktreeRemoveParams) -> Result<WorktreeInspectResult> {
+        let _workspace = self.inner.workspace_ops.lock().await;
+        let admission = self.session_admission(p.thread_id).await;
+        let _session = admission.lock().await;
+        // A finished turn's "after" snapshot may still be reading the worktree.
+        let _checkpoint = self.checkpoint_lock(p.thread_id).lock_owned().await;
+        self.worktree_remove_locked(p).await
+    }
+
+    async fn worktree_remove_locked(&self, p: WorktreeRemoveParams) -> Result<WorktreeInspectResult> {
+        let state = self.worktree_inspect(p.thread_id).await?;
+        ensure!(state.blockers.is_empty(), "{}", state.blockers.join(" "));
+        ensure!(!p.delete_branch || state.merged, "Only a merged branch can be deleted. Keep the branch or merge it first.");
+        if !state.exists {
+            return Ok(state);
+        }
+        ensure!(
+            p.force || (state.clean && state.merged),
+            "This worktree has source changes or unmerged commits. Confirm Remove worktree anyway to keep its source in a recovery ref and remove the folder."
+        );
+        let thread = self.inner.store.thread_get(p.thread_id)?.ok_or_else(|| anyhow!("thread not found"))?;
+        let project = self.inner.store.project_get(thread.project_id)?.ok_or_else(|| anyhow!("project not found"))?;
+        // An idle native process must relinquish its directory before Git removes it.
+        if let Some(live) = self.inner.sessions.lock().await.remove(&thread.id) {
+            live.mark_released();
+            self.revoke_native_session(&live);
+            live.session.close().await?;
+        }
+        if group_git::is_group(&thread) {
+            let mut thread = thread;
+            let saved = self.save_container_recovery(&thread, &project).await?;
+            let current = self.worktree_inspect(thread.id).await?;
+            ensure!(current.blockers.is_empty(), "{}", current.blockers.join(" "));
+            let commit = self.remove_container(&mut thread, &project, &saved, p.force).await?;
+            self.update_thread(thread.clone())?;
+            self.emit(thread.id, None, EventPayload::WorktreeCleaned { branch: state.branch.clone(), recovery_commit: commit })?;
+            if p.delete_branch {
+                for member in thread.members.iter().filter(|m| m.included && m.worktree.is_some()) {
+                    Repo::new(&member.source_path).delete_branch(&state.branch, false).await?;
+                }
+            }
+            return Ok(WorktreeInspectResult { exists: false, eligible: false, ..state });
+        }
+        let repo = Repo::new(&state.path);
+        let head = repo.rev_parse("HEAD").await?;
+        let commit = if state.clean { head.clone() } else { repo.snapshot("Koko worktree cleanup recovery").await? };
+        let source = Repo::new(&project.path);
+        source.update_ref(&format!("{}/head", recovery_ref(thread.id)), &head).await?;
+        source.update_ref(&format!("{}/source", recovery_ref(thread.id)), &commit).await?;
+        // Re-probe after session close/snapshot. Ignored files and active owners never
+        // become permission to discard content, even when force is explicitly set.
+        let current = self.worktree_inspect(thread.id).await?;
+        ensure!(current.blockers.is_empty(), "{}", current.blockers.join(" "));
+        source.worktree_remove(Path::new(&state.path), p.force).await?;
+        self.emit(thread.id, None, EventPayload::WorktreeCleaned { branch: state.branch.clone(), recovery_commit: commit })?;
+        if p.delete_branch {
+            source.delete_branch(&state.branch, false).await?;
+        }
+        Ok(WorktreeInspectResult { exists: false, eligible: false, ..state })
+    }
+
+    /// Called under workspace_ops before admitting a send. A missing directory
+    /// without our removal receipt is an error, never a switch to the main checkout.
+    pub(super) async fn restore_worktree_if_cleaned(&self, thread: &Thread) -> Result<()> {
+        if thread.delegation.is_some() || thread.subagent.is_some() {
+            return Ok(());
+        }
+        let Some(wt) = thread.worktree.as_ref() else {
+            return Ok(());
+        };
+        if Path::new(&wt.path).exists() {
+            return Ok(());
+        }
+        let events = self.inner.store.events_for_thread(thread.id)?;
+        let receipt = events
+            .iter()
+            .rev()
+            .find_map(|event| match &event.payload {
+                EventPayload::WorktreeCleaned { recovery_commit, .. } => Some(recovery_commit.clone()),
+                _ => None,
+            })
+            .ok_or_else(|| anyhow!("This worktree folder is missing. Restore it with Git before continuing this conversation."))?;
+        let project = self.inner.store.project_get(thread.project_id)?.ok_or_else(|| anyhow!("project not found"))?;
+        ensure!(
+            self.is_managed_worktree(Path::new(&wt.path), &thread.id.to_string()) && thread.cwd == wt.path,
+            "The saved worktree location changed. Restore its original folder before continuing."
+        );
+        if group_git::is_group(thread) {
+            let mut thread = thread.clone();
+            self.restore_container(&mut thread, &project, &receipt).await?;
+            let branch = wt.branch.clone();
+            self.update_thread(thread.clone())?;
+            self.emit(thread.id, None, EventPayload::WorktreeRestored { branch })?;
+            return Ok(());
+        }
+        let expected = Path::new(&wt.path).to_path_buf();
+        let source = Repo::new(&project.path);
+        // The ref prevents Git GC from discarding recovered uncommitted source.
+        let commit = source.rev_parse(&format!("{}/source", recovery_ref(thread.id))).await?;
+        let head = source.rev_parse(&format!("{}/head", recovery_ref(thread.id))).await?;
+        ensure!(commit == receipt, "The worktree recovery ref changed. Inspect it before continuing.");
+        source.worktree_prune().await?;
+        std::fs::create_dir_all(expected.parent().unwrap())?;
+        if source.rev_parse(&wt.branch).await.is_ok() {
+            source.worktree_add_existing(&expected, &wt.branch).await?;
+            if source.rev_parse(&wt.branch).await? != commit {
+                Repo::new(&wt.path).restore(&commit).await?;
+            }
+        } else {
+            source.worktree_add(&expected, &wt.branch, Some(&head)).await?;
+            if head != commit {
+                Repo::new(&wt.path).restore(&commit).await?;
+            }
+        }
+        self.emit(thread.id, None, EventPayload::WorktreeRestored { branch: wt.branch.clone() })?;
+        Ok(())
+    }
+
+    pub async fn cleanup_eligible_worktrees(&self) {
+        if !self.inner.settings.get().automatic_worktree_cleanup {
+            return;
+        }
+        let Ok(threads) = self.inner.store.threads_list(None, true) else { return };
+        // Archive is the inactivity boundary: an idle open conversation remains
+        // available for inspection/editing until its owner explicitly archives it.
+        for thread in threads.into_iter().filter(|t| {
+            t.status == ThreadStatus::Archived
+                && t.worktree.as_ref().is_some_and(|w| Path::new(&w.path).exists())
+                && t.delegation.is_none()
+                && t.subagent.is_none()
+        }) {
+            if self.worktree_inspect(thread.id).await.is_ok_and(|s| s.eligible)
+                && let Err(error) =
+                    self.worktree_remove(WorktreeRemoveParams { thread_id: thread.id, force: false, delete_branch: false }).await
+            {
+                tracing::debug!(thread_id = %thread.id, %error, "worktree cleanup skipped");
+            }
+        }
+    }
+
+    /// Provider-only context. Keep the human’s original message and the native
+    /// conversation identity; clear this durable marker only after delivery.
+    pub(super) fn workspace_transition_message(&self, thread: &Thread, message: &UserMessage) -> Result<(UserMessage, Option<EventSeq>)> {
+        let events = self.inner.store.events_for_thread(thread.id)?;
+        let mut delivered = None;
+        for event in events.iter().rev() {
+            if let EventPayload::ProviderNotice { data: Some(data), .. } = &event.payload {
+                if let Some(sequence) = data.get("workspace_transition_delivered").and_then(serde_json::Value::as_i64) {
+                    delivered = Some(sequence);
+                }
+                if let Some(change) = data.get("workspace_transition") {
+                    if delivered.is_some_and(|sequence| sequence >= event.seq) {
+                        break;
+                    }
+                    let checkout = if change["verified"].as_bool() == Some(false) {
+                        "attempted checkout (PR identity was not verified) for"
+                    } else {
+                        "checked out"
+                    };
+                    let mut text = format!(
+                        "Koko workspace update requested by the human: {checkout} pull request #{} on branch {} at {}. This is the same conversation and working directory. Earlier discussion may describe the previous checkout; inspect the current branch and files before editing.\n\n",
+                        change["number"],
+                        change["branch"].as_str().unwrap_or("unknown"),
+                        change["head"].as_str().unwrap_or("unknown")
+                    );
+                    truncate_utf8(&mut text, 4096);
+                    let mut message = message.clone();
+                    message.parts.insert(0, ContentPart::Text { text });
+                    return Ok((message, Some(event.seq)));
+                }
+            }
+        }
+        Ok((message.clone(), None))
+    }
+
+    pub(super) fn workspace_transition_delivered(&self, id: ThreadId, sequence: EventSeq) -> Result<()> {
+        self.emit(
+            id,
+            None,
+            EventPayload::ProviderNotice {
+                level: NoticeLevel::Info,
+                text: "Checkout context delivered to the agent.".into(),
+                data: Some(serde_json::json!({"workspace_transition_delivered":sequence})),
+                problem: None,
+            },
+        )?;
+        Ok(())
+    }
+
+    pub async fn pr_checkout(&self, p: &PrActionParams) -> Result<()> {
+        let _workspace = self.inner.workspace_ops.lock().await;
+        let id = p
+            .thread_id
+            .ok_or_else(|| anyhow!("Choose a linked conversation with its own worktree before checking out this pull request."))?;
+        let admission = self.session_admission(id).await;
+        let _session = admission.lock().await;
+        let _checkpoint = self.checkpoint_lock(id).lock_owned().await;
+        let thread = self.inner.store.thread_get(id)?.ok_or_else(|| anyhow!("thread not found"))?;
+        ensure!(
+            thread.project_id == p.project_id && thread.status != ThreadStatus::Archived,
+            "Choose an open conversation in this project."
+        );
+        ensure!(
+            !group_git::is_group(&thread),
+            "This chat spans several repositories, so a pull request can't be checked out into it. Use a chat in that repository's own project."
+        );
+        let project = self.inner.store.project_get(p.project_id)?.ok_or_else(|| anyhow!("project not found"))?;
+        // Check the remote identity before even recreating a cleaned directory.
+        let current = crate::github_review::head_sha(Path::new(&project.path), p.number).await?;
+        self.pr_checkout_at_head(p, &current, thread).await
+    }
+
+    /// The remote head is read by the admitted RPC immediately before this step.
+    /// Split out so scratch Git fixtures can verify identity without live GitHub.
+    pub(super) async fn pr_checkout_at_head(&self, p: &PrActionParams, remote_head: &str, mut thread: Thread) -> Result<()> {
+        crate::github_review::validate_checkout_head(&p.head_sha, remote_head)?;
+        ensure!(
+            thread.project_id == p.project_id && thread.status != ThreadStatus::Archived,
+            "Choose an open conversation in this project."
+        );
+        ensure!(
+            !matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval),
+            "Finish the running conversation before preparing checkout or repair."
+        );
+        ensure!(self.inner.store.queue_list(Some(thread.id))?.is_empty(), "Remove queued messages before preparing checkout or repair.");
+        self.restore_worktree_if_cleaned(&thread).await?;
+        let state = self.worktree_inspect(thread.id).await?;
+        if p.for_repair && self.pr_repair_receipt_matches(&thread, p).await? {
+            self.ensure_pr_repair_inactive(&thread).await?;
+            // No native restart or Git mutation: retain this PR's staged source,
+            // untracked source and local repair commits exactly as they are.
+            return Ok(());
+        }
+        ensure!(
+            state.clean && state.blockers.is_empty(),
+            "Finish running work, close terminals and keep the worktree clean before checkout. {}",
+            state.blockers.join(" ")
+        );
+        if let Some(live) = self.inner.sessions.lock().await.remove(&thread.id) {
+            live.mark_released();
+            self.revoke_native_session(&live);
+            live.session.close().await?;
+        }
+        let final_state = self.worktree_inspect(thread.id).await?;
+        ensure!(final_state.clean && final_state.blockers.is_empty(), "{}", final_state.blockers.join(" "));
+        let repo = Repo::new(&thread.cwd);
+        let previous_branch = repo.current_branch().await;
+        let previous_head = repo.rev_parse("HEAD").await?;
+        let result = crate::github_review::action(Path::new(&thread.cwd), p).await;
+        // gh can change the worktree before returning an error, or a PR can move
+        // between its preflight and fetch. Always record the actual changed state.
+        let branch = repo.current_branch().await;
+        let head = repo.rev_parse("HEAD").await?;
+        if result.is_ok() || branch != previous_branch || head != previous_head {
+            let verified = result.is_ok() && head == p.head_sha && branch.is_some();
+            self.record_pr_checkout_state(&mut thread, p, branch.as_deref(), &head, verified)?;
+        }
+        result?;
+        ensure!(
+            branch.is_some() && head == p.head_sha,
+            "The pull request changed during checkout. The actual checkout is saved; refresh and inspect it before sending repair findings."
+        );
+        Ok(())
+    }
+
+    pub(super) fn record_pr_checkout_state(
+        &self,
+        thread: &mut Thread,
+        p: &PrActionParams,
+        branch: Option<&str>,
+        head: &str,
+        verified: bool,
+    ) -> Result<()> {
+        thread.worktree.as_mut().ok_or_else(|| anyhow!("This conversation has no managed worktree."))?.branch =
+            branch.unwrap_or("HEAD").to_owned();
+        self.update_thread(thread.clone())?;
+        self.emit(thread.id, None, EventPayload::ProviderNotice {
+            level: if verified { NoticeLevel::Info } else { NoticeLevel::Warning },
+            text: if verified {
+                format!("Checked out pull request #{} on {}. The next message continues this conversation with the new checkout.", p.number, thread.worktree.as_ref().unwrap().branch)
+            } else {
+                format!("Pull request #{} checkout changed the workspace but did not verify the reviewed commit. Refresh and inspect it before sending repair findings.", p.number)
+            },
+            data: Some(serde_json::json!({"workspace_transition":{"number":p.number,"branch":thread.worktree.as_ref().unwrap().branch,"head":head,"verified":verified}})),
+            problem: None,
+        })?;
+        Ok(())
+    }
+
+    pub(super) async fn pr_repair_receipt_matches(&self, thread: &Thread, p: &PrActionParams) -> Result<bool> {
+        let events = self.inner.store.events_for_thread(thread.id)?;
+        let receipt = events.iter().rev().find_map(|event| match &event.payload {
+            EventPayload::ProviderNotice { data: Some(data), .. } => data.get("workspace_transition"),
+            _ => None,
+        });
+        let Some(receipt) = receipt else { return Ok(false) };
+        let repo = Repo::new(&thread.cwd);
+        let branch = repo.current_branch().await;
+        Ok(receipt["number"].as_u64() == Some(p.number)
+            && receipt["head"].as_str() == Some(p.head_sha.as_str())
+            && receipt["verified"].as_bool() != Some(false)
+            && branch.as_deref() == receipt["branch"].as_str()
+            && branch.as_deref() == thread.worktree.as_ref().map(|tree| tree.branch.as_str())
+            && repo.is_ancestor(&p.head_sha, "HEAD").await.unwrap_or(false))
+    }
+
+    async fn ensure_pr_repair_inactive(&self, thread: &Thread) -> Result<()> {
+        ensure!(
+            !matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval | ThreadStatus::Archived),
+            "Finish the running conversation before sending repair findings."
+        );
+        ensure!(self.inner.store.queue_list(Some(thread.id))?.is_empty(), "Remove queued messages before preparing this repair.");
+        let owners = self.inner.store.threads_list(Some(thread.project_id), true)?;
+        ensure!(
+            !owners.iter().any(|owner| owner.id != thread.id
+                && owner.subagent.is_none()
+                && (Path::new(&owner.cwd).starts_with(&thread.cwd)
+                    || owner.worktree.as_ref().is_some_and(|tree| tree.branch == thread.worktree.as_ref().unwrap().branch))),
+            "Another conversation owns this folder or branch. Choose its own repair worktree."
+        );
+        for owner in owners.iter().filter(|owner| Path::new(&owner.cwd).starts_with(&thread.cwd)) {
+            ensure!(
+                !matches!(owner.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval),
+                "Finish foreground agents using this worktree before preparing repair."
+            );
+            let active_foreground = koko_store::project_runtime_tasks(&self.inner.store.events_for_thread(owner.id)?).iter().any(|task| {
+                task.status.is_active() && !(task.backgrounded && matches!(task.kind, RuntimeTaskKind::Process | RuntimeTaskKind::Monitor))
+            });
+            ensure!(!active_foreground, "Finish foreground tasks using this worktree before preparing repair.");
+        }
+        if let Some(live) = self.inner.sessions.lock().await.get(&thread.id).cloned() {
+            ensure!(
+                live.turn.lock().await.is_none() && live.app_tool_requests.lock().await.is_empty(),
+                "Wait for the foreground session and tools to finish before preparing repair."
+            );
+            ensure!(
+                !live.tasks.lock().await.values().any(|task| task.status.is_active()
+                    && !(task.backgrounded && matches!(task.kind, RuntimeTaskKind::Process | RuntimeTaskKind::Monitor))),
+                "Finish foreground tasks before preparing repair."
+            );
+        }
+        Ok(())
+    }
+}
+
+/// Detect processes beyond Koko’s own terminals/tasks as well. Failure to
+/// inspect the OS is an error; it must not imply a worktree is unused.
+async fn processes_use_path(path: &Path) -> Result<bool> {
+    let path = std::fs::canonicalize(path)?;
+    #[cfg(target_os = "macos")]
+    {
+        let output = tokio::process::Command::new("/usr/sbin/lsof").no_window().args(["-d", "cwd", "-Fn"]).output().await?;
+        ensure!(output.status.success(), "Unable to check processes using this worktree. Try again after closing its terminals.");
+        Ok(String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .filter_map(|line| line.strip_prefix("n"))
+            .any(|cwd| std::fs::canonicalize(cwd).is_ok_and(|cwd| cwd.starts_with(&path))))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        for entry in std::fs::read_dir("/proc")? {
+            let entry = entry?;
+            if entry.file_name().to_string_lossy().parse::<u32>().is_ok()
+                && let Ok(cwd) = std::fs::read_link(entry.path().join("cwd"))
+                && cwd.starts_with(&path)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+    {
+        let _ = path;
+        Err(anyhow!("Worktree cleanup is unavailable until this platform supports process ownership checks."))
+    }
+}

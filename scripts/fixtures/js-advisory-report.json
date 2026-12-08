@@ -1,0 +1,17 @@
+{
+  "auditReportVersion": 2,
+  "vulnerabilities": {
+    "fixture-package": {
+      "name": "fixture-package",
+      "severity": "high",
+      "isDirect": true,
+      "via": [
+        {
+          "source": "GHSA-fixture-high",
+          "severity": "high",
+          "range": "<2.0.0"
+        }
+      ]
+    }
+  }
+}

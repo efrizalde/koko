@@ -1,0 +1,16 @@
+# Intentional synthetic credentials in redaction and secret-handling tests; keep them non-functional.
+b6d3f69d3e565e31e2f86421e7a16e70bd60cc01:apps/gpuix/src/composer/secretCatcher.test.ts:private-key:39
+b6d3f69d3e565e31e2f86421e7a16e70bd60cc01:apps/gpuix/src/problems/report.test.ts:github-pat:16
+b6d3f69d3e565e31e2f86421e7a16e70bd60cc01:apps/mobile/src/generated/terminal.json:generic-api-key:1
+b6d3f69d3e565e31e2f86421e7a16e70bd60cc01:crates/koko-daemon/src/network/broker_tests.rs:generic-api-key:913
+b6d3f69d3e565e31e2f86421e7a16e70bd60cc01:crates/koko-daemon/src/network/clipboard_filter.rs:generic-api-key:618
+b6d3f69d3e565e31e2f86421e7a16e70bd60cc01:crates/koko-daemon/src/network/clipboard_filter.rs:generic-api-key:622
+b6d3f69d3e565e31e2f86421e7a16e70bd60cc01:crates/koko-daemon/src/network/clipboard_filter.rs:generic-api-key:629
+b6d3f69d3e565e31e2f86421e7a16e70bd60cc01:crates/koko-daemon/src/network/clipboard_filter.rs:generic-api-key:767
+b6d3f69d3e565e31e2f86421e7a16e70bd60cc01:crates/koko-daemon/src/remote_tests.rs:generic-api-key:3814
+b6d3f69d3e565e31e2f86421e7a16e70bd60cc01:crates/koko-daemon/src/visuals.rs:generic-api-key:693
+b6d3f69d3e565e31e2f86421e7a16e70bd60cc01:packages/koko-client/tests/report.test.mjs:generic-api-key:62
+b6d3f69d3e565e31e2f86421e7a16e70bd60cc01:packages/koko-client/tests/report.test.mjs:generic-api-key:85
+b6d3f69d3e565e31e2f86421e7a16e70bd60cc01:packages/koko-client/tests/report.test.mjs:jwt:55
+# Synthetic bearer token and RFC 6455 sample WebSocket key in the permessage-deflate handshake test.
+0d4846c7c3f8677a21b7712cfbef3029eb5bda26:crates/koko-daemon/src/ws_deflate_tests.rs:generic-api-key:206

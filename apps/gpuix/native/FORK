@@ -1,0 +1,79 @@
+# The GPUIX source update.sh builds: Koko's fork of remorses/gpuix, whose
+# `koko` branch is the upstream release in `upstream` plus our commits. Its
+# zed submodule points at efrizalde/zed's `koko` branch (the GPUI commits).
+# A native change is a commit on those branches and a new pin here; see
+# README.md, "Changing the native module".
+repo=https://github.com/efrizalde/gpuix.git
+# CI triage: the heads of the forks' `ci-fix` branches: `next` (WP1 + WP10 Windows)
+# plus the Linux screenshot through a wgpu readback and KOKO_ROUNDED_CLIP=0 keeping
+# edge fades, until they are merged into `koko`; then pin the merged koko heads.
+# WP5 (notifications): the forks' `wp5` branches, one commit each on top of that.
+# Second real-Windows pass: the forks' `winhw2` branches on `next` (window-state events off macOS, the window
+# menu on a right click on the caption, autoFocus inside an autoFocus parent), until merged into `koko`.
+# gpuix `regressfix2`: that plus addLayoutObserver queued off macOS (no waited call per mounted row).
+# `onboarding-retained`: that plus nested paintTransform scopes kept when a cached island replays inside a scope,
+# and the KOKO_PRESENT_DUMP presented-frame dump (macOS), until merged into `koko`.
+# `frame-stall`: that plus the macOS frame watchdog (a visible window without display-link frames is
+# re-subscribed, its link restarted or replaced; a draw without a drawable is presented again) and
+# getFrameWatchdog, until merged into `koko`.
+# `drawable-starvation`: that plus the macOS drawable gate (a draw is skipped instead of blocking in nextDrawable
+# while the compositor holds every drawable; the layer is kicked) and its getFrameWatchdog fields.
+# `frame-clock`: lost deliveries, acknowledgements and callback chains recover; GPUI preserves
+# callbacks across failed window updates. Both forks are integrated into `next` and `koko`.
+# Background Metal drawable acquisition keeps AppKit/JS responsive even when
+# nextDrawable waits below the gate's tracked queue limit. Integrated into both
+# forks' `next` and `koko` branches.
+# ade96-diff-scroll: exact native diff anchors through the existing list APIs,
+# including cached restores and lifecycle cleanup; no zed change.
+# `kick-deadlock` (ADE-110): that plus the drawable gate's kick flushing CA transactions on a later
+# main-queue turn instead of inside a draw that holds the window lock (0.20.4 deadlocked in
+# resetCursorRects), AppKit display-cycle callbacks that defer instead of waiting on that lock, and
+# the kick-reentry/flush-in-draw faults.
+# `key-detach`: that plus no UI-thread waits per keystroke off macOS (resolveKeyEvent, subscribeAnimationFrames and
+# setInputDecorations queued, the latter still validated at the call; getElementBounds answers with the last painted
+# bounds without window.refresh(); Markdown and syntax documents used through a registry handle kept on the renderer)
+# and stallUiThread for the checks; no zed change.
+# Both are fast-forwarded into the forks' `next` and `koko` (gpuix c9647c3, zed a2275d8, 2026-11-04).
+# gpuix `issue-215` (#215): that plus input events carrying the input's selection and getInputSelection answered from
+# a UI-thread mirror off macOS (no waited call per keystroke; waited while intercepted keys wait for JS or replay); no zed change.
+# gpuix `issue-218` (#218): focus handles are synced before a cached island or a virtual-list row builds, so an input
+# first built there (the model picker's search, reopened) shares the renderer's handle and receives keys; no zed change.
+# Both merged on c9647c3 and fast-forwarded into the forks' `next` and `koko` (gpuix 80be4fa, zed a2275d8, 2026-11-04).
+# gpuix `diff-wrap`: that plus `<diff softWrap>` (wrapped line rows grow, numbers on the first visual line, no
+# horizontal scroller, measured rows with per-row hints; code_wrap shared with `<code softWrap>`); no zed change.
+# Built and checked on macOS, then fast-forwarded into the forks' `next` and `koko` (gpuix ce3961a, zed a2275d8, 2026-11-06).
+# `ui-zoom` (#292): both forks' `ui-zoom` branches on 8b5e5cb / 2b32e43: a per-window interface zoom in GPUI
+# (Window::set_ui_zoom, input and OS-facing geometry converted, PlatformWindow::set_min_size on every platform) and
+# setUiZoom/getUiZoom, the uiZoom window option, setTrafficLightPosition and the macOS View menu in gpuix. No shader
+# change. Built and checked on macOS (README.md, "Interface zoom"), then fast-forwarded into the forks' `next` and
+# `koko` (gpuix 4c7d369, zed e568d32, 2026-11-08).
+# gpuix `inline-wheel` (#324): that plus `<websurface>` asking the companion whether a page takes a wheel event
+# (`koko_web_surface_wheel`, optional: older companions take every one) and letting it bubble to the chat otherwise,
+# and Ctrl+W, Ctrl+1–9 and the zoom keys forwarded from a focused page. Linux-only code; no zed change.
+# `scroll-latch` (#325): both forks' `scroll-latch` branches, one commit each on 4c7d369 / e568d32: GPUI latches each
+# wheel gesture to one scroller as browsers do (`scroll_latch.rs`; div, List and gpuix's input element take part), so
+# a list over the transcript (the composer tray) no longer scrolls it too. No shader change.
+# gpuix `link-underline` (#330): one straight underline per link line (no GPUI run underline: the text draws it at the
+# prose position for every piece of an inline flow, never under a leading icon, stopping before the space a line
+# wraps at). No zed or shader change.
+# zed `scroll-latch` fast-forwarded into zed `next` and `koko` (8eb92af); the three gpuix branches merged into gpuix
+# `next` with the zed gitlink at 8eb92af, built for macOS, Windows and Linux by the GPUIX addon workflow, then
+# fast-forwarded into `koko` (gpuix ffed45d, zed 8eb92af, 2026-11-19).
+# gpuix `link-icon-code`: in inline flow a link icon's slot is a piece of its own (a word right before it, such as "(",
+# took the slot's first space and the icon was never painted) and wraps with the link's first piece. No zed or shader
+# change. Merged into gpuix `next`, built by the GPUIX addon workflow, then fast-forwarded into `koko` (gpuix 5d7f0df).
+# `dec-fixes`: one commit on each fork (on 5d7f0df / 8eb92af): focus reveals a virtual-list row
+# at the nearest edge and leaves a fully visible row in place (`focus_reveal.rs`); Markdown links take clicks, context
+# menus and the hover underline only while their hitbox is under the pointer (zed `Hitbox::is_under_pointer`), so a card
+# painted over them keeps its clicks; GPUI's PinchEvent reaches JS as `pinch` (`scale`, `x`, `y`, `touchPhase`) with
+# `simulatePinch` for the checks. No shader change. Fast-forwarded into both forks' `next` and `koko`.
+commit=20968877400047cf9d9bcef7efadc9a17421cb54
+# The zed submodule commit `commit` records; update.sh refuses a checkout that differs.
+zed=7fbbe8a27c24cf960483ce66a6f21b2dc461440a
+# The upstream tag `commit` is based on. It must be `@gpuix/native@<VERSION>`.
+upstream=@gpuix/native@0.11.0
+
+# linux-glass: compositor capabilities, standard/KWin blur regions and Linux CSD alpha/clip.
+# gpuix generated-files: Markdown linkContextMenu events carry the hit-tested URL and pointer position.
+# No zed or shader change. Built on Windows and macOS; fast-forwarded into
+# gpuix next and koko at efb24b4 (2026-11-07).

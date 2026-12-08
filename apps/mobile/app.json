@@ -1,0 +1,100 @@
+{
+  "expo": {
+    "name": "Koko",
+    "slug": "koko-mobile",
+    "version": "0.1.5",
+    "runtimeVersion": {
+      "policy": "fingerprint"
+    },
+    "updates": {
+      "enabled": false
+    },
+    "scheme": "koko",
+    "orientation": "default",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "bundleIdentifier": "dev.koko.mobile",
+      "supportsTablet": true,
+      "infoPlist": {
+        "CADisableMinimumFrameDurationOnPhone": true,
+        "NSLocalNetworkUsageDescription": "Connect to Koko on your computer.",
+        "NSAppTransportSecurity": {
+          "NSAllowsLocalNetworking": true
+        }
+      },
+      "icon": "./assets/icon.png"
+    },
+    "android": {
+      "package": "dev.koko.mobile",
+      "permissions": [
+        "android.permission.CAMERA"
+      ],
+      "adaptiveIcon": {
+        "foregroundImage": "./assets/android-icon/icon-foreground.png",
+        "monochromeImage": "./assets/android-icon/icon-monochrome.png",
+        "backgroundColor": "#F1F0EA"
+      }
+    },
+    "plugins": [
+      "expo-router",
+      "expo-secure-store",
+      "./plugins/withAndroidLocalNetworking",
+      "./plugins/withAndroidNightIcon",
+      "./plugins/withAndroidReleaseSigning",
+      "./plugins/withPrivacyBackupExclusion",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#151515",
+          "image": "./assets/splash.png",
+          "imageWidth": 160
+        }
+      ],
+      [
+        "expo-font",
+        {
+          "fonts": [
+            "./assets/fonts/Geist-Regular.ttf",
+            "./assets/fonts/Geist-Medium.ttf",
+            "./assets/fonts/Geist-SemiBold.ttf",
+            "./assets/fonts/Geist-Bold.ttf",
+            "./assets/fonts/GeistMono-Regular.ttf"
+          ]
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Take photos to attach to messages and scan Koko pairing codes.",
+          "recordAudioAndroid": false,
+          "microphonePermission": false
+        }
+      ],
+      [
+        "expo-navigation-bar",
+        {
+          "enforceContrast": false
+        }
+      ],
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Choose photos to attach to your messages.",
+          "cameraPermission": "Take photos to attach to messages and scan Koko pairing codes.",
+          "microphonePermission": false
+        }
+      ],
+      "expo-sqlite"
+    ],
+    "experiments": {
+      "typedRoutes": true
+    },
+    "icon": "./assets/icon.png",
+    "extra": {
+      "router": {},
+      "expo-navigation-bar": {
+        "enforceContrast": false
+      }
+    }
+  }
+}

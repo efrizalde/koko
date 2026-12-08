@@ -1,0 +1,695 @@
+---
+source: crates/koko-protocol/tests/schema_snapshot.rs
+expression: schema_for!(NetworkStatus)
+---
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "NetworkStatus",
+  "description": "Everything Settings → Machines needs, in one call.",
+  "type": "object",
+  "properties": {
+    "configured": {
+      "description": "Present on daemons that support guarded setup. Missing means the client must not auto-enable.",
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "setup_candidates": {
+      "description": "Tailnet devices that have not advertised Koko. Discovery does not grant shell access.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/NetworkSetupCandidate"
+      }
+    },
+    "enabled": {
+      "description": "The master toggle (\"Connect to your other machines\").",
+      "type": "boolean"
+    },
+    "network_id": {
+      "description": "Absent on a lone machine: the first membership operation sets it.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "self_machine": {
+      "$ref": "#/$defs/MachineCard"
+    },
+    "members": {
+      "description": "Every member, this machine included.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/MachineCard"
+      }
+    },
+    "found": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/FoundMachine"
+      }
+    },
+    "outbox": {
+      "$ref": "#/$defs/OutboxSummary"
+    },
+    "broker": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/BrokerInfo"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "tailscale": {
+      "$ref": "#/$defs/TailscaleState"
+    },
+    "digest": {
+      "description": "The membership set's digest: the SHA-256 of the sorted operation ids.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "removed": {
+      "description": "This machine was removed from its network and can rejoin.",
+      "type": "boolean"
+    },
+    "follow_updates": {
+      "description": "\"Keep all machines on the same version\": the `follow_updates` register. A member that sees a\nnewer version on another member updates itself when it is idle.",
+      "type": "boolean"
+    },
+    "keep_reachable": {
+      "description": "\"Keep this machine reachable when Koko is closed\" and the login item behind it. Absent on\ndaemons that cannot keep themselves running at login.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/KeepReachableStatus"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "enabled",
+    "self_machine",
+    "members",
+    "found",
+    "outbox",
+    "tailscale"
+  ],
+  "$defs": {
+    "NetworkSetupCandidate": {
+      "description": "A discovery hint only. A saved pairing or separately trusted SSH connection is needed for setup.",
+      "type": "object",
+      "properties": {
+        "node_id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "address": {
+          "type": "string"
+        },
+        "online": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "node_id",
+        "name",
+        "address",
+        "online"
+      ]
+    },
+    "MachineCard": {
+      "description": "One member as Settings → Machines shows it.",
+      "type": "object",
+      "properties": {
+        "update": {
+          "description": "Live progress, supported by update.progress.v1.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DaemonUpdate"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "machine_id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "os": {
+          "type": "string"
+        },
+        "arch": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ts_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "signing_key": {
+          "description": "The machine's Ed25519 signing key, standard base64. A client pins it, so a route can only\nattach to this machine by proving that key (§3.2).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/MachineStatus"
+        },
+        "is_self": {
+          "description": "This daemon.",
+          "type": "boolean",
+          "default": false
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "network_protocol": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0,
+          "default": 0
+        },
+        "features": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "last_seen_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "relay_via": {
+          "description": "The member relaying to this machine when `status` is `relaying`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "harnesses": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/HarnessSummary"
+          }
+        },
+        "allow": {
+          "description": "Capabilities this machine lets the machine this card is served from use (`allow.*` registers).",
+          "type": "object",
+          "additionalProperties": {
+            "type": "boolean"
+          }
+        },
+        "added_by": {
+          "description": "\"Added by <machine>\": the signer of the machine's `add` operation.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "added_via": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/JoinVia"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "added_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "online_ratio_7d": {
+          "description": "How much of the last 7 days this machine was online, 0–1, as this daemon sampled it from\nheartbeats. `None` until a day has been sampled.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "float"
+        }
+      },
+      "required": [
+        "machine_id",
+        "name",
+        "os",
+        "status"
+      ]
+    },
+    "DaemonUpdate": {
+      "description": "The daemon's own update state. The daemon replaces its binary from the\nGitHub release feed and restarts under its service manager; persisted so\nclients see the same record after a reconnect or the restart itself.",
+      "type": "object",
+      "properties": {
+        "update_id": {
+          "description": "Identity retained across the replacement process and its reconnect.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "target_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "download_percent": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "minimum": 0,
+          "maximum": 255
+        },
+        "busy_thread": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/DaemonUpdateStatus"
+        },
+        "message": {
+          "type": "string"
+        },
+        "current_version": {
+          "description": "Version of the running daemon.",
+          "type": "string"
+        },
+        "latest_version": {
+          "description": "Newest published version, once a check has succeeded.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "checked_at": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "status",
+        "message",
+        "current_version"
+      ]
+    },
+    "DaemonUpdateStatus": {
+      "type": "string",
+      "enum": [
+        "not_checked",
+        "checking",
+        "current",
+        "available",
+        "waiting",
+        "updating",
+        "restarting",
+        "unsupported",
+        "failed"
+      ]
+    },
+    "MachineStatus": {
+      "description": "Whether a machine can be reached right now.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "online",
+            "offline"
+          ]
+        },
+        {
+          "description": "Only a relay route works.",
+          "type": "string",
+          "const": "relaying"
+        },
+        {
+          "description": "Paused by the owner: ops still sync, nothing else opens.",
+          "type": "string",
+          "const": "paused"
+        }
+      ]
+    },
+    "HarnessSummary": {
+      "description": "A harness on a machine, in the short form the Machines page shows.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ProviderKind"
+        },
+        "available": {
+          "type": "boolean"
+        },
+        "signed_in": {
+          "description": "Absent when the daemon cannot tell.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "kind",
+        "available"
+      ]
+    },
+    "ProviderKind": {
+      "description": "Coding agent backends the daemon can drive. Each has its own native driver.",
+      "type": "string",
+      "enum": [
+        "claude-code",
+        "codex",
+        "opencode",
+        "pi",
+        "omp",
+        "cursor",
+        "antigravity",
+        "grok-build",
+        "acp"
+      ]
+    },
+    "JoinVia": {
+      "description": "How a machine was added.",
+      "oneOf": [
+        {
+          "description": "Same Tailscale user, no clicks.",
+          "type": "string",
+          "const": "auto"
+        },
+        {
+          "description": "\"Found on your tailnet · Add\".",
+          "type": "string",
+          "const": "found"
+        },
+        {
+          "description": "Six-digit code or QR.",
+          "type": "string",
+          "const": "code"
+        },
+        {
+          "description": "A saved environment became a member.",
+          "type": "string",
+          "const": "migrate"
+        }
+      ]
+    },
+    "FoundMachine": {
+      "description": "A machine that answered the well-known endpoint but is not a member.",
+      "type": "object",
+      "properties": {
+        "found_id": {
+          "description": "Opaque id for `network.add` and `network.merge`. It is the Tailscale node id.",
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "machine_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "os": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ts_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "action": {
+          "$ref": "#/$defs/FoundAction"
+        },
+        "other_network_id": {
+          "description": "Set when the machine is in another network of the owner.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "found_id",
+        "name",
+        "action"
+      ]
+    },
+    "FoundAction": {
+      "description": "What to do with a machine found on the tailnet that is not a member.",
+      "oneOf": [
+        {
+          "description": "One click joins it.",
+          "type": "string",
+          "const": "add"
+        },
+        {
+          "description": "The target cannot verify the clicker; the user enters the code shown on it.",
+          "type": "string",
+          "const": "code"
+        },
+        {
+          "description": "It is in another network of the same owner.",
+          "type": "string",
+          "const": "merge"
+        }
+      ]
+    },
+    "OutboxSummary": {
+      "description": "Work waiting to reach machines that are offline or paused.",
+      "type": "object",
+      "properties": {
+        "queued": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "failed": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "queued",
+        "failed"
+      ]
+    },
+    "BrokerInfo": {
+      "type": "object",
+      "properties": {
+        "machine_id": {
+          "type": "string"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "reachable": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "machine_id",
+        "reachable"
+      ]
+    },
+    "TailscaleState": {
+      "description": "What the daemon knows about Tailscale.",
+      "type": "object",
+      "properties": {
+        "installed": {
+          "type": "boolean"
+        },
+        "running": {
+          "type": "boolean"
+        },
+        "self_ip": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "self_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tailnet": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "login_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "listening_port": {
+          "description": "The network port the Tailscale listener holds, once bound.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint16",
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "lock_enabled": {
+          "description": "Tailnet lock is on; the doctor recommends it.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "detail": {
+          "description": "Why the state is what it is, when it is not running.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "installed",
+        "running"
+      ]
+    },
+    "KeepReachableStatus": {
+      "description": "`NetworkStatus::keep_reachable`.",
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "description": "The setting, `settings.network.keep_reachable`.",
+          "type": "boolean"
+        },
+        "wanted": {
+          "description": "The login item should exist now: the setting is on, the network is on and this machine is a member.",
+          "type": "boolean"
+        },
+        "kind": {
+          "description": "The login item this platform uses. Absent where Koko cannot register one.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LoginServiceKind"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "registered": {
+          "description": "The login item is registered for this data folder and starts this daemon's binary.",
+          "type": "boolean"
+        },
+        "running": {
+          "description": "This daemon was started by the login item.",
+          "type": "boolean"
+        },
+        "external": {
+          "description": "Another service already starts a daemon for this data folder (a remote install's `kokod`\nservice). Koko leaves it as it is and registers nothing of its own.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error": {
+          "description": "Why the last registration or removal failed, and what to do next.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "warnings": {
+          "description": "Problems with a service that starts this daemon, each with what to do next (a systemd unit that\nstops everything when one agent runs out of memory).",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "required": [
+        "enabled",
+        "wanted",
+        "registered",
+        "running"
+      ]
+    },
+    "LoginServiceKind": {
+      "description": "What starts this machine's daemon at login while it is in a network (ADE-119).",
+      "oneOf": [
+        {
+          "description": "Windows: a per-user Task Scheduler task that runs at logon.",
+          "type": "string",
+          "const": "task_scheduler"
+        },
+        {
+          "description": "macOS: a LaunchAgent in `~/Library/LaunchAgents`.",
+          "type": "string",
+          "const": "launch_agent"
+        },
+        {
+          "description": "Linux: a `systemd --user` service.",
+          "type": "string",
+          "const": "systemd_user"
+        },
+        {
+          "description": "Linux without a user systemd: an XDG autostart entry, started by the desktop session.",
+          "type": "string",
+          "const": "xdg_autostart"
+        }
+      ]
+    }
+  }
+}

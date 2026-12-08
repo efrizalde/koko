@@ -1,0 +1,19 @@
+[package]
+name = "koko-git"
+description = "Git operations for koko: snapshots, checkpoints, diffs, worktrees"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+koko-protocol.workspace = true
+anyhow.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tempfile = "3"

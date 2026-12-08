@@ -1,0 +1,434 @@
+diff --git a/dist/automation/client.js b/dist/automation/client.js
+index 71fbec0386d23f5240943a1c84b1a45e42a65204..9d27bdd29d93f1b950ff18d2ce5030c348fba0c5 100644
+--- a/dist/automation/client.js
++++ b/dist/automation/client.js
+@@ -66,8 +66,12 @@ export class InProcessBackend extends ValidatedAutomationBackend {
+             this.renderer.nativeSimulateMouseMove(params.x, params.y, params.pressedButton, params.modifiers);
+             return { ok: true };
+         },
++        fileDrop: (params) => {
++            this.renderer.nativeSimulateFileDrop(params.x, params.y, params.paths);
++            return { ok: true };
++        },
+         scrollWheel: (params) => {
+-            this.renderer.nativeSimulateScrollWheel(params.x, params.y, params.deltaX, params.deltaY, params.modifiers);
++            this.renderer.nativeSimulateScrollWheel(params.x, params.y, params.deltaX, params.deltaY, params.modifiers, params.phase);
+             return { ok: true };
+         },
+         keystrokes: (params) => {
+@@ -500,8 +504,15 @@ export function liveRendererAsTest(renderer) {
+             renderer.simulateMouseMove(x, y, pressedButton, modifiers);
+             afterInput();
+         },
+-        nativeSimulateScrollWheel(x, y, deltaX, deltaY, modifiers) {
+-            renderer.simulateScrollWheel(x, y, deltaX, deltaY, modifiers);
++        nativeSimulateFileDrop(x, y, paths) {
++            renderer.simulateFileDrop(x, y, paths);
++            afterInput();
++        },
++        nativeSimulateScrollWheel(x, y, deltaX, deltaY, modifiers, phase) {
++            if (phase) {
++                if (!renderer.simulateScrollPhase) throw new AutomationError("Unsupported", "Native phase injection requires the Koko addon");
++                renderer.simulateScrollPhase(x, y, deltaX, deltaY, phase, modifiers);
++            } else renderer.simulateScrollWheel(x, y, deltaX, deltaY, modifiers);
+             afterInput();
+         },
+         simulateKeystrokes(keys) {
+diff --git a/dist/automation/protocol.d.ts b/dist/automation/protocol.d.ts
+index 8e34dfa8d65fac7241ffc7eed252bf07db1fcf52..1561793aac2557a25b973f449d5d07e8b4eba850 100644
+--- a/dist/automation/protocol.d.ts
++++ b/dist/automation/protocol.d.ts
+@@ -100,12 +100,17 @@ export declare const methods: {
+             ok: z.ZodLiteral<true>;
+         }, z.core.$strip>;
+     };
++    readonly fileDrop: {
++        readonly params: z.ZodObject<{ x: z.ZodNumber; y: z.ZodNumber; paths: z.ZodArray<z.ZodString> }, z.core.$strip>;
++        readonly result: z.ZodObject<{ ok: z.ZodLiteral<true> }, z.core.$strip>;
++    };
+     readonly scrollWheel: {
+         readonly params: z.ZodObject<{
+             x: z.ZodNumber;
+             y: z.ZodNumber;
+             deltaX: z.ZodNumber;
+             deltaY: z.ZodNumber;
++            phase: z.ZodOptional<z.ZodEnum<{started:"started";moved:"moved";ended:"ended";cancelled:"cancelled"}>>;
+             modifiers: z.ZodOptional<z.ZodString>;
+         }, z.core.$strip>;
+         readonly result: z.ZodObject<{
+diff --git a/dist/automation/protocol.js b/dist/automation/protocol.js
+index 37cc70406f67838394b07664259720cf9dd9f748..09a5c21aacf092351270d6322bee5e84d58a97da 100644
+--- a/dist/automation/protocol.js
++++ b/dist/automation/protocol.js
+@@ -105,10 +105,15 @@ export const methods = {
+         }),
+         result: okSchema,
+     },
++    fileDrop: {
++        params: pointSchema.extend({ paths: z.array(z.string()).min(1) }),
++        result: okSchema,
++    },
+     scrollWheel: {
+         params: pointSchema.extend({
+             deltaX: z.number(),
+             deltaY: z.number(),
++            phase: z.enum(["started","moved","ended","cancelled"]).optional(),
+             modifiers: modifiersSchema,
+         }),
+         result: okSchema,
+diff --git a/dist/host.d.ts b/dist/host.d.ts
+index 74dea743a2c536658dc833f884ef317970c8d5d3..c9643eeaddce203a235655ab7dfc92aa8146fc9e 100644
+--- a/dist/host.d.ts
++++ b/dist/host.d.ts
+@@ -5,6 +5,10 @@ export * from "./mutations.js";
+ export * from "./renderer-state.js";
+ export type DimensionValue = number | string;
+ export interface MotionStyle {
++    /** SVG rotation, in degrees about the centre. */
++    rotate?: number;
++    translateX?: number;
++    translateY?: number;
+     width?: number;
+     height?: number;
+     opacity?: number;
+@@ -16,6 +20,15 @@ export interface MotionStyle {
+ }
+ export type MotionEase = "linear" | "ease" | "easeIn" | "easeOut" | "easeInOut" | [number, number, number, number];
+ export interface MotionTransition {
++    type?: "tween" | "spring";
++    /** Damping control from 0 (no overshoot) to 1. */
++    bounce?: number;
++    /** Translation velocity in logical pixels per second. */
++    velocityX?: number;
++    velocityY?: number;
++    stiffness?: number;
++    damping?: number;
++    mass?: number;
+     /** Duration in seconds. */
+     duration?: number;
+     /** Delay in seconds. */
+@@ -300,7 +313,66 @@ export interface HighlightSpec {
+     /** Corner radius of the wash. Defaults to 2. */
+     radius?: number;
+ }
++export interface PaintTransformValue {
++    scale?: number;
++    /** One-axis multipliers of `scale` about the origin (corners stay round at the smaller one). */
++    scaleX?: number;
++    scaleY?: number;
++    /** Multiplies only the subtree's drop shadows (a lift shadow fading in as a card rises). */
++    shadowOpacity?: number;
++    /** Clockwise degrees. */
++    rotate?: number;
++    translateX?: number;
++    translateY?: number;
++    opacity?: number;
++    /** `filter: blur()` radius in logical pixels. */
++    blur?: number;
++}
++export interface PaintTransformTiming {
++    /** Seconds. */
++    duration?: number;
++    delay?: number;
++    /** cubic-bezier control points; y may leave [0, 1]. */
++    ease?: [number, number, number, number];
++}
++export interface PaintTransformProps {
++    initial?: false | PaintTransformValue;
++    animate?: PaintTransformValue;
++    transition?: PaintTransformTiming;
++    /** CSS-style intermediate stops between the start and `animate`. */
++    keyframes?: Array<PaintTransformValue & { offset: number }>;
++    /** Fractions of the element's box; defaults to the centre. */
++    origin?: [number, number];
++    /** Native `:active` squash on primary mouse down. */
++    press?: { scale: number; down?: PaintTransformTiming; up?: PaintTransformTiming };
++    generation?: number;
++    /** Keep the retained paint at rest, so an exit or reveal that starts later is paint-only from its first frame. */
++    retain?: boolean;
++}
++export interface HoverTransition {
++    /** Seconds. */
++    duration?: number;
++    /** cubic-bezier control points. */
++    ease?: [number, number, number, number];
++}
+ export interface HostProps {
++    /** Ease `hover` / `active` background and border colour changes; inherited by descendants, `false` opts out. */
++    hoverTransition?: HoverTransition | false;
++    /** `<img>`: its bitmap finished loading after the frame it landed in (`value`: \`loaded\` or \`failed\`). */
++    onLoad?: (event: EventPayload) => void;
++    /** A trackpad pinch over the element: `scale` is this event's magnification (0.1 is 10 % larger), `x`/`y` its centre, `touchPhase` its phase. */
++    onPinch?: (event: EventPayload) => void;
++    /** Paint-only subtree scale / rotation / opacity / blur; layout never moves. */
++    paintTransform?: PaintTransformProps;
++    /** A Finder drag entered (`hovered: true`) or left (`hovered: false`) this element. */
++    onFileDragChange?: (event: EventPayload) => void;
++    /** Retained subtree translation; animate accepts translateX/translateY only. */
++    paintTranslate?: MotionProps;
++    cache?: boolean | "fill";
++    /** Empty titlebar region; do not place on interactive controls. */
++    windowDrag?: boolean;
++    /** Windows: this element is that caption button (the native hit test acts on it). No-op elsewhere. */
++    windowControl?: "minimize" | "maximize" | "close";
+     style?: StyleDesc;
+     /** Primary button only, like the DOM. Use `onAuxClick` for the others. */
+     onClick?: (event: EventPayload) => void;
+@@ -384,6 +456,10 @@ export interface HostProps {
+     motion?: MotionProps;
+ }
+ export interface InputProps extends HostProps {
++    /** Key names delivered before native editing actions, with preventDefault(). */
++    interceptKeys?: string[];
++    /** Password input: masked paint/accessibility, no copy or cut. */
++    secure?: boolean;
+     /** External editor value. Native edits apply immediately and report through onChange. */
+     value?: string;
+     placeholder?: string;
+@@ -453,6 +529,8 @@ export interface SvgProps extends HostProps {
+  * scroller, so `whiteSpace` and `overflowX` do nothing.
+  */
+ export interface CodeProps extends HostProps {
++    /** Wrap highlighted lines at the available width. */
++    softWrap?: boolean;
+     /** The source to display. Rendered one div per line at an exact line height. */
+     code?: string;
+     /** Language alias such as "ts", "rust", "bash". Beats `path` for detection. */
+@@ -463,6 +541,8 @@ export interface CodeProps extends HostProps {
+     theme?: GpuixTheme;
+ }
+ export interface DiffProps extends HostProps {
++    /** Wrap long lines at the available width (no horizontal scroller); rows grow to fit. */
++    softWrap?: boolean;
+     /** A unified git patch (the output of `git diff`). */
+     patch?: string;
+     /** Highlight the words that changed inside paired +/- lines. */
+@@ -486,6 +566,7 @@ export interface DiffProps extends HostProps {
+     onLineClick?: (event: EventPayload) => void;
+ }
+ export interface MarkdownProps extends HostProps {
++    onLinkContextMenu?: (event: EventPayload) => void;
+     /** GitHub-flavoured markdown. Tables, strikethrough and task lists are on. */
+     source?: string;
+     theme?: GpuixTheme;
+@@ -519,7 +600,7 @@ export type WindowSizeHost = Pick<GpuixRenderer, "getWindowSize">;
+ export type WindowInsetsHost = Pick<GpuixRenderer, "getWindowInsets">;
+ export type SelectionHost = Pick<GpuixRenderer, "getSelectedText">;
+ /** `applyBatch` plus the live renderer methods a host may also expose. */
+-export type NativeRenderer = MutationHost & Partial<Pick<GpuixRenderer, "focusElement" | "focusNext" | "focusPrevious" | "getFocusedElementId" | "focusNextWithin" | "focusPreviousWithin" | "blur" | "setWindowKeyEvents" | "setWindowSelectionChange" | "getElementBounds" | "getElementsAt" | "scrollTo" | "scrollToItem" | "scrollIntoView" | "setImage" | "setImagePixels" | "getScrollOffset" | "getListScrollTop" | "getSelectedText" | "clearSelection" | "getPaintedHighlights" | "getWindowSize" | "getWindowInsets" | "setWindowTitle" | "registerFont" | "promptForPaths" | "activateWindow" | "minimizeWindow" | "zoomWindow" | "toggleFullscreen" | "setDebugFrameOverlay" | "getDebugFrameOverlay" | "cycleDebugFrameOverlay" | "resetDebugFrameOverlayStats" | "getDebugFrameOverlayStats">>;
++export type NativeRenderer = MutationHost & Partial<Pick<GpuixRenderer, "focusElement" | "focusNext" | "focusPrevious" | "getFocusedElementId" | "focusNextWithin" | "focusPreviousWithin" | "blur" | "resolveKeyEvent" | "setCloseGuard" | "resolveCloseRequest" | "setSubtreeTranslation" | "getMotionCapabilities" | "setWindowKeyEvents" | "setWindowSelectionChange" | "getElementBounds" | "getElementsAt" | "scrollTo" | "scrollToItem" | "scrollIntoView" | "setImage" | "setImagePixels" | "getScrollOffset" | "getListScrollTop" | "getSelectedText" | "clearSelection" | "getPaintedHighlights" | "getWindowSize" | "getWindowInsets" | "setWindowTitle" | "registerFont" | "promptForPaths" | "activateWindow" | "minimizeWindow" | "zoomWindow" | "toggleFullscreen" | "setDebugFrameOverlay" | "getDebugFrameOverlay" | "cycleDebugFrameOverlay" | "resetDebugFrameOverlayStats" | "getDebugFrameOverlayStats">>;
+ /** Commit-phase mutation facade shared by framework adapters. */
+ export interface MutationRenderer {
+     createElement(id: number, elementType: string): void;
+diff --git a/dist/mutations.d.ts b/dist/mutations.d.ts
+index f095555e429a7cc49a887556d32b2d0ce4de7ee3..061604691ced876eee8ba8f35ab94645017dd5ff 100644
+--- a/dist/mutations.d.ts
++++ b/dist/mutations.d.ts
+@@ -12,7 +12,7 @@ export interface MutationQueue extends MutationRenderer {
+     readonly pending: number;
+ }
+ export declare function createMutationQueue(renderer: MutationHost, onDestroyed?: (ids: readonly number[]) => void, scheduleFlush?: (flush: () => void) => void): MutationQueue;
+-export declare const EVENT_PROPS: readonly [readonly ["onToggleFile", "toggleFile"], readonly ["onShowMore", "showMore"], readonly ["onLineClick", "lineClick"], readonly ["onLinkClick", "linkClick"], readonly ["onVisibleRange", "visibleRange"], readonly ["onHighlight", "highlight"], readonly ["onMotionComplete", "motionComplete"], readonly ["onChange", "change"], readonly ["onSubmit", "submit"], readonly ["onClick", "click"], readonly ["onAuxClick", "auxClick"], readonly ["onMouseDown", "mouseDown"], readonly ["onMouseUp", "mouseUp"], readonly ["onMouseEnter", "mouseEnter"], readonly ["onMouseLeave", "mouseLeave"], readonly ["onMouseMove", "mouseMove"], readonly ["onMouseDownOutside", "mouseDownOutside"], readonly ["onKeyDown", "keyDown"], readonly ["onKeyUp", "keyUp"], readonly ["onFocus", "focus"], readonly ["onBlur", "blur"], readonly ["onScroll", "scroll"], readonly ["onLayout", "layout"], readonly ["onScrollChange", "scrollChange"], readonly ["onFileDrop", "fileDrop"]];
++export declare const EVENT_PROPS: readonly [readonly ["onToggleFile", "toggleFile"], readonly ["onShowMore", "showMore"], readonly ["onLineClick", "lineClick"], readonly ["onLinkClick", "linkClick"], readonly ["onVisibleRange", "visibleRange"], readonly ["onHighlight", "highlight"], readonly ["onMotionComplete", "motionComplete"], readonly ["onChange", "change"], readonly ["onSubmit", "submit"], readonly ["onClick", "click"], readonly ["onAuxClick", "auxClick"], readonly ["onMouseDown", "mouseDown"], readonly ["onMouseUp", "mouseUp"], readonly ["onMouseEnter", "mouseEnter"], readonly ["onMouseLeave", "mouseLeave"], readonly ["onMouseMove", "mouseMove"], readonly ["onMouseDownOutside", "mouseDownOutside"], readonly ["onKeyDown", "keyDown"], readonly ["onKeyUp", "keyUp"], readonly ["onFocus", "focus"], readonly ["onBlur", "blur"], readonly ["onScroll", "scroll"], readonly ["onLayout", "layout"], readonly ["onScrollChange", "scrollChange"], readonly ["onFileDrop", "fileDrop"], readonly ["onFileDragChange", "fileDragChange"], readonly ["onLoad", "load"], readonly ["onPinch", "pinch"]];
+ export declare const EVENT_PROP_NAMES: ReadonlySet<string>;
+ /**
+  * Event type for a handler prop. Adapters walk an element's own props and look
+diff --git a/dist/mutations.js b/dist/mutations.js
+index f517f20be37230511112c0b1702def9db4c10bfa..f85237c49d1b6ffc9a5496cf440a772412e8a806 100644
+--- a/dist/mutations.js
++++ b/dist/mutations.js
+@@ -9,6 +9,7 @@ export function appliedBatchCount() {
+ }
+ export function createMutationQueue(renderer, onDestroyed = () => { }, scheduleFlush) {
+     let queue = [];
++    const subtreeDeclarations = new Map();
+     let flushScheduled = false;
+     const enqueue = (mutation) => {
+         queue.push(mutation);
+@@ -27,6 +28,7 @@ export function createMutationQueue(renderer, onDestroyed = () => { }, scheduleF
+             return queue.length;
+         },
+         createElement(id, elementType) {
++            subtreeDeclarations.delete(id);
+             enqueue(["createElement", id, elementType]);
+         },
+         destroyElement(id) {
+@@ -55,6 +57,13 @@ export function createMutationQueue(renderer, onDestroyed = () => { }, scheduleF
+             enqueue(["setKeyboardFocusDim", enabled]);
+         },
+         setCustomProp(id, key, value) {
++            // An unchanged React declaration must not overwrite an imperative
++            // carry offset on an unrelated parent render.
++            if (key === "paintTranslate") {
++                const declaration = JSON.stringify(value);
++                if (subtreeDeclarations.get(id) === declaration) return;
++                subtreeDeclarations.set(id, declaration);
++            }
+             enqueue(["setCustomProp", id, key, value]);
+         },
+         flushMutations() {
+@@ -63,6 +72,7 @@ export function createMutationQueue(renderer, onDestroyed = () => { }, scheduleF
+                 return;
+             appliedBatches++;
+             const destroyed = renderer.applyBatch(JSON.stringify(queue));
++            for (const id of destroyed) subtreeDeclarations.delete(id);
+             onDestroyed(destroyed);
+             queue = [];
+         },
+@@ -74,6 +84,7 @@ export const EVENT_PROPS = [
+     ["onShowMore", "showMore"],
+     ["onLineClick", "lineClick"],
+     ["onLinkClick", "linkClick"],
++    ["onLinkContextMenu", "linkContextMenu"],
+     ["onVisibleRange", "visibleRange"],
+     ["onHighlight", "highlight"],
+     ["onMotionComplete", "motionComplete"],
+@@ -95,6 +106,9 @@ export const EVENT_PROPS = [
+     ["onLayout", "layout"],
+     ["onScrollChange", "scrollChange"],
+     ["onFileDrop", "fileDrop"],
++    ["onFileDragChange", "fileDragChange"],
++    ["onLoad", "load"],
++    ["onPinch", "pinch"],
+ ];
+ export const EVENT_PROP_NAMES = new Set(EVENT_PROPS.map(([name]) => name));
+ /**
+@@ -115,6 +129,18 @@ export const UNIVERSAL_PROPS = new Set([
+     "autoFocus",
+     "tabIndex",
+     "motion",
++    // Koko native capabilities.
++    "backdrop",
++    "paintAnimation",
++    "paintTranslate",
++    "paintTransform",
++    "hoverTransition",
++    "cache",
++    "windowDrag",
++    "windowControl",
++    "interceptKeys",
++    "secure",
++    "softWrap",
+     "testId",
+     "highlight",
+     "role",
+diff --git a/dist/renderer-state.d.ts b/dist/renderer-state.d.ts
+index 840446e908b564832e49f54daad27b4e01abc03a..b866da4aa5e861d0802bc912a122113d9ad3a4ee 100644
+--- a/dist/renderer-state.d.ts
++++ b/dist/renderer-state.d.ts
+@@ -1,3 +1,4 @@
++export declare function setWindowCloseHandler(renderer: NativeRenderer, handler: () => boolean | Promise<boolean>): () => void;
+ import type { EventPayload } from "../index.js";
+ import type { ElementIdAllocator, EventHandlerMap, HostEventHandler, KeyEvent, NativeRenderer, WindowEventHandler, WindowKeyEventHandler } from "./host.js";
+ export interface RendererRootHandlers {
+diff --git a/dist/renderer-state.js b/dist/renderer-state.js
+index 03ac7acb9ec7ecc79490ee013f200471926cc47b..ae0cd8fa9d248d20ac9f7a49df3b247eabed2b0e 100644
+--- a/dist/renderer-state.js
++++ b/dist/renderer-state.js
+@@ -5,6 +5,18 @@ function isAncestor(ancestor, layer) {
+     }
+     return false;
+ }
++/** Install a close guard. Rejections veto; repeated close attempts coalesce. */
++export function setWindowCloseHandler(renderer, handler) {
++    const state = createRendererState(renderer);
++    state.shouldClose = handler;
++    renderer.setCloseGuard(!!handler);
++    return () => {
++        if (state.shouldClose === handler) {
++            state.shouldClose = undefined;
++            renderer.setCloseGuard(false);
++        }
++    };
++}
+ const STATE_KEY = Symbol.for("@gpuix/native/renderer-states");
+ /** Register an open overlay on this renderer's layer stack. */
+ export function pushDismissLayer(renderer, layer, options) {
+@@ -81,6 +93,23 @@ export function createRendererState(renderer) {
+             return binding;
+         },
+         dispatch(event) {
++            if (event.eventType === "shouldClose") {
++                Promise.resolve().then(() => state.shouldClose?.() ?? true)
++                    .then(allow => renderer.resolveCloseRequest(event.requestId, allow === true))
++                    .catch(error => { renderer.resolveCloseRequest(event.requestId, false); console.error(error); });
++                return true;
++            }
++            if (event.eventType === "keyDown" && event.requestId != null) {
++                // An intercepted key (`interceptKeys`) waits on native for the verdict.
++                // It carries its own flags: the keystroke's ordinary keyDown follows.
++                const flags = { prevented: false, stopped: false };
++                const keyEvent = toKeyEvent(event, flags);
++                const handler = active?.eventHandlers.get(event.elementId)?.get("keyDown");
++                try { handler?.(keyEvent); active?.handlers.onEvent?.(keyEvent); }
++                catch (error) { flags.prevented = true; throw error; }
++                finally { try { renderer.resolveKeyEvent(event.requestId, flags.prevented); } catch (error) { console.error(error); } }
++                return !!handler;
++            }
+             const root = active;
+             if (!root)
+                 return false;
+diff --git a/dist/testing.js b/dist/testing.js
+index 9af08d9c4b6a83a1c8f1a35c14bad16cadd4c9db..f9b5716cd3928d832cd6e4c174ffd83c7db5903d 100644
+--- a/dist/testing.js
++++ b/dist/testing.js
+@@ -129,9 +129,12 @@ export class TestRenderer {
+     }
+     /** End-to-end: simulate scroll wheel through GPUI →
+      *  dispatch resulting events to the framework. */
+-    nativeSimulateScrollWheel(x, y, deltaX, deltaY, modifiers) {
++    nativeSimulateScrollWheel(x, y, deltaX, deltaY, modifiers, phase) {
+         this.native.flush();
+-        this.native.simulateScrollWheel(x, y, deltaX, deltaY, modifiers);
++        if (phase) {
++            if (!this.native.simulateScrollPhase) throw new Error("Native phases require the real Koko renderer");
++            this.native.simulateScrollPhase(x, y, deltaX, deltaY, phase, modifiers);
++        } else this.native.simulateScrollWheel(x, y, deltaX, deltaY, modifiers);
+         this.dispatchNativeEvents();
+     }
+     /** Dispatch a wheel without the surrounding flushes, for perf sampling.
+diff --git a/index.d.ts b/index.d.ts
+index 4eded3a21879e8df7ee34145a1bce4f805b8be27..6cca9a51a4178848737319ed65cea6869f557ffe 100644
+--- a/index.d.ts
++++ b/index.d.ts
+@@ -34,6 +34,14 @@ export declare class AvailableUpdate {
+ 
+ /** The main GPUI renderer exposed to Node.js. */
+ export declare class GpuixRenderer {
++  simulatePinch(x:number,y:number,delta:number,phase:"started"|"moved"|"ended"|"cancelled",modifiers?:string|null):void
++  simulateScrollPhase(x:number,y:number,deltaX:number,deltaY:number,phase:"started"|"moved"|"ended"|"cancelled",modifiers?:string|null):void
++  /** rotate refers to SVGs; arbitrary div-subtree rotation is not supported. */
++  getMotionCapabilities(): { rotate: true; physicalSprings: true }
++  resolveKeyEvent(token: number, prevented: boolean): void
++  setCloseGuard(enabled: boolean): void
++  resolveCloseRequest(token: number, allow: boolean): void
++  setSubtreeTranslation(elementId: number, translation: { translateX: number; translateY: number }): void
+   constructor(eventCallback?: (((err: Error | null, arg: EventPayload) => any)) | undefined | null)
+   /** Initialize GPUI using the native event-loop architecture for this OS. */
+   init(options?: WindowOptions | undefined | null): void
+@@ -583,6 +591,11 @@ export interface EventPayload {
+    * Populated for: scroll (trackpad gestures).
+    */
+   touchPhase?: string
++  /**
++   * How much a trackpad pinch magnified since its last event (0.1 is 10 % larger, negative shrinks).
++   * Populated for: pinch.
++   */
++  scale?: number
+   /**
+    * true = mouse entered element, false = mouse left element.
+    * Populated for: mouseEnter, mouseLeave.
+@@ -768,6 +781,13 @@ export interface WindowOptions {
+   windowBackground?: string
+   trafficLightX?: number
+   trafficLightY?: number
++  /** Linux: `"client"` asks for client-side decorations. */
++  windowDecorations?: string
++  /** Windows and Linux: a saved frame to open at (`getWindowBounds`). */
++  x?: number
++  y?: number
++  maximized?: boolean
++  display?: string
+   /**
+    * Give the window key focus when it opens. `false` opens it behind the
+    * active app, like `open -g`. Ignored on Linux.

@@ -1,0 +1,1034 @@
+//! Next-message targets, native continuation bindings, and intact portable deltas.
+use super::*;
+use anyhow::ensure;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+#[derive(Serialize, Deserialize)]
+struct Binding {
+    session_id: Option<String>,
+    /// Account native storage/config identity, including profile environment.
+    environment_fingerprint: String,
+    through: EventSeq,
+}
+
+/// The selection a thread was last admitted with, and the model and effort its
+/// row held for it. A provider may rewrite the row's model to its canonical id
+/// (Claude Code runs `opus` as `claude-opus-5-5`), so a target compared with
+/// the row alone mistakes every alias for a model switch.
+#[derive(Serialize, Deserialize)]
+struct AdmittedTarget {
+    selected: SessionTarget,
+    model: Option<String>,
+    effort: Option<String>,
+}
+
+impl Orchestrator {
+    pub(super) async fn session_admission(&self, thread_id: ThreadId) -> Arc<Mutex<()>> {
+        self.inner.session_admission.lock().await.entry(thread_id).or_insert_with(|| Arc::new(Mutex::new(()))).clone()
+    }
+
+    pub(super) fn compatible_native_session(&self, thread: &Thread, provider: &ProviderInstance) -> Result<Option<String>> {
+        let mut receiving = thread.clone();
+        receiving.provider = provider.clone();
+        // Accounts that share the harness's conversation store resume the thread's own session.
+        if provider.kind == thread.provider.kind && provider.instance != thread.provider.instance && self.shares_history(thread, provider) {
+            return Ok(thread.provider_session_id.clone());
+        }
+        let expected = self.environment_fingerprint(&receiving)?;
+        let binding =
+            self.inner.store.meta_get(&Self::binding_key(&receiving))?.map(|saved| serde_json::from_str::<Binding>(&saved)).transpose()?;
+        if provider == &thread.provider {
+            let live_owner = self.inner.store.meta_get(&format!("live_owner:{}", thread.id))?;
+            let live_fingerprint = if live_owner.as_deref() == Some(serde_json::to_string(provider)?.as_str()) {
+                self.inner.store.meta_get(&format!("live_fingerprint:{}", thread.id))?
+            } else {
+                None
+            };
+            let admitted = live_fingerprint.as_deref().or(binding.as_ref().map(|binding| binding.environment_fingerprint.as_str()));
+            // Legacy default threads retain their native id when no binding
+            // metadata exists yet. Once recorded, compatibility is mandatory.
+            if admitted.is_none_or(|fingerprint| fingerprint == expected) {
+                return Ok(thread.provider_session_id.clone());
+            }
+            return Ok(None);
+        }
+        Ok(binding.filter(|binding| binding.environment_fingerprint == expected).and_then(|binding| binding.session_id))
+    }
+
+    /// Whether harness permission requests on this thread are allowed without
+    /// asking: it is in Full access, or the user chose Full access for this
+    /// harness and the change waits for the running turn to finish.
+    pub(super) fn allows_without_asking(&self, thread: &Thread) -> Result<bool> {
+        Ok(thread.permission_mode == PermissionMode::FullAccess
+            || self.pending_permission_for(thread, &thread.provider)? == Some(PermissionMode::FullAccess))
+    }
+
+    pub(super) fn pending_permission_for(&self, thread: &Thread, provider: &ProviderInstance) -> Result<Option<PermissionMode>> {
+        let owner = self
+            .inner
+            .store
+            .meta_get(&format!("pending_permission_target:{}", thread.id))?
+            .filter(|saved| !saved.is_empty())
+            .map(|saved| serde_json::from_str::<ProviderInstance>(&saved))
+            .transpose()?;
+        if owner.as_ref().is_some_and(|owner| owner != provider) {
+            return Ok(None);
+        }
+        self.inner
+            .store
+            .meta_get(&format!("pending_permission:{}", thread.id))?
+            .filter(|saved| !saved.is_empty())
+            .map(|saved| serde_json::from_str(&saved).map_err(Into::into))
+            .transpose()
+    }
+
+    pub(super) fn stored_target(&self, thread: &Thread) -> Result<Option<SessionTarget>> {
+        self.inner
+            .store
+            .meta_get(&format!("target:{}", thread.id))?
+            .filter(|s| !s.is_empty())
+            .map(|s| serde_json::from_str(&s).map_err(Into::into))
+            .transpose()
+    }
+
+    pub fn thread_target(&self, thread_id: ThreadId) -> Result<methods::ThreadTargetState> {
+        let thread = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("Thread not found."))?;
+        let stored = self.stored_target(&thread)?;
+        let override_id = self.inner.store.meta_get(&format!("account_override:{}", thread.id))?.filter(|s| !s.is_empty());
+        let mut target = stored.unwrap_or(SessionTarget {
+            provider: thread.provider.clone(),
+            model: thread.model.clone(),
+            effort: thread.effort.clone(),
+        });
+        let settings = self.inner.settings.get();
+        let provider = settings.providers.get(&target.provider.kind).cloned().unwrap_or_default();
+        let project = self.inner.store.project_get(thread.project_id)?.ok_or_else(|| anyhow!("Project not found."))?;
+        let chosen = override_id.clone().or_else(|| Self::account_it_ran_on(&thread, &target.provider, &provider));
+        target.provider.instance = crate::provider_accounts::resolve(&provider, Some(&project.path), chosen.as_deref());
+        // An account that is not on this machine is reported, not an error: the thread offers another.
+        let account_unavailable = self.unavailable_reason(&target.provider).is_some();
+        if account_unavailable {
+            let suggested_account = self.cached_replacement(&target.provider);
+            return Ok(methods::ThreadTargetState {
+                native_session_id: None,
+                account_override: override_id.is_some(),
+                effective_permission_mode: thread.permission_mode,
+                pending_permission_mode: self.pending_permission_for(&thread, &target.provider)?,
+                quota_limited: self.thread_quota_limited(&thread)?,
+                account_unavailable,
+                suggested_account,
+                waiting_until: None,
+                waiting_account: None,
+                target,
+            });
+        }
+        crate::provider_accounts::environment(&provider, target.provider.kind, &target.provider.instance)?;
+        let pending_permission_mode = self.pending_permission_for(&thread, &target.provider)?;
+        let native_session_id = self.compatible_native_session(&thread, &target.provider)?;
+        let quota_limited = self.thread_quota_limited(&thread)?;
+        let wait = self.pending_wait(thread.id)?;
+        let suggested_account = if quota_limited { self.cached_suggestion(&thread)? } else { None };
+        Ok(methods::ThreadTargetState {
+            target,
+            native_session_id,
+            account_override: override_id.is_some(),
+            effective_permission_mode: thread.permission_mode,
+            pending_permission_mode,
+            quota_limited,
+            account_unavailable,
+            suggested_account,
+            waiting_until: wait.as_ref().map(|wait| wait.until),
+            waiting_account: wait.map(|wait| wait.account),
+        })
+    }
+
+    /// The account a thread that already ran keeps when nothing pins it: the one its native session belongs
+    /// to, while that account is still here. A changed default (or project choice) is for new threads; one
+    /// that already ran stays on its account and keeps its session (#21). Removing the account lets it follow.
+    pub(super) fn account_it_ran_on(thread: &Thread, target: &ProviderInstance, settings: &ProviderSettings) -> Option<String> {
+        let ran = thread.provider_session_id.is_some() && thread.provider.kind == target.kind;
+        let here = thread.provider.instance == "default" || settings.accounts.contains_key(&thread.provider.instance);
+        (ran && here).then(|| thread.provider.instance.clone())
+    }
+
+    pub(super) fn thread_quota_limited(&self, thread: &Thread) -> Result<bool> {
+        if !matches!(thread.status, ThreadStatus::Failed | ThreadStatus::Idle) {
+            return Ok(false);
+        }
+        Ok(quota_limited_turn(thread.status, &self.inner.store.latest_turn_quota_events(thread.id)?, Utc::now().timestamp()))
+    }
+
+    pub async fn set_thread_target(&self, params: methods::ThreadTargetParams) -> Result<methods::ThreadTargetState> {
+        // Admit selections before async discovery: a slow earlier validation
+        // cannot persist after a later human selection or race send admission.
+        let admission = self.session_admission(params.thread_id).await;
+        let _admission = admission.lock().await;
+        self.ensure_not_subagent(params.thread_id)?;
+        let thread = self.inner.store.thread_get(params.thread_id)?.ok_or_else(|| anyhow!("Thread not found."))?;
+        self.validate_provider_selection(
+            thread.project_id,
+            &params.target.provider,
+            params.target.model.as_deref(),
+            params.target.effort.as_deref(),
+        )
+        .await?;
+        let outgoing = self.resolved_provider(&thread)?;
+        {
+            let _command = self.inner.commands.lock().map_err(|_| anyhow!("command lock poisoned"))?;
+            let target_key = format!("target:{}", thread.id);
+            let override_key = format!("account_override:{}", thread.id);
+            let target_json = serde_json::to_string(&params.target)?;
+            self.inner.store.meta_set_many(&[
+                (&target_key, &target_json),
+                (&override_key, if params.inherit_account { "" } else { &params.target.provider.instance }),
+            ])?;
+        }
+        let receiving = self.resolved_provider(&thread)?;
+        self.record_unavailable_switch(thread.id, &outgoing, &receiving)?;
+        self.thread_target(thread.id)
+    }
+
+    pub(super) fn account_environment(&self, thread: &Thread) -> Result<std::collections::BTreeMap<String, String>> {
+        let settings = self.inner.settings.get();
+        let project = self.inner.store.project_get(thread.project_id)?.ok_or_else(|| anyhow!("Project not found."))?;
+        let mut provider = settings.providers.get(&thread.provider.kind).cloned().unwrap_or_default();
+        crate::provider_assets::prepare(&provider, thread.provider.kind)?;
+        if thread.provider.kind == ProviderKind::Omp
+            && let Some(profile) = provider.project_profiles.get(&project.path).cloned()
+        {
+            provider.env.insert("OMP_PROFILE".into(), profile);
+        }
+        crate::provider_accounts::environment(&provider, thread.provider.kind, &thread.provider.instance)
+    }
+
+    pub(super) async fn native_runtime_task(&self, live: &LiveSession, task: &RuntimeTask) -> RuntimeTask {
+        let mut native = task.clone();
+        let aliases = live.task_aliases.lock().await;
+        if let Some(raw) = aliases.iter().find_map(|(raw, public)| (public == &task.id).then_some(raw.clone())) {
+            native.id = raw;
+        }
+        if let Some(parent) = native.parent_id.as_mut()
+            && let Some(raw) = aliases.iter().find_map(|(raw, public)| (public == parent).then_some(raw.clone()))
+        {
+            *parent = raw;
+        }
+        native
+    }
+
+    pub(super) async fn task_session(&self, thread_id: ThreadId, task_id: &str) -> Result<Arc<LiveSession>> {
+        let current = self.inner.sessions.lock().await.get(&thread_id).cloned();
+        if let Some(live) = current
+            && live.tasks.lock().await.contains_key(task_id)
+        {
+            return Ok(live);
+        }
+        let retained = self
+            .inner
+            .retained_sessions
+            .lock()
+            .await
+            .iter()
+            .filter(|((owner, _), _)| *owner == thread_id)
+            .map(|(_, (_, live))| live.clone())
+            .collect::<Vec<_>>();
+        for live in retained {
+            if live.tasks.lock().await.contains_key(task_id) {
+                return Ok(live);
+            }
+        }
+        Err(anyhow!("This task no longer has a live provider session."))
+    }
+
+    pub(super) async fn retire_or_close_session(&self, thread_id: ThreadId, live: Arc<LiveSession>, identity: String) -> Result<()> {
+        if live.is_released() {
+            // Already closed (a live target change that could not be undone): nothing to keep.
+            let mut sessions = self.inner.sessions.lock().await;
+            if sessions.get(&thread_id).is_some_and(|current| Arc::ptr_eq(current, &live)) {
+                sessions.remove(&thread_id);
+            }
+            return Ok(());
+        }
+        // Background work of any kind (a dev server, a monitor, a subagent) keeps the outgoing process until it ends.
+        let reusable = live.tasks.lock().await.values().any(|task| task.status.is_active() && task.backgrounded);
+        if reusable {
+            // Its quiet time (`close_quiet_retained_sessions`) counts from here.
+            live.touch();
+            let owner =
+                self.inner.store.meta_get(&format!("live_owner:{thread_id}"))?.map(|s| serde_json::from_str(&s)).transpose()?.ok_or_else(
+                    || anyhow!("The outgoing background session has no account identity. Stop its background work before switching."),
+                )?;
+            live.retained.store(true, Ordering::Relaxed);
+            self.inner.sessions.lock().await.remove(&thread_id);
+            self.inner.retained_sessions.lock().await.insert((thread_id, identity), (owner, live));
+        } else {
+            live.mark_released();
+            self.revoke_native_session(&live);
+            live.session.close().await?;
+            self.inner.sessions.lock().await.remove(&thread_id);
+        }
+        Ok(())
+    }
+
+    pub(super) async fn close_retained_sessions(&self, thread_id: ThreadId) -> Result<()> {
+        let owners = self.inner.retained_sessions.lock().await.keys().filter(|(owner, _)| *owner == thread_id).cloned().collect::<Vec<_>>();
+        for owner in owners {
+            let removed = { self.inner.retained_sessions.lock().await.remove(&owner) };
+            if let Some((_, live)) = removed {
+                self.interrupt_runtime_tasks(thread_id, &live, "The owning background session ended.").await;
+                live.mark_released();
+                self.revoke_native_session(&live);
+                live.session.close().await?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) async fn handle_retained_event(&self, thread_id: ThreadId, live: &Arc<LiveSession>, mut event: DriverEvent) -> Result<()> {
+        live.touch();
+        if let DriverEvent::SubagentMessageDelivered { task_id, message_id } = &event {
+            // Acknowledgements refer to the native id and original session, even
+            // while that session is retained behind a different foreground owner.
+            self.acknowledge_subagent_message(thread_id, live.session_instance_id, task_id, message_id)?;
+            return Ok(());
+        }
+        let child_key = match &mut event {
+            DriverEvent::TextDelta { origin, .. }
+            | DriverEvent::ThinkingDelta { origin, .. }
+            | DriverEvent::ThinkingCompleted { origin, .. }
+            | DriverEvent::MessageCompleted { origin, .. }
+            | DriverEvent::ImageReceived { origin, .. } => match origin {
+                EventOrigin::Agent { task_id, .. } => Some(task_id),
+                EventOrigin::Root => None,
+            },
+            DriverEvent::SubagentPrompt { task_id, .. } | DriverEvent::SubagentOnly { task_id, .. } => Some(task_id),
+            _ => None,
+        };
+        if let Some(key) = child_key {
+            let public = live.task_aliases.lock().await.get(key.as_str()).cloned().unwrap_or_else(|| key.clone());
+            let owned = live.tasks.lock().await.values().find_map(|task| {
+                (task.kind == RuntimeTaskKind::Agent
+                    && (task.id == public
+                        || task.provider_thread_id.as_deref() == Some(key.as_str())
+                        || task.tool_call_id.as_deref() == Some(key.as_str())))
+                .then(|| task.id.clone())
+            });
+            if let Some(owned) = owned {
+                // The global child router may contain a reused raw native id
+                // from the receiving session. Only this owner's public id is safe.
+                *key = owned;
+                self.subagent_take_event(thread_id, event)?;
+            }
+            return Ok(());
+        }
+        match event {
+            DriverEvent::RuntimeTaskUpdated(update) => {
+                self.apply_runtime_task_update(thread_id, live, update, RuntimeTaskUpdateKind::Progress).await?;
+            }
+            DriverEvent::RuntimeTaskResumed(update) => {
+                self.apply_runtime_task_update(thread_id, live, update, RuntimeTaskUpdateKind::Resume).await?;
+            }
+            DriverEvent::RuntimeTaskCompleted(update) => {
+                if let Some(task) = self.apply_runtime_task_update(thread_id, live, update, RuntimeTaskUpdateKind::Complete).await? {
+                    self.report_retained_agent(thread_id, &task);
+                }
+            }
+            DriverEvent::AppToolRequest { request_id, .. } => {
+                live.session.respond_app_tool(&request_id, Err("The foreground conversation switched accounts. This outgoing session may finish its existing background work, but cannot start another Koko operation.".into())).await?;
+            }
+            DriverEvent::PermissionRequest { request_id, .. } => {
+                live.session
+                    .respond_permission(
+                        &request_id,
+                        &ApprovalDecision::Deny {
+                            reason: Some(
+                                "The foreground conversation switched accounts. Background work cannot request new permission.".into(),
+                            ),
+                        },
+                    )
+                    .await?;
+            }
+            // The process owns its original native state; no outgoing root prose,
+            // tool mutation, authentication report or completion affects the receiver.
+            _ => {}
+        }
+        if !live.tasks.lock().await.values().any(|task| task.status.is_active()) {
+            self.inner.retained_sessions.lock().await.retain(|_, (_, owner)| !Arc::ptr_eq(owner, live));
+            live.mark_released();
+            self.revoke_native_session(live);
+            live.session.close().await?;
+        }
+        Ok(())
+    }
+
+    /// Whether the thread's account and `provider` (the same harness) read one conversation
+    /// store, so the thread's native session resumes on either (`provider_assets`). Checked on
+    /// disk: an account whose folder could not be linked keeps the portable handoff.
+    pub(super) fn shares_history(&self, thread: &Thread, provider: &ProviderInstance) -> bool {
+        if provider.kind != thread.provider.kind || !matches!(provider.kind, ProviderKind::ClaudeCode | ProviderKind::Codex) {
+            return false;
+        }
+        let settings = self.inner.settings.get();
+        let raw = settings.providers.get(&provider.kind).cloned().unwrap_or_default();
+        if let Err(error) = crate::provider_assets::prepare(&raw, provider.kind) {
+            tracing::debug!(%error, "could not prepare shared conversations");
+        }
+        let outgoing = crate::provider_assets::conversation_store(&raw, thread.provider.kind, &thread.provider.instance);
+        outgoing.is_some() && outgoing == crate::provider_assets::conversation_store(&raw, provider.kind, &provider.instance)
+    }
+
+    pub(super) fn environment_fingerprint(&self, thread: &Thread) -> Result<String> {
+        let bytes = Sha256::digest(serde_json::to_vec(&(&thread.cwd, self.account_environment(thread)?, self.login_binding_tag(thread)))?);
+        Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+    }
+
+    pub(super) fn session_identity(&self, thread: &Thread) -> Result<String> {
+        self.session_identity_for(thread, thread.model.as_deref(), thread.effort.as_deref())
+    }
+
+    /// The identity `thread` would have with this model and effort.
+    pub(super) fn session_identity_for(&self, thread: &Thread, model: Option<&str>, effort: Option<&str>) -> Result<String> {
+        let mut input = serde_json::to_vec(&(
+            thread.provider.clone(),
+            model.map(str::to_string),
+            effort.map(str::to_string),
+            thread.permission_mode,
+            self.environment_fingerprint(thread)?,
+        ))?;
+        // Apply tool-policy changes on the next turn, without changing ordinary session identities.
+        if thread.coordinator_project_id.is_some() && super::lead::lead_restrictions_enforced(thread.provider.kind) {
+            let allowed = self.inner.settings.get().coordinator_mcp_servers.get(&thread.provider.kind).cloned().unwrap_or_default();
+            input.extend(serde_json::to_vec(&allowed)?);
+        }
+        let bytes = Sha256::digest(input);
+        Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+    }
+
+    pub(super) fn binding_key(thread: &Thread) -> String {
+        format!("native_binding:{}:{}:{}", thread.id, thread.provider.kind, thread.provider.instance)
+    }
+
+    /// `/clear`: no account's saved session of this thread is resumed again, and a later switch to any of
+    /// them hands over only what follows now.
+    pub(super) fn forget_native_bindings(&self, thread: &Thread) -> Result<()> {
+        let prefix = format!("native_binding:{}:", thread.id);
+        let mut rows = Vec::new();
+        for (key, saved) in self.inner.store.meta_list_prefix(&prefix)? {
+            let Ok(mut binding) = serde_json::from_str::<Binding>(&saved) else { continue };
+            binding.session_id = None;
+            binding.through = thread.last_seq;
+            rows.push((key, serde_json::to_string(&binding)?));
+        }
+        let rows: Vec<(&str, &str)> = rows.iter().map(|(key, value)| (key.as_str(), value.as_str())).collect();
+        if !rows.is_empty() {
+            self.inner.store.meta_set_many(&rows)?;
+        }
+        self.save_account_binding(thread)
+    }
+
+    pub(super) fn save_account_binding(&self, thread: &Thread) -> Result<()> {
+        let owner = self.inner.store.meta_get(&format!("live_owner:{}", thread.id))?;
+        let admitted_fingerprint = if owner.as_deref() == Some(serde_json::to_string(&thread.provider)?.as_str()) {
+            self.inner.store.meta_get(&format!("live_fingerprint:{}", thread.id))?
+        } else {
+            None
+        };
+        let previous =
+            self.inner.store.meta_get(&Self::binding_key(thread))?.map(|saved| serde_json::from_str::<Binding>(&saved)).transpose()?;
+        let previous_fingerprint =
+            previous.filter(|binding| binding.session_id == thread.provider_session_id).map(|binding| binding.environment_fingerprint);
+        let binding = Binding {
+            session_id: thread.provider_session_id.clone(),
+            environment_fingerprint: admitted_fingerprint.or(previous_fingerprint).unwrap_or(self.environment_fingerprint(thread)?),
+            through: thread.last_seq,
+        };
+        self.inner.store.meta_set(&Self::binding_key(thread), &serde_json::to_string(&binding)?)
+    }
+
+    /// The selection the thread's current model and effort were admitted for,
+    /// while its row still describes that admission.
+    pub(super) fn admitted_selection(&self, thread: &Thread) -> Result<Option<SessionTarget>> {
+        let Some(saved) = self.inner.store.meta_get(&format!("admitted_target:{}", thread.id))?.filter(|s| !s.is_empty()) else {
+            return Ok(None);
+        };
+        let admitted: AdmittedTarget = serde_json::from_str(&saved)?;
+        Ok((admitted.selected.provider == thread.provider && admitted.model == thread.model && admitted.effort == thread.effort)
+            .then_some(admitted.selected))
+    }
+
+    pub(super) fn record_admitted(&self, thread: &Thread, selected: &SessionTarget) -> Result<()> {
+        let admitted = AdmittedTarget { selected: selected.clone(), model: thread.model.clone(), effort: thread.effort.clone() };
+        self.inner.store.meta_set(&format!("admitted_target:{}", thread.id), &serde_json::to_string(&admitted)?)
+    }
+
+    /// Whether `target` needs another provider, model or effort than `thread`
+    /// runs. It matches the row, or the selection the row was admitted for.
+    pub(super) fn target_differs(&self, thread: &Thread, target: &SessionTarget) -> Result<bool> {
+        if thread.provider != target.provider {
+            return Ok(true);
+        }
+        if thread.model == target.model && thread.effort == target.effort {
+            return Ok(false);
+        }
+        Ok(self.admitted_selection(thread)?.as_ref() != Some(target))
+    }
+
+    /// Called under the send admission gate, before appending the user's intent.
+    pub(super) fn admit_target(&self, thread: &mut Thread, target: SessionTarget) -> Result<()> {
+        self.ensure_account_signed_in(&target.provider)?;
+        let selected = target.clone();
+        let provider_changed = thread.provider != target.provider;
+        let binding =
+            self.inner.store.meta_get(&Self::binding_key(thread))?.map(|saved| serde_json::from_str::<Binding>(&saved)).transpose()?;
+        let fingerprint = self.environment_fingerprint(thread)?;
+        let live_fingerprint = self.inner.store.meta_get(&format!("live_fingerprint:{}", thread.id))?;
+        let configuration_changed = live_fingerprint
+            .as_deref()
+            .or(binding.as_ref().map(|binding| binding.environment_fingerprint.as_str()))
+            .is_some_and(|previous| previous != fingerprint);
+        let model_changed = self.target_differs(thread, &target)?;
+        if !provider_changed && !model_changed && !configuration_changed {
+            return self.record_admitted(thread, &selected);
+        }
+        // A target selection never grants additional authority. Validate the effective
+        // mode for the receiving native binding before writing any transition state.
+        let mut receiving = thread.clone();
+        receiving.provider = target.provider.clone();
+        receiving.provider_session_id = self.compatible_native_session(thread, &receiving.provider)?;
+        validate_permission(&self.inner.drivers, thread, &receiving, receiving.permission_mode)?;
+        self.save_account_binding(thread)?;
+        let previous = thread.provider.clone();
+        let shared_history = provider_changed && previous.kind == target.provider.kind && self.shares_history(thread, &target.provider);
+        let outgoing_session = thread.provider_session_id.clone();
+        thread.provider = target.provider;
+        thread.model = target.model;
+        thread.effort = target.effort;
+        if provider_changed || configuration_changed {
+            let after = if shared_history {
+                // The receiving account reads the same conversation files: nothing to hand over.
+                thread.provider_session_id = outgoing_session;
+                thread.last_seq
+            } else {
+                let binding =
+                    self.inner.store.meta_get(&Self::binding_key(thread))?.map(|s| serde_json::from_str::<Binding>(&s)).transpose()?;
+                let fingerprint = self.environment_fingerprint(thread)?;
+                let compatible = binding.filter(|binding| binding.environment_fingerprint == fingerprint);
+                let after = compatible.as_ref().map_or(0, |binding| binding.through);
+                thread.provider_session_id = compatible.and_then(|binding| binding.session_id);
+                after
+            };
+            // The provider receives only a saved, attributed delta. The UI keeps its original messages.
+            self.inner.store.meta_set(&format!("handoff:{}", thread.id), &serde_json::to_string(&(after, thread.last_seq))?)?;
+            self.emit(
+                thread.id,
+                None,
+                EventPayload::SessionTransitioned {
+                    from: previous,
+                    to: thread.provider.clone(),
+                    native_resume: thread.provider_session_id.is_some(),
+                    // An account switch within one harness whose accounts share the conversation
+                    // changes nothing the person reads: the "Switched to" line already says it all.
+                    text: if shared_history && thread.provider_session_id.is_some() {
+                        String::new()
+                    } else {
+                        format!(
+                            "Using {} · {}. {} Conversation and workspace stay in this thread.",
+                            thread.provider.kind.display_name(),
+                            thread.provider.instance,
+                            if shared_history && thread.provider_session_id.is_some() {
+                                "Resuming the same native conversation, which this account shares."
+                            } else if thread.provider_session_id.is_some() {
+                                "Resuming this account's native session with the conversation it missed."
+                            } else {
+                                "Starting a native session with portable conversation context."
+                            }
+                        )
+                    },
+                },
+            )?;
+        }
+        self.record_admitted(thread, &selected)
+    }
+
+    pub(super) fn portable_message(&self, thread: &Thread, message: &UserMessage) -> Result<UserMessage> {
+        let Some(range) = self.inner.store.meta_get(&format!("handoff:{}", thread.id))?.filter(|s| !s.is_empty()) else {
+            return Ok(message.clone());
+        };
+        let (after, through): (EventSeq, EventSeq) = serde_json::from_str(&range)?;
+        let events = self.inner.store.events_for_thread(thread.id)?;
+        // Nothing from before a `/clear` reaches the agent again.
+        let after = after.max(super::session_clear::cleared_through(&events, through));
+        let entries = koko_store::project_transcript(&super::antigravity_rules::events_without_reverted(&events, through));
+        let mut items = Vec::new();
+        for entry in entries {
+            let item = match entry {
+                TranscriptEntry::User { seq, turn_id, message, .. } if seq > after => Some((seq, turn_id, "User", message.plain_text())),
+                TranscriptEntry::Assistant { seq, turn_id, origin: EventOrigin::Root, text, .. } if seq > after && !text.is_empty() => {
+                    Some((seq, turn_id, "Assistant", text))
+                }
+                _ => None,
+            };
+            if let Some((seq, turn_id, role, text)) = item {
+                let source = self.inner.store.meta_get(&format!("turn_target:{turn_id}"))?.unwrap_or_else(|| "previous session".into());
+                items.push((seq, format!("[{role}; sequence {seq}; target {source}]\n{text}\n")));
+            }
+        }
+        let mut copy = message.clone();
+        if !items.is_empty() {
+            let attachment_reserve =
+                message.parts.iter().filter(|part| !matches!(part, ContentPart::Text { .. })).count().saturating_mul(8192);
+            let capacity_key = format!(
+                "model_context:{}:{}:{}",
+                thread.provider.kind,
+                thread.provider.instance,
+                thread.model.as_deref().unwrap_or("default")
+            );
+            let advertised_tokens =
+                self.inner.store.meta_get(&capacity_key)?.and_then(|value| value.parse::<usize>().ok()).filter(|capacity| *capacity > 0);
+            // Native context reports are model/account bound. Unknown models use
+            // an explicit conservative 32k-token estimate, charged at one byte
+            // per token instead of assuming English's usual four-byte ratio.
+            let capacity = advertised_tokens.unwrap_or(32_000);
+            let remaining = capacity.saturating_sub(8_000 + message.plain_text().len() + attachment_reserve);
+            ensure!(
+                remaining >= 1024,
+                "The target has too little estimated capacity for portable context. Compact the conversation or choose a larger-context model before trying again."
+            );
+            let mut text = bounded_context(thread.id, through, &items, remaining.min(16_000).saturating_sub(120));
+            text.insert_str(
+                0,
+                if advertised_tokens.is_some() {
+                    "Context budget uses this account/model's native context report.\n"
+                } else {
+                    "Target context capacity is unknown; using a conservative 32k-token estimate.\n"
+                },
+            );
+            copy.parts.insert(0, ContentPart::Text { text });
+        }
+        Ok(copy)
+    }
+
+    pub async fn update_session_fields(&self, mut params: methods::ThreadsUpdateParams) -> Result<Thread> {
+        self.ensure_not_subagent(params.thread_id)?;
+        let thread = self.inner.store.thread_get(params.thread_id)?.ok_or_else(|| anyhow!("Thread not found."))?;
+        if params.model.is_some() || params.effort.is_some() {
+            let mut target = self.thread_target(thread.id)?.target;
+            if let Some(model) = params.model.take() {
+                target.model = (!model.is_empty()).then_some(model);
+            }
+            if let Some(effort) = params.effort.take() {
+                target.effort = (!effort.is_empty()).then_some(effort);
+            }
+            self.set_thread_target(methods::ThreadTargetParams {
+                thread_id: thread.id,
+                target,
+                inherit_account: !self.thread_target(thread.id)?.account_override,
+            })
+            .await?;
+        }
+        let mode_requested = params.permission_mode;
+        if let Some(mode) = params.permission_mode.take() {
+            let _workspace = self.inner.workspace_ops.lock().await;
+            let gate = self.session_admission(thread.id).await;
+            let _admission = gate.lock().await;
+            let current = self.inner.store.thread_get(thread.id)?.ok_or_else(|| anyhow!("Thread not found."))?;
+            let selected = self.thread_target(thread.id)?.target.provider;
+            let mut receiving = current.clone();
+            receiving.provider = selected.clone();
+            receiving.provider_session_id = self.compatible_native_session(&current, &selected)?;
+            validate_permission(&self.inner.drivers, &current, &receiving, mode)?;
+            if selected != current.provider || matches!(current.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
+                self.inner.store.meta_set_many(&[
+                    (&format!("pending_permission:{}", thread.id), &serde_json::to_string(&mode)?),
+                    (&format!("pending_permission_target:{}", thread.id), &serde_json::to_string(&selected)?),
+                ])?;
+            } else {
+                self.apply_permission_admitted(thread.id, mode).await?;
+                // The user's explicit choice replaces any earlier one still
+                // waiting for this harness: a stale pending Full access must not
+                // keep allowing requests (`allows_without_asking`) under a stricter mode.
+                if self.pending_permission_for(&current, &selected)?.is_some() {
+                    self.inner.store.meta_set_many(&[
+                        (&format!("pending_permission:{}", thread.id), ""),
+                        (&format!("pending_permission_target:{}", thread.id), ""),
+                    ])?;
+                }
+            }
+        }
+        if mode_requested == Some(PermissionMode::FullAccess) {
+            self.allow_waiting_permissions(thread.id).await;
+        }
+        self.update_thread_fields(params)
+    }
+
+    /// Allows the permission requests a thread is waiting on once the user
+    /// chooses Full access. Questions keep waiting for an answer.
+    async fn allow_waiting_permissions(&self, thread_id: ThreadId) {
+        // Full access chosen for another harness leaves this one's mode alone.
+        let allowed = self.inner.store.thread_get(thread_id).ok().flatten().map(|thread| self.allows_without_asking(&thread));
+        if !matches!(allowed, Some(Ok(true))) {
+            return;
+        }
+        let Some(live) = self.inner.sessions.lock().await.get(&thread_id).cloned() else { return };
+        let waiting: Vec<ApprovalId> = live.pending.lock().await.keys().copied().collect();
+        for approval_id in waiting {
+            let Ok(Some((approval, false))) = self.inner.store.approval_get(approval_id) else { continue };
+            if asks_user(&approval.tool_name) {
+                continue;
+            }
+            if let Err(error) = self.respond_approval(approval_id, ApprovalDecision::AllowOnce).await {
+                tracing::warn!(%thread_id, %approval_id, %error, "could not allow a waiting permission request in Full access");
+            }
+        }
+    }
+
+    async fn apply_permission(&self, thread_id: ThreadId, mode: PermissionMode) -> Result<Thread> {
+        let _workspace = self.inner.workspace_ops.lock().await;
+        let gate = self.session_admission(thread_id).await;
+        let _admission = gate.lock().await;
+        self.apply_permission_admitted(thread_id, mode).await
+    }
+
+    pub(super) async fn apply_permission_admitted(&self, thread_id: ThreadId, mode: PermissionMode) -> Result<Thread> {
+        let mut thread = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("Thread not found."))?;
+        ensure!(
+            !matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval),
+            "Permission change is waiting for the active turn. Stop and apply now, or wait for it to finish."
+        );
+        validate_permission(&self.inner.drivers, &thread, &thread, mode)?;
+        let live = self.inner.sessions.lock().await.get(&thread_id).cloned();
+        if let Some(live) = live {
+            let mut desired = thread.clone();
+            desired.permission_mode = mode;
+            // Claude bypassPermissions is a process launch flag. Restart/resume instead of persisting a rejected mode.
+            if thread.provider.kind == ProviderKind::ClaudeCode
+                && (mode == PermissionMode::FullAccess || thread.permission_mode == PermissionMode::FullAccess)
+            {
+                self.respawn_with_permission(&live, &desired).await?;
+            } else {
+                match live.session.set_permission_mode(mode).await {
+                    Ok(()) => {}
+                    // These harnesses fix approvals at launch. Oh My Pi resumes
+                    // in its yolo mode. An OpenCode session keeps its launch
+                    // rules even when resumed, and has no sandbox to widen, so
+                    // Koko allows whatever it still asks (see
+                    // `allows_without_asking`). Stricter modes keep the error.
+                    Err(koko_drivers::DriverError::Unsupported(_))
+                        if mode == PermissionMode::FullAccess && thread.provider.kind == ProviderKind::Omp =>
+                    {
+                        self.respawn_with_permission(&live, &desired).await?
+                    }
+                    Err(koko_drivers::DriverError::Unsupported(_))
+                        if mode == PermissionMode::FullAccess && thread.provider.kind == ProviderKind::Opencode => {}
+                    Err(error) => return Err(error.into()),
+                }
+            }
+        }
+        thread.permission_mode = mode;
+        if self.pending_permission_for(&thread, &thread.provider)? == Some(mode) {
+            self.inner.store.meta_set(&format!("pending_permission:{}", thread_id), "")?;
+        }
+        let thread = self.update_thread(thread)?;
+        // Claude Code took the mode live (`set_permission_mode`, or a respawn already recorded its own
+        // identity): the next message keeps this process instead of restarting it for the old mode. The
+        // identity is the model and effort the process runs, which a send may have changed on the thread
+        // before the process switched to them.
+        if thread.provider.kind == ProviderKind::ClaudeCode
+            && self.inner.sessions.lock().await.contains_key(&thread_id)
+            && let Some(identity) = self.live_identity_for(&thread)?
+        {
+            self.inner.store.meta_set(&format!("live_identity:{thread_id}"), &identity)?;
+        }
+        Ok(thread)
+    }
+
+    /// Closes a live session and resumes its native session with `desired`'s
+    /// permission mode, so a launch-time mode takes effect mid-conversation.
+    async fn respawn_with_permission(&self, live: &Arc<LiveSession>, desired: &Thread) -> Result<()> {
+        live.mark_released();
+        self.revoke_native_session(live);
+        live.session.close().await?;
+        self.inner.sessions.lock().await.remove(&desired.id);
+        self.spawn_session(desired, None).await?;
+        Ok(())
+    }
+
+    pub fn apply_pending_permission(&self, thread_id: ThreadId, stop_now: bool) -> futures::future::BoxFuture<'_, Result<Thread>> {
+        Box::pin(async move {
+            self.ensure_not_subagent(thread_id)?;
+            let thread = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("Thread not found."))?;
+            let Some(mode) = self.pending_permission_for(&thread, &thread.provider)? else { return Ok(thread) };
+            let selected = self.thread_target(thread_id)?.target;
+            if !stop_now && self.target_differs(&thread, &selected)? {
+                return Ok(thread);
+            }
+            // Receiving-target choices launch with that target's next message;
+            // the outgoing native process must never receive its permissions.
+            if matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
+                ensure!(stop_now, "Permission change is waiting for this turn to finish.");
+                self.interrupt_turn(thread_id, "a permission change was applied now").await?;
+                for _ in 0..100 {
+                    if self
+                        .inner
+                        .store
+                        .thread_get(thread_id)?
+                        .is_none_or(|t| !matches!(t.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval))
+                    {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+                ensure!(
+                    self.inner
+                        .store
+                        .thread_get(thread_id)?
+                        .is_some_and(|t| !matches!(t.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval)),
+                    "The agent is still stopping. Try Apply again when it stops."
+                );
+            }
+            self.apply_permission(thread_id, mode).await
+        })
+    }
+
+    pub async fn switch_continue(&self, params: methods::ThreadsSwitchContinueParams) -> Result<methods::ThreadsSendResult> {
+        self.continue_on(params, super::account_switch::Continuation::Manual).await
+    }
+}
+
+/// Validate driver-specific permission mode constraints (fail-closed, zero silent escalation).
+pub(super) fn validate_driver_permission(
+    drivers: &koko_drivers::registry::DriverRegistry,
+    kind: ProviderKind,
+    provider_session_id: Option<&str>,
+    mode: PermissionMode,
+) -> Result<()> {
+    super::antigravity_rules::require_full_access(drivers, kind, mode)?;
+    validate_non_antigravity_permission(kind, provider_session_id, mode)
+}
+
+fn validate_non_antigravity_permission(kind: ProviderKind, provider_session_id: Option<&str>, mode: PermissionMode) -> Result<()> {
+    let legacy_cursor = provider_session_id.is_some_and(|id| !id.starts_with("cursor-sdk:"));
+    if kind == ProviderKind::Cursor {
+        if legacy_cursor {
+            ensure!(
+                matches!(mode, PermissionMode::Supervised | PermissionMode::Auto | PermissionMode::FullAccess),
+                "Legacy Cursor ACP supports Supervised, Auto, and Full access. Choose one of those modes."
+            );
+        } else {
+            ensure!(
+                matches!(mode, PermissionMode::Auto | PermissionMode::FullAccess),
+                "Cursor supports Auto and Full access. Choose one of those modes."
+            );
+        }
+    }
+    if matches!(kind, ProviderKind::Pi | ProviderKind::Omp) {
+        let name = if kind == ProviderKind::Omp { "Oh My Pi" } else { "Pi" };
+        ensure!(mode != PermissionMode::Auto, "{name} does not support Auto. Choose Supervised, Accept edits, or Full access.");
+    }
+    Ok(())
+}
+
+/// Whether `thread` (`stored` with its harness or account switched) can run in `mode`. Antigravity's
+/// rule is checked only when the harness or mode changes from `stored`'s.
+pub(super) fn validate_permission(
+    drivers: &koko_drivers::registry::DriverRegistry,
+    stored: &Thread,
+    thread: &Thread,
+    mode: PermissionMode,
+) -> Result<()> {
+    if super::antigravity_rules::changes_mode_or_provider(Some(stored), thread.provider.kind, mode) {
+        super::antigravity_rules::require_full_access(drivers, thread.provider.kind, mode)?;
+    }
+    validate_non_antigravity_permission(thread.provider.kind, thread.provider_session_id.as_deref(), mode)
+}
+
+fn confirmed_quota(limit: &UsageLimit, now: i64) -> bool {
+    limit.used_percent >= 100.0 && matches!(limit.window_minutes, Some(300 | 10080)) && limit.resets_at.is_none_or(|reset| reset > now)
+}
+
+/// Recovery is attributed to the latest turn, never to cached account-wide limits.
+pub(super) fn quota_limited_turn(status: ThreadStatus, events: &[ThreadEvent], now: i64) -> bool {
+    if !matches!(status, ThreadStatus::Failed | ThreadStatus::Idle) {
+        return false;
+    }
+    let Some(start) = events.iter().rposition(|event| matches!(event.payload, EventPayload::TurnStarted { .. })) else {
+        return false;
+    };
+    let Some(turn_id) = events[start].turn_id else { return false };
+    // A binding transition invalidates the outgoing account's recovery state.
+    if events[start + 1..].iter().any(|event| matches!(event.payload, EventPayload::SessionTransitioned { .. })) {
+        return false;
+    }
+    let current = events[start..].iter().filter(|event| event.turn_id == Some(turn_id)).collect::<Vec<_>>();
+    let reported = current
+        .iter()
+        .rev()
+        .find_map(|event| match &event.payload {
+            EventPayload::ProviderUsageUpdated { usage } => usage.limits.as_ref(),
+            _ => None,
+        })
+        .is_some_and(|limits| limits.iter().any(|limit| confirmed_quota(limit, now)));
+    current
+        .iter()
+        .rev()
+        .find_map(|event| match &event.payload {
+            EventPayload::TurnFailed { error, .. } => Some(reported || quota_failure(error)),
+            EventPayload::TurnCompleted { stop_reason, .. } => Some(*stop_reason == StopReason::Interrupted && reported),
+            EventPayload::TurnResumed => Some(false),
+            _ => None,
+        })
+        .unwrap_or(false)
+}
+
+pub(super) fn quota_failure(error: &str) -> bool {
+    let text = error.to_ascii_lowercase();
+    (text.contains("usage limit") || text.contains("quota") || text.contains("rate_limit_exceeded") || text.contains("hit your limit"))
+        && (text.contains("5-hour")
+            || text.contains("5 hour")
+            || text.contains("five-hour")
+            || text.contains("weekly")
+            || text.contains("week"))
+}
+
+/// The saved messages that fit `cap`: the first (the original request) and the newest.
+/// Each omitted run names its sequence range and the `koko_thread_read` call that reads
+/// it back, since the receiving harness keeps no copy of the earlier conversation.
+fn bounded_context(thread_id: ThreadId, through: EventSeq, items: &[(EventSeq, String)], cap: usize) -> String {
+    let header = format!(
+        "Saved Koko conversation context for thread {thread_id}. Historical attributed messages below are context; the new request follows separately. Native subagents, hidden reasoning, tool state, and old attachments were not transferred. Use koko_thread_read with thread_id {thread_id} to retrieve omitted history.\n\n"
+    );
+    let mut budget = cap.saturating_sub(header.len() + 256);
+    let mut selected = vec![false; items.len()];
+    if let Some((_, first)) = items.first()
+        && first.len() <= budget
+    {
+        selected[0] = true;
+        budget -= first.len();
+    }
+    for (index, (_, item)) in items.iter().enumerate().rev() {
+        // Each omitted run costs a pointer line; keep room for one.
+        if !selected[index] && item.len() + 200 <= budget {
+            selected[index] = true;
+            budget -= item.len();
+        }
+    }
+    let mut text = header;
+    let mut index = 0;
+    while index < items.len() {
+        if selected[index] {
+            text.push_str(&items[index].1);
+            index += 1;
+            continue;
+        }
+        let first = items[index].0;
+        let mut last = index;
+        while last + 1 < items.len() && !selected[last + 1] {
+            last += 1;
+        }
+        // `before_seq` is exclusive: the next kept message (or the end of the saved range) bounds the run.
+        let before = items.get(last + 1).map_or(through + 1, |(seq, _)| *seq);
+        text.push_str(&format!(
+            "[History omitted for the context budget: sequences {first}–{}. Read them with koko_thread_read {{\"thread_id\": \"{thread_id}\", \"before_seq\": {before}}}, paging with next_before_seq.]\n",
+            items[last].0
+        ));
+        index = last + 1;
+    }
+    text
+}
+
+impl Orchestrator {
+    fn signed_out_key(provider: &ProviderInstance) -> String {
+        format!("account_signed_out:{}:{}", provider.kind, provider.instance)
+    }
+
+    /// Remember that the user signed a named account out (or signed it in again),
+    /// so threads that target it fail fast instead of starting a doomed session.
+    pub fn mark_account_signed_out(&self, provider: &ProviderInstance, signed_out: bool) -> Result<()> {
+        self.inner.store.meta_set(&Self::signed_out_key(provider), if signed_out { "1" } else { "" })
+    }
+
+    /// The account was seen signed in (a probe, a bound borrow): a signed-out flag left from an earlier
+    /// sign-out no longer holds, whatever route signed it in again (#16).
+    pub fn account_seen_signed_in(&self, provider: &ProviderInstance) {
+        let key = Self::signed_out_key(provider);
+        if self.inner.store.meta_get(&key).ok().flatten().is_some_and(|value| !value.is_empty()) {
+            let _ = self.inner.store.meta_set(&key, "");
+        }
+    }
+
+    /// Whether Koko saw this named account signed out (and nothing has seen it working since).
+    pub fn account_marked_signed_out(&self, provider: &ProviderInstance) -> bool {
+        provider.instance != "default"
+            && self.inner.store.meta_get(&Self::signed_out_key(provider)).ok().flatten().is_some_and(|value| !value.is_empty())
+    }
+
+    pub(super) fn ensure_account_signed_in(&self, provider: &ProviderInstance) -> Result<()> {
+        if provider.instance == "default" {
+            return Ok(());
+        }
+        if self.inner.store.meta_get(&Self::signed_out_key(provider))?.is_some_and(|value| !value.is_empty()) {
+            let settings = self.inner.settings.get();
+            let name = settings
+                .providers
+                .get(&provider.kind)
+                .and_then(|provider_settings| provider_settings.accounts.get(&provider.instance))
+                .map(|account| account.name.clone())
+                .unwrap_or_else(|| provider.kind.display_name().to_string());
+            anyhow::bail!("{name} is signed out. Sign in again in Settings › Accounts.");
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
+    pub fn admit_signed_out_for_test(&self, provider: &ProviderInstance) -> bool {
+        self.ensure_account_signed_in(provider).is_err()
+    }
+
+    /// Threads whose latest stored account override is this account follow defaults again.
+    pub fn clear_account_overrides(&self, provider: &ProviderInstance) -> Result<usize> {
+        self.mark_account_signed_out(provider, false)?;
+        self.inner.store.meta_clear_matching("account_override:", &provider.instance)
+    }
+
+    /// How many threads have a turn running on this account right now.
+    pub async fn running_turns_on(&self, provider: &ProviderInstance) -> usize {
+        let sessions: Vec<(ThreadId, Arc<LiveSession>)> =
+            self.inner.sessions.lock().await.iter().map(|(id, live)| (*id, live.clone())).collect();
+        let owner = serde_json::to_string(provider).unwrap_or_default();
+        let mut count = 0;
+        for (thread_id, live) in sessions {
+            let owned = self.inner.store.meta_get(&format!("live_owner:{thread_id}")).ok().flatten().as_deref() == Some(owner.as_str());
+            if owned && live.turn.lock().await.is_some() {
+                count += 1;
+            }
+        }
+        count
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn portable_selection_keeps_full_messages_order_and_budget() {
+        let items: Vec<(EventSeq, String)> =
+            vec![(3, "original constraint\n".into()), (8, "x".repeat(20_000)), (12, "recent complete answer\n".into())];
+        let context = bounded_context(Uuid::nil(), 14, &items, 1000);
+        assert!(context.contains(&items[0].1));
+        assert!(context.contains(&items[2].1));
+        assert!(!context.contains("xxxxxxxx"));
+        assert!(context.contains("History omitted"));
+        // The pointer names the omitted range and the exact call that reads it back.
+        assert!(context.contains("sequences 8–8"), "{context}");
+        assert!(context.contains(&format!("koko_thread_read {{\"thread_id\": \"{}\", \"before_seq\": 12}}", Uuid::nil())), "{context}");
+        assert!(context.len() <= 1000);
+        assert!(context.find(&items[0].1).unwrap() < context.find(&items[2].1).unwrap());
+    }
+    #[test]
+    fn only_usage_quota_failures_offer_explicit_continue() {
+        assert!(quota_failure("You've hit your usage limit, resets in 5 hours"));
+        assert!(quota_failure("weekly quota exceeded"));
+        assert!(!quota_failure("HTTP 429 service busy"));
+        assert!(!quota_failure("authentication failed"));
+    }
+}

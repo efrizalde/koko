@@ -1,0 +1,130 @@
+import { setWindowCloseHandler } from '@gpuix/native/host'
+import { problemSentence } from '../problems/sentence.ts'
+import { useGpuixRequired } from '@gpuix/react'
+import { useEffect, useRef, useState } from 'react'
+import type { Thread } from '../../../../packages/koko-client/src/types.ts'
+import { Button } from '../kit/Button.tsx'
+import { Checkbox } from '../kit/Checkbox.tsx'
+import { Dialog } from '../nav/overlay.tsx'
+import { errorText } from '../nav/actions.ts'
+import { callThread, flushTranscriptCache, getState, type StateThread } from '../state.ts'
+import { Label, ProviderMark, useTheme } from '../ui.tsx'
+import { load, save, flush } from './persist.ts'
+import { closeActiveTab } from '../tabs/open.ts'
+import { closeRequestSource } from '../tabs/closeKey.ts'
+import { dirtyBufferKeys, getBuffer, saveBuffer } from '../dock/fileBuffers.ts'
+
+/** Threads still working or waiting, when the reader wants to be asked about them before the window closes. */
+function busyThreads(): Thread[] | null {
+  const busy = getState().threads.filter((t) => t.status === 'running' || t.status === 'awaiting-approval')
+  return load('koko.askBeforeClose', true) && busy.length ? busy : null
+}
+
+export function CloseGuard() {
+  const renderer = useGpuixRequired()
+  const theme = useTheme()
+  const [pending, setPending] = useState<Thread[] | null>(null)
+  // File tabs with unsaved edits (ADE-61), asked about before the working threads.
+  const [unsaved, setUnsaved] = useState<string[] | null>(null)
+  const [stopping, setStopping] = useState(false)
+  const [askAgain, setAskAgain] = useState(true)
+  const [error, setError] = useState('')
+  const resolve = useRef<((allow: boolean) => void) | null>(null)
+  useEffect(() => {
+    if (!renderer.setCloseGuard || !renderer.resolveCloseRequest) return
+    const off = setWindowCloseHandler(renderer, () => {
+      // ⌘W closes the active document tab, never the thread; on the chat tab the window closes as before (ADE-54).
+      if (closeRequestSource() !== 'pointer' && closeActiveTab()) return false
+      const dirty = dirtyBufferKeys()
+      // Transcripts written behind are saved first, so the next launch draws them at once.
+      if (!dirty.length && !busyThreads()) return flushTranscriptCache().then(() => true, () => true)
+      setUnsaved(dirty.length ? dirty : null); setPending(dirty.length ? null : busyThreads()); setAskAgain(true); setError('')
+      return new Promise<boolean>((done) => { resolve.current = done })
+    })
+    // Screenshot fixture (visual/screens/shell.gpuix.ts): raise the guard over the first two seeded threads.
+    if (process.env.KOKO_PREVIEW_CLOSE_GUARD) {
+      setTimeout(() => {
+        const busy = getState().threads.filter((t) => ['Visual worktree', 'Dock visual review'].includes(t.title)).map((t) => ({ ...t, status: 'running' as const }))
+        if (busy.length) setPending(busy)
+      }, 1200)
+    }
+    // Workspace remounts on environment changes; a pending native request must
+    // never close a different environment's window.
+    return () => { resolve.current?.(false); resolve.current = null; off() }
+  }, [renderer])
+  const finish = (allow: boolean) => {
+    if (allow) { save('koko.askBeforeClose', askAgain); flush() }
+    const done = resolve.current
+    resolve.current = null
+    // An allowed decision removes the native window immediately; do not queue
+    // a React commit against a renderer whose window has gone.
+    if (!allow) { setPending(null); setUnsaved(null); done?.(false); return }
+    void flushTranscriptCache().catch(() => {}).finally(() => done?.(true))
+  }
+  // The unsaved files are settled: go on to the working threads, or close.
+  const afterFiles = () => {
+    const busy = busyThreads()
+    if (!busy) { finish(true); return }
+    setUnsaved(null); setPending(busy); setError('')
+  }
+  if (unsaved) {
+    const names = unsaved.map((key) => getBuffer(key)?.path.split('/').pop() ?? '').filter(Boolean)
+    const saveAll = async () => {
+      setStopping(true); setError('')
+      const saved = await Promise.all(unsaved.map((key) => saveBuffer(key)))
+      if (!resolve.current) return
+      setStopping(false)
+      if (saved.every(Boolean) && !dirtyBufferKeys().length) afterFiles()
+      else setError('Unable to save every file. Open its tab to see why, or close without saving.')
+    }
+    return <Dialog testId="close-guard-files" width={448} onClose={() => { if (!stopping) finish(false) }}>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingLeft: 16, paddingRight: 16, paddingTop: 16, paddingBottom: 8 }}>
+        <Label color={theme.text} size={18} weight={600} lineHeight={22}>{names.length === 1 ? `Save changes to ${names[0]}?` : `Save changes to ${names.length} files?`}</Label>
+        <Label color={theme.textSecondary} size={14} lineHeight={19}>{names.length > 1 ? `${names.slice(0, 4).join(', ')}${names.length > 4 ? ` and ${names.length - 4} more` : ''}. ` : ''}Your edits are lost if you close without saving.</Label>
+      </div>
+      {error && <div style={{ paddingLeft: 16, paddingRight: 16, paddingTop: 8 }}><Label color={theme.red} size={12}>{error}</Label></div>}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 16, paddingRight: 16, paddingTop: 12, paddingBottom: 12 }}>
+        <Button size="lg" variant="secondary" danger testId="close-guard-files-discard" disabled={stopping} onClick={afterFiles}>Don't save</Button>
+        <div style={{ flexGrow: 1 }} />
+        <Button size="lg" variant="secondary" testId="close-guard-files-cancel" disabled={stopping} onClick={() => finish(false)}>Cancel</Button>
+        <Button size="lg" variant="primary" testId="close-guard-files-save" disabled={stopping} onClick={() => void saveAll()}>{stopping ? 'Saving…' : 'Save'}</Button>
+      </div>
+    </Dialog>
+  }
+  if (!pending) return null
+  const cancel = () => { if (!stopping) finish(false) }
+  const stop = async () => {
+    setStopping(true); setError('')
+    // The list holds other machines' threads too: each is stopped on the machine that runs it.
+    const results = await Promise.allSettled(pending.map((thread) => callThread(thread.id, 'threads.interrupt', { thread_id: thread.id }, (thread as StateThread).machineId)))
+    if (!resolve.current) return
+    const failed = results.find((result) => result.status === 'rejected')
+    if (failed?.status === 'rejected') { setStopping(false); setError(problemSentence(failed.reason, { action: 'stop every thread' })) }
+    else finish(true)
+  }
+  const waiting = pending.filter((thread) => thread.status === 'awaiting-approval').length
+  const title = waiting === pending.length
+    ? `${pending.length} ${pending.length === 1 ? 'thread is' : 'threads are'} waiting for your approval`
+    : `${pending.length} ${pending.length === 1 ? 'thread is' : 'threads are'} still working`
+  return <Dialog testId="close-guard" width={448} onClose={cancel}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingLeft: 16, paddingRight: 16, paddingTop: 16, paddingBottom: 8 }}>
+      <Label color={theme.text} size={18} weight={600} lineHeight={22}>{title}</Label>
+      <Label color={theme.textSecondary} size={14} lineHeight={19}>{`Agents keep working after the window closes. Open Koko again to see what they did.${waiting ? ' Threads waiting for approval stay paused until you answer.' : ''}`}</Label>
+    </div>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 2, paddingLeft: 16, paddingRight: 16, paddingTop: 4, paddingBottom: 12 }}>
+      {pending.slice(0, 4).map((thread) => <div key={thread.id} style={{ display: 'flex', alignItems: 'center', gap: 10, paddingLeft: 10, paddingRight: 10, paddingTop: 6, paddingBottom: 6 }}><ProviderMark kind={thread.provider.kind} size={16} /><Label color={theme.text} size={14} lineHeight={21} truncate style={{ flexGrow: 1 }}>{thread.title || 'Untitled'}</Label><Label color={theme.textSecondary} size={13}>{thread.status === 'awaiting-approval' ? 'Waiting for approval' : 'Working'}</Label></div>)}
+      {pending.length > 4 && <div style={{ paddingLeft: 10, paddingTop: 4, paddingBottom: 4 }}><Label color={theme.textSecondary} size={12}>{`and ${pending.length - 4} more`}</Label></div>}
+    </div>
+    <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 16, paddingRight: 16, paddingBottom: 4 }}>
+      <Checkbox testId="close-guard-remember" aria-label="Ask again next time" checked={askAgain} onCheckedChange={setAskAgain} disabled={stopping} />
+      <div onClick={() => { if (!stopping) setAskAgain(!askAgain) }} style={{ display: 'flex', cursor: stopping ? 'default' : 'pointer' }}><Label color={theme.textSecondary} size={14} lineHeight={20}>Ask again next time</Label></div>
+    </div>
+    {error && <div style={{ paddingLeft: 16, paddingRight: 16, paddingTop: 8 }}><Label color={theme.red} size={12}>{error}</Label></div>}
+    <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 16, paddingRight: 16, paddingTop: 12, paddingBottom: 12 }}>
+      <Button size="lg" variant="secondary" danger testId="close-guard-stop" disabled={stopping} onClick={() => void stop()}>{stopping ? 'Stopping…' : 'Stop threads and close'}</Button>
+      <div style={{ flexGrow: 1 }} />
+      <Button size="lg" variant="secondary" testId="close-guard-cancel" disabled={stopping} onClick={cancel}>Cancel</Button>
+      <Button size="lg" variant="primary" testId="close-guard-close" disabled={stopping} onClick={() => finish(true)}>Close window</Button>
+    </div>
+  </Dialog>
+}

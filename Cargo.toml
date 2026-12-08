@@ -1,0 +1,81 @@
+[workspace]
+resolver = "3"
+members = [
+  "crates/koko-protocol",
+  "crates/koko-store",
+  "crates/koko-drivers",
+  "crates/koko-git",
+  "crates/koko-daemon",
+  "crates/koko-client",
+  "crates/koko-cli",
+  "crates/koko",
+]
+# The GPUIX native checkout the GPUIX client builds from (apps/gpuix/native).
+exclude = ["apps/gpuix/native/upstream"]
+
+[workspace.package]
+version = "0.1.5"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/efrizalde/koko"
+publish = false
+rust-version = "1.89"
+
+[workspace.dependencies]
+koko-protocol = { path = "crates/koko-protocol" }
+koko-store = { path = "crates/koko-store" }
+koko-drivers = { path = "crates/koko-drivers" }
+koko-git = { path = "crates/koko-git" }
+koko-client = { path = "crates/koko-client" }
+keyring = { version = "=3.6.3", default-features = false, features = ["apple-native"] }
+
+koko-daemon = { path = "crates/koko-daemon" }
+koko-cli = { path = "crates/koko-cli" }
+
+agent-client-protocol = "=2.0.0"
+anyhow = "1.0.104"
+async-trait = "0.1"
+axum = { version = "0.8.9", features = ["ws", "macros"] }
+base64 = "0.23.1"
+chrono = { version = "0.4.45", features = ["serde"] }
+clap = { version = "4.6.6", features = ["derive", "env"] }
+directories = "6.0.0"
+futures = "0.3.34"
+libc = "0.2.189"
+portable-pty = "0.9.0"
+rand = "0.10.2"
+reqwest = { version = "0.13.4", default-features = false, features = ["json", "stream", "query"] }
+rusqlite = { version = "0.41.1", features = ["bundled", "serde_json"] }
+schemars = { version = "1.2.2", features = ["chrono04", "uuid1"] }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = { version = "1.0.157", features = ["preserve_order", "raw_value"] }
+sha2 = "0.11.0"
+thiserror = "2.0.20"
+tokio = { version = "1.53.3", features = ["full"] }
+tokio-tungstenite = { version = "=0.30.0", features = ["rustls-tls-webpki-roots"] }
+url = "=2.5.9"
+qrcode = { version = "=0.14.1", default-features = false, features = ["svg"] }
+tokio-util = { version = "0.7.19", features = ["codec", "compat"] }
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter", "json"] }
+uuid = { version = "1.26.0", features = ["v4", "v7", "serde"] }
+which = "8"
+# Line diffs for a V1 ACP edit's patch (`acp/diff.rs`); the version insta already brings.
+similar = "=2.7.0"
+insta = { version = "1", features = ["json", "yaml"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+# dist (cargo-dist) builds release artifacts with this profile.
+[profile.dist]
+inherits = "release"
+
+# Proc-macro dylibs are loaded by later Cargo invocations that reuse a release
+# target directory. Stripping them on macOS makes those cached dylibs
+# unloadable; shipped binaries still use the release profile's strip setting
+# above.
+[profile.release.build-override]
+strip = false

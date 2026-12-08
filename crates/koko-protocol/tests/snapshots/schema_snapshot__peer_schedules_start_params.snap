@@ -1,0 +1,240 @@
+---
+source: crates/koko-protocol/tests/schema_snapshot.rs
+expression: schema_for!(PeerSchedulesStartParams)
+---
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "PeerSchedulesStartParams",
+  "description": "`peer.schedules.start`: the home machine asks another member to start one run. The target finds its\nown checkout of the repository, then starts (or, with `continue_thread`, continues) an ordinary thread.\n`thread_id` and `message_id` are fixed by the home machine, so a repeated request starts nothing new.",
+  "type": "object",
+  "properties": {
+    "repo": {
+      "$ref": "#/$defs/RepoIdentity"
+    },
+    "project_name": {
+      "description": "The project's name on the home machine, to choose between several checkouts.",
+      "type": "string",
+      "default": ""
+    },
+    "launch": {
+      "$ref": "#/$defs/ScheduleLaunch"
+    },
+    "group": {
+      "description": "Set for a group project (to targets listing `schedules.group.v1`): the run starts in the target's copy of\nthis group rather than in a checkout of `repo`, which is then the group's primary member.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/GroupMatch"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "repo",
+    "launch"
+  ],
+  "$defs": {
+    "RepoIdentity": {
+      "description": "What makes two checkouts the same logical project on different machines.",
+      "type": "object",
+      "properties": {
+        "root_commit": {
+          "description": "The smallest hash in `git rev-list --max-parents=0 HEAD`. Absent for a shallow clone, whose\n\"root\" is only where the history was cut.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "root_commits": {
+          "description": "Every root commit, sorted. A repository with several roots (merged histories) matches a\ncheckout that shares any of them. Empty from a daemon that predates this field.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "remote": {
+          "description": "The `origin` URL normalized to `host/owner/repo`: lowercase, no scheme, user or `.git`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "ScheduleLaunch": {
+      "description": "One run as the machine that starts it needs it.",
+      "type": "object",
+      "properties": {
+        "schedule_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "schedule_name": {
+          "type": "string"
+        },
+        "prompt": {
+          "type": "string"
+        },
+        "provider": {
+          "$ref": "#/$defs/ProviderInstance"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "permission_mode": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PermissionMode"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "thread_id": {
+          "description": "The id a new thread gets.",
+          "type": "string",
+          "format": "uuid"
+        },
+        "message_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "continue_thread": {
+          "description": "Continue this thread instead of starting one.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
+        "fresh_session": {
+          "description": "Start the continued thread's run in a new agent session (`threads.session.clear` first). Sent only to a\nmachine that lists `schedules.fresh_session.v1`.",
+          "type": "boolean"
+        },
+        "run_id": {
+          "description": "The home machine's run: when its turn ends, the target reports how with `peer.schedules.report`. Sent only\nto a machine that lists `schedules.report.v1`.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        }
+      },
+      "required": [
+        "schedule_id",
+        "schedule_name",
+        "prompt",
+        "provider",
+        "thread_id",
+        "message_id"
+      ]
+    },
+    "ProviderInstance": {
+      "description": "A configured account/instance of a provider. `default` is created implicitly.",
+      "type": "object",
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/ProviderKind"
+        },
+        "instance": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "instance"
+      ]
+    },
+    "ProviderKind": {
+      "description": "Coding agent backends the daemon can drive. Each has its own native driver.",
+      "type": "string",
+      "enum": [
+        "claude-code",
+        "codex",
+        "opencode",
+        "pi",
+        "omp",
+        "cursor",
+        "antigravity",
+        "grok-build",
+        "acp"
+      ]
+    },
+    "PermissionMode": {
+      "description": "The four permission modes.",
+      "oneOf": [
+        {
+          "description": "Every tool call that mutates or executes asks for approval.",
+          "type": "string",
+          "const": "supervised"
+        },
+        {
+          "description": "File edits proceed; shell and network still ask.",
+          "type": "string",
+          "const": "accept-edits"
+        },
+        {
+          "description": "The provider decides with its own safety heuristics; asks only when unsure.",
+          "type": "string",
+          "const": "auto"
+        },
+        {
+          "description": "Nothing asks. Sandboxing is the provider's problem.",
+          "type": "string",
+          "const": "full-access"
+        }
+      ]
+    },
+    "GroupMatch": {
+      "description": "Which group project a request is for, without any work: the group's repositories and its group sync\nlineage. The target takes its group in the same lineage, else its group of exactly the same repositories.",
+      "type": "object",
+      "properties": {
+        "repos": {
+          "description": "Every repository of the sender's group project.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GroupRepo"
+          }
+        },
+        "lineage": {
+          "description": "The sender's group sync lineage for this group, when it has synced.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "repos"
+      ]
+    },
+    "GroupRepo": {
+      "description": "One member repository of a group project, named as its people know it.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "repo": {
+          "$ref": "#/$defs/RepoIdentity"
+        }
+      },
+      "required": [
+        "name",
+        "repo"
+      ]
+    }
+  }
+}

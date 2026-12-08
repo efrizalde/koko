@@ -1,0 +1,258 @@
+import type { ContentPart, SkillInfo } from "./types.ts"
+import { formatThreadReference, type ComposerThreadReference } from "./threadReferences.ts"
+import type { MentionPart } from "./userInput.ts"
+
+/** A composer attachment addressable inline as `@image1` or `@file1`. */
+export interface AttachmentReference {
+  token: string
+  part: Extract<ContentPart, { type: "attachment" }>
+}
+
+export interface StructuredToken {
+  start: number
+  end: number
+  part: ContentPart
+}
+
+/** A run of the composer text: plain characters, or a recognised token with its wire part. */
+export type StructuredSegment = { kind: "text"; text: string } | { kind: "token"; text: string; part: ContentPart }
+
+const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+
+/**
+ * A picked mention that is not in the skill catalog (a Koko note or task),
+ * shown in the composer as `@"Title"` and sent as its `mention` part.
+ */
+export interface ComposerMentionReference {
+  token: string
+  part: MentionPart
+}
+
+/** `@"Fix login"`: display text only; the part carries the path on the wire. */
+export function formatMentionReference(part: Pick<MentionPart, "name" | "display_name">): string {
+  const label = (part.display_name ?? part.name).replace(/\s+/g, " ").trim() || "Untitled"
+  return `@${JSON.stringify(label)}`
+}
+
+/**
+ * Reuse the token of an earlier pick of the same path, and never reuse a token
+ * that already stands for something else (`taken` holds the thread tokens too).
+ */
+export function createComposerMentionReference(part: MentionPart, existing: readonly ComposerMentionReference[], taken: Iterable<string> = []): ComposerMentionReference {
+  const previous = existing.find((reference) => reference.part.path === part.path)
+  if (previous) return previous
+  const used = new Set([...existing.map((reference) => reference.token), ...taken])
+  const label = (part.display_name ?? part.name).replace(/\s+/g, " ").trim() || "Untitled"
+  let token = formatMentionReference(part)
+  let index = 2
+  while (used.has(token)) token = formatMentionReference({ name: `${label} (${index++})` })
+  return { token, part }
+}
+
+/** Plugins answer to their display name ("@Computer Use") and their slug ("@computer-use"). */
+export function pluginMentionNames(item: SkillInfo): string[] {
+  return [...new Set([item.display_name?.trim() ?? "", item.name.trim()].filter(Boolean))]
+}
+
+/**
+ * Turn picker-backed text tokens into wire-level parts without mistaking
+ * ordinary shell variables for skills. Skill names come from the provider
+ * catalog and may contain spaces, punctuation, or plugin namespaces.
+ * Catalog entries scoped `plugin` are `@` mentions; everything else is a `$` skill.
+ */
+export function buildStructuredTextParts(text: string, mentionedPaths: ReadonlySet<string>, skillItems: readonly SkillInfo[], threadReferences: readonly ComposerThreadReference[] = [], attachmentReferences: readonly AttachmentReference[] = [], mentionReferences: readonly ComposerMentionReference[] = []): ContentPart[] {
+  const value = text.trim()
+  if (!value) return []
+  const parts: ContentPart[] = []
+  const pushText = (text: string) => {
+    const previous = parts.at(-1)
+    if (previous?.type === "text") parts[parts.length - 1] = { type: "text", text: previous.text + text }
+    else parts.push({ type: "text", text })
+  }
+  // An attachment rides directly after its first `@image1`, so the agent sees
+  // the file where the prompt refers to it. Later mentions stay plain text.
+  const placed = new Set<string>()
+  for (const segment of structuredSegments(value, mentionedPaths, skillItems, threadReferences, attachmentReferences, mentionReferences)) {
+    if (segment.kind === "token" && segment.part.type === "attachment") {
+      pushText(segment.text)
+      if (!placed.has(segment.part.asset_id)) parts.push(segment.part)
+      placed.add(segment.part.asset_id)
+    } else if (segment.kind === "token") parts.push(segment.part)
+    else if (segment.text) pushText(segment.text)
+  }
+  if (parts.length === 0) parts.push({ type: "text", text: value })
+  return parts
+}
+
+/**
+ * Split text into plain runs and recognised tokens, in order, without trimming,
+ * so the composer can paint the same tokens it will send exactly where they sit.
+ */
+export function structuredSegments(value: string, mentionedPaths: ReadonlySet<string>, skillItems: readonly SkillInfo[], threadReferences: readonly ComposerThreadReference[] = [], attachmentReferences: readonly AttachmentReference[] = [], mentionReferences: readonly ComposerMentionReference[] = []): StructuredSegment[] {
+  const segments: StructuredSegment[] = []
+  let last = 0
+  for (const token of structuredTokens(value, mentionedPaths, skillItems, threadReferences, attachmentReferences, mentionReferences)) {
+    if (token.start < last) continue
+    const before = value.slice(last, token.start)
+    if (before) segments.push({ kind: "text", text: before })
+    segments.push({ kind: "token", text: value.slice(token.start, token.end), part: token.part })
+    last = token.end
+  }
+  const rest = value.slice(last)
+  if (rest || segments.length === 0) segments.push({ kind: "text", text: rest })
+  return segments
+}
+
+/** Every recognised `@attachment`, `@thread`, `@note`/`@task`, `@file`, `@plugin` and `$skill` token in `value`, sorted by position. */
+export function structuredTokens(value: string, mentionedPaths: ReadonlySet<string>, skillItems: readonly SkillInfo[], threadReferences: readonly ComposerThreadReference[] = [], attachmentReferences: readonly AttachmentReference[] = [], mentionReferences: readonly ComposerMentionReference[] = []): StructuredToken[] {
+  const tokens: StructuredToken[] = []
+  for (const reference of attachmentReferences) {
+    const pattern = new RegExp(`(^|\\s)${escapeRegExp(reference.token)}(?=[\\s,.;:!?]|$)`, "g")
+    let match: RegExpExecArray | null
+    while ((match = pattern.exec(value))) {
+      const start = match.index + match[1]!.length
+      tokens.push({ start, end: start + reference.token.length, part: reference.part })
+    }
+  }
+  // A token two different picks share is ambiguous, so it stays plain text.
+  const references = new Map<string, { identity: string; part: ContentPart } | null>()
+  const addReference = (token: string, identity: string, part: ContentPart) => {
+    if (!token || !identity) return
+    const previous = references.get(token)
+    references.set(token, previous === null || (previous && previous.identity !== identity) ? null : { identity, part })
+  }
+  for (const reference of threadReferences) addReference(reference.token, reference.part.thread_id ? `thread:${reference.part.thread_id}` : "", reference.part)
+  for (const reference of mentionReferences) addReference(reference.token, reference.part.path ? `mention:${reference.part.path}` : "", reference.part)
+  for (const [token, reference] of references) {
+    if (!reference) continue
+    const pattern = new RegExp(`(^|\\s)${escapeRegExp(token)}(?=[\\s,.;:!?]|$)`, "g")
+    let match: RegExpExecArray | null
+    while ((match = pattern.exec(value))) {
+      const start = match.index + match[1]!.length
+      tokens.push({ start, end: start + token.length, part: reference.part })
+    }
+  }
+  for (const path of [...mentionedPaths].sort((a, b) => b.length - a.length)) {
+    const pattern = new RegExp(`(^|\\s)@${escapeRegExp(path)}(?=[\\s,.;:!?]|$)`, "g")
+    let match: RegExpExecArray | null
+    while ((match = pattern.exec(value))) {
+      const start = match.index + match[1]!.length
+      tokens.push({ start, end: start + path.length + 1, part: { type: "file_mention", path } })
+    }
+  }
+
+  const skills = new Map<string, SkillInfo>()
+  const plugins = new Map<string, SkillInfo>()
+  for (const item of skillItems) {
+    if (!item.enabled || !item.name.trim()) continue
+    if (item.scope === "plugin") plugins.set(item.path, item)
+    else skills.set(item.name.toLowerCase(), item)
+  }
+  const pluginNames = [...plugins.values()]
+    .flatMap((item) => pluginMentionNames(item).map((alias) => ({ alias, item })))
+    .sort((left, right) => right.alias.length - left.alias.length)
+  for (const { alias, item } of pluginNames) {
+    const pattern = new RegExp(`(^|\\s)@${escapeRegExp(alias)}(?=[\\s,.;:!?]|$)`, "gi")
+    let match: RegExpExecArray | null
+    while ((match = pattern.exec(value))) {
+      const start = match.index + match[1]!.length
+      tokens.push({
+        start,
+        end: start + alias.length + 1,
+        part: { type: "mention", name: item.name, path: item.path, ...(item.display_name ? { display_name: item.display_name } : {}) },
+      })
+    }
+  }
+  const orderedSkills = [...skills.values()].sort((left, right) => right.name.length - left.name.length)
+  for (const item of orderedSkills) {
+    const pattern = new RegExp(`(^|\\s)\\$${escapeRegExp(item.name)}(?=[\\s,.;:!?]|$)`, "gi")
+    let match: RegExpExecArray | null
+    while ((match = pattern.exec(value))) {
+      const start = match.index + match[1]!.length
+      tokens.push({ start, end: start + item.name.length + 1, part: { type: "skill", name: item.name, path: item.path } })
+    }
+  }
+
+  tokens.sort((left, right) => left.start - right.start || right.end - left.end)
+  return tokens
+}
+
+/** The literal text a structured part occupies in the message ("$skill", "@path"). */
+export function partToken(part: ContentPart): string | null {
+  switch (part.type) {
+    case "thread_reference":
+      return formatThreadReference(part)
+    case "skill":
+      return `$${part.name}`
+    case "mention":
+      return `@${part.display_name ?? part.name}`
+    case "file_mention":
+      return `@${part.path}`
+    default:
+      return null
+  }
+}
+
+/**
+ * The next free inline label for a new attachment: `image1`, `image2`, … for
+ * images and `file1`, … for everything else. A label stays fixed while its
+ * attachment is in the draft, so removing one never renumbers the others.
+ */
+export function nextAttachmentLabel(mediaType: string, taken: Iterable<string>): string {
+  const prefix = mediaType.startsWith("image/") ? "image" : "file"
+  const used = new Set(taken)
+  let index = 1
+  while (used.has(`${prefix}${index}`)) index++
+  return `${prefix}${index}`
+}
+
+/**
+ * A skill typed as a slash command (`/review` rather than picked from the list): on send,
+ * every word-bounded `/name` in the text that names an enabled skill becomes that skill's
+ * part where it stood, and the token leaves the text. Unknown `/words`, paths and URLs
+ * stay text. Plugins are `@` mentions, never slash commands.
+ */
+/** Whether `text` has a standalone `/name` token that could be a typed skill. Paths such as
+ * `/src/app.ts` do not count, so sending them never waits on the skill catalog. */
+export function hasTypedSlashCandidate(text: string): boolean {
+  return /(^|\s)\/[A-Za-z0-9][\w.:-]*(?=[\s,;!?]|[.:](?:\s|$)|$)/.test(text)
+}
+
+export function convertTypedSlashSkills(parts: readonly ContentPart[], skillItems: readonly SkillInfo[]): ContentPart[] {
+  const skills = new Map<string, SkillInfo>()
+  for (const item of skillItems) {
+    if (item.enabled && item.scope !== "plugin" && item.name.trim() && !/\s/.test(item.name)) skills.set(item.name.toLowerCase(), item)
+  }
+  if (!skills.size) return [...parts]
+  const names = [...skills.values()].map((item) => item.name).sort((left, right) => right.length - left.length).map(escapeRegExp)
+  const pattern = new RegExp(`(^|\\s)/(${names.join("|")})(?=[\\s,.;:!?]|$)`, "gi")
+  const out: ContentPart[] = []
+  let converted = false
+  const pushText = (value: string) => {
+    if (!value) return
+    const previous = out.at(-1)
+    if (previous?.type === "text") out[out.length - 1] = { type: "text", text: previous.text + value }
+    else out.push({ type: "text", text: value })
+  }
+  for (const part of parts) {
+    if (part.type !== "text") {
+      out.push(part)
+      continue
+    }
+    let last = 0
+    let match: RegExpExecArray | null
+    pattern.lastIndex = 0
+    while ((match = pattern.exec(part.text))) {
+      const start = match.index + match[1]!.length
+      const skill = skills.get(match[2]!.toLowerCase())!
+      // Spaces around the token stay, as they do around a picked `$skill`: the chip and the
+      // words beside it read apart in the bubble and in the provider's copy.
+      pushText(part.text.slice(last, start))
+      out.push({ type: "skill", name: skill.name, path: skill.path })
+      last = start + match[2]!.length + 1
+      converted = true
+    }
+    pushText(part.text.slice(last))
+  }
+  return converted ? out : [...parts]
+}

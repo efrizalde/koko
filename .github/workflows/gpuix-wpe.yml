@@ -1,0 +1,136 @@
+# The private WPE WebKit that Koko's Linux packages carry for the
+# embedded web view (WP10, apps/gpuix/WEBVIEW-PLATFORMS.md "Linux
+# implementation"). Built on ubuntu-22.04, the glibc floor of the packages, by
+# apps/gpuix/native/wpe/build-wpe.sh, and handed to the calling jobs as the
+# `gpuix-wpe-linux-x64` artifact: wpe.tar.xz, the relocatable prefix as `wpe/`,
+# which they unpack into apps/gpuix/native/build so that build-webview.ts links
+# the companion against it and package-linux.ts copies both into resources.
+#
+# A cold build takes about 92 minutes on the 4-core runner, so the installed
+# prefix is cached, keyed on what changes the compiled WebKit (the version and
+# checksum, the patches, build-wpe.sh) and the runner image. bundle-wpe.sh is
+# not in the key: a hit re-runs it on the restored prefix, so changing what is
+# bundled never rebuilds WebKit.
+#
+# Called by release workflows and GPUIX platform checks; manual dispatch warms
+# the cached WPE prefix between releases.
+# GitHub deletes a cache nobody has restored for seven days.
+# GitHub also evicts the least recently used caches once the repository's pass
+# 10 GB, which a Cargo.lock change can do on its own, so a
+# miss then tries the WPE build store on the maintainer's server (native/wpe/
+# store.sh; the WPE_STORE_* secrets, passed by the callers with `secrets:
+# inherit`). A cold build is added to the store. Only a run without the
+# secrets, such as a fork's pull request, or a recipe the store does not have
+# yet still builds cold within its own timeout.
+name: GPUIX WPE WebKit
+
+on:
+  workflow_call:
+    inputs:
+      optional:
+        description: Let this job fail without failing the calling workflow (desktop.yml's Linux beta)
+        required: false
+        type: boolean
+        default: false
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  wpe:
+    name: WPE WebKit (ubuntu-22.04)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 300
+    # Only workflow_call sets inputs; manual dispatch runs must fail loudly.
+    continue-on-error: ${{ inputs.optional == true }}
+    env:
+      WPE_STORE_HOST: ${{ secrets.WPE_STORE_HOST }}
+      WPE_STORE_SSH_KEY: ${{ secrets.WPE_STORE_SSH_KEY }}
+      WPE_STORE_KNOWN_HOSTS: ${{ secrets.WPE_STORE_KNOWN_HOSTS }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - id: key
+        name: Cache key
+        run: |
+          . /etc/os-release
+          echo "key=gpuix-wpe-$ID-$VERSION_ID-x64-${{ hashFiles('apps/gpuix/native/wpe/wpe-version.sh', 'apps/gpuix/native/wpe/build-wpe.sh', 'apps/gpuix/native/wpe/wpe-*.patch') }}" >> "$GITHUB_OUTPUT"
+      - id: cache
+        uses: actions/cache/restore@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: wpe.tar.xz
+          key: ${{ steps.key.outputs.key }}
+      - id: release-cache
+        name: Fetch from wpe-cache release
+        if: steps.cache.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          ASSET: ${{ steps.key.outputs.key }}.tar.xz
+        run: |
+          if gh release download wpe-cache --pattern "$ASSET" --output wpe.tar.xz 2>/dev/null && [ -s wpe.tar.xz ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            rm -f wpe.tar.xz
+            echo "::notice::wpe-cache release has no $ASSET; checking build store / building cold."
+          fi
+      - id: store
+        name: Fetch from the build store
+        if: steps.cache.outputs.cache-hit != 'true' && steps.release-cache.outputs.found != 'true' && env.WPE_STORE_HOST != ''
+        run: |
+          if apps/gpuix/native/wpe/store.sh fetch "${{ steps.key.outputs.key }}" wpe.tar.xz; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            rm -f wpe.tar.xz
+            echo "::notice::The WPE build store has no ${{ steps.key.outputs.key }}; building cold."
+          fi
+      - id: have
+        name: Decide whether to build
+        run: echo "build=${{ steps.cache.outputs.cache-hit != 'true' && steps.release-cache.outputs.found != 'true' && steps.store.outputs.found != 'true' }}" >> "$GITHUB_OUTPUT"
+      # The build tree needs tens of GB; the image's preinstalled SDKs leave too little.
+      - name: Free disk space
+        if: steps.have.outputs.build == 'true'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h /
+      # bundle-wpe.sh copies libraries and their copyright files from these packages, so a hit needs them too.
+      - name: Install the build dependencies
+        run: |
+          bash scripts/ci-apt-install.sh $(apps/gpuix/native/wpe/build-wpe.sh deps)
+      - name: Build WPE WebKit
+        if: steps.have.outputs.build == 'true'
+        env:
+          WPE_JOBS: '4'
+          WPE_WORK: ${{ runner.temp }}/wpe-work
+        run: |
+          start=$(date +%s)
+          apps/gpuix/native/wpe/build-wpe.sh "$RUNNER_TEMP/wpe"
+          echo "build took $(( ($(date +%s) - start) / 60 )) min"
+          tar -C "$RUNNER_TEMP" -cf - wpe | xz -T0 -6 > wpe.tar.xz
+          ls -la wpe.tar.xz
+          df -h /
+      - name: Add the build to the store
+        if: steps.have.outputs.build == 'true' && env.WPE_STORE_HOST != ''
+        continue-on-error: true
+        run: apps/gpuix/native/wpe/store.sh upload "${{ steps.key.outputs.key }}" wpe.tar.xz
+      # A cache saved under a tag could never be restored.
+      - name: Save the build
+        if: steps.cache.outputs.cache-hit != 'true' && github.ref_type != 'tag'
+        uses: actions/cache/save@27d5ce7f107fe9357f9df03efb73ab90386fccae # v5.0.5
+        with:
+          path: wpe.tar.xz
+          key: ${{ steps.key.outputs.key }}
+      - name: Re-bundle the cached build
+        if: steps.have.outputs.build != 'true'
+        run: |
+          tar -C "$RUNNER_TEMP" -xJf wpe.tar.xz
+          apps/gpuix/native/wpe/bundle-wpe.sh "$RUNNER_TEMP/wpe"
+          tar -C "$RUNNER_TEMP" -cf - wpe | xz -T0 -6 > wpe.tar.xz
+          ls -la wpe.tar.xz
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: gpuix-wpe-linux-x64
+          path: wpe.tar.xz
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7

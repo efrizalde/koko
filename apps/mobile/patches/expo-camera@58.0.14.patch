@@ -1,0 +1,29 @@
+diff --git a/android/src/main/java/expo/modules/camera/ExpoCameraView.kt b/android/src/main/java/expo/modules/camera/ExpoCameraView.kt
+--- a/android/src/main/java/expo/modules/camera/ExpoCameraView.kt
++++ b/android/src/main/java/expo/modules/camera/ExpoCameraView.kt
+@@ -136,6 +136,9 @@ class ExpoCameraView(
+ 
+   private var previewView = PreviewView(context).apply {
+     elevation = 0f
++    // TextureView participates in its parent's clipping and transforms. The
++    // default SurfaceView can escape a rounded, animated camera panel.
++    implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+   }
+   private val scope = CoroutineScope(
+     Dispatchers.Main + SupervisorJob() + CoroutineExceptionHandler { _, throwable ->
+diff --git a/ios/Current/CameraSessionManager.swift b/ios/Current/CameraSessionManager.swift
+--- a/ios/Current/CameraSessionManager.swift
++++ b/ios/Current/CameraSessionManager.swift
+@@ -414,6 +414,12 @@ class CameraSessionManager: NSObject, DeviceDiscoveryDelegate {
+     let photoOutput = AVCapturePhotoOutput()
+     photoOutput.isLivePhotoCaptureEnabled = false
+     session.beginConfiguration()
++    // iPad windowing interrupts camera capture unless the session opts in.
++    // Enable it only where AVFoundation supports it, before startRunning.
++    if #available(iOS 16.0, *), session.isMultitaskingCameraAccessSupported {
++      session.isMultitaskingCameraAccessEnabled = true
++    }
++
+     if session.canAddOutput(photoOutput) {
+       session.addOutput(photoOutput)
+       self.photoOutput = photoOutput
