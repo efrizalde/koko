@@ -35,6 +35,7 @@ pub fn routes() -> Router<AppState> {
         .route("/session", post(session).options(asset_preflight))
         .route("/assets", post(upload_asset).options(asset_preflight))
         .route("/assets/{id}", get(get_asset).options(asset_preflight))
+        .route("/assets/{id}/thumb", get(get_asset_thumb).options(asset_preflight))
         .route("/threads/{id}/file", get(get_thread_file).options(asset_preflight))
         .route("/threads/{id}/image", get(get_thread_image).options(asset_preflight))
         .route("/github/image", get(get_github_image).options(asset_preflight))
@@ -279,17 +280,25 @@ async fn get_asset(State(state): State<AppState>, headers: HeaderMap, Path(id): 
     response
 }
 
-/// An upload (`/assets/<uuid>`) or media stored outside the event log
-/// (`/assets/<sha256>`, issue #298), for any authenticated client.
-async fn get_asset_inner(state: AppState, headers: HeaderMap, id: String) -> Response {
-    let Some(raw) = bearer(&headers).or_else(|| headers.get("x-koko-token").and_then(|v| v.to_str().ok())) else {
-        return (StatusCode::UNAUTHORIZED, "missing token").into_response();
+/// The asset-read gate shared by the original and its thumbnail: any
+/// authenticated client with `OrchestrationRead`.
+fn asset_read_gate(state: &AppState, headers: &HeaderMap) -> Result<(), Response> {
+    let Some(raw) = bearer(headers).or_else(|| headers.get("x-koko-token").and_then(|v| v.to_str().ok())) else {
+        return Err((StatusCode::UNAUTHORIZED, "missing token").into_response());
     };
     let scope = koko_protocol::Scope::OrchestrationRead;
     match authenticate(&state.store, raw) {
-        Ok(Some(p)) if p.has(scope) && crate::auth::effective_scopes(&state, &p).contains(&scope) => {}
-        Ok(Some(_)) => return (StatusCode::FORBIDDEN, "token cannot read assets").into_response(),
-        _ => return (StatusCode::UNAUTHORIZED, "invalid token").into_response(),
+        Ok(Some(p)) if p.has(scope) && crate::auth::effective_scopes(state, &p).contains(&scope) => Ok(()),
+        Ok(Some(_)) => Err((StatusCode::FORBIDDEN, "token cannot read assets").into_response()),
+        _ => Err((StatusCode::UNAUTHORIZED, "invalid token").into_response()),
+    }
+}
+
+/// An upload (`/assets/<uuid>`) or media stored outside the event log
+/// (`/assets/<sha256>`, issue #298), for any authenticated client.
+async fn get_asset_inner(state: AppState, headers: HeaderMap, id: String) -> Response {
+    if let Err(response) = asset_read_gate(&state, &headers) {
+        return response;
     }
     if koko_store::is_media_hash(&id) {
         return get_media(&state, &id).await;
@@ -306,6 +315,107 @@ async fn get_asset_inner(state: AppState, headers: HeaderMap, id: String) -> Res
         )
             .into_response(),
         Err(_) => (StatusCode::NOT_FOUND, "asset file missing").into_response(),
+    }
+}
+
+/// The asset's thumbnail (`thumbnail::make`): a bounded PNG with EXIF
+/// orientation applied and location metadata gone (re-encoding drops it).
+/// Generated on first request — never on the send path — and cached beside
+/// the asset as `<id>.thumb.png`; the cache is derived data, pruned to the
+/// newest [`THUMB_CACHE_KEEP`] files and regenerated whenever one is gone.
+/// A non-image asset, or an image with no static thumbnail, answers 404 so
+/// clients fall back to the original.
+async fn get_asset_thumb(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> Response {
+    let origin = allowed_asset_origin(&headers);
+    let mut response = get_asset_thumb_inner(state, headers, id).await;
+    if let Some(origin) = origin {
+        response.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+    }
+    response.headers_mut().insert(header::VARY, HeaderValue::from_static("Origin"));
+    response
+}
+
+/// How many derived thumbnails the assets folder keeps; older ones are
+/// pruned at generation time and regenerate on demand.
+const THUMB_CACHE_KEEP: usize = 512;
+
+async fn get_asset_thumb_inner(state: AppState, headers: HeaderMap, id: String) -> Response {
+    if let Err(response) = asset_read_gate(&state, &headers) {
+        return response;
+    }
+    // The asset file and its media type, for an upload or stored media alike.
+    let (file_name, media_type) = if koko_store::is_media_hash(&id) {
+        let Ok(Some((mime, _))) = state.store.media_get(&id) else { return (StatusCode::NOT_FOUND, "no such media").into_response() };
+        (id.clone(), mime)
+    } else {
+        let Ok(uuid) = id.parse::<Uuid>() else { return (StatusCode::NOT_FOUND, "no such asset").into_response() };
+        let Ok(Some(info)) = state.store.asset_get(uuid) else { return (StatusCode::NOT_FOUND, "no such asset").into_response() };
+        (uuid.to_string(), info.media_type)
+    };
+    if !media_type.starts_with("image/") {
+        return (StatusCode::NOT_FOUND, "no thumbnail for this asset").into_response();
+    }
+    let thumb_path = state.paths.assets.join(format!("{file_name}.thumb.png"));
+    if let Ok(bytes) = tokio::fs::read(&thumb_path).await {
+        return thumb_response(bytes);
+    }
+    let Ok(original) = tokio::fs::read(state.paths.assets.join(&file_name)).await else {
+        return (StatusCode::NOT_FOUND, "asset file missing").into_response();
+    };
+    // Decodes run two at a time, like thread-image previews, on the blocking pool.
+    static DECODES: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> =
+        std::sync::LazyLock::new(|| std::sync::Arc::new(tokio::sync::Semaphore::new(2)));
+    let Ok(permit) = DECODES.clone().acquire_owned().await else {
+        return (StatusCode::INTERNAL_SERVER_ERROR, "thumbnail unavailable").into_response();
+    };
+    let made = tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        crate::thumbnail::make(&original)
+    })
+    .await;
+    let Ok(Ok(bytes)) = made else {
+        return (StatusCode::NOT_FOUND, "no thumbnail for this asset").into_response();
+    };
+    // Best-effort cache write; the response never waits on the prune.
+    let cache_dir = state.paths.assets.clone();
+    let write_path = thumb_path.clone();
+    let cache_bytes = bytes.clone();
+    tokio::task::spawn_blocking(move || {
+        let _ = std::fs::write(&write_path, &cache_bytes);
+        prune_thumb_cache(&cache_dir);
+    });
+    thumb_response(bytes)
+}
+
+fn thumb_response(bytes: Vec<u8>) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "image/png".to_string()),
+            (header::CONTENT_DISPOSITION, "inline".to_string()),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+            // Derived from an immutable asset: it never changes.
+            (header::CACHE_CONTROL, "private, max-age=31536000, immutable".to_string()),
+        ],
+        bytes,
+    )
+        .into_response()
+}
+
+/// Keep the newest [`THUMB_CACHE_KEEP`] derived thumbnails; the rest are
+/// deleted and regenerate on their next request.
+fn prune_thumb_cache(dir: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let mut thumbs: Vec<(std::time::SystemTime, std::path::PathBuf)> = entries
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().ends_with(".thumb.png"))
+        .filter_map(|entry| Some((entry.metadata().ok()?.modified().ok()?, entry.path())))
+        .collect();
+    if thumbs.len() <= THUMB_CACHE_KEEP {
+        return;
+    }
+    thumbs.sort_by_key(|(modified, _)| *modified);
+    for (_, path) in &thumbs[..thumbs.len() - THUMB_CACHE_KEEP] {
+        let _ = std::fs::remove_file(path);
     }
 }
 

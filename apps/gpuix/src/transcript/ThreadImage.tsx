@@ -49,14 +49,28 @@ export function imageFailure(status: number, _text = ''): Failure {
 /** The reference as the message wrote it: `<…>` destinations unwrapped, `file://` kept for the daemon to read. */
 const reference = (source: string) => source.replace(/^<(.*)>$/, '$1')
 
-async function load(threadId: string, source: string, signal: AbortSignal): Promise<Loaded> {
+/** The daemon image URL for a reference: the tile's bounded preview, or the original for the viewer. */
+export const threadImageUrl = (threadId: string, source: string, preview: boolean): string =>
+  `/threads/${encodeURIComponent(threadId)}/image?path=${encodeURIComponent(reference(source))}${preview ? '&preview=1' : ''}`
+
+async function load(threadId: string, source: string, signal: AbortSignal, preview = true): Promise<Loaded> {
   const owner = threadClient(threadId)
   if (!owner) throw imageFailure(0, '')
-  const response = await owner.fetch(`/threads/${encodeURIComponent(threadId)}/image?path=${encodeURIComponent(reference(source))}`, { signal })
+  const response = await owner.fetch(threadImageUrl(threadId, source, preview), { signal })
+  // No static preview for this image (or an older daemon): the tile falls back to the original.
+  if (preview && (response.status === 422 || response.status === 404)) return load(threadId, source, signal, false)
   if (!response.ok) throw imageFailure(response.status, await response.text().catch(() => ''))
   const media = response.headers.get('content-type')?.split(';')[0] ?? ''
   if (!media.startsWith('image/')) throw imageFailure(415, '')
   return { source: await storeImageBytes(new Uint8Array(await response.arrayBuffer()), media) }
+}
+
+/** The original, for the viewer: fetched on open, cached beside the tile's preview. */
+async function loadFull(threadId: string, source: string): Promise<string | null> {
+  try {
+    const image = await load(threadId, source, new AbortController().signal, false)
+    return image.source
+  } catch { return null }
 }
 
 export function useThreadImage(threadId: string | null, source: string) {
@@ -104,7 +118,7 @@ export function ThreadImage({ threadId, source, alt, at }: { threadId: string | 
 
 function LocalThreadImage({ threadId, source, label, at }: { threadId: string | null; source: string; label: string; at?: string }) {
   const image = useThreadImage(threadId, source)
-  if (image.image) return <ResponseImage source={image.image.source} tabSource={source} label={label} at={at} />
+  if (image.image) return <ResponseImage source={image.image.source} tabSource={source} label={label} at={at} loadFull={threadId ? () => loadFull(threadId, source) : undefined} />
   if (!image.failure) return <ImageCard label={label} loading />
   // Retry helps only when the file may still appear or the connection failed.
   const retryable = image.failure.status === 404 || image.failure.status === 0 || image.failure.status >= 500
@@ -135,7 +149,10 @@ export function ImageCard({ label, reason, loading = false, onRetry, onReveal, t
 export function ThreadImagePreview({ threadId, source, onClose }: { threadId: string; source: string; onClose: () => void }) {
   const image = useThreadImage(threadId, source)
   const label = reference(source).split('/').pop() ?? 'Image'
-  if (image.image) return <ImageViewer testId="image-lightbox" src={image.image.source} label={label} from={null} source={() => null} onClose={onClose} onOpenInTab={() => openTab(threadId, { kind: 'image', source, label })} />
+  // The viewer shows the original; the tile's preview stands in until it lands.
+  const [full, setFull] = useState<string | null>(null)
+  useEffect(() => { let alive = true; void loadFull(threadId, source).then((loaded) => { if (alive && loaded) setFull(loaded) }); return () => { alive = false } }, [threadId, source])
+  if (image.image) return <ImageViewer testId="image-lightbox" src={full ?? image.image.source} label={label} from={null} source={() => null} onClose={onClose} onOpenInTab={() => openTab(threadId, { kind: 'image', source, label })} />
   return image.failure ? <ImageLightboxCard label={label} reason={image.failure.reason} onClose={onClose} onRetry={image.retry} /> : null
 }
 

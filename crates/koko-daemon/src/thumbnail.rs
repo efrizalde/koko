@@ -116,6 +116,42 @@ mod tests {
         }
     }
     #[test]
+    fn thumbnails_strip_location_metadata() {
+        // A JPEG carrying an EXIF segment with a GPS-flavoured payload: the re-encoded thumbnail keeps none of it.
+        let source = image::RgbImage::from_pixel(120, 80, image::Rgb([90, 120, 160]));
+        let mut jpeg = Cursor::new(Vec::new());
+        DynamicImage::ImageRgb8(source).write_to(&mut jpeg, ImageFormat::Jpeg).unwrap();
+        let mut bytes = jpeg.into_inner();
+        let exif: &[u8] = &[
+            0xFF, 0xE1, 0x00, 0x22, b'E', b'x', b'i', b'f', 0, 0, b'M', b'M', 0, 0x2A, 0, 0, 0, 8, 0, 1, 0x01, 0x12, 0, 3, 0, 0, 0, 1, 0,
+            6, 0, 0, 0, 0, 0, 0,
+        ];
+        bytes.splice(2..2, exif.iter().copied());
+        assert!(bytes.windows(4).any(|w| w == b"Exif"));
+        let thumb = make(&bytes).unwrap();
+        assert!(!thumb.windows(4).any(|w| w == b"Exif"), "thumbnail kept EXIF metadata");
+        // Orientation was applied before stripping: 120×80 tagged rotate-90 reads as 80×120.
+        let decoded = image::load_from_memory(&thumb).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (80, 120));
+    }
+
+    #[test]
+    fn thumbnail_transfer_benchmark() {
+        // A photo-like 2400×1600 frame (smooth gradient plus per-pixel noise, which PNG stores poorly): the bytes a
+        // transcript tile transfers for the thumbnail against the original it replaces.
+        let source = image::RgbImage::from_fn(2400, 1600, |x, y| {
+            let noise = ((x * 31 + y * 17) % 23) as u8;
+            image::Rgb([((x / 10) % 256) as u8, ((y / 8) % 256) as u8, 128u8.wrapping_add(noise)])
+        });
+        let mut original = Cursor::new(Vec::new());
+        DynamicImage::ImageRgb8(source).write_to(&mut original, ImageFormat::Png).unwrap();
+        let original = original.into_inner();
+        let thumb = make(&original).unwrap();
+        eprintln!("thumbnail benchmark: original {} bytes, thumbnail {} bytes ({:.1}× smaller)", original.len(), thumb.len(), original.len() as f64 / thumb.len() as f64);
+        assert!(thumb.len() * 4 < original.len(), "thumbnail {} should be at least 4× smaller than original {}", thumb.len(), original.len());
+    }
+
+    #[test]
     fn rejects_unsupported_or_invalid_data_without_decoding() {
         assert!(make(b"not an image").is_err());
         assert!(make(b"\0\0\0\x20ftypavif").is_err());
