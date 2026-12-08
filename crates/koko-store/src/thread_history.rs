@@ -758,9 +758,7 @@ mod tests {
         assert_eq!(next.threads.len(), 1);
         assert_ne!(next.threads[0].thread.id, page.threads[0].thread.id);
         assert!(
-            store
-                .search_thread_history(Some(project), None, Some("other"), &ThreadSearchFilters::default(), Some(&cursor), 1)
-                .is_err()
+            store.search_thread_history(Some(project), None, Some("other"), &ThreadSearchFilters::default(), Some(&cursor), 1).is_err()
         );
         assert!(store.search_thread_history(Some(project), None, None, &ThreadSearchFilters::default(), Some("💥"), 1).is_err());
     }

@@ -582,14 +582,7 @@ async fn dispatch_part_5(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             };
             let mut page = state
                 .store
-                .search_thread_history(
-                    project_id,
-                    preferred_project_id,
-                    p.query.as_deref(),
-                    &filters,
-                    p.cursor.as_deref(),
-                    p.limit,
-                )
+                .search_thread_history(project_id, preferred_project_id, p.query.as_deref(), &filters, p.cursor.as_deref(), p.limit)
                 .map_err(bad)?;
             if ctx.principal.allowed_projects.is_some() {
                 page.threads.retain(|t| ctx.principal.allows_project(t.thread.project_id));
