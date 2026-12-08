@@ -30,8 +30,11 @@ import { LoginRequestPanel } from '../requests/Login.tsx'
 import { PromptRequestPanel } from '../requests/Prompt.tsx'
 import { PermissionRequestPanel } from '../requests/Permission.tsx'
 import { actOnRequest, useRequestProgress } from '../requests/progress.ts'
-import { forgetCardHold, useCardHold } from '../requests/typingGuard.ts'
+import { forgetCardHold, holdTitle, useCardHold } from '../requests/typingGuard.ts'
 import { TypingHint } from '../requests/TypingHint.tsx'
+import { collapseRequest, expandRequest, forgetCollapsedRequest, useCollapsedRequest } from '../requests/collapse.ts'
+import { CollapsedRequestBar, HideRequestControl } from '../requests/CollapsedBar.tsx'
+import { focusCard } from '../requests/ui.ts'
 import { threadProvider } from '../requests/actions.ts'
 import { useApp, usePaneAccess } from '../state.ts'
 import { ThemeScope, useTheme } from '../ui.tsx'
@@ -49,7 +52,9 @@ export function useBlockingRequest(): boolean {
   const phase = useRequestProgress(approval?.id ?? '')?.phase
   const takes = !!approval && takesComposer(approval, phase)
   const held = useCardHold(takes ? approval.id : null)
-  return takes && !held
+  // A card the reader folded away to read (`collapse.ts`) gives the composer back until it is shown again.
+  const collapsed = useCollapsedRequest(approval?.id)
+  return takes && !held && !collapsed
 }
 
 const takesComposer = (a: ApprovalRequest, phase?: string) => (isUserInput(a) && !connectorApproval(a)) || ownForm(a, phase)
@@ -84,7 +89,11 @@ function RequestStack({ threadId }: { threadId: string }) {
   const takes = !!arrived && takesComposer(arrived, phase)
   const held = useCardHold(takes ? arrived.id : null)
   const approval = held ? null : arrived
-  useCardHoldEffects(arrived, held)
+  // The reader may fold the waiting card to a bar to read the transcript; the card stays mounted, so a partial answer survives.
+  const currentId = approval?.id ?? questions[0]?.id ?? null
+  const collapsed = useCollapsedRequest(currentId)
+  useEffect(() => () => { if (currentId) forgetCollapsedRequest(currentId) }, [currentId])
+  useCardHoldEffects(arrived, held || collapsed)
   const activity = useRequestActivity(threadId)
   // Subagents, background tasks, helpers and queued follow-ups share one tray (`ComposerTray`) in this surface.
   const tray = { threadId, subagents: activity.strip?.rows ?? EMPTY, tasks: activity.active, helpers: activity.helpers, queued }
@@ -95,7 +104,11 @@ function RequestStack({ threadId }: { threadId: string }) {
   const [tidy, setTidy] = useTidyOffer(projectId)
   const showTidy = !!projectId && !!tidy?.offer && !request && !held
   const visible = !!(request || held || activity.visible || showTray || showTidy)
-  const closed = !!approval && takesComposer(approval, phase)
+  const closed = !!approval && takesComposer(approval, phase) && !collapsed
+  // A waiting visual already folds to its stub; everything else can be hidden while reading.
+  const collapsible = request && !(approval && isVisualAnswerCard(approval))
+  const barTitle = approval ? holdTitle(approval, threadProvider(threadId)) : 'A question is waiting'
+  const expand = () => { if (currentId) { expandRequest(currentId); queueMicrotask(() => focusCard()) } }
   return (
     <PanelPresence show={visible}>{pending.length > 1 && <QueueSlivers count={pending.length} />}<StackedPanel closed={closed}>
       {/* `t-panel-enter`: each request rises into the stack as it arrives. */}
@@ -103,28 +116,31 @@ function RequestStack({ threadId }: { threadId: string }) {
       <PanelPresence show={showTray}><PanelEnter><ComposerTray data={tray} divided={request} /></PanelEnter></PanelPresence>
       <PanelPresence show={showTidy}>{projectId && tidy && <PanelEnter><TidyNotesCard projectId={projectId} offer={tidy} onOffer={setTidy} /></PanelEnter>}</PanelPresence>
       {held && arrived && <PanelEnter key={`hint:${arrived.id}`}><TypingHint approval={arrived} provider={threadProvider(threadId)} /></PanelEnter>}
-      {/* A password prompt always rises in, even right after a keyboard answer: a private prompt must be seen arriving. */}
-      {request && <PanelEnter key={approval ? approval.id : questions[0]!.id} always={!!approval && !!promptRequestInput(approval)}>
+      {collapsed && currentId && <PanelEnter key={`collapsed:${currentId}`}><CollapsedRequestBar title={barTitle} count={approval ? pending.length : questions.length} onExpand={expand} /></PanelEnter>}
+      {collapsible && !collapsed && currentId && <HideRequestControl onHide={() => collapseRequest(currentId)} />}
+      {/* A password prompt always rises in, even right after a keyboard answer: a private prompt must be seen arriving.
+          Folded away, the card stays mounted but unseen, so a half-typed answer is still there when it returns. */}
+      {request && <div style={{ display: collapsed ? 'none' : 'flex', flexDirection: 'column', width: '100%' }}><PanelEnter key={approval ? approval.id : questions[0]!.id} always={!!approval && !!promptRequestInput(approval)}>
         {approval ? (
           <ApprovalRequestCard threadId={threadId} approval={approval} count={pending.length} />
         ) : (
           <AsyncQuestionPanel threadId={threadId} request={questions[0]!} count={questions.length} />
         )}
-      </PanelEnter>}
+      </PanelEnter></div>}
     </StackedPanel></PanelPresence>
   )
 }
 
-/** While a card waits for the reader to pause: its question deadline does not run (it starts when the card is shown), and the
- *  hold is forgotten with the card. */
-function useCardHoldEffects(approval: ApprovalRequest | null, held: boolean) {
+/** While a card is unseen — held for a typing pause, or folded away while the reader reads: its question deadline does not
+ *  run (it starts when the card is shown), and the hold is forgotten with the card. */
+function useCardHoldEffects(approval: ApprovalRequest | null, unseen: boolean) {
   const id = approval?.id
   const timed = !!approval && !!questionDeadline(approval)
   useEffect(() => {
-    if (!id || !held || !timed) return
+    if (!id || !unseen || !timed) return
     void actOnRequest(id, 'pause').catch(() => { /* an older daemon: the countdown keeps running */ })
     return () => { void actOnRequest(id, 'resume').catch(() => { /* resolved meanwhile */ }) }
-  }, [id, held, timed])
+  }, [id, unseen, timed])
   useEffect(() => () => { if (id) forgetCardHold(id) }, [id])
 }
 
