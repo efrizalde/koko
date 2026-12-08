@@ -680,14 +680,59 @@ test("a connection that stays down fails over to the next route after the grace 
   const onT = world.clients.at(-1).client;
   host.online = false;
   onT.setStatus("reconnecting", "Connection interrupted");
+  // Inside the status grace the machine still reads live, but its calls already fail.
+  assert.equal(set.connection("b").status, "online");
+  await assert.rejects(() => set.clientFor("b").call("threads.list", {}), OfflineError);
+  await clock.advance(3_000);
   assert.equal(set.connection("b").status, "offline");
   assert.throws(() => set.clientFor("b"), OfflineError);
-  await clock.advance(7_000);
+  await clock.advance(4_000);
   assert.equal(set.connection("b").route?.url, undefined, "still inside the grace period");
   await clock.advance(2_000);
   assert.equal(set.connection("b").status, "online");
   assert.equal(set.connection("b").route.url, A);
   assert.equal(onT.closed, true);
+  set.dispose();
+});
+
+test("a brief drop keeps the machine live; a longer one reports it offline, and a failure is immediate", async () => {
+  const { world, set, clock } = setup({
+    records: [rec("b", [tailnet(T)], { signingKey: "key-b", name: "SatyaMas" })],
+    credentials: { b: "tok-b" },
+  });
+  world.host(T, "b");
+  world.lists("b", [], []);
+  await set.ensureAll();
+  assert.equal(set.connection("b").status, "online");
+  const client = world.clients.at(-1).client;
+
+  // Shorter than the status grace: still live everywhere, calls fail fast naming the machine, and the
+  // reopen clears the grace so no late offline lands.
+  client.setStatus("reconnecting", "Connection interrupted");
+  await clock.advance(2_000);
+  assert.equal(set.connection("b").status, "online");
+  assert.equal(set.merged().machines.find((m) => m.machineId === "b").offline, false);
+  await assert.rejects(() => set.clientFor("b").call("threads.list", {}), (error) => error instanceof OfflineError && /SatyaMas is offline/.test(error.message));
+  client.setStatus("open");
+  await clock.advance(5_000);
+  assert.equal(set.connection("b").status, "online");
+
+  // Longer than the grace: offline, and the throwing accessor names the machine. Repeated
+  // reconnecting/connecting reports do not stretch the grace.
+  client.setStatus("reconnecting", "Connection interrupted");
+  await clock.advance(2_000);
+  client.setStatus("connecting");
+  client.setStatus("reconnecting", "Connection interrupted");
+  await clock.advance(1_000);
+  assert.equal(set.connection("b").status, "offline");
+  assert.equal(set.merged().machines.find((m) => m.machineId === "b").offline, true);
+  assert.throws(() => set.clientFor("b"), (error) => error instanceof OfflineError && /SatyaMas is offline/.test(error.message));
+
+  // Back, then a failure: offline at once, with no grace to wait out.
+  client.setStatus("open");
+  assert.equal(set.connection("b").status, "online");
+  client.setStatus("failed", "gone");
+  assert.equal(set.connection("b").status, "offline");
   set.dispose();
 });
 

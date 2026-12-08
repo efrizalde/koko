@@ -21,6 +21,8 @@ import { Label, ProviderMark, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { ErrorLine } from '../dock/parts.tsx'
 import { asError } from '../../../../packages/koko-client/src/problem.ts'
 import { OfflineError } from '../../../../packages/koko-client/src/machineClient.ts'
+import { machineHub } from '../machines/index.ts'
+import { offlineSentence } from '../machines/away.ts'
 import { Tabs, type TabsItem } from '../kit/Tabs.tsx'
 import { DURATION, EASE, revealTransform } from '../motion/kit.tsx'
 import { fadeTo } from '../shell/motion.ts'
@@ -229,6 +231,7 @@ const TerminalLine = memo(function TerminalLine({ line, model, palette, surface,
 export function Screen({ info, threadId, machineId, width, onTitle, onExit }: { info: TerminalInfo; threadId?: string; /** A terminal on another machine: its calls and notifications go to that machine's client. */ machineId?: string; width: number; onTitle?: (title: string) => void; onExit?: () => void }) {
   const t = useTheme()
   const clientOf = () => { try { return machineId ? clientFor(machineId) : threadClient(threadId) } catch { return null } }
+  const awayError = () => new OfflineError(machineId ?? '', false, offlineSentence(machineId ? machineHub().set.displayName(machineId) : 'This computer'))
   const palette = terminalPalette(t.variant)
   const { renderer } = useGpuix()
   const host = useRef<PublicInstance | null>(null), list = useRef<PublicInstance | null>(null)
@@ -285,7 +288,7 @@ export function Screen({ info, threadId, machineId, width, onTitle, onExit }: { 
   }
   const send = (text: string, encoding: 'utf8' | 'latin1' = 'utf8') => { if (text) input.current?.push(Buffer.from(text, encoding)) }
   useEffect(() => {
-    const stream = createInputStream(data => { const client = clientOf(); return client ? client.call('terminals.input', { terminal_id: info.id, data }) : Promise.reject(new OfflineError(machineId ?? '', false)) }, e => setError(asError(e)))
+    const stream = createInputStream(data => { const client = clientOf(); return client ? client.call('terminals.input', { terminal_id: info.id, data }) : Promise.reject(awayError()) }, e => setError(asError(e)))
     input.current = stream
     return () => { stream.close(); if (input.current === stream) input.current = null }
   }, [info.id, machineId, threadId])
@@ -302,7 +305,7 @@ export function Screen({ info, threadId, machineId, width, onTitle, onExit }: { 
     let live = true, timer: ReturnType<typeof setTimeout> | undefined, syncGuard: ReturnType<typeof setTimeout> | undefined, closing: ReturnType<typeof setTimeout> | undefined
     const decoder = new Utf8ToUtf32()
     const client = clientOf()
-    if (!client) { setError(new OfflineError(machineId ?? '', false)); return }
+    if (!client) { setError(awayError()); return }
     model.titleChanged = title => { const short = shortTitle(title); if (short) titleRef.current?.(short) }
     const changed = () => {
       // Synchronized output (DECSET 2026) holds the picture until the program finishes its update, for at most a second.

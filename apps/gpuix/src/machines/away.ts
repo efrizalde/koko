@@ -2,6 +2,7 @@
 // surface that only reads in the background (an image, a branch list, completions) sits idle instead, and reads again
 // once that machine is live. User actions keep the throwing accessors, so their error names the machine.
 import { useCallback, useSyncExternalStore } from 'react'
+import { errorMessage } from '../../../../packages/koko-client/src/problem.ts'
 import type { MachineConnectionStatus } from '../../../../packages/koko-client/src/machines.ts'
 import { machineHub } from './index.ts'
 
@@ -25,6 +26,30 @@ export function orNullWhenAway<T>(get: () => T): T | null {
     if (isMachineAway(error)) return null
     throw error
   }
+}
+
+/** "SatyaMas is offline. Try again when it reconnects." — the one away sentence, so every surface words it the same. */
+export function offlineSentence(name?: string): string {
+  return `${name?.trim() ? name : 'This machine'} is offline. Try again when it reconnects.`
+}
+
+/**
+ * The sentence a user action shows when its machine is away, naming the machine; `null` when the error is
+ * something else (the caller words that its own way). `name` is what the surface calls the machine; without
+ * it the error's own machine id is looked up, then its message's name, so an away error from any accessor
+ * still names its machine instead of surfacing as a raw failure.
+ */
+export function awaySentence(error: unknown, name?: string): string | null {
+  if (!isMachineAway(error)) return null
+  if ((error as { name?: unknown }).name === 'UnknownMachineError') return 'That machine is no longer in your list.'
+  const id = (error as { machineId?: unknown }).machineId
+  let lookedUp = name
+  if (!lookedUp && typeof id === 'string' && id) {
+    try { if (machineHub().set.connection(id)) lookedUp = machineHub().set.displayName(id) } catch { /* no hub yet: the message's own name below still applies */ }
+  }
+  // Matching only: the name an away error already carries, never its text shown as-is.
+  const inMessage = /^(.+?) is offline\b/i.exec(errorMessage(error))?.[1]
+  return offlineSentence(lookedUp ?? (inMessage && inMessage !== 'This machine' ? inMessage : undefined))
 }
 
 /** Whether a machine can be reached now. `undefined` is the machine the user is at, always counted live here. */
