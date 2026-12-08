@@ -1,8 +1,14 @@
 name: CI
 
 on:
-  # Pull requests run validation; release commits use an explicit manual run.
+  # Pull requests run validation; version bumps on main run the full release gate automatically,
+  # while workflow_dispatch covers manual runs (e.g. nightly/staging).
   pull_request:
+  push:
+    branches:
+      - main
+    paths:
+      - Cargo.toml
   workflow_dispatch:
 
 # Keep exact-commit runs separate when the same SHA lands on both branches.
