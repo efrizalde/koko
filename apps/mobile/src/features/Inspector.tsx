@@ -22,6 +22,7 @@ import { radius, space, useTheme } from "../ui/theme";
 import { PreviewPane } from "./Preview";
 import { ThreadNotes } from "./ThreadNotes";
 import { useLists } from "../state/useLists";
+import { isFreeChatProject } from "../state/protocol";
 
 const TABS: { key: InspectorTab; label: string; icon: IconName }[] = [
   { key: "changes", label: "Changes", icon: "doc.badge.plus" },
@@ -47,7 +48,10 @@ function Inspector({ threadId }: { threadId: string }) {
   const { inspectorTab, setInspectorTab, closeInspector } = useLayout();
   const snapshot = useThread(threadId);
   const thread = app.threads.find((t) => t.id === threadId) ?? snapshot.thread;
-  const project = lists.projects.find((p) => p.id === thread?.project_id);
+  // The thread carries its own machine's project id; resolve its logical project.
+  const project = thread ? lists.projectOf(thread) : undefined;
+  const projectLabel = thread ? lists.projectLabelOf(thread) : undefined;
+  const machineName = lists.machineOfThread(threadId)?.name;
 
   const [seen, setSeen] = useState<Set<InspectorTab>>(
     () => new Set([inspectorTab]),
@@ -154,6 +158,30 @@ function Inspector({ threadId }: { threadId: string }) {
           onPress={closeInspector}
         />
       </View>
+      {projectLabel ? (
+        <View
+          accessible
+          accessibilityLabel={
+            projectLabel === "Free chat"
+              ? `Free chat${machineName ? `, on ${machineName}` : ""}`
+              : `Project ${projectLabel}${machineName ? `, on ${machineName}` : ""}`
+          }
+          style={{
+            flexDirection: "row",
+            alignItems: "center",
+            gap: 6,
+            paddingHorizontal: 12,
+            paddingVertical: 6,
+            borderBottomWidth: 0.5,
+            borderColor: colors.line,
+          }}
+        >
+          <Icon name="folder" size={13} color={colors.secondary} />
+          <T variant="footnote" tone="secondary" numberOfLines={1} style={{ flexShrink: 1 }}>
+            {machineName ? `${projectLabel} · ${machineName}` : projectLabel}
+          </T>
+        </View>
+      ) : null}
       <View style={{ flex: 1 }}>
         {TABS.map((tab) => {
           if (!seen.has(tab.key)) return null;
@@ -202,11 +230,19 @@ function Inspector({ threadId }: { threadId: string }) {
                   <Files project={project} threadId={threadId} />
                 ) : (
                   <View style={{ padding: 16 }}>
-                    <Empty
-                      icon="folder"
-                      title="No project"
-                      detail="This thread is not attached to a project folder."
-                    />
+                    {thread && !isFreeChatProject(thread.project_id) ? (
+                      <Empty
+                        icon="folder"
+                        title="Project unavailable"
+                        detail="This thread's project has not loaded yet."
+                      />
+                    ) : (
+                      <Empty
+                        icon="folder"
+                        title="No project"
+                        detail="This thread is not attached to a project folder."
+                      />
+                    )}
                   </View>
                 ))}
               {tab.key === "terminal" && (

@@ -47,6 +47,27 @@ test("remote thread copies resolve to the listed logical project", async () => {
   assert.equal(lists.projectOf({ id: "unknown", project_id: "missing" }), undefined);
 });
 
+test("project labels never read a project thread as a free chat", async () => {
+  const { FREE_CHAT_PROJECT_ID } = await import("../../../packages/koko-client/src/types.ts");
+  const { set } = await twoMachines();
+  const lists = buildLists(set.merged(), local);
+  // A remote thread's own checkout id resolves to the logical project's name.
+  assert.equal(lists.projectLabelOf(lists.ownerOf("t-w").thread), "koko");
+  assert.equal(lists.projectLabelOf({ id: "t-w", project_id: "w9" }), "koko");
+  assert.equal(lists.projectLabelOf(lists.threads.find((t) => t.id === "t-g")), "game");
+  // A true free chat still reads "Free chat".
+  assert.equal(lists.projectLabelOf({ id: "free", project_id: FREE_CHAT_PROJECT_ID }), "Free chat");
+  // A project the lists do not know yet makes no false claim.
+  assert.equal(lists.projectLabelOf({ id: "unknown", project_id: "missing" }), "Project");
+  // The same holds on one machine and under a machine filter.
+  const own = singleMachineLists({ projects: [project("p1", "koko", "r1")], threads: [], activity: [] });
+  assert.equal(own.projectLabelOf({ id: "t", project_id: "p1" }), "koko");
+  assert.equal(own.projectLabelOf({ id: "t", project_id: FREE_CHAT_PROJECT_ID }), "Free chat");
+  assert.equal(own.projectLabelOf({ id: "t", project_id: "gone" }), "Project");
+  const filtered = buildLists(set.merged(), local, "win");
+  assert.equal(filtered.projectLabelOf(filtered.ownerOf("t-w").thread), "koko");
+});
+
 test("with one machine the lists are the computer's own, untouched", async () => {
   const { set } = await twoMachines();
   await set.removeMachine("win");
