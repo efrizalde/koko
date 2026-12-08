@@ -33,6 +33,8 @@ export interface ListsView {
   machineOfThread(threadId: string): ThreadMachine | undefined;
   /** The machine and the project id a thread has on it, for writes. */
   ownerOf(threadId: string): { machineId: MachineId; thread: Thread } | undefined;
+  /** Resolve a thread's machine-local project to the currently listed project. */
+  projectOf(thread: Pick<Thread, "id" | "project_id">): Project | undefined;
 }
 
 export interface SingleLists {
@@ -61,6 +63,7 @@ export function singleMachineLists(lists: SingleLists): ListsView {
     showGlyphs: false,
     machineOfThread: () => undefined,
     ownerOf: () => undefined,
+    projectOf: (thread) => lists.projects.find((project) => project.id === thread.project_id),
   };
 }
 
@@ -98,6 +101,7 @@ export function cachedSingleLists(view: MergedView): ListsView | undefined {
       const entry = byThread.get(threadId);
       return entry && { machineId: entry.machineId, thread: entry.thread };
     },
+    projectOf: (thread) => projects.find((project) => project.id === thread.project_id),
   };
 }
 
@@ -166,6 +170,11 @@ export function buildLists(
     ownerOf(threadId) {
       const entry = byThread.get(threadId);
       return entry && { machineId: entry.machineId, thread: entry.thread };
+    },
+    projectOf(thread) {
+      const entry = byThread.get(thread.id);
+      const id = entry ? projectIdOf.get(entry.projectKey) : thread.project_id;
+      return projects.find((project) => project.id === id);
     },
   };
 }
