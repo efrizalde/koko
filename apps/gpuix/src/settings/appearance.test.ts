@@ -163,7 +163,7 @@ process.env.XDG_SESSION_TYPE = 'wayland'
 mock.module(${JSON.stringify(path.join(import.meta.dir, '../native/local-build.ts'))}, () => ({ PATCHED_NATIVE: false, BACKDROP_BLUR: false, EDGE_FADE: false, WINDOW_MATERIALS: [], LINUX_DESKTOP_MATERIAL: { translucent: true, blur: false } }))
 const { appearance, setWindowMaterial } = await import(${JSON.stringify(path.join(import.meta.dir, 'appearance.ts'))})
 const fresh = Object.values(appearance().window).map(m => m.material)
-setWindowMaterial('dark', { material: 'translucent', blur: 64, sidebarOpacity: 70 })
+setWindowMaterial('dark', { material: 'translucent', blur: 64, sidebarOpacity: 15, contentOpacity: 40 })
 React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE.H = {
   useState: v => [typeof v === 'function' ? v() : v, () => {}], useRef: v => ({ current: v }),
   useContext: c => c._currentValue, useSyncExternalStore: (_, snapshot) => snapshot(),
@@ -180,10 +180,14 @@ walk(Appearance())
 const section = all.find(n => n.type?.name === 'VariantSection' && n.props.variant === 'dark')
 all.length = 0
 walk(section.type(section.props))
+const sliders = ['sidebar', 'content'].map(key => {
+  const { min, value, valueLabel } = all.find(n => n.props?.testId === 'settings-' + key + '-opacity-dark').props
+  return { min, value, valueLabel }
+})
 const row = all.find(n => n.props?.title === 'Window')
 const description = row.props.description
 walk(row.type(row.props))
-console.log(JSON.stringify({ fresh, description, renderedNote: all.some(n => n.props?.children === description), ids: all.map(n => n.props?.testId).filter(Boolean), unavailable: (await import(${JSON.stringify(path.join(import.meta.dir, '../shell/windowMaterial.ts'))})).blurUnavailable() }))
+console.log(JSON.stringify({ fresh, description, sliders, renderedNote: all.some(n => n.props?.children === description), ids: all.map(n => n.props?.testId).filter(Boolean), unavailable: (await import(${JSON.stringify(path.join(import.meta.dir, '../shell/windowMaterial.ts'))})).blurUnavailable() }))
 `)
   // Isolated process: the platform and React dispatcher cannot leak to other tests.
   for (const f of files()) rmSync(path.join(dir, f))
@@ -194,6 +198,7 @@ console.log(JSON.stringify({ fresh, description, renderedNote: all.some(n => n.p
   expect(shown.renderedNote).toBe(true)
   expect(shown.description).toBe("This desktop can't blur, so the background shows through sharply. You can try the Blur my Shell extension.")
   expect(shown.ids).toContain('settings-sidebar-opacity-dark')
+  expect(shown.sliders).toEqual([{ min: 70, value: 70, valueLabel: '70%' }, { min: 70, value: 70, valueLabel: '70%' }])
   expect(shown.ids).not.toContain('settings-blur-dark')
   expect(shown.ids).not.toContain('settings-blur-auto-dark')
   expect(shown.unavailable).toBe(false)

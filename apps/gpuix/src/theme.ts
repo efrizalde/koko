@@ -9,7 +9,7 @@ import {
   type ThemeVariant,
 } from './shared/lib/kit/theme/theme.logic.ts'
 import type { DesktopMaterial } from './platform/desktopMaterial.ts'
-import { SINGLE_FILL, effectiveSurface, glassRecipe, materialCoverage, materialVars, opacityVarsFor, surfaceScale, type WindowScope } from './platform/translucency.ts'
+import { OPACITY_MIN, SINGLE_FILL, SURFACE_MIN, coatFloor, effectiveSurface, glassRecipe, materialCoverage, materialVars, opacityVarsFor, surfaceFloor, surfaceScale, type WindowScope } from './platform/translucency.ts'
 import { FONTS } from './platform/fonts.ts'
 
 type Vars = Record<string, string>
@@ -87,6 +87,15 @@ function opaqueVars(variant: ThemeVariant): Vars {
     const base = buildThemeCssVariables(pack, variant, { electron: true, isMac: false, systemUiFont: true }).variables as Vars
     return { ...base, '--app-opaque-content-surface': base['--color-background-surface']! }
   })()
+}
+
+const opacityMinimumCache: Partial<Record<ThemeVariant, { coat: number; surface: number }>> = {}
+export function opacityMinimums(variant: ThemeVariant) {
+  const colors = opaqueVars(variant)
+  return opacityMinimumCache[variant] ??= {
+    coat: Math.max(OPACITY_MIN, coatFloor(variant, colors)),
+    surface: Math.max(SURFACE_MIN, surfaceFloor(variant, colors)),
+  }
 }
 
 /**
@@ -323,11 +332,11 @@ function glassTokens(variant: ThemeVariant, scope: WindowScope, opaque: Vars, su
  */
 export function materialFor(variant: ThemeVariant, scope: WindowScope, sidebarOpacity: number, contentOpacity = 100, surfaceOpacity: number | null = null, desktop: DesktopMaterial = 'vibrancy'): Material {
   const base = scope === 'none' ? `${variant}:none` : scope === 'sidebar' ? `${variant}:sidebar:${sidebarOpacity}` : `${variant}:window:${sidebarOpacity}:${contentOpacity}:${surfaceOpacity ?? ''}`
-  const key = desktop === 'none' && scope !== 'none' ? `${base}:solid-window` : base
+  const key = scope !== 'none' && (desktop === 'none' || (desktop === 'dwm' && scope === 'sidebar')) ? `${base}:${desktop}` : base
   let material = materials.get(key)
   if (material) return material
   const opaque = opaqueVars(variant)
-  const raw: Vars = { ...opaque, ...materialVars(variant, opaque, scope, sidebarOpacity, contentOpacity) }
+  const raw: Vars = { ...opaque, ...materialVars(variant, opaque, scope, sidebarOpacity, contentOpacity, desktop) }
   const v = (name: string) => resolve(raw[name] ?? 'transparent', raw)
   // No desktop material behind the window on this OS (`platform/desktopMaterial.ts`): the window is opaque, so the frame
   // coat sits on the Solid frame colour instead of on whatever the cleared window would show (black or white).
@@ -347,7 +356,7 @@ export function materialFor(variant: ThemeVariant, scope: WindowScope, sidebarOp
 export const materialCount = () => materials.size
 
 /** The lowest alpha any visible region paints for a scope and the opacities (`platform/translucency.ts`); the window backing follows it. */
-export const windowCoverage = (variant: ThemeVariant, scope: WindowScope, sidebarOpacity: number, contentOpacity = 100) => materialCoverage(variant, opaqueVars(variant), scope, sidebarOpacity, contentOpacity)
+export const windowCoverage = (variant: ThemeVariant, scope: WindowScope, sidebarOpacity: number, contentOpacity = 100, desktop: DesktopMaterial = 'vibrancy') => materialCoverage(variant, opaqueVars(variant), scope, sidebarOpacity, contentOpacity, desktop)
 
 export const FONT_UI = '.SystemUIFont'
 /** Menlo on macOS, the bundled JetBrains Mono elsewhere (`platform/fonts.ts`). */

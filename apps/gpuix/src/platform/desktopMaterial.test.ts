@@ -1,6 +1,6 @@
 import { expect, test } from 'bun:test'
 import { desktopMaterialFor, windowsBuild } from './desktopMaterial.ts'
-import { nativeBackground } from '../shell/windowMaterial.ts'
+import { backingFor, nativeBackground } from '../shell/windowMaterial.ts'
 import { materialFor } from '../theme.ts'
 
 test('picks the desktop material per OS, build and addon', () => {
@@ -26,6 +26,22 @@ test('maps the backing to the window background each OS takes', () => {
   expect([opaque, auto, custom].map(b => nativeBackground(b, 'vibrancy'))).toEqual(['opaque', 'blurred', 'transparent'])
   expect([opaque, auto, custom].map(b => nativeBackground(b, 'dwm'))).toEqual(['opaque', 'mica', 'acrylic'])
   expect([opaque, auto, custom].map(b => nativeBackground(b, 'none'))).toEqual(['opaque', 'opaque', 'opaque'])
+})
+
+test('Windows Sidebar only shows the backdrop through a single coat and keeps the content solid', () => {
+  for (const variant of ['dark', 'light'] as const) {
+    const prefs = { blur: null, sidebarOpacity: 90, contentOpacity: 100 }
+    expect(nativeBackground(backingFor(prefs, 'sidebar', variant, 'dwm'), 'dwm')).toBe('mica')
+    expect(nativeBackground(backingFor({ ...prefs, blur: 30 }, 'sidebar', variant, 'dwm'), 'dwm')).toBe('acrylic')
+    expect(backingFor({ ...prefs, sidebarOpacity: 100 }, 'sidebar', variant, 'dwm').mode).toBe('opaque')
+    const original = materialFor(variant, 'sidebar', 90)
+    const windows = materialFor(variant, 'sidebar', 90, 100, null, 'dwm')
+    expect(windows.frame).toMatch(/, 0\.9\)$/)
+    expect(materialFor(variant, 'sidebar', 80, 100, null, 'dwm').frame).toMatch(/, 0\.8\)$/)
+    expect(windows.sidebar).toBe('rgba(0, 0, 0, 0)')
+    expect(windows.content).toBe(original.content)
+    expect(materialFor(variant, 'sidebar', 90)).toBe(original)
+  }
 })
 
 test('an opaque window puts the frame coat on the Solid frame colour; the other regions keep their coats', () => {

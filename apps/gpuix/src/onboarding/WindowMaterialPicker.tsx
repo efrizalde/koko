@@ -10,10 +10,10 @@ import { Chevron } from '../motion/Chevron.tsx'
 import { Collapse, Swap } from '../motion/kit.tsx'
 import { DESKTOP_MATERIAL } from '../platform/desktopMaterial.ts'
 import { useAccessibilityDisplay } from '../platform/material.ts'
-import { DEFAULT_VARIANT_MATERIAL, OPACITY_MIN, SURFACE_DEFAULT, SURFACE_MIN, effectiveSurface, surfaceFloor, type ThemeVariant, type VariantMaterial } from '../platform/translucency.ts'
+import { DEFAULT_VARIANT_MATERIAL, SURFACE_DEFAULT, type ThemeVariant, type VariantMaterial } from '../platform/translucency.ts'
 import { previewWindowMaterial, setWindowMaterial, useAppearance } from '../settings/appearance.ts'
 import { toast } from '../shell/toasts.tsx'
-import { THEMES } from '../theme.ts'
+import { opacityMinimums } from '../theme.ts'
 import { Label, REDUCED_MOTION, ink, useTheme } from '../ui.tsx'
 import { CardGroup, type CardOption } from './AppearancePicker.tsx'
 import { MATERIAL_CAPTION, MATERIAL_LABEL, blurFromPercent, blurPercent, materialPatch, materialSummary, optionOf, type MaterialOption } from './model.ts'
@@ -32,12 +32,12 @@ let openedOnce = false
 
 // ─── What the sliders mean ────────────────────────────────────────────────
 
-const floors: Partial<Record<ThemeVariant, number>> = {}
-/** The readability floor of Elements: the slider cannot go under what the window would paint anyway. */
-const floorOf = (variant: ThemeVariant) => (floors[variant] ??= Math.max(SURFACE_MIN, surfaceFloor(variant, THEMES[variant].raw)))
-const elementsOf = (variant: ThemeVariant, surface: number | null) => effectiveSurface(variant, THEMES[variant].raw, surface ?? SURFACE_DEFAULT[variant])
+const elementsOf = (variant: ThemeVariant, surface: number | null) => Math.max(opacityMinimums(variant).surface, surface ?? SURFACE_DEFAULT[variant])
 
-const valuesOf = (variant: ThemeVariant, m: VariantMaterial): SliderValues => ({ sidebar: m.sidebarOpacity, content: m.contentOpacity, elements: elementsOf(variant, m.surfaceOpacity), blur: blurPercent(m.blur) })
+function valuesOf(variant: ThemeVariant, m: VariantMaterial): SliderValues {
+  const { coat } = opacityMinimums(variant)
+  return { sidebar: Math.max(coat, m.sidebarOpacity), content: Math.max(coat, m.contentOpacity), elements: elementsOf(variant, m.surfaceOpacity), blur: blurPercent(m.blur) }
+}
 
 function patchFor(key: SliderKey, value: number): Partial<VariantMaterial> {
   switch (key) {
@@ -236,7 +236,8 @@ export const WindowMaterialPicker = memo(function WindowMaterialPicker({ column,
   const summary = materialSummary({ sidebarOpacity: shown.sidebar, contentOpacity: shown.content, blur: blurAuto ? null : blurFromPercent(shown.blur) }, elementsAuto ? null : shown.elements, showBlur)
   const keys: readonly SliderKey[] = showBlur ? SLIDER_KEYS : SLIDER_KEYS.filter((key) => key !== 'blur')
   const busy = phase.current !== 'idle'
-  const minOf = (key: SliderKey) => (key === 'elements' ? floorOf(variant) : key === 'blur' ? 1 : OPACITY_MIN)
+  const minimums = opacityMinimums(variant)
+  const minOf = (key: SliderKey) => (key === 'elements' ? minimums.surface : key === 'blur' ? 1 : minimums.coat)
   const innerHeight = keys.length * SLIDER_ROW + 6
 
   return (

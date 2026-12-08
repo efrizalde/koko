@@ -146,7 +146,7 @@ await session('main', {}, async (ctx) => {
   const back = await until(async () => { await settle(300); const p = points(shot('settings-restored')); return differs(p.content, solid.content) ? p : null }, 'glass returns once the options clear', 8000)
   check('8 restored', near(back.content, whole.content, 6) || differs(back.content, solid.content), `${fmt(back.content)} (whole window ${fmt(whole.content)})`)
 
-  // 9. Opacity 99 and 15 (Advanced › Sidebar opacity and Content opacity; keys: a slider commits on Home / End / ←). Content 100 is Sidebar only,
+  // 9. Opacity 99 and the readability floor (Advanced › Sidebar opacity and Content opacity). Content 100 is Sidebar only,
   // so the highest whole-window coat is 99.
   await app.getByTestId(`settings-advanced-${variant}`).click(); await settle(400)
   const sidebarOpacity = app.getByTestId(`settings-sidebar-opacity-${variant}`), contentOpacity = app.getByTestId(`settings-content-opacity-${variant}`)
@@ -156,8 +156,8 @@ await session('main', {}, async (ctx) => {
   const coat100 = [...(variant === 'dark' ? rgbOf(T.surface).map((v) => Math.round(v * 0.8)) : rgbOf(T.surface)), 255]
   check('9 opacity 99', near(full.content, coat100, 4), `${fmt(full.content)} vs coat ${fmt(coat100)}`)
   await sidebarOpacity.press('home'); await contentOpacity.press('home'); await settle(900)
-  const thin = points(shot('settings-opacity-15'))
-  check('9 opacity 15', differs(thin.content, whole.content) || differs(thin.frame, whole.frame), `${fmt(thin.content)} vs 90%: ${fmt(whole.content)}`)
+  const thin = points(shot('settings-opacity-minimum'))
+  check('9 minimum opacity', differs(thin.content, whole.content) || differs(thin.frame, whole.frame), `${fmt(thin.content)} vs 90%: ${fmt(whole.content)}`)
   await sidebarOpacity.press('end'); for (let i = 0; i < 10; i++) await sidebarOpacity.press('left')
   await contentOpacity.press('end'); for (let i = 0; i < 11; i++) await contentOpacity.press('left')
   await settle(900)

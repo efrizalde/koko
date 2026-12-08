@@ -191,10 +191,8 @@ const coatColor = (variant: ThemeVariant, surface: Rgba): Rgba =>
 /**
  * Readability floor for the coat (Zeron's `contrast_checked_tint_alpha`, `crates/ui/src/theme.rs`): the least opacity, in
  * 5% steps, at which text reaches 4.5:1 and secondary text 3:1 over the worst desktop for the variant, white behind a dark
- * coat and black behind a light one, both on the coat alone and under the raised tint that cards stack on it. The Opacity
- * sliders keep their range but are held at this floor, so their low end is flat rather than unreadable (`effectiveOpacity`).
- * 0 when the colours cannot be read, 100 when no lower step passes. With the default themes it is 70% dark (raised cards
- * read 6.0 / 3.2 there, 5.1 / 2.85 at 65%) and 55% light.
+ * coat and black behind a light one, both on the coat alone and under the raised tint that cards stack on it.
+ * The default themes use 70% in dark and 65% in light. The renderer clamps old saved values to the same floor.
  */
 export function coatFloor(variant: ThemeVariant, O: Record<string, string>): number {
   const c = readableColors(O)
@@ -346,10 +344,11 @@ export const opacityVarsFor = (scope: WindowScope): readonly string[] => scope =
  * of the two opacities (`windowCoats`). Sidebar only: the frame shell (title bar, rail, gutters); the thread panel's coat
  * over it and the content card are denser.
  */
-export function materialCoverage(variant: ThemeVariant, O: Record<string, string>, scope: WindowScope, sidebarOpacity: number, contentOpacity = 100): number {
+export function materialCoverage(variant: ThemeVariant, O: Record<string, string>, scope: WindowScope, sidebarOpacity: number, contentOpacity = 100, desktop: DesktopMaterial = 'vibrancy'): number {
   if (scope === 'none') return 1
   const s = effectiveOpacity(variant, O, sidebarOpacity)
   if (scope === 'window') return Math.min(s, effectiveOpacity(variant, O, contentOpacity)) / 100
+  if (desktop === 'dwm') return s / 100
   return materialFormulas(variant, O, s).shellPercent / 100
 }
 /** Coverage from which the desktop is invisible: the window is opaque and the blur is skipped. */
@@ -372,7 +371,7 @@ export function windowCoats(variant: ThemeVariant, O: Record<string, string>, si
  * The override map for a scope, applied over the opaque variables. `--color-background-surface` is never
  * overridden: about 35 call sites use it as a control fill. Route content uses `--app-content-surface`.
  */
-export function materialVars(variant: ThemeVariant, O: Record<string, string>, scope: WindowScope, sidebarOpacity: number, contentOpacity = 100): Record<string, string> {
+export function materialVars(variant: ThemeVariant, O: Record<string, string>, scope: WindowScope, sidebarOpacity: number, contentOpacity = 100, desktop: DesktopMaterial = 'vibrancy'): Record<string, string> {
   const content = O['--color-background-surface']!
   if (scope === 'none') return { '--app-content-surface': content }
   if (scope === 'window') {
@@ -386,9 +385,11 @@ export function materialVars(variant: ThemeVariant, O: Record<string, string>, s
     }
   }
   const f = materialFormulas(variant, O, effectiveOpacity(variant, O, sidebarOpacity))
+  // The legacy light shell is fully opaque throughout the readable range. A single coat lets DWM show through.
+  const nativeBackdrop = desktop === 'dwm'
   return {
-    '--app-frame-surface': f.shell,
-    '--app-sidebar-surface': SIDEBAR_ONLY_PANEL_GLASS ? f.coat : O['--app-sidebar-surface']!,
+    '--app-frame-surface': nativeBackdrop ? f.coat : f.shell,
+    '--app-sidebar-surface': SIDEBAR_ONLY_PANEL_GLASS ? (nativeBackdrop ? 'transparent' : f.coat) : O['--app-sidebar-surface']!,
     '--app-content-surface': content,
     '--app-glass-dense-surface': f.dense,
   }
