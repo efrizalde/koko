@@ -94,6 +94,7 @@ test('every required job is a job of ci.yml, with manual full runs and tested pa
   })
   for (const name of requiredJobs) assert.ok(names.includes(name), `ci.yml has no job named "${name}"`)
   assert.match(workflow, /\n  workflow_dispatch:/)
+  assert.match(workflow, /\n  push:\n    branches:\n      - main\n    paths:\n      - Cargo\.toml\n/)
   const changes = jobs.find(job => job.trimStart().startsWith('changes:'))
   assert.match(changes, /run: node scripts\/ci-paths\.mjs/)
   assert.match(workflow, /node --test scripts\/ci-paths\.test\.mjs/)

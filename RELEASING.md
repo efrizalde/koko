@@ -1,6 +1,6 @@
 # Publish a Koko build
 
-The candidate originates on main. A feature branch may be integrated directly into development, then independently proposed to main through a PR. Development never merges back into main. Routine PR CI runs on Ubuntu. A push alone does not run that workflow, so record an explicit full check before tagging a stable commit.
+The candidate originates on main. A feature branch may be integrated directly into development, then independently proposed to main through a PR. Development never merges back into main. Routine PR CI runs on Ubuntu. Merging a version-bump PR to main (which updates `Cargo.toml`) automatically runs the full exact-commit check; commits without a `Cargo.toml` bump (such as nightly or staging) still need an explicit manual CI run before tagging.
 
 ## Pick the distribution channel
 
@@ -14,7 +14,7 @@ The tag number has three decimal SemVer parts with no leading zeroes. It matches
 
 ## Validate, tag, and inspect
 
-1. Resolve the exact branch commit that will ship. Dispatch `gh workflow run ci.yml --ref <branch>` and confirm the result applies to this SHA. A PR result or a check for another SHA cannot satisfy the publication gate.
+1. Resolve the exact branch commit that will ship. Merging a version-bump PR to main (updating `Cargo.toml`) automatically triggers the full exact-commit CI run; for commits without a `Cargo.toml` version bump (such as nightly or staging), dispatch `gh workflow run ci.yml --ref <branch>`. Confirm the result applies to this SHA (the release gate waits for an in-progress exact-commit run automatically). A PR result or a check for another SHA cannot satisfy the publication gate.
 2. Confirm the candidate contains the release workflow. Make and push one annotated tag for its channel.
 3. Follow the release run through asset inventory. Staging archives appear under `artifacts-build-local-*` and `artifacts-build-global`. For a public channel, check the signatures and final asset names. A failed public candidate has no unsigned publication path.
 
