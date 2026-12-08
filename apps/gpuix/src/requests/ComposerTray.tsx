@@ -23,7 +23,7 @@ import { G } from '../composer/glyphs.ts'
 import { Dim, Leave, useLeavingList } from '../composer/motion.tsx'
 import { SECTION_LABEL, SectionLabel } from '../composer/Menu.tsx'
 import { canSteer } from '../../../../packages/koko-client/src/steering.ts'
-import { removeQueued, steerQueued } from '../composer/store.ts'
+import { removeQueued, requestQueuedEdit, steerQueued } from '../composer/store.ts'
 import { useApp, type StateThread } from '../state.ts'
 import { Chevron } from '../motion/Chevron.tsx'
 import { Collapse, Rise, SwapOnChange, revealTransform } from '../motion/kit.tsx'
@@ -429,6 +429,8 @@ const QueuedRow = memo(function QueuedRow({ item, threadId }: { item: QueuedMess
   // A running turn of an agent that takes steering can get the follow-up now instead of after it ends.
   const steerable = useApp((s) => { const thread = s.threads.find((x) => x.id === threadId); return !!thread && thread.status === 'running' && canSteer(thread.provider) })
   const steer = () => void steerQueued(threadId, item).catch(e => reportError('Couldn’t steer with this follow-up. If the turn just ended it was already sent; otherwise try again', e))
+  // Editing loads the follow-up into the composer; saving keeps its place in the queue (`composer/promptDraft.ts`).
+  const edit = () => { if (!requestQueuedEdit(threadId, item)) reportError('Unable to edit follow-up', new Error('The composer is not open for this chat.')) }
   return (
     <Row testId={`queued-${item.id}`} hoverable={false}
       glyph={thumb && preview.imagesOnly
@@ -436,6 +438,7 @@ const QueuedRow = memo(function QueuedRow({ item, threadId }: { item: QueuedMess
         : <Icon source={preview.kind === 'update' ? G.workflow : G.clock} size={14} color={ink(t, 0.5)} />}
       trailing={<div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
         {preview.imageCount > 0 && !preview.imagesOnly && <ImageCount count={preview.imageCount} thumb={thumb} />}
+        <Button testId={`queued-edit-${item.id}`} variant="ghost" size="sm" onClick={edit}>Edit</Button>
         {steerable && <Button testId={`queued-steer-${item.id}`} variant="ghost" size="sm" onClick={steer}>Steer now</Button>}
         <IconButton testId={`queued-remove-${item.id}`} label="Remove queued follow-up" icon={G.x} glyph={12} size="sm" onClick={remove} />
       </div>}
