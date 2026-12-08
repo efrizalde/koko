@@ -275,6 +275,13 @@ pub(crate) fn merge_diffs(diffs: Vec<(RepoTarget, Option<Diff>)>, caps: DiffCaps
     out
 }
 
+/// Where a seeding worktree sits in its thread's workspace progress.
+pub(super) struct SeedProgress {
+    pub done: u32,
+    pub total: u32,
+    pub current: Option<String>,
+}
+
 impl Orchestrator {
     /// Snapshot every member for a turn (see `checkpoint_locked`). A member that
     /// fails is left out and marks the checkpoint incomplete, so rewinding to
@@ -496,16 +503,8 @@ impl Orchestrator {
     /// a failure, or a skip leaves the worktree untouched and the thread
     /// proceeds to its normal setup. The repository counts as done only
     /// after its seeding, so `done`/`total` keep meaning repositories.
-    pub(super) async fn seed_worktree(
-        &self,
-        project: &Project,
-        thread_id: ThreadId,
-        source: &Path,
-        dest: &Path,
-        done: u32,
-        total: u32,
-        current: Option<String>,
-    ) {
+    pub(super) async fn seed_worktree(&self, project: &Project, thread_id: ThreadId, source: &Path, dest: &Path, progress: SeedProgress) {
+        let SeedProgress { done, total, current } = progress;
         if !project.worktree_seed {
             return;
         }
@@ -641,7 +640,14 @@ impl Orchestrator {
                     _ => git.current_branch().await,
                 };
                 member.worktree = Some(WorktreeInfo { path: target.to_string_lossy().into_owned(), branch: branch.clone() });
-                self.seed_worktree(project, thread_id, &repo_dir, &target, done, total, Some(member.path.clone())).await;
+                self.seed_worktree(
+                    project,
+                    thread_id,
+                    &repo_dir,
+                    &target,
+                    SeedProgress { done, total, current: Some(member.path.clone()) },
+                )
+                .await;
                 done += 1;
             }
             let copy: Vec<&str> = project

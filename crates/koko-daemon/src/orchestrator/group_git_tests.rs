@@ -70,6 +70,7 @@ impl Group {
                 .map(|path| ProjectMember { path: (*path).into(), name: String::new(), status: MemberStatus::Ok })
                 .collect(),
             worktree_copy: vec!["Makefile".into(), "gone.txt".into(), "api".into()],
+            worktree_seed: true,
             instructions_offer_dismissed: false,
         };
         fixture.store.project_insert(&project).unwrap();

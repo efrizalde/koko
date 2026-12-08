@@ -2234,7 +2234,14 @@ impl Orchestrator {
         let (had_branch, had_dir) = (repo.rev_parse(&format!("refs/heads/{branch}")).await.is_ok(), dir.exists());
         let added = repo.worktree_add(&dir, &branch, base).await;
         if added.is_ok() {
-            self.seed_worktree(project, thread_id, Path::new(&project.path), &dir, 0, 1, None).await;
+            self.seed_worktree(
+                project,
+                thread_id,
+                Path::new(&project.path),
+                &dir,
+                group_git::SeedProgress { done: 0, total: 1, current: None },
+            )
+            .await;
         }
         self.send_workspace_progress(thread_id, u32::from(added.is_ok()), 1, None);
         if let Err(error) = added {
