@@ -37,6 +37,16 @@ async function twoMachines() {
 }
 const local = { projects: [], threads: [], activity: [] };
 
+test("remote thread copies resolve to the listed logical project", async () => {
+  const { set } = await twoMachines();
+  const lists = buildLists(set.merged(), local);
+  const ownCopy = lists.ownerOf("t-w").thread;
+  assert.equal(ownCopy.project_id, "w9");
+  assert.equal(lists.projectOf(ownCopy)?.id, "p1");
+  assert.equal(lists.projectOf(lists.threads.find((t) => t.id === "t-w"))?.id, "p1");
+  assert.equal(lists.projectOf({ id: "unknown", project_id: "missing" }), undefined);
+});
+
 test("with one machine the lists are the computer's own, untouched", async () => {
   const { set } = await twoMachines();
   await set.removeMachine("win");

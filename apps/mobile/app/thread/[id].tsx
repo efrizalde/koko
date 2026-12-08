@@ -130,7 +130,7 @@ function ThreadHeader({ thread, threadId }: { thread?: Thread | null; threadId: 
   const lists = useLists(null);
   const { colors } = useTheme();
   const { regular, sidebarOpen, toggleSidebar, inspectorOpen, inspectorTab, toggleInspector } = useLayout();
-  const project = lists.projects.find((p) => p.id === thread?.project_id);
+  const project = thread ? lists.projectOf(thread) : undefined;
   const main = thread?.parent_thread_id ? mainConversation(thread, lists.threads) : null;
   const subtitle = [project?.name ?? "Workspace", thread?.worktree?.branch].filter(Boolean).join(" · ");
   // With two or more machines the subtitle also says where the thread runs, the machine the phone is at included (ADE-99 §2.2).
