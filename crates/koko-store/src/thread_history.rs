@@ -28,6 +28,8 @@ pub struct ThreadHistorySearchPage {
 /// The archive search's composable filters, beside the query and project scope.
 #[derive(Debug, Clone, Default)]
 pub struct ThreadSearchFilters {
+    /// Archived threads are in scope at all.
+    pub include_archived: bool,
     /// Only archived threads; implies archived threads are in scope.
     pub archived_only: bool,
     /// Only threads updated at or after this time.
