@@ -3,6 +3,7 @@
 // store, so the desktop and mobile clients share them.
 
 import { subagentPhase } from "./subagents.ts";
+import { exceedsGraphemes, graphemeCountUpTo, graphemePrefix } from "./text.ts";
 import { findModel } from "./models.ts";
 import type {
   PendingRequestKind,
@@ -203,10 +204,11 @@ export function plainLine(text: string | null | undefined, limit = 140): string 
     .replace(/[*`~]/g, "")
     .replace(/\s+/g, " ")
     .trim();
-  if (plain.length <= limit) return plain;
-  const prefix = plain.slice(0, limit);
+  if (!exceedsGraphemes(plain, limit)) return plain;
+  const prefix = graphemePrefix(plain, limit);
   const space = prefix.lastIndexOf(" ");
-  return `${prefix.slice(0, space > limit * 0.65 ? space : limit).trimEnd()}…`;
+  const atWord = space >= 0 && graphemeCountUpTo(prefix.slice(0, space), limit) > limit * 0.65;
+  return `${(atWord ? prefix.slice(0, space) : prefix).trimEnd()}…`;
 }
 
 /** Preview of a settled child: the error leads when it failed, else the first line of its result. */

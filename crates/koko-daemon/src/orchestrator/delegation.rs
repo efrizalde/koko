@@ -312,8 +312,10 @@ pub(super) fn cap_batch(items: &mut [AgentResultItem]) {
             return;
         }
         let item = &mut items[index];
-        let Some(result) = item.result.as_ref().filter(|result| result.chars().count() > PREVIEW_CHARS) else { continue };
-        let mut preview: String = result.chars().take(PREVIEW_CHARS).collect();
+        let Some(result) = item.result.as_ref().filter(|result| koko_store::text::exceeds_graphemes(result, PREVIEW_CHARS)) else {
+            continue;
+        };
+        let mut preview: String = koko_store::text::grapheme_prefix(result, PREVIEW_CHARS).to_string();
         preview.push_str("… [preview only; use koko_agent_status for the full result]");
         item.result = Some(preview);
     }
@@ -325,10 +327,10 @@ pub(super) fn child_title(title: Option<&str>, task: &str) -> String {
         .filter(|title| !title.is_empty())
         .unwrap_or_else(|| task.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("Delegated task"));
     let collapsed = source.split_whitespace().collect::<Vec<_>>().join(" ");
-    if collapsed.chars().count() <= MAX_TITLE_CHARS {
+    if !koko_store::text::exceeds_graphemes(&collapsed, MAX_TITLE_CHARS) {
         return collapsed;
     }
-    let mut short: String = collapsed.chars().take(MAX_TITLE_CHARS - 1).collect();
+    let mut short: String = koko_store::text::grapheme_prefix(&collapsed, MAX_TITLE_CHARS - 1).to_string();
     short.push('…');
     short
 }

@@ -6500,11 +6500,7 @@ pub fn title_from_message(message: &UserMessage) -> String {
     if line.is_empty() {
         return DEFAULT_TITLE.to_string();
     }
-    let mut title: String = line.chars().take(60).collect();
-    if line.chars().count() > 60 {
-        title.push('…');
-    }
-    title
+    koko_store::text::clip_graphemes(line, 60)
 }
 
 fn is_compact_message(message: &UserMessage) -> bool {
@@ -6515,11 +6511,11 @@ fn is_compact_message(message: &UserMessage) -> bool {
 /// treats specially (`<>:"/\\|?*`, control characters) become '-', trailing dots and spaces go,
 /// reserved device names (`CON`, `NUL`, `COM1`…) get a prefix, at most 64 characters.
 pub(crate) fn worktree_label(name: &str) -> String {
-    let label: String = name
+    let sanitized: String = name
         .chars()
         .map(|c| if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() { '-' } else { c })
-        .take(64)
         .collect();
+    let label: String = koko_store::text::grapheme_prefix(&sanitized, 64).to_string();
     let label = label.trim().trim_end_matches(['.', ' ']);
     if label.is_empty() {
         return "project".into();
