@@ -63,7 +63,8 @@ import { hydrateToolOutput, useRowState, usePacedAssistant, type ToolBlock } fro
 import { useFindInside, useFindMark, useFindTarget, useOpenForFind, type FindHighlight } from '../find/mark.ts'
 import { useFind } from '../find/store.ts'
 import { matchesBefore, nthMatch } from '../find/model.ts'
-import type { PublicInstance } from '@gpuix/react'
+import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
+import { noteQuoteMouseUp } from './quoteSelection.ts'
 
 export interface RowContext {
   threadId: ThreadId
@@ -394,7 +395,7 @@ export const WorkRow = memo(function WorkRow({
     case 'image':
       return <TreeBox><ThreadImage threadId={ctx.threadId} source={block.source} alt="Agent image" at={block.at} /></TreeBox>
     case 'assistant':
-      return <AssistantWorkRow block={block} tone={tone} live={live} thinkingLive={thinking} textOnly={textOnly} />
+      return <AssistantWorkRow block={block} tone={tone} live={live} thinkingLive={thinking} textOnly={textOnly} threadId={ctx.threadId} />
     case 'runtime_task':
       return <RuntimeTaskRow task={block.task} thread={block.task.kind === 'agent' ? launchThread(block, ctx) : undefined} />
     case 'approval': {
@@ -688,7 +689,8 @@ function ToolResult({ block, threadId, surface, item, screenshots }: { block: To
 
 // ---- reasoning and interim prose ----
 
-const AssistantWorkRow = memo(function AssistantWorkRow({ block, tone, live, thinkingLive, textOnly }: { block: Extract<Block, { kind: 'assistant' }>; tone: 'bright' | 'muted'; live: boolean; thinkingLive: boolean; textOnly: boolean }) {
+const AssistantWorkRow = memo(function AssistantWorkRow({ block, tone, live, thinkingLive, textOnly, threadId }: { block: Extract<Block, { kind: 'assistant' }>; tone: 'bright' | 'muted'; live: boolean; thinkingLive: boolean; textOnly: boolean; threadId: ThreadId }) {
+  const renderer = useGpuixRequired()
   block = usePacedAssistant(block)
   const t = useTheme()
   const [open, setOpen] = useRowState(`thinking:${block.id}`, false)
@@ -742,7 +744,7 @@ const AssistantWorkRow = memo(function AssistantWorkRow({ block, tone, live, thi
         </div>
       )}
       {showText && (
-        <div ref={proseRef} highlight={textMark.highlight} paintTransform={prose.rise} style={{ position: 'relative', display: 'flex', flexDirection: 'column', paddingLeft: 2, paddingRight: 2 }}>
+        <div ref={proseRef} highlight={textMark.highlight} paintTransform={prose.rise} onMouseUp={(event) => noteQuoteMouseUp(renderer, event, { threadId, seq: block.seq })} style={{ position: 'relative', display: 'flex', flexDirection: 'column', paddingLeft: 2, paddingRight: 2 }}>
           <BoundedMarkdown text={text} tone={tone} stream={stream} at={block.at} />
           {prose.lines}
         </div>

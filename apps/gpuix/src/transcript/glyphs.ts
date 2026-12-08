@@ -32,6 +32,7 @@ import {
   Key01Icon,
   MoreHorizontalIcon,
   Note01Icon,
+  QuoteDownIcon,
   Robot01Icon,
   Search01Icon,
   SidebarRightIcon,
@@ -69,6 +70,7 @@ export const T = {
   brain: glyph(BrainIcon), // BrainIcon
   check: glyph(Tick02Icon), // CheckIcon
   copy: glyph(Copy01Icon), // CopyIcon
+  quote: glyph(QuoteDownIcon),
   chevronRight: glyph(ChevronRightIcon), // ChevronRightIcon (DisclosureChevron closed)
   chevronDown: glyph(ChevronDownIcon), // DisclosureChevron open (rotate-90)
   chevronLeft: glyph(ChevronLeftIcon),

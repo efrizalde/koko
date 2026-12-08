@@ -115,6 +115,7 @@ import {
   ensureLoaded,
   onComposerRestore,
   onComposerInsertChip,
+  onComposerInsertQuote,
   rememberSentDraft,
   getData,
   interruptThread,
@@ -136,6 +137,8 @@ import {
   useComposer,
 } from './composer/store.ts'
 import { alreadyAttachedText, attachmentView, contentHash, newFiles } from './composer/attached.ts'
+import { MAX_QUOTES, quoteParts, type Quote } from './composer/quotes.ts'
+import { QuoteChips } from './composer/QuoteChips.tsx'
 import { isGroupProject } from '../../../packages/koko-client/src/groups.ts'
 import { canSteer } from '../../../packages/koko-client/src/steering.ts'
 import { choiceFor, groupCreateParams, mappedGroupChoice } from './groups/tray.ts'
@@ -643,6 +646,8 @@ export function ComposerView(input: ComposerViewProps) {
   const saved = drafts.get(props.draftKey)
   const [text, setText] = useState(saved?.text ?? '')
   const [attachments, setAttachments] = useState<Attachment[]>(saved?.attachments ?? [])
+  // Citation chips quoted from the transcript (`composer/quotes.ts`); they persist with the draft.
+  const [quotes, setQuotes] = useState<Quote[]>(saved?.quotes ?? [])
   const [uploading, setUploading] = useState(0)
   // What the composer holds or is uploading, read by the add paths so a repeat is skipped even mid-upload.
   const attachmentsNow = useRef(attachments)
@@ -704,8 +709,8 @@ export function ComposerView(input: ComposerViewProps) {
   useEffect(() => {
     // A caught key is never written to a draft: the text stays out of storage until the person chooses.
     if (secretCatch) return
-    drafts.keep(props.draftKey, text, attachments)
-  }, [text, attachments, props.draftKey, !!secretCatch])
+    drafts.keep(props.draftKey, text, attachments, quotes)
+  }, [text, attachments, quotes, props.draftKey, !!secretCatch])
 
   // The caught text left the draft (deleted, or edited into something else): the strip goes with it.
   useEffect(() => {
@@ -755,7 +760,7 @@ export function ComposerView(input: ComposerViewProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [connected])
 
-  const empty = text.trim().length === 0 && attachments.length === 0
+  const empty = text.trim().length === 0 && attachments.length === 0 && quotes.length === 0
   const tileNodes = useRef(new Map<string, PublicInstance>())
   useEffect(() => { props.onEmptyChange?.(empty) }, [empty])
   useEffect(() => { setComposerEmpty(props.draftKey, empty); return () => setComposerEmpty(props.draftKey, true) }, [props.draftKey, empty])
@@ -837,7 +842,8 @@ export function ComposerView(input: ComposerViewProps) {
   }), [renderer, pane.frozen, props.currentThreadId, completion.open])
 
   const buildParts = (): ContentPart[] => {
-    const parts = completion.buildParts()
+    // Quotes lead the message as attributed text; the user's own words follow.
+    const parts = [...quoteParts(quotes), ...completion.buildParts()]
     // Attachments the prompt never mentions keep their place at the end.
     const placed = new Set(parts.flatMap((part) => (part.type === 'attachment' ? [part.asset_id] : [])))
     for (const r of attachmentRefs) if (r.part.type === 'attachment' && !placed.has(r.part.asset_id)) parts.push(r.part)
@@ -853,8 +859,8 @@ export function ComposerView(input: ComposerViewProps) {
     }
     // The message leaves the composer on this frame; the send runs behind it. Thread sends show at once as a pending
     // bubble and report a rejection there (`composer/pending.ts`); other callers get the draft back with the error.
-    const parts = buildParts(), draft = { text, attachments }
-    rememberSentDraft(parts, { text, attachments, references: completion.snapshot() })
+    const parts = buildParts(), draft = { text, attachments, quotes }
+    rememberSentDraft(parts, { text, attachments, references: completion.snapshot(), quotes })
     // The new chat keeps the prompt where it is until the thread exists; the thread page then carries it off.
     const hold = !!props.launch
     if (hold) markLaunchEnter()
@@ -864,6 +870,7 @@ export function ComposerView(input: ComposerViewProps) {
     if (!hold) {
       setText('')
       setAttachments([])
+      setQuotes([])
       drafts.drop(props.draftKey)
     }
     focusEditor()
@@ -877,11 +884,13 @@ export function ComposerView(input: ComposerViewProps) {
         drafts.drop(props.draftKey, true)
         setText('')
         setAttachments([])
+        setQuotes([])
       }
     } catch (e) {
       // Only into an empty composer: what was typed meanwhile is never overwritten.
       setText((current) => current || draft.text)
       setAttachments((current) => (current.length ? current : draft.attachments))
+      setQuotes((current) => (current.length ? current : draft.quotes))
       // Plain words for what went wrong and what to do; the draft is back in the box, so say so.
       const problem = describe(e, { action: 'send your message' })
       setError(`${problem.title}. ${problem.body} Your message is saved.`)
@@ -923,9 +932,25 @@ export function ComposerView(input: ComposerViewProps) {
     const text = renamed.size ? draft.text.replace(/@([A-Za-z]+\d+)\b/g, (token, label: string) => (renamed.has(label) ? `@${renamed.get(label)}` : token)) : draft.text
     setText((current) => (current.trim() ? `${current}\n\n${text}` : text))
     if (restored.length) setAttachments((list) => [...list, ...restored])
+    if (draft.quotes?.length) setQuotes((list) => [...list, ...draft.quotes!.filter((quote) => !list.some((held) => held.id === quote.id))].slice(0, MAX_QUOTES))
     if (draft.references) completion.restore(draft.references)
     focusEditor()
   }), [props.draftKey])
+
+  // A quote from the transcript's selection toolbar lands here as a chip.
+  const insertQuote = (quote: Quote) => {
+    if (props.readOnly) return
+    setQuotes((list) => {
+      if (list.some((held) => held.id === quote.id)) return list
+      if (list.length >= MAX_QUOTES) { setFeedback(`At most ${MAX_QUOTES} quotes per message. Remove one to add another.`); return list }
+      return [...list, quote]
+    })
+    if (quote.truncated) setFeedback('That selection was long, so the quote was truncated.')
+    focusEditor()
+  }
+  const insertQuoteLatest = useRef(insertQuote)
+  insertQuoteLatest.current = insertQuote
+  useEffect(() => onComposerInsertQuote(props.draftKey, (quote) => insertQuoteLatest.current(quote)), [props.draftKey])
 
   // An element ⌥-clicked in the Preview or a visual lands here as a chip at the caret (`pick/hub.ts`).
   const insertChip = (part: MentionPart) => {
@@ -1072,6 +1097,12 @@ export function ComposerView(input: ComposerViewProps) {
         {/* `dragOver && border-[color:var(--color-border-focus)]` with the card's `transition-colors duration-200`. */}
         <DropHighlight over={dragOver} radius={compact ? 14 : COMPOSER_RADIUS} color={t.v('--color-border-focus')} />
         <div style={{ display: 'flex', flexDirection: 'column', paddingTop: 14, paddingBottom: 8, paddingLeft: 16, paddingRight: 16 }}>
+          <QuoteChips
+            quotes={quotes}
+            paneId={pane.id}
+            onComment={(id, comment) => setQuotes((list) => list.map((quote) => (quote.id === id ? { ...quote, comment } : quote)))}
+            onRemove={(id) => setQuotes((list) => list.filter((quote) => quote.id !== id))}
+          />
           <Attachments
             items={attachments}
             uploading={uploading}
