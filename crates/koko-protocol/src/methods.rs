@@ -6475,6 +6475,7 @@ registry!(
     ThreadsUnarchive,
     ThreadsSend,
     ThreadsSteer,
+    ThreadsWorkspaceSkip,
     SubagentsSend,
     SubagentsMessages,
     SubagentsSendToParent,

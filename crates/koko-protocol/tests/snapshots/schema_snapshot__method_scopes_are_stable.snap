@@ -172,6 +172,8 @@ expression: scopes
   - "orchestration:operate"
 - - threads.steer
   - "orchestration:operate"
+- - threads.workspace_skip
+  - "orchestration:operate"
 - - subagents.send
   - "orchestration:operate"
 - - subagents.messages
