@@ -387,6 +387,11 @@ pub struct Project {
     /// `AGENTS.md`, `CLAUDE.md` and `.claude/`. Entries missing at copy time are skipped.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub worktree_copy: Vec<String>,
+    /// Seed a new worktree with this checkout's installed dependencies when
+    /// their lockfiles match exactly (`koko-git` seeding). On unless the user
+    /// turned it off for this project; seeding never replaces project setup.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub worktree_seed: bool,
     /// The user hid the "Add shared instructions" offer for this group.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub instructions_offer_dismissed: bool,
@@ -1486,6 +1491,10 @@ pub struct SkillInfo {
 
 fn default_true() -> bool {
     true
+}
+
+fn is_true(value: &bool) -> bool {
+    *value
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]

@@ -9,6 +9,8 @@
 //! `SNAPSHOT_SKIP_BYTES` or more are left out (named in the commit message)
 //! and kept when a snapshot is restored.
 
+pub mod seed;
+
 use koko_protocol::process::{NoWindow, SpawnError};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;

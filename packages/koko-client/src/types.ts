@@ -304,6 +304,8 @@ export interface Project {
   members?: ProjectMember[];
   /** Top-level entries of the group folder copied into each new worktree container. */
   worktree_copy?: string[];
+  /** Seed new worktrees with installed dependencies whose lockfiles match. Absent means on. */
+  worktree_seed?: boolean;
   /** The user hid the "Add shared instructions" offer for this group. */
   instructions_offer_dismissed?: boolean;
   /** What identifies this repository across machines; absent until the first Git refresh. A group's is its primary member's. */
@@ -1896,6 +1898,8 @@ export interface ProjectsUpdateParams {
   members?: string[];
   /** Group projects only: replaces the entries copied into new worktree containers. */
   worktree_copy?: string[];
+  /** Seeds new worktrees with installed dependencies whose lockfiles match; false opts out. */
+  worktree_seed?: boolean;
   /** Hides (true) or brings back (false) the "Add shared instructions" offer. */
   instructions_offer_dismissed?: boolean;
 }
@@ -2084,6 +2088,16 @@ export interface ThreadsWorkspaceProgress {
   total: number;
   /** Member path being created; absent for single-repo threads and at the end. */
   current?: string | null;
+  /** A named setup step beyond creating worktrees (today: `"seeding"`). */
+  step?: string | null;
+}
+
+export interface ThreadsWorkspaceSkipParams {
+  thread_id: ThreadId;
+}
+
+export interface ThreadsWorkspaceSkipResult {
+  skipped: boolean;
 }
 
 export interface SpacesListResult {
@@ -5683,6 +5697,7 @@ export interface Methods {
   "threads.search": [ThreadsSearchParams, ThreadsSearchResult];
   "threads.read": [{ thread_id: ThreadId; before_seq?: EventSeq | null; through_seq?: EventSeq | null; limit?: number; message_seq?: EventSeq | null; text_offset?: number | null }, ThreadsReadResult];
   "threads.create": [ThreadsCreateParams, Thread];
+  "threads.workspace_skip": [ThreadsWorkspaceSkipParams, ThreadsWorkspaceSkipResult];
   "threads.get": [ThreadsGetParams, ThreadsGetResult];
   "threads.recover_omp_answer": [ThreadsRecoverOmpAnswerParams, ThreadsRecoverOmpAnswerResult];
   "threads.tool_output": [ThreadsToolOutputParams, ThreadsToolOutputResult];

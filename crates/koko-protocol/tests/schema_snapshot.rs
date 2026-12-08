@@ -308,10 +308,14 @@ fn group_project_wire_shape_is_stable() {
     }))
     .unwrap();
     assert_eq!(single.kind, ProjectKind::Single);
+    // Dependency seeding is on by default, including for payloads from older daemons.
+    assert!(single.worktree_seed);
     let wire = serde_json::to_value(&single).unwrap();
-    for key in ["kind", "members", "worktree_copy", "instructions_offer_dismissed"] {
+    for key in ["kind", "members", "worktree_copy", "instructions_offer_dismissed", "worktree_seed"] {
         assert!(wire.get(key).is_none(), "{key} leaked into a single project");
     }
+    let opted_out = Project { worktree_seed: false, ..single.clone() };
+    assert_eq!(serde_json::to_value(&opted_out).unwrap()["worktree_seed"], false);
 
     let group: Project = serde_json::from_value(serde_json::json!({
         "id": uuid::Uuid::nil(), "name": "acme", "path": "/work/acme", "is_git": false,

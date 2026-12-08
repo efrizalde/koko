@@ -637,6 +637,8 @@ struct Inner {
     spaces_changed: tokio::sync::broadcast::Sender<methods::SpacesChangedNotification>,
     /// Worktree preparation during `threads.create`, forwarded as `threads.workspace_progress`.
     workspace_progress: tokio::sync::broadcast::Sender<methods::ThreadsWorkspaceProgress>,
+    /// In-flight dependency seeding per thread (`threads.workspace_skip` sets the flag).
+    workspace_skips: std::sync::Mutex<HashMap<ThreadId, Arc<std::sync::atomic::AtomicBool>>>,
     /// Group worktree threads: each deselected member's state when a turn started,
     /// compared when it ends (`group_git::OutsideBaseline`).
     outside_baselines: std::sync::Mutex<HashMap<TurnId, Vec<group_git::OutsideBaseline>>>,
@@ -1178,6 +1180,7 @@ impl Orchestrator {
                 projects_changed: tokio::sync::broadcast::channel(64).0,
                 spaces_changed: tokio::sync::broadcast::channel(64).0,
                 workspace_progress: tokio::sync::broadcast::channel(256).0,
+                workspace_skips: std::sync::Mutex::new(HashMap::new()),
                 outside_baselines: std::sync::Mutex::new(HashMap::new()),
                 upstream_baselines: std::sync::Mutex::new(HashMap::new()),
                 space_writes: std::sync::Mutex::new(()),
@@ -1792,6 +1795,7 @@ impl Orchestrator {
             kind: Default::default(),
             members: Vec::new(),
             worktree_copy: Vec::new(),
+            worktree_seed: true,
             instructions_offer_dismissed: false,
         };
         if let Err(error) = self.inner.store.project_insert(&project) {
@@ -2195,6 +2199,7 @@ impl Orchestrator {
             kind: Default::default(),
             members: Vec::new(),
             worktree_copy: Vec::new(),
+            worktree_seed: true,
             instructions_offer_dismissed: false,
         };
         match self.inner.store.project_insert(&project) {
@@ -2228,6 +2233,9 @@ impl Orchestrator {
         let repo = Repo::new(&project.path);
         let (had_branch, had_dir) = (repo.rev_parse(&format!("refs/heads/{branch}")).await.is_ok(), dir.exists());
         let added = repo.worktree_add(&dir, &branch, base).await;
+        if added.is_ok() {
+            self.seed_worktree(project, thread_id, Path::new(&project.path), &dir, 0, 1, None).await;
+        }
         self.send_workspace_progress(thread_id, u32::from(added.is_ok()), 1, None);
         if let Err(error) = added {
             // `git worktree add` can fail after making the branch and folder (a checkout hook, LFS, a full
@@ -7187,6 +7195,7 @@ mod tests {
             kind: Default::default(),
             members: Vec::new(),
             worktree_copy: Vec::new(),
+            worktree_seed: true,
             instructions_offer_dismissed: false,
         };
         store.project_insert(&project).unwrap();
@@ -7592,6 +7601,7 @@ mod tests {
                 kind: Default::default(),
                 members: Vec::new(),
                 worktree_copy: Vec::new(),
+                worktree_seed: true,
                 instructions_offer_dismissed: false,
             };
             store.project_insert(&project).unwrap();

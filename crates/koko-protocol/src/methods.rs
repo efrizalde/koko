@@ -1233,6 +1233,10 @@ pub struct ProjectsUpdateParams {
     /// worktree containers (`Project.worktree_copy`). An empty list clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_copy: Option<Vec<String>>,
+    /// Seeds new worktrees with installed dependencies whose lockfiles match
+    /// (`Project.worktree_seed`); false opts this project out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_seed: Option<bool>,
     /// Hides (true) or brings back (false) the "Add shared instructions" offer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions_offer_dismissed: Option<bool>,
@@ -1755,7 +1759,34 @@ pub struct ThreadsWorkspaceProgress {
     /// Member being created (its path); absent for single-repo threads and at the end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current: Option<String>,
+    /// A named setup step beyond creating worktrees (today: `"seeding"` —
+    /// installed dependencies cloned in where lockfiles match). Counts as one
+    /// of `total` while it runs; absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
 }
+
+/// Skip the rest of a thread's workspace preparation seeding
+/// (`threads.workspace_progress` step `"seeding"`): the worktree stays, the
+/// partial seed is removed, and the thread proceeds to its normal setup.
+/// Answers whether a seeding step was in flight to skip.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsWorkspaceSkipParams {
+    pub thread_id: ThreadId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsWorkspaceSkipResult {
+    pub skipped: bool,
+}
+
+method!(
+    ThreadsWorkspaceSkip,
+    "threads.workspace_skip",
+    Some(Scope::OrchestrationOperate),
+    ThreadsWorkspaceSkipParams,
+    ThreadsWorkspaceSkipResult
+);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadsGetParams {
