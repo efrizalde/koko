@@ -73,6 +73,7 @@ pub(crate) fn parse_run(v: &Value) -> Option<WorkflowRun> {
     let actor = v.pointer("/triggering_actor/login").or_else(|| v.pointer("/actor/login")).and_then(Value::as_str).unwrap_or_default();
     Some(WorkflowRun {
         id,
+        provider: None,
         number: num(v, "run_number"),
         attempt: v.get("run_attempt").and_then(Value::as_u64).unwrap_or(1) as u32,
         workflow_name: text(v, "name"),
@@ -87,6 +88,7 @@ pub(crate) fn parse_run(v: &Value) -> Option<WorkflowRun> {
         url: text(v, "html_url"),
         created_at: text(v, "created_at"),
         started_at: opt_text(v, "run_started_at"),
+        duration_seconds: None,
         updated_at: text(v, "updated_at"),
         actor: actor.to_owned(),
         pull_requests: v
@@ -114,6 +116,10 @@ pub(crate) fn parse_runs(v: &Value, page: u32, per_page: u32) -> ActionsRunsResu
 
 pub(crate) fn parse_job(v: &Value) -> Option<WorkflowJob> {
     Some(WorkflowJob {
+        stage: None,
+        allow_failure: false,
+        trigger: false,
+        downstream_url: None,
         id: v.get("id")?.as_u64()?,
         name: text(v, "name"),
         status: text(v, "status"),
@@ -261,7 +267,7 @@ pub async fn run_detail(gh: &str, cwd: &Path, run_id: u64, attempt: Option<u32>)
     let run = parse_run(&run.map_err(friendly)?).ok_or_else(|| anyhow!("GitHub returned no workflow run {run_id}."))?;
     let jobs = jobs.map_err(friendly)?.get("jobs").and_then(Value::as_array).into_iter().flatten().filter_map(parse_job).collect();
     let (workflow_jobs, attempts) = tokio::join!(workflow_jobs(gh, cwd, &run.workflow_path, &run.head_sha), attempts(gh, cwd, &run));
-    Ok(ActionsRunResult { run, jobs, workflow_jobs, attempts })
+    Ok(ActionsRunResult { run, jobs, workflow_jobs, stage_order: Vec::new(), attempts })
 }
 
 /// The jobs a workflow file declares at `sha`, read once per file and commit (a commit's file never changes). A file

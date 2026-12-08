@@ -169,21 +169,18 @@ impl ClientState {
         Ok(Page { rows, has_more, total })
     }
 
-    async fn text(&self, method: Method, url: Url) -> Result<String> {
-        let response = self
-            .client
-            .request(method, url)
-            .bearer_auth(&self.token)
-            .header("Accept", "text/plain")
-            .send()
-            .await
-            .context("request GitLab trace")?;
+    async fn trace(&self, url: Url) -> Result<Option<String>> {
+        let response =
+            self.client.get(url).bearer_auth(&self.token).header("Accept", "text/plain").send().await.context("request GitLab trace")?;
         let status = response.status();
+        if status == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
         if !status.is_success() {
             return Err(api_error(status));
         }
         let bytes = read_bounded(response, MAX_LOG_BYTES).await?;
-        String::from_utf8(bytes.to_vec()).context("GitLab trace was not UTF-8")
+        Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
     }
 
     fn project_endpoint(&self, suffix: &str) -> Url {
@@ -778,44 +775,72 @@ pub(crate) async fn issue_comment(cwd: &Path, number: u64, body: &str) -> Result
 pub(crate) async fn actions_runs(cwd: &Path, p: &ActionsRunsParams) -> Result<ActionsRunsResult> {
     let client = ClientState::open(cwd).await?.context("not a GitLab remote")?;
     let mut url = client.project_endpoint("pipelines");
-    url.query_pairs_mut().append_pair("per_page", &p.per_page.clamp(1, 100).to_string()).append_pair("page", &p.page.max(1).to_string());
     if let Some(branch) = p.branch.as_deref().filter(|s| !s.is_empty()) {
         url.query_pairs_mut().append_pair("ref", branch);
     }
     if let Some(status) = p.status.as_deref().filter(|s| !s.is_empty()) {
+        let status = match status {
+            "in_progress" => "running",
+            "queued" => "pending",
+            "failure" => "failed",
+            "cancelled" => "canceled",
+            other => other,
+        };
         url.query_pairs_mut().append_pair("status", status);
     }
-    let value = client.json(Method::GET, url, None).await?;
-    let runs = value.as_array().into_iter().flatten().filter_map(|pipeline| parse_pipeline(&client.remote, pipeline)).collect();
-    Ok(ActionsRunsResult { runs, total_count: 0, page: p.page.max(1), has_more: false, viewer: None, pulls: Vec::new() })
+    let first = p.page.max(1);
+    let mut result = ActionsRunsResult { runs: Vec::new(), total_count: 0, page: first, has_more: false, viewer: None, pulls: Vec::new() };
+    for page in first..=first.saturating_add(p.pages.clamp(1, 5) - 1) {
+        let next = client.page(url.clone(), page, p.per_page.clamp(1, 100)).await?;
+        result.runs.extend(next.rows.iter().filter_map(parse_pipeline));
+        result.total_count = next.total.map(u64::from).unwrap_or(result.total_count);
+        result.has_more = next.has_more;
+        if !next.has_more {
+            break;
+        }
+    }
+    Ok(result)
 }
 
-fn parse_pipeline(_remote: &Remote, value: &Value) -> Option<WorkflowRun> {
+fn actions_status(status: &str) -> (&str, &str) {
+    match status {
+        "success" => ("completed", "success"),
+        "failed" => ("completed", "failure"),
+        "canceled" => ("completed", "cancelled"),
+        "skipped" => ("completed", "skipped"),
+        "running" => ("in_progress", ""),
+        "created" | "pending" | "preparing" | "canceling" | "manual" | "scheduled" | "waiting_for_callback" | "waiting_for_resource" => {
+            (status, "")
+        }
+        _ => ("unknown", ""),
+    }
+}
+
+fn parse_pipeline(value: &Value) -> Option<WorkflowRun> {
     let id = value.get("id")?.as_u64()?;
-    let status = text(value, "status");
-    let conclusion = match status.as_str() {
-        "success" => "success",
-        "failed" => "failure",
-        "canceled" => "cancelled",
-        "skipped" => "skipped",
-        _ => "",
-    };
+    let (status, conclusion) = actions_status(value.get("status")?.as_str()?);
     Some(WorkflowRun {
         id,
+        provider: Some("gitlab".into()),
         number: id,
         attempt: 1,
         workflow_name: "GitLab CI".into(),
         workflow_id: 0,
         workflow_path: ".gitlab-ci.yml".into(),
-        title: format!("Pipeline {id}"),
+        title: value
+            .get("name")
+            .and_then(Value::as_str)
+            .filter(|name| !name.is_empty())
+            .map_or_else(|| format!("Pipeline #{id}"), str::to_owned),
         head_branch: text(value, "ref"),
         head_sha: text(value, "sha"),
         event: text(value, "source"),
-        status: status.to_ascii_lowercase(),
+        status: status.into(),
         conclusion: conclusion.into(),
         url: value.get("web_url").and_then(Value::as_str).unwrap_or("").to_owned(),
         created_at: text(value, "created_at"),
         started_at: value.get("started_at").and_then(Value::as_str).map(str::to_owned),
+        duration_seconds: value.get("duration").and_then(Value::as_u64),
         updated_at: text(value, "updated_at"),
         actor: value.pointer("/user/username").and_then(Value::as_str).unwrap_or_default().to_owned(),
         pull_requests: Vec::new(),
@@ -824,28 +849,89 @@ fn parse_pipeline(_remote: &Remote, value: &Value) -> Option<WorkflowRun> {
 
 pub(crate) async fn actions_run(cwd: &Path, p: &ActionsRunParams) -> Result<ActionsRunResult> {
     let client = ClientState::open(cwd).await?.context("not a GitLab remote")?;
-    let run_id = p.run_id;
+    let run_id = if p.run_id == 0 {
+        let job_id = p.job_id.filter(|id| *id > 0).context("Choose a pipeline or job number.")?;
+        let job = client.json(Method::GET, client.project_endpoint(&format!("jobs/{job_id}")), None).await?;
+        job.pointer("/pipeline/id").and_then(Value::as_u64).context("GitLab returned no pipeline for this job.")?
+    } else {
+        p.run_id
+    };
     ensure!(run_id > 0, "Choose a pipeline number.");
-    let pipeline = client.json(Method::GET, client.project_endpoint(&format!("pipelines/{run_id}")), None).await?;
-    let run = parse_pipeline(&client.remote, &pipeline).context("GitLab returned an invalid pipeline")?;
-    let jobs = client.json(Method::GET, client.project_endpoint(&format!("pipelines/{run_id}/jobs")), None).await?;
-    let jobs = jobs.as_array().into_iter().flatten().filter_map(parse_job).collect();
-    Ok(ActionsRunResult { run, jobs, workflow_jobs: Vec::new(), attempts: Vec::new() })
+    let endpoint = format!("pipelines/{run_id}");
+    let (pipeline, mut jobs, triggers) = tokio::try_join!(
+        client.json(Method::GET, client.project_endpoint(&endpoint), None),
+        pipeline_jobs(&client, client.project_endpoint(&format!("{endpoint}/jobs")), false),
+        pipeline_jobs(&client, client.project_endpoint(&format!("{endpoint}/bridges")), true),
+    )?;
+    jobs.extend(triggers);
+    let run = parse_pipeline(&pipeline).context("GitLab returned an invalid pipeline")?;
+    let stage_order = match pipeline.get("iid").and_then(Value::as_u64) {
+        Some(iid) if !jobs.is_empty() => match pipeline_stages(&client, iid).await {
+            Ok(stages) => stages,
+            Err(error) => {
+                tracing::debug!(%error, "GitLab pipeline stage order unavailable");
+                Vec::new()
+            }
+        },
+        _ => Vec::new(),
+    };
+    Ok(ActionsRunResult { run, jobs, workflow_jobs: Vec::new(), stage_order, attempts: Vec::new() })
 }
 
-fn parse_job(value: &Value) -> Option<WorkflowJob> {
+async fn pipeline_jobs(client: &ClientState, url: Url, trigger: bool) -> Result<Vec<WorkflowJob>> {
+    let mut jobs = Vec::new();
+    let mut ids = std::collections::HashSet::new();
+    for page in 1.. {
+        let next = client.page(url.clone(), page, 100).await?;
+        let before = jobs.len();
+        jobs.extend(next.rows.iter().filter_map(|row| parse_job(row, trigger)).filter(|job| ids.insert(job.id)));
+        if !next.has_more {
+            break;
+        }
+        ensure!(jobs.len() > before, "GitLab returned a pipeline job page without any new jobs.");
+    }
+    Ok(jobs)
+}
+
+async fn pipeline_stages(client: &ClientState, iid: u64) -> Result<Vec<String>> {
+    let url = client.remote.web_base.join("api/graphql")?;
+    let mut stages = Vec::new();
+    let mut cursor = None;
+    loop {
+        let value = client
+            .json(
+                Method::POST,
+                url.clone(),
+                Some(serde_json::json!({
+                    "query": "query($path: ID!, $iid: ID!, $after: String) {
+                project(fullPath: $path) { pipeline(iid: $iid) { stages(first: 100, after: $after) {
+                    nodes { name } pageInfo { hasNextPage endCursor }
+                } } }
+            }",
+                    "variables": { "path": client.remote.project_path, "iid": iid.to_string(), "after": cursor },
+                })),
+            )
+            .await?;
+        let connection = value.pointer("/data/project/pipeline/stages").context("GitLab returned no pipeline stages")?;
+        let nodes = connection.get("nodes").and_then(Value::as_array).context("GitLab returned invalid pipeline stages")?;
+        stages.extend(nodes.iter().filter_map(|node| node.get("name").and_then(Value::as_str).map(str::to_owned)));
+        if connection.pointer("/pageInfo/hasNextPage").and_then(Value::as_bool) != Some(true) {
+            return Ok(stages);
+        }
+        let next = connection.pointer("/pageInfo/endCursor").and_then(Value::as_str).context("GitLab returned no stage cursor")?;
+        ensure!(cursor.as_deref() != Some(next), "GitLab repeated its stage cursor");
+        cursor = Some(next.to_owned());
+    }
+}
+
+fn parse_job(value: &Value, trigger: bool) -> Option<WorkflowJob> {
     let id = value.get("id")?.as_u64()?;
-    let status = text(value, "status");
+    let (status, conclusion) = actions_status(value.get("status")?.as_str()?);
     Some(WorkflowJob {
         id,
         name: text(value, "name"),
-        status: status.clone(),
-        conclusion: match status.as_str() {
-            "success" => "success".into(),
-            "failed" => "failure".into(),
-            "canceled" => "cancelled".into(),
-            _ => String::new(),
-        },
+        status: status.into(),
+        conclusion: conclusion.into(),
         started_at: value.get("started_at").and_then(Value::as_str).map(str::to_owned),
         completed_at: value.get("finished_at").and_then(Value::as_str).map(str::to_owned),
         url: text(value, "web_url"),
@@ -858,6 +944,10 @@ fn parse_job(value: &Value) -> Option<WorkflowJob> {
             .map(str::to_owned)
             .collect(),
         steps: Vec::new(),
+        stage: value.get("stage").and_then(Value::as_str).map(str::to_owned),
+        allow_failure: value.get("allow_failure").and_then(Value::as_bool).unwrap_or_default(),
+        trigger,
+        downstream_url: value.pointer("/downstream_pipeline/web_url").and_then(Value::as_str).map(str::to_owned),
     })
 }
 
@@ -865,19 +955,13 @@ pub(crate) async fn actions_log(cwd: &Path, p: &ActionsLogParams) -> Result<Acti
     let client = ClientState::open(cwd).await?.context("not a GitLab remote")?;
     let job_id = p.job_id;
     ensure!(job_id > 0, "Choose a CI job.");
-    let raw = client.text(Method::GET, client.project_endpoint(&format!("jobs/{job_id}/trace"))).await?;
-    let lines = raw.lines().map(str::to_owned).collect::<Vec<_>>();
-    let offset = p.offset.min(lines.len() as u32);
-    let limit = p.limit.clamp(1, 2000) as usize;
-    let selected = lines.iter().skip(offset as usize).take(limit).cloned().collect();
-    Ok(ActionsLogResult {
-        available: true,
-        lines: selected,
-        offset,
-        total_lines: lines.len() as u32,
-        error_lines: Vec::new(),
-        clipped: false,
-    })
+    let raw = client.trace(client.project_endpoint(&format!("jobs/{job_id}/trace"))).await?;
+    let lines = raw.as_deref().unwrap_or_default().lines().collect::<Vec<_>>();
+    let total_lines = lines.len() as u32;
+    let limit = p.limit.clamp(1, 2000);
+    let offset = if p.excerpt { total_lines.saturating_sub(limit) } else { p.offset.min(total_lines) };
+    let selected = lines.into_iter().skip(offset as usize).take(limit as usize).map(str::to_owned).collect();
+    Ok(ActionsLogResult { available: raw.is_some(), lines: selected, offset, total_lines, error_lines: Vec::new(), clipped: false })
 }
 
 pub(crate) async fn actions_action(cwd: &Path, p: &ActionsActionParams) -> Result<()> {
@@ -891,11 +975,12 @@ pub(crate) async fn actions_action(cwd: &Path, p: &ActionsActionParams) -> Resul
     Ok(())
 }
 
+fn is_gitlab_workflow(workflow: &str) -> bool {
+    matches!(workflow, "0" | ".gitlab-ci.yml") || workflow.eq_ignore_ascii_case("gitlab ci")
+}
+
 pub(crate) async fn actions_dispatch(cwd: &Path, p: &ActionsDispatchParams) -> Result<()> {
-    ensure!(
-        p.workflow == ".gitlab-ci.yml" || p.workflow.eq_ignore_ascii_case("gitlab ci"),
-        "GitLab exposes one CI configuration: .gitlab-ci.yml."
-    );
+    ensure!(is_gitlab_workflow(&p.workflow), "GitLab exposes one CI configuration: .gitlab-ci.yml.");
     ensure!(!p.git_ref.trim().is_empty(), "Choose a Git ref.");
     let client = ClientState::open(cwd).await?.context("not a GitLab remote")?;
     let variables = p.inputs.iter().map(|(key, value)| serde_json::json!({ "key": key, "value": value })).collect::<Vec<_>>();
@@ -915,9 +1000,8 @@ pub(crate) async fn actions_workflows(cwd: &Path) -> Result<ActionsWorkflowsResu
 }
 
 pub(crate) async fn actions_workflow(cwd: &Path, p: &ActionsWorkflowParams) -> Result<ActionsWorkflowResult> {
-    let _ = p;
     let _client = ClientState::open(cwd).await?.context("not a GitLab remote")?;
-    Ok(ActionsWorkflowResult { dispatchable: false, inputs: Vec::new() })
+    Ok(ActionsWorkflowResult { dispatchable: is_gitlab_workflow(&p.workflow), inputs: Vec::new() })
 }
 
 #[cfg(test)]
@@ -1040,9 +1124,39 @@ mod tests {
             (7, "OPEN".to_string(), "feature".to_string(), "main".to_string(), true)
         );
         assert_eq!(mr.checks_summary.unwrap().failed, 1);
-        let pipeline =
-            parse_pipeline(&remote, &serde_json::json!({"id": 8, "status": "success", "ref": "main", "sha": "abc", "source": "push"}))
-                .unwrap();
-        assert_eq!((pipeline.id, pipeline.conclusion), (8, "success".to_string()));
+        let pipeline = parse_pipeline(&serde_json::json!({
+            "id": 35580, "iid": 22, "name": "Android release", "status": "success", "ref": "main", "sha": "abc", "source": "push",
+            "started_at": "2026-12-07T01:02:03Z", "duration": 34
+        }))
+        .unwrap();
+        assert_eq!(pipeline.id, 35580);
+        assert_eq!(pipeline.title, "Android release");
+        assert_eq!((pipeline.status.as_str(), pipeline.conclusion.as_str()), ("completed", "success"));
+        assert_eq!(pipeline.duration_seconds, Some(34));
+    }
+
+    #[test]
+    fn gitlab_actions_distinguish_running_manual_and_terminal_jobs() {
+        for (raw, status, conclusion) in [
+            ("running", "in_progress", ""),
+            ("manual", "manual", ""),
+            ("waiting_for_resource", "waiting_for_resource", ""),
+            ("failed", "completed", "failure"),
+            ("canceled", "completed", "cancelled"),
+            ("skipped", "completed", "skipped"),
+        ] {
+            let job = parse_job(
+                &serde_json::json!({
+                    "id": 4, "name": "trigger", "stage": "deploy", "status": raw, "allow_failure": true,
+                    "downstream_pipeline": {"web_url": "https://gitlab.com/a/b/-/pipelines/9"}
+                }),
+                true,
+            )
+            .unwrap();
+            assert_eq!((job.status.as_str(), job.conclusion.as_str()), (status, conclusion));
+            assert_eq!(job.stage.as_deref(), Some("deploy"));
+            assert_eq!(job.downstream_url.as_deref(), Some("https://gitlab.com/a/b/-/pipelines/9"));
+            assert!(job.trigger && job.allow_failure);
+        }
     }
 }

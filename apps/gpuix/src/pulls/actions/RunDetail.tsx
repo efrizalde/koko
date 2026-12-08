@@ -8,8 +8,8 @@ import { problemSentence } from '../../problems/sentence.ts'
 import { asError } from '../../../../../packages/koko-client/src/problem.ts'
 import { useEffect, useMemo, useState } from 'react'
 import { relativeTime } from '@/lib/format'
-import { BUCKET_TONE, eventWord, isActive, refreshDelay, runBucket, runWord, type ActionsRepo } from '../../../../../packages/koko-client/src/actions.ts'
-import { buildGraph, columnWidths, duration, jobTimes, placeGraph, runSummary, seconds } from '../../../../../packages/koko-client/src/actionsPipeline.ts'
+import { BUCKET_TONE, eventWord, isActive, isGitLabRun, refreshDelay, runBucket, runWord, type ActionsRepo } from '../../../../../packages/koko-client/src/actions.ts'
+import { buildGraph, buildStageGraph, columnWidths, duration, jobTimes, placeGraph, runSummary, seconds } from '../../../../../packages/koko-client/src/actionsPipeline.ts'
 import type { ActionsActionKind, ActionsRunResult, RunAttempt, WorkflowJob, WorkflowRun } from '../../../../../packages/koko-client/src/types.ts'
 import { Icon } from '../../icons.tsx'
 import { Button } from '../../kit/Button.tsx'
@@ -40,7 +40,7 @@ const STOP = `<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" vie
 
 /** The job a run opens on: the first failure, else the first one running, else the first. */
 function firstJob(jobs: readonly WorkflowJob[]): WorkflowJob | undefined {
-  return jobs.find(j => runBucket(j) === 'failed') ?? jobs.find(j => isActive(j)) ?? jobs[0]
+  return jobs.find(j => runBucket(j) === 'failed' && !j.allow_failure) ?? jobs.find(j => j.status === 'in_progress') ?? jobs.find(isActive) ?? jobs[0]
 }
 
 /** Jobs' usual times per finished passing run, read once per run (a finished run never changes). */
@@ -63,6 +63,7 @@ export function RunDetail({ target, runId, initial, listed, reference, usual, wi
   const [detail, setDetail] = useState<ActionsRunResult | null>(null)
   const [error, setError] = useState<Error | null>(null)
   const [revision, refresh] = useState(0)
+  const [reads, setReads] = useState(0)
   const [jobId, setJobId] = useState<number | null>(initial?.jobId ?? null)
   const [attempt, setAttempt] = useState<number | null>(initial?.attempt ?? null)
   const [busy, setBusy] = useState<ActionsActionKind | null>(null)
@@ -75,23 +76,27 @@ export function RunDetail({ target, runId, initial, listed, reference, usual, wi
       if (canceled) return
       // An unchanged read keeps the previous object: no node, edge or log re-renders.
       setDetail(prev => prev && JSON.stringify(prev) === JSON.stringify(next) ? prev : next); setError(null)
-    }, e => { if (!canceled) setError(asError(e)) })
+    }, e => { if (!canceled) setError(asError(e)) }).finally(() => {
+      if (!canceled) setReads(n => n + 1)
+    })
     return () => { canceled = true }
   }, [runId, revision, connected, attempt])
   const run = detail?.run ?? listed
+  const gitlab = isGitLabRun(run)
+  const provider = gitlab ? 'GitLab' : 'GitHub'
   const active = !!run && isActive(run)
   useEffect(() => { onActive(active); return () => onActive(false) }, [active])
   useEffect(() => {
     const delay = refreshDelay({ active, onScreen: true, windowVisible: visible })
-    if (delay === null || !detail) return
+    if (delay === null || reads === 0) return
     const timer = setTimeout(() => refresh(n => n + 1), delay)
     return () => clearTimeout(timer)
-  }, [active, visible, detail])
+  }, [active, visible, reads])
 
   // A running run measures its jobs against a recent passing run of the workflow, read once.
   const [usualTimes, setUsualTimes] = useState<Map<string, number> | undefined>(() => reference ? usualJobs.get(`${runId}:${reference.id}`) : undefined)
   useEffect(() => {
-    if (!active || !reference || !connected) return
+    if (gitlab || !active || !reference || !connected) return
     const key = `${runId}:${reference.id}`
     if (usualJobs.has(key)) { setUsualTimes(usualJobs.get(key)); return }
     let canceled = false
@@ -102,34 +107,39 @@ export function RunDetail({ target, runId, initial, listed, reference, usual, wi
       if (!canceled) setUsualTimes(times)
     }, () => {})
     return () => { canceled = true }
-  }, [active, reference?.id, connected])
+  }, [gitlab, active, reference?.id, connected])
 
   const jobs = detail?.jobs ?? []
   const job = jobs.find(j => j.id === jobId) ?? firstJob(jobs)
-  const graph = useMemo(() => buildGraph(jobs, detail?.workflow_jobs, { running: !!detail && isActive(detail.run) }), [detail])
+  const graph = useMemo(() => gitlab
+    ? buildStageGraph(jobs, detail?.stage_order)
+    : buildGraph(jobs, detail?.workflow_jobs, { running: !!detail && isActive(detail.run) }), [detail, gitlab])
   const inner = Math.max(240, width - PAD * 2)
   const layout = useMemo(() => {
     const cols = Math.max(1, graph.columns)
     // Natural widths, the widest giving way first when the pane is narrow; the gaps share what is left.
-    const widths = columnWidths(graph, measureName, { min: 128, max: graph.fallback ? 380 : 300, budget: inner - 48 * (cols - 1) })
+    const widths = columnWidths(graph, measureName, { min: gitlab ? 208 : 128, max: gitlab || graph.fallback ? 380 : 300, chrome: gitlab ? 140 : 92, budget: inner - 48 * (cols - 1) })
     const used = widths.reduce((a, b) => a + b, 0)
     const gap = cols > 1 ? Math.max(48, Math.min(140, Math.floor((inner - used) / (cols - 1)))) : 0
     return placeGraph(graph, { columnWidths: widths, nodeHeight: NODE_HEIGHT, rowGap: ROW_GAP, columnGap: gap })
-  }, [graph, inner])
+  }, [graph, inner, gitlab])
 
   const act = (action: ActionsActionKind, job?: WorkflowJob) => {
     if (!run || busy) return
     setBusy(action); setActionError(null); setNotice(null)
     void prCall(target.projectId, 'github.actions.action', { project_id: target.projectId, ...member, action, run_id: run.id, ...(job ? { job_id: job.id } : {}) }).then(() => {
       if (action !== 'cancel') { markStarted(run.id); setAttempt(null) }
-      setNotice(action === 'cancel' ? 'Cancel requested. GitHub stops the jobs in a few seconds.' : 'Rerun requested. New jobs appear here in a few seconds.')
+      setNotice(action === 'cancel' ? 'Cancellation requested.' : gitlab ? 'Retry requested.' : 'Rerun requested.')
       setBusy(null); refresh(n => n + 1); onChanged()
     }, e => { setActionError(problemSentence(e, { action: action === 'cancel' ? 'cancel the run' : 'rerun the jobs' })); setBusy(null) })
   }
 
   const split = width >= SPLIT
   const failed = !!run && runBucket(run) === 'failed'
-  const summary = run && detail ? runSummary(run, graph, usual) : ''
+  const canRetry = gitlab && !active && jobs.some(j => j.conclusion === 'failure' || j.conclusion === 'cancelled')
+  const summary = run && detail && gitlab && jobs.length > 0
+    ? `${jobs.filter(j => j.status === 'completed').length} of ${jobs.length} ${jobs.length === 1 ? 'job' : 'jobs'} complete`
+    : run && detail && !gitlab ? runSummary(run, graph, usual) : ''
   // The graph takes what it needs up to about a third of the window; a taller one scrolls.
   const graphMax = Math.max(168, Math.round(height * 0.36))
   return <div testId="actions-run" style={{ ...column, flexGrow: 1, minHeight: 0, minWidth: 0 }}>
@@ -138,13 +148,13 @@ export function RunDetail({ target, runId, initial, listed, reference, usual, wi
       {run && <RunStatus run={run} />}
       {summary && <div testId="actions-run-summary" style={{ display: 'flex', flexShrink: 1, minWidth: 0, paddingLeft: 4 }}><Label color={t.textSecondary} size={13} lineHeight={18} truncate>{summary}</Label></div>}
       <div style={{ flexGrow: 1 }} />
-      {run && active && <Button size="sm" variant="secondary" danger icon={STOP} testId="actions-cancel" busy={busy === 'cancel'} disabled={!!busy} onClick={() => act('cancel')}>Cancel run</Button>}
-      {run && !active && <Button size="sm" testId="actions-rerun-all" variant="secondary" busy={busy === 'rerun'} disabled={!!busy} onClick={() => act('rerun')}>Rerun all jobs</Button>}
-      {run && !active && failed && <Button size="sm" variant="primary" testId="actions-rerun-failed" busy={busy === 'rerun_failed'} disabled={!!busy} onClick={() => act('rerun_failed')}>Rerun failed jobs</Button>}
+      {run && active && run.status !== 'canceling' && <Button size="sm" variant="secondary" danger icon={STOP} testId="actions-cancel" busy={busy === 'cancel'} disabled={!!busy} onClick={() => act('cancel')}>{gitlab ? 'Cancel pipeline' : 'Cancel run'}</Button>}
+      {run && !gitlab && !active && <Button size="sm" testId="actions-rerun-all" variant="secondary" busy={busy === 'rerun'} disabled={!!busy} onClick={() => act('rerun')}>Rerun all jobs</Button>}
+      {run && (gitlab ? canRetry : !active && failed) && <Button size="sm" variant="primary" testId="actions-rerun-failed" busy={busy === 'rerun_failed'} disabled={!!busy} onClick={() => act('rerun_failed')}>{gitlab ? 'Retry pipeline' : 'Rerun failed jobs'}</Button>}
       {run && <Menu testId="actions-run-more" align="end" trigger={() => <IconButton icon={N.ellipsis} label="More run actions" testId="actions-run-more-trigger" />}>
         <MenuItem id="refresh" label="Refresh" onSelect={() => refresh(n => n + 1)} />
         <MenuItem id="copy" label="Copy link" onSelect={() => copy(run.url)} />
-        <MenuItem id="github" label="Open on GitHub" onSelect={() => openUrl(run.url)} />
+        <MenuItem id="provider" label={`Open on ${provider}`} onSelect={() => openUrl(run.url)} />
       </Menu>}
     </div>
     {error && !detail && <div style={{ padding: 24 }}><Problem error={error} projectId={target.projectId} noun="this run" refresh={() => refresh(n => n + 1)} /></div>}
@@ -152,19 +162,20 @@ export function RunDetail({ target, runId, initial, listed, reference, usual, wi
     {run && <>
       <div style={{ ...row, alignItems: 'flex-start', gap: 16, paddingLeft: PAD, paddingRight: PAD, paddingTop: 18, paddingBottom: 14, flexShrink: 0 }}>
         <RunSummary run={run} />
-        <Attempts run={run} attempts={detail?.attempts ?? []} current={attempt} onPick={a => { setAttempt(a); setJobId(null) }} />
+        {!gitlab && <Attempts run={run} attempts={detail?.attempts ?? []} current={attempt} onPick={a => { setAttempt(a); setJobId(null) }} />}
       </div>
       {(actionError || notice) && <div role={actionError ? 'alert' : 'status'} style={{ paddingLeft: PAD, paddingRight: PAD, paddingBottom: 10, flexShrink: 0 }}>
         <Label color={actionError ? t.red : t.textSecondary} size={12.5} lineHeight={18}>{actionError ?? notice!}</Label>
       </div>}
-      <div testId="actions-graph-area" style={{ display: 'flex', flexShrink: 0, maxHeight: graphMax, overflowY: 'scroll', overflowX: 'scroll', paddingLeft: PAD, paddingRight: PAD, paddingTop: 4, paddingBottom: 20 }}>
+      {gitlab && graph.columns > 1 && !detail?.stage_order?.length && <Label color={t.textSecondary} size={12} lineHeight={18} style={{ paddingLeft: PAD, paddingBottom: 8 }}>Stage order unavailable. Showing stages alphabetically.</Label>}
+      <div testId="actions-graph-area" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', flexShrink: 0, maxHeight: graphMax, overflowY: 'scroll', overflowX: 'scroll', paddingLeft: PAD, paddingRight: PAD, paddingTop: 4, paddingBottom: 20 }}>
         {!detail ? <div style={{ flexGrow: 1 }}><PrLoading label="Loading jobs…" kind="list" rows={3} /></div>
-          : jobs.length === 0 ? <Label color={t.textSecondary} size={13} lineHeight={20}>{active ? 'Waiting for a runner to pick up the jobs.' : 'This run has no jobs.'}</Label>
+          : jobs.length === 0 ? <Label color={t.textSecondary} size={13} lineHeight={20}>{gitlab ? 'No jobs in this pipeline.' : active ? 'Waiting for a runner to pick up the jobs.' : 'This run has no jobs.'}</Label>
           : <PipelineGraph graph={graph} layout={layout} selected={job?.id} onSelect={setJobId} usual={usualTimes} live={active} />}
       </div>
       <div style={{ display: 'flex', flexDirection: split ? 'row' : 'column', flexGrow: 1, minHeight: 0, borderTopWidth: 1, borderColor: t.surfaceDivider }}>
-        {job && <Steps job={job} split={split} />}
-        {job && <JobLog key={job.id} target={target} run={run} job={job} onRerun={() => act('rerun_job', job)} rerunBusy={busy === 'rerun_job'} />}
+        {job && !gitlab && <Steps job={job} split={split} />}
+        {job && <JobLog key={job.id} target={target} run={run} job={job} visible={visible} onRerun={() => act('rerun_job', job)} rerunBusy={busy === 'rerun_job'} />}
       </div>
     </>}
   </div>
@@ -178,12 +189,13 @@ function RunStatus({ run }: { run: WorkflowRun }) {
 /** The run's title and one line of facts: branch, commit, workflow and number, trigger and actor, age, duration. */
 function RunSummary({ run }: { run: WorkflowRun }) {
   const t = useTheme()
-  const active = isActive(run)
-  const took = seconds(run.started_at ?? run.created_at, run.updated_at)
+  const gitlab = isGitLabRun(run)
+  const active = gitlab ? run.status === 'in_progress' && !!run.started_at : isActive(run)
+  const took = gitlab ? run.duration_seconds : seconds(run.started_at ?? run.created_at, run.updated_at)
   const facts = [
     `${run.workflow_name} #${run.number}`,
     [eventWord(run.event), run.actor ? `by ${run.actor}` : ''].filter(Boolean).join(' '),
-    ...(active ? [] : [`${relativeTime(run.created_at)} ago`.replace('now ago', 'just now'), took !== null ? duration(took) : '']),
+    ...(active ? [] : [`${relativeTime(run.created_at)} ago`.replace('now ago', 'just now'), took != null ? duration(took) : '']),
   ].filter(Boolean)
   return <div style={{ ...column, gap: 6, flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
     <div testId="actions-run-title" style={{ display: 'flex' }}><Label color={t.text} size={18} lineHeight={24} weight={600} style={{ lineClamp: 2, textOverflow: 'ellipsis' }}>{run.title || run.workflow_name}</Label></div>

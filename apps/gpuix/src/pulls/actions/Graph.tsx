@@ -123,7 +123,8 @@ export function PipelineGraph({ graph, layout, selected, onSelect, usual, live, 
     ? { kind: 'stroke', cycleMs: FLOW.periodMs * FLOW.loops, delayMs: 0, dash: FLOW.dash, ease: [...EASE.linear], from: FLOW.dash * 2 * FLOW.loops, to: 0 }
     : undefined
 
-  return <div ref={loop.ref} testId={testId} cache style={{ position: 'relative', width: Math.ceil(layout.width), height: Math.ceil(layout.height), flexShrink: 0 }}>
+  const stageHeading = graph.stages ? 28 : 0
+  return <div ref={loop.ref} testId={testId} cache style={{ position: 'relative', width: Math.ceil(layout.width), height: Math.ceil(layout.height) + stageHeading, flexShrink: 0 }}>
     <EdgeLayer testId="actions-graph-edges" strokes={layers.quiet} box={layers.full} color={neutral} />
     <EdgeLayer testId="actions-graph-edges-running" strokes={layers.warm} box={layers.full} color={amber} />
     <EdgeLayer testId="actions-graph-edges-failure" strokes={layers.hot} box={layers.full} color={red} />
@@ -136,8 +137,12 @@ export function PipelineGraph({ graph, layout, selected, onSelect, usual, live, 
     })}
     {graph.nodes.map(n => {
       const p = layout.nodes.get(n.job.id)!
-      return <div key={n.job.id} style={{ position: 'absolute', left: p.x, top: p.y, width: p.width, height: p.height, display: 'flex' }}>
-        <JobNode job={n.job} bucket={n.bucket} width={p.width} selected={n.job.id === selected} waits={waitsFor(graph, n)} note={nodeTime(graph, n)} progress={n.bucket === 'running' ? jobProgress(n.job, usual) : null} onSelect={onSelect} />
+      const heading = graph.stages && n.row === 0
+      return <div key={n.job.id} style={{ position: 'absolute', left: p.x, top: heading ? 0 : p.y + stageHeading, width: p.width, height: p.height + (heading ? stageHeading : 0), display: 'flex', flexDirection: 'column' }}>
+        {heading && <div style={{ display: 'flex', height: stageHeading, flexShrink: 0 }}>
+          <Label color={t.textSecondary} size={13} lineHeight={18} weight={600} truncate>{graph.stages?.[n.column]}</Label>
+        </div>}
+        <JobNode job={n.job} bucket={n.bucket} width={p.width} selected={n.job.id === selected} waits={graph.stages ? 0 : waitsFor(graph, n)} note={nodeTime(graph, n)} progress={n.bucket === 'running' ? jobProgress(n.job, usual) : null} onSelect={onSelect} />
       </div>
     })}
   </div>
@@ -154,7 +159,7 @@ const JobNode = memo(function JobNode({ job, bucket, width, selected, waits, not
   const muted = bucket === 'skipped' || bucket === 'cancelled' || bucket === 'queued'
   const edge = selected ? (tint ?? ink(t, dark ? .5 : .42)) : tint ? alpha(tint, .55) : muted ? ink(t, .16) : t.cardEdge
   const time = note || (() => {
-    const s = seconds(job.started_at, job.completed_at)
+    const s = job.completed_at ? seconds(job.started_at, job.completed_at) : null
     return s === null ? '' : duration(s)
   })()
   const timeColor = tint ?? t.textTertiary
@@ -172,7 +177,7 @@ const JobNode = memo(function JobNode({ job, bucket, width, selected, waits, not
     <SwapOnChange kind="icon" active={bucket} style={{ width: 14, height: 14, flexShrink: 0 }}><RunGlyph item={job} size={14} /></SwapOnChange>
     <Label color={muted ? t.textSecondary : t.text} size={13} lineHeight={18} weight={bucket === 'failed' || selected ? 600 : 400} truncate style={{ flexGrow: 1 }}>{job.name}</Label>
     {bucket === 'running'
-      ? <LiveClock since={job.started_at} color={amber} size={12} />
+      ? job.status === 'canceling' ? <Label color={amber} size={12} lineHeight={16}>{runWord(job)}</Label> : <LiveClock since={job.started_at} color={amber} size={12} />
       : time && <Label color={bucket === 'failed' ? red : timeColor} size={12} lineHeight={16} style={{ flexShrink: 0 }}>{time}</Label>}
     {progress !== null && <div testId={`actions-node-progress-${job.id}`} style={{ position: 'absolute', left: 10, right: 10, bottom: 0, height: 2, borderRadius: 1, backgroundColor: alpha(amber, .18) }}>
       <div style={{ width: `${Math.round(progress * 1000) / 10}%`, height: 2, borderRadius: 1, backgroundColor: amber }} />

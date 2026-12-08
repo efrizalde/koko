@@ -12,6 +12,7 @@ import {
   finishNotice,
   finishedSince,
   fixPrompt,
+  isActive,
   joinPage,
   nextRead,
   openingOffset,
@@ -29,6 +30,14 @@ const run = (over = {}) => ({
   head_sha: "356376dfbd67d8dd6b0bb87027a09a9fced0dba2", event: "push", status: "completed", conclusion: "failure",
   url: "https://github.com/o/r/actions/runs/1", created_at: "2026-10-31T15:37:44Z", updated_at: "2026-10-31T15:39:06Z", actor: "ana",
   ...over,
+});
+
+test("GitLab jobs distinguish manual approval, resource waits, and cancellation", () => {
+  assert.equal(runWord({ status: "manual" }), "Manual");
+  assert.equal(isActive({ status: "manual" }), false);
+  assert.equal(runWord({ status: "waiting_for_resource" }), "Waiting for resource");
+  assert.equal(runBucket({ status: "canceling" }), "running");
+  assert.equal(runWord({ status: "completed", conclusion: "failure", allow_failure: true }), "Failed (allowed)");
 });
 
 test("runs, jobs and steps read as one bucket and word", () => {

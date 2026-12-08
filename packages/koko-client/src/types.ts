@@ -4057,6 +4057,7 @@ export interface PrActionParams { project_id: ProjectId; number: number; action:
 /** One workflow run. `status`: queued | in_progress | completed | waiting | requested | pending. `conclusion` is empty until it completes. */
 export interface WorkflowRun {
   id: number
+  provider?: string
   /** The run's number within its workflow. */
   number: number
   attempt: number
@@ -4075,6 +4076,7 @@ export interface WorkflowRun {
   url: string
   created_at: DateTime
   started_at?: DateTime
+  duration_seconds?: number
   updated_at: DateTime
   /** Who started this attempt. */
   actor?: string
@@ -4096,7 +4098,21 @@ export interface ActionsRunsResult {
 /** `state`: OPEN | CLOSED | MERGED */
 export interface BranchPull { branch: string; number: number; state: string }
 export interface WorkflowStep { number: number; name: string; status: string; conclusion?: string; started_at?: DateTime; completed_at?: DateTime }
-export interface WorkflowJob { id: number; name: string; status: string; conclusion?: string; started_at?: DateTime; completed_at?: DateTime; url: string; labels?: string[]; steps: WorkflowStep[] }
+export interface WorkflowJob {
+  id: number
+  name: string
+  status: string
+  conclusion?: string
+  started_at?: DateTime
+  completed_at?: DateTime
+  url: string
+  labels?: string[]
+  steps: WorkflowStep[]
+  stage?: string
+  allow_failure?: boolean
+  trigger?: boolean
+  downstream_url?: string
+}
 /** `attempt`: an earlier attempt instead of the latest. */
 export interface ActionsRunParams { project_id: ProjectId; repo?: string; run_id?: number; job_id?: number; attempt?: number }
 export interface ActionsRunResult {
@@ -4104,6 +4120,8 @@ export interface ActionsRunResult {
   jobs: WorkflowJob[]
   /** The jobs the workflow file declares at the run's commit; absent when it can't be read. */
   workflow_jobs?: WorkflowJobSpec[]
+  /** GitLab stages in pipeline order, when available. */
+  stage_order?: string[]
   /** Every attempt's outcome, oldest first, when there was more than one. */
   attempts?: RunAttempt[]
 }
