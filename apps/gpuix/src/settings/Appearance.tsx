@@ -29,6 +29,7 @@ import { BLUR_STRENGTH, DESKTOP_MATERIAL, WINDOW_MATERIAL_DESCRIPTION } from '..
 import { previewWindowMaterial, setAppearance, setWindowMaterial, useAppearance } from './appearance.ts'
 import { UI_ZOOM_STEPS, availableSteps, formatZoom, setUiZoom, useUiZoom } from '../shell/uiZoom.ts'
 import { osLabels } from '../platform/os.ts'
+import { setMathEnabled, useMathEnabled } from '../transcript/mathSetting.ts'
 
 const WINDOW_OPTIONS = [{ value: 'solid', label: 'Solid' }, { value: 'translucent', label: 'Translucent' }] as const
 /** Windows 11: the system backdrop instead of a blur radius (Windows sets the strength); Acrylic keeps a numeric blur in the prefs. */
@@ -173,6 +174,16 @@ function InterfaceSize() {
   </Section>
 }
 
+/** Math typesetting (#75): display formulas in replies and Markdown previews render as math; off keeps the plain text. */
+function MathSection() {
+  const mathOn = useMathEnabled()
+  return <Section title="Reading">
+    <Row title="Typeset math" description="Render formulas in replies and Markdown previews as math. Off shows the TeX source as plain text.">
+      <Switch aria-label="Typeset math" testId="settings-math" checked={mathOn} onCheckedChange={setMathEnabled} />
+    </Row>
+  </Section>
+}
+
 export function Appearance() {
   const t = useTheme()
   const c = useControls()
@@ -201,6 +212,7 @@ export function Appearance() {
       <Label color={t.textSecondary} size={12} lineHeight={19.2}>System follows your device’s light and dark appearance.</Label>
     </div></PageBlock>
     <InterfaceSize />
+    <MathSection />
     {order.map((variant) => <VariantSection key={variant} variant={variant} active={variant === t.variant} save={run} />)}
     {error && <Label color={t.red}>{error}</Label>}
   </>

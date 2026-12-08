@@ -39,6 +39,9 @@ import type { MarkdownStream } from '../native/markdown.ts'
 import { StreamMarkdown } from './StreamMarkdown.tsx'
 import { DiffChunk } from './DiffChunk.tsx'
 import { hasDiffFence, isDiffLanguage, splitDiffFences } from './diffFence.ts'
+import { hasMath, rewriteInlineMath, splitMath } from './mathText.ts'
+import { MathBlock } from './MathBlock.tsx'
+import { useMathEnabled } from './mathSetting.ts'
 import { DocumentMarkdown } from '../native/markdownDocument.tsx'
 import { ThreadImage, ThreadImagePreview } from './ThreadImage.tsx'
 import { localImageLink } from '../../../../packages/koko-client/src/responseImages.ts'
@@ -275,11 +278,19 @@ export const Prose = memo(function Prose({ text }: { text: string }) {
   // A link to a file this client cannot open (outside the workspace, on a machine that did not allow it) reads as plain text.
   const fileLinks = useMemo(() => absoluteFileLinks(text), [text])
   const refused = useRefusedFileLinks(threadId, () => threadClientOrNull(threadId, pane.get().selectedMachineId), fileLinks)
-  const source = useMemo(() => {
-    const chips = refs ? chipifyKokoRefs(text, id => notes.find(n => n.id === id), id => tasks[id]) : text
+  const mathOn = useMathEnabled()
+  // Display formulas split out for typesetting (#75); the transforms run per prose segment, so a
+  // formula's TeX is never chipified or linkified, and inline formulas become code spans last.
+  const segments = useMemo(() => (mathOn && hasMath(text) ? splitMath(text) : null), [text, mathOn])
+  const transform = useCallback((segment: string) => {
+    const chips = refs ? chipifyKokoRefs(segment, id => notes.find(n => n.id === id), id => tasks[id]) : segment
     const linked = chips.includes('`') ? linkifyFileRefs(chips, fileOf) : chips
-    return unlinkFileLinks(linked, refused)
-  }, [text, refs, notes, tasks, fileOf, refused])
+    const unlinked = unlinkFileLinks(linked, refused)
+    return mathOn ? rewriteInlineMath(unlinked) : unlinked
+  }, [refs, notes, tasks, fileOf, refused, mathOn])
+  const source = useMemo(() => segments
+    ? segments.map(segment => segment.kind === 'markdown' ? transform(segment.text) : segment.source).join('\n')
+    : transform(text), [segments, text, transform])
   const [preview, setPreview] = useState<{ title: string; text: string; code: boolean; line?: number; whole?: boolean; markdown?: boolean; raw?: boolean } | null>(null)
   useTranscriptRowLease(preview !== null)
   const linkIcons = useLinkIcons(source, threadId, t)
@@ -336,8 +347,15 @@ export const Prose = memo(function Prose({ text }: { text: string }) {
   // A Markdown file opens rendered, whole (`ChatFileLink.tsx`); "Show source" goes back to the numbered code view.
   const rendered = !!preview?.markdown && !preview.raw
   const shown = preview && fromLine(preview.text, preview.whole || rendered ? undefined : preview.line)
+  const proseNode = (segmentSource: string) => <markdown testId="reply-prose" source={segmentSource} theme={theme} onLinkClick={e => { if (e.value) void open(e.value) }} onLinkContextMenu={e => { if (!e.value) return; const target = chatLink(e.value); if (target.kind === 'file') setFileMenu({ path: target.path, at: { x: e.x ?? 0, y: e.y ?? 0 } }) }} style={{ color: t.text, userSelect: 'text' }} />
   return <>
-    <markdown testId="reply-prose" source={source} theme={theme} onLinkClick={e => { if (e.value) void open(e.value) }} onLinkContextMenu={e => { if (!e.value) return; const target = chatLink(e.value); if (target.kind === 'file') setFileMenu({ path: target.path, at: { x: e.x ?? 0, y: e.y ?? 0 } }) }} style={{ color: t.text, userSelect: 'text' }} />
+    {segments?.some(segment => segment.kind === 'math')
+      ? <div style={{ display: 'flex', flexDirection: 'column', gap: BLOCK_MARGIN }}>
+        {segments.map((segment, i) => segment.kind === 'math'
+          ? <MathFence key={i} tex={segment.tex} source={segment.source} />
+          : <div key={i} style={{ display: 'flex', flexDirection: 'column' }}>{proseNode(transform(segment.text))}</div>)}
+      </div>
+      : proseNode(source)}
     {fileMenu && threadId && <ContextMenu testId="reply-file-menu" at={fileMenu.at} onClose={() => setFileMenu(null)}>
       <MenuItem id="reveal" label={osLabels().reveal} icon={N.folder} onSelect={() => void actOnThreadFile(threadId, fileMenu.path, 'reveal')} />
       <MenuItem id="open" label="Open" icon={N.external} onSelect={() => void actOnThreadFile(threadId, fileMenu.path, 'open')} />
@@ -352,7 +370,7 @@ export const Prose = memo(function Prose({ text }: { text: string }) {
         {preview.markdown && <Button testId="chat-link-markdown-source" variant="ghost" size="sm" onClick={() => setPreview({ ...preview, raw: !preview.raw })}>{preview.raw ? 'Show preview' : 'Show source'}</Button>}
       </div>}
       <virtual-list style={{ height: 480 }} estimatedItemHeight={300} overdraw={240}>
-        {(preview.code && !rendered ? lineChunks(shown.text) : textChunks(shown.text)).map((chunk, i) => <div key={i} style={{ padding: 16 }}>{preview.code && !rendered ? <CodeChunk text={chunk} wrap={true} /> : <markdown source={chunk} theme={cachedMarkdownTheme(t)} style={{ color: t.text, userSelect: 'text' }} />}</div>)}
+        {(preview.code && !rendered ? lineChunks(shown.text) : textChunks(shown.text)).map((chunk, i) => <div key={i} style={{ padding: 16 }}>{preview.code && !rendered ? <CodeChunk text={chunk} wrap={true} /> : <FencedMarkdown source={chunk} theme={cachedMarkdownTheme(t)} style={{ color: t.text, userSelect: 'text' }} />}</div>)}
       </virtual-list>
     </Dialog>}
   </>
@@ -410,27 +428,63 @@ function contentHash(text: string): string {
   return (hash >>> 0).toString(36)
 }
 
+type FencedBlock =
+  | { kind: 'markdown'; text: string }
+  | { kind: 'diff'; text: string; raw: string; language: string }
+  | { kind: 'math'; tex: string; source: string }
+
+/** A display formula inside Markdown that native `<markdown>` or a worker-parsed document draws (#75). The Preview/Source
+ *  choice is row state keyed by the formula, so a culled piece comes back as the reader left it. */
+const MathFence = memo(function MathFence({ tex, source }: { tex: string; source: string }) {
+  const key = useMemo(() => `math-fence:${tex.length}:${contentHash(tex)}`, [tex])
+  const [showSource, setShowSource] = useRowState(`${key}:source`, false)
+  return <MathBlock tex={tex} source={source} showSource={showSource} onSource={setShowSource} />
+})
+
 /**
  * Drop-in for `<markdown>` (and, with `document`, a worker-parsed `DocumentMarkdown`) that also draws the `diff` / `patch`
- * fences it contains as diffs. Markdown without one is the same single element as before. With one, the document is cut at
- * the fence: prose pieces stay native Markdown (same props, so links, themes and selection are unchanged) and the fence is a
- * `DiffFence`, separated by the margin native blocks keep between each other. A streaming reply uses `StreamMarkdown`
- * instead and keeps native fences until it is whole.
+ * fences it contains as diffs and, while the math setting is on (#75), its display formulas as typeset math and its
+ * inline formulas as styled code spans. Markdown with none of those is the same single element as before. With one, the
+ * document is cut at the fence or formula: prose pieces stay native Markdown (same props, so links, themes and selection
+ * are unchanged) and the fence is a `DiffFence` or `MathFence`, separated by the margin native blocks keep between each
+ * other. A streaming reply uses `StreamMarkdown` instead and keeps native fences until it is whole.
  */
 export const FencedMarkdown = memo(function FencedMarkdown({ document = false, ...props }: MarkdownProps & { document?: boolean }) {
   const source = props.source ?? ''
-  const segments = useMemo(() => (hasDiffFence(source) ? splitDiffFences(source) : null), [source])
+  const mathOn = useMathEnabled()
+  const blocks = useMemo((): FencedBlock[] | null => {
+    const diffs = hasDiffFence(source) ? splitDiffFences(source) : null
+    const base: FencedBlock[] = diffs?.some(segment => segment.kind === 'diff')
+      ? diffs.map(segment => segment.kind === 'diff' ? segment : { kind: 'markdown', text: segment.text })
+      : [{ kind: 'markdown', text: source }]
+    if (!mathOn || !hasMath(source)) return base.some(block => block.kind !== 'markdown') ? base : null
+    const out: FencedBlock[] = []
+    let changed = base.some(block => block.kind !== 'markdown')
+    for (const block of base) {
+      if (block.kind !== 'markdown') { out.push(block); continue }
+      for (const segment of splitMath(block.text)) {
+        if (segment.kind === 'math') { out.push({ kind: 'math', tex: segment.tex, source: segment.source }); changed = true; continue }
+        const rewritten = rewriteInlineMath(segment.text)
+        if (rewritten !== segment.text) changed = true
+        out.push({ kind: 'markdown', text: rewritten })
+      }
+    }
+    return changed ? out : null
+  }, [source, mathOn])
   const Prose = document ? DocumentMarkdown : 'markdown'
-  if (!segments || !segments.some(segment => segment.kind === 'diff')) return <Prose {...props} />
+  if (!blocks) return <Prose {...props} />
+  if (blocks.length === 1 && blocks[0]!.kind === 'markdown') return <Prose {...props} source={blocks[0]!.text} />
   // The caller's box (a capped height that scrolls, margins, size) belongs to the whole document; the pieces keep the
   // text style (colour, selection), or each prose piece would be capped and scroll on its own.
   const [box, text] = splitBoxStyle(props.style)
   const { ref: _ref, ...rest } = props as MarkdownProps & { ref?: unknown }
-  const firstProse = segments.findIndex(segment => segment.kind === 'markdown')
+  const firstProse = blocks.findIndex(block => block.kind === 'markdown')
   return <div style={{ display: 'flex', flexDirection: 'column', gap: BLOCK_MARGIN, minWidth: 0, ...box }}>
-    {segments.map((segment, i) => segment.kind === 'diff'
-      ? <DiffFence key={i} text={segment.text} raw={segment.raw} language={segment.language} />
-      : <div key={i} style={{ display: 'flex', flexDirection: 'column' }}><Prose {...(i === firstProse ? props : rest)} style={text} source={segment.text} /></div>)}
+    {blocks.map((block, i) => block.kind === 'diff'
+      ? <DiffFence key={i} text={block.text} raw={block.raw} language={block.language} />
+      : block.kind === 'math'
+        ? <MathFence key={i} tex={block.tex} source={block.source} />
+        : <div key={i} style={{ display: 'flex', flexDirection: 'column' }}><Prose {...(i === firstProse ? props : rest)} style={text} source={block.text} /></div>)}
   </div>
 })
 

@@ -97,6 +97,7 @@ if (webView) {
 }
 // Mermaid ships for parity with macOS; off macOS it needs the web view that WP4/WP10 brings (diagrams show as text).
 cpSync(path.join(root, 'node_modules/mermaid/dist/mermaid.min.js'), path.join(resources, 'mermaid.min.js'))
+cpSync(path.join(root, 'node_modules/mathjax/es5/tex-svg-full.js'), path.join(resources, 'mathjax-tex-svg.js'))
 copyTree(path.join(root, 'src/assets/fonts'), path.join(resources, 'src/assets/fonts'))
 copyTree(path.join(root, 'src/assets/providers'), path.join(resources, 'src/assets/providers'))
 cpSync(path.join(root, 'src/assets/release-artwork.jpg'), path.join(resources, 'src/assets/release-artwork.jpg'))

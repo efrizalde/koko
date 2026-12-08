@@ -26,6 +26,9 @@ import { ThreadImage } from './transcript/ThreadImage.tsx'
 import { AccountNoticeRow } from './transcript/AccountNotice.tsx'
 import { accountNotice } from '../../../packages/koko-client/src/accountNotices.ts'
 import { MermaidBlock } from './transcript/MermaidBlock.tsx'
+import { MathBlock } from './transcript/MathBlock.tsx'
+import { isMathLanguage } from './transcript/mathText.ts'
+import { useMathEnabled } from './transcript/mathSetting.ts'
 import { MessageRail, type RailItem } from './transcript/rail.tsx'
 import { createTranscriptNavigation } from './shared/lib/transcriptNavigation.ts'
 import { T } from './transcript/glyphs.ts'
@@ -146,6 +149,7 @@ export function Transcript() {
   const navigationItems = useMemo(() => buildNavigation(turns as never), [buildNavigation, turns])
   const railItems = useMemo<RailItem[]>(() => navigationItems.map(item => ({ id: item.id, label: item.label, description: item.description })), [navigationItems])
   const [codeState, setCodeState] = useState<Record<string, CodeState>>({})
+  const mathOn = useMathEnabled()
   const [activeId, setActiveId] = useState<string | null>(null)
   const nearTop = useRef(false)
   // Reaching the top asks for one page. A page from inside a long turn adds
@@ -181,7 +185,7 @@ export function Transcript() {
   // Every answer block/chunk is a direct virtual-list item. Expanding a 5k
   // line fence never mounts 5k native rows, nor adds a nested scroller.
   type RenderRow = FindRowInfo & {key: string; turn: TurnGroup; node: React.ReactNode; estimate?: number}
-  const rowCache = useMemo(() => new Map<string, {turn: TurnGroup; date: string | null; isLast: boolean; running: boolean; code: typeof codeState; rows: RenderRow[]}>(), [threadId])
+  const rowCache = useMemo(() => new Map<string, {turn: TurnGroup; date: string | null; isLast: boolean; running: boolean; code: typeof codeState; math: boolean; rows: RenderRow[]}>(), [threadId])
   const keyOf = useMemo(() => keyTurns(new Map()), [threadId])
   const rows = useMemo(() => {
     const keep = new Set<string>()
@@ -193,16 +197,16 @@ export function Transcript() {
       const date = startsDay ? at : null, isLast = i === turns.length - 1
       keep.add(key)
       const cached = rowCache.get(key)
-      if(cached && cached.turn === turn && cached.date === date && cached.isLast === isLast && cached.running === running && cached.code === codeState) return cached.rows
+      if(cached && cached.turn === turn && cached.date === date && cached.isLast === isLast && cached.running === running && cached.code === codeState && cached.math === mathOn) return cached.rows
       // Koko's compaction of an idle thread is one notice row: no message, work or footer of its own.
       const idle = turn.work.find((block): block is Extract<typeof block, { kind: 'idle_compaction' }> => block.kind === 'idle_compaction')
       if (idle) {
         const rows: RenderRow[] = [{ key, turn, estimate: 34, node: <Row><IdleCompactionRow block={idle} /></Row> }]
-        rowCache.set(key, { turn, date, isLast, running, code: codeState, rows })
+        rowCache.set(key, { turn, date, isLast, running, code: codeState, math: mathOn, rows })
         return rows
       }
       const result: RenderRow[] = [{ key, turn, main: true, estimate: (turn.user ? 52 : 0) + (turn.work.length ? 36 : 0) + (startsDay ? 44 : 0), node: <TurnItem nodes={turnNodes.current} turn={turn} threadId={threadId!} isLast={i === turns.length - 1} threadRunning={i === turns.length - 1 && threadRunning} dateAt={startsDay ? at : null} /> }]
-      const remember = () => { rowCache.set(key, {turn, date, isLast, running, code:codeState, rows:result}); return result }
+      const remember = () => { rowCache.set(key, {turn, date, isLast, running, code:codeState, math:mathOn, rows:result}); return result }
       if (running) return remember()
       result.push({ key: `${key}:images`, turn, estimate: turn.images.length * 234, node: <Row><AnswerImages group={turn} threadId={threadId!} /></Row> })
       const answerText = turn.answer?.text ?? ''
@@ -220,6 +224,10 @@ export function Transcript() {
         if (part.kind === 'image') {
           // A Markdown image on its own line (`splitImages`): the image itself, or why it cannot show.
           result.push({ key: partKey, turn, estimate: 234, node: <Row><ThreadImage threadId={threadId!} source={part.text} alt={part.alt ?? ''} at={turn.answer?.at} /></Row> })
+        } else if (part.kind === 'code' && isMathLanguage(part.language) && mathOn) {
+          // One row: the header (Preview/Source, copy) and the formula or its TeX source.
+          const state = codeState[partKey] ?? { expanded: false, wrap: false }
+          result.push({ key: partKey, turn, node: <Row><MathBlock tex={part.text} source={part.text} showSource={!!state.source} onSource={source => setCodeState(value => ({ ...value, [partKey]: { ...state, source } }))} /></Row> })
         } else if (part.kind === 'code' && part.language === 'mermaid') {
           // One row: the header (Preview/Source, expand, copy) and the diagram or its source.
           const state = codeState[partKey] ?? { expanded: false, wrap: false }
@@ -265,7 +273,7 @@ export function Transcript() {
     })
     for(const key of rowCache.keys()) if(!keep.has(key)) rowCache.delete(key)
     return next
-  }, [turns, hasEarlier, threadId, threadRunning, codeState, rowCache])
+  }, [turns, hasEarlier, threadId, threadRunning, codeState, mathOn, rowCache])
   // A top spacer is present even without earlier history.
   const lead = 1
   const count = lead + rows.length + 1

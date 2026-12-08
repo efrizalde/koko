@@ -1,0 +1,126 @@
+import { describe, expect, test } from 'bun:test'
+import { DISPLAY_TEX_LIMIT, hasMath, isMathLanguage, rewriteInlineMath, splitMath } from './mathText.ts'
+
+const kinds = (source: string) => splitMath(source).map(segment => segment.kind === 'math' ? `math:${segment.tex}` : `md:${segment.text}`)
+
+describe('isMathLanguage', () => {
+  test('math in any case, with or without more words on the fence line', () => {
+    for (const tag of ['math', 'MATH', ' math ', 'math title="x"']) expect(isMathLanguage(tag)).toBe(true)
+    for (const tag of ['', undefined, 'maths', 'tex', 'latex']) expect(isMathLanguage(tag)).toBe(false)
+  })
+})
+
+describe('hasMath', () => {
+  test('dollars or a math fence, nothing else', () => {
+    expect(hasMath('plain prose')).toBe(false)
+    expect(hasMath('costs $5')).toBe(true)
+    expect(hasMath('```math\nx\n```')).toBe(true)
+    expect(hasMath('```python\nx\n```')).toBe(false)
+  })
+})
+
+describe('splitMath display blocks', () => {
+  test('a whole-line formula, prose either side kept in order', () => {
+    expect(kinds('Before.\n\n$$x^2 + y^2$$\n\nAfter.')).toEqual(['md:Before.\n', 'math:x^2 + y^2', 'md:\nAfter.'])
+  })
+  test('a multiline block keeps its TeX lines', () => {
+    expect(kinds('$$\n\\frac{a}{b}\n$$\n')).toEqual(['math:\n\\frac{a}{b}\n'])
+  })
+  test('an unclosed block (still streaming) stays prose', () => {
+    expect(kinds('The result:\n\n$$x^2 +')).toEqual(['md:The result:\n\n$$x^2 +'])
+  })
+  test('an empty block is not a formula', () => {
+    expect(kinds('$$$$')).toEqual(['md:$$$$'])
+    expect(kinds('$$ $$')).toEqual(['md:$$ $$'])
+  })
+  test('text after the closing delimiter is its own prose, and may carry another formula', () => {
+    expect(kinds('$$a$$ and $$b$$')).toEqual(['math:a', 'md: and ', 'math:b'])
+  })
+  test('a same-line formula inside a paragraph splits it', () => {
+    expect(kinds('Result: $$x^2$$ done.')).toEqual(['md:Result: ', 'math:x^2', 'md: done.'])
+  })
+  test('prices with double dollars stay prose', () => {
+    expect(kinds('$$5 and $$10')).toEqual(['md:$$5 and $$10'])
+  })
+  test('a formula over the size cap stays prose', () => {
+    const big = `$$${'x'.repeat(DISPLAY_TEX_LIMIT + 1)}$$`
+    expect(splitMath(big)).toEqual([{ kind: 'markdown', text: big }])
+  })
+})
+
+describe('splitMath fences', () => {
+  test('a math fence typesets its body; Copy reads the body', () => {
+    expect(splitMath('```math\nx^2\n```')).toEqual([{ kind: 'math', tex: 'x^2', source: 'x^2', fence: true }])
+  })
+  test('dollars inside another fence stay code', () => {
+    const source = '```sh\necho $$x$$\n```'
+    expect(splitMath(source)).toEqual([{ kind: 'markdown', text: source }])
+  })
+  test('a display block inside a fence stays code', () => {
+    const source = '````markdown\n$$\nx\n$$\n````'
+    expect(splitMath(source)).toEqual([{ kind: 'markdown', text: source }])
+  })
+  test('an unclosed math fence still carries its body', () => {
+    expect(splitMath('```math\nx^2')).toEqual([{ kind: 'math', tex: 'x^2', source: 'x^2', fence: true }])
+  })
+})
+
+describe('splitMath footnotes', () => {
+  test('a footnote look-alike inside math is TeX; a real footnote after display math stays prose', () => {
+    const segments = splitMath('$$a[^x]$$\n\nText[^1].\n\n[^1]: the note')
+    expect(segments[0]).toEqual({ kind: 'math', tex: 'a[^x]', source: '$$a[^x]$$', fence: false })
+    expect(segments[1]).toEqual({ kind: 'markdown', text: '\nText[^1].\n\n[^1]: the note' })
+  })
+})
+
+describe('rewriteInlineMath currency guard', () => {
+  test('prices stay plain', () => {
+    for (const text of ['$5 and $10', 'costs $3.50', '$100-$200', '$5, $10 and $15', 'US$5 and US$10']) {
+      expect(rewriteInlineMath(text)).toBe(text)
+    }
+  })
+  test('a price before a formula does not swallow it', () => {
+    expect(rewriteInlineMath('paid $5 for $x$ items')).toBe('paid $5 for `x` items')
+  })
+  test('a formula glued to a following digit is not one', () => {
+    expect(rewriteInlineMath('$x$5')).toBe('$x$5')
+  })
+})
+
+describe('rewriteInlineMath formulas', () => {
+  test('inline formulas become code spans', () => {
+    expect(rewriteInlineMath('so $x^2 + y^2$ holds')).toBe('so `x^2 + y^2` holds')
+    expect(rewriteInlineMath('$a$ and $b$')).toBe('`a` and `b`')
+    expect(rewriteInlineMath('($x$)')).toBe('(`x`)')
+  })
+  test('flanking: a space inside either delimiter means no formula', () => {
+    expect(rewriteInlineMath('$ x$')).toBe('$ x$')
+    expect(rewriteInlineMath('$x $')).toBe('$x $')
+  })
+  test('a dollar glued to a word does not open', () => {
+    expect(rewriteInlineMath('a$b$c')).toBe('a$b$c')
+  })
+  test('escaped dollars stay escaped', () => {
+    expect(rewriteInlineMath('literal \\$x$ here')).toBe('literal \\$x$ here')
+    expect(rewriteInlineMath('cost \\$5, value $x$')).toBe('cost \\$5, value `x`')
+  })
+  test('code spans and fences are exempt', () => {
+    expect(rewriteInlineMath('`$x$` and $y$')).toBe('`$x$` and `y`')
+    expect(rewriteInlineMath('```\n$x$\n```\n$y$')).toBe('```\n$x$\n```\n`y`')
+  })
+  test('indented code is exempt', () => {
+    expect(rewriteInlineMath('text\n\n    $x$\n\n$y$')).toBe('text\n\n    $x$\n\n`y`')
+  })
+  test('an unclosed dollar (still streaming) stays literal', () => {
+    expect(rewriteInlineMath('so $x^2 +')).toBe('so $x^2 +')
+  })
+  test('display delimiters are left to splitMath', () => {
+    expect(rewriteInlineMath('$$x$$')).toBe('$$x$$')
+  })
+  test('dollars in a link destination are the URL’s', () => {
+    expect(rewriteInlineMath('[price](https://example.com/a$b$c) and $x$')).toBe('[price](https://example.com/a$b$c) and `x`')
+  })
+  test('a backtick inside a candidate ends it', () => {
+    expect(rewriteInlineMath('$x`y$ and $z$')).toBe('$x`y$ and `z`')
+  })
+})
