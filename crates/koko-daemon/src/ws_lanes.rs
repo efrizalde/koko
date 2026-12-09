@@ -139,6 +139,7 @@ const SLOW: &[&str] = &[
     "providers.accounts.usage",
     "providers.accounts.catalog",
     "git.status",
+    "git.log",
     "git.branches",
     "git.commit",
     "threads.diff",

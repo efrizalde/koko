@@ -239,8 +239,15 @@ pub(crate) fn merge_diffs(diffs: Vec<(RepoTarget, Option<Diff>)>, caps: DiffCaps
     let file_shares = fair_shares(&diffs.iter().map(|(_, d)| d.as_ref().map_or(0, |d| d.files.len())).collect::<Vec<_>>(), caps.files);
     let patch_shares =
         fair_shares(&diffs.iter().map(|(_, d)| d.as_ref().map_or(0, |d| d.patch.len())).collect::<Vec<_>>(), caps.patch_bytes);
-    let mut out =
-        Diff { from: String::new(), to: String::new(), files: Vec::new(), patch: String::new(), patch_truncated: false, repos: Vec::new() };
+    let mut out = Diff {
+        from: String::new(),
+        to: String::new(),
+        files: Vec::new(),
+        patch: String::new(),
+        patch_truncated: false,
+        repos: Vec::new(),
+        base: None,
+    };
     for (((target, diff), file_share), patch_share) in diffs.into_iter().zip(file_shares).zip(patch_shares) {
         let repo = target.repo_path().to_string();
         let Some(mut diff) = diff else {
@@ -1181,6 +1188,7 @@ mod tests {
             patch: "x".repeat(100),
             patch_truncated: false,
             repos: Vec::new(),
+            base: None,
         };
         let small = Diff {
             from: "w1".into(),
@@ -1189,6 +1197,7 @@ mod tests {
             patch: "y".repeat(5),
             patch_truncated: false,
             repos: Vec::new(),
+            base: None,
         };
         let merged = merge_diffs(
             vec![(target("api"), Some(big)), (target("web"), Some(small)), (target("infra"), None)],

@@ -360,6 +360,8 @@ expression: scopes
   - "access:write"
 - - git.status
   - "orchestration:read"
+- - git.log
+  - "orchestration:read"
 - - git.branches
   - "orchestration:read"
 - - git.commit

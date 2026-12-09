@@ -43,6 +43,7 @@ export const SLOW_METHODS: readonly string[] = [
   "providers.accounts.usage",
   "providers.accounts.catalog",
   "git.status",
+  "git.log",
   "git.branches",
   "git.commit",
   "threads.diff",

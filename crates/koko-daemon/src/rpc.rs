@@ -1309,7 +1309,11 @@ async fn dispatch_part_9(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
         ThreadsDiff::NAME => {
             let p: ThreadsDiffParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
-            ok(state.orchestrator.diff(p.thread_id, p.turn_id, p.include_patch, p.path.as_deref()).await.map_err(bad)?)
+            let source = p.source.clone().unwrap_or(match p.turn_id {
+                Some(turn_id) => DiffSource::Turn { turn_id },
+                None => DiffSource::Thread,
+            });
+            ok(state.orchestrator.diff(p.thread_id, source, p.include_patch, p.path.as_deref()).await.map_err(bad)?)
         }
         ThreadsRevert::NAME => {
             let p: ThreadsRevertParams = parse(params)?;
@@ -1933,6 +1937,11 @@ async fn dispatch_part_13(state: &AppState, ctx: &ConnectionCtx, method: &str, s
                 return ok(state.orchestrator.group_git_status(&t).await.map_err(internal)?);
             }
             ok(crate::github::status(std::path::Path::new(&t.cwd)).await.map_err(internal)?)
+        }
+        GitLog::NAME => {
+            let p: GitLogParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.orchestrator.git_log(p.thread_id, p.limit).await.map_err(bad)?)
         }
         _ => {
             *slot = Some(params);

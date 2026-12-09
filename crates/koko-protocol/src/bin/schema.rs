@@ -276,6 +276,7 @@ fn main() {
     method::<AccessStepUpRequest>(&mut methods);
     method::<AccessStepUpConfirm>(&mut methods);
     method::<GitStatusMethod>(&mut methods);
+    method::<GitLog>(&mut methods);
     method::<GitBranches>(&mut methods);
     method::<GitCommit>(&mut methods);
     method::<PrCreate>(&mut methods);

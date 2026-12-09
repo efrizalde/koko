@@ -2361,13 +2361,39 @@ pub struct ThreadsCheckpointsResult {
 }
 method!(ThreadsCheckpoints, "threads.checkpoints", Some(Scope::OrchestrationRead), ThreadsCheckpointsParams, ThreadsCheckpointsResult);
 
+/// What a diff compares. Absent `source` keeps the legacy reading: `turn_id`
+/// set means that turn, unset means the whole thread.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum DiffSource {
+    /// First checkpoint → current working tree: everything this thread changed.
+    Thread,
+    /// One turn's checkpoint before → after (→ now while it runs).
+    Turn { turn_id: TurnId },
+    /// HEAD → current working tree, untracked files included.
+    Uncommitted,
+    /// Merge-base with the base branch → current working tree: what a pull
+    /// request from this branch would carry. `base` defaults to the remote's
+    /// default branch.
+    Branch {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
+    },
+    /// One commit against its parent (the empty tree for a root commit).
+    Commit { commit: String },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadsDiffParams {
     pub thread_id: ThreadId,
     /// Diff of one turn (its before → after, or before → now while running).
     /// Omit for the whole thread: first checkpoint → current working tree.
+    /// Ignored when `source` is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<TurnId>,
+    /// What to compare. Absent keeps the legacy `turn_id` reading.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<DiffSource>,
     /// Include unified patch text. Defaults to true for older clients.
     #[serde(default = "default_true")]
     pub include_patch: bool,
@@ -3445,6 +3471,31 @@ pub struct RepoGitStatus {
     pub git: GitStatus,
 }
 method!(GitStatusMethod, "git.status", Some(Scope::OrchestrationRead), GitStatusParams, GitStatus);
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GitLogParams {
+    pub thread_id: ThreadId,
+    /// Newest commits to return. Defaults to 30, capped at 200.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GitLogEntry {
+    pub hash: String,
+    pub author: String,
+    /// Author date, RFC 3339.
+    pub date: String,
+    pub subject: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GitLogResult {
+    /// Newest first; empty before the first commit.
+    pub commits: Vec<GitLogEntry>,
+    /// The branch these commits belong to, when HEAD names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+}
+method!(GitLog, "git.log", Some(Scope::OrchestrationRead), GitLogParams, GitLogResult);
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitBranchesParams {
@@ -6611,6 +6662,7 @@ registry!(
     AccessStepUpRequest,
     AccessStepUpConfirm,
     GitStatusMethod,
+    GitLog,
     GitBranches,
     GitCommit,
     PrCreate,

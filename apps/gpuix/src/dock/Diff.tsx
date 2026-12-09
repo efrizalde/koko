@@ -1,6 +1,13 @@
 import { DOCK_ICONS } from './icons.ts'
-import { memo, useCallback, useEffect, useState, type ReactNode } from 'react'
-import type { Diff as ThreadDiff, FileChange, GitStatus, Thread } from '../../../../packages/koko-client/src/types.ts'
+import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import type { Checkpoint, Diff as ThreadDiff, DiffSource, FileChange, GitLogEntry, GitStatus, Thread } from '../../../../packages/koko-client/src/types.ts'
+import { Menu, MenuCheckboxItem, MenuItem, MenuLabel, MenuSeparator } from '../nav/overlay.tsx'
+import { Segmented } from '../kit/Segmented.tsx'
+import { SearchField } from '../kit/SearchField.tsx'
+import { IconButton } from '../kit/IconButton.tsx'
+import { findInPatch, hideWhitespaceOnly } from './diffPatch.ts'
+import { setDiffSettings, useDiffSettings } from './diffSettings.ts'
+import { SplitDiff } from './SplitDiff.tsx'
 import { Icon } from '../icons.tsx'
 import { ISLAND } from '../MatrixLoader.tsx'
 import { errorMessage } from '../../../../packages/koko-client/src/problem.ts'
@@ -33,9 +40,37 @@ export function openWeb(url: string) {
  * its diff as a tab (one click: the preview tab; a double click keeps it). `all` (the Changes tab beside the chat): every file's
  * diff, open. `path`: one file's diff tab.
  */
+const FIND_FILE_CAP = 100
+
+/** What each source includes, in one line under the picker. */
+function sourceLabel(source: DiffSource, diff: ThreadDiff | null, turns: Checkpoint[], commits: GitLogEntry[]): string {
+  switch (source.kind) {
+    case 'thread': return 'Thread changes — everything since this thread started'
+    case 'turn': {
+      const index = turns.findIndex((c) => c.turn_id === source.turn_id)
+      return index >= 0 ? `Turn ${index + 1} — only what that turn changed` : 'One turn — only what that turn changed'
+    }
+    case 'uncommitted': return 'Uncommitted — working tree against HEAD, untracked files included'
+    case 'branch': return `Branch against ${diff?.base ?? 'the base branch'} — merge-base to working tree`
+    case 'commit': {
+      const commit = commits.find((c) => c.hash === source.commit)
+      return commit ? `${commit.hash.slice(0, 7)} ${commit.subject} — that commit against its parent` : 'One commit against its parent'
+    }
+  }
+}
+
 export function DiffPane({ thread, onStats, mode = 'list', path }: { thread: Thread; onStats?: (adds: number, dels: number) => void; mode?: 'list' | 'all'; path?: string }) {
   const t = useTheme()
   const project = useApp(s => s.projects.find(p => p.id === thread.project_id))
+  const settings = useDiffSettings()
+  const [source, setSource] = useState<DiffSource>({ kind: 'thread' })
+  const [turns, setTurns] = useState<Checkpoint[]>([])
+  const [commits, setCommits] = useState<GitLogEntry[]>([])
+  const [repoFilter, setRepoFilter] = useState<string | null>(null)
+  const [findQuery, setFindQuery] = useState('')
+  const [findPatches, setFindPatches] = useState<Map<string, string>>(new Map())
+  const [findTruncated, setFindTruncated] = useState(false)
+  const [openFiles, setOpenFiles] = useState<Map<string, boolean>>(new Map())
   const [diff, setDiff] = useState<ThreadDiff | null>(null)
   const [git, setGit] = useState<GitStatus | null>(null)
   const [error, setError] = useState<unknown>(null)
@@ -45,16 +80,40 @@ export function DiffPane({ thread, onStats, mode = 'list', path }: { thread: Thr
   const [loaded, setLoaded] = useState(false)
   const refresh = useCallback(() => setGeneration((n) => n + 1), [])
   const live = useThreadLive(thread.id)
+  const group = isGroupThread(thread)
+  useEffect(() => {
+    const client = threadClientOrNull(thread.id)
+    if (!client) return
+    let current = true
+    void client.call('threads.checkpoints', { thread_id: thread.id }).then((result) => { if (current) setTurns(result.checkpoints) }, () => { /* no checkpoints yet */ })
+    return () => { current = false }
+  }, [thread.id, generation, live])
+  useEffect(() => {
+    if (source.kind !== 'commit' || commits.length) return
+    const client = threadClientOrNull(thread.id)
+    if (!client) return
+    let current = true
+    void client.call('git.log', { thread_id: thread.id, limit: 30 }).then((result) => { if (current) setCommits(result.commits) }, (e) => { if (current) setError(e ?? new Error('Unknown failure')) })
+    return () => { current = false }
+  }, [thread.id, source.kind, commits.length])
+  // Picking Commit before the log loads starts on the newest commit once it arrives.
+  useEffect(() => {
+    if (source.kind === 'commit' && !source.commit && commits[0]) setSource({ kind: 'commit', commit: commits[0].hash })
+  }, [source, commits])
+  useEffect(() => { setFindPatches(new Map()); setFindTruncated(false) }, [generation])
+  useEffect(() => { setFindTruncated(false) }, [source])
   useEffect(() => {
     const client = threadClientOrNull(thread.id)
     if (!client) return
     let current = true
     setError(null)
     void client.call('git.status', { thread_id: thread.id }).then(status => { if (current) setGit(status) }, e => { if (current) setError(e ?? new Error('Unknown failure')) })
-    void client.call('threads.diff', { thread_id: thread.id, include_patch: false }).then(changes => {
+    // A commit or turn source with nothing picked yet waits for its picker data.
+    if ((source.kind === 'commit' && !source.commit) || (source.kind === 'turn' && !source.turn_id)) return () => { current = false }
+    void client.call('threads.diff', { thread_id: thread.id, source, include_patch: false }).then(changes => {
       if (!current) return
       setDiff(changes); setLoaded(true)
-      onStats?.(changes.files.reduce((n, f) => n + f.additions, 0), changes.files.reduce((n, f) => n + f.deletions, 0))
+      if (source.kind === 'thread') onStats?.(changes.files.reduce((n, f) => n + f.additions, 0), changes.files.reduce((n, f) => n + f.deletions, 0))
     }, e => {
       if (!current) return
       // A new thread has no checkpoint yet; its project still has git status.
@@ -62,7 +121,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path }: { thread: Thr
       setLoaded(true)
     })
     return () => { current = false }
-  }, [thread.id, generation, onStats, live])
+  }, [thread.id, generation, onStats, live, source])
   useEffect(() => onOpenEvent((event) => {
     if (event.thread_id === thread.id && (event.kind === 'turn_completed' || event.kind === 'turn_failed')) refresh()
   }), [thread.id, refresh])
@@ -80,14 +139,48 @@ export function DiffPane({ thread, onStats, mode = 'list', path }: { thread: Thr
       refresh()
     } catch (e) { toastProblem(e, kind === 'commit' ? { action: 'commit', projectId: thread.project_id } : { action: 'create the pull request', goal: 'create pull requests', projectId: thread.project_id }) } finally { setBusy(null) }
   }
-  const files = (diff?.files ?? []).filter((file) => !path || file.path === path)
+  const allFiles = (diff?.files ?? []).filter((file) => !path || file.path === path)
+  const files = repoFilter ? allFiles.filter((file) => (file.repo ?? '') === repoFilter) : allFiles
   // A group thread groups its files under one header per repository (`GroupDiff.tsx`).
-  const group = isGroupThread(thread)
   const included = includedMembers(thread.members)
   const { collapsed, toggle } = useCollapsedRepos()
   const rows = group && !path ? groupDiffRows({ files }, thread.members ?? [], collapsed) : null
-  const changedRepos = new Set(files.map((f) => f.repo ?? '')).size
+  const changedRepos = new Set(allFiles.map((f) => f.repo ?? '')).size
   const dirty = group ? groupDirty(thread, diff, git) : { files: 0, repos: 0 }
+  const repoNames = useMemo(() => [...new Set(allFiles.map((f) => f.repo ?? '').filter(Boolean))], [allFiles])
+  // Find in diff: patches load for the first FIND_FILE_CAP text files; matches unfold their file.
+  const searching = mode === 'all' && findQuery.trim().length > 0
+  useEffect(() => {
+    if (!searching) return
+    let current = true
+    const wanted = files.filter((f) => !f.binary).slice(0, FIND_FILE_CAP).filter((f) => !findPatches.has(f.path))
+    if (!wanted.length) return
+    void (async () => {
+      for (const file of wanted) {
+        if (!current) return
+        try {
+          const result = await callThread(thread.id, 'threads.diff', { thread_id: thread.id, source, path: file.path, include_patch: true })
+          if (current) { setFindPatches((map) => new Map(map).set(file.path, result.patch)); if (result.patch_truncated) setFindTruncated(true) }
+        } catch { /* a file that fails to load simply has no matches */ }
+      }
+    })()
+    return () => { current = false }
+  }, [searching, files, findPatches, source, thread.id])
+  const matches = useMemo(() => {
+    if (!searching) return new Map<string, ReturnType<typeof findInPatch>>()
+    const map = new Map<string, ReturnType<typeof findInPatch>>()
+    for (const [filePath, patch] of findPatches) map.set(filePath, findInPatch(patch, findQuery))
+    return map
+  }, [searching, findPatches, findQuery])
+  const matchTotal = [...matches.values()].reduce((n, m) => n + m.count, 0)
+  const fileOpen = (filePath: string) => searching && (matches.get(filePath)?.count ?? 0) > 0 ? true : openFiles.get(filePath) ?? settings.defaultOpen
+  const toggleFile = (filePath: string) => setOpenFiles((map) => new Map(map).set(filePath, !(map.get(filePath) ?? settings.defaultOpen)))
+  const pickSource = (kind: string) => {
+    setFindPatches(new Map())
+    if (kind === 'turn') setSource({ kind: 'turn', turn_id: turns.at(-1)?.turn_id ?? '' })
+    else if (kind === 'commit') setSource({ kind: 'commit', commit: commits[0]?.hash ?? '' })
+    else setSource({ kind } as DiffSource)
+  }
   return <>
     {mode === 'list' && <>
     <div {...ISLAND} style={{ display: 'flex', flexDirection: 'column', width: '100%', gap: 2, padding: 6, flexShrink: 0 }}>
@@ -123,7 +216,46 @@ export function DiffPane({ thread, onStats, mode = 'list', path }: { thread: Thr
     </>}
     {error != null && <div style={{ padding: 8 }}><ProblemRow {...problemProps(describe(error, { action: 'load the changes', goal: 'see the changes' }), { retry: refresh, projectId: thread.project_id }, 'dock-diff-problem')} /></div>}
     {notice && <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>{notice}</Label>}
-    {!files.length ? loaded && error == null ? <div style={{ display: 'flex', flexGrow: 1, alignItems: 'center', justifyContent: 'center', paddingLeft: 20, paddingRight: 20 }}><Label color={t.textSecondary} size={12} style={{ textAlign: 'center', opacity: 0.7 }}>No changes yet. Files the agent edits in this thread show up here with their diff.</Label></div> : null : <>
+    {!path && <div style={{ display: 'flex', flexDirection: 'column', gap: 4, paddingLeft: 8, paddingRight: 8, paddingTop: 4, flexShrink: 0 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <Segmented testId="diff-source" aria-label="Diff source" size="sm" value={source.kind} onChange={pickSource} options={[
+          { value: 'thread', label: 'Thread' },
+          { value: 'turn', label: 'Turn', unavailable: turns.length ? null : 'No turns yet' },
+          ...(group ? [] : [{ value: 'uncommitted', label: 'Uncommitted' }, { value: 'branch', label: 'Branch' }, { value: 'commit', label: 'Commit' }]),
+        ]} />
+        <div style={{ flexGrow: 1 }} />
+        <Menu align="end" minWidth={240} testId="diff-display-menu" trigger={() => <IconButton icon={N.ellipsis} label="Diff display options" />}>
+          <MenuLabel>Layout</MenuLabel>
+          <MenuItem id="layout-unified" label="Unified" checked={settings.layout === 'unified'} onSelect={() => setDiffSettings({ layout: 'unified' })} />
+          <MenuItem id="layout-split" label="Side by side" checked={settings.layout === 'split'} onSelect={() => setDiffSettings({ layout: 'split' })} />
+          <MenuSeparator />
+          <MenuLabel>Palette</MenuLabel>
+          <MenuItem id="palette-default" label="Default" checked={settings.palette === 'default'} onSelect={() => setDiffSettings({ palette: 'default' })} />
+          <MenuItem id="palette-colorblind" label="Colorblind-friendly" checked={settings.palette === 'colorblind'} onSelect={() => setDiffSettings({ palette: 'colorblind' })} />
+          <MenuSeparator />
+          <MenuCheckboxItem id="hide-whitespace" label="Hide whitespace-only changes" checked={settings.hideWhitespace} onCheckedChange={(value) => setDiffSettings({ hideWhitespace: value })} />
+          <MenuCheckboxItem id="default-open" label="Files open by default" checked={settings.defaultOpen} onCheckedChange={(value) => setDiffSettings({ defaultOpen: value })} />
+        </Menu>
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <Label color={t.textTertiary} size={11} truncate style={{ flexGrow: 1 }}>{sourceLabel(source, diff, turns, commits)}</Label>
+        {source.kind === 'turn' && turns.length > 0 && <Menu align="end" minWidth={260} testId="diff-turn-menu" trigger={() => <Button size="sm" variant="ghost">Choose turn</Button>}>
+          {turns.map((checkpoint, i) => <MenuItem key={checkpoint.turn_id} id={`turn-${checkpoint.turn_id}`} label={`Turn ${i + 1} · ${new Date(checkpoint.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`} checked={source.turn_id === checkpoint.turn_id} onSelect={() => { setFindPatches(new Map()); setSource({ kind: 'turn', turn_id: checkpoint.turn_id }) }} />)}
+        </Menu>}
+        {source.kind === 'commit' && commits.length > 0 && <Menu align="end" minWidth={320} testId="diff-commit-menu" trigger={() => <Button size="sm" variant="ghost">Choose commit</Button>}>
+          {commits.map((commit) => <MenuItem key={commit.hash} id={`commit-${commit.hash}`} label={`${commit.hash.slice(0, 7)} ${commit.subject}`} checked={source.commit === commit.hash} onSelect={() => { setFindPatches(new Map()); setSource({ kind: 'commit', commit: commit.hash }) }} />)}
+        </Menu>}
+      </div>
+      {group && repoNames.length > 1 && <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+        <Label color={t.textTertiary} size={11}>Repository</Label>
+        <Segmented testId="diff-repo-filter" aria-label="Repository filter" size="sm" value={repoFilter ?? ''} onChange={(value) => setRepoFilter(value || null)} options={[{ value: '', label: 'All' }, ...repoNames.map((repo) => ({ value: repo, label: repo.split('/').pop() ?? repo }))]} />
+      </div>}
+      {mode === 'all' && <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <div style={{ flexGrow: 1, minWidth: 0 }}><SearchField label="Find in diff" testId="diff-find" value={findQuery} onChange={setFindQuery} placeholder="Find in diff" size="sm" width="100%" /></div>
+        {searching && <Label color={t.textTertiary} size={11} style={{ flexShrink: 0 }}>{`${matchTotal} ${matchTotal === 1 ? 'match' : 'matches'}${allFiles.length > FIND_FILE_CAP ? ` in first ${FIND_FILE_CAP} files` : ''}${findTruncated ? ' · some files truncated' : ''}`}</Label>}
+      </div>}
+    </div>}
+    {!files.length ? loaded && error == null ? <div style={{ display: 'flex', flexGrow: 1, alignItems: 'center', justifyContent: 'center', paddingLeft: 20, paddingRight: 20 }}><Label color={t.textSecondary} size={12} style={{ textAlign: 'center', opacity: 0.7 }}>{source.kind === 'thread' ? 'No changes yet. Files the agent edits in this thread show up here with their diff.' : `No changes in this source. ${sourceLabel(source, diff, turns, commits)}.`}</Label></div> : null : <>
       <div style={{ display: 'flex', height: 38, flexShrink: 0, alignItems: 'center', gap: 6, paddingLeft: 14, paddingRight: 6 }}>
         <Icon source={N.pencil} size={14} color={t.text} />
         <Label color={t.text} size={14} lineHeight={21} style={{ flexGrow: group ? 0 : 1 }}>{`${files.length} ${files.length === 1 ? 'file' : 'files'} changed`}</Label>
@@ -138,37 +270,46 @@ export function DiffPane({ thread, onStats, mode = 'list', path }: { thread: Thr
             ? <div key={`repo:${row.group.repo.path}`}><RepoHeader group={row.group} open={row.open} branch={repoBranch(thread, git, row.group.repo.path)} onToggle={() => toggle(row.group.repo.path)} /></div>
             : mode === 'list'
               ? <ChangeRow key={row.file.path} file={row.file} threadId={thread.id} repo={row.repo} />
-              : <FileDiff key={`${diff?.to}:${generation}:${row.file.path}`} file={row.file} threadId={thread.id} defaultOpen />)
+              : <FileDiff key={`${diff?.to}:${generation}:${row.file.path}`} file={row.file} threadId={thread.id} source={source} open={fileOpen(row.file.path)} onToggle={() => toggleFile(row.file.path)} patchOverride={findPatches.get(row.file.path)} match={matches.get(row.file.path)} query={searching ? findQuery : ''} />)
           : files.map((file) => mode === 'list'
             ? <ChangeRow key={file.path} file={file} threadId={thread.id} />
-            : <FileDiff key={`${diff?.to}:${generation}:${file.path}`} file={file} threadId={thread.id} defaultOpen />)}
+            : <FileDiff key={`${diff?.to}:${generation}:${file.path}`} file={file} threadId={thread.id} source={source} open={fileOpen(file.path)} onToggle={() => toggleFile(file.path)} patchOverride={findPatches.get(file.path)} match={matches.get(file.path)} query={searching ? findQuery : ''} />)}
       </virtual-list>
     </>}
   </>
 }
 
-export const FileDiff = memo(function FileDiff({ file, threadId, defaultOpen = false }: { file: FileChange; threadId: string; defaultOpen?: boolean }) {
+export const FileDiff = memo(function FileDiff({ file, threadId, source, open, onToggle, patchOverride, match, query }: { file: FileChange; threadId: string; source: DiffSource; open: boolean; onToggle: () => void; patchOverride?: string; match?: ReturnType<typeof findInPatch>; query: string }) {
   const t = useTheme()
-  const [open, setOpen] = useState(defaultOpen)
+  const settings = useDiffSettings()
   const [patch, setPatch] = useState<string | null>(null)
   const [truncated, setTruncated] = useState(false)
   const [error, setError] = useState<unknown>(null)
   const [reload, setReload] = useState(0)
+  useEffect(() => { setPatch(null); setTruncated(false) }, [source, file.path])
   useEffect(() => {
-    if (!open || patch !== null || file.binary) return
+    if (!open || patch !== null || patchOverride !== undefined || file.binary) return
     let current = true
     setError(null)
-    void callThread(threadId, 'threads.diff', { thread_id: threadId, path: file.path, include_patch: true }).then((result) => {
+    void callThread(threadId, 'threads.diff', { thread_id: threadId, source, path: file.path, include_patch: true }).then((result) => {
       if (current) { setPatch(result.patch); setTruncated(!!result.patch_truncated) }
     }, (e) => { if (current) setError(e ?? new Error('Unknown failure')) })
     return () => { current = false }
-  }, [open, patch, file.path, file.binary, threadId, reload])
+  }, [open, patch, patchOverride, file.path, file.binary, threadId, reload, source])
+  const rawPatch = patchOverride ?? patch
+  const filtered = useMemo(() => rawPatch && settings.hideWhitespace ? hideWhitespaceOnly(rawPatch) : null, [rawPatch, settings.hideWhitespace])
+  const shownPatch = filtered?.patch ?? rawPatch
   return <div style={{ paddingLeft: 8, paddingRight: 8, paddingBottom: 6 }}>
     <div style={{ display: 'flex', flexDirection: 'column', borderWidth: 1, borderColor: t.border, borderRadius: 6, overflow: 'hidden' }}>
-      <NativeDiffHeader file={file} open={open} onToggle={() => setOpen(!open)} testId={`dock-file-diff-${file.path}`} />
+      <NativeDiffHeader file={file} open={open} onToggle={onToggle} testId={`dock-file-diff-${file.path}`} />
       {open && <>
         {error != null && <div style={{ padding: 8 }}><ProblemRow {...problemProps(describe(error, { action: 'load this diff' }), { retry: () => setReload((n) => n + 1) }, `dock-diff-problem-${file.path}`)} /></div>}
-        {file.binary ? <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>Binary file changed</Label> : patch === null ? error == null && <LoadingLines lines={4} testId={`dock-diff-loading-${file.path}`} /> : patch ? <diff testId={`dock-native-diff-${file.path}`} patch={patch} scroll={file.additions + file.deletions > 200} style={{ userSelect: 'text', ...(file.additions + file.deletions > 200 ? { height: 360 } : {}) }} theme={desktopDiffTheme(t, false)} /> : <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>No text changes</Label>}
+        {match && match.count > 0 && <div style={{ display: 'flex', flexDirection: 'column', gap: 1, paddingLeft: 10, paddingRight: 10, paddingTop: 6 }}>
+          <Label color={t.textTertiary} size={11}>{`${match.count} ${match.count === 1 ? 'match' : 'matches'} in this file`}</Label>
+          {match.lines.slice(0, 5).map((line, i) => <Label key={i} color={t.textSecondary} size={11} truncate>{`${line.kind === 'add' ? '+' : line.kind === 'del' ? '−' : ' '} ${line.text.trim()}`}</Label>)}
+        </div>}
+        {file.binary ? <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>Binary file changed</Label> : shownPatch === null || shownPatch === undefined ? error == null && <LoadingLines lines={4} testId={`dock-diff-loading-${file.path}`} /> : filtered?.whitespaceOnly ? <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>Only whitespace changes in this file.</Label> : shownPatch ? settings.layout === 'split' ? <SplitDiff patch={shownPatch} palette={settings.palette} query={query} /> : <diff testId={`dock-native-diff-${file.path}`} patch={shownPatch} scroll={file.additions + file.deletions > 200} style={{ userSelect: 'text', ...(file.additions + file.deletions > 200 ? { height: 360 } : {}) }} theme={desktopDiffTheme(t, false, 13, { palette: settings.palette })} /> : <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>No text changes</Label>}
+        {filtered && filtered.hiddenHunks > 0 && !filtered.whitespaceOnly && <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>{`${filtered.hiddenHunks} whitespace-only ${filtered.hiddenHunks === 1 ? 'hunk' : 'hunks'} hidden.`}</Label>}
         {truncated && <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>This diff is too large to show in full. Open the file in your editor to see the remaining changes.</Label>}
       </>}
     </div>

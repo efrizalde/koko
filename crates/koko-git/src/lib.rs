@@ -802,7 +802,7 @@ impl Repo {
                 }
             }
         }
-        Ok(Diff { from: from.into(), to: to.into(), files, patch, patch_truncated, repos: Vec::new() })
+        Ok(Diff { from: from.into(), to: to.into(), files, patch, patch_truncated, repos: Vec::new(), base: None })
     }
 
     // ---- state queries used by delegated-worktree cleanup ----

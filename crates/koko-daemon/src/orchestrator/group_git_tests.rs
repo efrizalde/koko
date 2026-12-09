@@ -183,16 +183,18 @@ async fn group_checkpoints_diff_by_member_and_rewind_every_member() {
     let pinned = group_git(&cwd.join("web"), &["rev-parse", &format!("refs/koko/{}/{turn}/before", thread.id)]);
     assert_eq!(pinned, checkpoint.repos[2].before, "each member pins its own snapshot");
 
-    let diff = group.fixture.orchestrator.diff(thread.id, Some(turn), true, None).await.unwrap();
+    let diff = group.fixture.orchestrator.diff(thread.id, DiffSource::Turn { turn_id: turn }, true, None).await.unwrap();
     let files: Vec<_> = diff.files.iter().map(|f| (f.repo.as_deref().unwrap(), f.path.as_str())).collect();
     assert_eq!(files, [("api", "api/lib.rs"), ("web", "web/new.ts")]);
     let rows: Vec<_> = diff.repos.iter().map(|r| (r.repo.as_str(), r.files)).collect();
     assert_eq!(rows, [("api", 1), ("infra", 0), ("web", 1)]);
     assert!(diff.patch.contains("diff --git a/api/lib.rs b/api/lib.rs") && diff.patch.contains("b/web/new.ts"));
-    let only = group.fixture.orchestrator.diff(thread.id, Some(turn), false, Some("web/new.ts")).await.unwrap();
+    let only = group.fixture.orchestrator.diff(thread.id, DiffSource::Turn { turn_id: turn }, false, Some("web/new.ts")).await.unwrap();
     assert_eq!(only.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["web/new.ts"]);
-    let whole = group.fixture.orchestrator.diff(thread.id, None, false, None).await.unwrap();
+    let whole = group.fixture.orchestrator.diff(thread.id, DiffSource::Thread, false, None).await.unwrap();
     assert_eq!(whole.files.len(), 2);
+    let refused = group.fixture.orchestrator.diff(thread.id, DiffSource::Uncommitted, false, None).await.unwrap_err().to_string();
+    assert!(refused.contains("not available for group threads"), "{refused}");
 
     group.fixture.orchestrator.revert(thread.id, turn).await.unwrap();
     assert_eq!(std::fs::read_to_string(cwd.join("api/lib.rs")).unwrap(), "one\n");
@@ -263,7 +265,7 @@ async fn the_group_folder_repository_never_touches_its_nested_members() {
             std::fs::write(folder.join("api/lib.rs"), "two\n").unwrap();
         })
         .await;
-    let diff = group.fixture.orchestrator.diff(thread.id, Some(turn), true, None).await.unwrap();
+    let diff = group.fixture.orchestrator.diff(thread.id, DiffSource::Turn { turn_id: turn }, true, None).await.unwrap();
     let files: Vec<_> = diff.files.iter().map(|f| (f.repo.as_deref().unwrap(), f.path.as_str())).collect();
     assert_eq!(files, [(".", "README.md"), ("api", "api/lib.rs")]);
     assert!(!diff.patch.contains("Subproject"), "{}", diff.patch);
@@ -287,7 +289,7 @@ async fn a_worktree_container_of_a_folder_member_holds_the_other_members_inside_
     assert!(container.join("README.md").exists());
     assert!(container.join("Makefile").exists(), "untracked worktree_copy entries are copied in");
     let turn = group.turn(&thread, || std::fs::write(container.join("web/app.ts"), "two\n").unwrap()).await;
-    let diff = group.fixture.orchestrator.diff(thread.id, Some(turn), false, None).await.unwrap();
+    let diff = group.fixture.orchestrator.diff(thread.id, DiffSource::Turn { turn_id: turn }, false, None).await.unwrap();
     assert_eq!(diff.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(), ["web/app.ts"]);
     let _ = std::fs::remove_dir_all(&group.fixture.root);
 }

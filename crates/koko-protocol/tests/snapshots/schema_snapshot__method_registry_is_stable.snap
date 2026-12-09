@@ -181,6 +181,7 @@ expression: names
 - access.step_up.request
 - access.step_up.confirm
 - git.status
+- git.log
 - git.branches
 - git.commit
 - github.pr.create
