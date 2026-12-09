@@ -134,7 +134,7 @@
        # Get the dist-manifest
        - name: Fetch local artifacts
          uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
-@@ -173,11 +147,9 @@
+@@ -173,12 +147,10 @@
    custom-release-ci:
      needs:
        - plan
@@ -145,7 +145,8 @@
 -    secrets: inherit
 +      commit: ${{ needs.plan.outputs.commit }}
      permissions:
-       "actions": "write"
+-      "actions": "read"
++      "actions": "write"
        "contents": "read"
 @@ -231,35 +203,45 @@
              ${{ env.BUILD_MANIFEST_NAME }}
