@@ -718,20 +718,24 @@ function payloadFromSpan(
   span: ShellSpan | undefined
 ): string | null {
   if (!span) return null
+  // A bare `-` reads the script from stdin; there is no command to name.
+  if (
+    span.parts.length === 1 &&
+    span.parts[0]!.kind === "bare" &&
+    span.parts[0]!.raw === "-"
+  )
+    return null
   if (span.parts.length === 1 && span.parts[0]!.kind !== "bare")
     return unquotePart(span.parts[0]!)
   return command.slice(span.start).trim()
 }
 
-/** The short-option cluster of a `-abc` token, or null for any other token shape. */
-function spanCluster(span: ShellSpan): string | null {
+/** The short-option cluster of a `-abc` token (or `+abc` where allowed), or null for any other token shape. */
+function spanCluster(span: ShellSpan, allowPlus = false): string | null {
   const first = span.parts[0]
-  if (
-    !first ||
-    first.kind !== "bare" ||
-    !first.raw.startsWith("-") ||
-    first.raw.startsWith("--")
-  )
+  if (!first || first.kind !== "bare" || first.raw.startsWith("--"))
+    return null
+  if (!first.raw.startsWith("-") && !(allowPlus && first.raw.startsWith("+")))
     return null
   return first.raw.slice(1)
 }
@@ -744,24 +748,26 @@ function attachedAfter(span: ShellSpan, bareCharsUsed: number): string {
 }
 
 const POSIX_VALUE_SHORTS: Record<string, ReadonlySet<string>> = {
-  zsh: new Set(["o", "O"]),
+  // zsh `-O` takes no value; the letters after it are read one by one.
+  zsh: new Set(["o"]),
   bash: new Set(["o", "O"]),
   sh: new Set(["o"]),
-  fish: new Set(["C", "d"]),
 }
 
 const POSIX_VALUE_LONGS: Record<string, ReadonlySet<string>> = {
   zsh: new Set(["--emulate"]),
   bash: new Set(["--rcfile", "--init-file"]),
   sh: new Set(),
-  fish: new Set(["--init-command", "--debug-level"]),
 }
 
 /**
- * Walk a POSIX shell's options to its `-c` payload. Value-taking options
- * consume their values (so a value that looks like `-c` is never mistaken
- * for the payload flag); any shape we do not recognize bails to null and
- * the original command stands.
+ * Walk a POSIX shell's options to its `-c` payload. These shells keep
+ * reading options after `-c` until the first non-option argument, which
+ * is the payload; value-taking options consume their values (so a value
+ * that looks like `-c` is never mistaken for the payload flag). zsh also
+ * reads `+` clusters, and its `b` letter ends option processing after
+ * the cluster that carries it. Any shape we do not recognize bails to
+ * null and the original command stands.
  */
 function unwrapPosixShell(
   command: string,
@@ -770,6 +776,79 @@ function unwrapPosixShell(
 ): string | null {
   const valueShorts = POSIX_VALUE_SHORTS[shell]!
   const valueLongs = POSIX_VALUE_LONGS[shell]!
+  const zsh = shell === "zsh"
+  let sawC = false
+  let optionsEnded = false
+  for (let idx = 1; idx < spans.length; idx += 1) {
+    const span = spans[idx]!
+    const raw = command.slice(span.start, span.end)
+    if (optionsEnded) return sawC ? payloadFromSpan(command, span) : null
+    if (raw === "--") {
+      optionsEnded = true
+      continue
+    }
+    if (raw.toLowerCase() === "/c" && !sawC)
+      return payloadFromSpan(command, spans[idx + 1])
+    if (raw.startsWith("--")) {
+      const eq = raw.indexOf("=")
+      const name = eq >= 0 ? raw.slice(0, eq) : raw
+      if (!valueLongs.has(name)) return null
+      if (eq < 0) {
+        idx += 1
+        if (idx >= spans.length) return null
+      }
+      continue
+    }
+    const cluster = spanCluster(span, zsh)
+    if (cluster === null)
+      // First non-option argument: the payload when `-c` was seen, else a script file.
+      return sawC ? payloadFromSpan(command, span) : null
+    if (cluster === "") return null
+    let endAfterCluster = false
+    let consumedNext = false
+    let bail = false
+    for (let j = 0; j < cluster.length; j += 1) {
+      const ch = cluster[j]!
+      if (ch === "c") {
+        sawC = true
+        if (span.parts.length > 1) {
+          // A quoted payload glued to the cluster: only readable when `c` ends the bare head.
+          if (j === cluster.length - 1) return attachedAfter(span, j + 2)
+          bail = true
+          break
+        }
+        continue
+      }
+      if (zsh && ch === "b") {
+        endAfterCluster = true
+        continue
+      }
+      if (valueShorts.has(ch)) {
+        // An attached value stays in this token; a trailing one takes the next.
+        if (j === cluster.length - 1 && span.parts.length === 1)
+          consumedNext = true
+        break
+      }
+      if (!/[a-zA-Z]/.test(ch)) {
+        bail = true
+        break
+      }
+    }
+    if (bail) return null
+    if (consumedNext) {
+      idx += 1
+      if (idx >= spans.length) return null
+    }
+    if (endAfterCluster) optionsEnded = true
+  }
+  return null
+}
+
+const FISH_VALUE_SHORTS = new Set(["C", "d"])
+const FISH_VALUE_LONGS = new Set(["--init-command", "--debug-level"])
+
+/** Walk fish's options to its `-c` payload; fish takes the payload with the flag. */
+function unwrapFishShell(command: string, spans: ShellSpan[]): string | null {
   for (let idx = 1; idx < spans.length; idx += 1) {
     const span = spans[idx]!
     const raw = command.slice(span.start, span.end)
@@ -778,11 +857,11 @@ function unwrapPosixShell(
     if (raw.startsWith("--")) {
       const eq = raw.indexOf("=")
       const name = eq >= 0 ? raw.slice(0, eq) : raw
-      if (shell === "fish" && name === "--command") {
+      if (name === "--command") {
         if (eq >= 0) return span.value.slice(name.length + 1)
         return payloadFromSpan(command, spans[idx + 1])
       }
-      if (!valueLongs.has(name)) return null
+      if (!FISH_VALUE_LONGS.has(name)) return null
       if (eq < 0) {
         idx += 1
         if (idx >= spans.length) return null
@@ -797,18 +876,13 @@ function unwrapPosixShell(
     for (let j = 0; j < cluster.length; j += 1) {
       const ch = cluster[j]!
       if (ch === "c") {
-        if (j === cluster.length - 1) {
-          payload =
-            span.parts.length > 1
-              ? attachedAfter(span, j + 2)
-              : payloadFromSpan(command, spans[idx + 1])
-        } else if (shell === "fish") {
-          payload = attachedAfter(span, j + 2)
-        } else bail = true
+        payload =
+          j === cluster.length - 1 && span.parts.length === 1
+            ? payloadFromSpan(command, spans[idx + 1])
+            : attachedAfter(span, j + 2)
         break
       }
-      if (valueShorts.has(ch)) {
-        // An attached value stays in this token; a trailing one takes the next.
+      if (FISH_VALUE_SHORTS.has(ch)) {
         if (j === cluster.length - 1 && span.parts.length === 1)
           consumedNext = true
         break
@@ -907,51 +981,106 @@ function psUnquoteQuoted(text: string): string {
   return trimmed
 }
 
-const PS_SWITCHES = new Set([
-  "noprofile",
-  "nologo",
-  "noninteractive",
-  "noexit",
-  "sta",
-  "mta",
-])
+type PsParamKind = "command" | "switch" | "value" | "bail"
 
-const PS_VALUE_OPTIONS = new Set([
-  "executionpolicy",
-  "windowstyle",
-  "workingdirectory",
-  "configurationname",
-])
+/** PowerShell host parameters (pwsh and Windows PowerShell) and how the walk treats each. */
+const PS_PARAMS: Record<string, PsParamKind> = {
+  command: "command",
+  encodedcommand: "bail",
+  encodedarguments: "bail",
+  file: "bail",
+  version: "bail",
+  help: "bail",
+  nologo: "switch",
+  noexit: "switch",
+  noprofile: "switch",
+  noninteractive: "switch",
+  sta: "switch",
+  mta: "switch",
+  interactive: "switch",
+  login: "switch",
+  sshservermode: "switch",
+  executionpolicy: "value",
+  windowstyle: "value",
+  workingdirectory: "value",
+  configurationname: "value",
+  inputformat: "value",
+  outputformat: "value",
+  settingsfile: "value",
+  custompipename: "value",
+}
 
-/** Walk PowerShell's options to `-Command`; `-EncodedCommand`, `-File` and unknown options bail. */
+/** Documented shorthands PowerShell accepts alongside prefix matching. */
+const PS_SHORTHANDS: Record<string, string> = {
+  c: "command",
+  e: "encodedcommand",
+  ec: "encodedcommand",
+  enc: "encodedcommand",
+  f: "file",
+  ep: "executionpolicy",
+  ex: "executionpolicy",
+  i: "inputformat",
+  o: "outputformat",
+  s: "settingsfile",
+  w: "windowstyle",
+  wo: "workingdirectory",
+}
+
+/**
+ * Resolve a PowerShell host parameter the way PowerShell does: exact
+ * name, documented shorthand, or an unambiguous prefix. Ambiguous and
+ * unknown names resolve to null and the caller bails, so a flag
+ * PowerShell would reject is never read as `-Command`.
+ */
+function resolvePsParam(name: string): PsParamKind | null {
+  const exact = PS_PARAMS[name]
+  if (exact) return exact
+  const shorthand = PS_SHORTHANDS[name]
+  if (shorthand) return PS_PARAMS[shorthand]!
+  let found: PsParamKind | null = null
+  for (const [param, kind] of Object.entries(PS_PARAMS)) {
+    if (!param.startsWith(name)) continue
+    if (found !== null) return null
+    found = kind
+  }
+  return found
+}
+
+/** Walk PowerShell's options to `-Command`; script-source parameters and unknown options bail. */
 function unwrapPowerShell(command: string, spans: ShellSpan[]): string | null {
   for (let idx = 1; idx < spans.length; idx += 1) {
     const span = spans[idx]!
     const raw = command.slice(span.start, span.end)
-    if (raw.toLowerCase() === "/c") return psUnquoteQuoted(command.slice(span.end))
-    if (!raw.startsWith("-") || raw === "-") return null
-    const body = raw.slice(1)
-    const colon = body.indexOf(":")
-    const name = (colon >= 0 ? body.slice(0, colon) : body).toLowerCase()
-    if (name === "command" || name === "c") {
+    if (raw.toLowerCase() === "/c")
+      return psUnquoteQuoted(command.slice(span.end)) || null
+    const head = span.parts[0]
+    if (!head || head.kind !== "bare" || !head.raw.startsWith("-") || head.raw === "-")
+      return null
+    const headBody = head.raw.slice(1)
+    const colon = headBody.indexOf(":")
+    const name = (colon >= 0 ? headBody.slice(0, colon) : headBody).toLowerCase()
+    const kind = resolvePsParam(name)
+    if (kind === null || kind === "bail") return null
+    if (kind === "command") {
       const rest =
         colon >= 0
           ? command.slice(span.start + 1 + colon + 1)
-          : command.slice(span.end)
-      return psUnquoteQuoted(rest)
+          : span.parts.length > 1
+            ? command.slice(span.start + head.raw.length)
+            : command.slice(span.end)
+      const payload = psUnquoteQuoted(rest)
+      // An empty payload, or `-` reading the script from stdin, names no command.
+      return payload && payload !== "-" ? payload : null
     }
-    if (PS_SWITCHES.has(name)) {
-      if (colon >= 0) return null
+    if (kind === "switch") {
+      if (colon >= 0 || span.parts.length > 1) return null
       continue
     }
-    if (PS_VALUE_OPTIONS.has(name)) {
-      if (colon < 0) {
-        idx += 1
-        if (idx >= spans.length) return null
-      }
-      continue
+    // A value option: colon and attached-quote forms carry the value; otherwise the next token does.
+    if (colon < 0 && span.parts.length === 1) {
+      idx += 1
+      if (idx >= spans.length) return null
     }
-    return null
   }
   return null
 }
@@ -1047,16 +1176,104 @@ function unwrapOnce(command: string): string | null {
   if (name === "pwsh" || name === "powershell")
     return unwrapPowerShell(command, spans)
   if (name === "script") return unwrapScript(command, spans)
-  if (name === "zsh" || name === "bash" || name === "sh" || name === "fish")
+  if (name === "fish") return unwrapFishShell(command, spans)
+  if (name === "zsh" || name === "bash" || name === "sh")
     return unwrapPosixShell(command, spans, name)
   return null
+}
+
+/** The first top-level `&&` join, quote- and nesting-aware; null when there is none. */
+function firstAndJoin(
+  command: string
+): { head: string; rest: string } | null {
+  let quote: "" | "single" | "double" | "ansi" | "backtick" = ""
+  let depth = 0
+  for (let i = 0; i < command.length; i += 1) {
+    const char = command[i]!
+    if (quote === "single") {
+      if (char === "'") quote = ""
+      continue
+    }
+    if (quote === "double" || quote === "ansi" || quote === "backtick") {
+      if (char === "\\") {
+        i += 1
+        continue
+      }
+      if (char === (quote === "double" ? '"' : quote === "ansi" ? "'" : "`"))
+        quote = ""
+      continue
+    }
+    if (char === "\\") {
+      i += 1
+      continue
+    }
+    if (char === "$" && command[i + 1] === "'") {
+      quote = "ansi"
+      i += 1
+      continue
+    }
+    if (char === "'") {
+      quote = "single"
+      continue
+    }
+    if (char === '"') {
+      quote = "double"
+      continue
+    }
+    if (char === "`") {
+      quote = "backtick"
+      continue
+    }
+    if (char === "(") depth += 1
+    else if (char === ")") depth = Math.max(0, depth - 1)
+    else if (char === "&" && command[i + 1] === "&" && depth === 0)
+      return { head: command.slice(0, i), rest: command.slice(i + 2) }
+  }
+  return null
+}
+
+/** A `command -v name` / `command -V name` lookup, redirections aside. */
+function isLookupGuard(segment: string): boolean {
+  const spans = shellSpans(segment)
+  if (!spans) return false
+  const operands: ShellSpan[] = []
+  for (let i = 0; i < spans.length; i += 1) {
+    const span = spans[i]!
+    const raw = segment.slice(span.start, span.end)
+    if (/^\d*(?:>>?|<<?-?|&>>?)$/.test(raw)) {
+      i += 1
+      continue
+    }
+    if (/^\d*(?:>>?|<<?-?|&>>?|>&|<&)/.test(raw)) continue
+    operands.push(span)
+  }
+  if (operands.length !== 3) return false
+  if (executable(operands[0]!.value) !== "command") return false
+  const cluster = spanCluster(operands[1]!)
+  if (cluster === null || !/^[pvV]+$/.test(cluster)) return false
+  if ((cluster.includes("v") ? 1 : 0) + (cluster.includes("V") ? 1 : 0) !== 1)
+    return false
+  const name = operands[2]!
+  return name.value.length > 0 && !name.value.startsWith("-")
+}
+
+/**
+ * `command -v foo && foo …` names the command that ran, not the lookup
+ * that guarded it. Returns the command after the guard, or null when
+ * the command does not start with a lookup guard joined by `&&`.
+ */
+export function stripLookupGuard(command: string): string | null {
+  const join = firstAndJoin(command)
+  if (!join || !isLookupGuard(join.head)) return null
+  const rest = join.rest.trim()
+  return rest || null
 }
 
 /** `zsh -lc "…"` and friends: the command the shell was asked to run. */
 export function unwrapShellCommand(value: string): string {
   let command = value.trim()
   for (let pass = 0; pass < 3; pass += 1) {
-    const next = unwrapOnce(command)
+    const next = unwrapOnce(command) ?? stripLookupGuard(command)
     if (next === null) break
     command = next.trim()
     if (!command) break
@@ -1078,7 +1295,13 @@ function meaningfulCommandTokens(segment: string): string[] {
   }
   while (tokens.length > 0) {
     const tool = executable(tokens[0]!)
-    if (tool === "rtk" || tool === "command" || tool === "sudo") {
+    if (tool === "rtk" || tool === "sudo") {
+      tokens.shift()
+      continue
+    }
+    if (tool === "command") {
+      // A `-v`/`-V` lookup names itself; only the executing form is a wrapper.
+      if (tokens[1] && /^-[pvV]*[vV][pvV]*$/.test(tokens[1])) break
       tokens.shift()
       continue
     }
@@ -1136,7 +1359,7 @@ function commandLine(rawCommand: string, complete: boolean): ToolActivityLine {
   const segment =
     segments.find((candidate) => {
       const tool = executable(meaningfulCommandTokens(candidate)[0] ?? "")
-      return tool !== "cd" && tool !== "pushd"
+      return tool !== "cd" && tool !== "pushd" && !isLookupGuard(candidate)
     }) ?? command
   const tokens = meaningfulCommandTokens(segment)
   const tool = executable(tokens[0] ?? "")
