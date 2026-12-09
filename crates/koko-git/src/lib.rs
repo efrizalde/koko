@@ -1934,6 +1934,9 @@ mod tests {
         repo.git(&["checkout", "-q", "-b", "feature"]).await.unwrap();
         let picked = commit_file(&dir, &repo, "a.txt", "b\n", "feature work").await;
         repo.git(&["checkout", "-q", &main]).await.unwrap();
+        // Advance main first: a cherry-pick onto the fork point would
+        // fast-forward and make the branch a plain ancestor.
+        commit_file(&dir, &repo, "c.txt", "main\n", "main work").await;
         repo.git(&["cherry-pick", &picked]).await.unwrap();
         repo.git(&["revert", "--no-edit", "HEAD"]).await.unwrap();
         assert_eq!(repo.branch_landing("feature", "HEAD").await.unwrap(), None);
@@ -1947,6 +1950,7 @@ mod tests {
         repo.git(&["checkout", "-q", "-b", "feature"]).await.unwrap();
         let picked = commit_file(&dir, &repo, "a.txt", "b\n", "feature work").await;
         repo.git(&["checkout", "-q", &main]).await.unwrap();
+        commit_file(&dir, &repo, "c.txt", "main\n", "main work").await;
         repo.git(&["cherry-pick", &picked]).await.unwrap();
         commit_file(&dir, &repo, "a.txt", "c\n", "follow-up edit").await;
         assert_eq!(repo.branch_landing("feature", "HEAD").await.unwrap(), Some(Landing::PatchEquivalent));
@@ -1979,6 +1983,7 @@ mod tests {
         let picked = repo.rev_parse("HEAD").await.unwrap();
         repo.git(&["checkout", "-q", &main]).await.unwrap();
         assert_eq!(repo.branch_landing("feature", "HEAD").await.unwrap(), None, "unlanded binary work stays unmerged");
+        commit_file(&dir, &repo, "c.txt", "main\n", "main work").await;
         repo.git(&["cherry-pick", &picked]).await.unwrap();
         assert_eq!(repo.branch_landing("feature", "HEAD").await.unwrap(), Some(Landing::TreeContained));
     }
