@@ -467,17 +467,19 @@ pub fn diagnose_settings(path: &Path) -> SettingsDiagnosis {
 /// Parse and validate settings text. On success returns the settings (network values normalized)
 /// and any unknown top-level keys, which are ignored for forward compatibility but worth a warning.
 fn parse_and_validate(path: &Path, text: &str) -> std::result::Result<(Settings, Vec<String>), Box<SettingsDiagnosis>> {
-    let rejected = |kind, field, line, column, reason, detail, unknown_keys| Box::new(SettingsDiagnosis {
-        path: path.display().to_string(),
-        status: SettingsStatus::Rejected,
-        kind: Some(kind),
-        field,
-        line,
-        column,
-        reason,
-        detail,
-        unknown_keys,
-    });
+    let rejected = |kind, field, line, column, reason, detail, unknown_keys| {
+        Box::new(SettingsDiagnosis {
+            path: path.display().to_string(),
+            status: SettingsStatus::Rejected,
+            kind: Some(kind),
+            field,
+            line,
+            column,
+            reason,
+            detail,
+            unknown_keys,
+        })
+    };
     let mut settings = match serde_json::from_str::<Settings>(text) {
         Ok(settings) => settings,
         Err(error) => {
