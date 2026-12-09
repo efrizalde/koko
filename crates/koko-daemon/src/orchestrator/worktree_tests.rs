@@ -67,6 +67,36 @@ async fn ordinary_cleanup_keeps_unmerged_branch_and_only_deletes_merged_branch()
     assert_eq!(std::fs::read_to_string(path.join("tracked.txt")).unwrap(), "committed work\n");
 }
 
+// Successful cleanup requires the lsof or /proc process-ownership backend.
+#[cfg(unix)]
+#[tokio::test]
+async fn ordinary_cleanup_recognizes_squash_landed_branch() {
+    let (fixture, thread) = ordinary_worktree_fixture().await;
+    let path = PathBuf::from(&thread.cwd);
+    let branch = thread.worktree.as_ref().unwrap().branch.clone();
+    std::fs::write(path.join("tracked.txt"), "squashed work\n").unwrap();
+    run_git(&path, &["add", "."]);
+    run_git(&path, &["commit", "-qm", "work one"]);
+    std::fs::write(path.join("second.txt"), "more work\n").unwrap();
+    run_git(&path, &["add", "."]);
+    run_git(&path, &["commit", "-qm", "work two"]);
+    // Land the branch by squash: new hashes, so the tip is not an ancestor.
+    run_git(&fixture.root, &["merge", "--squash", &branch]);
+    run_git(&fixture.root, &["commit", "-qm", "squashed"]);
+    let inspected = fixture.orchestrator.worktree_inspect(thread.id).await.unwrap();
+    assert!(inspected.clean);
+    assert!(inspected.merged, "squash-landed branch counts as merged");
+    assert!(inspected.merged_explanation.is_some(), "the dialog can say which landing was recognized");
+    assert!(inspected.eligible);
+    fixture
+        .orchestrator
+        .worktree_remove(methods::WorktreeRemoveParams { thread_id: thread.id, force: false, delete_branch: true })
+        .await
+        .unwrap();
+    assert!(!path.exists());
+    assert!(Repo::new(&fixture.root).rev_parse(&branch).await.is_err(), "squash-landed branch was deleted");
+}
+
 // Inspection requires the lsof or /proc process-ownership backend.
 #[cfg(unix)]
 #[tokio::test]

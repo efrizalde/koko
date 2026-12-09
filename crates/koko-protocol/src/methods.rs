@@ -4542,6 +4542,10 @@ pub struct WorktreeInspectResult {
     pub exists: bool,
     pub clean: bool,
     pub merged: bool,
+    /// Why a non-ancestor branch still counts as merged (a rebase, cherry-pick
+    /// or squash landing proven from patch content), for the cleanup dialog.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged_explanation: Option<String>,
     pub ignored_files: u32,
     pub blockers: Vec<String>,
     pub eligible: bool,

@@ -166,7 +166,7 @@ export function WorkspaceMenu({ thread }: { thread?: Thread | null }) {
       }
       confirm({
         title: "Remove this worktree?",
-        message: `Deletes ${info.path}.${info.merged ? ` Its branch ${info.branch} is merged and is deleted too.` : ` The branch ${info.branch} stays.`}`,
+        message: `Deletes ${info.path}.${info.merged ? ` Its branch ${info.branch} is merged and is deleted too.` : ` The branch ${info.branch} stays.`}${info.merged_explanation ? ` ${info.merged_explanation}` : ""}`,
         confirm: "Remove",
         onConfirm: () =>
           void run(

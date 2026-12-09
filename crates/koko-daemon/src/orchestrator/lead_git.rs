@@ -320,7 +320,7 @@ impl Orchestrator {
                 skipped.push(json!({ "repo": member.path, "reason": "The branch no longer exists." }));
                 continue;
             }
-            if git.repo.is_ancestor(&branch, "HEAD").await.unwrap_or(false) {
+            if git.repo.branch_landing(&branch, "HEAD").await.map(|landing| landing.is_some()).unwrap_or(false) {
                 skipped.push(json!({ "repo": member.path, "reason": "Nothing new to merge." }));
                 continue;
             }

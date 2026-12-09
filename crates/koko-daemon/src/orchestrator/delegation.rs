@@ -1864,7 +1864,7 @@ impl Orchestrator {
         }
         let branch_exists = source.rev_parse(&format!("refs/heads/{branch}")).await.is_ok();
         let (merged, no_work) = if branch_exists {
-            let merged = source.is_ancestor(&branch, "HEAD").await.unwrap_or(false);
+            let merged = source.branch_landing(&branch, "HEAD").await.map(|landing| landing.is_some()).unwrap_or(false);
             let no_work = match info.base_commit.as_deref() {
                 Some(base) => source.is_ancestor(&branch, base).await.unwrap_or(false),
                 None => false,
@@ -1916,7 +1916,7 @@ impl Orchestrator {
             }
             if source.rev_parse(&format!("refs/heads/{branch}")).await.is_ok() {
                 branch_exists = true;
-                merged &= source.is_ancestor(&branch, "HEAD").await.unwrap_or(false);
+                merged &= source.branch_landing(&branch, "HEAD").await.map(|landing| landing.is_some()).unwrap_or(false);
                 no_work &= match member.base_commit.as_deref() {
                     Some(base) => source.is_ancestor(&branch, base).await.unwrap_or(false),
                     None => false,
@@ -1972,7 +1972,16 @@ impl Orchestrator {
                     tracing::debug!(%error, "git worktree prune failed");
                 }
                 if let Some(branch) = info.branch.as_deref().filter(|_| state.merged || state.no_work) {
-                    let _ = source.delete_branch(branch, !state.merged).await;
+                    // A merged member re-proves its landing per repository; a
+                    // seed-only member keeps the verified-empty force delete.
+                    let deleted = if state.merged {
+                        source.delete_branch_landed(branch, "HEAD").await.map(|_| ())
+                    } else {
+                        source.delete_branch(branch, true).await
+                    };
+                    if let Err(error) = deleted {
+                        tracing::debug!(%branch, %error, "delegation branch could not be deleted");
+                    }
                 }
             }
             if Path::new(&state.dir).exists() {
@@ -1995,7 +2004,7 @@ impl Orchestrator {
         }
         if let Some(branch) = info.branch.as_deref().filter(|_| state.branch_exists) {
             if state.merged {
-                if let Err(error) = source.delete_branch(branch, false).await {
+                if let Err(error) = source.delete_branch_landed(branch, "HEAD").await {
                     tracing::debug!(%branch, %error, "merged delegation branch could not be deleted");
                 }
             } else if state.no_work {

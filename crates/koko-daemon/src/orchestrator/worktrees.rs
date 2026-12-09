@@ -10,6 +10,22 @@ pub(super) fn recovery_ref(id: ThreadId) -> String {
     format!("refs/koko/worktree-recovery/{id}")
 }
 
+/// Cleanup-dialog wording for a landing that ancestry alone would miss.
+/// A plain ancestor merge needs no explanation.
+pub(super) fn landing_explanation(landing: koko_git::Landing) -> Option<String> {
+    match landing {
+        koko_git::Landing::Ancestor => None,
+        koko_git::Landing::TreeContained => Some(
+            "The branch tip is not part of the project checkout's history, but merging it would change nothing: its changes are already there, as after a squash or rebase landing."
+                .into(),
+        ),
+        koko_git::Landing::PatchEquivalent => Some(
+            "The branch tip is not part of the project checkout's history, but every commit on it has an equivalent change already there, as after a rebase or cherry-pick landing."
+                .into(),
+        ),
+    }
+}
+
 impl Orchestrator {
     pub async fn worktree_inspect(&self, id: ThreadId) -> Result<WorktreeInspectResult> {
         let thread = self.inner.store.thread_get(id)?.ok_or_else(|| anyhow!("thread not found"))?;
@@ -112,9 +128,12 @@ impl Orchestrator {
         } else {
             (true, 0)
         };
-        let merged = match group.as_ref() {
-            Some(group) => group.merged,
-            None => Repo::new(&project.path).is_ancestor(&wt.branch, "HEAD").await.unwrap_or(false),
+        let (merged, merged_explanation) = match group.as_ref() {
+            Some(group) => (group.merged, group.merged_explanation.clone()),
+            None => match Repo::new(&project.path).branch_landing(&wt.branch, "HEAD").await {
+                Ok(Some(landing)) => (true, landing_explanation(landing)),
+                _ => (false, None),
+            },
         };
         let eligible = exists && clean && merged && ignored_files == 0 && blockers.is_empty();
         Ok(WorktreeInspectResult {
@@ -123,6 +142,7 @@ impl Orchestrator {
             exists,
             clean,
             merged,
+            merged_explanation,
             ignored_files,
             blockers,
             eligible,
@@ -167,7 +187,7 @@ impl Orchestrator {
             self.emit(thread.id, None, EventPayload::WorktreeCleaned { branch: state.branch.clone(), recovery_commit: commit })?;
             if p.delete_branch {
                 for member in thread.members.iter().filter(|m| m.included && m.worktree.is_some()) {
-                    Repo::new(&member.source_path).delete_branch(&state.branch, false).await?;
+                    Repo::new(&member.source_path).delete_branch_landed(&state.branch, "HEAD").await?;
                 }
             }
             return Ok(WorktreeInspectResult { exists: false, eligible: false, ..state });
@@ -185,7 +205,7 @@ impl Orchestrator {
         source.worktree_remove(Path::new(&state.path), p.force).await?;
         self.emit(thread.id, None, EventPayload::WorktreeCleaned { branch: state.branch.clone(), recovery_commit: commit })?;
         if p.delete_branch {
-            source.delete_branch(&state.branch, false).await?;
+            source.delete_branch_landed(&state.branch, "HEAD").await?;
         }
         Ok(WorktreeInspectResult { exists: false, eligible: false, ..state })
     }

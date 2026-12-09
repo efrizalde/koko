@@ -4231,7 +4231,7 @@ export interface GithubStarredResult {
 }
 export type GithubStarParams = Record<string, never>
 export interface WorktreeInspectParams { thread_id: ThreadId }
-export interface WorktreeInspectResult { path: string; branch: string; exists: boolean; clean: boolean; merged: boolean; ignored_files: number; blockers: string[]; eligible: boolean }
+export interface WorktreeInspectResult { path: string; branch: string; exists: boolean; clean: boolean; merged: boolean; merged_explanation?: string; ignored_files: number; blockers: string[]; eligible: boolean }
 export interface WorktreeRemoveParams { thread_id: ThreadId; force?: boolean; delete_branch?: boolean }
 
 export interface ProvidersListParams {
