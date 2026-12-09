@@ -1,13 +1,25 @@
 import { expect, test } from 'bun:test'
 import { OfflineError } from '../../../../packages/koko-client/src/machineClient.ts'
 import { UnknownMachineError, type MachineConnectionStatus } from '../../../../packages/koko-client/src/machines.ts'
-import { machineLive, onMachineLive, orNullWhenAway, type LivenessSource } from './away.ts'
+import { awaySentence, machineLive, offlineSentence, onMachineLive, orNullWhenAway, type LivenessSource } from './away.ts'
 
 test('an away machine reads as no client; any other failure still throws', () => {
   expect(orNullWhenAway(() => { throw new OfflineError('sm', false) })).toBeNull()
   expect(orNullWhenAway(() => { throw new UnknownMachineError('gone') })).toBeNull()
   expect(orNullWhenAway(() => 'client')).toBe('client')
   expect(() => orNullWhenAway(() => { throw new TypeError('bug') })).toThrow('bug')
+})
+
+test('an away action names its machine; anything else is left to the caller', () => {
+  expect(offlineSentence('SatyaMas')).toBe('SatyaMas is offline. Try again when it reconnects.')
+  expect(offlineSentence()).toBe('This machine is offline. Try again when it reconnects.')
+  // The name the surface passes wins; a named error keeps its name; an unnamed one still reads plainly.
+  expect(awaySentence(new OfflineError('sm', false), 'SatyaMas')).toBe('SatyaMas is offline. Try again when it reconnects.')
+  expect(awaySentence(new OfflineError('sm', false, 'SatyaMas is offline. Try again when it reconnects.'))).toBe('SatyaMas is offline. Try again when it reconnects.')
+  expect(awaySentence(new OfflineError('sm', false))).toBe('This machine is offline. Try again when it reconnects.')
+  expect(awaySentence(new UnknownMachineError('gone'))).toBe('That machine is no longer in your list.')
+  expect(awaySentence(new TypeError('bug'))).toBeNull()
+  expect(awaySentence('nope')).toBeNull()
 })
 
 function fakeHub(status: MachineConnectionStatus) {
