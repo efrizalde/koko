@@ -94,7 +94,6 @@ import { useControls } from './kit/controls.ts'
 import { IconButton } from './kit/IconButton.tsx'
 import { Button } from './kit/Button.tsx'
 import { TrayFrame } from './composer/Tray.tsx'
-import { PickerChip } from './kit/PickerChip.tsx'
 import { G } from './composer/glyphs.ts'
 import { muted, PickerItem, PickerLabel, PickerMenu } from './composer/Menu.tsx'
 import { clipboardSources, sendTargets } from '../../../packages/koko-client/src/machineUtilities.ts'
@@ -714,7 +713,8 @@ export function ComposerView(input: ComposerViewProps) {
   const cancelledPastes = useRef(new Set<string>())
   const textNow = useRef(text)
   const submitLatest = useRef<() => Promise<void>>(async () => {})
-  const [promptMode, setPromptMode] = useState<'queue' | 'steer'>('queue')
+  // ⌘ (Ctrl off macOS) held: the follow-up goes as a steer. Tracked from key events, so the icon shows it before the click.
+  const [steerHeld, setSteerHeld] = useState(false)
   const [changingModel, setChangingModel] = useState(false)
   // Prompt recall (↑/↓ through this thread's sent prompts), the stash, and editing a queued follow-up
   // (`composer/promptDraft.ts`, `composer/stash.ts`).
@@ -762,7 +762,8 @@ export function ComposerView(input: ComposerViewProps) {
   }
   const lastModelRefresh = useRef(0)
   const approvalDigit = useRef<string | null>(null)
-  const steering = !!running && !!props.canSteer && promptMode === 'steer'
+  const steering = !!running && !!props.canSteer && steerHeld
+  useEffect(() => addWindowKeyHandler((e) => { setSteerHeld(isPrimary(e.modifiers)); return false }), [])
 
   useEffect(() => {
     // A caught key is never written to a draft: the text stays out of storage until the person chooses.
@@ -1054,7 +1055,7 @@ export function ComposerView(input: ComposerViewProps) {
     return parts
   }
 
-  const submit = async (delivery: 'queue' | 'steer' = promptMode) => {
+  const submit = async (delivery: 'queue' | 'steer' = 'queue') => {
     if (!canSend || secretCatchRef.current || tokenEditor.current?.selection().composing) return
     const status = provider ? providers.find((p) => p.kind === provider.kind) : undefined
     if (status && provider?.kind !== 'cursor' && !status.supported_permission_modes.includes(mode)) {
@@ -1468,6 +1469,7 @@ export function ComposerView(input: ComposerViewProps) {
                 editor.current = el
               }}
               interceptKeys={['up', 'down', 'left', 'right', 'home', 'end', 'enter', 'tab', 'escape', 'v']}
+              onKeyUp={(e) => setSteerHeld(isPrimary(e.modifiers))}
               testId="composer"
               autoFocus={!pane.frozen && getFocusedPaneId() === pane.id}
               onFocus={() => { if (!pane.frozen) focusPane(pane.id) }}
@@ -1555,7 +1557,7 @@ export function ComposerView(input: ComposerViewProps) {
                 // ⌘↵ (Ctrl+Enter off macOS) steers even when a completion menu is open.
                 if (e.key === 'enter' && isPrimary(e.modifiers) && !e.modifiers?.shift) {
                   e.preventDefault()
-                  void submit(running ? 'steer' : promptMode)
+                  void submit(running ? 'steer' : 'queue')
                   return
                 }
                 if ((e.key === 'up' || e.key === 'down') && (e.modifiers?.cmd || e.modifiers?.alt || e.modifiers?.ctrl || e.modifiers?.shift)) return
@@ -1707,8 +1709,7 @@ export function ComposerView(input: ComposerViewProps) {
                 steering={steering}
                 canSend={canSend}
                 canSteer={!!props.canSteer}
-                onSubmit={() => void submit()}
-                onPromptMode={setPromptMode}
+                onSubmit={(steer) => void submit(steer ? 'steer' : 'queue')}
               />
             )}
             <SendButton running={!!running && !props.starting} sending={sending || !!props.starting} canSend={canSend} steering={steering} disabledReason={disabledReason} onSubmit={() => void submit()} onStop={props.onStop} />
@@ -1801,68 +1802,44 @@ function RoundButton({ children, disabled, inactive, onClick, onMouseEnter, onMo
   )
 }
 
-/** Queue / Steer now and the delivery menu (`Composer.tsx:1364-1402`). */
+/**
+ * Send while the thread runs, as one icon: the clock queues the follow-up (Enter); with ⌘ (Ctrl off macOS) held it turns into the
+ * pointer and the click, or ⌘↵, steers the current turn instead. The spinner stands in while sending.
+ */
 function RunningControls({
   sending,
   steering,
   canSend,
   canSteer,
   onSubmit,
-  onPromptMode,
 }: {
   sending: boolean
   steering: boolean
   canSend: boolean
   canSteer: boolean
-  onSubmit: () => void
-  onPromptMode: (mode: 'queue' | 'steer') => void
+  onSubmit: (steer: boolean) => void
 }) {
   const t = useTheme()
-  // `@max-[360px]:gap-0 @max-[360px]:px-1.5`: the label goes (it stays for screen readers) and the clock, or the spinner while sending, stands in.
-  const icon = !useFooterFit().model
-  const text = sending ? 'Sending…' : steering ? 'Steer now' : 'Queue'
+  const text = sending ? 'Sending…' : steering ? 'Steer now' : 'Queue follow-up'
+  const hint = canSteer
+    ? steering
+      ? shortcutLabel('Steer now: guides the current turn immediately · ⌘↵')
+      : shortcutLabel('Queue follow-up · ↵  ·  Hold ⌘ to steer · ⌘↵')
+    : shortcutLabel('Queue follow-up · ↵')
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
-      <PickerChip
-        bare
+    <Tip label={hint}>
+      <IconButton
         testId="queue"
-        chevron={false}
-        disabled={!canSend}
-        onClick={onSubmit}
+        icon={steering ? G.pointer : G.clock}
         label={text}
-        {...(icon ? (sending ? { lead: <Spinner size={12} color={t.text} /> } : { icon: 'clock' }) : {})}
+        glyph={16}
+        disabled={!canSend}
+        active={steering}
+        onClick={(e) => onSubmit(canSteer && isPrimary(e?.modifiers))}
       >
-        {icon ? null : text}
-      </PickerChip>
-      {canSteer && (
-        <PickerMenu
-          testId="delivery"
-          side="top"
-          align="end"
-          width={240}
-          trigger={(open) => (
-            <IconButton icon="chevronDown" label="Delivery" glyph={12} active={open} />
-          )}
-        >
-          <PickerItem id="queue" onSelect={() => onPromptMode('queue')} style={{ paddingTop: 4, paddingBottom: 4 }}>
-            <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-              <Label color={t.text}>{`Queue follow-up${!steering ? ' ✓' : ''}`}</Label>
-              <Label color={t.textSecondary} size={12}>
-                Send after the current work finishes · Enter
-              </Label>
-            </div>
-          </PickerItem>
-          <PickerItem id="steer" onSelect={() => onPromptMode('steer')} style={{ paddingTop: 4, paddingBottom: 4 }}>
-            <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-              <Label color={t.text}>{`Steer now${steering ? ' ✓' : ''}`}</Label>
-              <Label color={t.textSecondary} size={12}>
-                {`Guide the current turn immediately · ${shortcutLabel('⌘+Enter')}`}
-              </Label>
-            </div>
-          </PickerItem>
-        </PickerMenu>
-      )}
-    </div>
+        {sending ? <Spinner size={12} color={t.text} /> : undefined}
+      </IconButton>
+    </Tip>
   )
 }
 

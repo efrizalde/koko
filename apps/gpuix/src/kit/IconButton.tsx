@@ -7,6 +7,7 @@ import { useState, type ReactNode, type Ref } from 'react'
 import { Icon } from '../icons.tsx'
 import { SCALE } from '../motion/kit.tsx'
 import { pressTransform } from '../motion/press.ts'
+import type { KeyMods } from '../platform/keys.ts'
 import { useTheme } from '../ui.tsx'
 import { glyphSource } from './Button.tsx'
 import { CONTROL, useControls, type ControlSize } from './controls.ts'
@@ -22,7 +23,8 @@ export interface IconButtonProps {
   /** The filled square instead of the ghost. */
   secondary?: boolean
   disabled?: boolean
-  onClick?: () => void
+  /** The pointer event reports held modifiers; a keyboard activation passes none. */
+  onClick?: (event?: { modifiers?: KeyMods }) => void
   /** Called on Enter/Space before `onClick` (keyboard-navigation flags), like `Button`. */
   onKeyboard?: () => void
   /** Glyph size; defaults to 14 at `sm` and 16 above. */
