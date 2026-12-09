@@ -160,7 +160,8 @@ export function deselectedNote(deselected: readonly MemberLike[], checkoutOf: (m
 export const worktreeBranchCaption = (branch: string): string => `This chat works on ${branch} in every repository it uses.`;
 
 /** Preparing line while worktrees are created (`threads.workspace_progress`): "Preparing worktrees… 2 of 3" counts finished ones. */
-export function workspaceProgressLabel(progress: Pick<ThreadsWorkspaceProgress, "done" | "total">): string {
+export function workspaceProgressLabel(progress: Pick<ThreadsWorkspaceProgress, "done" | "total" | "step">): string {
+  if (progress.step === "seeding") return "Seeding dependencies…";
   if (progress.total <= 1) return "Preparing worktree…";
   return `Preparing worktrees… ${Math.min(progress.done, progress.total)} of ${progress.total}`;
 }

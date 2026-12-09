@@ -112,6 +112,7 @@ const CONTROL: &[&str] = &[
     "events.unsubscribe",
     "threads.send",
     "threads.steer",
+    "threads.workspace_skip",
     "threads.answer",
     "threads.interrupt",
     "threads.release",

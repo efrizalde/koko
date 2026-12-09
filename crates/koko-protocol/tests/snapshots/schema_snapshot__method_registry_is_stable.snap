@@ -87,6 +87,7 @@ expression: names
 - threads.unarchive
 - threads.send
 - threads.steer
+- threads.workspace_skip
 - subagents.send
 - subagents.messages
 - subagents.send_to_parent

@@ -503,6 +503,9 @@ async fn dispatch_part_4(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             if let Some(brief_everywhere) = p.brief_in_all_threads {
                 project.brief_in_all_threads = brief_everywhere;
             }
+            if let Some(seed) = p.worktree_seed {
+                project.worktree_seed = seed;
+            }
             if let Some(coordinator) = p.coordinator {
                 if let Some(overrides) = &coordinator {
                     overrides.validate().map_err(|error| RpcError::new(codes::INVALID_PARAMS, error))?;
@@ -633,6 +636,11 @@ async fn dispatch_part_6(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                 }
             }
             ok(state.orchestrator.create_thread(p).await.map_err(bad)?)
+        }
+        ThreadsWorkspaceSkip::NAME => {
+            let p: ThreadsWorkspaceSkipParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(ThreadsWorkspaceSkipResult { skipped: state.orchestrator.skip_workspace_seeding(p.thread_id) })
         }
         ThreadsGet::NAME => {
             let p: ThreadsGetParams = parse(params)?;

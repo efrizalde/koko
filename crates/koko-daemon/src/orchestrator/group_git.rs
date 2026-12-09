@@ -275,6 +275,13 @@ pub(crate) fn merge_diffs(diffs: Vec<(RepoTarget, Option<Diff>)>, caps: DiffCaps
     out
 }
 
+/// Where a seeding worktree sits in its thread's workspace progress.
+pub(super) struct SeedProgress {
+    pub done: u32,
+    pub total: u32,
+    pub current: Option<String>,
+}
+
 impl Orchestrator {
     /// Snapshot every member for a turn (see `checkpoint_locked`). A member that
     /// fails is left out and marks the checkpoint incomplete, so rewinding to
@@ -470,8 +477,64 @@ impl Orchestrator {
     }
 
     pub(super) fn send_workspace_progress(&self, thread_id: ThreadId, done: u32, total: u32, current: Option<String>) {
+        self.send_workspace_step(thread_id, done, total, current, None);
+    }
+
+    pub(super) fn send_workspace_step(&self, thread_id: ThreadId, done: u32, total: u32, current: Option<String>, step: Option<String>) {
         // No receivers just means no client is connected.
-        let _ = self.inner.workspace_progress.send(methods::ThreadsWorkspaceProgress { thread_id, done, total, current });
+        let _ = self.inner.workspace_progress.send(methods::ThreadsWorkspaceProgress { thread_id, done, total, current, step });
+    }
+
+    /// `threads.workspace_skip`: stop this thread's in-flight dependency
+    /// seeding. True when a seeding step was running to skip.
+    pub fn skip_workspace_seeding(&self, thread_id: ThreadId) -> bool {
+        match self.inner.workspace_skips.lock().unwrap().get(&thread_id) {
+            Some(flag) => {
+                flag.store(true, std::sync::atomic::Ordering::Relaxed);
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Seed a fresh worktree with the source checkout's installed
+    /// dependencies whose lockfiles match (`koko_git::seed`), as a visible
+    /// `"seeding"` progress step the user can skip. Best-effort: a mismatch,
+    /// a failure, or a skip leaves the worktree untouched and the thread
+    /// proceeds to its normal setup. The repository counts as done only
+    /// after its seeding, so `done`/`total` keep meaning repositories.
+    pub(super) async fn seed_worktree(&self, project: &Project, thread_id: ThreadId, source: &Path, dest: &Path, progress: SeedProgress) {
+        let SeedProgress { done, total, current } = progress;
+        if !project.worktree_seed {
+            return;
+        }
+        let plan = koko_git::seed::plan_seed(source, dest);
+        if plan.seeds.is_empty() {
+            for (dir, reason) in &plan.skipped {
+                tracing::debug!(thread_id = %thread_id, dir, ?reason, "worktree dependency seeding skipped");
+            }
+            return;
+        }
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.inner.workspace_skips.lock().unwrap().insert(thread_id, cancel.clone());
+        self.send_workspace_step(thread_id, done, total, current, Some("seeding".to_string()));
+        let (source, dest) = (source.to_path_buf(), dest.to_path_buf());
+        let seeded = tokio::task::spawn_blocking(move || koko_git::seed::seed_dependencies(&source, &dest, &plan, &cancel)).await;
+        self.inner.workspace_skips.lock().unwrap().remove(&thread_id);
+        match seeded {
+            Ok(report) => {
+                for dir in &report.seeded {
+                    tracing::info!(thread_id = %thread_id, dir = dir.dir, method = ?dir.method, bytes = dir.bytes, "seeded worktree dependencies");
+                }
+                for (dir, error) in &report.failed {
+                    tracing::warn!(thread_id = %thread_id, dir, %error, "worktree dependency seeding failed; a normal install will run");
+                }
+                if report.cancelled {
+                    tracing::info!(thread_id = %thread_id, "worktree dependency seeding skipped by the user");
+                }
+            }
+            Err(error) => tracing::warn!(thread_id = %thread_id, %error, "worktree dependency seeding stopped; a normal install will run"),
+        }
     }
 
     /// Members of a new group thread in local mode: the agent works in the group
@@ -569,7 +632,7 @@ impl Orchestrator {
                 git.worktree_add(&target, &branch, start.as_deref())
                     .await
                     .map_err(|e| anyhow!("Couldn't create a worktree for {}: {e}", member.name))?;
-                created.push((repo_dir, target.clone()));
+                created.push((repo_dir.clone(), target.clone()));
                 let tree = Repo::new(&target);
                 member.base_commit = tree.head().await;
                 member.base_branch = match start {
@@ -577,6 +640,14 @@ impl Orchestrator {
                     _ => git.current_branch().await,
                 };
                 member.worktree = Some(WorktreeInfo { path: target.to_string_lossy().into_owned(), branch: branch.clone() });
+                self.seed_worktree(
+                    project,
+                    thread_id,
+                    &repo_dir,
+                    &target,
+                    SeedProgress { done, total, current: Some(member.path.clone()) },
+                )
+                .await;
                 done += 1;
             }
             let copy: Vec<&str> = project

@@ -16,6 +16,7 @@ export const CONTROL_METHODS: readonly string[] = [
   "events.unsubscribe",
   "threads.send",
   "threads.steer",
+  "threads.workspace_skip",
   "threads.answer",
   "threads.interrupt",
   "threads.release",

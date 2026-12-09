@@ -635,11 +635,11 @@ impl Store {
             let tx = c.unchecked_transaction()?;
             tx.execute(
                 "INSERT INTO projects(id, name, path, is_git, worktrees_default, created_at, updated_at, brief_in_all_threads, coordinator, space_id,
-                    kind, instructions_offer_dismissed, worktree_copy)
+                    kind, instructions_offer_dismissed, worktree_copy, worktree_seed)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
                          CASE WHEN ?1 = ?11 THEN NULL
                               ELSE COALESCE(?10, (SELECT id FROM spaces ORDER BY is_default DESC, position, created_at LIMIT 1)) END,
-                         ?12, ?13, ?14)",
+                         ?12, ?13, ?14, ?15)",
                 params![
                     p.id.to_string(),
                     p.name,
@@ -654,7 +654,8 @@ impl Store {
                     FREE_CHAT_PROJECT_ID.to_string(),
                     p.kind.as_str(),
                     p.instructions_offer_dismissed,
-                    worktree_copy_json(p)?
+                    worktree_copy_json(p)?,
+                    p.worktree_seed
                 ],
             )?;
             if p.kind == ProjectKind::Group {
@@ -672,7 +673,7 @@ impl Store {
         self.with(|c| {
             c.execute(
                 "UPDATE projects SET name = ?2, path = ?3, is_git = ?4, worktrees_default = ?5, updated_at = ?6, brief_in_all_threads = ?7,
-                 coordinator = ?8, instructions_offer_dismissed = ?9, worktree_copy = ?10
+                 coordinator = ?8, instructions_offer_dismissed = ?9, worktree_copy = ?10, worktree_seed = ?11
                  WHERE id = ?1",
                 params![
                     p.id.to_string(),
@@ -684,7 +685,8 @@ impl Store {
                     p.brief_in_all_threads,
                     coordinator_json(p)?,
                     p.instructions_offer_dismissed,
-                    worktree_copy_json(p)?
+                    worktree_copy_json(p)?,
+                    p.worktree_seed
                 ],
             )?;
             Ok(())
@@ -2403,11 +2405,13 @@ fn row_to_project(r: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
             .transpose()
             .map_err(|error| rusqlite::Error::FromSqlConversionFailure(13, rusqlite::types::Type::Text, Box::new(error)))?
             .unwrap_or_default(),
+        // NULL (rows from before the column) seeds, like a fresh project.
+        worktree_seed: r.get::<_, Option<bool>>(15)?.unwrap_or(true),
     })
 }
 
 const PROJECT_SELECT: &str = "SELECT id, name, path, is_git, worktrees_default, created_at, updated_at, task_prefix, brief_in_all_threads,
-    coordinator, space_id, kind, instructions_offer_dismissed, worktree_copy, repo_identity FROM projects";
+    coordinator, space_id, kind, instructions_offer_dismissed, worktree_copy, repo_identity, worktree_seed FROM projects";
 
 fn with_members(c: &Connection, project: Option<Project>) -> Result<Option<Project>> {
     let Some(project) = project else { return Ok(None) };
@@ -3000,6 +3004,7 @@ mod tests {
             kind: Default::default(),
             members: Vec::new(),
             worktree_copy: Vec::new(),
+            worktree_seed: true,
             instructions_offer_dismissed: false,
         };
         store.project_insert(&project).unwrap();
@@ -3072,6 +3077,7 @@ mod tests {
             kind: Default::default(),
             members: Vec::new(),
             worktree_copy: Vec::new(),
+            worktree_seed: true,
             instructions_offer_dismissed: false,
         };
         store.project_insert(&project).unwrap();
@@ -3158,6 +3164,7 @@ mod tests {
             kind: Default::default(),
             members: Vec::new(),
             worktree_copy: Vec::new(),
+            worktree_seed: true,
             instructions_offer_dismissed: false,
         };
         store.project_insert(&project).unwrap();
@@ -3201,6 +3208,7 @@ mod tests {
             kind: Default::default(),
             members: Vec::new(),
             worktree_copy: Vec::new(),
+            worktree_seed: true,
             instructions_offer_dismissed: false,
         };
         s.project_insert(&p).unwrap();
@@ -3310,6 +3318,7 @@ mod tests {
             kind: Default::default(),
             members: Vec::new(),
             worktree_copy: Vec::new(),
+            worktree_seed: true,
             instructions_offer_dismissed: false,
         };
         store.project_insert(&project).unwrap();
@@ -4064,6 +4073,7 @@ mod orchestration_tests {
             kind: Default::default(),
             members: Vec::new(),
             worktree_copy: Vec::new(),
+            worktree_seed: true,
             instructions_offer_dismissed: false,
         };
         store.project_insert(&project).unwrap();
@@ -4677,6 +4687,7 @@ mod coordinator_upgrade_tests {
             kind: Default::default(),
             members: Vec::new(),
             worktree_copy: Vec::new(),
+            worktree_seed: true,
             instructions_offer_dismissed: false,
         };
         store.project_insert(&project).unwrap();

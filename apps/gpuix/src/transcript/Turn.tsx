@@ -42,7 +42,7 @@ import { waitingLabel } from '../../../../packages/koko-client/src/pendingSends.
 import { useNewChat } from '../composer/newChats.ts'
 import { PREPARING_WORKTREE } from '../../../../packages/koko-client/src/newChat.ts'
 import { restoreToComposer, retryPending } from '../composer/store.ts'
-import { useApp } from '../state.ts'
+import { threadClient, useApp } from '../state.ts'
 import { TranscriptTail } from './Window.tsx'
 import { isWindowVisible } from '../native/visibility.ts'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
@@ -241,7 +241,17 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
           {/* `thinkingRow`: `t-row-enter` each time it mounts. */}
           {!hasLiveWork && !endsInRun && (
             <Rise kind="row" style={{ marginTop: 6 }}>
-              <Shimmer text={waiting ?? (preparing ? (progress ? workspaceProgressLabel(progress) : PREPARING_WORKTREE) : 'Thinking')} color={muted(t)} lineHeight={TEXT.lineHeight} />
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <Shimmer text={waiting ?? (preparing ? (progress ? workspaceProgressLabel(progress) : PREPARING_WORKTREE) : 'Thinking')} color={muted(t)} lineHeight={TEXT.lineHeight} />
+                {preparing && progress?.step === 'seeding' && (
+                  <div testId="workspace-seed-skip" role="button" aria-label="Skip seeding dependencies" tabIndex={0}
+                    onClick={() => void threadClient(threadId)?.call('threads.workspace_skip', { thread_id: threadId }).catch(() => {})}
+                    onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') void threadClient(threadId)?.call('threads.workspace_skip', { thread_id: threadId }).catch(() => {}) }}
+                    style={{ display: 'flex', alignItems: 'center', height: 22, paddingLeft: 8, paddingRight: 8, borderRadius: 7, cursor: 'pointer', hover: { backgroundColor: t.hover } }}>
+                    <Label color={muted(t)} size={12} lineHeight={16} weight={500}>Skip</Label>
+                  </div>
+                )}
+              </div>
             </Rise>
           )}
         </div>
