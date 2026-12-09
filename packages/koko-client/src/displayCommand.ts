@@ -2,7 +2,7 @@
 // proxy and `2>&1 | tail -n 40`, and the drivers cut runtime-task titles at a fixed length; none of that helps a reader
 // scanning a list of processes. Display only: the full command stays on the task, in a selectable block.
 import { clipGraphemesWithin, exceedsGraphemes } from "./text.ts";
-import { unwrapShellCommand } from "./toolActivity.ts";
+import { stripLookupGuard, unwrapShellCommand } from "./toolActivity.ts";
 
 /** Where the drivers cut a runtime task's title (first line, `chars().take(120)`): a source this long was probably cut. */
 export const COMMAND_TITLE_LIMIT = 120;
@@ -34,10 +34,17 @@ export function displayCommand(source: string, options: DisplayCommandOptions = 
   const flat = unwrapShellCommand(source).replace(/\s+/g, " ").trim();
   const cutBySource = source.length >= sourceLimit;
   let text = flat;
-  for (let pass = 0; pass < 4 && LEADING_CD.test(text); pass += 1) {
-    const rest = text.replace(LEADING_CD, "");
-    if (!rest) break;
-    text = rest;
+  for (let pass = 0; pass < 4; pass += 1) {
+    if (LEADING_CD.test(text)) {
+      const rest = text.replace(LEADING_CD, "");
+      if (!rest) break;
+      text = rest;
+      continue;
+    }
+    // A `command -v foo &&` guard after a cd hop names the command after it.
+    const guarded = stripLookupGuard(text);
+    if (!guarded) break;
+    text = guarded;
   }
   text = text.replace(/^rtk\s+/, "");
   const trimmed = text.replace(TRAILING_TRIM, "");
