@@ -347,7 +347,9 @@ fn numeric_reference(bytes: &[u8], start: usize, end: usize) -> Option<(u8, usiz
     let digits_start = i;
     let mut value: u32 = 0;
     while i < end {
-        let digit = (bytes[i] as char).to_digit(if hex { 16 } else { 10 })?;
+        let Some(digit) = (bytes[i] as char).to_digit(if hex { 16 } else { 10 }) else {
+            break;
+        };
         value = value.checked_mul(if hex { 16 } else { 10 })?.checked_add(digit)?;
         i += 1;
         if i - digits_start > 8 {
