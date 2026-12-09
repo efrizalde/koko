@@ -94,7 +94,6 @@ import { useControls } from './kit/controls.ts'
 import { IconButton } from './kit/IconButton.tsx'
 import { Button } from './kit/Button.tsx'
 import { TrayFrame } from './composer/Tray.tsx'
-import { PickerChip } from './kit/PickerChip.tsx'
 import { G } from './composer/glyphs.ts'
 import { muted, PickerItem, PickerLabel, PickerMenu } from './composer/Menu.tsx'
 import { clipboardSources, sendTargets } from '../../../packages/koko-client/src/machineUtilities.ts'
@@ -1820,7 +1819,10 @@ function RoundButton({ children, disabled, inactive, onClick, onMouseEnter, onMo
   )
 }
 
-/** Queue / Steer now and the delivery menu (`Composer.tsx:1364-1402`). */
+/**
+ * How a message sent mid-run is delivered, as one icon: the clock for "queue follow-up", the pointer for "steer now".
+ * With steering available the icon opens the delivery menu; without, it queues the draft on click. The spinner stands in while sending.
+ */
 function RunningControls({
   sending,
   steering,
@@ -1837,22 +1839,16 @@ function RunningControls({
   onPromptMode: (mode: 'queue' | 'steer') => void
 }) {
   const t = useTheme()
-  // `@max-[360px]:gap-0 @max-[360px]:px-1.5`: the label goes (it stays for screen readers) and the clock, or the spinner while sending, stands in.
-  const icon = !useFooterFit().model
   const text = sending ? 'Sending…' : steering ? 'Steer now' : 'Queue'
+  const glyph = steering ? G.pointer : G.clock
+  const spinner = sending ? <Spinner size={12} color={t.text} /> : undefined
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
-      <PickerChip
-        bare
-        testId="queue"
-        chevron={false}
-        disabled={!canSend}
-        onClick={onSubmit}
-        label={text}
-        {...(icon ? (sending ? { lead: <Spinner size={12} color={t.text} /> } : { icon: 'clock' }) : {})}
-      >
-        {icon ? null : text}
-      </PickerChip>
+      {!canSteer && (
+        <IconButton testId="queue" icon={glyph} label={text} glyph={16} disabled={!canSend} onClick={onSubmit}>
+          {spinner}
+        </IconButton>
+      )}
       {canSteer && (
         <PickerMenu
           testId="delivery"
@@ -1860,7 +1856,9 @@ function RunningControls({
           align="end"
           width={240}
           trigger={(open) => (
-            <IconButton icon="chevronDown" label="Delivery" glyph={12} active={open} />
+            <IconButton icon={glyph} label={`Delivery: ${text}`} glyph={16} active={open}>
+              {spinner}
+            </IconButton>
           )}
         >
           <PickerItem id="queue" onSelect={() => onPromptMode('queue')} style={{ paddingTop: 4, paddingBottom: 4 }}>
