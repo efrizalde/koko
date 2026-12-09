@@ -1,0 +1,83 @@
+// Citation chips above the composer editor: one row per quote, in the
+// attachment tiles' grammar. The row's face is the quote's first line and
+// where it came from; clicking it jumps back to the source passage (Find
+// opens on the quote's first line, which scrolls and washes it). The comment
+// field opens under the row and holds the user's own words about the quote.
+import { useState } from 'react'
+import { openFind, setFindQuery } from '../find/store.ts'
+import { Icon } from '../icons.tsx'
+import { IconButton } from '../kit/IconButton.tsx'
+import { TextField } from '../kit/Field.tsx'
+import { T } from '../transcript/glyphs.ts'
+import { ink, Label, useTheme } from '../ui.tsx'
+import { G } from './glyphs.ts'
+import { quoteJumpQuery, quotePreview, type Quote } from './quotes.ts'
+
+export function QuoteChips({ quotes, paneId, onComment, onRemove }: {
+  quotes: readonly Quote[]
+  paneId: string
+  onComment: (id: string, comment: string) => void
+  onRemove: (id: string) => void
+}) {
+  const [editing, setEditing] = useState<string | null>(null)
+  if (!quotes.length) return null
+  return (
+    <div testId="quote-chips" style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingBottom: 8 }}>
+      {quotes.map((quote) => (
+        <QuoteChip
+          key={quote.id}
+          quote={quote}
+          paneId={paneId}
+          editing={editing === quote.id}
+          onEdit={() => setEditing(editing === quote.id ? null : quote.id)}
+          onComment={(comment) => onComment(quote.id, comment)}
+          onRemove={() => onRemove(quote.id)}
+        />
+      ))}
+    </div>
+  )
+}
+
+function QuoteChip({ quote, paneId, editing, onEdit, onComment, onRemove }: {
+  quote: Quote
+  paneId: string
+  editing: boolean
+  onEdit: () => void
+  onComment: (comment: string) => void
+  onRemove: () => void
+}) {
+  const t = useTheme()
+  const jump = () => {
+    openFind(paneId, quote.sourceThreadId)
+    setFindQuery(paneId, quoteJumpQuery(quote.text))
+  }
+  return (
+    <div testId={`quote-chip-${quote.id}`} style={{ display: 'flex', flexDirection: 'column', borderRadius: 9, borderWidth: 1, borderColor: ink(t, 0.09), backgroundColor: ink(t, 0.03), paddingLeft: 10, paddingRight: 6, paddingTop: 6, paddingBottom: 6 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+        <Icon source={T.quote} size={13} color={t.textTertiary} style={{ flexShrink: 0 }} />
+        <div testId={`quote-jump-${quote.id}`} role="button" aria-label="Jump to the quoted passage" tabIndex={0} onClick={jump} onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') jump() }}
+          style={{ display: 'flex', alignItems: 'center', gap: 6, flexGrow: 1, flexShrink: 1, minWidth: 0, cursor: 'pointer' }}>
+          <Label color={t.text} size={12.5} lineHeight={17} truncate>{quotePreview(quote.text)}</Label>
+          <Label color={t.textTertiary} size={11.5} lineHeight={16} style={{ flexShrink: 0 }}>{quote.truncated ? 'Assistant reply · truncated' : 'Assistant reply'}</Label>
+        </div>
+        <IconButton testId={`quote-comment-${quote.id}`} label={quote.comment ? 'Edit comment' : 'Add comment'} icon={G.pencil} glyph={12} size="sm" active={editing || !!quote.comment} onClick={onEdit} />
+        <IconButton testId={`quote-remove-${quote.id}`} label="Remove quote" icon={G.x} glyph={12} size="sm" onClick={onRemove} />
+      </div>
+      {quote.comment && !editing && <Label color={t.textSecondary} size={12} lineHeight={16} style={{ paddingLeft: 21, paddingTop: 2 }}>{quote.comment}</Label>}
+      {editing && (
+        <div style={{ paddingLeft: 21, paddingTop: 6, paddingBottom: 2 }}>
+          <TextField
+            testId={`quote-comment-input-${quote.id}`}
+            label="Comment on this quote"
+            placeholder="Your comment on this quote…"
+            value={quote.comment}
+            onChange={onComment}
+            onSubmit={onEdit}
+            autoFocus
+            width="100%"
+          />
+        </div>
+      )}
+    </div>
+  )
+}

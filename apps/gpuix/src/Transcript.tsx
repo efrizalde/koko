@@ -35,6 +35,8 @@ import { T } from './transcript/glyphs.ts'
 import { alpha, CODE, muted } from './transcript/kit.tsx'
 import { over } from './theme.ts'
 import { AnswerImages, DateSeparator, Turn, TurnFooter, turnTimestamp } from './transcript/Turn.tsx'
+import { QuoteToolbar } from './transcript/QuoteToolbar.tsx'
+import { noteQuoteMouseUp } from './transcript/quoteSelection.ts'
 import { RotationRow } from './transcript/Rotation.tsx'
 import { SessionClearedRow, SettingsChangedRow } from './transcript/SessionMarkers.tsx'
 import { IdleCompactionRow } from './transcript/IdleCompaction.tsx'
@@ -570,6 +572,7 @@ export function Transcript() {
       }} />}
       <OverlayScrollButton visible={!atTail} onClick={scrollToBottom} />
       {find.open && !pane.frozen && <FindBar />}
+      {threadId && !pane.frozen && <QuoteToolbar threadId={threadId} />}
     </div></SparseRetention.Provider></TranscriptRowStateScope.Provider></TranscriptFocusRestoration.Provider></TranscriptTail.Provider>
   )
 }
@@ -589,11 +592,11 @@ function OverlayScrollButton({ visible, onClick }: { visible: boolean; onClick: 
 }
 
 /** The centred chat column (`ROW`: 736px, no inset of its own). `highlight` and `markRef`: the active find match is in it. */
-function Row({ children, highlight, markRef }: { children: React.ReactNode; highlight?: FindHighlight; markRef?: (node: PublicInstance | null) => void }) {
+function Row({ children, highlight, markRef, onMouseUp }: { children: React.ReactNode; highlight?: FindHighlight; markRef?: (node: PublicInstance | null) => void; onMouseUp?: (event: { x?: number; y?: number; button?: number }) => void }) {
   const gutter = usePaneCompact() ? 20 : GUTTER
   return (
     <div style={{ display: 'flex', justifyContent: 'center', width: '100%', paddingLeft: gutter, paddingRight: gutter }}>
-      <div ref={markRef} highlight={highlight} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, width: '100%', minWidth: 0, maxWidth: COLUMN }}>{children}</div>
+      <div ref={markRef} highlight={highlight} onMouseUp={onMouseUp} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, width: '100%', minWidth: 0, maxWidth: COLUMN }}>{children}</div>
     </div>
   )
 }
@@ -608,7 +611,11 @@ function AnswerPiece({ seq, answer, start, text, code = false, children }: { seq
   // In a code piece the match is on its own line, up to a chunk of lines down.
   const dy = inside && code ? lineCount(text.slice(0, at - start)) * CODE.lineHeight : 0
   const mark = useFindMark(inside ? target : null, inside ? matchesBefore(text, query, false, at - start) : null, dy)
-  return <Row highlight={mark.highlight} markRef={mark.ref}>{children}</Row>
+  // A selection ending in this piece can be quoted into the composer.
+  const renderer = useGpuixRequired()
+  const threadId = useApp((s) => s.selectedId)
+  const onMouseUp = threadId ? (event: { x?: number; y?: number; button?: number }) => noteQuoteMouseUp(renderer, event, { threadId, seq }) : undefined
+  return <Row highlight={mark.highlight} markRef={mark.ref} onMouseUp={onMouseUp}>{children}</Row>
 }
 
 const TurnItem = memo(function TurnItem({ turn, threadId, isLast, threadRunning, dateAt, nodes }: { turn: TurnGroup; threadId: string; isLast: boolean; threadRunning: boolean; dateAt: string | null; nodes: TurnNodes }) {

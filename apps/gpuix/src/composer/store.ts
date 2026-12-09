@@ -41,6 +41,7 @@ import type {
   ContentPart,
 } from '../../../../packages/koko-client/src/types.ts'
 import type { DraftReferences } from './Completion.tsx'
+import type { Quote } from './quotes.ts'
 import type { FavoriteModel } from '../../../../packages/koko-client/src/models.ts'
 import { gpuixCacheDir } from '../platform/os.ts'
 
@@ -443,6 +444,7 @@ export interface SentDraft {
   text: string
   attachments: readonly { id: string; name: string; media_type: string; size: number; label: string; path: string }[]
   references: DraftReferences | null
+  quotes?: readonly Quote[]
 }
 // Keyed by the sent message's parts: a pending send keeps that array as its bubble's message, and it goes with it.
 const sentDrafts = new WeakMap<readonly ContentPart[], SentDraft>()
@@ -477,6 +479,30 @@ export function onComposerInsertChip(draftKey: string, insert: (part: MentionPar
   if (waiting) { waitingChips.delete(bare); for (const part of waiting) setTimeout(() => insert(part), 0) }
   return () => { if (chipInserters.get(draftKey) === insert) chipInserters.delete(draftKey) }
 }
+// A quote made in the transcript (`transcript/QuoteToolbar.tsx`) lands in that thread's composer as a citation chip.
+const quoteInserters = new Map<string, (quote: Quote) => void>()
+/** Quotes made while no composer showed the thread: they land when its composer is back. */
+const waitingQuotes = new Map<string, Quote[]>()
+export function onComposerInsertQuote(draftKey: string, insert: (quote: Quote) => void) {
+  quoteInserters.set(draftKey, insert)
+  const bare = draftKey.slice(draftKey.indexOf(':') + 1)
+  const waiting = waitingQuotes.get(bare)
+  if (waiting) { waitingQuotes.delete(bare); for (const quote of waiting) setTimeout(() => insert(quote), 0) }
+  return () => { if (quoteInserters.get(draftKey) === insert) quoteInserters.delete(draftKey) }
+}
+/** Adds `quote` to the composer showing `draftKey` (without its pane prefix): the focused pane's first. False when none shows it yet. */
+export function insertQuoteIntoComposer(draftKey: string, quote: Quote): boolean {
+  const keys = [...quoteInserters.keys()].filter((key) => key === draftKey || key.endsWith(`:${draftKey}`))
+  const focused = `${getFocusedPaneId()}:${draftKey}`
+  const insert = quoteInserters.get(keys.includes(focused) ? focused : keys[0] ?? '')
+  if (!insert) {
+    waitingQuotes.set(draftKey, [...(waitingQuotes.get(draftKey) ?? []).slice(-7), quote])
+    return false
+  }
+  insert(quote)
+  return true
+}
+
 /** Inserts `part` into the composer showing `draftKey` (without its pane prefix): the focused pane's first. False when none shows it. */
 export function insertChipIntoComposer(draftKey: string, part: MentionPart): boolean {
   const keys = [...chipInserters.keys()].filter((key) => key === draftKey || key.endsWith(`:${draftKey}`))
