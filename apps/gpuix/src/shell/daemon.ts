@@ -178,12 +178,6 @@ export interface DaemonDependencies {
   sleep: typeof sleep
   now: () => number
 }
-export function daemonLaunchCommand(binary: string, args: string[], platform: NodeJS.Platform = process.platform) {
-  return platform === 'win32'
-    ? { command: 'conhost.exe', args: ['--headless', binary, ...args] }
-    : { command: binary, args }
-}
-
 
 let loginPath: Promise<string> | undefined
 /** The PATH the daemon (and the agents it starts) sees: the login shell's on macOS and Linux, the inherited one on Windows (`pathPlan`). */
@@ -202,8 +196,10 @@ const defaults: DaemonDependencies = {
     try {
       const env: NodeJS.ProcessEnv = withPath(daemonLaunchEnv(process.env), await daemonPath())
       delete env.CARGO_TARGET_DIR
-      const command = daemonLaunchCommand(binary, args)
-      const child = spawn(command.command, command.args, { detached: true, stdio: ['ignore', log, log], env, windowsHide: true })
+      // kokod runs detached with no console on Windows: every background child it starts uses `no_window`
+      // (koko-protocol `process.rs`). It is not hosted by `conhost.exe --headless`, which newer Windows builds
+      // close at once when its input is the null device, so the daemon never ran.
+      const child = spawn(binary, args, { detached: true, stdio: ['ignore', log, log], env, windowsHide: true })
       // Handle asynchronous spawn failure; never leave an unhandled error event.
       await new Promise<void>((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject) })
       child.unref()
