@@ -12,7 +12,9 @@ import { onOpenEvent, threadClient } from '../state.ts'
 import { RuntimeTaskRow } from '../transcript/rows.tsx'
 import { clockDuration, ink, Label, useTheme } from '../ui.tsx'
 import { DockEmpty, ErrorLine, Section } from './parts.tsx'
-import { Button } from '../kit/Button.tsx'
+import { IconButton } from '../kit/IconButton.tsx'
+import { G } from '../composer/glyphs.ts'
+import { Tip } from '../nav/overlay.tsx'
 
 export const isActiveTask = (task: RuntimeTask) => ['pending', 'running', 'waiting', 'stopping'].includes(task.status)
 export function useRuntimeTasks(threadId: string) {
@@ -69,6 +71,7 @@ const Task = memo(function Task({ task, thread }: { task: RuntimeTask; thread?: 
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<Error | null>(null)
   const active = isActiveTask(task)
+  const stopping = busy || task.status === 'stopping'
   const elapsed = task.stats.duration_ms ?? Math.max(0, Date.parse(task.completed_at ?? task.updated_at) - Date.parse(task.started_at))
   const metrics = [clockDuration(elapsed),
     task.stats.token_count ? `${Intl.NumberFormat(undefined, { notation: 'compact' }).format(task.stats.token_count)} tokens` : '',
@@ -81,13 +84,12 @@ const Task = memo(function Task({ task, thread }: { task: RuntimeTask; thread?: 
     catch (e) { setError(asError(e)) } finally { setBusy(false) }
   }
   return <div testId={`dock-task-${task.id}`} style={{ display: 'flex', flexDirection: 'column', paddingLeft: task.parent_id ? 22 : 8, paddingRight: 8, paddingBottom: 10 }}>
-    <RuntimeTaskRow task={task} thread={thread} />
+    <RuntimeTaskRow task={task} thread={thread} actions={active ? <>
+      {task.capabilities.background && <Tip label="Move to background"><IconButton size="sm" icon={G.background} glyph={14} label="Move to background" disabled={busy} onClick={() => void run('background')} testId={`dock-task-background-${task.id}`} /></Tip>}
+      {task.capabilities.stop && <Tip label={stopping ? 'Stopping…' : 'Stop'}><IconButton size="sm" icon={G.stop} glyph={12} color={t.red} label={stopping ? 'Stopping…' : 'Stop'} disabled={busy || task.status === 'stopping'} onClick={() => void run('stop')} testId={`dock-task-stop-${task.id}`} /></Tip>}
+    </> : undefined} />
     <Label color={t.textSecondary} size={11} truncate style={{ paddingLeft: 22 }}>{task.detail || (task.last_tool_name ? `Using ${task.last_tool_name}` : task.backgrounded ? 'Running in background' : task.status)}</Label>
     <Label color={t.textTertiary} size={10} style={{ paddingLeft: 22, paddingTop: 3 }}>{metrics}</Label>
-    {active && <div style={{ display: 'flex', paddingLeft: 14, gap: 4 }}>
-      {task.capabilities.background && <Button size="sm" disabled={busy} onClick={() => void run('background')} testId={`dock-task-background-${task.id}`}>Move to background</Button>}
-      {task.capabilities.stop && <Button size="sm" danger disabled={busy || task.status === 'stopping'} onClick={() => void run('stop')} testId={`dock-task-stop-${task.id}`}>{busy || task.status === 'stopping' ? 'Stopping…' : 'Stop'}</Button>}
-    </div>}
     <ErrorLine error={error} action="stop that task" />
   </div>
 })

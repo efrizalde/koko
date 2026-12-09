@@ -766,7 +766,7 @@ const AssistantWorkRow = memo(function AssistantWorkRow({ block, tone, live, thi
 
 // ---- runtime tasks, subagents and delegations (compact) ----
 
-export function RuntimeTaskRow({ task, thread }: { task: RuntimeTask; thread?: Thread }) {
+export function RuntimeTaskRow({ task, thread, actions }: { task: RuntimeTask; thread?: Thread; /** Icon buttons kept at the right edge, after the status. */ actions?: React.ReactNode }) {
   const t = useTheme()
   const active = isTaskActive(task)
   const noun = task.kind === 'agent' ? 'agent' : task.kind === 'process' ? 'process' : 'monitor'
@@ -779,9 +779,12 @@ export function RuntimeTaskRow({ task, thread }: { task: RuntimeTask; thread?: T
       icon={task.kind === 'process' ? T.terminal : T.robot}
       label={task.kind === 'agent' ? `${active ? 'Delegating' : 'Delegated'} ${task.title}` : `Started ${noun} · ${task.title}`}
       trailing={
-        <Label color={task.status === 'failed' ? t.red : muted(t, 0.55)} size={11}>
-          {status}
-        </Label>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          <Label color={task.status === 'failed' ? t.red : muted(t, 0.55)} size={11}>
+            {status}
+          </Label>
+          {actions}
+        </div>
       }
       chevron={task.kind === 'agent' ? 'forward' : undefined}
       onClick={thread ? () => openThread(thread.id, (thread as StateThread).machineId) : undefined}
