@@ -51,9 +51,124 @@ fn shown_args(args: &[&str]) -> String {
 pub(crate) async fn run(cwd: &Path, program: &str, args: &[&str]) -> Result<String> {
     let out = spawn(cwd, program, args, std::process::Stdio::null())?.wait_with_output().await.with_context(|| format!("run {program}"))?;
     if !out.status.success() {
-        return Err(anyhow!("{program} {}: {}", shown_args(args), String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(failed(cwd, program, args, &out.stderr).await);
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
+}
+
+/// A failed call's error: the usual "{program} {args}: {stderr}" text. A `gh` call GitHub answered
+/// 404 also carries the account `gh` asked as, read at failure time, so the words a client shows
+/// can name it: GitHub answers 404 for a private repository the account cannot see, too.
+async fn failed(cwd: &Path, program: &str, args: &[&str], stderr: &[u8]) -> anyhow::Error {
+    let message = format!("{program} {}: {}", shown_args(args), String::from_utf8_lossy(stderr).trim());
+    if koko_protocol::process::tool_name(program) == "gh" && matches!(classify(&message), Some((Some(GhErrorKind::NotFound), _))) {
+        let account = active_gh_account(cwd, program).await;
+        return GhNotFound { account, message }.into();
+    }
+    anyhow!(message)
+}
+
+/// GitHub answered a `gh` call with 404. `account` is the active `gh` account at failure time,
+/// when it could be read unambiguously; the account name is shown only in local problem copy,
+/// never logged. The display text is the failed call's usual message, so text readers see no change.
+#[derive(Debug)]
+pub(crate) struct GhNotFound {
+    account: Option<String>,
+    message: String,
+}
+
+impl std::fmt::Display for GhNotFound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for GhNotFound {}
+
+impl GhNotFound {
+    pub(crate) fn account(&self) -> Option<&str> {
+        self.account.as_deref()
+    }
+}
+
+/// How long reading the active account may take before the copy stays generic.
+const GH_ACCOUNT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The account `gh` would ask as from `cwd`: `gh auth status`, read at failure time. `None` when
+/// `gh` cannot say, or when several accounts could be the one (never a guess).
+async fn active_gh_account(cwd: &Path, gh: &str) -> Option<String> {
+    let child = spawn(cwd, gh, &["auth", "status"], std::process::Stdio::null()).ok()?;
+    let out = tokio::time::timeout(GH_ACCOUNT_TIMEOUT, child.wait_with_output()).await.ok()?.ok()?;
+    // `gh auth status` reports on stderr when nobody is signed in, and on stdout when somebody is.
+    let text = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    // Spawned directly, not through `run`: this reader is itself called from `run`'s failure path.
+    let host = match spawn(cwd, "git", &["remote", "get-url", "origin"], std::process::Stdio::null()) {
+        Ok(child) => tokio::time::timeout(GH_ACCOUNT_TIMEOUT, child.wait_with_output())
+            .await
+            .ok()
+            .and_then(|out| out.ok())
+            .filter(|out| out.status.success())
+            .and_then(|out| remote_host(&String::from_utf8_lossy(&out.stdout))),
+        Err(_) => None,
+    };
+    parse_gh_auth_status(&text, host.as_deref())
+}
+
+/// The host of a git remote URL (`https://github.com/o/r.git`, `git@github.com:o/r.git`).
+fn remote_host(url: &str) -> Option<String> {
+    let url = url.trim();
+    let host = if let Some(rest) = url.split("://").nth(1) { rest.split('/').next()? } else { url.split('@').nth(1)?.split(':').next()? };
+    let host = host.rsplit('@').next().unwrap_or(host).split(':').next().unwrap_or_default();
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+}
+
+/// One "Logged in to <host> account <name>" entry of `gh auth status`, and whether the
+/// "- Active account: true" line that follows it marks it active.
+fn parse_gh_auth_status(output: &str, host_hint: Option<&str>) -> Option<String> {
+    let mut entries: Vec<(String, String, bool)> = Vec::new();
+    for line in output.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.split("Logged in to ").nth(1) {
+            let mut words = rest.split_whitespace();
+            let host = words.next().unwrap_or_default().to_ascii_lowercase();
+            let name = rest
+                .split(" account ")
+                .nth(1)
+                .or_else(|| rest.split(" as ").nth(1))
+                .and_then(|after| after.split_whitespace().next())
+                .unwrap_or_default()
+                .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '-');
+            if !host.is_empty() && valid_gh_login(name) {
+                entries.push((host, name.to_string(), false));
+            }
+        } else if line.contains("Active account: true")
+            && let Some(last) = entries.last_mut()
+        {
+            last.2 = true;
+        }
+    }
+    let pick = |candidates: &[(String, String, bool)]| -> Option<String> {
+        let active: Vec<&(String, String, bool)> = candidates.iter().filter(|entry| entry.2).collect();
+        match active.as_slice() {
+            [only] => Some(only.1.clone()),
+            [] if candidates.len() == 1 => Some(candidates[0].1.clone()),
+            _ => None,
+        }
+    };
+    match host_hint {
+        Some(host) => pick(&entries.iter().filter(|entry| entry.0 == host).cloned().collect::<Vec<_>>()),
+        None => pick(&entries),
+    }
+}
+
+/// A GitHub login: letters, digits and single hyphens, never starting or ending with one.
+fn valid_gh_login(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 39
+        && !name.starts_with('-')
+        && !name.ends_with('-')
+        && !name.contains("--")
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
 /// `run`, with `input` written to the program's standard input.
@@ -68,7 +183,7 @@ pub(crate) async fn run_stdin(cwd: &Path, program: &str, args: &[&str], input: &
     drop(stdin);
     let out = child.wait_with_output().await.with_context(|| format!("run {program}"))?;
     if !out.status.success() {
-        return Err(anyhow!("{program} {}: {}", shown_args(args), String::from_utf8_lossy(&out.stderr).trim()));
+        return Err(failed(cwd, program, args, &out.stderr).await);
     }
     Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
 }
@@ -85,8 +200,21 @@ pub(crate) enum GhErrorKind {
 
 /// The `Problem` a client shows for a `gh` failure of `kind`; `detail` is the full error chain.
 pub(crate) fn gh_problem(kind: GhErrorKind, detail: String) -> Problem {
+    gh_problem_with_account(kind, detail, None)
+}
+
+/// `gh_problem`, with the account a 404 was answered for when it is known: the copy names it,
+/// explains that GitHub answers the same way for a private repository that account cannot see,
+/// and offers the sign-in recovery. Without an account the copy stays generic.
+pub(crate) fn gh_problem_with_account(kind: GhErrorKind, detail: String, account: Option<&str>) -> Problem {
     let action = |id: &str, label: &str, params: Value| Some(ProblemAction { id: id.into(), label: label.into(), params: Some(params) });
     let retry = Some(ProblemAction { id: "retry".into(), label: "Check again".into(), params: None });
+    let not_found_hint = match account {
+        Some(name) => format!(
+            "GitHub couldn't find this for the account `{name}`. GitHub answers the same way for a private repository that account can't see, so check the signed-in account or ask for access."
+        ),
+        None => "GitHub answers the same way for a private repository the signed-in account can't see. Check that origin points at GitHub and that the signed-in account can see the repository.".to_string(),
+    };
     let (problem_kind, subject, title, hint, action, secondary) = match kind {
         GhErrorKind::GhMissing => (
             ProblemKind::ToolMissing,
@@ -116,9 +244,13 @@ pub(crate) fn gh_problem(kind: GhErrorKind, detail: String) -> Problem {
             ProblemKind::NotFound,
             "gh",
             "GitHub couldn't find this",
-            "Check that origin points at GitHub and that the signed-in account can see the repository.",
-            None,
-            None,
+            "",
+            account.map(|_| ProblemAction {
+                id: "sign_in".into(),
+                label: "Sign in to GitHub".into(),
+                params: Some(serde_json::json!({ "provider": "gh" })),
+            }),
+            account.map(|_| ProblemAction { id: "retry".into(), label: "Check again".into(), params: None }),
         ),
         GhErrorKind::NoRemote => (
             ProblemKind::NotFound,
@@ -133,7 +265,7 @@ pub(crate) fn gh_problem(kind: GhErrorKind, detail: String) -> Problem {
         kind: problem_kind,
         subject: Some(subject.into()),
         title: Some(title.into()),
-        hint: Some(hint.into()),
+        hint: Some(if kind == GhErrorKind::NotFound { not_found_hint } else { hint.into() }),
         action,
         secondary,
         detail: Some(detail),
@@ -163,7 +295,7 @@ pub(crate) fn classify(raw: &str) -> Option<(Option<GhErrorKind>, &'static str)>
     } else if lower.contains("http 404") {
         (
             Some(GhErrorKind::NotFound),
-            "GitHub couldn't find this. Check that origin points at GitHub and that the gh account can see the repository.",
+            "GitHub couldn't find this. GitHub answers the same way for a private repository the signed-in gh account can't see, so check that origin points at GitHub and that the account can see the repository.",
         )
     } else if lower.contains("none of the git remotes") || lower.contains("no git remotes") || lower.contains("not a git repository") {
         (Some(GhErrorKind::NoRemote), "This project has no GitHub remote. Add one, then try again.")
@@ -184,10 +316,29 @@ pub(crate) fn classify_error(error: &anyhow::Error) -> Option<(Option<GhErrorKin
     }
 }
 
+/// The words for a 404 that names the account it was answered for.
+fn not_found_lead(account: &str) -> String {
+    format!(
+        "GitHub couldn't find this for the account `{account}`. GitHub answers the same way for a private repository that account can't see, so check the signed-in account or ask for access."
+    )
+}
+
+/// The 404 an error carries, when `run` read the account at failure time.
+fn not_found(error: &anyhow::Error) -> Option<&GhNotFound> {
+    error.chain().find_map(|cause| cause.downcast_ref::<GhNotFound>())
+}
+
 /// `gh`'s failure in words that say what to do next; the original text follows for the details.
 /// Text that is already friendly is returned as it is.
 pub(crate) fn friendly(error: anyhow::Error) -> anyhow::Error {
     let raw = format!("{error:#}");
+    if let Some(account) = not_found(&error).and_then(|failure| failure.account.as_deref()) {
+        let lead = not_found_lead(account);
+        if !raw.starts_with(&lead) {
+            return anyhow!("{lead} ({})", raw.lines().last().unwrap_or_default().trim());
+        }
+        return error;
+    }
     match classify_error(&error) {
         Some((_, lead)) if !raw.starts_with(lead) => anyhow!("{lead} ({})", raw.lines().last().unwrap_or_default().trim()),
         _ => error,
@@ -197,7 +348,10 @@ pub(crate) fn friendly(error: anyhow::Error) -> anyhow::Error {
 /// `friendly`'s message and the `Problem` a client recovers by, with the full error chain as its detail.
 pub(crate) fn friendly_problem(error: anyhow::Error) -> (String, Option<Problem>) {
     let raw = format!("{error:#}");
-    let problem = classify_error(&error).and_then(|(kind, _)| kind).map(|kind| gh_problem(kind, raw));
+    let problem = match not_found(&error) {
+        Some(failure) => Some(gh_problem_with_account(GhErrorKind::NotFound, raw, failure.account.as_deref())),
+        None => classify_error(&error).and_then(|(kind, _)| kind).map(|kind| gh_problem(kind, raw)),
+    };
     (format!("{:#}", friendly(error)), problem)
 }
 
@@ -765,6 +919,60 @@ mod tests {
         assert_eq!(friendly_problem(anyhow!("{missing}")).0, missing);
     }
 
+    #[test]
+    fn a_404_names_the_account_it_was_answered_for() {
+        let known = GhNotFound { account: Some("work-account".into()), message: "gh pr list: HTTP 404: Not Found".into() };
+        let (message, problem) = friendly_problem(known.into());
+        assert!(message.starts_with("GitHub couldn't find this for the account `work-account`."), "{message}");
+        assert!(message.contains("private repository"), "{message}");
+        let problem = problem.unwrap();
+        assert_eq!((problem.kind, problem.subject.as_deref()), (ProblemKind::NotFound, Some("gh")));
+        let hint = problem.hint.unwrap();
+        assert!(hint.contains("`work-account`") && hint.contains("private repository"), "{hint}");
+        let action = problem.action.unwrap();
+        assert_eq!((action.id.as_str(), action.params), ("sign_in", Some(serde_json::json!({"provider": "gh"}))));
+        assert_eq!(problem.secondary.unwrap().id, "retry");
+        assert_eq!(problem.detail.as_deref(), Some("gh pr list: HTTP 404: Not Found"));
+
+        // No account read: the generic copy, no guessed name and no sign-in offer.
+        let unknown = GhNotFound { account: None, message: "gh pr list: HTTP 404: Not Found".into() };
+        let (message, problem) = friendly_problem(unknown.into());
+        assert!(message.starts_with("GitHub couldn't find this. GitHub answers the same way for a private repository"), "{message}");
+        let problem = problem.unwrap();
+        assert!(problem.hint.unwrap().contains("private repository"));
+        assert!(problem.action.is_none() && problem.secondary.is_none());
+
+        // A bare 404 text with no account read at failure time reads the same generic way.
+        let (_, problem) = friendly_problem(anyhow!("gh api x: HTTP 404: Not Found"));
+        let problem = problem.unwrap();
+        assert_eq!(problem.kind, ProblemKind::NotFound);
+        assert!(problem.action.is_none());
+
+        // Non-404 failures are unchanged by the account reading.
+        let (message, problem) = friendly_problem(anyhow!("gh pr view 3: HTTP 403: Resource not accessible by integration"));
+        assert!(message.starts_with("GitHub refused this"), "{message}");
+        assert_eq!(problem.unwrap().kind, ProblemKind::Permission);
+    }
+
+    #[test]
+    fn auth_status_names_only_an_unambiguous_active_account() {
+        let one = "github.com\n  ✓ Logged in to github.com account ana (keyring)\n  - Active account: true\n";
+        assert_eq!(parse_gh_auth_status(one, None).as_deref(), Some("ana"));
+        let two = "github.com\n  ✓ Logged in to github.com account ana (keyring)\n  - Active account: false\n  ✓ Logged in to github.com account work-ana (keyring)\n  - Active account: true\n";
+        assert_eq!(parse_gh_auth_status(two, None).as_deref(), Some("work-ana"));
+        // Two hosts, each with an active account: the repository's host decides, else no guess.
+        let hosts = "github.com\n  ✓ Logged in to github.com account ana (keyring)\n  - Active account: true\nghe.example.com\n  ✓ Logged in to ghe.example.com account ana-work (keyring)\n  - Active account: true\n";
+        assert_eq!(parse_gh_auth_status(hosts, Some("ghe.example.com")).as_deref(), Some("ana-work"));
+        assert_eq!(parse_gh_auth_status(hosts, None), None);
+        assert_eq!(parse_gh_auth_status(hosts, Some("other.example.com")), None);
+        // The older wording, a signed-out status, and a name that is not a login.
+        assert_eq!(parse_gh_auth_status("✓ Logged in to github.com as ana (keyring)\n", None).as_deref(), Some("ana"));
+        assert_eq!(parse_gh_auth_status("You are not logged in to any GitHub hosts.\n", None), None);
+        assert_eq!(parse_gh_auth_status("✓ Logged in to github.com account -bad- (keyring)\n", None), None);
+        assert_eq!(remote_host("git@github.com:ana/repo.git").as_deref(), Some("github.com"));
+        assert_eq!(remote_host("https://ghe.example.com/ana/repo.git").as_deref(), Some("ghe.example.com"));
+    }
+
     #[tokio::test]
     async fn a_spawn_failure_keeps_its_cause() {
         let error = run(&std::env::temp_dir(), "koko-no-such-program-7f3a", &["--version"]).await.unwrap_err();
@@ -872,6 +1080,27 @@ mod star_tests {
 
         let (_dir, gh, _) = fake(1, "gh: Server Error (HTTP 502)");
         assert!(starred_in(&gh, "koko-test/project").await.is_err(), "another failure is an error: the client skips this session");
+    }
+
+    #[tokio::test]
+    async fn a_404_reads_the_active_account_at_failure_time() {
+        // A fake `gh`: the pull request call answers 404, `auth status` names the active account.
+        let dir = std::env::temp_dir().join(format!("koko-notfound-{}", uuid::Uuid::now_v7()));
+        let body = "#!/bin/sh\nif [ \"$1\" = auth ]; then\n  echo 'github.com'\n  echo '  Logged in to github.com account ana (keyring)'\n  echo '  - Active account: true'\n  exit 0\nfi\necho 'gh: Not Found (HTTP 404)' >&2\nexit 1\n";
+        let gh = crate::test_support::script(&dir, "gh", body, "");
+        let _cleanup = Cleanup(dir.clone());
+        let error = run(&dir, &gh.to_string_lossy(), &["pr", "list"]).await.unwrap_err();
+        let (message, problem) = friendly_problem(error);
+        assert!(message.starts_with("GitHub couldn't find this for the account `ana`."), "{message}");
+        assert_eq!(problem.unwrap().action.unwrap().id, "sign_in");
+
+        // `auth status` cannot say: the copy stays generic.
+        let body = "#!/bin/sh\nif [ \"$1\" = auth ]; then echo 'You are not logged in to any GitHub hosts.' >&2; exit 1; fi\necho 'gh: Not Found (HTTP 404)' >&2\nexit 1\n";
+        let gh = crate::test_support::script(&dir, "gh", body, "");
+        let error = run(&dir, &gh.to_string_lossy(), &["pr", "list"]).await.unwrap_err();
+        let (message, problem) = friendly_problem(error);
+        assert!(message.starts_with("GitHub couldn't find this. GitHub answers the same way"), "{message}");
+        assert!(problem.unwrap().action.is_none());
     }
 
     #[tokio::test]

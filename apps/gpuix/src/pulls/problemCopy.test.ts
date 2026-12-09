@@ -24,6 +24,25 @@ describe('problem copy', () => {
     expect([copy.title, copy.action, copy.primaryLabel]).toEqual(['Sign in to GitHub to see workflow runs', 'sign-in-gh', 'Sign in to GitHub'])
   })
 
+  test('a 404 names the account it was answered for and offers the sign-in', () => {
+    const hint = 'GitHub couldn’t find this for the account `work-account`. GitHub answers the same way for a private repository that account can’t see, so check the signed-in account or ask for access.'
+    const copy = problemCopy(
+      ghProblem(daemonError('GitHub couldn’t find this', { kind: 'not_found', subject: 'gh', hint, action: { id: 'sign_in', label: 'Sign in to GitHub', params: { provider: 'gh' } }, detail: 'gh pr list: HTTP 404: Not Found' })),
+      'pull requests',
+    )
+    expect(copy.title).toBe('GitHub couldn’t find this')
+    expect(copy.body).toContain('`work-account`')
+    expect(copy.body).toContain('private repository')
+    expect([copy.action, copy.primaryLabel, copy.retryLabel]).toEqual(['sign-in-gh', 'Sign in to GitHub', 'Check again'])
+  })
+
+  test('a 404 with no account read stays generic', () => {
+    const copy = problemCopy(ghProblem(daemonError('GitHub couldn’t find this', { kind: 'not_found', subject: 'gh', detail: 'gh pr list: HTTP 404: Not Found' })), 'pull requests')
+    expect(copy).toMatchObject({ title: 'GitHub couldn’t find this', action: null, retryLabel: 'Try again' })
+    expect(copy.body).toContain('signed-in account can see the repository')
+    expect(copy.body).not.toContain('`')
+  })
+
   test('other cases say what to do next and keep the detail for the disclosure', () => {
     const forbidden = ghProblem(daemonError('GitHub refused this', { kind: 'permission', subject: 'gh', detail: 'HTTP 403: Resource not accessible' }))
     expect(problemCopy(forbidden, 'this pull request')).toMatchObject({ title: 'GitHub refused access', action: null, retryLabel: 'Try again' })
