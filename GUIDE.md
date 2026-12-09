@@ -186,6 +186,10 @@ Opening again returns the existing thread. `--message-file -` reads an opening m
 
 `koko_request_secret` shows a label, reason, and masked entry. Saving replaces only the requested variable in an ignored workspace file, normally `.env`. The agent receives whether you saved it and the transcript uses `[redacted]`. A tracked destination or a file Git would include must be corrected before the tool writes. Declining leaves it unwritten.
 
+You can also add a secret yourself: **Add a secret to this workspace** in the command palette opens the same masked entry, where you name the variable and the env file. The same checks apply, and the confirmation names only the variable and file.
+
+When an MCP server's form asks for a password, token, or API key, that field is masked with a Show/Hide toggle on desktop and mobile, and the stored copy of your answer shows `[redacted]` for it. The server still receives the real value; ordinary form fields stay plain.
+
 ## Choose an account and understand what keeps running
 
 Named provider accounts keep native session and sign-in directories. Set a harness default, then override it per project or conversation when needed. Existing turns, admitted queued work, and background services retain their original account. Following defaults chooses the account on the next message, while favorites and recent choices stay with each account.

@@ -33,6 +33,7 @@ import { openSpaceEditor } from '../spaces/ui.ts'
 import { useSpaces } from '../spaces/store.ts'
 import { SpaceLogo } from '../spaces/SpaceLogo.tsx'
 import { Label, ProviderMark, useTheme } from '../ui.tsx'
+import { G } from '../composer/glyphs.ts'
 import { N } from './glyphs.ts'
 import { canMoveNavHistory, goBack, goForward, goPage, isNavEntryValid, newThread, openThread } from './history.ts'
 import { Dialog, muted } from './overlay.tsx'
@@ -81,6 +82,8 @@ function PaletteDialog() {
     return id && !isFreeChatProject(id) ? (s.projects.find((p) => p.id === id) ?? null) : null
   })
   const selectedId = useApp((s) => s.selectedId)
+  // Where "Add a secret" writes: the open thread's workspace, or the draft project's folder.
+  const secretProjectId = useApp((s) => (!s.selectedId && s.draft.projectId && !isFreeChatProject(s.draft.projectId) ? s.draft.projectId : null))
   const inSplit = useSplitRoot().kind === 'split'
   const groupsOn = useGroupsSupported()
   const [query, setQuery] = useState('')
@@ -164,6 +167,9 @@ function PaletteDialog() {
       ...(spacesOn ? spaceCommands() : []),
       ...(renamable
         ? [{ id: 'project-rename', label: PROJECT_RENAME_COPY.palette, keywords: `rename project name ${renamable.name}`, group: 'Suggested' as const, icon: <Icon source={N.pencil} size={15} color={muted(t, 1)} />, run: () => renameProjectInline(renamable.id) }]
+        : []),
+      ...(selectedId || secretProjectId
+        ? [{ id: 'secret-add', label: 'Add a secret to this workspace', keywords: 'add secret api key token password credential env store private', group: 'Suggested' as const, icon: <Icon source={G.key} size={15} color={muted(t, 1)} />, run: () => showDialog(selectedId ? { kind: 'secret', threadId: selectedId } : { kind: 'secret', projectId: secretProjectId! }) }]
         : []),
       // Sheet 1: the keyboard path to both kinds of project is one step.
       { id: 'project-add', label: GROUP_COPY.paletteAddProject, keywords: 'add project folder repository open', group: 'Suggested', icon: <Icon source={N.folder} size={15} color={muted(t, 1)} />, run: () => void addRepository(renderer) },
@@ -290,7 +296,7 @@ function PaletteDialog() {
     const matched = q ? [...all.filter((item) => `${item.label} ${item.keywords}`.toLowerCase().includes(q)), ...archivedItems] : all
     const order: Item['group'][] = ['Suggested', 'Threads', 'Notes', 'Tasks', 'Projects', 'Themes']
     return order.map((group) => ({ group, items: matched.filter((item) => item.group === group) })).filter((g) => g.items.length > 0)
-  }, [archived, notes, threads, projects, taskMap, spaceId, spaces, spacesOn, selectedId, inSplit, history, settingsOpen, page, query, t, renamable, groupsOn, renderer])
+  }, [archived, notes, threads, projects, taskMap, spaceId, spaces, spacesOn, selectedId, secretProjectId, inSplit, history, settingsOpen, page, query, t, renamable, groupsOn, renderer])
 
   const flat = groups.flatMap((g) => g.items)
   const active = Math.min(highlight, Math.max(0, flat.length - 1))
