@@ -47,6 +47,7 @@ import { IconButton } from '../kit/IconButton.tsx'
 import { Kbd } from '../kit/Kbd.tsx'
 import { PickerChip } from '../kit/PickerChip.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
+import { Switch } from '../kit/Switch.tsx'
 import { useFooterFit } from './footerWidth.tsx'
 import { ModelRail, RAIL_WIDTH } from './ModelRail.tsx'
 import { observeElementBounds } from '../native/layout.ts'
@@ -933,26 +934,28 @@ function ModelFooter({
     traitsChanged || effortChanged ? (
       <IconButton testId="effort-reset" size="sm" label="Reset to defaults" icon={G.reset} disabled={busy} onClick={() => void reset()} style={{ marginLeft: -2, marginRight: -2 }} />
     ) : null
-  const fastButton =
+  // The model's fast mode, offered only when it declares a fast parameter: a labelled switch above the effort slider.
+  const fastRow =
     fast && fastToggle ? (
-      <IconButton testId="fast-toggle" size="sm" label={fastOn ? 'Turn off fast mode' : 'Turn on fast mode'} icon={fastOn ? G.bolt : G.boltOutline} glyph={16} color={fastOn ? effortAccent(dark) : undefined} disabled={busy || !!fastReason} onClick={() => void change(fast.id, fastOn ? fastToggle.off : fastToggle.on)} style={{ marginLeft: -2, marginRight: -2 }} />
+      <Dim dimmed={busy} style={{ paddingLeft: 12, paddingRight: 12, paddingTop: 10, paddingBottom: hasEffort ? 0 : 6 }}>
+        <div testId="fast-row" style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 28 }}>
+          <Icon source={fastOn ? G.bolt : G.boltOutline} size={16} color={fastOn ? effortAccent(dark) : t.textSecondary} />
+          <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0 }}>
+            <Label color={t.text} weight={500}>Fast mode</Label>
+            {fastReason && <Label color={t.textTertiary} size={11} lineHeight={14} truncate>{fastReason}</Label>}
+          </div>
+          {!hasEffort && resetButton}
+          <Switch testId="fast-toggle" aria-label={fastOn ? 'Turn off fast mode' : 'Turn on fast mode'} checked={fastOn} disabled={busy || !!fastReason} onCheckedChange={(next) => void change(fast.id, next ? fastToggle.on : fastToggle.off)} />
+        </div>
+      </Dim>
     ) : null
 
   if (!rows.length && !hasEffort && !fast) return null
   return (
     <>
       {divider}
-      {hasEffort ? (
-        <EffortSlider onEscape={onClose} efforts={efforts} value={effortValue} disabled={busy} leading={fastButton} trailing={resetButton} onChange={onEffortChange} />
-      ) : fast ? (
-        <Dim dimmed={busy} style={{ paddingLeft: 12, paddingRight: 12, paddingTop: 10, paddingBottom: 4 }}>
-          <CardHeader leading={fastButton} trailing={resetButton}>
-            <Label color={fastOn ? effortAccent(dark) : muted(t, 0.6)} weight={500}>
-              {fastOn ? 'Fast' : 'Standard'}
-            </Label>
-          </CardHeader>
-        </Dim>
-      ) : null}
+      {fastRow}
+      {hasEffort ? <EffortSlider onEscape={onClose} efforts={efforts} value={effortValue} disabled={busy} trailing={resetButton} onChange={onEffortChange} /> : null}
       {rows.length > 0 && (
         <Dim dimmed={busy} style={{ paddingLeft: 4, paddingRight: 4, paddingBottom: 4, paddingTop: hasEffort || fast ? 2 : 4 }}>
           {rows.map((parameter) => (
@@ -1249,7 +1252,8 @@ export function ModelTriggerLabel({
   model: string
   qualifier: string | null
   fast: boolean
-  effort: string | null
+  /** Omitted where the thinking level is not shown on the trigger (the chat composer). */
+  effort?: string | null
   traits: string[]
 }) {
   const t = useTheme()

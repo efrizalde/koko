@@ -30,9 +30,9 @@ import { load as loadEnvironmentPreference, save as saveEnvironmentPreference } 
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { keepsAccount } from '@/lib/accountUi'
-import { formatEffort, PROVIDER_LABEL } from '@/lib/format'
+import { PROVIDER_LABEL } from '@/lib/format'
 import { createComposerMentionReference, nextAttachmentLabel, type AttachmentReference } from '../../../packages/koko-client/src/composerTokens.ts'
-import { findModel, modelQualifier, selectedVariant, selectorEffort, triggerTraits, variantSelector } from '../../../packages/koko-client/src/models.ts'
+import { findModel, modelQualifier, triggerTraits, variantSelector } from '../../../packages/koko-client/src/models.ts'
 import { promptText } from '../../../packages/koko-client/src/prompts.ts'
 import {
   FREE_CHAT_PROJECT_ID,
@@ -114,7 +114,6 @@ import { PanelEnter, PanelPresence } from './requests/Panel.tsx'
 import { useThreadCommands } from './composer/commands.ts'
 import { tokenIcon } from './composer/token-icons.ts'
 import { accountLead, ModelPicker, ModelTriggerLabel } from './composer/ModelPicker.tsx'
-import { EffortBars } from './composer/EffortBars.tsx'
 import { PermissionPicker } from './composer/PermissionPicker.tsx'
 import { onlyFullAccess } from '../../../packages/koko-client/src/permissionModes.ts'
 import { MachinePicker } from './composer/MachinePicker.tsx'
@@ -732,13 +731,8 @@ export function ComposerView(input: ComposerViewProps) {
   const editingQueuedRef = useRef(editingQueued)
   editingQueuedRef.current = editingQueued
   const stashEntries = useStashes()
-  const pickerOpen = useRef<(() => void) | null>(null)
   const registerModelPicker = useCallback(
-    (open: () => void) => {
-      pickerOpen.current = open
-      const unregister = props.currentThreadId ? registerThreadModelPicker(props.currentThreadId, open) : undefined
-      return () => { if (pickerOpen.current === open) pickerOpen.current = null; unregister?.() }
-    },
+    (open: () => void) => (props.currentThreadId ? registerThreadModelPicker(props.currentThreadId, open) : undefined),
     [props.currentThreadId],
   )
   const editor = useRef<PublicInstance | null>(null)
@@ -1342,12 +1336,7 @@ export function ComposerView(input: ComposerViewProps) {
   const current = model ? findModel(models, model) : models.find((m) => m.is_default)
   const traits = triggerTraits(current, model)
   const qualifier = modelQualifier(models, current)
-  const effortLabel = effort ?? selectorEffort(current, model) ?? selectedVariant(current, model)?.default_effort ?? current?.default_effort ?? null
-  // The bar indicator's levels: exactly the active model's, as the picker's effort card computes them.
-  const effortVariant = selectedVariant(current, model)
-  const effortLevels = current ? (effortVariant?.efforts?.length ? effortVariant.efforts : current.efforts ?? []) : status?.supported_efforts ?? []
   const canPickModel = !!props.onModelChange
-  const showEffortBars = canPickModel && effortLevels.length > 1
   const canReload = canPickModel && !!status?.available && status.supports_model_switch
   const canPickProvider = !!props.onProviderChange
   const busyRun = async (work: () => Promise<void>) => {
@@ -1659,15 +1648,6 @@ export function ComposerView(input: ComposerViewProps) {
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 4, flexGrow: 1, minWidth: 0 }}>
             {props.machinePicker}
             {provider && props.currentThreadId && <StatusGlyph provider={provider} running={running} />}
-            {provider && showEffortBars && (
-              <EffortBars
-                efforts={effortLevels}
-                value={effortLabel}
-                disabled={changingModel}
-                onChange={(next) => busyRun(() => props.onModelChange!(variantSelector(current, model) ?? model ?? undefined, next))}
-                onOpenPicker={() => pickerOpen.current?.()}
-              />
-            )}
             {provider && (
               <ModelPicker
                 provider={provider}
@@ -1714,7 +1694,6 @@ export function ComposerView(input: ComposerViewProps) {
                     model={modelName}
                     qualifier={qualifier}
                     fast={traits.fast}
-                    effort={!showEffortBars && (current?.display_name ?? model) && effortLabel ? formatEffort(effortLabel) : null}
                     traits={traits.labels}
                   />
                 )}
