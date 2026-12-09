@@ -80,7 +80,7 @@ export default function Activity() {
           {running.map((t, index) => {
             const a = app.activity.find((x) => x.thread_id === t.id);
             const detail = [
-              lists.projectOf(t)?.name,
+              lists.projectLabelOf(t),
               a?.active_agents ? count(a.active_agents, "agent") : "",
               a?.active_processes ? count(a.active_processes, "process", "processes") : "",
               a?.active_monitors ? count(a.active_monitors, "monitor") : "",

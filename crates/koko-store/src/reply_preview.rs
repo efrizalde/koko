@@ -232,15 +232,15 @@ fn matching(chars: &[char], open: usize, left: char, right: char) -> Option<usiz
     None
 }
 
-/// `text` cut to at most `limit` characters plus "…", on the last space when one falls in the second half.
+/// `text` cut to at most `limit` grapheme clusters plus "…", on the last space when one falls in the second half.
 fn cut(text: &str, limit: usize) -> String {
-    if text.chars().count() <= limit {
+    if !crate::text::exceeds_graphemes(text, limit) {
         return text.to_string();
     }
-    let head: String = text.chars().take(limit).collect();
+    let head = crate::text::grapheme_prefix(text, limit);
     let head = match head.rfind(' ') {
-        Some(space) if head[..space].chars().count() >= limit / 2 => &head[..space],
-        _ => head.as_str(),
+        Some(space) if crate::text::grapheme_count_up_to(&head[..space], limit) >= limit / 2 => &head[..space],
+        _ => head,
     };
     format!("{}…", head.trim_end_matches(|ch: char| ch.is_whitespace() || matches!(ch, ',' | ';' | ':' | '-' | '—')))
 }
@@ -276,5 +276,16 @@ mod tests {
         let unbroken = "x".repeat(500);
         assert_eq!(reply_preview(&unbroken).unwrap().chars().count(), REPLY_PREVIEW_CHARS + 1);
         assert_eq!(reply_preview("Short  and\n\nsweet.").unwrap(), "Short and sweet.");
+    }
+
+    #[test]
+    fn cuts_never_split_a_grapheme_cluster() {
+        // A flag straddling the limit stays whole instead of leaving half of it.
+        let reply = format!("{}tail", "\u{1F1EF}\u{1F1F5}".repeat(REPLY_PREVIEW_CHARS));
+        let preview = reply_preview(&reply).unwrap();
+        assert_eq!(preview, format!("{}…", "\u{1F1EF}\u{1F1F5}".repeat(REPLY_PREVIEW_CHARS)));
+        // A decomposed accent at the boundary keeps its combining mark.
+        let reply = format!("{}e\u{301}tail", "x".repeat(REPLY_PREVIEW_CHARS - 1));
+        assert!(reply_preview(&reply).unwrap().ends_with("e\u{301}…"));
     }
 }

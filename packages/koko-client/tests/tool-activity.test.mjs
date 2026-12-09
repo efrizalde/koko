@@ -4,6 +4,73 @@ import test from "node:test"
 import { isImageGenerationTool, humanizeToolName, isAgentLaunchTool, runtimeActivityPrompt, runtimeActivityResult, summarizeToolCalls, toolLine, toolLineCounts, toolSummaryPhrases, toolTarget, toolVisualKind } from "../src/toolActivity.ts"
 
 const call = (name, input) => ({ id: "tool-1", name, input })
+
+test("a heredoc body never splits or relabels its command", () => {
+  const heredoc = call("shell", {
+    command: "cat <<$'EOF'\nit's fine && ok\nEOF",
+  })
+  assert.deepEqual(toolLine(heredoc, true), {
+    verb: "Read",
+    detail: "a file",
+    mono: true,
+    kind: "read",
+  })
+
+  const written = call("shell", {
+    command: "cat > notes.txt <<'EOF'\nfirst && second\nEOF\ngrep -n second notes.txt",
+  })
+  assert.deepEqual(toolLine(written, true), {
+    verb: "Edited",
+    detail: "notes.txt",
+    mono: true,
+    kind: "edit",
+  })
+})
+
+test("a PowerShell call operator labels the executable it runs", () => {
+  const invoked = call("shell", { command: `&"C:\\tools\\app.exe" run` })
+  const shown = toolLine(invoked, true)
+  assert.equal(shown.kind, "command")
+  assert.equal(shown.detail, "C:\\tools\\app.exe run")
+})
+
+test("a lookup guard labels the command it guards", () => {
+  const guarded = call("shell", {
+    command: "command -v git >/dev/null 2>&1 && git status",
+  })
+  assert.deepEqual(toolLine(guarded, true), {
+    verb: "Checked",
+    detail: "repository status",
+    mono: true,
+    kind: "read",
+  })
+
+  const afterCd = call("shell", {
+    command: "cd /repo && command -v cat && cat notes.txt",
+  })
+  assert.deepEqual(toolLine(afterCd, true), {
+    verb: "Read",
+    detail: "notes.txt",
+    mono: true,
+    kind: "read",
+  })
+
+  const standalone = call("shell", { command: "command -v git" })
+  assert.equal(toolLine(standalone, true).detail, "command -v git")
+})
+
+test("abbreviated PowerShell flags label the script they run", () => {
+  const abbreviated = call("shell", { command: "pwsh -nopro -comm 'git status'" })
+  assert.deepEqual(toolLine(abbreviated, true), {
+    verb: "Checked",
+    detail: "repository status",
+    mono: true,
+    kind: "read",
+  })
+
+  const ambiguous = call("shell", { command: "pwsh -co 'git status'" })
+  assert.equal(toolLine(ambiguous, true).detail, "pwsh -co 'git status'")
+})
 const cua = (code, title) => call("mcp:cua_repl/js", { code, title })
 
 test("Claude read calls use live and settled tense", () => {

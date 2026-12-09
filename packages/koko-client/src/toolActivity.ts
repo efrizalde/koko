@@ -5,6 +5,7 @@ import type { JsonValue, ToolCall } from "./types.ts"
 import { isPreviewOpenTool, previewToolLabel } from "./previewTool.ts"
 import { orchestrationLabel, orchestrationTool } from "./orchestrationTools.ts"
 import { agentItemLabel, agentItemTool } from "./agentItemTools.ts"
+import { clipGraphemesWithin } from "./text.ts"
 import { toolSurface } from "./toolSurface.ts"
 
 type JsonRecord = Record<string, unknown>
@@ -246,9 +247,7 @@ function normalized(value: string): string {
 
 function compactText(value: string, max = 120): string {
   const oneLine = value.replace(/\s+/g, " ").trim()
-  return oneLine.length > max
-    ? `${oneLine.slice(0, max - 1).trimEnd()}…`
-    : oneLine
+  return clipGraphemesWithin(oneLine, max)
 }
 
 function titleCaseWords(value: string): string {
@@ -417,26 +416,269 @@ function commandActionLine(
   return null
 }
 
-function stripOuterQuotes(value: string): string {
-  const trimmed = value.trim()
-  const first = trimmed[0]
-  if ((first === '"' || first === "'") && trimmed.at(-1) === first)
-    return trimmed.slice(1, -1)
-  return trimmed
+type SpanPartKind = "bare" | "single" | "double" | "ansi"
+
+interface SpanPart {
+  kind: SpanPartKind
+  /** Inner text for quoted parts; raw text for bare parts. */
+  raw: string
+}
+
+interface ShellSpan {
+  start: number
+  end: number
+  parts: SpanPart[]
+  /** The token with POSIX quoting removed. */
+  value: string
+}
+
+/** Index of the closing quote, or -1 when it never closes. */
+function scanQuoted(
+  value: string,
+  from: number,
+  quote: string,
+  escapes: boolean
+): number {
+  for (let i = from; i < value.length; i += 1) {
+    if (escapes && value[i] === "\\") {
+      i += 1
+      continue
+    }
+    if (value[i] === quote) return i
+  }
+  return -1
+}
+
+function unquoteAnsi(raw: string): string {
+  return raw.replace(
+    /\\(x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|.)/g,
+    (whole, esc: string) => {
+      switch (esc) {
+        case "n":
+          return "\n"
+        case "t":
+          return "\t"
+        case "r":
+          return "\r"
+        case "a":
+          return "\x07"
+        case "b":
+          return "\b"
+        case "e":
+          return "\x1b"
+        case "f":
+          return "\f"
+        case "v":
+          return "\v"
+        case "\\":
+          return "\\"
+        case "'":
+          return "'"
+        case '"':
+          return '"'
+        default:
+          if (esc.startsWith("x") || esc.startsWith("u"))
+            return String.fromCodePoint(parseInt(esc.slice(1), 16))
+          return whole
+      }
+    }
+  )
+}
+
+function unquotePart(part: SpanPart): string {
+  switch (part.kind) {
+    case "single":
+      return part.raw
+    case "double":
+      return part.raw.replace(/\\\n/g, "").replace(/\\([$"\\`])/g, "$1")
+    case "ansi":
+      return unquoteAnsi(part.raw)
+    case "bare":
+      return part.raw.replace(/\\(.)/g, "$1")
+  }
+}
+
+/** Quote-aware tokens with offsets; null when a quote never closes. */
+function shellSpans(value: string): ShellSpan[] | null {
+  const spans: ShellSpan[] = []
+  let i = 0
+  while (i < value.length) {
+    while (i < value.length && /\s/.test(value[i]!)) i += 1
+    if (i >= value.length) break
+    const start = i
+    const parts: SpanPart[] = []
+    while (i < value.length && !/\s/.test(value[i]!)) {
+      const char = value[i]!
+      if (char === "$" && value[i + 1] === "'") {
+        const close = scanQuoted(value, i + 2, "'", true)
+        if (close < 0) return null
+        parts.push({ kind: "ansi", raw: value.slice(i + 2, close) })
+        i = close + 1
+      } else if (char === "'") {
+        const close = value.indexOf("'", i + 1)
+        if (close < 0) return null
+        parts.push({ kind: "single", raw: value.slice(i + 1, close) })
+        i = close + 1
+      } else if (char === '"') {
+        const close = scanQuoted(value, i + 1, '"', true)
+        if (close < 0) return null
+        parts.push({ kind: "double", raw: value.slice(i + 1, close) })
+        i = close + 1
+      } else {
+        const bareStart = i
+        while (i < value.length && !/\s/.test(value[i]!)) {
+          const c = value[i]!
+          if (c === "\\") {
+            i += 2
+            continue
+          }
+          if (c === "'" || c === '"' || (c === "$" && value[i + 1] === "'"))
+            break
+          i += 1
+        }
+        parts.push({ kind: "bare", raw: value.slice(bareStart, i) })
+      }
+    }
+    spans.push({
+      start,
+      end: Math.min(i, value.length),
+      parts,
+      value: parts.map(unquotePart).join(""),
+    })
+  }
+  return spans
+}
+
+interface Heredoc {
+  delimiter: string
+  stripTabs: boolean
+}
+
+/** The delimiter after `<<`/`<<-`, in any of its quoting forms. */
+function heredocDelimiter(
+  value: string,
+  from: number
+): { delimiter: string; end: number } | null {
+  let i = from
+  while (value[i] === " " || value[i] === "\t") i += 1
+  if (i >= value.length) return null
+  const char = value[i]!
+  if (char === "$" && value[i + 1] === "'") {
+    const close = scanQuoted(value, i + 2, "'", true)
+    if (close < 0) return null
+    return { delimiter: unquoteAnsi(value.slice(i + 2, close)), end: close + 1 }
+  }
+  if (char === "'") {
+    const close = value.indexOf("'", i + 1)
+    if (close < 0) return null
+    return { delimiter: value.slice(i + 1, close), end: close + 1 }
+  }
+  if (char === '"') {
+    const close = scanQuoted(value, i + 1, '"', true)
+    if (close < 0) return null
+    return {
+      delimiter: value.slice(i + 1, close).replace(/\\([$"\\`])/g, "$1"),
+      end: close + 1,
+    }
+  }
+  let delimiter = ""
+  while (i < value.length) {
+    const c = value[i]!
+    if (c === "\\" && i + 1 < value.length) {
+      delimiter += value[i + 1]
+      i += 2
+      continue
+    }
+    if (/[\s;|&<>()]/.test(c)) break
+    delimiter += c
+    i += 1
+  }
+  return delimiter ? { delimiter, end: i } : null
 }
 
 function shellSegments(value: string): string[] {
   const segments: string[] = []
   let start = 0
-  let quote = ""
+  let quote: "" | "single" | "double" | "ansi" = ""
+  let arithmetic = 0
+  const heredocs: Heredoc[] = []
+  const push = (end: number) => {
+    const segment = value.slice(start, end).trim()
+    if (segment) segments.push(segment)
+  }
   for (let i = 0; i < value.length; i += 1) {
     const char = value[i]!
-    if (quote) {
-      if (char === quote && value[i - 1] !== "\\") quote = ""
+    if (quote === "single") {
+      if (char === "'") quote = ""
       continue
     }
-    if (char === '"' || char === "'") {
-      quote = char
+    if (quote === "double" || quote === "ansi") {
+      if (char === "\\") {
+        i += 1
+        continue
+      }
+      if (char === (quote === "double" ? '"' : "'")) quote = ""
+      continue
+    }
+    if (char === "\\") {
+      i += 1
+      continue
+    }
+    if (char === "$" && value[i + 1] === "'") {
+      quote = "ansi"
+      i += 1
+      continue
+    }
+    if (char === "(" && value[i + 1] === "(") {
+      arithmetic += 1
+      i += 1
+      continue
+    }
+    if (char === ")" && value[i + 1] === ")" && arithmetic > 0) {
+      arithmetic -= 1
+      i += 1
+      continue
+    }
+    if (char === "'") {
+      quote = "single"
+      continue
+    }
+    if (char === '"') {
+      quote = "double"
+      continue
+    }
+    if (char === "<" && value[i + 1] === "<" && arithmetic === 0) {
+      // A herestring feeds one word, not a body.
+      if (value[i + 2] === "<") {
+        i += 2
+        continue
+      }
+      const stripTabs = value[i + 2] === "-"
+      const parsed = heredocDelimiter(value, i + (stripTabs ? 3 : 2))
+      if (parsed) {
+        heredocs.push({ delimiter: parsed.delimiter, stripTabs })
+        i = parsed.end - 1
+        continue
+      }
+    }
+    if (char === "\n" && heredocs.length > 0) {
+      // The segment is the command line; the bodies that follow are input,
+      // so separators and quotes inside them never split or mislabel it.
+      push(i)
+      i += 1
+      for (const heredoc of heredocs) {
+        while (i < value.length) {
+          let lineEnd = value.indexOf("\n", i)
+          if (lineEnd < 0) lineEnd = value.length
+          const line = value.slice(i, lineEnd).replace(/\r$/, "")
+          const candidate = heredoc.stripTabs ? line.replace(/^\t+/, "") : line
+          i = lineEnd + 1
+          if (candidate === heredoc.delimiter) break
+        }
+      }
+      heredocs.length = 0
+      start = i
+      i -= 1
       continue
     }
     const pair = value.slice(i, i + 2)
@@ -447,14 +689,12 @@ function shellSegments(value: string): string[] {
       pair === "&&" ||
       pair === "||"
     ) {
-      const segment = value.slice(start, i).trim()
-      if (segment) segments.push(segment)
+      push(i)
       i += pair === "&&" || pair === "||" ? 1 : 0
       start = i + 1
     }
   }
-  const tail = value.slice(start).trim()
-  if (tail) segments.push(tail)
+  push(value.length)
   return segments
 }
 
@@ -472,27 +712,596 @@ function executable(value: string): string {
   return value.split(/[\\/]/).at(-1)?.toLowerCase() ?? ""
 }
 
+/** The `-c` payload: a quoted token unquotes; anything else is the raw rest of the line. */
+function payloadFromSpan(
+  command: string,
+  span: ShellSpan | undefined
+): string | null {
+  if (!span) return null
+  // A bare `-` reads the script from stdin; there is no command to name.
+  if (
+    span.parts.length === 1 &&
+    span.parts[0]!.kind === "bare" &&
+    span.parts[0]!.raw === "-"
+  )
+    return null
+  if (span.parts.length === 1 && span.parts[0]!.kind !== "bare")
+    return unquotePart(span.parts[0]!)
+  return command.slice(span.start).trim()
+}
+
+/** The short-option cluster of a `-abc` token (or `+abc` where allowed), or null for any other token shape. */
+function spanCluster(span: ShellSpan, allowPlus = false): string | null {
+  const first = span.parts[0]
+  if (!first || first.kind !== "bare" || first.raw.startsWith("--"))
+    return null
+  if (!first.raw.startsWith("-") && !(allowPlus && first.raw.startsWith("+")))
+    return null
+  return first.raw.slice(1)
+}
+
+/** What follows `bareCharsUsed` characters of a token's bare head, unquoted. */
+function attachedAfter(span: ShellSpan, bareCharsUsed: number): string {
+  const first = span.parts[0]!
+  const rest = first.raw.slice(bareCharsUsed).replace(/\\(.)/g, "$1")
+  return rest + span.parts.slice(1).map(unquotePart).join("")
+}
+
+const POSIX_VALUE_SHORTS: Record<string, ReadonlySet<string>> = {
+  // zsh `-O` takes no value; the letters after it are read one by one.
+  zsh: new Set(["o"]),
+  bash: new Set(["o", "O"]),
+  sh: new Set(["o"]),
+}
+
+const POSIX_VALUE_LONGS: Record<string, ReadonlySet<string>> = {
+  zsh: new Set(["--emulate"]),
+  bash: new Set(["--rcfile", "--init-file"]),
+  sh: new Set(),
+}
+
+/**
+ * Walk a POSIX shell's options to its `-c` payload. These shells keep
+ * reading options after `-c` until the first non-option argument, which
+ * is the payload; value-taking options consume their values (so a value
+ * that looks like `-c` is never mistaken for the payload flag). zsh also
+ * reads `+` clusters, and its `b` letter ends option processing after
+ * the cluster that carries it. Any shape we do not recognize bails to
+ * null and the original command stands.
+ */
+function unwrapPosixShell(
+  command: string,
+  spans: ShellSpan[],
+  shell: string
+): string | null {
+  const valueShorts = POSIX_VALUE_SHORTS[shell]!
+  const valueLongs = POSIX_VALUE_LONGS[shell]!
+  const zsh = shell === "zsh"
+  let sawC = false
+  let optionsEnded = false
+  for (let idx = 1; idx < spans.length; idx += 1) {
+    const span = spans[idx]!
+    const raw = command.slice(span.start, span.end)
+    if (optionsEnded) return sawC ? payloadFromSpan(command, span) : null
+    if (raw === "--") {
+      optionsEnded = true
+      continue
+    }
+    if (raw.toLowerCase() === "/c" && !sawC)
+      return payloadFromSpan(command, spans[idx + 1])
+    if (raw.startsWith("--")) {
+      const eq = raw.indexOf("=")
+      const name = eq >= 0 ? raw.slice(0, eq) : raw
+      if (!valueLongs.has(name)) return null
+      if (eq < 0) {
+        idx += 1
+        if (idx >= spans.length) return null
+      }
+      continue
+    }
+    const cluster = spanCluster(span, zsh)
+    if (cluster === null)
+      // First non-option argument: the payload when `-c` was seen, else a script file.
+      return sawC ? payloadFromSpan(command, span) : null
+    if (cluster === "") return null
+    let endAfterCluster = false
+    let consumedNext = false
+    let bail = false
+    for (let j = 0; j < cluster.length; j += 1) {
+      const ch = cluster[j]!
+      if (ch === "c") {
+        sawC = true
+        if (span.parts.length > 1) {
+          // A quoted payload glued to the cluster: only readable when `c` ends the bare head.
+          if (j === cluster.length - 1) return attachedAfter(span, j + 2)
+          bail = true
+          break
+        }
+        continue
+      }
+      if (zsh && ch === "b") {
+        endAfterCluster = true
+        continue
+      }
+      if (valueShorts.has(ch)) {
+        // An attached value stays in this token; a trailing one takes the next.
+        if (j === cluster.length - 1 && span.parts.length === 1)
+          consumedNext = true
+        break
+      }
+      if (!/[a-zA-Z]/.test(ch)) {
+        bail = true
+        break
+      }
+    }
+    if (bail) return null
+    if (consumedNext) {
+      idx += 1
+      if (idx >= spans.length) return null
+    }
+    if (endAfterCluster) optionsEnded = true
+  }
+  return null
+}
+
+const FISH_VALUE_SHORTS = new Set(["C", "d"])
+const FISH_VALUE_LONGS = new Set(["--init-command", "--debug-level"])
+
+/** Walk fish's options to its `-c` payload; fish takes the payload with the flag. */
+function unwrapFishShell(command: string, spans: ShellSpan[]): string | null {
+  for (let idx = 1; idx < spans.length; idx += 1) {
+    const span = spans[idx]!
+    const raw = command.slice(span.start, span.end)
+    if (raw === "--") return null
+    if (raw.toLowerCase() === "/c") return payloadFromSpan(command, spans[idx + 1])
+    if (raw.startsWith("--")) {
+      const eq = raw.indexOf("=")
+      const name = eq >= 0 ? raw.slice(0, eq) : raw
+      if (name === "--command") {
+        if (eq >= 0) return span.value.slice(name.length + 1)
+        return payloadFromSpan(command, spans[idx + 1])
+      }
+      if (!FISH_VALUE_LONGS.has(name)) return null
+      if (eq < 0) {
+        idx += 1
+        if (idx >= spans.length) return null
+      }
+      continue
+    }
+    const cluster = spanCluster(span)
+    if (cluster === null || cluster === "") return null
+    let consumedNext = false
+    let payload: string | null = null
+    let bail = false
+    for (let j = 0; j < cluster.length; j += 1) {
+      const ch = cluster[j]!
+      if (ch === "c") {
+        payload =
+          j === cluster.length - 1 && span.parts.length === 1
+            ? payloadFromSpan(command, spans[idx + 1])
+            : attachedAfter(span, j + 2)
+        break
+      }
+      if (FISH_VALUE_SHORTS.has(ch)) {
+        if (j === cluster.length - 1 && span.parts.length === 1)
+          consumedNext = true
+        break
+      }
+      if (!/[a-zA-Z]/.test(ch)) {
+        bail = true
+        break
+      }
+    }
+    if (bail) return null
+    if (payload !== null) return payload
+    if (consumedNext) {
+      idx += 1
+      if (idx >= spans.length) return null
+    }
+  }
+  return null
+}
+
+function psEscape(char: string): string {
+  switch (char) {
+    case "n":
+      return "\n"
+    case "t":
+      return "\t"
+    case "r":
+      return "\r"
+    case "a":
+      return "\x07"
+    case "b":
+      return "\b"
+    case "e":
+      return "\x1b"
+    case "f":
+      return "\f"
+    case "v":
+      return "\v"
+    case "0":
+      return "\0"
+    default:
+      return char
+  }
+}
+
+/**
+ * A leading PowerShell quoted string: single quotes escape by doubling and
+ * keep backticks literal; double quotes escape with backticks (or doubled
+ * quotes). Backslashes are never escapes.
+ */
+function psFirstToken(text: string): { value: string; rest: string } | null {
+  const quote = text[0]
+  if (quote === "'") {
+    let value = ""
+    for (let i = 1; i < text.length; i += 1) {
+      if (text[i] === "'") {
+        if (text[i + 1] === "'") {
+          value += "'"
+          i += 1
+          continue
+        }
+        return { value, rest: text.slice(i + 1) }
+      }
+      value += text[i]
+    }
+    return null
+  }
+  if (quote === '"') {
+    let value = ""
+    for (let i = 1; i < text.length; i += 1) {
+      const char = text[i]!
+      if (char === "`" && i + 1 < text.length) {
+        value += psEscape(text[i + 1]!)
+        i += 1
+        continue
+      }
+      if (char === '"') {
+        if (text[i + 1] === '"') {
+          value += '"'
+          i += 1
+          continue
+        }
+        return { value, rest: text.slice(i + 1) }
+      }
+      value += char
+    }
+    return null
+  }
+  return null
+}
+
+/** Unquote when the whole text is one PowerShell quoted string; otherwise keep it as written. */
+function psUnquoteQuoted(text: string): string {
+  const trimmed = text.trim()
+  const first = psFirstToken(trimmed)
+  if (first && first.rest.trim() === "") return first.value
+  return trimmed
+}
+
+type PsParamKind = "command" | "switch" | "value" | "bail"
+
+/** PowerShell host parameters (pwsh and Windows PowerShell) and how the walk treats each. */
+const PS_PARAMS: Record<string, PsParamKind> = {
+  command: "command",
+  encodedcommand: "bail",
+  encodedarguments: "bail",
+  file: "bail",
+  version: "bail",
+  help: "bail",
+  nologo: "switch",
+  noexit: "switch",
+  noprofile: "switch",
+  noninteractive: "switch",
+  sta: "switch",
+  mta: "switch",
+  interactive: "switch",
+  login: "switch",
+  sshservermode: "switch",
+  executionpolicy: "value",
+  windowstyle: "value",
+  workingdirectory: "value",
+  configurationname: "value",
+  inputformat: "value",
+  outputformat: "value",
+  settingsfile: "value",
+  custompipename: "value",
+}
+
+/** Documented shorthands PowerShell accepts alongside prefix matching. */
+const PS_SHORTHANDS: Record<string, string> = {
+  c: "command",
+  e: "encodedcommand",
+  ec: "encodedcommand",
+  enc: "encodedcommand",
+  f: "file",
+  ep: "executionpolicy",
+  ex: "executionpolicy",
+  i: "inputformat",
+  o: "outputformat",
+  s: "settingsfile",
+  w: "windowstyle",
+  wo: "workingdirectory",
+}
+
+/**
+ * Resolve a PowerShell host parameter the way PowerShell does: exact
+ * name, documented shorthand, or an unambiguous prefix. Ambiguous and
+ * unknown names resolve to null and the caller bails, so a flag
+ * PowerShell would reject is never read as `-Command`.
+ */
+function resolvePsParam(name: string): PsParamKind | null {
+  const exact = PS_PARAMS[name]
+  if (exact) return exact
+  const shorthand = PS_SHORTHANDS[name]
+  if (shorthand) return PS_PARAMS[shorthand]!
+  let found: PsParamKind | null = null
+  for (const [param, kind] of Object.entries(PS_PARAMS)) {
+    if (!param.startsWith(name)) continue
+    if (found !== null) return null
+    found = kind
+  }
+  return found
+}
+
+/** Walk PowerShell's options to `-Command`; script-source parameters and unknown options bail. */
+function unwrapPowerShell(command: string, spans: ShellSpan[]): string | null {
+  for (let idx = 1; idx < spans.length; idx += 1) {
+    const span = spans[idx]!
+    const raw = command.slice(span.start, span.end)
+    if (raw.toLowerCase() === "/c")
+      return psUnquoteQuoted(command.slice(span.end)) || null
+    const head = span.parts[0]
+    if (!head || head.kind !== "bare" || !head.raw.startsWith("-") || head.raw === "-")
+      return null
+    const headBody = head.raw.slice(1)
+    const colon = headBody.indexOf(":")
+    const name = (colon >= 0 ? headBody.slice(0, colon) : headBody).toLowerCase()
+    const kind = resolvePsParam(name)
+    if (kind === null || kind === "bail") return null
+    if (kind === "command") {
+      const rest =
+        colon >= 0
+          ? command.slice(span.start + 1 + colon + 1)
+          : span.parts.length > 1
+            ? command.slice(span.start + head.raw.length)
+            : command.slice(span.end)
+      const payload = psUnquoteQuoted(rest)
+      // An empty payload, or `-` reading the script from stdin, names no command.
+      return payload && payload !== "-" ? payload : null
+    }
+    if (kind === "switch") {
+      if (colon >= 0 || span.parts.length > 1) return null
+      continue
+    }
+    // A value option: colon and attached-quote forms carry the value; otherwise the next token does.
+    if (colon < 0 && span.parts.length === 1) {
+      idx += 1
+      if (idx >= spans.length) return null
+    }
+  }
+  return null
+}
+
+const SCRIPT_VALUE_SHORTS = new Set(["O", "I", "B", "T"])
+const SCRIPT_VALUE_LONGS = new Set([
+  "--log-out",
+  "--log-in",
+  "--log-io",
+  "--log-timing",
+])
+const SCRIPT_BOOL_LONGS = new Set([
+  "--quiet",
+  "--return",
+  "--echo",
+  "--flush",
+  "--append",
+  "--force",
+  "--interactive",
+])
+
+/** Walk `script`'s options to its `-c` payload; without one, the invocation is not a wrapper. */
+function unwrapScript(command: string, spans: ShellSpan[]): string | null {
+  for (let idx = 1; idx < spans.length; idx += 1) {
+    const span = spans[idx]!
+    const raw = command.slice(span.start, span.end)
+    if (raw === "--") return null
+    if (raw.startsWith("--")) {
+      const eq = raw.indexOf("=")
+      const name = eq >= 0 ? raw.slice(0, eq) : raw
+      if (name === "--command") {
+        if (eq >= 0) return span.value.slice(name.length + 1)
+        return spans[idx + 1]?.value ?? null
+      }
+      if (SCRIPT_VALUE_LONGS.has(name)) {
+        if (eq < 0) {
+          idx += 1
+          if (idx >= spans.length) return null
+        }
+        continue
+      }
+      if (SCRIPT_BOOL_LONGS.has(name) && eq < 0) continue
+      return null
+    }
+    const cluster = spanCluster(span)
+    if (cluster === null || cluster === "") return null
+    let consumedNext = false
+    let payload: string | null = null
+    let bail = false
+    for (let j = 0; j < cluster.length; j += 1) {
+      const ch = cluster[j]!
+      if (ch === "c") {
+        payload =
+          j === cluster.length - 1 && span.parts.length === 1
+            ? (spans[idx + 1]?.value ?? null)
+            : attachedAfter(span, j + 2)
+        break
+      }
+      if (SCRIPT_VALUE_SHORTS.has(ch)) {
+        if (j === cluster.length - 1 && span.parts.length === 1)
+          consumedNext = true
+        break
+      }
+      if (!/[a-zA-Z]/.test(ch)) {
+        bail = true
+        break
+      }
+    }
+    if (bail) return null
+    if (payload !== null) return payload
+    if (consumedNext) {
+      idx += 1
+      if (idx >= spans.length) return null
+    }
+  }
+  return null
+}
+
+function unwrapOnce(command: string): string | null {
+  // PowerShell call operator: `&"C:\tools\app.exe" run`, `& 'path' args`.
+  if (command.startsWith("&") && command[1] !== "&") {
+    const rest = command.slice(1).trimStart()
+    const first = psFirstToken(rest)
+    if (first) {
+      const tail = first.rest.trim()
+      return tail ? `${first.value} ${tail}` : first.value
+    }
+    return rest || null
+  }
+  const spans = shellSpans(command)
+  if (!spans || spans.length < 2) return null
+  const name = executable(spans[0]!.value).replace(/\.exe$/, "")
+  if (name === "pwsh" || name === "powershell")
+    return unwrapPowerShell(command, spans)
+  if (name === "script") return unwrapScript(command, spans)
+  if (name === "fish") return unwrapFishShell(command, spans)
+  if (name === "zsh" || name === "bash" || name === "sh")
+    return unwrapPosixShell(command, spans, name)
+  return null
+}
+
+/** The first top-level `&&` join, quote- and nesting-aware; null when there is none. */
+function firstAndJoin(
+  command: string
+): { head: string; rest: string } | null {
+  let quote: "" | "single" | "double" | "ansi" | "backtick" = ""
+  let depth = 0
+  for (let i = 0; i < command.length; i += 1) {
+    const char = command[i]!
+    if (quote === "single") {
+      if (char === "'") quote = ""
+      continue
+    }
+    if (quote === "double" || quote === "ansi" || quote === "backtick") {
+      if (char === "\\") {
+        i += 1
+        continue
+      }
+      if (char === (quote === "double" ? '"' : quote === "ansi" ? "'" : "`"))
+        quote = ""
+      continue
+    }
+    if (char === "\\") {
+      i += 1
+      continue
+    }
+    if (char === "$" && command[i + 1] === "'") {
+      quote = "ansi"
+      i += 1
+      continue
+    }
+    if (char === "'") {
+      quote = "single"
+      continue
+    }
+    if (char === '"') {
+      quote = "double"
+      continue
+    }
+    if (char === "`") {
+      quote = "backtick"
+      continue
+    }
+    if (char === "(") depth += 1
+    else if (char === ")") depth = Math.max(0, depth - 1)
+    else if (char === "&" && command[i + 1] === "&" && depth === 0)
+      return { head: command.slice(0, i), rest: command.slice(i + 2) }
+  }
+  return null
+}
+
+/** A `command -v name` / `command -V name` lookup, redirections aside. */
+function isLookupGuard(segment: string): boolean {
+  const spans = shellSpans(segment)
+  if (!spans) return false
+  const operands: ShellSpan[] = []
+  for (let i = 0; i < spans.length; i += 1) {
+    const span = spans[i]!
+    const raw = segment.slice(span.start, span.end)
+    if (/^\d*(?:>>?|<<?-?|&>>?)$/.test(raw)) {
+      i += 1
+      continue
+    }
+    if (/^\d*(?:>>?|<<?-?|&>>?|>&|<&)/.test(raw)) continue
+    operands.push(span)
+  }
+  if (operands.length !== 3) return false
+  if (executable(operands[0]!.value) !== "command") return false
+  const cluster = spanCluster(operands[1]!)
+  if (cluster === null || !/^[pvV]+$/.test(cluster)) return false
+  if ((cluster.includes("v") ? 1 : 0) + (cluster.includes("V") ? 1 : 0) !== 1)
+    return false
+  const name = operands[2]!
+  return name.value.length > 0 && !name.value.startsWith("-")
+}
+
+/**
+ * `command -v foo && foo …` names the command that ran, not the lookup
+ * that guarded it. Returns the command after the guard, or null when
+ * the command does not start with a lookup guard joined by `&&`.
+ */
+export function stripLookupGuard(command: string): string | null {
+  const join = firstAndJoin(command)
+  if (!join || !isLookupGuard(join.head)) return null
+  const rest = join.rest.trim()
+  return rest || null
+}
+
 /** `zsh -lc "…"` and friends: the command the shell was asked to run. */
 export function unwrapShellCommand(value: string): string {
   let command = value.trim()
   for (let pass = 0; pass < 3; pass += 1) {
-    const match =
-      /^(?:[^\s]*[\\/])?(?:zsh|bash|sh|fish|pwsh|powershell)(?:\.exe)?\s+(?:-[a-z]*c|\/c)\s+([\s\S]+)$/i.exec(
-        command
-      )
-    if (!match?.[1]) break
-    command = stripOuterQuotes(match[1])
-      .replace(/\\(["'])/g, "$1")
-      .trim()
+    const next = unwrapOnce(command) ?? stripLookupGuard(command)
+    if (next === null) break
+    command = next.trim()
+    if (!command) break
   }
   return command
 }
 
 function meaningfulCommandTokens(segment: string): string[] {
-  const tokens = shellTokens(segment)
+  // A PowerShell call operator leads the segment (`&"C:\tools\app.exe" run`):
+  // the executable is the quoted path, unquoted by PowerShell's own rules.
+  const text = segment.trim()
+  let tokens: string[]
+  if (text.startsWith("&") && text[1] !== "&") {
+    const rest = text.slice(1).trimStart()
+    const first = psFirstToken(rest)
+    tokens = first ? [first.value, ...shellTokens(first.rest)] : shellTokens(rest)
+  } else {
+    tokens = shellTokens(segment)
+  }
   while (tokens.length > 0) {
     const tool = executable(tokens[0]!)
-    if (tool === "rtk" || tool === "command" || tool === "sudo") {
+    if (tool === "rtk" || tool === "sudo") {
+      tokens.shift()
+      continue
+    }
+    if (tool === "command") {
+      // A `-v`/`-V` lookup names itself; only the executing form is a wrapper.
+      if (tokens[1] && /^-[pvV]*[vV][pvV]*$/.test(tokens[1])) break
       tokens.shift()
       continue
     }
@@ -550,7 +1359,7 @@ function commandLine(rawCommand: string, complete: boolean): ToolActivityLine {
   const segment =
     segments.find((candidate) => {
       const tool = executable(meaningfulCommandTokens(candidate)[0] ?? "")
-      return tool !== "cd" && tool !== "pushd"
+      return tool !== "cd" && tool !== "pushd" && !isLookupGuard(candidate)
     }) ?? command
   const tokens = meaningfulCommandTokens(segment)
   const tool = executable(tokens[0] ?? "")

@@ -56,6 +56,21 @@ test("filterThreads scopes by space, archived, agent and search, pinned first", 
   assert.deepEqual(ids({ query: "codex" }), ["e"]);
 });
 
+test("filterThreads search is accent-insensitive, exact matches first", () => {
+  const threads = [
+    thread("plain", { title: "Cafe plain", updated_at: at(5) }),
+    thread("accented", { title: "Café accented", updated_at: at(50) }),
+    thread("decomposed", { title: "Café decomposed", updated_at: at(60) }),
+    thread("hindi", { title: "किताब notes", updated_at: at(70) }),
+  ];
+  const ids = (query) =>
+    filterThreads({ threads, projects, spaceId: "s1", filter: { ...DEFAULT_FILTER, query }, isWorking: working }).map((t) => t.id);
+  assert.deepEqual(ids("café"), ["accented", "decomposed", "plain"]);
+  assert.deepEqual(ids("cafe"), ["plain", "accented", "decomposed"]);
+  assert.deepEqual(ids("किता"), ["hindi"]);
+  assert.deepEqual(ids("कताब"), []);
+});
+
 test("threadRows nests working children under shown parents and opens them", () => {
   const now = Date.parse("2026-10-24T12:00:00Z");
   const top = [thread("a"), thread("b")];

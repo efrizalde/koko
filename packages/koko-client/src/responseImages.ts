@@ -30,6 +30,9 @@ export function assetPath(source: string): string | null {
   return /^[0-9a-zA-Z-]{1,80}$/.test(id) ? `/assets/${id}` : null
 }
 
+/** A tile's fetch order for an asset path: the daemon's thumbnail first, the original as the fallback. */
+export const assetFetchPlan = (path: string): string[] => [`${path}/thumb`, path]
+
 export function imageSource(source: string): { kind: "remote" | "inline" | "local" | "asset"; value: string } | null {
   if (source.length > 70_000_000) return null
   const asset = assetPath(source)

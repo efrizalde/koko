@@ -28,6 +28,7 @@ import { useBlurUnavailable } from '../shell/windowMaterial.ts'
 import { BLUR_STRENGTH, DESKTOP_MATERIAL, WINDOW_MATERIAL_DESCRIPTION } from '../platform/desktopMaterial.ts'
 import { previewWindowMaterial, setAppearance, setWindowMaterial, useAppearance } from './appearance.ts'
 import { UI_ZOOM_STEPS, availableSteps, formatZoom, setUiZoom, useUiZoom } from '../shell/uiZoom.ts'
+import { setTranscriptDensity, useTranscriptDensity, type TranscriptDensity } from '../transcript/density.ts'
 import { osLabels } from '../platform/os.ts'
 import { setMathEnabled, useMathEnabled } from '../transcript/mathSetting.ts'
 
@@ -174,6 +175,29 @@ function InterfaceSize() {
   </Section>
 }
 
+const DENSITY_OPTIONS = [
+  { value: 'all', label: 'All' },
+  { value: 'hide-successful', label: 'Hide successful' },
+  { value: 'hide-all', label: 'Hide all' },
+  { value: 'minimal', label: 'Minimal' },
+] as const
+const DENSITY_DESCRIPTIONS: Record<TranscriptDensity, string> = {
+  all: 'Every tool call shows in the transcript.',
+  'hide-successful': 'A tool call shows while it runs and stays only if it fails.',
+  'hide-all': 'Tool calls stay out of the transcript; failures still appear.',
+  minimal: 'Only your prompt and the final reply carry the turn; failures still appear.',
+}
+
+/** Transcript density (`transcript/density.ts`): how much tool activity a transcript shows, on this device. */
+function TranscriptDensitySetting() {
+  const density = useTranscriptDensity()
+  return <Section title="Transcript">
+    <Row title="Tool calls" description={`${DENSITY_DESCRIPTIONS[density]} Approvals, questions, and errors always show, and Find reveals hidden content.`}>
+      <Segmented testId="settings-transcript-density" aria-label="Transcript tool calls" options={DENSITY_OPTIONS} value={density} onChange={(value) => setTranscriptDensity(value as TranscriptDensity)} />
+    </Row>
+  </Section>
+}
+
 /** Math typesetting (#75): display formulas in replies and Markdown previews render as math; off keeps the plain text. */
 function MathSection() {
   const mathOn = useMathEnabled()
@@ -212,6 +236,7 @@ export function Appearance() {
       <Label color={t.textSecondary} size={12} lineHeight={19.2}>System follows your device’s light and dark appearance.</Label>
     </div></PageBlock>
     <InterfaceSize />
+    <TranscriptDensitySetting />
     <MathSection />
     {order.map((variant) => <VariantSection key={variant} variant={variant} active={variant === t.variant} save={run} />)}
     {error && <Label color={t.red}>{error}</Label>}

@@ -184,7 +184,7 @@ impl AppTools {
             project_id,
             preferred_project_id,
             args.query.as_deref(),
-            args.include_archived,
+            &koko_store::ThreadSearchFilters { include_archived: args.include_archived, ..Default::default() },
             args.cursor.as_deref(),
             args.limit.unwrap_or(50),
         )?)?)
@@ -705,6 +705,7 @@ mod tests {
                 kind: Default::default(),
                 members: Vec::new(),
                 worktree_copy: Vec::new(),
+                worktree_seed: true,
                 instructions_offer_dismissed: false,
             };
             store.project_insert(&project).unwrap();

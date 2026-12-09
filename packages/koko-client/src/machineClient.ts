@@ -122,13 +122,23 @@ export class MachineClientProxy extends KokoClient {
       const inner = this.inner?.status === "open" ? this.inner : undefined;
       return this.itemCall(method, params, inner ? () => inner.call(method, params) : undefined) as Promise<ResultOf<M>>;
     }
-    if (!this.inner) return Promise.reject(new OfflineError(this.machineId, this.routedIsCached()));
-    return this.inner.call(method, params);
+    if (!this.reachable(method)) return Promise.reject(this.offline());
+    return this.inner!.call(method, params);
   }
 
   override callRaw(method: string, params: unknown, timeoutMs?: number): Promise<unknown> {
-    if (!this.inner) return Promise.reject(new OfflineError(this.machineId, this.routedIsCached()));
-    return this.inner.callRaw(method, params, timeoutMs);
+    if (!this.reachable(method)) return Promise.reject(this.offline());
+    return this.inner!.callRaw(method, params, timeoutMs);
+  }
+
+  /**
+   * Whether a call can go out now. A socket that is reconnecting cannot send, so the call fails at once
+   * with the named `OfflineError` instead of the connection's generic one — the machine may still be
+   * reported live inside its status grace, but no request waits on it. `daemon.info` is the handshake
+   * probe a connecting socket answers, so it still goes through.
+   */
+  private reachable(method: string): boolean {
+    return !!this.inner && (this.inner.status === "open" || method === "daemon.info");
   }
 
   /**

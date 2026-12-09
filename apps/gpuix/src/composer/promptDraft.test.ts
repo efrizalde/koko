@@ -1,0 +1,120 @@
+import { describe, expect, test } from 'bun:test'
+import { buildStructuredTextParts } from '../../../../packages/koko-client/src/composerTokens.ts'
+import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
+import type { ContentPart } from '../../../../packages/koko-client/src/types.ts'
+import { draftReferences, idleRecall, partsToDraft, recallDown, recallEdited, recallHistory, recallUp } from './promptDraft.ts'
+
+const user = (id: string, parts: ContentPart[]): Block =>
+  ({ kind: 'user', id, turnId: 't1', at: '2026-01-01T00:00:00Z', seq: 1, message: { parts } }) as Block
+
+describe('partsToDraft', () => {
+  test('text, file mentions, skills and item mentions round-trip to the same parts', () => {
+    const parts: ContentPart[] = [
+      { type: 'text', text: 'fix ' },
+      { type: 'file_mention', path: 'src/app.ts' },
+      { type: 'text', text: ' with ' },
+      { type: 'skill', name: 'review', path: '/skills/review' },
+      { type: 'text', text: ' for ' },
+      { type: 'mention', name: 'login-task', path: 'tasks/login', display_name: 'Fix login' },
+    ]
+    const draft = partsToDraft(parts)
+    expect(draft.text).toBe('fix @src/app.ts with $review for @"Fix login"')
+    const refs = draftReferences(draft.references)
+    const rebuilt = buildStructuredTextParts(draft.text, refs.mentioned, [...refs.picked.values()], refs.threads, [], refs.mentions)
+    expect(rebuilt).toEqual(parts)
+  })
+
+  test('a thread reference restores its chip, and two same-titled threads stay distinct', () => {
+    const parts: ContentPart[] = [
+      { type: 'text', text: 'see ' },
+      { type: 'thread_reference', thread_id: 'a' as never, title: 'Plan', project_id: null },
+      { type: 'text', text: ' and ' },
+      { type: 'thread_reference', thread_id: 'b' as never, title: 'Plan', project_id: null },
+    ]
+    const draft = partsToDraft(parts)
+    expect(draft.text).toBe('see @"Plan" and @"Plan (2)"')
+    const refs = draftReferences(draft.references)
+    const rebuilt = buildStructuredTextParts(draft.text, refs.mentioned, [], refs.threads, [], [])
+    expect(rebuilt).toEqual(parts)
+  })
+
+  test('attachments take the labels their tokens name; unmentioned ones get the next free label', () => {
+    // As sent: a mentioned attachment rides after its first token, an unmentioned one at the end.
+    const parts: ContentPart[] = [
+      { type: 'text', text: 'compare @image2' },
+      { type: 'attachment', asset_id: 'a2' as never, name: 'two.png', media_type: 'image/png', size: 20 },
+      { type: 'text', text: ' with @image1' },
+      { type: 'attachment', asset_id: 'a1' as never, name: 'one.png', media_type: 'image/png', size: 10 },
+      { type: 'text', text: ' and the log' },
+      { type: 'attachment', asset_id: 'a3' as never, name: 'log.txt', media_type: 'text/plain', size: 30 },
+    ]
+    const draft = partsToDraft(parts)
+    expect(draft.attachments.map((a) => [a.asset_id, a.label])).toEqual([['a2', 'image2'], ['a1', 'image1'], ['a3', 'file1']])
+    const refs = draft.attachments.map((a) => ({ token: `@${a.label}`, part: { type: 'attachment' as const, asset_id: a.asset_id as never, name: a.name, media_type: a.media_type, size: a.size } }))
+    expect(buildStructuredTextParts(draft.text, new Set(), [], [], refs, [])).toEqual(parts.slice(0, 5))
+  })
+
+  test('inline images and media become upload seeds; system parts stay out', () => {
+    const draft = partsToDraft([
+      { type: 'system_row', kind: 'schedule', text: 'Scheduled' },
+      { type: 'text', text: 'look' },
+      { type: 'image', media_type: 'image/png', data: 'AAAA' },
+      { type: 'media', media: { hash: 'ab12', mime: 'image/jpeg', size: 42 } },
+    ])
+    expect(draft.text).toBe('look')
+    expect(draft.images).toEqual([
+      { kind: 'image', media_type: 'image/png', data: 'AAAA' },
+      { kind: 'media', hash: 'ab12', mime: 'image/jpeg', size: 42 },
+    ])
+  })
+})
+
+describe('recallHistory', () => {
+  test('user prompts in order, system-only prompts skipped, in-flight sends appended once', () => {
+    const blocks = [
+      user('m1', [{ type: 'text', text: 'first' }]),
+      user('m2', [{ type: 'system_row', kind: 'coordinator_setup', text: 'Setup' }]),
+      user('m3', [{ type: 'text', text: 'second' }]),
+    ]
+    const history = recallHistory(blocks, [
+      { id: 'm3', parts: [{ type: 'text', text: 'second' }] },
+      { id: 'm4', parts: [{ type: 'text', text: 'third' }] },
+    ])
+    expect(history.map((h) => h.draft.text)).toEqual(['first', 'second', 'third'])
+  })
+})
+
+describe('recall walk', () => {
+  const history = recallHistory([
+    user('m1', [{ type: 'text', text: 'first' }]),
+    user('m2', [{ type: 'text', text: 'second' }]),
+  ])
+  const empty = partsToDraft([])
+
+  test('up walks older, down walks back and restores the starting draft', () => {
+    const up1 = recallUp(idleRecall(), history, empty)
+    expect(up1.kind).toBe('show')
+    if (up1.kind !== 'show') return
+    expect(up1.draft.text).toBe('second')
+    const up2 = recallUp(up1.state, history, up1.draft)
+    expect(up2.kind === 'show' && up2.draft.text).toBe('first')
+    if (up2.kind !== 'show') return
+    expect(recallUp(up2.state, history, up2.draft).kind).toBe('none')
+    const down1 = recallDown(up2.state, history)
+    expect(down1.kind === 'show' && down1.draft.text).toBe('second')
+    if (down1.kind !== 'show') return
+    const down2 = recallDown(down1.state, history)
+    expect(down2.kind).toBe('restore')
+    if (down2.kind !== 'restore') return
+    expect(down2.draft.text).toBe('')
+    expect(down2.state.index).toBeNull()
+  })
+
+  test('up in a non-empty composer does not start the walk; an edit ends it', () => {
+    expect(recallUp(idleRecall(), history, partsToDraft([{ type: 'text', text: 'typing' }])).kind).toBe('none')
+    const up = recallUp(idleRecall(), history, empty)
+    if (up.kind !== 'show') throw new Error('expected show')
+    expect(recallEdited(up.state, 'second').index).toBe(1)
+    expect(recallEdited(up.state, 'second!').index).toBeNull()
+  })
+})

@@ -61,9 +61,11 @@ import { useLoopVisibility } from '../native/loop-visibility.ts'
 import { Shimmer, SwapOnChange, useFresh, useSmoothText, useStreamEffects } from './motion.tsx'
 import { hydrateToolOutput, useRowState, usePacedAssistant, type ToolBlock } from './store.ts'
 import { useFindInside, useFindMark, useFindTarget, useOpenForFind, type FindHighlight } from '../find/mark.ts'
+import { narrationVisible, useTranscriptDensity } from './density.ts'
 import { useFind } from '../find/store.ts'
 import { matchesBefore, nthMatch } from '../find/model.ts'
-import type { PublicInstance } from '@gpuix/react'
+import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
+import { noteQuoteMouseUp } from './quoteSelection.ts'
 
 export interface RowContext {
   threadId: ThreadId
@@ -239,15 +241,17 @@ export const WorkRows = memo(function WorkRows({
       {chunks.map((chunk, i) => (
         <TreeItem key={chunk.kind === 'single' ? chunk.block.id : chunkKey(chunk)} index={i} count={chunks.length} {...places[i]!}>
           {chunk.kind === 'single' ? (
-            <WorkRow
-              block={chunk.block}
-              ctx={ctx}
-              tone={tone}
-              live={chunk.block.kind === 'assistant' && chunk.block.id === liveTextId}
-              thinking={chunk.block.kind === 'assistant' && chunk.block.id === liveThinkingId}
-              // Its reasoning is the last member of the run just above (`chunkRuns`): only the narration is left here.
-              textOnly={i > 0 && chunks[i - 1]!.kind === 'run' && (chunks[i - 1] as Extract<WorkChunk, { kind: 'run' }>).blocks.at(-1) === chunk.block}
-            />
+            <NarrationGate block={chunk.block}>
+              <WorkRow
+                block={chunk.block}
+                ctx={ctx}
+                tone={tone}
+                live={chunk.block.kind === 'assistant' && chunk.block.id === liveTextId}
+                thinking={chunk.block.kind === 'assistant' && chunk.block.id === liveThinkingId}
+                // Its reasoning is the last member of the run just above (`chunkRuns`): only the narration is left here.
+                textOnly={i > 0 && chunks[i - 1]!.kind === 'run' && (chunks[i - 1] as Extract<WorkChunk, { kind: 'run' }>).blocks.at(-1) === chunk.block}
+              />
+            </NarrationGate>
           ) : chunk.kind === 'run' || chunk.kind === 'tools' ? (
             // Streaming reasoning is always a run's last member: only that run hears about it.
             <WorkRunRow blocks={chunk.blocks} ctx={ctx} liveThinkingId={chunk.blocks.at(-1)?.id === liveThinkingId ? liveThinkingId : null} waiting={waiting && i === chunks.length - 1} />
@@ -370,6 +374,14 @@ function RowLine({
   )
 }
 
+/** Minimal density drops intermediate narration (the prompt and the final reply carry the turn); Find reveals it. */
+function NarrationGate({ block, children }: { block: Block; children: React.ReactNode }) {
+  const density = useTranscriptDensity()
+  const findInside = useFindInside(block.kind === 'assistant' ? [block] : null)
+  if (block.kind === 'assistant' && !narrationVisible(density) && !findInside) return null
+  return <>{children}</>
+}
+
 export const WorkRow = memo(function WorkRow({
   block,
   ctx,
@@ -394,7 +406,7 @@ export const WorkRow = memo(function WorkRow({
     case 'image':
       return <TreeBox><ThreadImage threadId={ctx.threadId} source={block.source} alt="Agent image" at={block.at} /></TreeBox>
     case 'assistant':
-      return <AssistantWorkRow block={block} tone={tone} live={live} thinkingLive={thinking} textOnly={textOnly} />
+      return <AssistantWorkRow block={block} tone={tone} live={live} thinkingLive={thinking} textOnly={textOnly} threadId={ctx.threadId} />
     case 'runtime_task':
       return <RuntimeTaskRow task={block.task} thread={block.task.kind === 'agent' ? launchThread(block, ctx) : undefined} />
     case 'approval': {
@@ -688,7 +700,8 @@ function ToolResult({ block, threadId, surface, item, screenshots }: { block: To
 
 // ---- reasoning and interim prose ----
 
-const AssistantWorkRow = memo(function AssistantWorkRow({ block, tone, live, thinkingLive, textOnly }: { block: Extract<Block, { kind: 'assistant' }>; tone: 'bright' | 'muted'; live: boolean; thinkingLive: boolean; textOnly: boolean }) {
+const AssistantWorkRow = memo(function AssistantWorkRow({ block, tone, live, thinkingLive, textOnly, threadId }: { block: Extract<Block, { kind: 'assistant' }>; tone: 'bright' | 'muted'; live: boolean; thinkingLive: boolean; textOnly: boolean; threadId: ThreadId }) {
+  const renderer = useGpuixRequired()
   block = usePacedAssistant(block)
   const t = useTheme()
   const [open, setOpen] = useRowState(`thinking:${block.id}`, false)
@@ -742,7 +755,7 @@ const AssistantWorkRow = memo(function AssistantWorkRow({ block, tone, live, thi
         </div>
       )}
       {showText && (
-        <div ref={proseRef} highlight={textMark.highlight} paintTransform={prose.rise} style={{ position: 'relative', display: 'flex', flexDirection: 'column', paddingLeft: 2, paddingRight: 2 }}>
+        <div ref={proseRef} highlight={textMark.highlight} paintTransform={prose.rise} onMouseUp={(event) => noteQuoteMouseUp(renderer, event, { threadId, seq: block.seq })} style={{ position: 'relative', display: 'flex', flexDirection: 'column', paddingLeft: 2, paddingRight: 2 }}>
           <BoundedMarkdown text={text} tone={tone} stream={stream} at={block.at} />
           {prose.lines}
         </div>

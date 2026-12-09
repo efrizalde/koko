@@ -2167,6 +2167,7 @@ pub async fn run() -> Result<()> {
                             worktree_copy: copy
                                 .map(|names| names.into_iter().map(|n| n.trim().to_string()).filter(|n| !n.is_empty()).collect()),
                             instructions_offer_dismissed: None,
+                            worktree_seed: None,
                         })
                         .await?;
                 }
@@ -2220,6 +2221,7 @@ pub async fn run() -> Result<()> {
                             members: None,
                             worktree_copy: None,
                             instructions_offer_dismissed: Some(true),
+                            worktree_seed: None,
                         })
                         .await?;
                     println!("offer hidden");
@@ -2251,6 +2253,7 @@ pub async fn run() -> Result<()> {
                         members: None,
                         worktree_copy: None,
                         instructions_offer_dismissed: None,
+                        worktree_seed: None,
                     })
                     .await?;
                 if json { println!("{}", serde_json::to_string_pretty(&p)?) } else { println!("{}  moved to {space_name}", p.name) }
@@ -2684,6 +2687,7 @@ pub async fn run() -> Result<()> {
                 .call::<ThreadsDiff>(ThreadsDiffParams {
                     thread_id: thread.parse()?,
                     turn_id: turn.map(|t| t.parse()).transpose()?,
+                    source: None,
                     include_patch: !stat,
                     path: None,
                 })

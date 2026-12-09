@@ -983,6 +983,7 @@ async fn project_changes_reach_every_client() {
             members: None,
             worktree_copy: None,
             instructions_offer_dismissed: None,
+            worktree_seed: None,
         })
         .await
         .unwrap();
@@ -1206,6 +1207,7 @@ async fn project_task_prefixes_are_assigned_edited_and_validated_over_rpc() {
         members: None,
         worktree_copy: None,
         instructions_offer_dismissed: None,
+        worktree_seed: None,
     };
     let renamed = client.call::<ProjectsUpdate>(update(a.id, "mob")).await.unwrap();
     assert_eq!(renamed.task_prefix.as_deref(), Some("MOB"));
@@ -1229,6 +1231,7 @@ async fn project_task_prefixes_are_assigned_edited_and_validated_over_rpc() {
             members: None,
             worktree_copy: None,
             instructions_offer_dismissed: None,
+            worktree_seed: None,
         })
         .await
         .unwrap();
@@ -2363,6 +2366,7 @@ async fn the_coordinator_and_project_brief_work_over_rpc() {
         members: None,
         worktree_copy: None,
         instructions_offer_dismissed: None,
+        worktree_seed: None,
     };
     assert!(!client.call::<ProjectsUpdate>(update(None)).await.unwrap().brief_in_all_threads);
     assert!(client.call::<ProjectsUpdate>(update(Some(true))).await.unwrap().brief_in_all_threads);
@@ -2635,6 +2639,7 @@ async fn projects_are_added_to_and_moved_between_spaces() {
             members: None,
             worktree_copy: None,
             instructions_offer_dismissed: None,
+            worktree_seed: None,
         })
         .await
         .unwrap();
@@ -2657,6 +2662,7 @@ async fn projects_are_added_to_and_moved_between_spaces() {
             members: None,
             worktree_copy: None,
             instructions_offer_dismissed: None,
+            worktree_seed: None,
         },
     )
     .await;

@@ -1,4 +1,7 @@
 import { SparseRetention, sparseIndices, useSparseList } from './kit/sparseList.tsx'
+import { noteRegionFocus, registerFocusRegion, useActiveRegion } from './nav/focusRegions.ts'
+import { useNav } from './nav/store.ts'
+import { getFocusedPaneId } from './state.ts'
 import { TRANSCRIPT_SCROLL_LAYOUT } from './transcript/scroll-layout.ts'
 import { TranscriptFocusRestoration, TranscriptSlot, TranscriptTail, useTranscriptWindow } from './transcript/Window.tsx'
 import { TranscriptRowStateScope } from './transcript/rowStateScope.ts'
@@ -21,7 +24,7 @@ import { Label, REDUCED_MOTION, useTheme } from './ui.tsx'
 import { BLUR, DISTANCE, DURATION, EASE } from './motion/kit.tsx'
 import { Presence } from './motion/Presence.tsx'
 import { PATCHED_NATIVE } from './native/local-build.ts'
-import { chunkGap, CodeChunk, CodeHeader, lineChunks, markdownParts, partGap, Prose, textChunks } from './transcript/markdown.tsx'
+import { chunkGap, CodeChunk, CodeHeader, collectReferenceDefinitions, lineChunks, markdownParts, partGap, Prose, referenceDefinitionText, textChunks } from './transcript/markdown.tsx'
 import { ThreadImage } from './transcript/ThreadImage.tsx'
 import { AccountNoticeRow } from './transcript/AccountNotice.tsx'
 import { accountNotice } from '../../../packages/koko-client/src/accountNotices.ts'
@@ -35,6 +38,8 @@ import { T } from './transcript/glyphs.ts'
 import { alpha, CODE, muted } from './transcript/kit.tsx'
 import { over } from './theme.ts'
 import { AnswerImages, DateSeparator, Turn, TurnFooter, turnTimestamp } from './transcript/Turn.tsx'
+import { QuoteToolbar } from './transcript/QuoteToolbar.tsx'
+import { noteQuoteMouseUp } from './transcript/quoteSelection.ts'
 import { RotationRow } from './transcript/Rotation.tsx'
 import { SessionClearedRow, SettingsChangedRow } from './transcript/SessionMarkers.tsx'
 import { IdleCompactionRow } from './transcript/IdleCompaction.tsx'
@@ -117,6 +122,29 @@ export function Transcript() {
   const topRef = useCallback((node: PublicInstance | null) => setTopNode(node), [])
   const bottomRef = useCallback((node: PublicInstance | null) => setBottomNode(node), [])
   const surfaceRef = useCallback((node: PublicInstance | null) => setSurfaceNode(node), [])
+  // The conversation is an F6 area: focus lands on the surface, and arrows /
+  // Page keys / Home / End scroll the reading position while it holds focus.
+  const surfaceLive = useRef({ surfaceNode, count: 0 })
+  useEffect(() => registerFocusRegion('conversation', {
+    focus: () => {
+      if (getFocusedPaneId() !== pane.id || !surfaceLive.current.surfaceNode) return false
+      renderer.focusElement?.(surfaceLive.current.surfaceNode.id)
+      return true
+    },
+    visible: () => getFocusedPaneId() === pane.id,
+  }), [pane.id, renderer])
+  const activeRegion = useActiveRegion()
+  const keyboardNav = useNav((s) => s.keyboardNav)
+  const scrollByKey = (key: string) => {
+    const node = list.current
+    if (!node || !surfaceNode || renderer.getFocusedElementId?.() !== surfaceNode.id) return
+    const anchor = listScrollTop(renderer, node.id)
+    const at = anchor?.[0] ?? 0
+    const last = Math.max(0, surfaceLive.current.count - 1)
+    const step = key === 'down' ? 1 : key === 'up' ? -1 : key === 'pagedown' ? 8 : key === 'pageup' ? -8 : 0
+    const target = key === 'home' ? 0 : key === 'end' ? last : Math.max(0, Math.min(last, at + step))
+    renderer.scrollToItem?.(node.id, target)
+  }
   const [atTail, setAtTail] = useState(true)
   const tailRef = useRef(true)
   tailRef.current = atTail
@@ -212,6 +240,9 @@ export function Transcript() {
       const answerText = turn.answer?.text ?? ''
       const answerSeq = turn.answer?.seq ?? -1
       const parts = markdownParts(answerText)
+      // The answer's reference definitions ride into every prose piece, so a definition after a fence or in a
+      // later piece still resolves the uses before it.
+      const answerDefinitions = referenceDefinitionText(collectReferenceDefinitions(answerText).values())
       // Where each piece sits in the answer's text, so find can tell which row holds a match (`find/jump.ts`).
       let cursor = 0
       const locate = (text: string, from: number) => { const at = text ? answerText.indexOf(text, from) : -1; return at < 0 ? from : at }
@@ -251,7 +282,7 @@ export function Transcript() {
             if (chunkIndex > 0) result.push({ key: `${partKey}:${chunkIndex}:before`, turn, estimate: chunkGap(chunks[chunkIndex - 1]!, chunk), node: <div style={{ height: chunkGap(chunks[chunkIndex - 1]!, chunk) }} /> })
             const start = locate(chunk, cursor)
             cursor = start + chunk.length
-            result.push({ key: `${partKey}:${chunkIndex}`, turn, answer: { start, end: cursor, partKey }, node: <AnswerPiece seq={answerSeq} answer={answerText} start={start} text={chunk}><Prose text={chunk} /></AnswerPiece> })
+            result.push({ key: `${partKey}:${chunkIndex}`, turn, answer: { start, end: cursor, partKey }, node: <AnswerPiece seq={answerSeq} answer={answerText} start={start} text={chunk}><Prose text={chunk} definitions={answerDefinitions} /></AnswerPiece> })
           }
         }
       }
@@ -277,6 +308,7 @@ export function Transcript() {
   // A top spacer is present even without earlier history.
   const lead = 1
   const count = lead + rows.length + 1
+  surfaceLive.current = { surfaceNode, count }
   const freshUntil = useMemo(() => new Map(turns.map(turn => [turn, Date.parse(turnTimestamp(turn) ?? '') + 3000])), [turns])
   const now = Date.now()
   const rowKeys = useMemo(() => rows.map(row => row.key), [rows])
@@ -478,7 +510,7 @@ export function Transcript() {
   }
 
   return (
-    <TranscriptTail.Provider value={tailRef}><TranscriptFocusRestoration.Provider value={restoreFocus}><TranscriptRowStateScope.Provider value={rowStateScope}><SparseRetention.Provider value={nativeWindow.context}><div ref={surfaceRef} testId="transcript-surface" highlight={surfaceWash} onScroll={(event: { deltaY?: number }) => { if (event.deltaY) find.noteScroll(); wheelAtTop(event) }} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, position: 'relative' }}>
+    <TranscriptTail.Provider value={tailRef}><TranscriptFocusRestoration.Provider value={restoreFocus}><TranscriptRowStateScope.Provider value={rowStateScope}><SparseRetention.Provider value={nativeWindow.context}><div ref={surfaceRef} testId="transcript-surface" tabIndex={0} highlight={surfaceWash} onMouseDown={() => noteRegionFocus('conversation')} onFocus={() => noteRegionFocus('conversation')} onKeyDown={(event: { key?: string }) => { if (event.key) scrollByKey(event.key) }} onScroll={(event: { deltaY?: number }) => { if (event.deltaY) find.noteScroll(); wheelAtTop(event) }} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, position: 'relative', ...(activeRegion === 'conversation' && keyboardNav ? { boxShadow: [{ offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 1, color: t.v('--ring'), inset: true }] } : {}) }}>
       <virtual-list
         {...TRANSCRIPT_SCROLL_LAYOUT}
         {...(sparse ? { estimatedItemHeight: 160, itemCount: count, windowStart: windowIndices?.[0] ?? 0, windowIndices, ...nativeWindow.props } : { estimatedItemHeight: 160 })}
@@ -548,6 +580,7 @@ export function Transcript() {
       }} />}
       <OverlayScrollButton visible={!atTail} onClick={scrollToBottom} />
       {find.open && !pane.frozen && <FindBar />}
+      {threadId && !pane.frozen && <QuoteToolbar threadId={threadId} />}
     </div></SparseRetention.Provider></TranscriptRowStateScope.Provider></TranscriptFocusRestoration.Provider></TranscriptTail.Provider>
   )
 }
@@ -567,11 +600,11 @@ function OverlayScrollButton({ visible, onClick }: { visible: boolean; onClick: 
 }
 
 /** The centred chat column (`ROW`: 736px, no inset of its own). `highlight` and `markRef`: the active find match is in it. */
-function Row({ children, highlight, markRef }: { children: React.ReactNode; highlight?: FindHighlight; markRef?: (node: PublicInstance | null) => void }) {
+function Row({ children, highlight, markRef, onMouseUp }: { children: React.ReactNode; highlight?: FindHighlight; markRef?: (node: PublicInstance | null) => void; onMouseUp?: (event: { x?: number; y?: number; button?: number }) => void }) {
   const gutter = usePaneCompact() ? 20 : GUTTER
   return (
     <div style={{ display: 'flex', justifyContent: 'center', width: '100%', paddingLeft: gutter, paddingRight: gutter }}>
-      <div ref={markRef} highlight={highlight} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, width: '100%', minWidth: 0, maxWidth: COLUMN }}>{children}</div>
+      <div ref={markRef} highlight={highlight} onMouseUp={onMouseUp} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, width: '100%', minWidth: 0, maxWidth: COLUMN }}>{children}</div>
     </div>
   )
 }
@@ -586,7 +619,11 @@ function AnswerPiece({ seq, answer, start, text, code = false, children }: { seq
   // In a code piece the match is on its own line, up to a chunk of lines down.
   const dy = inside && code ? lineCount(text.slice(0, at - start)) * CODE.lineHeight : 0
   const mark = useFindMark(inside ? target : null, inside ? matchesBefore(text, query, false, at - start) : null, dy)
-  return <Row highlight={mark.highlight} markRef={mark.ref}>{children}</Row>
+  // A selection ending in this piece can be quoted into the composer.
+  const renderer = useGpuixRequired()
+  const threadId = useApp((s) => s.selectedId)
+  const onMouseUp = threadId ? (event: { x?: number; y?: number; button?: number }) => noteQuoteMouseUp(renderer, event, { threadId, seq }) : undefined
+  return <Row highlight={mark.highlight} markRef={mark.ref} onMouseUp={onMouseUp}>{children}</Row>
 }
 
 const TurnItem = memo(function TurnItem({ turn, threadId, isLast, threadRunning, dateAt, nodes }: { turn: TurnGroup; threadId: string; isLast: boolean; threadRunning: boolean; dateAt: string | null; nodes: TurnNodes }) {

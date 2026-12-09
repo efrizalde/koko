@@ -183,6 +183,19 @@ fn desktop_listen_port(requested: u16, desktop_managed: bool, root: &std::path::
         Err(error) => Err(error.into()),
     }
 }
+/// A desktop self-restart normally reuses `desktop.port`, but another process can
+/// still own that stale port after an update. Recover by selecting a fresh port
+/// instead of leaving the GUI disconnected until the endpoint files are deleted.
+async fn bind_listener(requested: SocketAddr, reuse_saved_port: bool) -> Result<tokio::net::TcpListener> {
+    match tokio::net::TcpListener::bind(requested).await {
+        Ok(listener) => Ok(listener),
+        Err(error) if reuse_saved_port => {
+            tracing::warn!(%error, port = requested.port(), "saved desktop port is unavailable; selecting a new port");
+            Ok(tokio::net::TcpListener::bind(SocketAddr::new(requested.ip(), 0)).await?)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
 
 /// The login item passes `--port 0`, meaning the port the desktop app saved. Without that file it would bind a random
 /// port that no client knows, and a second daemon could end up serving the same data folder.
@@ -280,7 +293,8 @@ async fn serve() -> Result<()> {
     let desktop_managed = args.desktop_startup_id.is_some() || args.login_service;
     let requested_port = desktop_listen_port(args.port, desktop_managed, &paths.root)?;
     let requested_addr = SocketAddr::new(args.bind.parse()?, requested_port);
-    let listener = tokio::net::TcpListener::bind(requested_addr).await?;
+    let reuse_saved_port = args.desktop_startup_id.is_some();
+    let listener = bind_listener(requested_addr, reuse_saved_port).await?;
     let addr = listener.local_addr()?;
     state.port.store(addr.port(), std::sync::atomic::Ordering::Relaxed);
     *state.listen_addr.write().unwrap() = Some(addr);
@@ -288,8 +302,10 @@ async fn serve() -> Result<()> {
     if let Some(url) = args.advertise_url {
         *state.advertised_urls.write().unwrap() = vec![koko_client::address::normalize(&url)?];
     }
-    if let Some(startup_id) = &args.desktop_startup_id {
+    if args.desktop_startup_id.is_some() {
         std::fs::write(paths.root.join("desktop.port"), addr.port().to_string())?;
+    }
+    if let Some(startup_id) = &args.desktop_startup_id {
         write_startup_announcement(&paths, startup_id, addr.port())?;
     }
     state.desktop_managed.store(desktop_managed, std::sync::atomic::Ordering::SeqCst);
@@ -642,6 +658,18 @@ mod tests {
         std::fs::write(root.join("desktop.port"), "broken").unwrap();
         assert!(desktop_listen_port(0, true, &root).is_err());
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_stale_saved_desktop_port_falls_back_to_a_free_port() {
+        runtime().unwrap().block_on(async {
+            let occupied = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            let requested = occupied.local_addr().unwrap();
+            let listener = super::bind_listener(requested, true).await.unwrap();
+            assert_ne!(listener.local_addr().unwrap().port(), requested.port());
+            drop(listener);
+            assert!(super::bind_listener(requested, false).await.is_err());
+        });
     }
 
     #[test]

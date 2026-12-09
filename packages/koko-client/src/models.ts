@@ -1,4 +1,5 @@
 import type { ModelParameter, ModelVariant, ProviderModel } from "./types.ts";
+import { prepareSearchQuery, prepareSearchText } from "./searchText.ts";
 
 export type ModelChoice = Pick<
   ProviderModel,
@@ -384,21 +385,30 @@ export function modelSections<T extends Pick<ProviderModel, "id" | "display_name
 
 /**
  * Every query word must appear in the name, id or backend, so "grok cursor"
- * narrows to Cursor's Grok models. Names that start with the query rank first.
+ * narrows to Cursor's Grok models. Matching is accent-insensitive; names
+ * that start with the query rank first, exact-accent prefixes before
+ * folded-only ones. Plain ASCII queries rank exactly as before.
  */
 export function searchModels<T extends Pick<ProviderModel, "id" | "display_name" | "provider">>(
   catalog: readonly T[],
   query: string,
 ): T[] {
-  const search = query.trim().toLowerCase();
-  if (!search) return [...catalog];
-  const words = search.split(/\s+/);
+  const prepared = prepareSearchQuery(query);
+  if (!prepared.folded) return [...catalog];
+  const words = prepared.folded.split(/\s+/);
   const scored: { model: T; rank: number; index: number }[] = [];
   catalog.forEach((model, index) => {
-    const name = model.display_name.toLowerCase();
-    const haystack = `${name} ${model.id.toLowerCase()} ${model.provider ? backendLabel(model.provider).toLowerCase() : ""}`;
+    const name = prepareSearchText(model.display_name).folded;
+    const haystack = `${name} ${prepareSearchText(model.id).folded} ${model.provider ? prepareSearchText(backendLabel(model.provider)).folded : ""}`;
     if (!words.every((word) => haystack.includes(word))) return;
-    const rank = name.startsWith(search) ? 0 : name.split(/[\s\-/]+/).some((part) => part.startsWith(words[0]!)) ? 1 : 2;
+    const exactName = model.display_name.normalize("NFC").toLowerCase();
+    const rank = exactName.startsWith(prepared.exact)
+      ? 0
+      : name.startsWith(prepared.folded)
+        ? 1
+        : name.split(/[\s\-/]+/).some((part) => part.startsWith(words[0]!))
+          ? 2
+          : 3;
     scored.push({ model, rank, index });
   });
   return scored.sort((a, b) => a.rank - b.rank || a.index - b.index).map((entry) => entry.model);

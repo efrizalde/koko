@@ -138,7 +138,7 @@ function srcFor(source: string): string | null {
  */
 /** `tabSource`: what an image tab reloads from (a thread-relative path), when `source` is already the loaded data. */
 /** `maxWidth` / `maxHeight`: the largest box the image is drawn in (280 wide by default; an issue's images are larger). */
-type ResponseImageProps = { source: string; tabSource?: string; label?: string; compact?: boolean; thumbnail?: boolean; at?: string; maxWidth?: number; maxHeight?: number }
+type ResponseImageProps = { source: string; tabSource?: string; label?: string; compact?: boolean; thumbnail?: boolean; at?: string; maxWidth?: number; maxHeight?: number; /** Fetches the original for the viewer when `source` is a thumbnail; resolves null to keep the thumbnail. */ loadFull?: () => Promise<string | null> }
 
 /** An image stored outside the event log (`koko://asset/<id>`, #298) loads from the thread's machine first. */
 export function ResponseImage(props: ResponseImageProps) {
@@ -149,7 +149,7 @@ export function ResponseImage(props: ResponseImageProps) {
 function AssetResponseImage({ path, ...props }: ResponseImageProps & { path: string }) {
   const t = useTheme()
   const image = useAssetSource(path)
-  if (image.source) return <LoadedResponseImage {...props} source={image.source} />
+  if (image.source) return <LoadedResponseImage {...props} source={image.source} loadFull={image.loadFull} />
   if (!props.thumbnail) return <ImageCard label={props.label ?? 'Agent image'} loading={!image.failed} reason={image.failed ? 'This image could not be loaded. Try again when its machine is reachable.' : undefined} />
   // A 64 px thumbnail keeps its slot while it loads, as an attachment does.
   return <div testId="response-image-loading" style={{ width: 64, height: 64, borderRadius: 12, backgroundColor: alpha(t.variant === 'dark' ? '#ffffff' : '#000000', 0.04), alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
@@ -157,7 +157,7 @@ function AssetResponseImage({ path, ...props }: ResponseImageProps & { path: str
   </div>
 }
 
-function LoadedResponseImage({ source, tabSource, label = 'Agent image', compact = false, thumbnail = false, at, maxWidth = 280, maxHeight }: ResponseImageProps) {
+function LoadedResponseImage({ source, tabSource, label = 'Agent image', compact = false, thumbnail = false, at, maxWidth = 280, maxHeight, loadFull }: ResponseImageProps) {
   const t = useTheme()
   const fresh = useFresh(at)
   // `t-img` starts when the bitmap has decoded (`<img onLoad>`), not on mount, so the blur resolves over the picture
@@ -178,6 +178,14 @@ function LoadedResponseImage({ source, tabSource, label = 'Agent image', compact
   const height = thumbnail ? 64 : box.height
   // Painted from a file at most twice the slot wide; the viewer opens the original (`imageFiles.ts`).
   const files = useImageFiles(src, width * 2, size?.width ?? null)
+  // A thumbnail tile fetches the original when the viewer opens, then swaps it in.
+  const [fullSrc, setFullSrc] = useState<string | null>(null)
+  useEffect(() => {
+    if (!viewer.open || !loadFull || fullSrc) return
+    let alive = true
+    void loadFull().then((full) => { if (alive && full) setFullSrc(full) })
+    return () => { alive = false }
+  }, [viewer.open, loadFull, fullSrc])
   return (
     <>
     <Rise kind="image" play={fresh} hold={!decoded} style={{ flexShrink: 0 }}>
@@ -195,7 +203,7 @@ function LoadedResponseImage({ source, tabSource, label = 'Agent image', compact
         style={{ width, height, borderRadius: compact ? 8 : 12, borderWidth: 1, borderColor: outline, pointerEvents: 'none' }} />}
     </div>
     </Rise>
-    {viewer.open && <ImageViewer testId="image-lightbox" src={files?.full ?? src} label={label} from={viewer.open.from} source={viewer.source} finalFocus={() => {
+    {viewer.open && <ImageViewer testId="image-lightbox" src={fullSrc ?? files?.full ?? src} label={label} from={viewer.open.from} source={viewer.source} finalFocus={() => {
       const trigger = viewer.node.current
       if (trigger) {
         if (restoreFocus) restoreFocus(trigger.id)
