@@ -1,0 +1,105 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  ROW_PREVIEW_CHARS,
+  ROW_PREVIEW_SPOKEN_CHARS,
+  cutAtWord,
+  latestReplyText,
+  linkedPrNumbers,
+  rowPreview,
+  stripMarkdown,
+} from "../src/state/rowPreview.ts";
+
+test("the daemon preview is preferred and used as-is", () => {
+  const preview = rowPreview({ daemonPreview: "  Fixed the login bug.  ", fallbackReply: "Something else entirely." });
+  assert.equal(preview.text, "Fixed the login bug.");
+  assert.equal(preview.spoken, "Fixed the login bug.");
+});
+
+test("without a daemon preview the on-device reply is stripped and shown", () => {
+  const preview = rowPreview({ daemonPreview: null, fallbackReply: "## Done\n\nThe **login** bug is fixed." });
+  assert.equal(preview.text, "Done The login bug is fixed.");
+});
+
+test("a blank daemon preview falls through to the on-device reply", () => {
+  const preview = rowPreview({ daemonPreview: "   ", fallbackReply: "Still here." });
+  assert.equal(preview.text, "Still here.");
+});
+
+test("no readable reply means no preview line", () => {
+  assert.deepEqual(rowPreview({}), { text: null, spoken: null, prFact: null, prSpoken: null });
+  assert.equal(rowPreview({ fallbackReply: "  \n\n---\n" }).text, null);
+  assert.equal(rowPreview({ daemonPreview: "", fallbackReply: "" }).spoken, null);
+});
+
+test("markdown marks come off and the words stay", () => {
+  assert.equal(
+    stripMarkdown("# Title\n\n> Quoted **bold** and *italic* with `code` and [a link](https://example.com/x)."),
+    "Title Quoted bold and italic with code and a link.",
+  );
+  assert.equal(stripMarkdown("- one\n- [x] two\n3. three"), "one two three");
+  assert.equal(stripMarkdown("snake_case_names and 2 * 3 stay readable"), "snake_case_names and 2 * 3 stay readable");
+  assert.equal(stripMarkdown("| a | b |\n| --- | --- |\n| 1 | 2 |"), "a b 1 2");
+});
+
+test("fenced code is dropped, and a code-only reply reads Code", () => {
+  assert.equal(stripMarkdown("Run this:\n\n```sh\nmake it\n```\n\nThen check."), "Run this: Then check.");
+  assert.equal(stripMarkdown("```\nonly code\n```"), "Code");
+});
+
+test("the preview cuts on a word boundary at the cap", () => {
+  const reply = Array.from({ length: 80 }, (_, i) => `word${i}`).join(" ");
+  const preview = rowPreview({ fallbackReply: reply });
+  assert.ok(preview.text.endsWith("…"));
+  assert.ok(preview.text.length <= ROW_PREVIEW_CHARS + 1);
+  const kept = preview.text.slice(0, -1);
+  assert.ok(reply.startsWith(kept));
+  assert.equal(reply[kept.length], " ", "the cut lands between words, never inside one");
+});
+
+test("one unbroken word is cut hard at the cap", () => {
+  const cut = cutAtWord("x".repeat(300), ROW_PREVIEW_CHARS);
+  assert.equal(cut.length, ROW_PREVIEW_CHARS + 1);
+  assert.ok(cut.endsWith("…"));
+  assert.equal(cutAtWord("short", ROW_PREVIEW_CHARS), "short");
+});
+
+test("the spoken form is capped shorter than the shown preview", () => {
+  const reply = Array.from({ length: 80 }, (_, i) => `word${i}`).join(" ");
+  const preview = rowPreview({ fallbackReply: reply });
+  assert.ok(preview.spoken.length <= ROW_PREVIEW_SPOKEN_CHARS + 1);
+  assert.ok(preview.spoken.endsWith("…"));
+  assert.ok(preview.text.startsWith(preview.spoken.slice(0, -1)));
+});
+
+test("linked pull requests read as one number or a count", () => {
+  assert.equal(rowPreview({ prNumbers: [] }).prFact, null);
+  const one = rowPreview({ prNumbers: [123] });
+  assert.equal(one.prFact, "#123");
+  assert.equal(one.prSpoken, "Pull request 123");
+  const many = rowPreview({ prNumbers: [12, 34, 56] });
+  assert.equal(many.prFact, "3 PRs");
+  assert.equal(many.prSpoken, "3 pull requests");
+});
+
+const assistant = (text, extra = {}) => ({ kind: "assistant", text, complete: true, origin: { kind: "root" }, ...extra });
+
+test("the latest reply skips subagent prose, unfinished segments and tool-only turns", () => {
+  const blocks = [
+    assistant("First answer."),
+    { kind: "tool", complete: true },
+    assistant("Subagent prose.", { origin: { kind: "agent" } }),
+    assistant("Still streaming", { complete: false }),
+    assistant("   "),
+  ];
+  assert.equal(latestReplyText(blocks), "First answer.");
+  assert.equal(latestReplyText([{ kind: "user" }, { kind: "tool" }]), null);
+  assert.equal(latestReplyText([]), null);
+});
+
+test("linked pull-request numbers are collected once each", () => {
+  const link = (owner, repo, number) => ({ kind: "pull_request", link: { owner, repo, number } });
+  const blocks = [link("a", "one", 7), link("a", "one", 7), link("a", "two", 7), { kind: "assistant", text: "hi" }];
+  assert.deepEqual(linkedPrNumbers(blocks), [7, 7]);
+  assert.deepEqual(linkedPrNumbers([]), []);
+});
