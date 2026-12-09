@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, readdirSync } from 'node:fs'
-import { assessCI, qualifies, requiredJobs, verifyJobs } from './check-release-ci.mjs'
+import { assessCI, dispatchRef, qualifies, requiredJobs, verifyJobs } from './check-release-ci.mjs'
 import { releaseTag } from './release-tag.mjs'
 
 function readText(file) {
@@ -15,6 +15,23 @@ test('only an exact main push or manual run qualifies', () => {
   for (const change of [{ head_sha: 'b'.repeat(40) }, { event: 'pull_request' }, { event: 'schedule' }, { head_branch: 'feature' }, { event: 'workflow_dispatch', head_branch: 'feature' }]) assert.equal(assessCI([{ ...run, ...change }], sha, 'main').state, 'waiting')
   assert.equal(assessCI([run], sha, 'main').state, 'success')
   assert.equal(assessCI([{ ...run, event: 'workflow_dispatch' }], sha, 'main').state, 'success')
+})
+test('a manual run dispatched on the release tag qualifies; other branches do not', () => {
+  const tagged = { ...run, event: 'workflow_dispatch', head_branch: 'release-v1.2.3' }
+  assert.equal(assessCI([tagged], sha, 'main', 'release-v1.2.3').state, 'success')
+  assert.equal(assessCI([tagged], sha, 'main', 'release-v9.9.9').state, 'waiting')
+  assert.equal(assessCI([tagged], sha, 'main').state, 'waiting')
+  assert.equal(assessCI([{ ...tagged, head_branch: 'feature' }], sha, 'main', 'release-v1.2.3').state, 'waiting')
+  assert.equal(assessCI([{ ...tagged, event: 'push' }], sha, 'main', 'release-v1.2.3').state, 'waiting')
+})
+test('the gate dispatches CI on the branch while its head is the release commit, else on the tag', () => {
+  assert.equal(dispatchRef(sha, sha, 'main', 'release-v1.2.3'), 'main')
+  assert.equal(dispatchRef('b'.repeat(40), sha, 'main', 'release-v1.2.3'), 'release-v1.2.3')
+})
+test('the gate can dispatch CI: write permission and the dispatches endpoint', () => {
+  assert.match(readWorkflow('release-ci.yml'), /actions: write/)
+  assert.match(releaseJobs()['custom-release-ci'], /"actions": "write"/)
+  assert.match(readText(new URL('./check-release-ci.mjs', import.meta.url)), /actions\/workflows\/ci\.yml\/dispatches/)
 })
 test('pending or unsuccessful CI cannot publish', () => {
   assert.equal(assessCI([{ ...run, status: 'in_progress' }], sha, 'main').state, 'waiting')
