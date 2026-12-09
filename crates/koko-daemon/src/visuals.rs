@@ -32,53 +32,837 @@ const MIN_HEIGHT: u32 = 80;
 const DEFAULT_HEIGHT: u32 = 400;
 
 /// Refuse `vh`, `svh`, `lvh` and `dvh` in the page's CSS and scripts. An inline frame is as tall as its content, so a
-/// page sized by the viewport grows each time its frame does. Prose (text between tags) may mention them.
+/// page sized by the viewport grows each time its frame does. Prose (text between tags) may mention them, and so may
+/// comments and string literals: only units that can size something are refused. In CSS that is a unit in code
+/// position (outside comments, strings and `url(…)` values); in scripts it is a unit in a string that reads as CSS
+/// or sits in a statement that applies styles. An unterminated comment is scanned as code, so a declaration cannot
+/// hide behind one.
 fn viewport_units(html: &str) -> Result<()> {
     let lower = html.to_ascii_lowercase();
-    let mut code = Vec::new();
-    for (open, close) in [("<style", "</style"), ("<script", "</script")] {
-        let mut at = 0;
-        while let Some(start) = lower[at..].find(open).map(|i| at + i) {
-            let end = lower[start..].find(close).map_or(lower.len(), |i| start + i);
-            code.push((start, end));
-            at = end.max(start + open.len());
-        }
-    }
-    // `style="…"` attributes anywhere.
-    let mut at = 0;
-    while let Some(start) = lower[at..].find("style=").map(|i| at + i) {
-        let value = start + 6;
-        let quote = lower.as_bytes().get(value).copied();
-        let end = match quote {
-            Some(q @ (b'"' | b'\'')) => lower[value + 1..].find(q as char).map_or(lower.len(), |i| value + 1 + i),
-            _ => lower[value..].find(|c: char| c.is_ascii_whitespace() || c == '>').map_or(lower.len(), |i| value + i),
-        };
-        code.push((value, end));
-        at = end.max(value);
-    }
     let bytes = lower.as_bytes();
-    for (start, end) in code {
-        let text = &bytes[start..end.min(bytes.len())];
-        for i in 0..text.len() {
-            if text[i] != b'v' || text.get(i + 1) != Some(&b'h') {
-                continue;
-            }
-            // A number right before the unit (`100vh`, `.5dvh`), optionally with the s/l/d prefix.
-            let unit_start = if i > 0 && matches!(text[i - 1], b's' | b'l' | b'd') { i - 1 } else { i };
-            let digit = unit_start > 0 && text[unit_start - 1].is_ascii_digit();
-            let after = text.get(i + 2).copied();
-            let boundary = !after.is_some_and(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-');
-            if digit && boundary {
-                let from = (start + unit_start).saturating_sub(24);
-                let to = (start + i + 2 + 8).min(html.len());
-                let snippet: String = String::from_utf8_lossy(&html.as_bytes()[from..to]).split_whitespace().collect::<Vec<_>>().join(" ");
-                anyhow::bail!(
-                    "Remove viewport height units (vh, svh, lvh, dvh) from the page, near “{snippet}”. Inline pages are as tall as their content, so a page sized by the viewport grows without end. Give charts and panels a fixed pixel height and let the rest follow the content."
-                );
-            }
+    let len = bytes.len();
+    let bail = |unit_pos: usize| -> anyhow::Error {
+        let from = unit_pos.saturating_sub(24);
+        let to = (unit_pos + 10).min(html.len());
+        let snippet: String = String::from_utf8_lossy(&html.as_bytes()[from..to]).split_whitespace().collect::<Vec<_>>().join(" ");
+        anyhow!(
+            "Remove viewport height units (vh, svh, lvh, dvh) from the page, near “{snippet}”. Inline pages are as tall as their content, so a page sized by the viewport grows without end. Give charts and panels a fixed pixel height and let the rest follow the content."
+        )
+    };
+    let mut i = 0;
+    while i < len {
+        if bytes[i] != b'<' {
+            i += 1;
+            continue;
         }
+        if starts_with(bytes, i, len, b"<!--") {
+            i = find_subslice(bytes, i + 4, len, b"-->").map_or(len, |close| close + 3);
+            continue;
+        }
+        let element = [(b"<style".as_slice(), b"</style".as_slice(), false), (b"<script".as_slice(), b"</script".as_slice(), true)]
+            .into_iter()
+            .find(|(open, _, _)| starts_with(bytes, i, len, open) && name_boundary(bytes, i + open.len(), len));
+        if let Some((open, close, script)) = element {
+            let content_start = tag_end(bytes, i, len);
+            let mut content_end = len;
+            let mut at = content_start;
+            while let Some(found) = find_subslice(bytes, at, len, close) {
+                if name_boundary(bytes, found + close.len(), len) {
+                    content_end = found;
+                    break;
+                }
+                at = found + close.len();
+            }
+            let hit =
+                if script { scan_script(bytes, content_start, content_end) } else { scan_css(bytes, content_start, content_end, false) };
+            if let Some(unit_pos) = hit {
+                return Err(bail(unit_pos));
+            }
+            i = if content_end < len { tag_end(bytes, content_end, len) } else { len };
+            let _ = open;
+            continue;
+        }
+        // An ordinary tag: only its real `style` attribute is CSS. Prose that
+        // merely mentions `style="…"` is not a declaration.
+        let next = bytes.get(i + 1).copied();
+        if next.is_some_and(|c| c.is_ascii_alphabetic() || c == b'/' || c == b'!' || c == b'?') {
+            let end = tag_end(bytes, i, len);
+            for (value_start, value_end) in style_attribute_values(bytes, i, end) {
+                if let Some(unit_pos) = scan_css(bytes, value_start, value_end, true) {
+                    return Err(bail(unit_pos));
+                }
+            }
+            i = end;
+            continue;
+        }
+        i += 1;
     }
     Ok(())
+}
+
+fn starts_with(bytes: &[u8], at: usize, end: usize, needle: &[u8]) -> bool {
+    at + needle.len() <= end && &bytes[at..at + needle.len()] == needle
+}
+
+fn find_subslice(bytes: &[u8], from: usize, end: usize, needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || from > end || end - from < needle.len() {
+        return None;
+    }
+    bytes[from..end].windows(needle.len()).position(|window| window == needle).map(|i| from + i)
+}
+
+/// The byte after a tag name ends the name (whitespace, `/`, `>` or the end).
+fn name_boundary(bytes: &[u8], at: usize, end: usize) -> bool {
+    at >= end || matches!(bytes[at], b' ' | b'\t' | b'\n' | b'\r' | 0x0c | b'/' | b'>')
+}
+
+/// Index just past a tag's `>`, respecting quoted attribute values.
+fn tag_end(bytes: &[u8], start: usize, end: usize) -> usize {
+    let mut i = start + 1;
+    while i < end {
+        match bytes[i] {
+            b'"' | b'\'' => {
+                let quote = bytes[i];
+                i += 1;
+                while i < end && bytes[i] != quote {
+                    i += 1;
+                }
+                i += 1;
+            }
+            b'>' => return i + 1,
+            _ => i += 1,
+        }
+    }
+    end
+}
+
+/// The value spans of a tag's `style` attributes, parsed attribute by
+/// attribute so `style=` inside another attribute's value is not mistaken
+/// for a declaration.
+fn style_attribute_values(bytes: &[u8], tag_start: usize, tag_end: usize) -> Vec<(usize, usize)> {
+    let mut values = Vec::new();
+    let mut i = tag_start + 1;
+    if bytes.get(i) == Some(&b'/') {
+        i += 1;
+    }
+    while i < tag_end && !matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r' | 0x0c | b'/' | b'>') {
+        i += 1; // tag name
+    }
+    while i < tag_end {
+        while i < tag_end && matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r' | 0x0c | b'/') {
+            i += 1;
+        }
+        if i >= tag_end || bytes[i] == b'>' {
+            break;
+        }
+        let name_start = i;
+        while i < tag_end && !matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r' | 0x0c | b'=' | b'/' | b'>') {
+            i += 1;
+        }
+        let is_style = &bytes[name_start..i] == b"style";
+        while i < tag_end && matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r' | 0x0c) {
+            i += 1;
+        }
+        if bytes.get(i) != Some(&b'=') {
+            continue;
+        }
+        i += 1;
+        while i < tag_end && matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r' | 0x0c) {
+            i += 1;
+        }
+        let (value_start, value_end) = match bytes.get(i) {
+            Some(&q @ (b'"' | b'\'')) => {
+                let start = i + 1;
+                let mut j = start;
+                while j < tag_end && bytes[j] != q {
+                    j += 1;
+                }
+                i = (j + 1).min(tag_end);
+                (start, j)
+            }
+            _ => {
+                let start = i;
+                while i < tag_end && !matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r' | 0x0c | b'>') {
+                    i += 1;
+                }
+                (start, i)
+            }
+        };
+        if is_style {
+            values.push((value_start, value_end));
+        }
+    }
+    values
+}
+
+/// Find a viewport height unit in a decoded byte stream: a number right
+/// before the unit (`100vh`, `.5dvh`), optionally with the s/l/d prefix, and
+/// a boundary after it. Returns the unit's absolute position.
+fn find_viewport_unit(stream: &[(u8, usize)]) -> Option<usize> {
+    for i in 0..stream.len() {
+        if stream[i].0 != b'v' || stream.get(i + 1).map(|entry| entry.0) != Some(b'h') {
+            continue;
+        }
+        let unit_start = if i > 0 && matches!(stream[i - 1].0, b's' | b'l' | b'd') { i - 1 } else { i };
+        let digit = unit_start > 0 && stream[unit_start - 1].0.is_ascii_digit();
+        let boundary = !stream.get(i + 2).is_some_and(|entry| entry.0.is_ascii_alphanumeric() || entry.0 == b'_' || entry.0 == b'-');
+        if digit && boundary {
+            return Some(stream[unit_start].1);
+        }
+    }
+    None
+}
+
+/// Scan CSS for a viewport unit in code position. Comments, strings and
+/// `url(…)` values are skipped (each leaving a separator, so a number and a
+/// unit split by a comment do not join into a length), backslash escapes are
+/// decoded, and an unterminated comment leaves the rest as code. In a
+/// `style` attribute value, numeric character references are decoded too,
+/// as the browser decodes them before parsing the declarations.
+fn scan_css(bytes: &[u8], start: usize, end: usize, attribute: bool) -> Option<usize> {
+    let mut stream: Vec<(u8, usize)> = Vec::new();
+    let mut i = start;
+    while i < end {
+        let c = bytes[i];
+        if c == b'/' && i + 1 < end && bytes[i + 1] == b'*' {
+            match find_subslice(bytes, i + 2, end, b"*/") {
+                Some(close) => {
+                    stream.push((b' ', i));
+                    i = close + 2;
+                }
+                None => i += 2,
+            }
+        } else if c == b'"' || c == b'\'' {
+            stream.push((b' ', i));
+            i = skip_css_string(bytes, i, end);
+        } else if c == b'\\' {
+            let (decoded, next) = css_escape(bytes, i, end);
+            stream.push((decoded, i));
+            i = next;
+        } else if attribute && c == b'&' {
+            match numeric_reference(bytes, i, end) {
+                Some((decoded, next)) => {
+                    stream.push((decoded, i));
+                    i = next;
+                }
+                None => {
+                    stream.push((c, i));
+                    i += 1;
+                }
+            }
+        } else if c == b'u'
+            && starts_with(bytes, i, end, b"url(")
+            && !stream.last().is_some_and(|entry| entry.0.is_ascii_alphanumeric() || entry.0 == b'_' || entry.0 == b'-' || entry.0 >= 0x80)
+        {
+            stream.push((b' ', i));
+            i = skip_css_url(bytes, i, end);
+        } else {
+            stream.push((c, i));
+            i += 1;
+        }
+    }
+    find_viewport_unit(&stream)
+}
+
+/// Skip a CSS string starting at its quote. A newline ends a bad string, as
+/// in CSS tokenization, so a declaration after it is still scanned.
+fn skip_css_string(bytes: &[u8], start: usize, end: usize) -> usize {
+    let quote = bytes[start];
+    let mut i = start + 1;
+    while i < end {
+        match bytes[i] {
+            b'\\' => i = (i + 2).min(end),
+            b'\n' => return i,
+            c if c == quote => return i + 1,
+            _ => i += 1,
+        }
+    }
+    end
+}
+
+/// Skip a `url(…)` value starting at the `u`: its contents name a resource,
+/// they do not size anything, and a slash inside one is not a comment.
+fn skip_css_url(bytes: &[u8], start: usize, end: usize) -> usize {
+    let mut i = start + 4;
+    while i < end && matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r' | 0x0c) {
+        i += 1;
+    }
+    if i < end && matches!(bytes[i], b'"' | b'\'') {
+        i = skip_css_string(bytes, i, end);
+    }
+    while i < end {
+        match bytes[i] {
+            b'\\' => i = (i + 2).min(end),
+            b')' => return i + 1,
+            _ => i += 1,
+        }
+    }
+    end
+}
+
+/// Decode one CSS backslash escape at `start` to the byte it contributes
+/// (lowercase ASCII, or a space for anything else) and the next index.
+fn css_escape(bytes: &[u8], start: usize, end: usize) -> (u8, usize) {
+    let mut i = start + 1;
+    if i >= end {
+        return (b' ', i);
+    }
+    let c = bytes[i];
+    if matches!(c, b'\n' | b'\r' | 0x0c) {
+        if c == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+            i += 1;
+        }
+        return (b' ', i + 1);
+    }
+    if c.is_ascii_hexdigit() {
+        let mut value: u32 = 0;
+        let mut digits = 0;
+        while digits < 6 && i < end && bytes[i].is_ascii_hexdigit() {
+            value = value * 16 + (bytes[i] as char).to_digit(16).unwrap_or(0);
+            i += 1;
+            digits += 1;
+        }
+        if i < end && matches!(bytes[i], b' ' | b'\t' | b'\n' | b'\r' | 0x0c) {
+            if bytes[i] == b'\r' && bytes.get(i + 1) == Some(&b'\n') {
+                i += 1;
+            }
+            i += 1;
+        }
+        let decoded = if (1..128).contains(&value) { (value as u8).to_ascii_lowercase() } else { b' ' };
+        return (decoded, i);
+    }
+    (c.to_ascii_lowercase(), i + 1)
+}
+
+/// Decode a numeric character reference (`&#118;`, `&#x76;`) at `start`.
+fn numeric_reference(bytes: &[u8], start: usize, end: usize) -> Option<(u8, usize)> {
+    if !starts_with(bytes, start, end, b"&#") {
+        return None;
+    }
+    let mut i = start + 2;
+    let hex = bytes.get(i) == Some(&b'x');
+    if hex {
+        i += 1;
+    }
+    let digits_start = i;
+    let mut value: u32 = 0;
+    while i < end {
+        let Some(digit) = (bytes[i] as char).to_digit(if hex { 16 } else { 10 }) else {
+            break;
+        };
+        value = value.checked_mul(if hex { 16 } else { 10 })?.checked_add(digit)?;
+        i += 1;
+        if i - digits_start > 8 {
+            return None;
+        }
+    }
+    if i == digits_start || bytes.get(i) != Some(&b';') {
+        return None;
+    }
+    let decoded = if (1..128).contains(&value) { (value as u8).to_ascii_lowercase() } else { b' ' };
+    Some((decoded, i + 1))
+}
+
+struct JsString {
+    /// Raw text spans of the literal (several for a template with `${…}`).
+    parts: Vec<(usize, usize)>,
+    template: bool,
+    /// Start of the statement the literal sits in.
+    stmt_start: usize,
+    /// End of the literal, for statement grouping.
+    end: usize,
+}
+
+/// Scan a script for a viewport unit that can size something: a unit in a
+/// string that reads as a CSS declaration, or in a statement that applies
+/// styles. Units in comments, regex literals and plain label strings are
+/// ignored. Strings in one statement are also read joined, so a unit built
+/// by concatenation is still caught.
+fn scan_script(bytes: &[u8], start: usize, end: usize) -> Option<usize> {
+    let mut strings: Vec<JsString> = Vec::new();
+    let mut boundaries: Vec<usize> = Vec::new();
+    lex_js(bytes, start, end, start, &mut strings, &mut boundaries, false);
+    let mut index = 0;
+    while index < strings.len() {
+        let stmt_start = strings[index].stmt_start;
+        let stmt_end = boundaries.iter().copied().filter(|&boundary| boundary > strings[index].end).min().unwrap_or(end);
+        let mut group_end = index;
+        let mut stream: Vec<(u8, usize)> = Vec::new();
+        while group_end < strings.len() && strings[group_end].stmt_start == stmt_start {
+            for &(part_start, part_end) in &strings[group_end].parts {
+                if strings[group_end].template && !stream.is_empty() {
+                    stream.push((b' ', part_start));
+                }
+                decode_js_string(bytes, part_start, part_end, &mut stream);
+            }
+            group_end += 1;
+        }
+        if let Some(unit_pos) = find_viewport_unit(&stream) {
+            let unit_index = stream.iter().position(|entry| entry.1 == unit_pos).unwrap_or(0);
+            let text: Vec<u8> = stream.iter().map(|entry| entry.0).collect();
+            if css_declaration_at(&text, unit_index)
+                || statement_applies_styles(bytes, stmt_start, stmt_end, &strings[index..group_end], &text)
+            {
+                return Some(unit_pos);
+            }
+        }
+        index = group_end;
+    }
+    None
+}
+
+/// Whether the unit at `unit_index` sits in a CSS declaration: in the same
+/// `;`/`{}`-bounded span, a property name and colon before it, and a value
+/// that begins as a length (a number, or a length function such as
+/// `calc(…)`). A URL's scheme colon is not a declaration: its value begins
+/// with `//`, and a `url(…)` value is a resource name, not a length.
+fn css_declaration_at(text: &[u8], unit_index: usize) -> bool {
+    let mut span_start = 0;
+    for i in (0..unit_index).rev() {
+        if matches!(text[i], b';' | b'{' | b'}') {
+            span_start = i + 1;
+            break;
+        }
+    }
+    let Some(colon) = text[span_start..unit_index].iter().position(|&c| c == b':').map(|offset| span_start + offset) else {
+        return false;
+    };
+    let mut name_end = colon;
+    while name_end > span_start && matches!(text[name_end - 1], b' ' | b'\t' | b'\n' | b'\r') {
+        name_end -= 1;
+    }
+    let mut name_start = name_end;
+    while name_start > span_start
+        && (text[name_start - 1].is_ascii_alphanumeric() || text[name_start - 1] == b'-' || text[name_start - 1] == b'_')
+    {
+        name_start -= 1;
+    }
+    if name_start == name_end || !(text[name_start].is_ascii_alphabetic() || text[name_start] == b'-') {
+        return false;
+    }
+    if name_start > span_start && !matches!(text[name_start - 1], b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'' | b'`' | b'(' | b',') {
+        return false;
+    }
+    let value = &text[colon + 1..unit_index];
+    let mut depth = 0usize;
+    let mut previous = 0u8;
+    for &c in value {
+        match c {
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            b'/' if depth == 0 && previous == b'/' => return false,
+            _ => {}
+        }
+        previous = c;
+    }
+    let mut first = 0;
+    while first < value.len() && matches!(value[first], b' ' | b'\t' | b'\n' | b'\r') {
+        first += 1;
+    }
+    let value = &value[first..];
+    if value.is_empty() {
+        return false;
+    }
+    if value[0].is_ascii_digit() || value[0] == b'.' || value[0] == b'-' {
+        return true;
+    }
+    let mut ident_end = 0;
+    while ident_end < value.len() && (value[ident_end].is_ascii_alphanumeric() || value[ident_end] == b'-') {
+        ident_end += 1;
+    }
+    value.get(ident_end) == Some(&b'(')
+        && matches!(
+            &value[..ident_end],
+            b"calc"
+                | b"var"
+                | b"min"
+                | b"max"
+                | b"clamp"
+                | b"env"
+                | b"attr"
+                | b"round"
+                | b"mod"
+                | b"rem"
+                | b"sin"
+                | b"cos"
+                | b"tan"
+                | b"asin"
+                | b"acos"
+                | b"atan"
+                | b"atan2"
+                | b"pow"
+                | b"sqrt"
+                | b"hypot"
+                | b"log"
+                | b"exp"
+                | b"abs"
+                | b"sign"
+        )
+}
+
+/// Whether a statement applies styles, judged from its code with string
+/// contents blanked out: a style API in the code, or a height-named key
+/// receiving a length-shaped string.
+fn statement_applies_styles(bytes: &[u8], stmt_start: usize, stmt_end: usize, strings: &[JsString], joined: &[u8]) -> bool {
+    let mut code: Vec<u8> = bytes[stmt_start..stmt_end].to_vec();
+    for string in strings {
+        for &(part_start, part_end) in &string.parts {
+            for slot in &mut code[part_start - stmt_start..part_end - stmt_start] {
+                *slot = b' ';
+            }
+        }
+    }
+    let has = |needle: &[u8]| find_subslice(&code, 0, code.len(), needle).is_some();
+    if has(b".style")
+        || has(b"csstext")
+        || has(b"setproperty")
+        || has(b"innerhtml")
+        || has(b"outerhtml")
+        || has(b"insertadjacenthtml")
+        || has(b"document.write")
+        || has(b"insertrule")
+    {
+        return true;
+    }
+    if has(b"setattribute")
+        && strings.iter().any(|string| string.parts.len() == 1 && &bytes[string.parts[0].0..string.parts[0].1] == b"style")
+    {
+        return true;
+    }
+    if has(b"style=")
+        || has(b"<style")
+        || find_subslice(joined, 0, joined.len(), b"style=").is_some()
+        || find_subslice(joined, 0, joined.len(), b"<style").is_some()
+    {
+        return true;
+    }
+    // A height-named key or variable receiving a bare length, as in
+    // `{height: '100vh'}`.
+    let mut i = 0;
+    while i < code.len() {
+        if code[i].is_ascii_alphabetic() || code[i] == b'_' || code[i] == b'$' {
+            let name_start = i;
+            while i < code.len() && (code[i].is_ascii_alphanumeric() || code[i] == b'_' || code[i] == b'$') {
+                i += 1;
+            }
+            if code[name_start..i].ends_with(b"height") && length_shaped(joined) {
+                return true;
+            }
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
+/// Whether text is just a CSS length with a viewport unit, optionally
+/// wrapped in `calc(…)`.
+fn length_shaped(text: &[u8]) -> bool {
+    let trimmed: Vec<u8> = text.iter().copied().filter(|c| !matches!(c, b' ' | b'\t' | b'\n' | b'\r')).collect();
+    let inner = if trimmed.starts_with(b"calc(") && trimmed.ends_with(b")") { &trimmed[5..trimmed.len() - 1] } else { &trimmed[..] };
+    let mut i = 0;
+    let mut digit = false;
+    while i < inner.len() && (inner[i].is_ascii_digit() || inner[i] == b'.') {
+        digit |= inner[i].is_ascii_digit();
+        i += 1;
+    }
+    if !digit {
+        return false;
+    }
+    if i < inner.len() && matches!(inner[i], b's' | b'l' | b'd') {
+        i += 1;
+    }
+    inner[i..].starts_with(b"vh")
+}
+
+/// Decode a script string's raw span into the stream, resolving backslash
+/// escapes (including `\x` and `\u`) to the characters they stand for.
+fn decode_js_string(bytes: &[u8], start: usize, end: usize, stream: &mut Vec<(u8, usize)>) {
+    let mut i = start;
+    while i < end {
+        if bytes[i] != b'\\' || i + 1 >= end {
+            stream.push((bytes[i], i));
+            i += 1;
+            continue;
+        }
+        let escaped = bytes[i + 1];
+        let (decoded, next) = match escaped {
+            b'n' => (b'\n', i + 2),
+            b'r' => (b'\r', i + 2),
+            b't' => (b'\t', i + 2),
+            b'b' => (8, i + 2),
+            b'f' => (12, i + 2),
+            b'v' => (11, i + 2),
+            b'0' => (0, i + 2),
+            b'\n' => (b' ', i + 2),
+            b'x' => {
+                let value = (i + 3 < end)
+                    .then(|| (bytes[i + 2] as char).to_digit(16).zip((bytes[i + 3] as char).to_digit(16)))
+                    .flatten()
+                    .map(|(hi, lo)| (hi * 16 + lo) as u8);
+                (value.map_or(b'x', |v| v.to_ascii_lowercase()), if value.is_some() { i + 4 } else { i + 2 })
+            }
+            b'u' => {
+                let mut value: Option<u32> = None;
+                let mut next = i + 2;
+                if bytes.get(i + 2) == Some(&b'{') {
+                    let mut j = i + 3;
+                    let mut acc: u32 = 0;
+                    while j < end && bytes[j] != b'}' {
+                        match (bytes[j] as char).to_digit(16) {
+                            Some(digit) => acc = acc.saturating_mul(16).saturating_add(digit),
+                            None => break,
+                        }
+                        j += 1;
+                    }
+                    if j < end && bytes[j] == b'}' {
+                        value = Some(acc);
+                        next = j + 1;
+                    }
+                } else if i + 5 < end {
+                    let digits: Vec<Option<u32>> = (0..4).map(|k| (bytes[i + 2 + k] as char).to_digit(16)).collect();
+                    if digits.iter().all(Option::is_some) {
+                        value = Some(digits.iter().fold(0, |acc, digit| acc * 16 + digit.unwrap_or(0)));
+                        next = i + 6;
+                    }
+                }
+                (value.filter(|v| (1..128).contains(v)).map_or(b'u', |v| (v as u8).to_ascii_lowercase()), next)
+            }
+            other => (other, i + 2),
+        };
+        if escaped != b'\n' {
+            stream.push((decoded, i));
+        }
+        i = next;
+    }
+}
+
+/// Lex a script span, collecting string and template literals with the
+/// statement each sits in. Comments and regex literals are skipped, so a
+/// slash or quote inside one cannot hide a later declaration. Inside a
+/// template `${…}` (`in_template_expr`), returns just past the matching
+/// `}`. An unterminated block comment leaves the rest as code.
+#[allow(clippy::too_many_arguments)]
+fn lex_js(
+    bytes: &[u8],
+    start: usize,
+    end: usize,
+    stmt_start: usize,
+    strings: &mut Vec<JsString>,
+    boundaries: &mut Vec<usize>,
+    in_template_expr: bool,
+) -> usize {
+    let mut i = start;
+    let mut stmt_start = stmt_start;
+    let mut brace_depth = 0usize;
+    let mut regex_allowed = true;
+    let mut prev_complete = false;
+    while i < end {
+        let c = bytes[i];
+        match c {
+            b'\n' => {
+                if prev_complete {
+                    let mut j = i + 1;
+                    while j < end && matches!(bytes[j], b' ' | b'\t' | b'\r') {
+                        j += 1;
+                    }
+                    if j >= end
+                        || !matches!(
+                            bytes[j],
+                            b'.' | b'(' | b'[' | b'+' | b'-' | b'*' | b'%' | b'<' | b'>' | b'=' | b'!' | b'&' | b'|' | b'?' | b':' | b','
+                        )
+                    {
+                        stmt_start = i + 1;
+                        boundaries.push(i + 1);
+                        regex_allowed = true;
+                        prev_complete = false;
+                    }
+                }
+                i += 1;
+            }
+            b' ' | b'\t' | b'\r' | 0x0c | 0x0b => i += 1,
+            b'/' => {
+                if bytes.get(i + 1) == Some(&b'/') {
+                    while i < end && bytes[i] != b'\n' {
+                        i += 1;
+                    }
+                } else if bytes.get(i + 1) == Some(&b'*') {
+                    match find_subslice(bytes, i + 2, end, b"*/") {
+                        Some(close) => i = close + 2,
+                        None => i += 2,
+                    }
+                } else if regex_allowed {
+                    match skip_js_regex(bytes, i, end) {
+                        Some(next) => {
+                            i = next;
+                            regex_allowed = false;
+                            prev_complete = true;
+                        }
+                        None => {
+                            i += 1;
+                            prev_complete = false;
+                        }
+                    }
+                } else {
+                    i += if bytes.get(i + 1) == Some(&b'=') { 2 } else { 1 };
+                    regex_allowed = true;
+                    prev_complete = false;
+                }
+            }
+            b'"' | b'\'' => {
+                let content_start = i + 1;
+                let mut j = content_start;
+                while j < end {
+                    match bytes[j] {
+                        b'\\' => j = (j + 2).min(end),
+                        b'\n' => break,
+                        c if c == bytes[i] => break,
+                        _ => j += 1,
+                    }
+                }
+                let literal_end = if j < end && bytes[j] == bytes[i] { j + 1 } else { j };
+                strings.push(JsString { parts: vec![(content_start, j)], template: false, stmt_start, end: literal_end });
+                i = literal_end;
+                regex_allowed = false;
+                prev_complete = true;
+            }
+            b'`' => {
+                let mut parts = Vec::new();
+                let mut part_start = i + 1;
+                let mut j = part_start;
+                let mut literal_end = end;
+                while j < end {
+                    match bytes[j] {
+                        b'\\' => j = (j + 2).min(end),
+                        b'`' => {
+                            parts.push((part_start, j));
+                            literal_end = j + 1;
+                            break;
+                        }
+                        b'$' if bytes.get(j + 1) == Some(&b'{') => {
+                            parts.push((part_start, j));
+                            j = lex_js(bytes, j + 2, end, stmt_start, strings, boundaries, true);
+                            part_start = j;
+                        }
+                        _ => j += 1,
+                    }
+                }
+                if literal_end == end && part_start < end {
+                    parts.push((part_start, end));
+                }
+                strings.push(JsString { parts, template: true, stmt_start, end: literal_end });
+                i = literal_end;
+                regex_allowed = false;
+                prev_complete = true;
+            }
+            b'{' => {
+                if in_template_expr {
+                    brace_depth += 1;
+                }
+                stmt_start = i + 1;
+                boundaries.push(i + 1);
+                regex_allowed = true;
+                prev_complete = false;
+                i += 1;
+            }
+            b'}' => {
+                if in_template_expr {
+                    if brace_depth == 0 {
+                        return i + 1;
+                    }
+                    brace_depth -= 1;
+                }
+                stmt_start = i + 1;
+                boundaries.push(i + 1);
+                regex_allowed = false;
+                prev_complete = true;
+                i += 1;
+            }
+            b';' => {
+                stmt_start = i + 1;
+                boundaries.push(i + 1);
+                regex_allowed = true;
+                prev_complete = false;
+                i += 1;
+            }
+            b'(' | b'[' => {
+                regex_allowed = true;
+                prev_complete = false;
+                i += 1;
+            }
+            b')' | b']' => {
+                regex_allowed = false;
+                prev_complete = true;
+                i += 1;
+            }
+            _ if c.is_ascii_alphabetic() || c == b'_' || c == b'$' || c >= 0x80 => {
+                let name_start = i;
+                while i < end && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'$' || bytes[i] >= 0x80) {
+                    i += 1;
+                }
+                let keyword = matches!(
+                    &bytes[name_start..i],
+                    b"return"
+                        | b"typeof"
+                        | b"case"
+                        | b"delete"
+                        | b"void"
+                        | b"in"
+                        | b"of"
+                        | b"instanceof"
+                        | b"new"
+                        | b"yield"
+                        | b"await"
+                        | b"else"
+                        | b"do"
+                );
+                regex_allowed = keyword;
+                prev_complete = !keyword;
+            }
+            _ if c.is_ascii_digit() || (c == b'.' && bytes.get(i + 1).is_some_and(|next| next.is_ascii_digit())) => {
+                while i < end && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'.' || bytes[i] == b'_') {
+                    i += 1;
+                }
+                regex_allowed = false;
+                prev_complete = true;
+            }
+            _ => {
+                regex_allowed = true;
+                prev_complete = false;
+                i += 1;
+            }
+        }
+    }
+    i
+}
+
+/// Skip a regex literal at `start` if one closes on the same line; a slash
+/// with no closing slash on its line is division, not a regex.
+fn skip_js_regex(bytes: &[u8], start: usize, end: usize) -> Option<usize> {
+    let mut i = start + 1;
+    let mut in_class = false;
+    while i < end && bytes[i] != b'\n' {
+        match bytes[i] {
+            b'\\' => i = (i + 2).min(end),
+            b'[' => {
+                in_class = true;
+                i += 1;
+            }
+            b']' => {
+                in_class = false;
+                i += 1;
+            }
+            b'/' if !in_class => {
+                i += 1;
+                while i < end && bytes[i].is_ascii_alphabetic() {
+                    i += 1;
+                }
+                return Some(i);
+            }
+            _ => i += 1,
+        }
+    }
+    None
 }
 /// Default dark theme with Koko's own font stacks; the daemon usually shares the client's fonts.
 fn measure_fragment() -> String {
@@ -755,15 +1539,49 @@ mod tests {
             "<div style='height:50svh'>x</div>",
             "<script>el.style.height = '.5lvh'</script>",
             "<STYLE>.a{height:100VH}</STYLE>",
+            // A declaration after a comment, a slash value, or a comment
+            // opener hidden in a string is still a declaration.
+            "<style>/* was 100vh */ .a{height:100vh}</style>",
+            "<style>.a{background:url(img/a.png);height:100vh}</style>",
+            "<style>.a{font:16px/1.5 sans-serif;height:50dvh}</style>",
+            "<style>.a{content:\"/*\";height:100vh}</style>",
+            "<style>/* unterminated .a{height:100vh}</style>",
+            "<style>.a{height:100\\76h}</style>",
+            "<div style=\"/* 100vh */ height:100vh\">x</div>",
+            "<div style=\"height:100&#118;h\">x</div>",
+            // Scripts that apply a viewport height, however the string is
+            // built, are refused.
+            "<script>el.style.setProperty('height', '100vh')</script>",
+            "<script>el.style.height = '100' + 'vh'</script>",
+            "<script>const css = `.a{height:100vh}`; apply(css)</script>",
+            "<script>const o = {height: '100vh'}; Object.assign(el.style, o)</script>",
+            "<script>const css = 'font:16px/100vh'; apply(css)</script>",
         ] {
             let error = viewport_units(page).expect_err(page).to_string();
             assert!(error.starts_with("Remove viewport height units"), "{error}");
         }
+        // The refusal after a comment points at the declaration, not the
+        // comment's own mention.
+        let error = viewport_units("<style>/* was 100vh before */ .a{height:100vh}</style>").unwrap_err().to_string();
+        assert!(error.contains("height:100vh"), "{error}");
         for page in [
             "<p>Never size a frame with 100vh.</p>",
             "<style>.a{width:100vw;height:320px}.vh{color:red}</style>",
             "<script>const vh = innerHeight; const svh2 = 1</script>",
             "<div style='height:320px'>100vh in prose</div>",
+            // Units in comments, strings and resource names size nothing.
+            "<style>/* was 100vh before */ .a{height:320px}</style>",
+            "<style>.a{content:\"100vh\";height:320px}</style>",
+            "<style>.a{background:url(img/100vh.png);height:320px}</style>",
+            "<style>.a{height:320px}/* 100vh */</style>",
+            "<div style=\"/* 100vh */ height:320px\">x</div>",
+            "<p>style=\"100vh\" mentioned in prose</p>",
+            "<script>const label = \"100vh\"; el.textContent = label</script>",
+            "<script>// 100vh\nel.style.height = '320px'</script>",
+            "<script>/* 100vh */ const s = '50dvh'</script>",
+            "<script>const re = /100vh/; el.style.height = '320px'</script>",
+            "<script>const u = \"https://x/100vh\"; el.style.height = '320px'</script>",
+            "<script>const css = 'background:url(http://x/100vh.png)'; apply(css)</script>",
         ] {
             assert!(viewport_units(page).is_ok(), "{page}");
         }
