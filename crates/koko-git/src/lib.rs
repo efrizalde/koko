@@ -9,6 +9,7 @@
 //! `SNAPSHOT_SKIP_BYTES` or more are left out (named in the commit message)
 //! and kept when a snapshot is restored.
 
+mod legacy_encoding;
 pub mod seed;
 
 use koko_protocol::process::{NoWindow, SpawnError};
@@ -242,6 +243,13 @@ impl Repo {
     }
 
     async fn git_env(&self, args: &[&str], env: &[(&str, &str)]) -> Result<String> {
+        Ok(String::from_utf8_lossy(&self.git_env_bytes(args, env).await?).trim_end().to_string())
+    }
+
+    /// Like [`Repo::git_env`], but the raw stdout bytes: patch output
+    /// carries file content in the file's own encoding, which
+    /// `legacy_encoding` decodes for display.
+    async fn git_env_bytes(&self, args: &[&str], env: &[(&str, &str)]) -> Result<Vec<u8>> {
         let mut cmd = Command::new("git").no_window();
         cmd.arg("-C").arg(&self.workdir).args(args).stdin(Stdio::null());
         cmd.envs(self.env.iter().map(|(k, v)| (k, v)));
@@ -252,7 +260,7 @@ impl Repo {
         if !out.status.success() {
             return Err(anyhow!("git {} failed: {}", args.join(" "), String::from_utf8_lossy(&out.stderr).trim()));
         }
-        Ok(String::from_utf8_lossy(&out.stdout).trim_end().to_string())
+        Ok(out.stdout)
     }
 
     /// Run a Git command where a non-zero status is meaningful output rather
@@ -780,7 +788,11 @@ impl Repo {
         let numstat_args = args("--numstat");
         let status_args = args("--name-status");
         let (numstat, status) = tokio::try_join!(self.git(&numstat_args), self.git(&status_args))?;
-        let mut patch = if include_patch { self.git(&args("--no-color")).await? } else { String::new() };
+        let mut patch = if include_patch {
+            legacy_encoding::decode_patch(&self.git_env_bytes(&args("--no-color"), &[]).await?).trim_end().to_string()
+        } else {
+            String::new()
+        };
         let patch_truncated = truncate_utf8(&mut patch, MAX_PATCH_BYTES);
 
         let mut files: Vec<FileChange> = parse_name_status(&status)
@@ -1177,7 +1189,7 @@ impl Repo {
             args
         };
         let numstat = self.git(&with("--numstat")).await?;
-        let mut patch = self.git(&with("--no-color")).await?;
+        let mut patch = legacy_encoding::decode_patch(&self.git_env_bytes(&with("--no-color"), &[]).await?).trim_end().to_string();
         let patch_truncated = truncate_utf8(&mut patch, max_bytes);
         let files = numstat
             .lines()
@@ -1596,6 +1608,39 @@ mod tests {
         assert_eq!(diff.patch.len(), MAX_PATCH_BYTES);
         assert!(diff.patch_truncated);
         assert_eq!(diff.files[0].additions, 30_000);
+    }
+
+    #[tokio::test]
+    async fn legacy_encoded_files_diff_as_readable_text() {
+        let (dir, repo) = init_repo().await;
+        // 첫째 줄 in CP949, plus a binary file whose bytes are not text.
+        std::fs::write(dir.path().join("kr.txt"), b"\xC3\xB9\xC2\xB0 \xC1\xD9\n").unwrap();
+        std::fs::write(dir.path().join("blob.bin"), [0x00, 0x9F, 0xFF, 0x10]).unwrap();
+        repo.git(&["add", "."]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "init"]).await.unwrap();
+
+        let before = repo.snapshot("before").await.unwrap();
+        // 둘째 줄 in CP949.
+        std::fs::write(dir.path().join("kr.txt"), b"\xB5\xD1\xC2\xB0 \xC1\xD9\n").unwrap();
+        std::fs::write(dir.path().join("blob.bin"), [0x00, 0x9F, 0xFE, 0x10]).unwrap();
+        let after = repo.snapshot("after").await.unwrap();
+
+        let diff = repo.diff(&before, &after).await.unwrap();
+        let kr = diff.files.iter().find(|f| f.path == "kr.txt").unwrap();
+        assert_eq!((kr.additions, kr.deletions, kr.binary), (1, 1, false));
+        assert!(diff.patch.contains("-첫째 줄"), "{}", diff.patch);
+        assert!(diff.patch.contains("+둘째 줄"), "{}", diff.patch);
+        assert!(!diff.patch.contains('\u{FFFD}'), "{}", diff.patch);
+        // Binary detection still wins over decoding.
+        let blob = diff.files.iter().find(|f| f.path == "blob.bin").unwrap();
+        assert!(blob.binary);
+        assert!(diff.patch.contains("Binary files"), "{}", diff.patch);
+
+        // The working-tree diff decodes the same way (the tree still
+        // holds 둘째 줄 against HEAD's 첫째 줄).
+        let working = repo.diff_uncommitted(false, Some("kr.txt"), MAX_PATCH_BYTES).await.unwrap();
+        assert!(working.patch.contains("+둘째 줄"), "{}", working.patch);
+        assert_eq!(working.files[0].additions, 1);
     }
 
     fn sparse_file(path: &Path, bytes: u64) {
