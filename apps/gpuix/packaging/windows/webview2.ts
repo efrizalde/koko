@@ -16,7 +16,7 @@ export const WEBVIEW2_BOOTSTRAPPER_URL = 'https://go.microsoft.com/fwlink/p/?Lin
  * checked. When Microsoft replaces it the download stops matching and the build fails: check the new file's signature on
  * Windows (`bun packaging/windows/webview2.ts --accept`, which prints its SHA-256 and size), then update these.
  */
-export const WEBVIEW2_BOOTSTRAPPER = { sha256: '10fd2720374297d03886c70bb3ef26dcdf985d55b30ef885da05233037fa0375', size: 1_846_536 }
+export const WEBVIEW2_BOOTSTRAPPER = { sha256: '73a3c800e8f46029116bebd78e617a8036510fadb4d09f0285535b6b009ebcac', size: 1_994_464 }
 
 /** Its Authenticode signer: Microsoft Corporation, issued by a Microsoft Code Signing PCA. */
 export const WEBVIEW2_SIGNER = {
