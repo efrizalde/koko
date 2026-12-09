@@ -30,9 +30,9 @@ import { load as loadEnvironmentPreference, save as saveEnvironmentPreference } 
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { keepsAccount } from '@/lib/accountUi'
-import { PROVIDER_LABEL } from '@/lib/format'
+import { formatEffort, PROVIDER_LABEL } from '@/lib/format'
 import { createComposerMentionReference, nextAttachmentLabel, type AttachmentReference } from '../../../packages/koko-client/src/composerTokens.ts'
-import { findModel, modelQualifier, triggerTraits, variantSelector } from '../../../packages/koko-client/src/models.ts'
+import { findModel, modelQualifier, selectedVariant, selectorEffort, triggerTraits, variantSelector } from '../../../packages/koko-client/src/models.ts'
 import { promptText } from '../../../packages/koko-client/src/prompts.ts'
 import {
   FREE_CHAT_PROJECT_ID,
@@ -1335,6 +1335,7 @@ export function ComposerView(input: ComposerViewProps) {
   const models = status?.models ?? []
   const current = model ? findModel(models, model) : models.find((m) => m.is_default)
   const traits = triggerTraits(current, model)
+  const effortLabel = effort ?? selectorEffort(current, model) ?? selectedVariant(current, model)?.default_effort ?? current?.default_effort ?? null
   const qualifier = modelQualifier(models, current)
   const canPickModel = !!props.onModelChange
   const canReload = canPickModel && !!status?.available && status.supports_model_switch
@@ -1694,6 +1695,7 @@ export function ComposerView(input: ComposerViewProps) {
                     model={modelName}
                     qualifier={qualifier}
                     fast={traits.fast}
+                    effort={(current?.display_name ?? model) && effortLabel ? formatEffort(effortLabel) : null}
                     traits={traits.labels}
                   />
                 )}

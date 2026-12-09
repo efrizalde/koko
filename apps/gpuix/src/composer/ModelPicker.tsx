@@ -1252,7 +1252,7 @@ export function ModelTriggerLabel({
   model: string
   qualifier: string | null
   fast: boolean
-  /** Omitted where the thinking level is not shown on the trigger (the chat composer). */
+  /** The thinking level, in small gray text after the model name. */
   effort?: string | null
   traits: string[]
 }) {
@@ -1274,7 +1274,7 @@ export function ModelTriggerLabel({
       )}
       {fast && <Icon source={G.bolt} size={14} color={t.text} />}
       {effort && fit.effort && (
-        <Label color={t.textSecondary} lineHeight={16} style={{ flexShrink: 0 }}>
+        <Label color={t.textTertiary} size={12} lineHeight={16} style={{ flexShrink: 0 }}>
           {effort}
         </Label>
       )}
