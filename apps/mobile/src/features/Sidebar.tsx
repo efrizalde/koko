@@ -277,13 +277,14 @@ export function Sidebar() {
   const ctx = useMemo<ThreadRowContext>(
     () => ({
       variant: "sidebar",
+      query: filter.query,
       activeId,
       projectName: (thread) => lists.projectLabelOf(thread),
       machine: lists.machineOfThread,
       activity: lists.activity,
       onToggleChildren: (id, open) => setExpanded((value) => ({ ...value, [id]: open })),
     }),
-    [activeId, lists],
+    [activeId, lists, filter.query],
   );
 
   const menu: MenuItem[] = [

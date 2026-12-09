@@ -30,6 +30,8 @@ import { glyph, Icon } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
 import { FONT_UI } from '../theme.ts'
 import { ink, Label, useTheme } from '../ui.tsx'
+import { prepareSearchQuery, rankSearchMatches } from '../../../../packages/koko-client/src/searchText.ts'
+import { HighlightedLabel } from './HighlightedLabel.tsx'
 import { GlassEdge } from './GlassEdge.tsx'
 import { frostBackdrop, frostFill, raisedFill, raisedRim, useGlass } from '../platform/glass.ts'
 import { useEscapeLayer } from './AlertDialog.tsx'
@@ -101,8 +103,10 @@ export function Combobox({
   const singleLabel = !multiple && typeof value === 'string' ? itemToLabel(value) : ''
   // Opening on a filled single combobox lists everything (the text is the selection, not a query).
   const query = !multiple && input === singleLabel ? '' : input
-  const matches = (item: string) => (filter ? filter(item, query) : itemToLabel(item).toLowerCase().includes(query.toLowerCase()))
-  const shown = query ? items.filter(matches) : [...items]
+  // The default filter is accent-insensitive, exact matches first; a custom filter keeps its own order.
+  const ranked = !filter && query ? rankSearchMatches(items, itemToLabel, prepareSearchQuery(query)) : null
+  const rangesByItem = new Map(ranked?.map((entry) => [entry.item, entry.match.ranges]))
+  const shown = filter ? (query ? items.filter((item) => filter(item, query)) : [...items]) : ranked ? ranked.map((entry) => entry.item) : [...items]
 
   const setValue = (next: Value) => { if (valueProp === undefined) setOwn(next); onValueChange?.(next) }
   const setOpen = (next: boolean) => {
@@ -253,7 +257,7 @@ export function Combobox({
                     onClick={() => { pick(item); focusInput() }}
                     style={{ display: 'flex', alignItems: 'center', gap: 12, minHeight: ROW, flexShrink: 0, paddingLeft: 10, paddingRight: 10, paddingTop: 1, paddingBottom: 1, borderRadius: 10, ...(on ? { backgroundColor: t.buttonSecondaryHover } : {}) }}
                   >
-                    <Label color={t.text} size={14} lineHeight={20} truncate style={{ flexGrow: 1, pointerEvents: 'none' }}>{itemToLabel(item)}</Label>
+                    <HighlightedLabel text={itemToLabel(item)} ranges={rangesByItem.get(item)} color={t.text} size={14} lineHeight={20} style={{ flexGrow: 1, pointerEvents: 'none' }} />
                     {selectedList.includes(item) && <Icon source={CHECK} size={12} color={t.text} style={{ pointerEvents: 'none' }} />}
                   </div>
                 )

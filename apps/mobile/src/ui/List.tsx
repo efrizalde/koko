@@ -18,7 +18,8 @@ import {
   type PropsWithChildren,
   type ReactNode,
 } from "react";
-import { StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
+import { StyleSheet, Text, View, type StyleProp, type ViewStyle } from "react-native";
+import { searchSegments } from "../../../../packages/koko-client/src/searchText.ts";
 import Animated, {
   useAnimatedReaction,
   useAnimatedStyle,
@@ -379,6 +380,8 @@ export function Swipeable({
 
 export type ListRowProps = {
   title: string;
+  /** Search-match ranges in the title, picked out in the accent ink. */
+  titleRanges?: readonly { start: number; end: number }[];
   subtitle?: string;
   subtitleLines?: number;
   /** A quiet two-line preview under the subtitle (a thread row's latest reply). */
@@ -422,6 +425,7 @@ export type ListRowProps = {
 export function ListRow(props: ListRowProps) {
   const {
     title,
+    titleRanges,
     subtitle,
     subtitleLines = 2,
     subtitleEllipsize = "tail",
@@ -507,7 +511,17 @@ export function ListRow(props: ListRowProps) {
             numberOfLines={titleLines}
             style={[{ flex: 1 }, selected ? { fontWeight: "600" } : null, mono ? MONO_TITLE : null]}
           >
-            {title}
+            {titleRanges?.length
+              ? searchSegments(title, titleRanges).map((segment, index) =>
+                  segment.matched ? (
+                    <Text key={index} style={{ color: colors.accent, fontWeight: "600" }}>
+                      {segment.text}
+                    </Text>
+                  ) : (
+                    segment.text
+                  ),
+                )
+              : title}
           </T>
           {meta ? (
             <T variant="subhead" tone="muted" style={{ fontVariant: ["tabular-nums"] }}>

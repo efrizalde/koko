@@ -92,6 +92,12 @@ test("search matches every word across name, id and backend", () => {
   assert.deepEqual(searchModels(catalog, "fable").map((x) => x.id), ["cursor/claude-fable-5"]);
 });
 
+test("search is accent-insensitive and exact prefixes rank first", () => {
+  const catalog = [m("a/cafe", "Cafe Model"), m("b/cafe", "Café Model"), m("c/other", "Other")];
+  assert.deepEqual(searchModels(catalog, "café").map((x) => x.id), ["b/cafe", "a/cafe"]);
+  assert.deepEqual(searchModels(catalog, "cafe").map((x) => x.id), ["a/cafe", "b/cafe"]);
+});
+
 test("recent models stay unique and capped", () => {
   assert.deepEqual(rememberModel(["a", "b", "c"], "b", 3), ["b", "a", "c"]);
   assert.deepEqual(rememberModel(["a", "b", "c"], "d", 3), ["d", "a", "b"]);

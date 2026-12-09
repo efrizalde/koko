@@ -184,13 +184,14 @@ export default function Library() {
   const ctx = useMemo<ThreadRowContext>(
     () => ({
       variant: "list",
+      query: filter.query,
       projectName: (thread) => lists.projectLabelOf(thread),
       machine: lists.machineOfThread,
       activity: lists.activity,
       onToggleChildren: (id, open) => setExpanded((value) => ({ ...value, [id]: open })),
       onError: setError,
     }),
-    [lists],
+    [lists, filter.query],
   );
 
   const offset = useSharedValue(0);

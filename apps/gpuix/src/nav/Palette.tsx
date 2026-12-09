@@ -14,6 +14,8 @@ import { useGpuix, type PublicInstance } from '@gpuix/react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { relativeTime } from '@/lib/format'
 import { isFreeChatProject, type Thread } from '../../../../packages/koko-client/src/types.ts'
+import { matchSearchText, prepareSearchQuery, prepareSearchText, type SearchMatchRange } from '../../../../packages/koko-client/src/searchText.ts'
+import { HighlightedLabel } from '../kit/HighlightedLabel.tsx'
 import { isChildThread } from '../../../../packages/koko-client/src/subagents.ts'
 import { NotesOverlays } from '../notes/Overlays.tsx'
 import { newNote, openNote, openQuickNote, useNotes } from '../notes/store.ts'
@@ -47,6 +49,8 @@ interface Item {
   id: string
   label: string
   keywords: string
+  /** Label highlight ranges for the current query, when the label matched. */
+  ranges?: SearchMatchRange[]
   group: 'Suggested' | 'Threads' | 'Notes' | 'Tasks' | 'Projects' | 'Themes'
   icon: ReactNode
   meta?: ReactNode
@@ -279,9 +283,10 @@ function PaletteDialog() {
       ...notes.filter((n) => !n.deleted_at && inSpace(n.project_id, projects, spaceId)).sort((a, b) => b.updated_at.localeCompare(a.updated_at)).slice(0, 50).map((note): Item => ({ id: `note:${note.id}`, label: note.title || 'Untitled', keywords: `${note.title} ${note.preview}`, group: 'Notes', icon: <Icon source={N.note} size={15} color={muted(t, 1)} />, run: () => openNote(note.id) })),
     ]
     const all = [...actions, ...threadItems, ...noteItems, ...taskItems, ...projectItems, ...themeItems]
-    const q = query.trim().toLowerCase()
+    const preparedQuery = prepareSearchQuery(query)
+    const q = preparedQuery.folded
     // The daemon matched these on their title or messages, so they skip the label filter; they follow the listed threads.
-    const archivedItems: Item[] = archived.query.toLowerCase() === q
+    const archivedItems: Item[] = archived.query === query.trim()
       ? archived.threads.filter((thread) => inSpace(thread.project_id, projects, spaceId)).map((thread) => ({
         id: `thread:${thread.id}`,
         label: thread.title || 'Untitled',
@@ -308,7 +313,21 @@ function PaletteDialog() {
         run: () => openThread(thread.id),
       }))
       : []
-    const matched = q ? [...all.filter((item) => `${item.label} ${item.keywords}`.toLowerCase().includes(q)), ...archivedItems] : all
+    // Accent-insensitive matching over label and keywords; exact-accent
+    // matches rank above folded-only ones, stably within each tier, so plain
+    // ASCII queries keep their previous order.
+    const scored = (item: Item): { item: Item; exact: boolean } | null => {
+      const labelMatch = matchSearchText(prepareSearchText(item.label), preparedQuery)
+      const keywordMatch = labelMatch?.exact ? null : matchSearchText(prepareSearchText(item.keywords), preparedQuery)
+      if (!labelMatch && !keywordMatch) return null
+      return { item: { ...item, ranges: labelMatch?.ranges }, exact: !!(labelMatch?.exact || keywordMatch?.exact) }
+    }
+    const archivedScored = archivedItems.map((item) => {
+      const labelMatch = matchSearchText(prepareSearchText(item.label), preparedQuery)
+      return { item: { ...item, ranges: labelMatch?.ranges }, exact: !!labelMatch?.exact }
+    })
+    const ordered = q ? [...all.map(scored).filter((entry) => entry !== null), ...archivedScored] : []
+    const matched = q ? [...ordered.filter((entry) => entry.exact), ...ordered.filter((entry) => !entry.exact)].map((entry) => entry.item) : all
     const order: Item['group'][] = ['Suggested', 'Threads', 'Notes', 'Tasks', 'Projects', 'Themes']
     return order.map((group) => ({ group, items: matched.filter((item) => item.group === group) })).filter((g) => g.items.length > 0)
   }, [archived, notes, threads, projects, taskMap, spaceId, spaces, spacesOn, selectedId, secretProjectId, inSplit, history, settingsOpen, page, query, t, renamable, groupsOn, renderer])
@@ -406,9 +425,7 @@ function PaletteDialog() {
                       }}
                     >
                       <div style={{ display: 'flex', width: 20, height: 20, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>{item.icon}</div>
-                      <Label color={t.text} lineHeight={20} truncate style={{ flexGrow: 1 }}>
-                        {item.label}
-                      </Label>
+                      <HighlightedLabel text={item.label} ranges={item.ranges} color={t.text} lineHeight={20} style={{ flexGrow: 1 }} />
                       {item.meta}
                     </div>
                   )

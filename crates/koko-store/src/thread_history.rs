@@ -109,8 +109,10 @@ impl Store {
         if project_id.is_some() && preferred_project_id.is_some() {
             bail!("preferred_project_id is only valid for an all-project search");
         }
-        let query = query.unwrap_or_default().trim().to_lowercase();
-        let scope = search_scope_fingerprint(project_id, preferred_project_id, filters, &query);
+        let raw_query = query.unwrap_or_default().trim();
+        let query = super::search_fold::fold_search_text(raw_query);
+        let exact_query = super::search_fold::exact_search_text(raw_query);
+        let scope = search_scope_fingerprint(project_id, preferred_project_id, filters, &format!("{query}\u{1}{exact_query}"));
         self.with(|connection| {
             let decoded = cursor.map(decode_cursor).transpose()?;
             if let Some(decoded) = &decoded {
@@ -139,6 +141,7 @@ impl Store {
                 ":updated_before": filters.updated_before.map(|at| at.to_rfc3339()),
                 ":has_changes": filters.has_changes,
                 ":query": query,
+                ":exact_query": exact_query,
                 ":snapshot_second": snapshot_second,
                 ":snapshot_id": snapshot_id,
                 ":cursor_rank": cursor_rank,
@@ -168,7 +171,7 @@ impl Store {
             };
             let mut hits = Vec::with_capacity(found.len());
             for row in found {
-                let title_matches = !query.is_empty() && row.thread.title.to_lowercase().contains(&query);
+                let title_matches = !query.is_empty() && super::search_fold::fold_search_text(&row.thread.title).contains(&query);
                 let (snippet, matched_at) = message_snippet(connection, row.thread.id, &query, !query.is_empty() && !title_matches)?;
                 hits.push(ThreadSearchHit { thread: row.thread, snippet, matched_at });
             }
@@ -266,13 +269,14 @@ fn search_sql() -> String {
     format!(
         "WITH candidates AS (
            SELECT t.*,
-             CASE WHEN :preferred IS NOT NULL AND t.project_id=:preferred THEN 0 ELSE 1 END AS preference_rank,
+             (CASE WHEN :preferred IS NOT NULL AND t.project_id=:preferred THEN 0 ELSE 1 END) * 2
+               + CASE WHEN :query='' OR instr(search_exact(t.title),:exact_query)>0 OR {exact_message_match} THEN 0 ELSE 1 END AS preference_rank,
              CAST(strftime('%s',t.created_at) AS INTEGER) AS created_second
            FROM threads t
            WHERE (:project IS NULL OR t.project_id=:project)
              AND t.subagent IS NULL AND t.inbound IS NULL
              {filters}
-             AND (:query='' OR instr(lower(t.title),:query)>0 OR {message_match})
+             AND (:query='' OR instr(search_fold(t.title),:query)>0 OR {message_match})
          )
          SELECT id,project_id,title,provider_kind,provider_instance,model,effort,permission_mode,status,
                 worktree_path,worktree_branch,cwd,provider_session_id,pinned,created_at,updated_at,last_seq,
@@ -283,8 +287,9 @@ fn search_sql() -> String {
              OR (preference_rank=:cursor_rank AND (created_second<:cursor_second
                OR (created_second=:cursor_second AND id<:cursor_id))))
          ORDER BY preference_rank,created_second DESC,id DESC LIMIT :row_limit",
-        message_match = message_match_sql("t.id"),
-        filters = filter_sql()
+        filters = filter_sql(),
+        message_match = message_match_sql("t.id", "search_fold", ":query"),
+        exact_message_match = message_match_sql("t.id", "search_exact", ":exact_query")
     )
 }
 
@@ -297,10 +302,10 @@ fn search_snapshot(
     let sql = format!(
         "SELECT CAST(strftime('%s',t.created_at) AS INTEGER),t.id FROM threads t
          WHERE (:project IS NULL OR t.project_id=:project) AND t.subagent IS NULL AND t.inbound IS NULL {}
-           AND (:query='' OR instr(lower(t.title),:query)>0 OR {})
+           AND (:query='' OR instr(search_fold(t.title),:query)>0 OR {})
          ORDER BY CAST(strftime('%s',t.created_at) AS INTEGER) DESC,t.id DESC LIMIT 1",
         filter_sql(),
-        message_match_sql("t.id")
+        message_match_sql("t.id", "search_fold", ":query")
     );
     Ok(connection
         .query_row(
@@ -320,12 +325,12 @@ fn search_snapshot(
         .unwrap_or((0, String::new())))
 }
 
-fn message_match_sql(thread_column: &str) -> String {
+fn message_match_sql(thread_column: &str, fold_function: &str, query_param: &str) -> String {
     format!(
         "EXISTS (SELECT 1 FROM events e WHERE e.thread_id={thread_column}
           AND e.kind IN ('turn_started','assistant_message_completed')
-          AND instr(lower(CASE WHEN e.kind='assistant_message_completed'
-            THEN COALESCE(json_extract(e.payload,'$.text'),'') ELSE {user_text} END),:query)>0)",
+          AND instr({fold_function}(CASE WHEN e.kind='assistant_message_completed'
+            THEN COALESCE(json_extract(e.payload,'$.text'),'') ELSE {user_text} END),{query_param})>0)",
         user_text = user_text_sql("e.payload", false)
     )
 }
@@ -366,7 +371,7 @@ fn message_snippet(
            THEN CASE WHEN :require_match THEN COALESCE(json_extract(e.payload,'$.text'),'') ELSE {assistant_text} END ELSE {user_text} END AS text
          FROM events e WHERE e.thread_id=:thread_id AND e.kind IN ('turn_started','assistant_message_completed'))
          SELECT CAST(substr(CAST(text AS BLOB),1,:bytes) AS BLOB),length(CAST(text AS BLOB)),at
-         FROM texts WHERE NOT :require_match OR instr(lower(text),:query)>0 ORDER BY seq DESC LIMIT 1"
+         FROM texts WHERE NOT :require_match OR instr(search_fold(text),:query)>0 ORDER BY seq DESC LIMIT 1"
     );
     let row: Option<(Vec<u8>, i64, String)> = connection
         .query_row(
@@ -715,6 +720,56 @@ mod tests {
         let paged = store.search_thread_history(Some(project), None, None, &archived_only, None, 1).unwrap();
         let cursor = paged.next_cursor.unwrap();
         assert!(store.search_thread_history(Some(project), None, None, &both, Some(&cursor), 1).is_err());
+    }
+
+    #[test]
+    fn search_is_accent_insensitive_and_ranks_exact_matches_first() {
+        let store = Store::open_in_memory().unwrap();
+        let project = uuid::Uuid::now_v7();
+        let now = Utc::now();
+        insert_project(&store, project, now);
+        let plain = thread(project, "Cafe plain", now);
+        let accented = thread(project, "Café accented", now - chrono::Duration::seconds(1));
+        let decomposed = thread(project, "Cafe\u{301} decomposed", now - chrono::Duration::seconds(2));
+        let hindi = thread(project, "किताब notes", now - chrono::Duration::seconds(3));
+        for item in [&plain, &accented, &decomposed, &hindi] {
+            store.thread_upsert(item).unwrap();
+        }
+        store
+            .event_append(
+                plain.id,
+                Some(uuid::Uuid::now_v7()),
+                EventPayload::AssistantMessageCompleted {
+                    message_id: uuid::Uuid::now_v7(),
+                    origin: EventOrigin::default(),
+                    text: "résumé attached".into(),
+                    thinking: None,
+                },
+            )
+            .unwrap();
+
+        // A plain query finds every spelling; the exact-accent title leads
+        // even though the plain one is newer.
+        let page = store.search_thread_history(Some(project), None, Some("café"), &ThreadSearchFilters::default(), None, 10).unwrap();
+        let titles: Vec<&str> = page.threads.iter().map(|hit| hit.thread.title.as_str()).collect();
+        assert_eq!(titles.first(), Some(&"Café accented"));
+        assert_eq!(titles.len(), 3);
+
+        let page = store.search_thread_history(Some(project), None, Some("cafe"), &ThreadSearchFilters::default(), None, 10).unwrap();
+        assert_eq!(page.threads.len(), 3);
+        assert_eq!(page.threads[0].thread.id, plain.id);
+
+        // Message text folds too, and snippets still come back.
+        let page = store.search_thread_history(Some(project), None, Some("resume"), &ThreadSearchFilters::default(), None, 10).unwrap();
+        assert_eq!(page.threads.len(), 1);
+        assert!(page.threads[0].snippet.as_deref().unwrap().contains("résumé"));
+
+        // Indic vowel signs are not stripped: the signed spelling matches,
+        // the unsigned one does not.
+        let page = store.search_thread_history(Some(project), None, Some("किता"), &ThreadSearchFilters::default(), None, 10).unwrap();
+        assert_eq!(page.threads.len(), 1);
+        let page = store.search_thread_history(Some(project), None, Some("कताब"), &ThreadSearchFilters::default(), None, 10).unwrap();
+        assert!(page.threads.is_empty());
     }
 
     #[test]
