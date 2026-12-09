@@ -145,7 +145,7 @@
 -    secrets: inherit
 +      commit: ${{ needs.plan.outputs.commit }}
      permissions:
-       "actions": "read"
+       "actions": "write"
        "contents": "read"
 @@ -231,35 +203,45 @@
              ${{ env.BUILD_MANIFEST_NAME }}

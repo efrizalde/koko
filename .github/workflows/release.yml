@@ -151,7 +151,7 @@ jobs:
     with:
       commit: ${{ needs.plan.outputs.commit }}
     permissions:
-      "actions": "read"
+      "actions": "write"
       "contents": "read"
 
   # Build and package all the platform-agnostic(ish) things

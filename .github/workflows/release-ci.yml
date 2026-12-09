@@ -9,7 +9,8 @@ on:
 
 permissions:
   contents: read
-  actions: read
+  # The gate dispatches ci.yml itself when no run exists for the release commit.
+  actions: write
 
 jobs:
   verify:
