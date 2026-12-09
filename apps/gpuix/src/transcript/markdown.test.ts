@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { lineChunks, markdownParts, splitImages, textChunks } from './markdown.tsx'
+import { collectReferenceDefinitions, lineChunks, markdownParts, referenceDefinitionText, splitImages, textChunks, withReferenceDefinitions } from './markdown.tsx'
 import { videoReference } from '../../../../packages/koko-client/src/responseImages.ts'
 
 describe('bounded transcript Markdown', () => {
@@ -159,5 +159,99 @@ describe('bounded transcript Markdown', () => {
   test('a bare image path with spaces still counts as an image line', () => {
     expect(splitImages('![Booking form, outside](/tmp/out/Booking form spät.png)')).toEqual([{ kind: 'image', alt: 'Booking form, outside', source: '/tmp/out/Booking form spät.png' }])
     expect(splitImages('![x](shots/a (1).png "Title")')).toEqual([{ kind: 'image', alt: 'x', source: 'shots/a (1).png' }])
+  })
+
+  // Reference-style links resolve document-wide, but pieces render as separate documents, so the definitions a
+  // piece needs are collected from the whole document and carried into it.
+  const definitionsOf = (text: string) => [...collectReferenceDefinitions(text).values()]
+  const carried = (text: string) => referenceDefinitionText(collectReferenceDefinitions(text).values())
+  test('definitions collect after a fence, after a quoted heading, and from blockquotes and list items', () => {
+    const afterFence = 'See [the guide][guide] first.\n\n```ts\nconst x = 1\n```\n\n[guide]: https://example.test/guide "Guide"'
+    expect(definitionsOf(afterFence)).toEqual([{ label: 'guide', destination: 'https://example.test/guide', title: 'Guide' }])
+    const afterQuotedHeading = 'See [the guide][guide].\n\n> # Notes\n\n[guide]: /docs/guide'
+    expect(definitionsOf(afterQuotedHeading)).toEqual([{ label: 'guide', destination: '/docs/guide' }])
+    expect(definitionsOf('> [quoted]: /q\n\n- [listed]: /l\n\n[quoted] and [listed]')).toEqual([
+      { label: 'quoted', destination: '/q' }, { label: 'listed', destination: '/l' },
+    ])
+    // Destination and title may sit on the following line; labels match case-insensitively with whitespace collapsed.
+    expect(definitionsOf('[Multi  Word]:\n  <docs/two words.md>\n  \'The title\'\n\n[multi word]')).toEqual([
+      { label: 'Multi Word', destination: 'docs/two words.md', title: 'The title' },
+    ])
+    expect(carried('[Multi  Word]:\n  <docs/two words.md>\n  \'The title\'')).toBe('[Multi Word]: <docs/two words.md> "The title"')
+  })
+  test('definitions inside fences, code spans, indented code and HTML blocks are not definitions', () => {
+    const fenced = '```md\n[inside]: /fence\n```\n\n[inside]'
+    expect(definitionsOf(fenced)).toEqual([])
+    const spanned = 'A span opens `here\n[inside]: /span\nand closes` after.\n\n[inside]'
+    expect(definitionsOf(spanned)).toEqual([])
+    expect(definitionsOf('Text.\n\n    [inside]: /indented\n\n[inside]')).toEqual([])
+    expect(definitionsOf('<div>\n[inside]: /html\n</div>\n\n[inside]')).toEqual([])
+    expect(definitionsOf('<!--\n[inside]: /comment\n-->\n\n[inside]')).toEqual([])
+    // Trailing prose makes the line a paragraph, and footnotes keep their own syntax.
+    expect(definitionsOf('[not]: /url for details\n\n[not]')).toEqual([])
+    expect(definitionsOf('[^1]: A footnote.\n\nText[^1].')).toEqual([])
+    expect(definitionsOf('See [a][x].\n\n`[x]: /code`\n\n[x]: /real')).toEqual([{ label: 'x', destination: '/real' }])
+  })
+  test('the first definition wins across the whole document, and pieces carry it ahead of later duplicates', () => {
+    const text = 'First [use][x].\n\n[x]: /first\n\nSecond [use][x].\n\n[x]: /second'
+    expect(definitionsOf(text)).toEqual([{ label: 'x', destination: '/first' }])
+    const piece = withReferenceDefinitions('Second [use][x].\n\n[x]: /second', carried(text))
+    expect(piece.indexOf('[x]: /first')).toBeLessThan(piece.indexOf('[x]: /second'))
+  })
+  test('a definition in a later chunk resolves uses in earlier chunks without changing the pieces', () => {
+    const blocks = ['Start with [the guide][guide].', ...Array.from({ length: 30 }, (_, i) => `Paragraph ${i}: ${'words '.repeat(50)}`), '[guide]: /docs/guide']
+    const long = blocks.join('\n\n')
+    const chunks = textChunks(long)
+    expect(chunks.length).toBeGreaterThan(1)
+    expect(chunks.join('')).toBe(long)
+    expect(chunks[0]).toContain('[the guide][guide]')
+    expect(chunks[0]).not.toContain('[guide]:')
+    const definitions = carried(long)
+    expect(definitions).toBe('[guide]: /docs/guide')
+    for (const chunk of chunks) expect(withReferenceDefinitions(chunk, definitions)).toContain('[guide]: /docs/guide')
+    // A definition right after a fence reaches the prose before the fence the same way.
+    const fenced = ['See [the guide][guide].', ...Array.from({ length: 20 }, (_, i) => `Filler ${i}.`), '```ts\nconst x = 1\n```', '[guide]: /docs/guide'].join('\n\n')
+    const parts = markdownParts(fenced)
+    expect(parts.map(p => p.kind)).toEqual(['prose', 'code', 'prose'])
+    expect(withReferenceDefinitions(parts[0]!.text, carried(fenced))).toContain('[guide]: /docs/guide')
+  })
+  test('a definition arriving mid-stream resolves earlier pieces once it lands, and only then changes them', () => {
+    const blocks = ['Start with [the guide][guide].', ...Array.from({ length: 30 }, (_, i) => `Paragraph ${i}: ${'words '.repeat(50)}`)]
+    const before = blocks.join('\n\n')
+    const after = `${before}\n\n[guide]: /docs/guide`
+    expect(carried(before)).toBe('')
+    const settled = textChunks(before), whole = textChunks(after)
+    expect(whole[0]).toBe(settled[0])
+    // While the definition streams in, earlier pieces keep their text; the carried definitions appear with it.
+    for (let end = before.length; end <= after.length; end++) {
+      const prefix = after.slice(0, end)
+      expect(textChunks(prefix).slice(0, -1)).toEqual(whole.slice(0, textChunks(prefix).length - 1))
+      if (end <= before.length + 2) expect(carried(prefix)).toBe('')
+    }
+    expect(carried(after)).toBe('[guide]: /docs/guide')
+    expect(withReferenceDefinitions(settled[0]!, carried(after))).toContain('[guide]: /docs/guide')
+    // With no definitions, carrying changes nothing: short documents render exactly as before.
+    expect(withReferenceDefinitions('Short [link](/url).', carried('Short [link](/url).'))).toBe('Short [link](/url).')
+    expect(markdownParts('Short [link][x].\n\n[x]: /url')).toEqual([{ kind: 'prose', key: '0', text: 'Short [link][x].\n\n[x]: /url', language: undefined }])
+  })
+  test('reference-style images on their own lines resolve through definitions anywhere in the document', () => {
+    const afterFence = 'Before.\n\n![shot][img]\n\n```ts\nconst x = 1\n```\n\n[img]: shots/one.png "Shot"'
+    expect(markdownParts(afterFence).map(p => [p.kind, p.text, p.alt])).toEqual([
+      ['prose', 'Before.\n', undefined],
+      ['image', 'shots/one.png', 'shot'],
+      ['code', 'const x = 1', undefined],
+      ['prose', '\n[img]: shots/one.png "Shot"', undefined],
+    ])
+    expect(splitImages('![collapsed][] ![shortcut] ![inline](a.png)\n\n[collapsed]: b.png\n[shortcut]: c.png')).toEqual([
+      { kind: 'image', alt: 'collapsed', source: 'b.png' },
+      { kind: 'image', alt: 'shortcut', source: 'c.png' },
+      { kind: 'image', alt: 'inline', source: 'a.png' },
+      { kind: 'text', text: '\n[collapsed]: b.png\n[shortcut]: c.png' },
+    ])
+    // An undefined reference image stays literal text, and one inside a fence is code.
+    expect(splitImages('![missing][nope]\n\nText.')).toEqual([{ kind: 'text', text: '![missing][nope]\n\nText.' }])
+    expect(splitImages('```md\n![shot][img]\n```\n\n[img]: a.png')).toEqual([{ kind: 'text', text: '```md\n![shot][img]\n```\n\n[img]: a.png' }])
+    // An inline reference image inside a sentence stays in the prose, where the carried definitions resolve it.
+    expect(splitImages('See ![shot][img] here.\n\n[img]: a.png')).toEqual([{ kind: 'text', text: 'See ![shot][img] here.\n\n[img]: a.png' }])
   })
 })
