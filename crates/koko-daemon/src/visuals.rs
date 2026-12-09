@@ -411,28 +411,93 @@ fn scan_script(bytes: &[u8], start: usize, end: usize) -> Option<usize> {
     None
 }
 
-/// Whether the unit at `unit_index` sits in a CSS declaration: a property
-/// name and colon in the same `;`/`{}`-bounded span before it.
+/// Whether the unit at `unit_index` sits in a CSS declaration: in the same
+/// `;`/`{}`-bounded span, a property name and colon before it, and a value
+/// that begins as a length (a number, or a length function such as
+/// `calc(…)`). A URL's scheme colon is not a declaration: its value begins
+/// with `//`, and a `url(…)` value is a resource name, not a length.
 fn css_declaration_at(text: &[u8], unit_index: usize) -> bool {
-    let mut i = unit_index;
-    while i > 0 {
-        match text[i - 1] {
-            b';' | b'{' | b'}' => return false,
-            b':' => {
-                let mut j = i - 1;
-                while j > 0 && matches!(text[j - 1], b' ' | b'\t' | b'\n' | b'\r') {
-                    j -= 1;
-                }
-                let name_end = j;
-                while j > 0 && (text[j - 1].is_ascii_alphanumeric() || text[j - 1] == b'-' || text[j - 1] == b'_') {
-                    j -= 1;
-                }
-                return name_end > j && (text[j].is_ascii_alphabetic() || text[j] == b'-');
-            }
-            _ => i -= 1,
+    let mut span_start = 0;
+    for i in (0..unit_index).rev() {
+        if matches!(text[i], b';' | b'{' | b'}') {
+            span_start = i + 1;
+            break;
         }
     }
-    false
+    let Some(colon) = text[span_start..unit_index].iter().position(|&c| c == b':').map(|offset| span_start + offset) else {
+        return false;
+    };
+    let mut name_end = colon;
+    while name_end > span_start && matches!(text[name_end - 1], b' ' | b'\t' | b'\n' | b'\r') {
+        name_end -= 1;
+    }
+    let mut name_start = name_end;
+    while name_start > span_start
+        && (text[name_start - 1].is_ascii_alphanumeric() || text[name_start - 1] == b'-' || text[name_start - 1] == b'_')
+    {
+        name_start -= 1;
+    }
+    if name_start == name_end || !(text[name_start].is_ascii_alphabetic() || text[name_start] == b'-') {
+        return false;
+    }
+    if name_start > span_start && !matches!(text[name_start - 1], b' ' | b'\t' | b'\n' | b'\r' | b'"' | b'\'' | b'`' | b'(' | b',') {
+        return false;
+    }
+    let value = &text[colon + 1..unit_index];
+    let mut depth = 0usize;
+    let mut previous = 0u8;
+    for &c in value {
+        match c {
+            b'(' => depth += 1,
+            b')' => depth = depth.saturating_sub(1),
+            b'/' if depth == 0 && previous == b'/' => return false,
+            _ => {}
+        }
+        previous = c;
+    }
+    let mut first = 0;
+    while first < value.len() && matches!(value[first], b' ' | b'\t' | b'\n' | b'\r') {
+        first += 1;
+    }
+    let value = &value[first..];
+    if value.is_empty() {
+        return false;
+    }
+    if value[0].is_ascii_digit() || value[0] == b'.' || value[0] == b'-' {
+        return true;
+    }
+    let mut ident_end = 0;
+    while ident_end < value.len() && (value[ident_end].is_ascii_alphanumeric() || value[ident_end] == b'-') {
+        ident_end += 1;
+    }
+    value.get(ident_end) == Some(&b'(')
+        && matches!(
+            &value[..ident_end],
+            b"calc"
+                | b"var"
+                | b"min"
+                | b"max"
+                | b"clamp"
+                | b"env"
+                | b"attr"
+                | b"round"
+                | b"mod"
+                | b"rem"
+                | b"sin"
+                | b"cos"
+                | b"tan"
+                | b"asin"
+                | b"acos"
+                | b"atan"
+                | b"atan2"
+                | b"pow"
+                | b"sqrt"
+                | b"hypot"
+                | b"log"
+                | b"exp"
+                | b"abs"
+                | b"sign"
+        )
 }
 
 /// Whether a statement applies styles, judged from its code with string
@@ -1490,6 +1555,7 @@ mod tests {
             "<script>el.style.height = '100' + 'vh'</script>",
             "<script>const css = `.a{height:100vh}`; apply(css)</script>",
             "<script>const o = {height: '100vh'}; Object.assign(el.style, o)</script>",
+            "<script>const css = 'font:16px/100vh'; apply(css)</script>",
         ] {
             let error = viewport_units(page).expect_err(page).to_string();
             assert!(error.starts_with("Remove viewport height units"), "{error}");
@@ -1515,6 +1581,7 @@ mod tests {
             "<script>/* 100vh */ const s = '50dvh'</script>",
             "<script>const re = /100vh/; el.style.height = '320px'</script>",
             "<script>const u = \"https://x/100vh\"; el.style.height = '320px'</script>",
+            "<script>const css = 'background:url(http://x/100vh.png)'; apply(css)</script>",
         ] {
             assert!(viewport_units(page).is_ok(), "{page}");
         }
