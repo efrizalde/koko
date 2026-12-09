@@ -83,10 +83,10 @@ pub(crate) fn one_line(text: &str) -> String {
 }
 
 fn clip(text: &str, max: usize) -> String {
-    if text.chars().count() <= max {
+    if !koko_store::text::exceeds_graphemes(text, max) {
         return text.to_owned();
     }
-    let mut clipped: String = text.chars().take(max.saturating_sub(1)).collect();
+    let mut clipped: String = koko_store::text::grapheme_prefix(text, max.saturating_sub(1)).to_string();
     clipped.push('…');
     clipped
 }

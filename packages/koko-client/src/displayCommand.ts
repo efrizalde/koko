@@ -1,7 +1,8 @@
 // A shell command as a row shows it: the part that says what ran. Agents wrap commands in `cd <path> &&`, the `rtk`
 // proxy and `2>&1 | tail -n 40`, and the drivers cut runtime-task titles at a fixed length; none of that helps a reader
 // scanning a list of processes. Display only: the full command stays on the task, in a selectable block.
-import { unwrapShellCommand } from "./toolActivity.ts";
+import { clipGraphemesWithin, exceedsGraphemes } from "./text.ts";
+import { stripLookupGuard, unwrapShellCommand } from "./toolActivity.ts";
 
 /** Where the drivers cut a runtime task's title (first line, `chars().take(120)`): a source this long was probably cut. */
 export const COMMAND_TITLE_LIMIT = 120;
@@ -33,18 +34,25 @@ export function displayCommand(source: string, options: DisplayCommandOptions = 
   const flat = unwrapShellCommand(source).replace(/\s+/g, " ").trim();
   const cutBySource = source.length >= sourceLimit;
   let text = flat;
-  for (let pass = 0; pass < 4 && LEADING_CD.test(text); pass += 1) {
-    const rest = text.replace(LEADING_CD, "");
-    if (!rest) break;
-    text = rest;
+  for (let pass = 0; pass < 4; pass += 1) {
+    if (LEADING_CD.test(text)) {
+      const rest = text.replace(LEADING_CD, "");
+      if (!rest) break;
+      text = rest;
+      continue;
+    }
+    // A `command -v foo &&` guard after a cd hop names the command after it.
+    const guarded = stripLookupGuard(text);
+    if (!guarded) break;
+    text = guarded;
   }
   text = text.replace(/^rtk\s+/, "");
   const trimmed = text.replace(TRAILING_TRIM, "");
   text = trimmed || text;
   if (cutBySource) text = text.replace(TRAILING_TRIM_PARTIAL, "") || text;
   let truncated = cutBySource;
-  if (max !== undefined && text.length > max) {
-    text = `${text.slice(0, Math.max(0, max - 1)).trimEnd()}…`;
+  if (max !== undefined && exceedsGraphemes(text, max)) {
+    text = clipGraphemesWithin(text, max);
     truncated = true;
   } else if (cutBySource && !text.endsWith("…")) {
     text = `${text}…`;

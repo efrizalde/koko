@@ -30,6 +30,8 @@ import { IconButton } from '../kit/IconButton.tsx'
 import { T } from './glyphs.ts'
 import { reportError, useRowState } from './store.ts'
 import { chipifyKokoRefs } from './refs.ts'
+import { repairTables, resolveWikiLinks, splitAlerts, wikiKey, wikiTargets } from './mdDialects.ts'
+import { AlertCallout } from './AlertCallout.tsx'
 import { useFileRefs } from './fileRefs.ts'
 import { useNotes, openNote } from '../notes/store.ts'
 import { useTasks, openTask } from '../tasks/store.ts'
@@ -51,12 +53,201 @@ export type MarkdownPart = { kind: 'prose' | 'code' | 'image'; text: string; lan
 
 // Bare destinations may hold spaces: agents write `![x](/path/Booking form.png)` without the `<…>` CommonMark wants.
 const IMAGE = /!\[([^\]\n]*)\]\((?:<([^>\n]+)>|([^()\s](?:[^()\n]*?(?:\([^()\n]*\))?)*?))(?:\s+"[^"\n]*")?\s*\)/g
-const IMAGE_LINE = new RegExp(`^ {0,3}(?:${IMAGE.source}\\s*)+$`)
+// One own-line image token: inline `![alt](dest)`, full/collapsed reference `![alt][label]` / `![alt][]`, or shortcut `![label]`.
+const IMAGE_TOKEN = new RegExp(`${IMAGE.source}|!\\[([^\\]\\n]*)\\]\\[([^\\]\\n]*)\\]|!\\[([^\\]\\n]*)\\]`, 'g')
+const IMAGE_LINE = new RegExp(`^ {0,3}(?:(?:${IMAGE_TOKEN.source})[ \\t]*)+$`)
+
+/** A Markdown link reference definition (`[label]: <destination> "title"`), as collected from a whole document. */
+export type ReferenceDefinition = { label: string; destination: string; title?: string }
+
+const unescapeMarkdown = (text: string) => text.replace(/\\([!-/:-@\[-`{-~])/g, '$1')
+/** A reference label as Markdown matches it: escapes resolved, whitespace collapsed, case folded. */
+export const normalizeReferenceLabel = (label: string) => unescapeMarkdown(label).replace(/\s+/g, ' ').trim().toLowerCase()
+
+/** The line with its blockquote markers (`> `, nested) removed, so a quoted block reads as its own content. */
+function stripQuoteMarkers(line: string): string {
+  let rest = line
+  for (let m = /^ {0,3}>[ \t]?/.exec(rest); m; m = /^ {0,3}>[ \t]?/.exec(rest)) rest = rest.slice(m[0].length)
+  return rest
+}
+
+const HTML_BLOCK_TAGS = 'address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul'
+/** An HTML block starting on this line: the pattern that ends it, or null when a blank line ends it. `single` ends on the same line. */
+function htmlBlockStart(line: string, afterBlank: boolean): { end: RegExp | null; single: boolean } | null {
+  const rawText = /^ {0,3}<(pre|script|style|textarea)(?=[\s>]|$)/i.exec(line)
+  if (rawText) { const end = new RegExp(`</${rawText[1]}\\s*>`, 'i'); return { end, single: end.test(line) } }
+  if (/^ {0,3}<!--/.test(line)) return { end: /-->/, single: line.indexOf('-->', line.indexOf('<!--') + 4) >= 0 }
+  if (/^ {0,3}<\?/.test(line)) return { end: /\?>/, single: line.includes('?>') }
+  if (/^ {0,3}<!\[CDATA\[/.test(line)) return { end: /\]\]>/, single: line.includes(']]>') }
+  if (/^ {0,3}<![A-Z]/.test(line)) return { end: />/, single: line.includes('>') }
+  if (new RegExp(`^ {0,3}</?(?:${HTML_BLOCK_TAGS})(?=[\\s/>]|$)`, 'i').test(line)) return { end: null, single: false }
+  // A lone complete tag starts an HTML block only where it does not interrupt a paragraph.
+  if (afterBlank && /^ {0,3}<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s[^<>]*?)?\/?>[ \t]*$/.test(line)) return { end: null, single: false }
+  return null
+}
+
+/** Backtick runs in a line, as code-span state after it: an opening run's length, or 0 when no span is open. */
+function scanCodeSpans(line: string, open: number): number {
+  for (const m of line.replace(/\\`/g, '').matchAll(/`+/g)) {
+    if (!open) open = m[0].length
+    else if (m[0].length === open) open = 0
+  }
+  return open
+}
+
+/** A link destination at `pos` in `text` (angle-bracketed or bare with balanced parentheses), escapes resolved. */
+function parseDestination(text: string, pos: number): { destination: string; end: number } | null {
+  if (text[pos] === '<') {
+    for (let i = pos + 1; i < text.length; i++) {
+      const c = text[i]!
+      if (c === '\\') i++
+      else if (c === '>') return { destination: unescapeMarkdown(text.slice(pos + 1, i)), end: i + 1 }
+      else if (c === '<' || c === '\n') return null
+    }
+    return null
+  }
+  let depth = 0, i = pos
+  for (; i < text.length; i++) {
+    const c = text[i]!
+    if (c === '\\') { i++; continue }
+    if (c === ' ' || c === '\t' || c === '\n') break
+    if (c === '(') depth++
+    else if (c === ')') { if (!depth) break; depth-- }
+  }
+  return i > pos && !depth ? { destination: unescapeMarkdown(text.slice(pos, i)), end: i } : null
+}
+
+/** A link title (`"…"` / `'…'` / `(…)`) at `pos` in `text`, escapes resolved. */
+function parseTitle(text: string, pos: number): { title: string; end: number } | null {
+  const opener = text[pos]
+  const closer = opener === '(' ? ')' : opener
+  if (closer !== '"' && closer !== "'" && closer !== ')') return null
+  for (let i = pos + 1; i < text.length; i++) {
+    const c = text[i]!
+    if (c === '\\') i++
+    else if (c === closer) return { title: unescapeMarkdown(text.slice(pos + 1, i)), end: i + 1 }
+    else if (opener === '(' && c === '(') return null
+  }
+  return null
+}
+
+/**
+ * The reference definition starting at line `start`, if the line is one: `[label]:` then a destination and an
+ * optional title, each allowed on the following line. A definition may sit in a blockquote or a list item.
+ * Anything else on the line makes it prose, not a definition. Footnote definitions (`[^1]: …`) are not collected.
+ */
+function parseReferenceDefinition(lines: string[], start: number): { definition: ReferenceDefinition; next: number } | null {
+  let line = stripQuoteMarkers(lines[start]!)
+  line = line.replace(/^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/, '')
+  line = stripQuoteMarkers(line)
+  const head = /^ {0,3}\[((?:\\.|[^\[\]\\])+)\]:(.*)$/.exec(line)
+  if (!head || head[1]!.length > 999 || head[1]!.trim().startsWith('^')) return null
+  let tail = head[2]!, last = start
+  // The definition continues on the next line while it is still incomplete; a blank line or a fence ends it.
+  const extend = (): boolean => {
+    const next = lines[last + 1]
+    if (next === undefined || !next.trim() || /^(\s*)(`{3,}|~{3,})/.test(stripQuoteMarkers(next))) return false
+    last++; tail += '\n' + stripQuoteMarkers(next); return true
+  }
+  const skipSpace = (pos: number) => { while (pos < tail.length && ' \t\n'.includes(tail[pos]!)) pos++; return pos }
+  let pos = skipSpace(0)
+  if (pos >= tail.length && extend()) pos = skipSpace(pos)
+  const destination = parseDestination(tail, pos)
+  if (!destination) return null
+  pos = destination.end
+  // A title on the same line must parse and end the line; one on the next line is taken only when it stands alone there.
+  let title: string | undefined
+  const sameLine = /^[ \t]*/.exec(tail.slice(pos))![0].length
+  if (pos + sameLine < tail.length && tail[pos + sameLine] !== '\n') {
+    let parsed = parseTitle(tail, pos + sameLine)
+    while (!parsed && extend()) parsed = parseTitle(tail, pos + sameLine)
+    if (!parsed) return null
+    title = parsed.title; pos = parsed.end
+    if (!/^[ \t]*$/.test(tail.slice(pos))) return null
+  } else {
+    const savedTail = tail, savedLast = last
+    if (extend()) {
+      const at = skipSpace(pos), parsed = parseTitle(tail, at)
+      if (parsed && /^[ \t]*$/.test(tail.slice(parsed.end))) { title = parsed.title; pos = parsed.end } else { tail = savedTail; last = savedLast }
+    }
+  }
+  const label = unescapeMarkdown(head[1]!).replace(/\s+/g, ' ').trim()
+  if (!label) return null
+  return { definition: { label, destination: destination.destination, ...(title !== undefined ? { title } : {}) }, next: last + 1 }
+}
+
+/**
+ * A document's link reference definitions by normalized label, first definition winning, in document order.
+ * Definitions inside fenced code, indented code, HTML blocks and code spans are not definitions and are skipped.
+ */
+export function collectReferenceDefinitions(text: string): Map<string, ReferenceDefinition> {
+  const definitions = new Map<string, ReferenceDefinition>()
+  if (!text.includes(']:')) return definitions
+  const lines = text.split('\n')
+  let fence: { char: string; length: number } | null = null
+  let htmlEnd: RegExp | null | undefined // undefined: no HTML block; null: ends at a blank line
+  let spanOpen = 0, afterBlank = true, indentedCode = false
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i]!, line = stripQuoteMarkers(raw)
+    const marker = /^(\s*)(`{3,}|~{3,})(.*)$/.exec(line)
+    if (fence) {
+      if (marker && marker[2]![0] === fence.char && marker[2]!.length >= fence.length && !marker[3]!.trim()) fence = null
+      afterBlank = false; continue
+    }
+    if (htmlEnd !== undefined) {
+      if (htmlEnd ? htmlEnd.test(raw) : !raw.trim()) htmlEnd = undefined
+      afterBlank = !raw.trim(); if (htmlEnd !== undefined || raw.trim()) continue
+    }
+    if (!raw.trim()) { afterBlank = true; spanOpen = 0; continue }
+    if (marker && !(marker[2]![0] === '`' && marker[3]!.includes('`'))) { fence = { char: marker[2]![0]!, length: marker[2]!.length }; spanOpen = 0; indentedCode = false; afterBlank = false; continue }
+    if (/^(?: {4}|\t)/.test(line) && (afterBlank || indentedCode)) { indentedCode = true; afterBlank = false; continue }
+    indentedCode = false
+    const html = htmlBlockStart(line, afterBlank)
+    if (html) { if (!html.single) htmlEnd = html.end; spanOpen = 0; afterBlank = false; continue }
+    if (spanOpen) { spanOpen = scanCodeSpans(raw, spanOpen); afterBlank = false; continue }
+    const parsed = parseReferenceDefinition(lines, i)
+    if (parsed) {
+      const key = normalizeReferenceLabel(parsed.definition.label)
+      if (key && !definitions.has(key)) definitions.set(key, parsed.definition)
+      i = parsed.next - 1; afterBlank = false; continue
+    }
+    spanOpen = scanCodeSpans(raw, 0); afterBlank = false
+  }
+  return definitions
+}
+
+/** The collected definitions as Markdown source: one `[label]: <destination> "title"` line each, invisible when rendered. */
+export function referenceDefinitionText(definitions: Iterable<ReferenceDefinition>): string {
+  return [...definitions].map(({ label, destination, title }) => {
+    const bare = destination && !/[\s<>\\]/.test(destination) && balancedParens(destination)
+    const dest = bare ? destination : `<${destination.replace(/([\\<>])/g, '\\$1')}>`
+    return `[${label.replace(/([\\[\]])/g, '\\$1')}]: ${dest}${title !== undefined ? ` "${title.replace(/([\\"])/g, '\\$1')}"` : ''}`
+  }).join('\n')
+}
+
+function balancedParens(text: string): boolean {
+  let depth = 0
+  for (const c of text) { if (c === '(') depth++; else if (c === ')' && --depth < 0) return false }
+  return !depth
+}
+
+/**
+ * A rendered piece with the document's definitions carried into it, so reference uses resolve wherever their
+ * definition sits in the document. The definitions go first: a piece holding a later duplicate definition must
+ * still resolve to the document's first. Pieces keep their own text (and identity) untouched.
+ */
+export function withReferenceDefinitions(piece: string, definitions: string): string {
+  if (!definitions || !piece.trim() || piece.startsWith(definitions)) return piece
+  return `${definitions}\n\n${piece}`
+}
 export type TextSegment = { kind: 'text'; text: string } | { kind: 'image'; source: string; alt: string }
 /** Split images that stand on their own lines out of Markdown text (outside fences), so they render as images: native
- *  Markdown paints them as links. Inline images inside a sentence stay where they are. */
-export function splitImages(text: string): TextSegment[] {
+ *  Markdown paints them as links. Inline images inside a sentence stay where they are. Reference-style images
+ *  (`![alt][label]`, `![alt][]`, `![label]`) resolve through the document's definitions (`definitions`, collected
+ *  from `text` itself when not given); one whose label has no definition stays literal text, as Markdown renders it. */
+export function splitImages(text: string, definitions?: Map<string, ReferenceDefinition>): TextSegment[] {
   if (!text.includes('![')) return [{ kind: 'text', text }]
+  const defs = definitions ?? collectReferenceDefinitions(text)
   const out: TextSegment[] = []
   let lines: string[] = [], fence = ''
   const flush = () => { const joined = lines.join('\n'); if (joined.trim()) out.push({ kind: 'text', text: joined }); lines = [] }
@@ -64,12 +255,27 @@ export function splitImages(text: string): TextSegment[] {
     const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)
     if (fence) { if (marker && marker[1]![0] === fence[0] && marker[1]!.length >= fence.length) fence = ''; lines.push(line); continue }
     if (marker) { fence = marker[1]!; lines.push(line); continue }
-    if (!IMAGE_LINE.test(line)) { lines.push(line); continue }
+    const images = ownLineImages(line, defs)
+    if (!images) { lines.push(line); continue }
     flush()
-    for (const m of line.matchAll(IMAGE)) out.push({ kind: 'image', alt: m[1]!.trim(), source: (m[2] ?? m[3])! })
+    out.push(...images)
   }
   flush()
   return out.length ? out : [{ kind: 'text', text }]
+}
+
+/** The images of a line holding nothing else, or null when the line is prose (including an unresolved reference image). */
+function ownLineImages(line: string, definitions: Map<string, ReferenceDefinition>): TextSegment[] | null {
+  if (!IMAGE_LINE.test(line)) return null
+  const images: TextSegment[] = []
+  for (const m of line.matchAll(IMAGE_TOKEN)) {
+    if (m[1] !== undefined) { images.push({ kind: 'image', alt: m[1].trim(), source: (m[2] ?? m[3])! }); continue }
+    const alt = (m[4] ?? m[6])!, label = m[4] !== undefined && m[5]!.trim() ? m[5]! : alt
+    const definition = definitions.get(normalizeReferenceLabel(label))
+    if (!definition) return null
+    images.push({ kind: 'image', alt: alt.trim(), source: definition.destination })
+  }
+  return images.length ? images : null
 }
 const cache = new Map<string, MarkdownPart[]>()
 /** Top-level fences only: nested list/quote fences remain native Markdown. */
@@ -82,8 +288,10 @@ export function markdownParts(source: string): MarkdownPart[] {
   const push = (kind: MarkdownPart['kind'], text: string, lang?: string, alt?: string) => {
     if (text) parts.push({ kind, text, language: lang, ...(alt !== undefined ? { alt } : {}), key: String(parts.length) })
   }
+  // Reference images resolve against the whole document's definitions, including ones after a fence.
+  const definitions = collectReferenceDefinitions(source)
   const flush = () => {
-    for (const segment of splitImages(prose.join('\n'))) segment.kind === 'image' ? push('image', segment.source, undefined, segment.alt) : push('prose', segment.text)
+    for (const segment of splitImages(prose.join('\n'), definitions)) segment.kind === 'image' ? push('image', segment.source, undefined, segment.alt) : push('prose', segment.text)
     prose = []
   }
   for (const line of lines) {
@@ -262,7 +470,31 @@ export function withStream<T extends { markdown: object }>(theme: T, stream: Mar
   return stream ? { ...theme, markdown: { ...theme.markdown, stream } } : theme
 }
 
-export const Prose = memo(function Prose({ text }: { text: string }) {
+/** Wiki-link resolution (`mdDialects.ts`): a `[[target]]` resolves to a note or task by title (or id/key), or to a
+ *  workspace file the daemon confirms; anything else stays literal. Loads the stores only when the text can use them. */
+function useWikiResolver(text: string, threadId: string | null) {
+  const wanted = text.includes('[[')
+  const notes = useNotes(s => (wanted ? s.notes : NO_NOTES))
+  const tasks = useTasks(s => (wanted ? s.tasks : NO_TASKS))
+  const fileCandidates = useMemo(() => wikiTargets(text).filter(target => target.includes('/') || /\.[a-z0-9]+$/i.test(target)), [text])
+  const fileOf = useFileRefs(threadId, fileCandidates)
+  return useMemo(() => {
+    if (!wanted) return null
+    const byKey = new Map<string, string>()
+    for (const note of notes) {
+      if (note.deleted_at) continue
+      if (note.title.trim()) byKey.set(wikiKey(note.title), `koko://note/${note.id}`)
+      byKey.set(wikiKey(note.id), `koko://note/${note.id}`)
+    }
+    for (const task of Object.values(tasks)) {
+      if (task.title.trim() && !byKey.has(wikiKey(task.title))) byKey.set(wikiKey(task.title), `koko://task/${task.id}`)
+      if (task.key && !byKey.has(wikiKey(task.key))) byKey.set(wikiKey(task.key), `koko://task/${task.id}`)
+    }
+    return (target: string) => byKey.get(wikiKey(target)) ?? fileOf(target) ?? null
+  }, [wanted, notes, tasks, fileOf])
+}
+
+export const Prose = memo(function Prose({ text, definitions }: { text: string; definitions?: string }) {
   const pane = usePaneAccess()
   const t = useTheme()
   const refs = (text.includes('koko://') || text.includes('koko://'))
@@ -272,17 +504,28 @@ export const Prose = memo(function Prose({ text }: { text: string }) {
   const threadId = pane.get().selectedId
   const candidates = useMemo(() => fileRefCandidates(text), [text])
   const fileOf = useFileRefs(threadId, candidates)
+  const wikiResolve = useWikiResolver(text, threadId)
   // A link to a file this client cannot open (outside the workspace, on a machine that did not allow it) reads as plain text.
   const fileLinks = useMemo(() => absoluteFileLinks(text), [text])
   const refused = useRefusedFileLinks(threadId, () => threadClientOrNull(threadId, pane.get().selectedMachineId), fileLinks)
-  const source = useMemo(() => {
-    const chips = refs ? chipifyKokoRefs(text, id => notes.find(n => n.id === id), id => tasks[id]) : text
+  // One transform for prose and alert bodies: table repair, wiki links, ref chips, file links, refused-file unlinking.
+  const transform = useCallback((segment: string) => {
+    const repaired = repairTables(segment)
+    const wiki = wikiResolve ? resolveWikiLinks(repaired, wikiResolve) : repaired
+    const chips = refs || wiki !== repaired ? chipifyKokoRefs(wiki, id => notes.find(n => n.id === id), id => tasks[id]) : wiki
     const linked = chips.includes('`') ? linkifyFileRefs(chips, fileOf) : chips
     return unlinkFileLinks(linked, refused)
-  }, [text, refs, notes, tasks, fileOf, refused])
+  }, [refs, notes, tasks, fileOf, refused, wikiResolve])
+  const source = useMemo(() => transform(text), [transform, text])
+  const segments = useMemo(() => splitAlerts(text), [text])
   const [preview, setPreview] = useState<{ title: string; text: string; code: boolean; line?: number; whole?: boolean; markdown?: boolean; raw?: boolean } | null>(null)
   useTranscriptRowLease(preview !== null)
-  const linkIcons = useLinkIcons(source, threadId, t)
+  // The whole answer's definitions ride into this piece, so its reference links resolve wherever they are defined.
+  const carried = useMemo(() => withReferenceDefinitions(source, definitions ?? ''), [source, definitions])
+  const linkIcons = useLinkIcons(carried, threadId, t)
+  // A previewed file's definitions come from the whole file, even when the preview starts part-way down it.
+  const previewText = preview?.text
+  const previewDefinitions = useMemo(() => (previewText ? referenceDefinitionText(collectReferenceDefinitions(previewText).values()) : ''), [previewText])
   const theme = useMemo(() => { const base = cachedMarkdownTheme(t); return { ...base, markdown: { ...base.markdown, linkIcons: [...linkIcons, ...base.markdown.linkIcons] } } }, [t, linkIcons])
   const [fileMenu, setFileMenu] = useState<{ path: string; at: { x: number; y: number } } | null>(null)
   const [image, setImage] = useState<string | null>(null)
@@ -337,7 +580,13 @@ export const Prose = memo(function Prose({ text }: { text: string }) {
   const rendered = !!preview?.markdown && !preview.raw
   const shown = preview && fromLine(preview.text, preview.whole || rendered ? undefined : preview.line)
   return <>
-    <markdown testId="reply-prose" source={source} theme={theme} onLinkClick={e => { if (e.value) void open(e.value) }} onLinkContextMenu={e => { if (!e.value) return; const target = chatLink(e.value); if (target.kind === 'file') setFileMenu({ path: target.path, at: { x: e.x ?? 0, y: e.y ?? 0 } }) }} style={{ color: t.text, userSelect: 'text' }} />
+    {segments.length === 1 && segments[0]!.kind === 'text'
+      ? <markdown testId="reply-prose" source={carried} theme={theme} onLinkClick={e => { if (e.value) void open(e.value) }} onLinkContextMenu={e => { if (!e.value) return; const target = chatLink(e.value); if (target.kind === 'file') setFileMenu({ path: target.path, at: { x: e.x ?? 0, y: e.y ?? 0 } }) }} style={{ color: t.text, userSelect: 'text' }} />
+      : <div testId="reply-prose" style={{ display: 'flex', flexDirection: 'column', gap: BLOCK_MARGIN }}>
+          {segments.map((segment, i) => segment.kind === 'alert'
+            ? <AlertCallout key={i} kind={segment.alert}><markdown source={withReferenceDefinitions(transform(segment.body), definitions ?? '')} theme={theme} onLinkClick={e => { if (e.value) void open(e.value) }} style={{ color: t.text, userSelect: 'text' }} /></AlertCallout>
+            : <markdown key={i} source={withReferenceDefinitions(transform(segment.text), definitions ?? '')} theme={theme} onLinkClick={e => { if (e.value) void open(e.value) }} onLinkContextMenu={e => { if (!e.value) return; const target = chatLink(e.value); if (target.kind === 'file') setFileMenu({ path: target.path, at: { x: e.x ?? 0, y: e.y ?? 0 } }) }} style={{ color: t.text, userSelect: 'text' }} />)}
+        </div>}
     {fileMenu && threadId && <ContextMenu testId="reply-file-menu" at={fileMenu.at} onClose={() => setFileMenu(null)}>
       <MenuItem id="reveal" label={osLabels().reveal} icon={N.folder} onSelect={() => void actOnThreadFile(threadId, fileMenu.path, 'reveal')} />
       <MenuItem id="open" label="Open" icon={N.external} onSelect={() => void actOnThreadFile(threadId, fileMenu.path, 'open')} />
@@ -352,7 +601,7 @@ export const Prose = memo(function Prose({ text }: { text: string }) {
         {preview.markdown && <Button testId="chat-link-markdown-source" variant="ghost" size="sm" onClick={() => setPreview({ ...preview, raw: !preview.raw })}>{preview.raw ? 'Show preview' : 'Show source'}</Button>}
       </div>}
       <virtual-list style={{ height: 480 }} estimatedItemHeight={300} overdraw={240}>
-        {(preview.code && !rendered ? lineChunks(shown.text) : textChunks(shown.text)).map((chunk, i) => <div key={i} style={{ padding: 16 }}>{preview.code && !rendered ? <CodeChunk text={chunk} wrap={true} /> : <markdown source={chunk} theme={cachedMarkdownTheme(t)} style={{ color: t.text, userSelect: 'text' }} />}</div>)}
+        {(preview.code && !rendered ? lineChunks(shown.text) : textChunks(shown.text)).map((chunk, i) => <div key={i} style={{ padding: 16 }}>{preview.code && !rendered ? <CodeChunk text={chunk} wrap={true} /> : <div style={{ display: 'flex', flexDirection: 'column', gap: BLOCK_MARGIN }}>{splitAlerts(chunk).map((segment, j) => segment.kind === 'alert' ? <AlertCallout key={j} kind={segment.alert}><markdown source={withReferenceDefinitions(transform(segment.body), previewDefinitions)} theme={cachedMarkdownTheme(t)} style={{ color: t.text, userSelect: 'text' }} /></AlertCallout> : <markdown key={j} source={withReferenceDefinitions(transform(segment.text), previewDefinitions)} theme={cachedMarkdownTheme(t)} style={{ color: t.text, userSelect: 'text' }} />)}</div>}</div>)}
       </virtual-list>
     </Dialog>}
   </>
@@ -364,12 +613,13 @@ export function TextDetail({ text, title, code = false, onClose }: { text: strin
   useTranscriptRowLease(true)
   const t = useTheme()
   const chunks = useMemo(() => (code ? lineChunks(text) : textChunks(text)), [text, code])
+  const definitions = useMemo(() => (code ? '' : referenceDefinitionText(collectReferenceDefinitions(text).values())), [text, code])
   return <Dialog width={760} onClose={onClose} testId="text-detail">
     <DialogHeader title={title} onClose={onClose} />
     <div style={{ display: 'flex', justifyContent: 'flex-end', paddingRight: 16 }}><CopyAction text={text} /></div>
     <virtual-list style={{ height: 480 }} estimatedItemHeight={400} overdraw={240}>
       {chunks.map((chunk, i) => <div key={i} style={{ padding: 12 }}>
-        {code ? <CodeChunk text={chunk} wrap={true} /> : <markdown source={chunk} theme={cachedMarkdownTheme(t)} style={{ color: t.text, userSelect: 'text' }} />}
+        {code ? <CodeChunk text={chunk} wrap={true} /> : <markdown source={withReferenceDefinitions(chunk, definitions)} theme={cachedMarkdownTheme(t)} style={{ color: t.text, userSelect: 'text' }} />}
       </div>)}
     </virtual-list>
   </Dialog>
@@ -380,7 +630,7 @@ const REPLY_CULL = PATCHED_NATIVE && process.env.KOKO_REPLY_CULL !== '0'
 /** Pieces stay mounted this far above and below the visible part of a reply, so a scroll finds them painted. */
 const OVERSCAN = Number(process.env.KOKO_REPLY_OVERSCAN ?? 600)
 
-type Piece = { kind: 'text'; text: string } | { kind: 'image'; source: string; alt: string }
+type Piece = { kind: 'text'; text: string } | { kind: 'image'; source: string; alt: string } | { kind: 'alert'; alert: import('./mdDialects.ts').AlertKind; body: string }
 type Measured = { piece: Piece; width: number; height: number }
 
 /**
@@ -417,11 +667,25 @@ function contentHash(text: string): string {
  * `DiffFence`, separated by the margin native blocks keep between each other. A streaming reply uses `StreamMarkdown`
  * instead and keeps native fences until it is whole.
  */
-export const FencedMarkdown = memo(function FencedMarkdown({ document = false, ...props }: MarkdownProps & { document?: boolean }) {
-  const source = props.source ?? ''
+export const FencedMarkdown = memo(function FencedMarkdown({ document = false, definitions, ...props }: MarkdownProps & { document?: boolean; definitions?: string }) {
+  const source = useMemo(() => repairTables(props.source ?? ''), [props.source])
+  const alerts = useMemo(() => splitAlerts(source), [source])
   const segments = useMemo(() => (hasDiffFence(source) ? splitDiffFences(source) : null), [source])
   const Prose = document ? DocumentMarkdown : 'markdown'
-  if (!segments || !segments.some(segment => segment.kind === 'diff')) return <Prose {...props} />
+  // Definitions from a larger document ride into every piece; a document split at a diff fence carries its own.
+  const carried = useMemo(() => definitions ?? (segments?.some(segment => segment.kind === 'diff') ? referenceDefinitionText(collectReferenceDefinitions(source).values()) : ''), [definitions, segments, source])
+  // Alerts draw as labeled callouts wherever this renderer is used (transcript pieces arrive already split; the
+  // file-preview document path reaches them here). Bodies recurse, so a diff fence inside an alert still draws.
+  if (alerts.some(segment => segment.kind === 'alert')) {
+    const [box, text] = splitBoxStyle(props.style)
+    const { ref: _alertRef, ...rest } = props as MarkdownProps & { ref?: unknown }
+    return <div style={{ display: 'flex', flexDirection: 'column', gap: BLOCK_MARGIN, minWidth: 0, ...box }}>
+      {alerts.map((segment, i) => segment.kind === 'alert'
+        ? <AlertCallout key={i} kind={segment.alert}><FencedMarkdown {...rest} document={document} definitions={carried} style={text} source={segment.body} /></AlertCallout>
+        : <div key={i} style={{ display: 'flex', flexDirection: 'column' }}><FencedMarkdown {...rest} document={document} definitions={carried} style={text} source={segment.text} /></div>)}
+    </div>
+  }
+  if (!segments || !segments.some(segment => segment.kind === 'diff')) return <Prose {...props} source={withReferenceDefinitions(source, carried)} />
   // The caller's box (a capped height that scrolls, margins, size) belongs to the whole document; the pieces keep the
   // text style (colour, selection), or each prose piece would be capped and scroll on its own.
   const [box, text] = splitBoxStyle(props.style)
@@ -430,7 +694,7 @@ export const FencedMarkdown = memo(function FencedMarkdown({ document = false, .
   return <div style={{ display: 'flex', flexDirection: 'column', gap: BLOCK_MARGIN, minWidth: 0, ...box }}>
     {segments.map((segment, i) => segment.kind === 'diff'
       ? <DiffFence key={i} text={segment.text} raw={segment.raw} language={segment.language} />
-      : <div key={i} style={{ display: 'flex', flexDirection: 'column' }}><Prose {...(i === firstProse ? props : rest)} style={text} source={segment.text} /></div>)}
+      : <div key={i} style={{ display: 'flex', flexDirection: 'column' }}><Prose {...(i === firstProse ? props : rest)} style={text} source={withReferenceDefinitions(segment.text, carried)} /></div>)}
   </div>
 })
 
@@ -452,9 +716,19 @@ function splitBoxStyle(style: MarkdownProps['style']): [Record<string, unknown>,
 export const BoundedMarkdown = memo(function BoundedMarkdown({ text, tone = 'bright', stream, at }: { text: string; tone?: 'bright' | 'muted'; stream?: MarkdownStream; at?: string }) {
   const t = useTheme()
   const threadId = usePaneAccess().get().selectedId
-  // Text pieces and the images that stand on their own lines between them, in order.
-  const pieces = useMemo(() => splitImages(text).flatMap((segment): Piece[] =>
-    segment.kind === 'image' ? [segment] : textChunks(segment.text).map(chunk => ({ kind: 'text', text: chunk }))), [text])
+  // The reply's reference definitions, carried into every piece so a definition resolves uses in earlier pieces
+  // too. The carried text changes only when the definitions do, so settled pieces keep their identity while streaming.
+  const definitions = useMemo(() => collectReferenceDefinitions(text), [text])
+  const definitionText = useMemo(() => referenceDefinitionText(definitions.values()), [definitions])
+  const wikiResolve = useWikiResolver(text, threadId)
+  const transform = useCallback((segment: string) => {
+    const repaired = repairTables(segment)
+    return wikiResolve ? resolveWikiLinks(repaired, wikiResolve) : repaired
+  }, [wikiResolve])
+  // Text pieces, the images that stand on their own lines between them, and alert callouts, in order.
+  const pieces = useMemo(() => splitImages(text, definitions).flatMap((segment): Piece[] =>
+    segment.kind === 'image' ? [segment] : splitAlerts(segment.text).flatMap((part): Piece[] =>
+      part.kind === 'alert' ? [{ kind: 'alert', alert: part.alert, body: transform(part.body) }] : textChunks(part.text).map(chunk => ({ kind: 'text', text: transform(chunk) })))), [text, definitions, transform])
   const gaps = useMemo(() => pieces.map((piece, i) => {
     const before = pieces[i - 1]
     return !before ? 0 : before.kind === 'text' && piece.kind === 'text' ? chunkGap(before.text, piece.text) : BLOCK_MARGIN
@@ -508,7 +782,9 @@ export const BoundedMarkdown = memo(function BoundedMarkdown({ text, tone = 'bri
       if (spacer) return <div key={i} style={{ height: spacer.height, flexShrink: 0, ...(gap ? { marginTop: gap } : {}) }} />
       const body = piece.kind === 'image'
         ? <ThreadImage threadId={threadId} source={piece.source} alt={piece.alt} at={at} />
-        : (stream && last ? <StreamMarkdown source={piece.text} theme={withStream(theme, stream)} style={style} /> : <FencedMarkdown source={piece.text} theme={last ? withStream(theme, stream) : theme} style={style} />)
+        : piece.kind === 'alert'
+          ? <AlertCallout kind={piece.alert}>{stream && last ? <StreamMarkdown source={withReferenceDefinitions(piece.body, definitionText)} theme={withStream(theme, stream)} style={style} /> : <FencedMarkdown source={piece.body} definitions={definitionText} theme={last ? withStream(theme, stream) : theme} style={style} />}</AlertCallout>
+          : (stream && last ? <StreamMarkdown source={withReferenceDefinitions(piece.text, definitionText)} theme={withStream(theme, stream)} style={style} /> : <FencedMarkdown source={piece.text} definitions={definitionText} theme={last ? withStream(theme, stream) : theme} style={style} />)
       const flex = piece.kind === 'image' ? { display: 'flex' as const } : { display: 'flex' as const, flexDirection: 'column' as const }
       if (!cull || last) return <div key={i} style={{ ...flex, ...(gap ? { marginTop: gap } : {}) }}>{body}</div>
       return <MeasuredPiece key={i} index={i} piece={piece} gap={gap} flex={flex} onMeasure={measure}>{body}</MeasuredPiece>
@@ -516,7 +792,7 @@ export const BoundedMarkdown = memo(function BoundedMarkdown({ text, tone = 'bri
   </div>
 })
 
-const samePiece = (a: Piece, b: Piece) => a.kind === 'text' ? b.kind === 'text' && a.text === b.text : b.kind === 'image' && a.source === b.source && a.alt === b.alt
+const samePiece = (a: Piece, b: Piece) => a.kind === 'text' ? b.kind === 'text' && a.text === b.text : a.kind === 'alert' ? b.kind === 'alert' && a.alert === b.alert && a.body === b.body : b.kind === 'image' && a.source === b.source && a.alt === b.alt
 
 /** A mounted piece that reports its painted height whenever it changes (a first paint can still be short). */
 function MeasuredPiece({ index, piece, gap, flex, onMeasure, children }: { index: number; piece: Piece; gap: number; flex: { display: 'flex'; flexDirection?: 'column' }; onMeasure: (index: number, piece: Piece, width: number, height: number) => void; children: ReactNode }) {

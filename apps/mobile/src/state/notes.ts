@@ -15,6 +15,19 @@ import {
   sortNotes,
 } from "./notesModel";
 import { problemModel, type ProblemModel } from "./problems";
+import {
+  createRefTracker,
+  noteMissingRef,
+  noteReadCompleted,
+  noteReadFailed,
+  noteReadStarted,
+  noteRefDeleted,
+  noteRefPresent,
+  noteRefreshQueued,
+  noteRefreshUnavailable,
+  refFreshness,
+  type RefFreshness,
+} from "./refFreshness";
 import { listCache } from "./listCache";
 import { keepAway, listParams, networkTarget, ownerOf, recordList, resetOwners, setOwner, writable, writeClient } from "./federated";
 
@@ -44,6 +57,10 @@ let machine: string | undefined;
 let isCurrent: () => boolean = () => false;
 let undoTimer: ReturnType<typeof setTimeout> | undefined;
 let loading: Promise<void> | null = null;
+/** Which missing note references a fresh list read has confirmed gone (`refFreshness.ts`). */
+let refTracker = createRefTracker();
+/** A follow-up read is already queued behind the one in flight. */
+let freshQueued = false;
 
 function publish(patch: Partial<NotesState>) {
   state = { ...state, ...patch };
@@ -76,6 +93,55 @@ export function useNotesKnown() {
   const get = useCallback(() => state.loaded && !state.unsupported, []);
   return useSyncExternalStore(subscribe, get, get);
 }
+
+/**
+ * How a note reference reads: live while its note is in the list, deleted
+ * at once when the note carries `deleted_at`, otherwise deleted only once
+ * a list read that started after the reference first rendered still lacks
+ * it, and pending in between.
+ */
+export function getNoteRefFreshness(id: string): RefFreshness {
+  const note = state.notes.find((n) => n.id === id);
+  return refFreshness(refTracker, id, !!note, !!note?.deleted_at);
+}
+export function useNoteRefFreshness(id: string): RefFreshness {
+  const get = useCallback(() => getNoteRefFreshness(id), [id]);
+  return useSyncExternalStore(subscribe, get, get);
+}
+
+/**
+ * A note reference rendered without its note: start one fresh list read for
+ * it (shared by every reference to the same id), so a note created on
+ * another machine stops looking deleted as soon as the read lands.
+ */
+export function ensureNoteRefFresh(id: string) {
+  const note = state.notes.find((n) => n.id === id);
+  if (note && !note.deleted_at) return;
+  if (note?.deleted_at) {
+    noteRefDeleted(refTracker, id);
+    return;
+  }
+  const { shouldRefresh } = noteMissingRef(refTracker, id);
+  if (!shouldRefresh) return;
+  if (!client || !networkTarget(client, machine)) {
+    noteRefreshUnavailable(refTracker, id);
+    return;
+  }
+  noteRefreshQueued(refTracker, id);
+  if (loading) {
+    // The read in flight started before this reference rendered, so it
+    // cannot confirm the note gone; queue one that starts after it.
+    if (!freshQueued) {
+      freshQueued = true;
+      void loading.then(() => {
+        freshQueued = false;
+        void loadNotes();
+      });
+    }
+  } else {
+    void loadNotes();
+  }
+}
 /** Open editors watch for changes made on other devices. */
 export function subscribeNoteChanges(
   fn: (change: NotesChangedNotification) => void,
@@ -94,6 +160,8 @@ export function resetNotes() {
   machine = undefined;
   isCurrent = () => false;
   loading = null;
+  refTracker = createRefTracker();
+  freshQueued = false;
   resetOwners("notes");
   state = { ...initial };
   listeners.forEach((fn) => fn());
@@ -113,6 +181,10 @@ export function attachNotes(next: KokoClient, current: () => boolean, machineId?
     if (!current() || client !== next || !params || typeof params !== "object")
       return;
     const change = params as NotesChangedNotification;
+    if (change.purged_id) noteRefDeleted(refTracker, change.purged_id);
+    if (change.note)
+      if (change.note.deleted_at) noteRefDeleted(refTracker, change.note.id);
+      else noteRefPresent(refTracker, change.note.id);
     publish({ notes: applyNoteChange(state.notes, change) });
     saveCopy();
     changeListeners.forEach((fn) => fn(change));
@@ -149,14 +221,17 @@ export function loadNotes() {
   const target = networkTarget(client, machine);
   if (!active || !target) return Promise.resolve();
   if (loading) return loading;
+  const readSeq = noteReadStarted(refTracker);
   const request = target.client
     .call("notes.list", listParams())
     .then((result) => {
       if (client !== active || !isCurrent()) return;
       const fresh = result.notes ?? [];
       recordList("notes", fresh.map((note) => note.id), result.federation, target.machineId);
+      const notes = sortNotes(keepAway("notes", fresh, state.notes, target.machineId));
+      noteReadCompleted(refTracker, readSeq, new Set(notes.map((note) => note.id)));
       publish({
-        notes: sortNotes(keepAway("notes", fresh, state.notes, target.machineId)),
+        notes,
         loaded: true,
         unsupported: false,
         error: "",
@@ -165,6 +240,7 @@ export function loadNotes() {
     })
     .catch((e) => {
       if (client !== active || !isCurrent()) return;
+      noteReadFailed(refTracker, readSeq);
       publish({ loaded: true, ...failure(e) });
     })
     .finally(() => {
@@ -192,6 +268,8 @@ function made(note: NoteSummary) {
   return note;
 }
 function fold(note: NoteSummary) {
+  if (note.deleted_at) noteRefDeleted(refTracker, note.id);
+  else noteRefPresent(refTracker, note.id);
   publish({ notes: applyNoteChange(state.notes, { note }) });
   return note;
 }
@@ -260,6 +338,7 @@ export async function restoreNote(id: string) {
 }
 export async function purgeNote(id: string) {
   await need(id).call("notes.purge", { id });
+  noteRefDeleted(refTracker, id);
   publish({ notes: applyNoteChange(state.notes, { purged_id: id }) });
 }
 export async function searchNotes(query: string) {

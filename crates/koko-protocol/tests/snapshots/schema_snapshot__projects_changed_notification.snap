@@ -93,6 +93,10 @@ expression: schema_for!(ProjectsChangedNotification)
             "type": "string"
           }
         },
+        "worktree_seed": {
+          "description": "Seed a new worktree with this checkout's installed dependencies when\ntheir lockfiles match exactly (`koko-git` seeding). On unless the user\nturned it off for this project; seeding never replaces project setup.",
+          "type": "boolean"
+        },
         "instructions_offer_dismissed": {
           "description": "The user hid the \"Add shared instructions\" offer for this group.",
           "type": "boolean"

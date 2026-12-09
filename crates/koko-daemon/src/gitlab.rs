@@ -17,6 +17,63 @@ const PAGE_SIZE: u32 = 30;
 const MAX_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
 const MAX_TEXT_BYTES: usize = 64 * 1024;
 const MAX_LOG_BYTES: usize = 2 * 1024 * 1024;
+const MAX_ERROR_BYTES: usize = 64 * 1024;
+const MAX_REASON_CHARS: usize = 300;
+
+/// A GitLab HTTP failure carrying GitLab's own explanation, when it sent one.
+#[derive(Debug)]
+struct ApiFailure {
+    status: StatusCode,
+    reason: Option<String>,
+}
+
+impl std::fmt::Display for ApiFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", api_error_text(self.status, self.reason.as_deref()))
+    }
+}
+
+impl std::error::Error for ApiFailure {}
+
+fn api_error_text(status: StatusCode, reason: Option<&str>) -> String {
+    let base = match status {
+        StatusCode::UNAUTHORIZED => "GitLab authentication was rejected.".to_owned(),
+        StatusCode::FORBIDDEN => "GitLab refused this operation for the configured account.".to_owned(),
+        StatusCode::NOT_FOUND => "GitLab could not find this project or resource.".to_owned(),
+        StatusCode::TOO_MANY_REQUESTS => "GitLab rate-limited this request; try again later.".to_owned(),
+        _ => format!("GitLab returned HTTP {}.", status.as_u16()),
+    };
+    match reason.map(str::trim).filter(|reason| !reason.is_empty()) {
+        Some(reason) => format!("{base} GitLab said: {}", bounded(reason, MAX_REASON_CHARS)),
+        None => base,
+    }
+}
+
+/// GitLab error bodies carry `message` as a string, an array, or an object of field arrays;
+/// some endpoints use `error` instead. Extract a bounded, single-line reason.
+fn extract_error_message(body: &[u8]) -> Option<String> {
+    let value: Value = serde_json::from_slice(body).ok()?;
+    let message = value.get("message").or_else(|| value.get("error"))?;
+    let parts: Vec<String> = match message {
+        Value::String(text) => vec![text.clone()],
+        Value::Array(items) => items.iter().filter_map(Value::as_str).map(str::to_owned).collect(),
+        Value::Object(fields) => fields
+            .iter()
+            .map(|(field, detail)| {
+                let detail = match detail {
+                    Value::Array(items) => items.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", "),
+                    Value::String(text) => text.clone(),
+                    _ => String::new(),
+                };
+                if detail.is_empty() { field.clone() } else { format!("{field}: {detail}") }
+            })
+            .collect(),
+        _ => return None,
+    };
+    let joined = parts.join("; ");
+    let collapsed = joined.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!collapsed.is_empty()).then(|| bounded(&collapsed, MAX_REASON_CHARS))
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Remote {
@@ -137,19 +194,54 @@ impl ClientState {
     }
 
     async fn json_with_headers(&self, method: Method, url: Url, body: Option<Value>) -> Result<(Value, HeaderMap)> {
+        let (value, headers) = self.request_json(method, url, body).await?;
+        Ok((value, headers))
+    }
+
+    /// Like `json`, but keeps the HTTP status and GitLab's reason for callers that react to them.
+    async fn json_typed(&self, method: Method, url: Url, body: Option<Value>) -> std::result::Result<Value, ApiFailure> {
+        self.request_json(method, url, body).await.map(|(value, _)| value)
+    }
+
+    async fn request_json(&self, method: Method, url: Url, body: Option<Value>) -> std::result::Result<(Value, HeaderMap), ApiFailure> {
         let mut request = self.client.request(method, url).bearer_auth(&self.token).header("Accept", "application/json");
         if let Some(body) = body {
             request = request.json(&body);
         }
-        let response = request.send().await.context("request GitLab API")?;
+        let response = request
+            .send()
+            .await
+            .map_err(|error| ApiFailure { status: StatusCode::BAD_GATEWAY, reason: Some(format!("request GitLab API: {error}")) })?;
         let status = response.status();
         if !status.is_success() {
-            return Err(api_error(status));
+            let bytes = read_capped(response, MAX_ERROR_BYTES).await;
+            return Err(ApiFailure { status, reason: extract_error_message(&bytes) });
         }
         let headers = response.headers().clone();
-        let bytes = read_bounded(response, MAX_RESPONSE_BYTES).await?;
-        let value = serde_json::from_slice(&bytes).context("parse GitLab API response")?;
+        let bytes = read_bounded(response, MAX_RESPONSE_BYTES)
+            .await
+            .map_err(|error| ApiFailure { status: StatusCode::BAD_GATEWAY, reason: Some(error.to_string()) })?;
+        let value = serde_json::from_slice(&bytes)
+            .map_err(|error| ApiFailure { status: StatusCode::BAD_GATEWAY, reason: Some(format!("parse GitLab API response: {error}")) })?;
         Ok((value, headers))
+    }
+
+    /// Send a request whose success needs no JSON body (GitLab answers some actions with 202).
+    async fn send_ok(&self, method: Method, url: Url, body: Option<Value>) -> std::result::Result<(), ApiFailure> {
+        let mut request = self.client.request(method, url).bearer_auth(&self.token).header("Accept", "application/json");
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let response = request
+            .send()
+            .await
+            .map_err(|error| ApiFailure { status: StatusCode::BAD_GATEWAY, reason: Some(format!("request GitLab API: {error}")) })?;
+        let status = response.status();
+        if status.is_success() {
+            return Ok(());
+        }
+        let bytes = read_capped(response, MAX_ERROR_BYTES).await;
+        Err(ApiFailure { status, reason: extract_error_message(&bytes) })
     }
 
     async fn page(&self, mut url: Url, page: u32, size: u32) -> Result<Page> {
@@ -177,7 +269,8 @@ impl ClientState {
             return Ok(None);
         }
         if !status.is_success() {
-            return Err(api_error(status));
+            let bytes = read_capped(response, MAX_ERROR_BYTES).await;
+            return Err(ApiFailure { status, reason: extract_error_message(&bytes) }.into());
         }
         let bytes = read_bounded(response, MAX_LOG_BYTES).await?;
         Ok(Some(String::from_utf8_lossy(&bytes).into_owned()))
@@ -212,14 +305,19 @@ fn draft_title_body(title: &str) -> Option<&str> {
     })
 }
 
-fn api_error(status: StatusCode) -> anyhow::Error {
-    match status {
-        StatusCode::UNAUTHORIZED => anyhow::anyhow!("GitLab authentication was rejected."),
-        StatusCode::FORBIDDEN => anyhow::anyhow!("GitLab refused this operation for the configured account."),
-        StatusCode::NOT_FOUND => anyhow::anyhow!("GitLab could not find this project or resource."),
-        StatusCode::TOO_MANY_REQUESTS => anyhow::anyhow!("GitLab rate-limited this request; try again later."),
-        _ => anyhow::anyhow!("GitLab returned HTTP {}.", status.as_u16()),
+/// Read up to `limit` bytes, truncating instead of failing; error bodies only need a prefix.
+async fn read_capped(mut response: reqwest::Response, limit: usize) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    while bytes.len() < limit {
+        match response.chunk().await {
+            Ok(Some(chunk)) => {
+                let take = chunk.len().min(limit - bytes.len());
+                bytes.extend_from_slice(&chunk[..take]);
+            }
+            _ => break,
+        }
     }
+    bytes
 }
 
 fn text(value: &Value, key: &str) -> String {
@@ -275,21 +373,113 @@ fn pipeline_summary(pipeline: Option<&Value>) -> Option<PrChecksSummary> {
     Some(summary)
 }
 
-fn merge_state(value: &Value) -> Option<String> {
+/// The project merge settings that decide what merging may offer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProjectSettings {
+    /// merge | rebase_merge | ff
+    merge_method: String,
+    /// never | always | default_on | default_off
+    squash_option: String,
+    pipeline_required: bool,
+}
+
+impl Default for ProjectSettings {
+    fn default() -> Self {
+        Self { merge_method: "merge".into(), squash_option: "default_off".into(), pipeline_required: false }
+    }
+}
+
+fn project_settings(value: &Value) -> ProjectSettings {
+    let defaults = ProjectSettings::default();
+    ProjectSettings {
+        merge_method: value.get("merge_method").and_then(Value::as_str).unwrap_or(&defaults.merge_method).to_owned(),
+        squash_option: value.get("squash_option").and_then(Value::as_str).unwrap_or(&defaults.squash_option).to_owned(),
+        pipeline_required: value.get("only_allow_merge_if_pipeline_succeeds").and_then(Value::as_bool).unwrap_or(false),
+    }
+}
+
+async fn fetch_project_settings(client: &ClientState) -> ProjectSettings {
+    match client.json(Method::GET, client.project_endpoint(""), None).await {
+        Ok(value) => project_settings(&value),
+        Err(error) => {
+            tracing::debug!(%error, "GitLab project settings unavailable; using merge defaults");
+            ProjectSettings::default()
+        }
+    }
+}
+
+/// Merge methods this project allows for this merge request, in squash/merge/rebase order.
+/// The merge request's own `squash_on_merge` already folds in branch-rule overrides.
+fn merge_methods(settings: &ProjectSettings, mr: &Value) -> Vec<String> {
+    let squash = mr.get("squash").and_then(Value::as_bool);
+    let squash_on_merge = mr.get("squash_on_merge").and_then(Value::as_bool);
+    let squash_required = settings.squash_option == "always" || (squash == Some(false) && squash_on_merge == Some(true));
+    let squash_forbidden = settings.squash_option == "never" || (squash == Some(true) && squash_on_merge == Some(false));
+    let plain = if settings.merge_method == "rebase_merge" { "rebase" } else { "merge" };
+    if squash_required {
+        vec!["squash".into()]
+    } else if squash_forbidden {
+        vec![plain.into()]
+    } else {
+        vec!["squash".into(), plain.into()]
+    }
+}
+
+fn resolve_method<'a>(requested: Option<&'a str>, methods: &'a [String]) -> Result<&'a str> {
+    match requested {
+        Some(method) if methods.iter().any(|allowed| allowed == method) => Ok(method),
+        Some(method) => bail!("This project does not allow the {method} merge method; it allows {}.", methods.join(", ")),
+        None => Ok(methods.first().map(String::as_str).unwrap_or("squash")),
+    }
+}
+
+fn detailed_status(value: &Value) -> Option<&str> {
+    value.get("detailed_merge_status").and_then(Value::as_str)
+}
+
+fn merge_state(value: &Value, pipeline_required: bool) -> Option<String> {
     Some(
-        match value.get("detailed_merge_status")?.as_str()? {
+        match detailed_status(value)? {
             "mergeable" => "CLEAN",
             "conflict" => "DIRTY",
             "need_rebase" => "BEHIND",
             "draft_status" => "DRAFT",
             "checking" | "unchecked" | "preparing" | "approvals_syncing" => return None,
+            // A running pipeline only blocks when the project requires it to succeed.
+            "ci_still_running" if !pipeline_required => "UNSTABLE",
             _ => "BLOCKED",
         }
         .into(),
     )
 }
 
-fn parse_mr(remote: &Remote, value: &Value) -> Option<PullRequest> {
+/// Blockers the shared verdict cannot derive from checks or reviews, named for the verdict card.
+/// Unknown statuses stay blocked with the raw status named.
+fn merge_blockers(value: &Value) -> Vec<String> {
+    match detailed_status(value) {
+        Some("discussions_not_resolved") => vec!["discussions".into()],
+        Some("blocked_status") => vec!["blocked_by_mr".into()],
+        Some("external_checks_failed" | "status_checks_must_pass" | "pre_merge_checks_failed") => vec!["external_checks".into()],
+        Some("ci_must_pass") => vec!["pipeline".into()],
+        Some(
+            "mergeable" | "conflict" | "need_rebase" | "draft_status" | "checking" | "unchecked" | "preparing" | "approvals_syncing"
+            | "ci_still_running" | "requested_changes",
+        ) => Vec::new(),
+        Some(raw) => vec![format!("provider_status:{raw}")],
+        None => Vec::new(),
+    }
+}
+
+/// Whether GitLab would merge this head right now.
+fn mergeable_now(value: &Value, pipeline_required: bool) -> bool {
+    match detailed_status(value) {
+        Some("mergeable") => true,
+        Some("ci_still_running") => !pipeline_required,
+        _ => false,
+    }
+}
+
+fn parse_mr(remote: &Remote, value: &Value, settings: &ProjectSettings) -> Option<PullRequest> {
     let number = value.get("iid")?.as_u64()?;
     let url = value.get("web_url").and_then(Value::as_str).unwrap_or("");
     let (author, author_avatar_url) = author(value);
@@ -319,10 +509,17 @@ fn parse_mr(remote: &Remote, value: &Value) -> Option<PullRequest> {
         created_at: time(value, "created_at"),
         additions: None,
         deletions: None,
-        review_decision: None,
+        review_decision: (detailed_status(value) == Some("requested_changes")).then(|| "CHANGES_REQUESTED".to_owned()),
         mergeable: value.get("merge_status").and_then(Value::as_str).map(|s| s.to_ascii_uppercase()),
-        merge_state_status: merge_state(value),
-        auto_merge: None,
+        merge_state_status: merge_state(value, settings.pipeline_required),
+        auto_merge: (value.get("merge_when_pipeline_succeeds").and_then(Value::as_bool) == Some(true)).then(|| PrAutoMerge {
+            enabled_by: value.pointer("/merge_user/username").and_then(Value::as_str).map(str::to_owned),
+            merge_method: if value.get("squash_on_merge").and_then(Value::as_bool).unwrap_or(false) {
+                "squash".into()
+            } else {
+                "merge".into()
+            },
+        }),
         labels: labels(value),
         checks_summary: pipeline_summary(value.get("head_pipeline")),
         repo: None,
@@ -338,20 +535,27 @@ pub(crate) async fn pr_list(cwd: &Path, state: &str, limit: u32) -> Result<Vec<P
         .append_pair("per_page", &limit.clamp(1, 100).to_string())
         .append_pair("order_by", "updated_at")
         .append_pair("sort", "desc");
-    let value = client.json(Method::GET, url, None).await?;
-    Ok(value.as_array().into_iter().flatten().filter_map(|mr| parse_mr(&client.remote, mr)).collect())
+    let (value, settings) = tokio::join!(client.json(Method::GET, url, None), fetch_project_settings(&client));
+    let value = value?;
+    Ok(value.as_array().into_iter().flatten().filter_map(|mr| parse_mr(&client.remote, mr, &settings)).collect())
 }
 
-fn pipeline_check(value: &Value) -> Option<PrCheck> {
+fn pipeline_check(value: &Value, pipeline_required: bool) -> Option<PrCheck> {
     let pipeline = value.get("head_pipeline")?;
     let (status, conclusion) = check_state(pipeline.get("status")?.as_str()?)?;
-    let merge_status = value.get("detailed_merge_status").and_then(Value::as_str);
+    let merge_status = detailed_status(value);
     Some(PrCheck {
         name: "GitLab CI".into(),
         status: status.into(),
         conclusion: conclusion.into(),
         url: text(pipeline, "web_url"),
-        is_required: Some(matches!(merge_status, Some("ci_still_running" | "ci_must_pass"))),
+        is_required: Some(
+            pipeline_required
+                || matches!(
+                    merge_status,
+                    Some("ci_must_pass" | "external_checks_failed" | "status_checks_must_pass" | "pre_merge_checks_failed")
+                ),
+        ),
         workflow_name: Some("GitLab CI".into()),
         started_at: None,
         completed_at: None,
@@ -379,8 +583,15 @@ fn people(value: &Value) -> Vec<PrPerson> {
 pub(crate) async fn pr_detail(cwd: &Path, number: u64) -> Result<PrDetailResult> {
     ensure!(number > 0, "Choose a merge request number greater than zero.");
     let client = ClientState::open(cwd).await?.context("not a GitLab remote")?;
-    let value = client.json(Method::GET, client.project_endpoint(&format!("merge_requests/{number}")), None).await?;
-    let pull_request = parse_mr(&client.remote, &value).context("GitLab returned an invalid merge request")?;
+    let (value, settings) = tokio::join!(
+        client.json(Method::GET, client.project_endpoint(&format!("merge_requests/{number}")), None),
+        fetch_project_settings(&client)
+    );
+    let value = value?;
+    let pull_request = parse_mr(&client.remote, &value, &settings).context("GitLab returned an invalid merge request")?;
+    let can_merge = value.pointer("/user/can_merge").and_then(Value::as_bool).unwrap_or(false);
+    let armed = value.get("merge_when_pipeline_succeeds").and_then(Value::as_bool) == Some(true);
+    let open = pull_request.state == "OPEN" && !pull_request.is_draft;
     let head_sha = text(&value, "sha");
     let comment_count = value.get("user_notes_count").and_then(Value::as_u64).and_then(|n| u32::try_from(n).ok());
     let timeline_counts = client
@@ -401,9 +612,9 @@ pub(crate) async fn pr_detail(cwd: &Path, number: u64) -> Result<PrDetailResult>
             .filter_map(|user| user.get("username").and_then(Value::as_str).map(str::to_owned))
             .take(100)
             .collect(),
-        checks: pipeline_check(&value).into_iter().collect(),
+        checks: pipeline_check(&value, settings.pipeline_required).into_iter().collect(),
         changed_files: value.get("changes_count").and_then(Value::as_str).and_then(|s| s.parse().ok()).unwrap_or(0),
-        merge_state_status: merge_state(&value),
+        merge_state_status: merge_state(&value, settings.pipeline_required),
         reviews: Vec::new(),
         comment_count,
         merged_at: time(&value, "merged_at"),
@@ -411,17 +622,18 @@ pub(crate) async fn pr_detail(cwd: &Path, number: u64) -> Result<PrDetailResult>
         closed_at: time(&value, "closed_at"),
         assignees: people(&value),
         viewer: Some(PrViewer {
-            can_merge: value.pointer("/user/can_merge").and_then(Value::as_bool).unwrap_or(false),
+            can_merge,
             can_merge_as_admin: false,
-            can_update_branch: false,
-            can_enable_auto_merge: false,
-            can_disable_auto_merge: false,
+            can_update_branch: can_merge && open,
+            can_enable_auto_merge: can_merge && open,
+            can_disable_auto_merge: armed && can_merge,
             can_mark_ready: true,
-            merge_methods: vec!["squash".into(), "merge".into()],
+            merge_methods: merge_methods(&settings, &value),
         }),
         behind_by: None,
         checks_truncated: false,
         timeline_counts,
+        merge_blockers: merge_blockers(&value),
     })
 }
 
@@ -703,7 +915,75 @@ pub(crate) async fn pr_create(cwd: &Path, title: &str, body: &str, base: &str, d
             })),
         )
         .await?;
-    parse_mr(&client.remote, &value).context("GitLab created the merge request, but its response was invalid")
+    parse_mr(&client.remote, &value, &ProjectSettings::default()).context("GitLab created the merge request, but its response was invalid")
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum MergeRetry {
+    Retry,
+    HeadMoved,
+    Surface,
+}
+
+/// Decide what a refused merge means after re-reading the merge request. A merge is only
+/// retried when the refusal looks like a mergeability recheck, the head is still the one
+/// that was confirmed, and GitLab now reports the head mergeable.
+fn merge_retry_decision(
+    status: StatusCode,
+    reason: Option<&str>,
+    fresh: &Value,
+    confirmed_sha: &str,
+    pipeline_required: bool,
+) -> MergeRetry {
+    if text(fresh, "sha") != confirmed_sha {
+        return MergeRetry::HeadMoved;
+    }
+    let rechecking = matches!(status, StatusCode::METHOD_NOT_ALLOWED | StatusCode::NOT_ACCEPTABLE)
+        || reason.is_some_and(|reason| {
+            let reason = reason.to_ascii_lowercase();
+            reason.contains("mergeab") || reason.contains("being checked") || reason.contains("recheck")
+        });
+    if rechecking && mergeable_now(fresh, pipeline_required) { MergeRetry::Retry } else { MergeRetry::Surface }
+}
+
+async fn fetch_mr(client: &ClientState, number: u64) -> Result<Value> {
+    client.json(Method::GET, client.project_endpoint(&format!("merge_requests/{number}")), None).await
+}
+
+fn ensure_confirmed_head(mr: &Value, confirmed_sha: &str) -> Result<()> {
+    ensure!(
+        text(mr, "sha") == confirmed_sha,
+        "The merge request head moved since you confirmed it. Refresh the merge request and try again."
+    );
+    Ok(())
+}
+
+async fn merge_mr(client: &ClientState, p: &PrActionParams, auto_merge: bool) -> Result<()> {
+    ensure!(!p.head_sha.trim().is_empty(), "Refresh this merge request before merging.");
+    ensure!(!p.admin, "GitLab merges use the project's configured merge rules.");
+    let (mr, settings) = tokio::join!(fetch_mr(client, p.number), fetch_project_settings(client));
+    let mr = mr?;
+    ensure_confirmed_head(&mr, &p.head_sha)?;
+    let methods = merge_methods(&settings, &mr);
+    let method = resolve_method(p.merge_method.as_deref(), &methods)?.to_owned();
+    let body = serde_json::json!({ "squash": method == "squash", "sha": p.head_sha, "auto_merge": auto_merge });
+    let endpoint = client.project_endpoint(&format!("merge_requests/{}/merge", p.number));
+    match client.json_typed(Method::PUT, endpoint.clone(), Some(body.clone())).await {
+        Ok(_) => Ok(()),
+        Err(failure) if !auto_merge => {
+            // GitLab refuses merges while it rechecks mergeability; re-read once and retry
+            // only when the confirmed head is still current and now mergeable.
+            let fresh = fetch_mr(client, p.number).await?;
+            match merge_retry_decision(failure.status, failure.reason.as_deref(), &fresh, &p.head_sha, settings.pipeline_required) {
+                MergeRetry::Retry => client.json(Method::PUT, endpoint, Some(body)).await.map(|_| ()),
+                MergeRetry::HeadMoved => {
+                    bail!("The merge request head moved since you confirmed it. Refresh the merge request and try again.")
+                }
+                MergeRetry::Surface => Err(failure.into()),
+            }
+        }
+        Err(failure) => Err(failure.into()),
+    }
 }
 
 pub(crate) async fn pr_action(cwd: &Path, p: &PrActionParams) -> Result<()> {
@@ -719,18 +999,42 @@ pub(crate) async fn pr_action(cwd: &Path, p: &PrActionParams) -> Result<()> {
                 )
                 .await?;
         }
-        PrActionKind::Merge => {
-            ensure!(!p.head_sha.trim().is_empty(), "Refresh this merge request before merging.");
-            ensure!(!p.admin, "GitLab merges use the project's configured merge rules.");
-            let method = p.merge_method.as_deref().unwrap_or("squash");
-            ensure!(matches!(method, "squash" | "merge"), "GitLab merge requests support squash or merge here.");
-            client
-                .json(
-                    Method::PUT,
-                    client.project_endpoint(&format!("merge_requests/{}/merge", p.number)),
-                    Some(serde_json::json!({ "squash": method == "squash", "sha": p.head_sha, "auto_merge": false })),
+        PrActionKind::Merge => merge_mr(&client, p, false).await?,
+        PrActionKind::EnableAutoMerge => merge_mr(&client, p, true).await?,
+        PrActionKind::DisableAutoMerge => {
+            let cancel = client
+                .send_ok(
+                    Method::POST,
+                    client.project_endpoint(&format!("merge_requests/{}/cancel_merge_when_pipeline_succeeds", p.number)),
+                    None,
                 )
-                .await?;
+                .await;
+            match cancel {
+                Ok(()) => {}
+                Err(failure) if failure.status == StatusCode::NOT_FOUND => {
+                    // Older GitLab versions have no cancel endpoint; clearing the flag on the
+                    // merge request is the fallback, verified by the re-read below.
+                    client
+                        .json(
+                            Method::PUT,
+                            client.project_endpoint(&format!("merge_requests/{}", p.number)),
+                            Some(serde_json::json!({ "merge_when_pipeline_succeeds": false })),
+                        )
+                        .await?;
+                }
+                Err(failure) => return Err(failure.into()),
+            }
+            let fresh = fetch_mr(&client, p.number).await?;
+            ensure!(
+                fresh.get("merge_when_pipeline_succeeds").and_then(Value::as_bool) != Some(true),
+                "GitLab still reports merge-when-pipeline-succeeds armed; cancel it in GitLab."
+            );
+        }
+        PrActionKind::UpdateBranch => {
+            ensure!(!p.head_sha.trim().is_empty(), "Refresh this merge request before updating its branch.");
+            let mr = fetch_mr(&client, p.number).await?;
+            ensure_confirmed_head(&mr, &p.head_sha)?;
+            client.send_ok(Method::PUT, client.project_endpoint(&format!("merge_requests/{}/rebase", p.number)), None).await?;
         }
         PrActionKind::Close => {
             client
@@ -1069,19 +1373,142 @@ mod tests {
     #[test]
     fn only_active_gitlab_pipelines_produce_pending_checks() {
         for absent in [serde_json::json!({}), serde_json::json!({"head_pipeline": null}), serde_json::json!({"head_pipeline": {}})] {
-            assert!(pipeline_check(&absent).is_none());
+            assert!(pipeline_check(&absent, true).is_none());
             assert!(pipeline_summary(absent.get("head_pipeline")).is_none());
         }
         for status in ["manual", "skipped", "success", "failed", "canceled"] {
             let detail = serde_json::json!({"head_pipeline": {"status": status}});
-            assert_eq!(pipeline_check(&detail).unwrap().status, "COMPLETED");
+            assert_eq!(pipeline_check(&detail, true).unwrap().status, "COMPLETED");
             assert_eq!(pipeline_summary(detail.get("head_pipeline")).unwrap().pending, 0);
         }
         let active = serde_json::json!({"detailed_merge_status": "ci_still_running", "head_pipeline": {"status": "running"}});
-        assert_eq!(pipeline_check(&active).unwrap().is_required, Some(true));
+        assert_eq!(pipeline_check(&active, true).unwrap().is_required, Some(true));
+        assert_eq!(pipeline_check(&active, false).unwrap().is_required, Some(false));
         assert_eq!(pipeline_summary(active.get("head_pipeline")).unwrap().pending, 1);
-        assert_eq!(merge_state(&active).as_deref(), Some("BLOCKED"));
-        assert_eq!(merge_state(&serde_json::json!({"detailed_merge_status": "conflict"})).as_deref(), Some("DIRTY"));
+        assert_eq!(merge_state(&active, true).as_deref(), Some("BLOCKED"));
+        assert_eq!(merge_state(&active, false).as_deref(), Some("UNSTABLE"));
+        assert_eq!(merge_state(&serde_json::json!({"detailed_merge_status": "conflict"}), false).as_deref(), Some("DIRTY"));
+    }
+
+    #[test]
+    fn maps_detailed_merge_statuses_to_precise_states_and_blockers() {
+        let state = |status: &str, required: bool| merge_state(&serde_json::json!({"detailed_merge_status": status}), required);
+        assert_eq!(state("mergeable", false).as_deref(), Some("CLEAN"));
+        assert_eq!(state("need_rebase", false).as_deref(), Some("BEHIND"));
+        assert_eq!(state("draft_status", false).as_deref(), Some("DRAFT"));
+        for unsettled in ["checking", "unchecked", "preparing", "approvals_syncing"] {
+            assert_eq!(state(unsettled, false), None, "{unsettled}");
+        }
+        for blocked in [
+            "ci_must_pass",
+            "discussions_not_resolved",
+            "blocked_status",
+            "requested_changes",
+            "external_checks_failed",
+            "status_checks_must_pass",
+            "pre_merge_checks_failed",
+            "merge_time",
+            "broken_status",
+            "locked_paths",
+            "locked_lfs_files",
+            "jira_association_missing",
+            "security_policy_violations",
+            "some_future_status",
+        ] {
+            assert_eq!(state(blocked, false).as_deref(), Some("BLOCKED"), "{blocked}");
+        }
+        let blockers = |status: &str| merge_blockers(&serde_json::json!({"detailed_merge_status": status}));
+        assert_eq!(blockers("discussions_not_resolved"), ["discussions"]);
+        assert_eq!(blockers("blocked_status"), ["blocked_by_mr"]);
+        assert_eq!(blockers("external_checks_failed"), ["external_checks"]);
+        assert_eq!(blockers("status_checks_must_pass"), ["external_checks"]);
+        assert_eq!(blockers("pre_merge_checks_failed"), ["external_checks"]);
+        assert_eq!(blockers("locked_paths"), ["provider_status:locked_paths"]);
+        assert_eq!(blockers("some_future_status"), ["provider_status:some_future_status"]);
+        assert_eq!(blockers("ci_must_pass"), ["pipeline"]);
+        for quiet in ["mergeable", "conflict", "need_rebase", "ci_still_running", "requested_changes", "checking"] {
+            assert!(blockers(quiet).is_empty(), "{quiet}");
+        }
+        assert!(merge_blockers(&serde_json::json!({})).is_empty());
+    }
+
+    #[test]
+    fn extracts_gitlab_error_reasons() {
+        assert_eq!(extract_error_message(br#"{"message":"405 Method Not Allowed"}"#).as_deref(), Some("405 Method Not Allowed"));
+        assert_eq!(
+            extract_error_message(br#"{"message":{"sha":["does not match the head"]}}"#).as_deref(),
+            Some("sha: does not match the head")
+        );
+        assert_eq!(extract_error_message(br#"{"message":["one","two"]}"#).as_deref(), Some("one; two"));
+        assert_eq!(extract_error_message(br#"{"error":"invalid_token"}"#).as_deref(), Some("invalid_token"));
+        assert_eq!(extract_error_message(b"not json"), None);
+        assert_eq!(extract_error_message(br#"{"other":true}"#), None);
+        let long = format!(r#"{{"message":"{}"}}"#, "x".repeat(1000));
+        assert_eq!(extract_error_message(long.as_bytes()).unwrap().chars().count(), MAX_REASON_CHARS);
+        assert_eq!(
+            api_error_text(StatusCode::METHOD_NOT_ALLOWED, Some("mergeability is being checked")),
+            "GitLab returned HTTP 405. GitLab said: mergeability is being checked"
+        );
+        assert_eq!(api_error_text(StatusCode::FORBIDDEN, None), "GitLab refused this operation for the configured account.");
+    }
+
+    #[test]
+    fn merge_methods_follow_project_settings() {
+        let settings = |method: &str, squash: &str| ProjectSettings {
+            merge_method: method.into(),
+            squash_option: squash.into(),
+            pipeline_required: false,
+        };
+        let mr = serde_json::json!({});
+        assert_eq!(merge_methods(&settings("merge", "default_off"), &mr), ["squash", "merge"]);
+        assert_eq!(merge_methods(&settings("merge", "default_on"), &mr), ["squash", "merge"]);
+        assert_eq!(merge_methods(&settings("merge", "never"), &mr), ["merge"]);
+        assert_eq!(merge_methods(&settings("merge", "always"), &mr), ["squash"]);
+        assert_eq!(merge_methods(&settings("rebase_merge", "default_off"), &mr), ["squash", "rebase"]);
+        assert_eq!(merge_methods(&settings("ff", "never"), &mr), ["merge"]);
+        // Branch-rule overrides arrive through the merge request's squash_on_merge.
+        let required = serde_json::json!({"squash": false, "squash_on_merge": true});
+        assert_eq!(merge_methods(&settings("merge", "default_off"), &required), ["squash"]);
+        let forbidden = serde_json::json!({"squash": true, "squash_on_merge": false});
+        assert_eq!(merge_methods(&settings("merge", "default_on"), &forbidden), ["merge"]);
+        assert_eq!(resolve_method(None, &["merge".into()]).unwrap(), "merge");
+        assert_eq!(resolve_method(Some("squash"), &["squash".into(), "merge".into()]).unwrap(), "squash");
+        assert!(resolve_method(Some("squash"), &["merge".into()]).is_err());
+    }
+
+    #[test]
+    fn merge_retry_only_retries_the_confirmed_head_after_a_recheck() {
+        let fresh = |status: &str, sha: &str| serde_json::json!({"detailed_merge_status": status, "sha": sha});
+        assert_eq!(merge_retry_decision(StatusCode::METHOD_NOT_ALLOWED, None, &fresh("mergeable", "abc"), "abc", false), MergeRetry::Retry);
+        assert_eq!(merge_retry_decision(StatusCode::NOT_ACCEPTABLE, None, &fresh("mergeable", "def"), "abc", false), MergeRetry::HeadMoved);
+        assert_eq!(
+            merge_retry_decision(StatusCode::METHOD_NOT_ALLOWED, None, &fresh("discussions_not_resolved", "abc"), "abc", false),
+            MergeRetry::Surface
+        );
+        assert_eq!(
+            merge_retry_decision(StatusCode::FORBIDDEN, Some("not allowed"), &fresh("mergeable", "abc"), "abc", false),
+            MergeRetry::Surface
+        );
+        assert_eq!(
+            merge_retry_decision(
+                StatusCode::CONFLICT,
+                Some("Mergeability is being checked, try again"),
+                &fresh("ci_still_running", "abc"),
+                "abc",
+                false
+            ),
+            MergeRetry::Retry
+        );
+        assert_eq!(
+            merge_retry_decision(
+                StatusCode::CONFLICT,
+                Some("Mergeability is being checked, try again"),
+                &fresh("ci_still_running", "abc"),
+                "abc",
+                true
+            ),
+            MergeRetry::Surface
+        );
     }
 
     #[test]
@@ -1115,10 +1542,18 @@ mod tests {
                 "iid": 7, "title": "Improve", "web_url": "https://gitlab.com/a/b/-/merge_requests/7",
                 "state": "opened", "source_branch": "feature", "target_branch": "main", "draft": true,
                 "author": {"username": "ana", "avatar_url": "https://gitlab.com/uploads/ana.png"},
-                "head_pipeline": {"status": "failed", "web_url": "https://gitlab.com/a/b/-/pipelines/8"}
+                "head_pipeline": {"status": "failed", "web_url": "https://gitlab.com/a/b/-/pipelines/8"},
+                "detailed_merge_status": "requested_changes",
+                "merge_when_pipeline_succeeds": true, "merge_user": {"username": "ana"}, "squash_on_merge": true
             }),
+            &ProjectSettings::default(),
         )
         .unwrap();
+        assert_eq!(mr.review_decision.as_deref(), Some("CHANGES_REQUESTED"));
+        assert_eq!(
+            mr.auto_merge.as_ref().map(|auto| (auto.enabled_by.as_deref(), auto.merge_method.as_str())),
+            Some((Some("ana"), "squash"))
+        );
         assert_eq!(
             (mr.number, mr.state, mr.head, mr.base, mr.is_draft),
             (7, "OPEN".to_string(), "feature".to_string(), "main".to_string(), true)

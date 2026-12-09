@@ -1,6 +1,7 @@
-// A project's archived threads, opened from the last row of its sidebar list. Archiving keeps everything: a thread
-// opens here read-only (its page offers Unarchive in place of the composer), and Unarchive puts it back in the list.
-// ↑/↓ browse, Enter opens.
+// A project's archived threads, opened from the last row of its sidebar list, with search: titles and settled message
+// text (`threads.search`, bounded pages), project/date/has-changes filters, and a line saying why each hit matched.
+// Archiving keeps everything: a thread opens here read-only (its page offers Unarchive in place of the composer), and
+// opening one never un-archives it. ↑/↓ browse, Enter opens.
 import { useGpuix, type PublicInstance } from '@gpuix/react'
 import { useEffect, useRef, useState } from 'react'
 import { relativeTime } from '@/lib/format'
@@ -8,13 +9,17 @@ import { describe } from '../problems/describe.ts'
 import { problemProps } from '../problems/props.ts'
 import { ProblemState } from '../kit/Problem.tsx'
 import { isChildThread, isInboundThread } from '../../../../packages/koko-client/src/subagents.ts'
-import type { Thread } from '../../../../packages/koko-client/src/types.ts'
+import type { Thread, ThreadSearchHit } from '../../../../packages/koko-client/src/types.ts'
 import { MatrixLoader } from '../MatrixLoader.tsx'
 import { Button } from '../kit/Button.tsx'
+import { SearchField } from '../kit/SearchField.tsx'
+import { Segmented } from '../kit/Segmented.tsx'
+import { Switch } from '../kit/Switch.tsx'
 import { toastProblem } from '../problems/toast.ts'
 import { requireProjectClient, useApp } from '../state.ts'
 import { Label, ProviderMark, useTheme } from '../ui.tsx'
 import { unarchiveThread } from './actions.ts'
+import { ARCHIVE_DATE_RANGES, EMPTY_ARCHIVE_FILTERS, archiveSearchParams, filtersActive, matchReason, type ArchiveDateRange, type ArchiveFilters } from './archiveSearch.ts'
 import { openThread } from './history.ts'
 import { Dialog, DialogHeader, muted } from './overlay.tsx'
 import { setNav, useNav } from './store.ts'
@@ -25,50 +30,73 @@ export function ArchivedDialog() {
   return <ArchivedList key={archived.projectId} projectId={archived.projectId} />
 }
 
-type Load = { state: 'loading' } | { state: 'ready'; threads: Thread[] } | { state: 'failed'; error: unknown }
+type Load =
+  | { state: 'loading' }
+  | { state: 'ready'; hits: ThreadSearchHit[]; nextCursor: string | null; searching: boolean }
+  | { state: 'failed'; error: unknown }
 
 function ArchivedList({ projectId }: { projectId: string }) {
   const t = useTheme()
   const { renderer } = useGpuix()
   const project = useApp((s) => s.projects.find((p) => p.id === projectId))
+  const projects = useApp((s) => s.projects)
+  const [filters, setFilters] = useState<ArchiveFilters>(EMPTY_ARCHIVE_FILTERS)
   const [load, setLoad] = useState<Load>({ state: 'loading' })
   const [attempt, setAttempt] = useState(0)
   const [highlight, setHighlight] = useState(0)
   const [busy, setBusy] = useState<string | null>(null)
   const rowRefs = useRef(new Map<number, PublicInstance>())
   const close = () => setNav({ archived: null })
+  const filtersKey = JSON.stringify(filters)
 
+  // One bounded search per filter state (debounced while typing); earlier results stay up while the next page loads.
   useEffect(() => {
     let live = true
-    setLoad({ state: 'loading' })
-    let client
-    try { client = requireProjectClient(projectId) } catch (error) { setLoad({ state: 'failed', error }); return }
-    client
-      .call('threads.list', { project_id: projectId, include_archived: true })
-      .then((result) => {
-        if (!live) return
-        const threads = result.threads
-          .filter((th) => th.status === 'archived' && !isChildThread(th) && !isInboundThread(th))
-          .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
-        setLoad({ state: 'ready', threads })
-      })
-      .catch((error: unknown) => live && setLoad({ state: 'failed', error }))
-    return () => { live = false }
-  }, [projectId, attempt])
+    const timer = setTimeout(() => {
+      setLoad((current) => (current.state === 'ready' ? { ...current, searching: true } : { state: 'loading' }))
+      let client
+      try { client = requireProjectClient(projectId) } catch (error) { setLoad({ state: 'failed', error }); return }
+      client
+        .call('threads.search', archiveSearchParams(filters, projectId, new Date()))
+        .then((result) => {
+          if (!live) return
+          const hits = result.threads.filter((hit) => hit.thread.status === 'archived' && !isChildThread(hit.thread) && !isInboundThread(hit.thread))
+          setLoad({ state: 'ready', hits, nextCursor: result.next_cursor ?? null, searching: false })
+          setHighlight(0)
+        })
+        .catch((error: unknown) => live && setLoad({ state: 'failed', error }))
+    }, filters.query ? 120 : 0)
+    return () => { live = false; clearTimeout(timer) }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId, filtersKey, attempt])
 
-  const threads = load.state === 'ready' ? load.threads : []
+  const hits = load.state === 'ready' ? load.hits : []
+  const threads = hits.map((hit) => hit.thread)
   const active = Math.min(highlight, Math.max(0, threads.length - 1))
   const open = (thread: Thread | undefined) => {
     if (!thread) return
     close()
     openThread(thread.id)
   }
+  const loadMore = () => {
+    if (load.state !== 'ready' || !load.nextCursor || load.searching) return
+    setLoad({ ...load, searching: true })
+    let client
+    try { client = requireProjectClient(projectId) } catch (error) { setLoad({ state: 'failed', error }); return }
+    client
+      .call('threads.search', archiveSearchParams(filters, projectId, new Date(), load.nextCursor))
+      .then((result) => {
+        const more = result.threads.filter((hit) => hit.thread.status === 'archived' && !isChildThread(hit.thread) && !isInboundThread(hit.thread))
+        setLoad((current) => current.state === 'ready' ? { state: 'ready', hits: [...current.hits, ...more], nextCursor: result.next_cursor ?? null, searching: false } : current)
+      })
+      .catch((error: unknown) => setLoad({ state: 'failed', error }))
+  }
   const unarchive = async (thread: Thread) => {
     if (busy) return
     setBusy(thread.id)
     try {
       await unarchiveThread(thread.id)
-      setLoad((current) => (current.state === 'ready' ? { state: 'ready', threads: current.threads.filter((th) => th.id !== thread.id) } : current))
+      setLoad((current) => (current.state === 'ready' ? { ...current, hits: current.hits.filter((hit) => hit.thread.id !== thread.id) } : current))
     } catch (error) {
       toastProblem(error, { action: 'bring the thread back', projectId })
     } finally {
@@ -85,13 +113,30 @@ function ArchivedList({ projectId }: { projectId: string }) {
     const el = rowRefs.current.get(next)
     if (el) renderer?.scrollIntoView?.(el.id)
   }
+  const projectName = (id: string) => projects.find((p) => p.id === id)?.name ?? ''
+  const narrowed = filtersActive(filters)
 
   return (
     <Dialog onClose={close} width={560} testId="archived-dialog">
       <DialogHeader title="Archived" description={project?.name} onClose={close} />
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingLeft: 12, paddingRight: 12, paddingTop: 4 }}>
+        <SearchField testId="archived-search" label="Search archived threads" autoFocus value={filters.query} onChange={(query) => setFilters((f) => ({ ...f, query }))} placeholder="Search titles and messages" />
+        <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+          <Segmented testId="archived-scope" aria-label="Archive search scope" options={[{ value: 'project', label: 'This project' }, { value: 'all', label: 'All projects' }]} value={filters.allProjects ? 'all' : 'project'} onChange={(value) => setFilters((f) => ({ ...f, allProjects: value === 'all' }))} />
+          <Segmented testId="archived-date" aria-label="Archive search date range" options={ARCHIVE_DATE_RANGES} value={filters.dateRange} onChange={(value) => setFilters((f) => ({ ...f, dateRange: value as ArchiveDateRange }))} />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <Switch testId="archived-has-changes" aria-label="Only threads that changed files" checked={filters.hasChanges} onCheckedChange={(checked) => setFilters((f) => ({ ...f, hasChanges: checked }))} />
+            <Label color={t.textSecondary} size={12}>Changed files</Label>
+          </div>
+        </div>
+        {load.state === 'ready' && (
+          <Label color={muted(t, 0.79)} size={12}>
+            {load.searching ? 'Searching…' : `${hits.length} ${hits.length === 1 ? 'result' : 'results'}${load.nextCursor ? ' · more available' : ''}`}
+          </Label>
+        )}
+      </div>
       <div
         testId="archived-list"
-        autoFocus
         tabIndex={0}
         onKeyDown={(e) => {
           const key = e.key ?? ''
@@ -102,56 +147,76 @@ function ArchivedList({ projectId }: { projectId: string }) {
         }}
         style={{ display: 'flex', flexDirection: 'column', maxHeight: 420, overflowY: 'scroll', paddingLeft: 8, paddingRight: 8, paddingTop: 4, paddingBottom: 12 }}
       >
-        {threads.map((thread, at) => (
-          // The row opens the thread; Unarchive sits beside it (a sibling, so its press does not open the thread too).
-          <div
-            key={thread.id}
-            ref={(el) => {
-              if (el) rowRefs.current.set(at, el)
-              else rowRefs.current.delete(at)
-            }}
-            onMouseMove={() => {
-              if (active !== at) setHighlight(at)
-            }}
-            style={{ position: 'relative', borderRadius: 10, ...(at === active ? { backgroundColor: t.buttonSecondaryHover } : {}) }}
-          >
+        {hits.map((hit, at) => {
+          const thread = hit.thread
+          const reason = matchReason(hit, filters.query)
+          return (
+            // The row opens the thread; Unarchive sits beside it (a sibling, so its press does not open the thread too).
             <div
-              testId={`archived-thread-${thread.id}`}
-              onClick={() => open(thread)}
-              style={{ display: 'flex', alignItems: 'center', gap: 12, height: 40, paddingLeft: 12, paddingRight: 112, cursor: 'pointer' }}
+              key={thread.id}
+              ref={(el) => {
+                if (el) rowRefs.current.set(at, el)
+                else rowRefs.current.delete(at)
+              }}
+              onMouseMove={() => {
+                if (active !== at) setHighlight(at)
+              }}
+              style={{ position: 'relative', borderRadius: 10, ...(at === active ? { backgroundColor: t.buttonSecondaryHover } : {}) }}
             >
-              <div style={{ display: 'flex', width: 16, height: 16, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-                <ProviderMark kind={thread.provider.kind} size={14} />
+              <div
+                testId={`archived-thread-${thread.id}`}
+                onClick={() => open(thread)}
+                style={{ display: 'flex', alignItems: 'center', gap: 12, minHeight: 40, paddingTop: 4, paddingBottom: 4, paddingLeft: 12, paddingRight: 112, cursor: 'pointer' }}
+              >
+                <div style={{ display: 'flex', width: 16, height: 16, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                  <ProviderMark kind={thread.provider.kind} size={14} />
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0 }}>
+                  <Label color={t.text} truncate>
+                    {thread.title || 'Untitled'}
+                  </Label>
+                  {reason === 'message' && hit.snippet && (
+                    <Label color={muted(t, 0.79)} size={12} truncate>{hit.snippet}</Label>
+                  )}
+                  {reason === 'title' && (
+                    <Label color={muted(t, 0.79)} size={12}>Title match</Label>
+                  )}
+                </div>
+                {filters.allProjects && (
+                  <Label color={muted(t, 0.79)} size={12} truncate style={{ flexShrink: 0, maxWidth: 120 }}>{projectName(thread.project_id)}</Label>
+                )}
               </div>
-              <Label color={t.text} truncate style={{ flexGrow: 1, minWidth: 0 }}>
-                {thread.title || 'Untitled'}
-              </Label>
+              <div style={{ position: 'absolute', top: 0, bottom: 0, right: 8, display: 'flex', alignItems: 'center' }}>
+                {at === active ? (
+                  <Button variant="secondary" size="sm" testId={`unarchive-${thread.id}`} busy={busy === thread.id} onClick={() => void unarchive(thread)}>
+                    Unarchive
+                  </Button>
+                ) : (
+                  <Label color={muted(t, 0.79)} size={12}>
+                    {relativeTime(thread.updated_at)}
+                  </Label>
+                )}
+              </div>
             </div>
-            <div style={{ position: 'absolute', top: 0, bottom: 0, right: 8, display: 'flex', alignItems: 'center' }}>
-              {at === active ? (
-                <Button variant="secondary" size="sm" testId={`unarchive-${thread.id}`} busy={busy === thread.id} onClick={() => void unarchive(thread)}>
-                  Unarchive
-                </Button>
-              ) : (
-                <Label color={muted(t, 0.79)} size={12}>
-                  {relativeTime(thread.updated_at)}
-                </Label>
-              )}
-            </div>
-          </div>
-        ))}
+          )
+        })}
         {load.state === 'loading' && (
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 8, minHeight: 96 }}>
             <MatrixLoader />
           </div>
         )}
-        {load.state === 'ready' && threads.length === 0 && (
+        {load.state === 'ready' && hits.length === 0 && (
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: 96 }}>
-            <Label color={muted(t, 0.79)}>No archived threads</Label>
+            <Label color={muted(t, 0.79)}>{narrowed ? 'No archived threads match these filters' : 'No archived threads'}</Label>
+          </div>
+        )}
+        {load.state === 'ready' && load.nextCursor && (
+          <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 8 }}>
+            <Button variant="secondary" size="sm" testId="archived-more" busy={load.searching} onClick={loadMore}>Load more</Button>
           </div>
         )}
         {load.state === 'failed' && (
-          <ProblemState {...problemProps(describe(load.error, { action: 'list the archived threads' }), { retry: () => setAttempt((n) => n + 1), projectId }, 'archived-problem')} />
+          <ProblemState {...problemProps(describe(load.error, { action: 'search the archived threads' }), { retry: () => setAttempt((n) => n + 1), projectId }, 'archived-problem')} />
         )}
       </div>
     </Dialog>

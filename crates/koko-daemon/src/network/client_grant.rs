@@ -57,7 +57,7 @@ fn base_label(label: &str) -> &str {
 }
 
 fn clip(text: &str, max: usize) -> String {
-    text.chars().take(max).collect()
+    koko_store::text::grapheme_prefix(text, max).to_string()
 }
 
 /// A new id for a device whose old id was revoked: a phone paired again after its revocation keeps

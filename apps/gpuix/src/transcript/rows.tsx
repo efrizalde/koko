@@ -61,6 +61,7 @@ import { useLoopVisibility } from '../native/loop-visibility.ts'
 import { Shimmer, SwapOnChange, useFresh, useSmoothText, useStreamEffects } from './motion.tsx'
 import { hydrateToolOutput, useRowState, usePacedAssistant, type ToolBlock } from './store.ts'
 import { useFindInside, useFindMark, useFindTarget, useOpenForFind, type FindHighlight } from '../find/mark.ts'
+import { narrationVisible, useTranscriptDensity } from './density.ts'
 import { useFind } from '../find/store.ts'
 import { matchesBefore, nthMatch } from '../find/model.ts'
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
@@ -240,15 +241,17 @@ export const WorkRows = memo(function WorkRows({
       {chunks.map((chunk, i) => (
         <TreeItem key={chunk.kind === 'single' ? chunk.block.id : chunkKey(chunk)} index={i} count={chunks.length} {...places[i]!}>
           {chunk.kind === 'single' ? (
-            <WorkRow
-              block={chunk.block}
-              ctx={ctx}
-              tone={tone}
-              live={chunk.block.kind === 'assistant' && chunk.block.id === liveTextId}
-              thinking={chunk.block.kind === 'assistant' && chunk.block.id === liveThinkingId}
-              // Its reasoning is the last member of the run just above (`chunkRuns`): only the narration is left here.
-              textOnly={i > 0 && chunks[i - 1]!.kind === 'run' && (chunks[i - 1] as Extract<WorkChunk, { kind: 'run' }>).blocks.at(-1) === chunk.block}
-            />
+            <NarrationGate block={chunk.block}>
+              <WorkRow
+                block={chunk.block}
+                ctx={ctx}
+                tone={tone}
+                live={chunk.block.kind === 'assistant' && chunk.block.id === liveTextId}
+                thinking={chunk.block.kind === 'assistant' && chunk.block.id === liveThinkingId}
+                // Its reasoning is the last member of the run just above (`chunkRuns`): only the narration is left here.
+                textOnly={i > 0 && chunks[i - 1]!.kind === 'run' && (chunks[i - 1] as Extract<WorkChunk, { kind: 'run' }>).blocks.at(-1) === chunk.block}
+              />
+            </NarrationGate>
           ) : chunk.kind === 'run' || chunk.kind === 'tools' ? (
             // Streaming reasoning is always a run's last member: only that run hears about it.
             <WorkRunRow blocks={chunk.blocks} ctx={ctx} liveThinkingId={chunk.blocks.at(-1)?.id === liveThinkingId ? liveThinkingId : null} waiting={waiting && i === chunks.length - 1} />
@@ -369,6 +372,14 @@ function RowLine({
       ) : null}
     </div>
   )
+}
+
+/** Minimal density drops intermediate narration (the prompt and the final reply carry the turn); Find reveals it. */
+function NarrationGate({ block, children }: { block: Block; children: React.ReactNode }) {
+  const density = useTranscriptDensity()
+  const findInside = useFindInside(block.kind === 'assistant' ? [block] : null)
+  if (block.kind === 'assistant' && !narrationVisible(density) && !findInside) return null
+  return <>{children}</>
 }
 
 export const WorkRow = memo(function WorkRow({

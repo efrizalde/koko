@@ -1,0 +1,232 @@
+// A sent message turned back into a draft: the text with its chips, the
+// references those chips stand for, and the attachments it carried. Prompt
+// recall (↑ in an empty composer), queued-message editing and the stash all
+// load a prompt through here, so a restored prompt resends as the same parts
+// it was sent as — mention chips included, not just plain text.
+import {
+  createComposerMentionReference,
+  nextAttachmentLabel,
+  type ComposerMentionReference,
+} from '../../../../packages/koko-client/src/composerTokens.ts'
+import {
+  formatThreadReference,
+  threadReferenceLabel,
+  type ComposerThreadReference,
+} from '../../../../packages/koko-client/src/threadReferences.ts'
+import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
+import type { ContentPart, SkillInfo } from '../../../../packages/koko-client/src/types.ts'
+import type { DraftReferences } from './Completion.tsx'
+
+/** `DraftReferences` in a form storage can hold (the stash writes it out). */
+export interface StoredReferences {
+  mentioned: string[]
+  picked: [string, SkillInfo][]
+  threads: ComposerThreadReference[]
+  mentions: ComposerMentionReference[]
+}
+
+export const emptyReferences = (): StoredReferences => ({ mentioned: [], picked: [], threads: [], mentions: [] })
+
+export const storeReferences = (refs: DraftReferences): StoredReferences => ({
+  mentioned: [...refs.mentioned],
+  picked: [...refs.picked],
+  threads: refs.threads,
+  mentions: refs.mentions,
+})
+
+export const draftReferences = (stored: StoredReferences): DraftReferences => ({
+  mentioned: new Set(stored.mentioned),
+  picked: new Map(stored.picked),
+  threads: stored.threads,
+  mentions: stored.mentions,
+})
+
+/** An attachment a sent prompt carried: its upload on the thread's machine, and the label its `@token` uses. */
+export interface AttachmentSeed {
+  asset_id: string
+  name: string
+  media_type: string
+  size: number
+  label: string
+}
+
+/** Image bytes a sent prompt carried inline (or in the media store): they upload again when the draft loads. */
+export type ImageSeed =
+  | { kind: 'image'; media_type: string; data: string }
+  | { kind: 'media'; hash: string; mime: string; size: number }
+
+export interface PromptDraft {
+  text: string
+  references: StoredReferences
+  attachments: AttachmentSeed[]
+  images: ImageSeed[]
+}
+
+/** A skill part as the picked entry the composer keeps: the token is `$name`, matched case-insensitively. */
+const pickedSkill = (name: string, path: string): [string, SkillInfo] => [
+  name.toLowerCase(),
+  { name, path, scope: 'user', enabled: true },
+]
+
+/** `@image1` / `@file2` tokens the text carries, distinct, in first-appearance order. */
+function attachmentTokens(text: string): string[] {
+  const seen: string[] = []
+  const pattern = /(^|\s)@((?:image|file)\d+)(?=[\s,.;:!?]|$)/g
+  let match: RegExpExecArray | null
+  while ((match = pattern.exec(text))) if (!seen.includes(match[2]!)) seen.push(match[2]!)
+  return seen
+}
+
+/**
+ * The draft a message's parts came from. Text and chip tokens rebuild the
+ * prompt; attachments take the labels their tokens in the text name (the nth
+ * `@imageN` token is the nth image part), and one the text never mentions
+ * gets the next free label, as it did when it was attached. Parts Koko added
+ * itself (system rows, forwarded thread messages, delegated results) are not
+ * the user's prompt and stay out.
+ */
+export function partsToDraft(parts: readonly ContentPart[]): PromptDraft {
+  const references = emptyReferences()
+  const seeds: Omit<AttachmentSeed, 'label'>[] = []
+  const images: ImageSeed[] = []
+  let text = ''
+  for (const part of parts) {
+    switch (part.type) {
+      case 'text':
+        text += part.text
+        break
+      case 'file_mention':
+        text += `@${part.path}`
+        if (!references.mentioned.includes(part.path)) references.mentioned.push(part.path)
+        break
+      case 'skill':
+        text += `$${part.name}`
+        if (!references.picked.some(([key]) => key === part.name.toLowerCase())) references.picked.push(pickedSkill(part.name, part.path))
+        break
+      case 'mention': {
+        const reference = createComposerMentionReference(part, references.mentions)
+        if (!references.mentions.some((r) => r.part.path === part.path)) references.mentions.push(reference)
+        text += reference.token
+        break
+      }
+      case 'thread_reference': {
+        const previous = references.threads.find((r) => r.part.thread_id === part.thread_id)
+        if (previous) {
+          text += previous.token
+          break
+        }
+        const used = new Set(references.threads.map((r) => r.token))
+        let token = formatThreadReference(part)
+        const label = threadReferenceLabel(part)
+        let index = 2
+        while (used.has(token)) token = formatThreadReference({ title: `${label} (${index++})` })
+        references.threads.push({ token, part })
+        text += token
+        break
+      }
+      case 'attachment':
+        if (!seeds.some((s) => s.asset_id === part.asset_id)) seeds.push({ asset_id: part.asset_id, name: part.name, media_type: part.media_type, size: part.size })
+        break
+      case 'image':
+        images.push({ kind: 'image', media_type: part.media_type, data: part.data })
+        break
+      case 'media':
+        images.push({ kind: 'media', hash: part.media.hash, mime: part.media.mime, size: part.media.size })
+        break
+      default:
+        break
+    }
+  }
+  const tokens = attachmentTokens(text)
+  const taken = new Set<string>()
+  const attachments: AttachmentSeed[] = seeds.map((seed) => {
+    const prefix = seed.media_type.startsWith('image/') ? 'image' : 'file'
+    const token = tokens.find((t) => t.startsWith(prefix) && !taken.has(t))
+    const label = token ?? nextAttachmentLabel(seed.media_type, taken)
+    taken.add(label)
+    return { ...seed, label }
+  })
+  return { text, references, attachments, images }
+}
+
+/** Whether a draft holds anything worth recalling or stashing. */
+export const draftHasContent = (draft: PromptDraft): boolean =>
+  draft.text.trim().length > 0 || draft.attachments.length > 0 || draft.images.length > 0
+
+export interface HistoryPrompt {
+  id: string
+  draft: PromptDraft
+}
+
+/**
+ * The thread's sent prompts, oldest first: its user blocks, then any send
+ * still in flight that the transcript has not caught up with. A prompt that
+ * rebuilds to nothing (a system row alone) is not history.
+ */
+export function recallHistory(blocks: readonly Block[], pending: readonly { id: string; parts: readonly ContentPart[] }[] = []): HistoryPrompt[] {
+  const history: HistoryPrompt[] = []
+  const seen = new Set<string>()
+  const add = (id: string, parts: readonly ContentPart[]) => {
+    if (seen.has(id)) return
+    seen.add(id)
+    const draft = partsToDraft(parts)
+    if (draftHasContent(draft)) history.push({ id, draft })
+  }
+  for (const block of blocks) if (block.kind === 'user') add(block.id, block.message.parts)
+  for (const send of pending) add(send.id, send.parts)
+  return history
+}
+
+/**
+ * ↑/↓ through the history, shell-style: ↑ from an empty composer recalls the
+ * newest prompt, ↑ again walks older, ↓ walks back and past the newest
+ * restores what the composer held when browsing started. Editing a recalled
+ * prompt ends the walk: it is a normal draft from there.
+ */
+export interface RecallState {
+  /** Index into the history being shown, or null when not browsing. */
+  index: number | null
+  /** The draft browsing started from, restored past the newest prompt. */
+  saved: PromptDraft | null
+  /** The text currently shown from history; an edit that changes it ends the walk. */
+  shownText: string | null
+}
+
+export const idleRecall = (): RecallState => ({ index: null, saved: null, shownText: null })
+
+export type RecallStep =
+  | { kind: 'show'; state: RecallState; draft: PromptDraft }
+  | { kind: 'restore'; state: RecallState; draft: PromptDraft }
+  | { kind: 'none'; state: RecallState }
+
+const emptyDraft = (): PromptDraft => ({ text: '', references: emptyReferences(), attachments: [], images: [] })
+
+export function recallUp(state: RecallState, history: readonly HistoryPrompt[], current: PromptDraft): RecallStep {
+  if (!history.length) return { kind: 'none', state }
+  if (state.index === null) {
+    // Browsing starts only from an empty composer: ↑ in a draft moves the caret.
+    if (draftHasContent(current)) return { kind: 'none', state }
+    const index = history.length - 1
+    const draft = history[index]!.draft
+    return { kind: 'show', state: { index, saved: current, shownText: draft.text }, draft }
+  }
+  if (state.index === 0) return { kind: 'none', state }
+  const index = state.index - 1
+  const draft = history[index]!.draft
+  return { kind: 'show', state: { ...state, index, shownText: draft.text }, draft }
+}
+
+export function recallDown(state: RecallState, history: readonly HistoryPrompt[]): RecallStep {
+  if (state.index === null) return { kind: 'none', state }
+  if (state.index >= history.length - 1) {
+    return { kind: 'restore', state: idleRecall(), draft: state.saved ?? emptyDraft() }
+  }
+  const index = state.index + 1
+  const draft = history[index]!.draft
+  return { kind: 'show', state: { ...state, index, shownText: draft.text }, draft }
+}
+
+/** The composer text changed: still the recalled prompt, or an edit that makes it a normal draft. */
+export function recallEdited(state: RecallState, text: string): RecallState {
+  return state.index !== null && text !== state.shownText ? idleRecall() : state
+}

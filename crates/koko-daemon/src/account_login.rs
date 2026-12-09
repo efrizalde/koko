@@ -1504,7 +1504,7 @@ pub fn suggest_name(kind: ProviderKind, identity: Option<&AccountIdentity>, exis
         }
     };
     let base: String = if base.trim().is_empty() { kind.display_name().to_string() } else { base };
-    let base: String = base.trim().chars().take(40).collect();
+    let base: String = koko_store::text::grapheme_prefix(base.trim(), 40).to_string();
     let mut name = base.clone();
     let mut number = 2;
     while existing.iter().any(|existing| existing.eq_ignore_ascii_case(&name)) {

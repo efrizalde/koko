@@ -5,7 +5,7 @@
 // pull request the images belong to.
 import { createContext, memo, useContext, useMemo, type ReactNode } from 'react'
 import type { MarkdownProps } from '@gpuix/react'
-import { FencedMarkdown } from '../../transcript/markdown.tsx'
+import { collectReferenceDefinitions, FencedMarkdown, referenceDefinitionText } from '../../transcript/markdown.tsx'
 import { ResponseImage } from '../../transcript/images.tsx'
 import { ImageCard } from '../../transcript/ThreadImage.tsx'
 import { column } from '../../usage/controls.tsx'
@@ -45,10 +45,12 @@ export function GithubImage({ source, alt, width, height, room = 0 }: { source: 
  */
 export const GithubMarkdown = memo(function GithubMarkdown({ source, document = false, ref, ...props }: Omit<MarkdownProps, 'source'> & { source: string; document?: boolean; ref?: unknown }) {
   const segments = useMemo(() => githubSegments(source), [source])
+  // The whole description's reference definitions ride into each text piece, across the images split out of it.
+  const definitions = useMemo(() => referenceDefinitionText(collectReferenceDefinitions(source).values()), [source])
   const first = segments.findIndex(segment => segment.kind === 'text')
   const text = (key: string | number, value: string, index: number) => {
     const own = index === first && ref ? { ref } : {}
-    return <FencedMarkdown key={key} document={document} {...props} {...own} source={value} />
+    return <FencedMarkdown key={key} document={document} {...props} {...own} source={value} definitions={definitions} />
   }
   const [box, room] = useBoxWidth()
   if (segments.length === 1 && segments[0]!.kind === 'text') return text('text', segments[0]!.text, 0)

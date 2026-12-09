@@ -128,6 +128,7 @@ export const androidIcons = {
   "cup.and.saucer": "coffee",
   heart: "favorite",
   star: "star",
+  "star.fill": "star",
   bolt: "bolt",
   shield: "shield",
   creditcard: "credit_card",

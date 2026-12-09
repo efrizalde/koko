@@ -2,6 +2,7 @@ import { router } from "expo-router";
 import { useState } from "react";
 import { ScrollView, useWindowDimensions, View } from "react-native";
 import { isGroupProject } from "../../../packages/koko-client/src/groups";
+import { prepareSearchQuery, rankSearchMatches, searchTextMatch } from "../../../packages/koko-client/src/searchText";
 import { setDraft, useDraft } from "../src/state/draft";
 import { homeOf, shortPath } from "../src/state/projectList";
 import { isFreeChatProject } from "../src/state/protocol";
@@ -20,8 +21,9 @@ export default function ProjectPicker() {
   const { width } = useWindowDimensions();
   const [query, setQuery] = useState("");
   const home = homeOf(currentClient()?.info?.data_dir);
-  const needle = query.trim().toLowerCase();
-  const shown = projects.filter((p) => `${p.name} ${p.path}`.toLowerCase().includes(needle));
+  const ranked = query.trim() ? rankSearchMatches(projects, (p) => `${p.name} ${p.path}`, prepareSearchQuery(query)) : null;
+  const rangesById = new Map(ranked?.map((entry) => [entry.item.id, searchTextMatch(entry.item.name, query)?.ranges]));
+  const shown = ranked ? ranked.map((entry) => entry.item) : projects;
   return (
     <ScrollView
       style={{ flex: 1, backgroundColor: colors.grouped }}
@@ -35,6 +37,7 @@ export default function ProjectPicker() {
             <ListRow
               key={p.id}
               title={p.name}
+              titleRanges={rangesById.get(p.id)}
               subtitle={shortPath(p.path, home)}
               subtitleLines={1}
               subtitleEllipsize="middle"
@@ -50,7 +53,7 @@ export default function ProjectPicker() {
       ) : (
         <Empty
           icon="folder"
-          title={needle ? `No projects match “${query.trim()}”` : "Add your first project"}
+          title={query.trim() ? `No projects match “${query.trim()}”` : "Add your first project"}
           detail="Choose a folder on your computer."
         />
       )}

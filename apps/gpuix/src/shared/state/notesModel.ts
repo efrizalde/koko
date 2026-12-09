@@ -2,6 +2,7 @@
 // helpers so the sidebar's organization is testable without React.
 import type { NoteId, NoteSummary, Project, ProjectId, Thread, ThreadId } from "@/protocol"
 import { isFreeChatProject } from "../../../../../packages/koko-client/src/types.ts"
+import { prepareSearchQuery, prepareSearchText, matchSearchText } from "../../../../../packages/koko-client/src/searchText.ts"
 import { orderProjects } from "./sidebarOrganize.ts"
 
 /** Where a new note goes. Thread notes are created by the thread, never by choice. */
@@ -40,11 +41,14 @@ export function isEmptyThreadNote(note: NoteSummary): boolean {
 const byRecent = (a: NoteSummary, b: NoteSummary) => b.updated_at.localeCompare(a.updated_at)
 const byDeleted = (a: NoteSummary, b: NoteSummary) => (b.deleted_at ?? "").localeCompare(a.deleted_at ?? "")
 
-/** Local title/preview match, used for instant filtering before the server answers. */
+/** Local title/preview match, used for instant filtering before the server answers. Accent-insensitive. */
 export function noteMatchesQuery(note: NoteSummary, query: string): boolean {
-  const needle = query.trim().toLowerCase()
-  if (!needle) return true
-  return note.title.toLowerCase().includes(needle) || note.preview.toLowerCase().includes(needle)
+  const prepared = prepareSearchQuery(query)
+  if (!prepared.folded) return true
+  return (
+    matchSearchText(prepareSearchText(note.title), prepared) !== null ||
+    matchSearchText(prepareSearchText(note.preview), prepared) !== null
+  )
 }
 
 /**

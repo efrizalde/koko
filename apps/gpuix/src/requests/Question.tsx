@@ -19,7 +19,8 @@ import { Checkbox } from '../kit/Checkbox.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
 import { Spinner } from '../kit/Spinner.tsx'
 import { TextArea } from '../kit/TextArea.tsx'
-import { TextField } from '../kit/Field.tsx'
+import { FieldShell, TextField } from '../kit/Field.tsx'
+import { isSecretElicitationField } from '../../../../packages/koko-client/src/elicitationSecrets.ts'
 import { Label } from '../ui.tsx'
 import { TokenChip } from '../kit/TokenChip.tsx'
 import { Icon, ICONS } from '../icons.tsx'
@@ -524,6 +525,18 @@ function QuestionCard({ specs, count, busy, error, onSend, onDecline, deadline }
   )
 }
 
+/** The `content` of an elicitation answer. Secret fields read the masked ref (a schema default never prefills one); other fields fall back to their default. */
+export function elicitationContent(fieldEntries: [string, unknown][], required: unknown, fields: Record<string, string>, secretValues: Record<string, string>): Record<string, unknown> {
+  const content: Record<string, unknown> = {}
+  for (const [key, raw] of fieldEntries) {
+    const spec = record(raw)
+    const v = isSecretElicitationField(key, spec) ? (secretValues[key] ?? '') : (fields[key] ?? (spec.default == null ? '' : String(spec.default)))
+    if (!v && !array(required).includes(key)) continue
+    content[key] = spec.type === 'boolean' ? v === 'true' : spec.type === 'number' || spec.type === 'integer' ? Number(v) : v
+  }
+  return content
+}
+
 /** A blocking request from the harness: questions, a form, or a confirmation. */
 export function UserInputPanel({ approval, count }: { approval: ApprovalRequest; count: number }) {
   const k = useCardTokens()
@@ -539,6 +552,13 @@ export function UserInputPanel({ approval, count }: { approval: ApprovalRequest;
   const isUrl = elicitation && input.mode === 'url'
   const schema = record(input.requestedSchema ?? input.requested_schema)
   const fieldEntries = Object.entries(record(schema.properties))
+  // Secret form fields (a password, token, or API key) are entered masked, like the
+  // secret card: the value lives in a ref, never in state, and is cleared on submit,
+  // decline, and unmount. A schema default never prefills a secret field.
+  const secretValues = useRef<Record<string, string>>({})
+  const [revealed, setRevealed] = useState<Record<string, boolean>>({})
+  const clearSecrets = () => { secretValues.current = {}; setRevealed({}) }
+  useEffect(() => () => { secretValues.current = {} }, [])
 
   const submit = async (response?: unknown) => {
     if (busy) return
@@ -546,6 +566,7 @@ export function UserInputPanel({ approval, count }: { approval: ApprovalRequest;
     setError('')
     try {
       await respondApproval(approval.id, response === undefined ? { decision: 'deny' } : { decision: 'submit', response })
+      clearSecrets()
     } catch (e) {
       setError(sendFailed(e))
     } finally {
@@ -572,13 +593,7 @@ export function UserInputPanel({ approval, count }: { approval: ApprovalRequest;
   const confirm = approval.tool_name === 'ui_confirm'
   const send = () => {
     if (!elicitation) return void submit({ value })
-    const content: Record<string, unknown> = {}
-    for (const [key, raw] of fieldEntries) {
-      const spec = record(raw)
-      const v = fields[key] ?? (spec.default == null ? '' : String(spec.default))
-      if (!v && !array(schema.required).includes(key)) continue
-      content[key] = spec.type === 'boolean' ? v === 'true' : spec.type === 'number' || spec.type === 'integer' ? Number(v) : v
-    }
+    const content = elicitationContent(fieldEntries, schema.required, fields, secretValues.current)
     void submit({ action: 'accept', ...(isUrl ? {} : { content }) })
   }
   return (
@@ -615,6 +630,19 @@ export function UserInputPanel({ approval, count }: { approval: ApprovalRequest;
             const spec = record(raw)
             const required = array(schema.required).includes(key)
             const label = `${string(spec.title) || key}${required ? ' *' : ' (optional)'}`
+            if (isSecretElicitationField(key, spec)) {
+              const shown = !!revealed[key]
+              return (
+                <div key={key} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <Label color={k.t.textSecondary} size={12} lineHeight={16}>{label}</Label>
+                  <FieldShell style={{ paddingRight: 4 }} trailing={
+                    <Button variant="ghost" size="sm" testId={`form-secret-reveal-${key}`} label={shown ? 'Hide value' : 'Show value'} onClick={() => setRevealed({ ...revealed, [key]: !shown })}>{shown ? 'Hide' : 'Show'}</Button>
+                  }>
+                    <input {...{ secure: !shown, spellcheck: false, autocomplete: 'off' }} testId={`form-secret-${key}`} aria-label={label} readOnly={busy} onChange={e => { secretValues.current[key] = e.value ?? '' }} style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, height: '100%', borderWidth: 0, fontSize: 13, color: k.t.text, backgroundColor: 'rgba(0, 0, 0, 0)' }} />
+                  </FieldShell>
+                </div>
+              )
+            }
             return (
               <div key={key} style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                 <Label color={k.t.textSecondary} size={12} lineHeight={16}>{label}</Label>

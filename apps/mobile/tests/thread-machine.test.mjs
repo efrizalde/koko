@@ -147,7 +147,9 @@ test("with the computer the phone is at away, a thread on another machine works 
   assert.ok(methods(other).includes("settings.update"));
   assert.equal(host.sent.filter(r => r.method === "settings.update").length, 0);
 
-  // The away computer's lists stay as cached copies, greyed.
+  // The away computer's lists stay as cached copies, greyed, once the status grace (#79: a brief
+  // drop does not flap surfaces for 3 s) has passed.
+  await new Promise(resolve => setTimeout(resolve, 3200));
   const lists = runtime.listsOf(hub.view(), null);
   assert.deepEqual(lists.threads.map(x => x.id).sort(), ["t-other", "thread"]);
   assert.equal(lists.machineOfThread("thread").offline, true);

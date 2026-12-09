@@ -18,7 +18,8 @@ import {
   type PropsWithChildren,
   type ReactNode,
 } from "react";
-import { StyleSheet, View, type StyleProp, type ViewStyle } from "react-native";
+import { StyleSheet, Text, View, type StyleProp, type ViewStyle } from "react-native";
+import { searchSegments } from "../../../../packages/koko-client/src/searchText.ts";
 import Animated, {
   useAnimatedReaction,
   useAnimatedStyle,
@@ -379,8 +380,12 @@ export function Swipeable({
 
 export type ListRowProps = {
   title: string;
+  /** Search-match ranges in the title, picked out in the accent ink. */
+  titleRanges?: readonly { start: number; end: number }[];
   subtitle?: string;
   subtitleLines?: number;
+  /** A quiet two-line preview under the subtitle (a thread row's latest reply). */
+  preview?: string;
   /** "middle" for paths: ~/projects/…/mobile. */
   subtitleEllipsize?: "tail" | "middle";
   titleLines?: number;
@@ -420,9 +425,11 @@ export type ListRowProps = {
 export function ListRow(props: ListRowProps) {
   const {
     title,
+    titleRanges,
     subtitle,
     subtitleLines = 2,
     subtitleEllipsize = "tail",
+    preview,
     titleLines = 1,
     mono,
     leading,
@@ -454,7 +461,7 @@ export function ListRow(props: ListRowProps) {
   const hasLeading = leading != null && leading !== false;
   const showSeparator = position.inGroup ? !position.last : !!separator;
   const lead = hasLeading ? (
-    <View style={{ width: LEAD, alignItems: "center", justifyContent: "center", alignSelf: subtitle ? "flex-start" : "center", paddingTop: subtitle ? 1 : 0 }}>
+    <View style={{ width: LEAD, alignItems: "center", justifyContent: "center", alignSelf: subtitle || preview ? "flex-start" : "center", paddingTop: subtitle || preview ? 1 : 0 }}>
       {typeof leading === "string" ? (
         <Icon
           name={leading as IconName}
@@ -504,7 +511,17 @@ export function ListRow(props: ListRowProps) {
             numberOfLines={titleLines}
             style={[{ flex: 1 }, selected ? { fontWeight: "600" } : null, mono ? MONO_TITLE : null]}
           >
-            {title}
+            {titleRanges?.length
+              ? searchSegments(title, titleRanges).map((segment, index) =>
+                  segment.matched ? (
+                    <Text key={index} style={{ color: colors.accent, fontWeight: "600" }}>
+                      {segment.text}
+                    </Text>
+                  ) : (
+                    segment.text
+                  ),
+                )
+              : title}
           </T>
           {meta ? (
             <T variant="subhead" tone="muted" style={{ fontVariant: ["tabular-nums"] }}>
@@ -515,6 +532,11 @@ export function ListRow(props: ListRowProps) {
         {subtitle ? (
           <T variant="subhead" tone="secondary" numberOfLines={subtitleLines} ellipsizeMode={subtitleEllipsize}>
             {subtitle}
+          </T>
+        ) : null}
+        {preview ? (
+          <T variant="subhead" tone="muted" numberOfLines={2}>
+            {preview}
           </T>
         ) : null}
       </View>

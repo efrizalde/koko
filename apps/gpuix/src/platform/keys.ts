@@ -83,6 +83,8 @@ export const SHORTCUT = {
   get back() { return isMacKeys() ? '⌘[' : '⌥←' },
   get forward() { return isMacKeys() ? '⌘]' : '⌥→' },
   get openParent() { return isMacKeys() ? '⌘↑' : '⌥↑' },
+  get markUnread() { return '⌘⇧U' },
+  get nextAttention() { return '⌘⇧A' },
   /** Focus the group toward an arrow; the arrow follows. */
   get focusGroup() { return isMacKeys() ? '⌘⌥' : '⌥⇧' },
   /** The space modifier glyph; the digit follows. */

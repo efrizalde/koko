@@ -36,6 +36,18 @@ describe('composer drafts', () => {
     expect(drafts.get('k')?.text).toBe('kept')
   })
 
+  test('a pasted image in a draft survives an app restart on the same machine', () => {
+    // The composer's attachment shape: a pasted image carries its bytes as a data URI path and its uploaded asset id,
+    // both plain JSON in the saved draft, so a fresh store over the same saved entries restores it whole.
+    interface Attachment { id: string; name: string; media_type: string; size: number; label: string; path: string; hash?: string }
+    let saved: [string, StoredDraft<Attachment>][] = []
+    const before = createDraftStore<Attachment>(() => saved, (entries) => { saved = JSON.parse(JSON.stringify(entries)) as typeof saved })
+    const image: Attachment = { id: 'asset-1', name: 'clipboard.png', media_type: 'image/png', size: 3, label: 'image1', path: 'data:image/png;base64,AQID', hash: 'abc' }
+    before.keep('pane:thread:1', 'look at this', [image])
+    const afterRestart = createDraftStore<Attachment>(() => saved, () => {})
+    expect(afterRestart.get('pane:thread:1')).toEqual({ text: 'look at this', attachments: [image] })
+  })
+
   test('only the newest hundred are written out', () => {
     const { drafts, saved } = store()
     for (let i = 0; i < 105; i++) drafts.keep(`k${i}`, `t${i}`, [])

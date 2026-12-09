@@ -2,6 +2,7 @@ import { router, useLocalSearchParams } from "expo-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { ScrollView, useWindowDimensions, View } from "react-native";
 import { threadReferencePart } from "../../../packages/koko-client/src/threadReferences";
+import { searchTextMatch } from "../../../packages/koko-client/src/searchText";
 import { addContext } from "../src/state/draft";
 import type { Thread, ThreadSearchHit } from "../src/state/protocol";
 import {
@@ -112,11 +113,14 @@ export default function ThreadPicker() {
     }
   }
 
-  const scopeName = initialProjectId
-    ? isFreeChatProject(initialProjectId)
-      ? "Free chat"
-      : lists.projects.find((project) => project.id === initialProjectId)?.name ?? "This project"
-    : "This project";
+  // The current thread carries its own machine's project id; resolve its logical project.
+  const scopeName = current
+    ? lists.projectLabelOf(current)
+    : initialProjectId
+      ? isFreeChatProject(initialProjectId)
+        ? "Free chat"
+        : lists.projects.find((project) => project.id === initialProjectId)?.name ?? "This project"
+      : "This project";
   const grouped = useMemo(() => {
     const groups = new Map<string, ThreadSearchHit[]>();
     for (const hit of hits) {
@@ -169,17 +173,15 @@ export default function ThreadPicker() {
           <View key={groupProjectId}>
             <SectionHeader
               inset
-              title={
-                isFreeChatProject(groupProjectId)
-                  ? "Free chat"
-                  : lists.projects.find((project) => project.id === groupProjectId)?.name ?? "Project"
-              }
+              // Resolve through a hit thread: its raw project id may be another machine's checkout.
+              title={lists.projectLabelOf(items[0].thread)}
             />
             <InsetGroup>
               {items.map(({ thread, snippet, matched_at: matchedAt }) => (
                 <ListRow
                   key={thread.id}
                   title={thread.title || "Untitled conversation"}
+                  titleRanges={query.trim() ? searchTextMatch(thread.title || "Untitled conversation", query)?.ranges : undefined}
                   subtitle={[
                     providerDisplayName(thread.provider.kind),
                     thread.status === "archived" ? "Archived" : "",

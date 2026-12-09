@@ -522,6 +522,32 @@ export async function removeQueued(threadId: ThreadId, id: string) {
   if (threadClient(threadId) === client) await loadQueue(threadId)
 }
 
+/** A queued follow-up edited in place: `queue.update` replaces its message and keeps its queue position. The daemon
+ *  refuses one that already started, so an edit can never send a follow-up twice. */
+export async function updateQueued(threadId: ThreadId, item: QueuedMessage) {
+  const client = rpc(threadId)
+  await client.call('queue.update', item)
+  if (threadClient(threadId) === client) await loadQueue(threadId)
+}
+
+// Editing a queued follow-up loads it into that thread's composer (`ComposerView` registers by draft key, like the
+// failed-send restore above).
+const queuedEditors = new Map<string, (item: QueuedMessage) => void>()
+export function onComposerEditQueued(draftKey: string, edit: (item: QueuedMessage) => void) {
+  queuedEditors.set(draftKey, edit)
+  return () => { if (queuedEditors.get(draftKey) === edit) queuedEditors.delete(draftKey) }
+}
+/** Loads `item` into the composer showing `thread:<id>`: the focused pane's first. False when none shows it. */
+export function requestQueuedEdit(threadId: ThreadId, item: QueuedMessage): boolean {
+  const draftKey = `thread:${threadId}`
+  const keys = [...queuedEditors.keys()].filter((key) => key === draftKey || key.endsWith(`:${draftKey}`))
+  const focused = `${getFocusedPaneId()}:${draftKey}`
+  const edit = queuedEditors.get(keys.includes(focused) ? focused : keys[0] ?? '')
+  if (!edit) return false
+  edit(item)
+  return true
+}
+
 /** A queued follow-up sent into the running turn now. It leaves the queue first, so the turn's end cannot deliver it too;
  *  if the queue no longer has it (the turn just ended and sent it), nothing more is sent. A steer whose turn has ended by
  *  then goes as a normal send (`deliverPending`). */
@@ -641,6 +667,30 @@ export async function uploadAgain(attachment: { name: string; media_type: string
   const pasted = /^data:[^,]*;base64,/.exec(attachment.path)
   const bytes = pasted ? Buffer.from(attachment.path.slice(pasted[0].length), 'base64') : await Bun.file(attachment.path).arrayBuffer()
   return uploadBytes(attachment.name, attachment.media_type, bytes, threadId, machineId)
+}
+
+/** Whether an upload is still on its machine (`GET /assets/{id}`): a restored draft checks before it sends, so an
+ *  expired upload is flagged instead of refused mid-send. Anything but a plain "no such asset" counts as present —
+ *  a machine that cannot be reached must not flag every attachment. */
+export async function assetExists(assetId: string, threadId?: ThreadId, machineId?: MachineId): Promise<boolean> {
+  try {
+    const response = await assetsOwner(threadId, machineId).fetch(`/assets/${encodeURIComponent(assetId)}`, { method: 'HEAD' })
+    return response.status !== 404
+  } catch {
+    return true
+  }
+}
+
+/** An upload's bytes from its machine (a media hash works too), or null when it is not there. A restored draft reads
+ *  image previews back this way and re-uploads media a sent prompt carried. */
+export async function assetBytes(assetId: string, threadId?: ThreadId, machineId?: MachineId): Promise<Uint8Array | null> {
+  try {
+    const response = await assetsOwner(threadId, machineId).fetch(`/assets/${encodeURIComponent(assetId)}`)
+    if (!response.ok) return null
+    return new Uint8Array(await response.arrayBuffer())
+  } catch {
+    return null
+  }
 }
 
 /** Clipboard images use the same upload contract as files, without a temporary file. */
