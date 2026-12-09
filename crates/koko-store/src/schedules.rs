@@ -3,7 +3,7 @@
 
 use anyhow::Result;
 use chrono::{DateTime, SecondsFormat, Utc};
-use koko_protocol::{Schedule, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunOutcome, ThreadId};
+use koko_protocol::{MovedThreadTarget, Schedule, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunOutcome, ThreadId};
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
@@ -35,7 +35,7 @@ pub struct ScheduleClaim {
     pub message_id: Uuid,
 }
 
-const COLUMNS: &str = "id, config, enabled, next_run_at, thread_id, thread_machine_id, created_at, updated_at";
+const COLUMNS: &str = "id, config, enabled, next_run_at, thread_id, thread_machine_id, created_at, updated_at, paused_reason, moved_thread";
 
 fn read_schedule(c: &Connection, r: &rusqlite::Row<'_>) -> rusqlite::Result<Schedule> {
     let id: ScheduleId = parse_uuid(r.get(0)?)?;
@@ -71,6 +71,11 @@ fn read_schedule(c: &Connection, r: &rusqlite::Row<'_>) -> rusqlite::Result<Sche
         created_at: parse_time(r.get(6)?)?,
         updated_at: parse_time(r.get(7)?)?,
         home_machine_id: String::new(),
+        paused_reason: r.get(8)?,
+        moved_thread: r
+            .get::<_, Option<String>>(9)?
+            .map(|json| serde_json::from_str::<MovedThreadTarget>(&json).map_err(other))
+            .transpose()?,
     })
 }
 
@@ -85,8 +90,8 @@ impl Store {
     pub fn schedule_insert(&self, schedule: &Schedule) -> Result<()> {
         self.with(|c| {
             c.execute(
-                "INSERT INTO schedules(id, project_id, config, enabled, next_run_at, thread_id, thread_machine_id, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                "INSERT INTO schedules(id, project_id, config, enabled, next_run_at, thread_id, thread_machine_id, created_at, updated_at, paused_reason, moved_thread)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     schedule.id.to_string(),
                     schedule.project_id.to_string(),
@@ -97,6 +102,8 @@ impl Store {
                     schedule.thread_machine_id,
                     ts(schedule.created_at),
                     ts(schedule.updated_at),
+                    schedule.paused_reason,
+                    schedule.moved_thread.as_ref().map(serde_json::to_string).transpose()?,
                 ],
             )?;
             Ok(())
@@ -108,7 +115,7 @@ impl Store {
         self.with(|c| {
             let changed = c.execute(
                 "UPDATE schedules SET project_id = ?2, config = ?3, enabled = ?4, next_run_at = ?5, thread_id = ?6,
-                        thread_machine_id = ?7, updated_at = ?8
+                        thread_machine_id = ?7, updated_at = ?8, paused_reason = ?9, moved_thread = ?10
                  WHERE id = ?1",
                 params![
                     schedule.id.to_string(),
@@ -119,6 +126,8 @@ impl Store {
                     schedule.thread_id.map(|id| id.to_string()),
                     schedule.thread_machine_id,
                     ts(schedule.updated_at),
+                    schedule.paused_reason,
+                    schedule.moved_thread.as_ref().map(serde_json::to_string).transpose()?,
                 ],
             )?;
             Ok(changed == 1)
@@ -149,8 +158,8 @@ impl Store {
             let tx = c.unchecked_transaction()?;
             tx.execute("DELETE FROM schedules WHERE id = ?1", [schedule.id.to_string()])?;
             tx.execute(
-                "INSERT INTO schedules(id, project_id, config, enabled, next_run_at, thread_id, thread_machine_id, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                "INSERT INTO schedules(id, project_id, config, enabled, next_run_at, thread_id, thread_machine_id, created_at, updated_at, paused_reason, moved_thread)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     schedule.id.to_string(),
                     schedule.project_id.to_string(),
@@ -161,6 +170,8 @@ impl Store {
                     schedule.thread_machine_id,
                     ts(schedule.created_at),
                     ts(schedule.updated_at),
+                    schedule.paused_reason,
+                    schedule.moved_thread.as_ref().map(serde_json::to_string).transpose()?,
                 ],
             )?;
             for run in runs.iter().filter(|run| run.schedule_id == schedule.id) {
@@ -250,6 +261,39 @@ impl Store {
             Ok(c.execute(
                 "UPDATE schedules SET thread_id = ?2, thread_machine_id = ?3 WHERE id = ?1 AND updated_at = ?4",
                 params![id.to_string(), thread_id.map(|id| id.to_string()), machine_id, ts(read_at)],
+            )? == 1)
+        })
+    }
+
+    /// Pause a schedule because its kept thread moved: `enabled` off, no next due time, the reason and where
+    /// the thread went recorded. Writes only while the row is the one the run read (`read_at` is its
+    /// `updated_at`), as `schedule_keep_thread` does: an edit made during the run wins. Returns whether it
+    /// was written.
+    pub fn schedule_pause_moved(
+        &self,
+        id: ScheduleId,
+        reason: &str,
+        moved_thread: Option<&MovedThreadTarget>,
+        read_at: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> Result<bool> {
+        self.with(|c| {
+            Ok(c.execute(
+                "UPDATE schedules SET enabled = 0, next_run_at = NULL, paused_reason = ?2, moved_thread = ?3, updated_at = ?5
+                 WHERE id = ?1 AND updated_at = ?4",
+                params![id.to_string(), reason, moved_thread.map(serde_json::to_string).transpose()?, ts(read_at), ts(now),],
+            )? == 1)
+        })
+    }
+
+    /// Point the kept thread at `thread_id` on `machine_id` (or at none, for a new kept thread) and clear
+    /// the moved-thread pause. Returns whether the schedule was there.
+    pub fn schedule_repoint(&self, id: ScheduleId, thread_id: Option<ThreadId>, machine_id: &str, now: DateTime<Utc>) -> Result<bool> {
+        self.with(|c| {
+            Ok(c.execute(
+                "UPDATE schedules SET thread_id = ?2, thread_machine_id = ?3, paused_reason = NULL, moved_thread = NULL, updated_at = ?4
+                 WHERE id = ?1",
+                params![id.to_string(), thread_id.map(|id| id.to_string()), machine_id, ts(now)],
             )? == 1)
         })
     }
@@ -353,6 +397,8 @@ mod tests {
             created_at: due,
             updated_at: due,
             home_machine_id: String::new(),
+            paused_reason: None,
+            moved_thread: None,
         };
         store.schedule_insert(&schedule).unwrap();
         let run = |id| ScheduleRun {
@@ -383,5 +429,20 @@ mod tests {
         assert!(!store.schedule_keep_thread(schedule.id, Some(thread), "", due - chrono::Duration::seconds(1)).unwrap());
         assert!(store.schedule_keep_thread(schedule.id, Some(thread), "", due).unwrap());
         assert_eq!(store.schedule_get(schedule.id).unwrap().unwrap().thread_id, Some(thread));
+        // Pausing for a moved thread writes only to the row the run read, and records where the thread went.
+        let target = MovedThreadTarget { thread_id: Uuid::now_v7(), machine_id: "peer-1".into(), machine_name: "fedora".into() };
+        assert!(!store.schedule_pause_moved(schedule.id, "moved", Some(&target), due - chrono::Duration::seconds(1), due).unwrap());
+        assert!(store.schedule_pause_moved(schedule.id, "moved", Some(&target), due, due).unwrap());
+        let paused = store.schedule_get(schedule.id).unwrap().unwrap();
+        assert!(!paused.enabled && paused.next_run_at.is_none());
+        assert_eq!(paused.paused_reason.as_deref(), Some("moved"));
+        assert_eq!(paused.moved_thread, Some(target.clone()));
+        // Re-pointing at the moved thread clears the pause and keeps the thread binding.
+        assert!(store.schedule_repoint(schedule.id, Some(target.thread_id), "peer-1", due).unwrap());
+        let repointed = store.schedule_get(schedule.id).unwrap().unwrap();
+        assert_eq!(repointed.thread_id, Some(target.thread_id));
+        assert_eq!(repointed.thread_machine_id, "peer-1");
+        assert!(repointed.paused_reason.is_none() && repointed.moved_thread.is_none());
+        assert!(!repointed.enabled, "re-pointing alone does not resume");
     }
 }

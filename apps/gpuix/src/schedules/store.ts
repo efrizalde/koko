@@ -271,6 +271,22 @@ function settle(before: ListedSchedule, schedule: Schedule, open: boolean): List
   return { ...schedule, holder }
 }
 
+/**
+ * Point a schedule that keeps its thread at the thread it became after a move (`target`), or at none so the next
+ * run starts a new kept thread, then resume it. The daemon re-checks the thread at that run, so resuming a
+ * schedule whose thread is still moved pauses it again instead of firing into a replacement.
+ */
+export async function repointSchedule(schedule: ListedSchedule, target: { thread_id: string; machine_id?: string } | null) {
+  try {
+    const client = holderClient(schedule.holder)
+    const pointed = await client.call('schedules.keep_thread', { id: schedule.id, thread_id: target?.thread_id ?? null, machine_id: target?.machine_id ?? '' })
+    putIn(schedule.holder, await client.call('schedules.set_enabled', { id: pointed.id, enabled: true }))
+    publish()
+  } catch (error) {
+    toastProblem(error, { action: target ? 'point the schedule at the moved thread' : 'start a new thread for the schedule' })
+  }
+}
+
 export async function setScheduleEnabled(schedule: ListedSchedule, enabled: boolean) {
   try {
     putIn(schedule.holder, await holderClient(schedule.holder).call('schedules.set_enabled', { id: schedule.id, enabled }))
@@ -300,7 +316,7 @@ export async function runScheduleNow(schedule: ListedSchedule): Promise<Schedule
 
 /** A copy, paused, so it never runs twice by accident. Made on this computer, as a new schedule is. */
 export async function duplicateSchedule(schedule: ListedSchedule, projectId: ProjectId) {
-  const { id: _id, next_run_at: _next, thread_id: _thread, thread_machine_id: _machine, last_run: _last, created_at: _created, updated_at: _updated, home_machine_id: _home, holder: _holder, unavailable: _unavailable, ...draft } = schedule
+  const { id: _id, next_run_at: _next, thread_id: _thread, thread_machine_id: _machine, last_run: _last, created_at: _created, updated_at: _updated, home_machine_id: _home, paused_reason: _paused, moved_thread: _moved, holder: _holder, unavailable: _unavailable, ...draft } = schedule
   try {
     await createSchedule({ ...draft, project_id: projectId, name: `${schedule.name} copy`, enabled: false })
     toast('Copy created, paused')

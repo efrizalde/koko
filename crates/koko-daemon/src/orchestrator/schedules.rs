@@ -18,7 +18,15 @@
 //!
 //! **Thread modes.** `new_each` starts a thread per run. `continue` and `fresh_session` keep the thread the first
 //! run made; `fresh_session` clears the agent session before each later run (`threads.session.clear`, which
-//! leaves a "New session" divider), so every run starts without the earlier runs' context.
+//! leaves a "New session" divider), so every run starts without the earlier runs' context. A kept thread that
+//! was archived or removed is replaced by a new one the schedule then keeps. A kept thread that moved to
+//! another machine is different: the run is skipped, no replacement is started, and the schedule pauses with
+//! the reason and where the thread went (`paused_reason`, `moved_thread`) until the person points it at the
+//! moved thread (`schedules.keep_thread`), starts a new kept thread, or resumes it — a resume re-checks the
+//! thread at the next run and pauses again if it is still moved. A thread still moving (its move not yet
+//! confirmed) skips the run without pausing: the next run sees the move finished or called off. The machine
+//! that would run a peer run reports a moved or moving thread with `ScheduleLaunchResult::Moved`/`Moving`,
+//! only to a home machine listing `schedules.moved_thread.v1`; an older home gets the replacement behavior.
 //!
 //! **Outcome** (T3 Code's rule). A run is `started` once its thread has the prompt; when that turn fails or is
 //! stopped, the run becomes `failed` with the reason. A one-time schedule whose run at (or after) its time
@@ -318,6 +326,14 @@ impl Orchestrator {
         if !keeps_thread {
             moved.thread_id = None;
             moved.thread_machine_id.clear();
+            // A move changes the Runs on machine, which drops the kept thread — but a schedule paused because
+            // that thread moved stays paused at its new home, still naming where the thread went, until the
+            // person re-points it or starts a new thread. Only a policy that no longer keeps a thread, or a
+            // draft that turns the schedule back on, ends it.
+            if !draft.thread_policy.keeps_thread() || draft.enabled {
+                moved.paused_reason = None;
+                moved.moved_thread = None;
+            }
         }
         // Paused here first, so this copy never fires while the other machine may already have its own.
         let paused = Schedule { enabled: false, next_run_at: None, updated_at: now, ..schedule.clone() };
@@ -422,6 +438,9 @@ impl Orchestrator {
         let mut schedule = params.schedule;
         schedule.project_id = project.id;
         schedule.thread_machine_id = if schedule.thread_id.is_some() { here(&schedule.thread_machine_id) } else { String::new() };
+        if let Some(moved_thread) = &mut schedule.moved_thread {
+            moved_thread.machine_id = here(&moved_thread.machine_id);
+        }
         schedule.last_run = None;
         schedule.home_machine_id.clear();
         let mut draft = schedule.draft();
@@ -485,6 +504,8 @@ impl Orchestrator {
             created_at: now,
             updated_at: now,
             home_machine_id: String::new(),
+            paused_reason: None,
+            moved_thread: None,
         };
         Ok(schedule)
     }
@@ -531,6 +552,12 @@ impl Orchestrator {
             schedule.thread_id = None;
             schedule.thread_machine_id.clear();
         }
+        // Resuming, or dropping the kept thread, ends a moved-thread pause: the next run re-checks the
+        // thread it keeps and pauses again if that thread has moved.
+        if schedule.enabled || policy_changed {
+            schedule.paused_reason = None;
+            schedule.moved_thread = None;
+        }
         if !self.inner.store.schedule_save(&schedule)? {
             return Err(ScheduleError::NotFound.into());
         }
@@ -553,6 +580,50 @@ impl Orchestrator {
             return Err(ScheduleError::Invalid("Its time has passed. Pick a new time, then resume it.".into()).into());
         }
         self.schedule_update(SchedulesUpdateParams { id: params.id, draft })
+    }
+
+    /// `schedules.keep_thread`: point the kept thread at another thread, or at none for a new one. The
+    /// schedule's home and Runs on stay as they are; later runs go to the thread's machine. Resuming is
+    /// separate (`schedules.set_enabled`), and a resumed run re-checks the thread before sending.
+    pub fn schedule_keep_thread(&self, params: SchedulesKeepThreadParams) -> Result<Schedule> {
+        let schedule = self.inner.store.schedule_get(params.id)?.ok_or(ScheduleError::NotFound)?;
+        if !schedule.thread_policy.keeps_thread() {
+            return Err(
+                ScheduleError::Invalid("This schedule starts a new thread each run, so it has no kept thread to point.".into()).into()
+            );
+        }
+        let machine_id = match params.thread_id {
+            Some(thread_id) => {
+                let machine_id = params.machine_id.trim().to_string();
+                if machine_id.is_empty() || self.remote_hub().is_some_and(|hub| hub.self_id() == machine_id) {
+                    // A thread here can be checked: it must be there, and not itself moved away or archived.
+                    match self.inner.store.thread_get(thread_id)? {
+                        Some(thread) if thread.project_id == schedule.project_id && thread.status != ThreadStatus::Archived => {
+                            if thread.moved.as_ref().is_some_and(|moved| moved.state == MoveState::Departed) {
+                                return Err(ScheduleError::Invalid(
+                                    "That thread moved to another computer. Point the schedule at the thread there.".into(),
+                                )
+                                .into());
+                            }
+                        }
+                        _ => return Err(ScheduleError::Invalid("That thread is no longer here. Start a new thread instead.".into()).into()),
+                    }
+                    String::new()
+                } else if self.remote_hub().is_some_and(|hub| hub.target(&machine_id).is_some()) {
+                    machine_id
+                } else {
+                    return Err(
+                        ScheduleError::Invalid("That machine is no longer in your network. Start a new thread instead.".into()).into()
+                    );
+                }
+            }
+            None => String::new(),
+        };
+        if !self.inner.store.schedule_repoint(params.id, params.thread_id, &machine_id, Utc::now())? {
+            return Err(ScheduleError::NotFound.into());
+        }
+        self.publish_schedule(params.id);
+        self.inner.store.schedule_get(params.id)?.ok_or_else(|| ScheduleError::NotFound.into())
     }
 
     pub fn schedule_delete(&self, id: ScheduleId) -> Result<()> {
@@ -769,7 +840,8 @@ impl Orchestrator {
             model: schedule.model.clone(),
             effort: schedule.effort.clone(),
             permission_mode: schedule.permission_mode,
-            // A kept thread that was archived or removed is replaced by one with the run's own id.
+            // A kept thread that was archived or removed is replaced by one with the run's own id; one that
+            // moved to another machine pauses the schedule instead (see the module note).
             thread_id: run.thread_id.unwrap_or(run.id),
             message_id,
             continue_thread: kept,
@@ -800,7 +872,7 @@ impl Orchestrator {
                 self.track_schedule_message(message_id, run.id);
             }
             let result = match &placement {
-                Placement::Here => self.schedule_launch_here(project.id, &launch).await.map_err(LaunchFailure::Error),
+                Placement::Here => self.schedule_launch_here(project.id, &launch, true).await.map_err(LaunchFailure::Error),
                 Placement::Peer { id, name } => {
                     let reports = self
                         .remote_hub()
@@ -830,6 +902,17 @@ impl Orchestrator {
                     run.thread_id = kept;
                     return Ok(Some("The previous run hadn't started yet, so this one was skipped.".into()));
                 }
+                Ok(ScheduleLaunchResult::Moved { thread_id, machine_id, machine_name }) => {
+                    run.thread_id = kept;
+                    return Ok(Some(self.schedule_pause_moved(schedule, thread_id, &machine_id, &machine_name)?));
+                }
+                Ok(ScheduleLaunchResult::Moving { machine_name }) => {
+                    run.thread_id = kept;
+                    return Ok(Some(format!(
+                        "The thread this schedule continues is moving to {}, so the run was skipped.",
+                        machine_label(&machine_name)
+                    )));
+                }
                 Err(LaunchFailure::Skip(reason)) => last_skip = Some(reason),
                 // `any`: a member without a checkout is not a failure; the next one may have it.
                 Err(LaunchFailure::NoCheckout(reason)) if schedule.machine == ScheduleMachine::Any => last_skip = Some(reason),
@@ -845,6 +928,36 @@ impl Orchestrator {
             ScheduleMachine::Any => "No online machine has this project, so the run was skipped.".into(),
             _ => last_skip.unwrap_or_else(|| "No machine could run it.".into()),
         }))
+    }
+
+    /// The kept thread moved: pause the schedule with the reason and where the thread went, and return the
+    /// run's skip reason. The pause writes only to the row the run read, so an edit made while the run was
+    /// starting (a re-point, a resume) wins; the run is skipped either way, and the next run re-checks.
+    fn schedule_pause_moved(
+        &self,
+        schedule: &Schedule,
+        thread_id: Option<ThreadId>,
+        machine_id: &str,
+        machine_name: &str,
+    ) -> Result<String> {
+        let hub = self.remote_hub();
+        let here = hub.as_ref().is_some_and(|hub| hub.self_id() == machine_id);
+        let name = hub
+            .as_ref()
+            .and_then(|hub| hub.target(machine_id))
+            .map(|target| target.name)
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| machine_label(machine_name).to_string());
+        let moved_thread = thread_id.map(|thread_id| MovedThreadTarget {
+            thread_id,
+            machine_id: if here { String::new() } else { machine_id.to_string() },
+            machine_name: name.clone(),
+        });
+        let reason = format!(
+            "The thread this schedule continues moved to {name}. Point the schedule at the moved thread, or start a new thread, to resume it."
+        );
+        self.inner.store.schedule_pause_moved(schedule.id, &reason, moved_thread.as_ref(), schedule.updated_at, Utc::now())?;
+        Ok(format!("The thread this schedule continues moved to {name}, so the run was skipped."))
     }
 
     fn home_name(&self) -> String {
@@ -939,34 +1052,39 @@ impl Orchestrator {
     }
 
     /// Start or continue a run's thread on this machine. Repeating it with the same ids starts nothing new.
-    pub(crate) async fn schedule_launch_here(&self, project_id: ProjectId, launch: &ScheduleLaunch) -> Result<ScheduleLaunchResult> {
+    /// `report_moved`: the home machine understands a moved or moving kept thread being reported instead of
+    /// replaced (`schedules.moved_thread.v1`); without it, a moved thread gets the older replacement.
+    pub(crate) async fn schedule_launch_here(
+        &self,
+        project_id: ProjectId,
+        launch: &ScheduleLaunch,
+        report_moved: bool,
+    ) -> Result<ScheduleLaunchResult> {
         let message = run_message(&launch.schedule_name, &launch.prompt);
         if let Some(thread_id) = launch.continue_thread
             && let Some(thread) = self.inner.store.thread_get(thread_id)?
             && thread.status != ThreadStatus::Archived
-            && thread.moved.is_none()
         {
-            // Sent or queued already: a repeated request after a lost answer.
-            if self.inner.store.turn_started_receipt(launch.message_id)?.is_some()
-                || self.inner.store.queue_receipt(launch.message_id)?.is_some()
-            {
-                return Ok(ScheduleLaunchResult::Started { thread_id });
-            }
-            if matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) || self.is_rotating(thread_id) {
-                // T3 Code queues a run behind the turn in progress, one of a schedule's runs at most.
-                if self.schedule_waiting_in_queue(thread_id, launch.schedule_id)? {
-                    return Ok(ScheduleLaunchResult::Busy);
+            // A thread that moved away is not continued and not replaced: the home machine pauses the
+            // schedule. One still moving skips this run only. A thread that arrived here is continued.
+            match thread.moved.as_ref().map(|moved| moved.state) {
+                Some(MoveState::Departed) if report_moved => {
+                    let moved = thread.moved.as_ref().expect("departed");
+                    return Ok(ScheduleLaunchResult::Moved {
+                        thread_id: moved.peer_thread_id,
+                        machine_id: moved.peer.clone(),
+                        machine_name: moved.peer_name.clone(),
+                    });
                 }
-                let marker = format!("{}{}", launch.schedule_id, if launch.fresh_session { FRESH_SUFFIX } else { "" });
-                self.inner.store.meta_set(&queued_key(launch.message_id), &marker)?;
-                self.enqueue(methods::QueuedMessage { id: launch.message_id, thread_id, message })?;
-                return Ok(ScheduleLaunchResult::Started { thread_id });
+                Some(MoveState::Departing) if report_moved => {
+                    let moved = thread.moved.as_ref().expect("departing");
+                    return Ok(ScheduleLaunchResult::Moving { machine_name: moved.peer_name.clone() });
+                }
+                Some(MoveState::Departed | MoveState::Departing) => {}
+                _ => {
+                    return self.schedule_continue_here(thread_id, &thread, launch, message).await;
+                }
             }
-            if launch.fresh_session {
-                self.schedule_fresh_session(thread_id).await?;
-            }
-            self.send_client_message(methods::ThreadsSendParams { thread_id, message, message_id: Some(launch.message_id) }).await?;
-            return Ok(ScheduleLaunchResult::Started { thread_id });
         }
         let provider = self.schedule_provider_here(&launch.provider);
         let thread = self
@@ -988,6 +1106,38 @@ impl Orchestrator {
             })
             .await?;
         Ok(ScheduleLaunchResult::Started { thread_id: thread.id })
+    }
+
+    /// Continue a kept thread that is here and usable: send the run's message, or queue it behind the turn
+    /// in progress (one of a schedule's runs at most).
+    async fn schedule_continue_here(
+        &self,
+        thread_id: ThreadId,
+        thread: &Thread,
+        launch: &ScheduleLaunch,
+        message: UserMessage,
+    ) -> Result<ScheduleLaunchResult> {
+        // Sent or queued already: a repeated request after a lost answer.
+        if self.inner.store.turn_started_receipt(launch.message_id)?.is_some()
+            || self.inner.store.queue_receipt(launch.message_id)?.is_some()
+        {
+            return Ok(ScheduleLaunchResult::Started { thread_id });
+        }
+        if matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) || self.is_rotating(thread_id) {
+            // T3 Code queues a run behind the turn in progress, one of a schedule's runs at most.
+            if self.schedule_waiting_in_queue(thread_id, launch.schedule_id)? {
+                return Ok(ScheduleLaunchResult::Busy);
+            }
+            let marker = format!("{}{}", launch.schedule_id, if launch.fresh_session { FRESH_SUFFIX } else { "" });
+            self.inner.store.meta_set(&queued_key(launch.message_id), &marker)?;
+            self.enqueue(methods::QueuedMessage { id: launch.message_id, thread_id, message })?;
+            return Ok(ScheduleLaunchResult::Started { thread_id });
+        }
+        if launch.fresh_session {
+            self.schedule_fresh_session(thread_id).await?;
+        }
+        self.send_client_message(methods::ThreadsSendParams { thread_id, message, message_id: Some(launch.message_id) }).await?;
+        Ok(ScheduleLaunchResult::Started { thread_id })
     }
 
     /// The schedule's account when this machine has it, else the harness's default account here.
@@ -1025,7 +1175,13 @@ impl Orchestrator {
             let home = RemoteRun { run_id, schedule_id: launch.schedule_id, home: from.to_string() };
             self.follow_run_message(launch.message_id, &home.encode());
         }
-        let result = self.schedule_launch_here(project.id, launch).await;
+        // A moved or moving kept thread is reported only to a home machine that pauses for it; an older
+        // home would fail to read the answer, so it keeps the replacement behavior it knows.
+        let report_moved = self
+            .remote_hub()
+            .and_then(|hub| hub.target(from))
+            .is_some_and(|target| has_feature(&target, features::SCHEDULES_MOVED_THREAD_V1));
+        let result = self.schedule_launch_here(project.id, launch, report_moved).await;
         if follow.is_some() && !matches!(result, Ok(ScheduleLaunchResult::Started { .. })) {
             let _ = self.inner.store.meta_delete_prefix(&format!("{RUN_MESSAGE_PREFIX}{}", launch.message_id));
         }
@@ -1244,6 +1400,13 @@ impl RemoteRun {
         let home = parts.next().filter(|home| !home.is_empty())?.to_string();
         Some(Self { run_id, schedule_id, home })
     }
+}
+
+/// A machine's name for a reason a person reads, when the move recorded none worth showing. Names only:
+/// a reason never carries a machine address or id.
+fn machine_label(name: &str) -> &str {
+    let name = name.trim();
+    if name.is_empty() { "another computer" } else { name }
 }
 
 fn has_feature(target: &super::remote_delegation::RemoteTarget, feature: &str) -> bool {

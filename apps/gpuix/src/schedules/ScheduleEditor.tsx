@@ -44,7 +44,7 @@ import { useControls } from '../kit/controls.ts'
 import { withAlpha } from '../kit/Switch.tsx'
 import { settingsCardStyle, useGlass } from '../platform/glass.ts'
 import { clockLabel, countdown, daysCaption, fullWhen, outcomeLabel, presetOf, summaryParts, type Preset } from './format.ts'
-import { createSchedule, loadRuns, machinesNow, moveSchedule, projectCopies, runScheduleNow, saveSchedule, scheduleState, useSchedules, type ListedSchedule } from './store.ts'
+import { createSchedule, loadRuns, machinesNow, moveSchedule, projectCopies, repointSchedule, runScheduleNow, saveSchedule, scheduleState, setScheduleEnabled, useSchedules, type ListedSchedule } from './store.ts'
 import { draftFor, homeFor, holderMachine, listedProject, moveOffer, projectOn, viewMachine } from './homes.ts'
 import { useAlwaysOn } from './alwaysOn.ts'
 
@@ -287,6 +287,26 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
   }
   const holderName = schedule?.holder ? machines.find((row) => row.machineId === schedule.holder)?.name ?? 'its computer' : ''
   const lastFailed = schedule?.last_run?.outcome === 'failed' ? schedule.last_run : null
+  // Paused by the daemon because the kept thread moved: offer the moved thread, a new thread, or a plain
+  // resume (which re-checks the thread and pauses again if it is still moved).
+  const movedTarget = schedule?.moved_thread ?? null
+  const movedName = movedTarget
+    ? movedTarget.machine_id
+      ? machines.find((row) => row.machineId === movedTarget.machine_id)?.name ?? movedTarget.machine_name ?? 'another computer'
+      : schedule?.holder
+        ? holderName
+        : 'this computer'
+    : ''
+  const [repointing, setRepointing] = useState(false)
+  const repoint = async (target: { thread_id: string; machine_id?: string } | null) => {
+    if (!schedule || repointing) return
+    setRepointing(true)
+    try {
+      await repointSchedule(schedule, target)
+    } finally {
+      setRepointing(false)
+    }
+  }
   const card = { ...settingsCardStyle(t, g), borderRadius: 13 }
 
   return (
@@ -317,6 +337,27 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
             title={draft.machine.kind === 'any' ? `${offerName} stays on` : `Let ${offerName} keep the timer`}
             body={`Then it runs even while ${schedule?.holder ? holderName : 'this computer'} sleeps.`}
             primary={{ label: `Move to ${offerName}`, busy: moving, testId: 'schedule-move', onClick: () => void move() }}
+          />
+        </div>
+      )}
+      {schedule?.paused_reason && !schedule.unavailable && (
+        <div style={{ paddingTop: 10 }}>
+          <ProblemRow
+            testId="schedule-thread-moved"
+            tone="warning"
+            icon={N.laptop}
+            title={movedTarget ? `Its thread moved to ${movedName}` : 'Its thread moved'}
+            body={schedule.paused_reason}
+            primary={
+              movedTarget
+                ? { label: `Continue on ${movedName}`, busy: repointing, testId: 'schedule-repoint-moved', onClick: () => void repoint({ thread_id: movedTarget.thread_id, machine_id: movedTarget.machine_id ?? '' }) }
+                : { label: 'Start a new thread', busy: repointing, testId: 'schedule-repoint-new', onClick: () => void repoint(null) }
+            }
+            secondary={
+              movedTarget
+                ? { label: 'Start a new thread', busy: repointing, testId: 'schedule-repoint-new', onClick: () => void repoint(null) }
+                : { label: 'Resume anyway', testId: 'schedule-resume-anyway', onClick: () => void setScheduleEnabled(schedule, true) }
+            }
           />
         </div>
       )}

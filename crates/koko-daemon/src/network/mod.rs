@@ -485,6 +485,7 @@ impl Network {
             features::SCHEDULES_REPORT_V1.to_string(),
             features::SCHEDULES_HOME_V1.to_string(),
             features::SCHEDULES_GROUP_V1.to_string(),
+            features::SCHEDULES_MOVED_THREAD_V1.to_string(),
         ];
         list.extend(self.lock(&self.dynamic_features).iter().map(|feature| feature.to_string()));
         #[cfg(test)]

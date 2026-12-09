@@ -294,6 +294,7 @@ expression: names
 - schedules.create
 - schedules.update
 - schedules.set_enabled
+- schedules.keep_thread
 - schedules.delete
 - schedules.run
 - schedules.preview

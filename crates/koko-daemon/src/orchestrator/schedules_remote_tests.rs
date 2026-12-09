@@ -267,6 +267,87 @@ mod schedule_remote_tests {
         assert_eq!(error.data.as_ref().and_then(|data| data["needs"].as_str()), Some(NEEDS_PROJECT));
     }
 
+    /// A thread on `node` in its copy of the project, with no turn started.
+    async fn quiet_thread(node: &Node, project_id: ProjectId) -> ThreadId {
+        node.state
+            .orchestrator
+            .create_thread(methods::ThreadsCreateParams {
+                pin_account: false,
+                project_id: Some(project_id),
+                provider: ProviderInstance::default_for(ProviderKind::ClaudeCode),
+                model: None,
+                effort: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                title: Some("Moved back".into()),
+                message: None,
+                thread_id: None,
+                message_id: None,
+                members: None,
+                base_branches: None,
+            })
+            .await
+            .unwrap()
+            .id
+    }
+
+    fn departed(peer: &str, peer_name: &str, peer_thread_id: ThreadId) -> MoveInfo {
+        MoveInfo {
+            state: MoveState::Departed,
+            peer: peer.to_string(),
+            peer_name: peer_name.to_string(),
+            peer_thread_id: Some(peer_thread_id),
+            lease_until: None,
+            operation_id: Uuid::now_v7(),
+            branch: None,
+            commit: None,
+            uncertain: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_kept_thread_that_moved_on_the_running_machine_pauses_the_schedule_at_home() {
+        let Some(home) = Home::new(false).await else { return };
+        let mut draft = home.schedule.draft();
+        draft.thread_policy = ScheduleThreadPolicy::Continue;
+        let schedule = home.a.state.orchestrator.schedule_create(draft).unwrap();
+        let run = home.a.state.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        assert_eq!((run.outcome, run.machine_id.clone()), (ScheduleRunOutcome::Started, home.b.id()));
+        let kept = run.thread_id.unwrap();
+        let agent = eventually(|| async { home.spawned.lock().unwrap().last().cloned() }).await;
+        agent.finish("done").await;
+        home.ended_on_a(run.id).await;
+
+        // The kept thread moves from b back to a, arriving there as a new thread.
+        let arrived = quiet_thread(&home.a, home.schedule.project_id).await;
+        let a_name = home.b.state.orchestrator.remote_hub().and_then(|hub| hub.target(&home.a.id())).unwrap().name;
+        home.b.state.store.thread_set_moved(kept, Some(&departed(&home.a.id(), &a_name, arrived))).unwrap();
+
+        let skipped = home.a.state.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        assert_eq!(skipped.outcome, ScheduleRunOutcome::Skipped, "{:?}", skipped.reason);
+        assert!(skipped.reason.as_deref().unwrap().contains(&format!("moved to {a_name}")), "{:?}", skipped.reason);
+        assert_eq!(home.spawned.lock().unwrap().len(), 1, "b started no replacement thread");
+        let paused = home.a.state.store.schedule_get(schedule.id).unwrap().unwrap();
+        assert!(!paused.enabled && paused.next_run_at.is_none());
+        assert!(paused.paused_reason.as_deref().unwrap().contains(&a_name));
+        assert_eq!(
+            paused.moved_thread,
+            Some(MovedThreadTarget { thread_id: arrived, machine_id: String::new(), machine_name: a_name.clone() }),
+            "the target is on the home machine itself"
+        );
+
+        // Pointing the schedule at the thread it became, and resuming, runs there.
+        home.a
+            .state
+            .orchestrator
+            .schedule_keep_thread(SchedulesKeepThreadParams { id: schedule.id, thread_id: Some(arrived), machine_id: String::new() })
+            .unwrap();
+        home.a.state.orchestrator.schedule_set_enabled(SchedulesSetEnabledParams { id: schedule.id, enabled: true }).unwrap();
+        let run = home.a.state.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        assert_eq!((run.outcome, run.thread_id, run.machine_id.as_str()), (ScheduleRunOutcome::Started, Some(arrived), ""));
+    }
+
     #[tokio::test]
     async fn a_group_schedule_on_a_machine_from_before_group_schedules_asks_to_update_it() {
         let setup = Setup { group_on_b: Some(&["api", "web"]), no_group_flag: true, ..Default::default() };
@@ -419,6 +500,110 @@ mod schedule_home_tests {
         assert_eq!(migrated.home_machine_id, pair.b.id());
         assert!(Pair::list(&pair.a).is_empty());
         assert_eq!(Pair::list(&pair.b).len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_schedule_kept_by_b_pauses_when_its_thread_moves_and_the_pause_survives_a_move_home() {
+        let Some(pair) = Pair::new(false).await else { return };
+        let mut draft = pair.draft(pair.on_b());
+        draft.thread_policy = ScheduleThreadPolicy::Continue;
+        let made = pair.a.state.orchestrator.schedule_create_routed(draft).await.unwrap();
+        assert_eq!(made.home_machine_id, pair.b.id(), "b keeps it");
+
+        // Its first run makes the kept thread on b.
+        let run = pair.b.state.orchestrator.schedule_run_now(made.id).await.unwrap();
+        assert_eq!(run.outcome, ScheduleRunOutcome::Started, "{:?}", run.reason);
+        let kept = run.thread_id.unwrap();
+        let agent = eventually(|| async { pair.spawned_b.lock().unwrap().last().cloned() }).await;
+        agent.finish("done").await;
+        eventually(|| async {
+            let thread = pair.b.state.store.thread_get(kept).unwrap()?;
+            (thread.status == ThreadStatus::Idle).then_some(())
+        })
+        .await;
+
+        // The thread moves from b to a, arriving there as a new thread.
+        let arrived = pair
+            .a
+            .state
+            .orchestrator
+            .create_thread(methods::ThreadsCreateParams {
+                pin_account: false,
+                project_id: Some(pair.project_a.id),
+                provider: ProviderInstance::default_for(ProviderKind::ClaudeCode),
+                model: None,
+                effort: None,
+                permission_mode: None,
+                use_worktree: None,
+                base_branch: None,
+                title: Some("Moved back".into()),
+                message: None,
+                thread_id: None,
+                message_id: None,
+                members: None,
+                base_branches: None,
+            })
+            .await
+            .unwrap()
+            .id;
+        let a_name = pair.b.state.orchestrator.remote_hub().and_then(|hub| hub.target(&pair.a.id())).unwrap().name;
+        pair.b
+            .state
+            .store
+            .thread_set_moved(
+                kept,
+                Some(&MoveInfo {
+                    state: MoveState::Departed,
+                    peer: pair.a.id(),
+                    peer_name: a_name.clone(),
+                    peer_thread_id: Some(arrived),
+                    lease_until: None,
+                    operation_id: Uuid::now_v7(),
+                    branch: None,
+                    commit: None,
+                    uncertain: false,
+                }),
+            )
+            .unwrap();
+
+        // b's timer fires: the run is skipped, no replacement starts, and b pauses the schedule.
+        let due = Pair::list(&pair.b)[0].next_run_at.unwrap();
+        pair.b.state.orchestrator.schedules_fire_due(due).await.unwrap();
+        let paused = eventually(|| async {
+            let schedule = Pair::list(&pair.b).into_iter().next()?;
+            (!schedule.enabled && schedule.paused_reason.is_some()).then_some(schedule)
+        })
+        .await;
+        assert!(paused.paused_reason.as_deref().unwrap().contains(&a_name));
+        assert_eq!(paused.moved_thread.as_ref().map(|target| (target.thread_id, target.machine_id.clone())), Some((arrived, pair.a.id())));
+        let skipped = pair.b.state.store.schedule_runs(made.id, 10).unwrap().into_iter().next().unwrap();
+        assert_eq!(skipped.outcome, ScheduleRunOutcome::Skipped);
+        assert_eq!(pair.b.state.store.threads_list(Some(pair.project_b.id), false).unwrap().len(), 1, "no replacement thread on b");
+        assert_eq!(pair.spawned_b.lock().unwrap().len(), 1, "b started no new agent");
+
+        // Moving the schedule home to a carries the pause; the target is now named from a's side. Handing a
+        // schedule over needs the project's repo identity on the sending machine (Pair::new refreshes a's).
+        crate::network::repo_identity::refresh(&pair.b.state.store, &pair.project_b).await;
+        let moved = pair.b.state.orchestrator.schedule_move(SchedulesMoveParams { id: made.id, machine_id: pair.a.id(), draft: None }).await.unwrap();
+        assert_eq!(moved.home_machine_id, pair.a.id());
+        assert!(Pair::list(&pair.b).is_empty());
+        let at_home = Pair::list(&pair.a).into_iter().next().unwrap();
+        assert!(!at_home.enabled && at_home.paused_reason.is_some(), "still paused at the new home");
+        assert_eq!(
+            at_home.moved_thread.as_ref().map(|target| (target.thread_id, target.machine_id.clone())),
+            Some((arrived, String::new())),
+            "the moved thread is on this machine now"
+        );
+
+        // Pointing it at the moved thread and resuming runs there.
+        pair.a
+            .state
+            .orchestrator
+            .schedule_keep_thread(SchedulesKeepThreadParams { id: made.id, thread_id: Some(arrived), machine_id: String::new() })
+            .unwrap();
+        pair.a.state.orchestrator.schedule_set_enabled(SchedulesSetEnabledParams { id: made.id, enabled: true }).unwrap();
+        let run = pair.a.state.orchestrator.schedule_run_now(made.id).await.unwrap();
+        assert_eq!((run.outcome, run.thread_id, run.machine_id.as_str()), (ScheduleRunOutcome::Started, Some(arrived), ""));
     }
 
     #[tokio::test]

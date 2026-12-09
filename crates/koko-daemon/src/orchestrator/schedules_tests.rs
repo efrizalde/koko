@@ -201,7 +201,7 @@ mod schedule_tests {
             fresh_session: false,
             run_id: None,
         };
-        t.fixture.orchestrator.schedule_launch_here(t.fixture.project.id, &launch).await.unwrap();
+        t.fixture.orchestrator.schedule_launch_here(t.fixture.project.id, &launch, true).await.unwrap();
         t.restarted().schedules_recover().await;
         let latest = t.runs(schedule.id).into_iter().next().unwrap();
         assert_eq!((latest.id, latest.outcome, latest.thread_id), (run.id, ScheduleRunOutcome::Started, run.thread_id));
@@ -326,6 +326,171 @@ mod schedule_tests {
         assert_eq!((one.outcome, two.outcome), (ScheduleRunOutcome::Started, ScheduleRunOutcome::Started));
         assert_ne!(one.thread_id, two.thread_id);
         assert_eq!(t.threads().len(), 2);
+    }
+
+    fn moved_info(state: MoveState, peer_thread_id: Option<ThreadId>) -> MoveInfo {
+        MoveInfo {
+            state,
+            peer: "peer-1".into(),
+            peer_name: "fedora".into(),
+            peer_thread_id,
+            lease_until: Some(Utc::now() + chrono::Duration::minutes(5)),
+            operation_id: Uuid::now_v7(),
+            branch: None,
+            commit: None,
+            uncertain: false,
+        }
+    }
+
+    /// Make `schedule` due at `due`, fire it then, and return that run (runs order by start time, and a
+    /// Run now from the real clock would sort ahead of a fired run on this fake one).
+    async fn fire_at(t: &Scheduled, id: ScheduleId, due: DateTime<Utc>) -> ScheduleRun {
+        let mut schedule = t.fixture.store.schedule_get(id).unwrap().unwrap();
+        schedule.next_run_at = Some(due);
+        t.fixture.store.schedule_save(&schedule).unwrap();
+        t.fixture.orchestrator.schedules_fire_due(due + chrono::Duration::minutes(1)).await.unwrap();
+        t.settled(id).await.into_iter().find(|run| run.due_at == Some(due)).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_moved_kept_thread_pauses_the_schedule_instead_of_forking_a_replacement() {
+        let t = Scheduled::new();
+        let timing = ScheduleTiming::EveryHours { hours: 1, from: Utc::now() };
+        let schedule = t.fixture.orchestrator.schedule_create(t.draft(timing, ScheduleThreadPolicy::Continue, ScheduleMissed::RunOnce)).unwrap();
+        let first = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        t.finish_turn().await;
+        let kept = first.thread_id.unwrap();
+        let moved_to = Uuid::now_v7();
+        t.fixture.store.thread_set_moved(kept, Some(&moved_info(MoveState::Departed, Some(moved_to)))).unwrap();
+
+        let skipped = fire_at(&t, schedule.id, utc("2026-11-29T09:00:00Z")).await;
+        assert_eq!(skipped.outcome, ScheduleRunOutcome::Skipped);
+        assert!(skipped.reason.as_deref().unwrap().contains("moved to fedora"), "{:?}", skipped.reason);
+        assert_eq!(t.threads().len(), 1, "no replacement thread was started");
+        assert_eq!(t.turns_started(kept), 1, "the prompt went nowhere");
+        let paused = t.fixture.store.schedule_get(schedule.id).unwrap().unwrap();
+        assert!(!paused.enabled && paused.next_run_at.is_none(), "the schedule is paused");
+        assert!(paused.paused_reason.as_deref().unwrap().contains("moved to fedora"));
+        assert_eq!(
+            paused.moved_thread,
+            Some(MovedThreadTarget { thread_id: moved_to, machine_id: "peer-1".into(), machine_name: "fedora".into() })
+        );
+        assert_eq!(paused.thread_id, Some(kept), "the kept thread stays the departed one until the person acts");
+
+        // The pause survives a restart.
+        let restarted = t.restarted().schedule_detail(SchedulesGetParams { id: schedule.id, run_limit: None }).unwrap();
+        assert!(!restarted.schedule.enabled && restarted.schedule.paused_reason.is_some());
+
+        // Resuming without re-pointing re-checks the thread: the next run skips and pauses again.
+        t.fixture.orchestrator.schedule_set_enabled(SchedulesSetEnabledParams { id: schedule.id, enabled: true }).unwrap();
+        let resumed = t.fixture.store.schedule_get(schedule.id).unwrap().unwrap();
+        assert!(resumed.enabled && resumed.paused_reason.is_none() && resumed.moved_thread.is_none());
+        let skipped = fire_at(&t, schedule.id, utc("2026-11-29T10:00:00Z")).await;
+        assert_eq!(skipped.outcome, ScheduleRunOutcome::Skipped);
+        assert!(!t.fixture.store.schedule_get(schedule.id).unwrap().unwrap().enabled, "paused again");
+        assert_eq!(t.threads().len(), 1);
+
+        // Pointing it at the departed thread itself is refused; a machine that left the network is too.
+        let refused = t
+            .fixture
+            .orchestrator
+            .schedule_keep_thread(SchedulesKeepThreadParams { id: schedule.id, thread_id: Some(kept), machine_id: String::new() })
+            .unwrap_err();
+        assert!(format!("{refused:#}").contains("moved to another computer"), "{refused:#}");
+        let refused = t
+            .fixture
+            .orchestrator
+            .schedule_keep_thread(SchedulesKeepThreadParams { id: schedule.id, thread_id: Some(moved_to), machine_id: "peer-1".into() })
+            .unwrap_err();
+        assert!(format!("{refused:#}").contains("no longer in your network"), "{refused:#}");
+
+        // Starting a new kept thread resumes into a fresh thread, which the schedule then keeps.
+        t.fixture
+            .orchestrator
+            .schedule_keep_thread(SchedulesKeepThreadParams { id: schedule.id, thread_id: None, machine_id: String::new() })
+            .unwrap();
+        let pointed = t.fixture.store.schedule_get(schedule.id).unwrap().unwrap();
+        assert_eq!((pointed.thread_id, pointed.paused_reason.clone()), (None, None));
+        assert!(!pointed.enabled, "re-pointing alone does not resume");
+        t.fixture.orchestrator.schedule_set_enabled(SchedulesSetEnabledParams { id: schedule.id, enabled: true }).unwrap();
+        let run = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        assert_eq!(run.outcome, ScheduleRunOutcome::Started);
+        assert_ne!(run.thread_id, Some(kept));
+        assert_eq!(t.fixture.store.schedule_get(schedule.id).unwrap().unwrap().thread_id, run.thread_id);
+    }
+
+    #[tokio::test]
+    async fn a_thread_still_moving_skips_the_run_without_pausing() {
+        let t = Scheduled::new();
+        let timing = ScheduleTiming::EveryHours { hours: 1, from: Utc::now() };
+        let schedule = t.fixture.orchestrator.schedule_create(t.draft(timing, ScheduleThreadPolicy::Continue, ScheduleMissed::RunOnce)).unwrap();
+        let first = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        t.finish_turn().await;
+        let kept = first.thread_id.unwrap();
+        t.fixture.store.thread_set_moved(kept, Some(&moved_info(MoveState::Departing, None))).unwrap();
+
+        let skipped = fire_at(&t, schedule.id, utc("2026-11-29T09:00:00Z")).await;
+        assert_eq!(skipped.outcome, ScheduleRunOutcome::Skipped);
+        assert!(skipped.reason.as_deref().unwrap().contains("is moving to fedora"), "{:?}", skipped.reason);
+        let still = t.fixture.store.schedule_get(schedule.id).unwrap().unwrap();
+        assert!(still.enabled && still.paused_reason.is_none() && still.next_run_at.is_some(), "a move in flight does not pause");
+        assert_eq!(t.threads().len(), 1);
+
+        // The move is called off: the next run continues the same thread.
+        t.fixture.store.thread_set_moved(kept, None).unwrap();
+        let run = fire_at(&t, schedule.id, utc("2026-11-29T10:00:00Z")).await;
+        assert_eq!((run.outcome, run.thread_id), (ScheduleRunOutcome::Started, Some(kept)));
+        eventually(|| async { (t.turns_started(kept) == 2).then_some(()) }).await;
+    }
+
+    #[tokio::test]
+    async fn a_thread_that_moved_back_is_continued_after_re_pointing() {
+        let t = Scheduled::new();
+        let timing = || ScheduleTiming::EveryHours { hours: 1, from: Utc::now() };
+        let schedule = t.fixture.orchestrator.schedule_create(t.draft(timing(), ScheduleThreadPolicy::Continue, ScheduleMissed::RunOnce)).unwrap();
+        let first = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        t.finish_turn().await;
+        let kept = first.thread_id.unwrap();
+        // The thread moved to fedora, so the schedule paused; later it moved back, arriving as a new
+        // thread here (made by an ordinary run of another schedule, as any local thread is).
+        t.fixture.store.thread_set_moved(kept, Some(&moved_info(MoveState::Departed, Some(Uuid::now_v7())))).unwrap();
+        let skipped = fire_at(&t, schedule.id, utc("2026-11-29T09:00:00Z")).await;
+        assert_eq!(skipped.outcome, ScheduleRunOutcome::Skipped);
+        let other = t.fixture.orchestrator.schedule_create(t.draft(timing(), ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce)).unwrap();
+        let arrived = t.fixture.orchestrator.schedule_run_now(other.id).await.unwrap().thread_id.unwrap();
+        // End the arrived thread's turn on its own agent (the second one spawned).
+        let agent = eventually(|| async { t.drivers.lock().unwrap().get(1).cloned() }).await;
+        eventually(|| async { agent.transcript().await.contains("nightly build").then_some(()) }).await;
+        agent.finish("Done").await;
+        eventually(|| async { (t.fixture.store.thread_get(arrived).unwrap().unwrap().status == ThreadStatus::Idle).then_some(()) }).await;
+
+        t.fixture
+            .orchestrator
+            .schedule_keep_thread(SchedulesKeepThreadParams { id: schedule.id, thread_id: Some(arrived), machine_id: String::new() })
+            .unwrap();
+        t.fixture.orchestrator.schedule_set_enabled(SchedulesSetEnabledParams { id: schedule.id, enabled: true }).unwrap();
+        let run = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        assert_eq!((run.outcome, run.thread_id), (ScheduleRunOutcome::Started, Some(arrived)));
+        eventually(|| async { (t.turns_started(arrived) == 2).then_some(()) }).await;
+        assert_eq!(t.turns_started(kept), 1, "the departed copy got nothing");
+    }
+
+    #[tokio::test]
+    async fn an_archived_kept_thread_is_still_replaced() {
+        let t = Scheduled::new();
+        let timing = ScheduleTiming::EveryHours { hours: 1, from: Utc::now() };
+        let schedule = t.fixture.orchestrator.schedule_create(t.draft(timing, ScheduleThreadPolicy::Continue, ScheduleMissed::RunOnce)).unwrap();
+        let first = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        t.finish_turn().await;
+        let kept = first.thread_id.unwrap();
+        t.fixture.orchestrator.archive_thread(kept).await.unwrap();
+
+        let run = fire_at(&t, schedule.id, utc("2026-11-29T09:00:00Z")).await;
+        assert_eq!(run.outcome, ScheduleRunOutcome::Started);
+        assert_ne!(run.thread_id, Some(kept), "a replacement thread took the run");
+        let after = t.fixture.store.schedule_get(schedule.id).unwrap().unwrap();
+        assert!(after.enabled && after.paused_reason.is_none());
+        assert_eq!(after.thread_id, run.thread_id, "the schedule keeps the replacement");
     }
 
     #[tokio::test]
