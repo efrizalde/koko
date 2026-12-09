@@ -1247,15 +1247,9 @@ fn task_result(action: &str, task: &TaskItem) -> Value {
 
 /// Shorten `text` to at most `max_bytes` on a character boundary; whether it was cut.
 fn cut(text: &mut String, max_bytes: usize) -> bool {
-    if text.len() <= max_bytes {
-        return false;
-    }
-    let mut end = max_bytes;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text.truncate(end);
-    true
+    // The cap stays a byte budget; the cut backs up to a grapheme boundary
+    // so a preview never ends inside a cluster.
+    koko_store::text::truncate_bytes(text, max_bytes)
 }
 
 fn stale_note_message(revision: i64) -> String {

@@ -4,6 +4,7 @@ import { setKeyPlatform } from '../platform/keys.ts'
 import { getState, set } from '../state.ts'
 import { noteTerminalFocus, terminalHasFocus } from '../terminal/focus.ts'
 import { addWindowKeyHandler, onWindowKeyDown } from './keys.ts'
+import { getActiveRegion, noteRegionFocus, registerFocusRegion } from './focusRegions.ts'
 import { getNav, setNav } from './store.ts'
 
 const press = (key: string, modifiers: Partial<NonNullable<EventPayload['modifiers']>>) => onWindowKeyDown({ key, modifiers: { cmd: false, ctrl: false, alt: false, shift: false, ...modifiers } } as unknown as EventPayload)
@@ -85,5 +86,43 @@ for (const platform of ['win32', 'linux'] as const) describe(`${platform} window
     noteTerminalFocus(false)
     press('k', { ctrl: true })
     expect(getNav().paletteOpen).toBe(true)
+  })
+})
+
+describe('F6 focus regions', () => {
+  test('F6 cycles areas and Shift+F6 reverses; the cycle marks keyboard navigation', () => {
+    const focused: string[] = []
+    const off = [
+      registerFocusRegion('sidebar', { focus: () => (focused.push('sidebar'), true), visible: () => true }),
+      registerFocusRegion('composer', { focus: () => (focused.push('composer'), true), visible: () => true }),
+    ]
+    try {
+      noteRegionFocus('sidebar')
+      press('f6', {})
+      expect(focused).toEqual(['composer'])
+      expect(getActiveRegion()).toBe('composer')
+      expect(getNav().keyboardNav).toBe(true)
+      press('f6', { shift: true })
+      expect(getActiveRegion()).toBe('sidebar')
+    } finally {
+      for (const unregister of off) unregister()
+    }
+  })
+
+  test('a focused terminal and an open palette keep F6', () => {
+    const off = registerFocusRegion('composer', { focus: () => true, visible: () => true })
+    try {
+      noteRegionFocus('sidebar')
+      noteTerminalFocus(true)
+      press('f6', {})
+      expect(getActiveRegion()).toBe('sidebar')
+      noteTerminalFocus(false)
+      setNav({ paletteOpen: true })
+      press('f6', {})
+      expect(getActiveRegion()).toBe('sidebar')
+    } finally {
+      off()
+      setNav({ paletteOpen: false })
+    }
   })
 })

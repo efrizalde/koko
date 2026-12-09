@@ -201,6 +201,7 @@ mod tests {
             kind,
             members,
             worktree_copy: Vec::new(),
+            worktree_seed: true,
             instructions_offer_dismissed: false,
         }
     }

@@ -83,6 +83,57 @@ test("a GitLab merge request only waits on a pipeline that GitLab requires", () 
   assert.equal(waiting.primary.kind, "none");
 });
 
+test("GitLab blockers are named instead of a generic branch-rules message", () => {
+  const pr = { url: "https://gitlab.example.com/group/repo/-/merge_requests/7" };
+  const discussions = assess({ pr, checks: [run()], merge_state_status: "BLOCKED", merge_blockers: ["discussions"] });
+  assert.equal(discussions.tone, "blocked");
+  assert.equal(discussions.title, "Unresolved discussions");
+  assert.deepEqual(discussions.blockers, [{ kind: "discussions", label: "Unresolved discussions", severity: "warning" }]);
+  assert.equal(discussions.next, "resolve the open discussions");
+
+  const blockedBy = assess({ pr, checks: [run()], merge_state_status: "BLOCKED", merge_blockers: ["blocked_by_mr"] });
+  assert.equal(blockedBy.title, "Blocked by another merge request");
+  assert.equal(blockedBy.next, "merge or close the blocking merge request first");
+
+  const external = assess({ pr, checks: [run()], merge_state_status: "BLOCKED", merge_blockers: ["external_checks"] });
+  assert.equal(external.title, "Required checks failed");
+  assert.equal(external.severity, "danger");
+
+  const unknown = assess({ pr, checks: [run()], merge_state_status: "BLOCKED", merge_blockers: ["provider_status:locked_paths"] });
+  assert.equal(unknown.title, "Blocked (locked paths)");
+
+  const pipeline = assess({ pr, checks: [], merge_state_status: "BLOCKED", merge_blockers: ["pipeline"] });
+  assert.equal(pipeline.title, "Pipeline must pass first");
+  assert.deepEqual(pipeline.primary, { kind: "auto_merge", label: "Merge when ready", method: "squash" });
+});
+
+test("GitLab offers merge-when-pipeline-succeeds while checks are the only blocker; GitHub does not change", () => {
+  const pr = { url: "https://gitlab.example.com/group/repo/-/merge_requests/7" };
+  const failedPipeline = assess({
+    pr,
+    checks: [failed("GitLab CI", { is_required: true })],
+    merge_state_status: "BLOCKED",
+    merge_blockers: ["pipeline"],
+    viewer: viewer({ merge_methods: ["squash", "merge"] }),
+  });
+  assert.equal(failedPipeline.tone, "blocked");
+  assert.deepEqual(failedPipeline.blockers.map((b) => b.kind), ["checks_failed"]);
+  assert.deepEqual(failedPipeline.primary, { kind: "auto_merge", label: "Merge when ready", method: "squash" });
+  assert.deepEqual(failedPipeline.menu.map((m) => m.kind), ["auto_merge", "close"]);
+
+  const github = assess({ checks: [failed("build", { is_required: true })], merge_state_status: "BLOCKED" });
+  assert.equal(github.primary.kind, "none");
+  assert.equal(github.menu.some((m) => m.kind === "auto_merge"), false);
+
+  const armed = assess({
+    pr: { ...pr, auto_merge: { enabled_by: "ana", merge_method: "squash" } },
+    checks: [running("GitLab CI", { is_required: true })],
+    merge_state_status: "BLOCKED",
+  });
+  assert.equal(armed.title, "Auto-merge is on");
+  assert.deepEqual(armed.primary, { kind: "cancel_auto_merge", label: "Cancel auto-merge" });
+});
+
 test("the merge method follows what the repository allows", () => {
   const rebaseOnly = assess({ viewer: viewer({ merge_methods: ["rebase"] }) });
   assert.deepEqual(rebaseOnly.primary, { kind: "merge", label: "Rebase and merge", method: "rebase" });

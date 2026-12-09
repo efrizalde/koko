@@ -450,7 +450,7 @@ impl Store {
                 (NoteSearchHit { id: note.summary.id, snippet: text }, true)
             } else {
                 let excerpt = if note.summary.preview.is_empty() { &note.summary.title } else { &note.summary.preview };
-                (NoteSearchHit { id: note.summary.id, snippet: excerpt.chars().take(SNIPPET_CHARS).collect() }, in_title)
+                (NoteSearchHit { id: note.summary.id, snippet: crate::text::grapheme_prefix(excerpt, SNIPPET_CHARS).to_string() }, in_title)
             };
             match (in_title, found) {
                 (true, _) => title_hits.push(hit),
@@ -624,12 +624,12 @@ fn plain_text(body: &str, limit: Option<usize>) -> String {
             out.push(' ');
         }
         out.push_str(&text);
-        if limit.is_some_and(|limit| out.chars().count() >= limit) {
+        if limit.is_some_and(|limit| crate::text::grapheme_count_up_to(&out, limit) >= limit) {
             break;
         }
     }
     match limit {
-        Some(limit) => out.chars().take(limit).collect::<String>().trim_end().to_owned(),
+        Some(limit) => crate::text::grapheme_prefix(&out, limit).trim_end().to_owned(),
         None => out,
     }
 }
@@ -761,14 +761,21 @@ fn find_folded(haystack: &str, needle: &[char]) -> Option<usize> {
     hay.windows(needle.len()).position(|window| window == needle)
 }
 
-/// About 120 characters of `body` around the first match, whitespace collapsed.
+/// About 120 grapheme clusters of `body` around the first match, whitespace collapsed.
+/// The window edges land on cluster boundaries, so a snippet never opens or
+/// closes inside a flag, a joined emoji, or a combining sequence.
 fn snippet(body: &str, needle: &[char]) -> String {
-    let chars: Vec<char> = body.chars().collect();
     let at = find_folded(body, needle).unwrap_or(0);
-    let start = at.saturating_sub((SNIPPET_CHARS.saturating_sub(needle.len())) / 3);
-    let end = (start + SNIPPET_CHARS).min(chars.len());
-    let text = chars[start..end].iter().collect::<String>().split_whitespace().collect::<Vec<_>>().join(" ");
-    format!("{}{text}{}", if start > 0 { "…" } else { "" }, if end < chars.len() { "…" } else { "" })
+    let match_byte = body.char_indices().nth(at).map_or(body.len(), |(index, _)| index);
+    let needle_text: String = needle.iter().collect();
+    let needle_graphemes = crate::text::grapheme_count_up_to(&needle_text, SNIPPET_CHARS);
+    let match_grapheme = crate::text::grapheme_count_up_to(&body[..crate::text::grapheme_floor(body, match_byte)], usize::MAX);
+    let start = match_grapheme.saturating_sub((SNIPPET_CHARS.saturating_sub(needle_graphemes)) / 3);
+    let total = crate::text::grapheme_count_up_to(body, usize::MAX);
+    let end = (start + SNIPPET_CHARS).min(total);
+    let window = &body[crate::text::grapheme_byte(body, start)..crate::text::grapheme_byte(body, end)];
+    let text = window.split_whitespace().collect::<Vec<_>>().join(" ");
+    format!("{}{text}{}", if start > 0 { "…" } else { "" }, if end < total { "…" } else { "" })
 }
 
 #[cfg(test)]
@@ -795,6 +802,7 @@ mod tests {
             kind: Default::default(),
             members: Vec::new(),
             worktree_copy: Vec::new(),
+            worktree_seed: true,
             instructions_offer_dismissed: false,
         };
         store.project_insert(&project).unwrap();
@@ -1175,6 +1183,8 @@ mod tests {
         let long = preview(&"word ".repeat(200));
         assert_eq!(long.chars().count(), PREVIEW_MAX_CHARS - 1, "trailing space trimmed");
         assert_eq!(preview(&"é".repeat(500)).chars().count(), PREVIEW_MAX_CHARS);
+        // The cap counts grapheme clusters: a flag is one unit, never half of one.
+        assert_eq!(preview(&"\u{1F1EF}\u{1F1F5}".repeat(500)), "\u{1F1EF}\u{1F1F5}".repeat(PREVIEW_MAX_CHARS));
         assert_eq!(preview(r"Thread scratch: \[ \] follow up \*not bold\* C:\path"), r"Thread scratch: [ ] follow up *not bold* C:\path");
     }
 

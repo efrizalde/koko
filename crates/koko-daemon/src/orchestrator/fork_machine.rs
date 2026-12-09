@@ -75,13 +75,7 @@ pub(super) fn short_id(operation_id: Uuid) -> String {
 }
 
 pub(super) fn clip(text: &str, max: usize) -> String {
-    let text = text.trim();
-    if text.chars().count() <= max {
-        return text.to_string();
-    }
-    let mut out: String = text.chars().take(max).collect();
-    out.push('…');
-    out
+    koko_store::text::clip_graphemes(text.trim(), max)
 }
 
 /// Keeps a multi-line message (a table, a list) readable inside a `- ` list item: its later lines are

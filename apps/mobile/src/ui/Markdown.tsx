@@ -10,6 +10,8 @@ import { threadImageSource } from "../state/machineRequests";
 import { Lightbox } from "../features/Lightbox";
 import { Icon, IconButton, T, Tap, styles } from "./primitives";
 import {
+  IMAGE_TALLEST_ASPECT,
+  imageFrameSize,
   imagePlaceholderText,
   isRemoteImage,
   localImagePath,
@@ -312,14 +314,12 @@ function imageSource(image: MarkdownImage, threadId?: string) {
   return threadImageSource(threadId, path);
 }
 
-/** An image in a reply: shown at the column width with its caption below; a caption card when it can't load. */
+/** An image in a reply: shown at the column width (narrower, leading-aligned, when tall) with its caption below; a caption card when it can't load. */
 /**
  * Width/height of each image once loaded, by URI, so a remounted reply draws its
  * images at their final shape instead of jumping from the placeholder height.
  */
 const imageAspects = new Map<string, number>();
-/** Taller images than this stop growing and show with side margins instead. */
-const TALLEST_ASPECT = 0.6;
 
 /** Seconds since a picture started loading; shown once it has taken this long, so a slow link is told apart from a stuck one. */
 const SLOW_LOAD_SECONDS = 3;
@@ -335,6 +335,8 @@ function MarkdownPicture({ image }: { image: MarkdownImage }) {
   const [loaded, setLoaded] = useState(false);
   const [waited, setWaited] = useState(0);
   const [aspect, setAspect] = useState(() => (source?.uri ? imageAspects.get(source.uri) : undefined));
+  // The reply column's width, measured on layout: a tall image's frame is derived from it.
+  const [columnWidth, setColumnWidth] = useState(0);
   const [open, setOpen] = useState(false);
   const label = imagePlaceholderText(image);
   const loading = !!source && !failure && !loaded;
@@ -379,9 +381,10 @@ function MarkdownPicture({ image }: { image: MarkdownImage }) {
         </View>
       </Tap>
     );
+  const frame = imageFrameSize(aspect, columnWidth);
   return (
-    <View style={{ gap: 6 }}>
-      <Tap label={`${label}. Open full screen`} onPress={() => setOpen(true)} feedback="none">
+    <View style={{ gap: 6 }} onLayout={({ nativeEvent }) => setColumnWidth(nativeEvent.layout.width)}>
+      <Tap label={`${label}. Open full screen`} onPress={() => setOpen(true)} feedback="none" style={frame ? { alignSelf: "flex-start" } : undefined}>
         <AuthedImage
           key={attempt}
           source={source}
@@ -395,14 +398,20 @@ function MarkdownPicture({ image }: { image: MarkdownImage }) {
           onLoad={({ nativeEvent: { source: loadedSource } }) => {
             setLoaded(true);
             if (!source?.uri || !loadedSource?.width || !loadedSource?.height) return;
-            const next = Math.max(TALLEST_ASPECT, loadedSource.width / loadedSource.height);
+            const next = loadedSource.width / loadedSource.height;
             imageAspects.set(source.uri, next);
             setAspect(next);
           }}
-          // Until the size is known the frame is a fixed-height placeholder; then it takes the image's shape.
+          // Until the size is known the frame is a fixed-height placeholder; then it takes the image's
+          // shape: full column width, or narrower at the height cap for a tall image, at the leading edge.
+          // Before the column is measured, the capped aspect stands in for one layout pass.
           style={[
-            { width: "100%", borderRadius: 14 },
-            aspect ? { aspectRatio: aspect } : { height: 240, backgroundColor: colors.card },
+            { borderRadius: 14 },
+            frame
+              ? { width: frame.width, height: frame.height }
+              : aspect
+                ? { width: "100%", aspectRatio: Math.max(IMAGE_TALLEST_ASPECT, aspect) }
+                : { width: "100%", height: 240, backgroundColor: colors.card },
           ]}
           resizeMode="contain"
         />

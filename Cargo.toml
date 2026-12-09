@@ -52,6 +52,7 @@ serde_json = { version = "1.0.157", features = ["preserve_order", "raw_value"] }
 sha2 = "0.11.0"
 thiserror = "2.0.20"
 tokio = { version = "1.53.3", features = ["full"] }
+unicode-segmentation = "1.13"
 tokio-tungstenite = { version = "=0.30.0", features = ["rustls-tls-webpki-roots"] }
 url = "=2.5.9"
 qrcode = { version = "=0.14.1", default-features = false, features = ["svg"] }

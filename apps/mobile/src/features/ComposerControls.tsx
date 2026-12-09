@@ -34,13 +34,17 @@ import {
   catalogBackends,
   changeTrait,
   findModel,
+  isFavoriteModel,
   modelChoices,
   parameterSwitch,
   selectedVariant,
   traitUnavailableReason,
   traitValues,
   triggerTraits,
+  type ModelChoice,
 } from "../../../../packages/koko-client/src/models";
+import { useFavoriteModels } from "../state/favoriteModels";
+import { favoriteRowsInOrder } from "../state/favoriteModelsModel";
 import { onlyFullAccess, permissionLockNote } from "../../../../packages/koko-client/src/permissionModes";
 const selectUsage = (state: ThreadState) => state.providerUsage;
 
@@ -240,7 +244,27 @@ export function ComposerOptions({
   const idle = !thread || thread.status === "idle" || thread.status === "failed";
   // A provider subagent's harness and model belong to its parent.
   const canSwitchAgent = !thread?.subagent && idle;
+  const { favorites, toggleFavorite } = useFavoriteModels();
   const { models: visibleModels, customId } = modelChoices(provider?.models ?? [], model, modelQuery);
+  // Starred models surface first: their own section when browsing, ahead of
+  // the other matches when searching. A choice only carries a star when it
+  // resolves to a catalog row (the Agent default and custom IDs have none).
+  const catalogRow = (choice: ModelChoice) => (choice.id ? findModel(provider?.models ?? [], choice.id) : undefined);
+  const starredRows = favoriteRowsInOrder(
+    visibleModels.flatMap((choice) => {
+      const row = catalogRow(choice);
+      return row ? [row] : [];
+    }),
+    favorites,
+    kind,
+    instance,
+  ).favorites;
+  const favoriteChoices = starredRows.flatMap((row) => {
+    const choice = visibleModels.find((item) => catalogRow(item) === row);
+    return choice ? [choice] : [];
+  });
+  const otherChoices = visibleModels.filter((choice) => !favoriteChoices.includes(choice));
+  const searching = modelQuery.trim().length > 0;
   // One harness can route the same model name through several backends.
   const multiBackend = catalogBackends(provider?.models ?? []).length > 1;
   const efforts = [
@@ -331,6 +355,43 @@ export function ComposerOptions({
         Keyboard.dismiss();
       }
     });
+  const modelRow = (m: ModelChoice) => {
+    const row = catalogRow(m);
+    const starred = !!row && isFavoriteModel(favorites, kind, row, instance);
+    const checked = selectedModelId === m.id;
+    return (
+      <ListRow
+        key={m.id || "default"}
+        title={m.display_name}
+        subtitle={
+          [multiBackend && m.provider ? backendLabel(m.provider) : null, m.id ? m.description : `${provider?.display_name ?? "The agent"} picks its own default`, m.custom ? "Custom model ID" : null]
+            .filter(Boolean)
+            .join(" · ") || undefined
+        }
+        checked={checked}
+        disabled={busy}
+        onPress={() => chooseModel(m.id, m.default_effort, m.custom)}
+        trailing={
+          row ? (
+            <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+              {checked ? <Icon name="checkmark" size={17} color={colors.accent} /> : null}
+              <Tap
+                label={starred ? `Unstar ${m.display_name}` : `Star ${m.display_name}`}
+                selected={starred}
+                disabled={busy}
+                feedback="none"
+                hitSlop={8}
+                onPress={() => toggleFavorite(row, kind, instance)}
+                style={{ width: 36, height: 44, alignItems: "center", justifyContent: "center" }}
+              >
+                <Icon name={starred ? "star.fill" : "star"} size={19} color={starred ? colors.warning : colors.muted} />
+              </Tap>
+            </View>
+          ) : undefined
+        }
+      />
+    );
+  };
   const agentItems: MenuItem[] = providers
     .filter((p) => p.available)
     .map((p) => ({
@@ -531,24 +592,15 @@ export function ComposerOptions({
           fill={colors.surface}
           onSubmit={() => customId && !visibleModels.length && chooseModel(customId, null, true)}
         />
-        {visibleModels.length > 0 && (
-          <InsetGroup>
-            {visibleModels.map((m) => (
-              <ListRow
-                key={m.id || "default"}
-                title={m.display_name}
-                subtitle={
-                  [multiBackend && m.provider ? backendLabel(m.provider) : null, m.id ? m.description : `${provider?.display_name ?? "The agent"} picks its own default`, m.custom ? "Custom model ID" : null]
-                    .filter(Boolean)
-                    .join(" · ") || undefined
-                }
-                checked={selectedModelId === m.id}
-                disabled={busy}
-                onPress={() => chooseModel(m.id, m.default_effort, m.custom)}
-              />
-            ))}
-          </InsetGroup>
-        )}
+        {favoriteChoices.length > 0 && !searching ? (
+          <>
+            <SectionHeader title="Favorites" inset first />
+            <InsetGroup>{favoriteChoices.map(modelRow)}</InsetGroup>
+            {otherChoices.length > 0 && <InsetGroup>{otherChoices.map(modelRow)}</InsetGroup>}
+          </>
+        ) : visibleModels.length > 0 ? (
+          <InsetGroup>{[...favoriteChoices, ...otherChoices].map(modelRow)}</InsetGroup>
+        ) : null}
         {customId && (
           <InsetGroup>
             <ListRow
@@ -563,7 +615,7 @@ export function ComposerOptions({
         )}
       </View>
       <SectionFooter inset>
-        {customId || modelQuery ? "Enter an exact ID to use a model that isn't listed." : "Search, or type an exact model ID."}
+        {customId || modelQuery ? "Enter an exact ID to use a model that isn't listed." : "Star a model to keep it at the top. Search, or type an exact model ID."}
       </SectionFooter>
       {coordinator && (
         <SectionFooter inset>

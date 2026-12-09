@@ -4,6 +4,35 @@ import test from "node:test"
 import { isImageGenerationTool, humanizeToolName, isAgentLaunchTool, runtimeActivityPrompt, runtimeActivityResult, summarizeToolCalls, toolLine, toolLineCounts, toolSummaryPhrases, toolTarget, toolVisualKind } from "../src/toolActivity.ts"
 
 const call = (name, input) => ({ id: "tool-1", name, input })
+
+test("a heredoc body never splits or relabels its command", () => {
+  const heredoc = call("shell", {
+    command: "cat <<$'EOF'\nit's fine && ok\nEOF",
+  })
+  assert.deepEqual(toolLine(heredoc, true), {
+    verb: "Read",
+    detail: "a file",
+    mono: true,
+    kind: "read",
+  })
+
+  const written = call("shell", {
+    command: "cat > notes.txt <<'EOF'\nfirst && second\nEOF\ngrep -n second notes.txt",
+  })
+  assert.deepEqual(toolLine(written, true), {
+    verb: "Edited",
+    detail: "notes.txt",
+    mono: true,
+    kind: "edit",
+  })
+})
+
+test("a PowerShell call operator labels the executable it runs", () => {
+  const invoked = call("shell", { command: `&"C:\\tools\\app.exe" run` })
+  const shown = toolLine(invoked, true)
+  assert.equal(shown.kind, "command")
+  assert.equal(shown.detail, "C:\\tools\\app.exe run")
+})
 const cua = (code, title) => call("mcp:cua_repl/js", { code, title })
 
 test("Claude read calls use live and settled tense", () => {

@@ -134,15 +134,21 @@ fn subagent_info(root: ThreadId, task: &RuntimeTask, provider: ProviderKind, fin
     }
 }
 
+/// A byte-budget cut that backs up to a grapheme boundary, so a cluster is
+/// never split. The budget stays in bytes; user-visible titles use
+/// [`clip_title`] instead.
 fn clip(text: &str, max: usize) -> String {
     if text.len() <= max {
         return text.to_string();
     }
-    let mut end = max;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    format!("{}…", &text[..end])
+    let mut text = text.to_string();
+    koko_store::text::truncate_bytes(&mut text, max);
+    format!("{text}…")
+}
+
+/// A subagent thread title: at most `max` grapheme clusters plus "…".
+fn clip_title(text: &str, max: usize) -> String {
+    koko_store::text::clip_graphemes(text, max)
 }
 
 impl Orchestrator {
@@ -243,7 +249,7 @@ impl Orchestrator {
                 let thread = Thread {
                     id: Uuid::now_v7(),
                     project_id: root_thread.project_id,
-                    title: clip(&task.title, 160),
+                    title: clip_title(&task.title, 160),
                     provider: root_thread.provider.clone(),
                     model: task.model.clone(),
                     effort: task.effort.clone(),
@@ -351,8 +357,8 @@ impl Orchestrator {
             child_thread.status = status;
             changed = true;
         }
-        if !task.title.trim().is_empty() && child_thread.title != clip(&task.title, 160) {
-            child_thread.title = clip(&task.title, 160);
+        if !task.title.trim().is_empty() && child_thread.title != clip_title(&task.title, 160) {
+            child_thread.title = clip_title(&task.title, 160);
             changed = true;
         }
         if task.model.is_some() && child_thread.model != task.model {

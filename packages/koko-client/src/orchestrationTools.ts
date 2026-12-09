@@ -4,6 +4,7 @@
 // recognises both. Pure, so the mobile client can reuse it.
 
 import { plainLine } from "./delegations.ts";
+import { clipGraphemesWithin } from "./text.ts";
 import type { DelegationRole, DelegationStatus, DelegationWorkspace, JsonValue, ThreadMessagePurpose } from "./types.ts";
 
 export type OrchestrationToolName =
@@ -222,7 +223,7 @@ export function sendStateWord(result: SendResult | null, complete: boolean, isEr
 
 const quoted = (title: string) => {
   const clean = title.replace(/\s+/g, " ").trim();
-  return clean ? `“${clean.length > 48 ? `${clean.slice(0, 47).trimEnd()}…` : clean}”` : "";
+  return clean ? `“${clipGraphemesWithin(clean, 48)}”` : "";
 };
 
 /**
