@@ -804,6 +804,7 @@ fn copy_tree(source: &Path, target: &Path, meta: &std::fs::Metadata, budget: &mu
 pub(super) struct ContainerState {
     pub clean: bool,
     pub merged: bool,
+    pub merged_explanation: Option<String>,
     pub ignored_files: u32,
     pub blockers: Vec<String>,
 }
@@ -978,12 +979,18 @@ impl Orchestrator {
     /// branch and merged for automatic cleanup. Blockers name the member.
     pub(super) async fn inspect_container(&self, thread: &Thread, project: &Project) -> Result<ContainerState> {
         let copied = copied_entries(project);
-        let mut state = ContainerState { clean: true, merged: true, ignored_files: 0, blockers: Vec::new() };
+        let mut state = ContainerState { clean: true, merged: true, merged_explanation: None, ignored_files: 0, blockers: Vec::new() };
         for member in container_members(thread) {
             let wt = member.worktree.as_ref().unwrap();
             let source = Repo::new(&member.source_path);
-            if !source.is_ancestor(&wt.branch, "HEAD").await.unwrap_or(false) {
-                state.merged = false;
+            match source.branch_landing(&wt.branch, "HEAD").await {
+                Ok(Some(landing)) => {
+                    if state.merged_explanation.is_none() {
+                        state.merged_explanation =
+                            super::worktrees::landing_explanation(landing).map(|text| format!("{}: {text}", member.name));
+                    }
+                }
+                _ => state.merged = false,
             }
             let tree_dir = Path::new(&wt.path);
             if !tree_dir.exists() {

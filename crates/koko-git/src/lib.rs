@@ -150,6 +150,23 @@ pub enum MergeCheck {
     Unknown,
 }
 
+/// How a branch's work is proven contained in a target history. See
+/// `Repo::branch_landing` for the proofs behind each form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Landing {
+    /// The branch tip is reachable from the target.
+    Ancestor,
+    /// Merging the branch into the target changes nothing.
+    TreeContained,
+    /// Every branch commit has a patch-equivalent commit in the target.
+    PatchEquivalent,
+}
+
+/// Work bounds for the patch-equivalence proof in `branch_landing`: past
+/// these, the verdict falls back to not landed instead of scanning on.
+const MAX_LANDING_BRANCH_COMMITS: usize = 256;
+const MAX_LANDING_TARGET_COMMITS: usize = 2048;
+
 /// One entry of `git status`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StatusEntry {
@@ -905,6 +922,97 @@ impl Repo {
             Some(1) => Ok(false),
             _ => Err(anyhow!("git merge-base --is-ancestor failed: {}", String::from_utf8_lossy(&out.stderr).trim())),
         }
+    }
+
+    /// How `branch`'s work is proven contained in `target`, if it is.
+    ///
+    /// Ancestry is only the plainest landing: a branch whose commits were
+    /// rebase-merged, cherry-picked or squash-merged has a tip that is not
+    /// reachable from the target, yet every change is already there. Two
+    /// content proofs widen the verdict, and both are conservative — any
+    /// doubt returns `None` (not landed), never a guess from names or
+    /// subjects:
+    ///
+    /// - Tree containment: merging the branch into the target would change
+    ///   nothing (the merge result tree is the target's tree). This covers
+    ///   squash landings and clean rebase/cherry-pick landings, and it
+    ///   rejects a landing that was later reverted, because reintroducing
+    ///   the branch would change the tree again.
+    /// - Patch equivalence: when that merge conflicts only because the
+    ///   target has since edited the landed lines, every branch commit must
+    ///   have a patch-equivalent commit in the target (`git cherry`).
+    ///   Branches with merge commits or binary changes, and histories past
+    ///   the work bounds below, skip this proof.
+    ///
+    /// An unknown revision is an error, matching `is_ancestor`.
+    pub async fn branch_landing(&self, branch: &str, target: &str) -> Result<Option<Landing>> {
+        if self.is_ancestor(branch, target).await? {
+            return Ok(Some(Landing::Ancestor));
+        }
+        // Unrelated histories have no merge base and no containment proof.
+        let Ok(base) = self.merge_base(branch, target).await else { return Ok(None) };
+        let out = self.output(&["merge-tree", "--write-tree", "--no-messages", target, branch]).await?;
+        let tree = out.stdout.lines().next().unwrap_or_default().trim();
+        let tree_ok = !tree.is_empty() && tree.chars().all(|c| c.is_ascii_hexdigit());
+        if out.success && tree_ok {
+            let target_tree = self.git(&["rev-parse", &format!("{target}^{{tree}}")]).await?;
+            return Ok((tree == target_tree.trim()).then_some(Landing::TreeContained));
+        }
+        if !tree_ok {
+            // No tree id: this git cannot run the proof (older than 2.38),
+            // or the merge failed outright. Either way, not landed.
+            return Ok(None);
+        }
+        // Exit status 1 with a tree id first: the merge conflicts. Fall
+        // through to patch equivalence; a clean merge that would change the
+        // target tree already returned `None` above, which is what rejects
+        // reverted landings and branches with extra unlanded commits.
+        let range = format!("{base}..{branch}");
+        let count: usize = self.git(&["rev-list", "--count", &range]).await?.trim().parse().unwrap_or(usize::MAX);
+        if count == 0 || count > MAX_LANDING_BRANCH_COMMITS {
+            return Ok(None);
+        }
+        let merges: usize = self.git(&["rev-list", "--count", "--merges", &range]).await?.trim().parse().unwrap_or(usize::MAX);
+        if merges > 0 {
+            return Ok(None);
+        }
+        let target_count: usize =
+            self.git(&["rev-list", "--count", &format!("{base}..{target}")]).await?.trim().parse().unwrap_or(usize::MAX);
+        if target_count > MAX_LANDING_TARGET_COMMITS {
+            return Ok(None);
+        }
+        // Patch ids cannot prove binary content, so a branch touching binary
+        // files relies on tree containment alone.
+        let numstat = self.git(&["diff", "--numstat", &base, branch]).await?;
+        if numstat.lines().any(|line| line.starts_with("-\t-")) {
+            return Ok(None);
+        }
+        let cherry = self.git(&["cherry", target, branch]).await?;
+        let lines: Vec<&str> = cherry.lines().filter(|line| !line.trim().is_empty()).collect();
+        if lines.len() != count {
+            return Ok(None);
+        }
+        Ok(lines.iter().all(|line| line.starts_with('-')).then_some(Landing::PatchEquivalent))
+    }
+
+    /// Delete a branch proven landed in `target` by `branch_landing`.
+    ///
+    /// `git branch -d` only accepts ancestry, so a branch landed by rebase,
+    /// cherry-pick or squash needs the force form — used here only after
+    /// the content proof passes and the tip is re-checked unchanged, so the
+    /// deleted tip is exactly the proven one. `branch -D` still refuses a
+    /// branch checked out in any worktree.
+    pub async fn delete_branch_landed(&self, branch: &str, target: &str) -> Result<Landing> {
+        let tip = self.rev_parse(branch).await?;
+        let landing = self.branch_landing(branch, target).await?.ok_or_else(|| anyhow!("branch {branch} is not landed in {target}"))?;
+        if self.rev_parse(branch).await? != tip {
+            return Err(anyhow!("branch {branch} moved while its landing was being checked"));
+        }
+        match landing {
+            Landing::Ancestor => self.delete_branch(branch, false).await?,
+            Landing::TreeContained | Landing::PatchEquivalent => self.delete_branch(branch, true).await?,
+        }
+        Ok(landing)
     }
 
     /// The best common ancestor of two commits (`git merge-base`).
@@ -1736,6 +1844,160 @@ mod tests {
 
         repo.git(&["branch", "scratch"]).await.unwrap();
         repo.delete_branch("scratch", true).await.unwrap();
+    }
+
+    async fn commit_file(dir: &tempfile::TempDir, repo: &Repo, name: &str, content: &str, message: &str) -> String {
+        std::fs::write(dir.path().join(name), content).unwrap();
+        repo.git(&["add", name]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", message]).await.unwrap();
+        repo.rev_parse("HEAD").await.unwrap()
+    }
+
+    /// Main advanced past the fork point; `feature` holds two commits
+    /// (a.txt a->b, then b.txt) that main does not have yet.
+    async fn landing_repo() -> (tempfile::TempDir, Repo, String) {
+        let (dir, repo) = init_repo().await;
+        commit_file(&dir, &repo, "a.txt", "a\n", "init").await;
+        let main = repo.current_branch().await.unwrap();
+        repo.git(&["checkout", "-q", "-b", "feature"]).await.unwrap();
+        commit_file(&dir, &repo, "a.txt", "b\n", "feature one").await;
+        commit_file(&dir, &repo, "b.txt", "x\n", "feature two").await;
+        repo.git(&["checkout", "-q", &main]).await.unwrap();
+        commit_file(&dir, &repo, "c.txt", "main\n", "main work").await;
+        (dir, repo, main)
+    }
+
+    #[tokio::test]
+    async fn landing_recognizes_ancestor_merge() {
+        let (_dir, repo, _main) = landing_repo().await;
+        repo.git(&["merge", "-q", "--no-ff", "-m", "merge", "feature"]).await.unwrap();
+        assert_eq!(repo.branch_landing("feature", "HEAD").await.unwrap(), Some(Landing::Ancestor));
+    }
+
+    #[tokio::test]
+    async fn landing_recognizes_squash() {
+        let (_dir, repo, _main) = landing_repo().await;
+        repo.git(&["merge", "-q", "--squash", "feature"]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "squashed"]).await.unwrap();
+        assert!(!repo.is_ancestor("feature", "HEAD").await.unwrap());
+        assert_eq!(repo.branch_landing("feature", "HEAD").await.unwrap(), Some(Landing::TreeContained));
+    }
+
+    #[tokio::test]
+    async fn landing_recognizes_rebased_series() {
+        let (_dir, repo, _main) = landing_repo().await;
+        let first = repo.rev_parse("feature~1").await.unwrap();
+        let second = repo.rev_parse("feature").await.unwrap();
+        repo.git(&["cherry-pick", &first, &second]).await.unwrap();
+        assert!(!repo.is_ancestor("feature", "HEAD").await.unwrap());
+        assert_eq!(repo.branch_landing("feature", "HEAD").await.unwrap(), Some(Landing::TreeContained));
+    }
+
+    #[tokio::test]
+    async fn landing_recognizes_single_cherry_pick() {
+        let (dir, repo) = init_repo().await;
+        commit_file(&dir, &repo, "a.txt", "a\n", "init").await;
+        let main = repo.current_branch().await.unwrap();
+        repo.git(&["checkout", "-q", "-b", "feature"]).await.unwrap();
+        let picked = commit_file(&dir, &repo, "a.txt", "b\n", "feature work").await;
+        repo.git(&["checkout", "-q", &main]).await.unwrap();
+        commit_file(&dir, &repo, "c.txt", "main\n", "main work").await;
+        repo.git(&["cherry-pick", &picked]).await.unwrap();
+        assert_eq!(repo.branch_landing("feature", "HEAD").await.unwrap(), Some(Landing::TreeContained));
+    }
+
+    #[tokio::test]
+    async fn landing_rejects_partially_landed_series() {
+        let (_dir, repo, _main) = landing_repo().await;
+        let first = repo.rev_parse("feature~1").await.unwrap();
+        repo.git(&["cherry-pick", &first]).await.unwrap();
+        assert_eq!(repo.branch_landing("feature", "HEAD").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn landing_rejects_extra_commit_on_landed_series() {
+        let (dir, repo, main) = landing_repo().await;
+        let first = repo.rev_parse("feature~1").await.unwrap();
+        let second = repo.rev_parse("feature").await.unwrap();
+        repo.git(&["cherry-pick", &first, &second]).await.unwrap();
+        repo.git(&["checkout", "-q", "feature"]).await.unwrap();
+        commit_file(&dir, &repo, "d.txt", "extra\n", "extra work").await;
+        repo.git(&["checkout", "-q", &main]).await.unwrap();
+        assert_eq!(repo.branch_landing("feature", "HEAD").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn landing_rejects_reverted_landing() {
+        let (dir, repo) = init_repo().await;
+        commit_file(&dir, &repo, "a.txt", "a\n", "init").await;
+        let main = repo.current_branch().await.unwrap();
+        repo.git(&["checkout", "-q", "-b", "feature"]).await.unwrap();
+        let picked = commit_file(&dir, &repo, "a.txt", "b\n", "feature work").await;
+        repo.git(&["checkout", "-q", &main]).await.unwrap();
+        // Advance main first: a cherry-pick onto the fork point would
+        // fast-forward and make the branch a plain ancestor.
+        commit_file(&dir, &repo, "c.txt", "main\n", "main work").await;
+        repo.git(&["cherry-pick", &picked]).await.unwrap();
+        repo.git(&["revert", "--no-edit", "HEAD"]).await.unwrap();
+        assert_eq!(repo.branch_landing("feature", "HEAD").await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn landing_recognizes_landed_then_edited_lines() {
+        let (dir, repo) = init_repo().await;
+        commit_file(&dir, &repo, "a.txt", "a\n", "init").await;
+        let main = repo.current_branch().await.unwrap();
+        repo.git(&["checkout", "-q", "-b", "feature"]).await.unwrap();
+        let picked = commit_file(&dir, &repo, "a.txt", "b\n", "feature work").await;
+        repo.git(&["checkout", "-q", &main]).await.unwrap();
+        commit_file(&dir, &repo, "c.txt", "main\n", "main work").await;
+        repo.git(&["cherry-pick", &picked]).await.unwrap();
+        commit_file(&dir, &repo, "a.txt", "c\n", "follow-up edit").await;
+        assert_eq!(repo.branch_landing("feature", "HEAD").await.unwrap(), Some(Landing::PatchEquivalent));
+    }
+
+    #[tokio::test]
+    async fn landing_recognizes_matching_tip_tree_from_different_patches() {
+        let (dir, repo) = init_repo().await;
+        commit_file(&dir, &repo, "a.txt", "a\n", "init").await;
+        let main = repo.current_branch().await.unwrap();
+        repo.git(&["checkout", "-q", "-b", "feature"]).await.unwrap();
+        commit_file(&dir, &repo, "a.txt", "b\n", "step one").await;
+        commit_file(&dir, &repo, "a.txt", "c\n", "step two").await;
+        repo.git(&["checkout", "-q", &main]).await.unwrap();
+        commit_file(&dir, &repo, "a.txt", "c\n", "direct").await;
+        let feature_tree = repo.git(&["rev-parse", "feature^{tree}"]).await.unwrap();
+        assert_eq!(feature_tree, repo.git(&["rev-parse", "HEAD^{tree}"]).await.unwrap());
+        assert_eq!(repo.branch_landing("feature", "HEAD").await.unwrap(), Some(Landing::TreeContained));
+    }
+
+    #[tokio::test]
+    async fn landing_handles_binary_changes_by_tree() {
+        let (dir, repo) = init_repo().await;
+        commit_file(&dir, &repo, "a.txt", "a\n", "init").await;
+        let main = repo.current_branch().await.unwrap();
+        repo.git(&["checkout", "-q", "-b", "feature"]).await.unwrap();
+        std::fs::write(dir.path().join("bin.dat"), [0u8, 159, 146, 150]).unwrap();
+        repo.git(&["add", "bin.dat"]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "binary"]).await.unwrap();
+        let picked = repo.rev_parse("HEAD").await.unwrap();
+        repo.git(&["checkout", "-q", &main]).await.unwrap();
+        assert_eq!(repo.branch_landing("feature", "HEAD").await.unwrap(), None, "unlanded binary work stays unmerged");
+        commit_file(&dir, &repo, "c.txt", "main\n", "main work").await;
+        repo.git(&["cherry-pick", &picked]).await.unwrap();
+        assert_eq!(repo.branch_landing("feature", "HEAD").await.unwrap(), Some(Landing::TreeContained));
+    }
+
+    #[tokio::test]
+    async fn delete_branch_landed_deletes_squash_landed_and_refuses_unlanded() {
+        let (_dir, repo, _main) = landing_repo().await;
+        assert!(repo.delete_branch_landed("feature", "HEAD").await.is_err());
+        assert!(repo.rev_parse("feature").await.is_ok(), "refused deletion keeps the branch");
+        repo.git(&["merge", "-q", "--squash", "feature"]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "squashed"]).await.unwrap();
+        assert!(repo.delete_branch("feature", false).await.is_err(), "plain -d cannot delete a squash-landed branch");
+        assert_eq!(repo.delete_branch_landed("feature", "HEAD").await.unwrap(), Landing::TreeContained);
+        assert!(repo.rev_parse("feature").await.is_err());
     }
 
     #[tokio::test]

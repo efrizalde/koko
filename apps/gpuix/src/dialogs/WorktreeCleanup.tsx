@@ -48,6 +48,7 @@ export function WorktreeCleanup({ threadId, machineId, close }: { threadId: stri
       {inspection && <><Label color={t.text} size={14} lineHeight={22} font={FONT_MONO}>{inspection.path}</Label><Label color={t.text} size={14}>{`Branch: ${inspection.branch}`}</Label>
         {inspection.exists ? <>
           <Label color={t.text} size={14} lineHeight={22}>{`${inspection.clean ? 'Source is clean.' : 'Source has changes.'} ${inspection.merged ? 'The branch is merged into the project checkout.' : 'The branch has commits that are not merged into the project checkout.'}`}</Label>
+          {inspection.merged_explanation && <Label color={t.textSecondary} size={14} lineHeight={22}>{inspection.merged_explanation}</Label>}
           {inspection.blockers.map((blocker) => <Label key={blocker} color={t.red} size={14}>{blocker}</Label>)}
           {unsafe && <CheckRow testId="worktree-force" label="Remove the folder anyway" checked={force} onChange={setForce} disabled={busy}>Remove the folder anyway. Save tracked and untracked source in a Git recovery ref first; restore it when this conversation continues. Keep unmerged commits on their branch.</CheckRow>}
           <CheckRow testId="worktree-delete-branch" label="Delete the merged branch" checked={deleteBranch} onChange={setDeleteBranch} disabled={busy || !inspection.merged}>Delete the merged branch. Keep the recovery ref so continuation can recreate it.</CheckRow>
