@@ -1,5 +1,23 @@
 # Versions and what shipped
 
+### Stable 0.1.8
+
+Display math now typesets in replies and Markdown previews, with inline math kept as styled text behind a currency guard and a setting to turn it off. Settings files that fail validation are named with the rejection reason and a recovery path instead of failing quietly, and schedules pause with a clear reason when their kept thread moves to another machine. GitLab checks no longer fail on jobs that are allowed to fail, worktree cleanup recognizes branches landed by rebase, cherry-pick, or squash, and the inline-visuals check ignores viewport units inside CSS comments and strings. On desktop, the thinking level leaves the chat footer, fast mode becomes a switch in the model dialog, queue and steer collapse into one icon, and Activity task actions become right-aligned icon buttons with tooltips; on Windows the desktop launches the daemon directly instead of through a headless console host. Mobile opens the Agents sheet instantly from cached lists and stops needless redraws across thread rows. Pull requests now follow a template that requires screenshots for UI changes.
+
+- [Display math typesetting](https://github.com/efrizalde/koko/pull/81)
+- [Settings rejection diagnosis](https://github.com/efrizalde/koko/pull/120)
+- [Schedule pause when the kept thread moved](https://github.com/efrizalde/koko/pull/124)
+- [Mobile: instant Agents sheet, fewer redraws](https://github.com/efrizalde/koko/pull/127)
+- [Windows: launch the daemon directly](https://github.com/efrizalde/koko/pull/131)
+- [GitLab checks ignore allowed-to-fail jobs](https://github.com/efrizalde/koko/pull/136)
+- [Pull request template with screenshot rule](https://github.com/efrizalde/koko/pull/137)
+- [Thinking level and fast-mode switch](https://github.com/efrizalde/koko/pull/138)
+- [Worktree cleanup recognizes rebase, cherry-pick, and squash landings](https://github.com/efrizalde/koko/pull/139)
+- [Queue and steer as one icon](https://github.com/efrizalde/koko/pull/140)
+- [Visuals check ignores viewport units in comments and strings](https://github.com/efrizalde/koko/pull/141)
+- [Activity task actions as icon buttons](https://github.com/efrizalde/koko/pull/142)
+- [Published macOS, Windows, Linux, and Android assets](https://github.com/efrizalde/koko/releases/tag/release-v0.1.8)
+
 ### Stable 0.1.7
 
 A large catch-up release. The composer gains large-paste attachments with a per-message attachment budget, prompt stash with sent-prompt recall and queued-message editing, quote-to-composer citation chips, and a reasoning-effort bar; remote threads now scope to their owner machine. Transcripts gain density controls, alert callouts with wiki links and repaired tables, reference-style links that survive chunking, grapheme-safe truncation, and accent-insensitive search across the palette, thread search, and mobile. Archived threads are searchable with project, date, and changed-files filters, and diffs gain sources and display options. GitLab merge requests merge reliably with real refusal reasons and auto-merge support, sensitive keys are entered through a safe masked prompt, and new worktrees seed matching dependencies. Mobile shows reply previews and tall images at their own shape, stars favorite models, resolves project labels through the logical project, and no longer calls tasks or notes deleted before a fresh read confirms it. Briefly reconnecting machines stay live, wrapped shell commands are labeled by the command they run, the desktop recovers from a stale saved port, threads can be marked unread with an attention jump, and F6 cycles focus areas with full keyboard thread-list driving.
