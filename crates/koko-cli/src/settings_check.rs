@@ -75,7 +75,7 @@ mod tests {
         let sibling = fake_kokod(&dir);
         fake_kokod(&other);
         let exe = dir.join(format!("koko{}", std::env::consts::EXE_SUFFIX));
-        assert_eq!(find_kokod(&exe, Some(other.into_os_string())), Some(sibling));
+        assert_eq!(find_kokod(&exe, Some(other.clone().into_os_string())), Some(sibling));
         std::fs::remove_dir_all(dir).unwrap();
         std::fs::remove_dir_all(other).unwrap();
     }
