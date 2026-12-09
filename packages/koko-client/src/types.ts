@@ -4005,6 +4005,8 @@ export interface PrCheck {
   url: string
   /** The branch rules require it. Absent when GitHub did not say (then treat as unknown, not optional). */
   is_required?: boolean
+  /** GitLab marked this job allowed to fail: a failed or canceled result is non-blocking and never counts as a failed check. */
+  allow_failure?: boolean
   workflow_name?: string
   /** RFC 3339. */
   started_at?: string

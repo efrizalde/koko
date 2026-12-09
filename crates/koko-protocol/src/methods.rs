@@ -3754,6 +3754,10 @@ pub struct PrCheck {
     /// The branch rules require this check. None when GitHub did not say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub is_required: Option<bool>,
+    /// GitLab marked this job allowed to fail: a failed or canceled result is non-blocking
+    /// and never counts as a failed check. Set only from GitLab's own flag.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_failure: bool,
     /// The workflow a check run belongs to (a status or an app check has none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflow_name: Option<String>,

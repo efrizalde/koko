@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   assessPullRequest,
+  checkBucket,
   checkWord,
   cleanCheckName,
   formatDuration,
   groupChecks,
   readinessGroup,
+  summarizeChecks,
   rowReason,
 } from "../src/pullRequests.ts";
 
@@ -536,4 +538,44 @@ test("a finished sharded job runs from the first start to the last end, and name
 test("the same job name in two workflows stays two rows; order within a bucket is kept", () => {
   const groups = groupChecks([run({ name: "build", workflow_name: "A" }), run({ name: "build", workflow_name: "B" }), run({ name: "alpha", workflow_name: "A" })], NOW);
   assert.deepEqual(groups.map((g) => [g.workflow, g.label]), [["A", "build"], ["B", "build"], ["A", "alpha"]]);
+});
+
+// ---- GitLab jobs allowed to fail ----
+
+const gitlabPull = (over = {}) => pull({ url: "https://gitlab.example.com/a/b/-/merge_requests/7", ...over });
+const gitlabDetail = (checks) => ({ pull_request: gitlabPull(), merge_state_status: "CLEAN", checks, viewer: viewer(), reviews: [] });
+const optionalFailed = (name = "optional-lint") => failed(name, { allow_failure: true, is_required: false });
+const optionalCancelled = (name = "optional-lint") => run({ name, conclusion: "CANCELLED", allow_failure: true, is_required: false });
+
+test("allowed-to-fail failed and canceled jobs fold as skipped, never failed", () => {
+  assert.equal(checkBucket(optionalFailed()), "skipped");
+  assert.equal(checkBucket(optionalCancelled()), "skipped");
+  assert.equal(checkBucket(failed("tests")), "failed");
+  assert.equal(checkBucket(run({ name: "tests", conclusion: "CANCELLED" })), "failed");
+  assert.equal(checkWord(optionalFailed()), "Failed · allowed to fail");
+  assert.equal(checkWord(optionalCancelled()), "Cancelled · allowed to fail");
+  assert.deepEqual(summarizeChecks([run({ name: "tests" }), optionalFailed()]), { total: 2, passed: 1, failed: 0, pending: 0, skipped: 1 });
+  assert.deepEqual(summarizeChecks([failed("tests"), optionalFailed()]), { total: 2, passed: 0, failed: 1, pending: 0, skipped: 1 });
+});
+
+test("a merge request whose only non-passing job was allowed to fail is not blocked by checks", () => {
+  for (const check of [optionalFailed(), optionalCancelled()]) {
+    const a = assessPullRequest(gitlabDetail([run({ name: "tests" }), check]), NOW);
+    assert.equal(a.tone, "ready");
+    assert.deepEqual(a.blockers, []);
+  }
+  const groups = groupChecks([run({ name: "tests" }), optionalCancelled()], NOW);
+  const optional = groups.find((g) => g.label === "optional-lint");
+  assert.equal(optional.bucket, "skipped");
+  assert.equal(optional.detail, "Cancelled · allowed to fail");
+  assert.equal(groups[0].label, "tests");
+});
+
+test("a required failure still fails the checks alongside allowed-to-fail jobs", () => {
+  const a = assessPullRequest(gitlabDetail([failed("tests"), optionalFailed(), optionalCancelled("flaky")]), NOW);
+  assert.equal(a.tone, "blocked");
+  assert.ok(a.blockers.some((b) => b.kind === "checks_failed"));
+  const groups = groupChecks([failed("tests"), optionalFailed()], NOW);
+  assert.equal(groups[0].bucket, "failed");
+  assert.equal(groups[0].label, "tests");
 });
