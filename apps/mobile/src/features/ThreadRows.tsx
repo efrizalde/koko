@@ -13,7 +13,7 @@ import { attentionSignals, dismissAttention, markRead, markUnread, useListState 
 import { count } from "../state/format";
 import { providerDisplayName, type Thread, type ThreadActivitySummary } from "../state/protocol";
 import type { ThreadMachine } from "../state/machineLists";
-import { errorText, isThreadCached, mutate, refresh, threadHasActivity, useApp, useThreadPreviewInputs } from "../state/runtime";
+import { errorText, isThreadCached, mutate, refresh, selectActivity, threadHasActivity, useAppValue, useThreadPreviewInputs } from "../state/runtime";
 import { rowPreview } from "../state/rowPreview";
 import { markThreadTap } from "../state/devTiming";
 import type { StatusPhase } from "../state/status";
@@ -245,7 +245,8 @@ function ThreadListRowView({
   row: ThreadRow;
   ctx: ThreadRowContext;
 }) {
-  const app = useApp();
+  // Only the activity list: a whole-app subscription redrew every visible row on any publish.
+  const appActivity = useAppValue(selectActivity);
   const list = useListState();
   // A computer that groups inactive threads (0.25) reports `older_after`.
   const older = useSettings().settings?.older_after !== undefined;
@@ -284,7 +285,7 @@ function ThreadListRowView({
   } else {
     const attention = threadAttention(thread, attentionSignals(list));
     badge = attention.badge;
-    const running = threadHasActivity(thread, ctx.activity ?? app.activity);
+    const running = threadHasActivity(thread, ctx.activity ?? appActivity);
     const waiting = attention.kind === "blocked" || thread.status === "awaiting-approval";
     const failed = attention.kind === "failed";
     const word = waiting ? null : running ? "Working" : failed ? "Failed" : null;

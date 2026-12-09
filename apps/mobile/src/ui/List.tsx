@@ -92,6 +92,33 @@ export function InsetGroup({
   );
 }
 
+/**
+ * One row of an InsetGroup drawn as its own item, for a virtualized list that can't
+ * wrap a whole group in one view: the first item rounds the top, the last the bottom,
+ * and the row's hairline stops above the last one, exactly as InsetGroup draws them.
+ */
+export function InsetGroupItem({
+  first,
+  last,
+  children,
+}: PropsWithChildren<{ first: boolean; last: boolean }>) {
+  const { colors } = useTheme();
+  return (
+    <View
+      style={{
+        backgroundColor: colors.surface,
+        overflow: "hidden",
+        ...(first ? { borderTopStartRadius: radius.md, borderTopEndRadius: radius.md } : null),
+        ...(last ? { borderBottomStartRadius: radius.md, borderBottomEndRadius: radius.md } : null),
+      }}
+    >
+      <RowPosition.Provider value={last ? LAST_IN_GROUP : IN_GROUP}>{children}</RowPosition.Provider>
+    </View>
+  );
+}
+const IN_GROUP: Position = { last: false, inGroup: true };
+const LAST_IN_GROUP: Position = { last: true, inGroup: true };
+
 /** Separator for plain lists (`ItemSeparatorComponent`). Inset to the title edge. */
 export function ListSeparator({ leading = false }: { leading?: boolean }) {
   const { colors } = useTheme();

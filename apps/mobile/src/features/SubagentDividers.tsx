@@ -5,7 +5,7 @@ import { StyleSheet, View } from "react-native";
 import { clockTime } from "../../../../packages/koko-client/src/requestCards";
 import { subagentThreadPhase } from "../../../../packages/koko-client/src/subagents";
 import type { Thread } from "../state/protocol";
-import { useApp } from "../state/runtime";
+import { useListedThread } from "../state/runtime";
 import { Icon, T, Tap } from "../ui/primitives";
 import { ProviderMark } from "../ui/ProviderMark";
 import { space, useTheme } from "../ui/theme";
@@ -16,8 +16,7 @@ function Rule() {
 }
 
 function useParent(thread: Thread) {
-  const app = useApp();
-  return thread.parent_thread_id ? app.threads.find((item) => item.id === thread.parent_thread_id) : undefined;
+  return useListedThread(thread.parent_thread_id);
 }
 
 /** "— Subagent of Fix the sidebar · 14:02 —", the parent tappable. */

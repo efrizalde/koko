@@ -63,6 +63,14 @@ function line(word: string, active: boolean, started: number, ended: number, now
 
 const isActive = (phase: ChildPhase) => phase === "working" || phase === "waiting";
 
+/** Whether any row `agentsModel` would build is active: its elapsed time moves each second. */
+export function anyAgentActive(children: readonly Thread[], tasks: readonly RuntimeTask[]) {
+  return (
+    children.some((child) => isActive(childState(child).phase)) ||
+    tasks.some((task) => isActive(runtimeTaskState(task.status, task.backgrounded).phase))
+  );
+}
+
 function threadRow(child: Thread, now: number): AgentRow {
   const state = childState(child);
   const active = isActive(state.phase);
@@ -146,6 +154,25 @@ export function agentsModel(children: readonly Thread[], tasks: readonly Runtime
   };
 }
 
+export type AgentItem =
+  | { kind: "header"; key: string; title: string; count: number }
+  | { kind: "row"; key: string; row: AgentRow; first: boolean; last: boolean };
+
+/** Running then Finished, each a header and its rows, flat for the virtualized list. */
+export function agentItems(rows: readonly AgentRow[]): AgentItem[] {
+  const items: AgentItem[] = [];
+  for (const [title, group] of [
+    ["Running", rows.filter((row) => row.active)],
+    ["Finished", rows.filter((row) => !row.active)],
+  ] as const) {
+    if (!group.length) continue;
+    items.push({ kind: "header", key: `header:${title}`, title, count: group.length });
+    group.forEach((row, index) =>
+      items.push({ kind: "row", key: row.key, row, first: index === 0, last: index === group.length - 1 }),
+    );
+  }
+  return items;
+}
 /** The bottom-bar capsule: "15 agents · 2 running", "3 processes running". Null when nothing was started. */
 export function agentsCapsuleLabel(model: Pick<AgentsModel, "agents" | "processes" | "runningAgents" | "runningProcesses">) {
   // Only live work earns a place above the composer; finished agents stay one

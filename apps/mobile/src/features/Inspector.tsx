@@ -11,7 +11,8 @@ import Animated, {
 import { scheduleOnRN } from "react-native-worklets";
 import { DURATION, PANE } from "../components/liquid/motion";
 import { type InspectorTab, useLayout } from "../state/layout";
-import { useApp, useThread } from "../state/runtime";
+import { useListedThread, useThreadValue } from "../state/runtime";
+import type { ThreadState } from "../state/transcript";
 import { Changes } from "./Changes";
 import { Files } from "./Files";
 import { Terminal } from "./Terminal";
@@ -32,6 +33,9 @@ const TABS: { key: InspectorTab; label: string; icon: IconName }[] = [
   { key: "tasks", label: "Agents", icon: "person.2" },
   { key: "notes", label: "Notes", icon: "square.and.pencil" },
 ];
+const threadOf = (snapshot: ThreadState) => snapshot.thread;
+const tasksOf = (snapshot: ThreadState) => snapshot.tasks;
+
 /** Below this segment width the strip shows icons only (the active tab is named for VoiceOver). */
 const LABEL_MIN = 84;
 
@@ -40,14 +44,16 @@ const LABEL_MIN = 84;
 // then kept mounted (toggled by opacity, never unmounted) so the terminal's
 // WebView session and each pane's scroll/selection survive tab switches.
 function Inspector({ threadId }: { threadId: string }) {
-  const app = useApp();
   // Every machine's projects: the computer the phone is at may be away (#245).
   const lists = useLists(null);
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const { inspectorTab, setInspectorTab, closeInspector } = useLayout();
-  const snapshot = useThread(threadId);
-  const thread = app.threads.find((t) => t.id === threadId) ?? snapshot.thread;
+  // Only the record and tasks: the whole snapshot changes every 32 ms while a reply streams.
+  const listed = useListedThread(threadId);
+  const loaded = useThreadValue(threadId, threadOf);
+  const tasks = useThreadValue(threadId, tasksOf);
+  const thread = listed ?? loaded;
   // The thread carries its own machine's project id; resolve its logical project.
   const project = thread ? lists.projectOf(thread) : undefined;
   const projectLabel = thread ? lists.projectLabelOf(thread) : undefined;
@@ -78,7 +84,7 @@ function Inspector({ threadId }: { threadId: string }) {
     transform: [{ translateX: pillX.value }],
   }));
 
-  const agents = useAgents(thread, snapshot.tasks, { active: inspectorTab === "tasks", live: inspectorTab === "tasks" });
+  const agents = useAgents(thread, tasks, { active: inspectorTab === "tasks", live: inspectorTab === "tasks" });
   const [segment, setSegment] = useState<AgentsSegment>("agents");
 
   return (
@@ -249,14 +255,16 @@ function Inspector({ threadId }: { threadId: string }) {
                 <Terminal threadId={threadId} embedded />
               )}
               {tab.key === "tasks" && (
-                <ScrollView
+                <AgentsList
+                  threadId={threadId}
+                  model={agents}
+                  segment={segment}
+                  onSegment={setSegment}
                   contentContainerStyle={{
                     padding: 16,
                     paddingBottom: insets.bottom + 24,
                   }}
-                >
-                  <AgentsList threadId={threadId} model={agents} segment={segment} onSegment={setSegment} />
-                </ScrollView>
+                />
               )}
             </View>
           );
