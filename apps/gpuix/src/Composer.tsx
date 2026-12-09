@@ -86,6 +86,7 @@ import { useCompletion, type AttachmentView } from './composer/Completion.tsx'
 import { findSecret, scanInsert, type SecretMatch } from './composer/secretCatcher.ts'
 import { isSummonedCard } from './shell/waitingLine.ts'
 import { SecretDetected, SecretNameForm, type SecretWorkspace, type StoredSecret } from './composer/SecretCatch.tsx'
+import { budgetLabel, budgetUsage, checkBudget } from '../../../packages/koko-client/src/attachmentBudget.ts'
 import { pastedTextName, scanLargePaste, withPasteInline, withoutPaste, type LargePaste } from './composer/largePaste.ts'
 import { PasteNotice } from './composer/PasteNotice.tsx'
 import { secretMentionPart, type MentionPart } from '../../../packages/koko-client/src/userInput.ts'
@@ -1002,6 +1003,8 @@ export function ComposerView(input: ComposerViewProps) {
   const addClipboardImage = async (image: ClipboardImage) => {
     const hash = contentHash(image.data)
     if (attachmentsNow.current.some((a) => a.hash === hash) || pendingHashes.current.has(hash)) { setFeedback(alreadyAttachedText([image.name ?? 'This image'])); focusEditor(); return }
+    const verdict = checkBudget(budgetUsage(attachmentsNow.current), { count: 1, bytes: image.data.byteLength })
+    if (!verdict.ok) { setError(verdict.reason); focusEditor(); return }
     pendingHashes.current.add(hash)
     setUploading((n) => n + 1)
     setError(null)
@@ -1055,6 +1058,21 @@ export function ComposerView(input: ComposerViewProps) {
     const { fresh, duplicates } = newFiles([...attachmentsNow.current, ...[...pendingPaths.current].map((path) => ({ path }))], paths)
     setFeedback(duplicates.length ? alreadyAttachedText(duplicates.map((path) => path.split('/').pop() || path)) : null)
     if (!fresh.length) { focusEditor(); return }
+    // The per-message budget (`attachmentBudget.ts`): files that fit are added, the rest are refused by name.
+    const usage = budgetUsage(attachmentsNow.current)
+    const within: string[] = []
+    const refused: string[] = []
+    let refusal = ''
+    for (const path of fresh) {
+      const size = Bun.file(path).size
+      const verdict = checkBudget(usage, { count: 1, bytes: size })
+      if (verdict.ok) { within.push(path); usage.count++; usage.bytes += size }
+      else { refused.push(path.split('/').pop() || path); refusal = verdict.reason }
+    }
+    if (refused.length) setError(`${refusal} Not attached: ${refused.join(', ')}.`)
+    if (!within.length) { focusEditor(); return }
+    fresh.length = 0
+    fresh.push(...within)
     for (const path of fresh) pendingPaths.current.add(path)
     setUploading((n) => n + fresh.length)
     const machine = uploadTo
@@ -1114,6 +1132,11 @@ export function ComposerView(input: ComposerViewProps) {
             : <SecretNameForm key={secretCatch.match.value.length} match={secretCatch.match} workspace={secretWorkspace} onCancel={() => { setSecretCatch({ ...secretCatch, phase: 'detected' }); focusEditor() }} onStored={secretStored} />)}
         </PanelEnter>
       </PanelPresence>
+      {attachments.length > 0 && (
+        <div testId="attachment-budget" role="status" aria-label={`Attachments: ${budgetLabel(budgetUsage(attachments))}`} style={{ display: 'flex', alignItems: 'center', gap: 6, alignSelf: 'flex-start', marginLeft: 6, marginBottom: 4 }}>
+          <Label color={t.textTertiary} size={12} lineHeight={16}>{`Attachments ${budgetLabel(budgetUsage(attachments))}`}</Label>
+        </div>
+      )}
       <PanelPresence show={!!pasteNotice}>
         <PanelEnter>
           {pasteNotice && <PasteNotice paste={pasteNotice.paste} name={pasteNotice.name} onInline={pasteInline} onKeep={() => { setPasteNotice(null); focusEditor() }} />}

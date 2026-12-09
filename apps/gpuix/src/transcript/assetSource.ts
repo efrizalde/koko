@@ -1,7 +1,11 @@
 // Images stored outside the event log (#298) arrive as `koko://asset/<hash>`. They are fetched from the machine that
 // owns the thread (`threadClient`), with that machine's credentials, and shown as a data URL. Virtual rows remount, so a
 // bounded cache keeps recent ones; a stored file never changes, so a cached one never goes stale.
+//
+// Tiles load the daemon's thumbnail (`/assets/<id>/thumb`) and fall back to the original when the machine has none to
+// give (an older daemon, a format with no static thumbnail); opening the image loads the original (`loadFull`).
 import { useEffect, useState } from 'react'
+import { assetFetchPlan } from '../../../../packages/koko-client/src/responseImages.ts'
 import { threadClientOrNull, usePaneAccess, useThreadLive } from '../state.ts'
 import { useEnvironment } from '../shell/environment.ts'
 
@@ -23,8 +27,18 @@ function remember(key: string, source: string, size: number) {
   bytes += size
 }
 
-/** `path` is the daemon path (`/assets/<id>`). */
-export function useAssetSource(path: string): { source?: string; failed?: boolean } {
+async function fetchImage(owner: NonNullable<ReturnType<typeof threadClientOrNull>>, path: string, signal: AbortSignal): Promise<string> {
+  const response = await owner.fetch(path, { signal })
+  if (!response.ok) throw Error('Image unavailable')
+  const media = response.headers.get('content-type')?.split(';')[0]
+  if (!media?.startsWith('image/')) throw Error('Image unavailable')
+  const data = await response.arrayBuffer()
+  return `data:${media};base64,${Buffer.from(data).toString('base64')}`
+}
+
+/** `path` is the daemon path (`/assets/<id>`). `source` is the tile's image (thumbnail when the machine serves one);
+ *  `loadFull` fetches the original for the viewer, resolving null when it cannot. */
+export function useAssetSource(path: string): { source?: string; failed?: boolean; loadFull: () => Promise<string | null> } {
   const environment = useEnvironment()
   const pane = usePaneAccess()
   const { selectedId, selectedMachineId } = pane.get()
@@ -39,17 +53,31 @@ export function useAssetSource(path: string): { source?: string; failed?: boolea
     setImage({ key })
     if (!owner) return
     void (async () => {
-      const response = await owner.fetch(path, { signal: abort.signal })
-      if (!response.ok) throw Error('Image unavailable')
-      const media = response.headers.get('content-type')?.split(';')[0]
-      if (!media?.startsWith('image/')) throw Error('Image unavailable')
-      const data = await response.arrayBuffer()
-      if (abort.signal.aborted) return
-      const source = `data:${media};base64,${Buffer.from(data).toString('base64')}`
-      remember(key, source, data.byteLength)
-      setImage({ key, source })
+      let lastError: unknown = null
+      for (const candidate of assetFetchPlan(path)) {
+        try {
+          const source = await fetchImage(owner, candidate, abort.signal)
+          if (abort.signal.aborted) return
+          remember(key, source, source.length)
+          setImage({ key, source })
+          return
+        } catch (error) { lastError = error; if (abort.signal.aborted) return }
+      }
+      throw lastError ?? Error('Image unavailable')
     })().catch(() => { if (!abort.signal.aborted) setImage({ key, failed: true }) })
     return () => abort.abort()
   }, [key, live])
-  return image.key === key ? image : {}
+  const loadFull = async (): Promise<string | null> => {
+    const fullKey = `${key}:full`
+    const cached = cache.get(fullKey)
+    if (cached) return cached.source
+    const owner = threadClientOrNull(selectedId, selectedMachineId)
+    if (!owner) return null
+    try {
+      const source = await fetchImage(owner, path, new AbortController().signal)
+      remember(fullKey, source, source.length)
+      return source
+    } catch { return null }
+  }
+  return image.key === key ? { ...image, loadFull } : { loadFull }
 }
