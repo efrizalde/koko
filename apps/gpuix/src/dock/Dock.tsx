@@ -19,6 +19,7 @@ import { Menu, MenuItem, MenuLabel, MenuSeparator, Tip } from '../nav/overlay.ts
 import { Tabs, type TabsItem } from '../kit/Tabs.tsx'
 import { openTab } from '../tabs/open.ts'
 import { useNav } from '../nav/store.ts'
+import { noteRegionFocus, registerFocusRegion, useActiveRegion } from '../nav/focusRegions.ts'
 import { IconButton } from '../sidebar/rows.tsx'
 import { IconButton as KitIconButton } from '../kit/IconButton.tsx'
 import { PickerChip } from '../kit/PickerChip.tsx'
@@ -118,10 +119,25 @@ function DockShell({ threadId, open, mounted, setMounted, sidebarOpen, still, ba
   if (phase.current.mounted === 0) phase.current.mounted = phase.current.generation
   if (phase.current.open !== open) phase.current = { ...phase.current, open, generation: nextPresenceGeneration() }
   const fade = still ? undefined : presenceTransform({ show: open, enter: { initial: { opacity: 0 }, animate: { opacity: 1 }, transition: { duration: DURATION.fast, ease: [...EASE.smoothOut] } }, exit: { to: { opacity: 0 }, duration: DURATION.quick }, generation: phase.current.generation, fresh: phase.current.generation === phase.current.mounted })
+  // The dock is an F6 area while open; focus lands on its content surface.
+  const { renderer } = useGpuix()
+  const surface = useRef<PublicInstance | null>(null)
+  const openLive = useRef(open)
+  openLive.current = open
+  useEffect(() => registerFocusRegion('dock', {
+    focus: () => {
+      if (!openLive.current || !surface.current) return false
+      renderer?.focusElement?.(surface.current.id)
+      return true
+    },
+    visible: () => openLive.current,
+  }), [renderer])
+  const activeRegion = useActiveRegion()
+  const keyboardNav = useNav((s) => s.keyboardNav)
   return <motion.div {...{ testId: 'right-dock' }} initial={still ? false : { width: 0 }} animate={{ width: open ? geometry.width : 0 }} transition={still ? { duration: 0 } : dockSlide()}
     onMotionComplete={() => setMounted(open)}
     style={{ display: 'flex', flexDirection: 'column', flexShrink: 0, height: '100%', minHeight: 0, overflow: 'hidden', position: geometry.overlay ? 'absolute' : 'relative', ...(geometry.overlay ? { top: 0, right: 0, bottom: 0, boxShadow: { offsetX: -8, offsetY: 0, blurRadius: 24, spreadRadius: 0, color: 'rgba(0, 0, 0, 0.16)' } } : {}), borderTopRightRadius: 12, borderBottomRightRadius: 12 }}>
-    <div testId={geometry.overlay ? 'dock-overlay' : 'dock-inline'} paintTransform={fade} style={{ display: 'flex', flexDirection: 'column', width: geometry.width, height: '100%', flexShrink: 0, minHeight: 0, borderLeftWidth: 0.6, borderColor: t.borderLight, backgroundColor: geometry.overlay ? t.surface : background, borderTopRightRadius: 12, borderBottomRightRadius: 12 }}>
+    <div testId={geometry.overlay ? 'dock-overlay' : 'dock-inline'} ref={surface} tabIndex={0} onMouseDown={() => noteRegionFocus('dock')} onFocus={() => noteRegionFocus('dock')} paintTransform={fade} style={{ display: 'flex', flexDirection: 'column', width: geometry.width, height: '100%', flexShrink: 0, minHeight: 0, borderLeftWidth: 0.6, borderColor: t.borderLight, backgroundColor: geometry.overlay ? t.surface : background, borderTopRightRadius: 12, borderBottomRightRadius: 12, ...(activeRegion === 'dock' && keyboardNav ? { boxShadow: [{ offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 1, color: t.v('--ring'), inset: true }] } : {}) }}>
       {mounted && <DockContent key={threadId ?? 'home'} threadId={threadId} thread={thread ?? null} width={geometry.width} />}
     </div>
     <div testId="dock-resize" role="separator" aria-label="Resize right sidebar" tabIndex={0}

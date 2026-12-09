@@ -304,6 +304,8 @@ export interface Project {
   members?: ProjectMember[];
   /** Top-level entries of the group folder copied into each new worktree container. */
   worktree_copy?: string[];
+  /** Seed new worktrees with installed dependencies whose lockfiles match. Absent means on. */
+  worktree_seed?: boolean;
   /** The user hid the "Add shared instructions" offer for this group. */
   instructions_offer_dismissed?: boolean;
   /** What identifies this repository across machines; absent until the first Git refresh. A group's is its primary member's. */
@@ -1431,6 +1433,8 @@ export interface Diff {
   patch_truncated?: boolean;
   /** Group threads: per-member totals in project order, including included members with no changes. */
   repos?: RepoDiff[];
+  /** Branch source only: the base branch the merge-base was taken against. */
+  base?: string | null;
 }
 
 export interface RepoDiff {
@@ -1896,6 +1900,8 @@ export interface ProjectsUpdateParams {
   members?: string[];
   /** Group projects only: replaces the entries copied into new worktree containers. */
   worktree_copy?: string[];
+  /** Seeds new worktrees with installed dependencies whose lockfiles match; false opts out. */
+  worktree_seed?: boolean;
   /** Hides (true) or brings back (false) the "Add shared instructions" offer. */
   instructions_offer_dismissed?: boolean;
 }
@@ -2084,6 +2090,16 @@ export interface ThreadsWorkspaceProgress {
   total: number;
   /** Member path being created; absent for single-repo threads and at the end. */
   current?: string | null;
+  /** A named setup step beyond creating worktrees (today: `"seeding"`). */
+  step?: string | null;
+}
+
+export interface ThreadsWorkspaceSkipParams {
+  thread_id: ThreadId;
+}
+
+export interface ThreadsWorkspaceSkipResult {
+  skipped: boolean;
 }
 
 export interface SpacesListResult {
@@ -2204,6 +2220,14 @@ export interface ThreadsSearchParams {
   all_projects?: boolean;
   query?: string | null;
   include_archived?: boolean;
+  /** Only archived threads (the archive search). Implies archived threads are in scope. */
+  archived_only?: boolean;
+  /** Only threads updated at or after this time. */
+  updated_after?: DateTime | null;
+  /** Only threads updated before this time. */
+  updated_before?: DateTime | null;
+  /** Only threads that changed files: some turn's checkpoint ends on a different commit than it started. */
+  has_changes?: boolean;
   cursor?: string | null;
   limit?: number;
 }
@@ -2861,11 +2885,37 @@ export interface ThreadsCheckpointsResult {
   checkpoints: Checkpoint[];
 }
 
+/** What a diff compares. Absent `source` keeps the legacy `turn_id` reading. */
+export type DiffSource =
+  | { kind: "thread" }
+  | { kind: "turn"; turn_id: TurnId }
+  | { kind: "uncommitted" }
+  | { kind: "branch"; base?: string | null }
+  | { kind: "commit"; commit: string };
+
 export interface ThreadsDiffParams {
   thread_id: ThreadId;
   turn_id?: TurnId;
+  source?: DiffSource;
   include_patch?: boolean;
   path?: string;
+}
+
+export interface GitLogParams {
+  thread_id: ThreadId;
+  limit?: number;
+}
+
+export interface GitLogEntry {
+  hash: string;
+  author: string;
+  date: string;
+  subject: string;
+}
+
+export interface GitLogResult {
+  commits: GitLogEntry[];
+  branch?: string | null;
 }
 
 export interface ThreadsRevertParams {
@@ -3419,6 +3469,22 @@ export interface SecretsStoreResult {
   gitignore_updated: boolean;
 }
 
+/** Add a secret typed into the masked prompt: same target checks as the agent path, no `.gitignore` offer. */
+export interface SecretsAddParams extends SecretsWorkspace {
+  /** Capital letters, digits, and underscores, not starting with a digit. */
+  env_key: string;
+  /** The secret. Written to the file and never stored, traced or returned. */
+  value: string;
+  /** Env file relative to the workspace. Default `.env`. Must be git-ignored. */
+  file?: string | null;
+}
+
+export interface SecretsAddResult {
+  env_key: string;
+  file: string;
+  replaced: boolean;
+}
+
 /** A shared default this machine can't follow (0.27.2): it has no login for that account, or runs another one by
  *  choice. Its new threads run on `running_on` until it can. */
 export interface UnfollowedDefault {
@@ -3962,6 +4028,8 @@ export interface PrDetailResult { pull_request: PullRequest; body: string; head_
   /** `checks` stopped at 500 entries. */
   checks_truncated?: boolean
   timeline_counts?: PrTimelineCounts
+  /** Provider-named merge blockers the verdict cannot derive from checks or reviews. */
+  merge_blockers?: string[]
 }
 export interface PrViewer {
   /** Write access or above. */
@@ -5683,6 +5751,7 @@ export interface Methods {
   "threads.search": [ThreadsSearchParams, ThreadsSearchResult];
   "threads.read": [{ thread_id: ThreadId; before_seq?: EventSeq | null; through_seq?: EventSeq | null; limit?: number; message_seq?: EventSeq | null; text_offset?: number | null }, ThreadsReadResult];
   "threads.create": [ThreadsCreateParams, Thread];
+  "threads.workspace_skip": [ThreadsWorkspaceSkipParams, ThreadsWorkspaceSkipResult];
   "threads.get": [ThreadsGetParams, ThreadsGetResult];
   "threads.recover_omp_answer": [ThreadsRecoverOmpAnswerParams, ThreadsRecoverOmpAnswerResult];
   "threads.tool_output": [ThreadsToolOutputParams, ThreadsToolOutputResult];
@@ -5749,9 +5818,11 @@ export interface Methods {
   "computer.notes.set": [ComputerNoteSetParams, ComputerNotesResult];
   "secrets.target": [SecretsTargetParams, SecretsTargetResult];
   "secrets.store": [SecretsStoreParams, SecretsStoreResult];
+  "secrets.add": [SecretsAddParams, SecretsAddResult];
   "usage.summary": [UsageSummaryParams, UsageSummaryResult];
   "usage.limits": [UsageLimitsParams, UsageLimitsResult];
   "git.status": [GitStatusParams, GitStatus];
+  "git.log": [GitLogParams, GitLogResult];
   "git.branches": [GitBranchesParams, GitBranchesResult];
   "git.commit": [GitCommitParams, GitCommitResult];
   "github.pr.create": [PrCreateParams, PullRequest];

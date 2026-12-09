@@ -1377,6 +1377,7 @@ mod tests {
                 kind: ProjectKind::Single,
                 members: Vec::new(),
                 worktree_copy: Vec::new(),
+                worktree_seed: true,
                 instructions_offer_dismissed: false,
             }
         };

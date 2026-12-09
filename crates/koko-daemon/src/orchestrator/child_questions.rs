@@ -100,7 +100,7 @@ struct AgentAnswer {
 }
 
 fn clip(text: &str, max: usize) -> String {
-    if text.chars().count() <= max { text.to_owned() } else { text.chars().take(max).collect::<String>() + "…" }
+    koko_store::text::clip_graphemes(text, max)
 }
 
 /// What a delegating agent sees of one waiting question.

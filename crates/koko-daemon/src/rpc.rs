@@ -503,6 +503,9 @@ async fn dispatch_part_4(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             if let Some(brief_everywhere) = p.brief_in_all_threads {
                 project.brief_in_all_threads = brief_everywhere;
             }
+            if let Some(seed) = p.worktree_seed {
+                project.worktree_seed = seed;
+            }
             if let Some(coordinator) = p.coordinator {
                 if let Some(overrides) = &coordinator {
                     overrides.validate().map_err(|error| RpcError::new(codes::INVALID_PARAMS, error))?;
@@ -573,16 +576,16 @@ async fn dispatch_part_5(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                 require_project(&ctx.principal, pid)?;
             }
             let preferred_project_id = p.all_projects.then_some(p.project_id).flatten();
+            let filters = koko_store::ThreadSearchFilters {
+                include_archived: p.include_archived,
+                archived_only: p.archived_only,
+                updated_after: p.updated_after,
+                updated_before: p.updated_before,
+                has_changes: p.has_changes,
+            };
             let mut page = state
                 .store
-                .search_thread_history(
-                    project_id,
-                    preferred_project_id,
-                    p.query.as_deref(),
-                    p.include_archived,
-                    p.cursor.as_deref(),
-                    p.limit,
-                )
+                .search_thread_history(project_id, preferred_project_id, p.query.as_deref(), &filters, p.cursor.as_deref(), p.limit)
                 .map_err(bad)?;
             if ctx.principal.allowed_projects.is_some() {
                 page.threads.retain(|t| ctx.principal.allows_project(t.thread.project_id));
@@ -633,6 +636,11 @@ async fn dispatch_part_6(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                 }
             }
             ok(state.orchestrator.create_thread(p).await.map_err(bad)?)
+        }
+        ThreadsWorkspaceSkip::NAME => {
+            let p: ThreadsWorkspaceSkipParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(ThreadsWorkspaceSkipResult { skipped: state.orchestrator.skip_workspace_seeding(p.thread_id) })
         }
         ThreadsGet::NAME => {
             let p: ThreadsGetParams = parse(params)?;
@@ -1301,7 +1309,11 @@ async fn dispatch_part_9(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
         ThreadsDiff::NAME => {
             let p: ThreadsDiffParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
-            ok(state.orchestrator.diff(p.thread_id, p.turn_id, p.include_patch, p.path.as_deref()).await.map_err(bad)?)
+            let source = p.source.clone().unwrap_or(match p.turn_id {
+                Some(turn_id) => DiffSource::Turn { turn_id },
+                None => DiffSource::Thread,
+            });
+            ok(state.orchestrator.diff(p.thread_id, source, p.include_patch, p.path.as_deref()).await.map_err(bad)?)
         }
         ThreadsRevert::NAME => {
             let p: ThreadsRevertParams = parse(params)?;
@@ -1438,6 +1450,11 @@ async fn dispatch_part_10(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             ok(crate::secrets::store_pasted(std::path::Path::new(&cwd), p.file.as_deref(), &p.env_key, p.value, p.add_to_gitignore)
                 .await
                 .map_err(bad)?)
+        }
+        SecretsAdd::NAME => {
+            let p: SecretsAddParams = parse(params)?;
+            let cwd = secrets_workspace(state, &ctx.principal, &p.workspace)?;
+            ok(crate::secrets::add_secret(std::path::Path::new(&cwd), p.file.as_deref(), &p.env_key, p.value).await.map_err(bad)?)
         }
         _ => {
             *slot = Some(params);
@@ -1920,6 +1937,11 @@ async fn dispatch_part_13(state: &AppState, ctx: &ConnectionCtx, method: &str, s
                 return ok(state.orchestrator.group_git_status(&t).await.map_err(internal)?);
             }
             ok(crate::github::status(std::path::Path::new(&t.cwd)).await.map_err(internal)?)
+        }
+        GitLog::NAME => {
+            let p: GitLogParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.orchestrator.git_log(p.thread_id, p.limit).await.map_err(bad)?)
         }
         _ => {
             *slot = Some(params);

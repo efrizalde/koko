@@ -3,7 +3,7 @@ import type { ApprovalRequest } from '../../../../packages/koko-client/src/types
 import { chosenAnswers, expiredQuestion, recordText, replyInChatMessage, requestRecord } from '../../../../packages/koko-client/src/requestCards.ts'
 import { pendingKind } from '../../../../packages/koko-client/src/userInput.ts'
 import { pendingBadge } from '../../../../packages/koko-client/src/threadAttention.ts'
-import { splitQuestion } from './Question.tsx'
+import { elicitationContent, splitQuestion } from './Question.tsx'
 
 const question = (extra: Partial<ApprovalRequest> = {}): ApprovalRequest => ({
   id: 'a1', thread_id: 't1', turn_id: 'u1', tool_name: 'AskUserQuestion', summary: 'Which palette?', suggestions: [], created_at: '2026-10-23T10:00:00Z',
@@ -65,4 +65,21 @@ test('the question\'s first paragraph is the title, as plain text; the rest is t
   // A question that opens with a block, or a paragraph too long for a title, stays whole under its header word.
   expect(splitQuestion('- A\n- B', 'Layout')).toEqual({ title: 'Layout', body: '- A\n- B' })
   expect(splitQuestion('x'.repeat(201))).toEqual({ title: 'Question', body: 'x'.repeat(201) })
+})
+
+describe('elicitation form answers', () => {
+  const entries: [string, unknown][] = [
+    ['name', { type: 'string', default: 'Ada' }],
+    ['api_key', { type: 'string', default: 'prefilled-must-not-win' }],
+    ['password', { type: 'string', format: 'password' }],
+    ['count', { type: 'integer', default: 3 }],
+    ['note', { type: 'string' }],
+  ]
+  test('secret fields read the masked values and never a schema default', () => {
+    expect(elicitationContent(entries, ['api_key'], {}, { api_key: 'sk-live-1' })).toEqual({ name: 'Ada', api_key: 'sk-live-1', count: 3 })
+    // An untouched secret field stays empty even when the schema offers a default; required keeps the empty answer for the daemon to refuse.
+    expect(elicitationContent(entries, ['api_key'], {}, {})).toEqual({ name: 'Ada', api_key: '', count: 3 })
+    // Typed plain fields win over defaults; untouched optional fields are left out.
+    expect(elicitationContent(entries, [], { name: 'Grace', note: 'hi' }, { password: 'hunter2' })).toEqual({ name: 'Grace', password: 'hunter2', count: 3, note: 'hi' })
+  })
 })

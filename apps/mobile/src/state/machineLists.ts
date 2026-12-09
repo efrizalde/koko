@@ -9,7 +9,7 @@
 import { logicalSpace, prepareSpacePlacements } from "../../../../packages/koko-client/src/spacePlacements";
 import type { MergedThread } from "../../../../packages/koko-client/src/machineMerge";
 import type { MachineSummary, MergedView } from "../../../../packages/koko-client/src/machines";
-import type { MachineId, Project, Thread, ThreadActivitySummary } from "../../../../packages/koko-client/src/types";
+import { isFreeChatProject, type MachineId, type Project, type Thread, type ThreadActivitySummary } from "../../../../packages/koko-client/src/types";
 
 export interface ThreadMachine {
   machineId: MachineId;
@@ -35,6 +35,12 @@ export interface ListsView {
   ownerOf(threadId: string): { machineId: MachineId; thread: Thread } | undefined;
   /** Resolve a thread's machine-local project to the currently listed project. */
   projectOf(thread: Pick<Thread, "id" | "project_id">): Project | undefined;
+  /**
+   * The project label a thread shows: its logical project's name, "Free chat"
+   * only for a true free chat, and "Project" while its project is not listed
+   * yet — never a false "Free chat" for a project thread.
+   */
+  projectLabelOf(thread: Pick<Thread, "id" | "project_id">): string;
 }
 
 export interface SingleLists {
@@ -56,14 +62,21 @@ function displayThread(thread: Thread, projectId: string): Thread {
   return copy;
 }
 
+function labelOf(projectOf: ListsView["projectOf"], thread: Pick<Thread, "id" | "project_id">): string {
+  if (isFreeChatProject(thread.project_id)) return "Free chat";
+  return projectOf(thread)?.name ?? "Project";
+}
+
 export function singleMachineLists(lists: SingleLists): ListsView {
+  const projectOf: ListsView["projectOf"] = (thread) => lists.projects.find((project) => project.id === thread.project_id);
   return {
     ...lists,
     machines: [],
     showGlyphs: false,
     machineOfThread: () => undefined,
     ownerOf: () => undefined,
-    projectOf: (thread) => lists.projects.find((project) => project.id === thread.project_id),
+    projectOf,
+    projectLabelOf: (thread) => labelOf(projectOf, thread),
   };
 }
 
@@ -102,6 +115,9 @@ export function cachedSingleLists(view: MergedView): ListsView | undefined {
       return entry && { machineId: entry.machineId, thread: entry.thread };
     },
     projectOf: (thread) => projects.find((project) => project.id === thread.project_id),
+    projectLabelOf(thread) {
+      return labelOf((t) => projects.find((project) => project.id === t.project_id), thread);
+    },
   };
 }
 
@@ -148,6 +164,12 @@ export function buildLists(
     for (const item of activityOf(machine.machineId) ?? []) if (listed.has(item.thread_id)) activity.push(item);
   }
 
+  const projectOf: ListsView["projectOf"] = (thread) => {
+    const entry = byThread.get(thread.id);
+    const id = entry ? projectIdOf.get(entry.projectKey) : thread.project_id;
+    return projects.find((project) => project.id === id);
+  };
+
   return {
     projects,
     threads,
@@ -171,11 +193,8 @@ export function buildLists(
       const entry = byThread.get(threadId);
       return entry && { machineId: entry.machineId, thread: entry.thread };
     },
-    projectOf(thread) {
-      const entry = byThread.get(thread.id);
-      const id = entry ? projectIdOf.get(entry.projectKey) : thread.project_id;
-      return projects.find((project) => project.id === id);
-    },
+    projectOf,
+    projectLabelOf: (thread) => labelOf(projectOf, thread),
   };
 }
 

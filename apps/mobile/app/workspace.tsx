@@ -51,10 +51,14 @@ export default function Workspace() {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const thread = app.threads.find((t) => t.id === threadId) ?? snapshot.thread;
-  const lists = useLists();
-  const project = lists.projects.find(
-    (p) => p.id === (projectId ?? thread?.project_id),
-  );
+  // Every machine's projects: the computer the phone is at may be away (#245).
+  const lists = useLists(null);
+  // A named project id is a listed one; a thread's own id resolves to its logical project.
+  const project = projectId
+    ? lists.projects.find((p) => p.id === projectId)
+    : thread
+      ? lists.projectOf(thread)
+      : undefined;
   // Checkpoints, renames and workspace actions go to the thread's own machine (#245).
   const live = useThreadLive(threadId);
   const tab = initialTab ?? (threadId ? "More" : "Files");

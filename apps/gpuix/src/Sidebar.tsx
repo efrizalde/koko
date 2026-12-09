@@ -5,8 +5,8 @@
 //
 // Native virtualization bounds paint; height-correct slots also bound rich
 // React mounts while keeping logical row identities and scroll anchors.
-import { useCallback, useMemo, useRef, useState } from 'react'
-import type { PublicInstance } from '@gpuix/react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useGpuix, type PublicInstance } from '@gpuix/react'
 import { SidebarWindow, type SidebarWindowEntry } from './sidebar/Window.tsx'
 import { Icon } from './icons.tsx'
 import { SpinIcon } from './kit/Spin.tsx'
@@ -14,12 +14,15 @@ import { loadProviders } from './nav/live.ts'
 import { N } from './nav/glyphs.ts'
 import { UI_ZOOM_STEPS, availableSteps, resetZoom, useUiZoom, zoomIn, zoomOut } from './shell/uiZoom.ts'
 import { isMacKeys } from './platform/keys.ts'
-import { newThread } from './nav/history.ts'
+import { newThread, openThread } from './nav/history.ts'
 import { ContextMenu, Menu, MenuItem, MenuLabel, MenuSeparator, muted } from './nav/overlay.tsx'
 import { Kbd } from './kit/Kbd.tsx'
 import { getNav, setNav, useNav } from './nav/store.ts'
 import { filterByMachine, MachineFilter, MachinesFooter } from './sidebar/MachineFilter.tsx'
 import { buildRows, type Row } from './sidebar/model.ts'
+import { cursorHome, focusableRowKeys, stepCursor } from './sidebar/cursor.ts'
+import { noteRegionFocus, registerFocusRegion, useActiveRegion } from './nav/focusRegions.ts'
+import type { RowKeyEvent, RowKeyboard } from './sidebar/rows.tsx'
 import { attentionItems, type AttentionKind } from '../../../packages/koko-client/src/threadAttention.ts'
 import { BlockRow, inProjectBlock, setReorderContext } from './sidebar/reorder.tsx'
 import { DisclosureGroup, diffRows, liveGroups, markDisclosure, withGroups, rowHeight, type Group } from './sidebar/motion.tsx'
@@ -48,7 +51,7 @@ import {
   ThreadRow,
   useAddProject,
 } from './sidebar/rows.tsx'
-import { getState, goneCopiesOf, loadMoreThreads, machinesOfProject, prefetchVisible, useApp, type StateThread } from './state.ts'
+import { getState, goneCopiesOf, loadMoreThreads, machinesOfProject, prefetchVisible, toggleProject as toggleProjectState, useApp, type StateThread } from './state.ts'
 import { machineHub, useMachines } from './machines/index.ts'
 import { useCurrentSpace, useCurrentSpaceId } from './spaces/current.ts'
 import { inSpace } from '../../../packages/koko-client/src/spaces.ts'
@@ -161,12 +164,86 @@ export function Sidebar() {
   const [listNode, setListNode] = useState<PublicInstance | null>(null)
   const [boxNode, setBoxNode] = useState<PublicInstance | null>(null)
   setReorderContext(rows, listNode, boxNode)
-  const ctx = { selectedId: onHome ? selectedId : null, activity, unread, composerDrafts, toggleChildren, toggleMore, toggleOlder, loadOlder }
+  const ctx = { selectedId: onHome ? selectedId : null, activity, unread, composerDrafts, toggleChildren, toggleMore, toggleOlder, loadOlder, kb: undefined as RowKeyboard | undefined }
+  // The keyboard cursor (F6 lands here; ↑/↓ move without opening, Enter opens,
+  // ←/→ fold and unfold, F2 and Shift+F10 live on the rows). The focused row
+  // leases itself mounted, so the windowed list never drops it mid-navigation.
+  const { renderer } = useGpuix()
+  const [cursorKey, setCursorKey] = useState<string | null>(null)
+  const rowRefs = useRef(new Map<string, PublicInstance>())
+  const cursorKeys = useMemo(() => focusableRowKeys(rows), [rows])
+  const cursorLive = useRef({ rows, cursorKeys, cursorKey, listNode, groups })
+  cursorLive.current = { rows, cursorKeys, cursorKey, listNode, groups }
+  const focusRow = useCallback((key: string): boolean => {
+    const el = rowRefs.current.get(key)
+    if (el) { renderer?.focusElement?.(el.id); renderer?.scrollIntoView?.(el.id); return true }
+    // Not mounted: scroll its entry into the window, then focus once it mounts.
+    const live = cursorLive.current
+    const index = withGroups(live.rows, live.groups).findIndex((item) => item.kind === 'group' ? item.rows.some((r) => r.key === key) : item.row.key === key)
+    if (index < 0 || !live.listNode) return false
+    renderer?.scrollToItem?.(live.listNode.id, index)
+    setTimeout(() => { const mounted = rowRefs.current.get(key); if (mounted) renderer?.focusElement?.(mounted.id) }, 90)
+    return true
+  }, [renderer])
+  const moveCursor = useCallback((key: string | null) => {
+    if (!key) return
+    setCursorKey(key)
+    focusRow(key)
+  }, [focusRow])
+  const onCursorKey = useCallback((key: string, event: RowKeyEvent) => {
+    const live = cursorLive.current
+    const row = live.rows.find((r) => r.key === key)
+    if (!row) return
+    const toggleProjectRow = (id: string) => { markDisclosure(); toggleProjectState(id) }
+    switch (event.key) {
+      case 'down': moveCursor(stepCursor(live.cursorKeys, key, 1)); return
+      case 'up': moveCursor(stepCursor(live.cursorKeys, key, -1)); return
+      case 'home': moveCursor(live.cursorKeys[0] ?? null); return
+      case 'end': moveCursor(live.cursorKeys[live.cursorKeys.length - 1] ?? null); return
+      case 'enter':
+        if (row.kind === 'thread' || row.kind === 'child') openThread(row.thread.id)
+        else if (row.kind === 'project') toggleProjectRow(row.project.id)
+        else if (row.kind === 'more') (row.older ? loadOlder : toggleMore)(row.projectId)
+        else if (row.kind === 'older') toggleOlder(row.projectId)
+        else if (row.kind === 'archived') setNav({ archived: { projectId: row.projectId } })
+        return
+      case 'right':
+        if (row.kind === 'project' && !row.open) toggleProjectRow(row.project.id)
+        else if ((row.kind === 'thread' || row.kind === 'child') && row.childCount > 0 && !row.childrenOpen) toggleChildren(row.thread.id, true)
+        else if (row.kind === 'older' && !row.open) toggleOlder(row.projectId)
+        return
+      case 'left':
+        if (row.kind === 'project' && row.open) toggleProjectRow(row.project.id)
+        else if ((row.kind === 'thread' || row.kind === 'child') && row.childrenOpen) toggleChildren(row.thread.id, false)
+        else if (row.kind === 'older' && row.open) toggleOlder(row.projectId)
+        return
+    }
+  }, [moveCursor, toggleChildren, toggleMore, toggleOlder, loadOlder])
+  const kb = useMemo<RowKeyboard>(() => ({
+    cursorKey,
+    onFocus: (key) => { setCursorKey(key); noteRegionFocus('sidebar') },
+    onKey: onCursorKey,
+    registerRef: (key, el) => { if (el) rowRefs.current.set(key, el); else rowRefs.current.delete(key) },
+  }), [cursorKey, onCursorKey])
+  useEffect(() => registerFocusRegion('sidebar', {
+    focus: () => {
+      const live = cursorLive.current
+      const home = cursorHome(live.cursorKeys, live.cursorKey, getState().selectedId)
+      if (!home) return false
+      setCursorKey(home)
+      return focusRow(home)
+    },
+    visible: () => getState().sidebarOpen && getNav().page === 'home' && !getNav().settingsOpen,
+  }), [focusRow])
+  ctx.kb = kb
+  const activeRegion = useActiveRegion()
+  const keyboardNav = useNav((s) => s.keyboardNav)
+  const t = useTheme()
   // `sidebar-surface-enter`: the actions and the list rise 4px into place when the panel appears (not at launch, not from the keyboard).
   const [enter] = useState(surfaceEnters)
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%' }}>
+    <div onMouseDown={() => noteRegionFocus('sidebar')} style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', ...(activeRegion === 'sidebar' && keyboardNav ? { boxShadow: [{ offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 1, color: t.v('--ring'), inset: true }] } : {}) }}>
       <BrandRow />
       <MachineFilter />
       <Rise kind="surface" play={enter} style={{ flexGrow: 1, minHeight: 0 }}>
@@ -245,6 +322,7 @@ function renderRow(
     toggleMore: (id: string) => void
     toggleOlder: (id: string) => void
     loadOlder: (id: string) => void
+    kb?: RowKeyboard
   },
 ) {
   switch (row.kind) {
@@ -265,6 +343,7 @@ function renderRow(
           hasDraft={row.hasDraft}
           canMoveUp={row.canMoveUp}
           canMoveDown={row.canMoveDown}
+          kb={ctx.kb}
         />
       )
     case 'create-coordinator':
@@ -287,6 +366,7 @@ function renderRow(
           unread={!!ctx.unread[row.thread.id]}
           hasDraft={!!ctx.composerDrafts[`thread:${row.thread.id}`]}
           onToggleChildren={ctx.toggleChildren}
+          kb={ctx.kb}
         />
       )
     case 'child':
@@ -301,14 +381,15 @@ function renderRow(
           rails={row.rails}
           selected={ctx.selectedId === row.thread.id}
           onToggleChildren={ctx.toggleChildren}
+          kb={ctx.kb}
         />
       )
     case 'more':
-      return <MoreRow key={row.key} projectId={row.projectId} count={row.count} showAll={row.showAll} older={row.older} onToggle={row.older ? ctx.loadOlder : ctx.toggleMore} />
+      return <MoreRow key={row.key} projectId={row.projectId} count={row.count} showAll={row.showAll} older={row.older} onToggle={row.older ? ctx.loadOlder : ctx.toggleMore} kb={ctx.kb} />
     case 'older':
-      return <OlderRow key={row.key} projectId={row.projectId} open={row.open} onToggle={ctx.toggleOlder} />
+      return <OlderRow key={row.key} projectId={row.projectId} open={row.open} onToggle={ctx.toggleOlder} kb={ctx.kb} />
     case 'archived':
-      return <ArchivedRow key={row.key} projectId={row.projectId} />
+      return <ArchivedRow key={row.key} projectId={row.projectId} kb={ctx.kb} />
     case 'no-threads':
       return <NoThreadsRow key={row.key} />
     case 'empty-space':

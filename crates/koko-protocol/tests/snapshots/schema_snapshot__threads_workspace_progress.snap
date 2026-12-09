@@ -29,6 +29,13 @@ expression: schema_for!(ThreadsWorkspaceProgress)
         "string",
         "null"
       ]
+    },
+    "step": {
+      "description": "A named setup step beyond creating worktrees (today: `\"seeding\"` —\ninstalled dependencies cloned in where lockfiles match). Counts as one\nof `total` while it runs; absent otherwise.",
+      "type": [
+        "string",
+        "null"
+      ]
     }
   },
   "required": [

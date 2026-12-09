@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  IMAGE_TALLEST_ASPECT,
+  imageFrameSize,
   imagePlaceholderText,
   isRemoteImage,
   localImagePath,
@@ -60,6 +62,32 @@ test("a placeholder reads the caption, else the file name, never a bare mark", (
   assert.equal(imagePlaceholderText({ alt: "Chart", target: "a.png" }), "Chart");
   assert.equal(imagePlaceholderText({ alt: "", target: "dir/shot.png" }), "shot.png");
   assert.equal(imagePlaceholderText({ alt: "", target: "" }), "Image");
+});
+
+test("a tall image keeps its aspect at the height cap, narrower than the column", () => {
+  // A phone screenshot, 1170x2532: taller than the cap at either column width.
+  const tall = 1170 / 2532;
+  for (const column of [320, 640]) {
+    const frame = imageFrameSize(tall, column);
+    assert.equal(frame.height, column / IMAGE_TALLEST_ASPECT);
+    assert.ok(frame.width < column);
+    assert.ok(Math.abs(frame.width / frame.height - tall) < 1e-9);
+  }
+});
+
+test("wide and square images take the full column width at their aspect", () => {
+  for (const column of [320, 640]) {
+    assert.deepEqual(imageFrameSize(16 / 9, column), { width: column, height: column / (16 / 9) });
+    assert.deepEqual(imageFrameSize(1, column), { width: column, height: column });
+    // Exactly at the cap: full width, capped height, no narrowing.
+    assert.deepEqual(imageFrameSize(IMAGE_TALLEST_ASPECT, column), { width: column, height: column / IMAGE_TALLEST_ASPECT });
+  }
+});
+
+test("an image frame needs a known aspect and a measured column", () => {
+  assert.equal(imageFrameSize(undefined, 320), null);
+  assert.equal(imageFrameSize(0, 320), null);
+  assert.equal(imageFrameSize(1, 0), null);
 });
 
 test("table cells split on pipes, keep escaped pipes and ragged rows", () => {

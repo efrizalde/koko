@@ -865,6 +865,13 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE tokens ADD COLUMN allowed_projects TEXT;
     COMMIT;
     ",
+    // Worktree dependency seeding opt-out: NULL (and 1) seed new worktrees
+    // with installed dependencies whose lockfiles match; 0 never seeds.
+    "
+    BEGIN;
+    ALTER TABLE projects ADD COLUMN worktree_seed INTEGER;
+    COMMIT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {

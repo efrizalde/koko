@@ -30,6 +30,8 @@ import { IconButton } from '../kit/IconButton.tsx'
 import { T } from './glyphs.ts'
 import { reportError, useRowState } from './store.ts'
 import { chipifyKokoRefs } from './refs.ts'
+import { repairTables, resolveWikiLinks, splitAlerts, wikiKey, wikiTargets } from './mdDialects.ts'
+import { AlertCallout } from './AlertCallout.tsx'
 import { useFileRefs } from './fileRefs.ts'
 import { useNotes, openNote } from '../notes/store.ts'
 import { useTasks, openTask } from '../tasks/store.ts'
@@ -468,6 +470,30 @@ export function withStream<T extends { markdown: object }>(theme: T, stream: Mar
   return stream ? { ...theme, markdown: { ...theme.markdown, stream } } : theme
 }
 
+/** Wiki-link resolution (`mdDialects.ts`): a `[[target]]` resolves to a note or task by title (or id/key), or to a
+ *  workspace file the daemon confirms; anything else stays literal. Loads the stores only when the text can use them. */
+function useWikiResolver(text: string, threadId: string | null) {
+  const wanted = text.includes('[[')
+  const notes = useNotes(s => (wanted ? s.notes : NO_NOTES))
+  const tasks = useTasks(s => (wanted ? s.tasks : NO_TASKS))
+  const fileCandidates = useMemo(() => wikiTargets(text).filter(target => target.includes('/') || /\.[a-z0-9]+$/i.test(target)), [text])
+  const fileOf = useFileRefs(threadId, fileCandidates)
+  return useMemo(() => {
+    if (!wanted) return null
+    const byKey = new Map<string, string>()
+    for (const note of notes) {
+      if (note.deleted_at) continue
+      if (note.title.trim()) byKey.set(wikiKey(note.title), `koko://note/${note.id}`)
+      byKey.set(wikiKey(note.id), `koko://note/${note.id}`)
+    }
+    for (const task of Object.values(tasks)) {
+      if (task.title.trim() && !byKey.has(wikiKey(task.title))) byKey.set(wikiKey(task.title), `koko://task/${task.id}`)
+      if (task.key && !byKey.has(wikiKey(task.key))) byKey.set(wikiKey(task.key), `koko://task/${task.id}`)
+    }
+    return (target: string) => byKey.get(wikiKey(target)) ?? fileOf(target) ?? null
+  }, [wanted, notes, tasks, fileOf])
+}
+
 export const Prose = memo(function Prose({ text, definitions }: { text: string; definitions?: string }) {
   const pane = usePaneAccess()
   const t = useTheme()
@@ -478,14 +504,20 @@ export const Prose = memo(function Prose({ text, definitions }: { text: string; 
   const threadId = pane.get().selectedId
   const candidates = useMemo(() => fileRefCandidates(text), [text])
   const fileOf = useFileRefs(threadId, candidates)
+  const wikiResolve = useWikiResolver(text, threadId)
   // A link to a file this client cannot open (outside the workspace, on a machine that did not allow it) reads as plain text.
   const fileLinks = useMemo(() => absoluteFileLinks(text), [text])
   const refused = useRefusedFileLinks(threadId, () => threadClientOrNull(threadId, pane.get().selectedMachineId), fileLinks)
-  const source = useMemo(() => {
-    const chips = refs ? chipifyKokoRefs(text, id => notes.find(n => n.id === id), id => tasks[id]) : text
+  // One transform for prose and alert bodies: table repair, wiki links, ref chips, file links, refused-file unlinking.
+  const transform = useCallback((segment: string) => {
+    const repaired = repairTables(segment)
+    const wiki = wikiResolve ? resolveWikiLinks(repaired, wikiResolve) : repaired
+    const chips = refs || wiki !== repaired ? chipifyKokoRefs(wiki, id => notes.find(n => n.id === id), id => tasks[id]) : wiki
     const linked = chips.includes('`') ? linkifyFileRefs(chips, fileOf) : chips
     return unlinkFileLinks(linked, refused)
-  }, [text, refs, notes, tasks, fileOf, refused])
+  }, [refs, notes, tasks, fileOf, refused, wikiResolve])
+  const source = useMemo(() => transform(text), [transform, text])
+  const segments = useMemo(() => splitAlerts(text), [text])
   const [preview, setPreview] = useState<{ title: string; text: string; code: boolean; line?: number; whole?: boolean; markdown?: boolean; raw?: boolean } | null>(null)
   useTranscriptRowLease(preview !== null)
   // The whole answer's definitions ride into this piece, so its reference links resolve wherever they are defined.
@@ -548,7 +580,13 @@ export const Prose = memo(function Prose({ text, definitions }: { text: string; 
   const rendered = !!preview?.markdown && !preview.raw
   const shown = preview && fromLine(preview.text, preview.whole || rendered ? undefined : preview.line)
   return <>
-    <markdown testId="reply-prose" source={carried} theme={theme} onLinkClick={e => { if (e.value) void open(e.value) }} onLinkContextMenu={e => { if (!e.value) return; const target = chatLink(e.value); if (target.kind === 'file') setFileMenu({ path: target.path, at: { x: e.x ?? 0, y: e.y ?? 0 } }) }} style={{ color: t.text, userSelect: 'text' }} />
+    {segments.length === 1 && segments[0]!.kind === 'text'
+      ? <markdown testId="reply-prose" source={carried} theme={theme} onLinkClick={e => { if (e.value) void open(e.value) }} onLinkContextMenu={e => { if (!e.value) return; const target = chatLink(e.value); if (target.kind === 'file') setFileMenu({ path: target.path, at: { x: e.x ?? 0, y: e.y ?? 0 } }) }} style={{ color: t.text, userSelect: 'text' }} />
+      : <div testId="reply-prose" style={{ display: 'flex', flexDirection: 'column', gap: BLOCK_MARGIN }}>
+          {segments.map((segment, i) => segment.kind === 'alert'
+            ? <AlertCallout key={i} kind={segment.alert}><markdown source={withReferenceDefinitions(transform(segment.body), definitions ?? '')} theme={theme} onLinkClick={e => { if (e.value) void open(e.value) }} style={{ color: t.text, userSelect: 'text' }} /></AlertCallout>
+            : <markdown key={i} source={withReferenceDefinitions(transform(segment.text), definitions ?? '')} theme={theme} onLinkClick={e => { if (e.value) void open(e.value) }} onLinkContextMenu={e => { if (!e.value) return; const target = chatLink(e.value); if (target.kind === 'file') setFileMenu({ path: target.path, at: { x: e.x ?? 0, y: e.y ?? 0 } }) }} style={{ color: t.text, userSelect: 'text' }} />)}
+        </div>}
     {fileMenu && threadId && <ContextMenu testId="reply-file-menu" at={fileMenu.at} onClose={() => setFileMenu(null)}>
       <MenuItem id="reveal" label={osLabels().reveal} icon={N.folder} onSelect={() => void actOnThreadFile(threadId, fileMenu.path, 'reveal')} />
       <MenuItem id="open" label="Open" icon={N.external} onSelect={() => void actOnThreadFile(threadId, fileMenu.path, 'open')} />
@@ -563,7 +601,7 @@ export const Prose = memo(function Prose({ text, definitions }: { text: string; 
         {preview.markdown && <Button testId="chat-link-markdown-source" variant="ghost" size="sm" onClick={() => setPreview({ ...preview, raw: !preview.raw })}>{preview.raw ? 'Show preview' : 'Show source'}</Button>}
       </div>}
       <virtual-list style={{ height: 480 }} estimatedItemHeight={300} overdraw={240}>
-        {(preview.code && !rendered ? lineChunks(shown.text) : textChunks(shown.text)).map((chunk, i) => <div key={i} style={{ padding: 16 }}>{preview.code && !rendered ? <CodeChunk text={chunk} wrap={true} /> : <markdown source={withReferenceDefinitions(chunk, previewDefinitions)} theme={cachedMarkdownTheme(t)} style={{ color: t.text, userSelect: 'text' }} />}</div>)}
+        {(preview.code && !rendered ? lineChunks(shown.text) : textChunks(shown.text)).map((chunk, i) => <div key={i} style={{ padding: 16 }}>{preview.code && !rendered ? <CodeChunk text={chunk} wrap={true} /> : <div style={{ display: 'flex', flexDirection: 'column', gap: BLOCK_MARGIN }}>{splitAlerts(chunk).map((segment, j) => segment.kind === 'alert' ? <AlertCallout key={j} kind={segment.alert}><markdown source={withReferenceDefinitions(transform(segment.body), previewDefinitions)} theme={cachedMarkdownTheme(t)} style={{ color: t.text, userSelect: 'text' }} /></AlertCallout> : <markdown key={j} source={withReferenceDefinitions(transform(segment.text), previewDefinitions)} theme={cachedMarkdownTheme(t)} style={{ color: t.text, userSelect: 'text' }} />)}</div>}</div>)}
       </virtual-list>
     </Dialog>}
   </>
@@ -592,7 +630,7 @@ const REPLY_CULL = PATCHED_NATIVE && process.env.KOKO_REPLY_CULL !== '0'
 /** Pieces stay mounted this far above and below the visible part of a reply, so a scroll finds them painted. */
 const OVERSCAN = Number(process.env.KOKO_REPLY_OVERSCAN ?? 600)
 
-type Piece = { kind: 'text'; text: string } | { kind: 'image'; source: string; alt: string }
+type Piece = { kind: 'text'; text: string } | { kind: 'image'; source: string; alt: string } | { kind: 'alert'; alert: import('./mdDialects.ts').AlertKind; body: string }
 type Measured = { piece: Piece; width: number; height: number }
 
 /**
@@ -630,11 +668,23 @@ function contentHash(text: string): string {
  * instead and keeps native fences until it is whole.
  */
 export const FencedMarkdown = memo(function FencedMarkdown({ document = false, definitions, ...props }: MarkdownProps & { document?: boolean; definitions?: string }) {
-  const source = props.source ?? ''
+  const source = useMemo(() => repairTables(props.source ?? ''), [props.source])
+  const alerts = useMemo(() => splitAlerts(source), [source])
   const segments = useMemo(() => (hasDiffFence(source) ? splitDiffFences(source) : null), [source])
   const Prose = document ? DocumentMarkdown : 'markdown'
   // Definitions from a larger document ride into every piece; a document split at a diff fence carries its own.
   const carried = useMemo(() => definitions ?? (segments?.some(segment => segment.kind === 'diff') ? referenceDefinitionText(collectReferenceDefinitions(source).values()) : ''), [definitions, segments, source])
+  // Alerts draw as labeled callouts wherever this renderer is used (transcript pieces arrive already split; the
+  // file-preview document path reaches them here). Bodies recurse, so a diff fence inside an alert still draws.
+  if (alerts.some(segment => segment.kind === 'alert')) {
+    const [box, text] = splitBoxStyle(props.style)
+    const { ref: _alertRef, ...rest } = props as MarkdownProps & { ref?: unknown }
+    return <div style={{ display: 'flex', flexDirection: 'column', gap: BLOCK_MARGIN, minWidth: 0, ...box }}>
+      {alerts.map((segment, i) => segment.kind === 'alert'
+        ? <AlertCallout key={i} kind={segment.alert}><FencedMarkdown {...rest} document={document} definitions={carried} style={text} source={segment.body} /></AlertCallout>
+        : <div key={i} style={{ display: 'flex', flexDirection: 'column' }}><FencedMarkdown {...rest} document={document} definitions={carried} style={text} source={segment.text} /></div>)}
+    </div>
+  }
   if (!segments || !segments.some(segment => segment.kind === 'diff')) return <Prose {...props} source={withReferenceDefinitions(source, carried)} />
   // The caller's box (a capped height that scrolls, margins, size) belongs to the whole document; the pieces keep the
   // text style (colour, selection), or each prose piece would be capped and scroll on its own.
@@ -670,9 +720,15 @@ export const BoundedMarkdown = memo(function BoundedMarkdown({ text, tone = 'bri
   // too. The carried text changes only when the definitions do, so settled pieces keep their identity while streaming.
   const definitions = useMemo(() => collectReferenceDefinitions(text), [text])
   const definitionText = useMemo(() => referenceDefinitionText(definitions.values()), [definitions])
-  // Text pieces and the images that stand on their own lines between them, in order.
+  const wikiResolve = useWikiResolver(text, threadId)
+  const transform = useCallback((segment: string) => {
+    const repaired = repairTables(segment)
+    return wikiResolve ? resolveWikiLinks(repaired, wikiResolve) : repaired
+  }, [wikiResolve])
+  // Text pieces, the images that stand on their own lines between them, and alert callouts, in order.
   const pieces = useMemo(() => splitImages(text, definitions).flatMap((segment): Piece[] =>
-    segment.kind === 'image' ? [segment] : textChunks(segment.text).map(chunk => ({ kind: 'text', text: chunk }))), [text, definitions])
+    segment.kind === 'image' ? [segment] : splitAlerts(segment.text).flatMap((part): Piece[] =>
+      part.kind === 'alert' ? [{ kind: 'alert', alert: part.alert, body: transform(part.body) }] : textChunks(part.text).map(chunk => ({ kind: 'text', text: transform(chunk) })))), [text, definitions, transform])
   const gaps = useMemo(() => pieces.map((piece, i) => {
     const before = pieces[i - 1]
     return !before ? 0 : before.kind === 'text' && piece.kind === 'text' ? chunkGap(before.text, piece.text) : BLOCK_MARGIN
@@ -726,7 +782,9 @@ export const BoundedMarkdown = memo(function BoundedMarkdown({ text, tone = 'bri
       if (spacer) return <div key={i} style={{ height: spacer.height, flexShrink: 0, ...(gap ? { marginTop: gap } : {}) }} />
       const body = piece.kind === 'image'
         ? <ThreadImage threadId={threadId} source={piece.source} alt={piece.alt} at={at} />
-        : (stream && last ? <StreamMarkdown source={withReferenceDefinitions(piece.text, definitionText)} theme={withStream(theme, stream)} style={style} /> : <FencedMarkdown source={piece.text} definitions={definitionText} theme={last ? withStream(theme, stream) : theme} style={style} />)
+        : piece.kind === 'alert'
+          ? <AlertCallout kind={piece.alert}>{stream && last ? <StreamMarkdown source={withReferenceDefinitions(piece.body, definitionText)} theme={withStream(theme, stream)} style={style} /> : <FencedMarkdown source={piece.body} definitions={definitionText} theme={last ? withStream(theme, stream) : theme} style={style} />}</AlertCallout>
+          : (stream && last ? <StreamMarkdown source={withReferenceDefinitions(piece.text, definitionText)} theme={withStream(theme, stream)} style={style} /> : <FencedMarkdown source={piece.text} definitions={definitionText} theme={last ? withStream(theme, stream) : theme} style={style} />)
       const flex = piece.kind === 'image' ? { display: 'flex' as const } : { display: 'flex' as const, flexDirection: 'column' as const }
       if (!cull || last) return <div key={i} style={{ ...flex, ...(gap ? { marginTop: gap } : {}) }}>{body}</div>
       return <MeasuredPiece key={i} index={i} piece={piece} gap={gap} flex={flex} onMeasure={measure}>{body}</MeasuredPiece>
@@ -734,7 +792,7 @@ export const BoundedMarkdown = memo(function BoundedMarkdown({ text, tone = 'bri
   </div>
 })
 
-const samePiece = (a: Piece, b: Piece) => a.kind === 'text' ? b.kind === 'text' && a.text === b.text : b.kind === 'image' && a.source === b.source && a.alt === b.alt
+const samePiece = (a: Piece, b: Piece) => a.kind === 'text' ? b.kind === 'text' && a.text === b.text : a.kind === 'alert' ? b.kind === 'alert' && a.alert === b.alert && a.body === b.body : b.kind === 'image' && a.source === b.source && a.alt === b.alt
 
 /** A mounted piece that reports its painted height whenever it changes (a first paint can still be short). */
 function MeasuredPiece({ index, piece, gap, flex, onMeasure, children }: { index: number; piece: Piece; gap: number; flex: { display: 'flex'; flexDirection?: 'column' }; onMeasure: (index: number, piece: Piece, width: number, height: number) => void; children: ReactNode }) {
