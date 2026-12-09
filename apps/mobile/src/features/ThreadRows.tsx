@@ -187,7 +187,8 @@ export type ThreadRowContext = {
   /** Phone list: project shown in the subtitle, swipe actions. Sidebar: grouped by project already. */
   variant: "list" | "sidebar";
   activeId?: string;
-  projectName: (projectId: string) => string;
+  /** The thread's logical project label (resolved by thread, never by its raw project id alone). */
+  projectName: (thread: Pick<Thread, "id" | "project_id">) => string;
   /** Where a thread lives, with more than one machine; its glyph and greyed state follow. */
   machine?: (threadId: string) => ThreadMachine | undefined;
   /** Live work of every machine's threads. Without it the computer's own activity is used. */
@@ -291,7 +292,7 @@ function ThreadListRowView({
       <ProviderMark kind={thread.provider.kind} size={12} />
     );
     unread = attention.unread;
-    const parts = ctx.variant === "list" ? [ctx.projectName(thread.project_id), agent] : [agent];
+    const parts = ctx.variant === "list" ? [ctx.projectName(thread), agent] : [agent];
     // A thread another machine started by a fork or a delegation says where it came from.
     const from = originLabel(thread);
     if (from) parts.push(from);
