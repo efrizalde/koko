@@ -22,6 +22,7 @@ mod spaces;
 mod storage;
 mod subagent_messages;
 mod tasks;
+pub mod text;
 mod thread_history;
 mod transcript_page;
 mod visuals;
@@ -45,7 +46,7 @@ pub use tasks::{
     GLOBAL_TASK_PREFIX, NewTask, TASK_BODY_MAX_BYTES, TASK_RETENTION_DAYS, TASK_TITLE_MAX_CHARS, TaskError, TaskPatch, TaskRunPatch,
     TaskRunUpdate, TaskStatusChange, derive_task_prefix, task_link_lines, task_link_source_line, task_set_line_checked,
 };
-pub use thread_history::{ThreadHistoryMessage, ThreadHistoryReadPage, ThreadHistorySearchPage};
+pub use thread_history::{ThreadHistoryMessage, ThreadHistoryReadPage, ThreadHistorySearchPage, ThreadSearchFilters};
 pub use transcript_page::{
     WHOLE_TURN_EXTRA_ENTRIES, transcript_entry_bytes, transcript_page, transcript_page_budget_ref, transcript_page_ref,
     transcript_page_ref_with,
@@ -636,11 +637,11 @@ impl Store {
             let tx = c.unchecked_transaction()?;
             tx.execute(
                 "INSERT INTO projects(id, name, path, is_git, worktrees_default, created_at, updated_at, brief_in_all_threads, coordinator, space_id,
-                    kind, instructions_offer_dismissed, worktree_copy)
+                    kind, instructions_offer_dismissed, worktree_copy, worktree_seed)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
                          CASE WHEN ?1 = ?11 THEN NULL
                               ELSE COALESCE(?10, (SELECT id FROM spaces ORDER BY is_default DESC, position, created_at LIMIT 1)) END,
-                         ?12, ?13, ?14)",
+                         ?12, ?13, ?14, ?15)",
                 params![
                     p.id.to_string(),
                     p.name,
@@ -655,7 +656,8 @@ impl Store {
                     FREE_CHAT_PROJECT_ID.to_string(),
                     p.kind.as_str(),
                     p.instructions_offer_dismissed,
-                    worktree_copy_json(p)?
+                    worktree_copy_json(p)?,
+                    p.worktree_seed
                 ],
             )?;
             if p.kind == ProjectKind::Group {
@@ -673,7 +675,7 @@ impl Store {
         self.with(|c| {
             c.execute(
                 "UPDATE projects SET name = ?2, path = ?3, is_git = ?4, worktrees_default = ?5, updated_at = ?6, brief_in_all_threads = ?7,
-                 coordinator = ?8, instructions_offer_dismissed = ?9, worktree_copy = ?10
+                 coordinator = ?8, instructions_offer_dismissed = ?9, worktree_copy = ?10, worktree_seed = ?11
                  WHERE id = ?1",
                 params![
                     p.id.to_string(),
@@ -685,7 +687,8 @@ impl Store {
                     p.brief_in_all_threads,
                     coordinator_json(p)?,
                     p.instructions_offer_dismissed,
-                    worktree_copy_json(p)?
+                    worktree_copy_json(p)?,
+                    p.worktree_seed
                 ],
             )?;
             Ok(())
@@ -2404,11 +2407,13 @@ fn row_to_project(r: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
             .transpose()
             .map_err(|error| rusqlite::Error::FromSqlConversionFailure(13, rusqlite::types::Type::Text, Box::new(error)))?
             .unwrap_or_default(),
+        // NULL (rows from before the column) seeds, like a fresh project.
+        worktree_seed: r.get::<_, Option<bool>>(15)?.unwrap_or(true),
     })
 }
 
 const PROJECT_SELECT: &str = "SELECT id, name, path, is_git, worktrees_default, created_at, updated_at, task_prefix, brief_in_all_threads,
-    coordinator, space_id, kind, instructions_offer_dismissed, worktree_copy, repo_identity FROM projects";
+    coordinator, space_id, kind, instructions_offer_dismissed, worktree_copy, repo_identity, worktree_seed FROM projects";
 
 fn with_members(c: &Connection, project: Option<Project>) -> Result<Option<Project>> {
     let Some(project) = project else { return Ok(None) };
@@ -2934,6 +2939,53 @@ mod tests {
         assert_eq!(listed, [thread.id]);
     }
 
+    #[test]
+    fn elicitation_secret_values_never_reach_stored_copies() {
+        let (store, thread) = thread_fixture();
+        let approval = ApprovalRequest {
+            id: Uuid::now_v7(),
+            thread_id: thread.id,
+            turn_id: Uuid::now_v7(),
+            tool_call_id: None,
+            tool_name: "mcp_elicitation".into(),
+            input: serde_json::json!({ "message": "Connect", "requestedSchema": { "type": "object", "properties": {
+                "name": { "type": "string" },
+                "api_key": { "type": "string" }
+            } } }),
+            summary: "Connect".into(),
+            suggestions: vec![],
+            created_at: Utc::now(),
+            questions: Vec::new(),
+        };
+        store.approval_insert(&approval).unwrap();
+        let live = ApprovalDecision::Submit {
+            response: serde_json::json!({ "action": "accept", "content": { "name": "Ada", "api_key": "sk-live-123" } }),
+        };
+        store.approval_resolve(approval.id, &live).unwrap();
+        let stored = store.approval_decision(approval.id).unwrap().unwrap();
+        assert_eq!(
+            stored,
+            ApprovalDecision::Submit {
+                response: serde_json::json!({ "action": "accept", "content": { "name": "Ada", "api_key": koko_protocol::REDACTED_SECRET } })
+            }
+        );
+        // The broadcast event copy is redacted at the same boundary.
+        let event = store
+            .event_append(
+                thread.id,
+                Some(approval.turn_id),
+                EventPayload::ApprovalResolved { approval_id: approval.id, decision: live, answered_by: None },
+            )
+            .unwrap();
+        let EventPayload::ApprovalResolved { decision, .. } = event.payload else { unreachable!() };
+        assert_eq!(
+            decision,
+            ApprovalDecision::Submit {
+                response: serde_json::json!({ "action": "accept", "content": { "name": "Ada", "api_key": koko_protocol::REDACTED_SECRET } })
+            }
+        );
+    }
+
     fn thread_fixture() -> (Store, Thread) {
         let store = Store::open_in_memory().unwrap();
         let now = Utc::now();
@@ -2954,6 +3006,7 @@ mod tests {
             kind: Default::default(),
             members: Vec::new(),
             worktree_copy: Vec::new(),
+            worktree_seed: true,
             instructions_offer_dismissed: false,
         };
         store.project_insert(&project).unwrap();
@@ -3026,6 +3079,7 @@ mod tests {
             kind: Default::default(),
             members: Vec::new(),
             worktree_copy: Vec::new(),
+            worktree_seed: true,
             instructions_offer_dismissed: false,
         };
         store.project_insert(&project).unwrap();
@@ -3112,6 +3166,7 @@ mod tests {
             kind: Default::default(),
             members: Vec::new(),
             worktree_copy: Vec::new(),
+            worktree_seed: true,
             instructions_offer_dismissed: false,
         };
         store.project_insert(&project).unwrap();
@@ -3155,6 +3210,7 @@ mod tests {
             kind: Default::default(),
             members: Vec::new(),
             worktree_copy: Vec::new(),
+            worktree_seed: true,
             instructions_offer_dismissed: false,
         };
         s.project_insert(&p).unwrap();
@@ -3264,6 +3320,7 @@ mod tests {
             kind: Default::default(),
             members: Vec::new(),
             worktree_copy: Vec::new(),
+            worktree_seed: true,
             instructions_offer_dismissed: false,
         };
         store.project_insert(&project).unwrap();
@@ -4018,6 +4075,7 @@ mod orchestration_tests {
             kind: Default::default(),
             members: Vec::new(),
             worktree_copy: Vec::new(),
+            worktree_seed: true,
             instructions_offer_dismissed: false,
         };
         store.project_insert(&project).unwrap();
@@ -4178,7 +4236,8 @@ mod orchestration_tests {
         thread.title = "renamed".into();
         store.thread_upsert(&thread).unwrap();
         assert!(store.thread_get(id).unwrap().unwrap().older_at.is_some(), "an upsert of a stale copy keeps the move");
-        let found = store.search_thread_history(None, None, Some("renamed"), true, None, 10).unwrap();
+        let filters = ThreadSearchFilters { include_archived: true, ..Default::default() };
+        let found = store.search_thread_history(None, None, Some("renamed"), &filters, None, 10).unwrap();
         assert!(found.threads[0].thread.older_at.is_some(), "search reads the same columns");
 
         store.thread_restart_older_clock(id, moved_at).unwrap();
@@ -4630,6 +4689,7 @@ mod coordinator_upgrade_tests {
             kind: Default::default(),
             members: Vec::new(),
             worktree_copy: Vec::new(),
+            worktree_seed: true,
             instructions_offer_dismissed: false,
         };
         store.project_insert(&project).unwrap();

@@ -206,7 +206,7 @@ export function ComposerSuggestions({
         id: `thread:${t.id}`,
         kind: "thread",
         title: t.title || "Untitled thread",
-        detail: lists.projects.find((p) => p.id === t.project_id)?.name ?? "Thread",
+        detail: lists.projectLabelOf(t),
         part: threadReferencePart(t),
       }));
     const noteRows: Row[] = notes.notes

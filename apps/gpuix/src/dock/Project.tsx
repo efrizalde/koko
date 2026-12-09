@@ -72,6 +72,14 @@ export function ProjectPane({ thread }: { thread: Thread }) {
       set({ projects: getState().projects.map((p) => p.id === result.id ? result : p) })
     } catch (e) { setError(failure('save the project settings', e)) } finally { setBusy(false) }
   }
+  const switchSeed = async () => {
+    if (busy) return
+    setBusy(true); setError(null)
+    try {
+      const result = await threadClient(thread.id)!.call('projects.update', { project_id: projectId, worktree_seed: !(project?.worktree_seed ?? true) })
+      set({ projects: getState().projects.map((p) => p.id === result.id ? result : p) })
+    } catch (e) { setError(failure('save the project settings', e)) } finally { setBusy(false) }
+  }
   return <>
     <ScopeHeader thread={thread} action={null} />
     <ErrorLine error={error?.error} action={error?.action} retry={() => setReload((n) => n + 1)} projectId={projectId} />
@@ -111,6 +119,9 @@ export function ProjectPane({ thread }: { thread: Thread }) {
       </div>
       <div key="brief-switch" style={{ margin: 6, padding: 10, borderRadius: 8, borderWidth: 0.6, borderColor: t.borderLight }}>
         <SwitchRow title={PROJECT_SPACE_COPY.switchTitle} detail={PROJECT_SPACE_COPY.switchDetail} checked={!!project?.brief_in_all_threads} disabled={busy} testId="dock-project-brief-switch" onChange={() => void switchBrief()} />
+      </div>
+      <div key="seed-switch" style={{ margin: 6, padding: 10, borderRadius: 8, borderWidth: 0.6, borderColor: t.borderLight }}>
+        <SwitchRow title="Seed worktree dependencies" detail="New worktrees start with this checkout's installed dependencies when their lockfiles match exactly. Seeding never replaces the project's own setup." checked={project?.worktree_seed ?? true} disabled={busy} testId="dock-project-seed-switch" onChange={() => void switchSeed()} />
       </div>
       <DockFooter key="all-notes" testId="dock-project-all-notes" onClick={() => { setNotesPage({ selected: null, filter: { kind: 'project', projectId } }); goPage('notes') }}>Show all in Notes</DockFooter>
     </virtual-list>

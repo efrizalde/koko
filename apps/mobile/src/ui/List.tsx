@@ -384,6 +384,8 @@ export type ListRowProps = {
   titleRanges?: readonly { start: number; end: number }[];
   subtitle?: string;
   subtitleLines?: number;
+  /** A quiet two-line preview under the subtitle (a thread row's latest reply). */
+  preview?: string;
   /** "middle" for paths: ~/projects/…/mobile. */
   subtitleEllipsize?: "tail" | "middle";
   titleLines?: number;
@@ -427,6 +429,7 @@ export function ListRow(props: ListRowProps) {
     subtitle,
     subtitleLines = 2,
     subtitleEllipsize = "tail",
+    preview,
     titleLines = 1,
     mono,
     leading,
@@ -458,7 +461,7 @@ export function ListRow(props: ListRowProps) {
   const hasLeading = leading != null && leading !== false;
   const showSeparator = position.inGroup ? !position.last : !!separator;
   const lead = hasLeading ? (
-    <View style={{ width: LEAD, alignItems: "center", justifyContent: "center", alignSelf: subtitle ? "flex-start" : "center", paddingTop: subtitle ? 1 : 0 }}>
+    <View style={{ width: LEAD, alignItems: "center", justifyContent: "center", alignSelf: subtitle || preview ? "flex-start" : "center", paddingTop: subtitle || preview ? 1 : 0 }}>
       {typeof leading === "string" ? (
         <Icon
           name={leading as IconName}
@@ -529,6 +532,11 @@ export function ListRow(props: ListRowProps) {
         {subtitle ? (
           <T variant="subhead" tone="secondary" numberOfLines={subtitleLines} ellipsizeMode={subtitleEllipsize}>
             {subtitle}
+          </T>
+        ) : null}
+        {preview ? (
+          <T variant="subhead" tone="muted" numberOfLines={2}>
+            {preview}
           </T>
         ) : null}
       </View>

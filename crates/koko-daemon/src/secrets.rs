@@ -482,6 +482,56 @@ pub(crate) async fn store_pasted(
     Ok(koko_protocol::methods::SecretsStoreResult { env_key: env_key.to_owned(), file: target.display, replaced, gitignore_updated })
 }
 
+/// The name the masked prompt accepts: capital letters, digits, and underscores.
+fn valid_add_key(key: &str) -> bool {
+    let mut chars = key.chars();
+    key.len() <= MAX_KEY_BYTES
+        && chars.next().is_some_and(|first| first.is_ascii_uppercase() || first == '_')
+        && chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// Save a secret the person typed into the masked prompt ("Add a secret"). The
+/// agent path's checks, without the paste strip's `.gitignore` offer: inside
+/// the workspace, ignored by git, and never a tracked file — a target that
+/// fails any check is refused and nothing is written. The value goes only to
+/// the file; the result names the variable and file alone.
+pub(crate) async fn add_secret(
+    cwd: &Path,
+    file: Option<&str>,
+    env_key: &str,
+    value: String,
+) -> Result<koko_protocol::methods::SecretsAddResult> {
+    if !valid_add_key(env_key) {
+        bail!("Use capital letters, digits and underscores for the name, and do not start with a digit (for example STRIPE_KEY).");
+    }
+    if value.is_empty() || value.len() > koko_protocol::MAX_SECRET_BYTES || value.contains('\0') {
+        bail!("Enter a value of up to {} KiB.", koko_protocol::MAX_SECRET_BYTES / 1024);
+    }
+    let check = inspect_target(cwd, file_or_default(file), env_key, TRY_AGAIN).await?;
+    if check.tracked {
+        let name = &check.target.display;
+        bail!(
+            "Git tracks `{name}`, so a key stored there would be committed. Choose a file Git ignores, such as `.env.local`, then try again."
+        );
+    }
+    if check.in_repo && !check.ignored {
+        let name = &check.target.display;
+        bail!("`{name}` is not ignored by git. Add it to .gitignore, then try again.");
+    }
+    let target = check.target;
+    let (path, key) = (target.path.clone(), env_key.to_owned());
+    let replaced = tokio::task::spawn_blocking(move || write_env_value(&path, &key, &value))
+        .await
+        .map_err(|_| anyhow!("Koko could not save the key. Nothing was written; try again."))?
+        .map_err(|error| {
+            anyhow!(
+                "Koko could not save the key to {}: {error:#}. The value was discarded; fix the problem, then try again.",
+                target.display
+            )
+        })?;
+    Ok(koko_protocol::methods::SecretsAddResult { env_key: env_key.to_owned(), file: target.display, replaced })
+}
+
 fn file_or_default(file: Option<&str>) -> &str {
     file.map(str::trim).filter(|file| !file.is_empty()).unwrap_or(DEFAULT_FILE)
 }
@@ -724,6 +774,47 @@ mod tests {
         assert!(store_pasted(&dir.0, None, "OK", "a\0b".into(), false).await.is_err());
         assert!(store_pasted(&dir.0, Some("../outside"), "OK", "v".into(), false).await.is_err());
         assert!(!dir.path(".env").exists());
+    }
+
+    #[tokio::test]
+    async fn added_keys_follow_the_agent_paths_checks() {
+        let dir = Dir::new();
+        // Happy path: writes to the default file, returns no value anywhere.
+        let added = add_secret(&dir.0, None, "STRIPE_SECRET_KEY", "sk_live_abc".into()).await.unwrap();
+        assert_eq!((added.env_key.as_str(), added.file.as_str(), added.replaced), ("STRIPE_SECRET_KEY", ".env", false));
+        assert_eq!(std::fs::read_to_string(dir.path(".env")).unwrap(), "STRIPE_SECRET_KEY=sk_live_abc\n");
+        let rendered = serde_json::to_string(&added).unwrap();
+        assert!(!rendered.contains("sk_live_abc"), "the result never carries the value: {rendered}");
+        let again = add_secret(&dir.0, Some(".env"), "STRIPE_SECRET_KEY", "sk_live_def".into()).await.unwrap();
+        assert!(again.replaced);
+
+        // Names and values are validated before anything is written.
+        for bad_key in ["lower", "1BAD", "HAS-DASH", ""] {
+            assert!(add_secret(&dir.0, None, bad_key, "v".into()).await.is_err(), "{bad_key}");
+        }
+        assert!(add_secret(&dir.0, None, "OK_KEY", String::new()).await.is_err());
+        assert!(add_secret(&dir.0, None, "OK_KEY", "a\0b".into()).await.is_err());
+        // Outside the workspace is refused, and the error carries no value.
+        let error = add_secret(&dir.0, Some("../outside.env"), "OK_KEY", "sk_live_secret".into()).await.unwrap_err().to_string();
+        assert!(error.contains("outside this workspace"), "{error}");
+        assert!(!error.contains("sk_live_secret"), "{error}");
+
+        // In a repository an unignored file is refused with the agent path's guidance; nothing is written.
+        git(&dir.0, &["init", "-q"]);
+        let error = add_secret(&dir.0, Some("app.secrets"), "OK_KEY", "v".into()).await.unwrap_err().to_string();
+        assert!(error.contains("`app.secrets` is not ignored by git. Add it to .gitignore, then try again."), "{error}");
+        assert!(!dir.path("app.secrets").exists());
+        // A tracked file is refused even when .gitignore lists it.
+        dir.write("tracked.env", "A=1\n");
+        git(&dir.0, &["add", "-f", "tracked.env"]);
+        dir.write(".gitignore", "tracked.env\napp.secrets\n");
+        let error = add_secret(&dir.0, Some("tracked.env"), "OK_KEY", "v".into()).await.unwrap_err().to_string();
+        assert!(error.contains("Git tracks `tracked.env`"), "{error}");
+        assert_eq!(std::fs::read_to_string(dir.path("tracked.env")).unwrap(), "A=1\n");
+        // Once ignored, the same call writes.
+        let added = add_secret(&dir.0, Some("app.secrets"), "OK_KEY", "v".into()).await.unwrap();
+        assert_eq!(added.file, "app.secrets");
+        assert_eq!(std::fs::read_to_string(dir.path("app.secrets")).unwrap(), "OK_KEY=v\n");
     }
 
     #[tokio::test]

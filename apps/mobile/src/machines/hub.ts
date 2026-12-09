@@ -391,7 +391,11 @@ export class MachineHub {
   liveClientFor(machineId: MachineId): KokoClient | null {
     const connection = this.set.connection(machineId);
     if (!connection || !LIVE.has(connection.status)) return null;
-    return this.set.clientFor(machineId);
+    const client = this.set.clientFor(machineId);
+    // Inside the status grace a dropped machine still reads live, but its socket cannot carry a
+    // request: HTTP sources and uploads built from this client must wait for the socket, not the
+    // grace (RPC calls reject with a named OfflineError either way).
+    return client.status === "open" ? client : null;
   }
 
   /**

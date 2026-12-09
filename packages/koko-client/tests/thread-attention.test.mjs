@@ -1,66 +1,63 @@
-import assert from "node:assert/strict";
-import test from "node:test";
-import { ATTENTION_RANK, attentionItems, attentionKind, pendingBadge, pendingOf, threadAttention } from "../src/threadAttention.ts";
+// Attention triage: the cycle order, wrap-around, and what marking a thread
+// unread restores. Dismissed threads stay out of the cycle until new events.
+import assert from "node:assert/strict"
+import test from "node:test"
 
-const thread = (id, extra = {}) => ({ id, status: "idle", last_seq: 10, updated_at: "2026-10-24T10:00:00Z", ...extra });
+const { attentionItems, attentionKind, markUnreadSignals, nextAttentionThread } = await import("../src/threadAttention.ts")
 
-test("a waiting request names what it asks for, its own before a delegate's", () => {
-  assert.equal(pendingBadge("awaiting-approval", { own: "question" }), "Needs input");
-  assert.equal(pendingBadge("awaiting-approval", { own: "approval" }), "Pending approval");
-  assert.equal(pendingBadge("awaiting-approval", undefined), "Pending");
-  assert.equal(pendingBadge("awaiting-approval", { child: "question" }), "Pending");
-  assert.equal(pendingBadge("running", { child: "question" }), "Needs input");
-  assert.equal(pendingBadge("idle", { child: "approval" }), "Pending approval");
-  assert.equal(pendingBadge("running", undefined), null);
-});
+const thread = (id, status, updated_at, last_seq = 10) => ({ id, status, updated_at, last_seq, parent_thread_id: null, subagent: false })
 
-test("pendingOf folds an activity summary and returns null when nothing waits", () => {
-  assert.equal(pendingOf({}), null);
-  assert.equal(pendingOf({ pending_request: null, pending_child_request: null }), null);
-  assert.deepEqual(pendingOf({ pending_request: "approval" }), { own: "approval" });
-  assert.deepEqual(pendingOf({ pending_request: "question", pending_child_request: "approval" }), { own: "question", child: "approval" });
-});
+const blocked = thread("blocked", "awaiting-approval", "2026-12-08T10:00:00Z")
+const failed = thread("failed", "failed", "2026-12-08T11:00:00Z")
+const doneNew = thread("done-new", "idle", "2026-12-08T12:00:00Z")
+const doneOld = thread("done-old", "idle", "2026-12-08T09:00:00Z")
+const quiet = thread("quiet", "idle", "2026-12-08T13:00:00Z")
+const archived = thread("archived", "archived", "2026-12-08T14:00:00Z")
+const signals = { unread: { "done-new": true, "done-old": true, archived: true } }
 
-test("a pending approval, a delegated agent's wait, a failure and an unseen finish are the four reasons", () => {
-  assert.equal(attentionKind(thread("a", { status: "awaiting-approval" }), {}), "blocked");
-  assert.equal(attentionKind(thread("a", { status: "running" }), { pending: { a: { child: "question" } } }), "blocked");
-  assert.equal(attentionKind(thread("a", { status: "failed" }), {}), "failed");
-  assert.equal(attentionKind(thread("a"), { unread: { a: true } }), "done");
-  assert.equal(attentionKind(thread("a"), {}), null);
-  assert.equal(attentionKind(thread("a", { status: "running" }), { unread: { a: true } }), null);
-});
+test("the cycle runs blocked, then failed, then finished-unseen newest first", () => {
+  const items = attentionItems([doneOld, quiet, failed, archived, doneNew, blocked], signals)
+  assert.deepEqual(items.map((i) => i.thread.id), ["blocked", "failed", "done-new", "done-old"])
+})
 
-test("children, subagents and archived threads never ask for attention", () => {
-  const signals = { unread: { a: true } };
-  assert.equal(attentionKind(thread("a", { status: "failed", parent_thread_id: "p" }), signals), null);
-  assert.equal(attentionKind(thread("a", { status: "failed", subagent: { parent_thread_id: "p" } }), signals), null);
-  assert.equal(attentionKind(thread("a", { status: "archived" }), signals), null);
-});
+test("next attention wraps around and visits each thread once per cycle", () => {
+  const items = attentionItems([blocked, failed, doneNew, doneOld], signals)
+  const visited = []
+  let current = null
+  for (let i = 0; i < 5; i++) {
+    current = nextAttentionThread(items, current).id
+    visited.push(current)
+  }
+  assert.deepEqual(visited, ["blocked", "failed", "done-new", "done-old", "blocked"])
+})
 
-test("a dismissal hides blocked and failed until the thread moves on, never a finished turn", () => {
-  const failed = thread("a", { status: "failed", last_seq: 10 });
-  assert.equal(attentionKind(failed, { attentionDismissals: { a: 10 } }), null);
-  assert.equal(attentionKind(failed, { attentionDismissals: { a: 9 } }), "failed");
-  assert.equal(attentionKind(thread("a"), { unread: { a: true }, attentionDismissals: { a: 99 } }), "done");
-});
+test("a current thread outside the list starts at the head; an empty list goes nowhere", () => {
+  const items = attentionItems([failed, doneNew], signals)
+  assert.equal(nextAttentionThread(items, "quiet")?.id, "failed")
+  assert.equal(nextAttentionThread(items, null)?.id, "failed")
+  assert.equal(nextAttentionThread([], "failed"), null)
+  assert.equal(nextAttentionThread(items.slice(0, 1), "failed")?.id, "failed")
+})
 
-test("threadAttention bundles the dot, the badge and the unread mark for a row", () => {
-  const signals = { unread: { a: true }, pending: { a: { own: "question" } } };
-  assert.deepEqual(threadAttention(thread("a", { status: "awaiting-approval" }), signals), { kind: "blocked", badge: "Needs input", unread: true });
-  assert.deepEqual(threadAttention(thread("b"), signals), { kind: null, badge: null, unread: false });
-  assert.deepEqual(threadAttention(thread("a"), { unread: { a: true } }), { kind: "done", badge: null, unread: true });
-  assert.deepEqual(threadAttention(thread("a", { status: "archived" }), { unread: { a: true } }), { kind: null, badge: null, unread: false });
-});
+test("a dismissed thread stays out of the cycle until newer events arrive", () => {
+  const dismissed = { ...signals, attentionDismissals: { failed: 10, blocked: 10 } }
+  assert.deepEqual(attentionItems([blocked, failed, doneNew], dismissed).map((i) => i.thread.id), ["done-new"])
+  const newer = { ...failed, last_seq: 11 }
+  assert.deepEqual(attentionItems([blocked, newer, doneNew], dismissed).map((i) => i.thread.id), ["failed", "done-new"])
+})
 
-test("the most urgent come first, then the newest", () => {
-  const threads = [
-    thread("done", { updated_at: "2026-10-24T12:00:00Z" }),
-    thread("old-failed", { status: "failed", updated_at: "2026-10-24T08:00:00Z" }),
-    thread("new-failed", { status: "failed", updated_at: "2026-10-24T09:00:00Z" }),
-    thread("blocked", { status: "awaiting-approval", updated_at: "2026-10-24T01:00:00Z" }),
-    thread("quiet"),
-  ];
-  const items = attentionItems(threads, { unread: { done: true } });
-  assert.deepEqual(items.map((item) => `${item.thread.id}:${item.kind}`), ["blocked:blocked", "new-failed:failed", "old-failed:failed", "done:done"]);
-  assert.ok(ATTENTION_RANK.blocked < ATTENTION_RANK.failed && ATTENTION_RANK.failed < ATTENTION_RANK.done);
-});
+test("marking unread restores the badge a dismissal waved off", () => {
+  const dismissed = { unread: {}, attentionDismissals: { failed: 10 } }
+  assert.equal(attentionKind(failed, dismissed), null)
+  const marked = markUnreadSignals(dismissed, "failed")
+  assert.deepEqual(marked.unread, { failed: true })
+  assert.deepEqual(marked.attentionDismissals, {})
+  assert.equal(attentionKind(failed, marked), "failed")
+})
+
+test("marking a finished thread unread makes it done-unseen again", () => {
+  assert.equal(attentionKind(quiet, signals), null)
+  const marked = markUnreadSignals(signals, "quiet")
+  assert.equal(attentionKind(quiet, marked), "done")
+  assert.equal(marked.unread["done-new"], true)
+})

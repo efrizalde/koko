@@ -8,6 +8,7 @@
 // shared by the GPUIX and mobile clients.
 
 import { partToken } from "./composerTokens.ts";
+import { clipGraphemes } from "./text.ts";
 import { queuedPhase } from "./pendingSends.ts";
 import type { MachineId, MessageId, OutboxItem, PermissionMode, ProjectId, ProviderInstance, Thread, ThreadId, UserMessage } from "./types.ts";
 
@@ -49,13 +50,12 @@ export function uuidv7(now = Date.now(), fill: (bytes: Uint8Array<ArrayBuffer>) 
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-/** The daemon's `title_from_message`: the first non-empty line, at most 60 characters. */
+/** The daemon's `title_from_message`: the first non-empty line, at most 60 grapheme clusters. */
 export function titleFromMessage(message: UserMessage, fallback = "New thread"): string {
   const text = message.parts.map((part) => (part.type === "text" ? part.text : partToken(part) ?? "")).join("");
   const line = text.split("\n").map((l) => l.trim()).find((l) => l.length > 0) ?? "";
   if (!line) return fallback;
-  const chars = [...line];
-  return chars.length > 60 ? `${chars.slice(0, 60).join("")}…` : line;
+  return clipGraphemes(line, 60);
 }
 
 export interface OptimisticThreadInput {

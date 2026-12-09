@@ -68,6 +68,7 @@ fn bounded(mut value: NetworkListSnapshot) -> NetworkListSnapshot {
             kind: p.kind,
             members: p.members,
             worktree_copy: Vec::new(),
+            worktree_seed: true,
             instructions_offer_dismissed: p.instructions_offer_dismissed,
             repo: p.repo,
             repos: p.repos,

@@ -1,6 +1,7 @@
 // A shell command as a row shows it: the part that says what ran. Agents wrap commands in `cd <path> &&`, the `rtk`
 // proxy and `2>&1 | tail -n 40`, and the drivers cut runtime-task titles at a fixed length; none of that helps a reader
 // scanning a list of processes. Display only: the full command stays on the task, in a selectable block.
+import { clipGraphemesWithin, exceedsGraphemes } from "./text.ts";
 import { unwrapShellCommand } from "./toolActivity.ts";
 
 /** Where the drivers cut a runtime task's title (first line, `chars().take(120)`): a source this long was probably cut. */
@@ -43,8 +44,8 @@ export function displayCommand(source: string, options: DisplayCommandOptions = 
   text = trimmed || text;
   if (cutBySource) text = text.replace(TRAILING_TRIM_PARTIAL, "") || text;
   let truncated = cutBySource;
-  if (max !== undefined && text.length > max) {
-    text = `${text.slice(0, Math.max(0, max - 1)).trimEnd()}…`;
+  if (max !== undefined && exceedsGraphemes(text, max)) {
+    text = clipGraphemesWithin(text, max);
     truncated = true;
   } else if (cutBySource && !text.endsWith("…")) {
     text = `${text}…`;

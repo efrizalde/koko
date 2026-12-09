@@ -14,6 +14,7 @@ import { onLiveEvent } from '../nav/live.ts'
 import { useNav } from '../nav/store.ts'
 import { activeEnvironment } from '../shell/environment.ts'
 import { machineOfThreadId, requireThreadClient, threadClient, useApp, type StateThread } from '../state.ts'
+import { awaySentence } from '../machines/away.ts'
 import { loadTarget, useComposer } from '../composer/store.ts'
 import { useAccountsView } from '../accounts/store.ts'
 import { accountAway, daemonSaysUnavailable } from '../accounts/limit.ts'
@@ -86,7 +87,7 @@ export function ActivityPanels({ threadId, data }: { threadId: string; data: Ret
   return <>
     <PanelPresence show={!!target?.pending_permission_mode}><PanelEnter><ActivityBody testId="permission-change-panel"><div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
       <Para color={t.textSecondary} size={12} style={{ flexGrow: 1 }}>{`${changed ? 'Selected agent uses' : 'Permissions change to'} ${target?.pending_permission_mode === 'full-access' ? 'Full access' : target?.pending_permission_mode} ${changed ? 'with your next message.' : 'after this turn.'}`}</Para>
-      {!changed && <Button variant="primary" size="sm" testId="permission-apply" disabled={applying} onClick={() => { setApplying(true); const owner = activeEnvironment(); const machineId = (thread as { machineId?: string } | null)?.machineId; const client = threadClient(threadId, machineId)!; void client.call('threads.permissions.apply', { thread_id: threadId }).then(() => { if (owner === activeEnvironment()) return loadTarget(threadId, machineId) }).catch(e => { if (owner === activeEnvironment()) reportError('Unable to apply permissions', e) }).finally(() => setApplying(false)) }}>Stop and apply now</Button>}
+      {!changed && <Button variant="primary" size="sm" testId="permission-apply" disabled={applying} onClick={() => { setApplying(true); const owner = activeEnvironment(); const machineId = (thread as { machineId?: string } | null)?.machineId; let client: ReturnType<typeof requireThreadClient>; try { client = requireThreadClient(threadId, machineId) } catch (e) { setApplying(false); reportError('Unable to apply permissions', e); return } void client.call('threads.permissions.apply', { thread_id: threadId }).then(() => { if (owner === activeEnvironment()) return loadTarget(threadId, machineId) }).catch(e => { if (owner === activeEnvironment()) reportError('Unable to apply permissions', e) }).finally(() => setApplying(false)) }}>Stop and apply now</Button>}
     </div></ActivityBody></PanelEnter></PanelPresence>
     <PanelPresence show={!!target?.quota_limited && !!thread}>{thread && <LimitRecovery thread={thread} />}</PanelPresence>
     <PanelPresence show={!!away && !!thread}>{thread && away && <AccountAwayCard thread={thread} away={away} />}</PanelPresence>
@@ -95,7 +96,7 @@ export function ActivityPanels({ threadId, data }: { threadId: string; data: Ret
 }
 
 export async function controlSubagent(thread: StateThread, action: 'stop' | 'background') {
-  try { await threadClient(thread.id, thread.machineId)!.call(action === 'stop' ? 'tasks.stop' : 'tasks.background', { thread_id: thread.id }) }
+  try { await requireThreadClient(thread.id, thread.machineId).call(action === 'stop' ? 'tasks.stop' : 'tasks.background', { thread_id: thread.id }) }
   catch (e) { reportError(`Unable to ${action === 'stop' ? 'stop subagent' : 'run in background'}`, e) }
 }
 
@@ -128,6 +129,6 @@ const HeldRow = memo(function HeldRow({ message, onDone }: { message: ThreadMess
   const t = useTheme(); const [expanded, setExpanded] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState('')
   const sender = useApp(s => s.threads.find(t => t.id === message.from_thread_id)?.title)
   const name = messageSenderName({ from_thread_id: message.from_thread_id, from_title: sender ?? '' })
-  const act = async (deliver: boolean) => { setBusy(true); setError(''); try { await threadClient(message.to_thread_id)!.call(deliver ? 'threads.messages.deliver' : 'threads.messages.dismiss', { message_id: message.id }); onDone() } catch(e) { setError(problemSentence(e, { action: deliver ? 'deliver the message' : 'dismiss the message' })); setBusy(false) } }
+  const act = async (deliver: boolean) => { setBusy(true); setError(''); try { await requireThreadClient(message.to_thread_id).call(deliver ? 'threads.messages.deliver' : 'threads.messages.dismiss', { message_id: message.id }); onDone() } catch(e) { setError(awaySentence(e) ?? problemSentence(e, { action: deliver ? 'deliver the message' : 'dismiss the message' })); setBusy(false) } }
   return <ActivityBody testId={`held-message-${message.id}`}><div style={{ display: 'flex', gap: 8 }}><Icon source={G.hand} size={14} color={t.variant === 'dark' ? '#fcd34d' : '#d97706'} /><div onClick={() => setExpanded(!expanded)} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, cursor: 'pointer' }}><Para color={t.text} size={12} weight={500}>{heldHeadline(name, message.purpose)}</Para><Para color={muted(t)} size={12} style={{ lineClamp: expanded ? 8 : 2 }}>{expanded ? message.body : plainLine(message.body, 200)}</Para><Collapse open={expanded}><Para color={muted(t)} size={11}>{`${purposeLabel(message.purpose)}${message.held_reason ? ` · ${message.held_reason}` : ''}`}</Para></Collapse></div><Button variant="ghost" size="sm" testId={`held-dismiss-${message.id}`} disabled={busy} onClick={() => void act(false)}>Dismiss</Button><Button variant="primary" size="sm" testId={`held-deliver-${message.id}`} disabled={busy} onClick={() => void act(true)}>Deliver</Button></div>{error && <Para color={t.red} size={11}>{error}</Para>}</ActivityBody>
 })

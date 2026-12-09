@@ -9,6 +9,8 @@
 //! `SNAPSHOT_SKIP_BYTES` or more are left out (named in the commit message)
 //! and kept when a snapshot is restored.
 
+pub mod seed;
+
 use koko_protocol::process::{NoWindow, SpawnError};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -800,7 +802,7 @@ impl Repo {
                 }
             }
         }
-        Ok(Diff { from: from.into(), to: to.into(), files, patch, patch_truncated, repos: Vec::new() })
+        Ok(Diff { from: from.into(), to: to.into(), files, patch, patch_truncated, repos: Vec::new(), base: None })
     }
 
     // ---- state queries used by delegated-worktree cleanup ----

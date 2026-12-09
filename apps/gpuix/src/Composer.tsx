@@ -51,7 +51,8 @@ import { Icon } from './icons.tsx'
 import { MatrixLoader } from './MatrixLoader.tsx'
 import { Spinner } from './kit/Spinner.tsx'
 import { upsert as upsertTask } from './tasks/store.ts'
-import { localClient, requireThreadClient, ownProjectId, type StateThread, getState, refreshLists, setThreadOpen, usePaneCompact, focusPane, getFocusedPaneId, usePaneAccess, getPane, selectPaneThread, setPane, set, useApp } from './state.ts'
+import { localClient, requireThreadClient, ownProjectId, machineOfThreadId, type StateThread, getState, refreshLists, setThreadOpen, usePaneCompact, focusPane, getFocusedPaneId, usePaneAccess, getPane, selectPaneThread, setPane, set, useApp } from './state.ts'
+import { withOwnerMachine } from './composer/threadMachine.ts'
 import { useCurrentSpaceId } from './spaces/current.ts'
 import { FONT_UI } from './theme.ts'
 import { ink, Label, REDUCED_MOTION, useTheme } from './ui.tsx'
@@ -64,6 +65,7 @@ import { isUserInput, connectorApproval } from '../../../packages/koko-client/sr
 import { ANSWER_COPY } from '../../../packages/koko-client/src/visualAnswer.ts'
 import { isVisualAnswerCard, pendingVisualAnswer, replyToVisual } from './requests/VisualAnswer.tsx'
 import { registerThreadModelPicker, setThreadComposerFocus } from './composer/focus.ts'
+import { noteRegionFocus, registerFocusRegion } from './nav/focusRegions.ts'
 import { markLaunchEnter } from './draft/store.ts'
 import { handleCardKey, isRowCard } from './requests/actions.ts'
 import { cardKeyHandler, focusCard, setComposerEmpty } from './requests/ui.ts'
@@ -84,11 +86,14 @@ import { useCompletion, type AttachmentView } from './composer/Completion.tsx'
 import { findSecret, scanInsert, type SecretMatch } from './composer/secretCatcher.ts'
 import { isSummonedCard } from './shell/waitingLine.ts'
 import { SecretDetected, SecretNameForm, type SecretWorkspace, type StoredSecret } from './composer/SecretCatch.tsx'
+import { pastedTextName, scanLargePaste, withPasteInline, withoutPaste, type LargePaste } from './composer/largePaste.ts'
+import { PasteNotice } from './composer/PasteNotice.tsx'
 import { secretMentionPart, type MentionPart } from '../../../packages/koko-client/src/userInput.ts'
 import { PanelEnter, PanelPresence } from './requests/Panel.tsx'
 import { useThreadCommands } from './composer/commands.ts'
 import { tokenIcon } from './composer/token-icons.ts'
 import { accountLead, ModelPicker, ModelTriggerLabel } from './composer/ModelPicker.tsx'
+import { EffortBars } from './composer/EffortBars.tsx'
 import { PermissionPicker } from './composer/PermissionPicker.tsx'
 import { onlyFullAccess } from '../../../packages/koko-client/src/permissionModes.ts'
 import { MachinePicker } from './composer/MachinePicker.tsx'
@@ -151,7 +156,11 @@ export function Composer({ thread, tray, placeholderEnter }: { thread: Thread | 
   // The open transcript folds `thread_updated` events, so its copy carries the
   // live status; the thread list only refreshes on `projects`/list changes.
   const live = useApp((s) => (!thread ? null : s.open.thread?.id === thread.id ? s.open.thread : s.threads.find((th) => th.id === thread.id) ?? thread))
-  return live ? <ThreadComposer key={live.id} thread={live} placeholderEnter={placeholderEnter} /> : <DraftComposer tray={tray} />
+  // The open copy comes from the owning daemon and names no machine, so scope
+  // it first: the composer must read that machine's agents and accounts, not
+  // the local machine's.
+  const scoped = useMemo(() => (live ? withOwnerMachine(live, machineOfThreadId(live.id)) : null), [live])
+  return scoped ? <ThreadComposer key={scoped.id} thread={scoped} placeholderEnter={placeholderEnter} /> : <DraftComposer tray={tray} />
 }
 
 // ---- wiring: an open thread ----
@@ -664,12 +673,21 @@ export function ComposerView(input: ComposerViewProps) {
   const [secretCatch, setSecretCatch] = useState<{ match: SecretMatch; phase: 'detected' | 'name' } | null>(null)
   const secretCatchRef = useRef(secretCatch)
   secretCatchRef.current = secretCatch
+  // A very large paste attached as a text file (`composer/largePaste.ts`): the notice stays until the person keeps the file
+  // or puts the text back inline. A cancelled hash keeps a late upload from re-attaching after an inline undo.
+  const [pasteNotice, setPasteNotice] = useState<{ paste: LargePaste; name: string; hash: string } | null>(null)
+  const cancelledPastes = useRef(new Set<string>())
   const textNow = useRef(text)
   const submitLatest = useRef<() => Promise<void>>(async () => {})
   const [promptMode, setPromptMode] = useState<'queue' | 'steer'>('queue')
   const [changingModel, setChangingModel] = useState(false)
+  const pickerOpen = useRef<(() => void) | null>(null)
   const registerModelPicker = useCallback(
-    (open: () => void) => (props.currentThreadId ? registerThreadModelPicker(props.currentThreadId, open) : undefined),
+    (open: () => void) => {
+      pickerOpen.current = open
+      const unregister = props.currentThreadId ? registerThreadModelPicker(props.currentThreadId, open) : undefined
+      return () => { if (pickerOpen.current === open) pickerOpen.current = null; unregister?.() }
+    },
     [props.currentThreadId],
   )
   const editor = useRef<PublicInstance | null>(null)
@@ -706,6 +724,11 @@ export function ComposerView(input: ComposerViewProps) {
     if (secretCatch) return
     drafts.keep(props.draftKey, text, attachments)
   }, [text, attachments, props.draftKey, !!secretCatch])
+
+  // The pasted file left (removed, or the message sent): its notice goes with it.
+  useEffect(() => {
+    if (pasteNotice && !attachments.some((a) => a.hash === pasteNotice.hash) && !pendingHashes.current.has(pasteNotice.hash)) setPasteNotice(null)
+  }, [attachments, pasteNotice])
 
   // The caught text left the draft (deleted, or edited into something else): the strip goes with it.
   useEffect(() => {
@@ -765,7 +788,19 @@ export function ComposerView(input: ComposerViewProps) {
 
   const focusEditor = () => {
     if (editor.current) renderer.focusElement?.(editor.current.id)
+    noteRegionFocus('composer')
   }
+  // The composer is an F6 area; only the focused pane's composer accepts.
+  const focusEditorRef = useRef(focusEditor)
+  focusEditorRef.current = focusEditor
+  useEffect(() => registerFocusRegion('composer', {
+    focus: () => {
+      if (getFocusedPaneId() !== pane.id) return false
+      focusEditorRef.current()
+      return true
+    },
+    visible: () => true,
+  }), [pane.id])
   useEffect(() => { props.focusRef?.(focusEditor) })
 
   const attachmentRefs = useMemo<AttachmentReference[]>(
@@ -981,6 +1016,38 @@ export function ComposerView(input: ComposerViewProps) {
     finally { pendingHashes.current.delete(hash); setUploading((n) => n - 1); focusEditor() }
   }
 
+  /** A large paste, attached as a text file like a pasted image. A failed upload puts the text back inline: nothing is lost. */
+  const addPastedText = async (paste: LargePaste) => {
+    const bytes = new TextEncoder().encode(paste.text)
+    const hash = contentHash(bytes)
+    const name = pastedTextName(attachmentsNow.current.map((a) => a.name))
+    if (attachmentsNow.current.some((a) => a.hash === hash) || pendingHashes.current.has(hash)) { setFeedback(alreadyAttachedText([name])); return }
+    pendingHashes.current.add(hash)
+    setUploading((n) => n + 1)
+    setError(null)
+    setPasteNotice({ paste, name, hash })
+    const machine = uploadTo
+    try {
+      const info = await uploadBytes(name, 'text/plain', bytes, props.currentThreadId, props.uploadMachine)
+      const path = `data:text/plain;base64,${Buffer.from(bytes).toString('base64')}`
+      if (!cancelledPastes.current.has(hash)) setAttachments((list) => list.some((a) => a.hash === hash) ? list : [...list, { ...info, path, hash, machine, label: nextAttachmentLabel(info.media_type, list.map((a) => a.label)) }])
+    } catch (e) {
+      setError(problemLine(e, { action: 'attach the pasted text' }))
+      if (!cancelledPastes.current.has(hash)) { setPasteNotice(null); setText((current) => withPasteInline(current, paste)) }
+    } finally { pendingHashes.current.delete(hash); cancelledPastes.current.delete(hash); setUploading((n) => n - 1) }
+  }
+
+  /** The inline undo: the file goes away (or never lands) and the text returns to where it was pasted. */
+  const pasteInline = () => {
+    const notice = pasteNotice
+    if (!notice) return
+    cancelledPastes.current.add(notice.hash)
+    setAttachments((list) => list.filter((a) => a.hash !== notice.hash))
+    setPasteNotice(null)
+    setText((current) => withPasteInline(current, notice.paste))
+    focusEditor()
+  }
+
   const addFiles = async (picked?: string[]) => {
     const paths = picked ?? (await renderer.promptForPaths?.({ files: true, multiple: true, prompt: 'Attach' }))
     if (!paths?.length) return
@@ -1013,7 +1080,11 @@ export function ComposerView(input: ComposerViewProps) {
   const traits = triggerTraits(current, model)
   const qualifier = modelQualifier(models, current)
   const effortLabel = effort ?? selectorEffort(current, model) ?? selectedVariant(current, model)?.default_effort ?? current?.default_effort ?? null
+  // The bar indicator's levels: exactly the active model's, as the picker's effort card computes them.
+  const effortVariant = selectedVariant(current, model)
+  const effortLevels = current ? (effortVariant?.efforts?.length ? effortVariant.efforts : current.efforts ?? []) : status?.supported_efforts ?? []
   const canPickModel = !!props.onModelChange
+  const showEffortBars = canPickModel && effortLevels.length > 1
   const canReload = canPickModel && !!status?.available && status.supports_model_switch
   const canPickProvider = !!props.onProviderChange
   const busyRun = async (work: () => Promise<void>) => {
@@ -1041,6 +1112,11 @@ export function ComposerView(input: ComposerViewProps) {
           {secretCatch && (secretCatch.phase === 'detected' || !secretWorkspace
             ? <SecretDetected match={secretCatch.match} workspace={secretWorkspace} onKeep={() => keepSecret(false)} onStore={() => setSecretCatch({ ...secretCatch, phase: 'name' })} />
             : <SecretNameForm key={secretCatch.match.value.length} match={secretCatch.match} workspace={secretWorkspace} onCancel={() => { setSecretCatch({ ...secretCatch, phase: 'detected' }); focusEditor() }} onStored={secretStored} />)}
+        </PanelEnter>
+      </PanelPresence>
+      <PanelPresence show={!!pasteNotice}>
+        <PanelEnter>
+          {pasteNotice && <PasteNotice paste={pasteNotice.paste} name={pasteNotice.name} onInline={pasteInline} onKeep={() => { setPasteNotice(null); focusEditor() }} />}
         </PanelEnter>
       </PanelPresence>
       <div
@@ -1116,10 +1192,21 @@ export function ComposerView(input: ComposerViewProps) {
                   // Every way text arrives (⌘V, the menu, a drop) comes through here, so the scan reads what was inserted.
                   const hit = props.readOnly || secretCatchRef.current ? null : scanInsert(textNow.current, next)
                   if (hit && !keptSecrets.has(hit.value)) setSecretCatch({ match: hit, phase: 'detected' })
-                  textNow.current = next
-                  // A card waiting for a pause (`requests/typingGuard.ts`) starts its idle window over.
-                  noteKeystroke()
-                  setText(next)
+                  // A very large paste attaches as a text file instead (`composer/largePaste.ts`); the secret catcher wins
+                  // when both apply, and IME composition text is never converted.
+                  const large = !hit && !props.readOnly && !tokenEditor.current?.selection().composing ? scanLargePaste(textNow.current, next) : null
+                  if (large) {
+                    const kept = withoutPaste(next, large)
+                    textNow.current = kept
+                    noteKeystroke()
+                    setText(kept)
+                    void addPastedText(large)
+                  } else {
+                    textNow.current = next
+                    // A card waiting for a pause (`requests/typingGuard.ts`) starts its idle window over.
+                    noteKeystroke()
+                    setText(next)
+                  }
                 }
                 if (error) setError(null)
               }}
@@ -1221,6 +1308,15 @@ export function ComposerView(input: ComposerViewProps) {
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 4, flexGrow: 1, minWidth: 0 }}>
             {props.machinePicker}
             {provider && props.currentThreadId && <StatusGlyph provider={provider} running={running} />}
+            {provider && showEffortBars && (
+              <EffortBars
+                efforts={effortLevels}
+                value={effortLabel}
+                disabled={changingModel}
+                onChange={(next) => busyRun(() => props.onModelChange!(variantSelector(current, model) ?? model ?? undefined, next))}
+                onOpenPicker={() => pickerOpen.current?.()}
+              />
+            )}
             {provider && (
               <ModelPicker
                 provider={provider}
@@ -1238,7 +1334,7 @@ export function ComposerView(input: ComposerViewProps) {
                 accountFollowsDefaults={props.accountFollowsDefaults}
                 accountKept={props.accountKept}
                 onAccountChange={props.onAccountChange ? (instance) => busyRun(() => props.onAccountChange!(instance)) : undefined}
-                onRegisterOpen={props.currentThreadId ? registerModelPicker : undefined}
+                onRegisterOpen={registerModelPicker}
                 onOpenChange={(open) => {
                   // Self-heal a stale catalog without re-probing on every open.
                   if (!open || !canReload || Date.now() - lastModelRefresh.current < 60_000) return
@@ -1267,7 +1363,7 @@ export function ComposerView(input: ComposerViewProps) {
                     model={modelName}
                     qualifier={qualifier}
                     fast={traits.fast}
-                    effort={(current?.display_name ?? model) && effortLabel ? formatEffort(effortLabel) : null}
+                    effort={!showEffortBars && (current?.display_name ?? model) && effortLabel ? formatEffort(effortLabel) : null}
                     traits={traits.labels}
                   />
                 )}

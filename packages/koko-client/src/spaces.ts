@@ -1,5 +1,6 @@
 // Spaces group projects (work, personal…). Pure helpers and copy shared by the
 // clients; the active space is client state, the daemon only stores the groups.
+import { firstGrapheme } from "./text.ts";
 import { isFreeChatProject, type Project, type ProjectId, type Space, type SpaceColor, type SpaceId } from "./types.ts";
 
 /** Swatches in the order a new space picks its default colour. */
@@ -19,15 +20,6 @@ export const SPACE_ICONS: readonly string[] = [
 
 const WORD_BREAKS = /[\s\-_.]+/u;
 const STARTS_WITH_LETTER_OR_NUMBER = /^[\p{L}\p{N}]/u;
-const segmenter = typeof Intl !== "undefined" && "Segmenter" in Intl ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
-
-function firstGrapheme(word: string): string {
-  if (segmenter) {
-    for (const part of segmenter.segment(word)) return part.segment;
-    return "";
-  }
-  return Array.from(word)[0] ?? "";
-}
 
 /**
  * The tile text for a name: `Side Projects` → `SP`, `Work` → `W`. Words that do

@@ -22,7 +22,8 @@ import { newNote, openNote, openQuickNote, useNotes } from '../notes/store.ts'
 import { Icon } from '../icons.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import { MatrixLoader } from '../MatrixLoader.tsx'
-import { getClient, getState, useApp } from '../state.ts'
+import { getClient, getFocusedPaneId, getState, useApp } from '../state.ts'
+import { focusThreadComposer } from '../composer/focus.ts'
 import { renameProjectInline } from '../sidebar/renameProject.ts'
 import { GROUP_COPY, isGroupProject } from '../../../../packages/koko-client/src/groups.ts'
 import { addGroup, addRepository } from '../groups/add.ts'
@@ -35,8 +36,10 @@ import { openSpaceEditor } from '../spaces/ui.ts'
 import { useSpaces } from '../spaces/store.ts'
 import { SpaceLogo } from '../spaces/SpaceLogo.tsx'
 import { Label, ProviderMark, useTheme } from '../ui.tsx'
+import { G } from '../composer/glyphs.ts'
 import { N } from './glyphs.ts'
 import { canMoveNavHistory, goBack, goForward, goPage, isNavEntryValid, newThread, openThread } from './history.ts'
+import { goToNextAttention, markThreadUnread } from './attention.ts'
 import { Dialog, muted } from './overlay.tsx'
 import { Kbd } from '../kit/Kbd.tsx'
 import { isEmacsCtrl, SHORTCUT, shortcutCaps } from '../platform/keys.ts'
@@ -85,6 +88,8 @@ function PaletteDialog() {
     return id && !isFreeChatProject(id) ? (s.projects.find((p) => p.id === id) ?? null) : null
   })
   const selectedId = useApp((s) => s.selectedId)
+  // Where "Add a secret" writes: the open thread's workspace, or the draft project's folder.
+  const secretProjectId = useApp((s) => (!s.selectedId && s.draft.projectId && !isFreeChatProject(s.draft.projectId) ? s.draft.projectId : null))
   const inSplit = useSplitRoot().kind === 'split'
   const groupsOn = useGroupsSupported()
   const [query, setQuery] = useState('')
@@ -107,7 +112,11 @@ function PaletteDialog() {
     return () => { live = false; clearTimeout(timer) }
   }, [query])
   const rowRefs = useRef(new Map<number, PublicInstance>())
-  const close = () => setNav({ paletteOpen: false })
+  // Closing hands the keyboard back to the composer, where typing continues.
+  const close = () => {
+    setNav({ paletteOpen: false })
+    if (getNav().page === 'home' && !getNav().settingsOpen) focusThreadComposer(getFocusedPaneId())
+  }
 
   const groups = useMemo(() => {
     const kbd = (keys: string[]) => <Kbd keys={keys} />
@@ -165,9 +174,18 @@ function PaletteDialog() {
       ...(!settingsOpen && canMoveNavHistory(history, 1, isNavEntryValid)
         ? [{ id: 'go-forward', label: 'Go forward', keywords: 'forward next history navigate', group: 'Suggested' as const, icon: <Icon source={N.arrowRight} size={15} color={muted(t, 1)} />, meta: kbd(shortcutCaps(SHORTCUT.forward)), run: () => void goForward() }]
         : []),
+      ...(selectedId && page === 'home'
+        ? [{ id: 'mark-unread', label: 'Mark thread unread', keywords: 'unread mark flag later revisit attention', group: 'Suggested' as const, icon: <Icon source={N.bell} size={15} color={muted(t, 1)} />, meta: kbd(shortcutCaps(SHORTCUT.markUnread)), run: () => markThreadUnread(selectedId) }]
+        : []),
+      ...(page === 'home'
+        ? [{ id: 'next-attention', label: 'Next thread needing attention', keywords: 'attention next waiting approval failed unread triage', group: 'Suggested' as const, icon: <Icon source={N.bell} size={15} color={muted(t, 1)} />, meta: kbd(shortcutCaps(SHORTCUT.nextAttention)), run: () => void goToNextAttention() }]
+        : []),
       ...(spacesOn ? spaceCommands() : []),
       ...(renamable
         ? [{ id: 'project-rename', label: PROJECT_RENAME_COPY.palette, keywords: `rename project name ${renamable.name}`, group: 'Suggested' as const, icon: <Icon source={N.pencil} size={15} color={muted(t, 1)} />, run: () => renameProjectInline(renamable.id) }]
+        : []),
+      ...(selectedId || secretProjectId
+        ? [{ id: 'secret-add', label: 'Add a secret to this workspace', keywords: 'add secret api key token password credential env store private', group: 'Suggested' as const, icon: <Icon source={G.key} size={15} color={muted(t, 1)} />, run: () => showDialog(selectedId ? { kind: 'secret', threadId: selectedId } : { kind: 'secret', projectId: secretProjectId! }) }]
         : []),
       // Sheet 1: the keyboard path to both kinds of project is one step.
       { id: 'project-add', label: GROUP_COPY.paletteAddProject, keywords: 'add project folder repository open', group: 'Suggested', icon: <Icon source={N.folder} size={15} color={muted(t, 1)} />, run: () => void addRepository(renderer) },
@@ -277,6 +295,9 @@ function PaletteDialog() {
         icon: <Icon source={N.archive} size={15} color={muted(t, 1)} />,
         meta: (
           <>
+            <div style={{ display: 'flex', alignItems: 'center', height: 18, paddingLeft: 6, paddingRight: 6, borderRadius: 9, borderWidth: 1, borderColor: t.border, flexShrink: 0 }}>
+              <Label color={muted(t, 0.79)} size={10}>Archived</Label>
+            </div>
             <div style={{ display: 'flex', width: 96, justifyContent: 'flex-end', flexShrink: 0 }}>
               <Label color={muted(t, 0.79)} size={12} truncate>
                 {projectName(thread.project_id)}
@@ -309,7 +330,7 @@ function PaletteDialog() {
     const matched = q ? [...ordered.filter((entry) => entry.exact), ...ordered.filter((entry) => !entry.exact)].map((entry) => entry.item) : all
     const order: Item['group'][] = ['Suggested', 'Threads', 'Notes', 'Tasks', 'Projects', 'Themes']
     return order.map((group) => ({ group, items: matched.filter((item) => item.group === group) })).filter((g) => g.items.length > 0)
-  }, [archived, notes, threads, projects, taskMap, spaceId, spaces, spacesOn, selectedId, inSplit, history, settingsOpen, page, query, t, renamable, groupsOn, renderer])
+  }, [archived, notes, threads, projects, taskMap, spaceId, spaces, spacesOn, selectedId, secretProjectId, inSplit, history, settingsOpen, page, query, t, renamable, groupsOn, renderer])
 
   const flat = groups.flatMap((g) => g.items)
   const active = Math.min(highlight, Math.max(0, flat.length - 1))

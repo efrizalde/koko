@@ -185,7 +185,7 @@ export default function Library() {
     () => ({
       variant: "list",
       query: filter.query,
-      projectName: (id) => lists.projects.find((p) => p.id === id)?.name ?? "Free chat",
+      projectName: (thread) => lists.projectLabelOf(thread),
       machine: lists.machineOfThread,
       activity: lists.activity,
       onToggleChildren: (id, open) => setExpanded((value) => ({ ...value, [id]: open })),

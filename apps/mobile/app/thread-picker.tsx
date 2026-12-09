@@ -113,11 +113,14 @@ export default function ThreadPicker() {
     }
   }
 
-  const scopeName = initialProjectId
-    ? isFreeChatProject(initialProjectId)
-      ? "Free chat"
-      : lists.projects.find((project) => project.id === initialProjectId)?.name ?? "This project"
-    : "This project";
+  // The current thread carries its own machine's project id; resolve its logical project.
+  const scopeName = current
+    ? lists.projectLabelOf(current)
+    : initialProjectId
+      ? isFreeChatProject(initialProjectId)
+        ? "Free chat"
+        : lists.projects.find((project) => project.id === initialProjectId)?.name ?? "This project"
+      : "This project";
   const grouped = useMemo(() => {
     const groups = new Map<string, ThreadSearchHit[]>();
     for (const hit of hits) {
@@ -170,11 +173,8 @@ export default function ThreadPicker() {
           <View key={groupProjectId}>
             <SectionHeader
               inset
-              title={
-                isFreeChatProject(groupProjectId)
-                  ? "Free chat"
-                  : lists.projects.find((project) => project.id === groupProjectId)?.name ?? "Project"
-              }
+              // Resolve through a hit thread: its raw project id may be another machine's checkout.
+              title={lists.projectLabelOf(items[0].thread)}
             />
             <InsetGroup>
               {items.map(({ thread, snippet, matched_at: matchedAt }) => (

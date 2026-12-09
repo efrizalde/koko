@@ -281,6 +281,7 @@ pub async fn detail(cwd: &Path, number: u64) -> Result<PrDetailResult> {
         behind_by,
         checks_truncated,
         timeline_counts,
+        merge_blockers: Vec::new(),
     })
 }
 

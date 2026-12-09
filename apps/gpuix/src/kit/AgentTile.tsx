@@ -2,6 +2,7 @@
 // logo in the theme's ink at 56% of the tile. `kind` paints a built-in harness's own mark (`ProviderMark`, in its colours);
 // `svg` is a registry agent's monochrome logo (`settings/acpIcons.ts`); with neither, the first letter on a hue taken from the
 // name, as `Avatar` does. A logo that arrives later replaces the letter in place: the tile keeps its size, so nothing moves.
+import { firstGrapheme } from '../../../../packages/koko-client/src/text.ts'
 import { avatarHue } from './Avatar.tsx'
 import { ink, Label, ProviderMark, useTheme } from '../ui.tsx'
 
@@ -36,7 +37,7 @@ export function AgentTile({ name, svg, kind, size = 40, testId }: { name: string
     >
       {kind ? <ProviderMark kind={kind} size={glyph} />
         : svg ? <svg source={svg} style={{ width: glyph, height: glyph, flexShrink: 0, color: t.text }} />
-          : <Label color="#ffffff" size={Math.round(size * 0.42)} lineHeight={size} weight={650}>{name.slice(0, 1).toUpperCase()}</Label>}
+          : <Label color="#ffffff" size={Math.round(size * 0.42)} lineHeight={size} weight={650}>{firstGrapheme(name).toUpperCase()}</Label>}
     </div>
   )
 }

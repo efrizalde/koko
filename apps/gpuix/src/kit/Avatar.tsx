@@ -3,6 +3,7 @@
 // arrives, and if it never does, the letter stays, so a slow or blocked CDN costs nothing visible. A 1 px white edge at 10% keeps a
 // picture with a pale background from dissolving into the surface (the design's inset ring).
 import { useEffect, useState } from 'react'
+import { firstGrapheme } from '../../../../packages/koko-client/src/text.ts'
 import { avatarSource } from './avatarSource.ts'
 import { storeImageBytes } from '../transcript/imageFiles.ts'
 import { Label, useTheme } from '../ui.tsx'
@@ -52,7 +53,7 @@ export function Avatar({ login, url, size = 16, testId }: { login: string; url?:
     <div testId={testId} aria-label={login} style={{ width: size, height: size, flexShrink: 0, borderRadius: size / 2, display: 'flex', alignItems: 'center', justifyContent: 'center', backgroundColor: `oklch(0.62 0.12 ${avatarHue(login)})` }}>
       {file
         ? <img src={file} alt="" objectFit="cover" style={{ width: size, height: size, borderRadius: size / 2, borderWidth: 1, borderColor: ring, pointerEvents: 'none' }} />
-        : <Label color="#ffffff" size={Math.max(8, Math.round(size * 0.5))} lineHeight={size} weight={600} style={{ pointerEvents: 'none' }}>{login.slice(0, 1).toUpperCase()}</Label>}
+        : <Label color="#ffffff" size={Math.max(8, Math.round(size * 0.5))} lineHeight={size} weight={600} style={{ pointerEvents: 'none' }}>{firstGrapheme(login).toUpperCase()}</Label>}
     </div>
   )
 }

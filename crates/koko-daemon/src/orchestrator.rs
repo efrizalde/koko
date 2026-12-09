@@ -14,6 +14,7 @@ use koko_drivers::{
     AgentSession, DriverEvent, DriverRuntimeTask, DriverRuntimeTaskUpdate, RewindPoint, SessionConfig, SpawnedSession, TurnAnchors,
 };
 use koko_git::{Repo, checkpoint_ref};
+use koko_protocol::methods::{DiffSource, GitLogEntry, GitLogResult};
 use koko_protocol::*;
 use koko_store::{Store, TurnUsageRow};
 use tokio::sync::{Mutex, Notify, Semaphore};
@@ -637,6 +638,8 @@ struct Inner {
     spaces_changed: tokio::sync::broadcast::Sender<methods::SpacesChangedNotification>,
     /// Worktree preparation during `threads.create`, forwarded as `threads.workspace_progress`.
     workspace_progress: tokio::sync::broadcast::Sender<methods::ThreadsWorkspaceProgress>,
+    /// In-flight dependency seeding per thread (`threads.workspace_skip` sets the flag).
+    workspace_skips: std::sync::Mutex<HashMap<ThreadId, Arc<std::sync::atomic::AtomicBool>>>,
     /// Group worktree threads: each deselected member's state when a turn started,
     /// compared when it ends (`group_git::OutsideBaseline`).
     outside_baselines: std::sync::Mutex<HashMap<TurnId, Vec<group_git::OutsideBaseline>>>,
@@ -1178,6 +1181,7 @@ impl Orchestrator {
                 projects_changed: tokio::sync::broadcast::channel(64).0,
                 spaces_changed: tokio::sync::broadcast::channel(64).0,
                 workspace_progress: tokio::sync::broadcast::channel(256).0,
+                workspace_skips: std::sync::Mutex::new(HashMap::new()),
                 outside_baselines: std::sync::Mutex::new(HashMap::new()),
                 upstream_baselines: std::sync::Mutex::new(HashMap::new()),
                 space_writes: std::sync::Mutex::new(()),
@@ -1792,6 +1796,7 @@ impl Orchestrator {
             kind: Default::default(),
             members: Vec::new(),
             worktree_copy: Vec::new(),
+            worktree_seed: true,
             instructions_offer_dismissed: false,
         };
         if let Err(error) = self.inner.store.project_insert(&project) {
@@ -2195,6 +2200,7 @@ impl Orchestrator {
             kind: Default::default(),
             members: Vec::new(),
             worktree_copy: Vec::new(),
+            worktree_seed: true,
             instructions_offer_dismissed: false,
         };
         match self.inner.store.project_insert(&project) {
@@ -2228,6 +2234,16 @@ impl Orchestrator {
         let repo = Repo::new(&project.path);
         let (had_branch, had_dir) = (repo.rev_parse(&format!("refs/heads/{branch}")).await.is_ok(), dir.exists());
         let added = repo.worktree_add(&dir, &branch, base).await;
+        if added.is_ok() {
+            self.seed_worktree(
+                project,
+                thread_id,
+                Path::new(&project.path),
+                &dir,
+                group_git::SeedProgress { done: 0, total: 1, current: None },
+            )
+            .await;
+        }
         self.send_workspace_progress(thread_id, u32::from(added.is_ok()), 1, None);
         if let Err(error) = added {
             // `git worktree add` can fail after making the branch and folder (a checkout hook, LFS, a full
@@ -4455,9 +4471,14 @@ impl Orchestrator {
         }
     }
 
-    pub async fn diff(&self, thread_id: ThreadId, turn_id: Option<TurnId>, include_patch: bool, path: Option<&str>) -> Result<Diff> {
+    pub async fn diff(&self, thread_id: ThreadId, source: DiffSource, include_patch: bool, path: Option<&str>) -> Result<Diff> {
         let thread = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread not found"))?;
         if group_git::is_group(&thread) {
+            let turn_id = match &source {
+                DiffSource::Thread => None,
+                DiffSource::Turn { turn_id } => Some(*turn_id),
+                _ => return Err(anyhow!("this diff source is not available for group threads yet")),
+            };
             return group_git::group_diff(&self.inner.store, &thread, turn_id, include_patch, path, group_git::DiffCaps::UNLIMITED_FILES)
                 .await;
         }
@@ -4465,16 +4486,18 @@ impl Orchestrator {
         if !Repo::check(std::path::Path::new(&thread.cwd)).await? {
             return Err(anyhow!("project is not a git repository"));
         }
-        let (from, to) = match turn_id {
-            Some(turn) => {
-                let c = self.inner.store.checkpoint_get(turn)?.ok_or_else(|| anyhow!("no checkpoint for that turn"))?;
+        // The empty tree: the parent of a root commit, and the base of a repo with no commits yet.
+        const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+        let (from, to, base) = match &source {
+            DiffSource::Turn { turn_id } => {
+                let c = self.inner.store.checkpoint_get(*turn_id)?.ok_or_else(|| anyhow!("no checkpoint for that turn"))?;
                 let to = match c.after {
                     Some(a) => a,
                     None => repo.snapshot("koko diff (in progress)").await?,
                 };
-                (c.before, to)
+                (c.before, to, None)
             }
-            None => {
+            DiffSource::Thread => {
                 let first = self
                     .inner
                     .store
@@ -4482,10 +4505,52 @@ impl Orchestrator {
                     .into_iter()
                     .next()
                     .ok_or_else(|| anyhow!("thread has no checkpoints yet"))?;
-                (first.before, repo.snapshot("koko diff (now)").await?)
+                (first.before, repo.snapshot("koko diff (now)").await?, None)
+            }
+            DiffSource::Uncommitted => {
+                let from = repo.head().await.unwrap_or_else(|| EMPTY_TREE.to_string());
+                (from, repo.snapshot("koko diff (uncommitted)").await?, None)
+            }
+            DiffSource::Branch { base } => {
+                let base_name = match base {
+                    Some(name) => name.clone(),
+                    None => repo.default_branch().await.unwrap_or_else(|| "main".to_string()),
+                };
+                let base_ref = match repo.rev_parse(&format!("origin/{base_name}")).await {
+                    Ok(sha) => sha,
+                    Err(_) => repo.rev_parse(&base_name).await.map_err(|_| anyhow!("base branch {base_name} not found"))?,
+                };
+                let head = repo.head().await.ok_or_else(|| anyhow!("branch has no commits yet"))?;
+                let from = repo.merge_base(&base_ref, &head).await?;
+                (from, repo.snapshot("koko diff (branch)").await?, Some(base_name))
+            }
+            DiffSource::Commit { commit } => {
+                let to = repo.rev_parse(commit).await.map_err(|_| anyhow!("commit {commit} not found"))?;
+                let from = repo.rev_parse(&format!("{to}^")).await.unwrap_or_else(|_| EMPTY_TREE.to_string());
+                (from, to, None)
             }
         };
-        repo.diff_with_options(&from, &to, include_patch, path).await
+        let mut diff = repo.diff_with_options(&from, &to, include_patch, path).await?;
+        diff.base = base;
+        Ok(diff)
+    }
+
+    /// The newest commits of a thread's branch, for the diff source picker.
+    pub async fn git_log(&self, thread_id: ThreadId, limit: Option<u32>) -> Result<GitLogResult> {
+        let thread = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread not found"))?;
+        let repo = Repo::new(&thread.cwd);
+        if !Repo::check(std::path::Path::new(&thread.cwd)).await? {
+            return Err(anyhow!("project is not a git repository"));
+        }
+        let limit = limit.unwrap_or(30).clamp(1, 200) as usize;
+        let (entries, branch) = tokio::try_join!(repo.log(limit), async { Ok::<_, anyhow::Error>(repo.current_branch().await) })?;
+        Ok(GitLogResult {
+            commits: entries
+                .into_iter()
+                .map(|e| GitLogEntry { hash: e.hash, author: e.author, date: e.date, subject: e.subject })
+                .collect(),
+            branch,
+        })
     }
 
     /// Reset the working tree to the snapshot taken before `turn_id`.
@@ -6500,11 +6565,7 @@ pub fn title_from_message(message: &UserMessage) -> String {
     if line.is_empty() {
         return DEFAULT_TITLE.to_string();
     }
-    let mut title: String = line.chars().take(60).collect();
-    if line.chars().count() > 60 {
-        title.push('…');
-    }
-    title
+    koko_store::text::clip_graphemes(line, 60)
 }
 
 fn is_compact_message(message: &UserMessage) -> bool {
@@ -6515,11 +6576,11 @@ fn is_compact_message(message: &UserMessage) -> bool {
 /// treats specially (`<>:"/\\|?*`, control characters) become '-', trailing dots and spaces go,
 /// reserved device names (`CON`, `NUL`, `COM1`…) get a prefix, at most 64 characters.
 pub(crate) fn worktree_label(name: &str) -> String {
-    let label: String = name
+    let sanitized: String = name
         .chars()
         .map(|c| if matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control() { '-' } else { c })
-        .take(64)
         .collect();
+    let label: String = koko_store::text::grapheme_prefix(&sanitized, 64).to_string();
     let label = label.trim().trim_end_matches(['.', ' ']);
     if label.is_empty() {
         return "project".into();
@@ -6654,6 +6715,7 @@ mod tests {
     use crate::settings::SettingsStore;
     use koko_drivers::registry::DriverRegistry;
     use koko_drivers::{AgentSession, DriverEvent, DriverRuntimeTask, DriverRuntimeTaskUpdate, TurnAnchors};
+    use koko_protocol::methods::DiffSource;
     use koko_protocol::*;
     use koko_store::Store;
     use serde_json::json;
@@ -7187,6 +7249,7 @@ mod tests {
             kind: Default::default(),
             members: Vec::new(),
             worktree_copy: Vec::new(),
+            worktree_seed: true,
             instructions_offer_dismissed: false,
         };
         store.project_insert(&project).unwrap();
@@ -7592,6 +7655,7 @@ mod tests {
                 kind: Default::default(),
                 members: Vec::new(),
                 worktree_copy: Vec::new(),
+                worktree_seed: true,
                 instructions_offer_dismissed: false,
             };
             store.project_insert(&project).unwrap();
@@ -11700,6 +11764,7 @@ for line in sys.stdin:
     include!("orchestrator/browser_open_tests.rs");
     include!("orchestrator/lead_git_tests.rs");
     include!("orchestrator/group_git_tests.rs");
+    include!("orchestrator/diff_sources_tests.rs");
     include!("orchestrator/group_pr_tests.rs");
     include!("orchestrator/pull_links_tests.rs");
     include!("orchestrator/capabilities_tests.rs");
