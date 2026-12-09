@@ -60,10 +60,34 @@ export function linkedPrNumbers(blocks: readonly PreviewBlock[]): number[] {
   return numbers;
 }
 
+
+/** The first `cap` grapheme clusters of `text` (UAX #29 via Intl.Segmenter; code points where unavailable). Local copy of the client helper's rule so this module stays import-free for its tests. */
+function graphemeHead(text: string, cap: number): string {
+  const segmenter = typeof Intl !== "undefined" && "Segmenter" in Intl ? new Intl.Segmenter(undefined, { granularity: "grapheme" }) : null;
+  let head = "";
+  let taken = 0;
+  if (segmenter) {
+    for (const part of segmenter.segment(text)) {
+      if (taken >= cap) break;
+      head += part.segment;
+      taken += 1;
+    }
+    return head;
+  }
+  for (const ch of text) {
+    if (taken >= cap) break;
+    head += ch;
+    taken += 1;
+  }
+  return head;
+}
+
 /** Cut `text` to `cap` characters on a word boundary, ending with "…". */
 export function cutAtWord(text: string, cap: number): string {
   if (text.length <= cap) return text;
-  const head = text.slice(0, cap);
+  // Grapheme-safe head (#73): a UTF-16 slice can split a surrogate pair or a
+  // combining sequence at the cap, leaving a broken glyph before the "…".
+  const head = graphemeHead(text, cap);
   const boundary = head.lastIndexOf(" ");
   return `${(boundary > 0 ? head.slice(0, boundary) : head).trimEnd()}…`;
 }
