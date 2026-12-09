@@ -1,17 +1,19 @@
 // One thread row for the phone Threads screen and the iPad sidebar: the kit's
 // ListRow with the thread's anatomy (status or agent mark, title, project ·
-// agent · state, time) and its attention (a waiting request badge, an unread
-// dot), plus nested delegated/subagent children and their disclosure.
+// agent · state, time), the latest reply's preview under the subtitle, and
+// its attention (a waiting request badge, an unread dot), plus nested
+// delegated/subagent children and their disclosure.
 import { threadAttention } from "../../../../packages/koko-client/src/threadAttention";
 import { childState, delegationRoleLabel } from "../../../../packages/koko-client/src/delegations";
 import { router } from "expo-router";
-import { memo } from "react";
+import { memo, useMemo } from "react";
 import { View } from "react-native";
 import { attentionSignals, dismissAttention, markRead, markUnread, useListState } from "../state/listState";
 import { count } from "../state/format";
 import { providerDisplayName, type Thread, type ThreadActivitySummary } from "../state/protocol";
 import type { ThreadMachine } from "../state/machineLists";
-import { errorText, isThreadCached, mutate, refresh, threadHasActivity, useApp } from "../state/runtime";
+import { errorText, isThreadCached, mutate, refresh, threadHasActivity, useApp, useThreadPreviewInputs } from "../state/runtime";
+import { rowPreview } from "../state/rowPreview";
 import { markThreadTap } from "../state/devTiming";
 import type { StatusPhase } from "../state/status";
 import { relativeTime, type ThreadRow } from "../state/threadList";
@@ -56,6 +58,7 @@ function AttentionBadge({ text }: { text: string }) {
 function CompactThreadRow({
   title,
   subtitle,
+  preview,
   mark,
   unread,
   meta,
@@ -68,6 +71,8 @@ function CompactThreadRow({
 }: {
   title: string;
   subtitle: string;
+  /** The latest reply's preview, two quiet lines under the subtitle. */
+  preview?: string | null;
   mark: React.ReactNode;
   unread: boolean;
   meta?: string;
@@ -108,6 +113,11 @@ function CompactThreadRow({
           {subtitle}
         </T>
       </View>
+      {preview ? (
+        <T variant="caption" tone="muted" numberOfLines={2} style={{ paddingStart: 19 }}>
+          {preview}
+        </T>
+      ) : null}
     </Tap>
   );
   if (!menu.length) return body();
@@ -177,7 +187,8 @@ export type ThreadRowContext = {
   /** Phone list: project shown in the subtitle, swipe actions. Sidebar: grouped by project already. */
   variant: "list" | "sidebar";
   activeId?: string;
-  projectName: (projectId: string) => string;
+  /** The thread's logical project label (resolved by thread, never by its raw project id alone). */
+  projectName: (thread: Pick<Thread, "id" | "project_id">) => string;
   /** Where a thread lives, with more than one machine; its glyph and greyed state follow. */
   machine?: (threadId: string) => ThreadMachine | undefined;
   /** Live work of every machine's threads. Without it the computer's own activity is used. */
@@ -228,6 +239,12 @@ function ThreadListRowView({
   const home = ctx.machine?.(thread.id);
   const agent = providerDisplayName(thread.provider.kind) ?? thread.provider.kind;
   const fail = (e: unknown) => ctx.onError?.(errorText(e, "change the thread"));
+  // The latest reply's preview: the daemon's when the list carries it, else the transcript already on the device.
+  const previewInputs = useThreadPreviewInputs(thread.id);
+  const preview = useMemo(
+    () => rowPreview({ daemonPreview: thread.latest_reply_preview, fallbackReply: previewInputs.reply, prNumbers: previewInputs.prNumbers }),
+    [thread.latest_reply_preview, previewInputs],
+  );
 
   let leading;
   // The sidebar's 12 pt mark: the same status or agent, smaller.
@@ -247,8 +264,8 @@ function ThreadListRowView({
     );
     mark = <StatusGlyph phase={state.phase as StatusPhase} size={12} animated={state.phase === "working" || state.phase === "waiting"} />;
     const kind = thread.delegation ? delegationRoleLabel(thread.delegation.role) : "Subagent";
-    subtitle = `${kind} · ${state.word}`;
-    label = `${untitled(thread)}, ${subtitle}`;
+    subtitle = preview.prFact ? `${kind} · ${state.word} · ${preview.prFact}` : `${kind} · ${state.word}`;
+    label = [untitled(thread), `${kind} · ${state.word}`, preview.prSpoken, preview.spoken].filter(Boolean).join(", ");
   } else {
     const attention = threadAttention(thread, attentionSignals(list));
     badge = attention.badge;
@@ -275,10 +292,11 @@ function ThreadListRowView({
       <ProviderMark kind={thread.provider.kind} size={12} />
     );
     unread = attention.unread;
-    const parts = ctx.variant === "list" ? [ctx.projectName(thread.project_id), agent] : [agent];
+    const parts = ctx.variant === "list" ? [ctx.projectName(thread), agent] : [agent];
     // A thread another machine started by a fork or a delegation says where it came from.
     const from = originLabel(thread);
     if (from) parts.push(from);
+    if (preview.prFact) parts.push(preview.prFact);
     if (home?.offline) parts.push("Offline");
     if (word) parts.push(word);
     // Where the thread lives, in the same quiet line after the agent ("Claude Code · SatyaMas"), only for a machine
@@ -286,7 +304,9 @@ function ThreadListRowView({
     const where = threadMachineWord(home);
     const shown = where ? [...parts.slice(0, ctx.variant === "list" ? 2 : 1), where, ...parts.slice(ctx.variant === "list" ? 2 : 1)] : parts;
     subtitle = shown.join(" · ");
-    label = [untitled(thread), parts.join(" · "), where ? `On ${home!.name}` : "", badge, attention.unread ? "Unread" : "", thread.pinned ? "Pinned" : ""]
+    // The spoken label says the pull-request fact in words and carries the preview's shortened spoken form.
+    const spokenParts = parts.map((part) => (part === preview.prFact ? preview.prSpoken! : part));
+    label = [untitled(thread), spokenParts.join(" · "), where ? `On ${home!.name}` : "", preview.spoken, badge, attention.unread ? "Unread" : "", thread.pinned ? "Pinned" : ""]
       .filter(Boolean)
       .join(", ");
 
@@ -331,6 +351,7 @@ function ThreadListRowView({
         <CompactThreadRow
           title={untitled(thread)}
           subtitle={subtitle}
+          preview={preview.text}
           mark={mark}
           unread={unread}
           meta={child ? undefined : relativeTime(thread.updated_at)}
@@ -353,6 +374,7 @@ function ThreadListRowView({
         title={untitled(thread)}
         subtitle={subtitle}
         subtitleLines={1}
+        preview={preview.text ?? undefined}
         leading={leading}
         meta={child ? undefined : relativeTime(thread.updated_at)}
         trailing={badge ? <AttentionBadge text={badge} /> : undefined}

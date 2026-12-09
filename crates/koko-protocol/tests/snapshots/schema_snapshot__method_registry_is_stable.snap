@@ -87,6 +87,7 @@ expression: names
 - threads.unarchive
 - threads.send
 - threads.steer
+- threads.workspace_skip
 - subagents.send
 - subagents.messages
 - subagents.send_to_parent
@@ -168,6 +169,7 @@ expression: names
 - computer.notes.set
 - secrets.target
 - secrets.store
+- secrets.add
 - usage.summary
 - usage.limits
 - access.pairing.create
@@ -179,6 +181,7 @@ expression: names
 - access.step_up.request
 - access.step_up.confirm
 - git.status
+- git.log
 - git.branches
 - git.commit
 - github.pr.create

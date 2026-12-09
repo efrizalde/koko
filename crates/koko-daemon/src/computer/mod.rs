@@ -1365,10 +1365,10 @@ impl ComputerUse {
             digest::parse_ref(reference)
                 .and_then(|reference| refs.and_then(|refs| refs.identity(reference)))
                 .filter(|identity| !identity.label.is_empty())
-                .map(|identity| format!("“{}”", identity.label.chars().take(40).collect::<String>()))
+                .map(|identity| format!("“{}”", koko_store::text::grapheme_prefix(&identity.label, 40)))
                 .unwrap_or_else(|| "a control".into())
         };
-        let clip = |text: &str| text.replace('\n', " ").chars().take(40).collect::<String>();
+        let clip = |text: &str| koko_store::text::grapheme_prefix(&text.replace('\n', " "), 40).to_string();
         match step.action() {
             Some(Action::Press { target, button, count }) => match (count.unwrap_or(1), button.as_deref()) {
                 (2, _) => format!("Double-clicked {}", name(&target)),
@@ -2098,7 +2098,11 @@ impl Step {
     fn summary(&self) -> String {
         let clip = |text: &str| {
             let text = text.replace('\n', "⏎");
-            if text.chars().count() > 40 { format!("{}…", text.chars().take(39).collect::<String>()) } else { text }
+            if koko_store::text::exceeds_graphemes(&text, 40) {
+                format!("{}…", koko_store::text::grapheme_prefix(&text, 39))
+            } else {
+                text
+            }
         };
         match self.action() {
             Some(Action::Press { target, button, count }) => {
@@ -2174,7 +2178,7 @@ fn session_label(thread_id: ThreadId) -> String {
 fn window_line(window: &backend::WindowInfo) -> String {
     let mut line = format!("w{}", window.window_id);
     if !window.title.is_empty() {
-        line.push_str(&format!(" \"{}\"", window.title.chars().take(80).collect::<String>()));
+        line.push_str(&format!(" \"{}\"", koko_store::text::grapheme_prefix(&window.title, 80)));
     } else {
         line.push_str(&format!(" {}", window.app));
     }

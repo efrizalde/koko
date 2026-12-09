@@ -68,6 +68,28 @@ export function matchImageParagraph(para: string): MarkdownImage | null {
   return parts.length === 1 && "image" in parts[0]! ? parts[0].image : null;
 }
 
+/** The tallest shape a reply image may take, as width/height: taller images stop at this height. */
+export const IMAGE_TALLEST_ASPECT = 0.6;
+
+export type ImageFrame = { width: number; height: number };
+
+/**
+ * The frame a loaded reply image is drawn in, inside a column of `columnWidth`.
+ * An image no taller than the cap takes the full column width at its own aspect.
+ * A taller image keeps its own aspect at the capped height (the height a
+ * `IMAGE_TALLEST_ASPECT` image would reach at full width), so its width comes
+ * out narrower than the column and it sits at the leading edge instead of
+ * letterboxed in a column-wide frame. Null when the aspect or width is not
+ * known yet, so the caller can keep its placeholder.
+ */
+export function imageFrameSize(aspect: number | undefined, columnWidth: number): ImageFrame | null {
+  if (!aspect || !Number.isFinite(aspect) || aspect <= 0) return null;
+  if (!Number.isFinite(columnWidth) || columnWidth <= 0) return null;
+  const maxHeight = columnWidth / IMAGE_TALLEST_ASPECT;
+  const height = Math.min(columnWidth / aspect, maxHeight);
+  return { width: height * aspect, height };
+}
+
 /** What a failed or blocked image shows: its caption, or a plain name for it. */
 export function imagePlaceholderText(image: MarkdownImage): string {
   if (image.alt) return image.alt;

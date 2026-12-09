@@ -1233,6 +1233,10 @@ pub struct ProjectsUpdateParams {
     /// worktree containers (`Project.worktree_copy`). An empty list clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_copy: Option<Vec<String>>,
+    /// Seeds new worktrees with installed dependencies whose lockfiles match
+    /// (`Project.worktree_seed`); false opts this project out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_seed: Option<bool>,
     /// Hides (true) or brings back (false) the "Add shared instructions" offer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions_offer_dismissed: Option<bool>,
@@ -1649,6 +1653,18 @@ pub struct ThreadsSearchParams {
     pub query: Option<String>,
     #[serde(default)]
     pub include_archived: bool,
+    /// Only archived threads (the archive search). Implies archived threads are in scope.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived_only: bool,
+    /// Only threads updated at or after this time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_after: Option<chrono::DateTime<chrono::Utc>>,
+    /// Only threads updated before this time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_before: Option<chrono::DateTime<chrono::Utc>>,
+    /// Only threads that changed files: some turn's checkpoint ends on a different commit than it started.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_changes: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor: Option<String>,
     #[serde(default = "default_thread_search_limit")]
@@ -1755,7 +1771,34 @@ pub struct ThreadsWorkspaceProgress {
     /// Member being created (its path); absent for single-repo threads and at the end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub current: Option<String>,
+    /// A named setup step beyond creating worktrees (today: `"seeding"` —
+    /// installed dependencies cloned in where lockfiles match). Counts as one
+    /// of `total` while it runs; absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<String>,
 }
+
+/// Skip the rest of a thread's workspace preparation seeding
+/// (`threads.workspace_progress` step `"seeding"`): the worktree stays, the
+/// partial seed is removed, and the thread proceeds to its normal setup.
+/// Answers whether a seeding step was in flight to skip.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsWorkspaceSkipParams {
+    pub thread_id: ThreadId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsWorkspaceSkipResult {
+    pub skipped: bool,
+}
+
+method!(
+    ThreadsWorkspaceSkip,
+    "threads.workspace_skip",
+    Some(Scope::OrchestrationOperate),
+    ThreadsWorkspaceSkipParams,
+    ThreadsWorkspaceSkipResult
+);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadsGetParams {
@@ -2318,13 +2361,39 @@ pub struct ThreadsCheckpointsResult {
 }
 method!(ThreadsCheckpoints, "threads.checkpoints", Some(Scope::OrchestrationRead), ThreadsCheckpointsParams, ThreadsCheckpointsResult);
 
+/// What a diff compares. Absent `source` keeps the legacy reading: `turn_id`
+/// set means that turn, unset means the whole thread.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum DiffSource {
+    /// First checkpoint → current working tree: everything this thread changed.
+    Thread,
+    /// One turn's checkpoint before → after (→ now while it runs).
+    Turn { turn_id: TurnId },
+    /// HEAD → current working tree, untracked files included.
+    Uncommitted,
+    /// Merge-base with the base branch → current working tree: what a pull
+    /// request from this branch would carry. `base` defaults to the remote's
+    /// default branch.
+    Branch {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<String>,
+    },
+    /// One commit against its parent (the empty tree for a root commit).
+    Commit { commit: String },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadsDiffParams {
     pub thread_id: ThreadId,
     /// Diff of one turn (its before → after, or before → now while running).
     /// Omit for the whole thread: first checkpoint → current working tree.
+    /// Ignored when `source` is set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<TurnId>,
+    /// What to compare. Absent keeps the legacy `turn_id` reading.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<DiffSource>,
     /// Include unified patch text. Defaults to true for older clients.
     #[serde(default = "default_true")]
     pub include_patch: bool,
@@ -3023,6 +3092,32 @@ pub struct SecretsStoreResult {
 // Writes a file in the workspace, like a settings change, so it needs the same scope as the card's answer.
 method!(SecretsStore, "secrets.store", Some(Scope::OrchestrationOperate), SecretsStoreParams, SecretsStoreResult);
 
+/// Add a secret the person typed into the masked prompt themselves (the palette's
+/// "Add a secret"), rather than one pasted into the composer or requested by an
+/// agent. Same target checks as the agent path: inside the workspace, ignored
+/// by git, never a tracked file. The value is written to the file and never
+/// stored, traced, or returned; the result names only the variable and file.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SecretsAddParams {
+    #[serde(flatten)]
+    pub workspace: SecretsWorkspace,
+    /// The variable to set: capital letters, digits, and underscores, not starting with a digit.
+    pub env_key: String,
+    /// The secret. Written to the file and never stored, traced or returned.
+    pub value: String,
+    /// Env file relative to the workspace. Default `.env`. Must be git-ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SecretsAddResult {
+    pub env_key: String,
+    pub file: String,
+    pub replaced: bool,
+}
+method!(SecretsAdd, "secrets.add", Some(Scope::OrchestrationOperate), SecretsAddParams, SecretsAddResult);
+
 // ---- usage ----
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
@@ -3378,6 +3473,31 @@ pub struct RepoGitStatus {
 method!(GitStatusMethod, "git.status", Some(Scope::OrchestrationRead), GitStatusParams, GitStatus);
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GitLogParams {
+    pub thread_id: ThreadId,
+    /// Newest commits to return. Defaults to 30, capped at 200.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GitLogEntry {
+    pub hash: String,
+    pub author: String,
+    /// Author date, RFC 3339.
+    pub date: String,
+    pub subject: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GitLogResult {
+    /// Newest first; empty before the first commit.
+    pub commits: Vec<GitLogEntry>,
+    /// The branch these commits belong to, when HEAD names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+}
+method!(GitLog, "git.log", Some(Scope::OrchestrationRead), GitLogParams, GitLogResult);
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitBranchesParams {
     pub project_id: ProjectId,
     /// Group projects: the member whose branches to list. Defaults to the primary.
@@ -3681,6 +3801,10 @@ pub struct PrDetailResult {
     /// Entries per timeline filter, for tab and filter counts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeline_counts: Option<PrTimelineCounts>,
+    /// Provider-named merge blockers the shared verdict cannot derive from checks or reviews:
+    /// "discussions", "blocked_by_mr", "external_checks", "pipeline", or "provider_status:<raw status>".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merge_blockers: Vec<String>,
 }
 /// The signed-in GitHub account's abilities on one pull request.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -6444,6 +6568,7 @@ registry!(
     ThreadsUnarchive,
     ThreadsSend,
     ThreadsSteer,
+    ThreadsWorkspaceSkip,
     SubagentsSend,
     SubagentsMessages,
     SubagentsSendToParent,
@@ -6525,6 +6650,7 @@ registry!(
     ComputerNoteSet,
     SecretsTarget,
     SecretsStore,
+    SecretsAdd,
     UsageSummary,
     UsageLimits,
     PairingCreate,
@@ -6536,6 +6662,7 @@ registry!(
     AccessStepUpRequest,
     AccessStepUpConfirm,
     GitStatusMethod,
+    GitLog,
     GitBranches,
     GitCommit,
     PrCreate,

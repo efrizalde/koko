@@ -24,6 +24,19 @@ import {
   type TaskOverride,
 } from "./tasksModel";
 import { problemModel, type ProblemModel } from "./problems";
+import {
+  createRefTracker,
+  noteMissingRef,
+  noteReadCompleted,
+  noteReadFailed,
+  noteReadStarted,
+  noteRefDeleted,
+  noteRefPresent,
+  noteRefreshQueued,
+  noteRefreshUnavailable,
+  refFreshness,
+  type RefFreshness,
+} from "./refFreshness";
 import { listCache } from "./listCache";
 import { keepAway, listParams, networkTarget, ownerOf, recordList, resetOwners, setOwner, writable, writeClient } from "./federated";
 
@@ -64,6 +77,10 @@ let isCurrent: () => boolean = () => false;
 let toastTimer: ReturnType<typeof setTimeout> | undefined;
 let toastSeq = 0;
 let loading: Promise<void> | null = null;
+/** Which missing task references a fresh list read has confirmed gone (`refFreshness.ts`). */
+let refTracker = createRefTracker();
+/** A follow-up read is already queued behind the one in flight. */
+let freshQueued = false;
 
 function publish(patch: Partial<TasksState> = {}) {
   state = { ...state, ...patch, tasks: withOverrides(server, overrides) };
@@ -98,6 +115,48 @@ export function useTasksKnown() {
   return useSyncExternalStore(subscribe, get, get);
 }
 
+/**
+ * How a task reference reads: live while its task is in the list, deleted
+ * only once a list read that started after the reference first rendered
+ * still lacks it (or a delete signal arrived), pending in between.
+ */
+export function getTaskRefFreshness(id: string): RefFreshness {
+  return refFreshness(refTracker, id, state.tasks.some((task) => task.id === id));
+}
+export function useTaskRefFreshness(id: string): RefFreshness {
+  const get = useCallback(() => getTaskRefFreshness(id), [id]);
+  return useSyncExternalStore(subscribe, get, get);
+}
+
+/**
+ * A task reference rendered without its task: start one fresh list read for
+ * it (shared by every reference to the same id), so a task created on
+ * another machine stops looking deleted as soon as the read lands.
+ */
+export function ensureTaskRefFresh(id: string) {
+  if (state.tasks.some((task) => task.id === id)) return;
+  const { shouldRefresh } = noteMissingRef(refTracker, id);
+  if (!shouldRefresh) return;
+  if (!client || !networkTarget(client, machine)) {
+    noteRefreshUnavailable(refTracker, id);
+    return;
+  }
+  noteRefreshQueued(refTracker, id);
+  if (loading) {
+    // The read in flight started before this reference rendered, so it
+    // cannot confirm the task gone; queue one that starts after it.
+    if (!freshQueued) {
+      freshQueued = true;
+      void loading.then(() => {
+        freshQueued = false;
+        void loadTasks();
+      });
+    }
+  } else {
+    void loadTasks();
+  }
+}
+
 /** Called when the active computer changes: tasks never leak across computers. */
 export function resetTasks() {
   clearTimeout(toastTimer);
@@ -106,6 +165,8 @@ export function resetTasks() {
   machine = undefined;
   isCurrent = () => false;
   loading = null;
+  refTracker = createRefTracker();
+  freshQueued = false;
   resetOwners("tasks");
   server = [];
   overrides = {};
@@ -135,6 +196,8 @@ export function attachTasks(next: KokoClient, current: () => boolean, machineId?
 }
 
 function fold(change: TaskItemsChangedNotification) {
+  if (change.deleted_id) noteRefDeleted(refTracker, change.deleted_id);
+  if (change.task) noteRefPresent(refTracker, change.task.id);
   server = applyTaskChange(server, change);
   publish();
   saveCopy();
@@ -162,6 +225,7 @@ export function loadTasks() {
   const target = networkTarget(client, machine);
   if (!active || !target) return Promise.resolve();
   if (loading) return loading;
+  const readSeq = noteReadStarted(refTracker);
   const request = target.client
     .call("tasks.items.list", listParams())
     .then((result) => {
@@ -169,11 +233,13 @@ export function loadTasks() {
       const fresh = result.tasks ?? [];
       recordList("tasks", fresh.map((task) => task.id), result.federation, target.machineId);
       server = keepAway("tasks", fresh, server, target.machineId);
+      noteReadCompleted(refTracker, readSeq, new Set(server.map((task) => task.id)));
       publish({ loaded: true, unsupported: false, error: "" });
       saveCopy();
     })
     .catch((e) => {
       if (client !== active || !isCurrent()) return;
+      noteReadFailed(refTracker, readSeq);
       publish({ loaded: true, ...failure(e) });
     })
     .finally(() => {

@@ -436,6 +436,7 @@ impl Orchestrator {
                 .map(|(path, name)| ProjectMember { path: path.clone(), name, status: MemberStatus::Ok })
                 .collect(),
             worktree_copy: Vec::new(),
+            worktree_seed: true,
             instructions_offer_dismissed: false,
         };
         if let Err(error) = self.inner.store.project_insert(&project) {

@@ -19,6 +19,7 @@ import {
   type TranscriptCachePrivacy,
 } from "./transcriptDisk";
 import { clearAllPrefs, clearPrefs } from "./prefs";
+import { latestReplyText, linkedPrNumbers } from "./rowPreview";
 import { hasListCacheStorage, listCache, setListCacheStorage } from "./listCache";
 import { setNetworkRouting } from "./federated";
 import { fileStorage } from "./listCacheFile";
@@ -144,6 +145,8 @@ let providerRefreshPromise: Promise<void> | null = null;
 const snapshots = new ThreadCache<ThreadState>();
 const empty = emptyThreadState();
 const threadListeners = new Map<string, Set<() => void>>();
+/** List rows peeking at a thread's in-memory transcript for its reply preview; unlike `threadListeners`, a peek never holds or loads the thread. */
+const previewListeners = new Map<string, Set<() => void>>();
 const hydrating = new Map<string, ThreadEvent[]>();
 const loads = new Map<string, Promise<void>>();
 const historyLoads = new Map<
@@ -414,8 +417,10 @@ function publishThread(id: string, value: ThreadState) {
   // Fold every event, but render at most once per 32ms while an agent streams.
   notifyTimer ??= setTimeout(() => {
     notifyTimer = undefined;
-    for (const key of changedThreads)
+    for (const key of changedThreads) {
       threadListeners.get(key)?.forEach((fn) => fn());
+      previewListeners.get(key)?.forEach((fn) => fn());
+    }
     changedThreads.clear();
   }, 32);
 }
@@ -486,6 +491,40 @@ export function useThreadValue<T>(
       void ensureThread(id).catch((e) => publish({ error: errorText(e, "open this conversation") }));
   }, [id, live]);
   return snapshot;
+}
+
+const previewInputsCache = new WeakMap<ThreadState, { reply: string | null; prNumbers: readonly number[] }>();
+const noPreviewInputs: { reply: string | null; prNumbers: readonly number[] } = { reply: null, prNumbers: [] };
+
+/**
+ * A list row's reply-preview inputs from the transcript already on the device: the latest agent reply's text and
+ * the linked pull-request numbers. Unlike `useThreadValue` this never loads, restores or holds the thread, so a
+ * list peeks at opened or prefetched transcripts only and re-renders a row when its thread's snapshot changes.
+ */
+export function useThreadPreviewInputs(id: string): { reply: string | null; prNumbers: readonly number[] } {
+  const subscribe = useCallback(
+    (fn: () => void) => {
+      const set = previewListeners.get(id) ?? new Set();
+      set.add(fn);
+      previewListeners.set(id, set);
+      return () => {
+        set.delete(fn);
+        if (!set.size) previewListeners.delete(id);
+      };
+    },
+    [id],
+  );
+  const getSnapshot = useCallback(() => {
+    const snapshot = snapshots.get(id);
+    if (!snapshot) return noPreviewInputs;
+    let inputs = previewInputsCache.get(snapshot);
+    if (!inputs) {
+      inputs = { reply: latestReplyText(snapshot.blocks), prNumbers: linkedPrNumbers(snapshot.blocks) };
+      previewInputsCache.set(snapshot, inputs);
+    }
+    return inputs;
+  }, [id]);
+  return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
 }
 // ---- the machine set (design §5.3): every machine the phone knows, the one it is at being the primary connection ----
 

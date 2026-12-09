@@ -172,6 +172,8 @@ expression: scopes
   - "orchestration:operate"
 - - threads.steer
   - "orchestration:operate"
+- - threads.workspace_skip
+  - "orchestration:operate"
 - - subagents.send
   - "orchestration:operate"
 - - subagents.messages
@@ -334,6 +336,8 @@ expression: scopes
   - "orchestration:operate"
 - - secrets.store
   - "orchestration:operate"
+- - secrets.add
+  - "orchestration:operate"
 - - usage.summary
   - "orchestration:read"
 - - usage.limits
@@ -355,6 +359,8 @@ expression: scopes
 - - access.step_up.confirm
   - "access:write"
 - - git.status
+  - "orchestration:read"
+- - git.log
   - "orchestration:read"
 - - git.branches
   - "orchestration:read"

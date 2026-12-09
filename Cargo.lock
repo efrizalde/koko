@@ -2241,6 +2241,7 @@ version = "0.1.6"
 dependencies = [
  "anyhow",
  "koko-protocol",
+ "libc",
  "tempfile",
  "tokio",
  "tracing",
@@ -2276,6 +2277,7 @@ dependencies = [
  "thiserror 2.0.20",
  "tokio",
  "tracing",
+ "unicode-segmentation",
  "uuid",
 ]
 

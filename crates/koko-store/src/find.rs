@@ -170,12 +170,18 @@ fn part_hits(query: &FindQuery, text: &str, origin: &Origin, limit: usize) -> Ve
     hits
 }
 
-/// The match's line, cut to some text either side.
+/// The match's line, cut to some text either side. The window counts
+/// grapheme clusters and its edges land on cluster boundaries, widened
+/// outward when the match itself starts or ends mid-cluster.
 fn snippet(text: &str, start: usize, end: usize) -> String {
     let line_start = text[..start].rfind('\n').map_or(0, |at| at + 1);
     let line_end = text[end..].find('\n').map_or(text.len(), |at| end + at);
-    let from = text[line_start..start].char_indices().rev().nth(SNIPPET_BEFORE - 1).map_or(line_start, |(at, _)| line_start + at);
-    let to = text[end..line_end].char_indices().nth(SNIPPET_AFTER).map_or(line_end, |(at, _)| end + at);
+    let line = &text[line_start..line_end];
+    let start = crate::text::grapheme_floor(line, start - line_start) + line_start;
+    let end = crate::text::grapheme_ceil(line, end - line_start) + line_start;
+    let before = crate::text::grapheme_count_up_to(&text[line_start..start], usize::MAX);
+    let from = crate::text::grapheme_byte(line, before.saturating_sub(SNIPPET_BEFORE)) + line_start;
+    let to = crate::text::grapheme_byte(&text[end..line_end], SNIPPET_AFTER) + end;
     let mut out = String::new();
     if from > line_start {
         out.push('…');

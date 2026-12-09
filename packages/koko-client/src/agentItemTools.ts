@@ -9,6 +9,7 @@
 
 import type { JsonValue, ToolCall } from "./types.ts"
 import { kokoRefKey, kokoRefsIn } from "./chatLinks.ts"
+import { clipGraphemesWithin } from "./text.ts"
 
 export type AgentItemToolName =
   | "notes_search"
@@ -210,7 +211,7 @@ function inputTaskKey(input: JsonValue): string {
 const quoted = (title: string) => {
   const clean = title.replace(/\s+/g, " ").trim()
   if (!clean) return ""
-  return `“${clean.length > 60 ? `${clean.slice(0, 59).trimEnd()}…` : clean}”`
+  return `“${clipGraphemesWithin(clean, 60)}”`
 }
 
 /** The row's one-line label, in the tense of the call's state. */

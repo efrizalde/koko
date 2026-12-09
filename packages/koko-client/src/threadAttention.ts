@@ -85,3 +85,29 @@ export function attentionItems(threads: readonly Thread[], signals: AttentionSig
   }
   return items.sort((a, b) => ATTENTION_RANK[a.kind] - ATTENTION_RANK[b.kind] || b.thread.updated_at.localeCompare(a.thread.updated_at));
 }
+
+/**
+ * The next thread needing attention after `currentId`, in `attentionItems` order, wrapping around: each qualifying
+ * thread is visited once per cycle. A current thread outside the list starts the cycle at its head; a list holding only
+ * the current thread returns it, so the shortcut settles where it is. Null when nothing needs attention. Dismissed
+ * threads are absent from `items` (their dismissal still covers their events), so cycling never re-flags one.
+ */
+export function nextAttentionThread(items: readonly { thread: Thread }[], currentId: string | null): Thread | null {
+  if (!items.length) return null;
+  const at = items.findIndex((item) => item.thread.id === currentId);
+  return items[at < 0 ? 0 : (at + 1) % items.length]!.thread;
+}
+
+/**
+ * The signals after marking a thread unread: the unread mark is set, and any attention dismissal for it is lifted, so a
+ * waved-off blocked or failed thread asks again and a finished one reads as done-unseen. Pure: the caller stores the
+ * result wherever it keeps its marks.
+ */
+export function markUnreadSignals(signals: AttentionSignals, threadId: string): { unread: Record<string, true>; attentionDismissals: Record<string, number> } {
+  const attentionDismissals = { ...signals.attentionDismissals };
+  delete attentionDismissals[threadId];
+  const unread: Record<string, true> = {};
+  for (const id of Object.keys(signals.unread ?? {})) unread[id] = true;
+  unread[threadId] = true;
+  return { unread, attentionDismissals };
+}

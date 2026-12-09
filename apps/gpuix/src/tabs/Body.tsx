@@ -6,7 +6,7 @@ import { useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
 import type { TerminalInfo, Thread } from '../../../../packages/koko-client/src/types.ts'
 import { subagentThreadPhase } from '../../../../packages/koko-client/src/subagents.ts'
-import { closePaneState, createPane, PaneProvider, selectPaneThread, threadClient, useApp } from '../state.ts'
+import { closePaneState, createPane, PaneProvider, requireThreadClient, selectPaneThread, threadClient, useApp } from '../state.ts'
 import { getGroup, updateGroup, useGroup } from '../split/store.ts'
 import { observeElementBounds } from '../native/layout.ts'
 import { ErrorBoundary } from '../shell/ErrorBoundary.tsx'
@@ -139,7 +139,7 @@ function TerminalTab({ leafId, threadId, tab }: { leafId: string; threadId: stri
   const restart = async () => {
     const created = machineId
       ? await clientFor(machineId).call('terminals.create', { cols: 100, rows: 24 })
-      : await threadClient(threadId)!.call('terminals.create', { thread_id: threadId, cols: 100, rows: 24 })
+      : await requireThreadClient(threadId).call('terminals.create', { thread_id: threadId, cols: 100, rows: 24 })
     updateGroup(leafId, (g) => ({ ...g, tabs: g.tabs.map((t) => tabKey(t) === key ? { kind: 'terminal', id: created.id, ...(machineId ? { machineId } : {}) } : t), active: `terminal:${created.id}` }))
   }
   if (info === null) return <LoadingLines testId="terminal-tab-loading" />

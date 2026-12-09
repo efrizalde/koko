@@ -3,6 +3,7 @@
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { useSyncExternalStore } from 'react'
+import { graphemePrefix } from '../../../../packages/koko-client/src/text.ts'
 import { configDir, profileById, profileEndpoint } from '../environments/registry.ts'
 import { ensureSshTunnel, listSshHosts } from '../environments/ssh.ts'
 import { setupSshEnvironment } from '../environments/actions.ts'
@@ -97,7 +98,7 @@ export function machineSetup(): MachineSetup {
     if (!target.target || target.access === 'guidance') throw Error('Add a pairing invitation or a verified SSH connection first.')
     parseSshTarget(target.target)
     const saved = await setupSshEnvironment({
-      id: `network-setup:${target.id}`, name: target.name.slice(0, 80), target: target.target, data_dir: target.dataDir,
+      id: `network-setup:${target.id}`, name: graphemePrefix(target.name, 80), target: target.target, data_dir: target.dataDir,
       network_setup: install ? 'install' : 'connect', expectedIdentity: target.machineId?.startsWith('legacy:') ? undefined : target.machineId,
     }, progress => {
       if (progress.state === 'running') report(progress.detail === 'Checking daemon service' ? 'checking' : ({ connect: 'checking', install: 'installing', start: 'starting', pair: 'pairing' } as const)[progress.step])

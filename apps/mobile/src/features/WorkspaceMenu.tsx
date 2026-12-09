@@ -22,6 +22,7 @@ import type { PhoneContext } from "../state/problems";
 import { failedToast } from "../ui/failedToast";
 import { type InspectorTab, useLayout } from "../state/layout";
 import { prPlan, repoPullRows } from "../state/groups";
+import { useLists } from "../state/useLists";
 import { useThreadMachineItems } from "./threadActions";
 
 // Tabs that have a live inspector pane on wide layouts, so the menu reveals them
@@ -77,6 +78,9 @@ export function WorkspaceMenu({ thread }: { thread?: Thread | null }) {
   const threadId = thread?.id;
   const machineMoves = useThreadMachineItems(thread);
   const connection = useThreadConnection(threadId);
+  // Every machine's projects: the thread's own project id may be another machine's checkout (#245).
+  const lists = useLists(null);
+  const projectLabel = thread ? lists.projectLabelOf(thread) : undefined;
 
   function navigate(tab: string) {
     const inspectorTab = INSPECTOR_TAB[tab];
@@ -214,7 +218,7 @@ export function WorkspaceMenu({ thread }: { thread?: Thread | null }) {
   const items: MenuItem[] = [
     {
       title: branch ? shortBranch(branch) : computer,
-      subtitle: branch ? computer : undefined,
+      subtitle: branch ? [projectLabel, computer].filter(Boolean).join(" · ") : projectLabel,
       icon: branch ? "arrow.triangle.branch" : "laptopcomputer",
       onPress: branch
         ? () => {

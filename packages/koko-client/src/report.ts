@@ -5,6 +5,7 @@
 // `redactForReport` is the one place that decides what is removed; `buildProblemReport` assembles the issue from a `ProblemView`;
 // `reportIssueUrl` makes the address (kept short enough for GitHub to accept).
 import type { ProblemView } from "./problems.ts"
+import { graphemePrefix } from "./text.ts"
 
 export const REPORT_REPO_URL = "https://github.com/efrizalde/koko"
 
@@ -161,7 +162,7 @@ function subjectLine(view: Pick<ProblemView, "kind" | "subject">, names: ReportN
 /** The prefilled issue for `view`: a title from the headline and a body with the kind, the subject, the technical text and the environment. */
 export function buildProblemReport(view: Pick<ProblemView, "kind" | "subject" | "title" | "detail">, environment: ReportEnvironment = {}, names: ReportNames = {}): ProblemReport {
   const clean = (text: string) => redactForReport(text, names)
-  const title = clean(view.title).replace(/\s+/g, " ").trim().slice(0, 140)
+  const title = graphemePrefix(clean(view.title).replace(/\s+/g, " ").trim(), 140)
   const detail = clip(clean(view.detail).trim(), DETAIL_LIMIT)
   const fence = fenceFor(detail)
   const software = [environment.app && `Koko ${environment.app}`, environment.daemon && `daemon ${environment.daemon}`].filter(Boolean).join(", ")
