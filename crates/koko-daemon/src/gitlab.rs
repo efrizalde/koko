@@ -549,6 +549,7 @@ fn pipeline_check(value: &Value, pipeline_required: bool) -> Option<PrCheck> {
         status: status.into(),
         conclusion: conclusion.into(),
         url: text(pipeline, "web_url"),
+        allow_failure: false,
         is_required: Some(
             pipeline_required
                 || matches!(
@@ -559,6 +560,26 @@ fn pipeline_check(value: &Value, pipeline_required: bool) -> Option<PrCheck> {
         workflow_name: Some("GitLab CI".into()),
         started_at: None,
         completed_at: None,
+    })
+}
+
+/// One pipeline job as a merge-request check. A job GitLab marked allowed to fail keeps its
+/// raw conclusion, but is never required: the shared checks folding reads `allow_failure`
+/// and counts a failed or canceled result as non-blocking instead of a failed check.
+/// Requiredness comes only from GitLab's own flag, never from the job name or stage.
+fn job_check(job: &Value) -> Option<PrCheck> {
+    let (status, conclusion) = check_state(job.get("status")?.as_str()?)?;
+    let allow_failure = job.get("allow_failure").and_then(Value::as_bool).unwrap_or_default();
+    Some(PrCheck {
+        name: text(job, "name"),
+        status: status.into(),
+        conclusion: conclusion.into(),
+        url: text(job, "web_url"),
+        is_required: allow_failure.then_some(false),
+        allow_failure,
+        workflow_name: Some("GitLab CI".into()),
+        started_at: job.get("started_at").and_then(Value::as_str).map(str::to_owned),
+        completed_at: job.get("finished_at").and_then(Value::as_str).map(str::to_owned),
     })
 }
 
@@ -768,23 +789,7 @@ pub(crate) async fn pr_page(cwd: &Path, p: &PrPageParams) -> Result<PrPageResult
             if let Some(id) = detail.pointer("/head_pipeline/id").and_then(Value::as_u64) {
                 let page = client.page(client.project_endpoint(&format!("pipelines/{id}/jobs")), page_number, PAGE_SIZE).await?;
                 result.has_more = page.has_more;
-                result.checks = page
-                    .rows
-                    .iter()
-                    .filter_map(|job| {
-                        let (status, conclusion) = check_state(job.get("status")?.as_str()?)?;
-                        Some(PrCheck {
-                            name: text(job, "name"),
-                            status: status.into(),
-                            conclusion: conclusion.into(),
-                            url: text(job, "web_url"),
-                            is_required: None,
-                            workflow_name: Some("GitLab CI".into()),
-                            started_at: job.get("started_at").and_then(Value::as_str).map(str::to_owned),
-                            completed_at: job.get("finished_at").and_then(Value::as_str).map(str::to_owned),
-                        })
-                    })
-                    .collect();
+                result.checks = page.rows.iter().filter_map(job_check).collect();
             }
         }
         PrPageKind::Timeline => {
@@ -1568,6 +1573,47 @@ mod tests {
         assert_eq!(pipeline.title, "Android release");
         assert_eq!((pipeline.status.as_str(), pipeline.conclusion.as_str()), ("completed", "success"));
         assert_eq!(pipeline.duration_seconds, Some(34));
+    }
+
+    #[test]
+    fn allowed_to_fail_jobs_never_become_required_checks() {
+        let job = |status: &str, allow_failure: bool| {
+            job_check(&serde_json::json!({
+                "name": "optional-lint", "status": status, "allow_failure": allow_failure,
+                "web_url": "https://gitlab.example.com/a/b/-/jobs/4",
+                "started_at": "2026-12-09T01:00:00Z", "finished_at": "2026-12-09T01:02:00Z"
+            }))
+            .unwrap()
+        };
+        // Required jobs keep today's behavior, including when GitLab omits the flag.
+        let required_failed = job("failed", false);
+        assert_eq!((required_failed.status.as_str(), required_failed.conclusion.as_str()), ("COMPLETED", "FAILURE"));
+        assert!(!required_failed.allow_failure);
+        assert_eq!(required_failed.is_required, None);
+        let required_canceled = job("canceled", false);
+        assert_eq!(required_canceled.conclusion, "CANCELLED");
+        assert!(!required_canceled.allow_failure);
+        assert_eq!(required_canceled.is_required, None);
+        let unflagged = job_check(&serde_json::json!({"name": "tests", "status": "failed"})).unwrap();
+        assert!(!unflagged.allow_failure && unflagged.is_required.is_none());
+        // Allowed-to-fail jobs keep their raw conclusion but are marked non-blocking.
+        for (status, conclusion) in [("failed", "FAILURE"), ("canceled", "CANCELLED")] {
+            let check = job(status, true);
+            assert_eq!(check.conclusion, conclusion, "{status}");
+            assert!(check.allow_failure, "{status}");
+            assert_eq!(check.is_required, Some(false), "{status}");
+            assert_eq!(check.workflow_name.as_deref(), Some("GitLab CI"));
+        }
+        // A passing or running allowed-to-fail job is still not required.
+        assert_eq!(job("success", true).is_required, Some(false));
+        assert_eq!(job("running", true).is_required, Some(false));
+        // Mixed pipeline: only the required failure may fail the checks.
+        let checks = [job("success", false), job("failed", true), job("canceled", true), job("failed", false)];
+        let blocking_failures =
+            checks.iter().filter(|check| !check.allow_failure && ["FAILURE", "CANCELLED"].contains(&check.conclusion.as_str())).count();
+        assert_eq!(blocking_failures, 1);
+        let optional_failures = checks.iter().filter(|check| check.allow_failure).count();
+        assert_eq!(optional_failures, 2);
     }
 
     #[test]

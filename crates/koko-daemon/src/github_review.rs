@@ -108,6 +108,7 @@ fn parse_check(v: &Value) -> PrCheck {
         conclusion: v.get("conclusion").or_else(|| v.get("state")).and_then(Value::as_str).unwrap_or_default().to_owned(),
         url: v.get("detailsUrl").or_else(|| v.get("targetUrl")).and_then(Value::as_str).unwrap_or_default().to_owned(),
         is_required: v.get("isRequired").and_then(Value::as_bool),
+        allow_failure: false,
         workflow_name: v
             .pointer("/checkSuite/workflowRun/workflow/name")
             .and_then(Value::as_str)
@@ -524,6 +525,7 @@ fn parse_checks(checks: &Value, statuses: &Value, page: u32) -> Result<PrPageRes
             conclusion: text(value, "conclusion"),
             url: text(value, "details_url"),
             is_required: None,
+            allow_failure: false,
             workflow_name: None,
             started_at: opt_text(value, "started_at"),
             completed_at: opt_text(value, "completed_at"),
@@ -536,6 +538,7 @@ fn parse_checks(checks: &Value, statuses: &Value, page: u32) -> Result<PrPageRes
             conclusion: text(value, "state"),
             url: text(value, "target_url"),
             is_required: None,
+            allow_failure: false,
             workflow_name: None,
             started_at: opt_text(value, "created_at"),
             completed_at: None,

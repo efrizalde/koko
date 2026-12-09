@@ -9,6 +9,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
   PR_STATE_WORDS,
   checkBucket,
+  checkWord,
   checksOutcome,
   checksPhrase,
   resolvePrStateKind,
@@ -193,7 +194,7 @@ export default function PullRequestScreen() {
                   <ListRow
                     key={`${check.name}:${i}`}
                     title={check.name}
-                    subtitle={BUCKET_WORD[bucket]}
+                    subtitle={check.allow_failure ? checkWord(check) : BUCKET_WORD[bucket]}
                     subtitleLines={1}
                     leading={<StatusGlyph phase={CHECK_PHASE[bucket]} size={16} animated={bucket === "pending"} />}
                     chevron={!!check.url}

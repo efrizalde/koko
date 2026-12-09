@@ -64,7 +64,9 @@ export function checkBucket(check: PrCheck): CheckBucket {
   if (["PENDING", "EXPECTED"].includes(conclusion)) return "pending";
   if (status && status !== "COMPLETED" && !["SUCCESS", "FAILURE", "ERROR"].includes(status)) return "pending";
   if (conclusion === "SUCCESS") return "passed";
-  if (FAILED.includes(conclusion)) return "failed";
+  // A GitLab job allowed to fail is non-blocking: its failed or canceled result folds as
+  // skipped/neutral, never as a failed check. The raw conclusion stays on the check.
+  if (FAILED.includes(conclusion)) return check.allow_failure ? "skipped" : "failed";
   return "skipped";
 }
 
@@ -142,6 +144,9 @@ export function ringSegments(summary: PrChecksSummary, circumference: number, ga
 export function checkWord(check: PrCheck): string {
   const status = check.status.toUpperCase();
   const conclusion = check.conclusion.toUpperCase();
+  if (check.allow_failure && FAILED.includes(conclusion)) {
+    return `${conclusion === "CANCELLED" ? "Cancelled" : "Failed"} · allowed to fail`;
+  }
   switch (checkBucket(check)) {
     case "passed":
       return "Passed";
@@ -254,6 +259,9 @@ export function groupChecks(checks: readonly PrCheck[], now: number = Date.now()
       else detail = `shards ${done}/${counts.total} done${counts.failed ? ` · ${counts.failed} failed` : ""}`;
     } else if (bucket !== "passed") {
       detail = checkWord(members[0]);
+    }
+    if (sharded && members.some((m) => m.allow_failure && FAILED.includes(m.conclusion.toUpperCase()))) {
+      detail = detail ? `${detail} · allowed to fail` : "allowed to fail";
     }
     const starts = members.map((m) => time(m.started_at)).filter((t): t is number => t !== null);
     const ends = members.map((m) => time(m.completed_at));
@@ -401,7 +409,7 @@ function checkFacts(input: AssessInput): CheckFacts {
   for (const check of checks) {
     const bucket = checkBucket(check);
     if (bucket !== "failed" && bucket !== "pending") continue;
-    const blocking = !(gitlab || anyRequired) || check.is_required !== false;
+    const blocking = !check.allow_failure && (!(gitlab || anyRequired) || check.is_required !== false);
     if (bucket === "failed") blocking ? facts.failedBlocking++ : facts.failedOptional++;
     else blocking ? facts.pendingBlocking++ : facts.pendingOptional++;
   }
