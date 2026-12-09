@@ -19,6 +19,7 @@ import {
 import { errorText, loadThread, rpc } from "../state/runtime";
 import { ApprovalCard, QuestionChoices } from "../components/beui/ApprovalCard";
 import { secretRequestInput } from "../../../../packages/koko-client/src/secretRequest";
+import { isSecretElicitationField } from "../../../../packages/koko-client/src/elicitationSecrets";
 import { SecretRequestCard } from "./SecretRequest";
 import { briefProposalInput, leadGitCardInput, settingsProposalInput } from "../../../../packages/koko-client/src/coordinatorCards";
 import { BriefProposalCard, GitApprovalCard, SettingsProposalCard } from "./CoordinatorCards";
@@ -261,6 +262,9 @@ function DecisionPanel({ approval }: { approval: ApprovalRequest }) {
   const [custom, setCustom] = useState<Record<string, string>>({});
   const [value, setValue] = useState(string(input.prefill ?? input.value));
   const [fields, setFields] = useState<Record<string, string>>({});
+  // Secret form fields show masked with a Show/Hide toggle; their values are
+  // cleared from state once the answer is sent or declined.
+  const [shownSecrets, setShownSecrets] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [details, setDetails] = useState(false);
@@ -275,6 +279,14 @@ function DecisionPanel({ approval }: { approval: ApprovalRequest }) {
     setError("");
     try {
       await respondApproval(approval, decision);
+      setFields((current) =>
+        Object.fromEntries(
+          Object.entries(current).filter(
+            ([key]) => !isSecretElicitationField(key, properties[key]),
+          ),
+        ),
+      );
+      setShownSecrets({});
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     } catch (e) {
       setError(errorText(e, "respond to the request"));
@@ -301,13 +313,15 @@ function DecisionPanel({ approval }: { approval: ApprovalRequest }) {
         const content: Record<string, unknown> = {};
         for (const [key, raw] of Object.entries(properties)) {
           const spec = record(raw);
-          const v =
-            fields[key] ??
-            (spec.default === undefined
-              ? ""
-              : typeof spec.default === "object"
-                ? JSON.stringify(spec.default)
-                : String(spec.default));
+          // A schema default never prefills a secret field.
+          const v = isSecretElicitationField(key, spec)
+            ? (fields[key] ?? "")
+            : (fields[key] ??
+              (spec.default === undefined
+                ? ""
+                : typeof spec.default === "object"
+                  ? JSON.stringify(spec.default)
+                  : String(spec.default)));
           if (!v && array(schema.required).includes(key))
             throw new Error(`Enter ${string(spec.title) || key} to continue.`);
           if (!v) continue;
@@ -397,28 +411,68 @@ function DecisionPanel({ approval }: { approval: ApprovalRequest }) {
             !isUrl &&
             Object.entries(properties).map(([key, raw]) => {
               const spec = record(raw);
-              const v =
-                fields[key] ??
-                (spec.default === undefined
-                  ? ""
-                  : typeof spec.default === "object"
-                    ? JSON.stringify(spec.default)
-                    : String(spec.default));
+              const secret = isSecretElicitationField(key, spec);
+              // A schema default never prefills a secret field.
+              const v = secret
+                ? (fields[key] ?? "")
+                : (fields[key] ??
+                  (spec.default === undefined
+                    ? ""
+                    : typeof spec.default === "object"
+                      ? JSON.stringify(spec.default)
+                      : String(spec.default)));
               const opts =
                 spec.type === "boolean"
                   ? ["true", "false"]
                   : array(spec.enum).map(String);
-              return opts.length ? (
-                <QuestionChoices
-                  key={key}
-                  title={string(spec.title) || key}
-                  options={opts.map((label) => ({ label }))}
-                  selected={[v]}
-                  onChange={(values) =>
-                    setFields((f) => ({ ...f, [key]: values[0] ?? "" }))
-                  }
-                />
-              ) : (
+              if (opts.length)
+                return (
+                  <QuestionChoices
+                    key={key}
+                    title={string(spec.title) || key}
+                    options={opts.map((label) => ({ label }))}
+                    selected={[v]}
+                    onChange={(values) =>
+                      setFields((f) => ({ ...f, [key]: values[0] ?? "" }))
+                    }
+                  />
+                );
+              if (secret) {
+                const shown = !!shownSecrets[key];
+                return (
+                  <View key={key} style={{ gap: space.xs }}>
+                    <Field
+                      label={`${string(spec.title) || key}${array(schema.required).includes(key) ? "" : " (optional)"}`}
+                      value={v}
+                      onChangeText={(text) =>
+                        setFields((f) => ({ ...f, [key]: text }))
+                      }
+                      secureTextEntry={!shown}
+                      autoCorrect={false}
+                      autoCapitalize="none"
+                      autoComplete="off"
+                      textContentType="none"
+                      importantForAutofill="no"
+                      spellCheck={false}
+                      editable={!busy}
+                      placeholder={string(spec.description) || undefined}
+                    />
+                    <Tap
+                      label={shown ? "Hide the value" : "Show the value"}
+                      selected={shown}
+                      onPress={() =>
+                        setShownSecrets((s) => ({ ...s, [key]: !shown }))
+                      }
+                      style={{ alignSelf: "flex-end", justifyContent: "center", minHeight: 32 }}
+                    >
+                      <T variant="footnote" tone="secondary">
+                        {shown ? "Hide" : "Show"}
+                      </T>
+                    </Tap>
+                  </View>
+                );
+              }
+              return (
                 <Field
                   key={key}
                   label={`${string(spec.title) || key}${array(schema.required).includes(key) ? "" : " (optional)"}`}
