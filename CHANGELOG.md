@@ -1,5 +1,39 @@
 # Versions and what shipped
 
+### Stable 0.1.7
+
+A large catch-up release. The composer gains large-paste attachments with a per-message attachment budget, prompt stash with sent-prompt recall and queued-message editing, quote-to-composer citation chips, and a reasoning-effort bar; remote threads now scope to their owner machine. Transcripts gain density controls, alert callouts with wiki links and repaired tables, reference-style links that survive chunking, grapheme-safe truncation, and accent-insensitive search across the palette, thread search, and mobile. Archived threads are searchable with project, date, and changed-files filters, and diffs gain sources and display options. GitLab merge requests merge reliably with real refusal reasons and auto-merge support, sensitive keys are entered through a safe masked prompt, and new worktrees seed matching dependencies. Mobile shows reply previews and tall images at their own shape, stars favorite models, resolves project labels through the logical project, and no longer calls tasks or notes deleted before a fresh read confirms it. Briefly reconnecting machines stay live, wrapped shell commands are labeled by the command they run, the desktop recovers from a stale saved port, threads can be marked unread with an attention jump, and F6 cycles focus areas with full keyboard thread-list driving.
+
+- [Composer owner-machine scoping](https://github.com/efrizalde/koko/pull/59)
+- [Collapsible request cards](https://github.com/efrizalde/koko/pull/60)
+- [Large pastes attach as a text file](https://github.com/efrizalde/koko/pull/61)
+- [Transcript density setting](https://github.com/efrizalde/koko/pull/62)
+- [Mark unread and attention jump](https://github.com/efrizalde/koko/pull/63)
+- [Attachment thumbnails and per-message budget](https://github.com/efrizalde/koko/pull/64)
+- [Quote reply text as citation chips](https://github.com/efrizalde/koko/pull/65)
+- [Reasoning effort bars](https://github.com/efrizalde/koko/pull/66)
+- [Markdown alerts, wiki links, and table repair](https://github.com/efrizalde/koko/pull/67)
+- [Archived thread search](https://github.com/efrizalde/koko/pull/68)
+- [Prompt stash, recall, and queued-message editing](https://github.com/efrizalde/koko/pull/69)
+- [Worktree dependency seeding](https://github.com/efrizalde/koko/pull/70)
+- [Diff sources and display options](https://github.com/efrizalde/koko/pull/71)
+- [F6 focus cycling and keyboard thread list](https://github.com/efrizalde/koko/pull/72)
+- [Mobile: no false deleted tasks or notes](https://github.com/efrizalde/koko/pull/77)
+- [Mobile: thread-row reply previews](https://github.com/efrizalde/koko/pull/78)
+- [Reconnect grace and away-machine naming](https://github.com/efrizalde/koko/pull/79)
+- [Wrapped shell command labels](https://github.com/efrizalde/koko/pull/80)
+- [Mobile: tall reply images at their own shape](https://github.com/efrizalde/koko/pull/87)
+- [Mobile: favorite models](https://github.com/efrizalde/koko/pull/88)
+- [Mobile: logical project labels](https://github.com/efrizalde/koko/pull/89)
+- [Grapheme-safe truncation](https://github.com/efrizalde/koko/pull/90)
+- [Accent-insensitive search](https://github.com/efrizalde/koko/pull/91)
+- [Shell labels after lookup guards and abbreviated flags](https://github.com/efrizalde/koko/pull/94)
+- [Reliable GitLab merges with real refusal reasons](https://github.com/efrizalde/koko/pull/95)
+- [Safe masked secret prompt](https://github.com/efrizalde/koko/pull/96)
+- [Stale desktop port recovery](https://github.com/efrizalde/koko/pull/118)
+- [Markdown reference definitions across pieces](https://github.com/efrizalde/koko/pull/119)
+- [Published macOS, Windows, Linux, and Android assets](https://github.com/efrizalde/koko/releases/tag/release-v0.1.7)
+
 ### Stable 0.1.6
 
 GitLab pipeline and job views now normalize pipeline states, ordered stages, paginated jobs, live traces, and downstream triggers. Desktop appearance controls match the effective readability range with adjustable Windows backdrop tinting, mobile threads resolve project labels across machines, and Windows background usage probes avoid spawning helper consoles. This release also aligns the secret-scanning history baseline after the repository refresh.
