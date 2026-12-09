@@ -223,9 +223,10 @@ fn reflink_file(from: &Path, to: &Path) -> bool {
     use std::os::unix::io::AsRawFd;
     let Ok(src) = std::fs::File::open(from) else { return false };
     let Ok(dst) = std::fs::OpenOptions::new().write(true).create_new(true).open(to) else { return false };
-    // FICLONE (0x40049409): clone the whole file copy-on-write.
+    // FICLONE: clone the whole file copy-on-write. The request type differs
+    // by libc (c_ulong on glibc, c_int on musl), so use libc's own constant.
     // SAFETY: both fds are valid for the call; the ioctl takes the source fd.
-    let ok = unsafe { libc::ioctl(dst.as_raw_fd(), 0x4004_9409_u64, src.as_raw_fd()) == 0 };
+    let ok = unsafe { libc::ioctl(dst.as_raw_fd(), libc::FICLONE, src.as_raw_fd()) == 0 };
     if !ok {
         let _ = std::fs::remove_file(to);
     }
