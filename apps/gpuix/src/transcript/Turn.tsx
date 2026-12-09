@@ -4,6 +4,7 @@ import { Menu, MenuItem } from '../nav/overlay.tsx'
 import { osLabels } from '../platform/os.ts'
 import { useWorkspaceProgress } from '../groups/store.ts'
 import { editedFilesTitle, groupFilesByRepo, includedMembers, stripRepoPrefix, workspaceProgressLabel } from '../../../../packages/koko-client/src/groups.ts'
+import { isGeneratedFile, orderFilesGeneratedLast } from '../../../../packages/koko-client/src/generatedFiles.ts'
 import { OutsideChange } from './OutsideChange.tsx'
 import { PageRow } from './PageRow.tsx'
 import { PrCard } from './PrCard.tsx'
@@ -385,7 +386,8 @@ function EditedFilesCard({ diff, threadId, turnId, canUndo }: { diff: Diff; thre
   // A group thread lists the files under their repository (paths stay relative to the group folder, so links resolve).
   const members = useApp((s) => (s.open.thread?.id === threadId ? s.open.thread.members : undefined))
   const groups = members?.length ? groupFilesByRepo(diff, includedMembers(members)).filter((g) => g.files.length > 0) : null
-  const files = groups ? groups.flatMap((g) => g.files) : diff.files
+  // Hand-written files first, generated files last (grouped files order within their repository).
+  const files = groups ? groups.flatMap((g) => g.files) : orderFilesGeneratedLast(diff.files)
   const head = files.slice(0, MAX_VISIBLE_CHANGED_FILES)
   const rest = files.slice(MAX_VISIBLE_CHANGED_FILES)
   const repoOf = (file: Diff['files'][number]) => groups?.find((g) => g.files.includes(file))
@@ -490,6 +492,7 @@ function EditedFileRow({ file, threadId, turnId, first, border, repo }: { file: 
   const g = useGlass()
   const [hover, setHover] = useState(false)
   const [actionFocus, setActionFocus] = useState(false)
+  // Every row starts collapsed (generated files included) and the reader's toggle persists per turn and file.
   const [open, setOpen] = useRowState(`file:${turnId}:${file.path}`, false)
   // The patch is cached outside the row: the virtual list and the card's
   // disclosure both remount rows, and an open row must not come back empty.
@@ -538,6 +541,7 @@ function EditedFileRow({ file, threadId, turnId, first, border, repo }: { file: 
             {file.path}
           </Label>
         )}
+        {isGeneratedFile(file) && <Label color={muted(t, 0.7)} size={10} style={{ borderRadius: 20, paddingLeft: 6, paddingRight: 6, backgroundColor: t.v('--color-background-elevated-secondary'), flexShrink: 0 }}>generated</Label>}
         <div style={{ flexGrow: 1 }} />
         <DiffStat additions={file.additions} deletions={file.deletions} />
         </div>

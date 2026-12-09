@@ -1,6 +1,8 @@
 // Pure model of the Changes tab: the file tree, its flat alternative, and the folders the reader closed.
 // No React and no native imports, so the unit tests run anywhere.
 
+import { isGeneratedFile } from '../../../../../packages/koko-client/src/generatedFiles.ts'
+
 /** What the file list needs of a changed file. */
 export interface FileMeta {
   path: string
@@ -11,7 +13,11 @@ export interface FileMeta {
   /** The 1-based page of `github.pr.page` the file's patch is on. */
   page: number
   patch_truncated: boolean
+  /** A generated file (lockfile or generated-code header): listed last. */
+  generated?: boolean
 }
+
+const generatedOf = (file: FileMeta) => isGeneratedFile(file)
 
 export type Row =
   | { kind: 'dir'; key: string; name: string; depth: number; open: boolean; files: number }
@@ -58,7 +64,8 @@ export function flattenTree(files: readonly FileMeta[], collapsed: ReadonlySet<s
       rows.push({ kind: 'dir', key: dir.path, name, depth, open, files: dir.count })
       if (open) visit(dir, depth + 1)
     }
-    for (const file of [...node.files].sort((a, b) => byName(a.path, b.path))) {
+    // Hand-written files first, generated files last; name order within each.
+    for (const file of [...node.files].sort((a, b) => Number(generatedOf(a)) - Number(generatedOf(b)) || byName(a.path, b.path))) {
       rows.push({ kind: 'file', key: file.path, file, name: file.path.slice(file.path.lastIndexOf('/') + 1), dir: '', depth })
     }
   }
@@ -66,9 +73,10 @@ export function flattenTree(files: readonly FileMeta[], collapsed: ReadonlySet<s
   return rows
 }
 
-/** The flat alternative: GitHub's own order, each row with its folder as a second part. */
+/** The flat alternative: the forge's own order with generated files moved last (stable), each row with its folder as a second part. */
 export function flattenList(files: readonly FileMeta[]): Row[] {
-  return files.map(file => {
+  const ordered = [...files.filter(f => !generatedOf(f)), ...files.filter(f => generatedOf(f))]
+  return ordered.map(file => {
     const cut = file.path.lastIndexOf('/')
     return { kind: 'file', key: file.path, file, name: file.path.slice(cut + 1), dir: cut < 0 ? '' : file.path.slice(0, cut + 1), depth: 0 }
   })

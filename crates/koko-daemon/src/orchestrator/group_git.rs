@@ -1187,6 +1187,7 @@ mod tests {
             deletions: 0,
             binary: false,
             repo: None,
+            generated: false,
         };
         let big = Diff {
             from: "a1".into(),

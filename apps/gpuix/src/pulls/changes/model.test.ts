@@ -42,6 +42,17 @@ describe('file tree', () => {
     expect(rows.map(r => r.kind === 'file' && [r.name, r.dir])).toEqual([['igStory.ts', 'src/lib/'], ['README.md', '']])
   })
 
+  test('generated files list last in the tree and the flat list, counts kept', () => {
+    const mixed = [file('Cargo.lock', { additions: 900 }), file('src/b.ts'), file('src/a.ts'), file('src/locking.ts'), file('src/api.ts', { generated: true })]
+    expect(names(flattenTree(mixed, new Set()))).toEqual([
+      'src/', ' a.ts', ' b.ts', ' locking.ts', ' api.ts',
+      'Cargo.lock',
+    ])
+    expect(flattenList(mixed).map(r => r.kind === 'file' && r.file.path)).toEqual(['src/b.ts', 'src/a.ts', 'src/locking.ts', 'Cargo.lock', 'src/api.ts'])
+    // Ordering never drops or recounts a file.
+    expect(visibleFiles(flattenList(mixed)).reduce((n, f) => n + f.additions, 0)).toBe(904)
+  })
+
   test('visibleFiles follows the rows as shown', () => {
     expect(visibleFiles(flattenTree(files, new Set(['docs']))).map(f => f.path)).toEqual(['src/components/legal/CookieBanner.tsx', 'src/lib/igStory.ts', 'README.md'])
   })
