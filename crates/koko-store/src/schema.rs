@@ -872,6 +872,14 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE projects ADD COLUMN worktree_seed INTEGER;
     COMMIT;
     ",
+    // A schedule paused because its kept thread moved to another machine: why it paused, and the thread it
+    // became there (`MovedThreadTarget` as JSON), so the pause and its way out survive restarts.
+    "
+    BEGIN;
+    ALTER TABLE schedules ADD COLUMN paused_reason TEXT;
+    ALTER TABLE schedules ADD COLUMN moved_thread TEXT;
+    COMMIT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {

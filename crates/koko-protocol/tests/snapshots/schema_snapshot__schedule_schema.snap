@@ -105,6 +105,24 @@ expression: schema_for!(Schedule)
     "home_machine_id": {
       "description": "The machine that keeps this schedule (stores it and fires its timer), as that machine's daemon says.\nEmpty from a daemon outside a network or from before `schedules.home.v1`.",
       "type": "string"
+    },
+    "paused_reason": {
+      "description": "Why the daemon paused this schedule on its own (the kept thread moved to another machine), worded\nfor a person. Set only while `enabled` is false for that reason; resuming or re-pointing clears it.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "moved_thread": {
+      "description": "Where the kept thread went, when the schedule is paused because it moved: the thread to point the\nschedule at to follow it. Absent when the move's target is not known.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/MovedThreadTarget"
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "required": [
@@ -488,6 +506,27 @@ expression: schema_for!(Schedule)
           "type": "string",
           "const": "failed"
         }
+      ]
+    },
+    "MovedThreadTarget": {
+      "description": "The thread a kept thread became on another machine after a move.",
+      "type": "object",
+      "properties": {
+        "thread_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "machine_id": {
+          "description": "The machine the thread is on now; empty for the schedule's home machine.",
+          "type": "string"
+        },
+        "machine_name": {
+          "description": "That machine's name when the move was recorded, for showing while it is offline.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "thread_id"
       ]
     }
   }

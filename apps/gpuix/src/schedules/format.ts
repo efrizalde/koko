@@ -126,7 +126,7 @@ export function listLine(schedule: Schedule, names: { machine?: string; project?
   // Kept on a machine that is away: its last known copy, which can't be changed or run now.
   if (names.away) return { text: fitWords(`${names.away} is offline`, max), tone: 'muted' }
   if (schedule.last_run?.outcome === 'failed') return { text: schedule.last_run.thread_id ? 'Last run failed' : 'Last run didn’t start', tone: 'danger' }
-  if (!schedule.enabled) return { text: 'Paused', tone: 'muted' }
+  if (!schedule.enabled) return { text: schedule.paused_reason ? 'Paused · its thread moved' : 'Paused', tone: 'muted' }
   if (schedule.timing.kind === 'once' && !schedule.next_run_at) return { text: 'Done', tone: 'muted' }
   const where = schedule.machine.kind === 'fixed' ? (names.machine ?? schedule.machine.name) : schedule.machine.kind === 'any' ? 'any computer' : ''
   const line = (project?: string) => [timingShort(schedule.timing), project, where].filter(Boolean).join(' · ')

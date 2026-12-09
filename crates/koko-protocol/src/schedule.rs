@@ -147,6 +147,26 @@ pub struct Schedule {
     /// Empty from a daemon outside a network or from before `schedules.home.v1`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub home_machine_id: String,
+    /// Why the daemon paused this schedule on its own (the kept thread moved to another machine), worded
+    /// for a person. Set only while `enabled` is false for that reason; resuming or re-pointing clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_reason: Option<String>,
+    /// Where the kept thread went, when the schedule is paused because it moved: the thread to point the
+    /// schedule at to follow it. Absent when the move's target is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moved_thread: Option<MovedThreadTarget>,
+}
+
+/// The thread a kept thread became on another machine after a move.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MovedThreadTarget {
+    pub thread_id: ThreadId,
+    /// The machine the thread is on now; empty for the schedule's home machine.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub machine_id: String,
+    /// That machine's name when the move was recorded, for showing while it is offline.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub machine_name: String,
 }
 
 impl Schedule {
@@ -270,6 +290,20 @@ pub struct SchedulesUpdateParams {
 pub struct SchedulesSetEnabledParams {
     pub id: ScheduleId,
     pub enabled: bool,
+}
+
+/// `schedules.keep_thread`: point a schedule that keeps its thread at another thread (the one its kept
+/// thread became after a move), or at none so the next run starts a new kept thread. The schedule's home
+/// and Runs on do not change; later runs go to the thread's machine, as they do for any kept thread.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SchedulesKeepThreadParams {
+    pub id: ScheduleId,
+    /// The thread later runs continue; `None` starts a new kept thread on the next run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<ThreadId>,
+    /// The machine that thread is on; empty for the schedule's home machine.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub machine_id: String,
 }
 
 /// `schedules.move`: hand a schedule to another machine of the network, which keeps and fires it from then on
@@ -401,4 +435,23 @@ pub enum ScheduleLaunchResult {
     },
     /// The kept thread is still busy with the previous run.
     Busy,
+    /// The kept thread moved to another machine: nothing ran, and no replacement thread was started.
+    /// Sent only to a home machine listing `schedules.moved_thread.v1`.
+    Moved {
+        /// The thread it became there, when known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        thread_id: Option<ThreadId>,
+        /// The machine it moved to (a network machine id).
+        machine_id: String,
+        /// That machine's name when the move started.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        machine_name: String,
+    },
+    /// The kept thread is moving to another machine and the move has not finished: nothing ran.
+    /// Sent only to a home machine listing `schedules.moved_thread.v1`.
+    Moving {
+        /// The machine it is moving to, named for the run's reason.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        machine_name: String,
+    },
 }

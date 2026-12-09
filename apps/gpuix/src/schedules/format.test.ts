@@ -75,6 +75,7 @@ describe('timing words', () => {
     expect(listLine(base, { project: 'acme-web' }).text).toBe(`Weekdays at ${nine} · acme-web`)
     expect(listLine(base).text).toBe(`Weekdays at ${nine}`)
     expect(listLine({ ...base, enabled: false }, { project: 'acme-web' }).text).toBe('Paused')
+    expect(listLine({ ...base, enabled: false, paused_reason: 'The thread this schedule continues moved to fedora.' }).text).toBe('Paused · its thread moved')
     expect(listLine({ ...base, enabled: false }).text).toBe('Paused')
     expect(listLine({ ...base, last_run: { outcome: 'failed' } as Schedule['last_run'] })).toEqual({ text: 'Last run didn’t start', tone: 'danger' })
     // A run whose turn failed has a thread to open; one that never started has none.

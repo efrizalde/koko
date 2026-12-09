@@ -2776,6 +2776,15 @@ export interface ScheduleRun {
   ended_at?: string | null;
 }
 
+/** The thread a kept thread became on another machine after a move. */
+export interface MovedThreadTarget {
+  thread_id: ThreadId;
+  /** The machine the thread is on now; empty for the schedule's home machine. */
+  machine_id?: string;
+  /** That machine's name when the move was recorded. */
+  machine_name?: string;
+}
+
 export interface Schedule extends ScheduleDraft {
   id: ScheduleId;
   /** Absent when paused or when a one-time schedule has run. */
@@ -2788,6 +2797,10 @@ export interface Schedule extends ScheduleDraft {
   updated_at: string;
   /** The machine that keeps it (stores it and fires its timer). Empty outside a network and from older daemons. */
   home_machine_id?: string;
+  /** Why the daemon paused it on its own (the kept thread moved), worded for a person. */
+  paused_reason?: string | null;
+  /** Where the kept thread went, when the schedule is paused because it moved. */
+  moved_thread?: MovedThreadTarget | null;
 }
 
 export interface SchedulesChangedNotification {
@@ -5612,6 +5625,8 @@ export interface Methods {
   "schedules.create": [ScheduleDraft, Schedule];
   "schedules.update": [{ id: ScheduleId; draft: ScheduleDraft }, Schedule];
   "schedules.set_enabled": [{ id: ScheduleId; enabled: boolean }, Schedule];
+  /** Point a schedule that keeps its thread at another thread, or at none for a new kept thread. */
+  "schedules.keep_thread": [{ id: ScheduleId; thread_id?: ThreadId | null; machine_id?: string }, Schedule];
   "schedules.delete": [{ id: ScheduleId }, Empty];
   "schedules.run": [{ id: ScheduleId }, ScheduleRun];
   /** Hand a schedule, with its run history, to the machine that should keep it; the result is its copy there. */

@@ -5820,6 +5820,8 @@ method!(SchedulesGet, "schedules.get", Some(Scope::OrchestrationRead), Schedules
 method!(SchedulesCreate, "schedules.create", Some(Scope::OrchestrationOperate), ScheduleDraft, Schedule);
 method!(SchedulesUpdate, "schedules.update", Some(Scope::OrchestrationOperate), SchedulesUpdateParams, Schedule);
 method!(SchedulesSetEnabled, "schedules.set_enabled", Some(Scope::OrchestrationOperate), SchedulesSetEnabledParams, Schedule);
+// Point a schedule that keeps its thread at the thread it became after a move, or at none for a new kept thread.
+method!(SchedulesKeepThread, "schedules.keep_thread", Some(Scope::OrchestrationOperate), SchedulesKeepThreadParams, Schedule);
 method!(SchedulesDelete, "schedules.delete", Some(Scope::OrchestrationOperate), ScheduleRef, Empty);
 // Run now: one run outside the timing, recorded like the others. The next due time does not move.
 method!(SchedulesRun, "schedules.run", Some(Scope::OrchestrationOperate), ScheduleRef, ScheduleRun);
@@ -6775,6 +6777,7 @@ registry!(
     SchedulesCreate,
     SchedulesUpdate,
     SchedulesSetEnabled,
+    SchedulesKeepThread,
     SchedulesDelete,
     SchedulesRun,
     SchedulesPreview,

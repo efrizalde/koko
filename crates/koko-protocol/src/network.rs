@@ -144,6 +144,11 @@ pub mod features {
     /// on another, or moved here with `schedules.move`), and its timer fires here. A schedule for a machine that
     /// doesn't list it stays on the machine where it was made, which asks it to start each run.
     pub const SCHEDULES_HOME_V1: &str = "schedules.home.v1";
+    /// As a schedule's home machine, it understands `ScheduleLaunchResult::Moved` and `::Moving`: when a run's
+    /// kept thread moved (or is moving) on the machine that would run it, that machine starts nothing and says
+    /// so, and the home machine pauses the schedule instead of letting a replacement thread take the runs. A
+    /// home machine that doesn't list it gets the older behavior (a replacement thread on the runner).
+    pub const SCHEDULES_MOVED_THREAD_V1: &str = "schedules.moved_thread.v1";
 
     /// Every feature the network design names, in design order.
     pub const ALL: [&str; 40] = [

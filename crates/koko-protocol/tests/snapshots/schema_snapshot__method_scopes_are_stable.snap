@@ -586,6 +586,8 @@ expression: scopes
   - "orchestration:operate"
 - - schedules.set_enabled
   - "orchestration:operate"
+- - schedules.keep_thread
+  - "orchestration:operate"
 - - schedules.delete
   - "orchestration:operate"
 - - schedules.run
