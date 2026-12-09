@@ -326,8 +326,14 @@ impl Orchestrator {
         if !keeps_thread {
             moved.thread_id = None;
             moved.thread_machine_id.clear();
-            moved.paused_reason = None;
-            moved.moved_thread = None;
+            // A move changes the Runs on machine, which drops the kept thread — but a schedule paused because
+            // that thread moved stays paused at its new home, still naming where the thread went, until the
+            // person re-points it or starts a new thread. Only a policy that no longer keeps a thread, or a
+            // draft that turns the schedule back on, ends it.
+            if !draft.thread_policy.keeps_thread() || draft.enabled {
+                moved.paused_reason = None;
+                moved.moved_thread = None;
+            }
         }
         // Paused here first, so this copy never fires while the other machine may already have its own.
         let paused = Schedule { enabled: false, next_run_at: None, updated_at: now, ..schedule.clone() };
