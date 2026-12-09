@@ -29,6 +29,7 @@ import { Shimmer, SwapOnChange, useFresh } from './motion.tsx'
 import { isTaskActive, ToolPanel, toolView, WorkRow, type RowContext } from './rows.tsx'
 import { reportError, useRowState, type ToolBlock } from './store.ts'
 import { useFindInside, useFindMark, useFindTarget, useOpenForFind } from '../find/mark.ts'
+import { useTranscriptDensity, visibleMembers } from './density.ts'
 import { basename, runSummary } from '../../../../packages/koko-client/src/workRun.ts'
 
 /** The summary line: 13 px at 22 px, 2 px above and below. */
@@ -50,20 +51,29 @@ export const WorkRunRow = memo(function WorkRunRow({ blocks, ctx, liveThinkingId
   const t = useTheme()
   const first = blocks[0]!
   const [open, setOpen] = useRowState(`group:${first.id}`, false)
-  // Find in thread: a match in one of its members opens the run.
-  useOpenForFind(useFindInside(blocks), open, setOpen)
-  const summary = useMemo(() => runSummary(blocks, liveThinkingId, waiting), [blocks, liveThinkingId, waiting])
+  // Find in thread: a match in one of its members opens the run, and reveals what density hid.
+  const findInside = useFindInside(blocks)
+  useOpenForFind(findInside, open, setOpen)
+  // Density (`density.ts`): filtered modes show only the members that stay (running, failed), expanded, so a failure
+  // appears with its error instead of waiting behind the fold.
+  const density = useTranscriptDensity()
+  const filtered = density !== 'all' && !findInside
+  const members = useMemo(() => filtered ? visibleMembers(blocks, density, liveThinkingId) : blocks, [blocks, filtered, density, liveThinkingId])
+  const summary = useMemo(() => runSummary(members, liveThinkingId, waiting), [members, liveThinkingId, waiting])
   const tree = useTreeSlot()
   // Its own entrance only outside an opening group (whose stagger it then follows), and only when it just arrived.
   const fresh = useFresh(first.at)
   const [enter] = useState(() => (fresh && !tree.inTree ? arrivalTransform(ARRIVAL.first) : undefined))
   const tone = muted(t)
+  // Everything in the run folded away by density: no row, only the tree's stem continues past it.
+  if (filtered && members.length === 0) return <>{tree.lines}</>
+  const shown = filtered || open
   return (
     <div paintTransform={tree.rise ?? enter} style={{ position: 'relative', display: 'flex', flexDirection: 'column', paddingTop: PAD, paddingBottom: PAD, minWidth: 0 }}>
-      <div testId={`work-run-${first.id}`} onClick={() => { if (!open) markTreeOpen(); setOpen(!open) }} style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, cursor: 'pointer' }}>
-        {open && <TreeLines shape={RUN_STEM} />}
+      <div testId={`work-run-${first.id}`} onClick={filtered ? undefined : () => { if (!open) markTreeOpen(); setOpen(!open) }} style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, cursor: filtered ? 'default' : 'pointer' }}>
+        {shown && <TreeLines shape={RUN_STEM} />}
         <div style={{ display: 'flex', width: 16, height: 16, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-          <Chevron open={open} size={12} color={muted(t, 0.7)} />
+          {!filtered && <Chevron open={open} size={12} color={muted(t, 0.7)} />}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
           {summary.label && (
@@ -88,11 +98,11 @@ export const WorkRunRow = memo(function WorkRunRow({ blocks, ctx, liveThinkingId
           )}
         </div>
       </div>
-      <Collapse open={open} testId={`work-run-panel-${first.id}`}>
+      <Collapse open={shown} testId={`work-run-panel-${first.id}`}>
         <div style={{ display: 'flex', flexDirection: 'column', paddingTop: 2, marginLeft: MEMBER_INSET }}>
-          <TreeGroup x={8 - MEMBER_INSET} tickEnd={-TICK_GAP} inset={2} open={open} arrive>
-            {blocks.map((block, i) => (
-              <RunMember key={block.id} block={block} ctx={ctx} index={i} count={blocks.length} live={block.id === liveThinkingId} />
+          <TreeGroup x={8 - MEMBER_INSET} tickEnd={-TICK_GAP} inset={2} open={shown} arrive>
+            {members.map((block, i) => (
+              <RunMember key={block.id} block={block} ctx={ctx} index={i} count={members.length} live={block.id === liveThinkingId} />
             ))}
           </TreeGroup>
         </div>
