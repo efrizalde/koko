@@ -24,7 +24,7 @@ import { Label, REDUCED_MOTION, useTheme } from './ui.tsx'
 import { BLUR, DISTANCE, DURATION, EASE } from './motion/kit.tsx'
 import { Presence } from './motion/Presence.tsx'
 import { PATCHED_NATIVE } from './native/local-build.ts'
-import { chunkGap, CodeChunk, CodeHeader, lineChunks, markdownParts, partGap, Prose, textChunks } from './transcript/markdown.tsx'
+import { chunkGap, CodeChunk, CodeHeader, collectReferenceDefinitions, lineChunks, markdownParts, partGap, Prose, referenceDefinitionText, textChunks } from './transcript/markdown.tsx'
 import { ThreadImage } from './transcript/ThreadImage.tsx'
 import { AccountNoticeRow } from './transcript/AccountNotice.tsx'
 import { accountNotice } from '../../../packages/koko-client/src/accountNotices.ts'
@@ -234,6 +234,9 @@ export function Transcript() {
       const answerText = turn.answer?.text ?? ''
       const answerSeq = turn.answer?.seq ?? -1
       const parts = markdownParts(answerText)
+      // The answer's reference definitions ride into every prose piece, so a definition after a fence or in a
+      // later piece still resolves the uses before it.
+      const answerDefinitions = referenceDefinitionText(collectReferenceDefinitions(answerText).values())
       // Where each piece sits in the answer's text, so find can tell which row holds a match (`find/jump.ts`).
       let cursor = 0
       const locate = (text: string, from: number) => { const at = text ? answerText.indexOf(text, from) : -1; return at < 0 ? from : at }
@@ -269,7 +272,7 @@ export function Transcript() {
             if (chunkIndex > 0) result.push({ key: `${partKey}:${chunkIndex}:before`, turn, estimate: chunkGap(chunks[chunkIndex - 1]!, chunk), node: <div style={{ height: chunkGap(chunks[chunkIndex - 1]!, chunk) }} /> })
             const start = locate(chunk, cursor)
             cursor = start + chunk.length
-            result.push({ key: `${partKey}:${chunkIndex}`, turn, answer: { start, end: cursor, partKey }, node: <AnswerPiece seq={answerSeq} answer={answerText} start={start} text={chunk}><Prose text={chunk} /></AnswerPiece> })
+            result.push({ key: `${partKey}:${chunkIndex}`, turn, answer: { start, end: cursor, partKey }, node: <AnswerPiece seq={answerSeq} answer={answerText} start={start} text={chunk}><Prose text={chunk} definitions={answerDefinitions} /></AnswerPiece> })
           }
         }
       }
