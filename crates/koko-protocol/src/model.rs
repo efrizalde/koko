@@ -2332,16 +2332,49 @@ impl ApprovalRequest {
 
 impl ApprovalRequest {
     /// The decision as it may be stored, broadcast or logged. Secret answers
-    /// (a [`SECRET_REQUEST_TOOL`] value, and Codex `request_user_input` answers
-    /// to questions marked `isSecret`) are replaced by [`REDACTED_SECRET`];
-    /// everything else is returned unchanged. Only the live delivery to the
-    /// waiting tool or provider may use the original.
+    /// (a [`SECRET_REQUEST_TOOL`] value, Codex `request_user_input` answers
+    /// to questions marked `isSecret`, and MCP elicitation form values for
+    /// fields [`is_secret_elicitation_field`] marks secret) are replaced by
+    /// [`REDACTED_SECRET`]; everything else is returned unchanged. Only the
+    /// live delivery to the waiting tool or provider may use the original.
     pub fn redacted_decision(&self, decision: &ApprovalDecision) -> ApprovalDecision {
         let ApprovalDecision::Submit { response } = decision else { return decision.clone() };
         match self.tool_name.as_str() {
             SECRET_REQUEST_TOOL => ApprovalDecision::Submit { response: serde_json::json!({ "secret": REDACTED_SECRET }) },
             PROMPT_REQUEST_TOOL if response.get("secret").is_some() => {
                 ApprovalDecision::Submit { response: serde_json::json!({ "secret": REDACTED_SECRET }) }
+            }
+            "mcp_elicitation" => {
+                let mut response = response.clone();
+                let schema = self.input.get("requestedSchema").or_else(|| self.input.get("requested_schema"));
+                match schema {
+                    Some(schema) => {
+                        if let Some(content) = response.get_mut("content").and_then(Value::as_object_mut) {
+                            redact_form_content(schema, content);
+                        }
+                        // A normalized-answers copy never reaches storage (the daemon
+                        // turns it into the form response first), but redact it too so
+                        // no stored copy can carry a secret field's value.
+                        let secrets = secret_elicitation_fields(schema);
+                        if let Some(answers) = response.get_mut(crate::NORMALIZED_ANSWERS_KEY).and_then(Value::as_array_mut) {
+                            for answer in answers.iter_mut() {
+                                if answer.get("id").and_then(Value::as_str).is_some_and(|id| secrets.iter().any(|key| key == id)) {
+                                    *answer = serde_json::json!({ "id": answer["id"], "answers": [REDACTED_SECRET] });
+                                }
+                            }
+                        }
+                    }
+                    // No schema to judge by: a form answer with content cannot be
+                    // shown safe, so every value is replaced.
+                    None => {
+                        if let Some(content) = response.get_mut("content").and_then(Value::as_object_mut) {
+                            for value in content.values_mut() {
+                                *value = Value::String(REDACTED_SECRET.into());
+                            }
+                        }
+                    }
+                }
+                ApprovalDecision::Submit { response }
             }
             "request_user_input" => {
                 let secret_ids: Vec<&str> = self
@@ -2364,6 +2397,103 @@ impl ApprovalRequest {
                 ApprovalDecision::Submit { response }
             }
             _ => decision.clone(),
+        }
+    }
+}
+
+/// Words of a field name: camelCase, snake_case, kebab-case, and spaces all split.
+fn secret_name_words(name: &str) -> Vec<String> {
+    let mut spaced = String::with_capacity(name.len() + 4);
+    let chars: Vec<char> = name.chars().collect();
+    for (i, c) in chars.iter().enumerate() {
+        if i > 0 && c.is_ascii_uppercase() {
+            let prev = chars[i - 1];
+            let next_is_lower = chars.get(i + 1).is_some_and(|next| next.is_ascii_lowercase());
+            if prev.is_ascii_lowercase() || prev.is_ascii_digit() || (prev.is_ascii_uppercase() && next_is_lower) {
+                spaced.push(' ');
+            }
+        }
+        spaced.push(*c);
+    }
+    spaced.to_lowercase().split(|c: char| !c.is_ascii_alphanumeric()).filter(|word| !word.is_empty()).map(str::to_owned).collect()
+}
+
+const SECRET_WORDS: &[&str] =
+    &["password", "passwords", "passwd", "passphrase", "secret", "secrets", "token", "tokens", "credential", "credentials"];
+const SECRET_KEY_PAIRS: &[(&str, &str)] = &[("api", "key"), ("private", "key"), ("access", "key")];
+const SECRET_JOINED: &[&str] = &["apikey", "privatekey", "accesskey"];
+
+fn name_signals_secret(name: &str) -> bool {
+    let words = secret_name_words(name);
+    if words.iter().any(|word| SECRET_WORDS.contains(&word.as_str()) || SECRET_JOINED.contains(&word.as_str())) {
+        return true;
+    }
+    SECRET_KEY_PAIRS.iter().any(|(a, b)| words.windows(2).any(|pair| pair[0] == *a && pair[1] == *b))
+}
+
+/// Description signal: clear secret phrases. A bare "token" needs a qualifier, so "token count" stays plain.
+fn description_signals_secret(description: &str) -> bool {
+    let words = secret_name_words(description);
+    let has = |word: &str| words.iter().any(|w| w == word);
+    let pair = |a: &str, b: &str| words.windows(2).any(|pair| pair[0] == a && pair[1] == b);
+    if ["password", "passwords", "passwd", "passphrase", "credential", "credentials", "secret", "secrets"].iter().any(|word| has(word)) {
+        return true;
+    }
+    if SECRET_JOINED.iter().any(|word| has(word)) || SECRET_KEY_PAIRS.iter().any(|(a, b)| pair(a, b)) {
+        return true;
+    }
+    ["auth", "access", "bearer", "session", "refresh", "api", "personal"]
+        .iter()
+        .any(|qualifier| pair(qualifier, "token") || pair(qualifier, "tokens"))
+}
+
+/// Whether an MCP elicitation field holds a secret: a string field whose schema
+/// declares `format: "password"` (or `writeOnly`), or whose key, title, or
+/// description clearly names a password, secret, token, API key, or credential.
+/// Mirrors `isSecretElicitationField` in the TypeScript client; keep them in step.
+/// Ordinary fields (name, email, URL, date, username) are not secrets.
+pub fn is_secret_elicitation_field(key: &str, spec: &Value) -> bool {
+    let field = |name: &str| spec.get(name).and_then(Value::as_str).unwrap_or("");
+    let kind = field("type");
+    if !kind.is_empty() && kind != "string" {
+        return false;
+    }
+    if field("format").eq_ignore_ascii_case("password") || spec.get("writeOnly").and_then(Value::as_bool) == Some(true) {
+        return true;
+    }
+    if spec.get("enum").is_some_and(Value::is_array) || spec.get("oneOf").is_some_and(Value::is_array) {
+        return false;
+    }
+    name_signals_secret(key) || name_signals_secret(field("title")) || description_signals_secret(field("description"))
+}
+
+/// The secret field keys of an elicitation `requestedSchema`, in schema order.
+pub fn secret_elicitation_fields(schema: &Value) -> Vec<String> {
+    schema
+        .get("properties")
+        .and_then(Value::as_object)
+        .map(|properties| {
+            properties.iter().filter(|(key, spec)| is_secret_elicitation_field(key, spec)).map(|(key, _)| key.clone()).collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Replace secret values in a form `content` object with [`REDACTED_SECRET`],
+/// following `schema` into nested objects. A content key the schema does not
+/// declare is judged by its name alone.
+fn redact_form_content(schema: &Value, content: &mut serde_json::Map<String, Value>) {
+    let properties = schema.get("properties").and_then(Value::as_object);
+    for (key, value) in content.iter_mut() {
+        let spec = properties.and_then(|properties| properties.get(key));
+        match spec {
+            Some(spec) if is_secret_elicitation_field(key, spec) => *value = Value::String(REDACTED_SECRET.into()),
+            Some(spec) => {
+                if let Some(nested) = value.as_object_mut() {
+                    redact_form_content(spec, nested);
+                }
+            }
+            None if name_signals_secret(key) => *value = Value::String(REDACTED_SECRET.into()),
+            None => {}
         }
     }
 }
@@ -4387,6 +4517,98 @@ mod orchestration_tests {
             assert!(settings.validate_decision(&ApprovalDecision::Submit { response: bad }).is_err());
         }
         assert!(settings.validate_decision(&ApprovalDecision::AllowAlways).is_err());
+    }
+
+    #[test]
+    fn elicitation_secret_fields_are_detected_conservatively() {
+        let secret = |key: &str, spec: serde_json::Value| is_secret_elicitation_field(key, &spec);
+        assert!(secret("value", serde_json::json!({ "type": "string", "format": "password" })));
+        assert!(secret("value", serde_json::json!({ "type": "string", "format": "Password" })));
+        assert!(secret("value", serde_json::json!({ "type": "string", "writeOnly": true })));
+        for key in [
+            "password",
+            "user_password",
+            "passwd",
+            "api_key",
+            "apiKey",
+            "APIKey",
+            "apikey",
+            "access_token",
+            "authToken",
+            "client_secret",
+            "private_key",
+            "accessKey",
+            "credentials",
+            "dbCredential",
+        ] {
+            assert!(secret(key, serde_json::json!({ "type": "string" })), "{key}");
+        }
+        assert!(secret("value", serde_json::json!({ "type": "string", "title": "API key" })));
+        assert!(secret("value", serde_json::json!({ "type": "string", "description": "Paste your access token" })));
+        assert!(secret("value", serde_json::json!({ "type": "string", "description": "The client secret from the dashboard" })));
+        for (key, spec) in [
+            ("name", serde_json::json!({ "type": "string" })),
+            ("email", serde_json::json!({ "type": "string", "format": "email" })),
+            ("url", serde_json::json!({ "type": "string", "format": "uri" })),
+            ("date", serde_json::json!({ "type": "string", "format": "date" })),
+            ("username", serde_json::json!({ "type": "string" })),
+            ("user_name", serde_json::json!({ "type": "string", "title": "Username" })),
+            ("monkey", serde_json::json!({ "type": "string" })),
+            ("keyboard", serde_json::json!({ "type": "string" })),
+            ("secretary", serde_json::json!({ "type": "string", "title": "Secretary name" })),
+            ("token_count", serde_json::json!({ "type": "integer" })),
+            ("description", serde_json::json!({ "type": "string", "description": "Describe the token's display name" })),
+            ("color", serde_json::json!({ "type": "string", "enum": ["Blue", "Red"] })),
+            ("confirm", serde_json::json!({ "type": "boolean", "title": "Use the saved password?" })),
+            ("api_key", serde_json::json!({ "type": "string", "enum": ["saved", "new"] })),
+        ] {
+            assert!(!secret(key, spec), "{key}");
+        }
+    }
+
+    #[test]
+    fn elicitation_secret_values_are_redacted_in_stored_copies() {
+        let form = card(
+            "mcp_elicitation",
+            serde_json::json!({ "message": "Connect", "requestedSchema": { "type": "object", "required": ["name", "api_key"], "properties": {
+                "name": { "type": "string" },
+                "api_key": { "type": "string" },
+                "password": { "type": "string", "format": "password" },
+                "nested": { "type": "object", "properties": { "token": { "type": "string" }, "label": { "type": "string" } } }
+            } } }),
+        );
+        let live = ApprovalDecision::Submit {
+            response: serde_json::json!({ "action": "accept", "content": { "name": "Ada", "api_key": "sk-live-123", "password": "hunter2", "nested": { "token": "tok-9", "label": "keep" }, "extra_secret": "shh" } }),
+        };
+        assert!(form.validate_decision(&live).is_ok());
+        let stored = form.redacted_decision(&live);
+        assert_eq!(
+            stored,
+            ApprovalDecision::Submit {
+                response: serde_json::json!({ "action": "accept", "content": { "name": "Ada", "api_key": REDACTED_SECRET, "password": REDACTED_SECRET, "nested": { "token": REDACTED_SECRET, "label": "keep" }, "extra_secret": REDACTED_SECRET } })
+            }
+        );
+        // The live decision is untouched: the requesting server still receives the real values.
+        let ApprovalDecision::Submit { response } = &live else { unreachable!() };
+        assert_eq!(response["content"]["api_key"], "sk-live-123");
+        // A normalized-answers copy is redacted too.
+        let normalized = ApprovalDecision::Submit {
+            response: serde_json::json!({ "koko_answers": [{ "id": "api_key", "answers": ["sk-live-123"] }, { "id": "name", "answers": ["Ada"] }] }),
+        };
+        assert_eq!(
+            form.redacted_decision(&normalized),
+            ApprovalDecision::Submit {
+                response: serde_json::json!({ "koko_answers": [{ "id": "api_key", "answers": [REDACTED_SECRET] }, { "id": "name", "answers": ["Ada"] }] })
+            }
+        );
+        // Without a schema, form content cannot be shown safe and is fully replaced.
+        let bare = card("mcp_elicitation", serde_json::json!({ "message": "Name" }));
+        assert_eq!(
+            bare.redacted_decision(&ApprovalDecision::Submit {
+                response: serde_json::json!({ "action": "accept", "content": { "name": "Ada" } })
+            }),
+            ApprovalDecision::Submit { response: serde_json::json!({ "action": "accept", "content": { "name": REDACTED_SECRET } }) }
+        );
     }
 
     #[test]
