@@ -33,7 +33,7 @@ import {
 import { DURATION, EASE_OUT, MASS, SIZE } from "../components/liquid/motion";
 import type { Thread, ThreadMessageRecord } from "../state/protocol";
 import { count } from "../state/format";
-import { errorText, rpc, threadMachine, useApp, useThreadLive, useThreadValue } from "../state/runtime";
+import { errorText, rpc, selectThreads, threadMachine, useAppValue, useThreadLive, useThreadValue } from "../state/runtime";
 import type { ThreadState } from "../state/transcript";
 import { MenuButton } from "../ui/ActionMenu";
 import { confirm } from "../ui/Alert";
@@ -43,6 +43,16 @@ import { showToast } from "../ui/Toast";
 import { Button, Icon, T, Tap } from "../ui/primitives";
 import { radius, space, useTheme } from "../ui/theme";
 
+/** The last held list per thread, so the Agents sheet opens on what the thread screen already loaded. */
+const lastHeld = new Map<string, ThreadMessageRecord[]>();
+const CACHED_HELD = 16;
+const NO_HELD: ThreadMessageRecord[] = [];
+function rememberHeld(id: string, held: ThreadMessageRecord[]) {
+  lastHeld.delete(id);
+  lastHeld.set(id, held);
+  while (lastHeld.size > CACHED_HELD) lastHeld.delete(lastHeld.keys().next().value!);
+}
+
 /**
  * A thread's held messages, oldest first. Reloads when the thread moves
  * (`thread_message_held` and `thread_message_resolved` both advance its `last_seq`).
@@ -50,7 +60,17 @@ import { radius, space, useTheme } from "../ui/theme";
 export function useHeldMessages(threadId: string | undefined, lastSeq: number) {
   // Held messages live on the thread's own machine (#245).
   const connected = useThreadLive(threadId);
-  const [held, setHeld] = useState<ThreadMessageRecord[]>([]);
+  const [state, setState] = useState<{ id: string | undefined; held: ThreadMessageRecord[] }>(() => ({
+    id: threadId,
+    held: (threadId && lastHeld.get(threadId)) || NO_HELD,
+  }));
+  const held = state.id === threadId ? state.held : (threadId && lastHeld.get(threadId)) || NO_HELD;
+  const setHeld = (id: string, update: (rows: ThreadMessageRecord[]) => ThreadMessageRecord[]) =>
+    setState((current) => {
+      const next = update(current.id === id ? current.held : (lastHeld.get(id) ?? NO_HELD));
+      rememberHeld(id, next);
+      return { id, held: next };
+    });
   const generation = useRef(0);
   const reload = () => {
     if (!threadId || !connected) return;
@@ -58,15 +78,16 @@ export function useHeldMessages(threadId: string | undefined, lastSeq: number) {
     void rpc("threads.messages.list", { thread_id: threadId, states: ["held"] })
       .then((result) => {
         if (current !== generation.current) return;
-        setHeld(heldMessages(result.messages.filter((m) => m.to_thread_id === threadId)));
+        const next = heldMessages(result.messages.filter((m) => m.to_thread_id === threadId));
+        // Nothing held before or after: keep the same array so the screen does not redraw.
+        setHeld(threadId, (rows) => (!rows.length && !next.length ? rows : next));
       })
       // An older daemon has no thread messages; nothing can be held there.
       .catch(() => {});
   };
-  useEffect(() => setHeld([]), [threadId]);
   useEffect(reload, [threadId, lastSeq, connected]);
   const resolved = (id: string) => {
-    setHeld((rows) => rows.filter((row) => row.id !== id));
+    if (threadId) setHeld(threadId, (rows) => rows.filter((row) => row.id !== id));
     reload();
   };
   return { held, resolved };
@@ -76,18 +97,17 @@ const lastSeqOf = (snapshot: ThreadState) => snapshot.thread?.last_seq ?? 0;
 
 /** `useHeldMessages` for a thread known only by id (the Agents list). */
 export function useThreadHeld(threadId: string) {
-  const app = useApp();
   const loaded = useThreadValue(threadId, lastSeqOf);
-  const listed = app.threads.find((t) => t.id === threadId)?.last_seq;
+  const listed = useAppValue((s) => s.threads.find((t) => t.id === threadId)?.last_seq);
   return useHeldMessages(threadId, Math.max(listed ?? 0, loaded));
 }
 
 /** "Review sign-in", or "Koko" when Koko itself sent it. */
 export function useSenderName(senders: readonly Thread[] = []) {
-  const app = useApp();
+  const threads = useAppValue(selectThreads);
   return (message: ThreadMessageRecord) => {
     const id = message.from_thread_id;
-    const title = id ? (senders.find((t) => t.id === id) ?? app.threads.find((t) => t.id === id))?.title : undefined;
+    const title = id ? (senders.find((t) => t.id === id) ?? threads.find((t) => t.id === id))?.title : undefined;
     return messageSenderName({ from_thread_id: id, from_title: title ?? "" });
   };
 }

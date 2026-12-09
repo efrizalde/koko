@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { agentsCapsuleLabel, agentsModel, ago } from "../src/state/agents.ts";
+import { agentItems, agentsCapsuleLabel, agentsModel, ago, anyAgentActive } from "../src/state/agents.ts";
 
 const now = Date.parse("2026-10-24T10:00:00Z");
 const base = {
@@ -101,4 +101,32 @@ test("relative ages", () => {
   assert.equal(ago(now - 20_000, now), "now");
   assert.equal(ago(now - 5 * 60_000, now), "5 min ago");
   assert.equal(ago(now - 3 * 3600_000, now), "3 h ago");
+});
+
+test("the virtualized list flattens Running then Finished, rounding each group's ends", () => {
+  const model = agentsModel(
+    [
+      delegated("done-a", "completed", "2026-10-24T08:00:00Z"),
+      delegated("run-a", "running", "2026-10-24T09:40:00Z"),
+      delegated("done-b", "completed", "2026-10-24T09:00:00Z"),
+    ],
+    [],
+    now,
+  );
+  const items = agentItems(model.agents);
+  assert.deepEqual(
+    items.map((item) => (item.kind === "header" ? `# ${item.title} ${item.count}` : `${item.row.title}${item.first ? " first" : ""}${item.last ? " last" : ""}`)),
+    ["# Running 1", "run-a first last", "# Finished 2", "done-b first", "done-a last"],
+  );
+  // Keys are unique across headers and rows so the list never confuses them.
+  assert.equal(new Set(items.map((item) => item.key)).size, items.length);
+  assert.deepEqual(agentItems([]), []);
+});
+
+test("the elapsed clock only needs a per-second tick while a row is active", () => {
+  assert.equal(anyAgentActive([], []), false);
+  assert.equal(anyAgentActive([delegated("done", "completed", "2026-10-24T08:00:00Z")], []), false);
+  assert.equal(anyAgentActive([delegated("run", "running", "2026-10-24T09:40:00Z")], []), true);
+  assert.equal(anyAgentActive([], [task("p", "shell", "completed", "ls")]), false);
+  assert.equal(anyAgentActive([], [task("p", "shell", "running", "pnpm dev")]), true);
 });

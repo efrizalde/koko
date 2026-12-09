@@ -24,7 +24,7 @@ import { sendFollowUp } from "../state/followUp";
 import { count } from "../state/format";
 import type { JsonValue, RuntimeTask, Thread } from "../state/protocol";
 import { useRemoteRecord, useRemoteRecords } from "../state/remoteDelegations";
-import { errorText, getState, rpc, useApp } from "../state/runtime";
+import { errorText, getState, rpc, selectThreads, useAppValue, useListedThread } from "../state/runtime";
 import { runtimeStatus } from "../state/status";
 import type { Block } from "../state/transcript";
 import { Code } from "../ui/Markdown";
@@ -290,9 +290,8 @@ function openTask(task: RuntimeTask) {
 
 /** "Delegated Fixer · Working": the child's own state once its thread is known. Opens the child. */
 export const DelegationRow = memo(function DelegationRow({ block }: { block: ToolBlock }) {
-  const app = useApp();
   const result = parseDelegateResult(block.output);
-  const child = result ? app.threads.find((thread) => thread.id === result.threadId) : undefined;
+  const child = useListedThread(result?.threadId);
   const title = delegateTitle(block.call.input, result);
   // A child on another machine: the computer's own record says when it ended, whatever this phone's copy says.
   const record = useRemoteRecord(result?.taskId);
@@ -317,8 +316,7 @@ export const DelegationRow = memo(function DelegationRow({ block }: { block: Too
 type ThreadLabel = { title: string; provider: Thread["provider"]["kind"] };
 const threadLabels = new Map<string, ThreadLabel | null>();
 function useThreadLabel(id: string | undefined): ThreadLabel | undefined {
-  const app = useApp();
-  const known = id ? app.threads.find((thread) => thread.id === id) : undefined;
+  const known = useListedThread(id);
   const [fetched, setFetched] = useState(() => (id ? threadLabels.get(id) ?? undefined : undefined));
   useEffect(() => {
     if (!id || known || threadLabels.has(id)) return;
@@ -386,7 +384,7 @@ export const AgentsGroupRow = memo(function AgentsGroupRow({
   expanded: boolean;
   onPress: () => void;
 }) {
-  const app = useApp();
+  const threads = useAppValue(selectThreads);
   const records = useRemoteRecords();
   const phases: ChildPhase[] = launches.map((block) => {
     if (block.kind === "runtime_task") {
@@ -395,7 +393,7 @@ export const AgentsGroupRow = memo(function AgentsGroupRow({
     }
     if (block.kind === "tool") {
       const result = parseDelegateResult(block.output);
-      return launchState(result ? app.threads.find((thread) => thread.id === result.threadId) : undefined, block, result ? records.get(result.taskId) : undefined).phase;
+      return launchState(result ? threads.find((thread) => thread.id === result.threadId) : undefined, block, result ? records.get(result.taskId) : undefined).phase;
     }
     return "done";
   });

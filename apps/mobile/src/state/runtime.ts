@@ -440,6 +440,24 @@ export function subscribeApp(fn: () => void) {
 export function useApp() {
   return useSyncExternalStore(subscribeApp, getState, getState);
 }
+/**
+ * One slice of the app state. Re-renders only when `select` returns something new,
+ * so a row that needs `activity` or one thread no longer redraws on every publish
+ * (a status change, an error, the provider list). `select` must return a value it
+ * did not just allocate (a field, or an element found in a list), and should be
+ * stable or cheap: it runs on every publish.
+ */
+export function useAppValue<T>(select: (state: State) => T): T {
+  const read = () => select(state);
+  return useSyncExternalStore(subscribeApp, read, read);
+}
+/** Stable selectors for `useAppValue`. */
+export const selectThreads = (s: State) => s.threads;
+export const selectActivity = (s: State) => s.activity;
+/** The listed thread with this id, re-rendering only when that thread's record changes. */
+export function useListedThread(id: string | null | undefined): Thread | undefined {
+  return useAppValue((s) => (id ? s.threads.find((thread) => thread.id === id) : undefined));
+}
 /** The environment's projects; re-renders only when the list itself changes. */
 export function useProjects() {
   const read = () => state.projects;

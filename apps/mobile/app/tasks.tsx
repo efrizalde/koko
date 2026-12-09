@@ -2,7 +2,8 @@
 // activity page. The list is the Agents sheet's list.
 import { Stack, router, useLocalSearchParams } from "expo-router";
 import { useState } from "react";
-import { View } from "react-native";
+import { View, useWindowDimensions } from "react-native";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { runtimeTaskState } from "../../../packages/koko-client/src/statusWords";
 import { formatElapsed, formatTokenCount } from "../../../packages/koko-client/src/subagents";
 import { AgentsList, useAgents, type AgentsSegment } from "../src/features/AgentsSheet";
@@ -12,7 +13,7 @@ import { useApp, useThread, taskActive } from "../src/state/runtime";
 import { InsetGroup, ListRow, SectionHeader } from "../src/ui/List";
 import { Page, T } from "../src/ui/primitives";
 import { StatusGlyph } from "../src/ui/TaskGlyphs";
-import { radius, space, useTheme } from "../src/ui/theme";
+import { CONTENT_MAX_WIDTH, gutter, radius, space, useTheme } from "../src/ui/theme";
 
 export default function Tasks() {
   const { threadId = "", taskId } = useLocalSearchParams<{
@@ -20,6 +21,8 @@ export default function Tasks() {
     taskId?: string;
   }>();
   const { colors } = useTheme();
+  const { width } = useWindowDimensions();
+  const insets = useSafeAreaInsets();
   const app = useApp();
   const snapshot = useThread(threadId);
   const thread = app.threads.find((t) => t.id === threadId) ?? snapshot.thread;
@@ -35,9 +38,22 @@ export default function Tasks() {
     : [];
   if (!taskId)
     return (
-      <Page grouped>
-        <AgentsList threadId={threadId} model={model} segment={segment} onSegment={setSegment} />
-      </Page>
+      <AgentsList
+        threadId={threadId}
+        model={model}
+        segment={segment}
+        onSegment={setSegment}
+        style={{ backgroundColor: colors.grouped }}
+        contentInsetAdjustmentBehavior="automatic"
+        contentContainerStyle={{
+          paddingHorizontal: gutter(width),
+          paddingTop: space.lg,
+          paddingBottom: insets.bottom + space["2xl"],
+          width: "100%",
+          maxWidth: CONTENT_MAX_WIDTH,
+          alignSelf: "center",
+        }}
+      />
     );
   const state = task ? runtimeTaskState(task.status, task.backgrounded) : null;
   const duration =
