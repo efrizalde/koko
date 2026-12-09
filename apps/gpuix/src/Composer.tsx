@@ -12,7 +12,7 @@ import { newChats, optimisticCreates, useNewChat } from './composer/newChats.ts'
 import { machineName } from './composer/outbox.ts'
 import { countComposerSend } from './shell/starPromptApp.ts'
 import { getNav } from './nav/store.ts'
-import { removePending } from './composer/pending.ts'
+import { pendingFor, removePending } from './composer/pending.ts'
 import { goPage, openThread } from './nav/history.ts'
 import { setNav } from './nav/store.ts'
 import { N } from './nav/glyphs.ts'
@@ -41,6 +41,7 @@ import {
   type MachineId,
   type PermissionMode,
   type ProjectId,
+  type QueuedMessage,
   type ProviderInstance,
   type ProviderStatus,
   type TaskItem,
@@ -71,9 +72,28 @@ import { handleCardKey, isRowCard } from './requests/actions.ts'
 import { cardKeyHandler, focusCard, setComposerEmpty } from './requests/ui.ts'
 import { noteKeystroke, openHeldCard } from './requests/typingGuard.ts'
 import { createDraftStore } from './composer/drafts.ts'
+import {
+  draftHasContent,
+  draftReferences,
+  idleRecall,
+  partsToDraft,
+  recallDown,
+  recallEdited,
+  recallHistory,
+  recallUp,
+  storeReferences,
+  type AttachmentSeed,
+  type ImageSeed,
+  type PromptDraft,
+  type RecallState,
+  type StoredReferences,
+} from './composer/promptDraft.ts'
+import { stashes, stashPreview, useStashes, type StashEntry } from './composer/stash.ts'
 import { kitOverlayOpen } from './kit/AlertDialog.tsx'
 import { useControls } from './kit/controls.ts'
 import { IconButton } from './kit/IconButton.tsx'
+import { Button } from './kit/Button.tsx'
+import { TrayFrame } from './composer/Tray.tsx'
 import { PickerChip } from './kit/PickerChip.tsx'
 import { G } from './composer/glyphs.ts'
 import { muted, PickerItem, PickerLabel, PickerMenu } from './composer/Menu.tsx'
@@ -119,6 +139,9 @@ import { toastProblem } from './problems/toast.ts'
 import {
   launchNewChat,
   ensureLoaded,
+  assetBytes,
+  assetExists,
+  onComposerEditQueued,
   onComposerRestore,
   onComposerInsertChip,
   rememberSentDraft,
@@ -134,6 +157,8 @@ import {
   patchDraft,
   removeQueued,
   sendToThread,
+  steerQueued,
+  updateQueued,
   setThreadMode,
   setThreadModel,
   uploadPath,
@@ -541,6 +566,8 @@ interface Attachment {
   machine?: string
   /** The asset on `machine` once a machine switch uploaded it again; `id` stays the tile's identity. */
   asset?: string
+  /** Its upload is gone and its bytes could not be read again: re-attach or remove it before sending (`composer/promptDraft.ts`). */
+  stale?: boolean
 }
 
 /**
@@ -553,6 +580,9 @@ function uncataloguedName(model: string): string {
   if (!claude) return model
   return `Claude ${claude[1]![0]!.toUpperCase()}${claude[1]!.slice(1)} ${claude[2]}${claude[3] ? `.${claude[3]}` : ''}`
 }
+
+const EMPTY_QUEUED: QueuedMessage[] = []
+const EMPTY_BLOCKS: never[] = []
 
 /** Text and attachments kept per thread or project while the composer is away (`composer/drafts.ts`). */
 const drafts = createDraftStore<Attachment>(() => loadEnvironmentPreference<[string, { text: string; attachments: Attachment[] }][]>('koko.composer.drafts', []), (entries) => saveEnvironmentPreference('koko.composer.drafts', entries))
@@ -682,6 +712,21 @@ export function ComposerView(input: ComposerViewProps) {
   const submitLatest = useRef<() => Promise<void>>(async () => {})
   const [promptMode, setPromptMode] = useState<'queue' | 'steer'>('queue')
   const [changingModel, setChangingModel] = useState(false)
+  // Prompt recall (↑/↓ through this thread's sent prompts), the stash, and editing a queued follow-up
+  // (`composer/promptDraft.ts`, `composer/stash.ts`).
+  const queued = useComposer((d) => (props.currentThreadId ? d.queued[props.currentThreadId] ?? EMPTY_QUEUED : EMPTY_QUEUED))
+  const blocks = useApp((s) => (props.currentThreadId && s.open.thread?.id === props.currentThreadId ? s.open.blocks : EMPTY_BLOCKS))
+  const pendingSends = usePendingSends(props.currentThreadId)
+  const history = useMemo(
+    () => recallHistory(blocks, pendingSends.filter((p) => p.state !== 'failed').map((p) => ({ id: p.id, parts: p.message.parts }))),
+    [blocks, pendingSends],
+  )
+  const [recall, setRecall] = useState<RecallState>(idleRecall)
+  const [editingQueued, setEditingQueued] = useState<{ id: string } | null>(null)
+  const [stashOpen, setStashOpen] = useState(false)
+  const editingQueuedRef = useRef(editingQueued)
+  editingQueuedRef.current = editingQueued
+  const stashEntries = useStashes()
   const pickerOpen = useRef<(() => void) | null>(null)
   const registerModelPicker = useCallback(
     (open: () => void) => {
@@ -784,7 +829,7 @@ export function ComposerView(input: ComposerViewProps) {
   useEffect(() => { props.onEmptyChange?.(empty) }, [empty])
   useEffect(() => { setComposerEmpty(props.draftKey, empty); return () => setComposerEmpty(props.draftKey, true) }, [props.draftKey, empty])
   const permissionUnsupported = provider?.kind !== 'cursor' && !!providers.find(p => p.kind === provider?.kind && !p.supported_permission_modes.includes(mode))
-  const disabledReason = secretCatch ? 'Choose what to do with the key first.' : !connected ? 'Reconnect to send a message.' : props.readOnly ? 'This conversation is read-only.' : props.sendDisabled ? props.sendDisabledReason ?? 'Sending is unavailable.' : permissionUnsupported ? 'Choose a permission mode supported by this agent.' : sending ? 'Sending…' : uploading > 0 ? 'Wait for attachments to finish uploading.' : empty && !props.allowEmptySend ? 'Write a message or attach a file.' : null
+  const disabledReason = secretCatch ? 'Choose what to do with the key first.' : !connected ? 'Reconnect to send a message.' : props.readOnly ? 'This conversation is read-only.' : props.sendDisabled ? props.sendDisabledReason ?? 'Sending is unavailable.' : permissionUnsupported ? 'Choose a permission mode supported by this agent.' : sending ? 'Sending…' : uploading > 0 ? 'Wait for attachments to finish uploading.' : attachments.some((a) => a.stale) ? 'Re-attach or remove the highlighted file first.' : empty && !props.allowEmptySend ? 'Write a message or attach a file.' : null
   const canSend = !disabledReason
 
   const focusEditor = () => {
@@ -832,6 +877,135 @@ export function ComposerView(input: ComposerViewProps) {
       { name: 'usage', hint: 'Review token usage and cost', icon: N.usage, run: () => goPage('usage') },
     ],
   })
+
+  // ---- stash, recall, queued editing (`composer/promptDraft.ts`, `composer/stash.ts`) ----
+
+  /** The draft as a storable prompt: text, chips and attachments. */
+  const currentPrompt = (): PromptDraft => ({
+    text,
+    references: storeReferences(completion.snapshot()),
+    attachments: attachments.map((a) => ({ asset_id: a.asset ?? a.id, name: a.name, media_type: a.media_type, size: a.size, label: a.label })),
+    images: [],
+  })
+
+  /** A restored attachment whose upload is gone gets one re-upload from its local source, else it is flagged stale. */
+  const verifyAttachments = async (list: Attachment[]) => {
+    for (const a of list) {
+      if ((a.machine ?? '') !== uploadTo) continue // the machine-switch effect below uploads it again there
+      const assetId = a.asset ?? a.id
+      if (await assetExists(assetId, props.currentThreadId, props.uploadMachine)) {
+        if (a.media_type.startsWith('image/') && !a.path) {
+          const bytes = await assetBytes(assetId, props.currentThreadId, props.uploadMachine)
+          if (bytes) setAttachments((current) => current.map((b) => (b.id === a.id && !b.path ? { ...b, path: `data:${a.media_type};base64,${Buffer.from(bytes).toString('base64')}` } : b)))
+        }
+        continue
+      }
+      let refreshed = false
+      if (a.path) {
+        try {
+          const info = await uploadAgain(a, props.currentThreadId, props.uploadMachine)
+          setAttachments((current) => current.map((b) => (b.id === a.id ? { ...b, asset: info.id, stale: false } : b)))
+          refreshed = true
+        } catch { /* flagged below */ }
+      }
+      if (!refreshed) setAttachments((current) => current.map((b) => (b.id === a.id ? { ...b, stale: true } : b)))
+    }
+  }
+
+  /** Image bytes a restored prompt carried inline: they upload like a pasted image. */
+  const uploadImageSeeds = async (seeds: ImageSeed[]) => {
+    for (const seed of seeds) {
+      const bytes = seed.kind === 'image' ? Buffer.from(seed.data, 'base64') : await assetBytes(seed.hash, props.currentThreadId, props.uploadMachine)
+      if (bytes) await addClipboardImage({ data: new Uint8Array(bytes), mediaType: seed.kind === 'image' ? seed.media_type : seed.mime })
+      else setError('An image from that prompt could not be read back. Attach it again before sending.')
+    }
+  }
+
+  /** Loads a prompt into the composer, replacing what is there: text, chips, attachments (verified), inline images. */
+  const loadPromptDraft = (draft: PromptDraft, restored: Attachment[]) => {
+    setText(draft.text)
+    textNow.current = draft.text
+    setAttachments(restored)
+    completion.reset()
+    completion.restore(draftReferences(draft.references))
+    focusEditor()
+    if (draft.images.length) void uploadImageSeeds(draft.images)
+    if (restored.length) void verifyAttachments(restored)
+  }
+
+  const seedAttachments = (seeds: AttachmentSeed[]): Attachment[] =>
+    seeds.map((s) => ({ id: s.asset_id, asset: s.asset_id, name: s.name, media_type: s.media_type, size: s.size, label: s.label, path: '', machine: uploadTo }))
+
+  /** Stashes the current draft and clears the composer. False when there is nothing to stash or the stash is full. */
+  const stashCurrent = (): boolean => {
+    if (empty) { setFeedback('Nothing to stash yet'); return false }
+    if (uploading > 0) { setFeedback('Wait for attachments to finish uploading, then stash'); return false }
+    const entry: StashEntry = {
+      id: crypto.randomUUID(),
+      at: new Date().toISOString(),
+      text,
+      attachments: attachments.map((a) => ({ id: a.id, name: a.name, media_type: a.media_type, size: a.size, label: a.label, path: a.path, hash: a.hash, machine: a.machine, asset: a.asset })),
+      references: storeReferences(completion.snapshot()),
+      ...(props.currentThreadId ? { threadId: props.currentThreadId } : {}),
+      machine: uploadTo,
+    }
+    if (!stashes.add(entry)) { setError('The stash is full (100 prompts). Restore or delete one, then stash again.'); return false }
+    setRecall(idleRecall())
+    setEditingQueued(null)
+    setText('')
+    textNow.current = ''
+    setAttachments([])
+    completion.reset()
+    drafts.drop(props.draftKey)
+    setFeedback('Prompt stashed')
+    focusEditor()
+    return true
+  }
+
+  /** Restores a stash entry (it leaves the stash). A draft in the way is stashed first, so nothing is lost. */
+  const restoreStash = (entry: StashEntry) => {
+    if (props.readOnly) return
+    if (!empty && !stashCurrent()) return
+    stashes.remove(entry.id)
+    setStashOpen(false)
+    setEditingQueued(null)
+    loadPromptDraft(
+      { text: entry.text, references: entry.references, attachments: [], images: [] },
+      entry.attachments.map((a) => ({ ...a, machine: a.machine ?? entry.machine })),
+    )
+    setFeedback('Stashed prompt restored')
+  }
+
+  /** ↑/↓ recall: shows the history entry, or the draft browsing started from. */
+  const recallStep = (direction: 'up' | 'down'): boolean => {
+    if (props.readOnly || secretCatchRef.current || editingQueuedRef.current) return false
+    const step = direction === 'up' ? recallUp(recall, history, currentPrompt()) : recallDown(recall, history)
+    if (step.kind === 'none') return false
+    setRecall(step.state)
+    loadPromptDraft(step.draft, seedAttachments(step.draft.attachments))
+    return true
+  }
+
+  /** Loads a queued follow-up for editing; submitting saves it back in place (`queue.update`). */
+  const editQueuedItem = (item: QueuedMessage) => {
+    if (props.readOnly) return
+    if (!empty && !stashCurrent()) return
+    const draft = partsToDraft(item.message.parts)
+    setEditingQueued({ id: item.id })
+    setRecall(idleRecall())
+    loadPromptDraft(draft, seedAttachments(draft.attachments))
+    setFeedback('Editing queued follow-up — Enter saves it in place, Esc cancels')
+  }
+  const editQueuedLatest = useRef(editQueuedItem)
+  editQueuedLatest.current = editQueuedItem
+  useEffect(() => onComposerEditQueued(props.draftKey, (item) => editQueuedLatest.current(item)), [props.draftKey])
+
+  /** ⌘⇧↵: the oldest queued follow-up goes now, steered into the running turn. */
+  const sendOldestQueued = () => {
+    const oldest = queued[0]
+    if (!oldest || !props.currentThreadId) { setFeedback('No queued follow-up to send'); return }
+    void steerQueued(props.currentThreadId, oldest).catch((e) => setError(problemLine(e, { action: 'send the queued follow-up now' })))
+  }
 
   // Scope approval shortcuts strictly to this editor. Native events cannot
   // prevent text insertion, so consume only the exact digit below.
@@ -887,6 +1061,33 @@ export function ComposerView(input: ComposerViewProps) {
       setError('Choose a supported permission mode for the selected agent before sending.')
       return
     }
+    // Editing a queued follow-up: Enter saves it back in place instead of sending a new message.
+    const editing = editingQueuedRef.current
+    if (editing && props.currentThreadId) {
+      const parts = buildParts()
+      setSending(true)
+      setError(null)
+      try {
+        await updateQueued(props.currentThreadId, { id: editing.id, thread_id: props.currentThreadId, message: { parts } })
+        setEditingQueued(null)
+        setText('')
+        textNow.current = ''
+        setAttachments([])
+        completion.reset()
+        drafts.drop(props.draftKey)
+        setFeedback('Queued follow-up updated')
+      } catch (e) {
+        // It already started or was removed: the edit stays here as a normal draft, never a duplicate send.
+        setEditingQueued(null)
+        const problem = describe(e, { action: 'save the follow-up' })
+        setError(`${problem.title}. ${problem.body} Your edited text stays here as a draft.`)
+        void loadQueue(props.currentThreadId)
+      } finally {
+        setSending(false)
+      }
+      focusEditor()
+      return
+    }
     // The message leaves the composer on this frame; the send runs behind it. Thread sends show at once as a pending
     // bubble and report a rejection there (`composer/pending.ts`); other callers get the draft back with the error.
     const parts = buildParts(), draft = { text, attachments }
@@ -900,6 +1101,7 @@ export function ComposerView(input: ComposerViewProps) {
     if (!hold) {
       setText('')
       setAttachments([])
+      setRecall(idleRecall())
       drafts.drop(props.draftKey)
     }
     focusEditor()
@@ -990,8 +1192,12 @@ export function ComposerView(input: ComposerViewProps) {
       setMoving((ids) => new Set(ids).add(a.id))
       setUploading((n) => n + 1)
       void uploadAgain(a, props.currentThreadId, props.uploadMachine)
-        .then((info) => setAttachments((list) => list.map((b) => (b.id === a.id ? { ...b, asset: info.id, machine: target } : b))))
-        .catch((e) => setError(problemLine(e, { action: `attach ${a.name} again` })))
+        .then((info) => setAttachments((list) => list.map((b) => (b.id === a.id ? { ...b, asset: info.id, machine: target, stale: false } : b))))
+        .catch((e) => {
+          // Its bytes could not be read again: flag it instead of letting the send name a missing upload.
+          setAttachments((list) => list.map((b) => (b.id === a.id ? { ...b, stale: true } : b)))
+          setError(problemLine(e, { action: `attach ${a.name} again` }))
+        })
         .finally(() => {
           movingNow.current.delete(a.id)
           setMoving((ids) => { const next = new Set(ids); next.delete(a.id); return next })
@@ -1017,6 +1223,20 @@ export function ComposerView(input: ComposerViewProps) {
       setAttachments((list) => list.some((a) => a.hash === hash) ? list : [...list, { ...info, path, hash, machine, label: nextAttachmentLabel(info.media_type, list.map((a) => a.label)) }])
     } catch (e) { setError(problemLine(e, { action: 'attach the image' })) }
     finally { pendingHashes.current.delete(hash); setUploading((n) => n - 1); focusEditor() }
+  }
+
+  /** A stale attachment's file, picked again: the new upload takes its place under the same label. */
+  const reattach = async (a: Attachment) => {
+    const paths = await renderer.promptForPaths?.({ files: true, multiple: false, prompt: 'Re-attach' })
+    const path = paths?.[0]
+    if (!path) return
+    setUploading((n) => n + 1)
+    setError(null)
+    try {
+      const info = await uploadPath(path, props.currentThreadId, props.uploadMachine)
+      setAttachments((list) => list.map((b) => (b.id === a.id ? { ...b, asset: info.id, name: info.name, media_type: info.media_type, size: info.size, path, machine: uploadTo, stale: false } : b)))
+    } catch (e) { setError(problemLine(e, { action: `attach ${a.name} again` })) }
+    finally { setUploading((n) => n - 1); focusEditor() }
   }
 
   /** A large paste, attached as a text file like a pasted image. A failed upload puts the text back inline: nothing is lost. */
@@ -1132,6 +1352,35 @@ export function ComposerView(input: ComposerViewProps) {
             : <SecretNameForm key={secretCatch.match.value.length} match={secretCatch.match} workspace={secretWorkspace} onCancel={() => { setSecretCatch({ ...secretCatch, phase: 'detected' }); focusEditor() }} onStored={secretStored} />)}
         </PanelEnter>
       </PanelPresence>
+      <PanelPresence show={stashOpen && stashEntries.length > 0}>
+        <PanelEnter>
+          <TrayFrame testId="stash-list">
+            <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, paddingTop: 4, paddingBottom: 4 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 4, paddingRight: 2, minHeight: 28 }}>
+                <Icon source={G.note} size={14} color={t.textSecondary} />
+                <Label color={t.text} size={13} lineHeight={18} weight={500}>Stashed prompts</Label>
+                <Label color={t.textTertiary} size={12} lineHeight={16}>{`${stashEntries.length} of 100`}</Label>
+                <div style={{ flexGrow: 1 }} />
+                <IconButton testId="stash-close" label="Close stashed prompts" icon={G.x} glyph={12} size="sm" onClick={() => { setStashOpen(false); focusEditor() }} />
+              </div>
+              <div style={{ display: 'flex', flexDirection: 'column', maxHeight: 220, overflowY: 'scroll' }}>
+                {stashEntries.map((entry) => (
+                  <div key={entry.id} testId={`stash-entry-${entry.id}`} style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 34, paddingLeft: 4, paddingRight: 2, minWidth: 0 }}>
+                    <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
+                      <Label color={t.text} size={13} lineHeight={17} truncate>{stashPreview(entry)}</Label>
+                      <Label color={t.textTertiary} size={11} lineHeight={14} truncate>
+                        {[new Date(entry.at).toLocaleString(), entry.attachments.length ? `${entry.attachments.length} attachment${entry.attachments.length === 1 ? '' : 's'}` : '', entry.machine && entry.machine !== uploadTo ? `uploads on ${machineName(entry.machine)}` : ''].filter(Boolean).join(' · ')}
+                      </Label>
+                    </div>
+                    <Button variant="ghost" size="sm" testId={`stash-restore-${entry.id}`} onClick={() => restoreStash(entry)}>Restore</Button>
+                    <IconButton testId={`stash-delete-${entry.id}`} label="Delete stashed prompt" icon={G.x} glyph={12} size="sm" onClick={() => stashes.remove(entry.id)} />
+                  </div>
+                ))}
+              </div>
+            </div>
+          </TrayFrame>
+        </PanelEnter>
+      </PanelPresence>
       {attachments.length > 0 && (
         <div testId="attachment-budget" role="status" aria-label={`Attachments: ${budgetLabel(budgetUsage(attachments))}`} style={{ display: 'flex', alignItems: 'center', gap: 6, alignSelf: 'flex-start', marginLeft: 6, marginBottom: 4 }}>
           <Label color={t.textTertiary} size={12} lineHeight={16}>{`Attachments ${budgetLabel(budgetUsage(attachments))}`}</Label>
@@ -1176,6 +1425,7 @@ export function ComposerView(input: ComposerViewProps) {
             uploading={uploading}
             moving={moving}
             onRemove={(a) => setAttachments((list) => list.filter((item) => item.id !== a.id))}
+            onReattach={(a) => void reattach(a)}
             onPreviewClose={focusEditor}
             tileNodes={tileNodes.current}
           />
@@ -1226,6 +1476,8 @@ export function ComposerView(input: ComposerViewProps) {
                     void addPastedText(large)
                   } else {
                     textNow.current = next
+                    // Editing a recalled prompt makes it a normal draft (`composer/promptDraft.ts`).
+                    setRecall((s) => recallEdited(s, next))
                     // A card waiting for a pause (`requests/typingGuard.ts`) starts its idle window over.
                     noteKeystroke()
                     setText(next)
@@ -1263,6 +1515,22 @@ export function ComposerView(input: ComposerViewProps) {
                   return
                 }
                 if (caught && e.key === 'escape') { e.preventDefault(); keepSecret(false); return }
+                // Esc leaves a queued edit: the text stays as a normal draft.
+                if (editingQueuedRef.current && e.key === 'escape') { e.preventDefault(); setEditingQueued(null); setFeedback('Edit cancelled — the text stays as a draft'); return }
+                // Stash, queued editing and send-now (`composer/stash.ts`): ⌘⇧S, ⌘⇧E, ⌘⇧↵ (Ctrl off macOS). Never
+                // during IME composition, and AltGr text (Ctrl+Alt) is not a shortcut (`isPrimaryChord`).
+                if (isPrimaryChord(e.modifiers, { shift: true }) && !props.readOnly && !tokenEditor.current?.selection().composing) {
+                  const key = (e.key ?? '').toLowerCase()
+                  if (key === 's') { e.preventDefault(); stashCurrent(); return }
+                  if (key === 'e') {
+                    e.preventDefault()
+                    const last = queued.at(-1)
+                    if (last) editQueuedItem(last)
+                    else setFeedback('No queued follow-up to edit')
+                    return
+                  }
+                  if (key === 'enter') { e.preventDefault(); sendOldestQueued(); return }
+                }
                 // ⌘↵ (Ctrl+Enter off macOS) steers even when a completion menu is open.
                 if (e.key === 'enter' && isPrimary(e.modifiers) && !e.modifiers?.shift) {
                   e.preventDefault()
@@ -1273,6 +1541,13 @@ export function ComposerView(input: ComposerViewProps) {
                 if (completion.onKey(e.key ?? '', !!e.modifiers?.shift, !!e.modifiers?.ctrl, !!(e.modifiers?.alt || e.modifiers?.cmd))) {
                   e.preventDefault()
                   return
+                }
+                // ↑/↓ recall this thread's sent prompts from an empty composer (`composer/promptDraft.ts`); a pending
+                // approval card takes the arrows first (the window handler above routes them to the card).
+                if (e.key === 'up' || e.key === 'down') {
+                  const approval = pane.get().open.pendingApprovals[0]
+                  const cardTakesArrows = !!approval && approval.thread_id === props.currentThreadId && (!!cardKeyHandler(approval.id) || isRowCard(approval))
+                  if (!cardTakesArrows && recallStep(e.key)) { e.preventDefault(); return }
                 }
                 if (e.key === 'down' && empty && props.onEmptyDown?.()) {
                   e.preventDefault()
@@ -1288,6 +1563,15 @@ export function ComposerView(input: ComposerViewProps) {
               style={{ width: '100%', fontSize: CHIP_FONT_SIZE, lineHeight: LINE_HEIGHT, color: t.text, fontFamily: FONT_UI, opacity: connected ? 1 : 0.6 }}
             />
           </div>
+          {editingQueued && (
+            <div testId="queued-editing" style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 6 }}>
+              <Icon source={G.pencil} size={13} color={t.textSecondary} />
+              <Label color={t.textSecondary} size={12}>Editing queued follow-up — Enter saves it in place</Label>
+              <div style={{ flexGrow: 1 }} />
+              <Button variant="ghost" size="sm" testId="queued-edit-cancel" onClick={() => { setEditingQueued(null); setFeedback('Edit cancelled — the text stays as a draft'); focusEditor() }}>Cancel</Button>
+              <Button variant="primary" size="sm" testId="queued-edit-save" disabled={!canSend} onClick={() => void submit()}>Save</Button>
+            </div>
+          )}
           {feedback && !error && <div testId="composer-feedback"><Label color={muted(t, 0.6)} size={12}>{feedback}</Label></div>}
           {error && (
             <div style={{ display: 'flex', paddingTop: 6 }}>
@@ -1311,6 +1595,15 @@ export function ComposerView(input: ComposerViewProps) {
                 <Icon source={G.paperclip} size={16} color={t.text} style={{ opacity: 0.8 }} />
                 <Label color={t.text}>Add files</Label>
               </PickerItem>
+              <PickerItem id="stash" testId="stash-prompt" disabled={empty || props.readOnly} onSelect={() => stashCurrent()}>
+                <Icon source={G.note} size={16} color={t.text} style={{ opacity: 0.8 }} />
+                <Label color={t.text}>Stash prompt</Label>
+                <Label color={muted(t, 0.6)} size={12}>{shortcutLabel('⌘⇧S')}</Label>
+              </PickerItem>
+              {stashEntries.length > 0 && <PickerItem id="stash-list-open" testId="stash-list-open" onSelect={() => setStashOpen(true)}>
+                <Icon source={G.clock} size={16} color={t.text} style={{ opacity: 0.8 }} />
+                <Label color={t.text}>{`Stashed prompts (${stashEntries.length})`}</Label>
+              </PickerItem>}
               {sendTargets(machines).length > 0 && <>
                 <PickerLabel>Send clipboard to…</PickerLabel>
                 {sendTargets(machines).map((target) => <PickerItem key={target.machineId} id={`clipboard-send-${target.machineId}`} testId={`clipboard-send-${target.machineId}`} onSelect={() => void sendClipboardTo(target)}>
@@ -1326,6 +1619,10 @@ export function ComposerView(input: ComposerViewProps) {
                 </PickerItem>)}
               </>}
             </PickerMenu>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+              <IconButton testId="stash-toggle" label={stashEntries.length ? `Stashed prompts (${stashEntries.length})` : 'Stashed prompts'} icon={G.note} active={stashOpen} onClick={() => { if (stashEntries.length) setStashOpen((open) => !open); else setFeedback(`No stashed prompts yet — ${shortcutLabel('⌘⇧S')} stashes the current draft`) }} />
+              {stashEntries.length > 0 && <Label color={muted(t, 0.6)} size={11} weight={500}>{String(stashEntries.length)}</Label>}
+            </div>
             <PermissionPicker locked={props.lockMode} mode={mode} kind={provider?.kind} status={status} onChange={props.onModeChange} />
           </div>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 4, flexGrow: 1, minWidth: 0 }}>
@@ -1558,7 +1855,7 @@ function RunningControls({
 }
 
 /** Image tiles and file cards above the editor (`Composer.tsx:1143-1171`). */
-export function Attachments({ items, uploading, moving, onRemove, onPreviewClose, tileNodes }: { items: Attachment[]; uploading: number; moving?: ReadonlySet<string>; onRemove: (a: Attachment) => void; onPreviewClose?: () => void; tileNodes?: Map<string, PublicInstance> }) {
+export function Attachments({ items, uploading, moving, onRemove, onPreviewClose, tileNodes, onReattach }: { items: Attachment[]; uploading: number; moving?: ReadonlySet<string>; onRemove: (a: Attachment) => void; onPreviewClose?: () => void; tileNodes?: Map<string, PublicInstance>; onReattach?: (a: Attachment) => void }) {
   const t = useTheme()
   const g = useGlass()
   const renderer = useGpuixRequired()
@@ -1604,14 +1901,14 @@ export function Attachments({ items, uploading, moving, onRemove, onPreviewClose
               testId={`attachment-${a.label}`}
               role="button"
               tabIndex={0}
-              aria-label={`Preview ${a.name}`}
-              onClick={(e: { x?: number; y?: number }) => { if (!onRemoveButton(a.id, e)) openPreview(a.id, tileSource(a.id)) }}
-              onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') openPreview(a.id, null) }}
-              style={{ position: 'relative', width: 64, height: 64, flexShrink: 0, borderRadius: 12, borderWidth: 1, borderColor: t.borderLight, backgroundColor: elevated, overflow: 'hidden', cursor: 'pointer', opacity: moving?.has(a.id) ? 0.5 : 1 }}
+              aria-label={a.stale ? `Re-attach ${a.name} (upload expired)` : `Preview ${a.name}`}
+              onClick={(e: { x?: number; y?: number }) => { if (onRemoveButton(a.id, e)) return; if (a.stale) onReattach?.(a); else openPreview(a.id, tileSource(a.id)) }}
+              onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') { if (a.stale) onReattach?.(a); else openPreview(a.id, null) } }}
+              style={{ position: 'relative', width: 64, height: 64, flexShrink: 0, borderRadius: 12, borderWidth: 1, borderColor: a.stale ? t.red : t.borderLight, backgroundColor: elevated, overflow: 'hidden', cursor: 'pointer', opacity: moving?.has(a.id) ? 0.5 : 1 }}
             >
               <img src={a.path} objectFit="cover" style={{ width: 62, height: 62, borderRadius: 11, pointerEvents: 'none', opacity: away === a.id ? 0 : 1 }} />
-              <div style={{ position: 'absolute', left: 4, bottom: 4, paddingLeft: 4, paddingRight: 4, borderRadius: 6, backgroundColor: 'rgba(0, 0, 0, 0.55)' }}>
-                <Label color="#ffffff" size={10} lineHeight={16} weight={500}>{`@${a.label}`}</Label>
+              <div style={{ position: 'absolute', left: 4, bottom: 4, paddingLeft: 4, paddingRight: 4, borderRadius: 6, backgroundColor: a.stale ? t.red : 'rgba(0, 0, 0, 0.55)' }}>
+                <Label color="#ffffff" size={10} lineHeight={16} weight={500}>{a.stale ? 'expired · re-attach' : `@${a.label}`}</Label>
               </div>
               <RemoveButton testId={`remove-attachment-${a.label}`} nodeRef={(node) => { if (node) removes.current.set(a.id, node); else removes.current.delete(a.id) }} onClick={() => remove(a)} />
             </div>
@@ -1623,7 +1920,8 @@ export function Attachments({ items, uploading, moving, onRemove, onPreviewClose
                 display: 'flex',
                 alignItems: 'center',
                 gap: 10,
-                height: 56,
+                height: a.stale ? undefined : 56,
+                minHeight: 56,
                 width: 240,
                 paddingTop: 8,
                 paddingBottom: 8,
@@ -1631,7 +1929,7 @@ export function Attachments({ items, uploading, moving, onRemove, onPreviewClose
                 paddingRight: 32,
                 borderRadius: 12,
                 borderWidth: 1,
-                borderColor: t.borderLight,
+                borderColor: a.stale ? t.red : t.borderLight,
                 backgroundColor: raisedFill(g, t.variant === 'dark' ? t.composer : '#ffffff'),
                 // Dimmed while it uploads again to the machine the chat moved to, beside "Uploading…".
                 opacity: moving?.has(a.id) ? 0.5 : 1,
@@ -1644,12 +1942,14 @@ export function Attachments({ items, uploading, moving, onRemove, onPreviewClose
                 <Label color={t.text} size={13} weight={500} lineHeight={16} truncate>
                   {a.name}
                 </Label>
-                <div style={{ display: 'flex', gap: 6 }}>
+                <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                   <Label color={t.textSecondary} size={11} weight={500} lineHeight={14}>{`@${a.label}`}</Label>
                   <Label color={t.textSecondary} size={11} weight={500} lineHeight={14}>
                     {(a.name.split('.').pop() ?? '').toUpperCase()}
                   </Label>
+                  {a.stale && <Label color={t.red} size={11} weight={500} lineHeight={14}>Upload expired</Label>}
                 </div>
+                {a.stale && onReattach && <Button variant="ghost" size="sm" testId={`reattach-${a.label}`} onClick={() => onReattach(a)}>Re-attach</Button>}
               </div>
               <RemoveButton testId={`remove-attachment-${a.label}`} onClick={() => remove(a)} />
             </div>
