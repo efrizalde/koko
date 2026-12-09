@@ -45,7 +45,7 @@ pub use tasks::{
     GLOBAL_TASK_PREFIX, NewTask, TASK_BODY_MAX_BYTES, TASK_RETENTION_DAYS, TASK_TITLE_MAX_CHARS, TaskError, TaskPatch, TaskRunPatch,
     TaskRunUpdate, TaskStatusChange, derive_task_prefix, task_link_lines, task_link_source_line, task_set_line_checked,
 };
-pub use thread_history::{ThreadHistoryMessage, ThreadHistoryReadPage, ThreadHistorySearchPage};
+pub use thread_history::{ThreadHistoryMessage, ThreadHistoryReadPage, ThreadHistorySearchPage, ThreadSearchFilters};
 pub use transcript_page::{
     WHOLE_TURN_EXTRA_ENTRIES, transcript_entry_bytes, transcript_page, transcript_page_budget_ref, transcript_page_ref,
     transcript_page_ref_with,
@@ -4224,7 +4224,8 @@ mod orchestration_tests {
         thread.title = "renamed".into();
         store.thread_upsert(&thread).unwrap();
         assert!(store.thread_get(id).unwrap().unwrap().older_at.is_some(), "an upsert of a stale copy keeps the move");
-        let found = store.search_thread_history(None, None, Some("renamed"), true, None, 10).unwrap();
+        let filters = ThreadSearchFilters { include_archived: true, ..Default::default() };
+        let found = store.search_thread_history(None, None, Some("renamed"), &filters, None, 10).unwrap();
         assert!(found.threads[0].thread.older_at.is_some(), "search reads the same columns");
 
         store.thread_restart_older_clock(id, moved_at).unwrap();
