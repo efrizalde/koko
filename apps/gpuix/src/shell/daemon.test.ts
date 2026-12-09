@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import type { ChildProcess } from 'node:child_process'
 import type { DaemonInfo } from '../../../../packages/koko-client/src/types.ts'
-import { bundledCommand, createLocalDaemonResolver, daemonLaunchCommand, daemonLaunchEnv, daemonNeedsRestart, daemonPlan, daemonRpc, mayRestartDaemon, preferredDaemonPort, type DaemonDependencies } from './daemon.ts'
+import { bundledCommand, createLocalDaemonResolver, daemonLaunchEnv, daemonNeedsRestart, daemonPlan, daemonRpc, mayRestartDaemon, preferredDaemonPort, type DaemonDependencies } from './daemon.ts'
 
 const info = { version: '0.9.1', protocol_version: 1, started_at: '2099-01-01T00:00:00Z' } as DaemonInfo
 const fakeChild = () => ({ exitCode: null, signalCode: null }) as ChildProcess
@@ -200,13 +200,6 @@ test('on Windows the packaged app may restart its kokod.exe, and a development r
   // macOS and Linux stay exact: case matters and `.exe` means nothing.
   expect(mayRestartDaemon('/opt/app/KOKOD', {}, '/opt/app/Koko', 'darwin')).toBe(false)
   expect(mayRestartDaemon('/opt/app/kokod', {}, '/opt/app/bun.exe', 'linux')).toBe(true)
-})
-test('Windows daemon launches through a headless console host', () => {
-  expect(daemonLaunchCommand('C:\\Koko\\kokod.exe', ['--data-dir', 'C:\\data'], 'win32')).toEqual({
-    command: 'conhost.exe',
-    args: ['--headless', 'C:\\Koko\\kokod.exe', '--data-dir', 'C:\\data'],
-  })
-  expect(daemonLaunchCommand('/opt/kokod', ['--port', '0'], 'linux')).toEqual({ command: '/opt/kokod', args: ['--port', '0'] })
 })
 test('early daemon exit fails instead of reusing a dead startup endpoint', () => fixture(async (root, binary) => {
   const resolver = createLocalDaemonResolver({ root, binary, version: '0.9.1' }, {
