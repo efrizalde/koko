@@ -121,6 +121,20 @@ struct Args {
     /// Print the bootstrap token and exit.
     #[arg(long)]
     print_token: bool,
+    /// Diagnose the settings file and exit without starting the daemon. Exits 0 when the file is
+    /// valid, 1 when it is rejected.
+    #[arg(long, conflicts_with_all = ["pair", "print_token", "desktop_startup_id", "login_service", "recover_settings"])]
+    check_settings: bool,
+    /// Move a rejected settings file aside as a timestamped backup and write default settings,
+    /// then exit. Asks for confirmation unless --yes is given.
+    #[arg(long, conflicts_with_all = ["pair", "print_token", "desktop_startup_id", "login_service"])]
+    recover_settings: bool,
+    /// Confirm --recover-settings without prompting.
+    #[arg(long, requires = "recover_settings")]
+    yes: bool,
+    /// Print the --check-settings diagnosis as JSON.
+    #[arg(long, requires = "check_settings")]
+    json: bool,
     /// Private desktop bootstrap handshake. Not part of the public daemon CLI.
     #[arg(long, hide = true)]
     desktop_startup_id: Option<String>,
@@ -234,8 +248,70 @@ pub fn run() -> Result<()> {
     runtime()?.block_on(serve())
 }
 
+/// `kokod --check-settings` / `--recover-settings`: the settings diagnosis and recovery, usable
+/// while the daemon is down. Returns the process exit code.
+fn settings_command(args: &Args) -> i32 {
+    use std::io::{IsTerminal, Write};
+
+    let Some(root) = args.data_dir.clone().or_else(config::default_data_dir) else {
+        eprintln!("no home directory; pass --data-dir");
+        return 1;
+    };
+    let path = root.join("settings.json");
+    if args.check_settings {
+        let diagnosis = settings::diagnose_settings(&path);
+        if args.json {
+            println!("{}", serde_json::to_string_pretty(&diagnosis).unwrap_or_else(|_| "{}".into()));
+        } else {
+            println!("{}", diagnosis.render());
+        }
+        return i32::from(diagnosis.is_rejected());
+    }
+    if login_service::already_served(&root) {
+        println!("Koko is running with the data folder {}. Stop it first (`koko stop-daemon`), then run recovery again.", root.display());
+        return 1;
+    }
+    let diagnosis = settings::diagnose_settings(&path);
+    println!("{}", diagnosis.render());
+    if !diagnosis.is_rejected() {
+        return 0;
+    }
+    let confirmed = args.yes || {
+        if !std::io::stdin().is_terminal() {
+            false
+        } else {
+            print!("Move {} aside as a timestamped backup and start with default settings? [y/N] ", path.display());
+            let _ = std::io::stdout().flush();
+            let mut answer = String::new();
+            std::io::stdin().read_line(&mut answer).is_ok_and(|_| matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes"))
+        }
+    };
+    if !confirmed {
+        println!("Recovery was not confirmed; {} is unchanged. Re-run with --yes to confirm.", path.display());
+        return 1;
+    }
+    match settings::recover_settings(&path, true) {
+        Ok(settings::RecoveryOutcome::Recovered { backup }) => {
+            println!(
+                "Moved the rejected settings to {} and wrote default settings to {}. Start Koko again; restore the backup by copying it back over settings.json.",
+                backup.display(),
+                path.display()
+            );
+            0
+        }
+        Ok(_) => 0,
+        Err(error) => {
+            eprintln!("{error:#}");
+            1
+        }
+    }
+}
+
 async fn serve() -> Result<()> {
     let args = Args::parse();
+    if args.check_settings || args.recover_settings {
+        std::process::exit(settings_command(&args));
+    }
     let paths = config::Paths::resolve(args.data_dir.clone())?;
     let filter = || EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info,koko=debug"));
     // Windows' login item runs the daemon under a headless console, where its output goes nowhere:
@@ -263,7 +339,12 @@ async fn serve() -> Result<()> {
         );
         return Ok(());
     }
-    let state = state::AppState::initialize(&paths)?;
+    let state = state::AppState::initialize(&paths).map_err(|error| {
+        // The startup surfaces (terminal, daemon.log, the desktop shell) read this: a rejected
+        // settings file must name itself here, not only in the process exit message.
+        tracing::error!("{error:#}");
+        error
+    })?;
 
     if args.print_token {
         state.orchestrator.recover_after_restart().await?;

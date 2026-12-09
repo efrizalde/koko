@@ -1,11 +1,18 @@
 //! settings.json: loaded at startup, replaced atomically on update.
+//!
+//! A file the daemon cannot use is rejected with a [`SettingsDiagnosis`] that names the file, the
+//! line and column or the field at fault, and the way out ([`recover_settings`]), instead of a raw
+//! parser message. The same diagnosis backs `kokod --check-settings`, so it is available while the
+//! daemon is down. Diagnosis text never echoes values from the file: parser detail has quoted
+//! strings stripped, because provider environment values can sit in the file.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use koko_protocol::Settings;
 use koko_store::Store;
+use serde::Serialize;
 use serde_json::Value;
 
 #[derive(Debug, thiserror::Error)]
@@ -25,16 +32,21 @@ pub struct SettingsStore {
 
 impl SettingsStore {
     pub fn load(path: &Path) -> Result<Self> {
-        let mut settings = match std::fs::read_to_string(path) {
-            Ok(text) => serde_json::from_str(&text).with_context(|| format!("parse {}", path.display()))?,
+        let settings = match std::fs::read_to_string(path) {
+            Ok(text) => {
+                let (settings, unknown_keys) = parse_and_validate(path, &text).map_err(|diagnosis| anyhow!(diagnosis.render()))?;
+                for key in &unknown_keys {
+                    tracing::warn!(settings = %path.display(), key, "unknown setting ignored; check for a typo");
+                }
+                settings
+            }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let s = Settings::default();
-                write_atomic(path, &s)?;
+                write_atomic(path, &s).with_context(|| format!("create default settings at {}", path.display()))?;
                 s
             }
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(anyhow!(io_diagnosis(path, &e).render())),
         };
-        validate_network(&mut settings.network)?;
         crate::provider_assets::prepare_existing(&settings);
         Ok(Self {
             path: path.to_path_buf(),
@@ -124,30 +136,7 @@ impl SettingsStore {
     fn write(&self, mut settings: Settings, choice: AccountChoice) -> Result<Settings> {
         // A credential a client just typed goes into the secret store; settings keep the reference.
         crate::secret_store::externalize(&mut settings)?;
-        validate_network(&mut settings.network)?;
-        validate_orchestration(&settings.orchestration)?;
-        settings.compaction.validate().map_err(anyhow::Error::msg)?;
-        for (kind, servers) in &settings.coordinator_mcp_servers {
-            anyhow::ensure!(
-                matches!(
-                    kind,
-                    koko_protocol::ProviderKind::ClaudeCode
-                        | koko_protocol::ProviderKind::Opencode
-                        | koko_protocol::ProviderKind::Pi
-                        | koko_protocol::ProviderKind::Omp
-                ),
-                "This harness cannot restrict Coordinator tools. Choose Claude Code, OpenCode, Pi or OMP."
-            );
-            anyhow::ensure!(
-                servers.len() <= 128 && servers.iter().all(|name| koko_drivers::coordinator_mcp::valid_server_name(name) && name != "koko"),
-                "Choose valid MCP server names without wildcards and save again."
-            );
-        }
-        if let Some(omp) = settings.providers.get(&koko_protocol::ProviderKind::Omp) {
-            for profile in omp.env.get("OMP_PROFILE").into_iter().chain(omp.project_profiles.values()) {
-                koko_drivers::omp_profile::normalize(profile)?;
-            }
-        }
+        validate_core(&mut settings).map_err(|rejected| anyhow!(rejected.message))?;
         // Shared accounts and this machine's own account fields follow each other (`accounts_shared`).
         {
             let before = self.current.read().unwrap().clone();
@@ -156,8 +145,7 @@ impl SettingsStore {
             let repos = crate::accounts_shared::project_repo_keys(store);
             crate::accounts_shared::normalize_with(&before, &mut settings, &terminal, &repos, choice);
         }
-        crate::accounts_shared::validate(&settings.accounts_shared)?;
-        crate::provider_accounts::validate(&settings)?;
+        validate_accounts(&settings).map_err(|rejected| anyhow!(rejected.message))?;
         let _cache_guard = crate::network::list_cache::CACHE_LOCK.lock().unwrap();
         let before = self.current.read().unwrap().clone();
         let store = self.stamps.get();
@@ -239,18 +227,87 @@ fn keep_owned_fields(current: &Settings, next: &mut Settings) {
     next.access.tailscale_serve_port = current.access.tailscale_serve_port;
 }
 
-fn validate_network(network: &mut koko_protocol::NetworkSettings) -> Result<()> {
+/// One rejected setting: the field to fix and why, in words safe to show the user. The write path
+/// surfaces `message` alone; startup diagnosis names the field too.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldRejection {
+    pub field: String,
+    pub message: String,
+}
+
+type ValidateResult = std::result::Result<(), FieldRejection>;
+
+fn reject(field: impl Into<String>, message: impl Into<String>) -> FieldRejection {
+    FieldRejection { field: field.into(), message: message.into() }
+}
+
+/// Every check a settings document must pass, shared by the write path and startup so a file that
+/// cannot be saved cannot silently run either. The write path runs the account checks after its
+/// shared-account normalization; startup runs them as saved.
+fn validate_settings(settings: &mut Settings) -> ValidateResult {
+    validate_core(settings)?;
+    validate_accounts(settings)
+}
+
+fn validate_core(settings: &mut Settings) -> ValidateResult {
+    validate_network(&mut settings.network)?;
+    validate_orchestration(&settings.orchestration)?;
+    settings.compaction.validate().map_err(|message| reject("compaction.auto_compact_tokens", message))?;
+    validate_coordinator_mcp(settings)?;
+    validate_omp_profiles(settings)
+}
+
+fn validate_accounts(settings: &Settings) -> ValidateResult {
+    crate::accounts_shared::validate(&settings.accounts_shared).map_err(|e| reject("accounts_shared", e.to_string()))?;
+    crate::provider_accounts::validate(settings).map_err(|e| reject("providers", e.to_string()))
+}
+
+fn validate_coordinator_mcp(settings: &Settings) -> ValidateResult {
+    for (kind, servers) in &settings.coordinator_mcp_servers {
+        if !matches!(
+            kind,
+            koko_protocol::ProviderKind::ClaudeCode
+                | koko_protocol::ProviderKind::Opencode
+                | koko_protocol::ProviderKind::Pi
+                | koko_protocol::ProviderKind::Omp
+        ) {
+            return Err(reject(
+                "coordinator_mcp_servers",
+                "This harness cannot restrict Coordinator tools. Choose Claude Code, OpenCode, Pi or OMP.",
+            ));
+        }
+        if !(servers.len() <= 128 && servers.iter().all(|name| koko_drivers::coordinator_mcp::valid_server_name(name) && name != "koko")) {
+            return Err(reject("coordinator_mcp_servers", "Choose valid MCP server names without wildcards and save again."));
+        }
+    }
+    Ok(())
+}
+
+fn validate_omp_profiles(settings: &Settings) -> ValidateResult {
+    if let Some(omp) = settings.providers.get(&koko_protocol::ProviderKind::Omp) {
+        if let Some(profile) = omp.env.get("OMP_PROFILE") {
+            koko_drivers::omp_profile::normalize(profile).map_err(|e| reject("providers.omp.env.OMP_PROFILE", e.to_string()))?;
+        }
+        for profile in omp.project_profiles.values() {
+            koko_drivers::omp_profile::normalize(profile).map_err(|e| reject("providers.omp.project_profiles", e.to_string()))?;
+        }
+    }
+    Ok(())
+}
+
+fn validate_network(network: &mut koko_protocol::NetworkSettings) -> ValidateResult {
     let Some(relays) = network.trusted_relays.as_mut() else {
         return Ok(());
     };
-    anyhow::ensure!(relays.len() <= 64, "At most 64 trusted relay machines may be configured.");
+    if relays.len() > 64 {
+        return Err(reject("network.trusted_relays", "At most 64 trusted relay machines may be configured."));
+    }
     let mut normalized = Vec::with_capacity(relays.len());
     for raw in relays.iter() {
         let trimmed = raw.trim();
-        anyhow::ensure!(
-            !trimmed.is_empty() && trimmed.len() <= 128 && trimmed.bytes().all(|b| b.is_ascii_graphic()),
-            "Trusted relay machine IDs must be non-empty ASCII identifiers."
-        );
+        if trimmed.is_empty() || trimmed.len() > 128 || !trimmed.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(reject("network.trusted_relays", "Trusted relay machine IDs must be non-empty ASCII identifiers."));
+        }
         if !normalized.iter().any(|existing| existing == trimmed) {
             normalized.push(trimmed.to_string());
         }
@@ -260,21 +317,323 @@ fn validate_network(network: &mut koko_protocol::NetworkSettings) -> Result<()> 
 }
 
 /// Delegation limits must stay in the ranges the settings screen offers.
-fn validate_orchestration(orchestration: &koko_protocol::OrchestrationSettings) -> Result<()> {
-    anyhow::ensure!(
-        (1..=16).contains(&orchestration.max_active_children),
-        "Active agents per thread must be between 1 and 16. Change the value and save again."
-    );
-    anyhow::ensure!(
-        (1..=16).contains(&orchestration.lead_max_children),
-        "Active agents per Coordinator must be between 1 and 16. Change the value and save again."
-    );
-    anyhow::ensure!(
-        (1..=4).contains(&orchestration.max_depth),
-        "Delegation depth must be between 1 and 4. Change the value and save again."
-    );
-    orchestration.validate_coordinator().map_err(anyhow::Error::msg)?;
-    Ok(())
+fn validate_orchestration(orchestration: &koko_protocol::OrchestrationSettings) -> ValidateResult {
+    if !(1..=16).contains(&orchestration.max_active_children) {
+        return Err(reject(
+            "orchestration.max_active_children",
+            "Active agents per thread must be between 1 and 16. Change the value and save again.",
+        ));
+    }
+    if !(1..=16).contains(&orchestration.lead_max_children) {
+        return Err(reject(
+            "orchestration.lead_max_children",
+            "Active agents per Coordinator must be between 1 and 16. Change the value and save again.",
+        ));
+    }
+    if !(1..=4).contains(&orchestration.max_depth) {
+        return Err(reject("orchestration.max_depth", "Delegation depth must be between 1 and 4. Change the value and save again."));
+    }
+    orchestration.validate_coordinator().map_err(|message| reject("orchestration", message))
+}
+
+// ---- Startup diagnosis and recovery ----
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SettingsStatus {
+    Healthy,
+    Missing,
+    Rejected,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RejectionKind {
+    Syntax,
+    InvalidValue,
+    Validation,
+    Io,
+}
+
+/// What is wrong with a settings file, in terms a user can act on. `reason` is plain language;
+/// `detail` keeps the parser or validator detail for support, with quoted file contents stripped.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SettingsDiagnosis {
+    pub path: String,
+    pub status: SettingsStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kind: Option<RejectionKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub column: Option<usize>,
+    pub reason: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unknown_keys: Vec<String>,
+}
+
+impl SettingsDiagnosis {
+    pub fn is_rejected(&self) -> bool {
+        self.status == SettingsStatus::Rejected
+    }
+
+    fn data_dir(&self) -> String {
+        Path::new(&self.path).parent().map(|dir| dir.display().to_string()).unwrap_or_else(|| ".".into())
+    }
+
+    /// The user-facing message: what is wrong, where, and the way out.
+    pub fn render(&self) -> String {
+        let mut out = String::new();
+        match self.status {
+            SettingsStatus::Healthy => {
+                out.push_str(&format!("{} is valid.", self.path));
+            }
+            SettingsStatus::Missing => {
+                out.push_str(&format!("{} does not exist yet. Koko will create it with default settings on first start.", self.path));
+            }
+            SettingsStatus::Rejected => {
+                out.push_str(&format!("Koko cannot start because the settings file {} was rejected.\n{}", self.path, self.reason));
+                if let Some(detail) = &self.detail {
+                    out.push_str(&format!("\nDetail: {detail}"));
+                }
+                let dir = self.data_dir();
+                if self.kind == Some(RejectionKind::Io) {
+                    out.push_str("\nCheck that the file exists and Koko can read it, then start Koko again.");
+                } else {
+                    out.push_str(&format!(
+                        "\nFix the file and start Koko again, or recover: run `koko settings recover --data-dir {dir}` to move the rejected file aside as a timestamped backup and start with default settings. The backup keeps the rejected file unchanged so you can restore or diff it. Provider sign-ins and this machine's identity are stored separately and are not touched."
+                    ));
+                }
+                out.push_str(&format!("\nRun `koko settings check --data-dir {dir}` to see this diagnosis without starting Koko."));
+            }
+        }
+        for key in &self.unknown_keys {
+            out.push_str(&format!("\nWarning: unknown setting `{key}` is ignored. Check for a typo."));
+        }
+        out
+    }
+}
+
+fn io_diagnosis(path: &Path, error: &std::io::Error) -> SettingsDiagnosis {
+    SettingsDiagnosis {
+        path: path.display().to_string(),
+        status: SettingsStatus::Rejected,
+        kind: Some(RejectionKind::Io),
+        field: None,
+        line: None,
+        column: None,
+        reason: format!("Koko could not read the settings file: {error}"),
+        detail: None,
+        unknown_keys: Vec::new(),
+    }
+}
+
+/// Diagnose the settings file at `path` without starting the daemon or changing anything.
+pub fn diagnose_settings(path: &Path) -> SettingsDiagnosis {
+    match std::fs::read_to_string(path) {
+        Ok(text) => match parse_and_validate(path, &text) {
+            Ok((_, unknown_keys)) => SettingsDiagnosis {
+                path: path.display().to_string(),
+                status: SettingsStatus::Healthy,
+                kind: None,
+                field: None,
+                line: None,
+                column: None,
+                reason: "The settings file is valid.".into(),
+                detail: None,
+                unknown_keys,
+            },
+            Err(diagnosis) => diagnosis,
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => SettingsDiagnosis {
+            path: path.display().to_string(),
+            status: SettingsStatus::Missing,
+            kind: None,
+            field: None,
+            line: None,
+            column: None,
+            reason: "No settings file yet; Koko will create one with default settings on first start.".into(),
+            detail: None,
+            unknown_keys: Vec::new(),
+        },
+        Err(e) => io_diagnosis(path, &e),
+    }
+}
+
+/// Parse and validate settings text. On success returns the settings (network values normalized)
+/// and any unknown top-level keys, which are ignored for forward compatibility but worth a warning.
+fn parse_and_validate(path: &Path, text: &str) -> std::result::Result<(Settings, Vec<String>), SettingsDiagnosis> {
+    let rejected = |kind, field, line, column, reason, detail, unknown_keys| SettingsDiagnosis {
+        path: path.display().to_string(),
+        status: SettingsStatus::Rejected,
+        kind: Some(kind),
+        field,
+        line,
+        column,
+        reason,
+        detail,
+        unknown_keys,
+    };
+    let mut settings = match serde_json::from_str::<Settings>(text) {
+        Ok(settings) => settings,
+        Err(error) => {
+            let (line, column) = (Some(error.line()), Some(error.column()));
+            let detail = Some(sanitize_detail(&error.to_string()));
+            return Err(match serde_json::from_str::<Value>(text) {
+                Err(_) => rejected(RejectionKind::Syntax, None, line, column, syntax_reason(&error), detail, Vec::new()),
+                Ok(value) => {
+                    let unknown_keys = unknown_keys(&value);
+                    let field = attribute_field(&value);
+                    let reason = match &field {
+                        Some(field) => {
+                            format!("The setting `{field}` has an invalid value at line {}, column {}.", error.line(), error.column())
+                        }
+                        None if !value.is_object() => "The settings file must contain a JSON object of settings.".into(),
+                        None => format!("A setting has an invalid value at line {}, column {}.", error.line(), error.column()),
+                    };
+                    rejected(RejectionKind::InvalidValue, field, line, column, reason, detail, unknown_keys)
+                }
+            });
+        }
+    };
+    let unknown_keys = serde_json::from_str::<Value>(text).map(|value| unknown_keys(&value)).unwrap_or_default();
+    if let Err(rejected_field) = validate_settings(&mut settings) {
+        return Err(rejected(
+            RejectionKind::Validation,
+            Some(rejected_field.field.clone()),
+            None,
+            None,
+            format!("The setting `{}` is invalid: {}", rejected_field.field, rejected_field.message),
+            None,
+            unknown_keys,
+        ));
+    }
+    Ok((settings, unknown_keys))
+}
+
+fn syntax_reason(error: &serde_json::Error) -> String {
+    let message = error.to_string();
+    let plain = if message.contains("EOF while parsing") {
+        "the file ends in the middle of a value — it may be truncated"
+    } else if message.contains("trailing comma") {
+        "a trailing comma is not allowed in JSON"
+    } else if message.contains("key must be a string") {
+        "object keys must be quoted strings"
+    } else if message.contains("control character") {
+        "a string contains a character JSON does not allow unescaped"
+    } else {
+        return format!(
+            "The settings file is not valid JSON at line {}, column {}: {}.",
+            error.line(),
+            error.column(),
+            sanitize_detail(&message)
+        );
+    };
+    format!("The settings file is not valid JSON at line {}, column {}: {plain}.", error.line(), error.column())
+}
+
+/// Parser detail with quoted contents stripped: serde echoes string values in type errors, and a
+/// settings file can hold provider environment values that must not reach an error message.
+fn sanitize_detail(message: &str) -> String {
+    let mut out = String::with_capacity(message.len());
+    let mut chars = message.chars();
+    while let Some(c) = chars.next() {
+        if c != '"' {
+            out.push(c);
+            continue;
+        }
+        out.push('"');
+        let mut escaped = false;
+        for inner in chars.by_ref() {
+            if escaped {
+                escaped = false;
+            } else if inner == '\\' {
+                escaped = true;
+            } else if inner == '"' {
+                break;
+            }
+        }
+        out.push('…');
+        out.push('"');
+    }
+    if out.chars().count() > 300 {
+        out = out.chars().take(300).collect::<String>() + "…";
+    }
+    out
+}
+
+/// The top-level field whose value alone makes the document invalid, if one can be named: each
+/// field from the file is tried against the defaults, so the diagnosis can name it without a
+/// path-tracking deserializer.
+fn attribute_field(value: &Value) -> Option<String> {
+    let object = value.as_object()?;
+    let defaults = serde_json::to_value(Settings::default()).ok()?;
+    let defaults = defaults.as_object()?;
+    for (key, field_value) in object {
+        let mut candidate = defaults.clone();
+        candidate.insert(key.clone(), field_value.clone());
+        if serde_json::from_value::<Settings>(Value::Object(candidate)).is_err() {
+            return Some(key.clone());
+        }
+    }
+    None
+}
+
+/// Top-level keys the settings schema does not know. They are ignored (a newer Koko may have
+/// written them), but a typo looks exactly like that, so they are reported.
+fn unknown_keys(value: &Value) -> Vec<String> {
+    let Some(object) = value.as_object() else { return Vec::new() };
+    let schema = serde_json::to_value(schemars::schema_for!(Settings)).unwrap_or_default();
+    let Some(properties) = schema.get("properties").and_then(Value::as_object) else { return Vec::new() };
+    object.keys().filter(|key| !properties.contains_key(*key)).cloned().collect()
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum RecoveryOutcome {
+    /// The rejected file was moved aside and default settings written.
+    Recovered { backup: PathBuf },
+    /// The file is valid (or absent): there is nothing to recover.
+    NothingToRecover,
+    /// Recovery was not confirmed; the file is untouched.
+    NotConfirmed(SettingsDiagnosis),
+}
+
+/// Move a rejected settings file aside as a timestamped backup and write default settings, but
+/// only when `confirmed`. The backup is a rename, so the rejected bytes survive unchanged; it is
+/// not `settings.json`, so it is never synced to other machines as a settings change. Credentials
+/// and machine identity live outside the settings file and are not touched.
+pub fn recover_settings(path: &Path, confirmed: bool) -> Result<RecoveryOutcome> {
+    let diagnosis = diagnose_settings(path);
+    if !diagnosis.is_rejected() {
+        return Ok(RecoveryOutcome::NothingToRecover);
+    }
+    if !confirmed {
+        return Ok(RecoveryOutcome::NotConfirmed(diagnosis));
+    }
+    let backup = backup_path(path, chrono::Local::now());
+    std::fs::rename(path, &backup).with_context(|| format!("move the rejected settings file {} aside", path.display()))?;
+    if let Err(error) = write_atomic(path, &Settings::default()) {
+        // Put the rejected file back rather than leave the machine with no settings file at all.
+        let _ = std::fs::rename(&backup, path);
+        return Err(error.context(format!("write default settings to {}; the rejected file was put back", path.display())));
+    }
+    Ok(RecoveryOutcome::Recovered { backup })
+}
+
+fn backup_path(path: &Path, now: chrono::DateTime<chrono::Local>) -> PathBuf {
+    let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_else(|| "settings.json".into());
+    let stamp = now.format("%Y%m%d-%H%M%S");
+    let mut candidate = path.with_file_name(format!("{name}.rejected-{stamp}"));
+    let mut suffix = 2;
+    while candidate.exists() {
+        candidate = path.with_file_name(format!("{name}.rejected-{stamp}-{suffix}"));
+        suffix += 1;
+    }
+    candidate
 }
 
 fn write_atomic(path: &Path, settings: &Settings) -> Result<()> {
@@ -605,5 +964,162 @@ mod replace_tests {
             assert!(saved.preview_allowed_folders.contains(grant), "{grant} was lost: {:?}", saved.preview_allowed_folders);
         }
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod diagnosis_tests {
+    use super::*;
+
+    fn temp_settings(text: &str) -> (PathBuf, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("koko-settings-diagnosis-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        std::fs::write(&path, text).unwrap();
+        (dir, path)
+    }
+
+    fn default_json() -> Value {
+        serde_json::to_value(Settings::default()).unwrap()
+    }
+
+    #[test]
+    fn a_syntax_error_names_the_file_line_and_column() {
+        let (dir, path) = temp_settings("{\n  \"network\": {\n    \"port\": 4173,\n  }\n}");
+        let diagnosis = diagnose_settings(&path);
+        assert_eq!(diagnosis.status, SettingsStatus::Rejected);
+        assert_eq!(diagnosis.kind, Some(RejectionKind::Syntax));
+        assert!(diagnosis.line.is_some() && diagnosis.column.is_some(), "{diagnosis:?}");
+        let rendered = diagnosis.render();
+        assert!(rendered.contains(&path.display().to_string()), "{rendered}");
+        assert!(rendered.contains("line"), "{rendered}");
+        assert!(rendered.contains("koko settings recover"), "{rendered}");
+        assert!(rendered.contains("koko settings check"), "{rendered}");
+        // Startup fails with the same message, and the file is left alone.
+        let error = SettingsStore::load(&path).err().unwrap().to_string();
+        assert!(error.contains("was rejected"), "{error}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\n  \"network\": {\n    \"port\": 4173,\n  }\n}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_invalid_field_value_names_the_field_and_never_echoes_the_value() {
+        let mut json = default_json();
+        json["network"]["port"] = Value::String("sk-test-secret-value".into());
+        let (dir, path) = temp_settings(&serde_json::to_string_pretty(&json).unwrap());
+        let diagnosis = diagnose_settings(&path);
+        assert_eq!(diagnosis.kind, Some(RejectionKind::InvalidValue));
+        assert_eq!(diagnosis.field.as_deref(), Some("network"), "{diagnosis:?}");
+        assert!(diagnosis.line.is_some(), "{diagnosis:?}");
+        let rendered = diagnosis.render();
+        assert!(!rendered.contains("sk-test-secret-value"), "the value must not be echoed: {rendered}");
+        assert!(rendered.contains("expected u16"), "the parser detail stays available: {rendered}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_unknown_enum_variant_names_the_field() {
+        let mut json = default_json();
+        json["default_provider"] = Value::String("bogus-provider".into());
+        let (dir, path) = temp_settings(&serde_json::to_string_pretty(&json).unwrap());
+        let diagnosis = diagnose_settings(&path);
+        assert_eq!(diagnosis.kind, Some(RejectionKind::InvalidValue));
+        assert_eq!(diagnosis.field.as_deref(), Some("default_provider"), "{diagnosis:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_validation_failure_names_the_field_and_reason() {
+        let mut json = default_json();
+        json["network"]["trusted_relays"] = serde_json::json!(["bad id"]);
+        let (dir, path) = temp_settings(&serde_json::to_string_pretty(&json).unwrap());
+        let diagnosis = diagnose_settings(&path);
+        assert_eq!(diagnosis.kind, Some(RejectionKind::Validation));
+        assert_eq!(diagnosis.field.as_deref(), Some("network.trusted_relays"), "{diagnosis:?}");
+        assert!(diagnosis.reason.contains("ASCII identifiers"), "{}", diagnosis.reason);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let mut json = default_json();
+        json["orchestration"]["max_active_children"] = serde_json::json!(99);
+        let (dir, path) = temp_settings(&serde_json::to_string_pretty(&json).unwrap());
+        let diagnosis = diagnose_settings(&path);
+        assert_eq!(diagnosis.kind, Some(RejectionKind::Validation));
+        assert_eq!(diagnosis.field.as_deref(), Some("orchestration.max_active_children"), "{diagnosis:?}");
+        assert!(SettingsStore::load(&path).is_err(), "startup rejects what the write path rejects");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_unknown_top_level_key_warns_but_still_loads() {
+        let mut json = default_json();
+        json["netwrok"] = serde_json::json!({ "port": 1 });
+        let (dir, path) = temp_settings(&serde_json::to_string_pretty(&json).unwrap());
+        let diagnosis = diagnose_settings(&path);
+        assert_eq!(diagnosis.status, SettingsStatus::Healthy);
+        assert_eq!(diagnosis.unknown_keys, vec!["netwrok".to_string()]);
+        assert!(diagnosis.render().contains("unknown setting `netwrok`"), "{}", diagnosis.render());
+        assert!(SettingsStore::load(&path).is_ok(), "unknown keys stay forward-compatible");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_healthy_file_produces_no_warning() {
+        let (dir, path) = temp_settings(&serde_json::to_string_pretty(&default_json()).unwrap());
+        let diagnosis = diagnose_settings(&path);
+        assert_eq!(diagnosis.status, SettingsStatus::Healthy);
+        assert!(diagnosis.unknown_keys.is_empty(), "{diagnosis:?}");
+        assert_eq!(diagnosis.render(), format!("{} is valid.", path.display()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn backup_and_reset_preserves_the_rejected_bytes_and_starts_on_defaults() {
+        let rejected = "{\n  \"network\": {\n    \"port\": 4173,\n  }\n}";
+        let (dir, path) = temp_settings(rejected);
+        let outcome = recover_settings(&path, true).unwrap();
+        let RecoveryOutcome::Recovered { backup } = outcome else { panic!("expected recovery, got {outcome:?}") };
+        assert!(backup.file_name().unwrap().to_string_lossy().contains(".rejected-"), "{backup:?}");
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), rejected, "the backup is byte-for-byte");
+        assert_eq!(SettingsStore::load(&path).unwrap().get(), Settings::default(), "defaults are in place");
+        assert_eq!(diagnose_settings(&path).status, SettingsStatus::Healthy);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn declining_recovery_leaves_the_file_untouched() {
+        let rejected = "{ not json";
+        let (dir, path) = temp_settings(rejected);
+        let outcome = recover_settings(&path, false).unwrap();
+        let RecoveryOutcome::NotConfirmed(diagnosis) = outcome else { panic!("expected refusal, got {outcome:?}") };
+        assert!(diagnosis.is_rejected());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), rejected);
+        let siblings: Vec<_> = std::fs::read_dir(&dir).unwrap().collect();
+        assert_eq!(siblings.len(), 1, "no backup was made");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn recovery_of_a_healthy_or_missing_file_does_nothing() {
+        let healthy = serde_json::to_string_pretty(&default_json()).unwrap();
+        let (dir, path) = temp_settings(&healthy);
+        assert_eq!(recover_settings(&path, true).unwrap(), RecoveryOutcome::NothingToRecover);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), healthy);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        let dir = std::env::temp_dir().join(format!("koko-settings-diagnosis-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("settings.json");
+        assert_eq!(diagnose_settings(&path).status, SettingsStatus::Missing);
+        assert_eq!(recover_settings(&path, true).unwrap(), RecoveryOutcome::NothingToRecover);
+        assert!(!path.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn parser_detail_keeps_names_but_strips_quoted_values() {
+        let detail = sanitize_detail("invalid type: string \"hunter2\", expected u16 at line 3 column 9");
+        assert_eq!(detail, "invalid type: string \"…\", expected u16 at line 3 column 9");
+        let detail = sanitize_detail("unknown variant `bogus`, expected `stable` at line 1 column 2");
+        assert!(detail.contains("`bogus`"), "{detail}");
     }
 }
