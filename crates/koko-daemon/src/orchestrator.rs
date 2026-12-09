@@ -4791,6 +4791,7 @@ impl Orchestrator {
         let native_tool_bridge = if thread.provider.kind == ProviderKind::Antigravity && !antigravity_tools {
             let guide = self.agent_guide(&[], &restrictions);
             (guide.is_some() || coordinator_instructions.is_some()).then(|| koko_drivers::NativeToolBridge {
+                stdio_command: None,
                 server_name: "koko".into(),
                 endpoint: None,
                 authorization: None,
