@@ -119,8 +119,51 @@ function useContextMenu() {
   return {
     at,
     close: () => setAt(null),
+    openAt: (x: number, y: number) => setAt({ x, y }),
     onAuxClick: (e: { isRightClick?: boolean; button?: number; x?: number; y?: number }) => {
       if (e.isRightClick || e.button === 2) setAt({ x: e.x ?? 0, y: e.y ?? 0 })
+    },
+  }
+}
+
+/** The sidebar's keyboard cursor, shared by every actionable row (`Sidebar.tsx` owns the cursor). */
+export interface RowKeyboard {
+  cursorKey: string | null
+  onFocus: (key: string) => void
+  onKey: (key: string, event: RowKeyEvent) => void
+  registerRef: (key: string, el: PublicInstance | null) => void
+}
+
+export interface RowKeyEvent {
+  key?: string
+  modifiers?: { shift?: boolean; cmd?: boolean; ctrl?: boolean; alt?: boolean }
+}
+
+/** A row's focus ring while the keyboard cursor sits on it. */
+const focusRing = (t: Theme) => [{ offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 1, color: t.v('--ring'), inset: true }]
+
+/**
+ * Roving focus for one row: only the cursor row is tabbable, focus leases the
+ * row so the windowed list keeps it mounted, F2 renames and Shift+F10 (or the
+ * context-menu key) opens the row's menu; everything else goes to the list.
+ * While the row's rename field is open the field keeps its keys.
+ */
+function useRowFocus(kb: RowKeyboard | undefined, rowKey: string, actions: { rename?: () => void; menu?: () => void; active?: boolean }) {
+  const [focused, setFocused] = useState(false)
+  useSidebarRowLease(focused)
+  const active = actions.active ?? true
+  return {
+    focused,
+    props: {
+      tabIndex: kb && kb.cursorKey === rowKey ? 0 : -1,
+      onFocus: () => { setFocused(true); kb?.onFocus(rowKey) },
+      onBlur: () => setFocused(false),
+      onKeyDown: (e: RowKeyEvent) => {
+        if (!active || !kb) return
+        if (e.key === 'f2' && actions.rename) { actions.rename(); return }
+        if (((e.key === 'f10' && e.modifiers?.shift) || e.key === 'contextmenu') && actions.menu) { actions.menu(); return }
+        kb.onKey(rowKey, e)
+      },
     },
   }
 }
@@ -355,6 +398,7 @@ export const ProjectHeader = memo(function ProjectHeader({
   hasDraft,
   canMoveUp,
   canMoveDown,
+  kb,
 }: {
   project: Project
   first: boolean
@@ -365,6 +409,7 @@ export const ProjectHeader = memo(function ProjectHeader({
   hasDraft: boolean
   canMoveUp: boolean
   canMoveDown: boolean
+  kb?: RowKeyboard
 }) {
   const t = useTheme()
   const { hover, bind } = useHover()
@@ -375,6 +420,11 @@ export const ProjectHeader = memo(function ProjectHeader({
   const g = useGlass()
   const renaming = useRenamingProject(project.id)
   useSidebarRowLease(renaming)
+  const rowFocus = useRowFocus(kb, project.id, {
+    active: !renaming,
+    rename: () => startProjectRename(project.id),
+    menu: () => { const b = headerRef.current ? renderer?.getElementBounds?.(headerRef.current.id) : null; menu.openAt(b?.x ?? 0, (b?.y ?? 0) + (b?.height ?? 0)) },
+  })
   const group = isGroupProject(project)
   const [name, setName] = useState(project.name)
   // Esc (and Enter) end the edit before the blur they cause: only the first one counts.
@@ -408,7 +458,8 @@ export const ProjectHeader = memo(function ProjectHeader({
         <div
           testId={`project-${project.id}`}
           aria-label={group ? groupRowLabel(project.name, project.members?.length ?? 0) : project.name}
-          ref={headerRef}
+          ref={(el) => { headerRef.current = el; kb?.registerRef(project.id, el) }}
+          {...rowFocus.props}
           onMouseDown={(e) => { if (!renaming) beginProjectDrag(project.id, e, renderer, (headerRef.current && renderer?.getElementBounds?.(headerRef.current.id)) || null) }}
           onMouseMove={trackProjectDrag}
           onMouseUp={endProjectPending}
@@ -429,6 +480,7 @@ export const ProjectHeader = memo(function ProjectHeader({
             borderRadius: 8,
             cursor: 'pointer',
             ...(active ? { backgroundColor: accentActive(t) } : hover ? { backgroundColor: accent(t) } : {}),
+            ...(rowFocus.focused ? { boxShadow: focusRing(t) } : {}),
             ...pressRow(t, active ? accentActive(t) : accent(t)),
           }}
         >
@@ -532,6 +584,7 @@ export const ThreadRow = memo(function ThreadRow({
   unread,
   hasDraft,
   onToggleChildren,
+  kb,
 }: {
   thread: Thread
   depth: number
@@ -545,6 +598,7 @@ export const ThreadRow = memo(function ThreadRow({
   unread: boolean
   hasDraft: boolean
   onToggleChildren: (id: string, open: boolean) => void
+  kb?: RowKeyboard
 }) {
   const t = useTheme()
   const g = useGlass()
@@ -567,6 +621,11 @@ export const ThreadRow = memo(function ThreadRow({
   const inSplit = collectThreadPanes(splitRoot).some((pane) => pane.threadId === thread.id)
   const { renderer } = useGpuix()
   const rowRef = useRef<PublicInstance | null>(null)
+  const rowFocus = useRowFocus(kb, thread.id, {
+    active: !renaming,
+    rename: () => { setTitle(thread.title); setRenaming(true) },
+    menu: () => { const b = rowRef.current ? renderer?.getElementBounds?.(rowRef.current.id) : null; menu.openAt(b?.x ?? 0, (b?.y ?? 0) + (b?.height ?? 0)) },
+  })
   const badge = pendingBadge(thread.status, useNav((s) => s.pending[thread.id]))
   const hasGlyph = thread.status !== 'idle' || !!activity || unread || !!badge
   const reveal = hover && !renaming
@@ -584,7 +643,8 @@ export const ThreadRow = memo(function ThreadRow({
       <div {...bind} style={{ position: 'relative' }}>
         <div
           testId={`thread-${thread.id}`}
-          ref={rowRef}
+          ref={(el) => { rowRef.current = el; kb?.registerRef(thread.id, el) }}
+          {...rowFocus.props}
           onMouseDown={e => beginThreadDrag(thread.id, e, () => renderer?.clearSelection?.(), { title: thread.title || 'Untitled', kind: thread.provider.kind, bounds: () => (rowRef.current ? renderer?.getElementBounds?.(rowRef.current.id) : null) ?? null })}
           onMouseMove={trackThreadDrag}
           onMouseUp={finishSplitDrag}
@@ -603,6 +663,7 @@ export const ThreadRow = memo(function ThreadRow({
             cursor: 'pointer',
             userSelect: 'none',
             ...(selected ? { backgroundColor: accentActive(t) } : reveal ? { backgroundColor: accent(t) } : {}),
+            ...(rowFocus.focused ? { boxShadow: focusRing(t) } : {}),
             ...(remote.offline ? { opacity: 0.5 } : {}),
             ...pressRow(t, selected ? accentActive(t) : accent(t)),
           }}
@@ -761,6 +822,7 @@ export const ChildRow = memo(function ChildRow({
   rails = 0,
   selected,
   onToggleChildren,
+  kb,
 }: {
   thread: Thread
   depth: number
@@ -770,12 +832,16 @@ export const ChildRow = memo(function ChildRow({
   rails?: number
   selected: boolean
   onToggleChildren: (id: string, open: boolean) => void
+  kb?: RowKeyboard
 }) {
   const t = useTheme()
   const { hover, bind } = useHover()
   const menu = useContextMenu()
   const { renderer } = useGpuix()
   const rowRef = useRef<PublicInstance | null>(null)
+  const rowFocus = useRowFocus(kb, thread.id, {
+    menu: () => { const b = rowRef.current ? renderer?.getElementBounds?.(rowRef.current.id) : null; menu.openAt(b?.x ?? 0, (b?.y ?? 0) + (b?.height ?? 0)) },
+  })
   const info = (thread.subagent ?? thread.delegation)!
   // A child another machine runs wears that machine's glyph, as a top-level thread row does.
   const machineId = (thread as StateThread).machineId
@@ -812,7 +878,8 @@ export const ChildRow = memo(function ChildRow({
       <div {...bind} style={{ position: 'relative' }}>
         <div
           testId={`child-${thread.id}`}
-          ref={rowRef}
+          ref={(el) => { rowRef.current = el; kb?.registerRef(thread.id, el) }}
+          {...rowFocus.props}
           onMouseDown={e => beginThreadDrag(thread.id, e, () => renderer?.clearSelection?.(), { title: thread.title || 'Untitled', kind: thread.provider.kind, bounds: () => (rowRef.current ? renderer?.getElementBounds?.(rowRef.current.id) : null) ?? null })}
           onMouseMove={trackThreadDrag}
           onMouseUp={finishSplitDrag}
@@ -829,6 +896,7 @@ export const ChildRow = memo(function ChildRow({
             overflow: 'hidden',
             cursor: 'pointer',
             ...(selected ? { backgroundColor: accentActive(t) } : hover ? { backgroundColor: accent(t) } : {}),
+            ...(rowFocus.focused ? { boxShadow: focusRing(t) } : {}),
             ...pressRow(t, selected ? accentActive(t) : accent(t)),
           }}
         >
@@ -962,14 +1030,17 @@ export const GoneCopyRow = memo(function GoneCopyRow({ project, copy }: { projec
 })
 
 /** The Older group's disclosure: the project's inactive threads, collapsed until opened (remembered per project). */
-export const OlderRow = memo(function OlderRow({ projectId, open, onToggle }: { projectId: string; open: boolean; onToggle: (id: string) => void }) {
+export const OlderRow = memo(function OlderRow({ projectId, open, onToggle, kb }: { projectId: string; open: boolean; onToggle: (id: string) => void; kb?: RowKeyboard }) {
   const t = useTheme()
+  const rowFocus = useRowFocus(kb, `${projectId}:older`, {})
   return (
     <div style={{ paddingTop: 2, ...INSET }}>
       <div
         testId={`older-${projectId}`}
+        ref={(el) => kb?.registerRef(`${projectId}:older`, el)}
+        {...rowFocus.props}
         onClick={() => onToggle(projectId)}
-        style={{ display: 'flex', alignItems: 'center', gap: 8, height: 28, paddingLeft: 32, paddingRight: 8, borderRadius: 8, cursor: 'pointer', hover: { backgroundColor: accent(t) }, ...pressRow(t, accent(t)) }}
+        style={{ display: 'flex', alignItems: 'center', gap: 8, height: 28, paddingLeft: 32, paddingRight: 8, borderRadius: 8, cursor: 'pointer', hover: { backgroundColor: accent(t) }, ...(rowFocus.focused ? { boxShadow: focusRing(t) } : {}), ...pressRow(t, accent(t)) }}
       >
         <div style={{ display: 'flex', width: 12, height: 12, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
           <Chevron open={open} size={12} color={muted(t, 0.65)} />
@@ -983,14 +1054,17 @@ export const OlderRow = memo(function OlderRow({ projectId, open, onToggle }: { 
 })
 
 /** The last row of a project with archived threads: opens their list. */
-export const ArchivedRow = memo(function ArchivedRow({ projectId }: { projectId: string }) {
+export const ArchivedRow = memo(function ArchivedRow({ projectId, kb }: { projectId: string; kb?: RowKeyboard }) {
   const t = useTheme()
+  const rowFocus = useRowFocus(kb, `${projectId}:archived`, {})
   return (
     <div style={{ paddingTop: 2, ...INSET }}>
       <div
         testId={`archived-${projectId}`}
+        ref={(el) => kb?.registerRef(`${projectId}:archived`, el)}
+        {...rowFocus.props}
         onClick={() => setNav({ archived: { projectId } })}
-        style={{ display: 'flex', alignItems: 'center', gap: 8, height: 28, paddingLeft: 32, paddingRight: 8, borderRadius: 8, cursor: 'pointer', hover: { backgroundColor: accent(t) }, ...pressRow(t, accent(t)) }}
+        style={{ display: 'flex', alignItems: 'center', gap: 8, height: 28, paddingLeft: 32, paddingRight: 8, borderRadius: 8, cursor: 'pointer', hover: { backgroundColor: accent(t) }, ...(rowFocus.focused ? { boxShadow: focusRing(t) } : {}), ...pressRow(t, accent(t)) }}
       >
         <Icon source={N.archive} size={12} color={muted(t, 0.58)} />
         <Label color={muted(t, 0.58)} truncate>
@@ -1001,12 +1075,17 @@ export const ArchivedRow = memo(function ArchivedRow({ projectId }: { projectId:
   )
 })
 
-export const MoreRow = memo(function MoreRow({ projectId, count, showAll, onToggle, older = false }: { projectId: string; count: number; showAll: boolean; onToggle: (id: string) => void; older?: boolean }) {
+export const MoreRow = memo(function MoreRow({ projectId, count, showAll, onToggle, older = false, kb }: { projectId: string; count: number; showAll: boolean; onToggle: (id: string) => void; older?: boolean; kb?: RowKeyboard }) {
+  const t = useTheme()
+  const rowKey = `${projectId}:${older ? 'older-more' : 'more'}`
+  const rowFocus = useRowFocus(kb, rowKey, {})
   return (
     <div style={{ paddingTop: 2, ...INSET }}>
-      <Button variant="ghost" size="sm" testId={`${older ? 'older-more' : 'more'}-${projectId}`} onClick={() => onToggle(projectId)} style={{ alignSelf: 'flex-start', marginLeft: 24 }}>
-        {showAll ? 'Show less' : `Show ${count} more`}
-      </Button>
+      <div ref={(el) => kb?.registerRef(rowKey, el)} {...rowFocus.props} style={{ display: 'flex', borderRadius: 8, ...(rowFocus.focused ? { boxShadow: focusRing(t) } : {}) }}>
+        <Button variant="ghost" size="sm" testId={`${older ? 'older-more' : 'more'}-${projectId}`} onClick={() => onToggle(projectId)} style={{ alignSelf: 'flex-start', marginLeft: 24 }}>
+          {showAll ? 'Show less' : `Show ${count} more`}
+        </Button>
+      </div>
     </div>
   )
 })

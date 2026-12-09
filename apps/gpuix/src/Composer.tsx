@@ -65,6 +65,7 @@ import { isUserInput, connectorApproval } from '../../../packages/koko-client/sr
 import { ANSWER_COPY } from '../../../packages/koko-client/src/visualAnswer.ts'
 import { isVisualAnswerCard, pendingVisualAnswer, replyToVisual } from './requests/VisualAnswer.tsx'
 import { registerThreadModelPicker, setThreadComposerFocus } from './composer/focus.ts'
+import { noteRegionFocus, registerFocusRegion } from './nav/focusRegions.ts'
 import { markLaunchEnter } from './draft/store.ts'
 import { handleCardKey, isRowCard } from './requests/actions.ts'
 import { cardKeyHandler, focusCard, setComposerEmpty } from './requests/ui.ts'
@@ -776,7 +777,19 @@ export function ComposerView(input: ComposerViewProps) {
 
   const focusEditor = () => {
     if (editor.current) renderer.focusElement?.(editor.current.id)
+    noteRegionFocus('composer')
   }
+  // The composer is an F6 area; only the focused pane's composer accepts.
+  const focusEditorRef = useRef(focusEditor)
+  focusEditorRef.current = focusEditor
+  useEffect(() => registerFocusRegion('composer', {
+    focus: () => {
+      if (getFocusedPaneId() !== pane.id) return false
+      focusEditorRef.current()
+      return true
+    },
+    visible: () => true,
+  }), [pane.id])
   useEffect(() => { props.focusRef?.(focusEditor) })
 
   const attachmentRefs = useMemo<AttachmentReference[]>(

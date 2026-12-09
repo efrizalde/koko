@@ -20,7 +20,8 @@ import { newNote, openNote, openQuickNote, useNotes } from '../notes/store.ts'
 import { Icon } from '../icons.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import { MatrixLoader } from '../MatrixLoader.tsx'
-import { getClient, getState, useApp } from '../state.ts'
+import { getClient, getFocusedPaneId, getState, useApp } from '../state.ts'
+import { focusThreadComposer } from '../composer/focus.ts'
 import { renameProjectInline } from '../sidebar/renameProject.ts'
 import { GROUP_COPY, isGroupProject } from '../../../../packages/koko-client/src/groups.ts'
 import { addGroup, addRepository } from '../groups/add.ts'
@@ -107,7 +108,11 @@ function PaletteDialog() {
     return () => { live = false; clearTimeout(timer) }
   }, [query])
   const rowRefs = useRef(new Map<number, PublicInstance>())
-  const close = () => setNav({ paletteOpen: false })
+  // Closing hands the keyboard back to the composer, where typing continues.
+  const close = () => {
+    setNav({ paletteOpen: false })
+    if (getNav().page === 'home' && !getNav().settingsOpen) focusThreadComposer(getFocusedPaneId())
+  }
 
   const groups = useMemo(() => {
     const kbd = (keys: string[]) => <Kbd keys={keys} />
