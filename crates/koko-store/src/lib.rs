@@ -21,6 +21,7 @@ mod spaces;
 mod storage;
 mod subagent_messages;
 mod tasks;
+pub mod text;
 mod thread_history;
 mod transcript_page;
 mod visuals;

@@ -5,6 +5,7 @@ import type { JsonValue, ToolCall } from "./types.ts"
 import { isPreviewOpenTool, previewToolLabel } from "./previewTool.ts"
 import { orchestrationLabel, orchestrationTool } from "./orchestrationTools.ts"
 import { agentItemLabel, agentItemTool } from "./agentItemTools.ts"
+import { clipGraphemesWithin } from "./text.ts"
 import { toolSurface } from "./toolSurface.ts"
 
 type JsonRecord = Record<string, unknown>
@@ -246,9 +247,7 @@ function normalized(value: string): string {
 
 function compactText(value: string, max = 120): string {
   const oneLine = value.replace(/\s+/g, " ").trim()
-  return oneLine.length > max
-    ? `${oneLine.slice(0, max - 1).trimEnd()}…`
-    : oneLine
+  return clipGraphemesWithin(oneLine, max)
 }
 
 function titleCaseWords(value: string): string {
