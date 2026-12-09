@@ -934,10 +934,11 @@ impl std::fmt::Display for MissingAttachment {
 impl std::error::Error for MissingAttachment {}
 
 /// The file extension for an uploaded asset: its name's own (short and alphanumeric), else one for its media type.
+/// A `.jfif` name is handed over as `.jpg`: agents tell a file's kind by its extension, and the bytes are JPEG.
 fn asset_extension(name: &str, media_type: &str) -> Option<String> {
     let own = std::path::Path::new(name).extension().and_then(|ext| ext.to_str()).map(str::to_ascii_lowercase);
     if let Some(ext) = own.filter(|ext| (1..=5).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric())) {
-        return Some(ext);
+        return Some(if ext == "jfif" { "jpg".into() } else { ext });
     }
     let ext = match media_type.split(';').next().unwrap_or("").trim() {
         "image/png" => "png",

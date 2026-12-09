@@ -87,6 +87,15 @@ test("requests go to the machine that owns the thing, with that machine's own to
   assert.equal(globalThis.__fetches[0].url, "https://other.example/assets");
   assert.equal(globalThis.__fetches[0].init.headers.authorization, "Bearer other-token");
   assert.equal(globalThis.__fetches[0].init.headers["x-koko-filename"], "a%20b.png");
+  assert.equal(globalThis.__fetches[0].init.headers["content-type"], "image/png");
+
+  // A .jfif photo uploads as the JPEG it is, even when the picker reported no type for it.
+  globalThis.__fetches = [];
+  await requests.uploadAsset({ uri: "file:///photo.jfif" }, { name: "photo.jfif" }, { threadId: "t-other" });
+  assert.equal(globalThis.__fetches[0].init.headers["content-type"], "image/jpeg");
+  globalThis.__fetches = [];
+  await requests.uploadAsset({ uri: "file:///photo.jfif" }, { name: "photo.jfif", mimeType: "application/octet-stream" }, { threadId: "t-other" });
+  assert.equal(globalThis.__fetches[0].init.headers["content-type"], "image/jpeg");
 
   // Offline: no source, no client; an upload queues on the member the phone is at.
   other.close(); other.onclose?.({ code: 1006 }); await tick();

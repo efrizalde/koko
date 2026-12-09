@@ -138,5 +138,8 @@ async fn an_answer_to_a_question_that_closed_unanswered_says_closed() {
 fn an_answers_image_keeps_an_extension_the_agent_can_read() {
     assert_eq!(super::asset_extension("Shot.PNG", "image/png").as_deref(), Some("png"));
     assert_eq!(super::asset_extension("attachment", "image/jpeg").as_deref(), Some("jpg"));
+    // A .jfif photo is handed over as .jpg: the bytes are JPEG, and agents tell a file's kind by its extension.
+    assert_eq!(super::asset_extension("photo.jfif", "image/jpeg").as_deref(), Some("jpg"));
+    assert_eq!(super::asset_extension("photo.JFIF", "application/octet-stream").as_deref(), Some("jpg"));
     assert_eq!(super::asset_extension("notes.a b", "application/octet-stream"), None);
 }

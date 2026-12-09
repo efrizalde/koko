@@ -121,6 +121,7 @@ const FILE_ICON_BY_EXTENSION = createIconTable({
   png: "file-png",
   jpg: "file-jpg",
   jpeg: "file-jpg",
+  jfif: "file-jpg",
   gif: "image-alt-text",
   webp: "image-alt-text",
   bmp: "image-alt-text",
