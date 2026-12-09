@@ -14,6 +14,7 @@ mod plugin_sync;
 mod render;
 mod requests;
 mod schedules;
+mod settings_check;
 mod skill_sync;
 mod spaces;
 mod utilities;
@@ -1516,6 +1517,16 @@ enum SettingsCmd {
     Show,
     /// Replace settings from a JSON file (or stdin with `-`).
     Set { file: String },
+    /// Diagnose this machine's settings file without starting the daemon. Exits 1 when the file
+    /// is rejected.
+    Check,
+    /// Move a rejected settings file aside as a timestamped backup and start with default
+    /// settings. Works while the daemon is down; asks for confirmation unless --yes is given.
+    Recover {
+        /// Confirm the backup-and-reset without prompting.
+        #[arg(long)]
+        yes: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -1842,6 +1853,13 @@ pub async fn run() -> Result<()> {
     }
     if let Cmd::ImagePreview { input, output, width } = &cli.cmd {
         return image_preview::make(input, output, *width);
+    }
+    // Local too: the settings diagnosis and recovery must work while the daemon is down.
+    if let Cmd::Settings { cmd: Some(SettingsCmd::Check) } = &cli.cmd {
+        settings_check::run(false, false, cli.json, cli.data_dir.clone());
+    }
+    if let Cmd::Settings { cmd: Some(SettingsCmd::Recover { yes }) } = &cli.cmd {
+        settings_check::run(true, *yes, cli.json, cli.data_dir.clone());
     }
     let ep = Endpoint::resolve(cli.url.clone(), cli.token.clone(), cli.data_dir.clone())?;
     let explicit = cli.url.is_some() || cli.data_dir.is_some() || std::env::var_os("KOKO_URL").is_some();
@@ -2711,6 +2729,7 @@ pub async fn run() -> Result<()> {
             println!("working tree restored to {}{}", &r.commit[..10], if r.conversation_rewound { " (conversation rewound)" } else { "" });
         }
         Cmd::Settings { cmd } => match cmd.unwrap_or(SettingsCmd::Show) {
+            SettingsCmd::Check | SettingsCmd::Recover { .. } => unreachable!("local settings commands handled before connecting"),
             SettingsCmd::Show => println!("{}", serde_json::to_string_pretty(&client.call::<SettingsGet>(Empty {}).await?)?),
             SettingsCmd::Set { file } => {
                 let text = if file == "-" { std::io::read_to_string(std::io::stdin())? } else { std::fs::read_to_string(&file)? };
