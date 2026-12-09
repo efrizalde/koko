@@ -295,6 +295,7 @@ impl AcpFlavor for AgyAcp {
     fn command(&self, bin: &Path, config: &SessionConfig) -> Command {
         let env: BTreeMap<String, String> = config.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         let mut command = crate::binary::command(bin).no_window();
+        command.env(super::DISABLE_AUTO_UPDATE.0, super::DISABLE_AUTO_UPDATE.1);
         command.args(launch_args(&self.scratch.log_file(), &env));
         for (key, value) in &config.env {
             if key != BRIDGE_URL && key != BRIDGE_AUTHORIZATION {
@@ -941,6 +942,7 @@ async fn exchange(
     use tokio::io::AsyncWriteExt;
     let scratch = Scratch::new().ok()?;
     let mut command = crate::binary::command(bin).no_window();
+    command.env(super::DISABLE_AUTO_UPDATE.0, super::DISABLE_AUTO_UPDATE.1);
     command
         .args(launch_args(&scratch.log_file(), env))
         .envs(env)
