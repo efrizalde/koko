@@ -13,6 +13,21 @@ fn method_registry_is_stable() {
 }
 
 #[test]
+fn secrets_add_is_registered_with_its_scope() {
+    // A method defined but missing from METHODS silently fails authorization;
+    // pin the secret-writing methods' registration and scope.
+    assert_eq!(scope_for("secrets.add"), Some(Some(Scope::OrchestrationOperate)));
+    assert_eq!(scope_for("secrets.store"), Some(Some(Scope::OrchestrationOperate)));
+    assert_eq!(scope_for("secrets.target"), Some(Some(Scope::OrchestrationOperate)));
+    let mut names: Vec<&str> = METHODS.iter().map(|m| m.name).collect();
+    names.sort_unstable();
+    names.dedup();
+    assert_eq!(names.len(), METHODS.len(), "method names are unique");
+    insta::assert_json_snapshot!("secrets_add_params", schema_for!(SecretsAddParams));
+    insta::assert_json_snapshot!("secrets_add_result", schema_for!(SecretsAddResult));
+}
+
+#[test]
 fn method_scopes_are_stable() {
     let scopes: Vec<(String, Option<String>)> = METHODS.iter().map(|m| (m.name.to_string(), m.scope.map(|s| s.to_string()))).collect();
     insta::assert_yaml_snapshot!(scopes);

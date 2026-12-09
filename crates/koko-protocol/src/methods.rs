@@ -3023,6 +3023,32 @@ pub struct SecretsStoreResult {
 // Writes a file in the workspace, like a settings change, so it needs the same scope as the card's answer.
 method!(SecretsStore, "secrets.store", Some(Scope::OrchestrationOperate), SecretsStoreParams, SecretsStoreResult);
 
+/// Add a secret the person typed into the masked prompt themselves (the palette's
+/// "Add a secret"), rather than one pasted into the composer or requested by an
+/// agent. Same target checks as the agent path: inside the workspace, ignored
+/// by git, never a tracked file. The value is written to the file and never
+/// stored, traced, or returned; the result names only the variable and file.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SecretsAddParams {
+    #[serde(flatten)]
+    pub workspace: SecretsWorkspace,
+    /// The variable to set: capital letters, digits, and underscores, not starting with a digit.
+    pub env_key: String,
+    /// The secret. Written to the file and never stored, traced or returned.
+    pub value: String,
+    /// Env file relative to the workspace. Default `.env`. Must be git-ignored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SecretsAddResult {
+    pub env_key: String,
+    pub file: String,
+    pub replaced: bool,
+}
+method!(SecretsAdd, "secrets.add", Some(Scope::OrchestrationOperate), SecretsAddParams, SecretsAddResult);
+
 // ---- usage ----
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, JsonSchema)]
@@ -6525,6 +6551,7 @@ registry!(
     ComputerNoteSet,
     SecretsTarget,
     SecretsStore,
+    SecretsAdd,
     UsageSummary,
     UsageLimits,
     PairingCreate,

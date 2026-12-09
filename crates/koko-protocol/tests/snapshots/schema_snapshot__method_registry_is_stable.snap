@@ -168,6 +168,7 @@ expression: names
 - computer.notes.set
 - secrets.target
 - secrets.store
+- secrets.add
 - usage.summary
 - usage.limits
 - access.pairing.create

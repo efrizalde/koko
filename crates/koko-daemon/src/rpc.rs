@@ -1439,6 +1439,11 @@ async fn dispatch_part_10(state: &AppState, ctx: &ConnectionCtx, method: &str, s
                 .await
                 .map_err(bad)?)
         }
+        SecretsAdd::NAME => {
+            let p: SecretsAddParams = parse(params)?;
+            let cwd = secrets_workspace(state, &ctx.principal, &p.workspace)?;
+            ok(crate::secrets::add_secret(std::path::Path::new(&cwd), p.file.as_deref(), &p.env_key, p.value).await.map_err(bad)?)
+        }
         _ => {
             *slot = Some(params);
             Err(RpcError::method_not_found(method))
