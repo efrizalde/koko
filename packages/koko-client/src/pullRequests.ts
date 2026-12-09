@@ -286,7 +286,18 @@ export function groupChecks(checks: readonly PrCheck[], now: number = Date.now()
 export type VerdictTone = "ready" | "waiting" | "blocked" | "conflict" | "draft" | "merged" | "closed" | "unknown";
 /** How loudly to colour it: green, blue, amber, red or grey. */
 export type VerdictSeverity = "success" | "info" | "warning" | "danger" | "neutral";
-export type BlockerKind = "conflicts" | "behind" | "checks_failed" | "changes_requested" | "review_required" | "branch_protection";
+export type BlockerKind =
+  | "conflicts"
+  | "behind"
+  | "checks_failed"
+  | "changes_requested"
+  | "review_required"
+  | "branch_protection"
+  | "discussions"
+  | "blocked_by_mr"
+  | "external_checks"
+  | "pipeline"
+  | "provider_status";
 export interface PrBlocker {
   kind: BlockerKind;
   label: string;
@@ -331,7 +342,7 @@ export interface PrAssessment {
 }
 
 export type AssessInput = Pick<PrDetailResult, "pull_request"> &
-  Partial<Pick<PrDetailResult, "checks" | "merge_state_status" | "reviews" | "viewer" | "behind_by" | "merged_by">>;
+  Partial<Pick<PrDetailResult, "checks" | "merge_state_status" | "reviews" | "viewer" | "behind_by" | "merged_by" | "merge_blockers">>;
 
 const KNOWN_STATES = ["CLEAN", "BLOCKED", "BEHIND", "DIRTY", "UNSTABLE", "DRAFT", "HAS_HOOKS"];
 /** GitHub could merge now: nothing it requires is missing. `gh pr merge --auto` merges at once in these states, so auto-merge is never offered. */
@@ -523,6 +534,26 @@ export function assessPullRequest(input: AssessInput, now: number = Date.now()):
   } else if (decision === "REVIEW_REQUIRED") {
     blockers.push({ kind: "review_required", label: "Needs an approving review", severity: "warning" });
   }
+  // Provider-named blockers (GitLab) the checks and reviews above cannot express.
+  for (const named of input.merge_blockers ?? []) {
+    if (named === "discussions") {
+      blockers.push({ kind: "discussions", label: "Unresolved discussions", severity: "warning" });
+    } else if (named === "blocked_by_mr") {
+      blockers.push({ kind: "blocked_by_mr", label: "Blocked by another merge request", severity: "warning" });
+    } else if (named === "external_checks") {
+      if (!blockers.some((b) => b.kind === "checks_failed")) {
+        blockers.push({ kind: "external_checks", label: "Required checks failed", severity: "danger" });
+      }
+    } else if (named === "pipeline") {
+      // A failed pipeline already says this through checks_failed; a running one through waiting.
+      if (!blockers.some((b) => b.kind === "checks_failed") && facts.pendingBlocking === 0) {
+        blockers.push({ kind: "pipeline", label: "Pipeline must pass first", severity: "warning" });
+      }
+    } else if (named.startsWith("provider_status:")) {
+      const raw = named.slice("provider_status:".length).replaceAll("_", " ");
+      blockers.push({ kind: "provider_status", label: `Blocked (${raw})`, severity: "warning" });
+    }
+  }
   // GitHub says blocked and nothing above or below explains it: say so rather than call it ready.
   if (mss === "BLOCKED" && blockers.length === 0 && facts.pendingBlocking === 0) {
     blockers.push({ kind: "branch_protection", label: "Blocked by the branch rules", severity: "warning" });
@@ -555,12 +586,25 @@ export function assessPullRequest(input: AssessInput, now: number = Date.now()):
     const severity: VerdictSeverity = blockers.some((b) => b.severity === "danger") ? "danger" : "warning";
     const menu: PrMenuAction[] = [];
     let primary: PrPrimaryAction;
+    // GitLab merge-when-pipeline-succeeds can be armed while checks are the only blocker:
+    // it merges once a later pipeline succeeds.
+    const canArmChecks =
+      gitlab &&
+      !auto &&
+      canMerge &&
+      viewer?.can_enable_auto_merge === true &&
+      blockers.every((b) => b.kind === "checks_failed" || b.kind === "external_checks" || b.kind === "pipeline");
     if (conflicts) {
       primary = { kind: "resolve_in_conversation", label: "Resolve in conversation" };
     } else if (behind && viewer?.can_update_branch !== false) {
       primary = { kind: "update_branch", label: "Update branch" };
+    } else if (canArmChecks) {
+      primary = { kind: "auto_merge", label: "Merge when ready", method: preferred };
     } else {
       primary = NONE(severity === "danger" ? "Can't merge yet" : "Waiting on review");
+    }
+    if (canArmChecks) {
+      menu.push(...methods.slice(1).map((m): PrMenuAction => ({ kind: "auto_merge", label: `Merge when ready (${METHOD_LABEL[m].toLowerCase()})`, method: m })));
     }
     if (behind && primary.kind !== "update_branch" && viewer?.can_update_branch !== false) {
       menu.push({ kind: "update_branch", label: "Update branch" });
@@ -677,6 +721,16 @@ function blockerTitle(b: PrBlocker, base: string): string {
       return "Changes requested";
     case "review_required":
       return "Waiting on review";
+    case "discussions":
+      return "Unresolved discussions";
+    case "blocked_by_mr":
+      return "Blocked by another merge request";
+    case "external_checks":
+      return b.label;
+    case "pipeline":
+      return "Pipeline must pass first";
+    case "provider_status":
+      return b.label;
     default:
       return "Blocked by the branch rules";
   }
@@ -694,6 +748,16 @@ function nextStep(first: PrBlocker, canBypass: boolean): string {
       return "address the requested changes, then ask for another review";
     case "review_required":
       return canBypass ? "ask a reviewer to approve, or merge anyway as an admin" : "ask a reviewer to approve";
+    case "discussions":
+      return "resolve the open discussions";
+    case "blocked_by_mr":
+      return "merge or close the blocking merge request first";
+    case "external_checks":
+      return "fix the failing checks, or ask an agent to";
+    case "pipeline":
+      return "wait for a passing pipeline, or turn on auto-merge";
+    case "provider_status":
+      return "open the merge request to see what it still needs";
     default:
       return canBypass ? "check the branch rules, or merge anyway as an admin" : "check the branch rules";
   }

@@ -3962,6 +3962,8 @@ export interface PrDetailResult { pull_request: PullRequest; body: string; head_
   /** `checks` stopped at 500 entries. */
   checks_truncated?: boolean
   timeline_counts?: PrTimelineCounts
+  /** Provider-named merge blockers the verdict cannot derive from checks or reviews. */
+  merge_blockers?: string[]
 }
 export interface PrViewer {
   /** Write access or above. */

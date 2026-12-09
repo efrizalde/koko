@@ -23,6 +23,11 @@ const BLOCKER_ICON: Record<BlockerKind, { source: string; tone: Tone }> = {
   changes_requested: { source: G.reviewX, tone: 'danger' },
   review_required: { source: G.clock, tone: 'warning' },
   branch_protection: { source: G.alert, tone: 'warning' },
+  discussions: { source: G.reviewX, tone: 'warning' },
+  blocked_by_mr: { source: G.pr, tone: 'warning' },
+  external_checks: { source: G.xCircle, tone: 'danger' },
+  pipeline: { source: G.clock, tone: 'warning' },
+  provider_status: { source: G.alert, tone: 'warning' },
 }
 const PRIMARY_ICON: Record<string, string> = { merge: G.merge, auto_merge: G.auto, cancel_auto_merge: G.xCircle, update_branch: G.update, resolve_in_conversation: G.agent, ready_for_review: G.pr }
 
