@@ -54,7 +54,7 @@ use crate::binary::resolve;
 use crate::{AgentSession, DriverError, DriverEvent, NativeToolBridge, Result, SessionConfig, SpawnedSession};
 
 pub(crate) use content::{blocks_with_guide, command_update, mcp_servers, merge_text_blocks, option_list, prompt_blocks, tool_name};
-pub(crate) use permission::{Ask, auto_response, cancelled, permission_response, selected};
+pub(crate) use permission::{Ask, auto_response, cancelled, card_summary, permission_response, selected};
 pub(crate) use startup::{Startup, fail_startup, rejects_arguments, remember_stderr, stderr_text};
 pub(crate) use turn::{Completion, LOAD_REPLAY_IDLE, LOAD_TIMEOUT, SessionCommand};
 #[cfg(test)]
@@ -323,14 +323,14 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
         auto_response(mode, &request.tool_call.fields, cwd, &request.options, None)
     }
     /// The card for a permission request.
-    fn permission_card(&self, request: &RequestPermissionRequest) -> PermissionCard {
+    fn permission_card(&self, request: &RequestPermissionRequest, cwd: &Path) -> PermissionCard {
         let fields = &request.tool_call.fields;
         let title = fields.title.clone().unwrap_or_default();
         let identity =
             self.tool_identity(&fields.kind.unwrap_or(ToolKind::Other), &title, request.tool_call.meta.as_ref(), fields.raw_input.as_ref());
         let raw = identity.mcp_arguments.or_else(|| fields.raw_input.clone());
         let input = json!({ "title": title, "raw": raw, "locations": fields.locations, "options": option_list(&request.options) });
-        PermissionCard { tool_name: identity.name, input, summary: title }
+        PermissionCard { tool_name: identity.name, input, summary: card_summary(fields, cwd) }
     }
     /// The response to the user's decision on a card (`None`: unanswered), and a notice to show with it.
     fn permission_answer(
@@ -1053,7 +1053,7 @@ impl<F: AcpFlavor> Connection<F> {
                 if let Some(response) = flavor.auto_permission(shared.mode(), &req, &shared.cwd) {
                     return responder.respond(response);
                 }
-                let card = flavor.permission_card(&req);
+                let card = flavor.permission_card(&req, &shared.cwd);
                 let rx = shared
                     .ask(Ask::Permission, |request_id| DriverEvent::PermissionRequest {
                         request_id,

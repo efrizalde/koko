@@ -411,7 +411,7 @@ impl AcpFlavor for AgyAcp {
         tool_output(status, &fields)
     }
 
-    fn permission_card(&self, request: &RequestPermissionRequest) -> PermissionCard {
+    fn permission_card(&self, request: &RequestPermissionRequest, cwd: &Path) -> PermissionCard {
         let fields = &request.tool_call.fields;
         let title = fields.title.clone().unwrap_or_default();
         let (name, mut input) =
@@ -421,7 +421,7 @@ impl AcpFlavor for AgyAcp {
             map.insert("locations".into(), json!(fields.locations));
             map.insert("options".into(), json!(acp::option_list(&request.options)));
         }
-        PermissionCard { tool_name: name, input, summary: title }
+        PermissionCard { tool_name: name, input, summary: acp::card_summary(fields, cwd) }
     }
 
     fn permission_question(&self, request: &RequestPermissionRequest) -> Option<Box<dyn ExtensionAsk>> {

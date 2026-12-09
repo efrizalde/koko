@@ -1,7 +1,7 @@
 // What a request card says and what each of its numbered rows does (Direction B, "Option list"). One pure function builds the
 // card for every approval kind so the key map, the rows on screen and the RPC the row sends can never drift apart: digits
 // follow the visible order and Decline is always the last number.
-import { toolLine } from '../../../../packages/koko-client/src/toolActivity.ts'
+import { locationPaths, toolLine } from '../../../../packages/koko-client/src/toolActivity.ts'
 import { basename } from '../shared/lib/format.ts'
 import { computerConsent, connectorApproval, connectorApprovalResponse, notesTasksConsent, record, string, array, type ConnectorApproval, type NotesTasksConsent } from '../../../../packages/koko-client/src/userInput.ts'
 import type { ApprovalDecision, ApprovalRequest, JsonValue } from '../../../../packages/koko-client/src/types.ts'
@@ -40,7 +40,7 @@ export type WellSpec =
 
 export interface CardModel {
   kind: CardKind
-  glyph: 'terminal' | 'file' | 'pencil' | 'plan' | 'plug' | 'laptop' | 'task' | 'note' | 'shield'
+  glyph: 'terminal' | 'file' | 'pencil' | 'trash' | 'move' | 'plan' | 'plug' | 'laptop' | 'task' | 'note' | 'shield'
   title: string
   /** The line under the title, aligned with the title text. */
   meta?: string
@@ -221,10 +221,16 @@ function unifiedLines(patch: string): DiffLine[] {
 
 const tally = (path: string, lines: DiffLine[]): DiffSpec => ({ path, lines, added: lines.filter((l) => l.kind === 'add').length, removed: lines.filter((l) => l.kind === 'del').length })
 
-/** The change an edit approval would make: Claude's `old_string`/`new_string`, `edits` and `content`, Codex's `changes`, or a patch. */
+/** The change an edit approval would make: Claude's `old_string`/`new_string`, `edits` and `content`, Codex's `changes`, or a patch. An ACP card nests the agent's raw input under `raw` and names its files in `locations`; both are read too, so the card body names the file even when the headline is the agent's own title. */
 export function editDiff(input: JsonValue): DiffSpec | null {
   const o = record(input)
-  const path = string(o.file_path) || string(o.filePath) || string(o.path)
+  const raw = record(o.raw)
+  const path =
+    string(o.file_path) || string(o.filePath) || string(o.path) || string(raw.file_path) || string(raw.filePath) || string(raw.path) || (locationPaths(input)[0] ?? '')
+  return editDiffFrom(o, path) ?? editDiffFrom(raw, path) ?? (path ? tally(path, []) : null)
+}
+
+function editDiffFrom(o: Record<string, unknown>, path: string): DiffSpec | null {
   if (typeof o.old_string === 'string' || typeof o.new_string === 'string') return tally(path, diffLines(string(o.old_string), string(o.new_string)))
   const edits = array(o.edits).map(record).filter((e) => 'old_string' in e || 'new_string' in e)
   if (edits.length) return tally(path, edits.flatMap((e) => diffLines(string(e.old_string), string(e.new_string))))
@@ -236,7 +242,7 @@ export function editDiff(input: JsonValue): DiffSpec | null {
     const first = string(changes[0]!.path)
     return tally(changes.length > 1 ? `${basename(first)} and ${changes.length - 1} more` : first, lines)
   }
-  return path ? tally(path, []) : null
+  return null
 }
 
 const GRANT_NAMES: Record<string, string> = {
@@ -316,6 +322,14 @@ export function approvalCard(approval: ApprovalRequest, provider: string | undef
   if (kind === 'read') {
     return { kind: 'read', glyph: 'file', agent, chip, title: `Let ${agent} read this file?`, well: detail ? { kind: 'file', path: detail } : null, rows: withSession(decide('once', [text('Allow once')], { decision: 'allow_once' }), session('read'), deniedRow(agent)) }
   }
+  if (kind === 'delete' || kind === 'move') {
+    const deleting = kind === 'delete'
+    return {
+      kind: 'edit', glyph: deleting ? 'trash' : 'move', agent, chip, title: deleting ? 'Delete this file?' : 'Move this file?',
+      well: detail ? { kind: 'file', path: detail } : null,
+      rows: withSession(decide('once', [text(deleting ? 'Delete file' : 'Move file')], { decision: 'allow_once' }), session('edit'), deniedRow(agent)),
+    }
+  }
   if (kind === 'edit' || kind === 'write') {
     const diff = editDiff(approval.input)
     const creating = kind === 'write'
@@ -362,7 +376,7 @@ export function notesMeta(consent: NotesTasksConsent): string[] {
   }
 }
 
-/** The raw input of a request this card has no layout for, as readable text (at most the first useful field). */
+/** The raw input of a request this card has no layout for, as readable text (at most the first useful field). An ACP request's `locations` name its files, so they stand in for the JSON dump. */
 export function permissionBody(input: JsonValue): string {
   if (!input || typeof input !== 'object') return ''
   const o = input as Record<string, unknown>
@@ -370,6 +384,8 @@ export function permissionBody(input: JsonValue): string {
     const v = o[k]
     if (typeof v === 'string' && v.trim()) return v
   }
+  const paths = locationPaths(input)
+  if (paths.length) return paths.join('\n')
   return JSON.stringify(input, null, 2)
 }
 
