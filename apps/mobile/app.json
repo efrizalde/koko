@@ -2,7 +2,7 @@
   "expo": {
     "name": "Koko",
     "slug": "koko-mobile",
-    "version": "0.1.6",
+    "version": "0.1.7",
     "runtimeVersion": {
       "policy": "fingerprint"
     },
