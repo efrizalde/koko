@@ -334,6 +334,8 @@ expression: scopes
   - "orchestration:operate"
 - - secrets.store
   - "orchestration:operate"
+- - secrets.add
+  - "orchestration:operate"
 - - usage.summary
   - "orchestration:read"
 - - usage.limits

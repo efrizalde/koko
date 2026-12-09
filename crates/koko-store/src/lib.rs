@@ -2932,6 +2932,53 @@ mod tests {
         assert_eq!(listed, [thread.id]);
     }
 
+    #[test]
+    fn elicitation_secret_values_never_reach_stored_copies() {
+        let (store, thread) = thread_fixture();
+        let approval = ApprovalRequest {
+            id: Uuid::now_v7(),
+            thread_id: thread.id,
+            turn_id: Uuid::now_v7(),
+            tool_call_id: None,
+            tool_name: "mcp_elicitation".into(),
+            input: serde_json::json!({ "message": "Connect", "requestedSchema": { "type": "object", "properties": {
+                "name": { "type": "string" },
+                "api_key": { "type": "string" }
+            } } }),
+            summary: "Connect".into(),
+            suggestions: vec![],
+            created_at: Utc::now(),
+            questions: Vec::new(),
+        };
+        store.approval_insert(&approval).unwrap();
+        let live = ApprovalDecision::Submit {
+            response: serde_json::json!({ "action": "accept", "content": { "name": "Ada", "api_key": "sk-live-123" } }),
+        };
+        store.approval_resolve(approval.id, &live).unwrap();
+        let stored = store.approval_decision(approval.id).unwrap().unwrap();
+        assert_eq!(
+            stored,
+            ApprovalDecision::Submit {
+                response: serde_json::json!({ "action": "accept", "content": { "name": "Ada", "api_key": koko_protocol::REDACTED_SECRET } })
+            }
+        );
+        // The broadcast event copy is redacted at the same boundary.
+        let event = store
+            .event_append(
+                thread.id,
+                Some(approval.turn_id),
+                EventPayload::ApprovalResolved { approval_id: approval.id, decision: live, answered_by: None },
+            )
+            .unwrap();
+        let EventPayload::ApprovalResolved { decision, .. } = event.payload else { unreachable!() };
+        assert_eq!(
+            decision,
+            ApprovalDecision::Submit {
+                response: serde_json::json!({ "action": "accept", "content": { "name": "Ada", "api_key": koko_protocol::REDACTED_SECRET } })
+            }
+        );
+    }
+
     fn thread_fixture() -> (Store, Thread) {
         let store = Store::open_in_memory().unwrap();
         let now = Utc::now();

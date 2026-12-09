@@ -3419,6 +3419,22 @@ export interface SecretsStoreResult {
   gitignore_updated: boolean;
 }
 
+/** Add a secret typed into the masked prompt: same target checks as the agent path, no `.gitignore` offer. */
+export interface SecretsAddParams extends SecretsWorkspace {
+  /** Capital letters, digits, and underscores, not starting with a digit. */
+  env_key: string;
+  /** The secret. Written to the file and never stored, traced or returned. */
+  value: string;
+  /** Env file relative to the workspace. Default `.env`. Must be git-ignored. */
+  file?: string | null;
+}
+
+export interface SecretsAddResult {
+  env_key: string;
+  file: string;
+  replaced: boolean;
+}
+
 /** A shared default this machine can't follow (0.27.2): it has no login for that account, or runs another one by
  *  choice. Its new threads run on `running_on` until it can. */
 export interface UnfollowedDefault {
@@ -5751,6 +5767,7 @@ export interface Methods {
   "computer.notes.set": [ComputerNoteSetParams, ComputerNotesResult];
   "secrets.target": [SecretsTargetParams, SecretsTargetResult];
   "secrets.store": [SecretsStoreParams, SecretsStoreResult];
+  "secrets.add": [SecretsAddParams, SecretsAddResult];
   "usage.summary": [UsageSummaryParams, UsageSummaryResult];
   "usage.limits": [UsageLimitsParams, UsageLimitsResult];
   "git.status": [GitStatusParams, GitStatus];
