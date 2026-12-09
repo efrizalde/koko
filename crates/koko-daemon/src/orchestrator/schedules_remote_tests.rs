@@ -581,7 +581,9 @@ mod schedule_home_tests {
         assert_eq!(pair.b.state.store.threads_list(Some(pair.project_b.id), false).unwrap().len(), 1, "no replacement thread on b");
         assert_eq!(pair.spawned_b.lock().unwrap().len(), 1, "b started no new agent");
 
-        // Moving the schedule home to a carries the pause; the target is now named from a's side.
+        // Moving the schedule home to a carries the pause; the target is now named from a's side. Handing a
+        // schedule over needs the project's repo identity on the sending machine (Pair::new refreshes a's).
+        crate::network::repo_identity::refresh(&pair.b.state.store, &pair.project_b).await;
         let moved = pair.b.state.orchestrator.schedule_move(SchedulesMoveParams { id: made.id, machine_id: pair.a.id(), draft: None }).await.unwrap();
         assert_eq!(moved.home_machine_id, pair.a.id());
         assert!(Pair::list(&pair.b).is_empty());
