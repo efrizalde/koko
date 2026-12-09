@@ -3681,6 +3681,10 @@ pub struct PrDetailResult {
     /// Entries per timeline filter, for tab and filter counts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeline_counts: Option<PrTimelineCounts>,
+    /// Provider-named merge blockers the shared verdict cannot derive from checks or reviews:
+    /// "discussions", "blocked_by_mr", "external_checks", "pipeline", or "provider_status:<raw status>".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub merge_blockers: Vec<String>,
 }
 /// The signed-in GitHub account's abilities on one pull request.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
