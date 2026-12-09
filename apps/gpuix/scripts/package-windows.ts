@@ -60,6 +60,7 @@ cpSync(addon, path.join(payload, 'gpuix-native.win32-x64-msvc.node'))
 if (webview) cpSync(webview, path.join(payload, 'koko-webview.dll'))
 // Mermaid for transcript diagrams (`src/transcript/mermaid.ts` runs it in a hidden web view document).
 if (webview) cpSync(path.join(root, 'node_modules/mermaid/dist/mermaid.min.js'), path.join(payload, 'mermaid.min.js'))
+if (webview) cpSync(path.join(root, 'node_modules/mathjax/es5/tex-svg-full.js'), path.join(payload, 'mathjax-tex-svg.js'))
 writeFileSync(path.join(payload, 'version'), version)
 writePackagedReleaseTag(payload, version)
 cpSync(icon, path.join(payload, 'icon.ico'))
