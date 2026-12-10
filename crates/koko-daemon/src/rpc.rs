@@ -2663,7 +2663,7 @@ fn gh_missing() -> RpcError {
 fn bad(e: anyhow::Error) -> RpcError {
     use koko_protocol::rpc::{Problem, ProblemKind};
     if let Some(problem) = crate::problem::typed(&e) {
-        let code = crate::problem::code_for(problem.kind).unwrap_or(codes::INVALID_PARAMS);
+        let code = crate::problem::code_for(&problem).unwrap_or(codes::INVALID_PARAMS);
         return crate::problem::rpc_error(code, &e);
     }
     let message = crate::problem::detail(&e);
