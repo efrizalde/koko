@@ -10,7 +10,7 @@ import type { ReactNode } from 'react'
 
 mock.module('../native/visibility.ts', () => ({ isWindowVisible: () => true, onWindowVisibility: () => () => {} }))
 import type { DeliveryMode } from './DeliveryPicker.tsx'
-const { deliveryExpanded, effectiveSteer, expandTiming, RunningControls } = await import('./DeliveryPicker.tsx')
+const { deliveryExpanded, deliveryFallbackWidth, deliveryLabel, effectiveSteer, expandTiming, RunningControls } = await import('./DeliveryPicker.tsx')
 const { ThemeProvider } = await import('../ui.tsx')
 const entry = createRequire(import.meta.url).resolve('@gpuix/react')
 const { createRoot, flushSync } = await import(pathToFileURL(path.join(path.dirname(entry), 'reconciler/reconciler.js')).href)
@@ -72,6 +72,21 @@ function control(h: ReturnType<typeof harness>, mode: DeliveryMode, canSteer = t
 
 /** The expand region's animated width: 0 at rest (icon only), the word + chevron width when expanded. */
 const expandWidth = (h: ReturnType<typeof harness>) => h.props('delivery-expand')?.motion?.animate?.width
+
+test('deliveryLabel: the expanded pill stays short while the menu carries the detail', () => {
+  expect(deliveryLabel(false, false)).toBe('Queue')
+  expect(deliveryLabel(false, true)).toBe('Steer')
+  expect(deliveryLabel(true, false)).toBe('Sending…')
+  expect(deliveryLabel(true, true)).toBe('Sending…')
+})
+
+test('deliveryFallbackWidth: short labels set the reveal width, and a narrow footer reveals only the chevron', () => {
+  expect(deliveryFallbackWidth('Queue', true, true)).toBe(75)
+  expect(deliveryFallbackWidth('Steer', true, true)).toBe(69)
+  expect(deliveryFallbackWidth('Queue', true, false)).toBe(29)
+  expect(deliveryFallbackWidth('Queue', false, true)).toBe(40)
+  expect(deliveryFallbackWidth('Queue', false, false)).toBe(0)
+})
 
 test('effectiveSteer: the mode decides, a held modifier overrides, no steering support never steers', () => {
   expect(effectiveSteer('queue', false, true)).toBe(false)
@@ -157,7 +172,7 @@ test('hover expands to the word and chevron, leaving collapses', () => {
   const h = harness()
   control(h, 'queue')
   h.fire(h.find('delivery-pill')!, { eventType: 'mouseEnter' })
-  expect(expandWidth(h)).toBeGreaterThan(0)
+  expect(expandWidth(h)).toBe(75)
   h.fire(h.find('delivery-pill')!, { eventType: 'mouseLeave' })
   expect(expandWidth(h)).toBe(0)
 })
@@ -190,7 +205,7 @@ test('an open menu keeps the pill expanded after the pointer leaves', () => {
 test('a held steer modifier expands the pill and shows the steer state', () => {
   const h = harness()
   control(h, 'queue', true, true)
-  expect(expandWidth(h)).toBeGreaterThan(0)
+  expect(expandWidth(h)).toBe(69)
   expect(h.props('queue')?.['aria-label']).toContain('Steer now')
 })
 
@@ -207,6 +222,6 @@ test('a non-steerable agent still expands its word on hover, without a chevron',
   control(h, 'queue', false)
   expect(expandWidth(h)).toBe(0)
   h.fire(h.find('delivery-pill')!, { eventType: 'mouseEnter' })
-  expect(expandWidth(h)).toBeGreaterThan(0)
+  expect(expandWidth(h)).toBe(40)
   expect(h.find('delivery-menu')).toBeUndefined()
 })

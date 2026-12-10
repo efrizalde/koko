@@ -36,8 +36,15 @@ export const expandTiming = (expanded: boolean, reduced: boolean): { duration: n
       ? { duration: DURATION.fast, ease: [...EASE.smoothOut] }
       : { duration: DURATION.quick, ease: [...EASE.out] }
 
+/** The expanded pill's short label; the menu rows carry the full names, descriptions, and shortcuts. */
+export const deliveryLabel = (sending: boolean, steering: boolean): string => (sending ? 'Sending…' : steering ? 'Steer' : 'Queue')
+
 /** Label widths at 13px/500 before the layout observer measures the real content (first paint and tests only). */
-const LABEL_FALLBACK: Record<string, number> = { 'Queue follow-up': 98, 'Steer now': 60, 'Sending…': 64 }
+const LABEL_FALLBACK: Record<string, number> = { Queue: 40, Steer: 34, 'Sending…': 58 }
+
+/** Reveal width before measurement: the short label when the footer shows it, plus the divider and chevron when steering is available. */
+export const deliveryFallbackWidth = (text: string, canSteer: boolean, showLabel: boolean): number =>
+  (showLabel ? (LABEL_FALLBACK[text] ?? text.length * 7) : 0) + (canSteer ? (showLabel ? 35 : 29) : 0)
 
 /**
  * Send while the thread runs (#249). At rest the pill is the mode icon alone (clock for Queue, pointer for Steer,
@@ -82,7 +89,7 @@ export function RunningControls({
     if (id == null || !renderer) return
     return observeElementBounds(renderer, { id }, (event) => { if (event.rect) setContentW(event.rect.width) })
   }, [renderer])
-  const text = sending ? 'Sending…' : steering ? 'Steer now' : 'Queue follow-up'
+  const text = deliveryLabel(sending, steering)
   const hint = steering
     ? shortcutLabel('Steer now: guides the current turn immediately · ⌘↵')
     : shortcutLabel('Queue follow-up · ↵')
@@ -91,7 +98,7 @@ export function RunningControls({
   const submit = (held: boolean) => onSubmit(effectiveSteer(mode, held, canSteer))
   // `steering` already folds in the held modifier, so steering in Queue mode means the modifier is held right now.
   const expanded = deliveryExpanded({ hover, focus: mainFocus || chevronFocus, menuOpen, held: steering && mode === 'queue', sending })
-  const fallbackW = (fit.model ? (LABEL_FALLBACK[text] ?? text.length * 7) : 0) + (canSteer ? 35 : 0)
+  const fallbackW = deliveryFallbackWidth(text, canSteer, fit.model)
   const main = (
     <div
       testId="queue"
