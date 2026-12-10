@@ -32,7 +32,10 @@ import { createSpace, moveProjectToSpace, updateSpace, useSpaces } from './store
 import { closeSpaceEditor, useSpaceUi } from './ui.ts'
 import { isPrimary } from '../platform/keys.ts'
 
-const EXTENSIONS: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' }
+const EXTENSIONS: Record<string, string> = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', jfif: 'image/jpeg', webp: 'image/webp' }
+
+/** The media type a chosen logo file carries, or undefined when it is not a logo image. */
+export const spaceLogoMediaType = (path: string): string | undefined => EXTENSIONS[path.split('.').pop()?.toLowerCase() ?? '']
 
 type Zone = 'name' | 'upload' | 'swatches' | 'grid' | 'cancel' | 'primary'
 const ZONES: Zone[] = ['name', 'upload', 'swatches', 'grid', 'cancel', 'primary']
@@ -83,7 +86,7 @@ export function SpaceEditor({ mode, space, still }: { mode: 'create' | 'edit'; s
   const pick = async (paths: readonly string[] | null | undefined) => {
     const path = paths?.[0]
     if (!path) return
-    const media = EXTENSIONS[path.split('.').pop()?.toLowerCase() ?? '']
+    const media = spaceLogoMediaType(path)
     const file = Bun.file(path)
     if (!media || file.size > SPACE_LOGO_MAX_BYTES) { setError(SPACE_COPY.imageError); return }
     setError(''); setUploading(true)

@@ -8,6 +8,7 @@ import { queueSend, watchOutbox } from './outbox.ts'
 import type { NewChatCreate, QueuedCreate } from '../../../../packages/koko-client/src/newChat.ts'
 import { queuedCreate, type MachineChoice } from '../../../../packages/koko-client/src/machineTarget.ts'
 import { OfflineError } from '../../../../packages/koko-client/src/machines.ts'
+import { uploadMediaType } from '../../../../packages/koko-client/src/mediaTypes.ts'
 import type { KokoClient } from '../../../../packages/koko-client/src/client.ts'
 // Composer data and actions: the agent catalog, settings and accounts, the open
 // thread's next-message target, queued follow-ups, and the home screen's draft
@@ -659,7 +660,7 @@ export async function uploadPath(path: string, threadId?: ThreadId, machineId?: 
   const file = Bun.file(path)
   // A Windows path uses `\`; on other systems a backslash is part of the file's name.
   const name = path.split(process.platform === 'win32' ? /[\\/]/ : '/').pop() || 'file'
-  return uploadBytes(name, file.type || 'application/octet-stream', await file.arrayBuffer(), threadId, machineId)
+  return uploadBytes(name, uploadMediaType(name, file.type), await file.arrayBuffer(), threadId, machineId)
 }
 
 /** An attachment uploaded again, to the machine a draft moved to: a pasted image from its data URI, a file from its path. */

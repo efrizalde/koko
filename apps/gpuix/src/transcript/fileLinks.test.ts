@@ -31,7 +31,7 @@ describe('file links', () => {
   })
 
   test('image files are recognised by extension', () => {
-    expect(['/private/tmp/claude-501/p/s/images/1.png', 'shot.JPEG', 'a.webp'].every(isImageFile)).toBe(true)
-    expect(['a.png.bak', 'a.svg', 'png'].some(isImageFile)).toBe(false)
+    expect(['/private/tmp/claude-501/p/s/images/1.png', 'shot.JPEG', 'a.webp', 'photo.jfif', 'shot.JFIF'].every(isImageFile)).toBe(true)
+    expect(['a.png.bak', 'a.svg', 'png', 'photo.jfif.bak'].some(isImageFile)).toBe(false)
   })
 })
