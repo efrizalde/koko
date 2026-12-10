@@ -268,7 +268,7 @@ mod tests {
             ),
             event(5, Some(t3), EventPayload::TurnStarted { message_id: MessageId::now_v7(), message: UserMessage::text("turn 3") }),
             // Rewind recorded AFTER `through = 4`, undoing t2 (and t3).
-            event(6, Some(t2), EventPayload::WorkspaceReverted { to_turn_id: t2, commit: "abc".into() }),
+            event(6, Some(t2), EventPayload::WorkspaceReverted { to_turn_id: t2, commit: "abc".into(), files_restored: true, conversation: RewindConversation::Forked }),
         ];
 
         let kept = events_without_reverted(&events, 4);
