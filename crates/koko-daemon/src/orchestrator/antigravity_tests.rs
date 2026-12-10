@@ -990,6 +990,8 @@ async fn edit_from_here_after_failed_harness_switch_preserves_handoff_for_non_an
 
     // "Edit from here" on turn 3 (`idx > 0` with `provider_session_id == None`) must keep a handoff
     // covering turns 1 and 2 instead of clearing it to "".
+    // A rewind refuses while a checkpoint is being written (#252): let turn 3's snapshot land first.
+    drop(fixture.orchestrator.checkpoint_lock(thread.id).lock_owned().await);
     let rewound = fixture.orchestrator.revert(thread.id, t3, true).await.unwrap().conversation_rewound;
     assert!(rewound);
     assert!(
@@ -1008,6 +1010,7 @@ async fn edit_from_here_after_failed_harness_switch_preserves_handoff_for_non_an
     assert!(edited_prompt.contains("edited codex prompt"), "{edited_prompt}");
 
     // Rewinding to turn 1 (`idx == 0`) DOES clear the handoff.
+    drop(fixture.orchestrator.checkpoint_lock(thread.id).lock_owned().await);
     let rewound_first = fixture.orchestrator.revert(thread.id, t1, true).await.unwrap().conversation_rewound;
     assert!(rewound_first);
     assert_eq!(fixture.store.meta_get(&format!("handoff:{}", thread.id)).unwrap().as_deref(), Some(""));

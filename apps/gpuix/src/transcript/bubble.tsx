@@ -92,6 +92,8 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
   const t = useTheme()
   const g = useGlass()
   const [hover, setHover] = useState(false)
+  // Keyboard focus reveals the footer too: tabbing must not land on invisible actions.
+  const [focused, setFocused] = useState(false)
   const [editing, setEditing] = useState(false)
   const renderer = useGpuixRequired()
   const body = useRef<PublicInstance | null>(null)
@@ -220,8 +222,10 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
                 hover while it travels onto Copy; hidden, it takes no pointer so it shows no hand. */}
             <div
               testId="user-footer"
-              // Copy and Save fade in over 150 ms and out over 100 ms (opacity only: they sit under the text, no slide).
-              paintTransform={revealTransform(hover, false)}
+              onFocus={() => setFocused(true)}
+              onBlur={() => setFocused(false)}
+              // The actions fade in over 150 ms and out over 100 ms (opacity only: they sit under the text, no slide).
+              paintTransform={revealTransform(hover || focused, false)}
               style={{
                 position: 'absolute',
                 right: 2,
@@ -230,8 +234,8 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
                 alignItems: 'center',
                 gap: 8,
                 paddingTop: 4,
-                ...(PATCHED_NATIVE ? {} : { opacity: hover ? 1 : 0 }),
-                ...(hover ? {} : { pointerEvents: 'none' as const }),
+                ...(PATCHED_NATIVE ? {} : { opacity: hover || focused ? 1 : 0 }),
+                ...(hover || focused ? {} : { pointerEvents: 'none' as const }),
               }}
             >
               <Label color={muted(t, 0.45)} size={META.size} lineHeight={META.lineHeight}>
