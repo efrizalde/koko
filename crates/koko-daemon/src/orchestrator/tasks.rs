@@ -1558,7 +1558,9 @@ mod tests {
         // An update that finishes inside the budget lets the same send
         // through, and the thread says it is waiting while the gate is held.
         fixture.orchestrator.inner.harness_wait_ms.store(10_000, std::sync::atomic::Ordering::Relaxed);
-        let sending = tokio::spawn(fixture.orchestrator.clone().task_item_send(params.clone()));
+        let orchestrator = fixture.orchestrator.clone();
+        let sending_params = params.clone();
+        let sending = tokio::spawn(async move { orchestrator.task_item_send(sending_params).await });
         let mut announced = false;
         for _ in 0..200 {
             announced = fixture.store.events_for_thread(thread_id).unwrap().iter().any(|event| {
