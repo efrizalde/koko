@@ -1333,16 +1333,21 @@ async fn dispatch_part_9(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             let p: TerminalsCreateParams = parse(params)?;
             let cwd = match (p.cwd, p.thread_id) {
                 (Some(c), Some(t)) => {
-                    require_thread_project(state, &ctx.principal, t)?;
+                    // An explicit folder is checked too: naming a thread must not widen where a
+                    // restricted caller may start a shell beyond that thread's own folder and the
+                    // projects it may use.
+                    let thread = require_thread_project(state, &ctx.principal, t)?;
+                    require_terminal_cwd(state, &ctx.principal, Some(&thread.cwd), &c)?;
                     c
                 }
                 (Some(c), None) => {
-                    require_cwd_project(state, &ctx.principal, &c)?;
+                    require_terminal_cwd(state, &ctx.principal, None, &c)?;
                     c
                 }
                 (None, Some(t)) => require_thread_project(state, &ctx.principal, t)?.cwd,
                 (None, None) => return Err(RpcError::invalid_params("thread_id or cwd is required")),
             };
+            require_terminal_folder(&cwd)?;
             let t = state.terminals.create(p.terminal_id, p.thread_id, cwd, p.cols, p.rows, p.command).map_err(internal)?;
             ok(t.info())
         }
