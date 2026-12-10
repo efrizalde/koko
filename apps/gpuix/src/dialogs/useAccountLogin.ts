@@ -11,6 +11,7 @@ import { describe } from '../problems/describe.ts'
 import { openExternal } from '../settings/external.ts'
 import { getClient } from '../state.ts'
 import { refreshAccounts } from '../usage/accounts.ts'
+import { terminalActivity } from '../terminal/activity.ts'
 
 const POLL_MS = 1000
 /** How long a machine may go without answering before the sheet says the connection is lost. */
@@ -157,7 +158,8 @@ export function useAccountLogin(machine?: KokoClient | null, { openPage = true, 
     if (!client) return
     closedRef.current = true
     const current = loginRef.current
-    if (legacyTerminal) await client.call('terminals.close', { terminal_id: legacyTerminal.id }).catch(() => {})
+    // The user's own close: its exit must not come back as a finish notice.
+    if (legacyTerminal) { terminalActivity.markUserClosed(legacyTerminal.id); await client.call('terminals.close', { terminal_id: legacyTerminal.id }).catch(() => {}) }
     // A sign-in again that is done needs no cancel, unless it ended on someone else or an account already added: the
     // daemon holds the old identity until Keep, so Cancel must tell it to sign that login out again.
     const settled = current?.phase === 'signed_in' && !!current.instance && !current.previous_email && !current.duplicate_of

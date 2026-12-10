@@ -1,6 +1,6 @@
 import { readClipboardText } from '../platform/os.ts'
 import { shellExecutableLabel } from './title.ts'
-import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { useGpuix, type PublicInstance, type EventPayload } from '@gpuix/react'
 import type { TerminalInfo, TerminalOutputNotification, TerminalExitedNotification, ProviderStatus } from '../../../../packages/koko-client/src/types.ts'
 import { localClient, requireThreadClient, threadClient, useApp, useThreadLive } from '../state.ts'
@@ -28,6 +28,7 @@ import { DURATION, EASE, revealTransform } from '../motion/kit.tsx'
 import { fadeTo } from '../shell/motion.ts'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { noteTerminalFocus } from './focus.ts'
+import { clearTerminalAttention, registerScreenedTerminal, subscribeTerminalAttention, terminalActivity, terminalAttentionOf } from './activity.ts'
 import { createInputStream, type InputStream } from './inputStream.ts'
 import { VT, cellWidth, type Line, type Pen } from './vt.ts'
 import { glyphRects, isCustomGlyph } from './glyphs.ts'
@@ -93,6 +94,8 @@ export function TerminalPane({ threadId, width }: { threadId: string; width: num
     } catch (e) { if (alive.current) setError(asError(e)) } finally { if (alive.current) setBusy(false) }
   }
   const close = async (id: string) => {
+    // The user's own close: its exit must not come back as a finish notice.
+    terminalActivity.markUserClosed(id)
     try {
       await threadClient(threadId)!.call('terminals.close', { terminal_id: id })
       const left = tabs.filter(t => t.id !== id)
@@ -128,6 +131,9 @@ export function TerminalPane({ threadId, width }: { threadId: string; width: num
     fadeFor.current = shown.current !== undefined && current ? current.id : null
     shown.current = current?.id
   }
+  // Terminals that finished unseen carry a dot until selected (`watch.ts`).
+  const markedTerminals = useSyncExternalStore(subscribeTerminalAttention, () => tabs.filter((tab) => terminalAttentionOf(tab.id)).map((tab) => tab.id).join(','))
+  void markedTerminals
   const label = (tab: TerminalInfo, index: number) => {
     const kind = kinds.current.get(tab.id)
     if (kind && kind !== 'shell') return `${providers.find(p => p.kind === kind)?.display_name ?? kind} ${tabs.filter((x, i) => i <= index && (kinds.current.get(x.id) ?? 'shell') === kind).length}`
@@ -139,8 +145,8 @@ export function TerminalPane({ threadId, width }: { threadId: string; width: num
     <div style={{ display: 'flex', alignItems: 'center', minHeight: 36, gap: 4, paddingLeft: 6, paddingRight: 6, paddingTop: 4, paddingBottom: 4, flexShrink: 0 }}>
       {/* The kit strip at the sm size (ADE-55 §2.7). In a thread, each session is its own tab beside the chat; this pane hosts several. */}
       <Tabs testId="terminal-tabs" size="sm" minWidth={0} underlineGap={6}
-        items={tabs.map((tab, index): TabsItem => { const kind = kinds.current.get(tab.id) ?? 'shell'; return { key: tab.id, label: label(tab, index), testId: `terminal-tab-${tab.id}`, closeTestId: `terminal-tab-close-${tab.id}`, ...(kind === 'shell' ? { icon: DOCK_ICONS.terminal } : { mark: kind }) } })}
-        active={current?.id ?? null} onSelect={select} onClose={(id) => void close(id)}
+        items={tabs.map((tab, index): TabsItem => { const kind = kinds.current.get(tab.id) ?? 'shell'; return { key: tab.id, label: label(tab, index), testId: `terminal-tab-${tab.id}`, closeTestId: `terminal-tab-close-${tab.id}`, ...(terminalAttentionOf(tab.id) ? { attention: true } : {}), ...(kind === 'shell' ? { icon: DOCK_ICONS.terminal } : { mark: kind }) } })}
+        active={current?.id ?? null} onSelect={(id) => { clearTerminalAttention(id); select(id) }} onClose={(id) => void close(id)}
         trailing={<SidebarIconButton icon={N.plus} size="sm" label="New terminal" tooltip="New terminal" tooltipSide="bottom" testId="terminal-new" onClick={() => { if (!busy) void create() }} />} />
       <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
         <Menu align="end" testId="terminal-cli" width={208} trigger={() => <SidebarIconButton icon={DOCK_ICONS.terminal} size="sm" label="Open an agent CLI" tooltip="Open an agent CLI" tooltipSide="bottom" />}>
@@ -293,7 +299,13 @@ export function Screen({ info, threadId, machineId, width, onTitle, onExit }: { 
     }
     setMatch(-1)
   }
-  const send = (text: string, encoding: 'utf8' | 'latin1' = 'utf8') => { if (text) input.current?.push(Buffer.from(text, encoding)) }
+  const send = (text: string, encoding: 'utf8' | 'latin1' = 'utf8') => {
+    if (!text) return
+    // Enter launches a command: the finish watcher starts its sustained clock here,
+    // so a command that prints nothing until it ends still counts as busy.
+    if (text.includes('\r') || text.includes('\n')) terminalActivity.noteInput(info.id, Date.now())
+    input.current?.push(Buffer.from(text, encoding))
+  }
   useEffect(() => {
     const stream = createInputStream(data => { const client = clientOf(); return client ? client.call('terminals.input', { terminal_id: info.id, data }) : Promise.reject(awayError()) }, e => setError(asError(e)))
     input.current = stream
@@ -310,6 +322,8 @@ export function Screen({ info, threadId, machineId, width, onTitle, onExit }: { 
   }
   useEffect(() => {
     let live = true, timer: ReturnType<typeof setTimeout> | undefined, syncGuard: ReturnType<typeof setTimeout> | undefined, closing: ReturnType<typeof setTimeout> | undefined
+    // While this screen is mounted it owns the terminal's subscription; the finish watcher stands down (`watch.ts`).
+    const unscreen = registerScreenedTerminal(info.id)
     const decoder = new Utf8ToUtf32()
     const client = clientOf()
     if (!client) { setError(awayError()); return }
@@ -340,7 +354,8 @@ export function Screen({ info, threadId, machineId, width, onTitle, onExit }: { 
     const status = client.onStatus(s => { if (s !== 'open') dropped = true; else if (dropped) { dropped = false; model.write('\x1bc'); void attach() } })
     const visibility = onWindowVisibility(shown => { if (shown) { update(v => v + 1); fit() } else { clearTimeout(timer); timer = undefined } })
     void attach()
-    return () => { live = false; clearTimeout(timer); clearTimeout(syncGuard); clearTimeout(closing); output(); exited(); lagged(); status(); visibility(); void client.call('terminals.unsubscribe', { terminal_id: info.id }).catch(() => {}) }
+    // Unsubscribe before unscreening: the watcher re-subscribes on unscreen, and its subscribe must land after this unsubscribe.
+    return () => { live = false; clearTimeout(timer); clearTimeout(syncGuard); clearTimeout(closing); output(); exited(); lagged(); status(); visibility(); void client.call('terminals.unsubscribe', { terminal_id: info.id }).catch(() => {}); unscreen() }
   }, [info.id, model])
   useEffect(() => {
     if (!renderer || !host.current) return

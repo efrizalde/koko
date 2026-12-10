@@ -2,6 +2,7 @@
 // scene's terminal sheet and by the GitHub CLI setup on the pull request surfaces.
 import type { TerminalInfo } from '../../../../packages/koko-client/src/types.ts'
 import type { getClient } from '../state.ts'
+import { terminalActivity } from '../terminal/activity.ts'
 
 type Client = NonNullable<ReturnType<typeof getClient>>
 
@@ -19,7 +20,8 @@ export interface TypedTerminalOptions {
 /** Open a shell and type `command` the way a person would, once the shell has drawn its prompt. `null` when it was no longer wanted. */
 export async function openTypedTerminal(client: Client, command: string, { cwd, rows = 14, wanted, later }: TypedTerminalOptions): Promise<TerminalInfo | null> {
   const info = await client.call('terminals.create', { cols: 100, rows, cwd })
-  if (!wanted(info)) { void client.call('terminals.close', { terminal_id: info.id }).catch(() => {}); return null }
+  // No longer wanted (the sheet closed): its exit must not come back as a finish notice.
+  if (!wanted(info)) { terminalActivity.markUserClosed(info.id); void client.call('terminals.close', { terminal_id: info.id }).catch(() => {}); return null }
   // Typed before the prompt, the tty would echo it twice.
   let i = 0
   let started = false

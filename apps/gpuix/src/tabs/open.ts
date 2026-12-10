@@ -8,6 +8,7 @@ import { closePane, closeTab, collectThreadPanes, getGroup, getGroups, groupsOfT
 import { activateIn, CHAT, cycleIn, hasTab, normalizeTab, numberIn, openIn, permanentIn, reorderIn, tabKey, type Tab } from './model.ts'
 import { getNav, setNav } from '../nav/store.ts'
 import { clientFor } from '../machines/index.ts'
+import { terminalActivity } from '../terminal/activity.ts'
 
 /** Pane ids of child-thread tabs, mapped to the leaf that hosts them (links inside a child tab open in its host group). */
 const hosts = new Map<string, string>()
@@ -97,6 +98,9 @@ export function closeTabAction(leafId: string, key: string) {
   const tab = group.tabs.find((t) => tabKey(t) === key)
   if (!tab || tab.kind === 'chat') return
   if (tab.kind === 'terminal') {
+    // The user's own close (or the tab closing itself after its program exited, which the tracker
+    // already knows): either way the exit must not come back as a finish notice.
+    terminalActivity.markUserClosed(tab.id)
     // A terminal on another machine is closed there: the thread's own daemon does not know it.
     const close = tab.machineId
       ? Promise.resolve().then(() => clientFor(tab.machineId!).call('terminals.close', { terminal_id: tab.id }))

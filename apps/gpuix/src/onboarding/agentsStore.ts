@@ -17,6 +17,7 @@ import { announce, defaultAgentAnnouncement } from './announce.ts'
 import { createStore } from './store.ts'
 import { describe } from '../problems/describe.ts'
 import { openTypedTerminal } from './typedTerminal.ts'
+import { terminalActivity } from '../terminal/activity.ts'
 
 export type SheetMode = 'install' | 'login' | 'update'
 export interface Sheet {
@@ -254,7 +255,8 @@ export function closeSheet() {
   if (!sheet) return
   agents.set({ sheet: null })
   setOverride(sheet.kind, null)
-  if (sheet.info) void getClient()?.call('terminals.close', { terminal_id: sheet.info.id }).catch(() => {})
+  // The user's own close: its exit must not come back as a finish notice.
+  if (sheet.info) { terminalActivity.markUserClosed(sheet.info.id); void getClient()?.call('terminals.close', { terminal_id: sheet.info.id }).catch(() => {}) }
   void recheck(sheet.kind)
 }
 

@@ -12,6 +12,7 @@ import { openQuietly } from '../platform/os.ts'
 import { activeEnvironment } from '../shell/environment.ts'
 import { machineOfProjectId } from '../state.ts'
 import { prClient } from './client.ts'
+import { terminalActivity } from '../terminal/activity.ts'
 
 export const GH_INSTALL_URL = 'https://cli.github.com'
 /** The sign-in the daemon drives for agents (`login_recipes`, `gh`), typed for the person to run. */
@@ -82,7 +83,8 @@ export function closeGhSheet(): void {
   ghSheet.set({ sheet: null })
   for (const id of timers) clearTimeout(id)
   timers.clear()
-  if (sheet.info) void owner?.call('terminals.close', { terminal_id: sheet.info.id }).catch(() => {})
+  // The user's own close: its exit must not come back as a finish notice.
+  if (sheet.info) { terminalActivity.markUserClosed(sheet.info.id); void owner?.call('terminals.close', { terminal_id: sheet.info.id }).catch(() => {}) }
   owner = null
   sheet.done()
 }

@@ -39,6 +39,8 @@ export interface TabsItem {
   pinned?: boolean
   /** A 6 px dot in place of the ✕ until hover (a running terminal, an unsaved note). */
   dirty?: boolean
+  /** An accent dot in place of the ✕ until hover: something finished here and has not been viewed yet. */
+  attention?: boolean
   /** Shown but not selectable (an account that needs signing in); the label dims. */
   disabled?: boolean
   /** Glyph only; `label` stays the accessible name and the » menu entry. */
@@ -276,7 +278,7 @@ const TabView = memo(function TabView({ item, index, size, active, focused, prop
   const [hover, setHover] = useState(false)
   const node = useRef<PublicInstance | null>(null)
   const closable = !item.pinned && !!props.onClose
-  const showClose = closable && (hover || (active && !item.dirty))
+  const showClose = closable && (hover || (active && !item.dirty && !item.attention))
   const dim = active && !focused
   const labelColor = item.disabled ? t.textTertiary : active ? (dim ? t.textSecondary : t.text) : hover ? t.text : t.textSecondary
   const iconColor = active && !dim ? t.text : t.textSecondary
@@ -327,7 +329,8 @@ const TabView = memo(function TabView({ item, index, size, active, focused, prop
       {label && <div edgeFade={fade ? LABEL_FADE : undefined} style={{ display: 'flex', alignItems: 'center', flexGrow: 1, flexShrink: 1, minWidth: 0, pointerEvents: 'none', ...(fade ? { overflow: 'hidden' } : {}) }}>{label}</div>}
       {item.detail && <Label color={t.textTertiary} size={geometry.text - 1} style={{ flexShrink: 0 }}>{item.detail}</Label>}
       {item.extra}
-      {!closable && item.dirty && <div style={{ width: 6, height: 6, borderRadius: 3, flexShrink: 0, backgroundColor: t.textSecondary }} />}
+      {!closable && item.attention && <div testId={`${item.testId ?? `tab-${item.key}`}-attention`} style={{ width: 6, height: 6, borderRadius: 3, flexShrink: 0, backgroundColor: tok.accent }} />}
+      {!closable && !item.attention && item.dirty && <div style={{ width: 6, height: 6, borderRadius: 3, flexShrink: 0, backgroundColor: t.textSecondary }} />}
     </div>
   )
   const tab = (
@@ -353,7 +356,7 @@ const TabView = memo(function TabView({ item, index, size, active, focused, prop
           paintTransform={pressTransform(showClose)}
           style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: CLOSE, height: CLOSE, borderRadius: 5, flexShrink: 0, cursor: 'pointer', pointerEvents: showClose ? 'auto' : 'none', hover: { backgroundColor: tok.closeHover } }}
         >
-          {showClose ? <Icon source={X} size={11} color={hover ? t.text : t.textTertiary} /> : item.dirty ? <div style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: t.textSecondary }} /> : null}
+          {showClose ? <Icon source={X} size={11} color={hover ? t.text : t.textTertiary} /> : item.attention ? <div testId={`${item.testId ?? `tab-${item.key}`}-attention`} style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: tok.accent }} /> : item.dirty ? <div style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: t.textSecondary }} /> : null}
         </div>
       )}
       {active && (props.items.length > 1 || props.markSingle) && <div testId={`${item.testId ?? `tab-${item.key}`}-underline`} style={{ position: 'absolute', left: 8, right: 8, bottom: -underlineGap, height: 2, borderRadius: 2, backgroundColor: dim ? tok.dimLine : tok.accent, pointerEvents: 'none' }} />}

@@ -127,6 +127,7 @@ export const SHARED_SETTINGS = [
   "generate_titles",
   "title_provider",
   "notifications",
+  "terminal_notifications",
   "auto_update_harnesses",
   "check_harness_versions",
   "auto_update_daemon",

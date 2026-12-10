@@ -4,7 +4,8 @@
 import { OpenPullRequest } from '../pulls/OpenPullRequest.tsx'
 import { terminalTabLabel } from '../terminal/title.ts'
 import { toastProblem } from '../problems/toast.ts'
-import { memo, useMemo, useState, type ReactNode } from 'react'
+import { memo, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react'
+import { subscribeTerminalAttention, terminalAttentionLabel, terminalAttentionOf } from '../terminal/activity.ts'
 import { fadeTo } from '../shell/motion.ts'
 import { BrowserIcon, FlowchartIcon, Image01Icon } from '@hugeicons/core-free-icons'
 import type { Thread } from '../../../../packages/koko-client/src/types.ts'
@@ -52,6 +53,8 @@ export function useTabItems(threadId: string | null, tabs: Tab[], preview: strin
   const tasks = useTasks((s) => s.tasks)
   const previewState = usePreview(threadId ?? '')
   const page = previewState.pageTitle || previewState.entries[previewState.index]?.title
+  // Terminals that finished unseen carry a dot until viewed (`terminal/watch.ts`).
+  const markedTerminals = useSyncExternalStore(subscribeTerminalAttention, () => tabs.flatMap((tab) => tab.kind === 'terminal' && terminalAttentionOf(tab.id) ? [tab.id] : []).join(','))
   const dirtyKeys = useDirtyKeys()
   const dirty = useMemo(() => new Set(dirtyKeys.split('\n')), [dirtyKeys])
   // A thread on another machine says which in its chat tab (`MachinePill`).
@@ -65,8 +68,10 @@ export function useTabItems(threadId: string | null, tabs: Tab[], preview: strin
       case 'chat': return { ...common, pinned: true, label: thread?.title || 'Untitled', mark: thread?.provider.kind, testId: 'tab-chat', extra: remoteMachine ? <MachinePill machineId={remoteMachine} testId="header-machine" /> : undefined, dirty: tabs.length > 1 && thread?.status === 'awaiting-approval', tooltip: thread?.status === 'awaiting-approval' ? `${thread.title || 'Untitled'} · waiting for approval` : undefined }
       case 'file': { const unsaved = dirty.has(fileTabBuffer(threadId, tab) ?? ''); return { ...common, label: base(tab.path), icon: T.file, dirty: unsaved, tooltip: `${tab.line ? `${tab.path}:${tab.line}` : tab.path}${unsaved ? ' · unsaved' : ''}` } }
       case 'diff': return tab.path ? { ...common, label: base(tab.path), icon: DOCK_ICONS.changes, tooltip: `Changes in ${tab.path}` } : { ...common, label: 'Changes', icon: DOCK_ICONS.changes }
-      case 'terminal': if (tab.machineId) return { ...common, label: terminalTabLabel(tab.title, machineHub().set.connection(tab.machineId)?.record.name), iconNode: <MachineBadge glyph={glyphOfMachine(tab.machineId)} size={14} />, tooltip: terminalTooltip(machineHub().set.connection(tab.machineId)?.record.name ?? 'another machine', tab.title) }
-        return tab.cli ? { ...common, label: tab.title || 'Terminal', mark: tab.cli } : { ...common, label: terminalTabLabel(tab.title), icon: DOCK_ICONS.terminal }
+      case 'terminal': { const unseen = terminalAttentionOf(tab.id); const mark = unseen ? { attention: true } : {}
+        if (tab.machineId) return { ...common, ...mark, label: terminalTabLabel(tab.title, machineHub().set.connection(tab.machineId)?.record.name), iconNode: <MachineBadge glyph={glyphOfMachine(tab.machineId)} size={14} />, tooltip: `${terminalTooltip(machineHub().set.connection(tab.machineId)?.record.name ?? 'another machine', tab.title)}${unseen ? ` · ${terminalAttentionLabel(unseen)}` : ''}` }
+        const label = tab.cli ? tab.title || 'Terminal' : terminalTabLabel(tab.title)
+        return { ...common, ...mark, label, ...(tab.cli ? { mark: tab.cli } : { icon: DOCK_ICONS.terminal }), ...(unseen ? { tooltip: `${label} · ${terminalAttentionLabel(unseen)}` } : {}) } }
       case 'preview': return { ...common, label: page || 'Browser', icon: ICONS.browser, tooltip: page ? `Browser · ${page}` : 'Browser' }
       case 'review': return { ...common, label: 'Review', icon: N.pullRequest }
       case 'pr': return { ...common, label: `#${tab.number}${tab.title ? ` ${tab.title}` : ''}`, icon: N.pullRequest, tooltip: `${tab.repo ? `${tab.repo} · ` : ''}#${tab.number}${tab.title ? ` ${tab.title}` : ''}` }
@@ -82,7 +87,7 @@ export function useTabItems(threadId: string | null, tabs: Tab[], preview: strin
         return { ...common, label: child?.title || tab.title || 'Agent', mark: child?.provider.kind, ...(phase === 'working' ? { dirty: true } : phase === 'done' ? { detail: 'Done' } : phase === 'failed' ? { detail: 'Failed' } : {}) }
       }
     }
-  }), [tabs, preview, thread?.title, thread?.provider.kind, remoteMachine, children, threads, notes, tasks, page, dirty, threadId])
+  }), [tabs, preview, thread?.title, thread?.provider.kind, remoteMachine, children, threads, notes, tasks, page, dirty, threadId, markedTerminals])
 }
 
 /**

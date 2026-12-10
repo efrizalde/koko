@@ -3227,6 +3227,8 @@ export interface Settings {
   title_provider?: ProviderKind | null;
   providers: Partial<Record<ProviderKind, ProviderSettings>>;
   notifications: boolean;
+  /** Notify when a terminal's program exits or sustained output goes quiet. Absent from older daemons (on). */
+  terminal_notifications?: boolean;
   auto_update_harnesses: boolean;
   /** Ask each harness's release feed once a day whether a newer version is out. Absent from older daemons (which never check). */
   check_harness_versions?: boolean;

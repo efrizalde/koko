@@ -75,6 +75,7 @@ classify!(SETTINGS_FIELDS, every_settings_field_is_classified, Settings, {
     title_provider => Shared,
     providers => PerProvider,
     notifications => Shared,
+    terminal_notifications => Shared,
     auto_update_harnesses => Shared,
     check_harness_versions => Shared,
     auto_update_daemon => Shared,

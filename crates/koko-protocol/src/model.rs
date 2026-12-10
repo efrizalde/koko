@@ -3119,6 +3119,8 @@ pub struct Settings {
     pub providers: std::collections::BTreeMap<ProviderKind, ProviderSettings>,
     /// Show OS notifications when a turn ends or needs approval.
     pub notifications: bool,
+    /// Notify when a terminal's program exits or sustained output goes quiet. Independent of `notifications`.
+    pub terminal_notifications: bool,
     /// Check installed harnesses daily and update them when idle. Opt-in per environment.
     pub auto_update_harnesses: bool,
     /// Ask each harness's release feed once a day whether a newer version is out. Sends only the
@@ -3697,6 +3699,7 @@ impl Default for Settings {
             title_provider: None,
             providers: Default::default(),
             notifications: true,
+            terminal_notifications: true,
             auto_update_harnesses: false,
             check_harness_versions: true,
             auto_update_daemon: false,
