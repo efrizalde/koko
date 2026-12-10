@@ -1015,6 +1015,9 @@ export class MachineSet {
     const threads = slot.lists.threads;
     const index = threads.findIndex((t) => t.id === thread.id);
     if (index >= 0 && threads[index]!.last_seq > thread.last_seq) return false;
+    // A record thread only audits tool calls another machine made on that machine: list reads hide it,
+    // and a live event must never surface it either.
+    if (thread.inbound) return this.removeThread(machineId, thread.id);
     if (thread.status === "archived") return this.removeThread(machineId, thread.id);
     const next = index >= 0 ? threads.map((t, at) => (at === index ? thread : t)) : [thread, ...threads];
     slot.lists = { ...slot.lists, threads: next };

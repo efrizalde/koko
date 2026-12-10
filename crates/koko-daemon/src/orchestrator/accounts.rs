@@ -165,6 +165,7 @@ impl Orchestrator {
         let admission = self.session_admission(params.thread_id).await;
         let _admission = admission.lock().await;
         self.ensure_not_subagent(params.thread_id)?;
+        self.ensure_not_inbound(params.thread_id)?;
         let thread = self.inner.store.thread_get(params.thread_id)?.ok_or_else(|| anyhow!("Thread not found."))?;
         self.validate_provider_selection(
             thread.project_id,
@@ -610,6 +611,7 @@ impl Orchestrator {
 
     pub async fn update_session_fields(&self, mut params: methods::ThreadsUpdateParams) -> Result<Thread> {
         self.ensure_not_subagent(params.thread_id)?;
+        self.ensure_not_inbound(params.thread_id)?;
         let thread = self.inner.store.thread_get(params.thread_id)?.ok_or_else(|| anyhow!("Thread not found."))?;
         if params.model.is_some() || params.effort.is_some() {
             let mut target = self.thread_target(thread.id)?.target;

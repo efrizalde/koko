@@ -92,6 +92,19 @@ pub(crate) fn typed(error: &anyhow::Error) -> Option<Problem> {
         if let Some(refused) = cause.downcast_ref::<crate::orchestrator::ClearRefused>() {
             return Some(refused.0.clone());
         }
+        if let Some(refused) = cause.downcast_ref::<crate::orchestrator::inbound::RecordThreadRefused>() {
+            return Some(
+                Problem::new(ProblemKind::InvalidInput, detail)
+                    .with_subject(crate::orchestrator::inbound::RECORD_THREAD_SUBJECT)
+                    .with_copy(
+                        "This thread only records calls from another machine",
+                        format!(
+                            "\"{}\" has no agent to message or change. Open the thread that called to send or change anything.",
+                            refused.title
+                        ),
+                    ),
+            );
+        }
         if cause.is::<crate::files::WriteConflict>() {
             return Some(Problem::new(ProblemKind::Conflict, detail));
         }
