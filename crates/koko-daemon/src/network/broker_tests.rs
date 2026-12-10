@@ -1217,6 +1217,9 @@ async fn a_failed_borrow_is_tried_again_when_the_lender_is_back_and_before_a_sen
     eventually("the account reads as borrowing again", WAIT, || state_of() == BrokerLoginState::Borrowing).await;
     eventually("the worker borrowed again", WAIT, || broker.lease_error_for_test(ProviderKind::ClaudeCode, &l.local_account).is_none())
         .await;
+    // The worker can borrow again from the held login before the direct link is back; the refusal below
+    // needs the renewal to reach the lender, so wait for the link itself.
+    eventually("the PC links to the VPS again", WAIT, || l.b.state.network.peers.link(&l.c.id()).is_some()).await;
 
     // The VPS turns Logins off: a renewal is refused, and so is a send, after asking the VPS again.
     set_login_sharing(&l.c, false, &[&l.b]).await;

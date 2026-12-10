@@ -1985,6 +1985,12 @@ impl Orchestrator {
         Ok((thread, true))
     }
 
+    /// Shrink the harness-update send wait so tests reach the refusal quickly.
+    #[cfg(test)]
+    pub(crate) fn set_harness_wait_for_test(&self, ms: u64) {
+        self.inner.harness_wait_ms.store(ms, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// Whether a harness update currently holds `kind`'s gate.
     fn harness_updating(&self, kind: ProviderKind) -> bool {
         self.inner.harness_gates.get(&kind).is_some_and(|gate| gate.try_read().is_err())
