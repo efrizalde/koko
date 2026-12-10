@@ -332,7 +332,7 @@ export const TurnFooter = memo(function TurnFooter({ group, threadId, isLast }: 
   }, [threadId, group.work, group.end])
   const diff = useTurnDiff(threadId, group.turnId, !!group.end)
   return <div style={{ display: 'flex', flexDirection: 'column', paddingBottom: 10 }}>
-          {group.end && cards.below.map(card => <AgentItemCard key={card.id} result={card.result} inset={false} />)}
+          {group.end && cards.below.map(card => <AgentItemCard key={card.id} result={card.result} inset={false} threadId={threadId} />)}
           {group.end?.error && (
             <FailedTurn threadId={threadId} error={group.end.error} problem={group.end.problem} parts={group.user?.message.parts} projectId={projectId} />
           )}
