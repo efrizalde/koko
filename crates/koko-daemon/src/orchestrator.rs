@@ -621,6 +621,9 @@ struct Inner {
     retained_sessions: Mutex<RetainedSessions>,
     releasing: Mutex<HashMap<ThreadId, tokio::sync::watch::Receiver<()>>>,
     harness_gates: HashMap<ProviderKind, Arc<tokio::sync::RwLock<()>>>,
+    /// How long a direct send waits for a harness update to finish before
+    /// giving up (milliseconds). Tests shrink it.
+    harness_wait_ms: std::sync::atomic::AtomicU64,
     /// Threads whose next session must fork the provider conversation at this point.
     pending_rewinds: Mutex<HashMap<ThreadId, RewindPoint>>,
     /// Woken whenever a queued follow-up may have become dispatchable, so the
@@ -1174,6 +1177,7 @@ impl Orchestrator {
                 retained_sessions: Mutex::new(HashMap::new()),
                 releasing: Mutex::new(HashMap::new()),
                 harness_gates: ProviderKind::EVERY.into_iter().map(|kind| (kind, Arc::new(tokio::sync::RwLock::new(())))).collect(),
+                harness_wait_ms: std::sync::atomic::AtomicU64::new(600_000),
                 pending_rewinds: Mutex::new(HashMap::new()),
                 queue_wakeup: Notify::new(),
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
@@ -1981,6 +1985,11 @@ impl Orchestrator {
         Ok((thread, true))
     }
 
+    /// Whether a harness update currently holds `kind`'s gate.
+    fn harness_updating(&self, kind: ProviderKind) -> bool {
+        self.inner.harness_gates.get(&kind).is_some_and(|gate| gate.try_read().is_err())
+    }
+
     /// Hold back harness updates while a helper process of `kind` reads sessions.
     pub(crate) async fn harness_read_gate(&self, kind: ProviderKind) -> Option<tokio::sync::OwnedRwLockReadGuard<()>> {
         Some(self.inner.harness_gates.get(&kind)?.clone().read_owned().await)
@@ -2370,7 +2379,15 @@ impl Orchestrator {
         // A new message is the thread's next step: a wait for a limit reset no longer applies.
         self.cancel_account_wait(thread_id, "Stopped waiting: a new message was sent.")?;
         let mut _workspace = None;
-        let (_admission, current, selected_target, selected_mode) = loop {
+        // A direct send waits for a running harness update instead of failing:
+        // the wait holds no thread or workspace lock, says so once on the
+        // thread, and gives up after the deadline with the message still
+        // retryable under its id. Queued sends keep the quick refusal; the
+        // queue worker retries them on its next pass.
+        let harness_deadline = tokio::time::Instant::now()
+            + std::time::Duration::from_millis(self.inner.harness_wait_ms.load(std::sync::atomic::Ordering::Relaxed));
+        let mut announced_harness_wait = false;
+        let (_admission, current, selected_target, selected_mode, _harness) = loop {
             let admission = self.session_admission(thread_id).await.lock_owned().await;
             let current = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("Thread not found."))?;
             let current = self.migrate_cursor_model(current)?;
@@ -2421,7 +2438,48 @@ impl Orchestrator {
                 _workspace = Some(self.inner.workspace_ops.lock().await);
                 continue;
             }
-            break (admission, current, selected_target, selected_mode);
+            let kind = selected_target.provider.kind;
+            let gate = self.inner.harness_gates.get(&kind).cloned().ok_or_else(|| anyhow!("Harness unavailable"))?;
+            match gate.clone().try_read_owned() {
+                Ok(guard) => break (admission, current, selected_target, selected_mode, guard),
+                Err(_) if queued => {
+                    return Err(anyhow!("This agent is updating. Try sending again after the update finishes."));
+                }
+                Err(_) => {
+                    if !announced_harness_wait {
+                        announced_harness_wait = true;
+                        let provider = kind.display_name();
+                        let _ = self.emit(
+                            thread_id,
+                            None,
+                            EventPayload::ProviderNotice {
+                                level: NoticeLevel::Info,
+                                text: format!("{provider} is updating. Your message will send when the update finishes."),
+                                data: None,
+                                problem: None,
+                            },
+                        );
+                    }
+                    drop(admission);
+                    _workspace = None;
+                    let remaining = harness_deadline.saturating_duration_since(tokio::time::Instant::now());
+                    if remaining.is_zero() {
+                        return Err(anyhow!(
+                            "This agent is still updating. Your message was not sent; try sending again once the update finishes."
+                        ));
+                    }
+                    match tokio::time::timeout(remaining, gate.read_owned()).await {
+                        // The update finished; loop to re-read the thread and
+                        // target before sending under a fresh guard.
+                        Ok(_guard) => continue,
+                        Err(_) => {
+                            return Err(anyhow!(
+                                "This agent is still updating. Your message was not sent; try sending again once the update finishes."
+                            ));
+                        }
+                    }
+                }
+            }
         };
         self.restore_worktree_if_cleaned(&current).await?;
         if selected_target.provider == current.provider
@@ -2432,10 +2490,6 @@ impl Orchestrator {
             self.apply_permission_admitted(thread_id, mode).await?;
         }
         let kind = selected_target.provider.kind;
-        let _harness = self.inner.harness_gates[&kind]
-            .clone()
-            .try_read_owned()
-            .map_err(|_| anyhow!("This agent is updating. Try sending again after the update finishes."))?;
         let _command = self.inner.commands.lock().map_err(|_| anyhow!("command lock poisoned"))?;
         if queued {
             // Read under the command gate: the user may have edited this item
@@ -3182,6 +3236,12 @@ impl Orchestrator {
             }
             if thread.status != ThreadStatus::Idle {
                 waiting |= matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval);
+                continue;
+            }
+            // A harness update holds its gate's write side; the queued send
+            // stays queued and the worker checks back on its short timer.
+            if self.harness_updating(thread.provider.kind) {
+                waiting = true;
                 continue;
             }
             self.schedule_before_queued_send(thread.id, queued.id).await;

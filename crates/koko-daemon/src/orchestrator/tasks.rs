@@ -1546,16 +1546,34 @@ mod tests {
         let params =
             TaskItemsSendParams { thread_id: Some(thread_id), message_id: Some(Uuid::now_v7()), ..fixture.send_params(&task, vec![]) };
 
-        // The first message cannot go out (the harness is updating): the run is undone, but the
-        // thread the client named stays for the retry.
+        // The harness is updating: a send waits out its budget, then fails
+        // with the run undone but the thread the client named kept for the
+        // retry.
+        fixture.orchestrator.inner.harness_wait_ms.store(150, std::sync::atomic::Ordering::Relaxed);
         let gate = fixture.orchestrator.inner.harness_gates[&ProviderKind::ClaudeCode].clone().write_owned().await;
         assert!(fixture.orchestrator.task_item_send(params.clone()).await.is_err());
-        drop(gate);
         assert!(fixture.store.thread_get(thread_id).unwrap().is_some_and(|thread| thread.status == ThreadStatus::Idle));
         assert!(fixture.current(&task).runs.is_empty());
 
-        let sent = fixture.orchestrator.task_item_send(params.clone()).await.unwrap();
-        assert_eq!(sent.thread_id, thread_id, "the retry runs in the kept thread");
+        // An update that finishes inside the budget lets the same send
+        // through, and the thread says it is waiting while the gate is held.
+        fixture.orchestrator.inner.harness_wait_ms.store(10_000, std::sync::atomic::Ordering::Relaxed);
+        let sending = tokio::spawn(fixture.orchestrator.clone().task_item_send(params.clone()));
+        let mut announced = false;
+        for _ in 0..200 {
+            announced = fixture.store.events_for_thread(thread_id).unwrap().iter().any(|event| {
+                matches!(&event.payload, EventPayload::ProviderNotice { text, .. } if text.contains("will send when the update finishes"))
+            });
+            if announced {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(announced, "the waiting send announces itself on the thread");
+        assert!(!sending.is_finished(), "the send is still waiting on the update");
+        drop(gate);
+        let sent = sending.await.unwrap().unwrap();
+        assert_eq!(sent.thread_id, thread_id, "the waited send runs in the kept thread");
         let repeat = fixture.orchestrator.task_item_send(params).await.unwrap();
         assert_eq!(repeat.thread_id, thread_id);
         assert_eq!(fixture.current(&task).runs.len(), 1, "a repeat records no second run");
