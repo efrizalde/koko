@@ -260,3 +260,90 @@ fn symlinks_count_where_they_point_even_when_dangling() {
     let through = edit_with(ToolKind::Move, &[cwd.join("sub/a.rs")], Some(json!({ "destination": cwd.join("link").to_string_lossy() })));
     assert!(!accepts(&through, &cwd));
 }
+
+#[test]
+fn card_summary_names_the_target_when_the_title_is_generic() {
+    let cwd = Path::new("/repo");
+    let at = |kind: ToolKind, title: Option<&str>, paths: &[&str], raw: Option<Value>| {
+        let mut fields = ToolCallUpdateFields::new()
+            .kind(kind)
+            .locations(paths.iter().map(|path| ToolCallLocation::new(PathBuf::from(path))).collect::<Vec<_>>());
+        if let Some(title) = title {
+            fields = fields.title(title);
+        }
+        if let Some(raw) = raw {
+            fields = fields.raw_input(raw);
+        }
+        card_summary(&fields, cwd)
+    };
+
+    // A generic title plus locations: the headline names the paths, workspace-relative inside.
+    assert_eq!(at(ToolKind::Edit, Some("Edit file"), &["/repo/src/main.rs"], None), "edit: src/main.rs");
+    assert_eq!(at(ToolKind::Edit, None, &["src/lib.rs", "src/main.rs"], None), "edit: src/lib.rs, src/main.rs");
+    assert_eq!(at(ToolKind::Delete, Some(""), &["/repo/old.rs"], None), "delete: old.rs");
+    // Outside the workspace the path stays absolute.
+    assert_eq!(at(ToolKind::Edit, Some("Edit"), &["/etc/hosts"], None), "edit: /etc/hosts");
+    // No locations: the paths the raw input names.
+    assert_eq!(at(ToolKind::Edit, None, &[], Some(json!({ "file_path": "/repo/src/x.rs", "content": "…" }))), "edit: src/x.rs");
+    // A move names both ends.
+    assert_eq!(at(ToolKind::Move, None, &["/repo/a.rs"], Some(json!({ "from": "/repo/a.rs", "to": "/repo/b.rs" }))), "move: a.rs → b.rs");
+    // Many paths: the first three, then a count.
+    assert_eq!(at(ToolKind::Edit, None, &["a.rs", "b.rs", "c.rs", "d.rs", "e.rs"], None), "edit: a.rs, b.rs, c.rs and 2 more");
+
+    // An execute names its command, from a string or an argv array.
+    assert_eq!(
+        at(ToolKind::Execute, Some("Run command"), &[], Some(json!({ "command": "git status --short" }))),
+        "run: git status --short"
+    );
+    assert_eq!(at(ToolKind::Execute, None, &[], Some(json!({ "command": ["bash", "-lc", "a && b"] }))), "run: bash -lc 'a && b'");
+    assert_eq!(at(ToolKind::Execute, None, &[], Some(json!({ "cmd": "ls\nla" }))), "run: ls");
+
+    // A specific title is kept as the headline.
+    assert_eq!(at(ToolKind::Edit, Some("Fix the parser's EOF handling"), &["/repo/src/parse.rs"], None), "Fix the parser's EOF handling");
+    assert_eq!(at(ToolKind::Execute, Some("Run the test suite"), &[], Some(json!({ "command": "cargo test" }))), "Run the test suite");
+
+    // No target to name: today's wording stands.
+    assert_eq!(at(ToolKind::Edit, Some("Edit file"), &[], None), "Edit file");
+    assert_eq!(at(ToolKind::Other, None, &[], Some(json!({ "query": "x" }))), "");
+    assert_eq!(at(ToolKind::Execute, None, &[], Some(json!({ "cwd": "/repo" }))), "");
+
+    // An unclassified request still names the files its locations point at, and so does one with no kind.
+    assert_eq!(at(ToolKind::Other, Some("other"), &["/repo/src/a.rs", "/repo/src/b.rs"], None), "src/a.rs, src/b.rs");
+    let kindless =
+        ToolCallUpdateFields::new().title("Permission request").locations(vec![ToolCallLocation::new(PathBuf::from("/repo/src/a.rs"))]);
+    assert_eq!(card_summary(&kindless, cwd), "src/a.rs");
+
+    // A raw-input URI that is not a file is never named as one; a `file:` URI names its path.
+    assert_eq!(at(ToolKind::Edit, Some("Edit file"), &[], Some(json!({ "url": "https://x.test/a.rs" }))), "Edit file");
+    assert_eq!(at(ToolKind::Edit, None, &[], Some(json!({ "file_path": "file:///repo/src/x.rs" }))), "edit: src/x.rs");
+}
+
+#[test]
+fn card_summary_masks_secrets_and_truncates_on_grapheme_boundaries() {
+    let cwd = Path::new("/repo");
+    let run =
+        |command: &str| card_summary(&ToolCallUpdateFields::new().kind(ToolKind::Execute).raw_input(json!({ "command": command })), cwd);
+    assert_eq!(run("API_KEY=hunter2 deploy --prod"), "run: API_KEY=[redacted] deploy --prod");
+    // The token is assembled so no literal credential shape sits in the source for secret scanners to flag.
+    let bearer = format!("curl -H 'Authorization: Bearer {}' https://x.test", "abcdefghij");
+    assert_eq!(run(&bearer), "run: curl -H 'Authorization: Bearer [redacted]' https://x.test");
+    assert_eq!(run("curl 'https://x.test/?token=abcdef'"), "run: curl 'https://x.test/?token=[redacted]'");
+    // A specific title is kept, but a secret-looking value inside it is still masked.
+    let titled =
+        ToolCallUpdateFields::new().kind(ToolKind::Execute).title("Deploy with API_KEY=hunter2").raw_input(json!({ "command": "deploy" }));
+    assert_eq!(card_summary(&titled, cwd), "Deploy with API_KEY=[redacted]");
+
+    // A family emoji is one grapheme cluster: truncation keeps it whole or drops it whole.
+    let family = "👨‍👩‍👧‍👦";
+    let command = format!("echo {}", family.repeat(200));
+    let summary = run(&command);
+    assert!(summary.ends_with('…'));
+    assert!(!summary.contains('\u{fffd}'));
+    let kept = summary.trim_end_matches('…').trim_start_matches("run: echo ");
+    assert_eq!(kept, family.repeat(kept.chars().filter(|c| *c == '👨').count()));
+    // A combining mark stays with its base character.
+    let accented = format!("echo {}", "e\u{301}".repeat(200));
+    let summary = run(&accented);
+    assert!(summary.ends_with("e\u{301}…") || summary.ends_with('…'));
+    assert!(!summary.trim_end_matches('…').ends_with('e'));
+}

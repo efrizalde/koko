@@ -13,7 +13,7 @@ pub fn content_type(path: &Path) -> &'static str {
         "json" | "map" => "application/json; charset=utf-8",
         "svg" => "image/svg+xml",
         "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
+        "jpg" | "jpeg" | "jfif" => "image/jpeg",
         "gif" => "image/gif",
         "webp" => "image/webp",
         "avif" => "image/avif",
@@ -46,4 +46,18 @@ pub fn is_html(path: &Path) -> bool {
 /// Extensions accepted as the entry document of a preview.
 pub fn is_entry_document(path: &Path) -> bool {
     matches!(path.extension().and_then(|ext| ext.to_str()).map(str::to_ascii_lowercase).as_deref(), Some("html" | "htm" | "svg" | "xhtml"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::content_type;
+    use std::path::Path;
+
+    #[test]
+    fn a_jfif_file_is_served_as_jpeg() {
+        assert_eq!(content_type(Path::new("photo.jfif")), "image/jpeg");
+        assert_eq!(content_type(Path::new("photo.JFIF")), "image/jpeg");
+        assert_eq!(content_type(Path::new("photo.jpg")), "image/jpeg");
+        assert_eq!(content_type(Path::new("photo.jfif.bak")), "application/octet-stream");
+    }
 }

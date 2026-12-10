@@ -201,3 +201,40 @@ test('cards name Grok Build as Grok, like the other harnesses', () => {
   expect(agentName('claude-code')).toBe('Claude')
   expect(agentName(undefined)).toBe('the agent')
 })
+
+describe('ACP cards name their target', () => {
+  const acp = (tool_name: string, input: unknown, summary = '') => request(tool_name, input, [], summary)
+  test('an edit with only locations shows the file in its well', () => {
+    const card = approvalCard(acp('edit', { title: 'Edit file', raw: { content: 'x' }, locations: [{ path: '/repo/src/main.rs' }] }, 'edit: src/main.rs'), 'grok')
+    expect(card?.title).toBe('Apply this edit?')
+    expect(card?.well).toMatchObject({ kind: 'diff', diff: { path: '/repo/src/main.rs' } })
+  })
+  test('a specific title still leaves the path in the body', () => {
+    const card = approvalCard(acp('edit', { title: "Fix the parser's EOF handling", raw: { old_string: 'a', new_string: 'b' }, locations: [{ path: '/repo/src/parse.rs' }] }, "Fix the parser's EOF handling"), 'grok')
+    expect(card?.well).toMatchObject({ kind: 'diff', diff: { path: '/repo/src/parse.rs', added: 1, removed: 1 } })
+  })
+  test('a delete asks to delete and names the file', () => {
+    const card = approvalCard(acp('delete', { title: '', raw: null, locations: [{ path: '/repo/old.rs' }] }, 'delete: old.rs'), 'grok')
+    expect(card?.title).toBe('Delete this file?')
+    expect(card?.well).toEqual({ kind: 'file', path: 'repo/old.rs' })
+    expect(rowLabels(card)?.[0]).toBe('Delete file')
+  })
+  test('a move names both ends', () => {
+    const card = approvalCard(acp('move', { title: '', raw: { from: '/repo/a.rs', to: '/repo/b.rs' }, locations: [{ path: '/repo/a.rs' }] }, 'move: a.rs → b.rs'), 'grok')
+    expect(card?.title).toBe('Move this file?')
+    expect(card?.well).toEqual({ kind: 'file', path: 'repo/a.rs → repo/b.rs' })
+  })
+  test('an execute shows the command its raw input nests', () => {
+    const card = approvalCard(acp('execute', { title: 'Run command', raw: { command: 'bun test src/date.test.ts' }, locations: [] }, 'run: bun test src/date.test.ts'), 'grok')
+    expect(card?.title).toBe('Run this command?')
+    expect(card?.well).toEqual({ kind: 'command', command: 'bun test src/date.test.ts' })
+  })
+  test('an unclassified request shows its locations, not raw JSON', () => {
+    const card = approvalCard(acp('other', { title: '', raw: { mode: 'x' }, locations: [{ path: '/repo/a.rs' }, { path: '/repo/b.rs' }] }, 'other'), 'grok')
+    expect(card?.well).toEqual({ kind: 'text', text: '/repo/a.rs\n/repo/b.rs' })
+  })
+  test('editDiff reads the raw input an ACP card nests', () => {
+    expect(editDiff({ title: 'Edit', raw: { file_path: '/repo/x.rs', old_string: 'a\nb', new_string: 'a\nc' }, locations: [] })).toMatchObject({ path: '/repo/x.rs', added: 1, removed: 1 })
+    expect(editDiff({ title: 'Edit', raw: null, locations: [{ path: '/repo/y.rs' }] })).toMatchObject({ path: '/repo/y.rs', lines: [] })
+  })
+})

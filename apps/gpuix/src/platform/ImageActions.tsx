@@ -31,7 +31,7 @@ export async function imageBytes(source: string): Promise<Uint8Array> {
 /** Desktop `imageDownloadName`. */
 export function imageDownloadName(label: string, data: Uint8Array): string {
   const safe = label.trim().replace(/[^a-z0-9._-]+/gi, '-').replace(/^-+|-+$/g, '') || 'image'
-  if (/\.(png|jpe?g|gif|webp|avif)$/i.test(safe)) return safe
+  if (/\.(png|jpe?g|jfif|gif|webp|avif)$/i.test(safe)) return safe
   const type = sniffImage(data)?.split('/')[1]
   return `${safe}.${type === 'jpeg' ? 'jpg' : type || 'png'}`
 }

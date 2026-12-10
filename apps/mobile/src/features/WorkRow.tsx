@@ -61,7 +61,7 @@ export function workTarget(call: ToolBlock["call"], complete: boolean) {
   return {
     activity,
     target: command ? displayCommand(command, { max: 240 }).text : activity.detail,
-    path: activity.kind === "read" || activity.kind === "edit" || activity.kind === "write" || activity.kind === "list",
+    path: activity.kind === "read" || activity.kind === "edit" || activity.kind === "write" || activity.kind === "delete" || activity.kind === "move" || activity.kind === "list",
   };
 }
 

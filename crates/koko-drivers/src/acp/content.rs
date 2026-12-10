@@ -2,11 +2,13 @@
 //! server, and the generic names for tools and commands.
 
 use agent_client_protocol::schema::v1::{
-    AvailableCommandsUpdate, ContentBlock, HttpHeader, ImageContent, McpServer, McpServerHttp, PermissionOption, TextContent, ToolKind,
+    AvailableCommandsUpdate, ContentBlock, EnvVariable, HttpHeader, ImageContent, McpServer, McpServerHttp, McpServerStdio,
+    PermissionOption, TextContent, ToolKind,
 };
 use koko_protocol::{ContentPart, ProviderCommand, UserMessage, thread_reference_text};
 use serde_json::{Value, json};
 
+use super::wire::{McpSupport, McpTransports};
 use crate::{DriverError, DriverEvent, NativeToolBridge, Result};
 
 /// Where the composer files an ACP agent's `$name` command (`agentCommandSkills` in `packages/koko-client`).
@@ -114,6 +116,103 @@ pub(crate) fn mcp_servers(name: &str, bridge: Option<&NativeToolBridge>) -> Resu
     )])
 }
 
+/// The environment `koko mcp-bridge` reads its gateway endpoint and credential from.
+const BRIDGE_URL: &str = "KOKO_MCP_URL";
+const BRIDGE_AUTHORIZATION: &str = "KOKO_MCP_AUTHORIZATION";
+
+/// Koko's MCP tools as a stdio server (`koko mcp-bridge` forwarding to the same gateway), for
+/// an agent that cannot use the HTTP server. `None` when the bridge has no stdio command or
+/// no endpoint to forward to.
+pub(crate) fn stdio_mcp_server(bridge: &NativeToolBridge) -> Option<McpServer> {
+    let command = bridge.stdio_command.clone()?;
+    let endpoint = bridge.endpoint.clone()?;
+    let authorization = bridge.authorization.clone()?;
+    Some(McpServer::Stdio(
+        McpServerStdio::new(bridge.server_name.clone(), command)
+            .args(vec!["mcp-bridge".into()])
+            .env(vec![EnvVariable::new(BRIDGE_URL, endpoint), EnvVariable::new(BRIDGE_AUTHORIZATION, authorization)]),
+    ))
+}
+
+/// What adapting the session's MCP servers to the agent's transports left out.
+pub(crate) struct SkippedMcp {
+    /// The servers the agent cannot use, by name (never an endpoint: it may embed a credential).
+    pub(crate) names: Vec<String>,
+    /// The transports the agent refused, for the notice ("HTTP", "SSE", "stdio").
+    pub(crate) transports: Vec<&'static str>,
+    /// Koko's HTTP server was among the skipped, so its tools are the ones at stake.
+    pub(crate) http_skipped: bool,
+    /// The stdio fallback stands in for the skipped Koko server, so its tools still arrive.
+    pub(crate) fallback_applied: bool,
+}
+
+/// The MCP servers to offer an agent that reported `transports`, and what was skipped for it.
+/// Each server is kept unless the agent refused its transport: an agent that reported no MCP
+/// capabilities (`Unknown`) is offered the servers as built, since a missing capability field
+/// is not a refusal. A skipped HTTP server (Koko's tools) is replaced by `fallback` — the
+/// same tools over stdio — when the agent takes stdio and a fallback exists.
+pub(crate) fn adapt_mcp_servers(
+    servers: Vec<McpServer>,
+    transports: McpTransports,
+    fallback: Option<McpServer>,
+) -> (Vec<McpServer>, Option<SkippedMcp>) {
+    let mut kept = Vec::new();
+    let mut names = Vec::new();
+    let mut refused: Vec<&'static str> = Vec::new();
+    let mut http_skipped = false;
+    for server in servers {
+        let (name, transport, support) = match &server {
+            McpServer::Http(http) => (http.name.clone(), "HTTP", transports.http),
+            McpServer::Sse(sse) => (sse.name.clone(), "SSE", transports.sse),
+            McpServer::Stdio(stdio) => (stdio.name.clone(), "stdio", transports.stdio),
+            _ => {
+                kept.push(server);
+                continue;
+            }
+        };
+        if support == McpSupport::Unsupported {
+            names.push(name);
+            if !refused.contains(&transport) {
+                refused.push(transport);
+            }
+            http_skipped |= transport == "HTTP";
+        } else {
+            kept.push(server);
+        }
+    }
+    if names.is_empty() {
+        return (kept, None);
+    }
+    let fallback_applied = http_skipped && transports.stdio != McpSupport::Unsupported && fallback.is_some();
+    if fallback_applied {
+        kept.extend(fallback);
+    }
+    (kept, Some(SkippedMcp { names, transports: refused, http_skipped, fallback_applied }))
+}
+
+/// The session notice for skipped MCP servers: what was skipped, why, and what the user loses.
+/// Names servers only; an endpoint may embed a credential and never belongs in a notice.
+pub(crate) fn skipped_mcp_notice(agent: &str, skipped: &SkippedMcp) -> String {
+    let named = skipped.names.iter().map(|name| format!("'{name}'")).collect::<Vec<_>>().join(", ");
+    let (subject, verb) = if skipped.names.len() == 1 { ("the MCP server", "was") } else { ("the MCP servers", "were") };
+    let transports = match skipped.transports.as_slice() {
+        [only] => only.to_string(),
+        [first, second] => format!("{first} or {second}"),
+        _ => "HTTP, SSE or stdio".to_string(),
+    };
+    if skipped.fallback_applied {
+        format!(
+            "{agent} doesn't support {transports} MCP servers, so {subject} {named} {verb} skipped. Koko tools reach it over stdio instead."
+        )
+    } else if skipped.http_skipped {
+        format!(
+            "Koko tools are unavailable in this session: {agent} doesn't support {transports} MCP servers, so {subject} {named} {verb} skipped."
+        )
+    } else {
+        format!("{agent} doesn't support {transports} MCP servers, so {subject} {named} {verb} skipped.")
+    }
+}
+
 /// A tool's name from ACP alone: its kind (when it says something), else the call's title.
 pub(crate) fn tool_name(kind: &ToolKind, title: &str) -> String {
     let kind = serde_json::to_value(kind).ok().and_then(|kind| kind.as_str().map(str::to_string));
@@ -182,6 +281,7 @@ mod tests {
     #[test]
     fn builds_scoped_http_mcp_server_for_acp() {
         let bridge = NativeToolBridge {
+            stdio_command: None,
             server_name: "koko".into(),
             endpoint: Some("http://127.0.0.1:4199/native-tools/mcp".into()),
             authorization: Some("session-capability".into()),
@@ -201,6 +301,7 @@ mod tests {
     #[test]
     fn rejects_required_coordinator_restrictions() {
         let bridge = NativeToolBridge {
+            stdio_command: None,
             server_name: "koko".into(),
             endpoint: Some("http://127.0.0.1:4199/native-tools/mcp".into()),
             authorization: Some("session-capability".into()),
@@ -212,6 +313,95 @@ mod tests {
         assert!(
             matches!(mcp_servers("Cursor", Some(&bridge)), Err(DriverError::Unsupported(message)) if message.contains("cannot enforce"))
         );
+    }
+
+    fn bridge_with_stdio() -> NativeToolBridge {
+        NativeToolBridge {
+            stdio_command: Some("/opt/koko/bin/koko".into()),
+            server_name: "koko".into(),
+            endpoint: Some("http://127.0.0.1:4199/native-tools/mcp".into()),
+            authorization: Some("session-capability".into()),
+            coordinator_instructions: None,
+            guide: None,
+            tools: vec![],
+            restrictions: Default::default(),
+        }
+    }
+
+    #[test]
+    fn builds_stdio_fallback_server_for_acp() {
+        let bridge = bridge_with_stdio();
+        let Some(McpServer::Stdio(server)) = stdio_mcp_server(&bridge) else { panic!("expected a stdio MCP server") };
+        assert_eq!(server.name, "koko");
+        assert_eq!(server.command, std::path::PathBuf::from("/opt/koko/bin/koko"));
+        assert_eq!(server.args, ["mcp-bridge"]);
+        assert_eq!(
+            server.env.iter().map(|var| (var.name.as_str(), var.value.as_str())).collect::<Vec<_>>(),
+            [("KOKO_MCP_URL", "http://127.0.0.1:4199/native-tools/mcp"), ("KOKO_MCP_AUTHORIZATION", "session-capability")]
+        );
+        let mut no_command = bridge.clone();
+        no_command.stdio_command = None;
+        assert!(stdio_mcp_server(&no_command).is_none(), "no located CLI, no fallback");
+    }
+
+    #[test]
+    fn adapting_servers_names_what_the_agent_cannot_use() {
+        use McpSupport::{Supported, Unknown, Unsupported};
+        let bridge = bridge_with_stdio();
+        let http = || mcp_servers("Echo", Some(&bridge)).unwrap();
+        let fallback = || stdio_mcp_server(&bridge);
+
+        // Capability present, and capability unreported: the HTTP server goes as built, no skip.
+        for http_support in [Supported, Unknown] {
+            let (servers, skipped) =
+                adapt_mcp_servers(http(), McpTransports { http: http_support, sse: Supported, stdio: Supported }, fallback());
+            assert!(matches!(servers.as_slice(), [McpServer::Http(_)]), "{http_support:?} keeps the HTTP server");
+            assert!(skipped.is_none(), "{http_support:?} skips nothing");
+        }
+
+        // Capability absent with a stdio fallback: the fallback stands in, the skip is named.
+        let (servers, skipped) =
+            adapt_mcp_servers(http(), McpTransports { http: Unsupported, sse: Supported, stdio: Supported }, fallback());
+        assert!(matches!(servers.as_slice(), [McpServer::Stdio(_)]), "the stdio fallback replaces the HTTP server");
+        let skipped = skipped.expect("the skip is reported");
+        assert_eq!(skipped.names, ["koko"]);
+        assert!(skipped.fallback_applied);
+        let notice = skipped_mcp_notice("Echo", &skipped);
+        assert!(notice.contains("'koko'") && notice.contains("stdio"), "{notice}");
+        assert!(!notice.contains("127.0.0.1") && !notice.contains("session-capability"), "a notice names servers, not endpoints: {notice}");
+
+        // Capability absent with no fallback to offer: nothing is sent, the loss is named.
+        let (servers, skipped) = adapt_mcp_servers(http(), McpTransports { http: Unsupported, sse: Supported, stdio: Supported }, None);
+        assert!(servers.is_empty());
+        let skipped = skipped.expect("the skip is reported");
+        assert!(!skipped.fallback_applied);
+        let notice = skipped_mcp_notice("Echo", &skipped);
+        assert!(notice.contains("Koko tools are unavailable in this session") && notice.contains("'koko'"), "{notice}");
+
+        // An agent that also refuses stdio gets no fallback.
+        let (servers, skipped) =
+            adapt_mcp_servers(http(), McpTransports { http: Unsupported, sse: Supported, stdio: Unsupported }, fallback());
+        assert!(servers.is_empty());
+        assert!(!skipped.expect("the skip is reported").fallback_applied);
+
+        // Each transport is judged on its own support: an SSE refusal skips only the SSE
+        // server, keeps Koko's HTTP one, and draws no stdio fallback.
+        let sse = McpServer::Sse(agent_client_protocol::schema::v1::McpServerSse::new("stream", "http://127.0.0.1:4199/sse"));
+        let mut both = http();
+        both.push(sse);
+        let (servers, skipped) = adapt_mcp_servers(both, McpTransports { http: Supported, sse: Unsupported, stdio: Supported }, fallback());
+        assert!(matches!(servers.as_slice(), [McpServer::Http(_)]), "the HTTP server stays: {servers:?}");
+        let skipped = skipped.expect("the skip is reported");
+        assert_eq!(skipped.names, ["stream"]);
+        assert!(!skipped.http_skipped && !skipped.fallback_applied);
+        let notice = skipped_mcp_notice("Echo", &skipped);
+        assert!(notice.contains("SSE") && notice.contains("'stream'"), "{notice}");
+        assert!(!notice.contains("unavailable"), "Koko's tools still arrive over HTTP: {notice}");
+
+        // Nothing configured, nothing skipped, even for an agent without HTTP support.
+        let (servers, skipped) =
+            adapt_mcp_servers(Vec::new(), McpTransports { http: Unsupported, sse: Unsupported, stdio: Supported }, fallback());
+        assert!(servers.is_empty() && skipped.is_none());
     }
 
     #[test]

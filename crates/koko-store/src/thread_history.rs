@@ -373,14 +373,18 @@ fn message_snippet(
          SELECT CAST(substr(CAST(text AS BLOB),1,:bytes) AS BLOB),length(CAST(text AS BLOB)),at
          FROM texts WHERE NOT :require_match OR instr(search_fold(text),:query)>0 ORDER BY seq DESC LIMIT 1"
     );
-    let row: Option<(Vec<u8>, i64, String)> = connection
+    let row: Option<(Option<Vec<u8>>, i64, String)> = connection
         .query_row(
             &sql,
             named_params! { ":thread_id": thread_id.to_string(), ":bytes": MAX_SNIPPET_BYTES as i64 + 4, ":require_match": require_match, ":query": query },
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
         )
         .optional()?;
-    let Some((bytes, total, at)) = row else { return Ok((None, None)) };
+    // `substr` of a zero-length blob is NULL: a thinking-only or media-only message has no text.
+    let Some((Some(bytes), total, at)) = row else { return Ok((None, None)) };
+    if total <= 0 || bytes.is_empty() {
+        return Ok((None, None));
+    }
     let mut snippet = valid_utf8_prefix(&bytes, MAX_SNIPPET_BYTES)?.to_owned();
     if snippet.len() < usize::try_from(total.max(0)).unwrap_or(usize::MAX) {
         while snippet.len() + '…'.len_utf8() > MAX_SNIPPET_BYTES {
@@ -976,5 +980,59 @@ mod tests {
         let texts: Vec<_> = page.messages.iter().map(|m| m.text.as_str()).collect();
         assert_eq!(texts, ["hi", "", "done"]);
         assert!(page.messages.iter().all(|m| !m.text_truncated));
+    }
+
+    #[test]
+    fn search_snippet_tolerates_a_thinking_only_newest_answer() {
+        let store = Store::open_in_memory().unwrap();
+        let now = Utc::now();
+        let project = uuid::Uuid::now_v7();
+        insert_project(&store, project, now);
+        let mut archived = thread(project, "Thinking only", now);
+        archived.status = ThreadStatus::Archived;
+        store.thread_upsert(&archived).unwrap();
+        let turn = Some(uuid::Uuid::now_v7());
+        for payload in [
+            serde_json::json!({ "kind": "turn_started", "message_id": uuid::Uuid::now_v7(), "message": { "parts": [{ "type": "text", "text": "needle in a turn" }] } }),
+            serde_json::json!({ "kind": "assistant_message_completed", "message_id": uuid::Uuid::now_v7(), "text": "", "thinking": "only thoughts" }),
+        ] {
+            store.event_append(archived.id, turn, serde_json::from_value(payload).unwrap()).unwrap();
+        }
+
+        let archived_only = ThreadSearchFilters { archived_only: true, ..Default::default() };
+
+        // Browsing the archive (the exact filter set Archived.tsx sends) picks the newest message, whose `substr` is NULL.
+        let page = store.search_thread_history(Some(project), None, None, &archived_only, None, 10).unwrap();
+        assert_eq!(page.threads.len(), 1);
+        assert!(page.threads[0].snippet.is_none());
+
+        // A title match shows no message snippet either.
+        let page = store.search_thread_history(Some(project), None, Some("thinking"), &archived_only, None, 10).unwrap();
+        assert_eq!(page.threads.len(), 1);
+        assert!(page.threads[0].snippet.is_none());
+
+        // A message match still returns the text-bearing row.
+        let page = store.search_thread_history(Some(project), None, Some("needle"), &archived_only, None, 10).unwrap();
+        assert_eq!(page.threads[0].snippet.as_deref(), Some("needle in a turn"));
+
+        // A media-only `turn_started` produces "" from `user_text_sql`, so `substr` is also NULL.
+        let mut media_only = thread(project, "Media only", now + chrono::Duration::seconds(1));
+        media_only.status = ThreadStatus::Archived;
+        store.thread_upsert(&media_only).unwrap();
+        let media_payload = serde_json::json!({
+            "kind": "turn_started",
+            "message_id": uuid::Uuid::now_v7(),
+            "message": { "parts": [{ "type": "media", "media": { "hash": "0".repeat(64), "mime": "image/png", "size": 1 } }] }
+        });
+        store.event_append(media_only.id, Some(uuid::Uuid::now_v7()), serde_json::from_value(media_payload).unwrap()).unwrap();
+
+        let page = store.search_thread_history(Some(project), None, None, &archived_only, None, 10).unwrap();
+        assert_eq!(page.threads.len(), 2);
+        assert!(page.threads.iter().all(|hit| hit.snippet.is_none()));
+
+        let page = store.search_thread_history(Some(project), None, Some("media"), &archived_only, None, 10).unwrap();
+        assert_eq!(page.threads.len(), 1);
+        assert_eq!(page.threads[0].thread.id, media_only.id);
+        assert!(page.threads[0].snippet.is_none());
     }
 }

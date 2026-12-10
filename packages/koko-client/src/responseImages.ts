@@ -121,7 +121,7 @@ const VIDEO_FILE = /\.(?:mp4|webm|mov)$/i
 /** Only supported raster-image file links enter the image preview route. */
 export function localImageLink(source: string): boolean {
   const target = imageSource(source)
-  return target?.kind === "local" && /\.(?:png|jpe?g|gif|webp|avif)$/i.test(target.value)
+  return target?.kind === "local" && /\.(?:png|jpe?g|jfif|gif|webp|avif)$/i.test(target.value)
 }
 
 export function responseImageError(error: unknown): { message: string; retryable: boolean } {

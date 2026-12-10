@@ -2975,6 +2975,7 @@ fi
         use crate::{NativeToolDefinition, NativeToolRestrictions};
 
         let bridge = NativeToolBridge {
+            stdio_command: None,
             server_name: "koko".into(),
             endpoint: Some("http://127.0.0.1:4199/native-tools/mcp".into()),
             authorization: Some("session-capability".into()),
@@ -3012,6 +3013,7 @@ fi
             events,
             state,
             Some(NativeToolBridge {
+                stdio_command: None,
                 server_name: "koko".into(),
                 endpoint: None,
                 authorization: None,
@@ -3254,6 +3256,7 @@ wait
             )
             .unwrap();
             let bridge = NativeToolBridge {
+                stdio_command: None,
                 server_name: "koko".into(),
                 endpoint: Some("http://127.0.0.1:4199/native-tools/mcp".into()),
                 authorization: Some("session-capability".into()),

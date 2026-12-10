@@ -1046,3 +1046,59 @@ test("an already split stored transcript renders as one document without remount
   const apart = stored.blocks.map((block) => (block.kind === "tool" && block.call.id === "sub-bash" ? { ...block, origin: ROOT } : block))
   assert.equal(groupTurns(apart)[0].work.filter((block) => block.kind === "assistant").length, 2)
 })
+
+test("a revert discards its target turn and every turn that had already run after it", () => {
+  const turn = (turnId, n) => [
+    { turn_id: turnId, kind: "turn_started", message_id: `u${n}`, message: { parts: [{ type: "text", text: `turn ${n}` }] } },
+    { turn_id: turnId, ...done },
+  ]
+  const state = fold([
+    ...turn("turn-1", 1),
+    ...turn("turn-2", 2),
+    ...turn("turn-3", 3),
+    { turn_id: "turn-2", kind: "workspace_reverted", to_turn_id: "turn-2", commit: "abc" },
+  ])
+  const groups = groupTurns(state.blocks)
+  assert.deepEqual(groups.map((g) => [g.turnId, g.discarded]), [
+    ["turn-1", false],
+    ["turn-2", true],
+    ["turn-3", true],
+  ])
+  // The revert marker stays on the target turn alone.
+  assert.equal(groups[1].reverted?.commit, "abc")
+  assert.equal(groups[2].reverted, null)
+})
+
+test("work started after a revert is new work, not discarded", () => {
+  const turn = (turnId, n) => [
+    { turn_id: turnId, kind: "turn_started", message_id: `u${n}`, message: { parts: [{ type: "text", text: `turn ${n}` }] } },
+    { turn_id: turnId, ...done },
+  ]
+  const state = fold([
+    ...turn("turn-1", 1),
+    { turn_id: "turn-1", kind: "workspace_reverted", to_turn_id: "turn-1", commit: "abc" },
+    ...turn("turn-2", 2),
+  ])
+  const groups = groupTurns(state.blocks)
+  assert.deepEqual(groups.map((g) => [g.turnId, g.discarded]), [
+    ["turn-1", true],
+    ["turn-2", false],
+  ])
+})
+
+test("the cached grouper flips a later turn to discarded when the revert lands", () => {
+  const turn = (turnId, n) => [
+    { turn_id: turnId, kind: "turn_started", message_id: `u${n}`, message: { parts: [{ type: "text", text: `turn ${n}` }] } },
+    { turn_id: turnId, ...done },
+  ]
+  const before = fold([...turn("turn-1", 1), ...turn("turn-2", 2)])
+  const grouper = createTurnGrouper()
+  const first = grouper(before.blocks)
+  assert.equal(first[1].discarded, false)
+  const after = applyEvent(before, { seq: 99, turn_id: "turn-1", at: AT, kind: "workspace_reverted", to_turn_id: "turn-1", commit: "abc" })
+  const second = grouper(after.blocks)
+  assert.equal(second[0].discarded, true)
+  assert.equal(second[1].discarded, true)
+  // A fresh group object, so a memoized turn row re-renders with the discarded card.
+  assert.notEqual(second[1], first[1])
+})

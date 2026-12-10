@@ -6,6 +6,7 @@ import { StyleSheet, View } from "react-native";
 import Animated, { FadeIn } from "react-native-reanimated";
 import type { Diff, FileChange } from "../state/protocol";
 import { isGeneratedFile, orderFilesGeneratedLast } from "../../../../packages/koko-client/src/generatedFiles";
+import { discardedTurnIds } from "../../../../packages/koko-client/src/transcript.ts";
 import { count } from "../state/format";
 import { errorText, getState, loadThread, rpc, useThreadValue } from "../state/runtime";
 import type { ThreadState } from "../state/transcript";
@@ -60,9 +61,13 @@ export const EditedFilesCard = memo(function EditedFilesCard({ threadId, turnId 
   const { colors } = useTheme();
   const key = `${threadId}:${turnId}`;
   const [diff, setDiff] = useState<Diff | null | undefined>(() => diffs.get(key));
-  const [open, setOpen] = useState(true);
+  const [openChoice, setOpenChoice] = useState<boolean | null>(null);
   const [all, setAll] = useState(false);
-  const canUndo = useCanUndo(threadId, turnId);
+  // A reverted turn's edits no longer exist in the workspace: the card says so itself, starts collapsed, and
+  // its rows no longer open the live file view.
+  const discarded = useThreadValue(threadId, useCallback((snapshot: ThreadState) => discardedTurnIds(snapshot.blocks).has(turnId), [turnId]));
+  const open = openChoice ?? !discarded;
+  const canUndo = useCanUndo(threadId, turnId) && !discarded;
   useEffect(() => {
     if (diffs.has(key)) return setDiff(diffs.get(key));
     let alive = true;
@@ -104,16 +109,22 @@ export const EditedFilesCard = memo(function EditedFilesCard({ threadId, turnId 
     >
       <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingStart: space.md, paddingEnd: space.xs, minHeight: 44 }}>
         <Tap
-          label={`${open ? "Hide" : "Show"} edited files. ${count(diff.files.length, "file")} edited, ${adds} lines added, ${dels} removed`}
+          label={`${open ? "Hide" : "Show"} ${discarded ? "discarded" : "edited"} files. ${count(diff.files.length, "file")} edited, ${adds} lines added, ${dels} removed${discarded ? ". These changes were reverted and are not in the workspace" : ""}`}
           expanded={open}
-          onPress={() => setOpen(!open)}
+          onPress={() => setOpenChoice(!open)}
           style={{ flex: 1, flexDirection: "row", alignItems: "center", gap: space.sm }}
         >
-          <T variant="subhead" style={{ fontWeight: "500" }} numberOfLines={1}>
+          <T variant="subhead" tone={discarded ? "muted" : undefined} style={{ fontWeight: "500" }} numberOfLines={1}>
             {`Edited ${count(diff.files.length, "file")}`}
           </T>
-          <T variant="footnote" tone="positive" style={{ fontVariant: ["tabular-nums"] }}>{`+${adds}`}</T>
-          <T variant="footnote" tone="negative" style={{ fontVariant: ["tabular-nums"] }}>{`−${dels}`}</T>
+          {discarded ? (
+            <T variant="footnote" tone="muted" style={{ fontWeight: "600" }}>Discarded</T>
+          ) : (
+            <>
+              <T variant="footnote" tone="positive" style={{ fontVariant: ["tabular-nums"] }}>{`+${adds}`}</T>
+              <T variant="footnote" tone="negative" style={{ fontVariant: ["tabular-nums"] }}>{`−${dels}`}</T>
+            </>
+          )}
           <Icon name={open ? "chevron.up" : "chevron.down"} size={12} color={colors.muted} />
         </Tap>
         {canUndo && (
@@ -122,6 +133,11 @@ export const EditedFilesCard = memo(function EditedFilesCard({ threadId, turnId 
           </Button>
         )}
       </View>
+      {discarded && (
+        <View style={{ paddingHorizontal: space.md, paddingBottom: space.sm }}>
+          <T variant="footnote" tone="muted">Reverted — these changes are not in the workspace</T>
+        </View>
+      )}
       {open && (
         <Animated.View entering={FadeIn.duration(160)}>
           {files.map((file) => {
@@ -130,10 +146,11 @@ export const EditedFilesCard = memo(function EditedFilesCard({ threadId, turnId 
             return (
               <Tap
                 key={file.path}
-                label={`Open ${file.path}, ${file.status}`}
-                feedback="highlight"
+                label={discarded ? `${file.path}, ${file.status}, discarded` : `Open ${file.path}, ${file.status}`}
+                feedback={discarded ? undefined : "highlight"}
+                disabled={discarded}
                 onPress={() => openFile(file)}
-                style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.md, minHeight: 40, borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.line }}
+                style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.md, minHeight: 40, borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.line, opacity: discarded ? 0.6 : 1 }}
               >
                 <T variant="code" tone={status.tone} style={{ width: 14, fontWeight: "600" }}>
                   {status.letter}

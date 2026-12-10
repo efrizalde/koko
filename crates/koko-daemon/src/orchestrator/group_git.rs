@@ -188,10 +188,19 @@ pub(crate) async fn group_diff(
     if checkpoints.is_empty() {
         return Err(anyhow!("thread has no checkpoints yet"));
     }
+    // The branch Koko recorded for each member: its worktree branch, or for a
+    // local member the branch checked out when the thread started. Each
+    // member diff's live head is compared against it below.
+    let expected: BTreeMap<String, Option<String>> = thread
+        .members
+        .iter()
+        .map(|m| (m.path.clone(), m.worktree.as_ref().map(|w| w.branch.clone()).or_else(|| m.base_branch.clone())))
+        .collect();
     let in_progress = turn_id.is_some();
     let diffs: Vec<(RepoTarget, Option<Diff>)> = stream::iter(selected)
         .map(|(target, rest)| {
             let checkpoints = &checkpoints;
+            let expected = &expected;
             async move {
                 let repo = target.repo_path().to_string();
                 let Some(entry) = checkpoints.iter().find_map(|c| c.repos.iter().find(|r| r.repo == repo)) else {
@@ -206,6 +215,9 @@ pub(crate) async fn group_diff(
                         (false, _) => git.snapshot_excluding("koko diff (now)", &target.exclude).await?,
                     };
                     let mut diff = git.diff_prefixed(&entry.before, &to, include_patch, rest.as_deref(), Some(&repo)).await?;
+                    if let Some(head) = diff.head.as_mut() {
+                        head.expect_branch(expected.get(&repo).and_then(Option::as_deref));
+                    }
                     for file in &mut diff.files {
                         file.repo = Some(repo.clone());
                     }
@@ -247,11 +259,13 @@ pub(crate) fn merge_diffs(diffs: Vec<(RepoTarget, Option<Diff>)>, caps: DiffCaps
         patch_truncated: false,
         repos: Vec::new(),
         base: None,
+        // Group diffs report the branch state per member in `repos`.
+        head: None,
     };
     for (((target, diff), file_share), patch_share) in diffs.into_iter().zip(file_shares).zip(patch_shares) {
         let repo = target.repo_path().to_string();
         let Some(mut diff) = diff else {
-            out.repos.push(RepoDiff { repo, from: String::new(), to: String::new(), files: 0, additions: 0, deletions: 0 });
+            out.repos.push(RepoDiff { repo, from: String::new(), to: String::new(), files: 0, additions: 0, deletions: 0, head: None });
             continue;
         };
         if out.from.is_empty() {
@@ -265,6 +279,7 @@ pub(crate) fn merge_diffs(diffs: Vec<(RepoTarget, Option<Diff>)>, caps: DiffCaps
             files: diff.files.len() as u32,
             additions: diff.files.iter().map(|f| f.additions).sum(),
             deletions: diff.files.iter().map(|f| f.deletions).sum(),
+            head: diff.head.clone(),
         });
         if diff.files.len() > file_share {
             diff.files.truncate(file_share);
@@ -1197,6 +1212,7 @@ mod tests {
             patch_truncated: false,
             repos: Vec::new(),
             base: None,
+            head: Some(koko_protocol::WorktreeHead { branch: Some("feature".into()), ..Default::default() }),
         };
         let small = Diff {
             from: "w1".into(),
@@ -1206,6 +1222,7 @@ mod tests {
             patch_truncated: false,
             repos: Vec::new(),
             base: None,
+            head: None,
         };
         let merged = merge_diffs(
             vec![(target("api"), Some(big)), (target("web"), Some(small)), (target("infra"), None)],
@@ -1218,6 +1235,10 @@ mod tests {
         assert_eq!((merged.from.as_str(), merged.to.as_str()), ("a1", "a2"));
         let rows: Vec<_> = merged.repos.iter().map(|r| (r.repo.as_str(), r.files)).collect();
         assert_eq!(rows, [("api", 10), ("web", 1), ("infra", 0)]);
+        // Branch state travels per member; the merged diff itself has none.
+        assert!(merged.head.is_none());
+        assert_eq!(merged.repos[0].head.as_ref().and_then(|h| h.branch.as_deref()), Some("feature"));
+        assert!(merged.repos[1].head.is_none() && merged.repos[2].head.is_none());
     }
 
     #[test]

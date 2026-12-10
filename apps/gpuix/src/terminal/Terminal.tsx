@@ -38,6 +38,7 @@ import { SHORTCUT } from '../platform/keys.ts'
 import { Utf8ToUtf32 } from './utf8.ts'
 import { fitTerminal, PANE_BOTTOM, PANE_X, XTERM_X, XTERM_Y } from './fit.ts'
 import { blend, indexedColor, parseCss, terminalColors, terminalPalette, type TerminalPalette } from './palette.ts'
+import { drawnUnderline, resolveUnderlineColor, underlineRects } from './underline.ts'
 
 // xterm.js on the desktop: JetBrains Mono 12px, line height 1.35. Its cell is 7 x 21.5 CSS px
 // at 2x (device width floor(7.2 * 2) = 14, height floor(32 * 1.35) = 43). The font is sized so a
@@ -179,7 +180,9 @@ function resolveRun(pen: Pen, props: { palette: TerminalPalette; surface: string
   if (pen.inverse) { const swap = bg ?? defaultBg; bg = fg; fg = swap }
   if (pen.dim) fg = blend(fg, bg ?? defaultBg, 0.5)
   if (pen.hidden) fg = bg ?? defaultBg
-  return { fg, bg }
+  // SGR 58's colour stands on its own: inverse and dim move the text, not the underline a program coloured.
+  const underline = resolveUnderlineColor(pen, palette, model.paletteOverrides) ?? fg
+  return { fg, bg, underline }
 }
 const TerminalLine = memo(function TerminalLine({ line, model, palette, surface, selectionColor, cursorColor, cursor, cursorShape, selection, selectCell, reportMouse, press }: RowProps) {
   const { renderer } = useGpuix(), row = useRef<PublicInstance | null>(null)
@@ -195,9 +198,9 @@ const TerminalLine = memo(function TerminalLine({ line, model, palette, surface,
   const runs = []
   let col = 0
   for (const run of model.runs(line)) {
-    const { fg, bg } = resolveRun(run.style, { palette, surface, model })
+    const { fg, bg, underline } = resolveRun(run.style, { palette, surface, model })
     let plain = '', c = col
-    const overlays: { key: string; x: number; y: number; w: number; h: number; alpha?: number }[] = []
+    const overlays: { key: string; x: number; y: number; w: number; h: number; alpha?: number; color?: string }[] = []
     for (const ch of run.text) {
       const cp = ch.codePointAt(0)!, width = cellWidth(ch)
       if (width === 1 && cp >= 0x2500 && cp <= 0x259f && isCustomGlyph(cp) && !run.style.hidden) {
@@ -206,7 +209,11 @@ const TerminalLine = memo(function TerminalLine({ line, model, palette, surface,
       } else plain += ch
       c += width
     }
-    runs.push({ run, plain, overlays, fg, bg })
+    // A coloured or styled underline is drawn under the run (see underline.ts); the native
+    // decoration covers only the plain foreground-coloured single underline.
+    const drawn = drawnUnderline(run.style)
+    if (drawn) underlineRects(run.style.underlineStyle, run.columns, CELL, ROW).forEach((rect, n) => overlays.push({ key: `u-${col}-${n}`, x: col * CELL + rect.x, y: rect.y, w: rect.w, h: rect.h, color: underline }))
+    runs.push({ run, plain, overlays, fg, bg, drawn })
     col += run.columns
   }
   return <div ref={row} testId={`terminal-line-${line.id}`} onScroll={e => { reportMouse(line, mouseColumn(e.x), e, 'wheel') }}
@@ -215,9 +222,9 @@ const TerminalLine = memo(function TerminalLine({ line, model, palette, surface,
     onMouseMove={e => { const dy = rows(e.y); if (!reportMouse(line, mouseColumn(e.x), e, 'move', dy) && e.pressedButton === 0) selectCell(line, column(e.x), false, false, 1, false, dy) }}
     onMouseUp={e => { const dy = rows(e.y); if (!reportMouse(line, mouseColumn(e.x), e, 'up', dy)) selectCell(line, column(e.x), false, true, 1, false, dy) }}
     style={{ display: 'flex', height: ROW, minHeight: ROW, flexShrink: 0, position: 'relative', cursor: model.mouseTracking ? 'default' : 'text' }}>
-    {runs.map(({ run, plain, overlays, fg, bg }, i) => <Fragment key={i}>
-      <text style={{ width: run.columns * CELL, flexShrink: 0, fontFamily: run.style.italic ? FONT_ITALIC : FONT, fontSize: FONT_SIZE, lineHeight: ROW, color: fg, ...(bg ? { backgroundColor: bg } : {}), fontWeight: run.style.bold ? WEIGHT_BOLD : WEIGHT, ...(run.style.underline || run.style.link ? { textDecoration: 'underline' } : run.style.strike ? { textDecoration: 'line-through' } : {}), whiteSpace: 'nowrap', userSelect: 'none', pointerEvents: 'none' }}>{plain}</text>
-      {overlays.map(o => <div key={o.key} style={{ position: 'absolute', left: o.x, top: o.y, width: o.w, height: o.h, backgroundColor: fg, opacity: o.alpha ?? 1, pointerEvents: 'none' }} />)}
+    {runs.map(({ run, plain, overlays, fg, bg, drawn }, i) => <Fragment key={i}>
+      <text style={{ width: run.columns * CELL, flexShrink: 0, fontFamily: run.style.italic ? FONT_ITALIC : FONT, fontSize: FONT_SIZE, lineHeight: ROW, color: fg, ...(bg ? { backgroundColor: bg } : {}), fontWeight: run.style.bold ? WEIGHT_BOLD : WEIGHT, ...(!drawn && (run.style.underline || run.style.link) ? { textDecoration: 'underline' } : run.style.strike ? { textDecoration: 'line-through' } : {}), whiteSpace: 'nowrap', userSelect: 'none', pointerEvents: 'none' }}>{plain}</text>
+      {overlays.map(o => <div key={o.key} style={{ position: 'absolute', left: o.x, top: o.y, width: o.w, height: o.h, backgroundColor: o.color ?? fg, opacity: o.alpha ?? 1, pointerEvents: 'none' }} />)}
     </Fragment>)}
     {selection && selection[1] > selection[0] && <div style={{ position: 'absolute', top: 0, height: ROW, left: selection[0] * CELL, width: (selection[1] - selection[0]) * CELL, backgroundColor: selectionColor, pointerEvents: 'none' }} />}
     {cursor >= 0 && cursorShape === 'bar' && <div style={{ position: 'absolute', left: cursor * CELL, top: 0, width: 1, height: ROW, backgroundColor: cursorColor, pointerEvents: 'none' }} />}

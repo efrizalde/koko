@@ -2,7 +2,12 @@ import { test, expect } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { loadEditorImage } from './images.ts'
+import { isEditorImagePath, loadEditorImage } from './images.ts'
+
+test('a dropped .jfif file is taken as an image, like .jpg', () => {
+  for (const path of ['/photos/beach.jfif', 'beach.JFIF', 'beach.jpg', 'beach.jpeg', 'a.png', 'a.tiff', 'a.svg']) expect(isEditorImagePath(path)).toBe(true)
+  for (const path of ['notes.txt', 'beach.jfif.bak', 'jfif', 'a.pdf']) expect(isEditorImagePath(path)).toBe(false)
+})
 
 test('editor reloads a reclaimed native decode and shares a pending read', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'koko-editor-image-'))

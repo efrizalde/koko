@@ -3,6 +3,7 @@
 // computer the phone is at, so the address, the token and (on a relay route) the relay member's
 // header all come from that machine's client. This is the one place that builds such a request.
 import { assetPath } from "../../../../packages/koko-client/src/responseImages";
+import { uploadMediaType } from "../../../../packages/koko-client/src/mediaTypes";
 import { fetch as expoFetch } from "expo/fetch";
 import type { KokoClient } from "../../../../packages/koko-client/src/client";
 import type { MachinePage } from "../machines/hub";
@@ -98,7 +99,7 @@ export async function uploadAsset(
     method: "POST",
     headers: {
       ...request.headers,
-      "content-type": meta.mimeType ?? "application/octet-stream",
+      "content-type": uploadMediaType(meta.name, meta.mimeType),
       "x-koko-filename": encodeURIComponent(meta.name),
     },
     body: body as never,

@@ -36,7 +36,7 @@ test("Claude's Read result keeps its picture out of the text view and shows it o
 })
 
 test("only supported local image links open a thread preview", () => {
-  for (const source of ["/workspace/a.png", "artifacts/first%20pass.PNG", "file:///workspace/a%20b.webp", "./result.jpeg"]) assert.equal(localImageLink(source), true, source)
+  for (const source of ["/workspace/a.png", "artifacts/first%20pass.PNG", "file:///workspace/a%20b.webp", "./result.jpeg", "/workspace/photo.jfif", "artifacts/shot.JFIF"]) assert.equal(localImageLink(source), true, source)
   for (const source of ["https://example.com/a.png", "javascript:alert(1).png", "data:text/html,a.png", "file://other/a.png", "//other/a.png", "page.html", "image.svg"]) assert.equal(localImageLink(source), false, source)
 })
 

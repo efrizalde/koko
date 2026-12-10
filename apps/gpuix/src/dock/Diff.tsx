@@ -28,6 +28,7 @@ import { LoadingLines } from './loading.tsx'
 import { Spinner } from '../kit/Spinner.tsx'
 import { changedReposLabel, commitDetail, includedMembers, isGroupThread, repoBadge } from '../../../../packages/koko-client/src/groups.ts'
 import { diffFileOpen, isGeneratedFile, orderFilesGeneratedLast, toggleDiffFileOpen } from '../../../../packages/koko-client/src/generatedFiles.ts'
+import { discardedTurnIds } from '../../../../packages/koko-client/src/transcript.ts'
 import { fileParts, groupDiffRows, GroupEnvironmentRows, groupDirty, RepoHeader, repoBranch, useCollapsedRepos } from './GroupDiff.tsx'
 import { openQuietly } from '../platform/os.ts'
 
@@ -124,8 +125,13 @@ export function DiffPane({ thread, onStats, mode = 'list', path }: { thread: Thr
     return () => { current = false }
   }, [thread.id, generation, onStats, live, source])
   useEffect(() => onOpenEvent((event) => {
-    if (event.thread_id === thread.id && (event.kind === 'turn_completed' || event.kind === 'turn_failed')) refresh()
+    // A revert rewrites the workspace under an open diff: reload so thread/uncommitted sources show the
+    // restored state and a discarded turn source switches to its discarded labeling without a manual refresh.
+    if (event.thread_id === thread.id && (event.kind === 'turn_completed' || event.kind === 'turn_failed' || event.kind === 'workspace_reverted')) refresh()
   }), [thread.id, refresh])
+  const openBlocks = useApp(s => (s.open.thread?.id === thread.id ? s.open.blocks : undefined))
+  const discardedTurns = useMemo(() => (openBlocks ? discardedTurnIds(openBlocks) : new Set<string>()), [openBlocks])
+  const sourceDiscarded = source.kind === 'turn' && !!source.turn_id && discardedTurns.has(source.turn_id)
   const run = async (kind: 'commit' | 'pr') => {
     if (busy) return
     setBusy(kind); setNotice(null)
@@ -244,7 +250,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path }: { thread: Thr
       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
         <Label color={t.textTertiary} size={11} truncate style={{ flexGrow: 1 }}>{sourceLabel(source, diff, turns, commits)}</Label>
         {source.kind === 'turn' && turns.length > 0 && <Menu align="end" minWidth={260} testId="diff-turn-menu" trigger={() => <Button size="sm" variant="ghost">Choose turn</Button>}>
-          {turns.map((checkpoint, i) => <MenuItem key={checkpoint.turn_id} id={`turn-${checkpoint.turn_id}`} label={`Turn ${i + 1} · ${new Date(checkpoint.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`} checked={source.turn_id === checkpoint.turn_id} onSelect={() => { setFindPatches(new Map()); setSource({ kind: 'turn', turn_id: checkpoint.turn_id }) }} />)}
+          {turns.map((checkpoint, i) => <MenuItem key={checkpoint.turn_id} id={`turn-${checkpoint.turn_id}`} label={`Turn ${i + 1} · ${new Date(checkpoint.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}${discardedTurns.has(checkpoint.turn_id) ? ' · discarded' : ''}`} checked={source.turn_id === checkpoint.turn_id} onSelect={() => { setFindPatches(new Map()); setSource({ kind: 'turn', turn_id: checkpoint.turn_id }) }} />)}
         </Menu>}
         {source.kind === 'commit' && commits.length > 0 && <Menu align="end" minWidth={320} testId="diff-commit-menu" trigger={() => <Button size="sm" variant="ghost">Choose commit</Button>}>
           {commits.map((commit) => <MenuItem key={commit.hash} id={`commit-${commit.hash}`} label={`${commit.hash.slice(0, 7)} ${commit.subject}`} checked={source.commit === commit.hash} onSelect={() => { setFindPatches(new Map()); setSource({ kind: 'commit', commit: commit.hash }) }} />)}
@@ -259,6 +265,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path }: { thread: Thr
         {searching && <Label color={t.textTertiary} size={11} style={{ flexShrink: 0 }}>{`${matchTotal} ${matchTotal === 1 ? 'match' : 'matches'}${allFiles.length > FIND_FILE_CAP ? ` in first ${FIND_FILE_CAP} files` : ''}${findTruncated ? ' · some files truncated' : ''}`}</Label>}
       </div>}
     </div>}
+    {sourceDiscarded && <div testId="diff-discarded-turn" style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 12, paddingRight: 12, paddingTop: 6, paddingBottom: 6, marginLeft: 8, marginRight: 8, marginTop: 6, borderRadius: 6, borderWidth: 1, borderColor: t.border, flexShrink: 0 }}><Label color={t.textSecondary} size={11}>Discarded turn — these changes were reverted and are not in the workspace. You are viewing the historical patch.</Label></div>}
     {!files.length ? loaded && error == null ? <div style={{ display: 'flex', flexGrow: 1, alignItems: 'center', justifyContent: 'center', paddingLeft: 20, paddingRight: 20 }}><Label color={t.textSecondary} size={12} style={{ textAlign: 'center', opacity: 0.7 }}>{source.kind === 'thread' ? 'No changes yet. Files the agent edits in this thread show up here with their diff.' : `No changes in this source. ${sourceLabel(source, diff, turns, commits)}.`}</Label></div> : null : <>
       <div style={{ display: 'flex', height: 38, flexShrink: 0, alignItems: 'center', gap: 6, paddingLeft: 14, paddingRight: 6 }}>
         <Icon source={N.pencil} size={14} color={t.text} />

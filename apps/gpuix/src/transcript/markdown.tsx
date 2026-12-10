@@ -8,7 +8,7 @@ import { knownPullTarget } from '../pulls/OpenPullRequest.tsx'
 import { knownRunTarget, openRunTarget } from '../pulls/openRun.ts'
 import { knownIssueTarget, openIssueTarget } from '../pulls/openIssue.ts'
 import { openTabFromPane } from '../tabs/open.ts'
-import { resolveWorkspaceFile } from './fileLinks.ts'
+import { isImageFile, resolveWorkspaceFile } from './fileLinks.ts'
 import { allowOutsideFile, useRefusedFileLinks } from './outsideFile.ts'
 import { useTranscriptRowLease } from './Window.tsx'
 // Native GFM keeps prose, tables and syntax highlighting in single bounded
@@ -541,7 +541,7 @@ export const Prose = memo(function Prose({ text, definitions }: { text: string; 
   const open = async (href: string) => {
     const link = chatLink(href)
     // An image link (or an inline image native Markdown paints as a link) opens the image, wherever its folder is.
-    if (localImageLink(href) || (link.kind === 'file' && /\.(?:png|jpe?g|gif|webp|avif)$/i.test(link.path))) { setImage(href); return }
+    if (localImageLink(href) || (link.kind === 'file' && isImageFile(link.path))) { setImage(href); return }
     try {
       if (link.kind === 'external') {
         const target = await knownPullTarget(link.url)

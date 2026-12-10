@@ -17,7 +17,7 @@ import { useGlass } from '../platform/glass.ts'
 import { notesTokens } from '../notes/kit.tsx'
 import { statusGlyphSource } from '../tasks/Glyphs.tsx'
 import { useTasks } from '../tasks/store.ts'
-import { loadEditorImage, uploadEditorImages, type ImageHome } from './images.ts'
+import { isEditorImagePath, loadEditorImage, uploadEditorImages, type ImageHome } from './images.ts'
 import { parseDoc, serializeDoc, type DocBlock, type ParsedDoc } from './markdown.ts'
 import { filterSlashItems, slashItemsFor, type SlashItem } from './slash.ts'
 import { FormatBar, LinkBubble } from './FormatBar.tsx'
@@ -364,7 +364,7 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(function
         onFileDrop={(event: EventPayload) => {
           // A drop lands where it was dropped; a pasted image (no point) at the caret.
           if (event.x != null && event.y != null && event.x !== 0) command({ cmd: 'caretAt', x: event.x, y: event.y })
-          void addImages((event.paths ?? []).filter(p => /\.(png|jpe?g|gif|webp|tiff?|heic|bmp|svg)$/i.test(p)))
+          void addImages((event.paths ?? []).filter(isEditorImagePath))
         }}
         style={{ width: '100%' }}
       />

@@ -337,13 +337,18 @@ export const TurnFooter = memo(function TurnFooter({ group, threadId, isLast }: 
             <FailedTurn threadId={threadId} error={group.end.error} problem={group.end.problem} parts={group.user?.message.parts} projectId={projectId} />
           )}
           {group.end?.stopReason === 'interrupted' && <Para color={muted(t)}>Stopped.</Para>}
-          {diff && diff.files.length > 0 && <EditedFilesCard diff={diff} threadId={threadId} turnId={group.turnId} canUndo={isLast} />}
+          {diff && diff.files.length > 0 && <EditedFilesCard diff={diff} threadId={threadId} turnId={group.turnId} canUndo={isLast && !group.discarded} discarded={group.discarded} />}
           {group.outside?.map((block) => <OutsideChange key={block.id} repos={block.repos} />)}
           {group.pulls?.map((block) => <PrCard key={block.id} link={block.link} />)}
-          {group.reverted && (
+          {group.reverted ? (
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 8 }}>
               <Icon source={T.undo} size={12} color={muted(t)} />
               <Para color={muted(t)}>Reverted to before this turn</Para>
+            </div>
+          ) : group.discarded && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 8 }}>
+              <Icon source={T.undo} size={12} color={muted(t)} />
+              <Para color={muted(t)}>Changes discarded by a revert</Para>
             </div>
           )}
           {answerText.trim() && (
@@ -363,22 +368,27 @@ export const TurnFooter = memo(function TurnFooter({ group, threadId, isLast }: 
 
 const MAX_VISIBLE_CHANGED_FILES = 5
 
-function DiffStat({ additions, deletions }: { additions: number; deletions: number }) {
+function DiffStat({ additions, deletions, discarded }: { additions: number; deletions: number; discarded?: boolean }) {
   const t = useTheme()
   return (
     <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
-      <Label color={t.v('--color-decoration-added')} lineHeight={TEXT.lineHeight}>{`+${additions}`}</Label>
-      <Label color={t.v('--color-decoration-deleted')} lineHeight={TEXT.lineHeight}>{`-${deletions}`}</Label>
+      <Label color={discarded ? muted(t, 0.7) : t.v('--color-decoration-added')} lineHeight={TEXT.lineHeight}>{`+${additions}`}</Label>
+      <Label color={discarded ? muted(t, 0.7) : t.v('--color-decoration-deleted')} lineHeight={TEXT.lineHeight}>{`-${deletions}`}</Label>
     </div>
   )
 }
 
 /** "Edited N files": totals, Undo on the last turn, and per-file rows that unfold
- *  their patch in a native `<diff>`. */
-function EditedFilesCard({ diff, threadId, turnId, canUndo }: { diff: Diff; threadId: ThreadId; turnId: string; canUndo: boolean }) {
+ *  their patch in a native `<diff>`. A discarded turn's card (its changes were
+ *  reverted away) starts collapsed and says so on the card itself; expanding it
+ *  still shows the historical patch, labeled as the discarded version. */
+function EditedFilesCard({ diff, threadId, turnId, canUndo, discarded }: { diff: Diff; threadId: ThreadId; turnId: string; canUndo: boolean; discarded: boolean }) {
   const t = useTheme()
   const g = useGlass()
-  const [expanded, setExpanded] = useRowState(`files:${turnId}`, true)
+  const [liveExpanded, setLiveExpanded] = useRowState(`files:${turnId}`, true)
+  const [discardedExpanded, setDiscardedExpanded] = useRowState(`files-discarded:${turnId}`, false)
+  const expanded = discarded ? discardedExpanded : liveExpanded
+  const setExpanded = discarded ? setDiscardedExpanded : setLiveExpanded
   const [showAll, setShowAll] = useRowState(`files-all:${turnId}`, false)
   const [reverting, setReverting] = useState(false)
   const adds = diff.files.reduce((n, f) => n + f.additions, 0)
@@ -398,7 +408,7 @@ function EditedFilesCard({ diff, threadId, turnId, canUndo }: { diff: Diff; thre
     return (
       <Fragment key={f.path}>
         {first && <RepoCaption name={repo.repo.name} border={offset + i > 0 ? border : undefined} />}
-        <EditedFileRow file={f} threadId={threadId} turnId={turnId} first={offset + i === 0 || !!first} border={border} repo={repo?.repo.path} />
+        <EditedFileRow file={f} threadId={threadId} turnId={turnId} first={offset + i === 0 || !!first} border={border} repo={repo?.repo.path} discarded={discarded} />
       </Fragment>
     )
   })
@@ -438,10 +448,19 @@ function EditedFilesCard({ diff, threadId, turnId, canUndo }: { diff: Diff; thre
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
           <Icon source={T.changes} size={14} color={muted(t, 0.7)} />
           <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
-            <Label color={fg(t, 0.92)} lineHeight={TEXT.lineHeight} truncate>
-              {groups ? editedFilesTitle(files.length, groups.map((g) => g.repo.name)) : `Edited ${plural(diff.files.length, 'file')}`}
-            </Label>
-            {(adds > 0 || dels > 0) && <DiffStat additions={adds} deletions={dels} />}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+              <Label color={discarded ? muted(t) : fg(t, 0.92)} lineHeight={TEXT.lineHeight} truncate>
+                {groups ? editedFilesTitle(files.length, groups.map((g) => g.repo.name)) : `Edited ${plural(diff.files.length, 'file')}`}
+              </Label>
+              {discarded && (
+                <div testId="edited-files-discarded" style={{ display: 'flex', flexShrink: 0, paddingLeft: 6, paddingRight: 6, paddingTop: 1, paddingBottom: 1, borderRadius: 999, borderWidth: 1, borderColor: border }}>
+                  <Label color={muted(t)} size={11} lineHeight={16} weight={500}>Discarded</Label>
+                </div>
+              )}
+            </div>
+            {discarded
+              ? <Label color={muted(t, 0.8)} size={11} lineHeight={16}>Reverted — these changes are not in the workspace</Label>
+              : (adds > 0 || dels > 0) && <DiffStat additions={adds} deletions={dels} />}
           </div>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
@@ -449,7 +468,7 @@ function EditedFilesCard({ diff, threadId, turnId, canUndo }: { diff: Diff; thre
             <Button variant="ghost" size="sm" testId="edited-undo" busy={reverting} iconAfter={T.undo} onClick={() => void undo()}>Undo</Button>
           )}
           <Button testId="edited-review" size="sm" onClick={() => openTab(threadId, { kind: 'diff' })}>Review</Button>
-          <IconButton testId="edited-files-toggle" label={expanded ? 'Hide edited files' : 'Show edited files'} icon={T.chevronDown} size="sm" onClick={() => setExpanded(!expanded)}>
+          <IconButton testId="edited-files-toggle" label={discarded ? (expanded ? 'Hide discarded files' : 'Show discarded files') : expanded ? 'Hide edited files' : 'Show edited files'} icon={T.chevronDown} size="sm" onClick={() => setExpanded(!expanded)}>
             <Chevron open={expanded} color={muted(t, t.variant === 'dark' ? 0.5 : 0.7)} />
           </IconButton>
         </div>
@@ -487,7 +506,7 @@ function RepoCaption({ name, border }: { name: string; border?: string }) {
   )
 }
 
-function EditedFileRow({ file, threadId, turnId, first, border, repo }: { file: Diff['files'][number]; threadId: ThreadId; turnId: string; first?: boolean; border: string; /** The member it belongs to: its path prefix is drawn muted. */ repo?: string }) {
+function EditedFileRow({ file, threadId, turnId, first, border, repo, discarded }: { file: Diff['files'][number]; threadId: ThreadId; turnId: string; first?: boolean; border: string; /** The member it belongs to: its path prefix is drawn muted. */ repo?: string; /** The turn was reverted: the row stays inspectable as history, labeled discarded, with no live file actions. */ discarded?: boolean }) {
   const t = useTheme()
   const g = useGlass()
   const [hover, setHover] = useState(false)
@@ -530,21 +549,23 @@ function EditedFileRow({ file, threadId, turnId, first, border, repo }: { file: 
       >
         <div testId={`edited-file-${file.path}`} onClick={toggle} style={{ display: 'flex', alignItems: 'center', gap: 8, flexGrow: 1, minWidth: 0 }}>
         <Chevron open={open} color={muted(t, 0.6)} />
-        <Icon source={diffFileIcons[getFileIconName(file.path)] ?? T.file} size={16} color={t.text} style={{ opacity: t.variant === 'dark' ? 0.8 : 0.7 }} />
+        <Icon source={diffFileIcons[getFileIconName(file.path)] ?? T.file} size={16} color={t.text} style={{ opacity: discarded ? 0.45 : t.variant === 'dark' ? 0.8 : 0.7 }} />
         {repo && repo !== '.' && file.path.startsWith(`${repo}/`) ? (
           <div style={{ display: 'flex', minWidth: 0, flexShrink: 1 }}>
             <Label color={muted(t, 0.6)} lineHeight={TEXT.lineHeight} style={{ flexShrink: 0 }}>{`${repo}/`}</Label>
-            <Label color={t.text} lineHeight={TEXT.lineHeight} truncate style={{ flexShrink: 1, hover: { textDecoration: 'underline' } }}>{stripRepoPrefix(file.path, repo)}</Label>
+            <Label color={discarded ? muted(t) : t.text} lineHeight={TEXT.lineHeight} truncate style={{ flexShrink: 1, hover: { textDecoration: 'underline' } }}>{stripRepoPrefix(file.path, repo)}</Label>
           </div>
         ) : (
-          <Label color={t.text} lineHeight={TEXT.lineHeight} truncate style={{ flexShrink: 1, hover: { textDecoration: 'underline' } }}>
+          <Label color={discarded ? muted(t) : t.text} lineHeight={TEXT.lineHeight} truncate style={{ flexShrink: 1, hover: { textDecoration: 'underline' } }}>
             {file.path}
           </Label>
         )}
         {isGeneratedFile(file) && <Label color={muted(t, 0.7)} size={10} style={{ borderRadius: 20, paddingLeft: 6, paddingRight: 6, backgroundColor: t.v('--color-background-elevated-secondary'), flexShrink: 0 }}>generated</Label>}
         <div style={{ flexGrow: 1 }} />
-        <DiffStat additions={file.additions} deletions={file.deletions} />
+        {discarded && <Label color={muted(t, 0.8)} size={11} lineHeight={16}>Discarded</Label>}
+        <DiffStat additions={file.additions} deletions={file.deletions} discarded={discarded} />
         </div>
+        {!discarded && <>
         <div style={{ display: 'flex', opacity: hover || actionFocus ? 1 : 0, pointerEvents: hover || actionFocus ? undefined : 'none' }}>
         <IconButton onFocus={() => setActionFocus(true)} onBlur={() => setActionFocus(false)} label="Open" icon={N.external} size="sm" onClick={() => void actOnThreadFile(threadId, file.path, 'open')} />
         <IconButton onFocus={() => setActionFocus(true)} onBlur={() => setActionFocus(false)} label={osLabels().reveal} icon={N.folder} size="sm" onClick={() => void actOnThreadFile(threadId, file.path, 'reveal')} />
@@ -555,9 +576,16 @@ function EditedFileRow({ file, threadId, turnId, first, border, repo }: { file: 
           <ShowInExplorerItem threadId={threadId} file={file.path} />
         </Menu>
         <IconButton testId={`edited-review-${file.path}`} label={`Open the changes in ${file.path} in a tab`} icon={T.panelRight} size="sm" onClick={() => openTab(threadId, { kind: 'diff', path: file.path })} />
+        </>}
       </div>
       <Collapse open={open && ready}>
         <div style={{ display: 'flex', flexDirection: 'column', borderTopWidth: 1, borderColor: raisedRim(g, border), backgroundColor: g.on ? 'rgba(0, 0, 0, 0)' : t.v('--background') }}>
+          {discarded && (
+            <div testId={`edited-discarded-${file.path}`} style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 12, paddingRight: 12, paddingTop: 8, paddingBottom: 8, borderBottomWidth: 1, borderColor: raisedRim(g, border) }}>
+              <Icon source={T.undo} size={12} color={muted(t)} />
+              <Para color={muted(t)} size={11}>Discarded version — this change was reverted and is not in the workspace.</Para>
+            </div>
+          )}
           {file.binary ? (
             <Para color={muted(t, 0.75)} size={11} style={{ paddingLeft: 12, paddingTop: 8, paddingBottom: 8 }}>Binary file</Para>
           ) : state === 'loading' ? (

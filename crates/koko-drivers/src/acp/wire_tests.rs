@@ -64,6 +64,35 @@ fn a_v2_answer_reads_as_v1_and_its_session_setup_is_translated() {
 }
 
 #[test]
+fn mcp_transports_read_the_initialize_answer_as_sent() {
+    use McpSupport::{Supported, Unknown, Unsupported};
+    let v1 = |caps: Value| negotiated(json!({ "protocolVersion": 1, "agentCapabilities": caps })).mcp_transports();
+    assert_eq!(v1(json!({ "mcpCapabilities": { "http": true } })), McpTransports { http: Supported, sse: Unsupported, stdio: Supported });
+    assert_eq!(
+        v1(json!({ "mcpCapabilities": { "http": false, "sse": true } })),
+        McpTransports { http: Unsupported, sse: Supported, stdio: Supported }
+    );
+    assert_eq!(
+        v1(json!({ "mcpCapabilities": {} })),
+        McpTransports { http: Unsupported, sse: Unsupported, stdio: Supported },
+        "reported, HTTP not among them"
+    );
+    assert_eq!(v1(json!({})), McpTransports { http: Unknown, sse: Unknown, stdio: Unknown }, "no MCP field is not a refusal");
+    assert_eq!(v1(json!({ "mcpCapabilities": { "http": {} } })).http, Supported, "an object-valued flag still says yes");
+
+    let v2 = |mcp: Value| {
+        negotiated(json!({ "protocolVersion": 2, "info": { "name": "echo" }, "capabilities": { "session": { "mcp": mcp } } }))
+            .mcp_transports()
+    };
+    assert_eq!(v2(json!({ "http": {}, "stdio": {} })), McpTransports { http: Supported, sse: Unsupported, stdio: Supported });
+    assert_eq!(v2(json!({ "stdio": {} })), McpTransports { http: Unsupported, sse: Unsupported, stdio: Supported });
+    assert_eq!(v2(json!({ "http": {} })), McpTransports { http: Supported, sse: Unsupported, stdio: Unsupported });
+    assert_eq!(v2(json!({ "sse": {} })).sse, Supported);
+    let no_mcp = negotiated(json!({ "protocolVersion": 2, "info": { "name": "echo" }, "capabilities": { "session": {} } }));
+    assert_eq!(no_mcp.mcp_transports(), McpTransports { http: Unknown, sse: Unknown, stdio: Unknown });
+}
+
+#[test]
 fn a_v2_prompt_ends_when_the_session_goes_idle() {
     let wire = v2();
     wire.outgoing(json!({ "jsonrpc": "2.0", "id": 5, "method": "session/prompt", "params": { "sessionId": "s", "prompt": [] } }));

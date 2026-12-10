@@ -17,5 +17,5 @@ export function underWorkspace(path: string, cwd: string | null | undefined): st
   return path.startsWith(`${root}/`) ? path.slice(root.length + 1) : null
 }
 
-const IMAGE_FILE = /\.(?:png|jpe?g|gif|webp|avif)$/i
+const IMAGE_FILE = /\.(?:png|jpe?g|jfif|gif|webp|avif)$/i
 export const isImageFile = (path: string) => IMAGE_FILE.test(path)
