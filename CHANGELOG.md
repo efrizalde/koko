@@ -1,5 +1,23 @@
 # Versions and what shipped
 
+### Stable 0.1.9
+
+Approval cards now name the concrete file paths and commands a request will touch, with secret-shaped text masked, so approving an agent action never means guessing what it does. Diffs classify generated files (lockfiles, `@generated` output), list them last, and start them collapsed, and files saved in legacy encodings decode into readable diffs instead of replacement characters. Workspace diffs report the branch actually checked out, and archived-thread search snippets tolerate empty text. MCP servers an agent cannot use are named in a once-per-session warning instead of being skipped silently, and a GitHub "not found" answer now says which account it was for, with a private-repo explanation. The terminal sends modified Insert keys to programs and draws underlines in the color the program sets (SGR 58). Reverted turns mark their edited files and open diffs as discarded, .jfif photos are accepted as JPEG images everywhere, and on Windows a background updater no longer flashes a console window.
+
+- [Approval cards name concrete paths and commands](https://github.com/efrizalde/koko/pull/162)
+- [Generated files classified, listed last, collapsed](https://github.com/efrizalde/koko/pull/156)
+- [Legacy-encoded files decoded in diffs](https://github.com/efrizalde/koko/pull/164)
+- [Workspace diffs report the checked-out branch](https://github.com/efrizalde/koko/pull/154)
+- [Archive search tolerates empty-text snippets](https://github.com/efrizalde/koko/pull/155)
+- [MCP servers an agent cannot use are named](https://github.com/efrizalde/koko/pull/159)
+- [GitHub not-found answers name the account](https://github.com/efrizalde/koko/pull/163)
+- [Modified Insert keys reach terminal programs](https://github.com/efrizalde/koko/pull/158)
+- [Terminal underlines in the program's color (SGR 58)](https://github.com/efrizalde/koko/pull/160)
+- [Reverted turns marked discarded](https://github.com/efrizalde/koko/pull/152)
+- [.jfif photos accepted as JPEG](https://github.com/efrizalde/koko/pull/161)
+- [Windows: no console flash from a background updater](https://github.com/efrizalde/koko/pull/153)
+- [Published macOS, Windows, Linux, and Android assets](https://github.com/efrizalde/koko/releases/tag/release-v0.1.9)
+
 ### Stable 0.1.8
 
 Display math now typesets in replies and Markdown previews, with inline math kept as styled text behind a currency guard and a setting to turn it off. Settings files that fail validation are named with the rejection reason and a recovery path instead of failing quietly, and schedules pause with a clear reason when their kept thread moves to another machine. GitLab checks no longer fail on jobs that are allowed to fail, worktree cleanup recognizes branches landed by rebase, cherry-pick, or squash, and the inline-visuals check ignores viewport units inside CSS comments and strings. On desktop, the thinking level leaves the chat footer, fast mode becomes a switch in the model dialog, queue and steer collapse into one icon, and Activity task actions become right-aligned icon buttons with tooltips; on Windows the desktop launches the daemon directly instead of through a headless console host. Mobile opens the Agents sheet instantly from cached lists and stops needless redraws across thread rows. Pull requests now follow a template that requires screenshots for UI changes.
