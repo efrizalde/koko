@@ -662,10 +662,23 @@ impl TerminalManager {
         let pty = native_pty_system();
         let pair = pty.openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }).context("openpty")?;
 
-        let (program, args) = match command.as_deref() {
+        let (program, mut args) = match command.as_deref() {
             Some([p, rest @ ..]) => (p.clone(), rest.to_vec()),
             _ => (default_shell(), vec![]),
         };
+        // Shell integration for command history (#113): fish takes hooks on
+        // its command line; zsh gets a wrapper ZDOTDIR below. PowerShell's
+        // prompt wrapping stays out for now — its terminals record command
+        // text, and OSC 133 when the user's own prompt emits it.
+        let program_name = program.rsplit(['/', '\\']).next().unwrap_or(&program).to_string();
+        if command.is_none() && program_name.starts_with("fish") {
+            args.push("--init-command".into());
+            args.push(
+                "function __koko_history_preexec --on-event fish_preexec; printf '\\033]133;C\\007'; end; \
+                 function __koko_history_postexec --on-event fish_postexec; printf '\\033]133;D;%s\\007' $status; printf '\\033]7;file://%s%s\\007' (hostname) (pwd); end"
+                    .into(),
+            );
+        }
         let mut cmd = CommandBuilder::new(&program);
         cmd.args(&args);
         cmd.cwd(shell_cwd(&cwd));
@@ -674,12 +687,27 @@ impl TerminalManager {
         // Best-effort shell integration for bash (#113): PS0 marks command
         // start, PROMPT_COMMAND reports the exit code. A user's rc file may
         // replace either; capture then falls back to command text only.
-        // Other shells record through OSC 133 when their own integration
-        // emits it, and through input capture otherwise.
-        let program_name = program.rsplit(['/', '\\']).next().unwrap_or(&program);
         if command.is_none() && program_name.starts_with("bash") {
             env_map.entry("PS0".into()).or_insert_with(|| "\\033]133;C\\007".into());
             env_map.entry("PROMPT_COMMAND".into()).or_insert_with(|| "printf '\\033]133;D;%s\\007' \"$?\"".into());
+        }
+        // zsh: point ZDOTDIR at a wrapper that sources the user's own startup
+        // files first, then installs preexec/precmd hooks. When the wrapper
+        // cannot be written, zsh falls back to command-text-only records.
+        if command.is_none() && program_name.starts_with("zsh") {
+            match zsh_wrapper_dir() {
+                Ok(dir) => {
+                    let original = env_map
+                        .get("ZDOTDIR")
+                        .cloned()
+                        .or_else(|| std::env::var("ZDOTDIR").ok())
+                        .or_else(|| env_map.get("HOME").cloned())
+                        .unwrap_or_default();
+                    env_map.insert("KOKO_ZDOTDIR_ORIG".into(), original);
+                    env_map.insert("ZDOTDIR".into(), dir.display().to_string());
+                }
+                Err(error) => tracing::debug!(%error, "zsh history wrapper unavailable"),
+            }
         }
         for (key, value) in env_map {
             cmd.env(key, value);
@@ -1097,6 +1125,34 @@ fn terminal_environment_from(
     env
 }
 
+/// The zsh wrapper directory for command-history hooks (#113), written once
+/// per daemon process. Each startup file sources the user's own file of the
+/// same name from `KOKO_ZDOTDIR_ORIG`; `.zshrc` then installs preexec/precmd
+/// hooks that report command start, exit code, and cwd. A user's `.zshenv`
+/// that re-points ZDOTDIR keeps full control and simply skips the hooks.
+fn zsh_wrapper_dir() -> Result<std::path::PathBuf> {
+    static DIR: std::sync::OnceLock<Result<std::path::PathBuf, String>> = std::sync::OnceLock::new();
+    DIR.get_or_init(|| {
+        let dir = std::env::temp_dir().join(format!("koko-zsh-history-{}", std::process::id()));
+        let write = |name: &str, body: &str| std::fs::write(dir.join(name), body);
+        let result = std::fs::create_dir_all(&dir).and_then(|()| {
+            write(".zshenv", "[ -f \"$KOKO_ZDOTDIR_ORIG/.zshenv\" ] && source \"$KOKO_ZDOTDIR_ORIG/.zshenv\"\n")?;
+            write(".zprofile", "[ -f \"$KOKO_ZDOTDIR_ORIG/.zprofile\" ] && source \"$KOKO_ZDOTDIR_ORIG/.zprofile\"\n")?;
+            write(".zlogin", "[ -f \"$KOKO_ZDOTDIR_ORIG/.zlogin\" ] && source \"$KOKO_ZDOTDIR_ORIG/.zlogin\"\n")?;
+            write(
+                ".zshrc",
+                "[ -f \"$KOKO_ZDOTDIR_ORIG/.zshrc\" ] && source \"$KOKO_ZDOTDIR_ORIG/.zshrc\"\n\
+                 __koko_history_preexec() { printf '\\033]133;C\\007' }\n\
+                 __koko_history_precmd() { local s=$?; printf '\\033]133;D;%s\\007' \"$s\"; printf '\\033]7;file://%s%s\\007' \"$HOST\" \"$PWD\" }\n\
+                 autoload -Uz add-zsh-hook 2>/dev/null && { add-zsh-hook preexec __koko_history_preexec; add-zsh-hook precmd __koko_history_precmd }\n",
+            )
+        });
+        result.map(|()| dir).map_err(|error| error.to_string())
+    })
+    .clone()
+    .map_err(|error| anyhow!(error))
+}
+
 fn default_shell() -> String {
     #[cfg(windows)]
     {
@@ -1407,6 +1463,19 @@ mod tests {
         assert!(matches!(events.get(1), Some(OscEvent::CwdChanged(path)) if path == "/work/my proj"));
         events = capture.feed_output(b"\x1b]133;C;make test\x07");
         assert!(matches!(events.pop(), Some(OscEvent::CommandStarted(Some(cmd))) if cmd == "make test"));
+    }
+
+    #[test]
+    fn the_zsh_wrapper_sources_the_users_files_and_installs_hooks() {
+        let dir = zsh_wrapper_dir().unwrap();
+        let rc = std::fs::read_to_string(dir.join(".zshrc")).unwrap();
+        assert!(rc.contains("source \"$KOKO_ZDOTDIR_ORIG/.zshrc\""), "{rc}");
+        assert!(rc.contains("133;D;"), "{rc}");
+        assert!(rc.contains("add-zsh-hook precmd"), "{rc}");
+        for name in [".zshenv", ".zprofile", ".zlogin"] {
+            let body = std::fs::read_to_string(dir.join(name)).unwrap();
+            assert!(body.contains(&format!("source \"$KOKO_ZDOTDIR_ORIG/{name}\"")), "{name}: {body}");
+        }
     }
 
     #[test]
