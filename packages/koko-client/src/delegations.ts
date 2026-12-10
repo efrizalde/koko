@@ -211,6 +211,110 @@ export function plainLine(text: string | null | undefined, limit = 140): string 
   return `${(atWord ? prefix.slice(0, space) : prefix).trimEnd()}…`;
 }
 
+/** Code lines a preview keeps from one fenced block before eliding the rest behind "…". */
+const PREVIEW_CODE_LINES = 3;
+
+/** Markdown a preview scans; past this the tail is dropped whole, never mid-line. */
+const PREVIEW_SCAN_CHARS = 16384;
+
+/** Inline markdown as its plain reading: code spans verbatim, links and images as their text, emphasis unmarked. */
+function previewInline(text: string): string {
+  const spans: string[] = [];
+  const held = text.replace(/(`+)([\s\S]*?)\1/g, (_match, _ticks: string, code: string) => {
+    spans.push(code.trim());
+    return `\u0000${spans.length - 1}\u0000`;
+  });
+  const plain = held
+    .replace(/!\[([^\]]*)\]\((?:<[^>]*>|[^()]*(?:\([^()]*\)[^()]*)*)\)/g, "$1")
+    .replace(/\[([^\]]*)\]\((?:<[^>]*>|[^()]*(?:\([^()]*\)[^()]*)*)\)/g, "$1")
+    .replace(/\[([^\]]+)\]\[[^\]]*\]/g, "$1")
+    .replace(/<((?:https?|mailto):[^>\s]+)>/g, "$1")
+    .replace(/<[^>]+>/g, "")
+    .replace(/\*\*(.+?)\*\*/g, "$1")
+    .replace(/(^|[\s(])(__)([^_\s][^_]*?)\2(?=[\s).,;:!?]|$)/g, "$1$3")
+    .replace(/~~(.+?)~~/g, "$1")
+    .replace(/\*([^*\s][^*]*?)\*/g, "$1")
+    .replace(/(^|[\s(])_([^_\s][^_]*?)_(?=[\s).,;:!?]|$)/g, "$1$2")
+    // A strong marker its pair never reached (a cut-off result) must not show as syntax.
+    .replace(/\*\*/g, "")
+    .replace(/\\([!-/:-@\[-`{-~])/g, "$1");
+  return plain.replace(/\u0000(\d+)\u0000/g, (_match, index: string) => spans[Number(index)] ?? "");
+}
+
+/** One markdown line as preview text, or null for lines with no reading (rules, definitions, table separators). */
+function previewLine(raw: string): string | null {
+  if (/^ {0,3}\[[^\]]+\]:[ \t]*\S+/.test(raw)) return null;
+  if (/^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/.test(raw)) return null;
+  if (/^ {0,3}=+[ \t]*$/.test(raw)) return null;
+  if (/^[ \t]*\|?[ \t:|-]*-[ \t:|-]*\|[ \t:|-]*$/.test(raw) && !/[^\s:|-]/.test(raw)) return null;
+  let line = raw;
+  for (let quote = /^ {0,3}>[ \t]?/.exec(line); quote; quote = /^ {0,3}>[ \t]?/.exec(line)) line = line.slice(quote[0].length);
+  const heading = /^ {0,3}#{1,6}[ \t]+(.*)$/.exec(line);
+  if (heading) return previewInline(heading[1]!.replace(/[ \t]+#+[ \t]*$/, "")).trim();
+  if (/^ {0,3}#{1,6}[ \t]*$/.test(line)) return "";
+  const trimmed = line.trim();
+  if (/^\|.*\|$/.test(trimmed)) {
+    return trimmed.slice(1, -1).split("|").map((cell) => previewInline(cell).trim()).filter(Boolean).join(" · ");
+  }
+  const item = /^(\s*)([-*+]|\d{1,9}[.)])[ \t]+(.*)$/.exec(line);
+  if (item) {
+    const indent = "  ".repeat(Math.min(3, Math.floor(item[1]!.replace(/\t/g, "  ").length / 2)));
+    const task = /^\[([ xX])\][ \t]+(.*)$/.exec(item[3]!);
+    if (task) return `${indent}${task[1]!.toLowerCase() === "x" ? "☑" : "☐"} ${previewInline(task[2]!).trim()}`;
+    const marker = /^\d/.test(item[2]!) ? `${item[2]!.replace(/[)]$/, ".")} ` : "• ";
+    return `${indent}${marker}${previewInline(item[3]!).trim()}`;
+  }
+  return previewInline(trimmed).trim();
+}
+
+/**
+ * Markdown as clean multi-line preview text: syntax stripped, line breaks and list structure kept,
+ * fenced code shown as its first lines with the rest elided. The result is plain text, so a line
+ * clamp over it can only cut words, never a formatting construct into visible syntax.
+ */
+export function previewText(text: string | null | undefined): string {
+  let source = (text ?? "").replace(/\r\n?/g, "\n");
+  if (source.length > PREVIEW_SCAN_CHARS) {
+    source = source.slice(0, PREVIEW_SCAN_CHARS);
+    const cut = source.lastIndexOf("\n");
+    if (cut > 0) source = source.slice(0, cut);
+  }
+  const out: string[] = [];
+  let fence: string | null = null;
+  let codeKept = 0;
+  let codeElided = false;
+  for (const raw of source.split("\n")) {
+    const fenceMark = /^ {0,3}(`{3,}|~{3,})/.exec(raw)?.[1];
+    if (fence) {
+      if (fenceMark && fenceMark[0] === fence[0] && fenceMark.length >= fence.length) {
+        fence = null;
+        if (codeElided) out.push("…");
+        codeElided = false;
+        codeKept = 0;
+      } else if (codeKept < PREVIEW_CODE_LINES) {
+        out.push(raw.trimEnd());
+        codeKept += 1;
+      } else {
+        codeElided = true;
+      }
+      continue;
+    }
+    if (fenceMark) {
+      fence = fenceMark;
+      codeKept = 0;
+      codeElided = false;
+      continue;
+    }
+    const line = previewLine(raw);
+    if (line === null) continue;
+    if (!line && (!out.length || !out[out.length - 1])) continue;
+    out.push(line);
+  }
+  if (fence && codeElided) out.push("…");
+  while (out.length && !out[out.length - 1]) out.pop();
+  return out.join("\n");
+}
+
 /** Preview of a settled child: the error leads when it failed, else the first line of its result. */
 export function resultPreview(item: Pick<AgentResultItem, "status" | "result" | "error">, limit = 140): string {
   if (item.status === "failed" || item.status === "interrupted") {
