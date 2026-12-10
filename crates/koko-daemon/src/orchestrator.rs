@@ -7231,7 +7231,9 @@ mod tests {
     async fn retrying_a_create_whose_message_failed_reuses_the_thread() {
         let fixture = Fixture::new();
         let (thread_id, message_id) = (Uuid::now_v7(), Uuid::now_v7());
-        // The thread is created, then its first message is refused (the harness is updating).
+        // The thread is created, then its first message is refused (the harness is updating). The send waits
+        // for the update first, so shrink its budget to reach the refusal.
+        fixture.orchestrator.inner.harness_wait_ms.store(150, std::sync::atomic::Ordering::Relaxed);
         let gate = fixture.orchestrator.inner.harness_gates[&ProviderKind::Codex].clone().write_owned().await;
         let failed = fixture.orchestrator.create_thread(client_create(&fixture, thread_id, Some(message_id), "hello")).await;
         assert!(failed.unwrap_err().to_string().contains("updating"));
