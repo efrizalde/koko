@@ -212,7 +212,7 @@ impl Orchestrator {
 mod tests {
     use super::*;
     use chrono::Utc;
-    use koko_protocol::{EventOrigin, MessageId, UserMessage};
+    use koko_protocol::{EventOrigin, MessageId, RewindConversation, UserMessage};
     use uuid::Uuid;
 
     #[test]
