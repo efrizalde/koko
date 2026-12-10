@@ -408,3 +408,26 @@ test("line counts of an edit skip the lines both sides share", () => {
   assert.deepEqual(toolLineCounts(call("apply_patch", { changes: [{ path: "a", diff: "--- a\n+++ a\n@@\n-old\n+new\n+more\n ctx" }] })), { additions: 2, deletions: 1 })
   assert.equal(toolLineCounts(call("Read", { file_path: "a" })), null)
 })
+
+test("an ACP request's locations name its files", () => {
+  const edit = call("edit", { title: "Edit file", raw: { content: "x" }, locations: [{ path: "/repo/src/main.rs", line: 3 }] })
+  assert.deepEqual(toolLine(edit, false), { verb: "Editing", detail: "…/src/main.rs", mono: true, kind: "edit" })
+  const read = call("read", { title: "", raw: null, locations: [{ path: "src/lib.rs" }] })
+  assert.equal(toolLine(read, true).detail, "src/lib.rs")
+})
+
+test("deletes and moves name their paths", () => {
+  const del = call("delete", { title: "", raw: null, locations: [{ path: "/repo/old.rs" }] })
+  assert.deepEqual(toolLine(del, true), { verb: "Deleted", detail: "repo/old.rs", mono: true, kind: "delete" })
+  const move = call("move", { title: "", raw: { from: "/repo/a.rs", to: "/repo/b.rs" }, locations: [{ path: "/repo/a.rs" }] })
+  assert.deepEqual(toolLine(move, false), { verb: "Moving", detail: "repo/a.rs → repo/b.rs", mono: true, kind: "move" })
+  // A symbol rename is not a file move.
+  assert.equal(toolLine(call("renameSymbol", { path: "/repo/a.rs" }), true).kind, "other")
+})
+
+test("locations name the target of a write and the chip target of a delete", () => {
+  const write = call("write", { title: "", raw: { content: "x" }, locations: [{ path: "/repo/new.rs" }] })
+  assert.equal(toolLine(write, false).detail, "repo/new.rs")
+  assert.deepEqual(toolTarget(call("delete", { locations: [{ path: "/repo/old.rs" }] })), { kind: "files", paths: ["/repo/old.rs"] })
+  assert.deepEqual(toolTarget(call("edit", { locations: [{ path: "/repo/a.rs" }] })), { kind: "files", paths: ["/repo/a.rs"] })
+})
