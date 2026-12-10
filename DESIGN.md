@@ -1,0 +1,770 @@
+---
+version: alpha
+name: Koko
+description: >-
+  Design system for Koko, a local-first workbench for coding agents. One
+  shared visual language across the native desktop app (GPUIX) and the
+  mobile app (Expo): carbon-and-bone neutrals, colour reserved for state,
+  surface steps instead of shadows, and motion that stays out of the way.
+  Tokens below are the observed values from the shipping apps; the prose
+  explains how they are applied. Platform sections record where desktop
+  and mobile deliberately diverge.
+colors:
+  light:
+    primary: "#151515"
+    on-primary: "#FFFFFF"
+    accent: "#0169CC"
+    accent-mobile: "#0969DA"
+    accent-ink: "#0160BD"
+    accent-soft: "#EAF3FF"
+    brand-accent: "#526d28"
+    background: "#F1F0EA"
+    grouped: "#F2F2F7"
+    surface: "#FFFFFF"
+    card: "#F4F4F5"
+    raised: "#F2F2F2"
+    ink: "#151515"
+    secondary: "#666666"
+    muted: "#777777"
+    line: "#E5E5E5"
+    positive: "#008A38"
+    negative: "#BA2623"
+    negative-soft: "#FCEBEA"
+    warning: "#856014"
+    warning-soft: "#FAF2DF"
+    code: "#F5F5F5"
+    desktop-frame: "#DEDCD6"
+    desktop-sidebar: "#E7E6E0"
+    desktop-panel: "#F4F3EF"
+    desktop-popover: "#FFFFFF"
+  dark:
+    primary: "#D8F795"
+    on-primary: "#141414"
+    accent: "#3386D6"
+    accent-mobile: "#339CFF"
+    accent-ink: "#8CC1F4"
+    accent-soft: "#203247"
+    brand-accent: "#D8F795"
+    background: "#151515"
+    grouped: "#111111"
+    surface: "#202020"
+    card: "#232325"
+    raised: "#2B2B2B"
+    ink: "#F1F0EA"
+    secondary: "#B3B3B3"
+    muted: "#999999"
+    line: "#333333"
+    positive: "#40C977"
+    negative: "#FA423E"
+    negative-soft: "#3A2222"
+    warning: "#DFBD7C"
+    warning-soft: "#383024"
+    code: "#222222"
+    desktop-frame: "#2A2A2A"
+    desktop-sidebar: "#1E1E1E"
+    desktop-panel: "#171717"
+    desktop-popover: "#2E2E2E"
+typography:
+  desktop:
+    ui:
+      fontFamily: "Geist, SF Pro, Segoe UI Variable Text, system-ui"
+      fontSize: 14px
+      fontWeight: 400
+      lineHeight: 20px
+    ui-medium:
+      fontFamily: "Geist, SF Pro, Segoe UI Variable Text, system-ui"
+      fontSize: 14px
+      fontWeight: 500
+      lineHeight: 20px
+    label-sm:
+      fontFamily: "Geist, SF Pro, Segoe UI Variable Text, system-ui"
+      fontSize: 12px
+      fontWeight: 500
+      lineHeight: 16px
+    label-md:
+      fontFamily: "Geist, SF Pro, Segoe UI Variable Text, system-ui"
+      fontSize: 13px
+      fontWeight: 500
+      lineHeight: 18px
+    transcript:
+      fontFamily: "Geist, SF Pro, Segoe UI Variable Text, system-ui"
+      fontSize: 14px
+      fontWeight: 400
+      lineHeight: 22.75px
+    meta:
+      fontFamily: "Geist, SF Pro, Segoe UI Variable Text, system-ui"
+      fontSize: 12px
+      fontWeight: 400
+      lineHeight: 19.5px
+    code:
+      fontFamily: "Geist Mono, JetBrains Mono, SF Mono, Menlo, monospace"
+      fontSize: 13px
+      fontWeight: 400
+      lineHeight: 21.125px
+    sheet-title:
+      fontFamily: "Geist, SF Pro, Segoe UI Variable Text, system-ui"
+      fontSize: 20px
+      fontWeight: 600
+      lineHeight: 20px
+  mobile:
+    large-title:
+      fontFamily: "SF Pro, Roboto, system-ui"
+      fontSize: 34px
+      fontWeight: 700
+      lineHeight: 41px
+      letterSpacing: -0.4px
+    title:
+      fontFamily: "SF Pro, Roboto, system-ui"
+      fontSize: 22px
+      fontWeight: 600
+      lineHeight: 28px
+      letterSpacing: -0.3px
+    headline:
+      fontFamily: "SF Pro, Roboto, system-ui"
+      fontSize: 17px
+      fontWeight: 600
+      lineHeight: 22px
+      letterSpacing: -0.2px
+    body:
+      fontFamily: "SF Pro, Roboto, system-ui"
+      fontSize: 17px
+      fontWeight: 400
+      lineHeight: 24px
+      letterSpacing: -0.2px
+    prose:
+      fontFamily: "SF Pro, Roboto, system-ui"
+      fontSize: 17px
+      fontWeight: 400
+      lineHeight: 26px
+      letterSpacing: -0.2px
+    label:
+      fontFamily: "SF Pro, Roboto, system-ui"
+      fontSize: 15px
+      fontWeight: 500
+      lineHeight: 20px
+      letterSpacing: -0.1px
+    footnote:
+      fontFamily: "SF Pro, Roboto, system-ui"
+      fontSize: 13px
+      fontWeight: 400
+      lineHeight: 18px
+    caption:
+      fontFamily: "SF Pro, Roboto, system-ui"
+      fontSize: 12px
+      fontWeight: 400
+      lineHeight: 16px
+    code:
+      fontFamily: "ui-monospace, SF Mono, monospace"
+      fontSize: 13px
+      fontWeight: 400
+      lineHeight: 20px
+rounded:
+  desktop:
+    xs: 5px
+    sm: 8px
+    md: 9px
+    lg: 11px
+    xl: 13px
+    picker: 10.4px
+    card: 12px
+    composer: 19.2px
+    pill: 999px
+  mobile:
+    xs: 6px
+    sm: 10px
+    md: 14px
+    lg: 20px
+    xl: 28px
+    full: 999px
+spacing:
+  2xs: 2px
+  xs: 4px
+  sm: 8px
+  md: 12px
+  lg: 16px
+  xl: 24px
+  2xl: 32px
+  3xl: 48px
+motion:
+  hover:
+    duration: 90ms
+    timingFunction: "cubic-bezier(0.4, 0, 0.2, 1)"
+  state-change:
+    duration: 150ms
+    timingFunction: "cubic-bezier(0.23, 1, 0.32, 1)"
+  surface-enter:
+    duration: 250ms
+    timingFunction: "cubic-bezier(0.22, 1, 0.36, 1)"
+  surface-exit:
+    duration: 150ms
+    timingFunction: "cubic-bezier(0.23, 1, 0.32, 1)"
+  disclosure:
+    duration: 220ms
+    timingFunction: "cubic-bezier(0.32, 0.72, 0, 1)"
+  press:
+    duration: 120ms
+    timingFunction: "cubic-bezier(0.23, 1, 0.32, 1)"
+components:
+  button-primary:
+    backgroundColor: "{colors.dark.primary}"
+    textColor: "{colors.dark.on-primary}"
+    typography: "{typography.desktop.label-md}"
+    rounded: "{rounded.desktop.md}"
+    height: 28px
+    padding: 12px
+  button-primary-light:
+    backgroundColor: "{colors.light.primary}"
+    textColor: "{colors.light.on-primary}"
+    typography: "{typography.desktop.label-md}"
+    rounded: "{rounded.desktop.md}"
+    height: 28px
+    padding: 12px
+  button-secondary:
+    backgroundColor: "{colors.dark.raised}"
+    textColor: "{colors.dark.ink}"
+    typography: "{typography.desktop.label-md}"
+    rounded: "{rounded.desktop.md}"
+    height: 28px
+    padding: 12px
+  button-mobile-prominent:
+    backgroundColor: "{colors.dark.primary}"
+    textColor: "{colors.dark.on-primary}"
+    typography: "{typography.mobile.label}"
+    rounded: "{rounded.mobile.md}"
+    height: 48px
+    padding: 20px
+  button-mobile-tinted:
+    backgroundColor: "{colors.dark.accent-soft}"
+    textColor: "{colors.dark.accent-mobile}"
+    typography: "{typography.mobile.label}"
+    rounded: "{rounded.mobile.full}"
+    height: 36px
+    padding: 14px
+  field:
+    backgroundColor: "{colors.dark.raised}"
+    textColor: "{colors.dark.ink}"
+    typography: "{typography.desktop.ui}"
+    rounded: "{rounded.desktop.md}"
+    height: 28px
+    padding: 12px
+  chip:
+    backgroundColor: "{colors.dark.raised}"
+    textColor: "{colors.dark.ink}"
+    typography: "{typography.desktop.label-md}"
+    rounded: "{rounded.desktop.pill}"
+    height: 28px
+    padding: 12px
+  card:
+    backgroundColor: "{colors.dark.card}"
+    textColor: "{colors.dark.ink}"
+    rounded: "{rounded.desktop.xl}"
+    padding: 13px
+  menu:
+    backgroundColor: "{colors.dark.desktop-popover}"
+    textColor: "{colors.dark.ink}"
+    rounded: "{rounded.desktop.picker}"
+    padding: 4px
+  list-row:
+    backgroundColor: "{colors.light.surface}"
+    textColor: "{colors.light.ink}"
+    typography: "{typography.mobile.body}"
+    rounded: "{rounded.mobile.md}"
+    height: 44px
+    padding: 16px
+  composer:
+    backgroundColor: "{colors.dark.desktop-frame}"
+    textColor: "{colors.dark.ink}"
+    typography: "{typography.desktop.ui}"
+    rounded: "{rounded.desktop.composer}"
+    padding: 14px
+  user-bubble:
+    backgroundColor: "{colors.dark.raised}"
+    textColor: "{colors.dark.ink}"
+    typography: "{typography.mobile.body}"
+    rounded: "{rounded.mobile.lg}"
+    padding: 14px
+---
+
+# Koko Design System
+
+## Overview
+
+**Creative North Star: "The quiet workbench."** Koko is a tool people sit
+inside for hours while agents work. The interface stays calm and
+near-monochrome (carbon `#151515` and bone `#F1F0EA` carry almost every
+surface) so that the one thing that moves, changes colour, or asks for
+attention is the thing that needs the person. Colour is information, never
+decoration.
+
+This document records the design system as observed in the shipping apps:
+the desktop app in `apps/gpuix` (GPUIX, a native renderer; no DOM, no CSS
+cascade) and the mobile app in `apps/mobile` (Expo / React Native).
+Token values in the frontmatter are normative; the prose explains how they
+are applied. Where desktop and mobile deliberately diverge, both values
+are recorded and the divergence is named. Anything not yet true of the
+apps is quarantined in "Observed vs Proposed" at the end and is
+non-normative.
+
+Key characteristics:
+
+- **Colour means state.** The commit action and every selection share one
+  translucent accent tint; neutrals are ink alphas that composite over any
+  surface, including translucent window material.
+- **One primary per surface.** Every card, sheet, and screen has at most
+  one commit action; quieter actions step down (secondary, ghost, or the
+  deliberately muted agent-action style) so the primary stays findable.
+- **Elevation is a step, not a shadow.** Resting surfaces separate by
+  small surface-value steps and hairlines. Shadows belong to floating
+  layers only (menus, dialogs, sheets, toasts).
+- **The transcript folds work; prose carries the turn.** Tool activity
+  collapses into muted summary lines. Approvals, questions, and errors
+  always break through the fold.
+- **Failures speak plainly.** Problem surfaces lead with a plain-language
+  headline and one fix; technical detail sits behind a disclosure, never
+  in the headline.
+- **Platform-native where it counts.** System fonts and native controls
+  on mobile, native menus and window material on desktop, OS
+  accessibility settings followed live on both.
+
+Anti-references (what Koko deliberately is not): a colourful dashboard, a
+chat toy with bubbles for every message, a web page in a window frame.
+Assistant prose is full-width text, not chat bubbles, on both platforms.
+
+## Colors
+
+Two accent roles exist and must not be confused:
+
+- **Brand accent** (`brand-accent`): lime `#D8F795` in dark, olive
+  `#526d28` in light. It seeds the desktop chrome theme (links, focus
+  ring derivation, status colours) and appears as the dark-mode primary
+  fill on mobile (`prominent`). It is Koko's identity colour.
+- **Interaction accent** (`accent`): blue `#3386D6` dark / `#0169CC`
+  light. It drives interactive state in the desktop control system
+  (primary tint, selection, focus ring, switch, slider) and links /
+  selection on mobile (`#339CFF` dark / `#0969DA` light; mobile values
+  are recorded in the token table under the same role).
+
+**The Tinted State Rule.** On desktop, primary and selected states are
+translucent tints of the interaction accent (24% fill dark, 11% light,
+with accent-ink labels), never solid slabs, so state reads identically
+over opaque and glass surfaces. Mobile is the deliberate exception: the
+one commit button per screen is a solid `primary` fill (carbon in light,
+lime in dark, never pure white in dark), because a phone screen has one
+thumb target that must win.
+
+Neutrals are ink alphas on desktop (fills at 2.6–10.5% ink, borders at
+4.6–11.8% ink, secondary text at ~62% ink, tertiary at ~33–40% ink) and
+flat semantic hexes on mobile (`ink`, `secondary`, `muted`, `line`).
+Both derive from the same carbon/bone pair, so the two apps read as one
+product at a glance.
+
+Semantic colours are shared in meaning: `positive` (diff added, success),
+`negative` (diff removed, destructive), `warning`, plus soft tints
+(`negative-soft`, `warning-soft`, `accent-soft`) for banners and badges.
+Desktop adds task-status hues (run/review/done/urgent, oklch-derived) and
+a skill purple; mobile carries equivalent task colours as local tokens.
+
+**The One Primary Rule.** A surface gets one primary-coloured commit
+action. Destructive actions are tinted or text-only; a solid red fill
+exists only inside a confirmation.
+
+## Typography
+
+Desktop type is dense and quiet: 14px UI text as the base, 13px control
+labels, 12px meta, with transcript prose at 14/22.75 and code at
+13/21.125 (`apps/gpuix/src/transcript/kit.tsx`). Weights are 400/500/600;
+600 is reserved for the primary action and headings. The UI face resolves
+to the system face (SF Pro on macOS, Segoe UI Variable on Windows) with
+bundled Geist as the fallback and Geist Mono for code
+(`apps/gpuix/src/platform/fonts.ts`). Numbers in fields, clocks, and
+counts use tabular figures.
+
+Mobile type follows the platform reading scale: body and prose at 17px
+(prose gets 26px leading for long answers), titles at 22/34, labels at
+15/500, footnote 13, caption 12 (`apps/mobile/src/ui/theme.tsx`). Text
+honours system Dynamic Type with ceilings (200% for reading roles, 160%
+for chrome) and stacks an in-app 85–135% text-size multiplier on top.
+Mobile renders the platform system font at runtime; mono is
+`ui-monospace` / `monospace`.
+
+**The Reading Rule.** Assistant answers are reading matter, not chat
+decoration: generous leading (1.5–1.625), full width, no bubble. The
+user's own messages are the only bubbles, and they reuse the composer's
+surface so input and sent message read as one material.
+
+## Layout
+
+Desktop is built on a 28px unit: rows and controls at 24/28/32px,
+radius 9px, 14px text. The window is a 46px title bar, a 52px app rail,
+and one workspace card (radius 12) that owns all clipping; the thread
+panel resizes 208–480px (default 256) and the dock sits right, inline or
+overlay. Whole-window UI zoom (80–200%) is the density and text-size
+mechanism; layout reflows, nothing is px-scaled in code. Minimum window
+is 900×600 at 100% zoom.
+
+Mobile spacing is a 4pt grid (`2/4/8/12/16/24/32/48`): items within a
+group sit 8 apart, groups sit 32 apart (at least twice the inner gap).
+The readable column caps at 760pt; gutters are 16pt on phones, 24pt on
+wide layouts. At 700pt width and above the app becomes a split shell
+(sidebar 248–440, conversation minimum 480, optional inspector 380–560);
+below that it is a single-column stack. Transcript rhythm: 32 above a
+turn, 12 within it, 4 for tool rows.
+
+Both platforms share the spacing scale values; desktop writes spacing as
+literals clustered on the same grid (see "Observed vs Proposed").
+
+## Elevation & Depth
+
+Depth is expressed as surface steps. Desktop dark steps run frame
+`#2A2A2A` > sidebar `#1E1E1E` > content `#151515`, with popovers pinned
+at `#2E2E2E` so floating layers lift instead of sink; light reverses the
+direction. Mobile steps run `background` / `grouped` / `surface` /
+`card` / `raised`. In-flow cards separate with a hairline edge and a
+faint fill, not a shadow.
+
+Shadows are reserved for floating layers and are soft and low: menus and
+popovers `0 6px 24px -10px rgba(0,0,0,.30)` dark (lighter in light),
+dialogs deeper, sheets two faint 5% layers. There is no shadow token
+scale; recipes are per-surface and recorded in the component notes.
+
+**The Glass Rule (desktop).** Window material has three scopes: Solid,
+Sidebar only (default), and whole-window translucent. Glass surfaces
+never carry an outer shadow under a fill below 85% alpha; they use a rim
+plus a 1px top highlight instead. Readability floors (coat and surface
+opacity minimums per variant) are computed from the colours, and Reduce
+Transparency or Increase Contrast force the Solid scope over every
+slider. Mobile's equivalent material is the iOS chrome blur with a
+`chrome` tint; Android uses an opaque ramp (no blur to sample).
+
+## Shapes
+
+Desktop radii: controls 5/8/9/11/13 by size, pickers 10.4, workspace
+card 12, composer 19.2 (14 compact), pills fully round. Mobile radii
+run roughly 1.5–2× larger for touch: 6/10/14/20/28, buttons capsule or
+14, sheets 28 at the top.
+
+**The Concentric Rule.** Nested surfaces are concentric: inner radius =
+outer radius − padding. A menu row inside a 20-radius menu with 6pt
+padding is 14; the segmented thumb is the track radius minus its 2px
+inset. Borders are hairlines (1px, 0.6px on desktop seams); field edges
+on desktop are inset shadows so focus never shifts layout.
+
+## Motion & Micro-interaction
+
+Motion is paint-only, short, and asymmetric. Entrances run 150–250ms
+with a smooth-out curve, a 0.96–0.98 scale, and a 2px blur resolving to
+sharp; exits are faster (120–150ms) or instant. Hover colour fades in
+90ms; press feedback is an instant 0.97 scale on desktop and a 0.96
+scale or highlight fill on mobile (80ms in, 200ms out). Menus grow from
+their trigger corner; sheets slide with the platform drawer curve.
+
+**The Fresh-Only Rule.** History never animates. Only fresh arrivals
+(new messages, live tool rows, opened folds) animate; scrolling back
+through a transcript is still. Live labels shimmer; settled ones stop.
+
+**The Reduced-Motion Rule.** Under Reduce Motion, spatial motion
+(translate, scale, blur, slide) is replaced by a short opacity fade or
+nothing, on both platforms, read live from the OS setting. Mobile
+springs all carry the system reduce-motion behaviour and substitute
+fades for travel. Colour-only fades (hover) are not motion and stay.
+
+Mobile motion has a physical vocabulary (mass leads, size follows,
+momentum handed from gesture to spring, recoil only with gesture
+energy, nothing appears from nothing: entrances start at 0.96 scale).
+Desktop motion is tiered by cost: compositor paint loops first, layout
+tweens last, 60Hz budget with idle scenes requesting no frames.
+
+## Voice & Content Strategy
+
+Copy is plain, specific, and calm. Buttons say the verb ("Save",
+"Connect", "Delete “Project brief” forever?" — confirmations name the
+object and repeat the verb). Errors lead with what happened in plain
+language and one fix; technical detail is one disclosure away. Empty
+states are one quiet line plus at most one action. Status words,
+problem wording, and turn footers are shared between platforms through
+`packages/koko-client`, so the same event reads identically on desktop
+and phone. Numbers and durations use tabular figures; times are
+relative in lists, absolute in detail.
+
+## Components
+
+Component tokens in the frontmatter cover the core set; behaviour notes
+below are normative.
+
+**Buttons.** Desktop: one `Button` with primary (accent tint, weight
+600), secondary (ink fill), ghost (fills on hover), destructive.
+Heights 24/28/32 by size; `focusVisible` shows a 2px accent ring for
+keyboard focus only. A quieter `AgentAction` style exists so cards with
+several agent actions still keep one primary. Mobile: `prominent` (the
+one solid commit per screen), `tinted` (accent-soft), `plain` (text),
+`destructive` (red text; red fill only in confirmations). Large 48pt,
+medium 36, small 32 with the touch target grown to 44.
+
+**Fields.** Desktop fields have no edge at rest; hover draws a 1px ink
+edge, focus a 1.5px accent edge with a 7% accent wash, invalid a red
+edge plus halo. Mobile fields sit on `surface` with a hairline `line`
+border, radius 14, minimum height 48. Placeholders are tertiary ink;
+labels sit above the field on mobile, inline in inspector rows (76px
+label column) on desktop.
+
+**Chips and pickers.** Pill chips carry a glyph or project dot, a label,
+and an optional chevron; selected state is the accent tint. Token chips
+(mentions, attachments) are removable values at 24px. Keyboard hints
+render as small `Kbd` chips, right-aligned in menus.
+
+**Cards, lists, rows.** Desktop cards: radius 13, hairline edge, faint
+fill; toned cards take a 7% tone fill with a 17% edge. Sidebar rows are
+28px with radius 8; menu rows 26px. Mobile has one list anatomy
+everywhere: inset groups (radius 14) of 44pt-minimum rows, hairline
+starting at the title edge, section headers in sentence case with an
+optional count and one trailing action.
+
+**Composer.** The composer is a card (desktop radius 19.2, mobile
+radius 24 plate) with the editor, a tray above it for queued follow-ups
+and attachments, and a footer of picker chips ending in a round Send
+that becomes Stop while a turn runs. Sent user messages reuse the
+composer surface. Disabled Send always has a stated reason.
+
+**Transcript.** Assistant prose full width; user bubbles right-aligned
+(max 80% desktop, 94% mobile). Tool work folds into one muted summary
+line ("Edited 2 files · ran 3 commands") that opens into a tree of tool
+rows. Request cards (approvals, questions) stack over the composer and
+are keyboard-answerable on desktop. Density modes can hide successful
+or all tool rows; approvals and errors always show.
+
+**Menus, sheets, dialogs, toasts.** Menus anchor to their trigger, open
+in 250ms about the trigger corner, highlight nothing until pointer or
+key moves, and return focus to the trigger on close. Desktop sheets
+dock to an edge with a 60% scrim; mobile sheets are native form sheets
+on iOS and a custom equivalent on Android with identical anatomy.
+Toasts stack bottom-right on desktop (max 3, 4s default, pause on
+hover) and above the home indicator on mobile (swipe to dismiss); a
+page-load failure is never a toast.
+
+**Problems.** Three registers: page (`ProblemState`), section
+(`ProblemRow`), background (toast). Tone icon, plain headline, one
+primary fix, technical detail behind "Show details" with Copy.
+
+## Do's and Don'ts
+
+Do:
+
+- Use the accent tint for the one commit action and for selection;
+  step everything else down.
+- Separate resting surfaces with steps and hairlines; save shadows for
+  floating layers.
+- Keep nested radii concentric (inner = outer − padding).
+- Animate fresh arrivals only; keep history still.
+- Show focus rings for keyboard focus; keep pointer focus silent.
+- Lead failures with plain language and one fix; disclose detail.
+- Follow OS accessibility settings live (Reduce Motion, Reduce
+  Transparency, Increase Contrast, Dynamic Type).
+- Grow small visuals to full touch targets on mobile (44pt minimum).
+
+Don't:
+
+- Don't add a second primary action to a surface, or a solid red fill
+  outside a confirmation.
+- Don't put a shadow under a translucent glass fill.
+- Don't hard-code colour, radius, or spacing literals where a token
+  exists; don't invent tokens for one-off values.
+- Don't animate layout when a paint-level change reads the same.
+- Don't toast a page failure, and don't duplicate a failure as both a
+  toast and an inline card.
+- Don't make assistant prose into chat bubbles.
+- Don't use tertiary text for information the reader must act on; it is
+  for timestamps, counts, and disabled states.
+
+## Desktop Conventions (GPUIX)
+
+GPUIX renders natively (React on Bun over a GPUI fork). There is no DOM
+and no CSS cascade: web design guidance applies only as ported values.
+Theme variables are resolved to concrete colours at build time in
+`apps/gpuix/src/theme.ts`; glass is a material system (rim, top
+highlight, frost classes, readability floors), not a blur filter.
+
+- **Shell.** 46px title bar, 52px app rail, 8px frame inset, one
+  workspace card (radius 12, 0.6px edge) owning all clipping. Focus
+  regions (sidebar, conversation, dock) show a 1px inset ring only
+  during keyboard navigation. Resize handles have a 16px invisible hit
+  area, a 2px line on hover/focus/drag, keyboard steps, and
+  double-click reset.
+- **Window material.** Three scopes (Solid / Sidebar only / whole
+  window) with per-variant opacity floors; macOS vibrancy, Windows and
+  Linux system variants. The Solid look stays byte-identical when glass
+  is off.
+- **Keyboard first.** `focusVisible` rings (2px, offset 0) on every
+  interactive control; menus highlight nothing until pointer or key
+  moves; Escape closes the innermost overlay first; sheets and dialogs
+  return focus to their opener. Shortcuts use platform primaries (⌘ on
+  macOS, Ctrl elsewhere) with AltGr-safe chords off macOS.
+- **Density.** Whole-window UI zoom 80–200% scales text, icons,
+  padding, and hit areas with reflow. Transcript density modes
+  (all / hide-successful / hide-all / minimal) fold tool work;
+  approvals, questions, and errors always show.
+- **Icons.** Hugeicons, stroke 2.25 at a 24 viewBox, monochrome tinted
+  by token. Control glyphs 14–16px, chevrons 12px, badge glyphs 12px
+  at 80% opacity. Provider marks keep their brand colours; the twin-K
+  logo is the only other polychrome element.
+- **Accessibility.** Reduce Motion, Reduce Transparency, and Increase
+  Contrast are polled live from the OS and change tokens, not layout
+  branches: contrast forces Solid scope, real card borders, and
+  stronger problem edges. Chrome text is non-selectable; document
+  bodies opt into selection.
+
+## Mobile Conventions (Expo)
+
+The mobile app is Expo / React Native with expo-router. Platform-native
+controls win where they are better; themed equivalents keep identical
+anatomy where stock controls would break the language.
+
+- **Navigation.** One stack, no tab bar. Large titles on library-style
+  screens; detail screens push; forms and pickers present as sheets
+  (native form sheets with grabber on iOS, custom sheets with the same
+  anatomy on Android). At 700pt and above, a split shell adds a
+  persistent sidebar and an optional inspector column.
+- **Lists.** One row anatomy everywhere (see Components). Swipe
+  actions are 74pt per action with a full-swipe commit; long-press
+  opens native context menus on iOS and themed menus on Android.
+  Section headers are sentence case with an optional count and one
+  trailing action.
+- **Touch.** 44pt minimum targets everywhere; small visuals grow their
+  hit area instead of shrinking the target. Press feedback is a 0.96
+  scale or a highlight fill, under 150ms. Haptics pair with a visual
+  change in the same frame and are never the only feedback.
+- **Icons.** SF Symbols on iOS, Material Symbols on Android behind one
+  name space (a missing Android mapping is a type error). Regular
+  weight, monochrome token tints; status glyphs pair shape with colour
+  so meaning never rides on colour alone.
+- **Accessibility.** Dynamic Type honoured with per-role ceilings plus
+  the in-app text-size multiplier; every pressable carries a label and
+  state; lists compose full-sentence labels; toasts and problem
+  surfaces announce politely; dialogs trap accessibility focus and
+  dismiss on escape. Reduce Motion and Reduce Transparency are
+  honoured globally.
+
+## Shared and Diverged
+
+Shared through `packages/koko-client`: status and problem wording,
+transcript projection, project hues, composer token rules, and the
+visual theme contract, so behaviour and language match across
+platforms. Brand seeds (carbon, bone, lime) and the twin-K mark are
+the same values on both platforms.
+
+Deliberately diverged (recorded, not drift): mobile radii and control
+heights are larger for touch (48/36/32 vs desktop 24/28/32); mobile's
+commit button is a solid fill where desktop uses a tint; icon sets are
+platform-native (SF/Material vs Hugeicons); mobile type is the platform
+reading scale where desktop is a dense 14px UI scale; desktop glass
+has no mobile equivalent beyond iOS chrome blur. The shared DNA is the
+carbon/bone neutrals, the ease curves (`cubic-bezier(0.23, 1, 0.32, 1)`
+on both), the concentric radius rule, and one primary per surface.
+
+## Observed vs Proposed
+
+Everything above this section is observed in the shipping apps and is
+normative. The items below are proposals and open questions, recorded
+from evidence of inconsistency. They are non-normative: none of them
+changes a token or a rule until it is adopted through its own issue and
+pull request.
+
+Proposed improvements (evidence-based):
+
+1. **Name the two accents in code.** The brand accent (lime/olive) and
+   the interaction accent (blue) both drive focus-adjacent surfaces on
+   desktop, so focus rings appear in two hues depending on component
+   family. Documenting both roles (done above) is the minimum;
+   unifying focus colour is a design decision for the owner.
+2. **Adopt the token scales that already exist.** Desktop spacing and
+   radius scales are defined but lightly used (hundreds of literal
+   radii, including fractional ported values). A migration to the
+   tokens, with the genuinely distinct radii (picker 10.4, composer
+   19.2) promoted into the scale, would make this document enforceable
+   by lint rather than by review.
+3. **Share visual tokens, not just words.** Brand hexes and space
+   swatches are duplicated as literals on mobile (one light-mode green
+   has already drifted: `#008A38` mobile vs `#00a240` desktop). A
+   shared token export from `packages/koko-client` would close the
+   drift class.
+4. **Verify tertiary text contrast.** Tertiary text (~33–40% ink on
+   desktop, `muted` on mobile) is used at 11–13px for timestamps and
+   counts with no computed contrast check in source. Measuring the
+   weakest pairs against WCAG AA and adjusting the floor if needed is
+   a contained, evidence-based fix.
+5. **Bring mobile up to desktop's contrast support.** Desktop reacts
+   to Increase Contrast; mobile has no contrast-mode handling. Mobile
+   also lacks an elevation token (shadows are per-surface literals)
+   and its menu chrome literal differs from its `chrome` token.
+6. **Retire legacy geometry.** A legacy select/combobox geometry and a
+   second switch implementation survive on desktop; deprecated row
+   components remain exported on mobile. Converging on the kit
+   components removes a class of visual drift.
+7. **Guard switch motion.** The desktop switch thumb animation is not
+   Reduce-Motion-guarded, unlike the rest of the system.
+
+Open questions (need an owner decision, not a guess):
+
+- Should the desktop chat font-size setting drive the transcript type
+  scale? The scale function exists but is always called at its 14px
+  default in GPUIX; UI zoom is the only working size control.
+- Mobile bundles Geist fonts but renders the system font. Adopt Geist
+  for brand consistency, or remove the bundled files?
+- Should the two accent roles unify, and if so, which one wins?
+- Is one shared DESIGN.md (this file) the right shape as the apps
+  grow, or should per-platform documents split out later?
+
+## UI Workflow
+
+How design work happens in this repository. This section governs
+process; the token and pattern sections above govern the result.
+
+- **Start from this document.** A UI change names the tokens and
+  patterns it uses. New tokens are added here first (or in the same
+  pull request), never invented inline in a component.
+- **Apply design skills proportionally.** Small fixes (a spacing or
+  colour correction) need a token check and a screenshot. New surfaces
+  or pattern changes get a full critique pass against this document
+  before implementation: hierarchy, states (default, hover, pressed,
+  focused, disabled, selected), both themes, and the platform
+  conventions above.
+- **Look at rendered output.** UI pull requests include screenshots
+  from the actual app (desktop: the repository's screenshot harness
+  under `pr-screenshots-<issue>/` with commit-pinned links; mobile:
+  device or simulator captures where available, otherwise the closest
+  rendered evidence plus an honest note of what was not captured).
+  Source-only review is not sufficient for a visual claim.
+- **Critique and refine before ready.** Compare the rendered result
+  against this document, fix drift (off-token values, second primaries,
+  missing states, motion that ignores Reduce Motion), and re-capture.
+- **Report design confidence separately.** Every UI pull request body
+  carries a `Design confidence` line (High / Medium / Low, with a
+  one-line basis such as "matches tokens, both themes captured" or
+  "mobile captured on one platform only"), independent from the
+  engineering Risk / Checks / Confidence lines. Low design confidence
+  is a reason to keep a pull request in draft, not a footnote.
+- **Escalate, don't guess.** Design decisions this document does not
+  answer (new patterns, accent changes, density changes) go to the
+  owner through the existing `needs-owner` path rather than being
+  settled inside an implementation pull request. No unsolicited
+  redesigns: proposals land in "Observed vs Proposed" first.
+- **Maintain this document.** A pull request that changes a token,
+  a pattern, or a convention updates DESIGN.md in the same change.
+  When observed behaviour and this document disagree, the fix is to
+  correct whichever is wrong and say so in the pull request.
+
+Existing engineering rules are unchanged: verification tiers and
+receipts from `AGENTS.md`, pull request metadata, screenshot evidence
+conventions, and owner review before merge all still apply.
+
+## Maintenance
+
+This document was reverse-engineered from the shipping apps at
+`main` `6722e7b` (2026-12-11). Token values were read from
+`apps/gpuix/src/theme.ts`, `apps/gpuix/src/kit/controls.ts`,
+`apps/gpuix/src/motion/tokens.ts`, `apps/mobile/src/ui/theme.tsx`,
+`apps/mobile/src/components/liquid/motion.ts`, and
+`packages/koko-client/src/brand.ts`; desktop derived colours were
+computed from the theme derivation formulas at the default pack.
+Rendered verification (both themes, glass scopes, zoom steps, device
+captures) remains the standard for future updates: when a value here
+and a screenshot disagree, trust the screenshot and fix the document.
