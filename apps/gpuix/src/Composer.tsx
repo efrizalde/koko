@@ -140,6 +140,8 @@ import {
   assetBytes,
   assetExists,
   onComposerEditQueued,
+  onComposerEditFromHere,
+  type EditFromHereDraft,
   onComposerRestore,
   onComposerInsertChip,
   onComposerInsertQuote,
@@ -999,6 +1001,20 @@ export function ComposerView(input: ComposerViewProps) {
   const editQueuedLatest = useRef(editQueuedItem)
   editQueuedLatest.current = editQueuedItem
   useEffect(() => onComposerEditQueued(props.draftKey, (item) => editQueuedLatest.current(item)), [props.draftKey])
+
+  /** Loads a rewound earlier message for editing; sending it starts a new turn from there. */
+  const editFromHere = (draft: EditFromHereDraft) => {
+    if (props.readOnly) return
+    if (!empty && !stashCurrent()) return
+    const prompt = partsToDraft(draft.parts)
+    setEditingQueued(null)
+    setRecall(idleRecall())
+    loadPromptDraft(prompt, seedAttachments(prompt.attachments))
+    setFeedback(draft.outcome)
+  }
+  const editFromHereLatest = useRef(editFromHere)
+  editFromHereLatest.current = editFromHere
+  useEffect(() => onComposerEditFromHere(props.draftKey, (draft) => editFromHereLatest.current(draft)), [props.draftKey])
 
   /** ⌘⇧↵: the oldest queued follow-up goes now, steered into the running turn. */
   const sendOldestQueued = () => {

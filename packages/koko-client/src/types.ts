@@ -1303,6 +1303,9 @@ export type TranscriptEntry =
       turn_id: TurnId;
       seq: EventSeq;
       commit: string;
+      /** False for a conversation-only rewind (files kept). Absent on entries from before the choice existed. */
+      files_restored?: boolean;
+      conversation?: RewindConversation;
       at: DateTime;
     }
   | {
@@ -1617,7 +1620,7 @@ export type EventPayload =
       problem?: Problem | null;
     }
   | { kind: "checkpoint_updated"; checkpoint: Checkpoint }
-  | { kind: "workspace_reverted"; to_turn_id: TurnId; commit: string }
+  | { kind: "workspace_reverted"; to_turn_id: TurnId; commit: string; files_restored?: boolean; conversation?: RewindConversation }
   /** After a turn of a group worktree thread: deselected members' checkouts changed. Never reverted. */
   | { kind: "outside_repo_changed"; repos: OutsideRepoChange[] }
   /** After a turn: it created or pushed to this pull request. Once per pull request per turn. */
@@ -2951,14 +2954,33 @@ export interface GitLogResult {
   branch?: string | null;
 }
 
+/** How a rewind treated the provider conversation, for honest labeling. */
+export type RewindConversation = "forked" | "fresh-session" | "unchanged";
+
 export interface ThreadsRevertParams {
   thread_id: ThreadId;
   turn_id: TurnId;
+  /** Restore files to the checkpoint. False rewinds the conversation only. Absent restores files. */
+  restore_files?: boolean;
 }
 
 export interface ThreadsRevertResult {
   commit: string;
   conversation_rewound: boolean;
+  conversation?: RewindConversation;
+  files_restored?: boolean;
+  /** The rewound turn's original message, for returning it to the composer. */
+  message?: UserMessage | null;
+}
+
+export interface ThreadsRegenerateParams {
+  thread_id: ThreadId;
+}
+
+export interface ThreadsRegenerateResult {
+  turn_id: TurnId;
+  message_id: MessageId;
+  session_restarted: boolean;
 }
 
 export interface TerminalInfo {
@@ -5822,6 +5844,7 @@ export interface Methods {
   "threads.checkpoints": [ThreadsCheckpointsParams, ThreadsCheckpointsResult];
   "threads.diff": [ThreadsDiffParams, Diff];
   "threads.revert": [ThreadsRevertParams, ThreadsRevertResult];
+  "threads.regenerate": [ThreadsRegenerateParams, ThreadsRegenerateResult];
   "terminals.create": [TerminalsCreateParams, TerminalInfo];
   "terminals.list": [TerminalsListParams, TerminalsListResult];
   "terminals.input": [TerminalsInputParams, Empty];

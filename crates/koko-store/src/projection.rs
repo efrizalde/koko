@@ -825,9 +825,16 @@ fn apply_transcript_event(
                     problem: None,
                 });
             }
-            EventPayload::WorkspaceReverted { commit, .. } => {
+            EventPayload::WorkspaceReverted { commit, files_restored, conversation, .. } => {
                 let Some(turn_id) = turn_id else { continue };
-                out.push(TranscriptEntry::Reverted { turn_id, seq: ev.seq, commit: commit.clone(), at: ev.at });
+                out.push(TranscriptEntry::Reverted {
+                    turn_id,
+                    seq: ev.seq,
+                    commit: commit.clone(),
+                    files_restored: *files_restored,
+                    conversation: *conversation,
+                    at: ev.at,
+                });
             }
             EventPayload::OutsideRepoChanged { repos } => {
                 // Recorded after the turn ends; show it under that turn.

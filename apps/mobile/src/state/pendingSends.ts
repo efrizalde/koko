@@ -73,3 +73,7 @@ export function editPending(send: PendingSend) {
   pendingSends.remove(send.threadId, send.id);
   editors.get(send.threadId)?.(send.message);
 }
+/** An edit-from-here rewind hands its message back to the thread screen's composer. */
+export function restoreEditedMessage(threadId: string, message: UserMessage) {
+  editors.get(threadId)?.(message);
+}

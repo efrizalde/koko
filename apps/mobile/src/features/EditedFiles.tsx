@@ -4,13 +4,15 @@ import { router } from "expo-router";
 import { memo, useCallback, useEffect, useState } from "react";
 import { StyleSheet, View } from "react-native";
 import Animated, { FadeIn } from "react-native-reanimated";
-import type { Diff, FileChange } from "../state/protocol";
+import type { ContentPart, Diff, FileChange } from "../state/protocol";
 import { isGeneratedFile, orderFilesGeneratedLast } from "../../../../packages/koko-client/src/generatedFiles";
-import { discardedTurnIds } from "../../../../packages/koko-client/src/transcript.ts";
+import { folderSharedWithRunningThread, rewindOutcomeText } from "../../../../packages/koko-client/src/rewind.ts";
+import { discardedTurnIds, rewoundTurnIds } from "../../../../packages/koko-client/src/transcript.ts";
 import { count } from "../state/format";
+import { restoreEditedMessage } from "../state/pendingSends";
 import { errorText, getState, loadThread, rpc, useThreadValue } from "../state/runtime";
 import type { ThreadState } from "../state/transcript";
-import { confirm } from "../ui/Alert";
+import { Alert, confirm } from "../ui/Alert";
 import { Button, Icon, T, Tap } from "../ui/primitives";
 import { showToast } from "../ui/Toast";
 import { radius, space, useTheme } from "../ui/theme";
@@ -37,24 +39,65 @@ function useCanUndo(threadId: string, turnId: string) {
   return useThreadValue(threadId, select);
 }
 
-export async function rewindTurn(threadId: string, turnId: string) {
+export async function rewindTurn(threadId: string, turnId: string, restoreFiles = true) {
   try {
-    await rpc("threads.revert", { thread_id: threadId, turn_id: turnId });
+    const result = await rpc("threads.revert", { thread_id: threadId, turn_id: turnId, restore_files: restoreFiles });
     for (const key of [...diffs.keys()]) if (key.startsWith(`${threadId}:`)) diffs.delete(key);
     await loadThread(threadId);
-    showToast("Rewound to before this turn");
+    showToast(rewindOutcomeText(result.files_restored ?? restoreFiles, result.conversation ?? "forked"));
+    return result;
   } catch (e) {
     showToast(errorText(e, "rewind the thread"));
+    return null;
   }
 }
 
 export function confirmRewind(threadId: string, turnId: string, undo = false) {
   confirm({
     title: undo ? "Undo this turn?" : "Rewind to before this turn?",
-    message: "This restores the workspace and the conversation to how they were before this message. Later turns are undone too.",
+    message:
+      "The conversation goes back to before this message, and files return to how they were then, including undoing your later edits. Later turns leave the conversation.",
     confirm: undo ? "Undo turn" : "Rewind",
     onConfirm: () => void rewindTurn(threadId, turnId),
   });
+}
+
+/**
+ * Edit from here (#252): rewind to before an earlier message, then hand the
+ * message back to the composer. Keeping the file changes is the safe choice;
+ * Revert restores the workspace too and says so.
+ */
+export function confirmEditFromHere(threadId: string, turnId: string, parts: ContentPart[]) {
+  const state = getState();
+  const thread = state.threads.find((th) => th.id === threadId);
+  if (thread && (thread.status === "running" || thread.status === "awaiting-approval")) {
+    showToast("This thread is still working. Edit when the reply finishes.");
+    return;
+  }
+  const sharedFolder = !!thread && folderSharedWithRunningThread(state.threads, thread);
+  const edit = async (restoreFiles: boolean) => {
+    const result = await rewindTurn(threadId, turnId, restoreFiles);
+    if (result) restoreEditedMessage(threadId, result.message ?? { parts });
+  };
+  Alert.alert(
+    "Edit from here",
+    "The conversation goes back to before this message, and the message returns to the composer for editing. Turns after it leave the conversation. Keep changes rewinds the conversation only; Revert also restores files to before this message, undoing later edits including yours." +
+      (sharedFolder ? " Another thread is working in this folder right now, so files can't be restored." : ""),
+    [
+      { text: "Cancel", style: "cancel" },
+      { text: "Keep changes", onPress: () => void edit(false) },
+      ...(sharedFolder ? [] : [{ text: "Revert", style: "destructive" as const, onPress: () => void edit(true) }]),
+    ],
+  );
+}
+
+/** Regenerate the last reply (#252): the daemon sends exactly one new turn. */
+export async function regenerateReply(threadId: string) {
+  try {
+    await rpc("threads.regenerate", { thread_id: threadId });
+  } catch (e) {
+    showToast(errorText(e, "regenerate the reply"));
+  }
 }
 
 export const EditedFilesCard = memo(function EditedFilesCard({ threadId, turnId }: { threadId: string; turnId: string }) {
@@ -66,8 +109,10 @@ export const EditedFilesCard = memo(function EditedFilesCard({ threadId, turnId 
   // A reverted turn's edits no longer exist in the workspace: the card says so itself, starts collapsed, and
   // its rows no longer open the live file view.
   const discarded = useThreadValue(threadId, useCallback((snapshot: ThreadState) => discardedTurnIds(snapshot.blocks).has(turnId), [turnId]));
+  // A rewound turn's changes were kept or restored by the rewind's own choice; Undo must not second-guess it.
+  const rewound = useThreadValue(threadId, useCallback((snapshot: ThreadState) => rewoundTurnIds(snapshot.blocks).has(turnId), [turnId]));
   const open = openChoice ?? !discarded;
-  const canUndo = useCanUndo(threadId, turnId) && !discarded;
+  const canUndo = useCanUndo(threadId, turnId) && !discarded && !rewound;
   useEffect(() => {
     if (diffs.has(key)) return setDiff(diffs.get(key));
     let alive = true;

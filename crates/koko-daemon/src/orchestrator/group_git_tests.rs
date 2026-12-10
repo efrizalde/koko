@@ -196,7 +196,7 @@ async fn group_checkpoints_diff_by_member_and_rewind_every_member() {
     let refused = group.fixture.orchestrator.diff(thread.id, DiffSource::Uncommitted, false, None).await.unwrap_err().to_string();
     assert!(refused.contains("not available for group threads"), "{refused}");
 
-    group.fixture.orchestrator.revert(thread.id, turn).await.unwrap();
+    group.fixture.orchestrator.revert(thread.id, turn, true).await.unwrap();
     assert_eq!(std::fs::read_to_string(cwd.join("api/lib.rs")).unwrap(), "one\n");
     assert!(!cwd.join("web/new.ts").exists());
     let events = group.fixture.store.events_for_thread(thread.id).unwrap();
@@ -219,14 +219,14 @@ async fn a_member_that_fails_to_rewind_puts_the_others_back() {
     let index = group_git(&cwd.join("web"), &["rev-parse", "--path-format=absolute", "--git-path", "index"]);
     let lock = format!("{index}.lock");
     std::fs::write(&lock, "").unwrap();
-    let error = group.fixture.orchestrator.revert(thread.id, turn).await.unwrap_err().to_string();
+    let error = group.fixture.orchestrator.revert(thread.id, turn, true).await.unwrap_err().to_string();
     assert!(error.starts_with("Rewind stopped:") && error.contains("in web. api and infra were put back as they were."), "{error}");
     assert_eq!(std::fs::read_to_string(cwd.join("api/lib.rs")).unwrap(), "two\n", "api is back to its state before the rewind");
     assert_eq!(std::fs::read_to_string(cwd.join("web/app.ts")).unwrap(), "two\n");
     let events = group.fixture.store.events_for_thread(thread.id).unwrap();
     assert!(!events.iter().any(|e| matches!(e.payload, EventPayload::WorkspaceReverted { .. })));
     std::fs::remove_file(&lock).unwrap();
-    group.fixture.orchestrator.revert(thread.id, turn).await.unwrap();
+    group.fixture.orchestrator.revert(thread.id, turn, true).await.unwrap();
     assert_eq!(std::fs::read_to_string(cwd.join("web/app.ts")).unwrap(), "one\n");
     let _ = std::fs::remove_dir_all(&group.fixture.root);
 }
@@ -243,7 +243,7 @@ async fn a_member_missing_from_a_checkpoint_blocks_rewinding_to_it() {
     std::fs::rename(&parked, &web).unwrap();
     let checkpoint = group.fixture.store.checkpoint_get(turn).unwrap().unwrap();
     assert!(checkpoint.incomplete);
-    let error = group.fixture.orchestrator.revert(thread.id, turn).await.unwrap_err().to_string();
+    let error = group.fixture.orchestrator.revert(thread.id, turn, true).await.unwrap_err().to_string();
     assert_eq!(
         error,
         "Koko couldn't snapshot web before this turn, so it can't rewind it. Rewind an earlier turn, or restore web with Git."
@@ -269,7 +269,7 @@ async fn the_group_folder_repository_never_touches_its_nested_members() {
     let files: Vec<_> = diff.files.iter().map(|f| (f.repo.as_deref().unwrap(), f.path.as_str())).collect();
     assert_eq!(files, [(".", "README.md"), ("api", "api/lib.rs")]);
     assert!(!diff.patch.contains("Subproject"), "{}", diff.patch);
-    group.fixture.orchestrator.revert(thread.id, turn).await.unwrap();
+    group.fixture.orchestrator.revert(thread.id, turn, true).await.unwrap();
     assert_eq!(std::fs::read_to_string(folder.join("README.md")).unwrap(), "one\n");
     assert_eq!(std::fs::read_to_string(folder.join("api/lib.rs")).unwrap(), "one\n");
     for member in ["api", "web", "infra"] {
