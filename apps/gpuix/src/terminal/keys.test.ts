@@ -59,6 +59,25 @@ test('macOS: ⌃⌥ with a composed character is not AltGr', () => {
   } finally { restore() }
 })
 
+for (const platform of ['darwin', 'win32', 'linux'] as const) test(`${platform}: Insert reaches the program with its modifiers; Ctrl+Insert and Shift+Insert are not copy/paste`, () => {
+  const restore = setKeyPlatform(platform)
+  try {
+    // Plain Insert is unchanged, and every modified form carries the standard modifier parameter.
+    expect(terminalKey(key('insert', {}))).toBe('\x1b[2~')
+    expect(terminalKey(key('insert', { shift: true }))).toBe('\x1b[2;2~')
+    expect(terminalKey(key('insert', { alt: true }))).toBe('\x1b[2;3~')
+    expect(terminalKey(key('insert', { ctrl: true }))).toBe('\x1b[2;5~')
+    expect(terminalKey(key('insert', { ctrl: true, alt: true }))).toBe('\x1b[2;7~')
+    expect(terminalKey(key('insert', { ctrl: true, alt: true, shift: true }))).toBe('\x1b[2;8~')
+    // The terminal does not claim Ctrl+Insert/Shift+Insert for copy/paste; ⌘C/⌘V (Ctrl+Shift+C/V) keep those.
+    expect(terminalCommand(key('insert', { ctrl: true }))).toBeNull()
+    expect(terminalCommand(key('insert', { shift: true }))).toBeNull()
+    expect(terminalViewportKey(key('insert', { shift: true }))).toBeNull()
+    // ⌘ combos stay the app's, as with every other key.
+    expect(terminalKey(key('insert', { cmd: true }))).toBeNull()
+  } finally { restore() }
+})
+
 test('Ctrl+= Ctrl+− Ctrl+0 send nothing to the shell: they zoom the interface (#292, `nav/keys.ts`)', () => {
   for (const platform of ['win32', 'linux'] as const) {
     const restore = setKeyPlatform(platform)

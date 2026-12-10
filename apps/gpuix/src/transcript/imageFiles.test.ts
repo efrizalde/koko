@@ -8,7 +8,7 @@ import { gradientPng } from '../../visual/fixture.ts'
 
 const dir = mkdtempSync(path.join(tmpdir(), 'koko-image-files-'))
 process.env.KOKO_CLIENT_CONFIG_DIR = dir
-const { imageCachePath, imageFiles, storeImageBytes, tempImageFolder } = await import('./imageFiles.ts')
+const { imageCachePath, imageFiles, localImageMediaType, storeImageBytes, tempImageFolder } = await import('./imageFiles.ts')
 /** A PNG's pixel width, from its header. */
 const width = (file: string) => readFileSync(file).readUInt32BE(16)
 
@@ -77,6 +77,15 @@ test('an unwritable cache folder still gives the image a file to show', async ()
   } finally {
     rmSync(folder, { force: true })
   }
+})
+
+test('a local .jfif file carries image/jpeg, like .jpg', () => {
+  expect(localImageMediaType('/photos/beach.jfif')).toBe('image/jpeg')
+  expect(localImageMediaType('beach.JFIF')).toBe('image/jpeg')
+  expect(localImageMediaType('beach.jpg')).toBe('image/jpeg')
+  expect(localImageMediaType('a.gif')).toBe('image/gif')
+  expect(localImageMediaType('a.png')).toBe('image/png')
+  expect(localImageMediaType('a.jfif.bak')).toBe('image/png')
 })
 
 test('a deleted temp folder is made anew under a new name', () => {

@@ -4,6 +4,10 @@
 // the file to that daemon first, like the desktop's `noteImage.ts`.
 import { fileURLToPath } from 'node:url'
 import type { KokoClient } from '../../../../packages/koko-client/src/client.ts'
+import { uploadMediaType } from '../../../../packages/koko-client/src/mediaTypes.ts'
+
+/** A dropped or pasted file the editor takes as an image, by extension. */
+export const isEditorImagePath = (path: string): boolean => /\.(png|jpe?g|jfif|gif|webp|tiff?|heic|bmp|svg)$/i.test(path)
 
 /** Where a document's images live: the client of the daemon that keeps it (`fetch` holds its address and token). */
 export interface ImageHome { client: () => Pick<KokoClient, 'fetch'> | null }
@@ -70,9 +74,9 @@ export async function uploadEditorImages(home: ImageHome, paths: string[]): Prom
   const out: { src: string; alt: string }[] = []
   for (const path of paths) {
     const file = Bun.file(path)
-    const type = file.type.startsWith('image/') ? file.type : 'image/png'
-    if (file.size > MAX_BYTES) throw Error('Choose an image smaller than 12 MB.')
     const name = path.split('/').pop() ?? 'Image'
+    const type = uploadMediaType(name, file.type.startsWith('image/') ? file.type : 'image/png')
+    if (file.size > MAX_BYTES) throw Error('Choose an image smaller than 12 MB.')
     const response = await client.fetch('/assets', { method: 'POST', headers: { 'content-type': type, 'x-koko-filename': encodeURIComponent(name) }, body: await file.arrayBuffer() })
     if (!response.ok) throw Error(`Upload failed (${response.status})`)
     const asset = await response.json() as { id: string }

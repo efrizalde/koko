@@ -29,6 +29,9 @@ const CONVERSIONS = 2
 const ENABLED = process.env.KOKO_IMAGE_FILES !== '0'
 const EXTENSIONS: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'image/avif': 'avif' }
 
+/** The media type a local image file carries, by extension; anything unlisted is written as PNG. */
+export const localImageMediaType = (file: string): string => /\.(?:jpe?g|jfif)$/i.test(file) ? 'image/jpeg' : /\.gif$/i.test(file) ? 'image/gif' : 'image/png'
+
 let folder: string | null = null
 function cacheFolder() {
   if (folder) return folder
@@ -189,7 +192,7 @@ async function prepare(source: string, maxPx: number, width: number | null): Pro
     const stat = statSync(target.value)
     full = target.value
     id = hex(`${full}:${stat.size}:${stat.mtimeMs}`)
-    media = /\.jpe?g$/i.test(full) ? 'image/jpeg' : /\.gif$/i.test(full) ? 'image/gif' : 'image/png'
+    media = localImageMediaType(full)
   }
   // Small enough already, or animated (a GIF keeps its frames).
   if (media === 'image/gif' || (width != null && width <= maxPx)) return { inline: full, full }

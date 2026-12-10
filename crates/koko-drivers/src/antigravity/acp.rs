@@ -295,6 +295,7 @@ impl AcpFlavor for AgyAcp {
     fn command(&self, bin: &Path, config: &SessionConfig) -> Command {
         let env: BTreeMap<String, String> = config.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
         let mut command = crate::binary::command(bin).no_window();
+        command.env(super::DISABLE_AUTO_UPDATE.0, super::DISABLE_AUTO_UPDATE.1);
         command.args(launch_args(&self.scratch.log_file(), &env));
         for (key, value) in &config.env {
             if key != BRIDGE_URL && key != BRIDGE_AUTHORIZATION {
@@ -411,7 +412,7 @@ impl AcpFlavor for AgyAcp {
         tool_output(status, &fields)
     }
 
-    fn permission_card(&self, request: &RequestPermissionRequest) -> PermissionCard {
+    fn permission_card(&self, request: &RequestPermissionRequest, cwd: &Path) -> PermissionCard {
         let fields = &request.tool_call.fields;
         let title = fields.title.clone().unwrap_or_default();
         let (name, mut input) =
@@ -421,7 +422,7 @@ impl AcpFlavor for AgyAcp {
             map.insert("locations".into(), json!(fields.locations));
             map.insert("options".into(), json!(acp::option_list(&request.options)));
         }
-        PermissionCard { tool_name: name, input, summary: title }
+        PermissionCard { tool_name: name, input, summary: acp::card_summary(fields, cwd) }
     }
 
     fn permission_question(&self, request: &RequestPermissionRequest) -> Option<Box<dyn ExtensionAsk>> {
@@ -941,6 +942,7 @@ async fn exchange(
     use tokio::io::AsyncWriteExt;
     let scratch = Scratch::new().ok()?;
     let mut command = crate::binary::command(bin).no_window();
+    command.env(super::DISABLE_AUTO_UPDATE.0, super::DISABLE_AUTO_UPDATE.1);
     command
         .args(launch_args(&scratch.log_file(), env))
         .envs(env)

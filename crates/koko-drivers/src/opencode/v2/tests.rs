@@ -312,6 +312,7 @@ async fn skills_commands_mode_and_model_use_v2_endpoints() {
 #[test]
 fn a_coordinator_keeps_only_koko_tools_after_any_mode() {
     let mut bridge = NativeToolBridge {
+        stdio_command: None,
         server_name: "koko".into(),
         endpoint: Some("http://127.0.0.1:4199/native-tools/mcp".into()),
         authorization: Some("cap".into()),

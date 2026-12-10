@@ -19,6 +19,7 @@ import {
   ChevronRightIcon,
   ComputerTerminal01Icon,
   Copy01Icon,
+  Delete02Icon,
   CubeIcon,
   Edit02Icon,
   Edit03Icon,
@@ -62,6 +63,7 @@ export const T = {
   skill: glyph(CubeIcon), // SkillCubeIcon
   terminal: glyph(ComputerTerminal01Icon), // ComputerTerminalIcon
   pencil: glyph(Edit03Icon), // PencilIcon
+  trash: glyph(Delete02Icon), // Trash2Icon
   search: glyph(Search01Icon), // SearchIcon
   eye: glyph(EyeIcon), // EyeIcon
   robot: glyph(Robot01Icon), // RobotIcon

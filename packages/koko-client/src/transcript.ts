@@ -1183,6 +1183,9 @@ export interface TurnGroup {
   approvals: Extract<Block, { kind: "approval" }>[]
   end: Extract<Block, { kind: "turn_end" }> | null
   reverted: Extract<Block, { kind: "reverted" }> | null
+  /** A revert discarded this turn's workspace changes: the revert targeted this turn or an earlier one, and this
+   * turn had already run when the revert landed. Turns started after the revert are new work and stay false. */
+  discarded: boolean
   /** Group worktree threads: repositories that changed outside the worktree during this turn. */
   outside?: Extract<Block, { kind: "outside_repo_changed" }>[]
   /** Pull requests this turn created or pushed to, in the order they were linked. */
@@ -1412,6 +1415,17 @@ export function createTurnGrouper(): (blocks: Block[]) => TurnGroup[] {
       next.set(turnId, entry)
       groups.push(entry.group)
     }
+    // Discarded is a cross-turn fact (a revert on an earlier turn discards this one), so the per-turn grouping
+    // above cannot see it. Recompute over every block; a cached group whose flag flips gets a fresh object so
+    // memoized turn rows re-render instead of keeping the pre-revert card.
+    const discarded = discardedTurnIds(blocks)
+    groups.forEach((group, index) => {
+      const flag = discarded.has(group.turnId)
+      if (group.discarded === flag) return
+      const entry = next.get(group.turnId)!
+      entry.group = { ...group, discarded: flag }
+      groups[index] = entry.group
+    })
     cache = next
     previousBlocks = blocks
     previousGroups = groups
@@ -1492,13 +1506,43 @@ export function pullRequestBlockId(turnId: TurnId, link: Pick<PullRequestLink, "
   return `pr:${turnId}:${link.owner.toLowerCase()}/${link.repo.toLowerCase()}#${link.number}`
 }
 
+/**
+ * The turns a revert discarded. Reverting restores the workspace to before the target turn, so the target and
+ * every turn that had already run after it lose their changes; a turn that starts after the revert event is new
+ * work on the restored workspace and is not discarded. Turn order is first appearance in `blocks`; a turn's start
+ * is its earliest non-revert block, so the revert marker itself never moves its target.
+ */
+export function discardedTurnIds(blocks: readonly Block[]): Set<TurnId> {
+  const order: TurnId[] = []
+  const startSeq = new Map<TurnId, number>()
+  const reverts: Extract<Block, { kind: "reverted" }>[] = []
+  for (const block of blocks) {
+    if (!startSeq.has(block.turnId)) {
+      startSeq.set(block.turnId, Number.POSITIVE_INFINITY)
+      order.push(block.turnId)
+    }
+    if (block.kind === "reverted") reverts.push(block)
+    else if (block.seq < startSeq.get(block.turnId)!) startSeq.set(block.turnId, block.seq)
+  }
+  const discarded = new Set<TurnId>()
+  for (const revert of reverts) {
+    const target = order.indexOf(revert.turnId)
+    if (target < 0) continue
+    for (let i = target; i < order.length; i++) {
+      const turnId = order[i]!
+      if (startSeq.get(turnId)! < revert.seq) discarded.add(turnId)
+    }
+  }
+  return discarded
+}
+
 export function groupTurns(blocks: Block[]): TurnGroup[] {
   const groups: TurnGroup[] = []
   const byId = new Map<string, TurnGroup>()
   const get = (turnId: TurnId) => {
     let g = byId.get(turnId)
     if (!g) {
-      g = { turnId, user: null, images: [], work: [], answer: null, liveTextId: null, liveThinkingId: null, approvals: [], end: null, reverted: null, running: false }
+      g = { turnId, user: null, images: [], work: [], answer: null, liveTextId: null, liveThinkingId: null, approvals: [], end: null, reverted: null, discarded: false, running: false }
       byId.set(turnId, g)
       groups.push(g)
     }
@@ -1550,7 +1594,9 @@ export function groupTurns(blocks: Block[]): TurnGroup[] {
         g.work.push(b)
     }
   }
+  const discarded = discardedTurnIds(blocks)
   for (const g of groups) {
+    g.discarded = discarded.has(g.turnId)
     g.running = !g.end && !!g.user
     // Explicit assistant image messages belong with the delivered response.
     // While running they stay in sequence; tool-result screenshots never enter

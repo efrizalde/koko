@@ -25,6 +25,7 @@ similar.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+unicode-segmentation.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 which.workspace = true

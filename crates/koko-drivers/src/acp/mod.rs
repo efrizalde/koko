@@ -23,6 +23,8 @@
 mod code_span;
 mod content;
 pub(crate) mod diff;
+#[cfg(all(test, unix))]
+mod mcp_skip_tests;
 pub(crate) mod permission;
 mod startup;
 mod turn;
@@ -54,7 +56,7 @@ use crate::binary::resolve;
 use crate::{AgentSession, DriverError, DriverEvent, NativeToolBridge, Result, SessionConfig, SpawnedSession};
 
 pub(crate) use content::{blocks_with_guide, command_update, mcp_servers, merge_text_blocks, option_list, prompt_blocks, tool_name};
-pub(crate) use permission::{Ask, auto_response, cancelled, permission_response, selected};
+pub(crate) use permission::{Ask, auto_response, cancelled, card_summary, permission_response, selected};
 pub(crate) use startup::{Startup, fail_startup, rejects_arguments, remember_stderr, stderr_text};
 pub(crate) use turn::{Completion, LOAD_REPLAY_IDLE, LOAD_TIMEOUT, SessionCommand};
 #[cfg(test)]
@@ -201,6 +203,11 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
     fn mcp_servers(&self, bridge: Option<&NativeToolBridge>) -> Result<Vec<McpServer>> {
         mcp_servers(self.name(), bridge)
     }
+    /// The stdio server that stands in for Koko's HTTP one when the agent cannot use HTTP
+    /// MCP servers (`None`: the tools are simply unavailable, and the session says so).
+    fn mcp_stdio_fallback(&self, bridge: Option<&NativeToolBridge>) -> Option<McpServer> {
+        bridge.and_then(content::stdio_mcp_server)
+    }
     /// `_meta` that puts Koko's guide in the agent's system prompt, when this agent takes one. The guide
     /// then never rides on a prompt.
     fn system_prompt_meta(&self, _init: &InitializeResponse, _guide: &str) -> Option<Meta> {
@@ -323,14 +330,14 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
         auto_response(mode, &request.tool_call.fields, cwd, &request.options, None)
     }
     /// The card for a permission request.
-    fn permission_card(&self, request: &RequestPermissionRequest) -> PermissionCard {
+    fn permission_card(&self, request: &RequestPermissionRequest, cwd: &Path) -> PermissionCard {
         let fields = &request.tool_call.fields;
         let title = fields.title.clone().unwrap_or_default();
         let identity =
             self.tool_identity(&fields.kind.unwrap_or(ToolKind::Other), &title, request.tool_call.meta.as_ref(), fields.raw_input.as_ref());
         let raw = identity.mcp_arguments.or_else(|| fields.raw_input.clone());
         let input = json!({ "title": title, "raw": raw, "locations": fields.locations, "options": option_list(&request.options) });
-        PermissionCard { tool_name: identity.name, input, summary: title }
+        PermissionCard { tool_name: identity.name, input, summary: card_summary(fields, cwd) }
     }
     /// The response to the user's decision on a card (`None`: unanswered), and a notice to show with it.
     fn permission_answer(
@@ -351,6 +358,7 @@ pub(crate) async fn spawn<F: AcpFlavor>(flavor: F, config: SessionConfig) -> Res
     let bin = flavor.binary(&config)?;
     // Checked before the agent starts, so a refused bridge costs no process.
     let mcp_servers = flavor.mcp_servers(config.native_tool_bridge.as_ref())?;
+    let mcp_fallback = flavor.mcp_stdio_fallback(config.native_tool_bridge.as_ref());
     let (events_tx, events_rx) = mpsc::channel(1024);
     let (cmd_tx, cmd_rx) = mpsc::channel::<SessionCommand>(64);
     let (bound_tx, bound_rx) = oneshot::channel::<Result<Bound>>();
@@ -375,6 +383,7 @@ pub(crate) async fn spawn<F: AcpFlavor>(flavor: F, config: SessionConfig) -> Res
         config,
         guide: guide.clone(),
         mcp_servers,
+        mcp_fallback,
         shared: shared.clone(),
         stderr_tail: stderr_tail.clone(),
         stderr_closed: stderr_closed_tx,
@@ -513,6 +522,8 @@ struct Connection<F> {
     /// Koko's guide, which the flavor may put in the system prompt.
     guide: Option<String>,
     mcp_servers: Vec<McpServer>,
+    /// The stdio stand-in for Koko's HTTP MCP server, when the agent cannot use HTTP ones.
+    mcp_fallback: Option<McpServer>,
     shared: Arc<Shared>,
     stderr_tail: Arc<std::sync::Mutex<String>>,
     stderr_closed: tokio::sync::watch::Sender<bool>,
@@ -829,7 +840,8 @@ async fn apply_config<F: AcpFlavor>(
 
 impl<F: AcpFlavor> Connection<F> {
     async fn run(self, mut commands: mpsc::Receiver<SessionCommand>, bound: oneshot::Sender<Result<Bound>>) -> Result<()> {
-        let Connection { flavor, bin, config, guide, mcp_servers, shared, stderr_tail, stderr_closed: stderr_closed_tx } = self;
+        let Connection { flavor, bin, config, guide, mcp_servers, mcp_fallback, shared, stderr_tail, stderr_closed: stderr_closed_tx } =
+            self;
         let mut bound = Some(bound);
         let timings = turn::Timings::for_session::<F>(&config);
 
@@ -1053,7 +1065,7 @@ impl<F: AcpFlavor> Connection<F> {
                 if let Some(response) = flavor.auto_permission(shared.mode(), &req, &shared.cwd) {
                     return responder.respond(response);
                 }
-                let card = flavor.permission_card(&req);
+                let card = flavor.permission_card(&req, &shared.cwd);
                 let rx = shared
                     .ask(Ask::Permission, |request_id| DriverEvent::PermissionRequest {
                         request_id,
@@ -1134,6 +1146,15 @@ impl<F: AcpFlavor> Connection<F> {
                 if let Some(method) = method.map(str::to_owned) {
                     let _ = cx.send_request(AuthenticateRequest::new(method)).block_task().await;
                 }
+
+                // An agent that reported no HTTP MCP support cannot use Koko's HTTP server: it is
+                // skipped (the stdio fallback stands in when there is one) and the session says
+                // so once, instead of the tools silently never appearing.
+                let (mcp_servers, mcp_notice) = {
+                    let (servers, skipped) = content::adapt_mcp_servers(mcp_servers, wire.mcp_transports(), mcp_fallback);
+                    let notice = skipped.map(|skipped| content::skipped_mcp_notice(flavor.name(), &skipped));
+                    (servers, notice)
+                };
 
                 let mut session_meta = flavor.session_meta(&init, &config);
                 // A new conversation's guide goes in the system prompt when this agent takes one there; a
@@ -1228,6 +1249,9 @@ impl<F: AcpFlavor> Connection<F> {
                 }
                 let _ = shared.events.send(DriverEvent::SessionBound { session_id: session_id.to_string(), model }).await;
                 if let Some(text) = model_notice {
+                    let _ = shared.events.send(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: None }).await;
+                }
+                if let Some(text) = mcp_notice {
                     let _ = shared.events.send(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: None }).await;
                 }
 

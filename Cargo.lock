@@ -2231,6 +2231,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "unicode-segmentation",
  "uuid",
  "which",
  "windows-sys 0.61.2",
