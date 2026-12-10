@@ -180,7 +180,6 @@ impl Store {
         let rows = self.command_history_search("", None, false, None, COMMAND_HISTORY_MAX_LIMIT)?;
         Ok(rows.into_iter().find(|row| row.id == id))
     }
-
 }
 
 #[cfg(test)]

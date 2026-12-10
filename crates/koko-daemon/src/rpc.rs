@@ -1413,11 +1413,13 @@ async fn dispatch_part_10(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             };
             if let Some(project) = project_id
                 && let Some(allowed) = &ctx.principal.allowed_projects
-                && !allowed.contains(&project)
+                && !allowed.contains(&project.to_string())
             {
                 return Err(RpcError::forbidden("project"));
             }
-            let allowed = ctx.principal.allowed_projects.as_deref();
+            let allowed_projects: Option<Vec<ProjectId>> =
+                ctx.principal.allowed_projects.as_ref().map(|ids| ids.iter().filter_map(|id| id.parse().ok()).collect());
+            let allowed = allowed_projects.as_deref();
             let rows = state
                 .store
                 .command_history_search(
@@ -1449,8 +1451,9 @@ async fn dispatch_part_10(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             ok(TerminalsHistoryListResult { entries, total, cap: koko_store::COMMAND_HISTORY_CAP as u32 })
         }
         TerminalsHistoryClear::NAME => {
-            let allowed = ctx.principal.allowed_projects.as_deref();
-            let cleared = state.store.command_history_clear(allowed).map_err(internal)? as u32;
+            let allowed_projects: Option<Vec<ProjectId>> =
+                ctx.principal.allowed_projects.as_ref().map(|ids| ids.iter().filter_map(|id| id.parse().ok()).collect());
+            let cleared = state.store.command_history_clear(allowed_projects.as_deref()).map_err(internal)? as u32;
             ok(TerminalsHistoryClearResult { cleared })
         }
         SettingsGet::NAME => ok(state.settings.get()),
