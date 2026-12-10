@@ -216,7 +216,19 @@ function copyFor(problem: Problem, message: string, context: ProblemContext): Co
       // "clipboard.png didn't upload to fedora": the draft's machine changed after the upload, or the upload failed.
       if (subject === ATTACHMENT_SUBJECT) return { title: `${problem.title ?? "An attachment didn't upload"}${context.machine ? ` to ${context.machine}` : ""}`, body: plainSentence(problem.hint ?? "") ?? "Attach it again.", secondary: copyDetail, retryable: false }
       if (subject === "github_remote") return { title: "This project isn’t on GitHub", body: "Add a GitHub remote to this repository, then try again.", secondary: retry(), retryable: true }
-      if (subject === "gh") return { title: "GitHub couldn’t find this", body: "Check that origin points at GitHub and that the signed-in account can see the repository, then try again.", secondary: retry(), retryable: true }
+      if (subject === "gh") {
+        // The daemon names the account a 404 was answered for in its hint and offers the sign-in
+        // recovery with it; without that hint (an older daemon, or no account it could read) the
+        // copy stays generic.
+        const signIn = problem.action?.id === "sign_in" ? { id: "sign_in", label: problem.action.label, params: { provider: "gh" } } : undefined
+        return {
+          title: "GitHub couldn’t find this",
+          body: plainSentence(problem.hint ?? "") ?? "Check that origin points at GitHub and that the signed-in account can see the repository, then try again.",
+          ...(signIn ? { action: signIn } : {}),
+          secondary: signIn ? retry("Check again") : retry(),
+          retryable: true,
+        }
+      }
       return { title: `Couldn't ${context.action}`, body: notFoundBody(subject, plain), action: retry("Refresh"), retryable: false }
     case "update_needed":
       return { title: `Update Koko to ${goal}`, body: plain ?? `This needs a newer Koko on ${where}.`, action: { id: "update", label: "Update" }, retryable: false }

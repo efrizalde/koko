@@ -48,6 +48,27 @@ try {
   await click('pr-problem-secondary')
   assert.match(await painted(), /Sign in to GitHub to see pull requests/)
 
+  // A 404 with no account read stays generic: no guessed name, no sign-in offer.
+  fixture.problem('not-found-generic')
+  await click('pr-problem-secondary')
+  text = await painted()
+  assert.match(text, /GitHub couldn.t find this/)
+  assert.match(text, /signed-in account can see the repository/)
+  assert.doesNotMatch(text, /work-account|Sign in to GitHub/)
+  await shot('5-gh-not-found-generic')
+
+  // A 404 that names the account it was answered for, with the sign-in recovery.
+  fixture.problem('not-found')
+  await click('pr-problem-secondary')
+  text = await painted()
+  assert.match(text, /GitHub couldn.t find this/)
+  assert.match(text, /work-account/)
+  assert.match(text, /private repository/)
+  assert.match(text, /Sign in to GitHub/)
+  assert.match(text, /Check again/)
+  assert.doesNotMatch(text, /HTTP 404/, 'the raw error stays behind Details')
+  await shot('6-gh-not-found-account')
+
   fixture.problem('other')
   await click('pr-problem-secondary')
   text = await painted()

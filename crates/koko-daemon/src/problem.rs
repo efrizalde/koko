@@ -68,6 +68,9 @@ pub(crate) fn driver_failure(kind: ProviderKind, error: &DriverError) -> (String
 pub(crate) fn typed(error: &anyhow::Error) -> Option<Problem> {
     let detail = detail(error);
     for cause in error.chain() {
+        if let Some(not_found) = cause.downcast_ref::<crate::github::GhNotFound>() {
+            return Some(crate::github::gh_problem_with_account(crate::github::GhErrorKind::NotFound, detail, not_found.account()));
+        }
         if let Some(spawn) = cause.downcast_ref::<SpawnError>() {
             return Some(from_spawn(spawn, detail));
         }
