@@ -154,7 +154,8 @@ const CHECKS: Record<string, Check> = {
     runs: ({ kokod, scratch }) => platform === 'windows' ? [] : [{
       name: 'visual-send',
       args: [script('visual-send-check.ts')],
-      env: { KOKOD: kokod, VISUAL_SCRATCH: path.join(scratch, 'visual-send') },
+      // KOKO_HEADLESS: the scratch daemon keeps its secret-store key in a 0600 file; CI displays have no Secret Service.
+      env: { KOKOD: kokod, VISUAL_SCRATCH: path.join(scratch, 'visual-send'), KOKO_HEADLESS: '1' },
       minutes: 20,
     }],
   },
