@@ -27,6 +27,7 @@ import { getFileIconName } from '../shared/lib/kit/fileIcons.ts'
 import { LoadingLines } from './loading.tsx'
 import { Spinner } from '../kit/Spinner.tsx'
 import { changedReposLabel, commitDetail, includedMembers, isGroupThread, repoBadge } from '../../../../packages/koko-client/src/groups.ts'
+import { diffFileOpen, isGeneratedFile, orderFilesGeneratedLast, toggleDiffFileOpen } from '../../../../packages/koko-client/src/generatedFiles.ts'
 import { discardedTurnIds } from '../../../../packages/koko-client/src/transcript.ts'
 import { fileParts, groupDiffRows, GroupEnvironmentRows, groupDirty, RepoHeader, repoBranch, useCollapsedRepos } from './GroupDiff.tsx'
 import { openQuietly } from '../platform/os.ts'
@@ -146,7 +147,8 @@ export function DiffPane({ thread, onStats, mode = 'list', path }: { thread: Thr
     } catch (e) { toastProblem(e, kind === 'commit' ? { action: 'commit', projectId: thread.project_id } : { action: 'create the pull request', goal: 'create pull requests', projectId: thread.project_id }) } finally { setBusy(null) }
   }
   const allFiles = (diff?.files ?? []).filter((file) => !path || file.path === path)
-  const files = repoFilter ? allFiles.filter((file) => (file.repo ?? '') === repoFilter) : allFiles
+  // Hand-written files first, generated files last (group rows order within each repository).
+  const files = orderFilesGeneratedLast(repoFilter ? allFiles.filter((file) => (file.repo ?? '') === repoFilter) : allFiles)
   // A group thread groups its files under one header per repository (`GroupDiff.tsx`).
   const included = includedMembers(thread.members)
   const { collapsed, toggle } = useCollapsedRepos()
@@ -179,8 +181,10 @@ export function DiffPane({ thread, onStats, mode = 'list', path }: { thread: Thr
     return map
   }, [searching, findPatches, findQuery])
   const matchTotal = [...matches.values()].reduce((n, m) => n + m.count, 0)
-  const fileOpen = (filePath: string) => searching && (matches.get(filePath)?.count ?? 0) > 0 ? true : openFiles.get(filePath) ?? settings.defaultOpen
-  const toggleFile = (filePath: string) => setOpenFiles((map) => new Map(map).set(filePath, !(map.get(filePath) ?? settings.defaultOpen)))
+  // Generated files start collapsed; a file opened as its own tab (`path`) was chosen explicitly and follows the standing default. An explicit toggle in this view always wins.
+  const startsGenerated = (file: FileChange) => !path && isGeneratedFile(file)
+  const fileOpen = (file: FileChange) => searching && (matches.get(file.path)?.count ?? 0) > 0 ? true : diffFileOpen(openFiles, file.path, startsGenerated(file), settings.defaultOpen)
+  const toggleFile = (file: FileChange) => setOpenFiles((map) => toggleDiffFileOpen(map, file.path, startsGenerated(file), settings.defaultOpen))
   const pickSource = (kind: string) => {
     setFindPatches(new Map())
     if (kind === 'turn') setSource({ kind: 'turn', turn_id: turns.at(-1)?.turn_id ?? '' })
@@ -277,10 +281,10 @@ export function DiffPane({ thread, onStats, mode = 'list', path }: { thread: Thr
             ? <div key={`repo:${row.group.repo.path}`}><RepoHeader group={row.group} open={row.open} branch={repoBranch(thread, git, row.group.repo.path)} onToggle={() => toggle(row.group.repo.path)} /></div>
             : mode === 'list'
               ? <ChangeRow key={row.file.path} file={row.file} threadId={thread.id} repo={row.repo} />
-              : <FileDiff key={`${diff?.to}:${generation}:${row.file.path}`} file={row.file} threadId={thread.id} source={source} open={fileOpen(row.file.path)} onToggle={() => toggleFile(row.file.path)} patchOverride={findPatches.get(row.file.path)} match={matches.get(row.file.path)} query={searching ? findQuery : ''} />)
+              : <FileDiff key={`${diff?.to}:${generation}:${row.file.path}`} file={row.file} threadId={thread.id} source={source} open={fileOpen(row.file)} onToggle={() => toggleFile(row.file)} patchOverride={findPatches.get(row.file.path)} match={matches.get(row.file.path)} query={searching ? findQuery : ''} />)
           : files.map((file) => mode === 'list'
             ? <ChangeRow key={file.path} file={file} threadId={thread.id} />
-            : <FileDiff key={`${diff?.to}:${generation}:${file.path}`} file={file} threadId={thread.id} source={source} open={fileOpen(file.path)} onToggle={() => toggleFile(file.path)} patchOverride={findPatches.get(file.path)} match={matches.get(file.path)} query={searching ? findQuery : ''} />)}
+            : <FileDiff key={`${diff?.to}:${generation}:${file.path}`} file={file} threadId={thread.id} source={source} open={fileOpen(file)} onToggle={() => toggleFile(file)} patchOverride={findPatches.get(file.path)} match={matches.get(file.path)} query={searching ? findQuery : ''} />)}
       </virtual-list>
     </>}
   </>
@@ -308,7 +312,7 @@ export const FileDiff = memo(function FileDiff({ file, threadId, source, open, o
   const shownPatch = filtered?.patch ?? rawPatch
   return <div style={{ paddingLeft: 8, paddingRight: 8, paddingBottom: 6 }}>
     <div style={{ display: 'flex', flexDirection: 'column', borderWidth: 1, borderColor: t.border, borderRadius: 6, overflow: 'hidden' }}>
-      <NativeDiffHeader file={file} open={open} onToggle={onToggle} testId={`dock-file-diff-${file.path}`} />
+      <NativeDiffHeader file={{ ...file, oldPath: file.old_path }} open={open} onToggle={onToggle} testId={`dock-file-diff-${file.path}`} />
       {open && <>
         {error != null && <div style={{ padding: 8 }}><ProblemRow {...problemProps(describe(error, { action: 'load this diff' }), { retry: () => setReload((n) => n + 1) }, `dock-diff-problem-${file.path}`)} /></div>}
         {match && match.count > 0 && <div style={{ display: 'flex', flexDirection: 'column', gap: 1, paddingLeft: 10, paddingRight: 10, paddingTop: 6 }}>
@@ -345,6 +349,7 @@ const ChangeRow = memo(function ChangeRow({ file, threadId, repo }: { file: File
     <Icon source={diffFileIcons[getFileIconName(file.path)] ?? DOCK_ICONS.changes} size={14} color={t.textSecondary} />
     <Label color={t.text} size={13} truncate style={{ flexShrink: 1 }}>{name}</Label>
     {folder && <Label color={t.textTertiary} size={12} truncate style={{ flexShrink: 2 }}>{folder}</Label>}
+    {isGeneratedFile(file) && <Label color={t.textSecondary} size={10} style={{ borderRadius: 20, paddingLeft: 6, paddingRight: 6, backgroundColor: t.v('--color-background-elevated-secondary'), flexShrink: 0 }}>generated</Label>}
     <div style={{ flexGrow: 1 }} />
     {file.additions > 0 && <Label color={t.green} size={11}>{`+${file.additions}`}</Label>}
     {file.deletions > 0 && <Label color={t.red} size={11}>{`−${file.deletions}`}</Label>}

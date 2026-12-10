@@ -186,6 +186,7 @@ const FileRow = memo(function FileRow({ hideEmptyStats, row: r, index, tree, sel
         <Icon source={diffFileIcons[kind] ?? diffFileIcons['code-brackets']!} size={14} color={kind === 'react' ? '#61dafb' : t.textSecondary} />
         <Label color={t.text} size={12.5} lineHeight={16} truncate style={{ flexShrink: 1 }}>{r.name}</Label>
         {r.dir && <Label color={t.textTertiary} size={11.5} lineHeight={16} truncate style={{ flexShrink: 6, maxWidth: 96 }}>{r.dir}</Label>}
+        {f.generated && <Label color={t.textSecondary} size={10} lineHeight={14} style={{ borderRadius: 20, paddingLeft: 6, paddingRight: 6, backgroundColor: t.v('--color-background-elevated-secondary'), flexShrink: 0 }}>generated</Label>}
         <div style={{ flexGrow: 1 }} />
         {draft && <Label color={t.link} size={11} lineHeight={14} style={{ flexShrink: 0 }}>Draft</Label>}
         {(!hideEmptyStats || !!(f.additions || f.deletions)) && <div style={{ ...row, gap: 4, flexShrink: 0, minWidth: 56, justifyContent: 'flex-end' }}><Label color={t.green} size={12} lineHeight={16} style={num({ flexShrink: 0 })}>{`+${fmt(f.additions)}`}</Label><Label color={t.red} size={12} lineHeight={16} style={num({ flexShrink: 0 })}>{`−${fmt(f.deletions)}`}</Label></div>}

@@ -3,6 +3,7 @@
 // last few pages stay in a small cache so the first selected file needs no second request; any other file's
 // patch is loaded from its page when it is selected (`usePatch`).
 import { asError } from '../../../../../packages/koko-client/src/problem.ts'
+import { isGeneratedFile } from '../../../../../packages/koko-client/src/generatedFiles.ts'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { PrFile } from '../../../../../packages/koko-client/src/types.ts'
 import { useApp } from '../../state.ts'
@@ -16,7 +17,7 @@ const REMEMBERED_LISTS = 8
 /** A burst ends before pages 51, 101, …: the list waits there for "Load more files". */
 const atBurstEnd = (page: number) => page > 1 && (page - 1) % PAGES_PER_BURST === 0
 
-export const toMeta = (f: PrFile, page: number): FileMeta => ({ path: f.path, old_path: f.old_path, status: f.status, additions: f.additions, deletions: f.deletions, page, patch_truncated: f.patch_truncated })
+export const toMeta = (f: PrFile, page: number): FileMeta => ({ path: f.path, old_path: f.old_path, status: f.status, additions: f.additions, deletions: f.deletions, page, patch_truncated: f.patch_truncated, generated: isGeneratedFile(f, f.patch) })
 
 interface List { files: FileMeta[]; /** The next page to fetch; null once the last one arrived. */ resume: number | null; error?: Error }
 /** Lists of the last few pull requests (metadata only), so returning to the tab shows rows at once. */

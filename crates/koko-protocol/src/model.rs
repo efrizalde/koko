@@ -3876,6 +3876,10 @@ pub struct FileChange {
     /// thread cwd (`api/src/x.rs`), so links and `threads.files.read` work unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repo: Option<String>,
+    /// A generated file (a lockfile or a generated-code header): clients list
+    /// it after hand-written files and start it collapsed, counts visible.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub generated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]

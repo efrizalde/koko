@@ -689,7 +689,8 @@ fn parse_file(value: &Value) -> Option<PrFile> {
     } else {
         "modified"
     };
-    Some(PrFile { path, old_path, status: status.into(), additions, deletions, patch, patch_truncated, sha: None })
+    let generated = koko_git::generated::is_generated(&path, old_path.as_deref(), Some(&patch));
+    Some(PrFile { path, old_path, status: status.into(), additions, deletions, patch, patch_truncated, sha: None, generated })
 }
 
 fn parse_note(value: &Value, url: &str) -> Option<PrReviewEntry> {
