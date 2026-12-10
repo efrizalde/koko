@@ -42,6 +42,8 @@ import { StreamMarkdown } from './StreamMarkdown.tsx'
 import { DiffChunk } from './DiffChunk.tsx'
 import { hasDiffFence, isDiffLanguage, splitDiffFences } from './diffFence.ts'
 import { hasMath, rewriteInlineMath, splitMath } from './mathText.ts'
+import { splitTables, type ParsedTable } from '../../../../packages/koko-client/src/tableCopy.ts'
+import { TableBlock } from './TableBlock.tsx'
 import { MathBlock } from './MathBlock.tsx'
 import { useMathEnabled } from './mathSetting.ts'
 import { DocumentMarkdown } from '../native/markdownDocument.tsx'
@@ -588,14 +590,15 @@ export const Prose = memo(function Prose({ text, definitions }: { text: string; 
   // A Markdown file opens rendered, whole (`ChatFileLink.tsx`); "Show source" goes back to the numbered code view.
   const rendered = !!preview?.markdown && !preview.raw
   const shown = preview && fromLine(preview.text, preview.whole || rendered ? undefined : preview.line)
-  const proseNode = (segmentSource: string) => <markdown testId="reply-prose" source={segmentSource} theme={theme} onLinkClick={e => { if (e.value) void open(e.value) }} onLinkContextMenu={e => { if (!e.value) return; const target = chatLink(e.value); if (target.kind === 'file') setFileMenu({ path: target.path, at: { x: e.x ?? 0, y: e.y ?? 0 } }) }} style={{ color: t.text, userSelect: 'text' }} />
+  // FencedMarkdown, not the raw node, so tables in the prose carry their copy menu (#253) beside the diff fences.
+  const proseNode = (segmentSource: string) => <FencedMarkdown testId="reply-prose" source={segmentSource} theme={theme} onLinkClick={e => { if (e.value) void open(e.value) }} onLinkContextMenu={e => { if (!e.value) return; const target = chatLink(e.value); if (target.kind === 'file') setFileMenu({ path: target.path, at: { x: e.x ?? 0, y: e.y ?? 0 } }) }} style={{ color: t.text, userSelect: 'text' }} />
   const alertNode = (segmentSource: string) => {
     const parts = splitAlerts(segmentSource)
     if (parts.length === 1 && parts[0]!.kind === 'text') return proseNode(withReferenceDefinitions(transform(segmentSource), definitions ?? ''))
     return <div testId="reply-prose" style={{ display: 'flex', flexDirection: 'column', gap: BLOCK_MARGIN }}>
       {parts.map((segment, i) => segment.kind === 'alert'
-        ? <AlertCallout key={i} kind={segment.alert}><markdown source={withReferenceDefinitions(transform(segment.body), definitions ?? '')} theme={theme} onLinkClick={e => { if (e.value) void open(e.value) }} style={{ color: t.text, userSelect: 'text' }} /></AlertCallout>
-        : <markdown key={i} source={withReferenceDefinitions(transform(segment.text), definitions ?? '')} theme={theme} onLinkClick={e => { if (e.value) void open(e.value) }} onLinkContextMenu={e => { if (!e.value) return; const target = chatLink(e.value); if (target.kind === 'file') setFileMenu({ path: target.path, at: { x: e.x ?? 0, y: e.y ?? 0 } }) }} style={{ color: t.text, userSelect: 'text' }} />)}
+        ? <AlertCallout key={i} kind={segment.alert}><FencedMarkdown source={withReferenceDefinitions(transform(segment.body), definitions ?? '')} theme={theme} onLinkClick={e => { if (e.value) void open(e.value) }} style={{ color: t.text, userSelect: 'text' }} /></AlertCallout>
+        : <FencedMarkdown key={i} source={withReferenceDefinitions(transform(segment.text), definitions ?? '')} theme={theme} onLinkClick={e => { if (e.value) void open(e.value) }} onLinkContextMenu={e => { if (!e.value) return; const target = chatLink(e.value); if (target.kind === 'file') setFileMenu({ path: target.path, at: { x: e.x ?? 0, y: e.y ?? 0 } }) }} style={{ color: t.text, userSelect: 'text' }} />)}
     </div>
   }
   return <>
@@ -638,7 +641,7 @@ export function TextDetail({ text, title, code = false, onClose }: { text: strin
     <div style={{ display: 'flex', justifyContent: 'flex-end', paddingRight: 16 }}><CopyAction text={text} /></div>
     <virtual-list style={{ height: 480 }} estimatedItemHeight={400} overdraw={240}>
       {chunks.map((chunk, i) => <div key={i} style={{ padding: 12 }}>
-        {code ? <CodeChunk text={chunk} wrap={true} /> : <markdown source={withReferenceDefinitions(chunk, definitions)} theme={cachedMarkdownTheme(t)} style={{ color: t.text, userSelect: 'text' }} />}
+        {code ? <CodeChunk text={chunk} wrap={true} /> : <FencedMarkdown source={chunk} definitions={definitions} theme={cachedMarkdownTheme(t)} style={{ color: t.text, userSelect: 'text' }} />}
       </div>)}
     </virtual-list>
   </Dialog>
@@ -683,6 +686,7 @@ type FencedBlock =
   | { kind: 'markdown'; text: string }
   | { kind: 'diff'; text: string; raw: string; language: string }
   | { kind: 'math'; tex: string; source: string }
+  | { kind: 'table'; text: string; table: ParsedTable }
 
 /** A display formula inside Markdown that native `<markdown>` or a worker-parsed document draws (#75). The Preview/Source
  *  choice is row state keyed by the formula, so a culled piece comes back as the reader left it. */
@@ -709,10 +713,22 @@ export const FencedMarkdown = memo(function FencedMarkdown({ document = false, d
     const base: FencedBlock[] = diffs?.some(segment => segment.kind === 'diff')
       ? diffs.map(segment => segment.kind === 'diff' ? segment : { kind: 'markdown', text: segment.text })
       : [{ kind: 'markdown', text: source }]
-    if (!mathOn || !hasMath(source)) return base.some(block => block.kind !== 'markdown') ? base : null
-    const out: FencedBlock[] = []
+    // Tables split out of the prose so each carries its copy menu (#253); the
+    // parsed table reads the source as written, before any math rewrite.
+    const withTables: FencedBlock[] = []
     let changed = base.some(block => block.kind !== 'markdown')
     for (const block of base) {
+      if (block.kind !== 'markdown') { withTables.push(block); continue }
+      for (const segment of splitTables(block.text)) {
+        if (segment.kind === 'table') { withTables.push({ kind: 'table', text: segment.text, table: segment.table }); changed = true }
+        else withTables.push({ kind: 'markdown', text: segment.text })
+      }
+    }
+    if (!mathOn || !hasMath(source)) return changed ? withTables : null
+    const out: FencedBlock[] = []
+    for (const block of withTables) {
+      // A table's render text takes the inline rewrite; its parsed cells keep the source for copying.
+      if (block.kind === 'table') { out.push({ ...block, text: rewriteInlineMath(block.text) }); continue }
       if (block.kind !== 'markdown') { out.push(block); continue }
       for (const segment of splitMath(block.text)) {
         if (segment.kind === 'math') { out.push({ kind: 'math', tex: segment.tex, source: segment.source }); changed = true; continue }
@@ -749,7 +765,9 @@ export const FencedMarkdown = memo(function FencedMarkdown({ document = false, d
       ? <DiffFence key={i} text={block.text} raw={block.raw} language={block.language} />
       : block.kind === 'math'
         ? <MathFence key={i} tex={block.tex} source={block.source} />
-        : <div key={i} style={{ display: 'flex', flexDirection: 'column' }}><Prose {...(i === firstProse ? props : rest)} style={text} source={withReferenceDefinitions(block.text, carried)} /></div>)}
+        : block.kind === 'table'
+          ? <TableBlock key={i} table={block.table}><Prose {...rest} style={text} source={withReferenceDefinitions(block.text, carried)} /></TableBlock>
+          : <div key={i} style={{ display: 'flex', flexDirection: 'column' }}><Prose {...(i === firstProse ? props : rest)} style={text} source={withReferenceDefinitions(block.text, carried)} /></div>)}
   </div>
 })
 

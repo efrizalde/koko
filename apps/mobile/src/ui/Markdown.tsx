@@ -28,6 +28,10 @@ import { TaskRef } from "./TaskRef";
 import { NoteRef } from "./NoteRef";
 import { AuthedImage } from "./AuthedImage";
 import { diffRuns, isDiffLanguage } from "../../../../packages/koko-client/src/diffFence";
+import { splitTables, tableCopyPayload, type TableCopyFormat } from "../../../../packages/koko-client/src/tableCopy";
+import { MenuButton } from "./ActionMenu";
+import { showToast } from "./Toast";
+import { failedToast } from "./failedToast";
 
 export function openLink(url: string) {
   if (/^(https?:|mailto:)/i.test(url))
@@ -259,16 +263,20 @@ export const Code = memo(function Code({
 export const Markdown = memo(function Markdown({
   text,
   chat = false,
+  settled = true,
 }: {
   text: string;
   /** A message in a conversation: references read their title and notice deletions. */
   chat?: boolean;
+  /** False while the reply still streams: the last paragraph may still grow, so its table offers no copy yet. */
+  settled?: boolean;
 }) {
   const sections = useMemo(() => text.split(/(```[\s\S]*?(?:```|$))/g), [text]);
+  const visible = sections.filter(Boolean);
   return (
     <ChatRefs value={chat}>
       <View style={{ gap: 10 }}>
-        {sections.filter(Boolean).map((section, s) => {
+        {visible.map((section, s) => {
           if (section.startsWith("```")) {
             const first = section.indexOf("\n");
             const language = section.slice(3, first < 0 ? undefined : first).trim();
@@ -293,14 +301,18 @@ export const Markdown = memo(function Markdown({
               />
             );
           }
-          return section
+          const paras = section
             .replace(/^(#{1,6} .+)$/gm, "\n\n$1\n\n")
             .trim()
             .split(/\n\s*\n/)
-            .filter(Boolean)
-            .map((para, p) => (
-              <MarkdownParagraph key={`${s}-${p}`} para={para} />
-            ));
+            .filter(Boolean);
+          return paras.map((para, p) => (
+            <MarkdownParagraph
+              key={`${s}-${p}`}
+              para={para}
+              settled={settled || s < visible.length - 1 || p < paras.length - 1}
+            />
+          ));
         })}
       </View>
     </ChatRefs>
@@ -434,8 +446,11 @@ function MarkdownPicture({ image }: { image: MarkdownImage }) {
 // the current paragraph grows. Only its changed string crosses this memo boundary.
 const MarkdownParagraph = memo(function MarkdownParagraph({
   para,
+  settled = true,
 }: {
   para: string;
+  /** False for the paragraph a streaming reply is still growing: its table offers no copy yet. */
+  settled?: boolean;
 }) {
   const { colors } = useTheme();
   const pictures = splitImages(para);
@@ -446,7 +461,7 @@ const MarkdownParagraph = memo(function MarkdownParagraph({
           "image" in part ? (
             <MarkdownPicture key={i} image={part.image} />
           ) : (
-            <MarkdownParagraph key={i} para={part.text} />
+            <MarkdownParagraph key={i} para={part.text} settled={settled} />
           ),
         )}
       </View>
@@ -459,47 +474,91 @@ const MarkdownParagraph = memo(function MarkdownParagraph({
   ) {
     const rows = [tableCells(lines[0]!), ...lines.slice(2).map(tableCells)];
     const widths = tableColumnWidths(rows);
+    // The copy menu reads the paragraph's own source through the shared table
+    // serializer, so the four formats match the desktop's exactly.
+    const parsed = splitTables(para).find((segment) => segment.kind === "table")?.table;
+    const copyTable = (format: TableCopyFormat, name: string) => {
+      if (!parsed) return;
+      const payload = tableCopyPayload(parsed, format);
+      const write = payload.html
+        ? Clipboard.setStringAsync(payload.html, { inputFormat: Clipboard.StringFormat.HTML })
+        : Clipboard.setStringAsync(payload.text);
+      void write
+        .then(() => showToast(`Copied as ${name}`))
+        .catch((e) => failedToast(e, `copy the table as ${name}`, { retry: () => copyTable(format, name) }));
+    };
     return (
-      // The scroll view owns horizontal drags that start on the table (`ScrollContent` keeps the
-      // touch away from ancestors), and the content width is set outright so it is never clamped
-      // to the column. Vertical drags still reach the transcript.
-      <ScrollView
-        horizontal
-        nestedScrollEnabled
-        directionalLockEnabled
-        showsHorizontalScrollIndicator={false}
-        style={{ marginVertical: 8, flexGrow: 0 }}
+      <View
+        style={{
+          marginVertical: 8,
+          borderWidth: 1,
+          borderColor: colors.line,
+          borderRadius: 12,
+          overflow: "hidden",
+        }}
       >
-        <ScrollContent
+        {/* The header mirrors a code block's: what this is, and its copy. A table
+            still streaming offers none until its paragraph settles. */}
+        <View
           style={{
-            width: widths.reduce((sum, w) => sum + w, 0) + 2,
-            borderWidth: 1,
-            borderColor: colors.line,
-            borderRadius: 12,
-            overflow: "hidden",
+            flexDirection: "row",
+            alignItems: "center",
+            justifyContent: "space-between",
+            paddingStart: 12,
+            paddingEnd: 4,
+            height: 40,
+            borderBottomWidth: 1,
+            borderBottomColor: colors.line,
           }}
         >
-          {rows.map((row, r) => (
-            <View
-              key={r}
-              style={{
-                flexDirection: "row",
-                backgroundColor: r === 0 ? colors.raised : undefined,
-                borderBottomWidth: r < rows.length - 1 ? 1 : 0,
-                borderBottomColor: colors.line,
-              }}
-            >
-              {widths.map((width, c) => (
-                <View key={c} style={{ width, padding: 12 }}>
-                  <T selectable variant={r === 0 ? "label" : "footnote"}>
-                    <Inline text={row[c] ?? ""} />
-                  </T>
-                </View>
-              ))}
-            </View>
-          ))}
-        </ScrollContent>
-      </ScrollView>
+          <T variant="footnote" tone="secondary">Table</T>
+          {settled && parsed ? (
+            <MenuButton
+              label="Copy table"
+              title="Copy table"
+              icon="doc.on.doc"
+              items={[
+                { title: "Markdown", onPress: () => copyTable("markdown", "Markdown") },
+                { title: "CSV", onPress: () => copyTable("csv", "CSV") },
+                { title: "HTML", onPress: () => copyTable("html", "HTML") },
+                { title: "Spreadsheet", onPress: () => copyTable("spreadsheet", "Spreadsheet") },
+              ]}
+            />
+          ) : null}
+        </View>
+        {/* The scroll view owns horizontal drags that start on the table (`ScrollContent` keeps the
+            touch away from ancestors), and the content width is set outright so it is never clamped
+            to the column. Vertical drags still reach the transcript. */}
+        <ScrollView
+          horizontal
+          nestedScrollEnabled
+          directionalLockEnabled
+          showsHorizontalScrollIndicator={false}
+          style={{ flexGrow: 0 }}
+        >
+          <ScrollContent style={{ width: widths.reduce((sum, w) => sum + w, 0) + 2 }}>
+            {rows.map((row, r) => (
+              <View
+                key={r}
+                style={{
+                  flexDirection: "row",
+                  backgroundColor: r === 0 ? colors.raised : undefined,
+                  borderBottomWidth: r < rows.length - 1 ? 1 : 0,
+                  borderBottomColor: colors.line,
+                }}
+              >
+                {widths.map((width, c) => (
+                  <View key={c} style={{ width, padding: 12 }}>
+                    <T selectable variant={r === 0 ? "label" : "footnote"}>
+                      <Inline text={row[c] ?? ""} />
+                    </T>
+                  </View>
+                ))}
+              </View>
+            ))}
+          </ScrollContent>
+        </ScrollView>
+      </View>
     );
   }
   if (/^#{1,6}\s/.test(para)) {
