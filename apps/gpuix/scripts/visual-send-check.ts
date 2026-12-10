@@ -65,7 +65,11 @@ try {
     // The new message paints, the turn runs, the reply lands; each step relayouts the rows under the page.
     await until(async () => (await app.getByText('One more thing, please.').count()) > 0, 'the sent message paints')
     await idle(thread.id)
-    await until(async () => (await app.getByText('Done: One more thing, please.').count()) > 0, 'the reply paints')
+    // The reply row may sit below the fold of the virtual list; the painted text is the proof it landed.
+    await until(async () => {
+      const painted = await app.call('getPaintedText', {}).then((r: { text: string[] }) => r.text.join(' ')).catch(() => '')
+      return painted.includes('Done: One more thing')
+    }, 'the reply paints')
     await until(onSlot, 'the document placement matches its slot after the send', 30000)
     const slot = await slotBounds()
     assert.ok(slot.y + slot.height > 0 && slot.y < 1280, `the visual row is on screen (${JSON.stringify(slot)})`)
