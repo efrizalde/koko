@@ -32,6 +32,10 @@ test("exact lockfile and generated-output names classify as generated, in any fo
     "mix.lock",
     "pubspec.lock",
     "src/api.generated.ts",
+    "proto/user_pb2.py",
+    "proto/user_pb2.pyi",
+    "proto/user_pb2_grpc.py",
+    "proto/user_pb2_grpc.pyi",
   ]) assert.equal(isGeneratedPath(path), true, path);
 });
 
@@ -48,6 +52,10 @@ test("hand-written names that merely resemble generated ones stay normal", () =>
     "yarn.lock.md",
     "go.sum.go",
     "src/main.rs",
+    "pb2.py",
+    "notes_pb2.txt",
+    "pb2_grpc_notes.py",
+    "proto/user_pb2.py.md",
   ]) assert.equal(isGeneratedPath(path), false, path);
   assert.equal(isGeneratedPath(null), false);
   assert.equal(isGeneratedPath(""), false);
