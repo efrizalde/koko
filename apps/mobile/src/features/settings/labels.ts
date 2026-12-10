@@ -143,6 +143,18 @@ export function limitTone(percent: number | null): "accent" | "warning" | "negat
   return percent >= 90 ? "negative" : "warning";
 }
 
+// The fill-direction rules are shared with desktop; mobile starts from
+// used-fill, the direction its rings have always drawn. The tone above always
+// reads the used share, whichever way a ring fills.
+export {
+  limitDualLabel,
+  limitFillPercent,
+  limitPaceTickPercent,
+  limitScreenReaderText,
+  normalizeLimitFillMode,
+  type LimitFillMode,
+} from "../../../../../packages/koko-client/src/limitFill.ts";
+
 /** "Resets in 2h 10m", "Resets in 3d 4h"; null without a reset time. */
 export function resetsLabel(resetsAt: number | null, now: number): string | null {
   if (resetsAt == null) return null;

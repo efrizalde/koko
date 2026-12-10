@@ -7,10 +7,14 @@ import { useEffect, useState } from 'react'
 import {
   PROVIDER_NAMES,
   bindingLimit,
+  limitFillPercent,
   limitLabel,
-  limitLeftLabel,
   limitPace,
+  limitPaceTickPercent,
+  limitScreenReaderText,
   limitTone,
+  limitUsageLabel,
+  limitUsageScreenReaderText,
   limitUsed,
   limitsStale,
   resetIn,
@@ -18,6 +22,7 @@ import {
   staleFix,
   updatedAgo,
 } from '@/lib/providerUsage'
+import { useLimitFillMode } from '../usage/fillMode.ts'
 import type { ProviderKind } from '../../../../packages/koko-client/src/types.ts'
 import { Icon } from '../icons.tsx'
 import { ink, Label, ProviderMark, REDUCED_MOTION, useTheme } from '../ui.tsx'
@@ -168,19 +173,19 @@ const CARD_INNER = 320 - 32
 
 const R = 10.25
 
-/** A 24px ring: the track, and an arc for what is left, starting at 12 o'clock (`ringValue`: drawn in on its first value, then
+/** A 24px ring: the track, and an arc for the filled share, starting at 12 o'clock (`ringValue`: drawn in on its first value, then
  *  easing from value to value natively). */
 const RING_TRACK = `<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="${R}" stroke="#000" stroke-width="2"/></svg>`
-function ringSvg(left: number | null): { track: string; arc: ReturnType<typeof ringValue> | null } {
-  if (left === null || left <= 0) return { track: RING_TRACK, arc: null }
-  return { track: RING_TRACK, arc: ringValue({ size: 24, radius: R, strokeWidth: 2, fraction: Math.min(100, left) / 100, drawIn: true }) }
+function ringSvg(fill: number | null): { track: string; arc: ReturnType<typeof ringValue> | null } {
+  if (fill === null || fill <= 0) return { track: RING_TRACK, arc: null }
+  return { track: RING_TRACK, arc: ringValue({ size: 24, radius: R, strokeWidth: 2, fraction: Math.min(100, fill) / 100, drawIn: true }) }
 }
 
 function toneColor(t: Theme, tone: ReturnType<typeof limitTone>) {
   return tone === 'critical' ? t.v('--destructive') : tone === 'warning' ? t.warning : ink(t, 0.62)
 }
 
-/** One ring per agent, filled with what is left of its default account's tightest limit, read on whichever machine has it;
+/** One ring per agent, filled by the reader's chosen direction from its default account's tightest limit, read on whichever machine has it;
  *  hovering opens its card. */
 function RailUsage() {
   const own = useNav((s) => s.limits)
@@ -237,9 +242,9 @@ function UsageRing({
 }) {
   const t = useTheme()
   const entry = rail.entry
-  const left = used === null ? null : 100 - used
+  const fillMode = useLimitFillMode()
   const stale = used === null || limitsStale(entry, now)
-  const svg = ringSvg(left)
+  const svg = ringSvg(limitFillPercent(used, fillMode))
   // `.rail-usage-arc` (400 ms ease-out): the arc strokes itself in when it first has a value, then eases from the old value to the
   // new one (native, N2). Stale data dims (150 ms).
   const dim = fadeTo(stale ? 0.5 : 1)
@@ -247,7 +252,7 @@ function UsageRing({
     <div style={{ display: 'flex', position: 'relative' }}>
       <div
         testId={`rail-usage-${rail.kind}`}
-        aria-label={`${used === null ? `${PROVIDER_NAMES[rail.kind] ?? rail.kind}: not read since reset` : `${PROVIDER_NAMES[rail.kind] ?? rail.kind}: ${Math.round(100 - used)}% left`}`}
+        aria-label={`${used === null ? `${PROVIDER_NAMES[rail.kind] ?? rail.kind}: not read since reset` : `${PROVIDER_NAMES[rail.kind] ?? rail.kind}: ${limitScreenReaderText(used)}`}`}
         onMouseEnter={onEnter}
         onMouseLeave={onLeave}
         onClick={() => goPage('usage')}
@@ -303,6 +308,7 @@ const cardRow = { cursor: 'pointer', borderRadius: 6, paddingLeft: 6, paddingRig
 /** An agent's accounts and its default account's limits (`AccountsUsageCard`). Opening re-reads them. */
 function UsageCard({ rail, view }: { rail: RailEntry; view: UnifiedView }) {
   const t = useTheme()
+  const fillMode = useLimitFillMode()
   const { entry, kind, account } = rail
   const refreshing = useNav((s) => s.limitsRefreshing.includes(kind))
   const now = Date.now()
@@ -336,7 +342,7 @@ function UsageCard({ rail, view }: { rail: RailEntry; view: UnifiedView }) {
       <CardAccounts kind={kind} />
       {entry.limits.map((limit) => {
         const used = limitUsed(limit, now)
-        const left = used === null ? null : 100 - used
+        const fill = limitFillPercent(used, fillMode)
         const pace = limitPace(limit, now)
         const reset = resetIn(limit.resets_at, now)
         const tone = limitTone(used)
@@ -346,22 +352,22 @@ function UsageCard({ rail, view }: { rail: RailEntry; view: UnifiedView }) {
               <Label color={t.text} truncate>
                 {limitLabel(limit, entry.provider)}
               </Label>
-              <Label color={small}>{limitLeftLabel(limit, now)}</Label>
+              <Label color={small}>{limitUsageLabel(limit, now)}</Label>
             </div>
-            {left !== null && (
-              // `LimitMeter`: a 4px track that drains, and a tick where even spending would leave it.
-              <div style={{ position: 'relative', paddingTop: 3, paddingBottom: 3 }}>
+            {fill !== null && (
+              // `LimitMeter`: a 4px track filled by the chosen direction, and a tick where even spending would leave it.
+              <div role="meter" aria-label={limitLabel(limit, entry.provider)} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(fill)} aria-valuetext={limitUsageScreenReaderText(limit, now)} style={{ position: 'relative', paddingTop: 3, paddingBottom: 3 }}>
                 <div style={{ height: 4, borderRadius: 2, overflow: 'hidden', backgroundColor: ink(t, 0.1), display: 'flex' }}>
                   <div
                     style={{
-                      width: `${Math.max(0, Math.min(100, left))}%`,
+                      width: `${fill}%`,
                       height: 4,
                       borderRadius: 2,
                       backgroundColor: tone === 'critical' ? t.v('--destructive') : tone === 'warning' ? t.warning : ink(t, 0.65),
                     }}
                   />
                 </div>
-                {pace && <div style={{ position: 'absolute', top: 0, bottom: 0, left: (CARD_INNER * pace.evenLeft) / 100, width: 1.5, marginLeft: -0.75, borderRadius: 1, backgroundColor: ink(t, 0.45) }} />}
+                {pace && <div style={{ position: 'absolute', top: 0, bottom: 0, left: (CARD_INNER * limitPaceTickPercent(pace.evenLeft, fillMode)) / 100, width: 1.5, marginLeft: -0.75, borderRadius: 1, backgroundColor: ink(t, 0.45) }} />}
               </div>
             )}
             {reset !== null && (

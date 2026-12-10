@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import test from "node:test"
-import { limitFamily, limitLabel, limitPace, resetIn, staleCaption, staleFix, staleReason, windowLabel } from "../lib/providerUsage.ts"
+import { limitFamily, limitFillPercent, limitLabel, limitPace, limitPaceTickPercent, limitTone, limitUsageLabel, limitUsageScreenReaderText, normalizeLimitFillMode, resetIn, staleCaption, staleFix, staleReason, windowLabel } from "../lib/providerUsage.ts"
 
 const now = Date.UTC(2026, 10, 19, 15, 0, 0)
 
@@ -14,6 +14,29 @@ test("a limit keeps the models it covers in its name", () => {
   assert.equal(limitLabel({ name: "five_hour", used_percent: 10, window_minutes: 300, resets_at: null }, "claude-code"), "Current session")
   assert.equal(limitLabel({ name: "5-hour", used_percent: 10, window_minutes: 300, resets_at: null }, "codex"), "5-hour")
   assert.equal(limitFamily({ name: "five_hour", used_percent: 10, window_minutes: 300, resets_at: null }), null)
+})
+
+test("fill direction flips the bar and its pace tick, never the tone or the words", () => {
+  const limit = { name: "five_hour", used_percent: 38, window_minutes: 300, resets_at: now / 1000 + 3 * 3600 }
+  assert.equal(limitFillPercent(38, "remaining"), 62)
+  assert.equal(limitFillPercent(38, "used"), 38)
+  assert.equal(limitPaceTickPercent(60, "remaining"), 60)
+  assert.equal(limitPaceTickPercent(60, "used"), 40)
+  // Both readings show in either mode, and screen readers hear the same pair.
+  assert.equal(limitUsageLabel(limit, now), "38% used · 62% left")
+  assert.equal(limitUsageScreenReaderText(limit, now), "38 percent used, 62 percent left")
+  // Warning thresholds read the used share, so they trigger identically.
+  for (const used of [40, 80, 95]) {
+    assert.equal(limitTone(used), used >= 90 ? "critical" : used >= 75 ? "warning" : "normal")
+    assert.notEqual(limitFillPercent(used, "used"), limitFillPercent(used, "remaining"))
+  }
+  // Desktop keeps its remaining-fill start until a choice is saved.
+  assert.equal(normalizeLimitFillMode(null, "remaining"), "remaining")
+  assert.equal(normalizeLimitFillMode("used", "remaining"), "used")
+  // A limit with no current reading keeps saying why, in both modes.
+  const reset = { ...limit, resets_at: now / 1000 - 60 }
+  assert.equal(limitUsageLabel(reset, now), "Not read since reset")
+  assert.equal(limitUsageScreenReaderText(reset, now), "not read since reset")
 })
 
 test("no reset time shows no reset line rather than a guess", () => {

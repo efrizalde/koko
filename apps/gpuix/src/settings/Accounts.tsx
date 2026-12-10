@@ -21,6 +21,7 @@ import { Label, ProviderMark, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { GlassEdge } from '../kit/GlassEdge.tsx'
 import { settingsCardStyle, useGlass } from '../platform/glass.ts'
 import { AccountAvatar, AccountDot, AccountUsageRing } from '../usage/AccountMark.tsx'
+import { limitDualLabel } from '../shared/lib/providerUsage.ts'
 import { askAccountLimits, setUsageAnchor, updateProviderSettings, useAccountFlash } from '../usage/accounts.ts'
 import { Checkbox } from '../kit/Checkbox.tsx'
 import { Skeleton } from '../kit/Skeleton.tsx'
@@ -214,7 +215,7 @@ function ListRow({ item, view, selected, onSelect, onMove }: { item: Item; view:
       <Label color={t.text} size={13} lineHeight={18} weight={500} truncate>{name}</Label>
       {line && <div testId={`account-summary-${item.id}`} style={{ display: 'flex', minWidth: 0 }}><Label color={summary.warn ? t.warning : t.textSecondary} size={12} lineHeight={16} truncate>{line}</Label></div>}
     </div>
-    {left !== null && <div testId={`account-left-${item.id}`} style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}><AccountUsageRing left={left} size={14} /><Label color={t.textSecondary} size={12} lineHeight={16} style={{ fontVariantNumeric: 'tabular-nums' } as never}>{`${Math.round(left)}%`}</Label></div>}
+    {left !== null && <div testId={`account-left-${item.id}`} style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}><AccountUsageRing left={left} size={14} /><Label color={t.textSecondary} size={12} lineHeight={16} style={{ fontVariantNumeric: 'tabular-nums' } as never}>{limitDualLabel(100 - left)}</Label></div>}
   </div>
 }
 
@@ -431,10 +432,10 @@ function UsageCell({ account, view }: { account: UnifiedAccount; view: UnifiedVi
   const family = limitFamily(binding.limit)
   const from = account.limit!.machineId === view.primaryId ? '' : ` · read on ${view.machines.find((m) => m.machineId === account.limit!.machineId)?.name}`
   const here = loginHere(account, view)
-  return <Tip label={`${Math.round(left)}% of the ${window} limit left${family ? ` for ${family}` : ''}${from}`} side="top" size={64}>
-    <Button testId={`account-usage-${account.id}`} variant="ghost" size="sm" label={`${Math.round(left)}% left`} onClick={() => { if (here) setUsageAnchor(account.kind, here.instance); goPage('usage') }}>
+  return <Tip label={`${limitDualLabel(100 - left)} of the ${window} limit${family ? ` for ${family}` : ''}${from}`} side="top" size={64}>
+    <Button testId={`account-usage-${account.id}`} variant="ghost" size="sm" label={limitDualLabel(100 - left)} onClick={() => { if (here) setUsageAnchor(account.kind, here.instance); goPage('usage') }}>
       <AccountUsageRing left={left} size={16} />
-      <Label color={t.textSecondary} size={13} lineHeight={16} weight={500} style={{ fontVariantNumeric: 'tabular-nums' } as never}>{`${Math.round(left)}% left`}</Label>
+      <Label color={t.textSecondary} size={13} lineHeight={16} weight={500} style={{ fontVariantNumeric: 'tabular-nums' } as never}>{limitDualLabel(100 - left)}</Label>
     </Button>
   </Tip>
 }
