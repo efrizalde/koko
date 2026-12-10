@@ -35,9 +35,14 @@ proxy.attach(kokoClientFactory(() => ({ close() {}, send() {} }) as never)({
 
 const realMachines = { ...await import('../machines/index.ts') }
 mock.module('../machines/index.ts', () => ({ ...realMachines, clientFor: () => proxy }))
+// The machine the user is at, when a test enables it: a plain fetch to the test server's /assets.
+let homeEnabled = false
+const home = { fetch: (path: string, init: RequestInit) => fetch(`${member}${path}`, init) }
+const realState = { ...await import('../state.ts') }
+mock.module('../state.ts', () => ({ ...realState, localClient: () => (homeEnabled ? home : null) }))
 const { uploadAgain, uploadBytes, uploadPath } = await import('./store.ts')
 const dir = mkdtempSync(path.join(tmpdir(), 'koko-remote-upload-'))
-afterAll(() => { mock.module('../machines/index.ts', () => realMachines); server.stop(true); rmSync(dir, { recursive: true, force: true }) })
+afterAll(() => { mock.module('../machines/index.ts', () => realMachines); mock.module('../state.ts', () => realState); server.stop(true); rmSync(dir, { recursive: true, force: true }) })
 
 test('a pasted image reaches another machine through its route, with no address on the proxy', async () => {
   expect(proxy.endpoint.url).toBe('')
@@ -68,19 +73,13 @@ test('an upload to a machine that went offline says so', async () => {
 })
 
 test('an upload for an away machine lands on the machine the user is at, so the draft keeps it', async () => {
-  // The home machine's client: a plain fetch to the test server's /assets.
-  const home = {
-    fetch: (path: string, init: RequestInit) => fetch(`${member}${path}`, init),
-  }
-  const realState = { ...await import('../state.ts') }
-  mock.module('../state.ts', () => ({ ...realState, localClient: () => home }))
+  homeEnabled = true
   try {
-    const { uploadBytes: uploadWithHome } = await import('./store.ts?home-fallback')
-    const asset = await uploadWithHome('paste.png', 'image/png', new Uint8Array([4, 5]), 'thread-1' as never, 'instabox')
+    const asset = await uploadBytes('paste.png', 'image/png', new Uint8Array([4, 5]), 'thread-1' as never, 'instabox')
     expect(asset.id).toBe('asset-1')
     expect(asset.uploadedTo).toBe('')
     expect(seen.at(-1)).toMatchObject({ path: '/assets', name: 'paste.png', body: [4, 5] })
   } finally {
-    mock.module('../state.ts', () => realState)
+    homeEnabled = false
   }
 })
