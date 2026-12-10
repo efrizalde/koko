@@ -22,6 +22,11 @@ describe('bounded transcript Markdown', () => {
     expect(parts[1]?.text).toBe('```python\nprint(1)\n```')
     expect(parts[1]?.language).toBe('markdown')
   })
+  test('code parts record whether the closing fence was seen (#254)', () => {
+    expect(markdownParts('```bash\nls\n```')[0]?.closed).toBe(true)
+    expect(markdownParts('```bash\nls')[0]?.closed).toBe(false)
+    expect(markdownParts('```bash\nls\n```\n\n```sh\npwd')[1]?.closed).toBe(false)
+  })
   test('native tables and inline code remain whole in a normal prose block', () => {
     const source = '| Prime | Next |\n| --- | --- |\n| 2 | 3 |\n\nUse `x`.'
     expect(markdownParts(source)).toEqual([{ kind: 'prose', key: '0', text: source, language: undefined }])

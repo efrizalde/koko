@@ -25,6 +25,7 @@ import { FONT_MONO } from '../theme.ts'
 import { Dialog, DialogHeader } from '../nav/overlay.tsx'
 import { cachedCodeTheme, cachedMarkdownTheme, CODE, muted, TEXT } from './kit.tsx'
 import { CopyAction } from './bubble.tsx'
+import { RunCodeAction } from './RunCodeAction.tsx'
 import { Button } from '../kit/Button.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
 import { T } from './glyphs.ts'
@@ -51,8 +52,10 @@ import { observeElementBounds, type ElementBoundsEvent } from '../native/layout.
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { openTarget } from '../platform/os.ts'
 
-/** `image`: a Markdown image on a line of its own (`text` is its source as written, `alt` its caption). */
-export type MarkdownPart = { kind: 'prose' | 'code' | 'image'; text: string; language?: string; alt?: string; key: string }
+/** `image`: a Markdown image on a line of its own (`text` is its source as written, `alt` its caption).
+ *  `closed` on a code part: the closing fence was seen, so `text` is the whole fence body; an unclosed
+ *  fence (a reply cut off mid-block) is partial and must not be treated as a complete command. */
+export type MarkdownPart = { kind: 'prose' | 'code' | 'image'; text: string; language?: string; alt?: string; closed?: boolean; key: string }
 
 // Bare destinations may hold spaces: agents write `![x](/path/Booking form.png)` without the `<…>` CommonMark wants.
 const IMAGE = /!\[([^\]\n]*)\]\((?:<([^>\n]+)>|([^()\s](?:[^()\n]*?(?:\([^()\n]*\))?)*?))(?:\s+"[^"\n]*")?\s*\)/g
@@ -288,8 +291,8 @@ export function markdownParts(source: string): MarkdownPart[] {
   const parts: MarkdownPart[] = []
   const lines = source.split('\n')
   let prose: string[] = [], code: string[] = [], fence = '', language = ''
-  const push = (kind: MarkdownPart['kind'], text: string, lang?: string, alt?: string) => {
-    if (text) parts.push({ kind, text, language: lang, ...(alt !== undefined ? { alt } : {}), key: String(parts.length) })
+  const push = (kind: MarkdownPart['kind'], text: string, lang?: string, alt?: string, closed?: boolean) => {
+    if (text) parts.push({ kind, text, language: lang, ...(alt !== undefined ? { alt } : {}), ...(closed !== undefined ? { closed } : {}), key: String(parts.length) })
   }
   // Reference images resolve against the whole document's definitions, including ones after a fence.
   const definitions = collectReferenceDefinitions(source)
@@ -301,13 +304,13 @@ export function markdownParts(source: string): MarkdownPart[] {
     const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
     if (fence) {
       if (marker && marker[1]![0] === fence[0] && marker[1]!.length >= fence.length && !marker[2]!.trim()) {
-        push('code', code.join('\n'), language); code = []; fence = ''
+        push('code', code.join('\n'), language, undefined, true); code = []; fence = ''
       } else code.push(line)
     } else if (marker && !(marker[1]![0] === '`' && marker[2]!.includes('`'))) {
       flush(); fence = marker[1]!; language = marker[2]!.trim().split(/\s+/)[0] ?? ''
     } else prose.push(line)
   }
-  if (fence) push('code', code.join('\n'), language)
+  if (fence) push('code', code.join('\n'), language, undefined, false)
   flush()
   // Cache only small answers; retained source strings must remain bounded.
   if (source.length <= 32_768) {
@@ -429,13 +432,16 @@ function lineCount(text: string) {
 }
 
 /** `.chat-markdown-codeblock__header`: 1.6px 6.4px 1.6px 9.6px around 24px kit buttons; no border or rule under the header. */
-export const CodeHeader = memo(function CodeHeader({ part, expanded, wrap, onExpand, onWrap }: {
+export const CodeHeader = memo(function CodeHeader({ part, expanded, wrap, onExpand, onWrap, runThreadId }: {
   part: MarkdownPart; expanded: boolean; wrap: boolean; onExpand?: () => void; onWrap: () => void
+  /** Set when this block may run in the thread's terminal (#254); the caller gates shell/closed/truncation. */
+  runThreadId?: string
 }) {
   const t = useTheme()
   return <div testId="code-header" style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 1.6, paddingBottom: 1.6, paddingLeft: 9.6, paddingRight: 6.4, borderTopLeftRadius: CODE.radius, borderTopRightRadius: CODE.radius, overflow: 'hidden', backgroundColor: t.codeSurface }}>
     <Label color={muted(t)} size={11.52} lineHeight={16.128} font={FONT_MONO} style={{ flexGrow: 1 }}>{part.language === 'mermaid' ? 'Mermaid source' : part.language || 'text'}</Label>
     {onExpand && <Button testId="code-expand" variant="ghost" size="sm" onClick={onExpand}>{expanded ? 'Show less' : 'Show more'}</Button>}
+    {runThreadId && <RunCodeAction text={part.text} language={part.language} threadId={runThreadId} />}
     <IconButton testId="code-wrap" label={wrap ? 'Disable line wrap' : 'Wrap lines'} icon={T.textWrap} glyph={13} size="sm" active={wrap} onClick={onWrap} />
     <CopyAction text={part.text} testId="code-copy" />
   </div>
