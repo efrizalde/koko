@@ -56,6 +56,8 @@ import { IconButton } from '../kit/IconButton.tsx'
 import { CopyAction, messageText, SaveToNoteAction, UserBubble } from './bubble.tsx'
 import { T } from './glyphs.ts'
 import { ThreadImage } from './ThreadImage.tsx'
+import { ImageGallery } from './ImageGallery.tsx'
+import { galleryEligible, groupImageRuns } from './imageGallery.ts'
 import { alpha, cachedMarkdownTheme, Chevron, fg, META, muted, Para, ROW_LINE, RowIcon, TEXT } from './kit.tsx'
 import { over } from '../theme.ts'
 import { Collapse, Rise } from '../motion/kit.tsx'
@@ -309,14 +311,12 @@ export const AnswerImages = memo(function AnswerImages({ group, threadId }: { gr
   useEffect(() => {
     for (const block of imageTools) if (block.outputOmitted) void hydrateToolOutput(threadId, block)
   }, [imageTools, threadId])
+  // Two or more answer images form one gallery strip (#173); a lone image keeps its full presentation.
+  const runs = groupImageRuns(images, image => galleryEligible(image.source))
   return <div style={{ display: 'flex', flexDirection: 'column' }}>
-          {images.length > 0 && (
-            <div style={{ display: 'flex', flexDirection: 'column' }}>
-              {images.map((image) => (
-                <ThreadImage key={image.source} threadId={threadId} source={image.source} alt={image.label} at={image.at} />
-              ))}
-            </div>
-          )}
+          {runs.map((run, i) => run.kind === 'gallery'
+            ? <ImageGallery key={`gallery:${i}`} threadId={threadId} images={run.items.map(image => ({ source: image.source, alt: image.label, at: image.at }))} />
+            : <ThreadImage key={run.item.source} threadId={threadId} source={run.item.source} alt={run.item.label} at={run.item.at} />)}
   </div>
 })
 
