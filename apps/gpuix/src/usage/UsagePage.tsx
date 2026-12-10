@@ -26,6 +26,10 @@ const PERIODS = [['7', 'Last 7 days'], ['30', 'Last 30 days'], ['all', 'All time
 type Period = typeof PERIODS[number][0]
 const count = (r: UsageRow) => r.usage.input_tokens + r.usage.output_tokens
 const dayLabel = (key: string, year = false) => new Date(`${key}T12:00:00Z`).toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC', ...(year ? { year: 'numeric' } : {}) })
+const TABS = [['usage', 'Usage'], ['limits', 'Limits']] as const
+type Tab = typeof TABS[number][0]
+const storedTab = load('usage.tab', null)
+let lastTab: Tab = storedTab === 'limits' ? 'limits' : 'usage'
 type Loaded = { scope: string; revision: number; summary: UsageSummaryResult; daily: UsageSummaryResult; end: string }
 
 export function UsagePage() {
@@ -53,6 +57,8 @@ export function UsagePage() {
     return found.length ? [{ kind, cards: found }] : []
   })
   const newest = [...limits, ...accountLimits].reduce<string | undefined>((last, entry) => entry.updated_at && (!last || entry.updated_at > last) ? entry.updated_at : last, undefined)
+  const [tab, setTab] = useState<Tab>(lastTab)
+  const changeTab = (next: Tab) => { lastTab = next; setTab(next); try { savePreference('usage.tab', next) } catch { /* the choice still holds for this run */ } }
   const [period, setPeriod] = useState<Period>('30')
   const [group, setGroup] = useState<UsageGroup>('provider')
   const [revision, refresh] = useState(0)
@@ -116,20 +122,24 @@ export function UsagePage() {
   const refreshAll = () => { refresh(n => n + 1); refreshAccounts(n => n + 1); askLimits(true) }
   const sections: { key: string; content: ReactNode }[] = [
     { key: 'toolbar', content: <div style={{ ...row, justifyContent: 'space-between', gap: 16 }}>
-      <Menu testId="usage-period" trigger={() => <Button chevron>{PERIODS.find(p => p[0] === period)![1]}</Button>}>
+      {tab === 'usage' ? <Menu testId="usage-period" trigger={() => <Button chevron>{PERIODS.find(p => p[0] === period)![1]}</Button>}>
         {PERIODS.map(([value, label]) => <MenuItem key={value} id={value} label={label} checked={period === value} testId={`usage-period-${value}`} onSelect={() => changePeriod(value)} />)}
-      </Menu>
-      <Segmented aria-label="Group by" value={group} options={[{ value: 'provider', label: 'Agent' }, { value: 'model', label: 'Model' }, { value: 'day', label: 'Day' }]} onChange={v => changeGroup(v as UsageGroup)} testId="usage-group" />
-      <Button testId="usage-refresh" variant="ghost" icon={N.refresh} label="Refresh" disabled={loading} onClick={refreshAll}>{loading && data ? 'Refreshing…' : 'Refresh'}</Button>
+      </Menu> : <div />}
+      {tab === 'usage' && <Segmented aria-label="Group by" value={group} options={[{ value: 'provider', label: 'Agent' }, { value: 'model', label: 'Model' }, { value: 'day', label: 'Day' }]} onChange={v => changeGroup(v as UsageGroup)} testId="usage-group" />}
+      <div style={{ ...row, gap: 8 }}>
+        <Tip label={tab === 'usage' ? 'Refresh usage' : 'Refresh limits'}><Button testId="usage-refresh" variant="ghost" icon={N.refresh} label="Refresh" busy={tab === 'usage' ? loading && !!data : refreshing} disabled={tab === 'usage' && loading} onClick={refreshAll} /></Tip>
+        <Segmented aria-label="Usage view" value={tab} options={TABS.map(([value, label]) => ({ value, label }))} onChange={v => changeTab(v as Tab)} testId="usage-tab" />
+      </div>
     </div> },
   ]
-  if (groups.length) {
+  if (tab === 'limits' && !groups.length) sections.push({ key: 'limits-empty', content: <div style={{ ...column, gap: 10, paddingTop: 30, paddingBottom: 30, alignItems: 'flex-start' }}><Label color={t.text}>{refreshing ? 'Reading account limits…' : 'No account limits yet'}</Label><Label color={t.textSecondary} size={13} lineHeight={20.8} style={{ maxWidth: 440 }}>Limits appear here once a signed-in agent reports its plan windows. Refresh to read them now.</Label></div> })
+  if (tab === 'limits' && groups.length) {
     sections.push({ key: 'limits-heading', content: <Heading title="Account limits" detail={refreshing ? 'Updating…' : newest ? `Updated ${updatedAgo(newest, Date.now())}` : undefined} /> })
     for (const group of groups) sections.push({ key: `limits-${group.kind}`, content: <div style={{ ...column, gap: 10 }}><div style={row}><ProviderMark kind={group.kind} size={14} /><Label color={t.textSecondary} size={12} weight={500}>{PROVIDER_NAMES[group.kind] ?? group.kind}</Label></div><div style={{ ...row, width: '100%', alignItems: 'stretch', flexWrap: 'wrap', gap: 14 }}>{group.cards.map(({ entry, account }) => <LimitCard key={account?.provider.instance ?? 'default'} entry={entry} account={account} showDefault={group.cards.length > 1} play={entryMotion} />)}</div></div> })
   }
-  if (loading && !stats) sections.push({ key: 'loading', content: <div role="status" style={{ ...column, gap: 16 }}><Label color={t.textSecondary} size={12}>Loading usage…</Label><div style={{ height: 150, borderRadius: 10, backgroundColor: t.buttonSecondary }} /></div> })
-  if (error) sections.push({ key: 'error', content: <div role="alert" style={{ ...column, gap: 10 }}><ProblemLine error={error} action={data ? 'refresh usage' : 'load usage'} retry={refreshAll} testId="usage-problem" />{data && <Label color={t.textSecondary}>Showing the last loaded totals.</Label>}</div> })
-  if (stats) {
+  if (tab === 'usage' && loading && !stats) sections.push({ key: 'loading', content: <div role="status" style={{ ...column, gap: 16 }}><Label color={t.textSecondary} size={12}>Loading usage…</Label><div style={{ height: 150, borderRadius: 10, backgroundColor: t.buttonSecondary }} /></div> })
+  if (tab === 'usage' && error) sections.push({ key: 'error', content: <div role="alert" style={{ ...column, gap: 10 }}><ProblemLine error={error} action={data ? 'refresh usage' : 'load usage'} retry={refreshAll} testId="usage-problem" />{data && <Label color={t.textSecondary}>Showing the last loaded totals.</Label>}</div> })
+  if (tab === 'usage' && stats) {
     const total = stats.summary.total
     sections.push({ key: 'stats', content: <div testId="usage-stats" style={{ ...row, width: '100%', alignItems: 'flex-start', gap: 24, paddingTop: 8, paddingBottom: 26, borderBottomWidth: 1, borderColor: t.border }}>
       <Stat salt={statSalt.current} label="Reported cost" value={usd(total.cost_usd)} note="Pay-as-you-go equivalent, not your bill" />
@@ -137,7 +147,7 @@ export function UsagePage() {
       <Stat salt={statSalt.current} label="Completed turns" value={total.turns.toLocaleString()} note={`${tokens(total.usage.cache_read_tokens)} cache read · ${tokens(total.usage.cache_write_tokens)} cache write`} />
     </div> })
   }
-  if (data) {
+  if (tab === 'usage' && data) {
     const total = data.summary.total
     sections.push({ key: 'plan', content: <PlanValue cost={total.cost_usd} period={period} /> })
     sections.push({ key: 'chart', content: rows.length ? <div style={{ ...column, gap: 10 }}>
@@ -156,11 +166,12 @@ export function UsagePage() {
     sections.push({ key: 'breakdown', content: <Rise kind="pane" play={panePlay}><div style={{ ...column, gap: 20, paddingBottom:12 }}><Heading title="Breakdown" />{rows.length>0&&<div style={{ ...row, width: '100%', gap: 0 }}>{[group === 'provider' ? 'Agent' : group === 'model' ? 'Model' : 'Day (UTC)', 'Turns', 'Tokens', 'Cost'].map((s, i) => <Label key={s} color={t.textSecondary} size={11} style={{ width: i === 0 ? '50%' : '16.666%', textAlign: i ? 'right' : 'left' }}>{s}</Label>)}</div>}</div></Rise> })
     for (const r of rows) sections.push({ key: `row-${r.key}`, content: <Rise kind="pane" play={panePlay}><div style={{ ...row, width: '100%', gap: 0, paddingTop: 16, paddingBottom: 16, borderTopWidth: 1, borderColor: t.border }}>
       <div style={{ ...column, width: '50%', gap: 10 }}><div style={row}>{group === 'provider' && <ProviderMark kind={r.key} size={14} />}<Label color={t.text} size={13} truncate>{group === 'provider' ? PROVIDER_NAMES[r.key] ?? r.key : group === 'day' ? dayLabel(r.key, true) : r.key === '(default)' ? 'Default model' : r.key}</Label></div><div style={{ height: 3, maxWidth: 240, backgroundColor: t.buttonSecondary, borderRadius: 2 }}><div style={{ width: `${count(r) / max * 100}%`, height: 3, backgroundColor: ink(t, .5), borderRadius: 2 }} /></div></div>
-      {[r.turns.toLocaleString(), tokens(count(r)), usd(r.cost_usd)].map((v, i) => <Label key={i} color={t.text} size={13} style={{ width: '16.666%', textAlign: 'right' }}>{v}</Label>)}
+      {[r.turns.toLocaleString(), tokens(count(r)), r.cost_usd > 0 ? usd(r.cost_usd) : '—'].map((v, i) => <Label key={i} color={t.text} size={13} style={{ width: '16.666%', textAlign: 'right' }}>{v}</Label>)}
     </div></Rise> })
     sections.push({ key: 'note', content: <Label color={t.textSecondary} size={12} lineHeight={19}>Turns recorded by this Koko daemon. Cost is each agent's own figure — on a subscription (Claude, Codex) it's the pay-as-you-go equivalent, not your actual bill, and some agents report none. Cache tokens count toward cost but are listed separately.</Label> })
   }
-  return <div testId="page-usage" style={{ ...column, flexGrow: 1, minHeight: 0 }}><virtual-list testId="usage-scroll" style={{ flexGrow: 1, minHeight: 0 }} estimatedItemHeight={140}>{sections.map(({ key, content }) => <div key={key} style={{ ...row, width: '100%', justifyContent: 'center', paddingLeft: 40, paddingRight: 40, paddingTop: key === 'toolbar' ? 26 : key.startsWith('row-') ? 0 : 28, paddingBottom: key === 'note' ? 64 : 0 }}><div style={{ ...column, flexGrow: 1, flexBasis: 0, width: '100%', maxWidth: 960 }}>{content}</div></div>)}</virtual-list></div>
+  const lastSection = sections[sections.length - 1]!.key
+  return <div testId="page-usage" style={{ ...column, flexGrow: 1, minHeight: 0 }}><virtual-list testId="usage-scroll" style={{ flexGrow: 1, minHeight: 0 }} estimatedItemHeight={140}>{sections.map(({ key, content }) => <div key={key} style={{ ...row, width: '100%', justifyContent: 'center', paddingLeft: 40, paddingRight: 40, paddingTop: key === 'toolbar' ? 26 : key.startsWith('row-') ? 0 : 28, paddingBottom: key === 'note' || key.startsWith('limits-') && key === lastSection ? 64 : 0 }}><div style={{ ...column, flexGrow: 1, flexBasis: 0, width: '100%', maxWidth: 960 }}>{content}</div></div>)}</virtual-list></div>
 }
 
 function Heading({ title, detail }: { title: string; detail?: string }) { const t = useTheme(); return <div style={{ ...row, justifyContent: 'space-between' }}><Label color={t.text} size={14} weight={600}>{title}</Label>{detail && <Label color={t.textSecondary} size={12}>{detail}</Label>}</div> }
