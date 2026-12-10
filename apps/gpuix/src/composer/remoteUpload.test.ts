@@ -66,3 +66,21 @@ test('an upload to a machine that went offline says so', async () => {
   proxy.attach(undefined)
   await expect(uploadBytes('paste.png', 'image/png', new Uint8Array([1]), 'thread-1' as never, 'instabox')).rejects.toThrow('instabox is offline. Try again when it reconnects.')
 })
+
+test('an upload for an away machine lands on the machine the user is at, so the draft keeps it', async () => {
+  // The home machine's client: a plain fetch to the test server's /assets.
+  const home = {
+    fetch: (path: string, init: RequestInit) => fetch(`${member}${path}`, init),
+  }
+  const realState = { ...await import('../state.ts') }
+  mock.module('../state.ts', () => ({ ...realState, localClient: () => home }))
+  try {
+    const { uploadBytes: uploadWithHome } = await import('./store.ts?home-fallback')
+    const asset = await uploadWithHome('paste.png', 'image/png', new Uint8Array([4, 5]), 'thread-1' as never, 'instabox')
+    expect(asset.id).toBe('asset-1')
+    expect(asset.uploadedTo).toBe('')
+    expect(seen.at(-1)).toMatchObject({ path: '/assets', name: 'paste.png', body: [4, 5] })
+  } finally {
+    mock.module('../state.ts', () => realState)
+  }
+})

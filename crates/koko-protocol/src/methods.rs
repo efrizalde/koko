@@ -6447,6 +6447,10 @@ method!(PeerFilesBegin, "peer.files.begin", Some(Scope::MachineFiles), PeerFiles
 method!(PeerFilesChunk, "peer.files.chunk", Some(Scope::MachineFiles), PeerFilesChunkParams, PeerFilesChunkResult);
 method!(PeerFilesFinish, "peer.files.finish", Some(Scope::MachineFiles), PeerFilesTransferParams, PeerFilesFinishResult);
 method!(PeerFilesAbort, "peer.files.abort", Some(Scope::MachineFiles), PeerFilesTransferParams, Empty);
+// Attachment bytes for a queued send, staged on the target before the send is delivered (payloads in utilities.rs).
+method!(PeerAssetsBegin, "peer.assets.begin", Some(Scope::MachineDelegate), PeerAssetsBeginParams, PeerAssetsBeginResult);
+method!(PeerAssetsChunk, "peer.assets.chunk", Some(Scope::MachineDelegate), PeerAssetsChunkParams, PeerAssetsChunkResult);
+method!(PeerAssetsFinish, "peer.assets.finish", Some(Scope::MachineDelegate), PeerAssetsFinishParams, PeerAssetsFinishResult);
 method!(PortsForward, "ports.forward", Some(Scope::OrchestrationOperate), PortsForwardParams, PortForward);
 method!(PortsList, "ports.list", Some(Scope::OrchestrationRead), Empty, PortsListResult);
 method!(PortsStop, "ports.stop", Some(Scope::OrchestrationOperate), PortsStopParams, PortsListResult);

@@ -964,6 +964,10 @@ pub async fn dispatch(state: &AppState, link: &Arc<PeerLink>, method: &str, para
         | PeerMoveGet::NAME
         | PeerMoveAbort::NAME
         | PeerAccountsList::NAME => state.orchestrator.peer_dispatch(&link.machine_id, method, params).await,
+        // Attachment bytes staged for a queued send, settled before the send itself is delivered.
+        PeerAssetsBegin::NAME | PeerAssetsChunk::NAME | PeerAssetsFinish::NAME => {
+            super::assets_push::serve(state, link, method, params).await
+        }
         // Adding a project to this machine from another one.
         PeerProvisionProbeMethod::NAME
         | PeerProvisionPrepare::NAME
