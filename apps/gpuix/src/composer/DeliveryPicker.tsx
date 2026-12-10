@@ -98,7 +98,7 @@ export function RunningControls({
         testId="delivery-menu"
         side="top"
         align="end"
-        width={264}
+        width={316}
         trigger={(open) => (
           <div
             role="button"
@@ -119,7 +119,7 @@ export function RunningControls({
           <Icon source={G.clock} size={14} color={t.iconSecondary} style={{ pointerEvents: 'none' }} />
           <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, paddingTop: 2, paddingBottom: 2 }}>
             <Label color={t.text} size={13} lineHeight={18} weight={500}>Queue follow-up</Label>
-            <Label color={muted(t, 0.7)} size={12} lineHeight={16}>Send after the current work finishes</Label>
+            <Label color={muted(t, 0.7)} size={12} lineHeight={16}>After the current work finishes</Label>
           </div>
           <Kbd keys={['↵']} />
           <CheckMark color={t.text} visible={mode === 'queue'} />
@@ -128,7 +128,7 @@ export function RunningControls({
           <Icon source={G.pointer} size={14} color={t.iconSecondary} style={{ pointerEvents: 'none' }} />
           <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, paddingTop: 2, paddingBottom: 2 }}>
             <Label color={t.text} size={13} lineHeight={18} weight={500}>Steer now</Label>
-            <Label color={muted(t, 0.7)} size={12} lineHeight={16}>Guide the current turn immediately</Label>
+            <Label color={muted(t, 0.7)} size={12} lineHeight={16}>Guide the current turn now</Label>
           </div>
           <Kbd keys={['⌘', '↵']} />
           <CheckMark color={t.text} visible={mode === 'steer'} />
