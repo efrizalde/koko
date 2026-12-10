@@ -97,6 +97,9 @@ async fn conversation_only_rewind_works_without_a_checkpoint() {
     let _t1 = settled_turn_without_checkpoint(&fixture, &thread, UserMessage::text("first prompt")).await;
     let t2 = settled_turn_without_checkpoint(&fixture, &thread, UserMessage::text("second prompt")).await;
     assert!(fixture.store.checkpoint_get(t2).unwrap().is_none());
+    // Let the turn-end snapshot task finish (it finds no git repo and records
+    // nothing) so the rewind is not refused for a checkpoint in flight.
+    drop(fixture.orchestrator.checkpoint_lock(thread.id).lock_owned().await);
 
     let error = fixture.orchestrator.revert(thread.id, t2, true).await.unwrap_err().to_string();
     assert!(error.contains("no checkpoint"), "{error}");

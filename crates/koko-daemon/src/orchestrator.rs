@@ -1016,12 +1016,11 @@ fn instructions_key(session_id: &str) -> String {
 fn turn_order(events: &[ThreadEvent]) -> Vec<TurnId> {
     let mut order = Vec::new();
     for event in events {
-        if matches!(event.payload, EventPayload::TurnStarted { .. }) {
-            if let Some(turn_id) = event.turn_id {
-                if !order.contains(&turn_id) {
-                    order.push(turn_id);
-                }
-            }
+        if matches!(event.payload, EventPayload::TurnStarted { .. })
+            && let Some(turn_id) = event.turn_id
+            && !order.contains(&turn_id)
+        {
+            order.push(turn_id);
         }
     }
     order
@@ -4594,6 +4593,31 @@ impl Orchestrator {
         let _workspace = if group { Some(self.inner.workspace_ops.lock().await) } else { None };
         let admission = self.session_admission(thread_id).await;
         let _admission = admission.lock().await;
+        // Validate the target before the checkpoint lock: a turn that cannot
+        // be rewound at all (an earlier Pi session) refuses with its own
+        // reason even while a snapshot is still being written.
+        let events = self.inner.store.events_for_thread(thread_id)?;
+        let all = self.inner.store.checkpoints_for_thread(thread_id)?;
+        // Turn order comes from the log, so turns without a checkpoint (a
+        // non-git project, a failed snapshot) can still rewind the conversation.
+        // A checkpointed turn whose start event is missing (an imported or
+        // repaired log) orders by its checkpoints instead.
+        let mut order = turn_order(&events);
+        if !order.contains(&turn_id) {
+            if all.iter().any(|c| c.turn_id == turn_id) {
+                order = all.iter().map(|c| c.turn_id).collect();
+            } else {
+                return Err(anyhow!("That turn is not in this thread."));
+            }
+        }
+        let idx = order.iter().position(|turn| *turn == turn_id).unwrap();
+        let previous_turn = idx.checked_sub(1).map(|previous| order[previous]);
+        let target = all.iter().find(|c| c.turn_id == turn_id).cloned();
+        let previous = previous_turn.and_then(|turn| all.iter().find(|c| c.turn_id == turn).cloned());
+        // Before anything is restored: a Pi turn from a session the thread left cannot be forked.
+        if let Some(position) = all.iter().position(|c| c.turn_id == turn_id) {
+            crate::pi_sessions::ensure_rewindable(&self.inner.store, thread_id, &all, position)?;
+        }
         // A finished turn's "after" snapshot may still be running, for minutes on a large tree. Refuse
         // with the reason instead of queueing behind it: the person can rewind again when it lands.
         let checkpoint = self
@@ -4602,19 +4626,6 @@ impl Orchestrator {
             .map_err(|_| anyhow!("A checkpoint is still being written for this thread. Wait a moment, then rewind again."))?;
         // Under both locks nothing can start a turn or a snapshot, so check again what the wait may have changed.
         let thread = self.ensure_revertible(thread_id)?;
-        let events = self.inner.store.events_for_thread(thread_id)?;
-        // Turn order comes from the log, so turns without a checkpoint (a
-        // non-git project, a failed snapshot) can still rewind the conversation.
-        let order = turn_order(&events);
-        let idx = order.iter().position(|turn| *turn == turn_id).ok_or_else(|| anyhow!("That turn is not in this thread."))?;
-        let previous_turn = idx.checked_sub(1).map(|previous| order[previous]);
-        let all = self.inner.store.checkpoints_for_thread(thread_id)?;
-        let target = all.iter().find(|c| c.turn_id == turn_id).cloned();
-        let previous = previous_turn.and_then(|turn| all.iter().find(|c| c.turn_id == turn).cloned());
-        // Before anything is restored: a Pi turn from a session the thread left cannot be forked.
-        if let Some(position) = all.iter().position(|c| c.turn_id == turn_id) {
-            crate::pi_sessions::ensure_rewindable(&self.inner.store, thread_id, &all, position)?;
-        }
         let mut commit = String::new();
         if restore_files {
             let Some(c) = &target else {
@@ -4656,6 +4667,7 @@ impl Orchestrator {
         };
         // A `/clear` after the target turn replaced the session it ran in: go back to that session, or start
         // fresh when the target was the first turn after a clear.
+        let mut resumed = false;
         let fresh_after_clear = match session_clear::session_for_rewind(&events, turn_id, previous_turn) {
             session_clear::ClearedRewind::Unaffected => false,
             session_clear::ClearedRewind::Fresh => {
@@ -4666,6 +4678,7 @@ impl Orchestrator {
                 self.leave_current_session(&t)?;
                 // A session of another account can't be resumed on this one; the portable handoff carries it.
                 t.provider_session_id = if provider == t.provider { session_id } else { None };
+                resumed = t.provider_session_id.is_some();
                 self.save_account_binding(&t)?;
                 false
             }
@@ -4687,6 +4700,11 @@ impl Orchestrator {
         } else if t.provider.kind == ProviderKind::Antigravity {
             self.prepare_antigravity_rewind(&mut t, turn_id)?;
             RewindConversation::FreshSession
+        } else if resumed {
+            // The session this turn ran in comes back (a rewind before a
+            // `/clear`), but without fork anchors it cannot drop the turn:
+            // keep it, and say so honestly instead of claiming a rewind.
+            RewindConversation::Unchanged
         } else {
             // The provider cannot drop turns from its conversation: a fresh
             // session takes the kept turns through the portable handoff.
