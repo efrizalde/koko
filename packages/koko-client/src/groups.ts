@@ -3,6 +3,7 @@
 // daemon owns validation and the agents' repository note; these rules only
 // mirror it so the UI can explain what is missing before a call fails.
 import type { Diff, FileChange, Project, ThreadMember, ThreadsWorkspaceProgress } from "./types.ts";
+import { isGeneratedFile } from "./generatedFiles.ts";
 
 /** "." is the group folder itself when it is a repository. */
 export const GROUP_FOLDER_MEMBER = ".";
@@ -195,7 +196,8 @@ export function groupFilesByRepo<M extends MemberLike>(diff: Pick<Diff, "files">
   }
   const result = [...groups.values()];
   if (other) result.push(other);
-  for (const group of result) group.files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  // Hand-written files first, generated files last; path order within each.
+  for (const group of result) group.files.sort((a, b) => Number(isGeneratedFile(a)) - Number(isGeneratedFile(b)) || (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
   return result;
 }
 

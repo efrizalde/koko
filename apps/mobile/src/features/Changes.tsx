@@ -22,6 +22,7 @@ import {
   type RepoFileGroup,
 } from "../../../../packages/koko-client/src/groups";
 import { prPlan, repoPullRows } from "../state/groups";
+import { isGeneratedFile, orderFilesGeneratedLast } from "../../../../packages/koko-client/src/generatedFiles";
 import { count } from "../state/format";
 import { Code } from "../ui/Markdown";
 import { InsetGroup, ListRow, SectionHeader } from "../ui/List";
@@ -81,7 +82,7 @@ function ChangeRow({ file, shown, onPress, separator }: { file: FileChange; show
   const tint = badgeColor(file.status, colors);
   return (
     <Tap
-      label={`${shown}, ${STATUS_WORD[file.status]}, ${file.additions} added, ${file.deletions} removed`}
+      label={`${shown}, ${STATUS_WORD[file.status]}${isGeneratedFile(file) ? ", generated file" : ""}, ${file.additions} added, ${file.deletions} removed`}
       feedback="highlight"
       onPress={onPress}
       style={{ flexDirection: "row", alignItems: "center", minHeight: 44, paddingHorizontal: space.lg, gap: space.md, backgroundColor: colors.surface }}
@@ -113,6 +114,11 @@ function ChangeRow({ file, shown, onPress, separator }: { file: FileChange; show
           <View style={{ flex: 1 }} />
         )}
       </View>
+      {isGeneratedFile(file) && (
+        <T variant="footnote" tone="muted">
+          generated
+        </T>
+      )}
       {file.binary ? (
         <T variant="footnote" tone="muted">
           Binary
@@ -132,14 +138,16 @@ function ChangeRow({ file, shown, onPress, separator }: { file: FileChange; show
 
 function FileList({ files, prefix = "", onOpen }: { files: FileChange[]; prefix?: string; onOpen: (path: string) => void }) {
   if (!files.length) return null;
+  // Hand-written files first, generated files last (grouped lists arrive ordered per repository).
+  const ordered = orderFilesGeneratedLast(files);
   return (
     <InsetGroup>
-      {files.map((file, i) => (
+      {ordered.map((file, i) => (
         <ChangeRow
           key={file.path}
           file={file}
           shown={prefix ? stripRepoPrefix(file.path, prefix) : file.path}
-          separator={i < files.length - 1}
+          separator={i < ordered.length - 1}
           onPress={() => onOpen(file.path)}
         />
       ))}

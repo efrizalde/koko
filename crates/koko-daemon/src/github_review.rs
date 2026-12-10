@@ -477,15 +477,19 @@ fn parse_page(value: &Value, kind: PrPageKind, page: u32) -> Result<PrPageResult
     for v in items.iter().take(PAGE_SIZE) {
         if matches!(kind, PrPageKind::Files) {
             let (patch, truncated) = bounded(text(v, "patch"), PATCH_BYTES);
+            let path = text(v, "filename");
+            let old_path = v["previous_filename"].as_str().map(str::to_owned);
+            let generated = koko_git::generated::is_generated(&path, old_path.as_deref(), Some(&patch));
             result.files.push(PrFile {
-                path: text(v, "filename"),
-                old_path: v["previous_filename"].as_str().map(str::to_owned),
+                path,
+                old_path,
                 status: text(v, "status"),
                 additions: v["additions"].as_u64().unwrap_or(0) as u32,
                 deletions: v["deletions"].as_u64().unwrap_or(0) as u32,
                 patch,
                 patch_truncated: truncated || v.get("patch").is_none(),
                 sha: opt_text(v, "sha"),
+                generated,
             });
         } else {
             result.entries.push(PrReviewEntry {

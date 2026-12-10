@@ -5,6 +5,7 @@ import { memo, useCallback, useEffect, useState } from "react";
 import { StyleSheet, View } from "react-native";
 import Animated, { FadeIn } from "react-native-reanimated";
 import type { Diff, FileChange } from "../state/protocol";
+import { isGeneratedFile, orderFilesGeneratedLast } from "../../../../packages/koko-client/src/generatedFiles";
 import { discardedTurnIds } from "../../../../packages/koko-client/src/transcript.ts";
 import { count } from "../state/format";
 import { errorText, getState, loadThread, rpc, useThreadValue } from "../state/runtime";
@@ -88,7 +89,9 @@ export const EditedFilesCard = memo(function EditedFilesCard({ threadId, turnId 
   if (!diff || !diff.files.length) return null;
   const adds = diff.files.reduce((n, file) => n + file.additions, 0);
   const dels = diff.files.reduce((n, file) => n + file.deletions, 0);
-  const files = all ? diff.files : diff.files.slice(0, VISIBLE);
+  // Hand-written files first, generated files last, so the visible head is the reviewable change.
+  const ordered = orderFilesGeneratedLast(diff.files);
+  const files = all ? ordered : ordered.slice(0, VISIBLE);
   const openFile = (file: FileChange) => {
     const projectId = getState().threads.find((thread) => thread.id === threadId)?.project_id;
     router.push({ pathname: "/file", params: { threadId, projectId, path: file.path, scope: "thread" } });
@@ -158,6 +161,11 @@ export const EditedFilesCard = memo(function EditedFilesCard({ threadId, turnId 
                 <T variant="code" tone="muted" numberOfLines={1} ellipsizeMode="middle" style={{ flex: 1 }}>
                   {slash > 0 ? file.path.slice(0, slash) : ""}
                 </T>
+                {isGeneratedFile(file) && (
+                  <T variant="footnote" tone="muted">
+                    generated
+                  </T>
+                )}
                 {!file.binary && (
                   <T variant="footnote" tone="muted" style={{ fontVariant: ["tabular-nums"] }}>
                     {`+${file.additions} −${file.deletions}`}
