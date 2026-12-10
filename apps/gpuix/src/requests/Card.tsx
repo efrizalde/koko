@@ -26,7 +26,7 @@ import { basename } from '../shared/lib/format.ts'
 import { splitChecklistPreview } from '../../../../packages/koko-client/src/agentItemTools.ts'
 import { clampRows, commandRows, shellTokens, type CodeRow, type TokenKind } from './shell.ts'
 import type { CardModel, DiffLine, DiffSpec, GrantLine, Part, WellSpec } from './model.ts'
-import { registerCardFocus, someoneIsTyping } from './ui.ts'
+import { noteCardFocus, registerCardFocus, someoneIsTyping } from './ui.ts'
 import { isOtherCommand, isPrimary, isPrimaryChord } from '../platform/keys.ts'
 
 /** The colours of the card's parts: Direction C's ink and accent alphas, with the glass and light variants of the well. */
@@ -78,13 +78,20 @@ export function CardShell({ testId, onKey, children, stealFocus = true, cmdKeys,
   // GPUIX reports no focus event for a programmatic focus: the card says so itself when it takes focus, answers a key, or loses a click.
   const focusChange = useRef(onFocusChange)
   focusChange.current = onFocusChange
+  const rootFocused = useRef(false)
+  const noteRootFocus = (gained: boolean) => {
+    if (rootFocused.current === gained) return
+    rootFocused.current = gained
+    noteCardFocus(gained)
+  }
+  useEffect(() => () => noteRootFocus(false), [])
   useEffect(() => {
-    return registerCardFocus(() => { if (root.current) { renderer.focusElement?.(root.current.id); focusChange.current?.(true) } })
+    return registerCardFocus(() => { if (root.current) { renderer.focusElement?.(root.current.id); noteRootFocus(true); focusChange.current?.(true) } })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   useEffect(() => {
     if (!stealFocus || someoneIsTyping() || !root.current) return
-    if (renderer.getFocusedElementId?.() == null) { renderer.focusElement?.(root.current.id); onFocusChange?.(true) }
+    if (renderer.getFocusedElementId?.() == null) { renderer.focusElement?.(root.current.id); noteRootFocus(true); onFocusChange?.(true) }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   return (
@@ -93,7 +100,8 @@ export function CardShell({ testId, onKey, children, stealFocus = true, cmdKeys,
       {...(onPointerEnter ? { onMouseEnter: onPointerEnter } : {})}
       {...(onPointerLeave ? { onMouseLeave: onPointerLeave } : {})}
       {...(onFocusIn || onPointerDown ? { onMouseDown: () => { onPointerDown?.(); onFocusIn?.() } } : {})}
-      {...(onFocusChange ? { onFocus: () => onFocusChange(true), onBlur: () => onFocusChange(false) } : {})}
+      onFocus={() => { noteRootFocus(true); onFocusChange?.(true) }}
+      onBlur={() => { noteRootFocus(false); onFocusChange?.(false) }}
       {...(onPointerDown ? { onMouseDownOutside: onPointerDown } : {})}
       {...(onWidth ? { onLayout: (e: { width?: number }) => { if (e.width !== undefined) onWidth(e.width) } } : {})}
       onKeyDown={(e) => {
@@ -102,6 +110,7 @@ export function CardShell({ testId, onKey, children, stealFocus = true, cmdKeys,
         onFocusIn?.()
         const focused = renderer.getFocusedElementId?.()
         if (focused != null && root.current && focused !== root.current.id) return
+        noteRootFocus(true)
         onFocusChange?.(true)
         const m = e.modifiers
         if (m?.alt || isOtherCommand(m) || m?.shift) return

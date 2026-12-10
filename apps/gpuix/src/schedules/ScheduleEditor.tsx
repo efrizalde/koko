@@ -17,6 +17,7 @@ import type {
 } from '../../../../packages/koko-client/src/types.ts'
 import { formatEffort, PROVIDER_LABEL } from '@/lib/format'
 import { ensureLoaded, loadProviders, useComposer } from '../composer/store.ts'
+import { useEditableFocusNote } from '../platform/editableFocus.ts'
 import { accountLead, ModelPicker, ModelTriggerLabel } from '../composer/ModelPicker.tsx'
 import { PermissionPicker } from '../composer/PermissionPicker.tsx'
 import { ProjectPickChip } from '../composer/Tray.tsx'
@@ -142,6 +143,7 @@ async function saveTo(schedule: ListedSchedule, draft: ScheduleDraft) {
 }
 
 export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }) {
+  const editableFocus = useEditableFocusNote()
   const t = useTheme()
   const g = useGlass()
   const creating = useSchedules((s) => s.creating)
@@ -318,6 +320,8 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
         value={draft.name}
         minRows={1}
         maxRows={3}
+        onFocus={editableFocus.onFocus}
+        onBlur={editableFocus.onBlur}
         onChange={(e) => patch({ name: (e.value ?? '').replace(/\n/g, '') })}
         theme={{ text: t.text, caret: t.text }}
         style={{ width: '100%', padding: 0, fontSize: 28, lineHeight: 34, fontWeight: 650, color: t.text, backgroundColor: 'transparent' }}

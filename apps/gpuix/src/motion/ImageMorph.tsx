@@ -24,6 +24,7 @@ import { glyph, Icon } from '../icons.tsx'
 import { SquareArrowExpand01Icon } from '@hugeicons/core-free-icons'
 import { N } from '../nav/glyphs.ts'
 import { kitOverlayOpen } from '../kit/AlertDialog.tsx'
+import { noteFullscreenLayer } from '../shell/fullscreenLayer.ts'
 import { DISTANCE, DURATION, EASE, ZOOM } from './kit.tsx'
 import { nextPresenceGeneration } from './Presence.tsx'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
@@ -168,6 +169,10 @@ export interface ImageViewerProps {
 const OPEN_TAB = glyph(SquareArrowExpand01Icon)
 
 export function ImageViewer({ src, label, from, source, onClose, finalFocus, onOpenInTab, testId = 'image-viewer' }: ImageViewerProps) {
+  useEffect(() => {
+    noteFullscreenLayer(true)
+    return () => noteFullscreenLayer(false)
+  }, [])
   const t = useTheme()
   const renderer = useGpuixRequired()
   // An open preview owned by a transcript row keeps that row mounted while its thumbnail scrolls away.

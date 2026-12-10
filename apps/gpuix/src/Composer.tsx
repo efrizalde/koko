@@ -69,7 +69,7 @@ import { registerThreadModelPicker, setThreadComposerFocus } from './composer/fo
 import { noteRegionFocus, registerFocusRegion } from './nav/focusRegions.ts'
 import { markLaunchEnter } from './draft/store.ts'
 import { handleCardKey, isRowCard } from './requests/actions.ts'
-import { cardKeyHandler, focusCard, setComposerEmpty } from './requests/ui.ts'
+import { cardHasFocus, cardKeyHandler, focusCard, setComposerEmpty } from './requests/ui.ts'
 import { noteKeystroke, openHeldCard } from './requests/typingGuard.ts'
 import { createDraftStore } from './composer/drafts.ts'
 import {
@@ -90,12 +90,22 @@ import {
 } from './composer/promptDraft.ts'
 import { stashes, stashPreview, useStashes, type StashEntry } from './composer/stash.ts'
 import { kitOverlayOpen } from './kit/AlertDialog.tsx'
+import { navDialogOpen, navMenuOpen } from './nav/overlay.tsx'
+import { terminalHasFocus } from './terminal/focus.ts'
+import { editorHasFocus } from './dock/editorFocus.ts'
+import { editableHasFocus } from './platform/editableFocus.ts'
+import { fullscreenLayerOpen } from './shell/fullscreenLayer.ts'
+import { getQuoteSelection } from './transcript/quoteSelection.ts'
+import { focusedGroup } from './tabs/open.ts'
+import { CHAT } from './tabs/model.ts'
+import { readClipboardText } from './platform/os.ts'
+import { isStrayPaste, strayAllowed, strayChar } from './composer/strayTyping.ts'
 import { useControls } from './kit/controls.ts'
 import { IconButton } from './kit/IconButton.tsx'
 import { Button } from './kit/Button.tsx'
 import { TrayFrame } from './composer/Tray.tsx'
 import { G } from './composer/glyphs.ts'
-import { muted, PickerItem, PickerLabel, PickerMenu } from './composer/Menu.tsx'
+import { muted, pickerMenuOpen, PickerItem, PickerLabel, PickerMenu } from './composer/Menu.tsx'
 import { clipboardSources, sendTargets } from '../../../packages/koko-client/src/machineUtilities.ts'
 import { glyphOfMachine, useMachines } from './machines/index.ts'
 import { readClipboardFrom, sendClipboardTo } from './machines/clipboard.ts'
@@ -1046,6 +1056,73 @@ export function ComposerView(input: ComposerViewProps) {
     return !!approval && approval.thread_id === props.currentThreadId && openHeldCard(approval)
   }), [renderer, pane.frozen, props.currentThreadId, completion.open])
 
+  /** The attachment half of a paste: files and images attach; false when the clipboard holds text (or nothing) instead. */
+  const pasteAttachments = (): boolean => {
+    try {
+      const payload = clipboardAttachments(renderer)
+      if (!payload.paths.length && !payload.image) return false
+      if (payload.paths.length) void addFiles(payload.paths)
+      else void addClipboardImage(payload.image!)
+      return true
+    } catch (error) { setError(problemLine(error, { action: 'paste' })); return false }
+  }
+  const pasteAttachmentsRef = useRef(pasteAttachments)
+  pasteAttachmentsRef.current = pasteAttachments
+
+  // Stray typing and paste (#255): with focus on a non-editable surface (the transcript, the sidebar), printable
+  // typing and the paste chord land here instead of going nowhere. The guard snapshot (`composer/strayTyping.ts`)
+  // stands the redirect down for every surface that owns the keyboard; the focus query runs last, since off macOS
+  // it waits on the UI thread and this handler sees every key typed anywhere.
+  useEffect(() => addWindowKeyHandler((e) => {
+    const paste = isStrayPaste(e)
+    const char = paste ? null : strayChar(e)
+    if (!paste && !char) return false
+    const nav = getNav()
+    const group = focusedGroup()
+    const allowed = strayAllowed({
+      readOnly: !!props.readOnly,
+      paneFocused: getFocusedPaneId() === pane.id,
+      paneFrozen: pane.frozen,
+      chatTabActive: !group || group.group.active === CHAT,
+      pageHome: nav.page === 'home',
+      settingsOpen: nav.settingsOpen,
+      paletteOpen: nav.paletteOpen,
+      navOverlayOpen: !!(nav.sessions || nav.archived || nav.handoff),
+      kitOverlayOpen: kitOverlayOpen(),
+      dialogOpen: navDialogOpen(),
+      menuOpen: navMenuOpen(),
+      pickerOpen: pickerMenuOpen(),
+      terminalFocused: terminalHasFocus(),
+      fileEditorFocused: editorHasFocus(),
+      editableFocused: editableHasFocus(),
+      cardFocused: cardHasFocus(),
+      fullscreenOpen: fullscreenLayerOpen(),
+      secretCatch: !!secretCatchRef.current,
+      completionOpen: completion.open,
+      selectionActive: !!getQuoteSelection() || !!((renderer as { getSelectedText?: () => string | null }).getSelectedText?.() ?? '').trim(),
+    }, paste ? 'paste' : 'type')
+    if (!allowed) return false
+    if (!editor.current || renderer.getFocusedElementId?.() === editor.current.id) return false
+    if (char) {
+      const sel = tokenEditor.current?.selection()
+      const at = sel ? { start: sel.start, end: sel.end } : { start: textNow.current.length, end: textNow.current.length }
+      if (!edit(at.start, at.end, char)) focusEditor()
+      return true
+    }
+    // Paste: focus first so the caret shows where the paste will land, then the composer's own intake. Text goes
+    // through `edit`, so the secret scan and large-paste handling in `onChange` run exactly as for a focused paste.
+    focusEditor()
+    if (pasteAttachmentsRef.current()) return true
+    pastePending.current = true
+    void readClipboardText().then((text) => {
+      if (!text) { pastePending.current = false; return }
+      const sel = tokenEditor.current?.selection()
+      const at = sel ? { start: sel.start, end: sel.end } : { start: textNow.current.length, end: textNow.current.length }
+      if (!edit(at.start, at.end, text)) pastePending.current = false
+    }, () => { pastePending.current = false })
+    return true
+  }), [renderer, pane.frozen, pane.id, props.readOnly, completion.open])
+
   const buildParts = (): ContentPart[] => {
     // Quotes lead the message as attributed text; the user's own words follow.
     const parts = [...quoteParts(quotes), ...completion.buildParts()]
@@ -1512,15 +1589,7 @@ export function ComposerView(input: ComposerViewProps) {
                 readSelection()
                 // Not with Alt: Windows sends AltGr as Ctrl+Alt (Hungarian AltGr+V is `@`), which is text, not a paste.
                 if (isPrimaryChord(e.modifiers, { shift: 'any' }) && e.key === 'v' && !props.readOnly) {
-                  try {
-                    const payload = clipboardAttachments(renderer)
-                    if (payload.paths.length || payload.image) {
-                      e.preventDefault()
-                      if (payload.paths.length) void addFiles(payload.paths)
-                      else void addClipboardImage(payload.image!)
-                      return
-                    }
-                  } catch (error) { setError(problemLine(error, { action: 'paste' })) }
+                  if (pasteAttachments()) { e.preventDefault(); return }
                   pastePending.current = true
                 }
                 // Native navigation is applied after the key notification.

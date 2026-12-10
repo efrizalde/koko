@@ -13,10 +13,12 @@ import { ProjectDot, notesTokens } from '../notes/kit.tsx'
 import { over } from '../theme.ts'
 import { PickerChip } from '../kit/PickerChip.tsx'
 import { TextField } from '../kit/Field.tsx'
+import { useEditableFocusNote } from '../platform/editableFocus.ts'
 import { createTask, openTask, setTasks, taskState } from './store.ts'
 import { StatusGlyph } from './Glyphs.tsx'
 
 export function QuickAdd({ request, card = false }: { request: NonNullable<ReturnType<typeof taskState>['quick']>; card?: boolean }) {
+  const editableFocus = useEditableFocusNote()
   const t = useTheme()
   const g = useGlass()
   const projects = useSpaceProjects()
@@ -136,6 +138,8 @@ export function QuickAdd({ request, card = false }: { request: NonNullable<Retur
           maxRows={2}
           readOnly={busy}
           interceptKeys={['enter', 'escape']}
+          onFocus={editableFocus.onFocus}
+          onBlur={editableFocus.onBlur}
           onChange={onChange}
           onKeyDown={keys}
           theme={{ text: t.text, caret: t.text }}

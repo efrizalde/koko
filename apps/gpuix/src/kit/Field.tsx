@@ -5,6 +5,7 @@
 // Placeholder text is the theme's `textPlaceholder`, painted over the input (the native one is a fixed grey); the caret is the accent.
 import { useGpuix, type InputProps, type PublicInstance, type StyleDesc } from '@gpuix/react'
 import { useRef, useState, type ReactNode } from 'react'
+import { useEditableFocusNote } from '../platform/editableFocus.ts'
 import { FONT_MONO, FONT_UI } from '../theme.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { CONTROL, HEIGHT, RADIUS, useControls } from './controls.ts'
@@ -86,6 +87,7 @@ export interface TextFieldProps extends Omit<InputProps, 'value' | 'onChange' | 
 export function TextField({ label, value, onChange, size = 'md', width, invalid = false, disabled = false, bare = false, mono = false, leading, trailing, style, shell, testId, onBlur, onFocus, placeholder, ref, ...props }: TextFieldProps) {
   const t = useTheme()
   const { renderer } = useGpuix()
+  const editableFocus = useEditableFocusNote()
   const [focused, setFocused] = useState(false)
   // The whole box is the field, as in the desktop: a click on its glyph or padding focuses the input (the PR list's
   // narrow search read as a search button that did nothing). A focused input keeps its caret: focusing it again is a no-op.
@@ -119,8 +121,8 @@ export function TextField({ label, value, onChange, size = 'md', width, invalid 
           value={value}
           readOnly={disabled}
           onChange={(e) => onChange(e.value ?? '')}
-          onFocus={(e) => { setFocused(true); onFocus?.(e) }}
-          onBlur={() => { setFocused(false); onBlur?.() }}
+          onFocus={(e) => { editableFocus.onFocus(); setFocused(true); onFocus?.(e) }}
+          onBlur={() => { editableFocus.onBlur(); setFocused(false); onBlur?.() }}
           style={{ flexGrow: 1, flexShrink: 1, minWidth: 0, height: '100%', borderWidth: 0, fontFamily: font, fontSize, color: disabled ? t.textTertiary : t.text, backgroundColor: 'rgba(0, 0, 0, 0)', ...style }}
         />
       </div>

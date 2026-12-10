@@ -13,6 +13,7 @@ import { SLASH_ICON, TASK_ICON } from './icons.ts'
 import { PopupLayer, popoverStyle } from '../composer/Menu.tsx'
 import { FONT_MONO, FONT_UI, over, type Theme } from '../theme.ts'
 import { ink, Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
+import { useEditableFocusNote } from '../platform/editableFocus.ts'
 import { useGlass } from '../platform/glass.ts'
 import { notesTokens } from '../notes/kit.tsx'
 import { statusGlyphSource } from '../tasks/Glyphs.tsx'
@@ -178,6 +179,7 @@ function useTaskInfo(extra?: Record<string, TaskItem>) {
 
 export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(function RichEditor(props, ref) {
   const { value, epoch, variant = 'page', readOnly = false, images = null, selectionBar = variant === 'compact' } = props
+  const editableFocus = useEditableFocusNote()
   const t = useTheme()
   const { renderer } = useGpuix()
   const node = useRef<PublicInstance>(null)
@@ -358,8 +360,8 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(function
         interceptKeys={keys}
         onKeyDown={onKeyDown as never}
         onChange={onChange}
-        onFocus={() => latest.current.onFocus?.()}
-        onBlur={() => { flush(); latest.current.onBlur?.() }}
+        onFocus={() => { if (!readOnly) editableFocus.onFocus(); latest.current.onFocus?.() }}
+        onBlur={() => { editableFocus.onBlur(); flush(); latest.current.onBlur?.() }}
         onLinkClick={(event: EventPayload) => { if (event.value) latest.current.onOpenLink?.(event.value) }}
         onFileDrop={(event: EventPayload) => {
           // A drop lands where it was dropped; a pasted image (no point) at the caret.

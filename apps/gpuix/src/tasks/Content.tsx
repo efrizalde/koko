@@ -11,10 +11,12 @@ import { notesTokens } from '../notes/kit.tsx'
 import { FONT_UI } from '../theme.ts'
 import { ink, useTheme } from '../ui.tsx'
 import { Checkbox } from '../kit/Checkbox.tsx'
+import { useEditableFocusNote } from '../platform/editableFocus.ts'
 import { taskTyping } from './store.ts'
 
 /** `.tk-dtitle`: 28/34 at 650, no box. Return commits and moves to the description; Escape puts the saved title back. */
 export function TitleField({ value, saved, onChange, onCommit, onEnter }: { value: string; saved: string; onChange: (value: string) => void; onCommit: () => void; onEnter: () => void }) {
+  const editableFocus = useEditableFocusNote()
   const t = useTheme()
   const { renderer } = useGpuix()
   const escaped = useRef(false)
@@ -28,8 +30,8 @@ export function TitleField({ value, saved, onChange, onCommit, onEnter }: { valu
       minRows={1}
       maxRows={6}
       interceptKeys={['enter', 'escape']}
-      onFocus={() => { escaped.current = false; taskTyping(true) }}
-      onBlur={() => { taskTyping(false); if (!escaped.current) commit() }}
+      onFocus={() => { editableFocus.onFocus(); escaped.current = false; taskTyping(true) }}
+      onBlur={() => { editableFocus.onBlur(); taskTyping(false); if (!escaped.current) commit() }}
       onChange={(e) => onChange((e.value ?? '').replace(/\n/g, ''))}
       onKeyDown={(e) => {
         if (e.key === 'enter') { e.preventDefault(); commit(); onEnter() }
@@ -87,6 +89,7 @@ export function CriterionRow({ index, text, checked, focusToken, onToggle, onTex
   onBackspaceEmpty: () => void
   onBlur: () => void
 }) {
+  const editableFocus = useEditableFocusNote()
   const t = useTheme()
   const k = notesTokens(t)
   const { renderer } = useGpuix()
@@ -105,8 +108,8 @@ export function CriterionRow({ index, text, checked, focusToken, onToggle, onTex
         minRows={1}
         maxRows={8}
         interceptKeys={['enter', 'backspace']}
-        onFocus={() => taskTyping(true)}
-        onBlur={() => { taskTyping(false); onBlur() }}
+        onFocus={() => { editableFocus.onFocus(); taskTyping(true) }}
+        onBlur={() => { editableFocus.onBlur(); taskTyping(false); onBlur() }}
         onChange={(e) => onText((e.value ?? '').replace(/\n/g, ' '))}
         onKeyDown={(e) => {
           if (e.key === 'enter') { e.preventDefault(); onEnter() }

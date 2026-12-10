@@ -2,6 +2,7 @@
 // textarea, the question card's answer field and the environment Notes textarea.
 import type { StyleDesc, TextareaProps } from '@gpuix/react'
 import { useState } from 'react'
+import { useEditableFocusNote } from '../platform/editableFocus.ts'
 import { FONT_UI } from '../theme.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { FieldShell, type FieldSize } from './Field.tsx'
@@ -24,6 +25,7 @@ export interface TextAreaProps extends Omit<TextareaProps, 'value' | 'onChange' 
 
 export function TextArea({ label, value, onChange, size = 'md', width, invalid = false, disabled = false, bare = false, minRows = 3, maxRows = 8, style, shell, testId, onBlur, onFocus, placeholder, ...props }: TextAreaProps) {
   const t = useTheme()
+  const editableFocus = useEditableFocusNote()
   const [focused, setFocused] = useState(false)
   const fontSize = typeof style?.fontSize === 'number' ? style.fontSize : size === 'lg' ? 14 : 13
   return (
@@ -45,8 +47,8 @@ export function TextArea({ label, value, onChange, size = 'md', width, invalid =
           minRows={minRows}
           maxRows={maxRows}
           onChange={(e) => onChange(e.value ?? '')}
-          onFocus={(e) => { setFocused(true); onFocus?.(e) }}
-          onBlur={() => { setFocused(false); onBlur?.() }}
+          onFocus={(e) => { editableFocus.onFocus(); setFocused(true); onFocus?.(e) }}
+          onBlur={() => { editableFocus.onBlur(); setFocused(false); onBlur?.() }}
           style={{ flexGrow: 1, minWidth: 0, borderWidth: 0, fontFamily: FONT_UI, fontSize, color: disabled ? t.textTertiary : t.text, backgroundColor: 'rgba(0, 0, 0, 0)', ...style }}
         />
       </div>

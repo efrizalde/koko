@@ -1,11 +1,13 @@
 import { useGpuixRequired, type PublicInstance, type TextareaProps } from '@gpuix/react'
 import { errorMessage } from '../../../../packages/koko-client/src/problem.ts'
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { useEditableFocusNote } from '../platform/editableFocus.ts'
 import { decoratedInputCapabilities, type InputDecoration } from './api.ts'
 import { observeElementBounds } from './layout.ts'
 
 /** Keeps the ordinary native editor/ref/undo model. Observes its own node, so several can share a testId (split panes). */
 export function DecoratedTextarea({ decorations, ...props }: TextareaProps & { testId: string; value: string; decorations: InputDecoration[] }) {
+  const editableFocus = useEditableFocusNote()
   const renderer = useGpuixRequired()
   const mounted = useRef<number | null>(null)
   const [node, setNode] = useState<PublicInstance | null>(null)
@@ -42,5 +44,5 @@ export function DecoratedTextarea({ decorations, ...props }: TextareaProps & { t
     if (typeof forward === 'function') forward(el)
     else if (forward && typeof forward === 'object') (forward as { current: unknown }).current = el
   }, [])
-  return <textarea {...props} ref={ref} onKeyUp={event => { props.onKeyUp?.(event); apply() }} />
+  return <textarea {...props} ref={ref} onFocus={event => { editableFocus.onFocus(); props.onFocus?.(event) }} onBlur={event => { editableFocus.onBlur(); props.onBlur?.(event) }} onKeyUp={event => { props.onKeyUp?.(event); apply() }} />
 }
