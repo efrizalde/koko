@@ -10,7 +10,7 @@ const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 fn image_type(path: &str) -> Option<&'static str> {
     Some(match path.rsplit('.').next()?.to_ascii_lowercase().as_str() {
         "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
+        "jpg" | "jpeg" | "jfif" => "image/jpeg",
         "gif" => "image/gif",
         "webp" => "image/webp",
         "avif" => "image/avif",
@@ -170,6 +170,14 @@ mod tests {
         let found: Vec<_> = references(input).iter().map(|(s, e)| &input[*s..*e]).collect();
         assert_eq!(found, ["/tmp/a.png", "/tmp/b.webp", "/tmp/c.svg"]);
         assert!(references(&format!("\"/{}.png\"", "a".repeat(3000))).is_empty());
+    }
+    #[test]
+    fn a_jfif_reference_is_a_jpeg_image() {
+        assert_eq!(image_type("/tmp/photo.jfif"), Some("image/jpeg"));
+        assert_eq!(image_type("/tmp/photo.JFIF"), Some("image/jpeg"));
+        let input = r#"<img src="/tmp/photo.jfif">"#;
+        let found: Vec<_> = references(input).iter().map(|(s, e)| &input[*s..*e]).collect();
+        assert_eq!(found, ["/tmp/photo.jfif"]);
     }
     #[test]
     fn renamed_secrets_are_not_images() {

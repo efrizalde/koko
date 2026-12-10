@@ -1435,6 +1435,22 @@ export interface Diff {
   repos?: RepoDiff[];
   /** Branch source only: the base branch the merge-base was taken against. */
   base?: string | null;
+  /** Branch state of the worktree this diff was read from, taken from git at diff time. Group threads report it per member in `repos` instead. */
+  head?: WorktreeHead | null;
+}
+
+/** The branch state of a worktree, read from git at diff time rather than from Koko's stored thread state. */
+export interface WorktreeHead {
+  /** Branch checked out in the worktree. Absent when HEAD is detached. */
+  branch?: string | null;
+  /** Commit HEAD points at when detached. Absent on a branch. */
+  detached_commit?: string | null;
+  /** Branch Koko recorded for the thread (or group member), when it recorded one. */
+  expected_branch?: string | null;
+  /** The checked-out state is not `expected_branch`: another branch, or detached. */
+  branch_mismatch?: boolean;
+  /** Plain-language mismatch note, present only on mismatch. */
+  note?: string | null;
 }
 
 export interface RepoDiff {
@@ -1444,6 +1460,8 @@ export interface RepoDiff {
   files: number;
   additions: number;
   deletions: number;
+  /** Branch state of this member's worktree at diff time. */
+  head?: WorktreeHead | null;
 }
 
 /** A deselected member whose original checkout changed during a turn of a group worktree thread. */

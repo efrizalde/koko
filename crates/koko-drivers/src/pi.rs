@@ -2628,6 +2628,7 @@ pub(crate) mod tests {
     #[test]
     fn configured_app_tools_include_only_effective_supported_bridge_names() {
         let bridge = crate::NativeToolBridge {
+            stdio_command: None,
             server_name: "koko".into(),
             endpoint: None,
             authorization: None,

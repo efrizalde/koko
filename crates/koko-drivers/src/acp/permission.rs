@@ -296,6 +296,318 @@ pub(crate) fn auto_response(
     Some(selected(option))
 }
 
+/// The headline a permission card carries (`ApprovalRequest::summary`): the agent's own title when it
+/// says something specific, else the concrete target the request names — the paths an edit, delete or
+/// move touches, the command an execute runs — worded the way the native drivers word theirs
+/// (`edit: src/x.rs`, `run: git status`). A generic title with no target keeps today's wording (the
+/// title itself, which may be empty; clients fall back to the tool name).
+pub(crate) fn card_summary(fields: &ToolCallUpdateFields, cwd: &Path) -> String {
+    let title = fields.title.as_deref().map(str::trim).unwrap_or_default();
+    if !title.is_empty() && !is_generic_title(title, fields.kind) {
+        // Even the agent's own title is display text: a secret-looking value in it is masked, never shown.
+        return truncate_graphemes(&mask_secrets(title), SUMMARY_GRAPHEMES);
+    }
+    match concrete_target(fields, cwd) {
+        Some(target) => truncate_graphemes(&target, SUMMARY_GRAPHEMES),
+        None => title.to_string(),
+    }
+}
+
+/// Longest card headline, in grapheme clusters.
+const SUMMARY_GRAPHEMES: usize = 160;
+
+/// Words a title can be made of and still say nothing about this request: the kind's own name and the
+/// nouns and verbs every tool call shares. "Edit the file" and "Run a command" are generic; "Fix the
+/// parser" is not.
+const GENERIC_TITLE_WORDS: &[&str] = &[
+    "a",
+    "an",
+    "the",
+    "allow",
+    "apply",
+    "approval",
+    "approve",
+    "bash",
+    "by",
+    "call",
+    "change",
+    "changes",
+    "command",
+    "create",
+    "delete",
+    "edit",
+    "execute",
+    "fetch",
+    "file",
+    "files",
+    "for",
+    "in",
+    "make",
+    "move",
+    "of",
+    "on",
+    "other",
+    "permission",
+    "read",
+    "request",
+    "requested",
+    "run",
+    "search",
+    "shell",
+    "terminal",
+    "that",
+    "think",
+    "this",
+    "to",
+    "tool",
+    "update",
+    "use",
+    "using",
+    "via",
+    "want",
+    "wants",
+    "with",
+    "write",
+];
+
+/// Whether the agent's title names nothing concrete: empty, or built only from generic words (its own
+/// kind among them).
+fn is_generic_title(title: &str, kind: Option<ToolKind>) -> bool {
+    let words: Vec<String> =
+        title.split(|c: char| !c.is_alphanumeric()).filter(|word| !word.is_empty()).map(|word| word.to_lowercase()).collect();
+    if words.is_empty() {
+        return true;
+    }
+    let kind_word = kind.and_then(|kind| serde_json::to_value(kind).ok()).and_then(|kind| kind.as_str().map(str::to_string));
+    // A bare number names nothing either ("Run 3" says no more than "Run").
+    words.iter().all(|word| {
+        GENERIC_TITLE_WORDS.contains(&word.as_str()) || Some(word) == kind_word.as_ref() || word.chars().all(|c| c.is_ascii_digit())
+    })
+}
+
+/// The concrete target a request names, worded as a headline, or `None` when it names none Koko can
+/// read. Defensive throughout: an unexpected raw-input shape yields `None`, never a guess.
+fn concrete_target(fields: &ToolCallUpdateFields, cwd: &Path) -> Option<String> {
+    match fields.kind {
+        Some(ToolKind::Execute) => {
+            let command = fields.raw_input.as_ref().and_then(input_command)?;
+            let command = command.lines().map(str::trim).find(|line| !line.is_empty())?;
+            Some(format!("run: {}", mask_secrets(command)))
+        }
+        Some(kind @ (ToolKind::Edit | ToolKind::Delete | ToolKind::Move | ToolKind::Read)) => {
+            let verb = match kind {
+                ToolKind::Edit => "edit",
+                ToolKind::Delete => "delete",
+                ToolKind::Move => "move",
+                _ => "read",
+            };
+            let named = display_named_paths(fields);
+            if kind == ToolKind::Move
+                && let Some(destination) = named.iter().find(|named| named.destination)
+            {
+                let source = location_paths(fields)
+                    .into_iter()
+                    .next()
+                    .or_else(|| named.iter().find(|named| !named.destination).map(|named| named.path.clone()));
+                if let Some(source) = source {
+                    return Some(format!("move: {} → {}", display_path(&source, cwd), display_path(&destination.path, cwd)));
+                }
+            }
+            let mut paths = location_paths(fields);
+            if paths.is_empty() {
+                paths = named.into_iter().map(|named| named.path).collect();
+            }
+            paths_headline(Some(verb), paths, cwd)
+        }
+        // Any other kind (or none) still names its files in `locations` when it touches any: those are
+        // typed file locations, so naming them is reading the request, not guessing at its raw input.
+        _ => paths_headline(None, location_paths(fields), cwd),
+    }
+}
+
+/// The paths a headline names: at most three in full, then a count of the rest.
+fn paths_headline(verb: Option<&str>, paths: Vec<PathBuf>, cwd: &Path) -> Option<String> {
+    let shown: Vec<String> = dedup(paths).iter().map(|path| display_path(path, cwd)).filter(|shown| !shown.is_empty()).collect();
+    let named = match shown.len() {
+        0 => return None,
+        1..=3 => shown.join(", "),
+        _ => format!("{} and {} more", shown[..3].join(", "), shown.len() - 3),
+    };
+    Some(match verb {
+        Some(verb) => format!("{verb}: {named}"),
+        None => named,
+    })
+}
+
+/// A raw-input path as a headline may show it.
+struct DisplayPath {
+    path: PathBuf,
+    destination: bool,
+}
+
+/// The paths a request's raw input names that a headline may show. Display is stricter than the
+/// workspace check's reading: a multi-line string is content, and a non-`file:` URI is not a file this
+/// request touches, so neither is ever named as one. A `file:` URI shows as the path it names.
+fn display_named_paths(fields: &ToolCallUpdateFields) -> Vec<DisplayPath> {
+    fields
+        .raw_input
+        .as_ref()
+        .map(input_paths)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|named| {
+            let text = named.text.trim();
+            if text.is_empty() || text.contains(['\n', '\r']) {
+                return None;
+            }
+            let path = match text.split_once("://") {
+                Some((scheme, rest)) if scheme.eq_ignore_ascii_case("file") => {
+                    // `file:///repo/x` and `file://localhost/repo/x` name `/repo/x`; any other host is a
+                    // network location a headline should not flatten into a local path.
+                    let rest = rest.strip_prefix("localhost/").map(|rest| format!("/{rest}")).unwrap_or_else(|| rest.to_string());
+                    if !rest.starts_with('/') {
+                        return None;
+                    }
+                    PathBuf::from(rest)
+                }
+                Some(_) => return None,
+                None => PathBuf::from(text.strip_prefix("file:").unwrap_or(text)),
+            };
+            (!path.as_os_str().is_empty()).then_some(DisplayPath { path, destination: named.destination })
+        })
+        .collect()
+}
+
+/// The paths a request's `locations` name, in order.
+fn location_paths(fields: &ToolCallUpdateFields) -> Vec<PathBuf> {
+    fields.locations.iter().flatten().map(|location| location.path.clone()).filter(|path| !path.as_os_str().is_empty()).collect()
+}
+
+fn dedup(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut seen: Vec<PathBuf> = Vec::new();
+    for path in paths {
+        if !seen.contains(&path) {
+            seen.push(path);
+        }
+    }
+    seen
+}
+
+/// A path as a headline shows it: workspace-relative inside `cwd`, absolute outside it. Display only —
+/// no symlink resolution, so a path through a link still reads as the agent named it; a `..` climb is
+/// left as written rather than resolved into a place the agent did not name.
+fn display_path(path: &Path, cwd: &Path) -> String {
+    let shown = if path.is_absolute() {
+        relative_to(path, cwd).unwrap_or_else(|| path.to_path_buf())
+    } else {
+        path.strip_prefix(".").unwrap_or(path).to_path_buf()
+    };
+    let shown = if shown.is_absolute() {
+        shown.to_string_lossy().replace('\\', "/")
+    } else {
+        shown.components().map(|component| component.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
+    };
+    // A headline is one line: a control character in a file name (a newline is legal on Unix) reads as a space.
+    shown.chars().map(|c| if c.is_control() { ' ' } else { c }).collect()
+}
+
+/// `path` relative to `cwd`, trying `cwd` as written and canonicalized (a symlinked workspace root
+/// still relativizes). `None` when the path is the workspace itself or outside it.
+fn relative_to(path: &Path, cwd: &Path) -> Option<PathBuf> {
+    let relative = |root: &Path| path.strip_prefix(root).ok().filter(|rest| rest.components().next().is_some()).map(Path::to_path_buf);
+    relative(cwd).or_else(|| cwd.canonicalize().ok().and_then(|root| relative(&root)))
+}
+
+/// The command a tool's input runs: a `command`/`cmd` string, or an argv array quoted word by word, at
+/// the top level or one wrapper down (`raw`, `input`, `arguments`, …), as agents spell it.
+fn input_command(input: &Value) -> Option<String> {
+    fn command_in(record: &serde_json::Map<String, Value>) -> Option<String> {
+        for key in ["command", "cmd"] {
+            match record.get(key) {
+                Some(Value::String(text)) if !text.trim().is_empty() => return Some(text.clone()),
+                Some(Value::Array(words)) if !words.is_empty() => {
+                    let words: Vec<String> = words.iter().map(|word| shell_quote(&word_text(word))).collect();
+                    return Some(words.join(" "));
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+    let record = input.as_object()?;
+    command_in(record).or_else(|| {
+        ["raw", "raw_input", "rawInput", "input", "arguments", "args", "params", "metadata"]
+            .iter()
+            .filter_map(|key| record.get(*key).and_then(Value::as_object))
+            .find_map(command_in)
+    })
+}
+
+fn word_text(word: &Value) -> String {
+    match word {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// One argv word as the shell would need it typed: quoted when it holds a space or a shell character.
+fn shell_quote(word: &str) -> String {
+    if !word.is_empty()
+        && word
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | ':' | '=' | '+' | '@' | '%' | ',' | '~' | '^'))
+    {
+        word.to_string()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
+}
+
+/// Display text with secret-looking values masked: the redaction diagnostics already use (query values
+/// and long opaque tokens), plus secret-named assignments (`API_KEY=…`) and bearer tokens, which a
+/// headline must never surface.
+fn mask_secrets(text: &str) -> String {
+    let redacted = crate::account_auth::redact(text);
+    let mut out: Vec<String> = Vec::new();
+    let mut mask_next = false;
+    for word in redacted.split(' ') {
+        if mask_next {
+            // Keep the punctuation that closed the value (`Bearer sekret'` masks to `Bearer [redacted]'`).
+            let suffix: String = word.chars().rev().take_while(|c| matches!(c, '\'' | '"' | ',' | ';' | ')' | ']' | '}')).collect();
+            out.push(format!("[redacted]{}", suffix.chars().rev().collect::<String>()));
+            mask_next = false;
+            continue;
+        }
+        mask_next = word.trim_start_matches(['\'', '"']).trim_end_matches(':').eq_ignore_ascii_case("bearer");
+        match word.split_once('=') {
+            Some((name, _)) if is_secret_name(name) => out.push(format!("{name}=[redacted]")),
+            _ => out.push(word.to_string()),
+        }
+    }
+    out.join(" ")
+}
+
+/// An assignment name that marks its value as a secret: `API_KEY`, `--auth-token`, `DB_PASSWORD`. Only a
+/// plain name counts — a URL's `?token=` is the redaction above's business, not an assignment's.
+fn is_secret_name(name: &str) -> bool {
+    let name = name.trim_start_matches(['-', '\'', '"']);
+    let plain = name.chars().next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'));
+    plain
+        && ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "AUTH", "CREDENTIAL"]
+            .iter()
+            .any(|part| name.to_ascii_uppercase().contains(part))
+}
+
+/// `text` cut to at most `limit` grapheme clusters, with an ellipsis when cut: a cluster (a ZWJ emoji,
+/// a combining mark) is never split.
+fn truncate_graphemes(text: &str, limit: usize) -> String {
+    use unicode_segmentation::UnicodeSegmentation;
+    let mut clusters = text.graphemes(true);
+    let kept: String = clusters.by_ref().take(limit).collect();
+    if clusters.next().is_some() { format!("{kept}…") } else { kept }
+}
+
 #[cfg(test)]
 #[path = "permission_tests.rs"]
 mod tests;

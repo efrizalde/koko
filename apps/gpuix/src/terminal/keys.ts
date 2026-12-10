@@ -41,7 +41,9 @@ export function terminalKey(event: Pick<EventPayload, 'key' | 'keyChar' | 'modif
     case 'down': return cursor('B')
     case 'home': return modifiers ? `${ESC}[1;${mod}H` : application ? `${ESC}OH` : `${ESC}[H`
     case 'end': return modifiers ? `${ESC}[1;${mod}F` : application ? `${ESC}OF` : `${ESC}[F`
-    case 'insert': return !m?.shift && !m?.ctrl ? `${ESC}[2~` : null
+    // Insert belongs to the program, modifiers included (ESC[2;{mod}~), like Delete below: copy and paste
+    // stay on ⌘C/⌘V (Ctrl+Shift+C/V off macOS), so Ctrl+Insert and Shift+Insert reach programs that bind them.
+    case 'insert': return tilde(2)
     case 'delete': return tilde(3)
     case 'pageup': return m?.shift ? null : m?.ctrl ? `${ESC}[5;${mod}~` : `${ESC}[5~`
     case 'pagedown': return m?.shift ? null : m?.ctrl ? `${ESC}[6;${mod}~` : `${ESC}[6~`

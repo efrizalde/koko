@@ -226,10 +226,11 @@ fn quoted_segments(line: &str) -> Vec<(usize, &str)> {
 
 /// Run `<bin> --version` and return the first line, trimmed.
 pub async fn version_of(bin: &Path, args: &[&str]) -> Option<String> {
-    // A version check must not start Grok Build's updater; other harnesses ignore the variable.
+    // A version check must not start Grok Build's or agy's updater; other harnesses ignore the variables.
     let probe = || {
         let mut probe = command(bin).no_window();
         probe.args(args).env(crate::grok::DISABLE_AUTOUPDATER.0, crate::grok::DISABLE_AUTOUPDATER.1);
+        probe.env(crate::antigravity::DISABLE_AUTO_UPDATE.0, crate::antigravity::DISABLE_AUTO_UPDATE.1);
         probe
     };
     let run = async {
@@ -294,6 +295,33 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
         }
         assert_eq!(version.as_deref(), Some("grok 1.0.92 updater=1"));
+    }
+
+    #[tokio::test]
+    async fn a_version_check_never_starts_agy_s_updater() {
+        let dir = tempfile::tempdir().unwrap();
+        #[cfg(unix)]
+        let agy = {
+            let agy = dir.path().join("agy");
+            koko_protocol::process::write_executable(&agy, "#!/bin/sh\necho \"agy 1.5.27 updater=${AGY_CLI_DISABLE_AUTO_UPDATE:-on}\"\n")
+                .unwrap();
+            agy
+        };
+        #[cfg(windows)]
+        let agy = {
+            let agy = dir.path().join("agy.cmd");
+            std::fs::write(&agy, "@echo off\r\necho agy 1.5.27 updater=%AGY_CLI_DISABLE_AUTO_UPDATE%\r\n").unwrap();
+            agy
+        };
+        let mut version = None;
+        for _ in 0..50 {
+            version = version_of(&agy, &["--version"]).await;
+            if version.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        assert_eq!(version.as_deref(), Some("agy 1.5.27 updater=true"));
     }
 
     #[test]

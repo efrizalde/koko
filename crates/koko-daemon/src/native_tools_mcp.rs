@@ -88,6 +88,9 @@ impl NativeToolsGateway {
         let authorization = crate::auth::generate();
         let endpoint = self.endpoint.read().unwrap_or_else(|error| error.into_inner()).clone();
         let bridge = NativeToolBridge {
+            // An ACP agent without HTTP MCP support can still reach these tools over stdio
+            // (`koko mcp-bridge`); without a located CLI there is no fallback to offer.
+            stdio_command: crate::askpass::find_cli(),
             server_name: "koko".into(),
             authorization: endpoint.as_ref().map(|_| authorization.clone()),
             endpoint,

@@ -17,6 +17,8 @@ export type ToolActivityKind =
   | "list"
   | "write"
   | "edit"
+  | "delete"
+  | "move"
   | "fetch"
   | "delegate"
   | "plan"
@@ -330,6 +332,10 @@ function activityVerb(kind: ToolActivityKind, complete: boolean): string {
       return complete ? "Wrote" : "Writing"
     case "edit":
       return complete ? "Edited" : "Editing"
+    case "delete":
+      return complete ? "Deleted" : "Deleting"
+    case "move":
+      return complete ? "Moved" : "Moving"
     case "fetch":
       return complete ? "Fetched" : "Fetching"
     case "delegate":
@@ -1475,6 +1481,20 @@ function titleLine(
   )
 }
 
+/** The paths an ACP request's `locations` name (`[{ path, line }]`), as its card input carries them. */
+export function locationPaths(input: JsonValue): string[] {
+  for (const record of inputRecords(input)) {
+    const locations = record.locations
+    if (!Array.isArray(locations)) continue
+    const paths = locations
+      .map((location) => asRecord(location))
+      .map((location) => (location ? directString(location, "path") : undefined))
+      .filter((path): path is string => !!path)
+    if (paths.length > 0) return paths
+  }
+  return []
+}
+
 function changedPaths(input: JsonValue): string[] {
   for (const record of inputRecords(input)) {
     const changes = record.changes
@@ -1491,7 +1511,7 @@ function changedPaths(input: JsonValue): string[] {
       .filter((path): path is string => !!path)
     if (paths.length > 0) return paths.map(compactPath)
   }
-  return []
+  return locationPaths(input).map(compactPath)
 }
 
 /** Provider-agnostic, tense-aware activity for a tool call. */
@@ -1531,17 +1551,45 @@ export function toolLine(call: ToolCall, complete = true): ToolActivityLine {
     )
   }
   if (matchesTool(READ_TOOLS, tool, leaf) || /^(?:read|getfile|viewfile)/.test(leaf)) {
-    const path = inputString(input, ["file_path", "filePath", "path"])
+    const path = inputString(input, ["file_path", "filePath", "path"]) ?? locationPaths(input)[0]
     const title = titleLine(inputString(input, ["title"]), complete)
     return line("read", compactPath(path) || title?.detail || readableName, complete)
   }
+  if (tool === "delete" || /^(?:deletefile|removefile|unlink)/.test(leaf)) {
+    const paths = changedPaths(input)
+    const detail =
+      paths.length > 0
+        ? paths.join(", ")
+        : compactPath(inputString(input, ["file_path", "filePath", "path"])) || readableName
+    return line("delete", detail, complete)
+  }
+  if (tool === "move" || tool === "rename" || /^(?:move|renamefile)/.test(leaf)) {
+    const destination = inputString(input, [
+      "destination",
+      "dest",
+      "target_path",
+      "targetPath",
+      "new_path",
+      "newPath",
+      "to",
+    ])
+    const source =
+      inputString(input, ["file_path", "filePath", "path", "source", "from"]) ?? locationPaths(input)[0]
+    const detail =
+      source && destination
+        ? `${compactPath(source)} → ${compactPath(destination)}`
+        : compactPath(source ?? destination) || readableName
+    return line("move", detail, complete)
+  }
   if (
     matchesTool(WRITE_TOOLS, tool, leaf) ||
-    (/^(?:write|createfile)/.test(leaf) && !!inputString(input, ["file_path", "filePath", "path"]))
+    (/^(?:write|createfile)/.test(leaf) &&
+      !!(inputString(input, ["file_path", "filePath", "path"]) ?? locationPaths(input)[0]))
   ) {
     return line(
       "write",
-      compactPath(inputString(input, ["file_path", "filePath", "path"])) || readableName,
+      compactPath(inputString(input, ["file_path", "filePath", "path"]) ?? locationPaths(input)[0]) ||
+        readableName,
       complete
     )
   }
@@ -1759,6 +1807,8 @@ function summaryCategory(kind: ToolActivityKind): SummaryCategory {
       return "command"
     case "edit":
     case "write":
+    case "delete":
+    case "move":
       return "edit"
     case "read":
       return "read"
@@ -1823,7 +1873,7 @@ export type ToolTarget =
   | { kind: "command"; command: string }
   | { kind: "query"; query: string; scope?: string }
 
-/** The target of a read, edit, write, command or search; null when the call names none (the row keeps its label). */
+/** The target of a read, edit, write, delete, move, command or search; null when the call names none (the row keeps its label). */
 export function toolTarget(call: ToolCall, activity: ToolActivityLine = toolLine(call)): ToolTarget | null {
   const input = call.input
   const actions = commandActions(input)
@@ -1832,10 +1882,15 @@ export function toolTarget(call: ToolCall, activity: ToolActivityLine = toolLine
   switch (activity.kind) {
     case "read":
     case "edit":
-    case "write": {
+    case "write":
+    case "delete":
+    case "move": {
       const changed = changedFilePaths(input)
       if (changed.length > 0) return { kind: "files", paths: changed }
-      const direct = inputString(input, ["file_path", "filePath", "path"]) ?? actions.find((action) => action.path && /read/i.test(action.type))?.path
+      const direct =
+        inputString(input, ["file_path", "filePath", "path", "source", "from"]) ??
+        locationPaths(input)[0] ??
+        actions.find((action) => action.path && /read/i.test(action.type))?.path
       if (direct) return { kind: "files", paths: [direct] }
       if (!operands) return null
       const path = operands.tool === "cat" ? (redirectTarget(operands.args) ?? operands.positional.at(-1)) : READ_COMMANDS.has(operands.tool) ? operands.positional.at(-1) : undefined

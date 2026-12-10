@@ -314,7 +314,7 @@ impl AcpFlavor for Cursor {
         Some(choice.map_or_else(acp::cancelled, acp::selected))
     }
 
-    fn permission_card(&self, request: &RequestPermissionRequest) -> PermissionCard {
+    fn permission_card(&self, request: &RequestPermissionRequest, cwd: &Path) -> PermissionCard {
         let fields = &request.tool_call.fields;
         let title = fields.title.clone().unwrap_or_default();
         let options: Vec<Value> = request
@@ -324,8 +324,8 @@ impl AcpFlavor for Cursor {
             .collect();
         PermissionCard {
             tool_name: fields.kind.map(|k| format!("{k:?}").to_lowercase()).unwrap_or_else(|| "tool".into()),
-            input: json!({ "title": title, "raw": fields.raw_input, "options": options }),
-            summary: title,
+            input: json!({ "title": title, "raw": fields.raw_input, "locations": fields.locations, "options": options }),
+            summary: acp::card_summary(fields, cwd),
         }
     }
 
@@ -529,8 +529,10 @@ mod flavor_tests {
         assert_eq!(keys, ["content", "diffs", "raw", "title"]);
         assert!(Cursor.tool_output(Some("failed"), ToolCallUpdateFields::new()).1);
 
-        let card = Cursor
-            .permission_card(&request(vec![option("a", PermissionOptionKind::AllowOnce), option("b", PermissionOptionKind::RejectAlways)]));
+        let card = Cursor.permission_card(
+            &request(vec![option("a", PermissionOptionKind::AllowOnce), option("b", PermissionOptionKind::RejectAlways)]),
+            Path::new("/repo"),
+        );
         assert_eq!(card.tool_name, "execute");
         assert_eq!(card.summary, "Run ls");
         assert_eq!(
@@ -538,6 +540,7 @@ mod flavor_tests {
             json!({
                 "title": "Run ls",
                 "raw": { "command": "ls" },
+                "locations": null,
                 "options": [
                     { "id": "a", "name": "a", "kind": "AllowOnce" },
                     { "id": "b", "name": "b", "kind": "RejectAlways" },

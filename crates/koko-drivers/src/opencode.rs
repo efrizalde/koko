@@ -2845,6 +2845,7 @@ mod tests {
     #[test]
     fn builds_remote_mcp_config_and_enforces_coordinator_tool_scope() {
         let bridge = NativeToolBridge {
+            stdio_command: None,
             server_name: "koko".into(),
             endpoint: Some("http://127.0.0.1:4199/native-tools/mcp".into()),
             authorization: Some("session-capability".into()),
@@ -2866,6 +2867,7 @@ mod tests {
     #[test]
     fn a_lead_keeps_only_the_read_only_builtins() {
         let bridge = NativeToolBridge {
+            stdio_command: None,
             server_name: "koko".into(),
             endpoint: Some("http://127.0.0.1:4199/native-tools/mcp".into()),
             authorization: Some("session-capability".into()),
@@ -2898,6 +2900,7 @@ mod tests {
     #[test]
     fn rejects_invalid_inline_opencode_config() {
         let bridge = NativeToolBridge {
+            stdio_command: None,
             server_name: "koko".into(),
             endpoint: Some("http://127.0.0.1:4199/native-tools/mcp".into()),
             authorization: Some("session-capability".into()),
@@ -3176,6 +3179,7 @@ mod orchestration_part_tests {
     #[test]
     fn coordinator_allows_chosen_mcp_and_discards_other_tool_exceptions() {
         let mut bridge = NativeToolBridge {
+            stdio_command: None,
             server_name: "koko".into(),
             endpoint: Some("http://localhost/mcp".into()),
             authorization: Some("secret".into()),

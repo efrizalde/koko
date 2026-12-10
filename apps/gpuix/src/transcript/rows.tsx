@@ -112,6 +112,8 @@ export function workIcon(kind: ToolVisualKind | 'other', isError: boolean): stri
     case 'command': return T.terminal
     case 'edit':
     case 'write': return T.pencil
+    case 'delete': return T.trash
+    case 'move': return T.arrowRight
     case 'read':
     case 'search':
     case 'list': return T.search
@@ -132,6 +134,8 @@ function workLabel({ verb, detail, kind }: ReturnType<typeof toolLine>, name: st
             : kind === 'list' ? 'list'
               : kind === 'write' ? 'write'
                 : kind === 'edit' ? 'edit'
+                  : kind === 'delete' ? 'delete'
+                    : kind === 'move' ? 'move'
                   : kind === 'fetch' ? 'fetch'
                     : kind === 'delegate' ? 'delegate'
                       : 'use the tool'

@@ -70,6 +70,10 @@ pub const NEEDS_ACP: &str =
 pub const ACP_DIDNT_START: &str = "agy acp didn't start or answer initialize; only Full access runs without it.";
 /// Set to `1` in the Antigravity environment to always use `-p` (one process per turn, Full access only).
 pub const PRINT_MODE_ENV: &str = "KOKO_ANTIGRAVITY_PRINT_MODE";
+/// Keeps every `agy` Koko starts (sessions, turns, `models`, `usage`, `--version`, sign-in) from
+/// starting agy's background updater. On Windows that updater runs a further `agy` in a console of
+/// its own, which flashed a terminal window during limit and model checks. `agy update` still updates it.
+pub const DISABLE_AUTO_UPDATE: (&str, &str) = ("AGY_CLI_DISABLE_AUTO_UPDATE", "true");
 
 /// How long SIGINT gets before SIGTERM. SIGKILL follows after
 /// [`crate::process_tree::TERMINATE_GRACE`].
@@ -283,6 +287,7 @@ impl AntigravityDriver {
             return models;
         }
         let mut command = Command::new(binary).no_window();
+        command.env(DISABLE_AUTO_UPDATE.0, DISABLE_AUTO_UPDATE.1);
         command.arg("models").envs(&context.env).stdin(std::process::Stdio::null());
         account::print_home(&mut command, &context.env);
         crate::no_browser::quiet(&mut command, &context.env);
@@ -361,6 +366,7 @@ impl AntigravityDriver {
 /// spawn failure, or non-auth error).
 pub async fn models_auth_status(binary: &Path, context: &ProbeContext) -> AccountStatus {
     let mut command = Command::new(binary).no_window();
+    command.env(DISABLE_AUTO_UPDATE.0, DISABLE_AUTO_UPDATE.1);
     command.arg("models").envs(&context.env).stdin(std::process::Stdio::null());
     account::print_home(&mut command, &context.env);
     crate::no_browser::quiet(&mut command, &context.env);
@@ -557,6 +563,7 @@ impl AgentDriver for AntigravityDriver {
         let work_dir = scratch.work_dir();
         std::fs::create_dir_all(&work_dir)?;
         let mut command = Command::new(&bin).no_window();
+        command.env(DISABLE_AUTO_UPDATE.0, DISABLE_AUTO_UPDATE.1);
         command.current_dir(&work_dir).args(["--output-format", "stream-json", "--input-format", "stream-json", "--mode", "plan"]);
         command.arg("--log-file").arg(scratch.log_file()).arg("-p=").envs(env);
         account::print_home(&mut command, env);
@@ -905,6 +912,7 @@ impl AgentSession for Session {
         };
         let (model, effort) = turn_model(state.model.as_deref(), state.effort.as_deref(), &self.run.families);
         let mut command = Command::new(&self.run.binary).no_window();
+        command.env(DISABLE_AUTO_UPDATE.0, DISABLE_AUTO_UPDATE.1);
         command.current_dir(&self.run.cwd).args(turn_args(
             model.as_deref(),
             effort.as_deref(),

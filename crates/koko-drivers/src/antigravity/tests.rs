@@ -572,6 +572,7 @@ async fn spawn_refuses_what_agy_cannot_do() {
     assert!(driver.spawn(forked).await.is_err());
     let mut lead = config(&binary, root.path());
     lead.native_tool_bridge = Some(NativeToolBridge {
+        stdio_command: None,
         server_name: "koko".into(),
         endpoint: None,
         authorization: None,
@@ -993,6 +994,7 @@ printf '%s\n\n' '{"event":"result","result":{"conversation_id":"conv-1","status"
         let mut config = config(&binary, root.path());
         config.model = Some("gemini-3.8-flash-low".into());
         config.native_tool_bridge = Some(NativeToolBridge {
+            stdio_command: None,
             server_name: "koko".into(),
             endpoint: None,
             authorization: None,
@@ -1040,6 +1042,7 @@ printf '%s\n\n' '{"event":"result","result":{"conversation_id":"conv-1","status"
         let mut config = config(&binary, root.path());
         config.env.insert("KOKO_MCP_URL".into(), "http://stale".into());
         config.native_tool_bridge = Some(NativeToolBridge {
+            stdio_command: None,
             server_name: "koko".into(),
             endpoint: Some("http://127.0.0.1:4199/native-tools/mcp".into()),
             authorization: Some("secret-credential".into()),
@@ -1068,6 +1071,7 @@ printf '%s\n\n' '{"event":"result","result":{"conversation_id":"conv-1","status"
             config.resume_session_id = Some("conv-9".into());
             config.resume_lacks_instructions = lacks;
             config.native_tool_bridge = Some(NativeToolBridge {
+                stdio_command: None,
                 server_name: "koko".into(),
                 endpoint: None,
                 authorization: None,
@@ -1091,6 +1095,7 @@ printf '%s\n\n' '{"event":"result","result":{"conversation_id":"conv-1","status"
         let binary = fake_agy(root.path(), "echo 'authentication required' >&2\nexit 1");
         let mut config = config(&binary, root.path());
         config.native_tool_bridge = Some(NativeToolBridge {
+            stdio_command: None,
             server_name: "koko".into(),
             endpoint: None,
             authorization: None,

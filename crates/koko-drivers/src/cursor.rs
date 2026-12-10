@@ -637,6 +637,7 @@ for line in sys.stdin:
                 effort: None,
                 permission_mode: PermissionMode::FullAccess,
                 native_tool_bridge: Some(NativeToolBridge {
+                    stdio_command: None,
                     server_name: "koko".into(),
                     endpoint: Some("http://127.0.0.1/native-tools/mcp".into()),
                     authorization: Some("fixture-session-capability".into()),
@@ -782,6 +783,7 @@ for line in sys.stdin:
             effort: None,
             permission_mode: PermissionMode::FullAccess,
             native_tool_bridge: Some(NativeToolBridge {
+                stdio_command: None,
                 server_name: "koko".into(),
                 endpoint: Some("http://127.0.0.1/native-tools/mcp".into()),
                 authorization: Some("fixture-cap".into()),
@@ -1016,6 +1018,7 @@ for line in sys.stdin:
             effort: None,
             permission_mode: PermissionMode::FullAccess,
             native_tool_bridge: Some(NativeToolBridge {
+                stdio_command: None,
                 server_name: "koko".into(),
                 endpoint: Some("http://127.0.0.1/native-tools/mcp".into()),
                 authorization: Some("fixture-cap".into()),

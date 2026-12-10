@@ -219,7 +219,7 @@ pub struct LogEntryWithFiles {
     pub files: Vec<PathChange>,
 }
 
-pub use koko_protocol::{Diff, DiffStat, FileChange, FileStatus};
+pub use koko_protocol::{Diff, DiffStat, FileChange, FileStatus, WorktreeHead};
 
 /// Git could not be started (not installed, not on PATH, not allowed to run), as a typed error
 /// the daemon turns into "Install Git" rather than a failed command.
@@ -375,6 +375,16 @@ impl Repo {
 
     pub async fn current_branch(&self) -> Option<String> {
         self.git(&["symbolic-ref", "--short", "-q", "HEAD"]).await.ok().filter(|s| !s.is_empty())
+    }
+
+    /// Branch state of this working tree, read from git now: the checked-out
+    /// branch, or the commit HEAD is detached at. Read-only: `symbolic-ref`
+    /// and `rev-parse` never touch the index or the working tree.
+    pub async fn head_state(&self) -> WorktreeHead {
+        match self.current_branch().await {
+            Some(branch) => WorktreeHead { branch: Some(branch), ..Default::default() },
+            None => WorktreeHead { detached_commit: self.head().await, ..Default::default() },
+        }
     }
 
     /// Local branches, most recently committed first.
@@ -769,6 +779,9 @@ impl Repo {
     /// `prefix` (`api`), file paths and patch headers are relative to that
     /// folder (`api/src/x.rs`). `path` stays relative to this repository.
     pub async fn diff_prefixed(&self, from: &str, to: &str, include_patch: bool, path: Option<&str>, prefix: Option<&str>) -> Result<Diff> {
+        // Read at call time: the branch this worktree is actually on now,
+        // which may not be the one the caller recorded for it.
+        let head = self.head_state().await;
         let prefix = prefix.map(|p| p.trim_matches('/')).filter(|p| !p.is_empty() && *p != ".");
         let src_prefix = prefix.map(|p| format!("--src-prefix=a/{p}/"));
         let dst_prefix = prefix.map(|p| format!("--dst-prefix=b/{p}/"));
@@ -831,7 +844,7 @@ impl Repo {
                 }
             }
         }
-        Ok(Diff { from: from.into(), to: to.into(), files, patch, patch_truncated, repos: Vec::new(), base: None })
+        Ok(Diff { from: from.into(), to: to.into(), files, patch, patch_truncated, repos: Vec::new(), base: None, head: Some(head) })
     }
 
     // ---- state queries used by delegated-worktree cleanup ----
@@ -1868,6 +1881,33 @@ mod tests {
         clone.switch("origin/feature/new").await.unwrap();
         assert_eq!(clone.current_branch().await.as_deref(), Some("feature/new"));
         assert_eq!(clone.git(&["rev-parse", "--abbrev-ref", "@{upstream}"]).await.unwrap(), "origin/feature/new");
+    }
+
+    #[tokio::test]
+    async fn head_state_reports_the_checked_out_branch_or_the_detached_commit() {
+        let (dir, repo) = init_repo().await;
+        repo.git(&["symbolic-ref", "HEAD", "refs/heads/main"]).await.unwrap();
+        std::fs::write(dir.path().join("a.txt"), "one\n").unwrap();
+        repo.git(&["add", "."]).await.unwrap();
+        repo.git(&["commit", "-q", "-m", "init"]).await.unwrap();
+        repo.git(&["checkout", "-q", "-b", "feature"]).await.unwrap();
+
+        let head = repo.head_state().await;
+        assert_eq!(head.branch.as_deref(), Some("feature"));
+        assert_eq!(head.detached_commit, None);
+
+        // A diff carries the same live state, read when it is taken.
+        let before = repo.snapshot("before").await.unwrap();
+        std::fs::write(dir.path().join("a.txt"), "two\n").unwrap();
+        let after = repo.snapshot("after").await.unwrap();
+        let diff = repo.diff(&before, &after).await.unwrap();
+        assert_eq!(diff.head.as_ref().and_then(|h| h.branch.as_deref()), Some("feature"));
+
+        let commit = repo.head().await.unwrap();
+        repo.git(&["checkout", "-q", "--detach"]).await.unwrap();
+        let head = repo.head_state().await;
+        assert_eq!(head.branch, None, "detached HEAD is not a branch name");
+        assert_eq!(head.detached_commit.as_deref(), Some(commit.as_str()));
     }
 
     #[tokio::test]

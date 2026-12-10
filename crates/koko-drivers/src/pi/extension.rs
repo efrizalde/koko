@@ -502,6 +502,7 @@ mod tests {
             "additionalProperties": false
         });
         let bridge = NativeToolBridge {
+            stdio_command: None,
             server_name: "koko".into(),
             endpoint: Some("http://127.0.0.1/native-tools/mcp".into()),
             authorization: Some("session-capability".into()),
@@ -558,6 +559,7 @@ mod tests {
         let staged = StagedExtension::new(PermissionMode::Supervised).unwrap();
         for (enforced, read_only, expected) in [(true, true, Some("1")), (true, false, None), (false, true, None)] {
             let bridge = NativeToolBridge {
+                stdio_command: None,
                 server_name: "koko".into(),
                 endpoint: None,
                 authorization: None,
@@ -585,6 +587,7 @@ mod tests {
         let staged = StagedExtension::new(PermissionMode::Supervised).unwrap();
         let names = ["koko_html_preview", "koko_html_publish"];
         let bridge = NativeToolBridge {
+            stdio_command: None,
             server_name: "koko".into(),
             endpoint: None,
             authorization: None,
@@ -625,6 +628,7 @@ mod tests {
     fn configure_delivers_the_guide_before_a_coordinator_role() {
         let staged = StagedExtension::new(PermissionMode::Supervised).unwrap();
         let mut bridge = NativeToolBridge {
+            stdio_command: None,
             server_name: "koko".into(),
             endpoint: None,
             authorization: None,
