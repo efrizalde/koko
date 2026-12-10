@@ -278,6 +278,7 @@ async fn run_native_bridge_turn(kind: ProviderKind) {
     std::process::Command::new("git").arg("-C").arg(dir.path()).arg("init").arg("-q").status().unwrap();
     let strict = matches!(kind, ProviderKind::ClaudeCode | ProviderKind::Opencode | ProviderKind::Pi | ProviderKind::Omp);
     let bridge = NativeToolBridge {
+        stdio_command: None,
         server_name: "koko".into(),
         endpoint: Some(endpoint),
         authorization: Some("live-scoped-capability".into()),
@@ -407,6 +408,7 @@ async fn spawn_with_guide(
 ) -> (koko_drivers::SpawnedSession, tokio::task::JoinHandle<()>) {
     let (endpoint, _requests, mcp_task) = spawn_probe_mcp().await;
     let bridge = NativeToolBridge {
+        stdio_command: None,
         server_name: "koko".into(),
         endpoint: Some(endpoint),
         authorization: Some("live-scoped-capability".into()),
@@ -856,6 +858,7 @@ async fn antigravity_on_acp_keeps_the_guide_in_a_resumed_conversation() {
     let guided = |resume: Option<String>| {
         let mut config = antigravity_config(dir.path(), resume, Agy::Acp);
         config.native_tool_bridge = Some(NativeToolBridge {
+            stdio_command: None,
             server_name: "koko".into(),
             endpoint: None,
             authorization: None,

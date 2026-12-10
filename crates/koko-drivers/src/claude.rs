@@ -3158,6 +3158,7 @@ mod tests {
     #[test]
     fn writes_scoped_mcp_config_and_removes_it_on_drop() {
         let bridge = NativeToolBridge {
+            stdio_command: None,
             server_name: "koko".into(),
             endpoint: Some("http://127.0.0.1:4199/native-tools/mcp".into()),
             authorization: Some("session-capability".into()),
@@ -3209,6 +3210,7 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let binary = crate::test_process::binary().to_path_buf();
             let bridge = NativeToolBridge {
+                stdio_command: None,
                 server_name: "koko".into(),
                 endpoint: Some("http://127.0.0.1:4199/native-tools/mcp".into()),
                 authorization: Some("fixture-capability".into()),
@@ -3278,6 +3280,7 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let binary = crate::test_process::binary().to_path_buf();
             let bridge = NativeToolBridge {
+                stdio_command: None,
                 server_name: "koko".into(),
                 endpoint: Some("http://127.0.0.1:4199/native-tools/mcp".into()),
                 authorization: Some("fixture-capability".into()),
@@ -3710,6 +3713,7 @@ mod orchestration_part_tests {
     #[test]
     fn coordinator_mcp_config_contains_only_explicit_servers() {
         let mut bridge = NativeToolBridge {
+            stdio_command: None,
             server_name: "koko".into(),
             endpoint: Some("http://localhost/mcp".into()),
             authorization: Some("secret".into()),

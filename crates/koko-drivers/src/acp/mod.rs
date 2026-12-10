@@ -23,6 +23,8 @@
 mod code_span;
 mod content;
 pub(crate) mod diff;
+#[cfg(all(test, unix))]
+mod mcp_skip_tests;
 pub(crate) mod permission;
 mod startup;
 mod turn;
@@ -201,6 +203,11 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
     fn mcp_servers(&self, bridge: Option<&NativeToolBridge>) -> Result<Vec<McpServer>> {
         mcp_servers(self.name(), bridge)
     }
+    /// The stdio server that stands in for Koko's HTTP one when the agent cannot use HTTP
+    /// MCP servers (`None`: the tools are simply unavailable, and the session says so).
+    fn mcp_stdio_fallback(&self, bridge: Option<&NativeToolBridge>) -> Option<McpServer> {
+        bridge.and_then(content::stdio_mcp_server)
+    }
     /// `_meta` that puts Koko's guide in the agent's system prompt, when this agent takes one. The guide
     /// then never rides on a prompt.
     fn system_prompt_meta(&self, _init: &InitializeResponse, _guide: &str) -> Option<Meta> {
@@ -351,6 +358,7 @@ pub(crate) async fn spawn<F: AcpFlavor>(flavor: F, config: SessionConfig) -> Res
     let bin = flavor.binary(&config)?;
     // Checked before the agent starts, so a refused bridge costs no process.
     let mcp_servers = flavor.mcp_servers(config.native_tool_bridge.as_ref())?;
+    let mcp_fallback = flavor.mcp_stdio_fallback(config.native_tool_bridge.as_ref());
     let (events_tx, events_rx) = mpsc::channel(1024);
     let (cmd_tx, cmd_rx) = mpsc::channel::<SessionCommand>(64);
     let (bound_tx, bound_rx) = oneshot::channel::<Result<Bound>>();
@@ -375,6 +383,7 @@ pub(crate) async fn spawn<F: AcpFlavor>(flavor: F, config: SessionConfig) -> Res
         config,
         guide: guide.clone(),
         mcp_servers,
+        mcp_fallback,
         shared: shared.clone(),
         stderr_tail: stderr_tail.clone(),
         stderr_closed: stderr_closed_tx,
@@ -513,6 +522,8 @@ struct Connection<F> {
     /// Koko's guide, which the flavor may put in the system prompt.
     guide: Option<String>,
     mcp_servers: Vec<McpServer>,
+    /// The stdio stand-in for Koko's HTTP MCP server, when the agent cannot use HTTP ones.
+    mcp_fallback: Option<McpServer>,
     shared: Arc<Shared>,
     stderr_tail: Arc<std::sync::Mutex<String>>,
     stderr_closed: tokio::sync::watch::Sender<bool>,
@@ -829,7 +840,8 @@ async fn apply_config<F: AcpFlavor>(
 
 impl<F: AcpFlavor> Connection<F> {
     async fn run(self, mut commands: mpsc::Receiver<SessionCommand>, bound: oneshot::Sender<Result<Bound>>) -> Result<()> {
-        let Connection { flavor, bin, config, guide, mcp_servers, shared, stderr_tail, stderr_closed: stderr_closed_tx } = self;
+        let Connection { flavor, bin, config, guide, mcp_servers, mcp_fallback, shared, stderr_tail, stderr_closed: stderr_closed_tx } =
+            self;
         let mut bound = Some(bound);
         let timings = turn::Timings::for_session::<F>(&config);
 
@@ -1135,6 +1147,15 @@ impl<F: AcpFlavor> Connection<F> {
                     let _ = cx.send_request(AuthenticateRequest::new(method)).block_task().await;
                 }
 
+                // An agent that reported no HTTP MCP support cannot use Koko's HTTP server: it is
+                // skipped (the stdio fallback stands in when there is one) and the session says
+                // so once, instead of the tools silently never appearing.
+                let (mcp_servers, mcp_notice) = {
+                    let (servers, skipped) = content::adapt_mcp_servers(mcp_servers, wire.mcp_transports(), mcp_fallback);
+                    let notice = skipped.map(|skipped| content::skipped_mcp_notice(flavor.name(), &skipped));
+                    (servers, notice)
+                };
+
                 let mut session_meta = flavor.session_meta(&init, &config);
                 // A new conversation's guide goes in the system prompt when this agent takes one there; a
                 // resumed one that lacks it gets it on its next prompt, which reaches it for certain.
@@ -1228,6 +1249,9 @@ impl<F: AcpFlavor> Connection<F> {
                 }
                 let _ = shared.events.send(DriverEvent::SessionBound { session_id: session_id.to_string(), model }).await;
                 if let Some(text) = model_notice {
+                    let _ = shared.events.send(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: None }).await;
+                }
+                if let Some(text) = mcp_notice {
                     let _ = shared.events.send(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: None }).await;
                 }
 

@@ -204,6 +204,10 @@ pub struct NativeToolBridge {
     pub server_name: String,
     pub endpoint: Option<String>,
     pub authorization: Option<String>,
+    /// The `koko` CLI of the daemon's own build, for a stdio MCP server (`koko mcp-bridge`)
+    /// a driver can offer when the agent cannot use the HTTP endpoint. `None` when the
+    /// daemon could not locate its CLI; drivers then have no stdio fallback.
+    pub stdio_command: Option<PathBuf>,
     /// Role and bounded project context: a project Coordinator's lead instructions
     /// and the project brief and notes index for threads that carry them. Threads
     /// without either leave this unset.
@@ -222,6 +226,7 @@ impl fmt::Debug for NativeToolBridge {
             .field("server_name", &self.server_name)
             .field("endpoint", &self.endpoint)
             .field("authorization", &self.authorization.as_ref().map(|_| "<redacted>"))
+            .field("stdio_command", &self.stdio_command)
             .field("coordinator_instructions", &self.coordinator_instructions.as_ref().map(|_| "<coordinator-scoped>"))
             .field("guide", &self.guide.as_ref().map(String::len))
             .field("tools", &self.tools)
@@ -730,6 +735,7 @@ mod lifecycle_tests {
     #[test]
     fn native_bridge_debug_redacts_session_capability() {
         let bridge = NativeToolBridge {
+            stdio_command: None,
             server_name: "koko".into(),
             endpoint: Some("http://127.0.0.1/native-tools/mcp".into()),
             authorization: Some("secret-capability".into()),
@@ -748,6 +754,7 @@ mod lifecycle_tests {
     #[test]
     fn provider_instructions_put_the_guide_before_the_coordinator_role() {
         let mut bridge = NativeToolBridge {
+            stdio_command: None,
             server_name: "koko".into(),
             endpoint: None,
             authorization: None,

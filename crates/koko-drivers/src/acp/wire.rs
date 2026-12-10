@@ -97,10 +97,58 @@ pub(crate) struct Wire {
     state: Mutex<State>,
 }
 
+/// Whether the agent's `initialize` answer says it can use an MCP transport. `Unknown` is an
+/// answer with no MCP capability field at all: capability reporting varies, so a missing field
+/// is not read as a refusal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum McpSupport {
+    Supported,
+    Unsupported,
+    #[default]
+    Unknown,
+}
+
+/// The MCP transports an `initialize` answer speaks to, read from the answer as sent (before
+/// V2's is rewritten into V1's shape, which cannot tell a missing field from a refused one).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct McpTransports {
+    pub(crate) http: McpSupport,
+    pub(crate) sse: McpSupport,
+    pub(crate) stdio: McpSupport,
+}
+
+fn mcp_transports(result: &Value) -> McpTransports {
+    if is_v2_initialize(result) {
+        // V2: `capabilities.session.mcp` names each transport it supports (`{}` is support).
+        let Some(mcp) = result.pointer("/capabilities/session/mcp").filter(|mcp| mcp.is_object()) else {
+            return McpTransports::default();
+        };
+        let support = |name: &str| match mcp.get(name) {
+            Some(value) if !value.is_null() => McpSupport::Supported,
+            _ => McpSupport::Unsupported,
+        };
+        return McpTransports { http: support("http"), sse: support("sse"), stdio: support("stdio") };
+    }
+    // V1: `agentCapabilities.mcpCapabilities` gates the HTTP and SSE transports by name; stdio
+    // is the baseline every V1 agent accepts, so it is supported whenever MCP capabilities are
+    // reported.
+    let Some(caps) = result.pointer("/agentCapabilities/mcpCapabilities").filter(|caps| caps.is_object()) else {
+        return McpTransports::default();
+    };
+    let support = |name: &str| match caps.get(name) {
+        Some(Value::Bool(true)) => McpSupport::Supported,
+        Some(value) if value.is_object() => McpSupport::Supported,
+        _ => McpSupport::Unsupported,
+    };
+    McpTransports { http: support("http"), sse: support("sse"), stdio: McpSupport::Supported }
+}
+
 #[derive(Default)]
 struct State {
     generation: Option<Generation>,
     initialize_id: Option<String>,
+    /// The MCP transports `initialize` reported (see [`mcp_transports`]).
+    mcp: McpTransports,
     /// The V1 method of each of the client's requests still unanswered (V2 only).
     requests: HashMap<String, String>,
     /// Each session's prompts waiting for `idle`, by request id.
@@ -123,6 +171,11 @@ impl Wire {
     /// The generation `initialize` settled on (`None` until it answered).
     pub(crate) fn generation(&self) -> Option<Generation> {
         self.lock().generation
+    }
+
+    /// The MCP transports the agent's `initialize` answer reported.
+    pub(crate) fn mcp_transports(&self) -> McpTransports {
+        self.lock().mcp
     }
 
     /// The agent speaks V1: lines pass as they are.
@@ -199,6 +252,7 @@ impl Wire {
             if state.initialize_id.as_deref() == Some(key(id).as_str()) {
                 state.initialize_id = None;
                 let Some(result) = message.get_mut("result") else { return vec![message] };
+                state.mcp = mcp_transports(result);
                 if is_v2_initialize(result) {
                     state.generation = Some(Generation::V2);
                     *result = v1_initialize(result);
