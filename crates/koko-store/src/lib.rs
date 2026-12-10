@@ -2225,10 +2225,13 @@ impl Store {
                 methods::UsageGroup::Thread => "thread_id",
             };
             // Grouped by agent and model too, so turns that reported no cost can be priced from their model's list rate.
+            // Codex counts cached input inside `input_tokens` (OpenAI's convention); the other agents count it apart,
+            // so Codex's is reduced to the uncached part here, for its stored rows old and new alike.
+            const INPUT: &str = "CASE WHEN provider_kind = 'codex' THEN MAX(input_tokens - cache_read_tokens, 0) ELSE input_tokens END";
             let sql = format!(
-                "SELECT {key_expr} AS k, provider_kind, model, COUNT(*), SUM(input_tokens), SUM(output_tokens), SUM(cache_read_tokens), SUM(cache_write_tokens),
+                "SELECT {key_expr} AS k, provider_kind, model, COUNT(*), SUM({INPUT}), SUM(output_tokens), SUM(cache_read_tokens), SUM(cache_write_tokens),
                     COALESCE(SUM(cost_usd), 0),
-                    SUM(CASE WHEN cost_usd IS NULL THEN input_tokens ELSE 0 END),
+                    SUM(CASE WHEN cost_usd IS NULL THEN {INPUT} ELSE 0 END),
                     SUM(CASE WHEN cost_usd IS NULL THEN output_tokens ELSE 0 END),
                     SUM(CASE WHEN cost_usd IS NULL THEN cache_read_tokens ELSE 0 END)
                  FROM turn_usage WHERE at >= ?1 GROUP BY k, provider_kind, model ORDER BY k"
@@ -2238,7 +2241,7 @@ impl Store {
             let parts = st.query_map([since], |r| {
                 let n = |i: usize| r.get::<_, i64>(i).map(|v| v as u64);
                 let unpriced = Usage { input_tokens: n(9)?, output_tokens: n(10)?, cache_read_tokens: n(11)?, cache_write_tokens: 0 };
-                let estimate = pricing::estimate_cost(&r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?.as_deref(), &unpriced).unwrap_or(0.0);
+                let estimate = pricing::estimate_cost(r.get::<_, Option<String>>(2)?.as_deref(), &unpriced).unwrap_or(0.0);
                 Ok(methods::UsageRow {
                     key: r.get::<_, String>(0)?,
                     turns: n(3)?,

@@ -24,11 +24,12 @@ fn rate(model: &str) -> Option<Rate> {
 }
 
 /// The estimated cost of `usage` on `model`, or `None` when the model has no known rate.
-/// Codex counts cached input inside `input_tokens` (OpenAI's convention); the other agents count it apart.
-pub(crate) fn estimate_cost(provider: &str, model: Option<&str>, usage: &Usage) -> Option<f64> {
+/// `usage.input_tokens` is the uncached input only; `usage_summary` takes Codex's cached part out first.
+pub(crate) fn estimate_cost(model: Option<&str>, usage: &Usage) -> Option<f64> {
     let rate = rate(model?)?;
-    let fresh = if provider == "codex" { usage.input_tokens.saturating_sub(usage.cache_read_tokens) } else { usage.input_tokens };
-    let dollars = fresh as f64 * rate.input + usage.output_tokens as f64 * rate.output + usage.cache_read_tokens as f64 * rate.cache_read;
+    let dollars = usage.input_tokens as f64 * rate.input
+        + usage.output_tokens as f64 * rate.output
+        + usage.cache_read_tokens as f64 * rate.cache_read;
     Some(dollars / 1_000_000.0)
 }
 
@@ -43,20 +44,14 @@ mod tests {
     #[test]
     fn matches_the_cost_oh_my_pi_reports_for_the_same_model() {
         // A recorded Oh My Pi turn on gpt-6.2-sol: reported $0.3254296.
-        let cost = estimate_cost("omp", Some("openai-codex/gpt-6.2-sol"), &usage(107_904, 3_702, 726_016)).unwrap();
+        let cost = estimate_cost(Some("openai-codex/gpt-6.2-sol"), &usage(107_904, 3_702, 726_016)).unwrap();
         assert!((cost - 0.325_429_6).abs() < 1e-9, "{cost}");
     }
 
     #[test]
-    fn codex_input_includes_its_cached_tokens() {
-        let cost = estimate_cost("codex", Some("gpt-6.2-sol"), &usage(1_000_000, 0, 900_000)).unwrap();
-        assert!((cost - (0.2 + 0.09)).abs() < 1e-9, "{cost}");
-    }
-
-    #[test]
     fn unknown_models_stay_unpriced() {
-        assert_eq!(estimate_cost("codex", Some("gpt-9-unknown"), &usage(1, 1, 0)), None);
-        assert_eq!(estimate_cost("codex", None, &usage(1, 1, 0)), None);
+        assert_eq!(estimate_cost(Some("gpt-9-unknown"), &usage(1, 1, 0)), None);
+        assert_eq!(estimate_cost(None, &usage(1, 1, 0)), None);
     }
 }
 
@@ -90,10 +85,13 @@ mod summary_tests {
         turn(&store, ProviderKind::Omp, "openai-codex/gpt-6.2-sol", usage, Some(5.0));
         let rows = store.usage_summary(None, UsageGroup::Provider).unwrap();
         let codex = rows.iter().find(|r| r.key == "codex").unwrap();
+        // Codex's 1M input includes its 900k cached reads: 100k uncached each.
         // sol: 0.2 + 1.0 + 0.09; luna: 0.01 + 0.05 + 0.009; the unknown model adds nothing.
         assert_eq!(codex.turns, 3);
         assert!((codex.cost_usd - 1.359).abs() < 1e-9, "{}", codex.cost_usd);
-        assert_eq!(codex.usage.input_tokens, 3_000_000);
+        assert_eq!((codex.usage.input_tokens, codex.usage.cache_read_tokens), (300_000, 2_700_000));
+        // Other agents count cached input apart already: theirs is left alone.
+        assert_eq!(rows.iter().find(|r| r.key == "omp").unwrap().usage.input_tokens, 1_000_000);
         // A reported cost is kept as reported.
         assert!((rows.iter().find(|r| r.key == "omp").unwrap().cost_usd - 5.0).abs() < 1e-9);
     }
