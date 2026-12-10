@@ -373,7 +373,8 @@ export async function loadQueue(threadId: ThreadId) {
 /** Optimistic: a send or steer shows as a pending user block on this frame and this returns before the daemon answers;
  * a rejection stays on that block as "Not sent" with Retry (`pending.ts`). A queued follow-up joins the queue list at
  * once and rejects (the composer gets the text back) when `queue.add` fails. */
-export async function sendToThread(threadId: ThreadId, message: UserMessage, delivery: 'send' | 'queue' | 'steer') {
+/** Sends to a thread; resolves with the pending send's id (send-and-advance waits on it, `composer/sendAdvance.ts`). */
+export async function sendToThread(threadId: ThreadId, message: UserMessage, delivery: 'send' | 'queue' | 'steer'): Promise<string> {
   if (delivery === 'queue') {
     const client = rpc(threadId), item: QueuedMessage = { id: crypto.randomUUID(), thread_id: threadId, message }
     queueing.add(item.id)
@@ -386,13 +387,14 @@ export async function sendToThread(threadId: ThreadId, message: UserMessage, del
       throw e
     } finally { queueing.delete(item.id) }
     if (threadClient(threadId) === client) await loadQueue(threadId)
-    return
+    return item.id
   }
   const send: PendingSend = { id: crypto.randomUUID(), threadId, message, at: new Date().toISOString(), delivery, state: 'sending' }
   addPending(send)
   const before = inflight.get(threadId)
-  if (delivery === 'steer') { void (before ?? Promise.resolve()).then(() => deliverPending(send)); return }
+  if (delivery === 'steer') { void (before ?? Promise.resolve()).then(() => deliverPending(send)); return send.id }
   track(threadId, deliverPending(send))
+  return send.id
 }
 
 /** A thread's send the daemon has not answered yet. A follow-up (queued or steered) waits for it, so it cannot reach the
