@@ -5,7 +5,7 @@
 // Placeholder text is the theme's `textPlaceholder`, painted over the input (the native one is a fixed grey); the caret is the accent.
 import { useGpuix, type InputProps, type PublicInstance, type StyleDesc } from '@gpuix/react'
 import { useRef, useState, type ReactNode } from 'react'
-import { useEditableFocusNote } from '../platform/editableFocus.ts'
+import { useEditableFocusNote, useKeyboardOwnerRef } from '../platform/editableFocus.ts'
 import { FONT_MONO, FONT_UI } from '../theme.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { CONTROL, HEIGHT, RADIUS, useControls } from './controls.ts'
@@ -94,7 +94,9 @@ export function TextField({ label, value, onChange, size = 'md', width, invalid 
   // Always ask, rather than skip on a remembered focus: a press on the box moves focus away on mouse down, and off macOS
   // that blur reaches JS after this click (#218), so a flag would still say "focused" and the input would stay blurred.
   const input = useRef<PublicInstance | null>(null)
+  const ownerRef = useKeyboardOwnerRef()
   const attach = (el: PublicInstance | null) => {
+    ownerRef(el)
     input.current = el
     if (typeof ref === 'function') ref(el)
     else if (ref) (ref as { current: PublicInstance | null }).current = el

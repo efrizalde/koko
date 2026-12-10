@@ -13,7 +13,7 @@ import { SLASH_ICON, TASK_ICON } from './icons.ts'
 import { PopupLayer, popoverStyle } from '../composer/Menu.tsx'
 import { FONT_MONO, FONT_UI, over, type Theme } from '../theme.ts'
 import { ink, Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
-import { useEditableFocusNote } from '../platform/editableFocus.ts'
+import { useEditableFocusNote, useKeyboardOwnerRef } from '../platform/editableFocus.ts'
 import { useGlass } from '../platform/glass.ts'
 import { notesTokens } from '../notes/kit.tsx'
 import { statusGlyphSource } from '../tasks/Glyphs.tsx'
@@ -180,6 +180,7 @@ function useTaskInfo(extra?: Record<string, TaskItem>) {
 export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(function RichEditor(props, ref) {
   const { value, epoch, variant = 'page', readOnly = false, images = null, selectionBar = variant === 'compact' } = props
   const editableFocus = useEditableFocusNote()
+  const ownerRef = useKeyboardOwnerRef()
   const t = useTheme()
   const { renderer } = useGpuix()
   const node = useRef<PublicInstance>(null)
@@ -345,7 +346,7 @@ export const RichEditor = forwardRef<RichEditorHandle, RichEditorProps>(function
   return (
     <div style={{ display: 'flex', flexDirection: 'column', position: 'relative', width: '100%', ...props.style }}>
       <rich-editor
-        ref={node}
+        ref={(el: PublicInstance | null) => { node.current = el; ownerRef(el) }}
         testId={props.testId}
         aria-label={props['aria-label'] ?? 'Note'}
         doc={applied.current!.doc}

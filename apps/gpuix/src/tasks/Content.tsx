@@ -11,19 +11,20 @@ import { notesTokens } from '../notes/kit.tsx'
 import { FONT_UI } from '../theme.ts'
 import { ink, useTheme } from '../ui.tsx'
 import { Checkbox } from '../kit/Checkbox.tsx'
-import { useEditableFocusNote } from '../platform/editableFocus.ts'
+import { useEditableFocusNote, useKeyboardOwnerRef } from '../platform/editableFocus.ts'
 import { taskTyping } from './store.ts'
 
 /** `.tk-dtitle`: 28/34 at 650, no box. Return commits and moves to the description; Escape puts the saved title back. */
 export function TitleField({ value, saved, onChange, onCommit, onEnter }: { value: string; saved: string; onChange: (value: string) => void; onCommit: () => void; onEnter: () => void }) {
   const editableFocus = useEditableFocusNote()
+  const ownerRef = useKeyboardOwnerRef()
   const t = useTheme()
   const { renderer } = useGpuix()
   const escaped = useRef(false)
   const commit = () => { onChange(value.replace(/\s+/g, ' ').trim()); onCommit() }
   return (
     <textarea
-      testId="task-title"
+      ref={ownerRef} testId="task-title"
       aria-label="Title"
       placeholder="Task title"
       value={value}
@@ -90,6 +91,7 @@ export function CriterionRow({ index, text, checked, focusToken, onToggle, onTex
   onBlur: () => void
 }) {
   const editableFocus = useEditableFocusNote()
+  const ownerRef = useKeyboardOwnerRef()
   const t = useTheme()
   const k = notesTokens(t)
   const { renderer } = useGpuix()
@@ -100,7 +102,7 @@ export function CriterionRow({ index, text, checked, focusToken, onToggle, onTex
     <div testId={`task-criterion-row-${index}`} style={{ display: 'flex', alignItems: 'flex-start', gap: 10, minHeight: 32, paddingTop: 4, paddingBottom: 4 }}>
       <Checkbox testId={`task-criterion-${index}`} tone="neutral" aria-label={text || 'Criterion'} checked={checked} onCheckedChange={onToggle} style={{ marginTop: 4 }} />
       <textarea
-        ref={ref}
+        ref={(el) => { ref.current = el; ownerRef(el) }}
         testId={`task-criterion-text-${index}`}
         aria-label="Criterion"
         placeholder="Describe what done looks like"

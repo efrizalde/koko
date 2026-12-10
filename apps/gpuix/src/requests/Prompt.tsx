@@ -8,7 +8,7 @@ import { lockLine, passwordCopy, passwordMeta, passwordPurpose, wrongAnswerError
 import { useApp } from '../state.ts'
 import { Button } from '../kit/Button.tsx'
 import { FieldShell } from '../kit/Field.tsx'
-import { useEditableFocusNote } from '../platform/editableFocus.ts'
+import { useEditableFocusNote, useKeyboardOwnerRef } from '../platform/editableFocus.ts'
 import { FONT_MONO, FONT_UI } from '../theme.ts'
 import { respondApproval } from '../transcript/store.ts'
 import { Label, ProviderMark } from '../ui.tsx'
@@ -70,6 +70,7 @@ function PromptField({ approval, input }: { approval: ApprovalRequest; input: Pr
   const canReveal = input.secret && (input.purpose === 'ssh_passphrase' || input.purpose === 'git_password')
   const [revealed, setRevealed] = useState(false)
   const editableFocus = useEditableFocusNote()
+  const ownerRef = useKeyboardOwnerRef()
   const [focused, setFocused] = useState(false)
   const [hasValue, setHasValue] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -97,7 +98,7 @@ function PromptField({ approval, input }: { approval: ApprovalRequest; input: Pr
           )}
           <input
             {...{ secure: input.secret && !revealed, spellcheck: false, autocomplete: 'off' }} autoFocus={autoFocus}
-            testId="prompt-input" aria-label={copy.label ?? copy.placeholder} readOnly={busy}
+            ref={ownerRef} testId="prompt-input" aria-label={copy.label ?? copy.placeholder} readOnly={busy}
             onFocus={() => { editableFocus.onFocus(); setFocused(true) }} onBlur={() => { editableFocus.onBlur(); setFocused(false) }}
             onChange={(e) => { value.current = e.value ?? ''; setHasValue(!!value.current); setError('') }}
             onSubmit={() => void respond(true)}

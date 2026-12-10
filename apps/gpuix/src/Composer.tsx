@@ -93,7 +93,7 @@ import { kitOverlayOpen } from './kit/AlertDialog.tsx'
 import { navDialogOpen, navMenuOpen } from './nav/overlay.tsx'
 import { terminalHasFocus } from './terminal/focus.ts'
 import { editorHasFocus } from './dock/editorFocus.ts'
-import { editableHasFocus } from './platform/editableFocus.ts'
+import { editableHasFocus, keyboardOwnerFocused } from './platform/editableFocus.ts'
 import { fullscreenLayerOpen } from './shell/fullscreenLayer.ts'
 import { getQuoteSelection } from './transcript/quoteSelection.ts'
 import { focusedGroup } from './tabs/open.ts'
@@ -1077,6 +1077,13 @@ export function ComposerView(input: ComposerViewProps) {
     const paste = isStrayPaste(e)
     const char = paste ? null : strayChar(e)
     if (!paste && !char) return false
+    // Fast path: a counter already knows a keyboard owner is focused (normal typing in the composer
+    // included), so the native focus query below runs only for genuine stray candidates.
+    if (editableHasFocus() || editorHasFocus() || cardHasFocus()) return false
+    // Focus events lag the native focus move by a tick; the focused id does not. A keyboard owner
+    // that took focus in the same tick as this keystroke (find opening, a card arriving) stands us down.
+    const focusedId = renderer.getFocusedElementId?.()
+    if (keyboardOwnerFocused(focusedId)) return false
     const nav = getNav()
     const group = focusedGroup()
     const allowed = strayAllowed({
@@ -1102,7 +1109,7 @@ export function ComposerView(input: ComposerViewProps) {
       selectionActive: !!getQuoteSelection() || !!((renderer as { getSelectedText?: () => string | null }).getSelectedText?.() ?? '').trim(),
     }, paste ? 'paste' : 'type')
     if (!allowed) return false
-    if (!editor.current || renderer.getFocusedElementId?.() === editor.current.id) return false
+    if (!editor.current || focusedId === editor.current.id) return false
     if (char) {
       const sel = tokenEditor.current?.selection()
       const at = sel ? { start: sel.start, end: sel.end } : { start: textNow.current.length, end: textNow.current.length }

@@ -34,7 +34,7 @@ import { prepareSearchQuery, rankSearchMatches } from '../../../../packages/koko
 import { HighlightedLabel } from './HighlightedLabel.tsx'
 import { GlassEdge } from './GlassEdge.tsx'
 import { frostBackdrop, frostFill, raisedFill, raisedRim, useGlass } from '../platform/glass.ts'
-import { useEditableFocusNote } from '../platform/editableFocus.ts'
+import { useEditableFocusNote, useKeyboardOwnerRef } from '../platform/editableFocus.ts'
 import { useEscapeLayer } from './AlertDialog.tsx'
 import { IconButton } from './IconButton.tsx'
 import { TokenChip } from './TokenChip.tsx'
@@ -93,6 +93,7 @@ export function Combobox({
   const [open, setOpenState] = useState(false)
   const [active, setActive] = useState<string | null>(null)
   const editableFocus = useEditableFocusNote()
+  const ownerRef = useKeyboardOwnerRef()
   const [focused, setFocused] = useState(false)
   const [anchorW, setAnchorW] = useState<number | null>(null)
   const fieldRef = useRef<PublicInstance | null>(null)
@@ -161,7 +162,7 @@ export function Combobox({
 
   const inputField = (chips: boolean) => (
     <input
-      ref={(el) => { inputRef.current = el }}
+      ref={(el) => { inputRef.current = el; ownerRef(el) }}
       testId={testId ? `${testId}-${chips ? 'chips-input' : 'input'}` : undefined}
       aria-label={label ?? placeholder}
       tabIndex={disabled ? -1 : 0}

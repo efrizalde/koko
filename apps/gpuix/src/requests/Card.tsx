@@ -27,6 +27,7 @@ import { splitChecklistPreview } from '../../../../packages/koko-client/src/agen
 import { clampRows, commandRows, shellTokens, type CodeRow, type TokenKind } from './shell.ts'
 import type { CardModel, DiffLine, DiffSpec, GrantLine, Part, WellSpec } from './model.ts'
 import { noteCardFocus, registerCardFocus, someoneIsTyping } from './ui.ts'
+import { useKeyboardOwnerRef } from '../platform/editableFocus.ts'
 import { isOtherCommand, isPrimary, isPrimaryChord } from '../platform/keys.ts'
 
 /** The colours of the card's parts: Direction C's ink and accent alphas, with the glass and light variants of the well. */
@@ -78,6 +79,7 @@ export function CardShell({ testId, onKey, children, stealFocus = true, cmdKeys,
   // GPUIX reports no focus event for a programmatic focus: the card says so itself when it takes focus, answers a key, or loses a click.
   const focusChange = useRef(onFocusChange)
   focusChange.current = onFocusChange
+  const ownerRef = useKeyboardOwnerRef()
   const rootFocused = useRef(false)
   const noteRootFocus = (gained: boolean) => {
     if (rootFocused.current === gained) return
@@ -96,7 +98,7 @@ export function CardShell({ testId, onKey, children, stealFocus = true, cmdKeys,
   }, [])
   return (
     <div
-      ref={root} testId={testId} tabIndex={0}
+      ref={(el) => { root.current = el; ownerRef(el) }} testId={testId} tabIndex={0}
       {...(onPointerEnter ? { onMouseEnter: onPointerEnter } : {})}
       {...(onPointerLeave ? { onMouseLeave: onPointerLeave } : {})}
       {...(onFocusIn || onPointerDown ? { onMouseDown: () => { onPointerDown?.(); onFocusIn?.() } } : {})}

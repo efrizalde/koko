@@ -1,7 +1,7 @@
 import { useGpuixRequired, type PublicInstance, type TextareaProps } from '@gpuix/react'
 import { errorMessage } from '../../../../packages/koko-client/src/problem.ts'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { useEditableFocusNote } from '../platform/editableFocus.ts'
+import { useEditableFocusNote, useKeyboardOwnerRef } from '../platform/editableFocus.ts'
 import { decoratedInputCapabilities, type InputDecoration } from './api.ts'
 import { observeElementBounds } from './layout.ts'
 
@@ -38,7 +38,9 @@ export function DecoratedTextarea({ decorations, ...props }: TextareaProps & { t
   // One stable callback: forwards to the caller's ref and records our own node.
   const outer = useRef<unknown>(null)
   outer.current = (props as { ref?: unknown }).ref
+  const ownerRef = useKeyboardOwnerRef()
   const ref = useCallback((el: PublicInstance | null) => {
+    ownerRef(el)
     setNode(el)
     const forward = outer.current
     if (typeof forward === 'function') forward(el)

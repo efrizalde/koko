@@ -5,7 +5,7 @@
 // fields (`kit/Field.tsx`, `kit/TextArea.tsx`, `kit/Combobox.tsx`), the
 // decorated editor (`native/decorated-input.tsx`, the composer included) and
 // the raw inputs that stand alone (renames, card fields, task fields).
-import { useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 
 let focused = 0
 
@@ -15,6 +15,32 @@ export function noteEditableFocus(gained: boolean) {
 }
 
 export const editableHasFocus = () => focused > 0
+
+// Focus events reach JS a beat after the native focus move, so a keystroke
+// dispatched in the same tick as a programmatic focus (find opening, a card
+// taking focus) can arrive before the counter above hears about it. The
+// registry below closes that gap: every keyboard-owning element (editables,
+// request-card roots, the file editor) registers its native id while mounted,
+// and the guard checks the renderer's focused id against it synchronously.
+const keyboardOwners = new Set<number>()
+
+export function noteKeyboardOwnerElement(id: number | null | undefined, mounted: boolean) {
+  if (id == null) return
+  if (mounted) keyboardOwners.add(id)
+  else keyboardOwners.delete(id)
+}
+
+export const keyboardOwnerFocused = (id: number | null | undefined): boolean => id != null && keyboardOwners.has(id)
+
+/** Ref callback registering the element as a keyboard owner while it is mounted. */
+export function useKeyboardOwnerRef<T extends { id: number }>() {
+  const last = useRef<number | null>(null)
+  return useCallback((el: T | null) => {
+    if (last.current != null) keyboardOwners.delete(last.current)
+    last.current = el?.id ?? null
+    if (last.current != null) keyboardOwners.add(last.current)
+  }, [])
+}
 
 /**
  * Focus handlers for one editable field: notes the gain and the loss exactly
