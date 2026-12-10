@@ -4532,6 +4532,9 @@ impl Orchestrator {
         };
         let mut diff = repo.diff_with_options(&from, &to, include_patch, path).await?;
         diff.base = base;
+        if let Some(head) = diff.head.as_mut() {
+            head.expect_branch(thread.worktree.as_ref().map(|w| w.branch.as_str()));
+        }
         Ok(diff)
     }
 

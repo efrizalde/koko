@@ -3895,6 +3895,57 @@ pub struct Diff {
     /// Branch source only: the base branch the merge-base was taken against.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base: Option<String>,
+    /// Branch state of the worktree this diff was read from, taken from git at
+    /// diff time. Group threads report it per member in `repos` instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<WorktreeHead>,
+}
+
+/// The branch state of a worktree, read from git at diff time rather than
+/// from Koko's stored thread state, so a checkout made outside Koko shows up
+/// instead of being silently assumed away.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct WorktreeHead {
+    /// Branch checked out in the worktree. Absent when HEAD is detached.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
+    /// Commit HEAD points at when detached. Absent on a branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detached_commit: Option<String>,
+    /// Branch Koko recorded for the thread (or group member), when it recorded one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_branch: Option<String>,
+    /// The checked-out state is not `expected_branch`: another branch, or detached.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub branch_mismatch: bool,
+    /// Plain-language mismatch note, present only on mismatch, so an agent
+    /// reading the diff surfaces it instead of acting on a stale assumption.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+impl WorktreeHead {
+    /// Compare against the branch Koko recorded for the thread: fills
+    /// `expected_branch`, `branch_mismatch` and the plain-language `note`.
+    pub fn expect_branch(&mut self, expected: Option<&str>) {
+        self.expected_branch = expected.map(str::to_string);
+        self.branch_mismatch = match (expected, &self.branch) {
+            (Some(expected), Some(branch)) => branch != expected,
+            (Some(_), None) => true,
+            _ => false,
+        };
+        self.note = if !self.branch_mismatch {
+            None
+        } else if let Some(branch) = &self.branch {
+            Some(format!("Worktree is on branch '{branch}', not '{}', the branch recorded for this thread.", expected.unwrap_or_default()))
+        } else {
+            Some(format!(
+                "Worktree HEAD is detached at {}, not on '{}', the branch recorded for this thread.",
+                self.detached_commit.as_deref().unwrap_or("an unknown commit"),
+                expected.unwrap_or_default()
+            ))
+        };
+    }
 }
 
 /// One member's totals in a group thread's diff.
@@ -3906,6 +3957,9 @@ pub struct RepoDiff {
     pub files: u32,
     pub additions: u32,
     pub deletions: u32,
+    /// Branch state of this member's worktree at diff time (see `WorktreeHead`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<WorktreeHead>,
 }
 
 /// A deselected member whose original checkout changed during a turn of a

@@ -246,6 +246,9 @@ impl AppTools {
             }
         };
         let mut diff = repo.diff_with_options(&from, &to, args.include_patch, args.path.as_deref()).await?;
+        if let Some(head) = diff.head.as_mut() {
+            head.expect_branch(thread.worktree.as_ref().map(|w| w.branch.as_str()));
+        }
         if diff.files.len() > MAX_FILE_ENTRIES {
             diff.files.truncate(MAX_FILE_ENTRIES);
             diff.patch_truncated = true;
@@ -336,7 +339,7 @@ pub(crate) fn native_tool_definitions() -> Vec<koko_drivers::NativeToolDefinitio
         NativeToolDefinition { name: "koko_html_publish".into(), description: "Publish a finished, self-contained interactive HTML chart, table, diagram, collage or mockup inline in this thread before the final written reply. Use visuals when requested or useful for explanation. Preview with koko_html_preview first. Source and embedded absolute local images persist independently of workspace cleanup (512,000-byte input, 10 MiB/image, 25 MiB prepared page). Scripts run in an isolated sandbox, without Koko credentials. requestAnimationFrame, intervals and animations pause while offscreen. Custom timer loops should listen for the koko-visibility event and use event.detail.visible to pause and resume. Remote HTTPS scripts/styles/fonts and HTTP(S) images may load. Pages receive live light/dark/custom-theme variables: --background, --foreground, --card, --muted, --muted-foreground, --border, --input, --ring, --primary, --primary-foreground, --accent, --accent-foreground, --destructive, --warning, --success, --chart-1 through --chart-6, --font-sans, --font-mono, --radius. Use var() rather than fixed page colors. The page is borderless, transparent and aligned with the reply column (736px default): paint no page background, outer card or horizontal padding. Koko shows title in a caption under the page, so don't repeat it as a heading. The page is live inline and its frame fits its content (up to 20,000px), so the reader scrolls the chat through it; the wheel reaches the page only over its own scroll areas. Use fluid width, fixed chart heights and content-driven height. Viewport height units (vh, svh, lvh, dvh) are refused, and height:100% on html or body loops; don't put the main content in an inner scrolling box. height is optional: the first paint before the page measures itself. The reader sees the page: add only information it does not say in the final reply. To ask the reader to choose or tune something, set await_answer: true with answer_schema (JSON Schema of the answer, e.g. {type:object, properties:{layout:{enum:[A,B,C]}}, required:[layout]}) and optional timeout_seconds (default 900, 30-3600). The call then waits. As the reader chooses, the page calls koko.answer.draft(value, {label: \"Layout B\"}) (koko.answer.clear() to unset); Koko draws the send button, so don't draw one. Listen for the koko-answer-state event (detail.state: waiting, sending, answered, replied, skipped, timed_out; detail.answer when answered) to show the chosen state. Result: {status: answered (with answer, label), replied (the reader typed reply instead), skipped, cancelled or timed_out}. Ask at most one visual question per turn.".into(), input_schema: object(json!({"html":{"type":"string","minLength":1,"maxLength":512000},"title":{"type":"string","minLength":1,"maxLength":200},"height":{"type":"integer","minimum":80,"maximum":20000,"description":"Optional first-paint height before the page measures itself."},"await_answer":{"type":"boolean","description":"Wait for the reader's answer before returning."},"answer_schema":{"type":"object","description":"JSON Schema the answer must match."},"timeout_seconds":{"type":"integer","minimum":30,"maximum":3600,"description":"How long to wait for the answer. Default 900."}}), &["html","title"]) },
         NativeToolDefinition { name: "koko_preview_open".into(), description: "Show a web page or local HTML file in Koko's Preview panel beside this chat. Use it after starting a dev server (target \"http://localhost:5173\") or writing an HTML mockup (target \"mockups/index.html\", relative to your working folder, or an absolute path). Mockups load their relative CSS, JS, images and fonts; use relative paths, not root-absolute ones. Files outside your working folder ask the user first. Web pages outside localhost open in the user's browser instead. Returns whether the panel showed it.".into(), input_schema: object(json!({"target":{"type":"string","minLength":1,"maxLength":2048},"title":{"type":"string","maxLength":120}}), &["target"]) },
         NativeToolDefinition { name: "koko_thread_context".into(), description: "Read the active Koko thread, project, user notes, the task this thread runs (if any), and available harness/profile/model/effort choices. Use these choices when selecting a worker; a loading catalog refreshes in the background.".into(), input_schema: object(json!({}), &[]) },
-        NativeToolDefinition { name: "koko_workspace_diff".into(), description: "Read the active thread worktree diff.".into(), input_schema: object(json!({"turn_id":{"type":["string","null"],"format":"uuid"},"path":{"type":["string","null"]},"include_patch":{"type":"boolean"}}), &[]) },
+        NativeToolDefinition { name: "koko_workspace_diff".into(), description: "Read the active thread worktree diff. The result names the branch actually checked out in the worktree, read from git at call time (or the commit HEAD is detached at), and flags it plainly when that differs from the branch recorded for the thread: surface a mismatch instead of attributing the changes to the recorded branch. Group threads report the branch state per member repository.".into(), input_schema: object(json!({"turn_id":{"type":["string","null"],"format":"uuid"},"path":{"type":["string","null"]},"include_patch":{"type":"boolean"}}), &[]) },
         NativeToolDefinition { name: "koko_read_file".into(), description: "Read a relative file in the active thread workspace.".into(), input_schema: object(json!({"path":{"type":"string"},"max_bytes":{"type":"integer","minimum":1}}), &["path"]) },
         NativeToolDefinition { name: "koko_list_files".into(), description: "List a relative directory in the active thread workspace.".into(), input_schema: object(json!({"path":{"type":["string","null"]}}), &[]) },
         NativeToolDefinition { name: "koko_runtime_tasks".into(), description: "Read provider-owned runtime tasks for the active thread.".into(), input_schema: object(json!({}), &[]) },
@@ -826,6 +829,72 @@ mod tests {
             .unwrap();
         let error = fixture.tools.execute(fixture.thread.id, "koko_workspace_diff", json!({ "turn_id": turn_id })).await.unwrap_err();
         assert!(error.to_string().contains("another thread"));
+    }
+
+    #[tokio::test]
+    async fn workspace_diff_reports_the_checked_out_branch_and_flags_a_mismatch() {
+        let fixture = Fixture::new();
+        let git = |args: &[&str]| {
+            let out = std::process::Command::new("git").arg("-C").arg(&fixture.root).args(args).output().unwrap();
+            assert!(out.status.success(), "git {}: {}", args.join(" "), String::from_utf8_lossy(&out.stderr));
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        };
+        git(&["init", "-q"]);
+        git(&["config", "core.autocrlf", "false"]);
+        git(&["symbolic-ref", "HEAD", "refs/heads/main"]);
+        git(&["config", "user.name", "Diff Test"]);
+        git(&["config", "user.email", "diff@example.com"]);
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "init"]);
+        git(&["checkout", "-q", "-b", "koko/thread"]);
+        let commit = git(&["rev-parse", "HEAD"]);
+
+        // The thread's recorded branch is the worktree branch Koko created.
+        let mut thread = fixture.thread.clone();
+        thread.worktree = Some(WorktreeInfo { path: fixture.root.to_string_lossy().into(), branch: "koko/thread".into() });
+        fixture.store.thread_upsert(&thread).unwrap();
+        let turn_id = Uuid::now_v7();
+        fixture
+            .store
+            .checkpoint_upsert(&Checkpoint {
+                thread_id: thread.id,
+                turn_id,
+                before: commit.clone(),
+                after: None,
+                provider_turn_id: None,
+                provider_turn_end: None,
+                created_at: Utc::now(),
+                repos: Vec::new(),
+                incomplete: false,
+            })
+            .unwrap();
+        std::fs::write(fixture.root.join("inside.txt"), "changed").unwrap();
+        let diff = || async {
+            fixture.tools.execute(thread.id, "koko_workspace_diff", json!({ "turn_id": turn_id, "include_patch": false })).await.unwrap()
+        };
+
+        // On the recorded branch: named, no mismatch.
+        let result = diff().await;
+        assert_eq!(result["head"]["branch"], "koko/thread");
+        assert_eq!(result["head"]["expected_branch"], "koko/thread");
+        assert!(result["head"].get("branch_mismatch").is_none(), "{result}");
+        assert!(result["head"].get("note").is_none(), "{result}");
+
+        // Someone checked out another branch in the worktree: flagged plainly.
+        git(&["checkout", "-q", "-b", "other-work"]);
+        let result = diff().await;
+        assert_eq!(result["head"]["branch"], "other-work");
+        assert_eq!(result["head"]["branch_mismatch"], true);
+        let note = result["head"]["note"].as_str().unwrap();
+        assert!(note.contains("other-work") && note.contains("koko/thread"), "{note}");
+
+        // Detached HEAD: reported as detached with the commit, still a mismatch.
+        git(&["checkout", "-q", "--detach"]);
+        let result = diff().await;
+        assert!(result["head"].get("branch").is_none(), "{result}");
+        assert_eq!(result["head"]["detached_commit"], commit.as_str());
+        assert_eq!(result["head"]["branch_mismatch"], true);
+        assert!(result["head"]["note"].as_str().unwrap().contains("detached"), "{result}");
     }
 
     #[cfg(unix)]
