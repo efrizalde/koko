@@ -11,6 +11,7 @@ mod media;
 mod network;
 mod notes;
 mod outbox;
+mod pricing;
 mod projection;
 mod reply_preview;
 mod schedules;
@@ -2223,26 +2224,44 @@ impl Store {
                 methods::UsageGroup::Day => "substr(at, 1, 10)",
                 methods::UsageGroup::Thread => "thread_id",
             };
+            // Grouped by agent and model too, so turns that reported no cost can be priced from their model's list rate.
             let sql = format!(
-                "SELECT {key_expr} AS k, COUNT(*), SUM(input_tokens), SUM(output_tokens), SUM(cache_read_tokens), SUM(cache_write_tokens), COALESCE(SUM(cost_usd), 0)
-                 FROM turn_usage WHERE at >= ?1 GROUP BY k ORDER BY k"
+                "SELECT {key_expr} AS k, provider_kind, model, COUNT(*), SUM(input_tokens), SUM(output_tokens), SUM(cache_read_tokens), SUM(cache_write_tokens),
+                    COALESCE(SUM(cost_usd), 0),
+                    SUM(CASE WHEN cost_usd IS NULL THEN input_tokens ELSE 0 END),
+                    SUM(CASE WHEN cost_usd IS NULL THEN output_tokens ELSE 0 END),
+                    SUM(CASE WHEN cost_usd IS NULL THEN cache_read_tokens ELSE 0 END)
+                 FROM turn_usage WHERE at >= ?1 GROUP BY k, provider_kind, model ORDER BY k"
             );
             let since = since.map(|s| s.to_rfc3339()).unwrap_or_else(|| "1970-01-01T00:00:00Z".into());
             let mut st = c.prepare(&sql)?;
-            let rows = st.query_map([since], |r| {
+            let parts = st.query_map([since], |r| {
+                let n = |i: usize| r.get::<_, i64>(i).map(|v| v as u64);
+                let unpriced = Usage { input_tokens: n(9)?, output_tokens: n(10)?, cache_read_tokens: n(11)?, cache_write_tokens: 0 };
+                let estimate = pricing::estimate_cost(&r.get::<_, String>(1)?, r.get::<_, Option<String>>(2)?.as_deref(), &unpriced).unwrap_or(0.0);
                 Ok(methods::UsageRow {
                     key: r.get::<_, String>(0)?,
-                    turns: r.get::<_, i64>(1)? as u64,
-                    usage: Usage {
-                        input_tokens: r.get::<_, i64>(2)? as u64,
-                        output_tokens: r.get::<_, i64>(3)? as u64,
-                        cache_read_tokens: r.get::<_, i64>(4)? as u64,
-                        cache_write_tokens: r.get::<_, i64>(5)? as u64,
-                    },
-                    cost_usd: r.get::<_, f64>(6)?,
+                    turns: n(3)?,
+                    usage: Usage { input_tokens: n(4)?, output_tokens: n(5)?, cache_read_tokens: n(6)?, cache_write_tokens: n(7)? },
+                    cost_usd: r.get::<_, f64>(8)? + estimate,
                 })
             })?;
-            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+            let mut rows: Vec<methods::UsageRow> = Vec::new();
+            for part in parts {
+                let part = part?;
+                match rows.last_mut() {
+                    Some(row) if row.key == part.key => {
+                        row.turns += part.turns;
+                        row.usage.input_tokens += part.usage.input_tokens;
+                        row.usage.output_tokens += part.usage.output_tokens;
+                        row.usage.cache_read_tokens += part.usage.cache_read_tokens;
+                        row.usage.cache_write_tokens += part.usage.cache_write_tokens;
+                        row.cost_usd += part.cost_usd;
+                    }
+                    _ => rows.push(part),
+                }
+            }
+            Ok(rows)
         })
     }
 
