@@ -120,6 +120,10 @@ pub struct StorageStats {
     pub files_bytes: u64,
     /// Unused space inside the database that "Reclaim space" returns to the disk.
     pub reclaimable_bytes: u64,
+    /// Uploaded attachments nothing references any more, past their pending
+    /// grace: bytes "Reclaim space" (and the hourly sweep) frees.
+    #[serde(default)]
+    pub reclaimable_files_bytes: u64,
     /// About how large the database is after compacting.
     pub compacted_bytes: u64,
     /// Free space compacting needs: about twice the compacted size.

@@ -40,7 +40,8 @@ pub use schedules::ScheduleClaim;
 pub use secrets::{SecretMeta, SecretRow};
 pub use spaces::SpaceError;
 pub use storage::{
-    MEDIA_SWEEP_GRACE, MediaRewriteProgress, NOTHING_TO_RECLAIM_BYTES, ReclaimError, ReclaimPhase, StorageStats, SweepReport,
+    ASSET_SWEEP_GRACE, MEDIA_SWEEP_GRACE, MediaRewriteProgress, NOTHING_TO_RECLAIM_BYTES, ReclaimError, ReclaimPhase, StorageStats,
+    SweepReport,
 };
 pub use tasks::{
     GLOBAL_TASK_PREFIX, NewTask, TASK_BODY_MAX_BYTES, TASK_RETENTION_DAYS, TASK_TITLE_MAX_CHARS, TaskError, TaskPatch, TaskRunPatch,

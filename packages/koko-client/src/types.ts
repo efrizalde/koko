@@ -1830,6 +1830,8 @@ export interface StorageStats {
   files_bytes: number;
   /** Unused space inside the database that "Reclaim space" frees. */
   reclaimable_bytes: number;
+  /** Uploaded attachments nothing references any more: bytes reclaiming frees. Absent from older daemons. */
+  reclaimable_files_bytes?: number;
   compacted_bytes: number;
   /** Free space compacting needs: about twice the compacted size. */
   needed_disk_bytes: number;
