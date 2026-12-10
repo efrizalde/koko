@@ -1246,6 +1246,8 @@ fn spawn_attempt(state: &AppState, spec: &Spec, visible_terminal: bool) -> Resul
     } else {
         let mut command =
             tokio::process::Command::new(spec.binary.clone().ok_or_else(|| anyhow!("The harness isn't installed."))?).no_window();
+        // agy's background updater opens a console window on Windows; other harnesses ignore the variable.
+        command.env(koko_drivers::antigravity::DISABLE_AUTO_UPDATE.0, koko_drivers::antigravity::DISABLE_AUTO_UPDATE.1);
         command.args(&spec.args).envs(&env).env_remove("NODE_OPTIONS").current_dir(&spec.cwd);
         command
     };
@@ -1439,6 +1441,7 @@ async fn sign_out_folder(state: &AppState, kind: ProviderKind, folder: &Path) {
     let Some(args) = auth::sign_out_args(kind, None) else { return };
     let Ok(binary) = koko_drivers::binary::resolve(kind, context.binary.as_ref()) else { return };
     let mut command = tokio::process::Command::new(binary).no_window();
+    command.env(koko_drivers::antigravity::DISABLE_AUTO_UPDATE.0, koko_drivers::antigravity::DISABLE_AUTO_UPDATE.1);
     command.args(args).envs(&env).stdin(std::process::Stdio::null()).kill_on_drop(true).current_dir(state.settings.dir());
     let _ = tokio::time::timeout(Duration::from_secs(10), command.output()).await;
 }
