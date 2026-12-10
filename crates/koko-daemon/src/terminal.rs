@@ -12,6 +12,7 @@ use anyhow::{Context, Result, anyhow};
 use chrono::Utc;
 use koko_protocol::methods::TerminalInfo;
 use koko_protocol::*;
+use koko_store::{NewCommandHistory, Store};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use uuid::Uuid;
 
@@ -36,9 +37,101 @@ impl broadcast::RetainedSize for Arc<TerminalEvent> {
     }
 }
 
+/// A command the capture recognized as started in a terminal.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartedCommand {
+    pub terminal_id: TerminalId,
+    pub thread_id: Option<ThreadId>,
+    pub cwd: String,
+    pub command: String,
+}
+
+/// Where captured commands go. The daemon wires the store-backed sink; tests
+/// and harnesses without one simply record nothing.
+pub trait CommandHistorySink: Send + Sync {
+    /// Record a started command; returns its history id when stored.
+    fn started(&self, command: StartedCommand) -> Option<i64>;
+    /// Stamp a recorded command's exit (`None` when the shell never reported one).
+    fn finished(&self, id: i64, exit_code: Option<i32>);
+}
+
+/// The store-backed sink: resolves the project from the thread (or the cwd's
+/// project), masks secret-looking text for display, and persists locally.
+pub struct StoreCommandHistory {
+    store: Store,
+}
+
+impl StoreCommandHistory {
+    pub fn new(store: Store) -> Self {
+        Self { store }
+    }
+
+    fn project_for(&self, command: &StartedCommand) -> (Option<ProjectId>, Option<String>) {
+        if let Some(thread_id) = command.thread_id
+            && let Ok(Some(thread)) = self.store.thread_get(thread_id)
+        {
+            let name = self.store.project_get(thread.project_id).ok().flatten().map(|p| p.name);
+            return (Some(thread.project_id), name);
+        }
+        // Longest project path containing the cwd.
+        let mut best: Option<(usize, ProjectId, String)> = None;
+        if let Ok(projects) = self.store.projects_list() {
+            for project in projects {
+                let path = project.path.trim_end_matches('/');
+                if (command.cwd == path || command.cwd.starts_with(&format!("{path}/")))
+                    && best.as_ref().is_none_or(|(len, _, _)| path.len() > *len)
+                {
+                    best = Some((path.len(), project.id, project.name));
+                }
+            }
+        }
+        match best {
+            Some((_, id, name)) => (Some(id), Some(name)),
+            None => (None, None),
+        }
+    }
+}
+
+impl CommandHistorySink for StoreCommandHistory {
+    fn started(&self, command: StartedCommand) -> Option<i64> {
+        let (project_id, project_name) = self.project_for(&command);
+        let (display_command, secret_like) = mask_command(&command.command);
+        let row = NewCommandHistory {
+            terminal_id: command.terminal_id,
+            thread_id: command.thread_id,
+            project_id,
+            project_name,
+            cwd: command.cwd,
+            command: command.command,
+            display_command,
+            secret_like,
+            started_at: Utc::now(),
+        };
+        match self.store.command_history_insert(&row) {
+            Ok(id) => Some(id),
+            Err(error) => {
+                tracing::debug!(%error, "command history insert failed");
+                None
+            }
+        }
+    }
+
+    fn finished(&self, id: i64, exit_code: Option<i32>) {
+        if let Err(error) = self.store.command_history_finish(id, exit_code, Utc::now()) {
+            tracing::debug!(%error, "command history finish failed");
+        }
+    }
+}
+
 pub struct Terminal {
     command: Option<Vec<String>>,
     pub info: Mutex<TerminalInfo>,
+    /// Command-history capture for this terminal (#113). Only interactive
+    /// shells record: sign-in and agent-run terminals (an explicit command)
+    /// never do, so pasted codes and agent prompts stay out of history.
+    capture: Mutex<CaptureState>,
+    capture_enabled: bool,
+    history: Arc<Mutex<Option<Arc<dyn CommandHistorySink>>>>,
     /// Taken (closed) once the process has exited and its output is drained.
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     writer: Mutex<Box<dyn Write + Send>>,
@@ -53,6 +146,462 @@ pub struct Terminal {
     finished: AtomicBool,
 }
 
+/// Per-terminal command capture (#113). Two best-effort sources feed it:
+///
+/// - Input: the typed line is reconstructed from `terminals.input` bytes
+///   (printables, backspace, Ctrl-U/W/C). Cursor motion, completion, and
+///   history recall mark the line untrusted and it is skipped, so a record
+///   never claims text the user did not type.
+/// - Output: OSC 133 markers supply the exit code (`133;D;<code>`) and, when
+///   a shell includes it, the command text (`133;C;<cmdline>`); OSC 7 tracks
+///   the working directory. Shells without integration still record the
+///   command text, with no exit code.
+#[derive(Default)]
+struct CaptureState {
+    line: String,
+    /// The line was edited in ways the reconstruction cannot model.
+    untrusted: bool,
+    paste: bool,
+    esc: InputEsc,
+    utf8: Vec<u8>,
+    /// The history row of the command currently running, when stored.
+    current: Option<i64>,
+    cwd: String,
+    osc: OscScanner,
+}
+
+#[derive(Default, PartialEq)]
+enum InputEsc {
+    #[default]
+    None,
+    Esc,
+    Csi(String),
+    Osc,
+    OscEsc,
+    Ss3,
+}
+
+#[derive(Default)]
+struct OscScanner {
+    state: OscState,
+    payload: Vec<u8>,
+}
+
+#[derive(Default, PartialEq)]
+enum OscState {
+    #[default]
+    Normal,
+    Esc,
+    Osc,
+    OscEsc,
+}
+
+enum OscEvent {
+    CommandStarted(Option<String>),
+    CommandFinished(Option<i32>),
+    CwdChanged(String),
+}
+
+impl OscScanner {
+    fn feed(&mut self, bytes: &[u8], events: &mut Vec<OscEvent>) {
+        for &byte in bytes {
+            match self.state {
+                OscState::Normal => {
+                    if byte == 0x1b {
+                        self.state = OscState::Esc;
+                    }
+                }
+                OscState::Esc => {
+                    self.state = if byte == b']' {
+                        self.payload.clear();
+                        OscState::Osc
+                    } else if byte == 0x1b {
+                        OscState::Esc
+                    } else {
+                        OscState::Normal
+                    };
+                }
+                OscState::Osc => match byte {
+                    0x07 => {
+                        self.finish(events);
+                        self.state = OscState::Normal;
+                    }
+                    0x1b => self.state = OscState::OscEsc,
+                    _ => {
+                        if self.payload.len() < 4096 {
+                            self.payload.push(byte);
+                        }
+                    }
+                },
+                OscState::OscEsc => {
+                    if byte == b'\\' {
+                        self.finish(events);
+                        self.state = OscState::Normal;
+                    } else {
+                        self.state = OscState::Osc;
+                        if self.payload.len() < 4096 {
+                            self.payload.push(0x1b);
+                            self.payload.push(byte);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn finish(&mut self, events: &mut Vec<OscEvent>) {
+        let payload = String::from_utf8_lossy(&self.payload).into_owned();
+        self.payload.clear();
+        if let Some(rest) = payload.strip_prefix("133;") {
+            let mut parts = rest.splitn(2, ';');
+            match parts.next() {
+                Some("C") => events.push(OscEvent::CommandStarted(parts.next().map(str::to_string).filter(|cmd| !cmd.trim().is_empty()))),
+                Some("D") => events.push(OscEvent::CommandFinished(parts.next().and_then(|code| code.trim().parse::<i32>().ok()))),
+                _ => {}
+            }
+        } else if let Some(rest) = payload.strip_prefix("7;") {
+            if let Some(path) = osc7_path(rest) {
+                events.push(OscEvent::CwdChanged(path));
+            }
+        }
+    }
+}
+
+/// `file://host/path` (percent-encoded) to the plain path.
+fn osc7_path(uri: &str) -> Option<String> {
+    let rest = uri.strip_prefix("file://")?;
+    let slash = rest.find('/')?;
+    let encoded = &rest[slash..];
+    let bytes = encoded.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && let (Some(hi), Some(lo)) =
+                (bytes.get(i + 1).and_then(|b| char::from(*b).to_digit(16)), bytes.get(i + 2).and_then(|b| char::from(*b).to_digit(16)))
+        {
+            out.push((hi * 16 + lo) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok().filter(|path| !path.is_empty())
+}
+
+impl CaptureState {
+    fn new(cwd: String) -> Self {
+        Self { cwd, ..Default::default() }
+    }
+
+    /// Feed input bytes; returns a command to record when Enter commits a trusted line.
+    fn feed_input(&mut self, bytes: &[u8]) -> Option<String> {
+        let mut committed = None;
+        for &byte in bytes {
+            if self.esc != InputEsc::None {
+                self.feed_escape(byte);
+                continue;
+            }
+            match byte {
+                0x1b => self.esc = InputEsc::Esc,
+                b'\r' | b'\n' => {
+                    let line = std::mem::take(&mut self.line);
+                    let trusted = !self.untrusted;
+                    self.untrusted = false;
+                    self.paste = false;
+                    self.utf8.clear();
+                    if trusted && !line.trim().is_empty() {
+                        committed = Some(line.trim().to_string());
+                    }
+                }
+                0x7f | 0x08 => {
+                    self.line.pop();
+                }
+                // Ctrl-C cancels the line; Ctrl-U clears it. Both reset trust.
+                0x03 | 0x15 => {
+                    self.line.clear();
+                    self.untrusted = false;
+                }
+                // Ctrl-W deletes the word before the cursor (modeled at line end).
+                0x17 => {
+                    let trimmed = self.line.trim_end_matches(' ');
+                    let cut = trimmed.rfind(' ').map_or(0, |index| index + 1);
+                    self.line.truncate(cut);
+                }
+                // Tab completes and other controls edit in ways we cannot model.
+                0x00..=0x1f => self.untrusted = true,
+                _ => {
+                    self.utf8.push(byte);
+                    match std::str::from_utf8(&self.utf8) {
+                        Ok(text) => {
+                            self.line.push_str(text);
+                            self.utf8.clear();
+                        }
+                        Err(error) if error.error_len().is_some() => {
+                            self.utf8.clear();
+                            self.untrusted = true;
+                        }
+                        Err(_) => {}
+                    }
+                    if self.line.len() > 8192 {
+                        self.untrusted = true;
+                        self.line.truncate(8192);
+                    }
+                }
+            }
+        }
+        committed
+    }
+
+    fn feed_escape(&mut self, byte: u8) {
+        match std::mem::replace(&mut self.esc, InputEsc::None) {
+            InputEsc::Esc => {
+                self.esc = match byte {
+                    b'[' => InputEsc::Csi(String::new()),
+                    b']' => InputEsc::Osc,
+                    b'O' => InputEsc::Ss3,
+                    _ => {
+                        self.untrusted = true;
+                        InputEsc::None
+                    }
+                };
+            }
+            InputEsc::Csi(mut params) => {
+                if (0x40..=0x7e).contains(&byte) {
+                    // Bracketed paste brackets the pasted text; it stays trusted.
+                    if byte == b'~' && params == "200" {
+                        self.paste = true;
+                    } else if byte == b'~' && params == "201" {
+                        self.paste = false;
+                    } else {
+                        self.untrusted = true;
+                    }
+                } else {
+                    params.push(byte as char);
+                    self.esc = InputEsc::Csi(params);
+                }
+            }
+            InputEsc::Osc => {
+                self.esc = match byte {
+                    0x07 => {
+                        self.untrusted = true;
+                        InputEsc::None
+                    }
+                    0x1b => InputEsc::OscEsc,
+                    _ => InputEsc::Osc,
+                };
+            }
+            InputEsc::OscEsc => {
+                self.untrusted = true;
+                if byte != b'\\' {
+                    self.esc = InputEsc::Osc;
+                }
+            }
+            InputEsc::Ss3 => self.untrusted = true,
+            InputEsc::None => {}
+        }
+    }
+
+    fn feed_output(&mut self, bytes: &[u8]) -> Vec<OscEvent> {
+        let mut events = Vec::new();
+        self.osc.feed(bytes, &mut events);
+        events
+    }
+}
+
+const MASK: &str = "••••";
+
+/// Mask secret-looking parts of a command for display. Returns the masked text
+/// and whether anything was masked. Reuses the log token scrubber, then masks
+/// secret-named assignments, secret flags, URL passwords, and known credential
+/// prefixes. The stored command keeps the original text locally; only the
+/// display form is masked.
+pub fn mask_command(command: &str) -> (String, bool) {
+    let mut masked = crate::auth::redact_tokens(command);
+    masked = mask_assignments(&masked);
+    masked = mask_flags(&masked);
+    masked = mask_url_passwords(&masked);
+    masked = mask_credential_prefixes(&masked);
+    let secret_like = masked != command;
+    (masked, secret_like)
+}
+
+fn is_secret_name(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase();
+    SECRET_ENV_PARTS.iter().any(|part| upper.contains(part))
+        || upper.contains("PASSWD")
+        || upper.contains("AUTH")
+        || upper.ends_with("_KEY")
+        || upper == "KEY"
+}
+
+/// Replace the value after `end` (a quoted string or a bare token) with the mask.
+fn mask_value_at(text: &str, end: usize, out: &mut String) -> usize {
+    let bytes = text.as_bytes();
+    let mut i = end;
+    if i < bytes.len() && (bytes[i] == b'"' || bytes[i] == b'\'') {
+        let quote = bytes[i];
+        out.push(quote as char);
+        out.push_str(MASK);
+        i += 1;
+        while i < bytes.len() && bytes[i] != quote {
+            i += 1;
+        }
+        if i < bytes.len() {
+            out.push(quote as char);
+            i += 1;
+        }
+        return i;
+    }
+    let start = i;
+    while i < bytes.len() && !bytes[i].is_ascii_whitespace() && !matches!(bytes[i], b';' | b'|' | b'&' | b')' | b'"' | b'\'') {
+        i += 1;
+    }
+    if i > start {
+        out.push_str(MASK);
+    }
+    i
+}
+
+fn mask_assignments(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let name_start = i;
+        while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'-' | b'.')) {
+            i += 1;
+        }
+        if i > name_start && i < bytes.len() && bytes[i] == b'=' && is_secret_name(&text[name_start..i]) {
+            out.push_str(&text[name_start..=i]);
+            i = mask_value_at(text, i + 1, &mut out);
+            continue;
+        }
+        if i == name_start {
+            let ch = text[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            out.push_str(&text[name_start..i]);
+        }
+    }
+    out
+}
+
+const SECRET_FLAGS: &[&str] = &[
+    "--password",
+    "--passwd",
+    "--token",
+    "--api-key",
+    "--apikey",
+    "--secret",
+    "--auth",
+    "--access-token",
+    "--private-key",
+    "--client-secret",
+];
+
+fn mask_flags(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let boundary = i == 0 || bytes[i - 1].is_ascii_whitespace();
+        let flag = boundary.then(|| SECRET_FLAGS.iter().find(|flag| text[i..].starts_with(**flag))).flatten();
+        if let Some(flag) = flag {
+            let after = i + flag.len();
+            if after < bytes.len() && bytes[after] == b'=' {
+                out.push_str(&text[i..=after]);
+                i = mask_value_at(text, after + 1, &mut out);
+                continue;
+            }
+            if after < bytes.len() && bytes[after].is_ascii_whitespace() {
+                out.push_str(&text[i..after]);
+                let mut j = after;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    out.push(bytes[j] as char);
+                    j += 1;
+                }
+                i = mask_value_at(text, j, &mut out);
+                continue;
+            }
+        }
+        let ch = text[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn mask_url_passwords(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(index) = rest.find("://") {
+        let authority_start = index + 3;
+        let authority_end = rest[authority_start..]
+            .find(|c: char| c.is_whitespace() || c == '/' || c == '"' || c == '\'')
+            .map_or(rest.len(), |offset| authority_start + offset);
+        let authority = &rest[authority_start..authority_end];
+        if let Some(at) = authority.rfind('@')
+            && let Some(colon) = authority[..at].find(':')
+        {
+            out.push_str(&rest[..authority_start + colon + 1]);
+            out.push_str(MASK);
+            out.push_str(&rest[authority_start + at..authority_end]);
+            rest = &rest[authority_end..];
+            continue;
+        }
+        out.push_str(&rest[..authority_end]);
+        rest = &rest[authority_end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+const CREDENTIAL_PREFIXES: &[&str] = &[
+    "ghp_",
+    "gho_",
+    "ghu_",
+    "ghs_",
+    "ghr_",
+    "github_pat_",
+    "glpat-",
+    "sk-proj-",
+    "sk-",
+    "xoxb-",
+    "xoxp-",
+    "xoxa-",
+    "xoxs-",
+    "AKIA",
+    "AIza",
+];
+
+fn mask_credential_prefixes(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let boundary = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+        let prefix = boundary.then(|| CREDENTIAL_PREFIXES.iter().find(|prefix| text[i..].starts_with(**prefix))).flatten();
+        if let Some(prefix) = prefix {
+            let mut end = i + prefix.len();
+            while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || matches!(bytes[end], b'_' | b'-')) {
+                end += 1;
+            }
+            if end > i + prefix.len() + 4 {
+                out.push_str(MASK);
+                i = end;
+                continue;
+            }
+        }
+        let ch = text[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
 /// One pseudo-terminal the daemon closed because nothing was using it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TerminalRelease {
@@ -65,9 +614,16 @@ pub struct TerminalManager {
     terminals: Arc<Mutex<HashMap<TerminalId, Arc<Terminal>>>>,
     issued_ids: Arc<Mutex<HashSet<TerminalId>>>,
     create_lock: Arc<Mutex<()>>,
+    history: Arc<Mutex<Option<Arc<dyn CommandHistorySink>>>>,
 }
 
 impl TerminalManager {
+    /// Attach the command-history sink (#113). Terminals created afterwards
+    /// record into it; without one, capture still runs but stores nothing.
+    pub fn set_history_sink(&self, sink: Arc<dyn CommandHistorySink>) {
+        *self.history.lock().unwrap() = Some(sink);
+    }
+
     pub fn create(
         &self,
         requested_id: Option<TerminalId>,
@@ -114,7 +670,18 @@ impl TerminalManager {
         cmd.args(&args);
         cmd.cwd(shell_cwd(&cwd));
         cmd.env_clear();
-        for (key, value) in terminal_environment(env, thread_id) {
+        let mut env_map = terminal_environment(env, thread_id);
+        // Best-effort shell integration for bash (#113): PS0 marks command
+        // start, PROMPT_COMMAND reports the exit code. A user's rc file may
+        // replace either; capture then falls back to command text only.
+        // Other shells record through OSC 133 when their own integration
+        // emits it, and through input capture otherwise.
+        let program_name = program.rsplit(['/', '\\']).next().unwrap_or(&program);
+        if command.is_none() && program_name.starts_with("bash") {
+            env_map.entry("PS0".into()).or_insert_with(|| "\\033]133;C\\007".into());
+            env_map.entry("PROMPT_COMMAND".into()).or_insert_with(|| "printf '\\033]133;D;%s\\007' \"$?\"".into());
+        }
+        for (key, value) in env_map {
             cmd.env(key, value);
         }
         let child = pair
@@ -127,8 +694,12 @@ impl TerminalManager {
         let writer = pair.master.take_writer().context("pty writer")?;
         let (events, _) = broadcast::channel(4096, 2 * 1024 * 1024);
 
+        let capture_enabled = command.is_none();
         let terminal = Arc::new(Terminal {
             command,
+            capture_enabled,
+            capture: Mutex::new(CaptureState::new(cwd.clone())),
+            history: self.history.clone(),
             info: Mutex::new(TerminalInfo {
                 id,
                 thread_id,
@@ -175,6 +746,7 @@ impl TerminalManager {
                             #[cfg(not(windows))]
                             let chunk = buf[..n].to_vec();
                             t.touch();
+                            t.capture_output(&chunk);
                             {
                                 let mut sb = t.scrollback.lock().unwrap();
                                 for b in &chunk {
@@ -302,10 +874,66 @@ impl Terminal {
 
     pub fn write(&self, data: &[u8]) -> Result<()> {
         self.touch();
-        let mut w = self.writer.lock().unwrap();
-        w.write_all(data)?;
-        w.flush()?;
+        {
+            let mut w = self.writer.lock().unwrap();
+            w.write_all(data)?;
+            w.flush()?;
+        }
+        self.capture_input(data);
         Ok(())
+    }
+
+    fn history_sink(&self) -> Option<Arc<dyn CommandHistorySink>> {
+        self.history.lock().unwrap().clone()
+    }
+
+    /// Record a started command, closing any previous record the shell never
+    /// reported an exit for.
+    fn record_started(&self, capture: &mut CaptureState, command: String) {
+        let Some(sink) = self.history_sink() else { return };
+        if let Some(previous) = capture.current.take() {
+            sink.finished(previous, None);
+        }
+        let info = self.info.lock().unwrap();
+        let started = StartedCommand { terminal_id: info.id, thread_id: info.thread_id, cwd: capture.cwd.clone(), command };
+        drop(info);
+        capture.current = sink.started(started);
+    }
+
+    fn capture_input(&self, data: &[u8]) {
+        if !self.capture_enabled {
+            return;
+        }
+        let mut capture = self.capture.lock().unwrap();
+        if let Some(command) = capture.feed_input(data) {
+            self.record_started(&mut capture, command);
+        }
+    }
+
+    fn capture_output(&self, data: &[u8]) {
+        if !self.capture_enabled {
+            return;
+        }
+        let mut capture = self.capture.lock().unwrap();
+        for event in capture.feed_output(data) {
+            match event {
+                OscEvent::CwdChanged(path) => capture.cwd = path,
+                OscEvent::CommandStarted(command) => {
+                    if capture.current.is_none()
+                        && let Some(command) = command
+                    {
+                        self.record_started(&mut capture, command);
+                    }
+                }
+                OscEvent::CommandFinished(code) => {
+                    if let Some(id) = capture.current.take()
+                        && let Some(sink) = self.history_sink()
+                    {
+                        sink.finished(id, code);
+                    }
+                }
+            }
+        }
     }
 
     pub fn resize(&self, cols: u16, rows: u16) -> Result<()> {
@@ -330,6 +958,12 @@ impl Terminal {
             info.exit_code = code;
         }
         *self.exited_at.lock().unwrap() = Some(Instant::now());
+        // A command still open when the shell exits gets no exit code of its own.
+        if let Some(id) = self.capture.lock().unwrap().current.take()
+            && let Some(sink) = self.history_sink()
+        {
+            sink.finished(id, None);
+        }
         let _ = self.events.send(Arc::new(TerminalEvent::Exited(code)));
     }
 
@@ -740,6 +1374,83 @@ mod tests {
         }
         assert!(exits <= 1, "Exited sent {exits} times");
         assert!(terminal.resize(100, 30).is_ok());
+    }
+
+    #[test]
+    fn input_capture_reconstructs_typed_lines_and_skips_untrusted_edits() {
+        let mut capture = CaptureState::new("/work".into());
+        assert_eq!(capture.feed_input(b"cargo builx\x7fd\r"), Some("cargo build".into()));
+        // Ctrl-C cancels; nothing is recorded.
+        assert_eq!(capture.feed_input(b"rm -rf /\x03\r"), None);
+        // History recall (Up) edits the line in ways capture cannot model.
+        assert_eq!(capture.feed_input(b"\x1b[A\r"), None);
+        // Tab completion likewise.
+        assert_eq!(capture.feed_input(b"git che\t\r"), None);
+        // Ctrl-W deletes a word; Ctrl-U clears and restores trust.
+        assert_eq!(capture.feed_input(b"git statsu\x17status\r"), Some("git status".into()));
+        assert_eq!(capture.feed_input(b"junk\x15make test\r"), Some("make test".into()));
+        // Bracketed paste stays trusted.
+        assert_eq!(capture.feed_input(b"\x1b[200~echo pasted\x1b[201~\r"), Some("echo pasted".into()));
+        // Empty and whitespace-only lines record nothing.
+        assert_eq!(capture.feed_input(b"   \r"), None);
+    }
+
+    #[test]
+    fn osc_markers_report_exit_codes_and_cwd_across_chunks() {
+        let mut capture = CaptureState::new("/work".into());
+        let mut events = capture.feed_output(b"\x1b]133;C\x07output");
+        assert!(matches!(events.pop(), Some(OscEvent::CommandStarted(None))));
+        events = capture.feed_output(b"\x1b]133;D;10");
+        assert!(events.is_empty(), "a split marker waits for its terminator");
+        events = capture.feed_output(b"1\x07\x1b]7;file://host/work/my%20proj\x1b\\");
+        assert!(matches!(events.first(), Some(OscEvent::CommandFinished(Some(101)))));
+        assert!(matches!(events.get(1), Some(OscEvent::CwdChanged(path)) if path == "/work/my proj"));
+        events = capture.feed_output(b"\x1b]133;C;make test\x07");
+        assert!(matches!(events.pop(), Some(OscEvent::CommandStarted(Some(cmd))) if cmd == "make test"));
+    }
+
+    #[test]
+    fn masking_covers_assignments_flags_urls_and_credential_prefixes() {
+        let (masked, secret) = mask_command("API_TOKEN=abc123 make deploy");
+        assert!(secret && masked == "API_TOKEN=•••• make deploy", "{masked}");
+        let (masked, secret) = mask_command("curl --token hunter2 https://user:p4ss@example.test/x");
+        assert!(secret && !masked.contains("hunter2") && !masked.contains("p4ss"), "{masked}");
+        let (masked, secret) = mask_command("export GH=ghp_1234567890abcdef");
+        assert!(secret && !masked.contains("ghp_"), "{masked}");
+        let (masked, secret) = mask_command("cargo test --release");
+        assert!(!secret && masked == "cargo test --release", "{masked}");
+        let (masked, secret) = mask_command("PASSWORD=\"two words\" ./run.sh");
+        assert!(secret && masked == "PASSWORD=\"••••\" ./run.sh", "{masked}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn typed_commands_are_recorded_with_their_osc_exit_code() {
+        #[derive(Default)]
+        struct Sink {
+            started: Mutex<Vec<StartedCommand>>,
+            finished: Mutex<Vec<(i64, Option<i32>)>>,
+        }
+        impl CommandHistorySink for Sink {
+            fn started(&self, command: StartedCommand) -> Option<i64> {
+                self.started.lock().unwrap().push(command);
+                Some(7)
+            }
+            fn finished(&self, id: i64, exit_code: Option<i32>) {
+                self.finished.lock().unwrap().push((id, exit_code));
+            }
+        }
+        let manager = TerminalManager::default();
+        let sink = Arc::new(Sink::default());
+        manager.set_history_sink(sink.clone());
+        let terminal = manager.create(None, None, std::env::temp_dir().display().to_string(), 80, 24, None).unwrap();
+        terminal.write(b"printf 'x\\033]133;D;3\\007'\n").unwrap();
+        assert!(wait_until(|| !sink.finished.lock().unwrap().is_empty()), "the OSC exit never landed");
+        let started = sink.started.lock().unwrap();
+        assert_eq!(started.len(), 1);
+        assert!(started[0].command.contains("printf"), "{:?}", started[0].command);
+        assert_eq!(sink.finished.lock().unwrap().as_slice(), [(7, Some(3))]);
+        manager.close(terminal.info().id).unwrap();
     }
 
     #[cfg(unix)]

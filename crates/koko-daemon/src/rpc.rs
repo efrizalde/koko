@@ -1404,6 +1404,55 @@ async fn dispatch_part_10(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             ctx.unsubscribe_terminal(p.terminal_id).await;
             ok(Empty {})
         }
+        TerminalsHistoryList::NAME => {
+            let p: TerminalsHistoryListParams = parse_or_default(params)?;
+            let project_id = match (p.project_id, p.thread_id) {
+                (Some(project), _) => Some(project),
+                (None, Some(thread_id)) => Some(require_thread_project(state, &ctx.principal, thread_id)?.project_id),
+                (None, None) => None,
+            };
+            if let Some(project) = project_id
+                && let Some(allowed) = &ctx.principal.allowed_projects
+                && !allowed.contains(&project)
+            {
+                return Err(RpcError::forbidden("project"));
+            }
+            let allowed = ctx.principal.allowed_projects.as_deref();
+            let rows = state
+                .store
+                .command_history_search(
+                    p.query.as_deref().unwrap_or(""),
+                    project_id,
+                    p.failures_only,
+                    allowed,
+                    p.limit.unwrap_or(100) as usize,
+                )
+                .map_err(internal)?;
+            let total = state.store.command_history_count().map_err(internal)? as u32;
+            let entries = rows
+                .into_iter()
+                .map(|row| CommandHistoryEntry {
+                    id: row.id,
+                    terminal_id: row.terminal_id,
+                    thread_id: row.thread_id,
+                    project_id: row.project_id,
+                    project_name: row.project_name,
+                    cwd: row.cwd,
+                    command: row.command,
+                    display_command: row.display_command,
+                    secret_like: row.secret_like,
+                    exit_code: row.exit_code,
+                    started_at: row.started_at,
+                    finished_at: row.finished_at,
+                })
+                .collect();
+            ok(TerminalsHistoryListResult { entries, total, cap: koko_store::COMMAND_HISTORY_CAP as u32 })
+        }
+        TerminalsHistoryClear::NAME => {
+            let allowed = ctx.principal.allowed_projects.as_deref();
+            let cleared = state.store.command_history_clear(allowed).map_err(internal)? as u32;
+            ok(TerminalsHistoryClearResult { cleared })
+        }
         SettingsGet::NAME => ok(state.settings.get()),
         ComputerStatusGet::NAME => ok(crate::computer::status(state.orchestrator.computer()).await),
         ComputerFrameGet::NAME => {
