@@ -208,7 +208,7 @@ export function WorkspaceMenu({ thread }: { thread?: Thread | null }) {
                 icon: "arrow.triangle.pull",
                 onPress: () =>
                   thread?.project_id
-                    ? router.push({ pathname: "/pull", params: { projectId: thread.project_id, number: String(git.pull_request!.number) } })
+                    ? router.push({ pathname: "/pull", params: { projectId: thread.project_id, number: String(git.pull_request!.number), threadId: thread.id } })
                     : void Linking.openURL(git.pull_request!.url),
               }
             : { title: "Create pull request…", icon: "arrow.triangle.pull", disabled: !remote, onPress: createPr },
