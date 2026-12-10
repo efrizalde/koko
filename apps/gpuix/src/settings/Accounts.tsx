@@ -499,7 +499,7 @@ function SharedSignIns({ view, pending, onPending, onClose }: { view: UnifiedVie
   const candidates = view.lenderOptions ?? view.machines.filter((m) => m.online && m.features.includes(LOGIN_SHARING_FEATURE)).map((m) => ({ machineId: m.machineId, name: m.name, canShare: true }))
   return <PageBlock testId="accounts-sharing"><div style={{ display: 'flex', flexDirection: 'column', paddingBottom: 30 }}>
     <Label color={t.text} size={14} lineHeight={19.6} weight={600} style={{ paddingLeft: 2 }}>Shared sign-ins</Label>
-    <Label color={t.textSecondary} size={13} lineHeight={19.5} style={{ paddingLeft: 2, marginTop: 4, marginBottom: 12 }}>A machine without its own sign-in uses the one you choose.</Label>
+    <Label color={t.textSecondary} size={13} lineHeight={19.5} style={{ paddingLeft: 2, marginTop: 4, marginBottom: 12 }}>{used('claude-code') ? 'A machine without its own sign-in uses the one you choose. Claude Code is never shared: sign in to it on each machine.' : 'A machine without its own sign-in uses the one you choose.'}</Label>
     <div style={{ display: 'flex', flexDirection: 'column', ...settingsCardStyle(t, g), overflow: 'hidden' }}><GlassEdge radius={12} color={g.highlight} />
       {kinds.map((kind, index) => {
         const lender = kind ? view.lenders?.[kind] ?? null : view.sharing

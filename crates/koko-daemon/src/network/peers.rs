@@ -1070,8 +1070,7 @@ async fn serve_login(state: &AppState, link: &Arc<PeerLink>, method: &str, param
             ok(broker.serve_release_all(state, parse(params)?).await)
         }
         _ => {
-            let (kind, instance) = broker.apply_push(&link.machine_id, parse(params)?).await?;
-            state.orchestrator.login_rotated(kind, &instance).await;
+            broker.apply_push(&link.machine_id, parse(params)?).await?;
             ok(Empty {})
         }
     }
