@@ -6,14 +6,19 @@ import { environmentKey } from './environment.ts'
 // the card itself is then on screen and the toast would only cover its buttons).
 //
 // The same rules as the desktop: top-level threads only, nothing for events that
-// predate this window, one announcement per event sequence, the "Finished
-// working" toast once per turn, and nothing at all when the daemon's `notifications` setting is off.
+// predate this window, one announcement per event sequence, the done toast once
+// per turn, and nothing at all when the daemon's `notifications` setting is off.
+// A done announcement quotes the settled turn's last reply (its first line,
+// Markdown stripped); reply text landing a moment after settle is waited for
+// briefly, and a newer turn or an archive supersedes the announcement.
 // A delegated agent's question or approval is announced on its top-level thread
 // ("Fix login · Parser audit needs your input"), since nobody watches the agent's own thread.
 // Questions say "Needs your input", approvals "Needs approval: …".
 import type { ApprovalRequest, Problem, ProviderKind, Settings, Thread, ThreadEvent, ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import { describeTurnFailure } from '../../../../packages/koko-client/src/problems.ts'
 import { IdleCompactionTurns } from '../../../../packages/koko-client/src/compaction.ts'
+import { DONE_GENERIC_BODY } from '../../../../packages/koko-client/src/notificationQuote.ts'
+import { DoneQuotes } from './doneQuote.ts'
 import { openThread } from '../nav/history.ts'
 import { onLiveEvent } from '../nav/live.ts'
 import { getNav, subscribeNav } from '../nav/store.ts'
@@ -98,6 +103,9 @@ export function startAgentToasts() {
   stops.push(subscribe(() => { if (waiting.size) clearViewed() }))
   stops.push(() => { if (watch) clearInterval(watch); watch = null; waiting.clear() })
   const finished = new Map<ThreadId, string>()
+  /** Done announcements quoting their turn's reply, waiting briefly for late reply text. */
+  const doneQuotes = new DoneQuotes()
+  stops.push(() => doneQuotes.dispose())
   const targets = new Map<string, { environment: string; thread: string }>()
   stops.push(notifications.onClick(id => {
     // A click on a post older than the remembered ones reports its group, which is the thread (`group` below).
@@ -123,6 +131,18 @@ export function startAgentToasts() {
   stops.push(onLiveEvent((event: ThreadEvent) => {
     if (getClient() !== client) return
     if (idleCompactions.silent(event)) return
+    if (event.kind === 'assistant_message_completed' && event.origin.kind === 'root') {
+      doneQuotes.reply(event.thread_id, event.message_id, event.text, event.seq)
+      return
+    }
+    if (event.kind === 'turn_started') {
+      doneQuotes.turnStarted(event.thread_id, event.seq)
+      return
+    }
+    if (event.kind === 'thread_archived') {
+      doneQuotes.archived(event.thread_id)
+      return
+    }
     if (event.kind === 'approval_resolved') {
       const id = `agent-input:${event.approval_id}`
       forget(event.thread_id, id)
@@ -164,45 +184,62 @@ export function startAgentToasts() {
     const title = thread.title || 'Thread'
     const named = agentName(thread.provider.kind)
     const agent = delegatedName ?? named.charAt(0).toUpperCase() + named.slice(1)
-    if (!isWindowFocused()) {
-      const id = `agent:${event.thread_id}:${event.seq}`
-      targets.set(id, { environment: environmentKey(), thread: event.thread_id })
-      if (targets.size > 256) targets.delete(targets.keys().next().value!)
-      const body = event.kind === 'turn_failed' ? failureLine(event, thread.provider.kind)
-        : event.kind === 'approval_requested' ? waitingLine(event.approval, agent)
-        : event.kind === 'user_input_requested' ? questionLine(event.approval, agent) : event.kind === 'account_wait_ended' ? event.text : 'Finished working'
-      void notifications.requestPermission().then(status => {
-        if (status === 'granted' && getClient() === client && enabled && !isWindowFocused()) {
-          const approval = event.kind === 'approval_requested' || event.kind === 'user_input_requested' ? event.approval.id : null
-          return notifications.post({ id, title, body, group: event.thread_id }).then(posted => {
-            if (posted) notices.posted(event.thread_id, approval)
-            if (process.env.KOKO_DEBUG_NOTIFICATIONS) console.error('[notifications] posted', posted, id, title, body)
-          })
-        }
-        if (process.env.KOKO_DEBUG_NOTIFICATIONS) console.error('[notifications] not posted', status)
-      }).catch(error => console.error('[notifications]', error))
+    // One announcement: the system notification when the window is unfocused, the toast unless the
+    // thread is already on screen. Done announcements may deliver a few seconds late (below), so
+    // focus and viewing are re-read at delivery, not captured from the event.
+    const deliver = (body: string) => {
+      if (!enabled || getClient() !== client) return
+      const current = getState().threads.find((t) => t.id === event.thread_id) ?? thread
+      const navNow = getNav()
+      const viewingNow = (onScreen(event.thread_id) || (!!delegated && onScreen(thread.id))) && navNow.page === 'home' && !navNow.settingsOpen
+      if (viewingNow && isWindowVisible() && isWindowFocused()) return
+      const currentTitle = current.title || title
+      if (!isWindowFocused()) {
+        const id = `agent:${event.thread_id}:${event.seq}`
+        targets.set(id, { environment: environmentKey(), thread: event.thread_id })
+        if (targets.size > 256) targets.delete(targets.keys().next().value!)
+        void notifications.requestPermission().then(status => {
+          if (status === 'granted' && getClient() === client && enabled && !isWindowFocused()) {
+            const approval = event.kind === 'approval_requested' || event.kind === 'user_input_requested' ? event.approval.id : null
+            return notifications.post({ id, title: currentTitle, body, group: event.thread_id }).then(posted => {
+              if (posted) notices.posted(event.thread_id, approval)
+              if (process.env.KOKO_DEBUG_NOTIFICATIONS) console.error('[notifications] posted', posted, id, currentTitle, body)
+            })
+          }
+          if (process.env.KOKO_DEBUG_NOTIFICATIONS) console.error('[notifications] not posted', status)
+        }).catch(error => console.error('[notifications]', error))
+      }
+      // Visible but not focused: the system notification above says it, and a toast would only sit on the page being read.
+      if (viewingNow && isWindowVisible()) return
+      const open = { label: 'Open thread', onClick: () => openThread(event.thread_id) }
+      if (event.kind === 'user_input_requested' || event.kind === 'approval_requested') {
+        const id = `agent-input:${event.approval.id}`
+        waiting.set(event.thread_id, (waiting.get(event.thread_id) ?? new Set()).add(id))
+        watch ??= setInterval(clearViewed, 1000)
+        toast(currentTitle, {
+          id,
+          description: body,
+          duration: Infinity,
+          action: open,
+        })
+      } else {
+        toast(currentTitle, {
+          id: `agent:${event.thread_id}:${event.seq}`,
+          description: body,
+          duration: DONE_MS,
+          action: open,
+        })
+      }
     }
-    // Visible but not focused: the system notification above says it, and a toast would only sit on the page being read.
-    if (viewing && isWindowVisible()) return
-    const open = { label: 'Open thread', onClick: () => openThread(event.thread_id) }
-    if (event.kind === 'user_input_requested' || event.kind === 'approval_requested') {
-      const id = `agent-input:${event.approval.id}`
-      waiting.set(event.thread_id, (waiting.get(event.thread_id) ?? new Set()).add(id))
-      watch ??= setInterval(clearViewed, 1000)
-      toast(title, {
-        id,
-        description: event.kind === 'user_input_requested' ? questionLine(event.approval, agent) : waitingLine(event.approval, agent),
-        duration: Infinity,
-        action: open,
-      })
-    } else {
-      toast(title, {
-        id: `agent:${event.thread_id}:${event.seq}`,
-        description: event.kind === 'turn_failed' ? failureLine(event, thread.provider.kind) : event.kind === 'account_wait_ended' ? event.text : 'Finished working',
-        duration: DONE_MS,
-        action: open,
-      })
+    if (kind === 'done') {
+      // Quote the settled turn's last reply; failure and approval announcements never wait.
+      doneQuotes.completed(event.thread_id, event.kind === 'turn_completed' ? event.terminal_message_id ?? null : null, deliver)
+      return
     }
+    deliver(event.kind === 'turn_failed' ? failureLine(event, thread.provider.kind)
+      : event.kind === 'approval_requested' ? waitingLine(event.approval, agent)
+      : event.kind === 'user_input_requested' ? questionLine(event.approval, agent)
+      : event.kind === 'account_wait_ended' ? event.text : DONE_GENERIC_BODY)
   }))
 }
 
