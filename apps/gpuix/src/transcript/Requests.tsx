@@ -5,7 +5,7 @@
 // Copy, choices and the RPCs (`approvals.respond`, `threads.answer`,
 // `threads.interrupt`) are the desktop's.
 import { useEffect, type ReactNode } from 'react'
-import { questionDeadline } from '../../../../packages/koko-client/src/requestCards.ts'
+import { expiredQuestion, questionDeadline } from '../../../../packages/koko-client/src/requestCards.ts'
 import { isUserInput, connectorApproval } from '../../../../packages/koko-client/src/userInput.ts'
 import { isElementPick, pickRequestInput } from '../../../../packages/koko-client/src/pickRequest.ts'
 import { secretRequestInput } from '../../../../packages/koko-client/src/secretRequest.ts'
@@ -24,6 +24,8 @@ import { CoordinatorCard, TidyNotesCard } from '../coordinator/Cards.tsx'
 import { useTidyOffer } from '../coordinator/tidy.ts'
 import { ApprovalCard } from '../requests/ApprovalCard.tsx'
 import { AsyncQuestionPanel, UserInputPanel } from '../requests/Question.tsx'
+import { ExpiredAnswersNotice } from '../requests/ExpiredNotice.tsx'
+import { useQuestionDrafts } from '../requests/questionDrafts.ts'
 import { isRowCard } from '../requests/actions.ts'
 import { loginRequestInput, permissionRequestInput, promptRequestInput } from '../../../../packages/koko-client/src/requestCards.ts'
 import { LoginRequestPanel } from '../requests/Login.tsx'
@@ -103,7 +105,12 @@ function RequestStack({ threadId }: { threadId: string }) {
   const projectId = useApp((s) => s.open.thread?.id === threadId ? s.open.thread.coordinator_project_id : null)
   const [tidy, setTidy] = useTidyOffer(projectId)
   const showTidy = !!projectId && !!tidy?.offer && !request && !held
-  const visible = !!(request || held || activity.visible || showTray || showTidy)
+  // Questions a restart cut off, in transcript order; saved typed answers get one restore notice.
+  const blocks = useApp((s) => s.open.blocks)
+  const expiredKeys = blocks.flatMap((block) => (block.kind === 'approval' && expiredQuestion(block.approval, block.decision) ? [block.approval.id] : []))
+  const drafts = useQuestionDrafts()
+  const showExpired = expiredKeys.some((key) => drafts[key]?.threadId === threadId)
+  const visible = !!(request || held || activity.visible || showTray || showTidy || showExpired)
   const closed = !!approval && takesComposer(approval, phase) && !collapsed
   // A waiting visual already folds to its stub; everything else can be hidden while reading.
   const collapsible = request && !(approval && isVisualAnswerCard(approval))
@@ -115,6 +122,7 @@ function RequestStack({ threadId }: { threadId: string }) {
       <ActivityPanels threadId={threadId} data={activity} />
       <PanelPresence show={showTray}><PanelEnter><ComposerTray data={tray} divided={request} /></PanelEnter></PanelPresence>
       <PanelPresence show={showTidy}>{projectId && tidy && <PanelEnter><TidyNotesCard projectId={projectId} offer={tidy} onOffer={setTidy} /></PanelEnter>}</PanelPresence>
+      <PanelPresence show={showExpired}><PanelEnter><ExpiredAnswersNotice threadId={threadId} expiredKeys={expiredKeys} /></PanelEnter></PanelPresence>
       {held && arrived && <PanelEnter key={`hint:${arrived.id}`}><TypingHint approval={arrived} provider={threadProvider(threadId)} /></PanelEnter>}
       {collapsed && currentId && <PanelEnter key={`collapsed:${currentId}`}><CollapsedRequestBar title={barTitle} count={approval ? pending.length : questions.length} onExpand={expand} /></PanelEnter>}
       {collapsible && !collapsed && currentId && <HideRequestControl onHide={() => collapseRequest(currentId)} />}

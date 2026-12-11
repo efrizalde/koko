@@ -66,6 +66,7 @@ import { isPrimary, isPrimaryChord, shortcutLabel } from './platform/keys.ts'
 import { addWindowKeyHandler } from './nav/keys.ts'
 import { keyboardAnswer } from './requests/Panel.tsx'
 import { isUserInput, connectorApproval } from '../../../packages/koko-client/src/userInput.ts'
+import { mergeRestoreText } from '../../../packages/koko-client/src/questionDrafts.ts'
 import { ANSWER_COPY } from '../../../packages/koko-client/src/visualAnswer.ts'
 import { isVisualAnswerCard, pendingVisualAnswer, replyToVisual } from './requests/VisualAnswer.tsx'
 import { registerThreadModelPicker, setThreadComposerFocus } from './composer/focus.ts'
@@ -161,6 +162,7 @@ import {
   onComposerEditFromHere,
   type EditFromHereDraft,
   onComposerRestore,
+  onComposerRestoreAnswers,
   onComposerInsertChip,
   onComposerInsertQuote,
   onComposerAttachFile,
@@ -1356,6 +1358,14 @@ export function ComposerView(input: ComposerViewProps) {
     if (restored.length) setAttachments((list) => [...list, ...restored])
     if (draft.quotes?.length) setQuotes((list) => [...list, ...draft.quotes!.filter((quote) => !list.some((held) => held.id === quote.id))].slice(0, MAX_QUOTES))
     if (draft.references) completion.restore(draft.references)
+    focusEditor()
+  }), [props.draftKey])
+
+  // Answers restored from expired questions: editable text after whatever is already
+  // drafted, lines already present skipped, then focus so the user can review and send.
+  useEffect(() => onComposerRestoreAnswers(props.draftKey, (lines) => {
+    if (props.readOnly) return
+    setText((current) => mergeRestoreText(current, lines))
     focusEditor()
   }), [props.draftKey])
 

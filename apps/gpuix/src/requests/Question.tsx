@@ -38,6 +38,7 @@ import { focusCard } from './ui.ts'
 import { keyboardAnswer } from './Panel.tsx'
 import { DeadlineHint, usePauseController } from './Deadline.tsx'
 import { actOnRequest, refreshProgress, useRequestProgress } from './progress.ts'
+import { clearQuestionDraft, questionDraft, saveQuestionDraft } from './questionDrafts.ts'
 import { isPrimary } from '../platform/keys.ts'
 
 /** "Wait for me": a quiet pill after the countdown; the question then waits with no deadline (`requests.act hold`). Gone once held. */
@@ -266,22 +267,63 @@ const W = { attach: 28, decline: 60, back: 62, gap: 6, primary: { Send: 64, Next
 const HINT = { move: 100, choose: 116, toggle: 106, send: 76, back: 196, newline: 124 }
 
 /** One step per question, then a review with several. Rows are picked with digits, ↑ ↓ or a click; Return runs the primary. */
-function QuestionCard({ specs, count, busy, error, onSend, onDecline, deadline }: { specs: Spec[]; count: number; busy: boolean; error: string; onSend: (answers: string[][], attachments: UserInputAttachment[][]) => void; onDecline?: () => void; /** A daemon question that answers itself with its defaults. */ deadline?: { approvalId: string; deadline: QuestionDeadline } }) {
+function QuestionCard({ specs, count, busy, error, onSend, onDecline, deadline, draftKey, threadId }: { specs: Spec[]; count: number; busy: boolean; error: string; onSend: (answers: string[][], attachments: UserInputAttachment[][]) => void; onDecline?: () => void; /** A daemon question that answers itself with its defaults. */ deadline?: { approvalId: string; deadline: QuestionDeadline }; /** Keeps typed answers across navigation and restart (`questionDrafts.ts`); secret answers are never kept. */ draftKey?: string; threadId?: string }) {
   const k = useCardTokens()
   const [attached, setAttached] = useState<Record<string, Held[]>>({})
   const [attachError, setAttachError] = useState('')
-  const [step, setStep] = useState(0)
   const defaults = (q: Spec) => defaultOption(deadline?.deadline ?? null, q)
   const hasField = (q: Spec) => q.custom && !q.secret
   /** The row a question opens on: its default, else the first. In single choice that row is also picked, so Return sends it. */
   const arrival = (q: Spec) => Math.max(0, defaults(q))
-  const [selected, setSelected] = useState<Record<string, string[]>>(() => Object.fromEntries(specs.flatMap((q, i) => !q.multiple && q.options.length && (i === 0 || defaults(q) >= 0) ? [[q.id, [q.options[arrival(q)]!.label]]] : [])))
+  // A kept draft reopens where the user left it: their picks and typing, at the first question still open.
+  const [saved] = useState(() => (draftKey ? questionDraft(draftKey) : undefined))
+  const savedAnswer = (q: Spec) => saved?.answers.find((a) => a.id === q.id)
+  const [selected, setSelected] = useState<Record<string, string[]>>(() => Object.fromEntries(specs.flatMap((q, i) => {
+    const kept = savedAnswer(q)
+    if (kept?.touched) return [[q.id, kept.selected]]
+    return !q.multiple && q.options.length && (i === 0 || defaults(q) >= 0) ? [[q.id, [q.options[arrival(q)]!.label]]] : []
+  })))
   const deadlinePhase = useRequestProgress(deadline?.approvalId ?? '')?.phase
   const pause = usePauseController(deadline?.approvalId ?? '', !!deadline && deadlinePhase !== 'held')
-  const [custom, setCustom] = useState<Record<string, string>>({})
-  const [cursor, setCursor] = useState(() => specs[0] ? arrival(specs[0]) : 0)
+  const [custom, setCustom] = useState<Record<string, string>>(() => Object.fromEntries(specs.flatMap((q) => {
+    const kept = savedAnswer(q)
+    return kept?.custom ? [[q.id, kept.custom]] : []
+  })))
+  const [touched, setTouched] = useState<Record<string, boolean>>(() => Object.fromEntries(specs.flatMap((q) => (savedAnswer(q)?.touched ? [[q.id, true]] : []))))
+  const [step, setStep] = useState(() => {
+    if (!saved) return 0
+    const open = specs.findIndex((q) => {
+      const kept = savedAnswer(q)
+      return !kept?.touched || (!kept.selected.length && !kept.custom.trim())
+    })
+    return open < 0 ? specs.length : open
+  })
+  // Keep the draft current as the user picks and types; the store drops it when nothing is answered.
+  useEffect(() => {
+    if (!draftKey || !threadId) return
+    saveQuestionDraft({
+      key: draftKey,
+      threadId,
+      updatedAt: Date.now(),
+      answers: specs.filter((q) => !q.secret).map((q) => ({
+        id: q.id,
+        title: splitQuestion(q.title, q.header).title,
+        selected: selected[q.id] ?? [],
+        custom: custom[q.id] ?? '',
+        touched: !!touched[q.id],
+      })),
+    })
+  }, [draftKey, threadId, selected, custom, touched])
+  const [cursor, setCursor] = useState(() => {
+    const s = specs[step]
+    if (!s) return 0
+    const kept = savedAnswer(s)
+    if (kept?.touched && kept.selected.length) return Math.max(0, s.options.findIndex((o) => o.label === kept.selected[0]))
+    if (kept?.touched && kept.custom.trim() && hasField(s)) return s.options.length
+    return arrival(s)
+  })
   // A question with no options is its field, open from the start.
-  const [editing, setEditing] = useState(() => !!specs[0] && hasField(specs[0]) && !specs[0].options.length)
+  const [editing, setEditing] = useState(() => !!specs[step] && hasField(specs[step]!) && !specs[step]!.options.length)
   const [expanded, setExpanded] = useState(false)
   const [width, setWidth] = useState(0)
   // The focus ring shows while the card holds keyboard focus, and hides after a click until the next key.
@@ -340,6 +382,7 @@ function QuestionCard({ specs, count, busy, error, onSend, onDecline, deadline }
   /** `move`: ↑ ↓ (single choice follows the cursor); `choose`: a digit, Space or a click (multi-select toggles, the free row opens). */
   const choose = (index: number, how: 'move' | 'choose') => {
     if (!q || busy) return
+    setTouched((current) => (current[q.id] ? current : { ...current, [q.id]: true }))
     setCursor(index)
     setExpanded(false)
     if (index === fieldRow) {
@@ -373,7 +416,7 @@ function QuestionCard({ specs, count, busy, error, onSend, onDecline, deadline }
       return true
     }
     // Typing on the free row starts the answer there.
-    if (cursor === fieldRow && key.length === 1 && !/\d/.test(key)) { setCustom({ ...custom, [q.id]: (custom[q.id] ?? '') + key }); openField(); return true }
+    if (cursor === fieldRow && key.length === 1 && !/\d/.test(key)) { setTouched((current) => (current[q.id] ? current : { ...current, [q.id]: true })); setCustom({ ...custom, [q.id]: (custom[q.id] ?? '') + key }); openField(); return true }
     return false
   }
   const attach = (s: Spec) => (item: UserInputAttachment) => {
@@ -425,7 +468,7 @@ function QuestionCard({ specs, count, busy, error, onSend, onDecline, deadline }
       label="Your answer" testId="question-answer" bare autoFocus value={custom[q.id] ?? ''} placeholder="Type your answer" minRows={1} maxRows={4}
       style={{ fontSize: 13, fontWeight: 400 }} disabled={busy}
       interceptKeys={['enter', 'escape']}
-      onChange={(v) => { pause.touch(); setCustom((current) => ({ ...current, [q.id]: v })) }}
+      onChange={(v) => { pause.touch(); setTouched((current) => (current[q.id] ? current : { ...current, [q.id]: true })); setCustom((current) => ({ ...current, [q.id]: v })) }}
       onKeyDown={(e) => {
         if (e.key === 'escape') { e.preventDefault(); closeField() }
         else if (e.key === 'enter' && !e.modifiers?.shift) { e.preventDefault(); keyboardAnswer(); next() }
@@ -566,6 +609,7 @@ export function UserInputPanel({ approval, count }: { approval: ApprovalRequest;
     setError('')
     try {
       await respondApproval(approval.id, response === undefined ? { decision: 'deny' } : { decision: 'submit', response })
+      clearQuestionDraft(approval.id)
       clearSecrets()
     } catch (e) {
       setError(sendFailed(e))
@@ -578,6 +622,7 @@ export function UserInputPanel({ approval, count }: { approval: ApprovalRequest;
     return (
       <QuestionCard
         count={count} busy={busy} error={error} deadline={deadline ? { approvalId: approval.id, deadline } : undefined}
+        draftKey={approval.id} threadId={approval.thread_id}
         specs={questions.map((q): Spec => ({ id: q.id, title: q.title, header: q.header, options: q.options, multiple: q.multiple, custom: q.custom || !q.options.length, secret: q.secret, attachments: q.attachments }))}
         onDecline={() => void submit()}
         onSend={(answers, attachments) => {
@@ -679,6 +724,7 @@ export function AsyncQuestionPanel({ threadId, request, count }: { threadId: Thr
   return (
     <QuestionCard
       count={count} busy={busy} error={error}
+      draftKey={`async:${request.id}`} threadId={threadId}
       specs={request.questions.map((q, i): Spec => ({ id: String(i), title: q.title, options: q.options.map((label) => ({ label, description: '' })), multiple: false, custom: true, secret: false }))}
       onSend={async (answers) => {
         if (busy) return
@@ -686,6 +732,7 @@ export function AsyncQuestionPanel({ threadId, request, count }: { threadId: Thr
         setError('')
         try {
           await answerQuestions(threadId, request.id, answers.map((a) => a.join(', ').trim()))
+          clearQuestionDraft(`async:${request.id}`)
         } catch (e) {
           setError(sendFailed(e))
         } finally {
