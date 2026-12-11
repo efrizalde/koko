@@ -244,7 +244,7 @@ export function Screen({ info, threadId, machineId, width, onTitle, onExit }: { 
   const host = useRef<PublicInstance | null>(null), list = useRef<PublicInstance | null>(null)
   // Keystrokes, pastes and the program's own query replies share one ordered stream (see inputStream.ts).
   const input = useRef<InputStream | null>(null)
-  const model = useMemo(() => new VT(info.cols, info.rows, 5000, 1_000_000, response => { input.current?.push(Buffer.from(response)) }), [info.id])
+  const model = useMemo(() => new VT(info.cols, info.rows, 24_000, 6_000_000, response => { input.current?.push(Buffer.from(response)) }), [info.id])
   model.colors = terminalColors(t.variant, t.surface)
   model.blinkOption = true // the desktop terminal sets `cursorBlink: true`
   const [version, update] = useState(0)

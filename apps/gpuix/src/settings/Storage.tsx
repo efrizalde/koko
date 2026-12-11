@@ -181,6 +181,7 @@ export function StorageView({ stats, error = false, starting = false, onReclaim 
     <Row title="Images and files" description={movingLine
       ? <Described extra={<Progress testId="storage-move-meter" value={rewrite!.total ? rewrite!.processed / rewrite!.total : 0} line={movingLine} />}>{secondary('Screenshots, pasted images and documents agents read.')}</Described>
       : 'Screenshots, pasted images and documents agents read.'}><Value bytes={stats?.files_bytes ?? null} /></Row>
+    {(stats?.terminal_scrollback_bytes ?? 0) > 0 && <Row title="Terminal history" description="Kept in memory so terminals can reconnect mid-scroll."><Value bytes={stats!.terminal_scrollback_bytes!} /></Row>}
     <div testId={`storage-reclaim-${view.kind}`} style={{ display: 'flex', flexDirection: 'column' }}>
       <Row title="Reclaim space" description={description}>{action}</Row>
     </div>

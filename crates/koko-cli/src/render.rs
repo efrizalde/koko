@@ -57,6 +57,9 @@ pub fn storage(s: &koko_protocol::methods::StorageStats) {
     println!("database          {}", bytes(s.database_bytes));
     println!("images and files  {}", bytes(s.files_bytes));
     println!("reclaimable       {}", bytes(s.reclaimable_bytes));
+    if s.terminal_scrollback_bytes > 0 {
+        println!("terminal history  {} (in memory)", bytes(s.terminal_scrollback_bytes));
+    }
     if let Some(free) = s.free_disk_bytes {
         println!("free disk         {} (compacting needs about {})", bytes(free), bytes(s.needed_disk_bytes));
     }

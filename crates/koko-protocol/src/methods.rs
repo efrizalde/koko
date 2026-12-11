@@ -111,6 +111,10 @@ method!(DaemonActivityMethod, "daemon.activity", Some(Scope::OrchestrationRead),
 
 // ---- storage (issue #298) ----
 
+fn is_zero_u64(value: &u64) -> bool {
+    *value == 0
+}
+
 /// What this machine's Koko data takes on disk, for Settings → Storage.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct StorageStats {
@@ -127,6 +131,10 @@ pub struct StorageStats {
     /// Free space on the database's disk. Absent when the daemon cannot tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub free_disk_bytes: Option<u64>,
+    /// Terminal scrollback retained in daemon memory (bounded per terminal
+    /// and across terminals; not on disk).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub terminal_scrollback_bytes: u64,
     /// Moving images of existing threads out of the database, in the background.
     pub media_rewrite: StorageMediaRewrite,
     pub reclaim: StorageReclaimStatus,

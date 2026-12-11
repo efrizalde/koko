@@ -110,6 +110,7 @@ pub async fn stats(state: &AppState) -> Result<StorageStats> {
         compacted_bytes: stats.compacted_bytes,
         needed_disk_bytes: stats.compacted_bytes.saturating_mul(2),
         free_disk_bytes: free_disk_bytes(&state.paths.db),
+        terminal_scrollback_bytes: state.terminals.scrollback_bytes(),
         media_rewrite: StorageMediaRewrite { processed: stats.rewrite.processed, total: stats.rewrite.total, done: stats.rewrite.done },
         reclaim: state.storage.status(),
     })
