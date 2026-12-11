@@ -1513,6 +1513,11 @@ impl Orchestrator {
             }
         }
         for mut t in self.inner.store.threads_running()? {
+            // Record threads rest at Idle with their turn open, so the running list misses them;
+            // their own recovery pass below closes the turn without the "send a message" notice.
+            if t.inbound.is_some() {
+                continue;
+            }
             let last_turn = self.inner.store.events_for_thread(t.id)?.iter().rev().find_map(|e| match e.payload {
                 EventPayload::TurnStarted { .. } => e.turn_id,
                 _ => None,
@@ -1548,6 +1553,7 @@ impl Orchestrator {
             t.status = ThreadStatus::Idle;
             self.update_thread(t)?;
         }
+        self.inbound_recover_after_restart().await?;
         self.delegation_recover_after_restart()?;
         self.account_waits_recover_after_restart()?;
         self.messaging_recover_after_restart().await?;
@@ -2277,6 +2283,9 @@ impl Orchestrator {
         if t.subagent.is_some() {
             return Err(anyhow!(subagents::READ_ONLY_ERROR));
         }
+        if t.inbound.is_some() {
+            return Err(inbound::record_thread_refused(&t));
+        }
         if let Some(title) = params.title {
             t.title = title;
         }
@@ -2323,6 +2332,10 @@ impl Orchestrator {
     }
 
     async fn archive_single(&self, thread_id: ThreadId) -> Result<()> {
+        // A record thread's open turn closes exactly once here, even when Stop already closed it.
+        if self.inner.store.thread_get(thread_id)?.is_some_and(|thread| thread.inbound.is_some()) {
+            self.inbound_stop(thread_id).await;
+        }
         {
             let _command = self.inner.commands.lock().map_err(|_| anyhow!("command lock poisoned"))?;
             let mut t = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread not found"))?;
@@ -2396,7 +2409,7 @@ impl Orchestrator {
                 return Err(anyhow!(subagents::READ_ONLY_ERROR));
             }
             if current.inbound.is_some() {
-                return Err(anyhow!(inbound::INBOUND_READ_ONLY));
+                return Err(inbound::record_thread_refused(&current));
             }
             if let Some(moved) = &current.moved {
                 return Err(anyhow!(move_thread::moved_message(moved)));
@@ -2631,6 +2644,9 @@ impl Orchestrator {
     /// `enqueue` for a caller that holds the command gate.
     fn enqueue_admitted(&self, message: methods::QueuedMessage) -> Result<()> {
         let thread = self.inner.store.thread_get(message.thread_id)?.ok_or_else(|| anyhow!("thread not found"))?;
+        if thread.inbound.is_some() {
+            return Err(inbound::record_thread_refused(&thread));
+        }
         if let Some(reason) = undeliverable_reason(&thread) {
             return Err(anyhow!(reason));
         }
@@ -2703,6 +2719,7 @@ impl Orchestrator {
 
     pub(super) async fn steer_from(&self, mut params: methods::QueuedMessage, source: SteerSource) -> Result<methods::ThreadsSendResult> {
         self.ensure_not_subagent(params.thread_id)?;
+        self.ensure_not_inbound(params.thread_id)?;
         anyhow::ensure!(!self.is_rotating(params.thread_id), rotation::ROTATING_STEER_ERROR);
         self.resolve_attachments(&mut params.message);
         let receipt = || -> Result<Option<methods::ThreadsSendResult>> {
@@ -3555,6 +3572,12 @@ impl Orchestrator {
             self.stop_runtime_task(thread_id, "").await?;
             return Ok(());
         }
+        // A record thread has no agent to interrupt: stopping it closes its open turn at once,
+        // exactly once, with its cards declined.
+        if self.inner.store.thread_get(thread_id)?.is_some_and(|thread| thread.inbound.is_some()) {
+            self.inbound_stop(thread_id).await;
+            return Ok(());
+        }
         // The thread is flagged (it cannot delegate any more) and interrupted
         // first, and the cascade over what it delegated runs alongside; a
         // delegated child stopped directly (Lineage Stop) is cancelled and its
@@ -3570,6 +3593,12 @@ impl Orchestrator {
     }
 
     async fn interrupt_with_grace(&self, thread_id: ThreadId, grace: Duration) -> Result<()> {
+        // A record thread's inert session never finishes interrupting on its own: close its turn
+        // directly instead of waiting out the grace and force-closing it.
+        if self.inner.store.thread_get(thread_id)?.is_some_and(|thread| thread.inbound.is_some()) {
+            self.inbound_stop(thread_id).await;
+            return Ok(());
+        }
         // A turn moving to a new session (`resend.rs`) ends here, whether or not the new session is up yet.
         if self.stop_resend(thread_id) {
             return Ok(());
@@ -3980,6 +4009,7 @@ impl Orchestrator {
             self.inner.store.approval_resolve(approval_id, &decision)?;
             self.emit(approval.thread_id, Some(approval.turn_id), EventPayload::ApprovalResolved { approval_id, decision, answered_by })?;
             self.restore_running_after_approval(approval.thread_id, &live).await?;
+            self.inbound_retire_if_idle(approval.thread_id).await;
             return Ok(());
         }
         let mut pending = live.pending.lock().await;
@@ -3992,6 +4022,7 @@ impl Orchestrator {
         self.inner.store.approval_resolve(approval_id, &decision)?;
         self.emit(approval.thread_id, Some(approval.turn_id), EventPayload::ApprovalResolved { approval_id, decision, answered_by })?;
         self.restore_running_after_approval(approval.thread_id, &live).await?;
+        self.inbound_retire_if_idle(approval.thread_id).await;
         Ok(())
     }
 
