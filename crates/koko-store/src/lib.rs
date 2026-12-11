@@ -4,6 +4,7 @@
 //! they may take more than a few milliseconds (replays, projections).
 
 mod broker;
+mod command_history;
 mod find;
 mod groups;
 mod mcp_app_context;
@@ -27,6 +28,7 @@ mod thread_history;
 mod transcript_page;
 mod visuals;
 pub use broker::{LoanRole, LoanRow};
+pub use command_history::{COMMAND_HISTORY_CAP, COMMAND_HISTORY_MAX_LIMIT, CommandHistoryRow, NewCommandHistory};
 pub use find::{FIND_DEFAULT_LIMIT, FIND_MAX_LIMIT, FIND_MAX_QUERY_CHARS, FindOutcome, FindQuery};
 pub use groups::{GROUP_FOLDER_MEMBER, folder_name, member_display_names};
 pub use mcp_app_context::McpAppNote;
@@ -40,7 +42,8 @@ pub use schedules::ScheduleClaim;
 pub use secrets::{SecretMeta, SecretRow};
 pub use spaces::SpaceError;
 pub use storage::{
-    MEDIA_SWEEP_GRACE, MediaRewriteProgress, NOTHING_TO_RECLAIM_BYTES, ReclaimError, ReclaimPhase, StorageStats, SweepReport,
+    ASSET_SWEEP_GRACE, MEDIA_SWEEP_GRACE, MediaRewriteProgress, NOTHING_TO_RECLAIM_BYTES, ReclaimError, ReclaimPhase, StorageStats,
+    SweepReport,
 };
 pub use tasks::{
     GLOBAL_TASK_PREFIX, NewTask, TASK_BODY_MAX_BYTES, TASK_RETENTION_DAYS, TASK_TITLE_MAX_CHARS, TaskError, TaskPatch, TaskRunPatch,
@@ -2215,6 +2218,41 @@ impl Store {
         })
     }
 
+    /// Recorded turns aggregated by day, provider, model, and thread: fine
+    /// enough for pricing, model mapping, and cross-machine pooling to
+    /// regroup them without losing the model split. `has_reported_cost`
+    /// separates "the agent reported no cost" from "the cost was zero".
+    pub fn usage_detail(&self, since: Option<DateTime<Utc>>) -> Result<Vec<methods::UsageDetailRow>> {
+        self.with(|c| {
+            let since = since.map(|s| s.to_rfc3339()).unwrap_or_else(|| "1970-01-01T00:00:00Z".into());
+            let mut st = c.prepare(
+                "SELECT substr(at, 1, 10), provider_kind, model, thread_id, COUNT(*), SUM(input_tokens), SUM(output_tokens),
+                        SUM(cache_read_tokens), SUM(cache_write_tokens), COALESCE(SUM(cost_usd), 0), MAX(cost_usd IS NOT NULL)
+                 FROM turn_usage WHERE at >= ?1
+                 GROUP BY substr(at, 1, 10), provider_kind, model, thread_id
+                 ORDER BY substr(at, 1, 10), provider_kind, model, thread_id",
+            )?;
+            let rows = st.query_map([since], |r| {
+                Ok(methods::UsageDetailRow {
+                    day: r.get::<_, String>(0)?,
+                    provider: r.get::<_, String>(1)?.parse().unwrap_or(ProviderKind::ClaudeCode),
+                    model: r.get::<_, Option<String>>(2)?,
+                    thread_id: r.get::<_, String>(3)?,
+                    turns: r.get::<_, i64>(4)? as u64,
+                    usage: Usage {
+                        input_tokens: r.get::<_, i64>(5)? as u64,
+                        output_tokens: r.get::<_, i64>(6)? as u64,
+                        cache_read_tokens: r.get::<_, i64>(7)? as u64,
+                        cache_write_tokens: r.get::<_, i64>(8)? as u64,
+                    },
+                    reported_cost_usd: r.get::<_, f64>(9)?,
+                    has_reported_cost: r.get::<_, i64>(10)? != 0,
+                })
+            })?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+
     pub fn usage_summary(&self, since: Option<DateTime<Utc>>, group: methods::UsageGroup) -> Result<Vec<methods::UsageRow>> {
         self.with(|c| {
             let key_expr = match group {
@@ -2240,6 +2278,8 @@ impl Store {
                         cache_write_tokens: r.get::<_, i64>(5)? as u64,
                     },
                     cost_usd: r.get::<_, f64>(6)?,
+                    cost_estimated: false,
+                    unpriced: false,
                 })
             })?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -2296,6 +2336,11 @@ impl Store {
                         stale: None,
                         retry_at: None,
                         instance: None,
+                        account_key: None,
+                        machine_id: None,
+                        machine_name: None,
+                        pooled_from: Vec::new(),
+                        reset_credits: None,
                     })
                 })
                 .collect();

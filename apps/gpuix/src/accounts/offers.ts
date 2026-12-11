@@ -9,8 +9,8 @@ export type Offer = AccountOffer
 
 /** Agents with an identity a new machine can be set up with. */
 export const OFFER_KINDS: readonly ProviderKind[] = ['claude-code', 'codex', 'cursor', 'antigravity']
-/** Agents whose sign-in another machine can lend. */
-export const LENDABLE_KINDS: readonly ProviderKind[] = ['claude-code', 'codex', 'omp']
+/** Agents whose sign-in another machine can lend. Never Claude Code: each machine signs in to it itself. */
+export const LENDABLE_KINDS: readonly ProviderKind[] = ['codex', 'omp']
 /** Agents whose signed-out terminal login Koko may sign in (Antigravity already could). */
 export const TERMINAL_SIGN_IN_KINDS: readonly ProviderKind[] = ['claude-code', 'codex', 'cursor', 'antigravity']
 /** Reachable at least this share of the last week counts as always on. */

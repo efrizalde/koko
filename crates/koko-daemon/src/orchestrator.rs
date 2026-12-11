@@ -64,6 +64,7 @@ mod request_tools;
 mod resend;
 mod rotation;
 mod schedules;
+mod usage_pooled;
 pub use schedules::ScheduleError;
 mod secret_request;
 mod session_clear;
@@ -575,14 +576,9 @@ fn derived_operation_id(base: Uuid, discriminator: u8) -> Uuid {
 }
 
 fn truncate_utf8(text: &mut String, max_bytes: usize) {
-    if text.len() <= max_bytes {
-        return;
-    }
-    let mut end = max_bytes;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text.truncate(end);
+    // Byte budget, grapheme-safe cut: never split a cluster (flag, ZWJ
+    // sequence, combining marks) in text people read or copy.
+    koko_store::text::truncate_bytes(text, max_bytes);
 }
 
 /// Live filesystem probe for a project's git status, mirroring the check
@@ -621,8 +617,14 @@ struct Inner {
     retained_sessions: Mutex<RetainedSessions>,
     releasing: Mutex<HashMap<ThreadId, tokio::sync::watch::Receiver<()>>>,
     harness_gates: HashMap<ProviderKind, Arc<tokio::sync::RwLock<()>>>,
+    /// How long a direct send waits for a harness update to finish before
+    /// giving up (milliseconds). Tests shrink it.
+    harness_wait_ms: std::sync::atomic::AtomicU64,
     /// Threads whose next session must fork the provider conversation at this point.
     pending_rewinds: Mutex<HashMap<ThreadId, RewindPoint>>,
+    /// Regenerations in flight, by thread: a second regenerate while one is
+    /// running returns it instead of sending another turn.
+    regenerating: Mutex<HashMap<ThreadId, (TurnId, MessageId, bool)>>,
     /// Woken whenever a queued follow-up may have become dispatchable, so the
     /// queue worker sleeps instead of polling the store.
     queue_wakeup: Notify,
@@ -922,7 +924,9 @@ impl Orchestrator {
     }
 }
 
-/// A message's attachment was never uploaded to this machine, or its file is gone.
+/// A message's attachment was never uploaded to this machine, or its upload
+/// expired before the message was sent (an unreferenced upload is reclaimed
+/// after its pending grace).
 #[derive(Debug)]
 pub(crate) struct MissingAttachment {
     pub name: String,
@@ -930,7 +934,7 @@ pub(crate) struct MissingAttachment {
 
 impl std::fmt::Display for MissingAttachment {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} didn't upload to this machine. Attach it again.", self.name)
+        write!(f, "{} didn't upload to this machine, or its upload expired. Attach it again.", self.name)
     }
 }
 
@@ -1012,6 +1016,27 @@ fn instructions_key(session_id: &str) -> String {
 /// Harnesses that reply by themselves after a turn settled (Claude's background tasks, Antigravity's
 /// backgrounded commands on ACP): that reply reopens the settled turn (`TurnResumed`) instead of
 /// arriving with no turn.
+/// The thread's turns in the order they started, from the event log.
+fn turn_order(events: &[ThreadEvent]) -> Vec<TurnId> {
+    let mut order = Vec::new();
+    for event in events {
+        if matches!(event.payload, EventPayload::TurnStarted { .. })
+            && let Some(turn_id) = event.turn_id
+            && !order.contains(&turn_id)
+        {
+            order.push(turn_id);
+        }
+    }
+    order
+}
+
+/// Whether two thread folders are the same directory, resolving symlinks
+/// where the filesystem allows.
+fn same_folder(a: &str, b: &str) -> bool {
+    let canonical = |path: &str| std::fs::canonicalize(path).unwrap_or_else(|_| std::path::PathBuf::from(path));
+    canonical(a) == canonical(b)
+}
+
 fn resumes_settled_turns(kind: ProviderKind) -> bool {
     matches!(kind, ProviderKind::ClaudeCode | ProviderKind::Antigravity)
 }
@@ -1177,7 +1202,9 @@ impl Orchestrator {
                 retained_sessions: Mutex::new(HashMap::new()),
                 releasing: Mutex::new(HashMap::new()),
                 harness_gates: ProviderKind::EVERY.into_iter().map(|kind| (kind, Arc::new(tokio::sync::RwLock::new(())))).collect(),
+                harness_wait_ms: std::sync::atomic::AtomicU64::new(600_000),
                 pending_rewinds: Mutex::new(HashMap::new()),
+                regenerating: Mutex::new(HashMap::new()),
                 queue_wakeup: Notify::new(),
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
                 notes_changed: tokio::sync::broadcast::channel(1024).0,
@@ -1517,6 +1544,11 @@ impl Orchestrator {
             }
         }
         for mut t in self.inner.store.threads_running()? {
+            // Record threads rest at Idle with their turn open, so the running list misses them;
+            // their own recovery pass below closes the turn without the "send a message" notice.
+            if t.inbound.is_some() {
+                continue;
+            }
             let last_turn = self.inner.store.events_for_thread(t.id)?.iter().rev().find_map(|e| match e.payload {
                 EventPayload::TurnStarted { .. } => e.turn_id,
                 _ => None,
@@ -1552,6 +1584,7 @@ impl Orchestrator {
             t.status = ThreadStatus::Idle;
             self.update_thread(t)?;
         }
+        self.inbound_recover_after_restart().await?;
         self.delegation_recover_after_restart()?;
         self.account_waits_recover_after_restart()?;
         self.messaging_recover_after_restart().await?;
@@ -1984,6 +2017,17 @@ impl Orchestrator {
         Ok((thread, true))
     }
 
+    /// Shrink the harness-update send wait so tests reach the refusal quickly.
+    #[cfg(test)]
+    pub(crate) fn set_harness_wait_for_test(&self, ms: u64) {
+        self.inner.harness_wait_ms.store(ms, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Whether a harness update currently holds `kind`'s gate.
+    fn harness_updating(&self, kind: ProviderKind) -> bool {
+        self.inner.harness_gates.get(&kind).is_some_and(|gate| gate.try_read().is_err())
+    }
+
     /// Hold back harness updates while a helper process of `kind` reads sessions.
     pub(crate) async fn harness_read_gate(&self, kind: ProviderKind) -> Option<tokio::sync::OwnedRwLockReadGuard<()>> {
         Some(self.inner.harness_gates.get(&kind)?.clone().read_owned().await)
@@ -2270,6 +2314,9 @@ impl Orchestrator {
         if t.subagent.is_some() {
             return Err(anyhow!(subagents::READ_ONLY_ERROR));
         }
+        if t.inbound.is_some() {
+            return Err(inbound::record_thread_refused(&t));
+        }
         if let Some(title) = params.title {
             t.title = title;
         }
@@ -2316,6 +2363,10 @@ impl Orchestrator {
     }
 
     async fn archive_single(&self, thread_id: ThreadId) -> Result<()> {
+        // A record thread's open turn closes exactly once here, even when Stop already closed it.
+        if self.inner.store.thread_get(thread_id)?.is_some_and(|thread| thread.inbound.is_some()) {
+            self.inbound_stop(thread_id).await;
+        }
         {
             let _command = self.inner.commands.lock().map_err(|_| anyhow!("command lock poisoned"))?;
             let mut t = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread not found"))?;
@@ -2373,7 +2424,15 @@ impl Orchestrator {
         // A new message is the thread's next step: a wait for a limit reset no longer applies.
         self.cancel_account_wait(thread_id, "Stopped waiting: a new message was sent.")?;
         let mut _workspace = None;
-        let (_admission, current, selected_target, selected_mode) = loop {
+        // A direct send waits for a running harness update instead of failing:
+        // the wait holds no thread or workspace lock, says so once on the
+        // thread, and gives up after the deadline with the message still
+        // retryable under its id. Queued sends keep the quick refusal; the
+        // queue worker retries them on its next pass.
+        let harness_deadline = tokio::time::Instant::now()
+            + std::time::Duration::from_millis(self.inner.harness_wait_ms.load(std::sync::atomic::Ordering::Relaxed));
+        let mut announced_harness_wait = false;
+        let (_admission, current, selected_target, selected_mode, _harness) = loop {
             let admission = self.session_admission(thread_id).await.lock_owned().await;
             let current = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("Thread not found."))?;
             let current = self.migrate_cursor_model(current)?;
@@ -2381,7 +2440,7 @@ impl Orchestrator {
                 return Err(anyhow!(subagents::READ_ONLY_ERROR));
             }
             if current.inbound.is_some() {
-                return Err(anyhow!(inbound::INBOUND_READ_ONLY));
+                return Err(inbound::record_thread_refused(&current));
             }
             if let Some(moved) = &current.moved {
                 return Err(anyhow!(move_thread::moved_message(moved)));
@@ -2424,7 +2483,48 @@ impl Orchestrator {
                 _workspace = Some(self.inner.workspace_ops.lock().await);
                 continue;
             }
-            break (admission, current, selected_target, selected_mode);
+            let kind = selected_target.provider.kind;
+            let gate = self.inner.harness_gates.get(&kind).cloned().ok_or_else(|| anyhow!("Harness unavailable"))?;
+            match gate.clone().try_read_owned() {
+                Ok(guard) => break (admission, current, selected_target, selected_mode, guard),
+                Err(_) if queued => {
+                    return Err(anyhow!("This agent is updating. Try sending again after the update finishes."));
+                }
+                Err(_) => {
+                    if !announced_harness_wait {
+                        announced_harness_wait = true;
+                        let provider = kind.display_name();
+                        let _ = self.emit(
+                            thread_id,
+                            None,
+                            EventPayload::ProviderNotice {
+                                level: NoticeLevel::Info,
+                                text: format!("{provider} is updating. Your message will send when the update finishes."),
+                                data: None,
+                                problem: None,
+                            },
+                        );
+                    }
+                    drop(admission);
+                    _workspace = None;
+                    let remaining = harness_deadline.saturating_duration_since(tokio::time::Instant::now());
+                    if remaining.is_zero() {
+                        return Err(anyhow!(
+                            "This agent is still updating. Your message was not sent; try sending again once the update finishes."
+                        ));
+                    }
+                    match tokio::time::timeout(remaining, gate.read_owned()).await {
+                        // The update finished; loop to re-read the thread and
+                        // target before sending under a fresh guard.
+                        Ok(_guard) => continue,
+                        Err(_) => {
+                            return Err(anyhow!(
+                                "This agent is still updating. Your message was not sent; try sending again once the update finishes."
+                            ));
+                        }
+                    }
+                }
+            }
         };
         self.restore_worktree_if_cleaned(&current).await?;
         if selected_target.provider == current.provider
@@ -2435,10 +2535,6 @@ impl Orchestrator {
             self.apply_permission_admitted(thread_id, mode).await?;
         }
         let kind = selected_target.provider.kind;
-        let _harness = self.inner.harness_gates[&kind]
-            .clone()
-            .try_read_owned()
-            .map_err(|_| anyhow!("This agent is updating. Try sending again after the update finishes."))?;
         let _command = self.inner.commands.lock().map_err(|_| anyhow!("command lock poisoned"))?;
         if queued {
             // Read under the command gate: the user may have edited this item
@@ -2579,6 +2675,9 @@ impl Orchestrator {
     /// `enqueue` for a caller that holds the command gate.
     fn enqueue_admitted(&self, message: methods::QueuedMessage) -> Result<()> {
         let thread = self.inner.store.thread_get(message.thread_id)?.ok_or_else(|| anyhow!("thread not found"))?;
+        if thread.inbound.is_some() {
+            return Err(inbound::record_thread_refused(&thread));
+        }
         if let Some(reason) = undeliverable_reason(&thread) {
             return Err(anyhow!(reason));
         }
@@ -2651,6 +2750,7 @@ impl Orchestrator {
 
     pub(super) async fn steer_from(&self, mut params: methods::QueuedMessage, source: SteerSource) -> Result<methods::ThreadsSendResult> {
         self.ensure_not_subagent(params.thread_id)?;
+        self.ensure_not_inbound(params.thread_id)?;
         anyhow::ensure!(!self.is_rotating(params.thread_id), rotation::ROTATING_STEER_ERROR);
         self.resolve_attachments(&mut params.message);
         let receipt = || -> Result<Option<methods::ThreadsSendResult>> {
@@ -3187,6 +3287,12 @@ impl Orchestrator {
                 waiting |= matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval);
                 continue;
             }
+            // A harness update holds its gate's write side; the queued send
+            // stays queued and the worker checks back on its short timer.
+            if self.harness_updating(thread.provider.kind) {
+                waiting = true;
+                continue;
+            }
             self.schedule_before_queued_send(thread.id, queued.id).await;
             if let Err(error) = self.send_with_id(thread.id, queued.id, queued.message, true, false).await {
                 tracing::debug!(%error, "queue changed before dispatch");
@@ -3497,6 +3603,12 @@ impl Orchestrator {
             self.stop_runtime_task(thread_id, "").await?;
             return Ok(());
         }
+        // A record thread has no agent to interrupt: stopping it closes its open turn at once,
+        // exactly once, with its cards declined.
+        if self.inner.store.thread_get(thread_id)?.is_some_and(|thread| thread.inbound.is_some()) {
+            self.inbound_stop(thread_id).await;
+            return Ok(());
+        }
         // The thread is flagged (it cannot delegate any more) and interrupted
         // first, and the cascade over what it delegated runs alongside; a
         // delegated child stopped directly (Lineage Stop) is cancelled and its
@@ -3512,6 +3624,12 @@ impl Orchestrator {
     }
 
     async fn interrupt_with_grace(&self, thread_id: ThreadId, grace: Duration) -> Result<()> {
+        // A record thread's inert session never finishes interrupting on its own: close its turn
+        // directly instead of waiting out the grace and force-closing it.
+        if self.inner.store.thread_get(thread_id)?.is_some_and(|thread| thread.inbound.is_some()) {
+            self.inbound_stop(thread_id).await;
+            return Ok(());
+        }
         // A turn moving to a new session (`resend.rs`) ends here, whether or not the new session is up yet.
         if self.stop_resend(thread_id) {
             return Ok(());
@@ -3922,6 +4040,7 @@ impl Orchestrator {
             self.inner.store.approval_resolve(approval_id, &decision)?;
             self.emit(approval.thread_id, Some(approval.turn_id), EventPayload::ApprovalResolved { approval_id, decision, answered_by })?;
             self.restore_running_after_approval(approval.thread_id, &live).await?;
+            self.inbound_retire_if_idle(approval.thread_id).await;
             return Ok(());
         }
         let mut pending = live.pending.lock().await;
@@ -3934,6 +4053,7 @@ impl Orchestrator {
         self.inner.store.approval_resolve(approval_id, &decision)?;
         self.emit(approval.thread_id, Some(approval.turn_id), EventPayload::ApprovalResolved { approval_id, decision, answered_by })?;
         self.restore_running_after_approval(approval.thread_id, &live).await?;
+        self.inbound_retire_if_idle(approval.thread_id).await;
         Ok(())
     }
 
@@ -4560,36 +4680,67 @@ impl Orchestrator {
         })
     }
 
-    /// Reset the working tree to the snapshot taken before `turn_id`.
-    pub async fn revert(&self, thread_id: ThreadId, turn_id: TurnId) -> Result<(String, bool)> {
+    /// Rewind the thread to before `turn_id`: the conversation always, and
+    /// the working tree too when `restore_files` is set. The result carries
+    /// the rewound turn's message so clients can offer it back for editing.
+    pub async fn revert(&self, thread_id: ThreadId, turn_id: TurnId, restore_files: bool) -> Result<methods::ThreadsRevertResult> {
         self.ensure_not_subagent(thread_id)?;
         self.ensure_revertible(thread_id)?;
-        // A finished turn's "after" snapshot may still be running, for minutes on a large tree. Wait for it without the
-        // admission gate, so sends are not held back meanwhile; whatever started in that time is caught below.
-        drop(self.checkpoint_lock(thread_id).lock_owned().await);
         // A group rewind rewrites several repositories: once, under the daemon-wide workspace lock.
         let group = self.inner.store.thread_get(thread_id)?.is_some_and(|t| group_git::is_group(&t));
         let _workspace = if group { Some(self.inner.workspace_ops.lock().await) } else { None };
         let admission = self.session_admission(thread_id).await;
         let _admission = admission.lock().await;
-        let checkpoint = self.checkpoint_lock(thread_id).lock_owned().await;
-        // Under both locks nothing can start a turn or a snapshot, so check again what the wait may have changed.
-        let thread = self.ensure_revertible(thread_id).map_err(|error| {
-            anyhow!("The thread started new work while the rewind waited for its last checkpoint ({error}). Rewind again when it finishes.")
-        })?;
+        // Validate the target before the checkpoint lock: a turn that cannot
+        // be rewound at all (an earlier Pi session) refuses with its own
+        // reason even while a snapshot is still being written.
+        let events = self.inner.store.events_for_thread(thread_id)?;
         let all = self.inner.store.checkpoints_for_thread(thread_id)?;
-        let idx = all.iter().position(|c| c.turn_id == turn_id).ok_or_else(|| anyhow!("no checkpoint for that turn"))?;
+        // Turn order comes from the log, so turns without a checkpoint (a
+        // non-git project, a failed snapshot) can still rewind the conversation.
+        // A checkpointed turn whose start event is missing (an imported or
+        // repaired log) orders by its checkpoints instead.
+        let mut order = turn_order(&events);
+        if !order.contains(&turn_id) {
+            if all.iter().any(|c| c.turn_id == turn_id) {
+                order = all.iter().map(|c| c.turn_id).collect();
+            } else {
+                return Err(anyhow!("That turn is not in this thread."));
+            }
+        }
+        let idx = order.iter().position(|turn| *turn == turn_id).unwrap();
+        let previous_turn = idx.checked_sub(1).map(|previous| order[previous]);
+        let target = all.iter().find(|c| c.turn_id == turn_id).cloned();
+        let previous = previous_turn.and_then(|turn| all.iter().find(|c| c.turn_id == turn).cloned());
         // Before anything is restored: a Pi turn from a session the thread left cannot be forked.
-        crate::pi_sessions::ensure_rewindable(&self.inner.store, thread_id, &all, idx)?;
-        let c = all[idx].clone();
-        if group_git::is_group(&thread) {
-            self.group_restore(&thread, &c).await?;
-        } else {
-            Repo::new(&thread.cwd).restore(&c.before).await?;
+        if let Some(position) = all.iter().position(|c| c.turn_id == turn_id) {
+            crate::pi_sessions::ensure_rewindable(&self.inner.store, thread_id, &all, position)?;
+        }
+        // A finished turn's "after" snapshot may still be running, for minutes on a large tree. Refuse
+        // with the reason instead of queueing behind it: the person can rewind again when it lands.
+        let checkpoint = self
+            .checkpoint_lock(thread_id)
+            .try_lock_owned()
+            .map_err(|_| anyhow!("A checkpoint is still being written for this thread. Wait a moment, then rewind again."))?;
+        // Under both locks nothing can start a turn or a snapshot, so check again what the wait may have changed.
+        let thread = self.ensure_revertible(thread_id)?;
+        let mut commit = String::new();
+        if restore_files {
+            let Some(c) = &target else {
+                return Err(anyhow!(
+                    "There's no checkpoint for this turn, so Koko can't restore its files. Rewind the conversation only instead."
+                ));
+            };
+            if group_git::is_group(&thread) {
+                self.group_restore(&thread, c).await?;
+            } else {
+                self.ensure_folder_not_shared(&thread).await?;
+                Repo::new(&thread.cwd).restore(&c.before).await?;
+            }
+            commit = c.before.clone();
         }
         drop(checkpoint);
-        self.emit(thread_id, Some(turn_id), EventPayload::WorkspaceReverted { to_turn_id: turn_id, commit: c.before.clone() })?;
-        // The rewound turns' apps are gone, and the forked conversation may not hold what the others were sent (T3 Code).
+        // The rewound turns' apps are gone, and the forked conversation may not hold what the others were sent.
         self.inner.store.mcp_app_context_drop(thread_id, turn_id)?;
         self.inner.store.mcp_app_context_forget_delivery(thread_id)?;
 
@@ -4600,15 +4751,21 @@ impl Orchestrator {
         }
 
         // Conversation rewind: the next session forks the provider conversation, keeping
-        // turns before `turn_id`. If this is the first turn, start over with a fresh session.
+        // turns before `turn_id`. Providers that cannot fork start a fresh session seeded
+        // with the kept history instead. If this is the first turn, start over fresh.
         // Update the current record: a background title or binding change may have written it since.
         let mut t = self.inner.store.thread_get(thread_id)?.unwrap_or(thread);
         let driver_supports_fork = self.inner.drivers.get(t.provider.kind).is_some_and(|d| d.supports_fork());
         let anchors = |c: &Checkpoint| TurnAnchors { turn_id: c.provider_turn_id.clone(), previous_end: c.provider_turn_end.clone() };
+        let fork_point = match (&target, &previous) {
+            (Some(c), Some(p)) if driver_supports_fork && (c.provider_turn_id.is_some() || p.provider_turn_end.is_some()) => {
+                Some(RewindPoint { drop_from: anchors(c), keep_through: Some(anchors(p)) })
+            }
+            _ => None,
+        };
         // A `/clear` after the target turn replaced the session it ran in: go back to that session, or start
         // fresh when the target was the first turn after a clear.
-        let events = self.inner.store.events_for_thread(thread_id)?;
-        let previous_turn = idx.checked_sub(1).map(|previous| all[previous].turn_id);
+        let mut resumed = false;
         let fresh_after_clear = match session_clear::session_for_rewind(&events, turn_id, previous_turn) {
             session_clear::ClearedRewind::Unaffected => false,
             session_clear::ClearedRewind::Fresh => {
@@ -4619,45 +4776,127 @@ impl Orchestrator {
                 self.leave_current_session(&t)?;
                 // A session of another account can't be resumed on this one; the portable handoff carries it.
                 t.provider_session_id = if provider == t.provider { session_id } else { None };
+                resumed = t.provider_session_id.is_some();
                 self.save_account_binding(&t)?;
                 false
             }
         };
         self.rewind_turn_settings(thread_id, previous_turn)?;
-        let conversation_rewound = if fresh_after_clear {
+        let conversation = if fresh_after_clear {
             t.provider_session_id = None;
             self.save_account_binding(&t)?;
             self.inner.store.meta_set(&format!("handoff:{thread_id}"), "")?;
-            true
-        } else if idx == 0 {
+            RewindConversation::FreshSession
+        } else if idx == 0 || t.provider_session_id.is_none() {
             t.provider_session_id = None;
             self.save_account_binding(&t)?;
             self.set_rewind_handoff(thread_id, turn_id)?;
-            true
-        } else if t.provider_session_id.is_none() {
-            self.set_rewind_handoff(thread_id, turn_id)?;
-            true
-        } else if driver_supports_fork && (c.provider_turn_id.is_some() || all[idx - 1].provider_turn_end.is_some()) {
-            let point = RewindPoint { drop_from: anchors(&c), keep_through: Some(anchors(&all[idx - 1])) };
+            RewindConversation::FreshSession
+        } else if let Some(point) = fork_point {
             self.inner.pending_rewinds.lock().await.insert(thread_id, point);
-            true
+            RewindConversation::Forked
         } else if t.provider.kind == ProviderKind::Antigravity {
             self.prepare_antigravity_rewind(&mut t, turn_id)?;
-            true
-        } else if t.provider.kind == ProviderKind::Acp {
-            // ACP can't drop turns from a conversation: a fresh agent session takes the kept turns (T3 Code).
+            RewindConversation::FreshSession
+        } else if resumed {
+            // The session this turn ran in comes back (a rewind before a
+            // `/clear`), but without fork anchors it cannot drop the turn:
+            // keep it, and say so honestly instead of claiming a rewind.
+            RewindConversation::Unchanged
+        } else {
+            // The provider cannot drop turns from its conversation: a fresh
+            // session takes the kept turns through the portable handoff.
             t.provider_session_id = None;
             self.save_account_binding(&t)?;
             self.set_rewind_handoff(thread_id, turn_id)?;
-            true
-        } else {
-            false
+            RewindConversation::FreshSession
         };
+        self.emit(
+            thread_id,
+            Some(turn_id),
+            EventPayload::WorkspaceReverted { to_turn_id: turn_id, commit: commit.clone(), files_restored: restore_files, conversation },
+        )?;
         // Drop the checkpoints and events' effect of turns from `turn_id` on: keep the log
         // (history is append-only) but mark the thread so the transcript shows the cut.
         t.status = ThreadStatus::Idle;
         self.update_thread(t)?;
-        Ok((c.before, conversation_rewound))
+        let message = self.inner.store.turn_started_message(thread_id, turn_id)?.map(|(_, message)| message);
+        Ok(methods::ThreadsRevertResult {
+            commit,
+            conversation_rewound: conversation != RewindConversation::Unchanged,
+            conversation,
+            files_restored: restore_files,
+            message,
+        })
+    }
+
+    /// Refuse a file restore while another running thread or live session
+    /// shares this thread's folder: restoring would pull files from under it.
+    async fn ensure_folder_not_shared(&self, thread: &Thread) -> Result<()> {
+        let sessions = self.inner.sessions.lock().await;
+        for other in self.inner.store.threads_list(None, false)? {
+            if other.id == thread.id || !same_folder(&other.cwd, &thread.cwd) {
+                continue;
+            }
+            if matches!(other.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) || sessions.contains_key(&other.id) {
+                return Err(anyhow!(
+                    "Another thread is using this folder right now, so Koko can't restore files. Rewind the conversation only, or wait for that thread to finish."
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Re-send the thread's latest user turn exactly as sent, appending a
+    /// new turn. A second call while that regeneration is still running
+    /// returns it instead of sending again.
+    pub async fn regenerate(&self, thread_id: ThreadId) -> Result<methods::ThreadsRegenerateResult> {
+        let thread = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread not found"))?;
+        {
+            let mut regenerating = self.inner.regenerating.lock().await;
+            if let Some(&(turn_id, message_id, session_restarted)) = regenerating.get(&thread_id) {
+                let events = self.inner.store.events_for_thread(thread_id)?;
+                let latest = turn_order(&events).last().copied();
+                if matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) && latest == Some(turn_id) {
+                    return Ok(methods::ThreadsRegenerateResult { turn_id, message_id, session_restarted });
+                }
+                regenerating.remove(&thread_id);
+            }
+        }
+        if matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
+            return Err(anyhow!("This thread is still working. Regenerate when the reply finishes."));
+        }
+        let events = self.inner.store.events_for_thread(thread_id)?;
+        let through = events.last().map_or(0, |event| event.seq);
+        let live = antigravity_rules::events_without_reverted(&events, through);
+        let Some(source_turn) = turn_order(&live).last().copied() else {
+            return Err(anyhow!("There's no message to regenerate yet. Send one first."));
+        };
+        let (_, message) = self
+            .inner
+            .store
+            .turn_started_message(thread_id, source_turn)?
+            .ok_or_else(|| anyhow!("There's no message to regenerate yet. Send one first."))?;
+        let session_restarted = !self.inner.sessions.lock().await.contains_key(&thread_id)
+            && !self.inner.retained_sessions.lock().await.keys().any(|(id, _)| *id == thread_id);
+        if session_restarted {
+            // Surfaced before the new turn starts, on the turn it follows.
+            self.emit(
+                thread_id,
+                Some(source_turn),
+                EventPayload::ProviderNotice {
+                    level: NoticeLevel::Info,
+                    text: "Koko restarted the session for this reply.".into(),
+                    data: None,
+                    problem: None,
+                },
+            )?;
+        }
+        let (turn_id, message_id, admission) = self.send_with_id(thread_id, Uuid::now_v7(), message, false, false).await?;
+        if admission == Admission::Started {
+            self.inner.regenerating.lock().await.insert(thread_id, (turn_id, message_id, session_restarted));
+        }
+        Ok(methods::ThreadsRegenerateResult { turn_id, message_id, session_restarted })
     }
 
     /// The thread, if nothing is running in it that a rewind would pull the files from under.
@@ -6333,13 +6572,7 @@ fn reject_app_tool_request(live: Arc<LiveSession>, request_id: String, reason: &
 
 fn bounded_app_tool_error(mut error: String) -> String {
     const MAX_ERROR_BYTES: usize = 4096;
-    if error.len() > MAX_ERROR_BYTES {
-        let mut end = MAX_ERROR_BYTES;
-        while !error.is_char_boundary(end) {
-            end -= 1;
-        }
-        error.truncate(end);
-    }
+    koko_store::text::truncate_bytes(&mut error, MAX_ERROR_BYTES);
     error
 }
 
@@ -6601,6 +6834,22 @@ pub(crate) fn worktree_label(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bounded_app_tool_error_never_splits_a_cluster() {
+        use super::bounded_app_tool_error;
+        // Flag, ZWJ family, skin tone, combining mark: each straddles the
+        // 4096-byte cap and must be dropped whole, never split.
+        for cluster in
+            ["\u{1F1EF}\u{1F1F5}", "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}", "\u{1F44D}\u{1F3FD}", "e\u{0301}"]
+        {
+            let pad = "a".repeat(4095);
+            let bounded = bounded_app_tool_error(format!("{pad}{cluster}tail"));
+            assert!(bounded.len() <= 4096, "byte budget holds");
+            assert_eq!(bounded, pad, "cluster {cluster:?} must not be split");
+        }
+        assert_eq!(bounded_app_tool_error("short".to_string()), "short");
+    }
+
     #[tokio::test]
     async fn disabled_provider_cannot_be_selected_until_reenabled() {
         let fixture = Fixture::new();
@@ -7174,7 +7423,9 @@ mod tests {
     async fn retrying_a_create_whose_message_failed_reuses_the_thread() {
         let fixture = Fixture::new();
         let (thread_id, message_id) = (Uuid::now_v7(), Uuid::now_v7());
-        // The thread is created, then its first message is refused (the harness is updating).
+        // The thread is created, then its first message is refused (the harness is updating). The send waits
+        // for the update first, so shrink its budget to reach the refusal.
+        fixture.orchestrator.inner.harness_wait_ms.store(150, std::sync::atomic::Ordering::Relaxed);
         let gate = fixture.orchestrator.inner.harness_gates[&ProviderKind::Codex].clone().write_owned().await;
         let failed = fixture.orchestrator.create_thread(client_create(&fixture, thread_id, Some(message_id), "hello")).await;
         assert!(failed.unwrap_err().to_string().contains("updating"));
@@ -8789,8 +9040,15 @@ mod tests {
         let completed = ended.iter().find(|event| matches!(event.payload, EventPayload::TurnCompleted { .. })).expect("turn ended").seq;
         assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Idle);
 
-        // A revert waits for the after snapshot, which lands after the turn ended.
-        fixture.orchestrator.revert(thread.id, turn_id).await.unwrap();
+        // The after snapshot lands after the turn ended; wait for it to be
+        // recorded (a revert refuses while a checkpoint is still being written).
+        while fixture.store.checkpoint_get(turn_id).unwrap().is_none_or(|c| c.after.is_none()) {
+            match tokio::time::timeout(Duration::from_secs(60), events.recv()).await.expect("the after checkpoint is announced") {
+                Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
+                Err(error) => panic!("thread events ended: {error:?}"),
+            }
+        }
+        fixture.orchestrator.revert(thread.id, turn_id, true).await.unwrap();
         let events = fixture.store.events_for_thread(thread.id).unwrap();
         let after = events
             .iter()
@@ -8809,7 +9067,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn review_revert_waiting_on_after_snapshot_races_a_new_send() {
+    async fn review_revert_refuses_while_a_checkpoint_is_being_written() {
         let fixture = Fixture::new();
         let git =
             |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&fixture.root).args(args).status().unwrap().success());
@@ -8831,23 +9089,18 @@ mod tests {
         fixture.orchestrator.handle_driver_event(thread.id, &live, completed_response(StopReason::Completed)).await.unwrap();
         // The after snapshot of a large tree is still running.
         let slow = fixture.orchestrator.checkpoint_lock(thread.id).lock_owned().await;
-        let reverting = {
-            let orchestrator = fixture.orchestrator.clone();
-            tokio::spawn(async move { orchestrator.revert(thread.id, turn_id).await })
-        };
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        // Thread is Idle, so a new message (user, queue or another thread) starts a turn.
+        // The rewind refuses with the reason instead of queueing behind the snapshot.
+        let refused = fixture.orchestrator.revert(thread.id, turn_id, true).await.unwrap_err().to_string();
+        assert!(refused.contains("checkpoint is still being written"), "{refused}");
+        // Thread is Idle, so a new message (user, queue or another thread) starts a turn,
+        // and the rewind still refuses under it.
         let next = fixture.orchestrator.send(thread.id, UserMessage::text("next")).await;
-        eprintln!("send during revert wait: {:?}", next.as_ref().map(|r| r.0));
-        let status_before = fixture.store.thread_get(thread.id).unwrap().unwrap().status;
+        assert!(next.is_ok(), "the send was not held back by the refused rewind");
         drop(slow);
-        let reverted = tokio::time::timeout(Duration::from_secs(5), reverting).await.unwrap().unwrap();
-        eprintln!("revert result: {:?}", reverted.as_ref().map(|r| r.1));
+        let refused = fixture.orchestrator.revert(thread.id, turn_id, true).await.unwrap_err().to_string();
+        assert!(refused.contains("busy"), "{refused}");
         let status_after = fixture.store.thread_get(thread.id).unwrap().unwrap().status;
-        eprintln!("status while next turn runs: before revert finished {status_before:?}, after {status_after:?}");
-        assert!(next.is_err() || reverted.is_err(), "a revert must not proceed under a turn that started while it waited");
-        // The send was not held back by the wait, and the failed revert left the new turn's record alone.
-        assert!(next.is_ok() && status_after == ThreadStatus::Running, "{status_after:?}");
+        assert_eq!(status_after, ThreadStatus::Running, "the refused rewinds left the new turn's record alone");
     }
 
     #[tokio::test]
@@ -11794,4 +12047,5 @@ for line in sys.stdin:
     include!("orchestrator/media_tests.rs");
     include!("orchestrator/claude_session_tests.rs");
     include!("orchestrator/session_clear_tests.rs");
+    include!("orchestrator/rewind_tests.rs");
 }

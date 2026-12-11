@@ -1320,6 +1320,9 @@ export type TranscriptEntry =
       turn_id: TurnId;
       seq: EventSeq;
       commit: string;
+      /** False for a conversation-only rewind (files kept). Absent on entries from before the choice existed. */
+      files_restored?: boolean;
+      conversation?: RewindConversation;
       at: DateTime;
     }
   | {
@@ -1634,7 +1637,7 @@ export type EventPayload =
       problem?: Problem | null;
     }
   | { kind: "checkpoint_updated"; checkpoint: Checkpoint }
-  | { kind: "workspace_reverted"; to_turn_id: TurnId; commit: string }
+  | { kind: "workspace_reverted"; to_turn_id: TurnId; commit: string; files_restored?: boolean; conversation?: RewindConversation }
   /** After a turn of a group worktree thread: deselected members' checkouts changed. Never reverted. */
   | { kind: "outside_repo_changed"; repos: OutsideRepoChange[] }
   /** After a turn: it created or pushed to this pull request. Once per pull request per turn. */
@@ -1847,11 +1850,15 @@ export interface StorageStats {
   files_bytes: number;
   /** Unused space inside the database that "Reclaim space" frees. */
   reclaimable_bytes: number;
+  /** Uploaded attachments nothing references any more: bytes reclaiming frees. Absent from older daemons. */
+  reclaimable_files_bytes?: number;
   compacted_bytes: number;
   /** Free space compacting needs: about twice the compacted size. */
   needed_disk_bytes: number;
   /** Absent when the daemon cannot tell. */
   free_disk_bytes?: number | null;
+  /** Terminal scrollback retained in daemon memory. Absent when zero. */
+  terminal_scrollback_bytes?: number;
   media_rewrite: StorageMediaRewrite;
   reclaim: StorageReclaimStatus;
 }
@@ -2968,14 +2975,33 @@ export interface GitLogResult {
   branch?: string | null;
 }
 
+/** How a rewind treated the provider conversation, for honest labeling. */
+export type RewindConversation = "forked" | "fresh-session" | "unchanged";
+
 export interface ThreadsRevertParams {
   thread_id: ThreadId;
   turn_id: TurnId;
+  /** Restore files to the checkpoint. False rewinds the conversation only. Absent restores files. */
+  restore_files?: boolean;
 }
 
 export interface ThreadsRevertResult {
   commit: string;
   conversation_rewound: boolean;
+  conversation?: RewindConversation;
+  files_restored?: boolean;
+  /** The rewound turn's original message, for returning it to the composer. */
+  message?: UserMessage | null;
+}
+
+export interface ThreadsRegenerateParams {
+  thread_id: ThreadId;
+}
+
+export interface ThreadsRegenerateResult {
+  turn_id: TurnId;
+  message_id: MessageId;
+  session_restarted: boolean;
 }
 
 export interface TerminalInfo {
@@ -3021,6 +3047,39 @@ export interface TerminalsResizeParams {
 
 export interface TerminalsCloseParams {
   terminal_id: TerminalId;
+}
+
+export interface CommandHistoryEntry {
+  id: number;
+  terminal_id: TerminalId;
+  thread_id?: ThreadId | null;
+  project_id?: ProjectId | null;
+  project_name?: string | null;
+  cwd: string;
+  command: string;
+  display_command: string;
+  secret_like: boolean;
+  exit_code?: number | null;
+  started_at: DateTime;
+  finished_at?: DateTime | null;
+}
+
+export interface TerminalsHistoryListParams {
+  query?: string;
+  thread_id?: ThreadId;
+  project_id?: ProjectId;
+  failures_only?: boolean;
+  limit?: number;
+}
+
+export interface TerminalsHistoryListResult {
+  entries: CommandHistoryEntry[];
+  total: number;
+  cap: number;
+}
+
+export interface TerminalsHistoryClearResult {
+  cleared: number;
 }
 
 export interface TerminalsSubscribeParams {
@@ -3271,6 +3330,30 @@ export interface Settings {
   older_after?: OlderAfter;
   /** What happens when a thread settles, by project id. Absent: everything off. */
   thread_cleanup?: Record<string, ThreadCleanupSettings>;
+  /** Per-model prices and model mappings for usage cost totals. Absent: agent-reported costs only. */
+  usage?: UsageSettings;
+}
+
+/** A custom price for one model, USD per million tokens. */
+export interface ModelPrice {
+  model: string;
+  input_per_million: number;
+  output_per_million: number;
+  /** Absent: cache reads price at the input price. */
+  cache_read_per_million?: number;
+  /** Absent: cache writes price at the input price. */
+  cache_write_per_million?: number;
+}
+
+/** Count one model id's usage toward another model's totals. */
+export interface ModelMapping {
+  from: string;
+  to: string;
+}
+
+export interface UsageSettings {
+  model_prices?: ModelPrice[];
+  model_mappings?: ModelMapping[];
 }
 
 /** How long a top-level thread goes without a turn before it moves to its project's Older group. */
@@ -3556,6 +3639,8 @@ export type UsageGroup = "provider" | "model" | "day" | "thread";
 export interface UsageSummaryParams {
   since?: DateTime;
   group_by?: UsageGroup;
+  /** Aggregate every reachable machine; unreachable ones contribute their last snapshot, named stale in `machines`. */
+  pooled?: boolean;
 }
 
 export interface UsageRow {
@@ -3563,11 +3648,25 @@ export interface UsageRow {
   turns: number;
   usage: Usage;
   cost_usd: number;
+  /** Some cost came from custom per-model prices: an API-equivalent estimate. */
+  cost_estimated?: boolean;
+  /** Tokens with neither a reported cost nor a custom price: cost understates this row. */
+  unpriced?: boolean;
+}
+
+/** One machine's part in a pooled usage answer. */
+export interface MachineUsageStatus {
+  machine_id: string;
+  name: string;
+  reachable: boolean;
+  updated_at?: string;
+  stale?: boolean;
 }
 
 export interface UsageSummaryResult {
   rows: UsageRow[];
   total: UsageRow;
+  machines?: MachineUsageStatus[];
 }
 
 export interface UsageLimitsParams {
@@ -3579,9 +3678,17 @@ export interface UsageLimitsParams {
   instances?: ProviderInstance[];
   /** Also read every named account. */
   all_accounts?: boolean;
+  /** Pool the same account across machines into one entry with the freshest windows. */
+  pooled?: boolean;
 }
 /** Where a provider's current limits came from. */
-export type LimitsSource = "live" | "session" | "stored";
+export type LimitsSource = "live" | "session" | "stored" | "quota_source";
+
+/** Banked reset credits a provider reports for an account. */
+export interface ResetCredits {
+  available: number;
+  redeemable?: boolean;
+}
 /** Why a provider's live read did not update its limits. */
 /**
  * Why a provider's live read left its limits as they were. `signed_out` (the provider itself has no login)
@@ -3602,13 +3709,73 @@ export interface ProviderLimits {
   retry_at?: string;
   /** Set on per-account entries; unset on the global default per kind. */
   instance?: string;
+  /** The account across machines, `<kind>:<email>` lowercase, when known. */
+  account_key?: string;
+  machine_id?: string;
+  machine_name?: string;
+  /** Machines whose readings pooled into this entry, freshest first. */
+  pooled_from?: string[];
+  reset_credits?: ResetCredits;
 }
+
+/** The health of one configured HTTP quota source. */
+export interface QuotaSourceStatus {
+  id: string;
+  name: string;
+  provider: ProviderKind;
+  instance?: string;
+  ok: boolean;
+  error?: string;
+  updated_at?: string;
+}
+
 export interface UsageLimitsResult {
   providers: ProviderLimits[];
   /** Providers with a live read in flight. */
   refreshing?: ProviderKind[];
   /** Per-account entries (`instance` set). Absent from older daemons. */
   accounts?: ProviderLimits[];
+  machines?: MachineUsageStatus[];
+  quota_sources?: QuotaSourceStatus[];
+}
+
+/** One configured HTTP quota source. The bearer is never returned. */
+export interface QuotaSourceView {
+  id: string;
+  name: string;
+  url: string;
+  provider: ProviderKind;
+  instance?: string;
+  has_bearer?: boolean;
+}
+
+export interface QuotaSourcesResult {
+  sources: QuotaSourceView[];
+  status?: QuotaSourceStatus[];
+}
+
+export interface QuotaSourceInput {
+  id?: string;
+  name: string;
+  url: string;
+  provider: ProviderKind;
+  instance?: string;
+  /** Absent keeps the stored token; empty clears it. */
+  bearer?: string;
+}
+
+export interface QuotaSourcesSetParams {
+  sources: QuotaSourceInput[];
+}
+
+export interface ResetCreditRedeemParams {
+  provider: ProviderInstance;
+  window: string;
+  confirm?: boolean;
+}
+
+export interface ResetCreditRedeemResult {
+  message: string;
 }
 
 export type AccountStatus = "signed_in" | "needs_sign_in" | "signed_out" | "unknown";
@@ -5122,6 +5289,10 @@ export interface PeerFilesBeginParams { transfer_id: Uuid; name: string; is_fold
 export interface PeerFilesBeginResult { offsets: number[]; complete?: boolean; dest_path?: string | null }
 export interface PeerFilesChunkParams { transfer_id: Uuid; index: number; offset: number; data: string }
 export interface PeerFilesFinishResult { dest_path: string; files: number; bytes: number; skill?: SkillLanded | null }
+export interface PeerAssetsBeginParams { asset_id: AssetId; name: string; media_type: string; size: number; sha256: string }
+export interface PeerAssetsBeginResult { offset: number; complete?: boolean }
+export interface PeerAssetsChunkParams { asset_id: AssetId; offset: number; data: string }
+export interface PeerAssetsFinishResult { asset_id: AssetId; size: number }
 
 // ---- user skills on every machine (ADE-86; skill_sync.rs) ----
 
@@ -5839,6 +6010,7 @@ export interface Methods {
   "threads.checkpoints": [ThreadsCheckpointsParams, ThreadsCheckpointsResult];
   "threads.diff": [ThreadsDiffParams, Diff];
   "threads.revert": [ThreadsRevertParams, ThreadsRevertResult];
+  "threads.regenerate": [ThreadsRegenerateParams, ThreadsRegenerateResult];
   "terminals.create": [TerminalsCreateParams, TerminalInfo];
   "terminals.list": [TerminalsListParams, TerminalsListResult];
   "terminals.input": [TerminalsInputParams, Empty];
@@ -5846,6 +6018,8 @@ export interface Methods {
   "terminals.close": [TerminalsCloseParams, Empty];
   "terminals.subscribe": [TerminalsSubscribeParams, Empty];
   "terminals.unsubscribe": [TerminalsCloseParams, Empty];
+  "terminals.history.list": [TerminalsHistoryListParams, TerminalsHistoryListResult];
+  "terminals.history.clear": [Empty, TerminalsHistoryClearResult];
   "approvals.respond": [ApprovalsRespondParams, Empty];
   "approvals.list": [ApprovalsListParams, ApprovalsListResult];
   "requests.progress": [{ thread_id?: ThreadId | null }, { items: RequestProgress[] }];
@@ -5875,6 +6049,9 @@ export interface Methods {
   "secrets.add": [SecretsAddParams, SecretsAddResult];
   "usage.summary": [UsageSummaryParams, UsageSummaryResult];
   "usage.limits": [UsageLimitsParams, UsageLimitsResult];
+  "usage.quota_sources.get": [Empty, QuotaSourcesResult];
+  "usage.quota_sources.set": [QuotaSourcesSetParams, QuotaSourcesResult];
+  "usage.reset_credit.redeem": [ResetCreditRedeemParams, ResetCreditRedeemResult];
   "git.status": [GitStatusParams, GitStatus];
   "git.log": [GitLogParams, GitLogResult];
   "git.branches": [GitBranchesParams, GitBranchesResult];
@@ -5977,6 +6154,9 @@ export interface Methods {
   "peer.files.chunk": [PeerFilesChunkParams, { offset: number }];
   "peer.files.finish": [{ transfer_id: Uuid }, PeerFilesFinishResult];
   "peer.files.abort": [{ transfer_id: Uuid }, Empty];
+  "peer.assets.begin": [PeerAssetsBeginParams, PeerAssetsBeginResult];
+  "peer.assets.chunk": [PeerAssetsChunkParams, { offset: number }];
+  "peer.assets.finish": [{ asset_id: AssetId }, PeerAssetsFinishResult];
   "plugins.inventory": [Empty, PluginInventory];
   "plugins.network_view": [Empty, PluginsNetworkView];
   "plugins.copy": [PluginsCopyParams, PluginsCopyResult];
@@ -6074,7 +6254,7 @@ export interface LoginBrokerStatus {
   lender?: LenderStatus;
   /** Every member, and whether "Share this machine's sign-ins" can pick it. Absent before 0.27.2. */
   lenders?: LenderCandidate[];
-  /** The effective lender per lendable agent (`claude-code`, `codex`, `omp`): the agent's own lender when one is set
+  /** The effective lender per lendable agent (`codex`, `omp`; never `claude-code`): the agent's own lender when one is set
    * with `login.broker.set { provider }`, else the default in `lender`. Absent before 0.27.3
    * (`LOGIN_BROKER_PER_KIND_FEATURE`): use `lender` for every agent then. */
   lenders_by_kind?: Partial<Record<ProviderKind, LenderStatus>>;
@@ -6129,7 +6309,7 @@ export interface LoginBrokerSetParams {
   sign_out_old?: boolean;
   /** How the lender was chosen; absent means "manual". Setting the current lender again records the choice. */
   via?: LenderVia;
-  /** Set the lender of this agent only (0.27.3+, `LOGIN_BROKER_PER_KIND_FEATURE`): `claude-code`, `codex` or `omp`.
+  /** Set the lender of this agent only (0.27.3+, `LOGIN_BROKER_PER_KIND_FEATURE`): `codex` or `omp`.
    * With `machine_id: null` the agent's own lender is removed and it follows the default again. Absent: the default. */
   provider?: ProviderKind;
 }

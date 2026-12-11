@@ -4,9 +4,11 @@ import { resolveAction } from '../problems/actions.ts'
 import { asError } from '../../../../packages/koko-client/src/problem.ts'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { tokens, usd } from '@/lib/format'
-import { PROVIDER_NAMES, limitLabel, limitLeftLabel, limitPace, limitUsed, limitTone, resetIn, staleCaption, staleFix, updatedAgo } from '@/lib/providerUsage'
+import { PROVIDER_NAMES, limitFillPercent, limitLabel, limitPace, limitPaceTickPercent, limitUsageLabel, limitUsageScreenReaderText, limitUsed, limitTone, resetIn, staleCaption, staleFix, updatedAgo, type LimitFillMode } from '@/lib/providerUsage'
+import { setLimitFillMode, useLimitFillMode } from './fillMode.ts'
 import { accountsOfKind, limitsForAccount } from '@/lib/accountUi'
-import type { AccountSummary, UsageLimitsResult, UsageGroup, UsageRow, UsageSummaryResult, ProviderLimits } from '../../../../packages/koko-client/src/types.ts'
+import type { AccountSummary, MachineUsageStatus, QuotaSourceStatus, UsageLimitsResult, UsageGroup, UsageRow, UsageSummaryResult, ProviderLimits } from '../../../../packages/koko-client/src/types.ts'
+import { PooledDialog, PricingDialog, QuotaSourcesDialog, RedeemDialog } from './PooledDialogs.tsx'
 import { getClient, useApp } from '../state.ts'
 import { askLimits } from '../nav/live.ts'
 import { getNav, useNav } from '../nav/store.ts'
@@ -33,24 +35,35 @@ export function UsagePage() {
   const connection = useApp(s => s.status)
   const running = useApp(s => s.threads.filter(t => t.status === 'running').length)
   const limits = useNav(s => s.limits)
+  const fillMode = useLimitFillMode()
   const refreshing = useNav(s => s.limitsRefreshing.length > 0)
   const [accounts, setAccounts] = useState<AccountSummary[]>([])
   const [accountLimits, setAccountLimits] = useState<ProviderLimits[]>([])
+  const [machines, setMachines] = useState<MachineUsageStatus[]>([])
+  const [quotaSources, setQuotaSources] = useState<QuotaSourceStatus[]>([])
   const [accountRevision, refreshAccounts] = useState(0)
+  const [pooledRevision, refetchPooled] = useState(0)
+  const [dialog, setDialog] = useState<{ kind: 'pooled'; entry: ProviderLimits } | { kind: 'redeem'; entry: ProviderLimits } | { kind: 'pricing'; model?: string } | { kind: 'quota' } | null>(null)
   useEffect(() => {
     const client = getClient()
     if (connection !== 'open' || !client) return
     let canceled = false
-    const unsubscribe = client.onNotification('usage.limits.changed', event => { if (!canceled) setAccountLimits((event as UsageLimitsResult).accounts ?? []) })
+    // The changed event carries this machine's own reading; pooling happens on the daemon, so re-ask pooled (cached, never a forced re-read).
+    const unsubscribe = client.onNotification('usage.limits.changed', () => { if (!canceled) refetchPooled(n => n + 1) })
     void client.call('providers.accounts.list', {}).then(r => { if (!canceled) setAccounts(r.accounts) }, () => {})
-    void client.call('usage.limits', { cached: true, all_accounts: true, ...(accountRevision > 0 ? { refresh: true } : {}) }).then(r => { if (!canceled) setAccountLimits(r.accounts ?? []) }, () => {})
+    void client.call('usage.limits', { cached: true, all_accounts: true, pooled: true, ...(accountRevision > 0 ? { refresh: true } : {}) }).then(r => {
+      if (canceled) return
+      setAccountLimits(r.accounts ?? [])
+      setMachines(r.machines ?? [])
+      setQuotaSources(r.quota_sources ?? [])
+    }, () => {})
     return () => { canceled = true; unsubscribe() }
-  }, [connection, accountRevision])
+  }, [connection, accountRevision, pooledRevision])
+  const accountFor = (entry: ProviderLimits) => accounts.find(a => a.key && entry.account_key && a.key === entry.account_key) ?? accounts.find(a => a.provider.kind === entry.provider && a.provider.instance === entry.instance)
   const groups = [...new Set([...limits.map(l => l.provider), ...accountLimits.map(l => l.provider)])].flatMap(kind => {
-    const own = accountsOfKind(accounts, kind)
-    const cards: { entry: ProviderLimits | undefined; account: AccountSummary | undefined }[] = own.length < 2 ? [{ entry: limits.find(l => l.provider === kind), account: own[0] }] : own.map(account => ({ entry: limitsForAccount(account, accountLimits, limits), account }))
-    const found = cards.filter((c): c is { entry: ProviderLimits; account: AccountSummary | undefined } => !!c.entry?.limits.length)
-    return found.length ? [{ kind, cards: found }] : []
+    const pooled = accountLimits.filter(entry => entry.provider === kind && entry.limits.length)
+    const cards = pooled.length ? pooled.map(entry => ({ entry, account: accountFor(entry) })) : [{ entry: limits.find(l => l.provider === kind), account: accounts.find(a => a.provider.kind === kind) }].filter((c): c is { entry: ProviderLimits; account: AccountSummary | undefined } => !!c.entry?.limits.length)
+    return cards.length ? [{ kind, cards }] : []
   })
   const newest = [...limits, ...accountLimits].reduce<string | undefined>((last, entry) => entry.updated_at && (!last || entry.updated_at > last) ? entry.updated_at : last, undefined)
   const [period, setPeriod] = useState<Period>('30')
@@ -75,8 +88,8 @@ export function UsagePage() {
     start.setUTCDate(start.getUTCDate() - Number(period === 'all' ? 30 : period) + 1)
     const since = period === 'all' ? undefined : start.toISOString()
     const client = getClient()!
-    const summary = client.call('usage.summary', { group_by: group, since })
-    const daily = group === 'day' ? summary : client.call('usage.summary', { group_by: 'day', since })
+    const summary = client.call('usage.summary', { group_by: group, since, pooled: true })
+    const daily = group === 'day' ? summary : client.call('usage.summary', { group_by: 'day', since, pooled: true })
     void Promise.all([summary, daily]).then(([summary, daily]) => {
       if (!canceled) { setLoaded({ scope, revision, summary, daily, end: now.toISOString().slice(0, 10) }); setFailure(null) }
     }, e => { if (!canceled) setFailure({ scope, error: asError(e) }) })
@@ -120,19 +133,31 @@ export function UsagePage() {
         {PERIODS.map(([value, label]) => <MenuItem key={value} id={value} label={label} checked={period === value} testId={`usage-period-${value}`} onSelect={() => changePeriod(value)} />)}
       </Menu>
       <Segmented aria-label="Group by" value={group} options={[{ value: 'provider', label: 'Agent' }, { value: 'model', label: 'Model' }, { value: 'day', label: 'Day' }]} onChange={v => changeGroup(v as UsageGroup)} testId="usage-group" />
-      <Button testId="usage-refresh" variant="ghost" icon={N.refresh} label="Refresh" disabled={loading} onClick={refreshAll}>{loading && data ? 'Refreshing…' : 'Refresh'}</Button>
+      <div style={row}><Label color={t.textSecondary} size={12}>Limit bars fill by</Label><Segmented aria-label="Limit bars fill by" value={fillMode} options={[{ value: 'remaining', label: 'Remaining' }, { value: 'used', label: 'Used' }]} onChange={v => setLimitFillMode(v as LimitFillMode)} testId="usage-fill-mode" /></div>
+      <div style={row}>
+        <Button testId="usage-prices" variant="ghost" label="Prices" onClick={() => setDialog({ kind: 'pricing' })}>Prices</Button>
+        <Button testId="usage-refresh" variant="ghost" icon={N.refresh} label="Refresh" disabled={loading} onClick={refreshAll}>{loading && data ? 'Refreshing…' : 'Refresh'}</Button>
+      </div>
     </div> },
   ]
   if (groups.length) {
     sections.push({ key: 'limits-heading', content: <Heading title="Account limits" detail={refreshing ? 'Updating…' : newest ? `Updated ${updatedAgo(newest, Date.now())}` : undefined} /> })
-    for (const group of groups) sections.push({ key: `limits-${group.kind}`, content: <div style={{ ...column, gap: 10 }}><div style={row}><ProviderMark kind={group.kind} size={14} /><Label color={t.textSecondary} size={12} weight={500}>{PROVIDER_NAMES[group.kind] ?? group.kind}</Label></div><div style={{ ...row, width: '100%', alignItems: 'stretch', flexWrap: 'wrap', gap: 14 }}>{group.cards.map(({ entry, account }) => <LimitCard key={account?.provider.instance ?? 'default'} entry={entry} account={account} showDefault={group.cards.length > 1} play={entryMotion} />)}</div></div> })
+    if (machines.length > 1) sections.push({ key: 'machines', content: <div testId="usage-machines" style={{ ...row, flexWrap: 'wrap', gap: 16 }}>{machines.map(machine => <Label key={machine.machine_id} color={machine.stale ? t.warning : t.textSecondary} size={12}>{machine.stale ? `${machine.name} · last seen ${updatedAgo(machine.updated_at, Date.now()) ?? 'earlier'} (stale)` : `${machine.name} · live`}</Label>)}</div> })
+    for (const group of groups) sections.push({ key: `limits-${group.kind}`, content: <div style={{ ...column, gap: 10 }}><div style={row}><ProviderMark kind={group.kind} size={14} /><Label color={t.textSecondary} size={12} weight={500}>{PROVIDER_NAMES[group.kind] ?? group.kind}</Label></div><div style={{ ...row, width: '100%', alignItems: 'stretch', flexWrap: 'wrap', gap: 14 }}>{group.cards.map(({ entry, account }) => <LimitCard key={entry.account_key ?? `${entry.provider}:${entry.instance ?? 'default'}`} entry={entry} account={account} showDefault={group.cards.length > 1} showMachine={machines.length > 1} play={entryMotion} onPooled={() => setDialog({ kind: 'pooled', entry })} onRedeem={() => setDialog({ kind: 'redeem', entry })} />)}</div></div> })
   }
+  sections.push({ key: 'quota', content: <div style={{ ...column, gap: 10 }}>
+    <div style={{ ...row, justifyContent: 'space-between' }}><Label color={t.text} size={14} weight={600}>Quota sources</Label><Button testId="usage-quota-manage" variant="ghost" label="Manage" onClick={() => setDialog({ kind: 'quota' })}>Manage</Button></div>
+    {quotaSources.length === 0 ? <Label color={t.textSecondary} size={12} lineHeight={18}>Extra limit windows from your own endpoint can join an account card.</Label> : quotaSources.map(source => <div key={source.id} style={{ ...row, justifyContent: 'space-between', gap: 12 }}>
+      <Label color={t.text} size={13}>{source.name}</Label>
+      {source.ok ? <Label color={t.textSecondary} size={12}>{`Reading windows${source.updated_at ? ` · updated ${updatedAgo(source.updated_at, Date.now())}` : ''}`}</Label> : <Label color={t.red} size={12}>{source.error ?? 'Could not read this source.'}</Label>}
+    </div>)}
+  </div> })
   if (loading && !stats) sections.push({ key: 'loading', content: <div role="status" style={{ ...column, gap: 16 }}><Label color={t.textSecondary} size={12}>Loading usage…</Label><div style={{ height: 150, borderRadius: 10, backgroundColor: t.buttonSecondary }} /></div> })
   if (error) sections.push({ key: 'error', content: <div role="alert" style={{ ...column, gap: 10 }}><ProblemLine error={error} action={data ? 'refresh usage' : 'load usage'} retry={refreshAll} testId="usage-problem" />{data && <Label color={t.textSecondary}>Showing the last loaded totals.</Label>}</div> })
   if (stats) {
     const total = stats.summary.total
     sections.push({ key: 'stats', content: <div testId="usage-stats" style={{ ...row, width: '100%', alignItems: 'flex-start', gap: 24, paddingTop: 8, paddingBottom: 26, borderBottomWidth: 1, borderColor: t.border }}>
-      <Stat salt={statSalt.current} label="Reported cost" value={usd(total.cost_usd)} note="Pay-as-you-go equivalent, not your bill" />
+      <Stat salt={statSalt.current} label="Reported cost" value={total.unpriced && total.cost_usd === 0 && !total.cost_estimated ? '—' : usd(total.cost_usd)} note={total.unpriced && total.cost_usd === 0 && !total.cost_estimated ? 'No price known yet — set one under Prices' : total.unpriced ? 'Known amount only; some models have no price yet' : total.cost_estimated ? 'Includes API-equivalent estimates from your prices' : 'Pay-as-you-go equivalent, not your bill'} />
       <Stat salt={statSalt.current} label="Input + output tokens" value={tokens(count(total))} note={`${tokens(total.usage.input_tokens)} input · ${tokens(total.usage.output_tokens)} output`} />
       <Stat salt={statSalt.current} label="Completed turns" value={total.turns.toLocaleString()} note={`${tokens(total.usage.cache_read_tokens)} cache read · ${tokens(total.usage.cache_write_tokens)} cache write`} />
     </div> })
@@ -155,23 +180,38 @@ export function UsagePage() {
     </div> : <div style={{ ...column, gap: 10, paddingTop:30, paddingBottom:30, alignItems:'flex-start' }}><Label color={t.text}>No usage in this period</Label><Label color={t.textSecondary} size={13} lineHeight={20.8} style={{maxWidth:440}}>Usage appears here after an agent finishes a turn on this machine. Try a longer period to see earlier activity.</Label>{period !== 'all' && <Button onClick={() => changePeriod('all')}>Show all time</Button>}</div> })
     sections.push({ key: 'breakdown', content: <Rise kind="pane" play={panePlay}><div style={{ ...column, gap: 20, paddingBottom:12 }}><Heading title="Breakdown" />{rows.length>0&&<div style={{ ...row, width: '100%', gap: 0 }}>{[group === 'provider' ? 'Agent' : group === 'model' ? 'Model' : 'Day (UTC)', 'Turns', 'Tokens', 'Cost'].map((s, i) => <Label key={s} color={t.textSecondary} size={11} style={{ width: i === 0 ? '50%' : '16.666%', textAlign: i ? 'right' : 'left' }}>{s}</Label>)}</div>}</div></Rise> })
     for (const r of rows) sections.push({ key: `row-${r.key}`, content: <Rise kind="pane" play={panePlay}><div style={{ ...row, width: '100%', gap: 0, paddingTop: 16, paddingBottom: 16, borderTopWidth: 1, borderColor: t.border }}>
-      <div style={{ ...column, width: '50%', gap: 10 }}><div style={row}>{group === 'provider' && <ProviderMark kind={r.key} size={14} />}<Label color={t.text} size={13} truncate>{group === 'provider' ? PROVIDER_NAMES[r.key] ?? r.key : group === 'day' ? dayLabel(r.key, true) : r.key === '(default)' ? 'Default model' : r.key}</Label></div><div style={{ height: 3, maxWidth: 240, backgroundColor: t.buttonSecondary, borderRadius: 2 }}><div style={{ width: `${count(r) / max * 100}%`, height: 3, backgroundColor: ink(t, .5), borderRadius: 2 }} /></div></div>
-      {[r.turns.toLocaleString(), tokens(count(r)), usd(r.cost_usd)].map((v, i) => <Label key={i} color={t.text} size={13} style={{ width: '16.666%', textAlign: 'right' }}>{v}</Label>)}
+      <div style={{ ...column, width: '50%', gap: 10 }}><div style={row}>{group === 'provider' && <ProviderMark kind={r.key} size={14} />}<Label color={t.text} size={13} truncate>{group === 'provider' ? PROVIDER_NAMES[r.key] ?? r.key : group === 'day' ? dayLabel(r.key, true) : r.key === '(default)' ? 'Default model' : r.key}</Label>{group === 'model' && r.unpriced && <Button testId={`usage-set-price-${r.key}`} variant="ghost" label="Set price" onClick={() => setDialog({ kind: 'pricing', model: r.key })}>Set price</Button>}</div><div style={{ height: 3, maxWidth: 240, backgroundColor: t.buttonSecondary, borderRadius: 2 }}><div style={{ width: `${count(r) / max * 100}%`, height: 3, backgroundColor: ink(t, .5), borderRadius: 2 }} /></div></div>
+      <Label color={t.text} size={13} style={{ width: '16.666%', textAlign: 'right' }}>{r.turns.toLocaleString()}</Label>
+      <Label color={t.text} size={13} style={{ width: '16.666%', textAlign: 'right' }}>{tokens(count(r))}</Label>
+      <div style={{ ...row, width: '16.666%', justifyContent: 'flex-end', gap: 6 }}>{r.unpriced && r.cost_usd === 0 && !r.cost_estimated ? <Label color={t.warning} size={13}>No price</Label> : <><Label color={t.text} size={13}>{usd(r.cost_usd)}</Label>{r.cost_estimated && <Label color={t.textSecondary} size={11}>est.</Label>}{r.unpriced && <Label color={t.warning} size={11}>unpriced</Label>}</>}</div>
     </div></Rise> })
-    sections.push({ key: 'note', content: <Label color={t.textSecondary} size={12} lineHeight={19}>Turns recorded by this Koko daemon. Cost is each agent's own figure — on a subscription (Claude, Codex) it's the pay-as-you-go equivalent, not your actual bill, and some agents report none. Cache tokens count toward cost but are listed separately.</Label> })
+    sections.push({ key: 'note', content: <Label color={t.textSecondary} size={12} lineHeight={19}>Turns recorded by your Koko machines, pooled. An away machine contributes its last reading and is named stale above, never counted as zero. Cost is each agent's own figure unless you set a price — on a subscription (Claude, Codex) it's the pay-as-you-go equivalent, not your actual bill, and some agents report none. Cache tokens count toward cost but are listed separately.</Label> })
   }
-  return <div testId="page-usage" style={{ ...column, flexGrow: 1, minHeight: 0 }}><virtual-list testId="usage-scroll" style={{ flexGrow: 1, minHeight: 0 }} estimatedItemHeight={140}>{sections.map(({ key, content }) => <div key={key} style={{ ...row, width: '100%', justifyContent: 'center', paddingLeft: 40, paddingRight: 40, paddingTop: key === 'toolbar' ? 26 : key.startsWith('row-') ? 0 : 28, paddingBottom: key === 'note' ? 64 : 0 }}><div style={{ ...column, flexGrow: 1, flexBasis: 0, width: '100%', maxWidth: 960 }}>{content}</div></div>)}</virtual-list></div>
+  const dialogName = dialog && (dialog.kind === 'pooled' || dialog.kind === 'redeem') ? accountFor(dialog.entry)?.name ?? dialog.entry.account_key?.split(':').slice(1).join(':') ?? 'CLI account' : ''
+  return <div testId="page-usage" style={{ ...column, flexGrow: 1, minHeight: 0 }}><virtual-list testId="usage-scroll" style={{ flexGrow: 1, minHeight: 0 }} estimatedItemHeight={140}>{sections.map(({ key, content }) => <div key={key} style={{ ...row, width: '100%', justifyContent: 'center', paddingLeft: 40, paddingRight: 40, paddingTop: key === 'toolbar' ? 26 : key.startsWith('row-') ? 0 : 28, paddingBottom: key === 'note' ? 64 : 0 }}><div style={{ ...column, flexGrow: 1, flexBasis: 0, width: '100%', maxWidth: 960 }}>{content}</div></div>)}</virtual-list>
+    {dialog?.kind === 'pooled' && <PooledDialog entry={dialog.entry} accountName={dialogName} machines={machines} onClose={() => setDialog(null)} />}
+    {dialog?.kind === 'redeem' && <RedeemDialog entry={dialog.entry} accountName={dialogName} onDone={refreshAll} onClose={() => setDialog(null)} />}
+    {dialog?.kind === 'pricing' && <PricingDialog focusModel={dialog.model} models={group === 'model' ? rows.filter(r => r.unpriced).map(r => r.key) : []} onSaved={() => refresh(n => n + 1)} onClose={() => setDialog(null)} />}
+    {dialog?.kind === 'quota' && <QuotaSourcesDialog onChanged={() => refetchPooled(n => n + 1)} onClose={() => setDialog(null)} />}
+  </div>
 }
 
 function Heading({ title, detail }: { title: string; detail?: string }) { const t = useTheme(); return <div style={{ ...row, justifyContent: 'space-between' }}><Label color={t.text} size={14} weight={600}>{title}</Label>{detail && <Label color={t.textSecondary} size={12}>{detail}</Label>}</div> }
 /** A headline number. When the range changes by pointer the old figure leaves while the new one rises in (`Swap kind="text"`); `salt` changes for a keyboard change, which remounts the swap and shows the figure at once. */
 function Stat({ label, value, note, salt }: { label: string; value: string; note: string; salt: number }) { const t = useTheme(); return <div style={{ ...column, flexBasis: 0, flexGrow: 1, gap: 8 }}><Label color={t.textSecondary} size={12} lineHeight={18}>{label}</Label><SwapOnChange key={salt} active={value} style={{ justifyContent: 'flex-start' }}><Label color={t.text} size={34} lineHeight={40.8} weight={500}>{value}</Label></SwapOnChange><Label color={t.textSecondary} size={12} lineHeight={18}>{note}</Label></div> }
-function LimitCard({ entry, account, showDefault, play }: { entry: ProviderLimits; account?: AccountSummary; showDefault: boolean; /** The bars grow in when the page was opened by pointer. */ play: boolean }) {
+function LimitCard({ entry, account, showDefault, showMachine, play, onPooled, onRedeem }: { entry: ProviderLimits; account?: AccountSummary; showDefault: boolean; showMachine: boolean; /** The bars grow in when the page was opened by pointer. */ play: boolean; onPooled: () => void; onRedeem: () => void }) {
   const t = useTheme(); const now = Date.now(); const signIn = resolveAction(staleFix(entry), {}, 'usage-sign-in')
-  return <div style={{ ...column, flexBasis: 248, flexGrow: 1, gap: 16, padding: 16, borderWidth: 1, borderColor: t.border, borderRadius: 12 }}><div style={row}><ProviderMark kind={entry.provider} size={20} /><Label color={t.text} size={13} weight={500} style={{ flexGrow: 1 }}>{account?.name ?? 'CLI account'}</Label>{showDefault && account?.is_default && <Label color={t.textSecondary} size={11}>Default</Label>}<Label color={t.textSecondary} size={12}>{entry.plan ?? account?.identity?.plan ?? ''}</Label></div>{entry.limits.map((limit, i) => {
+  const fillMode = useLimitFillMode()
+  const pooled = (entry.pooled_from?.length ?? 0) > 1
+  const title = account?.name ?? entry.account_key?.split(':').slice(1).join(':') ?? 'CLI account'
+  return <div style={{ ...column, flexBasis: 248, flexGrow: 1, gap: 16, padding: 16, borderWidth: 1, borderColor: t.border, borderRadius: 12 }}><div style={row}><ProviderMark kind={entry.provider} size={20} /><Label color={t.text} size={13} weight={500} style={{ flexGrow: 1 }} truncate>{title}</Label>{showDefault && account?.is_default && <Label color={t.textSecondary} size={11}>Default</Label>}<Label color={t.textSecondary} size={12}>{entry.plan ?? account?.identity?.plan ?? ''}</Label></div>{entry.limits.map((limit, i) => {
     const used = limitUsed(limit, now); const pace = limitPace(limit, now); const reset = resetIn(limit.resets_at, now)
-    return <div key={i} style={{ ...column, gap: 7 }}><div style={{ ...row, justifyContent: 'space-between' }}><Label color={t.text} size={12}>{limitLabel(limit, entry.provider)}</Label><Label color={t.textSecondary} size={12}>{limitLeftLabel(limit, now)}</Label></div>{used !== null && <div style={{ position: 'relative', height: 4, backgroundColor: ink(t, .1), borderRadius: 2 }}><LimitFill left={Math.max(0, 100 - used)} play={play} color={limitTone(used) === 'critical' ? t.red : limitTone(used) === 'warning' ? t.warning : ink(t, .65)} />{pace && <div style={{ position: 'absolute', left: 0, top: -3, height: 10, width: `${pace.evenLeft}%`, borderRightWidth: 1, borderColor: ink(t, .45) }} />}</div>}{reset !== null && <div style={{ ...row, justifyContent: 'space-between' }}><Label color={t.textSecondary} size={11}>{reset}</Label>{pace && <Label color={pace.short ? t.warning : t.textSecondary} size={11}>{pace.label}</Label>}</div>}</div>
-  })}{staleCaption(entry, now) && <Label color={t.textSecondary} size={11}>{staleCaption(entry, now)}</Label>}{signIn && <div testId={signIn.testId} onClick={signIn.onClick} style={{ alignSelf: 'flex-start', cursor: 'pointer' }}><Label color={t.text} size={12} weight={500}>{signIn.label}</Label></div>}</div>
+    const fill = limitFillPercent(used, fillMode)
+    return <div key={i} style={{ ...column, gap: 7 }}><div style={{ ...row, justifyContent: 'space-between' }}><Label color={t.text} size={12}>{limitLabel(limit, entry.provider)}</Label><Label color={t.textSecondary} size={12}>{limitUsageLabel(limit, now)}</Label></div>{used !== null && fill !== null && <div role="meter" aria-label={limitLabel(limit, entry.provider)} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(fill)} aria-valuetext={limitUsageScreenReaderText(limit, now)} style={{ position: 'relative', height: 4, backgroundColor: ink(t, .1), borderRadius: 2 }}><LimitFill fill={fill} play={play} color={limitTone(used) === 'critical' ? t.red : limitTone(used) === 'warning' ? t.warning : ink(t, .65)} />{pace && <div style={{ position: 'absolute', left: 0, top: -3, height: 10, width: `${limitPaceTickPercent(pace.evenLeft, fillMode)}%`, borderRightWidth: 1, borderColor: ink(t, .45) }} />}</div>}{reset !== null && <div style={{ ...row, justifyContent: 'space-between' }}><Label color={t.textSecondary} size={11}>{reset}</Label>{pace && <Label color={pace.short ? t.warning : t.textSecondary} size={11}>{pace.label}</Label>}</div>}</div>
+  })}{entry.reset_credits && entry.reset_credits.available > 0 && <div style={{ ...row, justifyContent: 'space-between' }}><Label color={t.textSecondary} size={12}>{`${entry.reset_credits.available} reset ${entry.reset_credits.available === 1 ? 'credit' : 'credits'}`}</Label>{entry.reset_credits.redeemable && <Button testId={`usage-redeem-${entry.instance ?? 'default'}`} variant="ghost" label="Use reset" onClick={onRedeem}>Use reset</Button>}</div>}
+  {staleCaption(entry, now) && <Label color={t.textSecondary} size={11}>{staleCaption(entry, now)}</Label>}
+  {pooled ? <div testId={`usage-pooled-${entry.instance ?? 'default'}`} onClick={onPooled} style={{ alignSelf: 'flex-start', cursor: 'pointer' }}><Label color={t.text} size={12} weight={500}>{`Pooled · ${entry.pooled_from!.length} machines`}</Label></div> : showMachine && entry.machine_name ? <Label color={t.textSecondary} size={11}>{`On ${entry.machine_name}`}</Label> : null}
+  {signIn && <div testId={signIn.testId} onClick={signIn.onClick} style={{ alignSelf: 'flex-start', cursor: 'pointer' }}><Label color={t.text} size={12} weight={500}>{signIn.label}</Label></div>}</div>
 }
 
 const storedPlan = Number(load('usage.plan-cost', null))

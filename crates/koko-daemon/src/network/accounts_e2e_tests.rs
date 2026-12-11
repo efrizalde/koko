@@ -354,7 +354,7 @@ async fn a_desktop_signs_accounts_in_on_another_machine_with_its_device_grant() 
     assert!(!claude_accounts(&b.state).contains_key(&instance.instance));
 
     // Binding to a lender: b has none, and says so, but does not refuse the desktop.
-    let bind = at_b.call_raw(LoginBrokerBind::NAME, json!({"provider": "claude-code", "instance": "nope", "broker_account": "x"})).await;
+    let bind = at_b.call_raw(LoginBrokerBind::NAME, json!({"provider": "codex", "instance": "nope", "broker_account": "x"})).await;
     assert!(!refused(&bind), "{bind:?}");
 
     // A browser sign-in on b caught by the desktop's own computer, and cancelled.

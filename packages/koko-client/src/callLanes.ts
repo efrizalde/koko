@@ -39,6 +39,8 @@ export const CONTROL_METHODS: readonly string[] = [
 /** Methods that run a subprocess, probe the network or wait on another machine. */
 export const SLOW_METHODS: readonly string[] = [
   "usage.summary",
+  "usage.quota_sources.set",
+  "usage.reset_credit.redeem",
   "providers.list",
   "providers.accounts.usage",
   "providers.accounts.catalog",

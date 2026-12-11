@@ -3020,6 +3020,12 @@ pub enum TranscriptEntry {
         #[serde(default)]
         seq: EventSeq,
         commit: String,
+        /// False for a conversation-only rewind (files kept). Entries from
+        /// before the choice existed always restored files.
+        #[serde(default = "default_true")]
+        files_restored: bool,
+        #[serde(default)]
+        conversation: RewindConversation,
         at: DateTime<Utc>,
     },
     /// Deselected repositories of a group worktree thread changed outside its
@@ -3210,6 +3216,78 @@ pub struct Settings {
     /// What happens when a thread settles, by project id. A project that is absent keeps everything off.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub thread_cleanup: BTreeMap<String, ThreadCleanupSettings>,
+    /// Usage pricing: per-model prices and model mappings for cost totals.
+    #[serde(default, skip_serializing_if = "UsageSettings::is_empty")]
+    pub usage: UsageSettings,
+}
+
+/// Per-model prices and model mappings for usage cost totals. Prices are
+/// API-equivalent estimates: they price recorded tokens, they are not a bill.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct UsageSettings {
+    /// Custom prices by model id, USD per million tokens.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_prices: Vec<ModelPrice>,
+    /// Alias or preview model ids counted toward a target model's totals.
+    /// Applied before totals; removing a mapping reverses it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_mappings: Vec<ModelMapping>,
+}
+
+impl UsageSettings {
+    pub fn is_empty(&self) -> bool {
+        self.model_prices.is_empty() && self.model_mappings.is_empty()
+    }
+
+    /// The model whose totals `model` counts toward, following mappings
+    /// (a mapping chain resolves to its end; a cycle stops at the repeat).
+    pub fn mapped_model<'a>(&'a self, model: &'a str) -> &'a str {
+        let mut current = model;
+        for _ in 0..self.model_mappings.len() {
+            match self.model_mappings.iter().find(|mapping| mapping.from == current) {
+                Some(mapping) if mapping.to != current => current = &mapping.to,
+                _ => break,
+            }
+        }
+        current
+    }
+
+    pub fn price_for(&self, model: &str) -> Option<&ModelPrice> {
+        self.model_prices.iter().find(|price| price.model == model)
+    }
+}
+
+/// A custom price for one model, USD per million tokens.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ModelPrice {
+    pub model: String,
+    pub input_per_million: f64,
+    pub output_per_million: f64,
+    /// Cache-read price. Absent: cache reads price at the input price.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_per_million: Option<f64>,
+    /// Cache-write price. Absent: cache writes price at the input price.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_per_million: Option<f64>,
+}
+
+impl ModelPrice {
+    /// The API-equivalent cost of these tokens at this price.
+    pub fn cost(&self, usage: &Usage) -> f64 {
+        let per_million = |tokens: u64, price: f64| tokens as f64 * price / 1_000_000.0;
+        per_million(usage.input_tokens, self.input_per_million)
+            + per_million(usage.output_tokens, self.output_per_million)
+            + per_million(usage.cache_read_tokens, self.cache_read_per_million.unwrap_or(self.input_per_million))
+            + per_million(usage.cache_write_tokens, self.cache_write_per_million.unwrap_or(self.input_per_million))
+    }
+}
+
+/// Count one model id's usage toward another model's totals.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ModelMapping {
+    pub from: String,
+    pub to: String,
 }
 
 /// When an idle thread counts as settled. An archived thread is always settled; a thread whose turn just ended is
@@ -3759,6 +3837,7 @@ impl Default for Settings {
             older_after: OlderAfter::default(),
             accounts_shared: AccountsShared::default(),
             thread_cleanup: BTreeMap::new(),
+            usage: UsageSettings::default(),
         }
     }
 }
@@ -3857,6 +3936,24 @@ impl SessionReleaseReason {
             Self::Idle | Self::Update => None,
         }
     }
+}
+
+/// How a rewind treated the provider conversation, so clients can label the
+/// result honestly instead of implying every rewind forks natively.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum RewindConversation {
+    /// The provider conversation itself was forked or resumed at the kept
+    /// turns; the rewound turns are gone from its history.
+    #[default]
+    Forked,
+    /// The provider cannot drop turns, so the next turn starts a fresh
+    /// session seeded with the kept history (a portable handoff).
+    FreshSession,
+    /// The conversation could not be rewound; the provider still holds the
+    /// rewound turns. Kept for events recorded before the fresh-session
+    /// fallback existed.
+    Unchanged,
 }
 
 /// Git snapshots bracketing one turn. `after` is absent while the turn runs.

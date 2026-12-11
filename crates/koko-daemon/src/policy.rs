@@ -173,20 +173,57 @@ pub(crate) fn require_task_project(principal: &crate::auth::Principal, task: &Ta
     }
 }
 
+/// Whether `cwd` is `root` or inside it, comparing canonical paths where they resolve (a symlinked
+/// checkout and its real folder are the same place) and the spelled paths where they do not.
+fn path_within(cwd: &str, root: &str) -> bool {
+    let cwd_path = std::fs::canonicalize(cwd).unwrap_or_else(|_| std::path::PathBuf::from(cwd));
+    let root_path = std::fs::canonicalize(root).unwrap_or_else(|_| std::path::PathBuf::from(root));
+    cwd_path.starts_with(&root_path)
+}
+
 pub(crate) fn require_cwd_project(state: &AppState, principal: &crate::auth::Principal, cwd: &str) -> Result<(), RpcError> {
     if principal.allowed_projects.is_none() {
         return Ok(());
     }
-    let cwd_path = std::fs::canonicalize(cwd).unwrap_or_else(|_| std::path::PathBuf::from(cwd));
     let projects = state.store.projects_list().map_err(internal)?;
-    let allowed = projects.into_iter().any(|p| {
-        if !principal.allows_project(p.id) {
-            return false;
-        }
-        let proj_path = std::fs::canonicalize(&p.path).unwrap_or_else(|_| std::path::PathBuf::from(&p.path));
-        cwd_path.starts_with(&proj_path)
-    });
+    let allowed = projects.into_iter().any(|p| principal.allows_project(p.id) && path_within(cwd, &p.path));
     if allowed { Ok(()) } else { Err(RpcError::forbidden("project access restricted")) }
+}
+
+/// Where a restricted caller may start (or keep using) a shell: inside a project it may use, or inside
+/// the working folder the daemon itself recorded for the thread the shell belongs to. A worktree lives
+/// outside its project's checkout, so the project check alone would refuse the thread's own folder;
+/// naming a thread must still not widen the choice to anywhere else.
+pub(crate) fn require_terminal_cwd(
+    state: &AppState,
+    principal: &crate::auth::Principal,
+    thread_cwd: Option<&str>,
+    cwd: &str,
+) -> Result<(), RpcError> {
+    if principal.allowed_projects.is_none() {
+        return Ok(());
+    }
+    if let Some(thread_cwd) = thread_cwd
+        && path_within(cwd, thread_cwd)
+    {
+        return Ok(());
+    }
+    require_cwd_project(state, principal, cwd)
+}
+
+/// A terminal starts in a folder that exists on this machine. A thread's worktree can be removed while the
+/// thread still names it, and a client on another machine can name a folder this machine never had: say so
+/// plainly instead of failing the shell spawn with a process error.
+pub(crate) fn require_terminal_folder(cwd: &str) -> Result<(), RpcError> {
+    if cwd.trim().is_empty() {
+        return Err(RpcError::invalid_params("cwd is empty"));
+    }
+    match std::fs::metadata(cwd) {
+        Ok(meta) if meta.is_dir() => Ok(()),
+        Ok(_) => Err(RpcError::invalid_params(format!("not a folder: {cwd}"))),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Err(RpcError::not_found(format!("folder {cwd}"))),
+        Err(_) => Err(RpcError::invalid_params(format!("cannot open folder: {cwd}"))),
+    }
 }
 
 pub(crate) fn require_terminal_project(state: &AppState, principal: &crate::auth::Principal, info: &TerminalInfo) -> Result<(), RpcError> {
@@ -194,7 +231,8 @@ pub(crate) fn require_terminal_project(state: &AppState, principal: &crate::auth
         return Ok(());
     }
     if let Some(tid) = info.thread_id {
-        return require_thread_project(state, principal, tid).map(|_| ());
+        let thread = require_thread_project(state, principal, tid)?;
+        return require_terminal_cwd(state, principal, Some(&thread.cwd), &info.cwd);
     }
     require_cwd_project(state, principal, &info.cwd)
 }
@@ -262,6 +300,64 @@ mod tests {
         }
     }
 
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("koko-policy-{name}-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_terminal_folder_must_exist_and_be_a_folder() {
+        let dir = scratch("terminal-folder");
+        assert!(require_terminal_folder(&dir.to_string_lossy()).is_ok());
+
+        // A removed worktree: the thread still names the folder, but it is gone.
+        let gone = dir.join("removed-worktree");
+        let err = require_terminal_folder(&gone.to_string_lossy()).unwrap_err();
+        assert_eq!(err.code, codes::NOT_FOUND);
+        assert!(err.message.contains("removed-worktree"), "{}", err.message);
+
+        // A file is not a folder a shell can start in.
+        let file = dir.join("file.txt");
+        std::fs::write(&file, "x").unwrap();
+        let err = require_terminal_folder(&file.to_string_lossy()).unwrap_err();
+        assert_eq!(err.code, codes::INVALID_PARAMS);
+
+        // No folder named at all is a bad request, not a missing folder.
+        let err = require_terminal_folder("  ").unwrap_err();
+        assert_eq!(err.code, codes::INVALID_PARAMS);
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_folder_is_within_itself_and_its_children_only() {
+        let dir = scratch("path-within");
+        let child = dir.join("member");
+        std::fs::create_dir_all(&child).unwrap();
+        let root = dir.to_string_lossy().into_owned();
+        assert!(path_within(&root, &root));
+        assert!(path_within(&child.to_string_lossy(), &root));
+        // A sibling whose name merely starts with the root's name is outside it.
+        let sibling = format!("{root}-other");
+        assert!(!path_within(&sibling, &root));
+        assert!(!path_within(&root, &child.to_string_lossy()));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    fn principal(allowed_projects: Option<Vec<String>>) -> Principal {
+        Principal {
+            token_id: uuid::Uuid::now_v7(),
+            label: "test".into(),
+            scopes: vec![Scope::TerminalOperate],
+            kind: crate::auth::PrincipalKind::Device,
+            role: None,
+            expires_at: None,
+            allowed_machines: None,
+            allowed_projects,
+        }
+    }
+
     #[test]
     fn project_references_stay_inside_a_restricted_principals_projects() {
         let dir = crate::network::testutil::TempDir::new("policy-mentions");
@@ -297,5 +393,33 @@ mod tests {
         assert!(require_message_mentions_project(&state, &principal, &pull(Some(allowed))).is_ok());
         assert!(require_message_mentions_project(&state, &principal, &pull(Some(other))).is_err());
         assert!(require_message_mentions_project(&state, &principal, &pull(None)).is_ok(), "no project named, nothing to restrict");
+    }
+
+    #[test]
+    fn a_restricted_caller_may_use_the_threads_own_folder_but_no_other() {
+        let dir = scratch("terminal-cwd");
+        let paths = crate::config::Paths::resolve(Some(dir.join("data"))).unwrap();
+        let state = AppState::initialize_in_memory(&paths).unwrap();
+        // A worktree folder outside every project checkout, as managed worktrees are.
+        let worktree = dir.join("worktrees").join("repo").join("abc");
+        std::fs::create_dir_all(&worktree).unwrap();
+        let worktree = worktree.to_string_lossy().into_owned();
+        let member = format!("{worktree}/api");
+        let restricted = principal(Some(vec![uuid::Uuid::now_v7().to_string()]));
+
+        // The thread's own folder (and a member folder inside its container) is allowed...
+        assert!(require_terminal_cwd(&state, &restricted, Some(&worktree), &worktree).is_ok());
+        assert!(require_terminal_cwd(&state, &restricted, Some(&worktree), &member).is_ok());
+        // ...but naming the thread does not widen the choice beyond it.
+        let elsewhere = dir.join("elsewhere").to_string_lossy().into_owned();
+        let err = require_terminal_cwd(&state, &restricted, Some(&worktree), &elsewhere).unwrap_err();
+        assert_eq!(err.code, codes::FORBIDDEN);
+        // Without a thread, only an allowed project's folder passes; there are none here.
+        let err = require_terminal_cwd(&state, &restricted, None, &worktree).unwrap_err();
+        assert_eq!(err.code, codes::FORBIDDEN);
+        // An unrestricted caller is not folder-checked at all.
+        assert!(require_terminal_cwd(&state, &principal(None), None, &elsewhere).is_ok());
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

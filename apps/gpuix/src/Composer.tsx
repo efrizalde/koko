@@ -7,12 +7,13 @@ import { type InputSelection } from './native/api.ts'
 export { useComposerOverlayHeight, useMeasureComposerOverlay } from './composer/height.ts'
 import { useMeasureComposerOverlay } from './composer/height.ts'
 import { coordinatorOpenParams, openingMessageText } from '../../../packages/koko-client/src/coordinator.ts'
-import { createdThreadId, optimisticThread, uuidv7, type NewChatCreate } from '../../../packages/koko-client/src/newChat.ts'
+import { createdThreadId, isQueuedCreate, optimisticThread, uuidv7, type NewChatCreate } from '../../../packages/koko-client/src/newChat.ts'
 import { newChats, optimisticCreates, useNewChat } from './composer/newChats.ts'
 import { machineName } from './composer/outbox.ts'
 import { countComposerSend } from './shell/starPromptApp.ts'
 import { getNav } from './nav/store.ts'
 import { pendingFor, removePending } from './composer/pending.ts'
+import { advanceChordLabel, advanceToNextThread, isAdvanceKey, waitForSendSettlement } from './composer/sendAdvance.ts'
 import { goPage, openThread } from './nav/history.ts'
 import { setNav } from './nav/store.ts'
 import { N } from './nav/glyphs.ts'
@@ -69,7 +70,7 @@ import { registerThreadModelPicker, setThreadComposerFocus } from './composer/fo
 import { noteRegionFocus, registerFocusRegion } from './nav/focusRegions.ts'
 import { markLaunchEnter } from './draft/store.ts'
 import { handleCardKey, isRowCard } from './requests/actions.ts'
-import { cardKeyHandler, focusCard, setComposerEmpty } from './requests/ui.ts'
+import { cardHasFocus, cardKeyHandler, focusCard, setComposerEmpty } from './requests/ui.ts'
 import { noteKeystroke, openHeldCard } from './requests/typingGuard.ts'
 import { createDraftStore } from './composer/drafts.ts'
 import {
@@ -90,12 +91,23 @@ import {
 } from './composer/promptDraft.ts'
 import { stashes, stashPreview, useStashes, type StashEntry } from './composer/stash.ts'
 import { kitOverlayOpen } from './kit/AlertDialog.tsx'
+import { navDialogOpen, navMenuOpen } from './nav/overlay.tsx'
+import { terminalHasFocus } from './terminal/focus.ts'
+import { editorHasFocus } from './dock/editorFocus.ts'
+import { editableHasFocus, keyboardOwnerFocused } from './platform/editableFocus.ts'
+import { fullscreenLayerOpen } from './shell/fullscreenLayer.ts'
+import { getQuoteSelection } from './transcript/quoteSelection.ts'
+import { focusedGroup } from './tabs/open.ts'
+import { CHAT } from './tabs/model.ts'
+import { readClipboardText } from './platform/os.ts'
+import { isStrayPaste, strayAllowed, strayChar } from './composer/strayTyping.ts'
 import { useControls } from './kit/controls.ts'
 import { IconButton } from './kit/IconButton.tsx'
 import { Button } from './kit/Button.tsx'
 import { TrayFrame } from './composer/Tray.tsx'
 import { G } from './composer/glyphs.ts'
-import { muted, PickerItem, PickerLabel, PickerMenu } from './composer/Menu.tsx'
+import { muted, pickerMenuOpen, PickerItem, PickerLabel, PickerMenu } from './composer/Menu.tsx'
+import { effectiveSteer, RunningControls } from './composer/DeliveryPicker.tsx'
 import { clipboardSources, sendTargets } from '../../../packages/koko-client/src/machineUtilities.ts'
 import { glyphOfMachine, useMachines } from './machines/index.ts'
 import { readClipboardFrom, sendClipboardTo } from './machines/clipboard.ts'
@@ -144,6 +156,8 @@ import {
   assetBytes,
   assetExists,
   onComposerEditQueued,
+  onComposerEditFromHere,
+  type EditFromHereDraft,
   onComposerRestore,
   onComposerInsertChip,
   onComposerInsertQuote,
@@ -279,6 +293,14 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
         const waiting = pendingVisualAnswer(threadId)
         return (waiting && replyToVisual(waiting, message)) || sendToThread(threadId, message, delivery)
       }}
+      advanceHint={running ? undefined : `Send & next ${advanceChordLabel()}`}
+      onAdvance={async (sendId) => {
+        // Advance only after the send is accepted locally: a failed bubble keeps the reader here (#256).
+        if (typeof sendId === 'string' && (await waitForSendSettlement(threadId, sendId)) === 'failed') return
+        // The reader may have moved on while the send settled; never yank them back.
+        if (pane.get().selectedId !== threadId) return
+        advanceToNextThread(threadId)
+      }}
       sendDisabled={waitingChat}
       sendDisabledReason={waitingChat ? `Waiting for ${machineName(thread.machineId)}. You can send again once it has the chat.` : undefined}
       canSteer={handoffSelected || canSteer(thread.provider)}
@@ -358,6 +380,8 @@ export interface DraftExtras {
 
 export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?: DraftExtras }) {
   const pane = usePaneAccess()
+  /** The last background start's feedback line (#256), read by `onAdvance` after the send resolves. */
+  const backgroundNote = useRef<string | undefined>(undefined)
   // The new chat mounts this directly (not through `Composer`), so it loads the agents itself.
   const status = useApp((s) => s.status)
   useEffect(() => {
@@ -413,7 +437,10 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
       listsOn={listsOn}
       sendDisabled={!provider || groupNeedsMapping || (coordinator && !projectId)}
       sendDisabledReason={groupNeedsMapping ? machine.groupPathsError ?? 'Matching repositories on the selected machine…' : !provider ? machine.remote && !machine.reachable ? `${machine.chosen?.name} is offline and its agents have not been seen yet.` : 'Choose an available agent before sending.' : coordinator && !projectId ? 'Choose a project for the Coordinator.' : undefined}
-      onSend={async (message, _delivery, snapshot) => {
+      advanceHint={coordinator || extras.task ? undefined : `Start in background ${advanceChordLabel()}`}
+      onAdvance={() => backgroundNote.current}
+      onSend={async (message, _delivery, snapshot, advance) => {
+        backgroundNote.current = undefined
         if (!provider) return
         // A new chat is made on the machine the user is at, or on the one the machine chip names (`composer/machineTarget.ts`).
         const target = machine.remote && !coordinator && !extras.task ? machine.chosen : undefined
@@ -429,8 +456,24 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
         // Another machine honours the ids too (every machine in a network is new enough to be in it).
         const optimistic = target ? true : optimisticCreates(getNav().version)
         const ids = (messageId: string) => (optimistic ? { thread_id: threadId, message_id: messageId } : {})
+        // Background start (#256): the advance chord on a plain new chat creates the thread and stays on this
+        // draft, whose project, workspace mode, and base branch the draft state already holds. Task and
+        // Coordinator sends keep switching to their thread.
+        const background = !!advance && !extras.task && !coordinator
         const launch = async (thread: Thread, worktree: boolean, create: NewChatCreate, sent: UserMessage = message) => {
           const draftKey = `${pane.id}:${coordinator ? 'coordinator' : 'project'}:${projectId ?? 'free'}`
+          if (background) {
+            // Awaited, so a refused create keeps the draft and its error here; a create queued for an away
+            // machine is accepted locally and starts when that machine returns.
+            const result = await create(sent, crypto.randomUUID())
+            drafts.drop(draftKey)
+            if (!live()) return
+            backgroundNote.current = isQueuedCreate(result)
+              ? `Queued for ${target?.name ?? 'the other machine'} — it starts when that machine is back`
+              : 'Started in the background'
+            await refreshLists()
+            return
+          }
           if (!optimistic) {
             const id = createdThreadId(await create(sent, crypto.randomUUID()))
             drafts.drop(draftKey)
@@ -608,7 +651,14 @@ export interface ComposerViewProps {
    *  in flight, not Stop (there is no turn to stop yet). */
   starting?: boolean
   onStop?: () => void
-  onSend: (message: UserMessage, delivery: 'send' | 'queue' | 'steer', snapshot?: ComposerSnapshot) => Promise<void>
+  /** Sends; resolves with the pending send's id when there is one. `advance` is the send-and-advance chord (#256):
+   *  the draft composer starts the thread in the background instead of switching to it. */
+  onSend: (message: UserMessage, delivery: 'send' | 'queue' | 'steer', snapshot?: ComposerSnapshot, advance?: boolean) => Promise<string | void>
+  /** After an advance send the daemon accepted (or queued locally): move on. Returns a feedback line to show, if any.
+   *  A failed send never reaches here; the composer keeps the draft and its failure surface. */
+  onAdvance?: (sendId: string | void) => Promise<string | void> | string | void
+  /** The advance chord's name for the Send tooltip (`Send & next ⌘↵`); absent hides the hint. */
+  advanceHint?: string
   canSteer?: boolean
   sendDisabled?: boolean
   sendDisabledReason?: string
@@ -719,6 +769,11 @@ export function ComposerView(input: ComposerViewProps) {
   const submitLatest = useRef<() => Promise<void>>(async () => {})
   // ⌘ (Ctrl off macOS) held: the follow-up goes as a steer. Tracked from key events, so the icon shows it before the click.
   const [steerHeld, setSteerHeld] = useState(false)
+  // The delivery mode picked from the composer's Queue/Steer menu (#249): it persists while this composer stays open, so
+  // Enter and the button follow it until the person changes it. A held modifier still overrides it for one send. A new
+  // draft (another thread's composer) starts from Queue again.
+  const [deliveryMode, setDeliveryMode] = useState<'queue' | 'steer'>('queue')
+  useEffect(() => { setDeliveryMode('queue') }, [props.draftKey])
   const [changingModel, setChangingModel] = useState(false)
   // Prompt recall (↑/↓ through this thread's sent prompts), the stash, and editing a queued follow-up
   // (`composer/promptDraft.ts`, `composer/stash.ts`).
@@ -777,7 +832,7 @@ export function ComposerView(input: ComposerViewProps) {
   }
   const lastModelRefresh = useRef(0)
   const approvalDigit = useRef<string | null>(null)
-  const steering = !!running && !!props.canSteer && steerHeld
+  const steering = !!running && effectiveSteer(deliveryMode, steerHeld, !!props.canSteer)
   useEffect(() => addWindowKeyHandler((e) => { setSteerHeld(isPrimary(e.modifiers)); return false }), [])
 
   useEffect(() => {
@@ -920,7 +975,7 @@ export function ComposerView(input: ComposerViewProps) {
       if (a.path) {
         try {
           const info = await uploadAgain(a, props.currentThreadId, props.uploadMachine)
-          setAttachments((current) => current.map((b) => (b.id === a.id ? { ...b, asset: info.id, stale: false } : b)))
+          setAttachments((current) => current.map((b) => (b.id === a.id ? { ...b, asset: info.id, machine: info.uploadedTo ?? b.machine, stale: false } : b)))
           refreshed = true
         } catch { /* flagged below */ }
       }
@@ -1016,6 +1071,20 @@ export function ComposerView(input: ComposerViewProps) {
   editQueuedLatest.current = editQueuedItem
   useEffect(() => onComposerEditQueued(props.draftKey, (item) => editQueuedLatest.current(item)), [props.draftKey])
 
+  /** Loads a rewound earlier message for editing; sending it starts a new turn from there. */
+  const editFromHere = (draft: EditFromHereDraft) => {
+    if (props.readOnly) return
+    if (!empty && !stashCurrent()) return
+    const prompt = partsToDraft(draft.parts)
+    setEditingQueued(null)
+    setRecall(idleRecall())
+    loadPromptDraft(prompt, seedAttachments(prompt.attachments))
+    setFeedback(draft.outcome)
+  }
+  const editFromHereLatest = useRef(editFromHere)
+  editFromHereLatest.current = editFromHere
+  useEffect(() => onComposerEditFromHere(props.draftKey, (draft) => editFromHereLatest.current(draft)), [props.draftKey])
+
   /** ⌘⇧↵: the oldest queued follow-up goes now, steered into the running turn. */
   const sendOldestQueued = () => {
     const oldest = queued[0]
@@ -1062,6 +1131,80 @@ export function ComposerView(input: ComposerViewProps) {
     return !!approval && approval.thread_id === props.currentThreadId && openHeldCard(approval)
   }), [renderer, pane.frozen, props.currentThreadId, completion.open])
 
+  /** The attachment half of a paste: files and images attach; false when the clipboard holds text (or nothing) instead. */
+  const pasteAttachments = (): boolean => {
+    try {
+      const payload = clipboardAttachments(renderer)
+      if (!payload.paths.length && !payload.image) return false
+      if (payload.paths.length) void addFiles(payload.paths)
+      else void addClipboardImage(payload.image!)
+      return true
+    } catch (error) { setError(problemLine(error, { action: 'paste' })); return false }
+  }
+  const pasteAttachmentsRef = useRef(pasteAttachments)
+  pasteAttachmentsRef.current = pasteAttachments
+
+  // Stray typing and paste (#255): with focus on a non-editable surface (the transcript, the sidebar), printable
+  // typing and the paste chord land here instead of going nowhere. The guard snapshot (`composer/strayTyping.ts`)
+  // stands the redirect down for every surface that owns the keyboard; the focus query runs last, since off macOS
+  // it waits on the UI thread and this handler sees every key typed anywhere.
+  useEffect(() => addWindowKeyHandler((e) => {
+    const paste = isStrayPaste(e)
+    const char = paste ? null : strayChar(e)
+    if (!paste && !char) return false
+    // Fast path: a counter already knows a keyboard owner is focused (normal typing in the composer
+    // included), so the native focus query below runs only for genuine stray candidates.
+    if (editableHasFocus() || editorHasFocus() || cardHasFocus()) return false
+    // Focus events lag the native focus move by a tick; the focused id does not. A keyboard owner
+    // that took focus in the same tick as this keystroke (find opening, a card arriving) stands us down.
+    const focusedId = renderer.getFocusedElementId?.()
+    if (keyboardOwnerFocused(focusedId)) return false
+    const nav = getNav()
+    const group = focusedGroup()
+    const allowed = strayAllowed({
+      readOnly: !!props.readOnly,
+      paneFocused: getFocusedPaneId() === pane.id,
+      paneFrozen: pane.frozen,
+      chatTabActive: !group || group.group.active === CHAT,
+      pageHome: nav.page === 'home',
+      settingsOpen: nav.settingsOpen,
+      paletteOpen: nav.paletteOpen,
+      navOverlayOpen: !!(nav.sessions || nav.archived || nav.handoff),
+      kitOverlayOpen: kitOverlayOpen(),
+      dialogOpen: navDialogOpen(),
+      menuOpen: navMenuOpen(),
+      pickerOpen: pickerMenuOpen(),
+      terminalFocused: terminalHasFocus(),
+      fileEditorFocused: editorHasFocus(),
+      editableFocused: editableHasFocus(),
+      cardFocused: cardHasFocus(),
+      fullscreenOpen: fullscreenLayerOpen(),
+      secretCatch: !!secretCatchRef.current,
+      completionOpen: completion.open,
+      selectionActive: !!getQuoteSelection() || !!((renderer as { getSelectedText?: () => string | null }).getSelectedText?.() ?? '').trim(),
+    }, paste ? 'paste' : 'type')
+    if (!allowed) return false
+    if (!editor.current || focusedId === editor.current.id) return false
+    if (char) {
+      const sel = tokenEditor.current?.selection()
+      const at = sel ? { start: sel.start, end: sel.end } : { start: textNow.current.length, end: textNow.current.length }
+      if (!edit(at.start, at.end, char)) focusEditor()
+      return true
+    }
+    // Paste: focus first so the caret shows where the paste will land, then the composer's own intake. Text goes
+    // through `edit`, so the secret scan and large-paste handling in `onChange` run exactly as for a focused paste.
+    focusEditor()
+    if (pasteAttachmentsRef.current()) return true
+    pastePending.current = true
+    void readClipboardText().then((text) => {
+      if (!text) { pastePending.current = false; return }
+      const sel = tokenEditor.current?.selection()
+      const at = sel ? { start: sel.start, end: sel.end } : { start: textNow.current.length, end: textNow.current.length }
+      if (!edit(at.start, at.end, text)) pastePending.current = false
+    }, () => { pastePending.current = false })
+    return true
+  }), [renderer, pane.frozen, pane.id, props.readOnly, completion.open])
+
   const buildParts = (): ContentPart[] => {
     // Quotes lead the message as attributed text; the user's own words follow.
     const parts = [...quoteParts(quotes), ...completion.buildParts()]
@@ -1071,7 +1214,7 @@ export function ComposerView(input: ComposerViewProps) {
     return parts
   }
 
-  const submit = async (delivery: 'queue' | 'steer' = 'queue') => {
+  const submit = async (delivery: 'queue' | 'steer' = deliveryMode, advance = false) => {
     if (!canSend || secretCatchRef.current || tokenEditor.current?.selection().composing) return
     const status = provider ? providers.find((p) => p.kind === provider.kind) : undefined
     if (status && provider?.kind !== 'cursor' && !status.supported_permission_modes.includes(mode)) {
@@ -1124,7 +1267,7 @@ export function ComposerView(input: ComposerViewProps) {
     }
     focusEditor()
     try {
-      await props.onSend({ parts }, running ? (delivery === 'steer' && props.canSteer ? 'steer' : 'queue') : 'send', snapshot)
+      const sendId = await props.onSend({ parts }, running ? (delivery === 'steer' && props.canSteer ? 'steer' : 'queue') : 'send', snapshot, advance)
       // A message the person sent, steered or queued: the star prompt's count (`shell/starPrompt.ts`).
       countComposerSend()
       completion.reset()
@@ -1134,6 +1277,16 @@ export function ComposerView(input: ComposerViewProps) {
         setText('')
         setAttachments([])
         setQuotes([])
+      }
+      // Send-and-advance (#256): the send is accepted, so move on. A rejected send throws above and stays here.
+      // Moving on must never resurrect the sent draft, so its own failure stays out of the send's catch.
+      if (advance && props.onAdvance) {
+        try {
+          const note = await props.onAdvance(sendId)
+          if (note) setFeedback(note)
+        } catch (e) {
+          console.error('[composer] send-and-advance failed to move on:', e)
+        }
       }
     } catch (e) {
       // Only into an empty composer: what was typed meanwhile is never overwritten.
@@ -1228,7 +1381,7 @@ export function ComposerView(input: ComposerViewProps) {
       setMoving((ids) => new Set(ids).add(a.id))
       setUploading((n) => n + 1)
       void uploadAgain(a, props.currentThreadId, props.uploadMachine)
-        .then((info) => setAttachments((list) => list.map((b) => (b.id === a.id ? { ...b, asset: info.id, machine: target, stale: false } : b))))
+        .then((info) => setAttachments((list) => list.map((b) => (b.id === a.id ? { ...b, asset: info.id, machine: info.uploadedTo ?? target, stale: false } : b))))
         .catch((e) => {
           // Its bytes could not be read again: flag it instead of letting the send name a missing upload.
           setAttachments((list) => list.map((b) => (b.id === a.id ? { ...b, stale: true } : b)))
@@ -1256,7 +1409,7 @@ export function ComposerView(input: ComposerViewProps) {
       const info = await uploadBytes(name, image.mediaType, image.data, props.currentThreadId, props.uploadMachine)
       // Native images accept data URIs, so previews need no temporary file.
       const path = `data:${image.mediaType};base64,${Buffer.from(image.data).toString('base64')}`
-      setAttachments((list) => list.some((a) => a.hash === hash) ? list : [...list, { ...info, path, hash, machine, label: nextAttachmentLabel(info.media_type, list.map((a) => a.label)) }])
+      setAttachments((list) => list.some((a) => a.hash === hash) ? list : [...list, { ...info, path, hash, machine: info.uploadedTo ?? machine, label: nextAttachmentLabel(info.media_type, list.map((a) => a.label)) }])
     } catch (e) { setError(problemLine(e, { action: 'attach the image' })) }
     finally { pendingHashes.current.delete(hash); setUploading((n) => n - 1); focusEditor() }
   }
@@ -1270,7 +1423,7 @@ export function ComposerView(input: ComposerViewProps) {
     setError(null)
     try {
       const info = await uploadPath(path, props.currentThreadId, props.uploadMachine)
-      setAttachments((list) => list.map((b) => (b.id === a.id ? { ...b, asset: info.id, name: info.name, media_type: info.media_type, size: info.size, path, machine: uploadTo, stale: false } : b)))
+      setAttachments((list) => list.map((b) => (b.id === a.id ? { ...b, asset: info.id, name: info.name, media_type: info.media_type, size: info.size, path, machine: info.uploadedTo ?? uploadTo, stale: false } : b)))
     } catch (e) { setError(problemLine(e, { action: `attach ${a.name} again` })) }
     finally { setUploading((n) => n - 1); focusEditor() }
   }
@@ -1289,7 +1442,7 @@ export function ComposerView(input: ComposerViewProps) {
     try {
       const info = await uploadBytes(name, 'text/plain', bytes, props.currentThreadId, props.uploadMachine)
       const path = `data:text/plain;base64,${Buffer.from(bytes).toString('base64')}`
-      if (!cancelledPastes.current.has(hash)) setAttachments((list) => list.some((a) => a.hash === hash) ? list : [...list, { ...info, path, hash, machine, label: nextAttachmentLabel(info.media_type, list.map((a) => a.label)) }])
+      if (!cancelledPastes.current.has(hash)) setAttachments((list) => list.some((a) => a.hash === hash) ? list : [...list, { ...info, path, hash, machine: info.uploadedTo ?? machine, label: nextAttachmentLabel(info.media_type, list.map((a) => a.label)) }])
     } catch (e) {
       setError(problemLine(e, { action: 'attach the pasted text' }))
       if (!cancelledPastes.current.has(hash)) { setPasteNotice(null); setText((current) => withPasteInline(current, paste)) }
@@ -1383,7 +1536,7 @@ export function ComposerView(input: ComposerViewProps) {
       try {
         const info = await uploadPath(path, props.currentThreadId, props.uploadMachine)
         // Checked again as it lands: another add may have raced it between this upload and the next render.
-        setAttachments((list) => newFiles(list, [path]).fresh.length ? [...list, { ...info, path, machine, label: nextAttachmentLabel(info.media_type, list.map((a) => a.label)) }] : list)
+        setAttachments((list) => newFiles(list, [path]).fresh.length ? [...list, { ...info, path, machine: info.uploadedTo ?? machine, label: nextAttachmentLabel(info.media_type, list.map((a) => a.label)) }] : list)
       } catch (e) {
         setError(problemLine(e, { action: `attach ${path.split('/').pop()}` }))
       } finally {
@@ -1581,15 +1734,7 @@ export function ComposerView(input: ComposerViewProps) {
                 readSelection()
                 // Not with Alt: Windows sends AltGr as Ctrl+Alt (Hungarian AltGr+V is `@`), which is text, not a paste.
                 if (isPrimaryChord(e.modifiers, { shift: 'any' }) && e.key === 'v' && !props.readOnly) {
-                  try {
-                    const payload = clipboardAttachments(renderer)
-                    if (payload.paths.length || payload.image) {
-                      e.preventDefault()
-                      if (payload.paths.length) void addFiles(payload.paths)
-                      else void addClipboardImage(payload.image!)
-                      return
-                    }
-                  } catch (error) { setError(problemLine(error, { action: 'paste' })) }
+                  if (pasteAttachments()) { e.preventDefault(); return }
                   pastePending.current = true
                 }
                 // Native navigation is applied after the key notification.
@@ -1623,10 +1768,12 @@ export function ComposerView(input: ComposerViewProps) {
                   }
                   if (key === 'enter') { e.preventDefault(); sendOldestQueued(); return }
                 }
-                // ⌘↵ (Ctrl+Enter off macOS) steers even when a completion menu is open.
-                if (e.key === 'enter' && isPrimary(e.modifiers) && !e.modifiers?.shift) {
+                // ⌘↵ (Ctrl+Enter off macOS) steers while a turn runs, even with a completion menu open. With nothing
+                // running it is send-and-advance (#256): send, then move to the next thread (or start this chat in
+                // the background). The chord composes with the send chord (`composer/sendAdvance.ts`).
+                if (isAdvanceKey(e.key, e.modifiers)) {
                   e.preventDefault()
-                  void submit(running ? 'steer' : 'queue')
+                  void submit(running ? 'steer' : 'queue', !running)
                   return
                 }
                 if ((e.key === 'up' || e.key === 'down') && (e.modifiers?.cmd || e.modifiers?.alt || e.modifiers?.ctrl || e.modifiers?.shift)) return
@@ -1776,12 +1923,14 @@ export function ComposerView(input: ComposerViewProps) {
               <RunningControls
                 sending={sending}
                 steering={steering}
+                mode={deliveryMode}
                 canSend={canSend}
                 canSteer={!!props.canSteer}
+                onModeChange={setDeliveryMode}
                 onSubmit={(steer) => void submit(steer ? 'steer' : 'queue')}
               />
             )}
-            <SendButton running={!!running && !props.starting} sending={sending || !!props.starting} canSend={canSend} steering={steering} disabledReason={disabledReason} onSubmit={() => void submit()} onStop={props.onStop} />
+            <SendButton running={!!running && !props.starting} sending={sending || !!props.starting} canSend={canSend} steering={steering} disabledReason={disabledReason} advanceHint={props.advanceHint} onSubmit={() => void submit()} onStop={props.onStop} />
           </div>
         </FooterRow>
       </div>
@@ -1793,12 +1942,12 @@ export function ComposerView(input: ComposerViewProps) {
  * One button for send, sending and stop, so the glyph can cross-swap (`IconSwap`: the arrow shrinks and blurs out while the
  * spinner or the stop square grows in). A keyboard send still swaps because it reports state, not navigation, and never delays input.
  */
-export function SendButton({ running, sending, canSend, steering, disabledReason, onSubmit, onStop }: { running: boolean; sending: boolean; canSend: boolean; steering: boolean; disabledReason?: string | null; onSubmit: () => void; onStop?: () => void }) {
+export function SendButton({ running, sending, canSend, steering, disabledReason, advanceHint, onSubmit, onStop }: { running: boolean; sending: boolean; canSend: boolean; steering: boolean; disabledReason?: string | null; advanceHint?: string; onSubmit: () => void; onStop?: () => void }) {
   const c = useControls()
   const inactive = !running && !sending && !canSend
   const glyph = inactive ? c.disabled.fg : c.send.fg
   return (
-    <Tip label={running ? 'Stop generation' : disabledReason ?? (steering ? 'Steer now ⌘↵' : 'Send ↵')}>
+    <Tip label={running ? 'Stop generation' : disabledReason ?? (steering ? 'Steer now ⌘↵' : advanceHint ? `Send ↵ · ${advanceHint}` : 'Send ↵')}>
       <RoundButton testId={running ? 'stop' : 'send'} disabled={running ? false : !canSend} inactive={inactive} onClick={running ? onStop : onSubmit}>
         {/* `IconSwap` arrow ↔ spinner while sending, arrow ↔ stop square while the thread runs (`Composer.tsx:1441`); the spinner is the shared-clock loader. */}
         <SwapOnChange kind="icon" active={running ? 'stop' : sending ? 'sending' : 'send'} style={{ width: 20, height: 20 }}>
@@ -1868,47 +2017,6 @@ function RoundButton({ children, disabled, inactive, onClick, onMouseEnter, onMo
     >
       {children}
     </div>
-  )
-}
-
-/**
- * Send while the thread runs, as one icon: the clock queues the follow-up (Enter); with ⌘ (Ctrl off macOS) held it turns into the
- * pointer and the click, or ⌘↵, steers the current turn instead. The spinner stands in while sending.
- */
-function RunningControls({
-  sending,
-  steering,
-  canSend,
-  canSteer,
-  onSubmit,
-}: {
-  sending: boolean
-  steering: boolean
-  canSend: boolean
-  canSteer: boolean
-  onSubmit: (steer: boolean) => void
-}) {
-  const t = useTheme()
-  const text = sending ? 'Sending…' : steering ? 'Steer now' : 'Queue follow-up'
-  const hint = canSteer
-    ? steering
-      ? shortcutLabel('Steer now: guides the current turn immediately · ⌘↵')
-      : shortcutLabel('Queue follow-up · ↵  ·  Hold ⌘ to steer · ⌘↵')
-    : shortcutLabel('Queue follow-up · ↵')
-  return (
-    <Tip label={hint}>
-      <IconButton
-        testId="queue"
-        icon={steering ? G.pointer : G.clock}
-        label={text}
-        glyph={16}
-        disabled={!canSend}
-        active={steering}
-        onClick={(e) => onSubmit(canSteer && isPrimary(e?.modifiers))}
-      >
-        {sending ? <Spinner size={12} color={t.text} /> : undefined}
-      </IconButton>
-    </Tip>
   )
 }
 

@@ -20,6 +20,10 @@ test('the reclaim row offers only an action that can run', () => {
   expect(reclaimView(stats({ media_rewrite: { processed: 8_400, total: 13_100, done: false } })).kind).toBe('moving')
   expect(reclaimView(stats({ free_disk_bytes: 1.8 * GB }))).toEqual({ kind: 'low-disk', need: 5.2 * GB, free: 1.8 * GB })
   expect(reclaimView(stats({ reclaimable_bytes: 1024 })).kind).toBe('nothing')
+  // Orphaned uploads alone are worth reclaiming, and need no disk headroom.
+  expect(reclaimView(stats({ reclaimable_bytes: 1024, reclaimable_files_bytes: 2 * GB }))).toEqual({ kind: 'idle', free: 1024 + 2 * GB })
+  expect(reclaimView(stats({ reclaimable_bytes: 1024, reclaimable_files_bytes: 2 * GB, free_disk_bytes: 0 })).kind).toBe('idle')
+  expect(reclaimView(stats({ reclaimable_files_bytes: 2 * GB }))).toEqual({ kind: 'idle', free: 4.9 * GB + 2 * GB })
   expect(reclaimView(stats({ reclaim: { state: 'running', written_bytes: 1.1 * GB, total_bytes: 2.6 * GB } }))).toEqual({ kind: 'reclaiming', written: 1.1 * GB, total: 2.6 * GB })
   expect(reclaimView(stats({ reclaim: { state: 'running', total_bytes: 2.6 * GB, finishing: true } }))).toEqual({ kind: 'reclaiming', written: null, total: 2.6 * GB })
   expect(reclaimView(stats({ reclaim: { state: 'done', freed_bytes: 4.9 * GB } }))).toEqual({ kind: 'done', freed: 4.9 * GB })

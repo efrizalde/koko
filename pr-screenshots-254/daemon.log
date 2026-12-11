@@ -1,0 +1,333 @@
+[2m2026-12-10T21:55:26.038543Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m1
+[2m2026-12-10T21:55:26.039126Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m2
+[2m2026-12-10T21:55:26.040405Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m3
+[2m2026-12-10T21:55:26.040743Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m4
+[2m2026-12-10T21:55:26.041166Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m5
+[2m2026-12-10T21:55:26.041417Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m6
+[2m2026-12-10T21:55:26.041728Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m7
+[2m2026-12-10T21:55:26.041951Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m8
+[2m2026-12-10T21:55:26.043413Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m9
+[2m2026-12-10T21:55:26.045556Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m10
+[2m2026-12-10T21:55:26.045887Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m11
+[2m2026-12-10T21:55:26.046056Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m12
+[2m2026-12-10T21:55:26.046692Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m13
+[2m2026-12-10T21:55:26.048515Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m14
+[2m2026-12-10T21:55:26.050289Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m15
+[2m2026-12-10T21:55:26.053497Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m16
+[2m2026-12-10T21:55:26.054596Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m17
+[2m2026-12-10T21:55:26.056304Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m18
+[2m2026-12-10T21:55:26.056680Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m19
+[2m2026-12-10T21:55:26.056828Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m20
+[2m2026-12-10T21:55:26.057170Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m21
+[2m2026-12-10T21:55:26.057334Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m22
+[2m2026-12-10T21:55:26.057672Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m23
+[2m2026-12-10T21:55:26.067235Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m24
+[2m2026-12-10T21:55:26.068142Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m25
+[2m2026-12-10T21:55:26.068353Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m26
+[2m2026-12-10T21:55:26.069665Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m27
+[2m2026-12-10T21:55:26.070546Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m28
+[2m2026-12-10T21:55:26.071653Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m29
+[2m2026-12-10T21:55:26.076567Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m30
+[2m2026-12-10T21:55:26.077705Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m31
+[2m2026-12-10T21:55:26.080799Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m32
+[2m2026-12-10T21:55:26.081117Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m33
+[2m2026-12-10T21:55:26.083697Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m34
+[2m2026-12-10T21:55:26.084016Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m35
+[2m2026-12-10T21:55:26.085144Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m36
+[2m2026-12-10T21:55:26.086198Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m37
+[2m2026-12-10T21:55:26.086673Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m38
+[2m2026-12-10T21:55:26.087733Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m39
+[2m2026-12-10T21:55:26.089513Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m40
+[2m2026-12-10T21:55:26.090006Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m41
+[2m2026-12-10T21:55:26.093817Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m42
+[2m2026-12-10T21:55:26.094349Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m43
+[2m2026-12-10T21:55:26.094651Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m44
+[2m2026-12-10T21:55:26.100088Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m45
+[2m2026-12-10T21:55:26.101464Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m46
+[2m2026-12-10T21:55:26.103978Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m47
+[2m2026-12-10T21:55:26.110819Z[0m [32m INFO[0m [2mkoko_daemon::auth[0m[2m:[0m wrote new bootstrap token [3mpath[0m[2m=[0m/tmp/gpuix-scratch/visual-pair-888f0c42/data/daemon.token
+[2m2026-12-10T21:55:26.182738Z[0m [32m INFO[0m [2mkoko_daemon[0m[2m:[0m kokod listening [3maddr[0m[2m=[0m127.0.0.1:44565 [3mdata_dir[0m[2m=[0m/tmp/gpuix-scratch/visual-pair-888f0c42/data
+[2m2026-12-10T21:55:26.213551Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client connected [3mconn[0m[2m=[0m01a261f4-3d85-7e93-a054-159faa009864 [3mlabel[0m[2m=[0mbootstrap
+[2m2026-12-10T21:55:27.204830Z[0m [34mDEBUG[0m [2mkoko_daemon::visuals[0m[2m:[0m visual picture pre-render skipped [3merror[0m[2m=[0mKoko is installing its preview browser (about 120 MB). Retry preview in a minute. Publication works without it.
+[2m2026-12-10T21:55:27.205000Z[0m [32m INFO[0m [2mkoko_daemon::visuals::preview[0m[2m:[0m installing the preview browser [3mversion[0m[2m=[0m"154.0.8037.92" [3mplatform[0m[2m=[0m"linux64"
+[2m2026-12-10T21:55:27.379550Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client disconnected
+[2m2026-12-10T21:55:27.381406Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client connected [3mconn[0m[2m=[0m01a261f4-4215-7110-894d-c102910a38bc [3mlabel[0m[2m=[0mbootstrap
+[2m2026-12-10T21:55:27.422734Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client disconnected
+[2m2026-12-10T21:55:27.425237Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client connected [3mconn[0m[2m=[0m01a261f4-4241-7b13-b99b-d2b66c501cc6 [3mlabel[0m[2m=[0mbootstrap
+[2m2026-12-10T21:55:28.836074Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client connected [3mconn[0m[2m=[0m01a261f4-47c3-7e52-8be4-69421dd30722 [3mlabel[0m[2m=[0mbootstrap
+[2m2026-12-10T21:55:28.840547Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client disconnected
+[2m2026-12-10T21:55:28.849255Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client connected [3mconn[0m[2m=[0m01a261f4-47d0-7b71-baa3-1bb175b60850 [3mlabel[0m[2m=[0mbootstrap
+[2m2026-12-10T21:55:28.859688Z[0m [34mDEBUG[0m [2mkoko::app_update[0m[2m:[0m a window attached as the app's updater [3mconnection[0m[2m=[0m01a261f4-47d0-7b71-baa3-1bb175b60850 [3mversion[0m[2m=[0m0.1.9 [3mcan_install[0m[2m=[0mfalse
+[2m2026-12-10T21:55:33.019388Z[0m [34mDEBUG[0m [2mkoko_daemon::usage[0m[2m:[0m read account limits [3mprovider[0m[2m=[0mclaude-code [3mok[0m[2m=[0mfalse [3melapsed_ms[0m[2m=[0m0
+[2m2026-12-10T21:55:33.025860Z[0m [32m INFO[0m [2mkoko_daemon::usage[0m[2m:[0m could not read account limits; keeping the last values [3mprovider[0m[2m=[0mclaude-code [3mreason[0m[2m=[0mUnavailable [3mdetail[0m[2m=[0mClaude Code executable is unavailable
+[2m2026-12-10T21:55:33.026404Z[0m [34mDEBUG[0m [2mkoko_daemon::usage[0m[2m:[0m read account limits [3mprovider[0m[2m=[0mantigravity [3mok[0m[2m=[0mfalse [3melapsed_ms[0m[2m=[0m68
+[2m2026-12-10T21:55:33.026644Z[0m [32m INFO[0m [2mkoko_daemon::usage[0m[2m:[0m could not read account limits; keeping the last values [3mprovider[0m[2m=[0mantigravity [3mreason[0m[2m=[0mUnavailable [3mdetail[0m[2m=[0m`agy usage` gave no limits
+[2m2026-12-10T21:55:33.021237Z[0m [34mDEBUG[0m [2mkoko_daemon::usage[0m[2m:[0m read account limits [3mprovider[0m[2m=[0mcursor [3mok[0m[2m=[0mfalse [3melapsed_ms[0m[2m=[0m0
+[2m2026-12-10T21:55:33.027384Z[0m [32m INFO[0m [2mkoko_daemon::usage[0m[2m:[0m could not read account limits; keeping the last values [3mprovider[0m[2m=[0mcursor [3mreason[0m[2m=[0mUnavailable [3mdetail[0m[2m=[0mCursor reported no usage
+[2m2026-12-10T21:55:33.852472Z[0m [34mDEBUG[0m [2mkoko_daemon::usage[0m[2m:[0m read account limits [3mprovider[0m[2m=[0mcodex [3mok[0m[2m=[0mfalse [3melapsed_ms[0m[2m=[0m834
+[2m2026-12-10T21:55:33.852978Z[0m [32m INFO[0m [2mkoko_daemon::usage[0m[2m:[0m could not read account limits; keeping the last values [3mprovider[0m[2m=[0mcodex [3mreason[0m[2m=[0mUnavailable [3mdetail[0m[2m=[0mCodex reported no rate limits
+[2m2026-12-10T21:55:34.023353Z[0m [34mDEBUG[0m [2mkoko_drivers::ndjson[0m[2m:[0m provider process exited when asked to stop [3mpid[0m[2m=[0m15956 [3mstatus[0m[2m=[0mSome(ExitStatus(unix_wait_status(0)))
+[2m2026-12-10T21:55:34.032827Z[0m [34mDEBUG[0m [2mkoko_drivers::ndjson[0m[2m:[0m provider process exited when asked to stop [3mpid[0m[2m=[0m15953 [3mstatus[0m[2m=[0mSome(ExitStatus(unix_wait_status(0)))
+[2m2026-12-10T21:55:46.037147Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client disconnected
+[2m2026-12-10T21:55:46.079978Z[0m [34mDEBUG[0m [2mkoko_daemon::ws[0m[2m:[0m ws read error [3merror[0m[2m=[0mWebSocket protocol error: Connection reset without closing handshake
+[2m2026-12-10T21:55:46.080221Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client disconnected
+[2m2026-12-10T21:55:46.084252Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client connected [3mconn[0m[2m=[0m01a261f4-8b23-7a01-b09d-0ae5023360a0 [3mlabel[0m[2m=[0mbootstrap
+[2m2026-12-10T21:55:49.033682Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client connected [3mconn[0m[2m=[0m01a261f4-96a9-7331-898f-a5a1e829cc1c [3mlabel[0m[2m=[0mbootstrap
+[2m2026-12-10T21:55:49.037821Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client disconnected
+[2m2026-12-10T21:55:51.265251Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client connected [3mconn[0m[2m=[0m01a261f4-9f60-7c72-9547-c2123631ab05 [3mlabel[0m[2m=[0mbootstrap
+[2m2026-12-10T21:55:51.633357Z[0m [34mDEBUG[0m [2mkoko::app_update[0m[2m:[0m a window attached as the app's updater [3mconnection[0m[2m=[0m01a261f4-9f60-7c72-9547-c2123631ab05 [3mversion[0m[2m=[0m0.1.9 [3mcan_install[0m[2m=[0mfalse
+[2m2026-12-10T21:56:03.854015Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client disconnected
+[2m2026-12-10T21:56:03.950060Z[0m [34mDEBUG[0m [2mkoko_daemon::ws[0m[2m:[0m ws read error [3merror[0m[2m=[0mWebSocket protocol error: Connection reset without closing handshake
+[2m2026-12-10T21:56:03.950254Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client disconnected
+[2m2026-12-10T21:56:04.257068Z[0m [34mDEBUG[0m [2mkoko_daemon::visuals::preview[0m[2m:[0m preview browser downloaded; extracting [3mbytes[0m[2m=[0m120477194
+[2m2026-12-10T21:56:08.319911Z[0m [34mDEBUG[0m [2mkoko_daemon::visuals::preview[0m[2m:[0m preview browser extractor exited [3mstatus[0m[2m=[0mexit status: 0
+[2m2026-12-10T21:56:08.353798Z[0m [32m INFO[0m [2mkoko_daemon::visuals::preview[0m[2m:[0m the preview browser is installed
+[2m2026-12-10T21:56:17.922589Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m1
+[2m2026-12-10T21:56:17.922918Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m2
+[2m2026-12-10T21:56:17.923681Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m3
+[2m2026-12-10T21:56:17.923868Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m4
+[2m2026-12-10T21:56:17.924369Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m5
+[2m2026-12-10T21:56:17.924802Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m6
+[2m2026-12-10T21:56:17.925056Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m7
+[2m2026-12-10T21:56:17.925293Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m8
+[2m2026-12-10T21:56:17.927065Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m9
+[2m2026-12-10T21:56:17.929257Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m10
+[2m2026-12-10T21:56:17.929782Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m11
+[2m2026-12-10T21:56:17.930013Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m12
+[2m2026-12-10T21:56:17.930700Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m13
+[2m2026-12-10T21:56:17.932625Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m14
+[2m2026-12-10T21:56:17.934317Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m15
+[2m2026-12-10T21:56:17.937905Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m16
+[2m2026-12-10T21:56:17.939075Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m17
+[2m2026-12-10T21:56:17.941161Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m18
+[2m2026-12-10T21:56:17.941585Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m19
+[2m2026-12-10T21:56:17.941781Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m20
+[2m2026-12-10T21:56:17.942298Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m21
+[2m2026-12-10T21:56:17.942544Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m22
+[2m2026-12-10T21:56:17.942967Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m23
+[2m2026-12-10T21:56:17.953153Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m24
+[2m2026-12-10T21:56:17.954049Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m25
+[2m2026-12-10T21:56:17.954273Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m26
+[2m2026-12-10T21:56:17.955604Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m27
+[2m2026-12-10T21:56:17.956747Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m28
+[2m2026-12-10T21:56:17.957950Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m29
+[2m2026-12-10T21:56:17.963103Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m30
+[2m2026-12-10T21:56:17.964299Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m31
+[2m2026-12-10T21:56:17.967333Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m32
+[2m2026-12-10T21:56:17.967562Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m33
+[2m2026-12-10T21:56:17.970347Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m34
+[2m2026-12-10T21:56:17.970719Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m35
+[2m2026-12-10T21:56:17.972076Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m36
+[2m2026-12-10T21:56:17.973454Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m37
+[2m2026-12-10T21:56:17.974136Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m38
+[2m2026-12-10T21:56:17.975300Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m39
+[2m2026-12-10T21:56:17.977079Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m40
+[2m2026-12-10T21:56:17.977595Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m41
+[2m2026-12-10T21:56:17.981337Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m42
+[2m2026-12-10T21:56:17.981903Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m43
+[2m2026-12-10T21:56:17.982158Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m44
+[2m2026-12-10T21:56:17.988609Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m45
+[2m2026-12-10T21:56:17.990053Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m46
+[2m2026-12-10T21:56:17.992774Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m47
+[2m2026-12-10T21:56:17.997081Z[0m [32m INFO[0m [2mkoko_daemon::auth[0m[2m:[0m wrote new bootstrap token [3mpath[0m[2m=[0m/tmp/gpuix-scratch/visual-pair-888f0c42/data/daemon.token
+[2m2026-12-10T21:56:18.063572Z[0m [32m INFO[0m [2mkoko_daemon[0m[2m:[0m kokod listening [3maddr[0m[2m=[0m127.0.0.1:33723 [3mdata_dir[0m[2m=[0m/tmp/gpuix-scratch/visual-pair-888f0c42/data
+[2m2026-12-10T21:56:18.159444Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client connected [3mconn[0m[2m=[0m01a261f5-086e-7e63-bc22-04b7db397ebf [3mlabel[0m[2m=[0mbootstrap
+[2m2026-12-10T21:56:19.117796Z[0m [34mDEBUG[0m [2mkoko_daemon::visuals[0m[2m:[0m visual picture pre-render skipped [3merror[0m[2m=[0mKoko is installing its preview browser (about 120 MB). Retry preview in a minute. Publication works without it.
+[2m2026-12-10T21:56:19.117968Z[0m [32m INFO[0m [2mkoko_daemon::visuals::preview[0m[2m:[0m installing the preview browser [3mversion[0m[2m=[0m"154.0.8037.92" [3mplatform[0m[2m=[0m"linux64"
+[2m2026-12-10T21:56:19.277879Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client disconnected
+[2m2026-12-10T21:56:19.279780Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client connected [3mconn[0m[2m=[0m01a261f5-0ccf-7003-adc3-32e16c4f25b9 [3mlabel[0m[2m=[0mbootstrap
+[2m2026-12-10T21:56:19.334528Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client disconnected
+[2m2026-12-10T21:56:19.337140Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client connected [3mconn[0m[2m=[0m01a261f5-0d08-7b91-b004-b073e7a99e92 [3mlabel[0m[2m=[0mbootstrap
+[2m2026-12-10T21:56:20.919672Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client connected [3mconn[0m[2m=[0m01a261f5-1336-79d0-9dc3-1f5b1d70e0d6 [3mlabel[0m[2m=[0mbootstrap
+[2m2026-12-10T21:56:20.925014Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client disconnected
+[2m2026-12-10T21:56:22.158806Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client connected [3mconn[0m[2m=[0m01a261f5-180e-7f91-aa14-dcaa478edc89 [3mlabel[0m[2m=[0mbootstrap
+[2m2026-12-10T21:56:22.441239Z[0m [34mDEBUG[0m [2mkoko::app_update[0m[2m:[0m a window attached as the app's updater [3mconnection[0m[2m=[0m01a261f5-180e-7f91-aa14-dcaa478edc89 [3mversion[0m[2m=[0m0.1.9 [3mcan_install[0m[2m=[0mfalse
+[2m2026-12-10T21:56:22.449118Z[0m [34mDEBUG[0m [2mkoko_daemon::usage[0m[2m:[0m read account limits [3mprovider[0m[2m=[0mclaude-code [3mok[0m[2m=[0mfalse [3melapsed_ms[0m[2m=[0m0
+[2m2026-12-10T21:56:22.449349Z[0m [32m INFO[0m [2mkoko_daemon::usage[0m[2m:[0m could not read account limits; keeping the last values [3mprovider[0m[2m=[0mclaude-code [3mreason[0m[2m=[0mUnavailable [3mdetail[0m[2m=[0mClaude Code executable is unavailable
+[2m2026-12-10T21:56:22.453473Z[0m [34mDEBUG[0m [2mkoko_daemon::usage[0m[2m:[0m read account limits [3mprovider[0m[2m=[0mantigravity [3mok[0m[2m=[0mfalse [3melapsed_ms[0m[2m=[0m1
+[2m2026-12-10T21:56:22.453781Z[0m [32m INFO[0m [2mkoko_daemon::usage[0m[2m:[0m could not read account limits; keeping the last values [3mprovider[0m[2m=[0mantigravity [3mreason[0m[2m=[0mUnavailable [3mdetail[0m[2m=[0m`agy usage` gave no limits
+[2m2026-12-10T21:56:22.454664Z[0m [34mDEBUG[0m [2mkoko_daemon::usage[0m[2m:[0m read account limits [3mprovider[0m[2m=[0mcursor [3mok[0m[2m=[0mfalse [3melapsed_ms[0m[2m=[0m0
+[2m2026-12-10T21:56:22.454854Z[0m [32m INFO[0m [2mkoko_daemon::usage[0m[2m:[0m could not read account limits; keeping the last values [3mprovider[0m[2m=[0mcursor [3mreason[0m[2m=[0mUnavailable [3mdetail[0m[2m=[0mCursor reported no usage
+[2m2026-12-10T21:56:23.732001Z[0m [34mDEBUG[0m [2mkoko_daemon::usage[0m[2m:[0m read account limits [3mprovider[0m[2m=[0mcodex [3mok[0m[2m=[0mfalse [3melapsed_ms[0m[2m=[0m1279
+[2m2026-12-10T21:56:23.754209Z[0m [32m INFO[0m [2mkoko_daemon::usage[0m[2m:[0m could not read account limits; keeping the last values [3mprovider[0m[2m=[0mcodex [3mreason[0m[2m=[0mUnavailable [3mdetail[0m[2m=[0mCodex reported no rate limits
+[2m2026-12-10T21:56:23.853764Z[0m [34mDEBUG[0m [2mkoko_drivers::ndjson[0m[2m:[0m provider process exited when asked to stop [3mpid[0m[2m=[0m16753 [3mstatus[0m[2m=[0mSome(ExitStatus(unix_wait_status(0)))
+[2m2026-12-10T21:56:23.917526Z[0m [34mDEBUG[0m [2mkoko_drivers::ndjson[0m[2m:[0m provider process exited when asked to stop [3mpid[0m[2m=[0m16700 [3mstatus[0m[2m=[0mSome(ExitStatus(unix_wait_status(0)))
+[2m2026-12-10T21:56:36.433472Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client disconnected
+[2m2026-12-10T21:56:36.473773Z[0m [34mDEBUG[0m [2mkoko_daemon::ws[0m[2m:[0m ws read error [3merror[0m[2m=[0mWebSocket protocol error: Connection reset without closing handshake
+[2m2026-12-10T21:56:36.473989Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client disconnected
+[2m2026-12-10T21:56:36.520222Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client connected [3mconn[0m[2m=[0m01a261f5-5027-7583-86d0-d688e0d6567b [3mlabel[0m[2m=[0mbootstrap
+[2m2026-12-10T21:56:38.984358Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client connected [3mconn[0m[2m=[0m01a261f5-59c8-7f32-b289-88b268d1ce6b [3mlabel[0m[2m=[0mbootstrap
+[2m2026-12-10T21:56:38.988828Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client disconnected
+[2m2026-12-10T21:56:39.137737Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client connected [3mconn[0m[2m=[0m01a261f5-5a61-7421-8ea1-af2acd2234ba [3mlabel[0m[2m=[0mbootstrap
+[2m2026-12-10T21:56:39.152854Z[0m [34mDEBUG[0m [2mkoko::app_update[0m[2m:[0m a window attached as the app's updater [3mconnection[0m[2m=[0m01a261f5-5a61-7421-8ea1-af2acd2234ba [3mversion[0m[2m=[0m0.1.9 [3mcan_install[0m[2m=[0mfalse
+[2m2026-12-10T21:56:43.947543Z[0m [34mDEBUG[0m [2mkoko_daemon::visuals::preview[0m[2m:[0m preview browser downloaded; extracting [3mbytes[0m[2m=[0m120477194
+[2m2026-12-10T21:56:53.556848Z[0m [34mDEBUG[0m [2mkoko_daemon::visuals::preview[0m[2m:[0m preview browser extractor exited [3mstatus[0m[2m=[0mexit status: 0
+[2m2026-12-10T21:56:53.645617Z[0m [32m INFO[0m [2mkoko_daemon::visuals::preview[0m[2m:[0m the preview browser is installed
+[2m2026-12-10T21:56:55.357983Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client disconnected
+[2m2026-12-10T21:56:55.417658Z[0m [34mDEBUG[0m [2mkoko_daemon::ws[0m[2m:[0m ws read error [3merror[0m[2m=[0mWebSocket protocol error: Connection reset without closing handshake
+[2m2026-12-10T21:56:55.417911Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client disconnected
+[2m2026-12-10T21:57:17.446525Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m1
+[2m2026-12-10T21:57:17.446844Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m2
+[2m2026-12-10T21:57:17.447580Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m3
+[2m2026-12-10T21:57:17.447755Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m4
+[2m2026-12-10T21:57:17.448169Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m5
+[2m2026-12-10T21:57:17.448394Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m6
+[2m2026-12-10T21:57:17.448647Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m7
+[2m2026-12-10T21:57:17.448864Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m8
+[2m2026-12-10T21:57:17.450315Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m9
+[2m2026-12-10T21:57:17.452428Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m10
+[2m2026-12-10T21:57:17.452709Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m11
+[2m2026-12-10T21:57:17.452864Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m12
+[2m2026-12-10T21:57:17.453464Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m13
+[2m2026-12-10T21:57:17.455213Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m14
+[2m2026-12-10T21:57:17.456823Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m15
+[2m2026-12-10T21:57:17.459875Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m16
+[2m2026-12-10T21:57:17.460984Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m17
+[2m2026-12-10T21:57:17.462468Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m18
+[2m2026-12-10T21:57:17.462735Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m19
+[2m2026-12-10T21:57:17.462861Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m20
+[2m2026-12-10T21:57:17.463195Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m21
+[2m2026-12-10T21:57:17.463344Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m22
+[2m2026-12-10T21:57:17.463641Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m23
+[2m2026-12-10T21:57:17.472843Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m24
+[2m2026-12-10T21:57:17.473690Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m25
+[2m2026-12-10T21:57:17.473885Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m26
+[2m2026-12-10T21:57:17.475143Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m27
+[2m2026-12-10T21:57:17.475954Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m28
+[2m2026-12-10T21:57:17.477055Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m29
+[2m2026-12-10T21:57:17.481825Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m30
+[2m2026-12-10T21:57:17.482987Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m31
+[2m2026-12-10T21:57:17.485918Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m32
+[2m2026-12-10T21:57:17.486144Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m33
+[2m2026-12-10T21:57:17.488519Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m34
+[2m2026-12-10T21:57:17.488828Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m35
+[2m2026-12-10T21:57:17.489953Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m36
+[2m2026-12-10T21:57:17.490992Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m37
+[2m2026-12-10T21:57:17.491386Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m38
+[2m2026-12-10T21:57:17.492477Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m39
+[2m2026-12-10T21:57:17.494210Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m40
+[2m2026-12-10T21:57:17.494701Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m41
+[2m2026-12-10T21:57:17.498283Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m42
+[2m2026-12-10T21:57:17.498806Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m43
+[2m2026-12-10T21:57:17.499066Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m44
+[2m2026-12-10T21:57:17.504157Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m45
+[2m2026-12-10T21:57:17.505512Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m46
+[2m2026-12-10T21:57:17.508051Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m47
+[2m2026-12-10T21:57:17.519912Z[0m [32m INFO[0m [2mkoko_daemon::auth[0m[2m:[0m wrote new bootstrap token [3mpath[0m[2m=[0m/tmp/gpuix-scratch/visual-pair-888f0c42/data/daemon.token
+[2m2026-12-10T21:57:17.574256Z[0m [32m INFO[0m [2mkoko_daemon[0m[2m:[0m kokod listening [3maddr[0m[2m=[0m127.0.0.1:39727 [3mdata_dir[0m[2m=[0m/tmp/gpuix-scratch/visual-pair-888f0c42/data
+[2m2026-12-10T21:57:17.583088Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client connected [3mconn[0m[2m=[0m01a261f5-f08e-7bd1-9e12-6c9e7bd7b554 [3mlabel[0m[2m=[0mbootstrap
+[2m2026-12-10T21:57:18.476771Z[0m [34mDEBUG[0m [2mkoko_daemon::visuals[0m[2m:[0m visual picture pre-render skipped [3merror[0m[2m=[0mKoko is installing its preview browser (about 120 MB). Retry preview in a minute. Publication works without it.
+[2m2026-12-10T21:57:18.477245Z[0m [32m INFO[0m [2mkoko_daemon::visuals::preview[0m[2m:[0m installing the preview browser [3mversion[0m[2m=[0m"154.0.8037.92" [3mplatform[0m[2m=[0m"linux64"
+[2m2026-12-10T21:57:18.760731Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client disconnected
+[2m2026-12-10T21:57:18.762808Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client connected [3mconn[0m[2m=[0m01a261f5-f52a-7a72-9f00-7d81ded80ee4 [3mlabel[0m[2m=[0mbootstrap
+[2m2026-12-10T21:57:18.799523Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client disconnected
+[2m2026-12-10T21:57:18.802127Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client connected [3mconn[0m[2m=[0m01a261f5-f551-7f73-9217-281792b83f3c [3mlabel[0m[2m=[0mbootstrap
+[2m2026-12-10T21:57:21.389523Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client connected [3mconn[0m[2m=[0m01a261f5-ff6d-7ad2-b383-792ad863cd44 [3mlabel[0m[2m=[0mbootstrap
+[2m2026-12-10T21:57:21.394685Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client disconnected
+[2m2026-12-10T21:57:21.563108Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client connected [3mconn[0m[2m=[0m01a261f6-001a-7912-ba76-4f6f6c0e2555 [3mlabel[0m[2m=[0mbootstrap
+[2m2026-12-10T21:57:22.557825Z[0m [34mDEBUG[0m [2mkoko_daemon::usage[0m[2m:[0m read account limits [3mprovider[0m[2m=[0mclaude-code [3mok[0m[2m=[0mfalse [3melapsed_ms[0m[2m=[0m0
+[2m2026-12-10T21:57:22.558083Z[0m [32m INFO[0m [2mkoko_daemon::usage[0m[2m:[0m could not read account limits; keeping the last values [3mprovider[0m[2m=[0mclaude-code [3mreason[0m[2m=[0mUnavailable [3mdetail[0m[2m=[0mClaude Code executable is unavailable
+[2m2026-12-10T21:57:22.570132Z[0m [34mDEBUG[0m [2mkoko::app_update[0m[2m:[0m a window attached as the app's updater [3mconnection[0m[2m=[0m01a261f6-001a-7912-ba76-4f6f6c0e2555 [3mversion[0m[2m=[0m0.1.9 [3mcan_install[0m[2m=[0mfalse
+[2m2026-12-10T21:57:22.622857Z[0m [34mDEBUG[0m [2mkoko_daemon::usage[0m[2m:[0m read account limits [3mprovider[0m[2m=[0mcursor [3mok[0m[2m=[0mfalse [3melapsed_ms[0m[2m=[0m60
+[2m2026-12-10T21:57:22.623420Z[0m [32m INFO[0m [2mkoko_daemon::usage[0m[2m:[0m could not read account limits; keeping the last values [3mprovider[0m[2m=[0mcursor [3mreason[0m[2m=[0mUnavailable [3mdetail[0m[2m=[0mCursor reported no usage
+[2m2026-12-10T21:57:22.640144Z[0m [34mDEBUG[0m [2mkoko_daemon::usage[0m[2m:[0m read account limits [3mprovider[0m[2m=[0mantigravity [3mok[0m[2m=[0mfalse [3melapsed_ms[0m[2m=[0m77
+[2m2026-12-10T21:57:22.640681Z[0m [32m INFO[0m [2mkoko_daemon::usage[0m[2m:[0m could not read account limits; keeping the last values [3mprovider[0m[2m=[0mantigravity [3mreason[0m[2m=[0mUnavailable [3mdetail[0m[2m=[0m`agy usage` gave no limits
+[2m2026-12-10T21:57:23.535302Z[0m [34mDEBUG[0m [2mkoko_daemon::usage[0m[2m:[0m read account limits [3mprovider[0m[2m=[0mcodex [3mok[0m[2m=[0mfalse [3melapsed_ms[0m[2m=[0m976
+[2m2026-12-10T21:57:23.535834Z[0m [32m INFO[0m [2mkoko_daemon::usage[0m[2m:[0m could not read account limits; keeping the last values [3mprovider[0m[2m=[0mcodex [3mreason[0m[2m=[0mUnavailable [3mdetail[0m[2m=[0mCodex reported no rate limits
+[2m2026-12-10T21:57:23.642646Z[0m [34mDEBUG[0m [2mkoko_drivers::ndjson[0m[2m:[0m provider process exited when asked to stop [3mpid[0m[2m=[0m17559 [3mstatus[0m[2m=[0mSome(ExitStatus(unix_wait_status(0)))
+[2m2026-12-10T21:57:23.656474Z[0m [34mDEBUG[0m [2mkoko_drivers::ndjson[0m[2m:[0m provider process exited when asked to stop [3mpid[0m[2m=[0m17623 [3mstatus[0m[2m=[0mSome(ExitStatus(unix_wait_status(0)))
+[2m2026-12-10T21:57:33.572583Z[0m [34mDEBUG[0m [2mkoko_daemon::visuals::preview[0m[2m:[0m preview browser downloaded; extracting [3mbytes[0m[2m=[0m120477194
+[2m2026-12-10T21:57:42.854498Z[0m [34mDEBUG[0m [2mkoko_daemon::visuals::preview[0m[2m:[0m preview browser extractor exited [3mstatus[0m[2m=[0mexit status: 0
+[2m2026-12-10T21:57:42.945596Z[0m [32m INFO[0m [2mkoko_daemon::visuals::preview[0m[2m:[0m the preview browser is installed
+[2m2026-12-10T21:57:45.941028Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client disconnected
+[2m2026-12-10T21:57:45.981191Z[0m [34mDEBUG[0m [2mkoko_daemon::ws[0m[2m:[0m ws read error [3merror[0m[2m=[0mWebSocket protocol error: Connection reset without closing handshake
+[2m2026-12-10T21:57:45.981377Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client disconnected
+[2m2026-12-10T21:57:46.005678Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client connected [3mconn[0m[2m=[0m01a261f6-5f94-78a1-a2f3-073d4a0107d8 [3mlabel[0m[2m=[0mbootstrap
+[2m2026-12-10T21:57:48.582112Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client connected [3mconn[0m[2m=[0m01a261f6-69a5-7af3-9f4f-566850ecfcc9 [3mlabel[0m[2m=[0mbootstrap
+[2m2026-12-10T21:57:48.586930Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client disconnected
+[2m2026-12-10T21:57:48.762896Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client connected [3mconn[0m[2m=[0m01a261f6-6a5a-7432-a063-ea00c46d1384 [3mlabel[0m[2m=[0mbootstrap
+[2m2026-12-10T21:57:48.776758Z[0m [34mDEBUG[0m [2mkoko::app_update[0m[2m:[0m a window attached as the app's updater [3mconnection[0m[2m=[0m01a261f6-6a5a-7432-a063-ea00c46d1384 [3mversion[0m[2m=[0m0.1.9 [3mcan_install[0m[2m=[0mfalse
+[2m2026-12-10T21:58:03.761396Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client disconnected
+[2m2026-12-10T21:58:03.856306Z[0m [34mDEBUG[0m [2mkoko_daemon::ws[0m[2m:[0m ws read error [3merror[0m[2m=[0mWebSocket protocol error: Connection reset without closing handshake
+[2m2026-12-10T21:58:03.856478Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client disconnected
+[2m2026-12-10T21:58:14.970991Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m1
+[2m2026-12-10T21:58:14.971272Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m2
+[2m2026-12-10T21:58:14.972034Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m3
+[2m2026-12-10T21:58:14.972208Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m4
+[2m2026-12-10T21:58:14.972609Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m5
+[2m2026-12-10T21:58:14.972863Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m6
+[2m2026-12-10T21:58:14.973100Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m7
+[2m2026-12-10T21:58:14.973313Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m8
+[2m2026-12-10T21:58:14.974805Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m9
+[2m2026-12-10T21:58:14.976878Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m10
+[2m2026-12-10T21:58:14.977127Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m11
+[2m2026-12-10T21:58:14.977281Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m12
+[2m2026-12-10T21:58:14.977897Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m13
+[2m2026-12-10T21:58:14.979671Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m14
+[2m2026-12-10T21:58:14.981285Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m15
+[2m2026-12-10T21:58:14.984378Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m16
+[2m2026-12-10T21:58:14.985472Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m17
+[2m2026-12-10T21:58:14.986939Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m18
+[2m2026-12-10T21:58:14.987187Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m19
+[2m2026-12-10T21:58:14.987315Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m20
+[2m2026-12-10T21:58:14.987655Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m21
+[2m2026-12-10T21:58:14.987884Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m22
+[2m2026-12-10T21:58:14.988169Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m23
+[2m2026-12-10T21:58:14.997388Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m24
+[2m2026-12-10T21:58:14.998235Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m25
+[2m2026-12-10T21:58:14.998432Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m26
+[2m2026-12-10T21:58:14.999677Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m27
+[2m2026-12-10T21:58:15.000504Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m28
+[2m2026-12-10T21:58:15.001469Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m29
+[2m2026-12-10T21:58:15.006245Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m30
+[2m2026-12-10T21:58:15.007353Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m31
+[2m2026-12-10T21:58:15.010333Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m32
+[2m2026-12-10T21:58:15.010568Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m33
+[2m2026-12-10T21:58:15.013046Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m34
+[2m2026-12-10T21:58:15.013352Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m35
+[2m2026-12-10T21:58:15.014542Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m36
+[2m2026-12-10T21:58:15.015727Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m37
+[2m2026-12-10T21:58:15.016165Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m38
+[2m2026-12-10T21:58:15.017328Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m39
+[2m2026-12-10T21:58:15.019103Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m40
+[2m2026-12-10T21:58:15.019669Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m41
+[2m2026-12-10T21:58:15.023454Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m42
+[2m2026-12-10T21:58:15.024077Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m43
+[2m2026-12-10T21:58:15.024345Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m44
+[2m2026-12-10T21:58:15.029518Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m45
+[2m2026-12-10T21:58:15.030891Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m46
+[2m2026-12-10T21:58:15.033430Z[0m [32m INFO[0m [2mkoko_store::schema[0m[2m:[0m applied store migration [3mversion[0m[2m=[0m47
+[2m2026-12-10T21:58:15.037369Z[0m [32m INFO[0m [2mkoko_daemon::auth[0m[2m:[0m wrote new bootstrap token [3mpath[0m[2m=[0m/tmp/gpuix-scratch/visual-pair-5048fbb9/data/daemon.token
+[2m2026-12-10T21:58:15.089940Z[0m [32m INFO[0m [2mkoko_daemon[0m[2m:[0m kokod listening [3maddr[0m[2m=[0m127.0.0.1:44885 [3mdata_dir[0m[2m=[0m/tmp/gpuix-scratch/visual-pair-5048fbb9/data
+[2m2026-12-10T21:58:15.188294Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client connected [3mconn[0m[2m=[0m01a261f6-d193-7af1-a5d6-6c954e02b25a [3mlabel[0m[2m=[0mbootstrap
+[2m2026-12-10T21:58:16.298973Z[0m [34mDEBUG[0m [2mkoko_daemon::visuals[0m[2m:[0m visual picture pre-render skipped [3merror[0m[2m=[0mKoko is installing its preview browser (about 120 MB). Retry preview in a minute. Publication works without it.
+[2m2026-12-10T21:58:16.299131Z[0m [32m INFO[0m [2mkoko_daemon::visuals::preview[0m[2m:[0m installing the preview browser [3mversion[0m[2m=[0m"154.0.8037.92" [3mplatform[0m[2m=[0m"linux64"
+[2m2026-12-10T21:58:16.445467Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client disconnected
+[2m2026-12-10T21:58:16.447661Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client connected [3mconn[0m[2m=[0m01a261f6-d67f-7361-9f70-6ef90aced62e [3mlabel[0m[2m=[0mbootstrap
+[2m2026-12-10T21:58:16.488027Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client disconnected
+[2m2026-12-10T21:58:16.490688Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client connected [3mconn[0m[2m=[0m01a261f6-d6aa-7c13-ab21-8feb573381b9 [3mlabel[0m[2m=[0mbootstrap
+[2m2026-12-10T21:58:18.714330Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client connected [3mconn[0m[2m=[0m01a261f6-df5a-7e82-9450-05e756253162 [3mlabel[0m[2m=[0mbootstrap
+[2m2026-12-10T21:58:18.722571Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client disconnected
+[2m2026-12-10T21:58:18.823474Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client connected [3mconn[0m[2m=[0m01a261f6-dfc7-7912-8753-5c586950079f [3mlabel[0m[2m=[0mbootstrap
+[2m2026-12-10T21:58:18.838109Z[0m [34mDEBUG[0m [2mkoko::app_update[0m[2m:[0m a window attached as the app's updater [3mconnection[0m[2m=[0m01a261f6-dfc7-7912-8753-5c586950079f [3mversion[0m[2m=[0m0.1.9 [3mcan_install[0m[2m=[0mfalse
+[2m2026-12-10T21:58:20.690039Z[0m [34mDEBUG[0m [2mkoko_drivers::ndjson[0m[2m:[0m provider process exited when asked to stop [3mpid[0m[2m=[0m18577 [3mstatus[0m[2m=[0mSome(ExitStatus(unix_wait_status(0)))
+[2m2026-12-10T21:58:21.629205Z[0m [34mDEBUG[0m [2mkoko_daemon::usage[0m[2m:[0m read account limits [3mprovider[0m[2m=[0mclaude-code [3mok[0m[2m=[0mfalse [3melapsed_ms[0m[2m=[0m0
+[2m2026-12-10T21:58:21.629741Z[0m [32m INFO[0m [2mkoko_daemon::usage[0m[2m:[0m could not read account limits; keeping the last values [3mprovider[0m[2m=[0mclaude-code [3mreason[0m[2m=[0mUnavailable [3mdetail[0m[2m=[0mClaude Code executable is unavailable
+[2m2026-12-10T21:58:21.630097Z[0m [34mDEBUG[0m [2mkoko_daemon::usage[0m[2m:[0m read account limits [3mprovider[0m[2m=[0mcursor [3mok[0m[2m=[0mfalse [3melapsed_ms[0m[2m=[0m0
+[2m2026-12-10T21:58:21.630305Z[0m [32m INFO[0m [2mkoko_daemon::usage[0m[2m:[0m could not read account limits; keeping the last values [3mprovider[0m[2m=[0mcursor [3mreason[0m[2m=[0mUnavailable [3mdetail[0m[2m=[0mCursor reported no usage
+[2m2026-12-10T21:58:21.670732Z[0m [34mDEBUG[0m [2mkoko_daemon::usage[0m[2m:[0m read account limits [3mprovider[0m[2m=[0mantigravity [3mok[0m[2m=[0mfalse [3melapsed_ms[0m[2m=[0m42
+[2m2026-12-10T21:58:21.671201Z[0m [32m INFO[0m [2mkoko_daemon::usage[0m[2m:[0m could not read account limits; keeping the last values [3mprovider[0m[2m=[0mantigravity [3mreason[0m[2m=[0mUnavailable [3mdetail[0m[2m=[0m`agy usage` gave no limits
+[2m2026-12-10T21:58:21.936889Z[0m [34mDEBUG[0m [2mkoko_daemon::usage[0m[2m:[0m read account limits [3mprovider[0m[2m=[0mcodex [3mok[0m[2m=[0mfalse [3melapsed_ms[0m[2m=[0m304
+[2m2026-12-10T21:58:21.937375Z[0m [32m INFO[0m [2mkoko_daemon::usage[0m[2m:[0m could not read account limits; keeping the last values [3mprovider[0m[2m=[0mcodex [3mreason[0m[2m=[0mUnavailable [3mdetail[0m[2m=[0mCodex reported no rate limits
+[2m2026-12-10T21:58:22.045633Z[0m [34mDEBUG[0m [2mkoko_drivers::ndjson[0m[2m:[0m provider process exited when asked to stop [3mpid[0m[2m=[0m18713 [3mstatus[0m[2m=[0mSome(ExitStatus(unix_wait_status(0)))
+[2m2026-12-10T21:58:30.065828Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client disconnected
+[2m2026-12-10T21:58:30.098810Z[0m [34mDEBUG[0m [2mkoko_daemon::ws[0m[2m:[0m ws read error [3merror[0m[2m=[0mWebSocket protocol error: Connection reset without closing handshake
+[2m2026-12-10T21:58:30.098967Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client disconnected
+[2m2026-12-10T21:58:30.129631Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client connected [3mconn[0m[2m=[0m01a261f7-0bf1-7601-89ec-96bc1bdc5bb4 [3mlabel[0m[2m=[0mbootstrap
+[2m2026-12-10T21:58:33.075604Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client connected [3mconn[0m[2m=[0m01a261f7-1773-7170-898e-0eaeebecda25 [3mlabel[0m[2m=[0mbootstrap
+[2m2026-12-10T21:58:33.080538Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client disconnected
+[2m2026-12-10T21:58:35.359310Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client connected [3mconn[0m[2m=[0m01a261f7-205e-7493-aad4-8ca9d590b5f0 [3mlabel[0m[2m=[0mbootstrap
+[2m2026-12-10T21:58:35.735597Z[0m [34mDEBUG[0m [2mkoko::app_update[0m[2m:[0m a window attached as the app's updater [3mconnection[0m[2m=[0m01a261f7-205e-7493-aad4-8ca9d590b5f0 [3mversion[0m[2m=[0m0.1.9 [3mcan_install[0m[2m=[0mfalse
+[2m2026-12-10T21:58:39.974224Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client disconnected
+[2m2026-12-10T21:58:40.001411Z[0m [34mDEBUG[0m [2mkoko_daemon::ws[0m[2m:[0m ws read error [3merror[0m[2m=[0mWebSocket protocol error: Connection reset without closing handshake
+[2m2026-12-10T21:58:40.001577Z[0m [32m INFO[0m [2mkoko_daemon::ws[0m[2m:[0m client disconnected
