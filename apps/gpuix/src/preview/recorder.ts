@@ -291,7 +291,7 @@ export async function exportSession(dir: string, manifest: Manifest, notice?: st
     const [code, stderr] = await Promise.all([proc.exited, new Response(proc.stderr).text()])
     if (code !== 0) throw new Error(stderr.trim().slice(-300) || `ffmpeg exited ${code}`)
   } catch (error) {
-    const missing = (error as NodeJS.ErrnoException).code === 'ENOENT' || /not found|No such file/i.test(errorMessage(error))
+    const missing = (error as NodeJS.ErrnoException).code === 'ENOENT' || /not found|No such file|Unknown encoder/i.test(errorMessage(error))
     patch(threadId, {
       phase: 'failed',
       needsFfmpeg: missing || undefined,

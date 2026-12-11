@@ -30,6 +30,12 @@ class FakeHost implements RecorderHost {
 
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms))
 const THREAD = 'thread-recorder-test'
+// Export needs ffmpeg with libx264; machines without it take the honest
+// failed branch (recording kept, install offered), which the tests assert.
+const canExport = (() => {
+  const probe = Bun.spawnSync(['ffmpeg', '-hide_banner', '-encoders'])
+  return probe.exitCode === 0 && probe.stdout.toString().includes('libx264')
+})()
 
 let host: FakeHost
 let outDir: string
@@ -68,6 +74,11 @@ describe('recorder lifecycle', () => {
     expect(mid.maskedKeys).toBe(1)
     await stopRecording(THREAD)
     const done = recordState(THREAD)
+    if (!canExport) {
+      expect(done.phase).toBe('failed')
+      expect(done.needsFfmpeg).toBe(true)
+      return
+    }
     expect(done.phase).toBe('ready')
     expect(done.result?.attached).toBe(true)
     expect(done.result?.path.endsWith('.mp4')).toBe(true)
@@ -92,6 +103,12 @@ describe('recorder lifecycle', () => {
     host.docs.delete(`preview:${THREAD}`)
     await sleep(600)
     const done = recordState(THREAD)
+    if (!canExport) {
+      // The capture is kept for export even when the encoder is missing.
+      expect(done.phase).toBe('failed')
+      expect(done.needsFfmpeg).toBe(true)
+      return
+    }
     expect(done.phase).toBe('ready')
     expect(done.result?.notice).toContain('tab closed')
     expect(existsSync(done.result!.path)).toBe(true)
@@ -106,7 +123,7 @@ describe('recorder lifecycle', () => {
     await sleep(200)
     expect(recordState(THREAD).frames).toBe(1)
     await stopRecording(THREAD)
-    expect(recordState(THREAD).phase).toBe('ready')
+    expect(recordState(THREAD).phase).toBe(canExport ? 'ready' : 'failed')
   })
 
   test('starting twice is refused', async () => {
