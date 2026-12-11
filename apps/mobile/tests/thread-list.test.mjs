@@ -139,3 +139,16 @@ test("projectSection folds inactive threads into Older unless a filter lists eve
   assert.deepEqual(ids(projectSection(threads, false, { unread: { e: true } })), { recent: ["a", "c", "d", "e", "f"], older: ["b"] });
   assert.deepEqual(ids(projectSection(threads, true, {})), { recent: ["a", "b", "c", "d", "e", "f"], older: [] });
 });
+
+test("projectSection folds a failed thread into Older once its attention claim expires", () => {
+  const now = Date.parse("2026-10-24T12:00:00Z");
+  const threads = [
+    thread("fresh", { status: "failed", older_at: at(5000), updated_at: at(60) }),
+    thread("stale", { status: "failed", older_at: at(5000), updated_at: at(300) }),
+  ];
+  const ids = (section) => ({ recent: section.recent.map((t) => t.id), older: section.older.map((t) => t.id) });
+  // Four hours after the failure the claim expires: the stale failure folds away, the fresh one still asks.
+  assert.deepEqual(ids(projectSection(threads, false, { now })), { recent: ["fresh"], older: ["stale"] });
+  // Judged two hours earlier, both still claim attention and stay in the main list.
+  assert.deepEqual(ids(projectSection(threads, false, { now: now - 7200000 })), { recent: ["fresh", "stale"], older: [] });
+});

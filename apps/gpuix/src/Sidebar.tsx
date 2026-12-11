@@ -86,6 +86,8 @@ export function Sidebar() {
   const projectOrder = useNav((s) => s.projectOrder)
   const composerDrafts = useNav((s) => s.composerDrafts)
   const olderOpen = useNav((s) => s.olderOpen)
+  // Advances at each failed-attention expiry so rows rebuild and markers clear live.
+  const attentionNow = useNav((s) => s.attentionNow)
   const archivedCounts = useApp((s) => s.archivedCounts)
   const space = useCurrentSpace()
   const spaceCount = useSpaces((s) => s.spaces.length)
@@ -111,7 +113,7 @@ export function Sidebar() {
         now: Date.now(),
         space: { id: space?.id ?? null, name: space && spaceCount >= 2 ? space.name : null, count: spaceCount },
       }),
-    [space, spaceCount, projects, threads, selectedId, draft, onHome, collapsed, showAll, omitted, expanded, children, activity, unread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, olderOpen, archivedCounts],
+    [space, spaceCount, projects, threads, selectedId, draft, onHome, collapsed, showAll, omitted, expanded, children, activity, unread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, olderOpen, archivedCounts, attentionNow],
   )
   const toggleChildren = useCallback((id: string, open: boolean) => {
     markDisclosure()
@@ -516,9 +518,10 @@ function NotificationBell() {
   const unread = useNav((s) => s.unread)
   const attentionDismissals = useNav((s) => s.attentionDismissals)
   const pending = useNav((s) => s.pending)
+  const attentionNow = useNav((s) => s.attentionNow)
   const active = useNav((s) => s.attentionFilter)
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null)
-  const items = useMemo(() => attentionItems(threads, { unread, attentionDismissals, pending }), [threads, unread, attentionDismissals, pending])
+  const items = useMemo(() => attentionItems(threads, { unread, attentionDismissals, pending, now: attentionNow }), [threads, unread, attentionDismissals, pending, attentionNow])
   const top = items[0]?.kind
   const toggle = () => setNav({ attentionFilter: !getNav().attentionFilter })
   const dismissAll = () => {
