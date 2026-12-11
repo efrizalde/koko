@@ -228,6 +228,10 @@ function copyFor(problem: Problem, message: string, context: ProblemContext): Co
       // A record thread has no agent: the daemon's hint names it and points at the thread that called.
       if (subject === RECORD_THREAD_SUBJECT)
         return { title: problem.title ?? "This thread only records calls from another machine", body: plainSentence(problem.hint ?? "") ?? "It has no agent to message or change. Open the thread that called to send or change anything.", secondary: copyDetail, retryable: false }
+      // A picker value the agent definitively refused: the daemon's title
+      // and hint already name the fix, and the picker stops offering it.
+      if (subject === "effort" || subject === "mode" || subject === "model" || subject === "antigravity")
+        return { title: problem.title ?? "That value isn't available", body: plainSentence(problem.hint ?? "") ?? plain ?? "Pick a value this agent supports.", secondary: copyDetail, retryable: false }
       return { title: `Couldn't ${context.action}`, body: plain ?? "Koko didn't accept that. Check what you entered, then try again.", secondary: copyDetail, retryable: false }
     case "not_found":
       // "clipboard.png didn't upload to fedora": the draft's machine changed after the upload, or the upload failed.

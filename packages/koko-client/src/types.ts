@@ -188,6 +188,22 @@ export interface ProviderInstance {
 export type PermissionMode =
   "supervised" | "accept-edits" | "auto" | "full-access";
 
+/** One effort an agent definitively refused. An absent `effort` means the
+ * model takes no effort at all; an absent `model` means every model. */
+export interface RefusedEffort {
+  model?: string;
+  effort?: string;
+}
+
+/** Picker values an agent definitively refused for one configuration.
+ * Pickers re-read this when they open and stop offering the values;
+ * uncertain failures are never recorded here. */
+export interface PickerRefusals {
+  models?: string[];
+  efforts?: RefusedEffort[];
+  modes?: PermissionMode[];
+}
+
 export interface ProviderAccount {
   name: string;
   directory: string;
@@ -5901,6 +5917,7 @@ export interface Methods {
   /** Without a `provider` the daemon uses its suggested account (`accounts.shared.v1`). */
   "threads.switch_continue": [{ thread_id: ThreadId; provider?: ProviderInstance | null; message_id: MessageId }, ThreadsSendResult];
   "providers.list": [ProvidersListParams, ProvidersListResult];
+  "picker.refusals": [{ provider: ProviderInstance; project_id?: string; session_id?: string }, PickerRefusals];
   "harness_updates.list": [Empty, { updates: HarnessUpdate[] }];
   "harness_updates.run": [{ kind: ProviderKind }, HarnessUpdate];
   "harness_updates.run_all": [HarnessUpdatesRunAllParams, HarnessUpdatesRunAllResult];

@@ -496,7 +496,7 @@ impl Orchestrator {
         let mut receiving = thread.clone();
         receiving.provider = target.provider.clone();
         receiving.provider_session_id = self.compatible_native_session(thread, &receiving.provider)?;
-        validate_permission(&self.inner.drivers, thread, &receiving, receiving.permission_mode)?;
+        self.validate_permission_recorded(thread, &receiving, receiving.permission_mode)?;
         self.save_account_binding(thread)?;
         let previous = thread.provider.clone();
         let shared_history = provider_changed && previous.kind == target.provider.kind && self.shares_history(thread, &target.provider);
@@ -638,7 +638,7 @@ impl Orchestrator {
             let mut receiving = current.clone();
             receiving.provider = selected.clone();
             receiving.provider_session_id = self.compatible_native_session(&current, &selected)?;
-            validate_permission(&self.inner.drivers, &current, &receiving, mode)?;
+            self.validate_permission_recorded(&current, &receiving, mode)?;
             if selected != current.provider || matches!(current.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
                 self.inner.store.meta_set_many(&[
                     (&format!("pending_permission:{}", thread.id), &serde_json::to_string(&mode)?),
@@ -697,7 +697,7 @@ impl Orchestrator {
             !matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval),
             "Permission change is waiting for the active turn. Stop and apply now, or wait for it to finish."
         );
-        validate_permission(&self.inner.drivers, &thread, &thread, mode)?;
+        self.validate_permission_recorded(&thread, &thread, mode)?;
         let live = self.inner.sessions.lock().await.get(&thread_id).cloned();
         if let Some(live) = live {
             let mut desired = thread.clone();
@@ -811,21 +811,20 @@ pub(super) fn validate_driver_permission(
 fn validate_non_antigravity_permission(kind: ProviderKind, provider_session_id: Option<&str>, mode: PermissionMode) -> Result<()> {
     let legacy_cursor = provider_session_id.is_some_and(|id| !id.starts_with("cursor-sdk:"));
     if kind == ProviderKind::Cursor {
-        if legacy_cursor {
-            ensure!(
-                matches!(mode, PermissionMode::Supervised | PermissionMode::Auto | PermissionMode::FullAccess),
-                "Legacy Cursor ACP supports Supervised, Auto, and Full access. Choose one of those modes."
-            );
-        } else {
-            ensure!(
-                matches!(mode, PermissionMode::Auto | PermissionMode::FullAccess),
-                "Cursor supports Auto and Full access. Choose one of those modes."
-            );
+        if legacy_cursor && !matches!(mode, PermissionMode::Supervised | PermissionMode::Auto | PermissionMode::FullAccess) {
+            return Err(super::picker_refusals::mode_refused(
+                "Legacy Cursor ACP supports Supervised, Auto, and Full access. Choose one of those modes.".into(),
+            ));
+        }
+        if !legacy_cursor && !matches!(mode, PermissionMode::Auto | PermissionMode::FullAccess) {
+            return Err(super::picker_refusals::mode_refused("Cursor supports Auto and Full access. Choose one of those modes.".into()));
         }
     }
-    if matches!(kind, ProviderKind::Pi | ProviderKind::Omp) {
+    if matches!(kind, ProviderKind::Pi | ProviderKind::Omp) && mode == PermissionMode::Auto {
         let name = if kind == ProviderKind::Omp { "Oh My Pi" } else { "Pi" };
-        ensure!(mode != PermissionMode::Auto, "{name} does not support Auto. Choose Supervised, Accept edits, or Full access.");
+        return Err(super::picker_refusals::mode_refused(format!(
+            "{name} does not support Auto. Choose Supervised, Accept edits, or Full access."
+        )));
     }
     Ok(())
 }

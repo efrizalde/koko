@@ -195,6 +195,10 @@ async fn dispatch_part_2(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             let p: SessionsImportRef = parse(params)?;
             ok(state.session_imports.import_cancel(&p.job_id).ok_or_else(|| RpcError::not_found("import job"))?)
         }
+        PickerRefusalsGet::NAME => {
+            let p: PickerRefusalsParams = parse(params)?;
+            ok(state.orchestrator.picker_refusals(p).map_err(bad)?)
+        }
         ProvidersList::NAME => {
             let p: ProvidersListParams = parse_or_default(params)?;
             if let Some(project_id) = p.project_id {

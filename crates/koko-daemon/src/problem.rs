@@ -92,6 +92,9 @@ pub(crate) fn typed(error: &anyhow::Error) -> Option<Problem> {
         if let Some(refused) = cause.downcast_ref::<crate::orchestrator::ClearRefused>() {
             return Some(refused.0.clone());
         }
+        if let Some(refused) = cause.downcast_ref::<crate::orchestrator::PickerRefused>() {
+            return Some(refused.0.clone());
+        }
         if let Some(refused) = cause.downcast_ref::<crate::orchestrator::inbound::RecordThreadRefused>() {
             return Some(
                 Problem::new(ProblemKind::InvalidInput, detail)

@@ -322,6 +322,8 @@ export interface PickerMenuProps {
   gap?: number
   disabled?: boolean
   testId?: string
+  /** Accessible name for the flyout group (the control's own label, e.g. a trait name or "Permission mode"). */
+  label?: string
   /** Style of the wrapper that holds the trigger (shrink and truncation). */
   rootStyle?: StyleDesc
 }
@@ -343,6 +345,7 @@ export function PickerMenu({
   gap = 0,
   disabled,
   testId,
+  label,
   rootStyle,
 }: PickerMenuProps) {
   const t = useTheme()
@@ -405,6 +408,9 @@ export function PickerMenu({
           triggerRef.current = el
         }}
         testId={testId}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={label}
         tabIndex={disabled ? -1 : 0}
         onFocus={onTriggerFocus}
         onBlur={onTriggerBlur}
@@ -441,6 +447,8 @@ export function PickerMenu({
           collisionPadding={8}
           tabIndex={0}
           autoFocus
+          role="menu"
+          aria-label={label}
           testId={testId ? `${testId}-menu` : undefined}
           onMouseDownOutside={() => {
             dismissedByOutside.current = true
@@ -502,6 +510,8 @@ export function PickerItem({
   return (
     <div
       testId={testId}
+      role="menuitem"
+      aria-disabled={disabled || undefined}
       onMouseMove={() => {
         if (!disabled && menu.active !== id) menu.setActive(id)
       }}

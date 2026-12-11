@@ -510,7 +510,13 @@ label column) on desktop.
 **Chips and pickers.** Pill chips carry a glyph or project dot, a label,
 and an optional chevron; selected state is the accent tint. Token chips
 (mentions, attachments) are removable values at 24px. Keyboard hints
-render as small `Kbd` chips, right-aligned in menus.
+render as small `Kbd` chips, right-aligned in menus. A picker value an
+agent definitively refused stops being offered: hidden from the picker,
+or shown disabled with a plain "Not available for this agent" note while
+it is the current value; uncertain failures never hide a value. Flyout
+option groups carry an accessible name (the control's own label), and
+picker edit motion (slider glide, label swaps, popup arrival) collapses
+to instant or a short fade under Reduce Motion.
 
 **Cards, lists, rows.** Desktop cards: radius 13, hairline edge, faint
 fill; toned cards take a 7% tone fill with a 17% edge. Sidebar rows are
