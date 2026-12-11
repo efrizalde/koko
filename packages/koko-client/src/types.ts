@@ -1847,6 +1847,8 @@ export interface StorageStats {
   needed_disk_bytes: number;
   /** Absent when the daemon cannot tell. */
   free_disk_bytes?: number | null;
+  /** Terminal scrollback retained in daemon memory. Absent when zero. */
+  terminal_scrollback_bytes?: number;
   media_rewrite: StorageMediaRewrite;
   reclaim: StorageReclaimStatus;
 }

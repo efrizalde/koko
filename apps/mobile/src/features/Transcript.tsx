@@ -589,5 +589,5 @@ const StreamedMarkdown = memo(function StreamedMarkdown({
   active: boolean;
 }) {
   const shown = useStreamedText(text, complete, active);
-  return <Markdown chat text={shown} />;
+  return <Markdown chat text={shown} settled={complete} />;
 });

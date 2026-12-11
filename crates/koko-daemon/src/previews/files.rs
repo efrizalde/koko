@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use axum::body::Body;
 use axum::extract::{Path as UrlPath, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Response, StatusCode, header};
-use futures::stream;
+use futures::{StreamExt, stream};
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 use super::mime;
@@ -76,20 +76,78 @@ pub async fn respond_at(
     path: &str,
     max_bytes: u64,
 ) -> Response<Body> {
+    respond_bounded(tickets, daemon_port, headers, prefix, ticket, path, max_bytes, crate::read_gate::READ_DEADLINE, open_preview_file)
+        .await
+}
+
+fn open_preview_file(root: &Path, target: &Path) -> anyhow::Result<std::fs::File> {
+    crate::files::open_verified_file(Some(root), target, false)
+}
+
+/// The file a preview request names, as the person reads it.
+fn preview_name(path: &str) -> String {
+    let last = path.rsplit('/').next().unwrap_or_default();
+    if last.is_empty() { "That file".to_string() } else { last.to_string() }
+}
+
+/// A file that did not answer within the read deadline: name it and the likely cause, offer retry.
+fn not_responding(name: &str, policy: Option<String>, cors: Option<&HeaderValue>) -> Response<Body> {
+    text(
+        StatusCode::GATEWAY_TIMEOUT,
+        &format!("{name} isn't responding. It may be on a stalled mount or still downloading. Reopen the preview to try again."),
+        policy,
+        cors,
+    )
+}
+
+fn is_not_responding(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| cause.downcast_ref::<crate::read_gate::FileNotResponding>().is_some())
+}
+
+/// [`respond_at`] with the open/first-byte deadline and opener explicit, so tests can stall the open.
+/// The deadline covers locate, open, metadata, seek and the first chunk; streaming after the first
+/// bytes is unbounded, so large healthy files transfer as before.
+#[allow(clippy::too_many_arguments)]
+async fn respond_bounded(
+    tickets: &PreviewTickets,
+    daemon_port: u16,
+    headers: &HeaderMap,
+    prefix: Option<&str>,
+    ticket: &str,
+    path: &str,
+    max_bytes: u64,
+    deadline: std::time::Duration,
+    opener: fn(&Path, &Path) -> anyhow::Result<std::fs::File>,
+) -> Response<Body> {
     let cors = allowed_preview_origin(headers);
     let Some(info) = tickets.lookup(ticket) else { return text(StatusCode::NOT_FOUND, EXPIRED, None, cors.as_ref()) };
     let TicketKind::Files { root } = info.kind else { return text(StatusCode::NOT_FOUND, EXPIRED, None, cors.as_ref()) };
     let base = format!("http://{}{}/preview-files/{ticket}/", host_for_csp(headers, daemon_port), prefix.unwrap_or_default());
     let policy = Some(csp(&base));
-    let Some(target) = locate(&root, path).await else { return text(StatusCode::NOT_FOUND, "Not found", policy, cors.as_ref()) };
+    let name = preview_name(path);
+    let started = std::time::Instant::now();
+    let remaining = || deadline.saturating_sub(started.elapsed());
+    let located =
+        crate::read_gate::bounded_within(path, &name, remaining(), async { Ok::<_, anyhow::Error>(locate(&root, path).await) }).await;
+    let target = match located {
+        Ok(Some(target)) => target,
+        Ok(None) => return text(StatusCode::NOT_FOUND, "Not found", policy, cors.as_ref()),
+        Err(_) => return not_responding(&name, policy, cors.as_ref()),
+    };
     let root_for_open = root.clone();
     let target_for_open = target.clone();
-    let opened = tokio::task::spawn_blocking(move || crate::files::open_verified_file(Some(&root_for_open), &target_for_open, false)).await;
-    let Ok(Ok(std_file)) = opened else { return text(StatusCode::NOT_FOUND, "Not found", policy, cors.as_ref()) };
-    let mut file = tokio::fs::File::from_std(std_file);
-    let len = match file.metadata().await {
-        Ok(meta) => meta.len(),
+    let key = target.to_string_lossy().into_owned();
+    let opened = crate::read_gate::blocking_within(&key, &name, remaining(), move || opener(&root_for_open, &target_for_open)).await;
+    let std_file = match opened {
+        Ok(file) => file,
+        Err(error) if is_not_responding(&error) => return not_responding(&name, policy, cors.as_ref()),
         Err(_) => return text(StatusCode::NOT_FOUND, "Not found", policy, cors.as_ref()),
+    };
+    let mut file = tokio::fs::File::from_std(std_file);
+    let len = match tokio::time::timeout(remaining(), file.metadata()).await {
+        Ok(Ok(meta)) => meta.len(),
+        Ok(Err(_)) => return text(StatusCode::NOT_FOUND, "Not found", policy, cors.as_ref()),
+        Err(_) => return not_responding(&name, policy, cors.as_ref()),
     };
     if len > max_bytes {
         return text(StatusCode::PAYLOAD_TOO_LARGE, "That file is too large to preview.", policy, cors.as_ref());
@@ -97,22 +155,31 @@ pub async fn respond_at(
     let content_type = mime::content_type(&target);
     if mime::is_html(&target) {
         // HTML is read whole from the verified handle so the bridge can be injected; Range is ignored.
+        // The first chunk is deadline-bound; the rest is transfer.
         let mut bytes = Vec::with_capacity(len as usize);
-        return match file.read_to_end(&mut bytes).await {
-            Ok(_) => {
-                let body = inject_bridge(&bytes);
-                with_headers(
-                    Response::builder().status(StatusCode::OK),
-                    content_type,
-                    policy.as_deref(),
-                    Some(body.len() as u64),
-                    cors.as_ref(),
-                )
-                .body(Body::from(body))
-                .unwrap_or_default()
+        let mut first = vec![0u8; CHUNK.min(len.max(1) as usize)];
+        let read_first = tokio::time::timeout(remaining(), file.read(&mut first)).await;
+        match read_first {
+            Ok(Ok(read)) => {
+                first.truncate(read);
+                bytes.extend_from_slice(&first);
+                if read > 0 && file.read_to_end(&mut bytes).await.is_err() {
+                    return text(StatusCode::NOT_FOUND, "Not found", policy, cors.as_ref());
+                }
             }
-            Err(_) => text(StatusCode::NOT_FOUND, "Not found", policy, cors.as_ref()),
-        };
+            Ok(Err(_)) => return text(StatusCode::NOT_FOUND, "Not found", policy, cors.as_ref()),
+            Err(_) => return not_responding(&name, policy, cors.as_ref()),
+        }
+        let body = inject_bridge(&bytes);
+        return with_headers(
+            Response::builder().status(StatusCode::OK),
+            content_type,
+            policy.as_deref(),
+            Some(body.len() as u64),
+            cors.as_ref(),
+        )
+        .body(Body::from(body))
+        .unwrap_or_default();
     }
     let range = match headers.get(header::RANGE).and_then(|value| value.to_str().ok()).map(|value| parse_range(value, len)) {
         Some(RangeOutcome::Unsatisfiable) => {
@@ -127,29 +194,48 @@ pub async fn respond_at(
     };
     let (start, end) = range.unwrap_or((0, len.saturating_sub(1)));
     let count = if len == 0 { 0 } else { end - start + 1 };
-    if start > 0 && file.seek(std::io::SeekFrom::Start(start)).await.is_err() {
-        return text(StatusCode::NOT_FOUND, "Not found", policy, cors.as_ref());
+    if start > 0 {
+        match tokio::time::timeout(remaining(), file.seek(std::io::SeekFrom::Start(start))).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(_)) => return text(StatusCode::NOT_FOUND, "Not found", policy, cors.as_ref()),
+            Err(_) => return not_responding(&name, policy, cors.as_ref()),
+        }
     }
+    // First bytes under the deadline; the stream after them is transfer and stays unbounded.
+    let mut first = vec![0u8; CHUNK.min(count.max(1) as usize)];
+    let first_read = if count == 0 {
+        0
+    } else {
+        match tokio::time::timeout(remaining(), file.read(&mut first)).await {
+            Ok(Ok(read)) => read,
+            Ok(Err(_)) => return text(StatusCode::NOT_FOUND, "Not found", policy, cors.as_ref()),
+            Err(_) => return not_responding(&name, policy, cors.as_ref()),
+        }
+    };
+    first.truncate(first_read);
     let status = if range.is_some() { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK };
     let mut builder = with_headers(Response::builder().status(status), content_type, policy.as_deref(), Some(count), cors.as_ref());
     builder = builder.header(header::ACCEPT_RANGES, "bytes");
     if range.is_some() {
         builder = builder.header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{len}"));
     }
-    let body = Body::from_stream(stream::unfold((file, count), |(mut file, remaining)| async move {
-        if remaining == 0 {
-            return None;
-        }
-        let mut buffer = vec![0u8; CHUNK.min(remaining as usize)];
-        match file.read(&mut buffer).await {
-            Ok(0) => None,
-            Ok(read) => {
-                buffer.truncate(read);
-                Some((Ok::<_, std::io::Error>(axum::body::Bytes::from(buffer)), (file, remaining - read as u64)))
+    let rest = count - first_read as u64;
+    let body = Body::from_stream(stream::once(async move { Ok::<_, std::io::Error>(axum::body::Bytes::from(first)) }).chain(
+        stream::unfold((file, rest), |(mut file, remaining)| async move {
+            if remaining == 0 {
+                return None;
             }
-            Err(error) => Some((Err(error), (file, 0))),
-        }
-    }));
+            let mut buffer = vec![0u8; CHUNK.min(remaining as usize)];
+            match file.read(&mut buffer).await {
+                Ok(0) => None,
+                Ok(read) => {
+                    buffer.truncate(read);
+                    Some((Ok::<_, std::io::Error>(axum::body::Bytes::from(buffer)), (file, remaining - read as u64)))
+                }
+                Err(error) => Some((Err(error), (file, 0))),
+            }
+        }),
+    ));
     builder.body(body).unwrap_or_default()
 }
 
@@ -575,6 +661,37 @@ mod tests {
         let r = respond(&tickets, 1, &ranged("bytes=0-1,4-5"), &ticket, "v.mp4", MAX_FILE_BYTES).await;
         assert_eq!(r.status(), StatusCode::OK, "multiple ranges fall back to the whole file");
         assert_eq!(body(r).await, "0123456789");
+    }
+
+    #[tokio::test]
+    async fn a_stalled_open_fails_at_the_deadline_naming_the_file() {
+        fn stalled(_root: &Path, _target: &Path) -> anyhow::Result<std::fs::File> {
+            std::thread::sleep(std::time::Duration::from_secs(30));
+            anyhow::bail!("never reached")
+        }
+        let (dir, tickets, ticket) = fixture();
+        dir.write("cloud.md", b"# notes");
+        let started = std::time::Instant::now();
+        let response = respond_bounded(
+            &tickets,
+            1,
+            &HeaderMap::new(),
+            None,
+            &ticket,
+            "cloud.md",
+            MAX_FILE_BYTES,
+            std::time::Duration::from_millis(80),
+            stalled,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
+        let text = body(response).await;
+        assert!(text.contains("cloud.md isn't responding"), "{text}");
+        assert!(text.contains("stalled mount"), "{text}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "the deadline, not the stall, ended the request");
+        // A healthy file still serves while the stalled open is parked.
+        dir.write("fine.md", b"# fine");
+        assert_eq!(get(&tickets, &ticket, "fine.md").await.status(), StatusCode::OK);
     }
 
     #[tokio::test]

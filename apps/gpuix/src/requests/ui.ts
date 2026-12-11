@@ -46,6 +46,13 @@ const typing = new Set<string>()
 export function setComposerEmpty(draftKey: string, empty: boolean) { if (empty) typing.delete(draftKey); else typing.add(draftKey) }
 export const someoneIsTyping = (): boolean => typing.size > 0
 
+/** Whether a card's root holds keyboard focus: stray typing stands down while it does (#255). */
+let cardFocused = 0
+export function noteCardFocus(gained: boolean) {
+  cardFocused = Math.max(0, cardFocused + (gained ? 1 : -1))
+}
+export const cardHasFocus = () => cardFocused > 0
+
 /** Moves keyboard focus to the card on screen (↑ ↓ in the empty composer). Set by the card's root while it is mounted. */
 let focusRoot: (() => void) | null = null
 /** Returns the unregister; a card that leaves after the next one arrived (its exit runs on) leaves the newer one registered. */

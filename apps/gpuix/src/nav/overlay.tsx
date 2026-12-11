@@ -42,6 +42,13 @@ import { observeElementBounds } from '../native/layout.ts'
 
 export { muted }
 
+// Open-surface counters for the stray-typing guard (#255): while a menu or a
+// dialog is open it owns the keyboard, so typing must not move to the composer.
+let openMenus = 0
+let openDialogs = 0
+export const navMenuOpen = () => openMenus > 0
+export const navDialogOpen = () => openDialogs > 0
+
 // ---- menus ----
 //
 // One menu tree per open root (`Menu`, `ContextMenu`): the root panel plus any `MenuSub` panels opened from it, at
@@ -329,6 +336,11 @@ export function Menu({
   const [flipped, setFlipped] = useState(false)
   const shown = open || leaving
   useEffect(() => {
+    if (!shown) return
+    openMenus++
+    return () => { openMenus-- }
+  }, [shown])
+  useEffect(() => {
     if (!shown) { setFlipped(false); return }
     if (fit !== 'switch' || side !== 'bottom' || !renderer || !popup.current || !triggerRef.current) return
     let decided = false
@@ -435,6 +447,10 @@ export function ContextMenu({
   }, [onClose, input.key])
   const tree = useMenuTree(close)
   const menu = useMenuLevel(tree, 0, close)
+  useEffect(() => {
+    openMenus++
+    return () => { openMenus-- }
+  }, [])
   // The layer carries the panel's radius, as `FloatingLayer` does, or it paints square corners.
   return (
     // It opens down and right from the pointer, so it grows from its top-left corner.
@@ -955,6 +971,10 @@ export function Dialog({
   const size = useWindowSize({ intervalMs: 250 })
   const { renderer } = useGpuix()
   const [returnFocus] = useState(() => renderer?.getFocusedElementId?.())
+  useEffect(() => {
+    openDialogs++
+    return () => { openDialogs-- }
+  }, [])
   const focusTarget = useRef(finalFocus)
   focusTarget.current = finalFocus
   useLayoutEffect(() => () => {

@@ -126,6 +126,9 @@ pub(crate) fn typed(error: &anyhow::Error) -> Option<Problem> {
         if cause.is::<crate::files::WriteConflict>() {
             return Some(Problem::new(ProblemKind::Conflict, detail));
         }
+        if let Some(stuck) = cause.downcast_ref::<crate::read_gate::FileNotResponding>() {
+            return Some(not_responding(&stuck.name, detail));
+        }
         if let Some(problem) = cause.downcast_ref::<std::io::Error>().and_then(|io| from_io(io, &detail)) {
             return Some(problem);
         }
@@ -176,6 +179,15 @@ fn missing_attachment(name: &str, detail: String) -> Problem {
     Problem::new(ProblemKind::NotFound, detail)
         .with_subject(ATTACHMENT_SUBJECT)
         .with_copy(format!("{name} didn't upload"), "Its upload expired or never reached this machine. Attach it again.")
+}
+
+/// A workspace file did not answer within the read deadline: it may sit on a stalled mount or
+/// still be downloading. The headline names the file; trying again is the fix.
+fn not_responding(name: &str, detail: String) -> Problem {
+    Problem::new(ProblemKind::Internal, detail)
+        .with_subject(crate::read_gate::NOT_RESPONDING_SUBJECT)
+        .with_copy(format!("{name} isn't responding"), "It may be on a stalled mount or still downloading. Try again in a moment.")
+        .with_action(ProblemAction::retry("Try again"))
 }
 
 /// Another machine of the network can't be reached. `machine` is its name, which clients show.
@@ -258,8 +270,11 @@ fn is_program_name(text: &str) -> bool {
 }
 
 /// The JSON-RPC code that fits a typed problem better than the caller's text guess, if any.
-pub(crate) fn code_for(kind: ProblemKind) -> Option<i32> {
-    match kind {
+pub(crate) fn code_for(problem: &Problem) -> Option<i32> {
+    if problem.subject.as_deref() == Some(crate::read_gate::NOT_RESPONDING_SUBJECT) {
+        return Some(codes::PROVIDER_UNAVAILABLE);
+    }
+    match problem.kind {
         ProblemKind::ToolMissing | ProblemKind::SignedOut => Some(codes::PROVIDER_UNAVAILABLE),
         ProblemKind::NotFound => Some(codes::NOT_FOUND),
         ProblemKind::Conflict => Some(codes::CONFLICT),
@@ -325,6 +340,18 @@ mod tests {
         assert_eq!((sentence.kind, sentence.subject), (ProblemKind::ToolMissing, None));
         let old = DriverError::VersionTooOld { found: "1.0".into(), required: "2.0".into() };
         assert_eq!(problem_from(&anyhow::Error::new(old)).kind, ProblemKind::UpdateNeeded);
+    }
+
+    #[test]
+    fn a_file_that_never_answers_is_named_and_retryable() {
+        let error = anyhow::Error::new(crate::read_gate::FileNotResponding { name: "notes.md".into() }).context("files.read");
+        let problem = problem_from(&error);
+        assert_eq!(problem.subject.as_deref(), Some(crate::read_gate::NOT_RESPONDING_SUBJECT));
+        assert_eq!(problem.title.as_deref(), Some("notes.md isn't responding"));
+        assert!(problem.hint.as_deref().is_some_and(|hint| hint.contains("stalled mount")));
+        assert_eq!(problem.action.as_ref().unwrap().id, "retry");
+        assert!(problem.retryable);
+        assert_eq!(code_for(&problem), Some(codes::PROVIDER_UNAVAILABLE));
     }
 
     #[test]

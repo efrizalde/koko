@@ -51,6 +51,7 @@ mod problem;
 mod project_map;
 mod provider_accounts;
 mod provider_assets;
+mod read_gate;
 #[cfg(test)]
 mod remote_tests;
 mod requests;
