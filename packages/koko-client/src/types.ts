@@ -6057,7 +6057,7 @@ export interface LoginBrokerStatus {
   lender?: LenderStatus;
   /** Every member, and whether "Share this machine's sign-ins" can pick it. Absent before 0.27.2. */
   lenders?: LenderCandidate[];
-  /** The effective lender per lendable agent (`claude-code`, `codex`, `omp`): the agent's own lender when one is set
+  /** The effective lender per lendable agent (`codex`, `omp`; never `claude-code`): the agent's own lender when one is set
    * with `login.broker.set { provider }`, else the default in `lender`. Absent before 0.27.3
    * (`LOGIN_BROKER_PER_KIND_FEATURE`): use `lender` for every agent then. */
   lenders_by_kind?: Partial<Record<ProviderKind, LenderStatus>>;
@@ -6112,7 +6112,7 @@ export interface LoginBrokerSetParams {
   sign_out_old?: boolean;
   /** How the lender was chosen; absent means "manual". Setting the current lender again records the choice. */
   via?: LenderVia;
-  /** Set the lender of this agent only (0.27.3+, `LOGIN_BROKER_PER_KIND_FEATURE`): `claude-code`, `codex` or `omp`.
+  /** Set the lender of this agent only (0.27.3+, `LOGIN_BROKER_PER_KIND_FEATURE`): `codex` or `omp`.
    * With `machine_id: null` the agent's own lender is removed and it follows the default again. Absent: the default. */
   provider?: ProviderKind;
 }

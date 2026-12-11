@@ -15,6 +15,7 @@ import { useGlass } from '../platform/glass.ts'
 import { Para, alpha } from '../transcript/kit.tsx'
 import { Button } from '../kit/Button.tsx'
 import { addWindowKeyHandler } from '../nav/keys.ts'
+import { newThread } from '../nav/history.ts'
 import { usePacing } from '../drag/pacing.ts'
 import { DragGhost, type Settle } from '../drag/Ghost.tsx'
 import { createVelocityTracker } from '../drag/velocity.ts'
@@ -208,7 +209,7 @@ function LeafContent({ id, split, children }: { id: string; split: boolean; chil
     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 32, height: 32, borderRadius: 8, marginBottom: 12, backgroundColor: t.buttonSecondary }}><Icon source={N.columns} size={16} color={t.textSecondary} /></div>
     <Label color={t.text} size={15} weight={500} lineHeight={18}>Start a conversation</Label>
     <div style={{ display: 'flex', maxWidth: 216, marginTop: 4, justifyContent: 'center' }}><Para color={t.textSecondary} size={13} lineHeight={19} style={{ textAlign: 'center' }}>Start a new thread, choose a recent one, or drag one here.</Para></div>
-    <Button testId={`pane-new-${id}`} variant="primary" style={{ marginTop: 16 }} onClick={() => { focusPane(id); showDraft(true) }}>New thread</Button>
+    <Button testId={`pane-new-${id}`} variant="primary" style={{ marginTop: 16 }} onClick={() => { focusPane(id); newThread(); showDraft(true) }}>New thread</Button>
     {recent.length > 0 && <div style={{ display: 'flex', flexDirection: 'column', gap: 2, width: '100%', marginTop: 16 }}>
       {recent.map(thread => <Button key={thread.id} testId={`pane-recent-${id}-${thread.id}`} variant="ghost" block label={thread.title || 'Untitled'} style={{ justifyContent: 'flex-start', paddingLeft: 8, paddingRight: 8 }} onClick={() => { focusPane(id); void selectPaneThread(id, thread.id) }}><ProviderMark kind={thread.provider.kind} size={14} /><Label color={t.text} size={14} lineHeight={20} truncate style={{ pointerEvents: 'none' }}>{thread.title || 'Untitled'}</Label></Button>)}
     </div>}
