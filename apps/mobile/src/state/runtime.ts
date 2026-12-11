@@ -58,6 +58,7 @@ import { setDraft } from "./draft";
 import { contextOf, prProblemModel, problemModel, sentenceOf, type PhoneContext, type ProblemModel } from "./problems";
 import { markListShown } from "./devTiming";
 import { applyIndexEvent } from "./indexProjection";
+import { applyRemoteListEvent, subscriptionDiff } from "./remoteLive";
 import { ThreadCache } from "./threadCache";
 import { attachNotes, loadNotes, resetNotes } from "./notes";
 import { attachTasks, loadTasks, resetTasks } from "./tasks";
@@ -600,7 +601,10 @@ export function machineHub(): MachineHub {
         void saveActive(secureKv, state.activeId).catch(() => {});
       },
     });
-    hub.subscribe(() => syncRemoteApprovals());
+    hub.subscribe(() => {
+      syncRemoteEvents();
+      syncRemoteApprovals();
+    });
   }
   return hub;
 }
@@ -1477,13 +1481,57 @@ export async function refreshAll() {
 }
 // ---- threads on other machines ----
 
-/** Event subscriptions to machines other than the primary, made when one of their threads opens. */
+/** Event subscriptions to machines other than the primary: one per live machine (#242). */
 const remoteEvents = new Map<MachineId, { unsubscribe(): void }>();
+/** One pending activity re-read per machine, debounced like the desktop handler. */
+const remoteRefreshTimers = new Map<MachineId, ReturnType<typeof setTimeout>>();
+const REMOTE_REFRESH_DEBOUNCE_MS = 600;
 function resetRemoteEvents() {
   remoteEvents.forEach((subscription) => subscription.unsubscribe());
   remoteEvents.clear();
+  remoteRefreshTimers.forEach((timer) => clearTimeout(timer));
+  remoteRefreshTimers.clear();
   remoteApprovals.clear();
   approvalReads.clear();
+}
+/** Re-read one machine's lists after a quiet moment: its activity summaries come with `threads.list`. */
+function scheduleRemoteRefresh(machineId: MachineId) {
+  const pending = remoteRefreshTimers.get(machineId);
+  if (pending !== undefined) clearTimeout(pending);
+  const epoch = generation;
+  remoteRefreshTimers.set(
+    machineId,
+    setTimeout(() => {
+      remoteRefreshTimers.delete(machineId);
+      if (epoch === generation) void hub?.refreshMachine(machineId).catch(() => {});
+    }, REMOTE_REFRESH_DEBOUNCE_MS),
+  );
+}
+/**
+ * Follow every live machine's events, not only machines whose thread was opened (#242):
+ * subscribe the live non-primary machines, stop the ones that left or went away. A machine
+ * that returns resubscribes and re-reads its lists, so Home catches up without duplicates
+ * (the set refuses stale patches and a re-read replaces the lists wholesale).
+ */
+function syncRemoteEvents() {
+  const h = hub;
+  if (!h) return;
+  const primaryId = h.primaryMachineId;
+  const live = h
+    .view()
+    .machines.filter((machine) => machine.machineId !== primaryId && LIVE_MACHINE.has(machine.status))
+    .map((machine) => machine.machineId);
+  const { subscribe, unsubscribe } = subscriptionDiff(live, remoteEvents.keys());
+  for (const id of unsubscribe) {
+    remoteEvents.get(id)?.unsubscribe();
+    remoteEvents.delete(id);
+    const timer = remoteRefreshTimers.get(id);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      remoteRefreshTimers.delete(id);
+    }
+  }
+  for (const id of subscribe) ensureRemoteEvents(id);
 }
 
 // ---- approvals waiting on other machines (#245) ----
@@ -1584,7 +1632,11 @@ function ensureRemoteEvents(machineId: MachineId) {
         // A copy that has not caught up (restored from disk) waits for its catch-up instead of skipping a gap.
         if (snapshot?.loaded && !snapshots.isStale(event.thread_id)) publishThread(event.thread_id, applyEvent(snapshot, event));
         else if (snapshot && !hydrating.has(event.thread_id)) snapshots.invalidate(event.thread_id);
-        // Queued prompts of this machine's threads follow its events (the lists stay the machine set's).
+        // The machine's listed rows follow its events too (#242): a created or updated thread
+        // appears in Home at once, an archived one leaves, and activity re-reads debounced.
+        const list = applyRemoteListEvent(hub!.set, machineId, event);
+        if (list.refreshActivity) scheduleRemoteRefresh(machineId);
+        // Queued prompts of this machine's threads follow its events.
         const queue = applyIndexEvent(state, event).queue;
         if (queue !== state.queue) publish({ queue });
         if (event.kind === "approval_requested" || event.kind === "user_input_requested" || event.kind === "approval_resolved")
@@ -1601,6 +1653,8 @@ function ensureRemoteEvents(machineId: MachineId) {
       },
     ),
   );
+  // Catch up the rows and activity this machine may have changed while unsubscribed (#242).
+  scheduleRemoteRefresh(machineId);
 }
 
 export async function loadThread(id: string, options: { prefetch?: boolean } = {}) {
