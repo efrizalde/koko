@@ -296,6 +296,8 @@ const MenuContext = createContext<MenuContextValue | null>(null)
 let openPickers = 0
 let pickerClosedAt = -Infinity
 export const pickerOwnsEscape = () => openPickers > 0 || performance.now() - pickerClosedAt < 100
+/** Whether a picker menu is open now (the stray-typing guard, #255). */
+export const pickerMenuOpen = () => openPickers > 0
 
 export interface PickerMenuProps {
   /** The trigger; receives whether the menu is open. */

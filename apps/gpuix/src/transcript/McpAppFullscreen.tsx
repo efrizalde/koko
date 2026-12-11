@@ -16,6 +16,7 @@ import { useNativeWindowSize } from '../native/layout-hooks.ts'
 import { TITLEBAR } from '../nav/TitleBar.tsx'
 import { useWindowControlsStrip, WindowControls } from '../nav/WindowControls.tsx'
 import { markUserInput } from '../platform/userInput.ts'
+import { noteFullscreenLayer } from '../shell/fullscreenLayer.ts'
 import { Label, useTheme } from '../ui.tsx'
 
 const EXIT = glyph(ArrowShrink02Icon)
@@ -56,6 +57,10 @@ export function FullscreenView({ server, onExit, onSize, children, size, strip, 
   const [height, setHeight] = useState(Math.max(0, size.height - strip - HEADER))
   const leave = useRef(onExit)
   leave.current = onExit
+  useEffect(() => {
+    noteFullscreenLayer(true)
+    return () => noteFullscreenLayer(false)
+  }, [])
   useEffect(() => box && renderer ? observeElementBounds(renderer, box.id, e => {
     const r = e.rect
     if (!r) return

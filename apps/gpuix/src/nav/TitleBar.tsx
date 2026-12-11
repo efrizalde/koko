@@ -2,6 +2,7 @@ import { splitFocusedPane, splitPane, closePane, maximizePane, canSplitPane, use
 import { toastProblem } from '../problems/toast.ts'
 import { isLowerLeaf, usePaneNarrower, usePaneRects } from '../split/Workspace.tsx'
 import { GroupStrip, useThreadRecord } from '../tabs/Strip.tsx'
+import { useEditableFocusNote, useKeyboardOwnerRef } from '../platform/editableFocus.ts'
 import { useWindowWidth } from '../shell/layout.ts'
 import { TasksBar } from '../tasks/Header.tsx'
 import { SchedulesBar } from '../schedules/SchedulesPage.tsx'
@@ -285,6 +286,8 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
   const thread = inSplit ? groupThread : selected
   const narrow = usePaneNarrower(leafId, HANDOFF_COMPACT)
   const providers = useNav((s) => s.providers)
+  const editableFocus = useEditableFocusNote()
+  const ownerRef = useKeyboardOwnerRef()
   const [renaming, setRenaming] = useState(false)
   const [title, setTitle] = useState('')
   if (!thread) {
@@ -338,11 +341,12 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
                   value={title}
                   onChange={(e) => setTitle(e.value ?? '')}
                   onSubmit={commitRename}
-                  onBlur={commitRename}
+                  onFocus={editableFocus.onFocus}
+                  onBlur={() => { editableFocus.onBlur(); commitRename() }}
                   onKeyDown={(e) => {
                     if (e.key === 'escape') setRenaming(false)
                   }}
-                  testId="header-rename"
+                  ref={ownerRef} testId="header-rename"
                   style={{ width: 360, height: 22, paddingLeft: 4, paddingRight: 4, borderRadius: 6, borderWidth: 1, borderColor: t.v('--ring'), color: t.text, fontSize: 14 }}
                 />
               </>
