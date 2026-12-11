@@ -170,6 +170,32 @@ test('Tab and Shift-Tab wrap inside the open preview, and it follows window resi
   h.root.unmount()
 })
 
+// #173: a preview opened from a gallery strip steps between the group's images with ←/→ and the toolbar buttons,
+// shows where it sits, and rests at the ends.
+test('gallery navigation steps with arrow keys and buttons, and stops at the ends', () => {
+  const h = harness()
+  const steps: string[] = []
+  const gallery = (index: number) => ({ index, count: 3, onPrevious: () => steps.push('previous'), onNext: () => steps.push('next') })
+  h.render(<ImageViewer testId="viewer" src={image} label="two.png" gallery={gallery(1)} from={null} source={() => null} onClose={() => {}} />)
+  expect(h.id('viewer-counter')).toBeGreaterThan(0)
+  h.fire('viewer', { eventType: 'keyDown', key: 'right', modifiers: {} })
+  h.fire('viewer', { eventType: 'keyDown', key: 'left', modifiers: {} })
+  h.fire('viewer-next', { eventType: 'click' })
+  h.fire('viewer-previous', { eventType: 'click' })
+  expect(steps).toEqual(['next', 'previous', 'next', 'previous'])
+  // At the first image the previous step rests: dimmed, and a click does nothing.
+  h.render(<ImageViewer testId="viewer" src={image} label="one.png" gallery={gallery(0)} from={null} source={() => null} onClose={() => {}} />)
+  expect(h.style.get(h.id('viewer-previous'))).toMatchObject({ opacity: 0.4 })
+  h.fire('viewer-previous', { eventType: 'click' })
+  expect(steps).toEqual(['next', 'previous', 'next', 'previous'])
+  h.root.unmount()
+  // Without a gallery there are no steps and the arrows bubble on.
+  const plain = harness()
+  plain.render(<ImageViewer testId="viewer" src={image} label="icon.png" from={null} source={() => null} onClose={() => {}} />)
+  expect([...plain.custom.values()].some(p => p.testId === 'viewer-next')).toBe(false)
+  plain.root.unmount()
+})
+
 // ADE-55 follow-up: the preview zooms. A tall screenshot sheet used to open as a sliver.
 import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'

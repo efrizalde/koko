@@ -1326,23 +1326,32 @@ async fn dispatch_part_9(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
         ThreadsRevert::NAME => {
             let p: ThreadsRevertParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
-            let (commit, conversation_rewound) = state.orchestrator.revert(p.thread_id, p.turn_id).await.map_err(bad)?;
-            ok(ThreadsRevertResult { commit, conversation_rewound })
+            ok(state.orchestrator.revert(p.thread_id, p.turn_id, p.restore_files).await.map_err(bad)?)
+        }
+        ThreadsRegenerate::NAME => {
+            let p: ThreadsRegenerateParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.orchestrator.regenerate(p.thread_id).await.map_err(bad)?)
         }
         TerminalsCreate::NAME => {
             let p: TerminalsCreateParams = parse(params)?;
             let cwd = match (p.cwd, p.thread_id) {
                 (Some(c), Some(t)) => {
-                    require_thread_project(state, &ctx.principal, t)?;
+                    // An explicit folder is checked too: naming a thread must not widen where a
+                    // restricted caller may start a shell beyond that thread's own folder and the
+                    // projects it may use.
+                    let thread = require_thread_project(state, &ctx.principal, t)?;
+                    require_terminal_cwd(state, &ctx.principal, Some(&thread.cwd), &c)?;
                     c
                 }
                 (Some(c), None) => {
-                    require_cwd_project(state, &ctx.principal, &c)?;
+                    require_terminal_cwd(state, &ctx.principal, None, &c)?;
                     c
                 }
                 (None, Some(t)) => require_thread_project(state, &ctx.principal, t)?.cwd,
                 (None, None) => return Err(RpcError::invalid_params("thread_id or cwd is required")),
             };
+            require_terminal_folder(&cwd)?;
             let t = state.terminals.create(p.terminal_id, p.thread_id, cwd, p.cols, p.rows, p.command).map_err(internal)?;
             ok(t.info())
         }
@@ -1403,6 +1412,58 @@ async fn dispatch_part_10(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             let p: TerminalsCloseParams = parse(params)?;
             ctx.unsubscribe_terminal(p.terminal_id).await;
             ok(Empty {})
+        }
+        TerminalsHistoryList::NAME => {
+            let p: TerminalsHistoryListParams = parse_or_default(params)?;
+            let project_id = match (p.project_id, p.thread_id) {
+                (Some(project), _) => Some(project),
+                (None, Some(thread_id)) => Some(require_thread_project(state, &ctx.principal, thread_id)?.project_id),
+                (None, None) => None,
+            };
+            if let Some(project) = project_id
+                && let Some(allowed) = &ctx.principal.allowed_projects
+                && !allowed.contains(&project.to_string())
+            {
+                return Err(RpcError::forbidden("project"));
+            }
+            let allowed_projects: Option<Vec<ProjectId>> =
+                ctx.principal.allowed_projects.as_ref().map(|ids| ids.iter().filter_map(|id| id.parse().ok()).collect());
+            let allowed = allowed_projects.as_deref();
+            let rows = state
+                .store
+                .command_history_search(
+                    p.query.as_deref().unwrap_or(""),
+                    project_id,
+                    p.failures_only,
+                    allowed,
+                    p.limit.unwrap_or(100) as usize,
+                )
+                .map_err(internal)?;
+            let total = state.store.command_history_count().map_err(internal)? as u32;
+            let entries = rows
+                .into_iter()
+                .map(|row| CommandHistoryEntry {
+                    id: row.id,
+                    terminal_id: row.terminal_id,
+                    thread_id: row.thread_id,
+                    project_id: row.project_id,
+                    project_name: row.project_name,
+                    cwd: row.cwd,
+                    command: row.command,
+                    display_command: row.display_command,
+                    secret_like: row.secret_like,
+                    exit_code: row.exit_code,
+                    started_at: row.started_at,
+                    finished_at: row.finished_at,
+                })
+                .collect();
+            ok(TerminalsHistoryListResult { entries, total, cap: koko_store::COMMAND_HISTORY_CAP as u32 })
+        }
+        TerminalsHistoryClear::NAME => {
+            let allowed_projects: Option<Vec<ProjectId>> =
+                ctx.principal.allowed_projects.as_ref().map(|ids| ids.iter().filter_map(|id| id.parse().ok()).collect());
+            let cleared = state.store.command_history_clear(allowed_projects.as_deref()).map_err(internal)? as u32;
+            ok(TerminalsHistoryClearResult { cleared })
         }
         SettingsGet::NAME => ok(state.settings.get()),
         ComputerStatusGet::NAME => ok(crate::computer::status(state.orchestrator.computer()).await),

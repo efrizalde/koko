@@ -4,8 +4,13 @@ import {
   canManageAccess,
   connectionLabel,
   connectionRoute,
+  limitDualLabel,
+  limitFillPercent,
   limitLabel,
+  limitPaceTickPercent,
+  limitScreenReaderText,
   limitTone,
+  normalizeLimitFillMode,
   permissionLabel,
   resetsLabel,
   shortAddress,
@@ -45,6 +50,24 @@ test("limit windows use each vendor's words", () => {
   assert.equal(limitTone(50), "accent");
   assert.equal(limitTone(80), "warning");
   assert.equal(limitTone(95), "negative");
+});
+
+test("fill direction flips the ring and its tick, never the tone or the words", () => {
+  assert.equal(limitFillPercent(38, "used"), 38);
+  assert.equal(limitFillPercent(38, "remaining"), 62);
+  assert.equal(limitFillPercent(null, "used"), null);
+  assert.equal(limitPaceTickPercent(60, "used"), 40);
+  assert.equal(limitPaceTickPercent(60, "remaining"), 60);
+  assert.equal(limitDualLabel(38), "38% used · 62% left");
+  assert.equal(limitScreenReaderText(38), "38 percent used, 62 percent left");
+  // Warning thresholds read the used share, so they trigger identically.
+  for (const used of [40, 80, 95]) {
+    assert.equal(limitTone(used), used >= 90 ? "negative" : used >= 75 ? "warning" : "accent");
+    assert.notEqual(limitFillPercent(used, "used"), limitFillPercent(used, "remaining"));
+  }
+  // Mobile keeps its used-fill start until a choice is saved.
+  assert.equal(normalizeLimitFillMode(null, "used"), "used");
+  assert.equal(normalizeLimitFillMode("remaining", "used"), "remaining");
 });
 
 test("reset and stale copy", () => {

@@ -26,6 +26,7 @@ import {
   lineageSummary,
   messageSenderName,
   plainLine,
+  previewText,
   purposeLabel,
   resultNeedsClamp,
   resultPreview,
@@ -123,6 +124,41 @@ test("plainLine strips markdown and cuts at a word", () => {
   const cut = plainLine(long, 40);
   assert.ok(cut.endsWith("…") && cut.length <= 41, cut);
   assert.ok(!/\bwor…$/.test(cut), "cuts on a word boundary");
+});
+
+test("previewText reads markdown as clean multi-line text", () => {
+  const sample = "# Done\n\nShipped **the fix** with `previewText` — see [the PR](https://x.test/1).\n\n- first\n- second";
+  const preview = previewText(sample);
+  assert.equal(preview, "Done\n\nShipped the fix with previewText — see the PR.\n\n• first\n• second");
+  assert.ok(!/[#*]/.test(preview) && !preview.includes("]("), preview);
+  assert.equal(previewText("Is _this_ and ~~that~~ done? ![chart](x.png) <https://x.test>"), "Is this and that done? chart https://x.test");
+  assert.equal(previewText("Added the `0012_add_sign_in_method` migration"), "Added the 0012_add_sign_in_method migration", "code spans keep their underscores");
+  assert.equal(previewText("> quoted **line**\n\n---\n\n[ref]: https://x.test\n\nSee [the docs][ref]."), "quoted line\n\nSee the docs.");
+  assert.equal(previewText("1. one\n2) two\n  - nested\n- [x] shipped\n- [ ] pending"), "1. one\n2. two\n  • nested\n☑ shipped\n☐ pending");
+  assert.equal(previewText("| Area | State |\n| --- | --- |\n| hover | **done** |"), "Area · State\nhover · done");
+  assert.equal(previewText("\n\n\none\n\n\n\ntwo\n\n"), "one\n\ntwo", "blank runs collapse and ends trim");
+  assert.equal(previewText(""), "");
+  assert.equal(previewText(null), "");
+  assert.equal(previewText("##\nText"), "Text", "a hashes-only line reads as nothing");
+  assert.equal(previewText("**start\nend** done"), "start\nend done", "emphasis split across lines leaves no markers");
+  assert.equal(previewText('[x](https://x.test "T")'), "x", "a titled link reads as its text");
+});
+
+test("previewText shows fenced code as code, elided past three lines", () => {
+  assert.equal(previewText("```ts\nconst x = 1;\n```\nAfter"), "const x = 1;\nAfter");
+  const long = previewText("```\n# not a heading\nline2\nline3\nline4\nline5\n```");
+  assert.equal(long, "# not a heading\nline2\nline3\n…");
+  assert.ok(!long.includes("```"), long);
+  assert.equal(previewText("~~~\nkept\n~~~"), "kept");
+  assert.equal(previewText("```\na\nb\nc\nd"), "a\nb\nc\n…", "an unclosed fence still elides, never shows its markers");
+});
+
+test("previewText never leaves a cut construct as visible syntax", () => {
+  assert.equal(previewText("**bold start"), "bold start");
+  const huge = previewText(`**${"a".repeat(20000)}`);
+  assert.ok(!huge.includes("*"), "an unpaired marker past the scan cap stays hidden");
+  const cutLine = previewText(`${"word ".repeat(4000)}\n**tail`);
+  assert.ok(!cutLine.includes("**"), "a dropped tail line cannot leak its markers");
 });
 
 test("a failed result leads with its error", () => {

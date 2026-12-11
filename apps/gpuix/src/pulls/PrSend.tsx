@@ -9,6 +9,7 @@ import { Label, useTheme } from '../ui.tsx'
 import { Button } from '../kit/Button.tsx'
 import { row, column } from '../usage/controls.tsx'
 import type { Review } from './useReview.ts'
+import { withoutFootnotes } from './markdown/footnotes.ts'
 
 export function SendPopover({ projectId, review, close, onTimeline, onChanges }: { projectId: string; review: Review; close: () => void; onTimeline: () => void; onChanges: () => void }) {
   const t = useTheme()
@@ -19,7 +20,7 @@ export function SendPopover({ projectId, review, close, onTimeline, onChanges }:
   const { draft, detail } = review
   const linked = draft.threadId === 'new' ? undefined : choices.find(th => th.id === draft.threadId) ?? choices.find(th => th.worktree?.branch === detail?.pull_request.head)
   const selected = selectedReviewFindings(draft)
-  const previews = [...selected.map(f => ({ path: f.path ? `${f.path}:${f.line ?? 'outdated'}` : `Review by ${f.author}`, body: f.body })), ...draft.inline.map(c => ({ path: `${c.path}:${c.line}`, body: c.body }))]
+  const previews = [...selected.map(f => ({ path: f.path ? `${f.path}:${f.line ?? 'outdated'}` : `Review by ${f.author}`, body: withoutFootnotes(f.body) })), ...draft.inline.map(c => ({ path: `${c.path}:${c.line}`, body: withoutFootnotes(c.body) }))]
   const n = previews.length
   const stale = detail ? reviewDraftIsStale(draft, detail.head_sha) : false
   const blocked = linked?.status === 'running' || linked?.status === 'awaiting-approval'

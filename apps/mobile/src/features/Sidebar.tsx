@@ -6,7 +6,8 @@ import { Platform, ScrollView, StyleSheet, TextInput, View } from "react-native"
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useLayout } from "../state/layout";
 import { attentionSignals, dismissAttention, setOlderOpen, useListState } from "../state/listState";
-import { providerDisplayName, type Thread } from "../state/protocol";
+import { isFreeChatProject, providerDisplayName, type Thread } from "../state/protocol";
+import { setDraft } from "../state/draft";
 import { threadHasActivity, useApp } from "../state/runtime";
 import { useLists } from "../state/useLists";
 import { currentSpaceId, useSpaces } from "../state/spaces";
@@ -257,6 +258,15 @@ export function Sidebar() {
   const [showAll, setShowAll] = useState<Record<string, boolean>>({});
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
 
+  // New Thread starts in the current scope (desktop Option A): the viewed thread's
+  // project first; a free-chat thread falls through to Home's Space default.
+  const newThread = useCallback(() => {
+    const viewed = pathname.startsWith("/thread/") && activeId
+      ? lists.threads.find((t) => t.id === activeId) ?? Object.values(list.children).find((t) => t.id === activeId)
+      : undefined;
+    if (viewed && !isFreeChatProject(viewed.project_id)) setDraft({ projectId: viewed.project_id });
+    router.navigate("/");
+  }, [pathname, activeId, lists.threads, list.children]);
   const isWorking = useCallback((t: Thread) => threadHasActivity(t, lists.activity), [lists.activity]);
   const top = useMemo(
     () => filterThreads({ threads: lists.threads, projects: lists.projects, spaceId, filter, isWorking }),
@@ -336,7 +346,7 @@ export function Sidebar() {
         >
           <SidebarTitle />
           <View style={{ flexDirection: "row", alignItems: "center" }}>
-            <IconButton name="square.and.pencil" label="New thread" onPress={() => router.navigate("/")} />
+            <IconButton name="square.and.pencil" label="New thread" onPress={newThread} />
             <IconButton name="sidebar.left" label="Hide sidebar" onPress={toggleSidebar} />
           </View>
         </View>

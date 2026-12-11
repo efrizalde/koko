@@ -1,8 +1,8 @@
 //! A login another machine lent, through the real Claude and Codex drivers (ADE-86 S4, design §9.4).
 //!
 //! The harnesses are fake: a shell script for Claude and a Python app-server for Codex. They record what
-//! they were given and check the credential the way the real ones would: Claude reads
-//! `CLAUDE_CODE_OAUTH_TOKEN` and rejects a token that is not the valid one; Codex' app-server is given the
+//! they were given. Claude Code never runs on a lent login: a Claude subscription sign-in stays on the
+//! machine that signed in, and Koko never labels itself as another client. Codex' app-server is given the
 //! tokens over `account/login/start` and asks the host for new ones with `account/chatgptAuthTokens/refresh`.
 //! No real login is read or written.
 #![cfg(unix)]
@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use koko_drivers::login_lend::{self, BORROW_ENV, CLAUDE_HOTSWAP_ENV, LoginSource, RenewReason};
+use koko_drivers::login_lend::{self, BORROW_ENV, LoginSource, RenewReason};
 use koko_drivers::{AgentDriver, DriverEvent, SessionConfig};
 use koko_protocol::{BorrowedLogin, PermissionMode, UserMessage};
 
@@ -25,15 +25,6 @@ struct Scripted {
 }
 
 impl Scripted {
-    fn claude(token: &str, next: &[&str]) -> Arc<Self> {
-        let claude = |token: &str| BorrowedLogin::Claude { access_token: token.into(), expires_at_ms: None };
-        Arc::new(Self {
-            current: Mutex::new(claude(token)),
-            next: Mutex::new(next.iter().rev().map(|token| claude(token)).collect()),
-            renewals: Mutex::new(Vec::new()),
-        })
-    }
-
     fn codex(token: &str, next: &[&str]) -> Arc<Self> {
         let codex = |token: &str| BorrowedLogin::Codex {
             access_token: token.into(),
@@ -70,8 +61,7 @@ fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
 }
 
 /// A `claude` that records its environment and answers every user message: with success when
-/// `CLAUDE_CODE_OAUTH_TOKEN` is the token in `$FAKE_OUT/valid`, with Claude's own rejection when it is not,
-/// and (when the host can answer) by asking for a new token first, as the SDK hook does.
+/// `CLAUDE_CODE_OAUTH_TOKEN` is the token in `$FAKE_OUT/valid`, with Claude's own rejection when it is not.
 const FAKE_CLAUDE: &str = r#"#!/bin/sh
 printf '%s' "$CLAUDE_CODE_OAUTH_TOKEN" > "$FAKE_OUT/token"
 printf '%s|%s|%s' "${KOKO_BORROWED_LOGIN:-unset}" "${CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH:-unset}" "${CLAUDE_CODE_ENTRYPOINT:-unset}" > "$FAKE_OUT/other"
@@ -80,12 +70,6 @@ while IFS= read -r line; do
   case "$line" in
     *'"type":"user"'*)
       valid=$(cat "$FAKE_OUT/valid")
-      if [ "$token" != "$valid" ] && [ "$CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH" = "1" ]; then
-        echo '{"type":"control_request","request_id":"refresh-1","request":{"subtype":"oauth_token_refresh"}}'
-        IFS= read -r answer
-        echo "$answer" > "$FAKE_OUT/refresh-answer"
-        token=$(printf '%s' "$answer" | sed -n 's/.*"accessToken":"\([^"]*\)".*/\1/p')
-      fi
       if [ "$token" = "$valid" ]; then
         echo '{"type":"result","subtype":"success","is_error":false,"result":"ok","duration_ms":1,"total_cost_usd":0,"usage":{}}'
       else
@@ -130,43 +114,48 @@ fn read(dir: &Path, name: &str) -> String {
 }
 
 #[tokio::test]
-async fn claude_runs_on_the_lent_token_and_a_rejected_one_fails_the_turn() {
+async fn claude_never_starts_on_a_lent_login() {
     let dir = tempfile::tempdir().unwrap();
     let out = dir.path().join("out");
     std::fs::create_dir_all(&out).unwrap();
     std::fs::write(out.join("valid"), "tok-A").unwrap();
     let binary = script(dir.path(), "claude", FAKE_CLAUDE);
-    let source = Scripted::claude("tok-A", &[]);
+    let source = Scripted::codex("tok-A", &[]);
     let handle = login_lend::register(source.clone());
-    // A named account blanks the token variable; the lent one must come after it.
     let env = HashMap::from([
         (BORROW_ENV.to_string(), handle.clone()),
-        ("CLAUDE_CODE_OAUTH_TOKEN".to_string(), String::new()),
+        // The old opt-in for posing as the VS Code extension does nothing any more.
+        ("KOKO_CLAUDE_LOGIN_HOTSWAP".to_string(), "1".to_string()),
+        ("FAKE_OUT".to_string(), out.to_string_lossy().into_owned()),
+    ]);
+    let error = match koko_drivers::claude::ClaudeDriver::default().spawn(config(&binary, dir.path(), env)).await {
+        Ok(_) => panic!("Claude Code started on another machine's sign-in"),
+        Err(error) => error.to_string(),
+    };
+    assert!(error.contains("Sign in to Claude Code on this machine"), "{error}");
+    assert!(!out.join("token").exists(), "the harness never ran");
+    assert!(source.renewals.lock().unwrap().is_empty(), "nothing was borrowed");
+    login_lend::unregister(&handle);
+}
+
+#[tokio::test]
+async fn claude_is_labelled_as_koko_and_never_as_another_client() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = dir.path().join("out");
+    std::fs::create_dir_all(&out).unwrap();
+    std::fs::write(out.join("valid"), "mine").unwrap();
+    let binary = script(dir.path(), "claude", FAKE_CLAUDE);
+    let env = HashMap::from([
+        ("CLAUDE_CODE_OAUTH_TOKEN".to_string(), "mine".to_string()),
+        ("KOKO_CLAUDE_LOGIN_HOTSWAP".to_string(), "1".to_string()),
         ("FAKE_OUT".to_string(), out.to_string_lossy().into_owned()),
     ]);
     let spawned = koko_drivers::claude::ClaudeDriver::default().spawn(config(&binary, dir.path(), env)).await.unwrap();
     let (session, mut events) = (spawned.session, spawned.events);
     session.send_message("m1", &UserMessage::text("hello")).await.unwrap();
     assert!(matches!(next_turn_end(&mut events).await, DriverEvent::TurnCompleted { .. }));
-    assert_eq!(read(&out, "token"), "tok-A", "the harness got the lent token");
-    assert_eq!(
-        read(&out, "other"),
-        "unset|unset|koko",
-        "the handle never reaches the harness, the hot swap is off by default, and requests are labelled as Koko"
-    );
-
-    // The broker rotated: the token the process holds is no longer valid, and the turn fails with Claude's words.
-    std::fs::write(out.join("valid"), "tok-B").unwrap();
-    session.send_message("m2", &UserMessage::text("again")).await.unwrap();
-    match next_turn_end(&mut events).await {
-        DriverEvent::TurnFailed { error, .. } => {
-            assert!(error.contains("OAuth token revoked"), "{error}");
-            assert!(login_lend::is_login_failure(koko_protocol::ProviderKind::ClaudeCode, &error));
-        }
-        other => panic!("expected a failed turn, got {other:?}"),
-    }
+    assert_eq!(read(&out, "other"), "unset|unset|koko", "no handle, no SDK refresh hook, and requests are labelled as Koko");
     session.close().await.unwrap();
-    login_lend::unregister(&handle);
 }
 
 #[tokio::test]
@@ -192,35 +181,6 @@ async fn a_session_that_is_not_lent_keeps_the_ordinary_behaviour() {
         other => panic!("expected a failed turn, got {other:?}"),
     }
     assert_eq!(read(&out, "token"), "mine");
-    session.close().await.unwrap();
-}
-
-#[tokio::test]
-async fn the_optional_hot_swap_answers_oauth_token_refresh_from_a_fresh_borrow() {
-    let dir = tempfile::tempdir().unwrap();
-    let out = dir.path().join("out");
-    std::fs::create_dir_all(&out).unwrap();
-    std::fs::write(out.join("valid"), "tok-A").unwrap();
-    let binary = script(dir.path(), "claude", FAKE_CLAUDE);
-    let source = Scripted::claude("tok-A", &["tok-B"]);
-    let handle = login_lend::register(source.clone());
-    let env = HashMap::from([
-        (BORROW_ENV.to_string(), handle.clone()),
-        (CLAUDE_HOTSWAP_ENV.to_string(), "1".to_string()),
-        ("FAKE_OUT".to_string(), out.to_string_lossy().into_owned()),
-    ]);
-    let spawned = koko_drivers::claude::ClaudeDriver::default().spawn(config(&binary, dir.path(), env)).await.unwrap();
-    let (session, mut events) = (spawned.session, spawned.events);
-    session.send_message("m1", &UserMessage::text("one")).await.unwrap();
-    assert!(matches!(next_turn_end(&mut events).await, DriverEvent::TurnCompleted { .. }));
-    assert_eq!(read(&out, "other"), "unset|1|claude-vscode");
-
-    // The broker rotates; the same process asks the host for a token and the same turn goes on.
-    std::fs::write(out.join("valid"), "tok-B").unwrap();
-    session.send_message("m2", &UserMessage::text("two")).await.unwrap();
-    assert!(matches!(next_turn_end(&mut events).await, DriverEvent::TurnCompleted { .. }), "the swap kept the turn alive");
-    assert!(read(&out, "refresh-answer").contains("\"accessToken\":\"tok-B\""), "{}", read(&out, "refresh-answer"));
-    assert_eq!(source.renewals.lock().unwrap().len(), 1, "one renewal, no restart");
     session.close().await.unwrap();
 }
 
@@ -295,30 +255,5 @@ async fn codex_gets_its_tokens_over_the_app_server_and_answers_the_refresh_reque
     assert_eq!(answer["chatgptAccountId"], "acct-1");
     assert_eq!(*source.renewals.lock().unwrap(), vec![RenewReason::Unauthorized]);
     session.close().await.unwrap();
-    login_lend::unregister(&handle);
-}
-
-#[tokio::test]
-async fn a_lent_login_that_cannot_be_borrowed_fails_the_spawn_with_the_sentence_to_show() {
-    struct Offline;
-    #[async_trait]
-    impl LoginSource for Offline {
-        async fn current(&self) -> Result<BorrowedLogin, String> {
-            Err("Claude Code signs in through vps, which is offline · Sign in here instead".into())
-        }
-        async fn renew(&self, _: RenewReason) -> Result<BorrowedLogin, String> {
-            Err("offline".into())
-        }
-    }
-    let dir = tempfile::tempdir().unwrap();
-    let binary = script(dir.path(), "claude", FAKE_CLAUDE);
-    let handle = login_lend::register(Arc::new(Offline));
-    let env =
-        HashMap::from([(BORROW_ENV.to_string(), handle.clone()), ("FAKE_OUT".to_string(), dir.path().to_string_lossy().into_owned())]);
-    let error = match koko_drivers::claude::ClaudeDriver::default().spawn(config(&binary, dir.path(), env)).await {
-        Ok(_) => panic!("a session started without a login"),
-        Err(error) => error.to_string(),
-    };
-    assert!(error.contains("which is offline · Sign in here instead"), "{error}");
     login_lend::unregister(&handle);
 }

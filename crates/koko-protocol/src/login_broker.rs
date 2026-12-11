@@ -4,14 +4,15 @@
 //! accounts and is the only one that refreshes them. Another member that starts a session for a
 //! broker-backed account **borrows** the login (`peer.login.borrow`): the broker seals the credential
 //! to the borrower's sealing key and records a *loan*. The credential never reaches disk on the
-//! borrower: Claude gets `CLAUDE_CODE_OAUTH_TOKEN`, Codex gets app-server external auth, omp gets the
-//! URL and bearer token of `omp auth-broker serve`.
+//! borrower: Codex gets app-server external auth, omp gets the URL and bearer token of
+//! `omp auth-broker serve`.
+//!
+//! **Claude Code is never lent.** A Claude subscription sign-in is for Claude Code on the machine that
+//! signed in, so its OAuth token never leaves that machine: users sign in to Claude Code on each machine.
+//! An Anthropic API key can still be pushed to other machines as a pushed key.
 //!
 //! What the login spike found decides the shape (`docs/research/login-broker-spike-2026-10-28.md`):
 //!
-//! * **Claude**: every refresh on the broker revokes every outstanding loan at once. The broker watches
-//!   its own credential and, on each rotation, pushes the new token to every borrower
-//!   (`peer.login.push`). A session that already failed re-borrows, resumes and re-sends.
 //! * **Codex**: access tokens are 10-day JWTs that survive a broker refresh. A borrower answers the
 //!   app-server's `account/chatgptAuthTokens/refresh` request by borrowing again.
 //! * **omp**: it ships the broker. Koko only moves its URL and token.
@@ -34,13 +35,6 @@ use crate::{MachineId, ProviderKind};
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum BorrowedLogin {
-    /// A Claude Code OAuth access token (the refresh token never leaves the broker).
-    Claude {
-        access_token: String,
-        /// Milliseconds since the epoch, as Claude Code stores it.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        expires_at_ms: Option<i64>,
-    },
     /// A ChatGPT login for Codex's app-server external auth.
     Codex {
         access_token: String,
@@ -59,7 +53,6 @@ pub enum BorrowedLogin {
 impl std::fmt::Debug for BorrowedLogin {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let kind = match self {
-            BorrowedLogin::Claude { .. } => "claude",
             BorrowedLogin::Codex { .. } => "codex",
             BorrowedLogin::Omp { .. } => "omp",
         };
@@ -70,7 +63,6 @@ impl std::fmt::Debug for BorrowedLogin {
 impl BorrowedLogin {
     pub fn provider(&self) -> ProviderKind {
         match self {
-            BorrowedLogin::Claude { .. } => ProviderKind::ClaudeCode,
             BorrowedLogin::Codex { .. } => ProviderKind::Codex,
             BorrowedLogin::Omp { .. } => ProviderKind::Omp,
         }
@@ -85,9 +77,10 @@ pub const LOGIN_BORROW_SUBJECT: &str = "login_borrow";
 /// "Sign in on <machine> instead": stop borrowing and sign the account in on that machine itself.
 pub const SIGN_IN_HERE_ACTION: &str = "sign_in_here";
 
-/// Which harnesses the broker can lend a login for.
+/// Which harnesses the broker can lend a login for. Never Claude Code: a Claude subscription sign-in stays on
+/// the machine that signed in.
 pub fn broker_supports(kind: ProviderKind) -> bool {
-    matches!(kind, ProviderKind::ClaudeCode | ProviderKind::Codex | ProviderKind::Omp)
+    matches!(kind, ProviderKind::Codex | ProviderKind::Omp)
 }
 
 // ---- peer methods ----
@@ -287,7 +280,7 @@ pub struct BrokerProviderStatus {
     /// Accounts the broker can lend for this harness.
     #[serde(default)]
     pub lendable: Vec<LendableAccount>,
-    /// The sentence a client shows ("Claude signs in through the VPS, which is offline · …").
+    /// The sentence a client shows ("Codex signs in through the VPS, which is offline · …").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
     /// Sessions on this machine using the loan.
@@ -336,7 +329,7 @@ pub struct LoginBrokerStatus {
     /// (`login.broker.set`). Empty from daemons before 0.27.2.
     #[serde(default)]
     pub lenders: Vec<LenderCandidate>,
-    /// The effective lender per lendable harness (`claude-code`, `codex`, `omp`): the agent's own lender when one is
+    /// The effective lender per lendable harness (`codex`, `omp`): the agent's own lender when one is
     /// set with `login.broker.set { provider }`, else the default in `lender`. Absent from daemons before 0.27.3
     /// (`login.broker.per_kind.v1`): a client then uses `lender` for every agent.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -431,7 +424,7 @@ pub struct LoginBrokerSetParams {
     /// records the choice, so a legacy lender picked again by hand becomes usable for new setups.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<LenderVia>,
-    /// Set the lender of this agent only (0.27.3+, `login.broker.per_kind.v1`): `claude-code`, `codex` or `omp`.
+    /// Set the lender of this agent only (0.27.3+, `login.broker.per_kind.v1`): `codex` or `omp`.
     /// Absent sets the network-wide default every agent without its own lender uses.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<ProviderKind>,
@@ -449,7 +442,7 @@ pub fn lender_choice_register(kind: ProviderKind) -> String {
 }
 
 /// The harnesses whose login can be lent, in the order clients list them.
-pub const LENDABLE_KINDS: [ProviderKind; 3] = [ProviderKind::ClaudeCode, ProviderKind::Codex, ProviderKind::Omp];
+pub const LENDABLE_KINDS: [ProviderKind; 2] = [ProviderKind::Codex, ProviderKind::Omp];
 
 fn yes() -> bool {
     true
@@ -537,6 +530,7 @@ mod tests {
         assert_eq!(lender_register(ProviderKind::ClaudeCode), "broker.kind:claude-code");
         assert_eq!(lender_choice_register(ProviderKind::Codex), "broker.choice.kind:codex");
         assert!(LENDABLE_KINDS.into_iter().all(broker_supports));
+        assert!(!broker_supports(ProviderKind::ClaudeCode), "a Claude subscription sign-in is never lent");
         let status: LoginBrokerStatus = serde_json::from_value(serde_json::json!({
             "is_broker": false,
             "providers": [],
