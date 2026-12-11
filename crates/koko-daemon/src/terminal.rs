@@ -16,8 +16,138 @@ use koko_store::{NewCommandHistory, Store};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use uuid::Uuid;
 
-/// Bytes of scrollback kept per terminal for late subscribers.
-const SCROLLBACK_CAP: usize = 512 * 1024;
+/// Scrollback kept per terminal for late subscribers: at most this many
+/// lines and this many bytes, whichever bound is reached first.
+const SCROLLBACK_MAX_LINES: usize = 5_000;
+const SCROLLBACK_MAX_BYTES: usize = 8 * 1024 * 1024;
+/// Cap on scrollback retained across every terminal, so many terminals
+/// cannot grow daemon memory without bound. Exited terminals give up
+/// their scrollback first, then the least recently active ones.
+const SCROLLBACK_TOTAL_MAX_BYTES: usize = 64 * 1024 * 1024;
+
+/// Environment variable naming the shell executable for new terminals
+/// (a name resolved on PATH or a full path; arguments are not accepted).
+const SHELL_ENV: &str = "KOKO_TERMINAL_SHELL";
+
+/// One terminal's retained output, trimmed at line boundaries so a replay
+/// always starts at the beginning of a line.
+#[derive(Default)]
+struct Scrollback {
+    bytes: VecDeque<u8>,
+    /// Newline bytes currently retained. The visible line count adds one
+    /// for a trailing partial line.
+    newlines: usize,
+}
+
+impl Scrollback {
+    fn len(&self) -> usize {
+        self.bytes.len()
+    }
+
+    fn lines(&self) -> usize {
+        self.newlines + usize::from(self.bytes.back().is_some_and(|b| *b != b'\n'))
+    }
+
+    fn push(&mut self, chunk: &[u8]) {
+        self.newlines += chunk.iter().filter(|b| **b == b'\n').count();
+        self.bytes.extend(chunk.iter().copied());
+        while self.lines() > SCROLLBACK_MAX_LINES || self.len() > SCROLLBACK_MAX_BYTES {
+            if !self.drop_first_line() {
+                // One line longer than the byte budget: keep its tail.
+                let excess = self.len() - SCROLLBACK_MAX_BYTES;
+                self.bytes.drain(..excess);
+                break;
+            }
+        }
+    }
+
+    /// Drop the first line, newline included. False when no complete line
+    /// is retained.
+    fn drop_first_line(&mut self) -> bool {
+        let Some(index) = self.bytes.iter().position(|b| *b == b'\n') else { return false };
+        self.bytes.drain(..=index);
+        self.newlines -= 1;
+        true
+    }
+
+    /// Trim to at most `max` bytes, dropping whole lines from the front.
+    /// A single remaining line longer than `max` keeps its tail; `max` of
+    /// zero clears everything.
+    fn trim_to(&mut self, max: usize) {
+        while self.len() > max {
+            if !self.drop_first_line() {
+                let excess = self.len() - max;
+                self.bytes.drain(..excess);
+                break;
+            }
+        }
+    }
+
+    fn snapshot(&self) -> Vec<u8> {
+        self.bytes.iter().copied().collect()
+    }
+}
+
+/// The shared scrollback budget across terminals. Reader threads call
+/// `enforce` after growing their terminal; enforcement trims other
+/// terminals (exited first, then least recently active) until the total
+/// fits, so the terminal producing output keeps its fresh tail.
+struct ScrollbackBudget {
+    total_max: usize,
+    terminals: Mutex<HashMap<TerminalId, std::sync::Weak<Terminal>>>,
+}
+
+impl ScrollbackBudget {
+    fn new(total_max: usize) -> Self {
+        Self { total_max, terminals: Mutex::new(HashMap::new()) }
+    }
+
+    fn register(&self, terminal: &Arc<Terminal>) {
+        self.terminals.lock().unwrap().insert(terminal.info().id, Arc::downgrade(terminal));
+    }
+
+    fn unregister(&self, id: TerminalId) {
+        self.terminals.lock().unwrap().remove(&id);
+    }
+
+    fn live(&self) -> Vec<Arc<Terminal>> {
+        let mut map = self.terminals.lock().unwrap();
+        map.retain(|_, weak| weak.strong_count() > 0);
+        map.values().filter_map(std::sync::Weak::upgrade).collect()
+    }
+
+    fn total_bytes(&self) -> usize {
+        self.live().iter().map(|t| t.scrollback_len()).sum()
+    }
+
+    fn enforce(&self, producer: &Terminal) {
+        let terminals = self.live();
+        let mut total: usize = terminals.iter().map(|t| t.scrollback_len()).sum();
+        if total <= self.total_max {
+            return;
+        }
+        let producer_id = producer.info().id;
+        let mut victims: Vec<&Arc<Terminal>> = terminals.iter().filter(|t| t.info().id != producer_id).collect();
+        // Exited terminals first (oldest exit first), then the least
+        // recently active live ones.
+        victims.sort_by_key(|t| {
+            let exited = *t.exited_at.lock().unwrap();
+            (exited.is_none(), exited, t.last_activity())
+        });
+        for victim in victims {
+            if total <= self.total_max {
+                break;
+            }
+            let len = victim.scrollback_len();
+            if len == 0 {
+                continue;
+            }
+            let excess = total - self.total_max;
+            victim.trim_scrollback_to(len.saturating_sub(excess));
+            total -= len - victim.scrollback_len();
+        }
+    }
+}
 
 /// How long an exited terminal stays listed so clients can read its exit.
 pub const EXITED_RETENTION: Duration = Duration::from_secs(600);
@@ -135,7 +265,8 @@ pub struct Terminal {
     /// Taken (closed) once the process has exited and its output is drained.
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     writer: Mutex<Box<dyn Write + Send>>,
-    scrollback: Mutex<VecDeque<u8>>,
+    scrollback: Mutex<Scrollback>,
+    budget: Arc<ScrollbackBudget>,
     pub events: broadcast::Sender<Arc<TerminalEvent>>,
     child: Mutex<Box<dyn portable_pty::Child + Send + Sync>>,
     /// Last input, output, or subscription. Idle release counts from here.
@@ -614,12 +745,36 @@ pub struct TerminalRelease {
     pub thread_id: Option<ThreadId>,
 }
 
-#[derive(Default, Clone)]
+#[derive(Clone)]
 pub struct TerminalManager {
     terminals: Arc<Mutex<HashMap<TerminalId, Arc<Terminal>>>>,
     issued_ids: Arc<Mutex<HashSet<TerminalId>>>,
     create_lock: Arc<Mutex<()>>,
+    budget: Arc<ScrollbackBudget>,
     history: Arc<Mutex<Option<Arc<dyn CommandHistorySink>>>>,
+}
+
+impl Default for TerminalManager {
+    fn default() -> Self {
+        Self::with_budget_cap(SCROLLBACK_TOTAL_MAX_BYTES)
+    }
+}
+
+impl TerminalManager {
+    fn with_budget_cap(total_max: usize) -> Self {
+        Self {
+            terminals: Arc::new(Mutex::new(HashMap::new())),
+            issued_ids: Arc::new(Mutex::new(HashSet::new())),
+            create_lock: Arc::new(Mutex::new(())),
+            budget: Arc::new(ScrollbackBudget::new(total_max)),
+            history: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    /// Bytes of terminal scrollback retained in memory, for storage stats.
+    pub fn scrollback_bytes(&self) -> u64 {
+        self.budget.total_bytes() as u64
+    }
 }
 
 impl TerminalManager {
@@ -652,6 +807,21 @@ impl TerminalManager {
         command: Option<Vec<String>>,
         env: &std::collections::BTreeMap<String, String>,
     ) -> Result<Arc<Terminal>> {
+        self.create_impl(requested_id, thread_id, cwd, cols, rows, command, env, std::env::var(SHELL_ENV).ok())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_impl(
+        &self,
+        requested_id: Option<TerminalId>,
+        thread_id: Option<ThreadId>,
+        cwd: String,
+        cols: u16,
+        rows: u16,
+        command: Option<Vec<String>>,
+        env: &std::collections::BTreeMap<String, String>,
+        shell_override: Option<String>,
+    ) -> Result<Arc<Terminal>> {
         let _create = self.create_lock.lock().unwrap();
         let id = requested_id.unwrap_or_else(Uuid::now_v7);
         if let Some(existing) = self.get(id) {
@@ -667,64 +837,103 @@ impl TerminalManager {
         let pty = native_pty_system();
         let pair = pty.openpty(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }).context("openpty")?;
 
-        let (program, mut args) = match command.as_deref() {
+        // The shell override applies to shell terminals only: explicit
+        // commands (agent work, setup scripts) always run as given.
+        let (program, args) = match command.as_deref() {
             Some([p, rest @ ..]) => (p.clone(), rest.to_vec()),
-            _ => (default_shell(), vec![]),
+            _ => (resolve_terminal_shell(shell_override.as_deref(), &terminal_path(env)), vec![]),
         };
-        // Shell integration for command history (#113): fish takes hooks on
-        // its command line; zsh gets a wrapper ZDOTDIR below. PowerShell's
-        // prompt wrapping stays out for now — its terminals record command
-        // text, and OSC 133 when the user's own prompt emits it.
-        let program_name = program.rsplit(['/', '\\']).next().unwrap_or(&program).to_string();
-        let mut shell_integration = false;
-        if command.is_none() && program_name.starts_with("fish") {
-            shell_integration = true;
-            args.push("--init-command".into());
-            args.push(
-                "function __koko_history_preexec --on-event fish_preexec; printf '\\033]133;C\\007'; end; \
-                 function __koko_history_postexec --on-event fish_postexec; printf '\\033]133;D;%s\\007' $status; printf '\\033]7;file://%s%s\\007' (hostname) (pwd); end"
-                    .into(),
-            );
-        }
-        let mut cmd = CommandBuilder::new(&program);
-        cmd.args(&args);
-        cmd.cwd(shell_cwd(&cwd));
-        cmd.env_clear();
-        let mut env_map = terminal_environment(env, thread_id);
-        // Best-effort shell integration for bash (#113): PS0 marks command
-        // start, PROMPT_COMMAND reports the exit code. A user's rc file may
-        // replace either; capture then falls back to command text only.
-        if command.is_none() && program_name.starts_with("bash") {
-            shell_integration = true;
-            env_map.entry("PS0".into()).or_insert_with(|| "\\033]133;C\\007".into());
-            env_map.entry("PROMPT_COMMAND".into()).or_insert_with(|| "printf '\\033]133;D;%s\\007' \"$?\"".into());
-        }
-        // zsh: point ZDOTDIR at a wrapper that sources the user's own startup
-        // files first, then installs preexec/precmd hooks. When the wrapper
-        // cannot be written, zsh falls back to command-text-only records.
-        if command.is_none() && program_name.starts_with("zsh") {
-            match zsh_wrapper_dir() {
-                Ok(dir) => {
+        // Shell integration for command history (#113), prepared per program
+        // so a fallback shell gets its own hooks: fish takes hooks on its
+        // command line; zsh gets a wrapper ZDOTDIR; bash gets PS0 and
+        // PROMPT_COMMAND markers. PowerShell's prompt wrapping stays out for
+        // now — its terminals record command text, and OSC 133 when the
+        // user's own prompt emits it.
+        let prepare = |program: &str| -> (Vec<String>, BTreeMap<String, String>, bool) {
+            let mut args = args.clone();
+            let mut env_map = terminal_environment(env, thread_id);
+            let mut shell_integration = false;
+            if command.is_none() {
+                let program_name = program.rsplit(['/', '\\']).next().unwrap_or(program);
+                if program_name.starts_with("fish") {
                     shell_integration = true;
-                    let original = env_map
-                        .get("ZDOTDIR")
-                        .cloned()
-                        .or_else(|| std::env::var("ZDOTDIR").ok())
-                        .or_else(|| env_map.get("HOME").cloned())
-                        .unwrap_or_default();
-                    env_map.insert("KOKO_ZDOTDIR_ORIG".into(), original);
-                    env_map.insert("ZDOTDIR".into(), dir.display().to_string());
+                    args.push("--init-command".into());
+                    args.push(
+                        "function __koko_history_preexec --on-event fish_preexec; printf '\\033]133;C\\007'; end; \
+                         function __koko_history_postexec --on-event fish_postexec; printf '\\033]133;D;%s\\007' $status; printf '\\033]7;file://%s%s\\007' (hostname) (pwd); end"
+                            .into(),
+                    );
                 }
-                Err(error) => tracing::debug!(%error, "zsh history wrapper unavailable"),
+                // Best-effort shell integration for bash: PS0 marks command
+                // start, PROMPT_COMMAND reports the exit code. A user's rc
+                // file may replace either; capture then falls back to
+                // command text only.
+                if program_name.starts_with("bash") {
+                    shell_integration = true;
+                    env_map.entry("PS0".into()).or_insert_with(|| "\\033]133;C\\007".into());
+                    env_map.entry("PROMPT_COMMAND".into()).or_insert_with(|| "printf '\\033]133;D;%s\\007' \"$?\"".into());
+                }
+                // zsh: point ZDOTDIR at a wrapper that sources the user's own
+                // startup files first, then installs preexec/precmd hooks.
+                // When the wrapper cannot be written, zsh falls back to
+                // command-text-only records.
+                if program_name.starts_with("zsh") {
+                    match zsh_wrapper_dir() {
+                        Ok(dir) => {
+                            shell_integration = true;
+                            let original = env_map
+                                .get("ZDOTDIR")
+                                .cloned()
+                                .or_else(|| std::env::var("ZDOTDIR").ok())
+                                .or_else(|| env_map.get("HOME").cloned())
+                                .unwrap_or_default();
+                            env_map.insert("KOKO_ZDOTDIR_ORIG".into(), original);
+                            env_map.insert("ZDOTDIR".into(), dir.display().to_string());
+                        }
+                        Err(error) => tracing::debug!(%error, "zsh history wrapper unavailable"),
+                    }
+                }
             }
-        }
-        for (key, value) in env_map {
-            cmd.env(key, value);
-        }
-        let child = pair
-            .slave
-            .spawn_command(cmd)
-            .with_context(|| format!("spawn terminal command `{program}`; check that it exists and PATH is available"))?;
+            (args, env_map, shell_integration)
+        };
+        let build_cmd = |program: &str, args: &[String], env_map: &BTreeMap<String, String>| {
+            let mut cmd = CommandBuilder::new(program);
+            cmd.args(args);
+            cmd.cwd(shell_cwd(&cwd));
+            cmd.env_clear();
+            for (key, value) in env_map {
+                cmd.env(key, value);
+            }
+            #[cfg(not(windows))]
+            if command.is_none() {
+                cmd.env("SHELL", program);
+            }
+            cmd
+        };
+        let (args, env_map, shell_integration) = prepare(&program);
+        let (child, program, shell_integration) = match pair.slave.spawn_command(build_cmd(&program, &args, &env_map)) {
+            Ok(child) => (child, program, shell_integration),
+            Err(error) if command.is_none() && program != default_shell() => {
+                // The chosen shell resolved but would not start: say so in
+                // plain words and open the default shell instead of failing.
+                let fallback = default_shell();
+                tracing::warn!(
+                    shell = %program,
+                    %error,
+                    "the shell set in {SHELL_ENV} could not start; opening the default shell {fallback} instead"
+                );
+                let (args, env_map, shell_integration) = prepare(&fallback);
+                let child = pair
+                    .slave
+                    .spawn_command(build_cmd(&fallback, &args, &env_map))
+                    .with_context(|| format!("spawn terminal command `{fallback}`; check that it exists and PATH is available"))?;
+                (child, fallback, shell_integration)
+            }
+            Err(error) => {
+                return Err(error)
+                    .with_context(|| format!("spawn terminal command `{program}`; check that it exists and PATH is available"));
+            }
+        };
         drop(pair.slave);
 
         let mut reader = pair.master.try_clone_reader().context("clone pty reader")?;
@@ -750,7 +959,8 @@ impl TerminalManager {
             }),
             master: Mutex::new(Some(pair.master)),
             writer: Mutex::new(writer),
-            scrollback: Mutex::new(VecDeque::with_capacity(SCROLLBACK_CAP)),
+            scrollback: Mutex::new(Scrollback::default()),
+            budget: self.budget.clone(),
             events,
             child: Mutex::new(child),
             last_activity: Mutex::new(Instant::now()),
@@ -758,6 +968,7 @@ impl TerminalManager {
             finished: AtomicBool::new(false),
         });
         self.terminals.lock().unwrap().insert(id, terminal.clone());
+        self.budget.register(&terminal);
         self.issued_ids.lock().unwrap().insert(id);
 
         // Blocking reader thread: the pty read has no async form.
@@ -786,14 +997,10 @@ impl TerminalManager {
                             t.capture_output(&chunk);
                             {
                                 let mut sb = t.scrollback.lock().unwrap();
-                                for b in &chunk {
-                                    if sb.len() >= SCROLLBACK_CAP {
-                                        sb.pop_front();
-                                    }
-                                    sb.push_back(*b);
-                                }
+                                sb.push(&chunk);
                                 let _ = t.events.send(Arc::new(TerminalEvent::Output(chunk)));
                             }
+                            t.budget.enforce(&t);
                         }
                         Err(e) => {
                             tracing::debug!(%e, "pty read ended");
@@ -846,6 +1053,7 @@ impl TerminalManager {
 
     pub fn close(&self, id: TerminalId) -> Result<()> {
         let t = self.terminals.lock().unwrap().remove(&id).ok_or_else(|| anyhow!("terminal not found"))?;
+        self.budget.unregister(id);
         let _ = t.child.lock().unwrap().kill();
         Ok(())
     }
@@ -853,6 +1061,7 @@ impl TerminalManager {
     pub async fn shutdown(&self) {
         let all: Vec<_> = self.terminals.lock().unwrap().drain().map(|(_, t)| t).collect();
         for t in all {
+            self.budget.unregister(t.info().id);
             let _ = t.child.lock().unwrap().kill();
         }
     }
@@ -894,7 +1103,13 @@ impl TerminalManager {
         let mut map = self.terminals.lock().unwrap();
         let before = map.len();
         map.retain(|_, t| !t.exited_at.lock().unwrap().is_some_and(|at| now.saturating_duration_since(at) >= retain));
-        before - map.len()
+        let purged = before - map.len();
+        drop(map);
+        if purged > 0 {
+            // The budget registry prunes dead weak references on read.
+            let _ = self.budget.live();
+        }
+        purged
     }
 }
 
@@ -905,8 +1120,16 @@ impl Terminal {
         self.touch();
         let scrollback = self.scrollback.lock().unwrap();
         let receiver = self.events.subscribe();
-        let bytes = if replay { scrollback.iter().copied().collect() } else { vec![] };
+        let bytes = if replay { scrollback.snapshot() } else { vec![] };
         (receiver, bytes)
+    }
+
+    fn scrollback_len(&self) -> usize {
+        self.scrollback.lock().unwrap().len()
+    }
+
+    fn trim_scrollback_to(&self, max: usize) {
+        self.scrollback.lock().unwrap().trim_to(max);
     }
 
     pub fn write(&self, data: &[u8]) -> Result<()> {
@@ -1135,6 +1358,111 @@ fn terminal_environment_from(
         env.remove(crate::settle::THREAD_MARKER);
     }
     env
+}
+
+/// The PATH a new terminal will see, for resolving a shell name.
+fn terminal_path(overrides: &BTreeMap<String, String>) -> String {
+    terminal_environment(overrides, None).get("PATH").cloned().unwrap_or_default()
+}
+
+/// The shell for a new terminal: the `KOKO_TERMINAL_SHELL` override when it
+/// names a runnable executable, the platform default otherwise. A rejected
+/// override is explained in one plain log line; the terminal still opens.
+fn resolve_terminal_shell(override_value: Option<&str>, path_var: &str) -> String {
+    let Some(value) = override_value.map(str::trim).filter(|v| !v.is_empty()) else {
+        return default_shell();
+    };
+    match find_shell_executable(value, path_var) {
+        Ok(program) => program,
+        Err(reason) => {
+            tracing::warn!(
+                shell = %value,
+                "ignoring {SHELL_ENV}: {reason}; opening the default shell {} instead",
+                default_shell()
+            );
+            default_shell()
+        }
+    }
+}
+
+/// Resolve a shell name or path to a runnable executable. Arguments are
+/// rejected: the value must be one executable name or one full path.
+fn find_shell_executable(value: &str, path_var: &str) -> std::result::Result<String, String> {
+    if value.chars().any(char::is_whitespace) {
+        return Err("arguments are not supported; set only the executable name or its full path".into());
+    }
+    let is_path = value.contains('/') || value.contains('\\');
+    if is_path {
+        return match runnable_reason(std::path::Path::new(value), path_var) {
+            Ok(()) => Ok(value.to_string()),
+            Err(reason) => Err(reason),
+        };
+    }
+    for dir in std::env::split_paths(path_var) {
+        let candidate = dir.join(value);
+        if runnable_reason(&candidate, path_var).is_ok() {
+            return Ok(candidate.display().to_string());
+        }
+        #[cfg(windows)]
+        for ext in [".exe", ".com", ".bat", ".cmd"] {
+            let candidate = dir.join(format!("{value}{ext}"));
+            if runnable_reason(&candidate, path_var).is_ok() {
+                return Ok(candidate.display().to_string());
+            }
+        }
+    }
+    Err(format!("{value} was not found on PATH"))
+}
+
+/// Why `path` cannot run as a shell, or Ok when it can. A script whose
+/// interpreter is missing counts as not runnable: spawning it would open
+/// a terminal that dies instantly instead of falling back.
+fn runnable_reason(path: &std::path::Path, path_var: &str) -> std::result::Result<(), String> {
+    runnable_reason_at(path, path_var, 0)
+}
+
+fn runnable_reason_at(path: &std::path::Path, path_var: &str, depth: usize) -> std::result::Result<(), String> {
+    if depth > 4 {
+        return Err(format!("the interpreter chain for {} is too deep", path.display()));
+    }
+    let Ok(meta) = std::fs::metadata(path) else {
+        return Err(format!("no runnable executable at {}", path.display()));
+    };
+    if !meta.is_file() {
+        return Err(format!("no runnable executable at {}", path.display()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 == 0 {
+            return Err(format!("{} is not executable", path.display()));
+        }
+        if let Some(interpreter) = script_interpreter(path) {
+            let resolved = if interpreter.contains('/') {
+                runnable_reason_at(std::path::Path::new(&interpreter), path_var, depth + 1).is_ok()
+            } else {
+                std::env::split_paths(path_var).any(|dir| runnable_reason_at(&dir.join(&interpreter), path_var, depth + 1).is_ok())
+            };
+            if !resolved {
+                return Err(format!("the interpreter {interpreter} for {} is missing", path.display()));
+            }
+        }
+    }
+    let _ = path_var;
+    Ok(())
+}
+
+/// The interpreter a `#!` script names (`env` resolves to its program), or
+/// None when the file is not a script.
+#[cfg(unix)]
+fn script_interpreter(path: &std::path::Path) -> Option<String> {
+    let mut buf = [0u8; 256];
+    let read = std::fs::File::open(path).ok()?.read(&mut buf).ok()?;
+    let head = std::str::from_utf8(&buf[..read]).ok()?;
+    let line = head.strip_prefix("#!")?.lines().next()?.trim();
+    let mut parts = line.split_whitespace();
+    let first = parts.next()?;
+    if first.rsplit('/').next() == Some("env") { parts.next().map(str::to_string) } else { Some(first.to_string()) }
 }
 
 /// The zsh wrapper directory for command-history hooks (#113), written once
@@ -1366,8 +1694,183 @@ mod tests {
         assert!(wait_until(|| !terminal.info().alive));
         assert!(matches!(slow.try_recv(), Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_))));
         let (_, bytes) = terminal.subscribe_output(true);
-        assert!(bytes.len() <= 512 * 1024);
+        // Retention is far above the old 512 KiB cap: all 4 MiB of output
+        // plus the tail marker survive for the resubscription.
+        assert!(bytes.len() > 4 * 1024 * 1024, "retained only {} bytes", bytes.len());
+        assert!(bytes.len() <= SCROLLBACK_MAX_BYTES + b"terminal-end".len());
         assert!(bytes.ends_with(b"terminal-end"));
+        manager.close(terminal.info().id).unwrap();
+    }
+
+    #[test]
+    fn scrollback_trims_at_line_boundaries_by_lines_and_bytes() {
+        let mut sb = Scrollback::default();
+        for i in 0..(SCROLLBACK_MAX_LINES + 100) {
+            sb.push(format!("line-{i}\n").as_bytes());
+        }
+        assert_eq!(sb.lines(), SCROLLBACK_MAX_LINES);
+        let text = String::from_utf8(sb.snapshot()).unwrap();
+        assert!(text.starts_with("line-100\n"), "replay must start at a line boundary");
+        assert!(text.ends_with(&format!("line-{}\n", SCROLLBACK_MAX_LINES + 99)));
+
+        // Byte bound: long lines trim whole lines from the front.
+        let mut sb = Scrollback::default();
+        let line = format!("{}\n", "x".repeat(1024));
+        for _ in 0..10_000 {
+            sb.push(line.as_bytes());
+        }
+        assert!(sb.len() <= SCROLLBACK_MAX_BYTES);
+        assert!(sb.snapshot().starts_with(b"xxx"));
+        assert_eq!(sb.snapshot().iter().filter(|b| **b == b'\n').count(), sb.lines());
+
+        // A single line beyond the byte budget keeps its tail.
+        let mut sb = Scrollback::default();
+        sb.push(&vec![b'y'; SCROLLBACK_MAX_BYTES + 10]);
+        assert_eq!(sb.len(), SCROLLBACK_MAX_BYTES);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn over_two_mebibytes_replays_its_tail_after_resubscription() {
+        let manager = TerminalManager::default();
+        let terminal = manager
+            .create(
+                None,
+                None,
+                std::env::temp_dir().display().to_string(),
+                80,
+                24,
+                Some(vec![
+                    "/bin/sh".into(),
+                    "-c".into(),
+                    "pad=$(printf 'x%.0s' $(seq 990)); i=0; while [ $i -lt 20000 ]; do printf 'row-%06d %s\\n' $i \"$pad\"; i=$((i+1)); done".into(),
+                ]),
+            )
+            .unwrap();
+        assert!(wait_until(|| !terminal.info().alive), "producer did not exit");
+        let (_, bytes) = terminal.subscribe_output(true);
+        assert!(bytes.len() > 2 * 1024 * 1024, "retained only {} bytes", bytes.len());
+        let text = String::from_utf8(bytes).unwrap();
+        // Line boundaries intact: every retained line is whole and ordered.
+        let mut last = None;
+        for line in text.lines() {
+            let n: usize =
+                line.strip_prefix("row-").and_then(|rest| rest.split(' ').next()).and_then(|n| n.parse().ok()).expect("whole line");
+            if let Some(prev) = last {
+                assert_eq!(n, prev + 1, "lines must stay consecutive");
+            }
+            last = Some(n);
+        }
+        assert_eq!(last, Some(19_999));
+        assert!(manager.scrollback_bytes() > 2 * 1024 * 1024, "storage accounting must see the retained bytes");
+        manager.close(terminal.info().id).unwrap();
+        assert_eq!(manager.scrollback_bytes(), 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_shared_budget_trims_exited_terminals_first() {
+        let manager = TerminalManager::with_budget_cap(64 * 1024);
+        let cwd = std::env::temp_dir().display().to_string();
+        let produce = |manager: &TerminalManager| {
+            manager
+                .create(
+                    None,
+                    None,
+                    cwd.clone(),
+                    80,
+                    24,
+                    Some(vec![
+                        "/bin/sh".into(),
+                        "-c".into(),
+                        "i=0; while [ $i -lt 2000 ]; do printf 'row-%06d abcdefghij\\n' $i; i=$((i+1)); done".into(),
+                    ]),
+                )
+                .unwrap()
+        };
+        let first = produce(&manager);
+        assert!(wait_until(|| !first.info().alive));
+        assert!(first.scrollback_len() > 0);
+        let second = produce(&manager);
+        assert!(wait_until(|| !second.info().alive));
+        // Both together exceed the 64 KiB budget: the exited first terminal
+        // gave up scrollback so the total fits, the newest tail survives.
+        assert!(manager.scrollback_bytes() <= 64 * 1024, "total {} over budget", manager.scrollback_bytes());
+        let (_, bytes) = second.subscribe_output(true);
+        assert!(String::from_utf8_lossy(&bytes).contains("row-001999 abcdefghij"), "newest tail must survive");
+        assert!(first.scrollback_len() < second.scrollback_len(), "exited terminal should be trimmed first");
+        manager.close(first.info().id).unwrap();
+        manager.close(second.info().id).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shell_override_resolution_accepts_names_and_paths_and_rejects_the_rest() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("koko-shell-test-{}", Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("myshell");
+        std::fs::write(&fake, "#!/bin/sh\nexit 0\n").unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let path_var = dir.display().to_string();
+
+        // Name on PATH and full path both resolve.
+        assert_eq!(resolve_terminal_shell(Some("myshell"), &path_var), fake.display().to_string());
+        assert_eq!(resolve_terminal_shell(Some(&fake.display().to_string()), ""), fake.display().to_string());
+        // Arguments, missing names, and missing paths fall back to the default.
+        assert_eq!(resolve_terminal_shell(Some("myshell -l"), &path_var), default_shell());
+        assert_eq!(resolve_terminal_shell(Some("no-such-shell-xyz"), &path_var), default_shell());
+        assert_eq!(resolve_terminal_shell(Some("/no/such/shell"), &path_var), default_shell());
+        // Unset and blank keep the default.
+        assert_eq!(resolve_terminal_shell(None, &path_var), default_shell());
+        assert_eq!(resolve_terminal_shell(Some("  "), &path_var), default_shell());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unstartable_shell_override_falls_back_to_the_default_shell() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("koko-shell-fallback-{}", Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Runnable by permission bits, but its interpreter does not exist,
+        // so spawning it fails.
+        let fake = dir.join("badshell");
+        std::fs::write(&fake, "#!/nonexistent/interpreter\nexit 0\n").unwrap();
+        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        let manager = TerminalManager::default();
+        let terminal = manager
+            .create_impl(
+                None,
+                None,
+                std::env::temp_dir().display().to_string(),
+                80,
+                24,
+                None,
+                &Default::default(),
+                Some(fake.display().to_string()),
+            )
+            .expect("terminal must open with the default shell");
+        assert!(terminal.info().alive);
+        assert_eq!(terminal.info().title, default_shell().rsplit('/').next().unwrap());
+        manager.close(terminal.info().id).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_shell_override_runs_for_new_shell_terminals() {
+        let manager = TerminalManager::default();
+        let terminal = manager
+            .create_impl(None, None, std::env::temp_dir().display().to_string(), 80, 24, None, &Default::default(), Some("/bin/sh".into()))
+            .unwrap();
+        assert_eq!(terminal.info().title, "sh");
+        terminal.write(b"echo override-shell-works\n").unwrap();
+        assert!(wait_until(|| {
+            let (_, bytes) = terminal.subscribe_output(true);
+            String::from_utf8_lossy(&bytes).contains("override-shell-works")
+        }));
         manager.close(terminal.info().id).unwrap();
     }
 
