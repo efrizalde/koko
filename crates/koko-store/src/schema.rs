@@ -880,6 +880,28 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE schedules ADD COLUMN moved_thread TEXT;
     COMMIT;
     ",
+    // Searchable terminal command history (#113): this machine's commands only. The table is
+    // never read by sync or export paths; `display_command` is the masked form shown in lists
+    // when `secret_like` is set, and retention is pruned to a fixed cap on insert.
+    "
+    BEGIN;
+    CREATE TABLE terminal_command_history (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        terminal_id TEXT NOT NULL,
+        thread_id TEXT,
+        project_id TEXT,
+        project_name TEXT,
+        cwd TEXT NOT NULL,
+        command TEXT NOT NULL,
+        display_command TEXT NOT NULL,
+        secret_like INTEGER NOT NULL DEFAULT 0,
+        exit_code INTEGER,
+        started_at TEXT NOT NULL,
+        finished_at TEXT
+    );
+    CREATE INDEX terminal_command_history_project ON terminal_command_history(project_id, id);
+    COMMIT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {

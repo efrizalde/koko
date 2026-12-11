@@ -1640,9 +1640,30 @@ async fn previews_share_auth_and_path_checks_and_originals_remain_exact() {
         let preview = image::load_from_memory(&response.bytes().await.unwrap()).unwrap();
         assert_eq!(preview.width(), 560);
         assert!(preview.height() <= 352);
-        let original = http.get(&url).bearer_auth(&host.state.bootstrap_token).query(&[("path", name)]).send().await.unwrap();
+        let original = http.get(&url).bearer_auth(&host.state.bootstrap_token).query(&[("path", name.as_str())]).send().await.unwrap();
         assert_eq!(original.bytes().await.unwrap().as_ref(), bytes.get_ref());
+        // Desktop builds up to 0.1.9 spell the flag `1`; `0` is the original.
+        let numeric = http
+            .get(&url)
+            .bearer_auth(&host.state.bootstrap_token)
+            .query(&[("path", name.as_str()), ("preview", "1")])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(numeric.status(), reqwest::StatusCode::OK);
+        assert_eq!(image::load_from_memory(&numeric.bytes().await.unwrap()).unwrap().width(), 560);
+        let off = http
+            .get(&url)
+            .bearer_auth(&host.state.bootstrap_token)
+            .query(&[("path", name.as_str()), ("preview", "0")])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(off.bytes().await.unwrap().as_ref(), bytes.get_ref());
     }
+    let unknown =
+        http.get(&url).bearer_auth(&host.state.bootstrap_token).query(&[("path", "preview.png"), ("preview", "yes")]).send().await.unwrap();
+    assert_eq!(unknown.status(), reqwest::StatusCode::BAD_REQUEST);
     // A file outside is judged by its content like any other: this one is not an image.
     let outside = outside_folder().join("outside.png");
     std::fs::write(&outside, b"image").unwrap();

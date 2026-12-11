@@ -904,7 +904,7 @@ export function ComposerView(input: ComposerViewProps) {
       if (a.path) {
         try {
           const info = await uploadAgain(a, props.currentThreadId, props.uploadMachine)
-          setAttachments((current) => current.map((b) => (b.id === a.id ? { ...b, asset: info.id, stale: false } : b)))
+          setAttachments((current) => current.map((b) => (b.id === a.id ? { ...b, asset: info.id, machine: info.uploadedTo ?? b.machine, stale: false } : b)))
           refreshed = true
         } catch { /* flagged below */ }
       }
@@ -1212,7 +1212,7 @@ export function ComposerView(input: ComposerViewProps) {
       setMoving((ids) => new Set(ids).add(a.id))
       setUploading((n) => n + 1)
       void uploadAgain(a, props.currentThreadId, props.uploadMachine)
-        .then((info) => setAttachments((list) => list.map((b) => (b.id === a.id ? { ...b, asset: info.id, machine: target, stale: false } : b))))
+        .then((info) => setAttachments((list) => list.map((b) => (b.id === a.id ? { ...b, asset: info.id, machine: info.uploadedTo ?? target, stale: false } : b))))
         .catch((e) => {
           // Its bytes could not be read again: flag it instead of letting the send name a missing upload.
           setAttachments((list) => list.map((b) => (b.id === a.id ? { ...b, stale: true } : b)))
@@ -1240,7 +1240,7 @@ export function ComposerView(input: ComposerViewProps) {
       const info = await uploadBytes(name, image.mediaType, image.data, props.currentThreadId, props.uploadMachine)
       // Native images accept data URIs, so previews need no temporary file.
       const path = `data:${image.mediaType};base64,${Buffer.from(image.data).toString('base64')}`
-      setAttachments((list) => list.some((a) => a.hash === hash) ? list : [...list, { ...info, path, hash, machine, label: nextAttachmentLabel(info.media_type, list.map((a) => a.label)) }])
+      setAttachments((list) => list.some((a) => a.hash === hash) ? list : [...list, { ...info, path, hash, machine: info.uploadedTo ?? machine, label: nextAttachmentLabel(info.media_type, list.map((a) => a.label)) }])
     } catch (e) { setError(problemLine(e, { action: 'attach the image' })) }
     finally { pendingHashes.current.delete(hash); setUploading((n) => n - 1); focusEditor() }
   }
@@ -1254,7 +1254,7 @@ export function ComposerView(input: ComposerViewProps) {
     setError(null)
     try {
       const info = await uploadPath(path, props.currentThreadId, props.uploadMachine)
-      setAttachments((list) => list.map((b) => (b.id === a.id ? { ...b, asset: info.id, name: info.name, media_type: info.media_type, size: info.size, path, machine: uploadTo, stale: false } : b)))
+      setAttachments((list) => list.map((b) => (b.id === a.id ? { ...b, asset: info.id, name: info.name, media_type: info.media_type, size: info.size, path, machine: info.uploadedTo ?? uploadTo, stale: false } : b)))
     } catch (e) { setError(problemLine(e, { action: `attach ${a.name} again` })) }
     finally { setUploading((n) => n - 1); focusEditor() }
   }
@@ -1273,7 +1273,7 @@ export function ComposerView(input: ComposerViewProps) {
     try {
       const info = await uploadBytes(name, 'text/plain', bytes, props.currentThreadId, props.uploadMachine)
       const path = `data:text/plain;base64,${Buffer.from(bytes).toString('base64')}`
-      if (!cancelledPastes.current.has(hash)) setAttachments((list) => list.some((a) => a.hash === hash) ? list : [...list, { ...info, path, hash, machine, label: nextAttachmentLabel(info.media_type, list.map((a) => a.label)) }])
+      if (!cancelledPastes.current.has(hash)) setAttachments((list) => list.some((a) => a.hash === hash) ? list : [...list, { ...info, path, hash, machine: info.uploadedTo ?? machine, label: nextAttachmentLabel(info.media_type, list.map((a) => a.label)) }])
     } catch (e) {
       setError(problemLine(e, { action: 'attach the pasted text' }))
       if (!cancelledPastes.current.has(hash)) { setPasteNotice(null); setText((current) => withPasteInline(current, paste)) }
@@ -1320,7 +1320,7 @@ export function ComposerView(input: ComposerViewProps) {
       try {
         const info = await uploadPath(path, props.currentThreadId, props.uploadMachine)
         // Checked again as it lands: another add may have raced it between this upload and the next render.
-        setAttachments((list) => newFiles(list, [path]).fresh.length ? [...list, { ...info, path, machine, label: nextAttachmentLabel(info.media_type, list.map((a) => a.label)) }] : list)
+        setAttachments((list) => newFiles(list, [path]).fresh.length ? [...list, { ...info, path, machine: info.uploadedTo ?? machine, label: nextAttachmentLabel(info.media_type, list.map((a) => a.label)) }] : list)
       } catch (e) {
         setError(problemLine(e, { action: `attach ${path.split('/').pop()}` }))
       } finally {

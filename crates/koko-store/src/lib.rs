@@ -4,6 +4,7 @@
 //! they may take more than a few milliseconds (replays, projections).
 
 mod broker;
+mod command_history;
 mod find;
 mod groups;
 mod mcp_app_context;
@@ -27,6 +28,7 @@ mod thread_history;
 mod transcript_page;
 mod visuals;
 pub use broker::{LoanRole, LoanRow};
+pub use command_history::{COMMAND_HISTORY_CAP, COMMAND_HISTORY_MAX_LIMIT, CommandHistoryRow, NewCommandHistory};
 pub use find::{FIND_DEFAULT_LIMIT, FIND_MAX_LIMIT, FIND_MAX_QUERY_CHARS, FindOutcome, FindQuery};
 pub use groups::{GROUP_FOLDER_MEMBER, folder_name, member_display_names};
 pub use mcp_app_context::McpAppNote;

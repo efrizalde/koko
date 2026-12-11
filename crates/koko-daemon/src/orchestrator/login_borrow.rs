@@ -1,12 +1,10 @@
 //! Sessions that run on a login another machine lent (ADE-86 S4, design §9.4).
 //!
-//! Three small hooks around the login broker (`network/broker.rs`):
+//! Two small hooks around the login broker (`network/broker.rs`):
 //!
 //! * [`Orchestrator::borrowed_login`]: when a session starts for an account bound to the broker, borrow the
-//!   login and give the driver a handle to it. Claude and Codex resolve the handle themselves; omp gets the
-//!   URL and token of the broker's `omp auth-broker serve`.
-//! * [`Orchestrator::login_rotated`]: the broker pushed a new token, so a Claude process that is idle ends
-//!   (stdin closed, never killed) and the next message resumes it with the new token.
+//!   login and give the driver a handle to it. Codex resolves the handle itself; omp gets the URL and token
+//!   of the broker's `omp auth-broker serve`. Claude Code is never bound: each machine signs in to it itself.
 //! * [`Orchestrator::plan_login_recovery`]: a turn failed because the lent token no longer works. End the
 //!   process the same way, borrow again, resume, and send the message once more: one resume per rotation.
 
@@ -27,7 +25,16 @@ impl Orchestrator {
     /// Part of a live session's identity: a session started before the account was bound (or after it was
     /// unbound) must not be reused.
     pub(super) fn login_binding_tag(&self, thread: &Thread) -> Option<String> {
-        self.login_broker()?.binding(thread.provider.kind, &thread.provider.instance)
+        let broker = self.login_broker()?;
+        let binding = broker.binding(thread.provider.kind, &thread.provider.instance)?;
+        // A refused borrow changes the session identity, so a live session holding the lent
+        // token is not reused: the next message starts a session, asks the lender again, and
+        // surfaces its answer instead of running on the held token.
+        if broker.lease_refused(thread.provider.kind, &thread.provider.instance) {
+            Some(format!("{binding}:refused"))
+        } else {
+            Some(binding)
+        }
     }
 
     /// Borrow the login for a session of a bound account. Returns the handle to unregister once the driver
@@ -52,23 +59,11 @@ impl Orchestrator {
         }
         let handle = login_lend::register(source);
         env.insert(BORROW_ENV.into(), handle.clone());
-        if kind == ProviderKind::ClaudeCode && std::env::var(login_lend::CLAUDE_HOTSWAP_ENV).is_ok_and(|value| value == "1") {
-            env.insert(login_lend::CLAUDE_HOTSWAP_ENV.into(), "1".into());
-        }
         Ok(Some(handle))
     }
 
-    /// The broker pushed a new Claude token for a local account. Idle sessions of the account end gracefully
-    /// and resume on their next message; a running turn is left alone (it recovers if it is rejected).
-    pub async fn login_rotated(&self, kind: ProviderKind, instance: &str) {
-        if kind != ProviderKind::ClaudeCode {
-            return;
-        }
-        self.end_login_sessions(kind, instance, true).await;
-    }
-
     /// Stop the live sessions of a local account whose borrowed login is gone (the loan was released, the
-    /// broker moved, the lender left): a Codex app-server or a Claude process keeps the lent token in memory
+    /// broker moved, the lender left): a Codex app-server keeps the lent token in memory
     /// for as long as it runs. The next message starts a session without the loan, which finds the account
     /// signed out. With `idle_only`, a session with a turn, a task or queued input in flight is left to finish.
     pub async fn end_login_sessions(&self, kind: ProviderKind, instance: &str, idle_only: bool) {
