@@ -918,6 +918,8 @@ mod tests {
                             thread_id: thread.id,
                             title: "Source".into(),
                             project_id: Some(project),
+                            agent: None,
+                            folder: None,
                         }],
                     },
                 },

@@ -11,25 +11,28 @@ import { notesTokens } from '../notes/kit.tsx'
 import { FONT_UI } from '../theme.ts'
 import { ink, useTheme } from '../ui.tsx'
 import { Checkbox } from '../kit/Checkbox.tsx'
+import { useEditableFocusNote, useKeyboardOwnerRef } from '../platform/editableFocus.ts'
 import { taskTyping } from './store.ts'
 
 /** `.tk-dtitle`: 28/34 at 650, no box. Return commits and moves to the description; Escape puts the saved title back. */
 export function TitleField({ value, saved, onChange, onCommit, onEnter }: { value: string; saved: string; onChange: (value: string) => void; onCommit: () => void; onEnter: () => void }) {
+  const editableFocus = useEditableFocusNote()
+  const ownerRef = useKeyboardOwnerRef()
   const t = useTheme()
   const { renderer } = useGpuix()
   const escaped = useRef(false)
   const commit = () => { onChange(value.replace(/\s+/g, ' ').trim()); onCommit() }
   return (
     <textarea
-      testId="task-title"
+      ref={ownerRef} testId="task-title"
       aria-label="Title"
       placeholder="Task title"
       value={value}
       minRows={1}
       maxRows={6}
       interceptKeys={['enter', 'escape']}
-      onFocus={() => { escaped.current = false; taskTyping(true) }}
-      onBlur={() => { taskTyping(false); if (!escaped.current) commit() }}
+      onFocus={() => { editableFocus.onFocus(); escaped.current = false; taskTyping(true) }}
+      onBlur={() => { editableFocus.onBlur(); taskTyping(false); if (!escaped.current) commit() }}
       onChange={(e) => onChange((e.value ?? '').replace(/\n/g, ''))}
       onKeyDown={(e) => {
         if (e.key === 'enter') { e.preventDefault(); commit(); onEnter() }
@@ -87,6 +90,8 @@ export function CriterionRow({ index, text, checked, focusToken, onToggle, onTex
   onBackspaceEmpty: () => void
   onBlur: () => void
 }) {
+  const editableFocus = useEditableFocusNote()
+  const ownerRef = useKeyboardOwnerRef()
   const t = useTheme()
   const k = notesTokens(t)
   const { renderer } = useGpuix()
@@ -97,7 +102,7 @@ export function CriterionRow({ index, text, checked, focusToken, onToggle, onTex
     <div testId={`task-criterion-row-${index}`} style={{ display: 'flex', alignItems: 'flex-start', gap: 10, minHeight: 32, paddingTop: 4, paddingBottom: 4 }}>
       <Checkbox testId={`task-criterion-${index}`} tone="neutral" aria-label={text || 'Criterion'} checked={checked} onCheckedChange={onToggle} style={{ marginTop: 4 }} />
       <textarea
-        ref={ref}
+        ref={(el) => { ref.current = el; ownerRef(el) }}
         testId={`task-criterion-text-${index}`}
         aria-label="Criterion"
         placeholder="Describe what done looks like"
@@ -105,8 +110,8 @@ export function CriterionRow({ index, text, checked, focusToken, onToggle, onTex
         minRows={1}
         maxRows={8}
         interceptKeys={['enter', 'backspace']}
-        onFocus={() => taskTyping(true)}
-        onBlur={() => { taskTyping(false); onBlur() }}
+        onFocus={() => { editableFocus.onFocus(); taskTyping(true) }}
+        onBlur={() => { editableFocus.onBlur(); taskTyping(false); onBlur() }}
         onChange={(e) => onText((e.value ?? '').replace(/\n/g, ' '))}
         onKeyDown={(e) => {
           if (e.key === 'enter') { e.preventDefault(); onEnter() }

@@ -7,8 +7,10 @@ import { View } from "react-native";
 import { shortMachineName } from "../../../../packages/koko-client/src/forkMachine";
 import { machineGlyph } from "../../../../packages/koko-client/src/machineMerge";
 import { machineReachable } from "../../../../packages/koko-client/src/machineTarget";
+import { MACHINE_WEIGHT_LABELS } from "../../../../packages/koko-client/src/machineBalance";
+import { useBalancePrefs } from "../state/balancePrefs";
 import type { MachineTarget } from "../state/machineTarget";
-import { pickMachine } from "../state/machineTarget";
+import { clearManualMachine, pickMachine } from "../state/machineTarget";
 import { MenuButton } from "../ui/ActionMenu";
 import { Icon, T } from "../ui/primitives";
 import { radius, space, useTheme } from "../ui/theme";
@@ -20,6 +22,7 @@ import { MachineGlyph } from "./MachineGlyph";
 export function MachineChip({ target }: { target: MachineTarget }) {
   const { colors } = useTheme();
   const view = useMachineView();
+  const prefs = useBalancePrefs();
   const chosen = target.chosen;
   if (!target.show || !chosen) return null;
   // The machine that sends the project to one without it: an online one with a checkout.
@@ -29,10 +32,19 @@ export function MachineChip({ target }: { target: MachineTarget }) {
     chosen: chosen.machineId,
     online: (id) => machineReachable(view.machines.find((m) => m.machineId === id)?.status ?? "offline"),
     canSetUp: (id) => !!sender?.projectId && machineParity(sender.machineId) && machineParity(id),
+    ...(target.balancing
+      ? {
+          balance: {
+            auto: !!target.auto,
+            reason: target.reason,
+            weightWord: (id: string) => (prefs.weights[id] ? MACHINE_WEIGHT_LABELS[prefs.weights[id]!] : undefined),
+          },
+        }
+      : {}),
   });
   return (
     <MenuButton
-      label={`Run on ${chosen.name}. Choose a machine`}
+      label={target.auto ? `Run on ${chosen.name}, picked automatically. ${target.reason ?? ""} Choose a machine` : `Run on ${chosen.name}. Choose a machine`}
       radius={radius.full}
       // The machine gives way before the project: its glyph still says which machine it is.
       style={{ flexShrink: 4, minWidth: 0 }}
@@ -43,7 +55,8 @@ export function MachineChip({ target }: { target: MachineTarget }) {
         checked: row.checked,
         ...(row.action === "setup" ? { icon: "folder.badge.plus" as const } : {}),
         onPress: () => {
-          if (row.action === "pick") pickMachine(target.key, row.machineId);
+          if (row.action === "auto") clearManualMachine(target.key);
+          else if (row.action === "pick") pickMachine(target.key, row.machineId);
           else if (row.action === "setup" && sender?.projectId)
             router.push({ pathname: "/setup-project", params: { source: sender.machineId, projectId: sender.projectId, target: row.machineId } });
         },
@@ -54,6 +67,11 @@ export function MachineChip({ target }: { target: MachineTarget }) {
         <T variant="footnote" tone="secondary" numberOfLines={1} style={{ flexShrink: 1 }}>
           {shortMachineName(chosen.name)}
         </T>
+        {target.auto ? (
+          <T variant="footnote" tone="muted" numberOfLines={1}>
+            Auto
+          </T>
+        ) : null}
         <Icon name="chevron.down" size={9} color={colors.muted} />
       </View>
     </MenuButton>

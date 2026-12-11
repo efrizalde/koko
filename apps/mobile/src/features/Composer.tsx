@@ -40,7 +40,8 @@ import {
   replaceComposerTrigger,
   insertComposerPart,
 } from "../state/capabilities";
-import { inlineTokenSources, isInlinePart } from "../state/inlineMessage";
+import { inlineTokenSources, isInlinePart, pickedToken, sameReference } from "../state/inlineMessage";
+import { threadLinksInText } from "../../../../packages/koko-client/src/threadReferences";
 import { ComposerSuggestions } from "./ComposerSuggestions";
 import { ComposerControls } from "./ComposerControls";
 import {
@@ -108,10 +109,49 @@ const agentName = (kind: Thread["provider"]["kind"]) => providerDisplayName(kind
 
 function contextLabel(part: ContentPart) {
   if (part.type === "thread_reference") return threadReferenceLabel(part);
+  if (part.type === "pull_request_reference") return `#${part.number} ${part.title}`;
   if (part.type === "mention") return part.display_name || part.name;
   if (part.type === "skill" || part.type === "attachment") return part.name;
   if (part.type === "file_mention") return part.path;
   return "Attachment";
+}
+
+/**
+ * A paste carrying thread links: each link becomes its chip token and part.
+ * Returns null when the edit inserted no link (typing, deletion, plain paste).
+ */
+function convertPastedThreadLinks(
+  previous: string,
+  next: string,
+  selected: readonly ContentPart[],
+): { text: string; parts: ContentPart[]; caret: number } | null {
+  let start = 0;
+  const max = Math.min(previous.length, next.length);
+  while (start < max && previous[start] === next[start]) start++;
+  let tail = 0;
+  while (tail < max - start && previous[previous.length - 1 - tail] === next[next.length - 1 - tail]) tail++;
+  const end = next.length - tail;
+  if (end - start <= 1) return null;
+  const links = threadLinksInText(next.slice(start, end));
+  if (!links.length) return null;
+  const parts = [...selected];
+  let text = next;
+  let caret = end;
+  for (const link of [...links].reverse()) {
+    const part: ContentPart = {
+      type: "thread_reference",
+      thread_id: link.threadId,
+      title: link.title || "Untitled thread",
+      ...(link.agent ? { agent: link.agent } : {}),
+      ...(link.folder ? { folder: link.folder } : {}),
+    };
+    const token = pickedToken(part, parts) ?? `@"${part.title}"`;
+    const at = start + link.start;
+    text = text.slice(0, at) + token + " " + text.slice(start + link.end);
+    caret = at + token.length + 1;
+    if (!parts.some((p) => sameReference(p, part))) parts.push(part);
+  }
+  return { text, parts, caret };
 }
 
 export const Composer = memo(function Composer({
@@ -269,10 +309,15 @@ export const Composer = memo(function Composer({
   );
   const segments = useMemo(
     () =>
-      structuredSegments(text, tokenSources.mentions, [
-        ...skillCatalog,
-        ...tokenSources.skills,
-      ]),
+      structuredSegments(
+        text,
+        tokenSources.mentions,
+        [...skillCatalog, ...tokenSources.skills],
+        tokenSources.threads,
+        [],
+        tokenSources.mentionRefs,
+        tokenSources.pulls,
+      ),
     [text, tokenSources, skillCatalog],
   );
   const inputScrollY = useSharedValue(0);
@@ -346,7 +391,12 @@ export const Composer = memo(function Composer({
   useEffect(() => {
     if (promptAttachments?.length && promptAttachments !== lastPromptAttachments.current) {
       lastPromptAttachments.current = promptAttachments;
-      setAttachments(promptAttachments);
+      setAttachments(promptAttachments.filter((part) => !isInlinePart(part)));
+      // Inline references come back as chips, so an edited message keeps them.
+      setSelectedParts((previous) => [
+        ...previous,
+        ...promptAttachments.filter((part) => isInlinePart(part) && partToken(part) !== null && !previous.some((p) => sameReference(p, part))),
+      ]);
     }
   }, [promptAttachments]);
   const running =
@@ -372,16 +422,21 @@ export const Composer = memo(function Composer({
       parts: [
         ...sentAttachments,
         ...convertTypedSlashSkills(
-          buildStructuredTextParts(sentText, tokenSources.mentions, [
-            ...skillCatalog,
-            ...tokenSources.skills,
-          ]),
+          buildStructuredTextParts(
+            sentText,
+            tokenSources.mentions,
+            [...skillCatalog, ...tokenSources.skills],
+            tokenSources.threads,
+            [],
+            tokenSources.mentionRefs,
+            tokenSources.pulls,
+          ),
           skillCatalog,
         ),
       ],
     };
     // `$skill`, `@mention` and a typed `/skill` all need the computer's skill list.
-    const structured = /(?:^|\s)[$@/]/.test(sentText);
+    const structured = /(?:^|\s)[$@/#]/.test(sentText) || selectedParts.length > 0;
     let outgoingId: number | undefined;
     try {
       const sources: Record<string, SendSource> = {};
@@ -453,10 +508,15 @@ export const Composer = memo(function Composer({
         parts: [
           ...sentAttachments,
           ...convertTypedSlashSkills(
-            buildStructuredTextParts(sentText, tokenSources.mentions, [
-              ...skillItems,
-              ...tokenSources.skills,
-            ]),
+            buildStructuredTextParts(
+              sentText,
+              tokenSources.mentions,
+              [...skillItems, ...tokenSources.skills],
+              tokenSources.threads,
+              [],
+              tokenSources.mentionRefs,
+              tokenSources.pulls,
+            ),
             skillItems,
           ),
         ],
@@ -810,11 +870,14 @@ export const Composer = memo(function Composer({
           onCatalog={setSkillCatalog}
           onDismiss={() => setDismissed(triggerKey)}
           onPick={(part) => {
-            const next = insertComposerPart(text, selection, part);
+            const literal = pickedToken(part, selectedParts) ?? undefined;
+            const next = insertComposerPart(text, selection, part, true, literal);
             setText(next.text);
             moveCaret(next.caret);
             if (partToken(part) !== null)
-              setSelectedParts((previous) => [...previous, part]);
+              setSelectedParts((previous) =>
+                previous.some((p) => sameReference(p, part)) ? previous : [...previous, part],
+              );
             else if (part.type !== "text")
               setAttachments((previous) => [...previous, part]);
             input.current?.focus();
@@ -943,11 +1006,13 @@ export const Composer = memo(function Composer({
                               name={
                                 part.type === "thread_reference"
                                   ? "text.bubble"
-                                  : part.type === "skill"
-                                  ? "sparkles"
-                                  : part.type === "file_mention"
-                                    ? "doc.text"
-                                    : "paperclip"
+                                  : part.type === "pull_request_reference"
+                                    ? "arrow.triangle.pull"
+                                    : part.type === "skill"
+                                      ? "sparkles"
+                                      : part.type === "file_mention"
+                                        ? "doc.text"
+                                        : "paperclip"
                               }
                               size={14}
                             />
@@ -1039,7 +1104,13 @@ export const Composer = memo(function Composer({
             onChangeText={(value) => {
               if (sendLock.current) return;
               setRequestedSelection(undefined);
-              setText(value);
+              // A pasted thread link (or copied reference) becomes a thread chip; typed text never converts.
+              const converted = convertPastedThreadLinks(text, value, selectedParts);
+              if (converted) {
+                setText(converted.text);
+                setSelectedParts(converted.parts);
+                moveCaret(converted.caret);
+              } else setText(value);
               setDismissed("");
             }}
             onSelectionChange={(event) => {

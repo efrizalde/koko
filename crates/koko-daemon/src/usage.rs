@@ -30,7 +30,9 @@ use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
 use koko_drivers::claude::UsageUnread;
-use koko_protocol::methods::{LimitsSource, LimitsStale, ProviderLimits, UsageLimitsParams, UsageLimitsResult};
+use koko_protocol::methods::{
+    LimitsSource, LimitsStale, PeerUsageSnapshot, ProviderLimits, QuotaSourceStatus, ResetCredits, UsageLimitsParams, UsageLimitsResult,
+};
 use koko_protocol::{ProviderInstance, ProviderKind, UsageLimit};
 use koko_store::Store;
 use serde::{Deserialize, Serialize};
@@ -115,9 +117,47 @@ pub trait BoundUsage: Send + Sync {
 
 /// What one read gave: values read here, or the lender's entry for a borrowed account.
 enum Got {
-    Here(Vec<UsageLimit>, Option<String>),
+    Here(AccountRead),
     Proxied(ProviderLimits),
 }
+
+/// One account read: its windows, plan, and banked reset credits when the
+/// provider reports them.
+pub struct AccountRead {
+    pub limits: Vec<UsageLimit>,
+    pub plan: Option<String>,
+    pub reset_credits: Option<ResetCredits>,
+}
+
+/// A peer machine's last usage snapshot, kept so an offline machine still
+/// contributes its last values (named stale) instead of vanishing.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct PeerSnapshotCache {
+    pub machine_name: String,
+    pub at: DateTime<Utc>,
+    pub snapshot: PeerUsageSnapshot,
+}
+
+/// One configured HTTP quota source, as stored (the bearer never leaves
+/// this daemon; clients see only `has_bearer`).
+#[derive(Clone, Serialize, Deserialize)]
+pub struct StoredQuotaSource {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub provider: ProviderKind,
+    #[serde(default)]
+    pub instance: Option<String>,
+    #[serde(default)]
+    pub bearer: Option<String>,
+}
+
+/// Store key for the configured HTTP quota sources.
+pub const QUOTA_SOURCES_KEY: &str = "usage.quota_sources";
+/// How long a quota source fetch stays fresh.
+const QUOTA_FRESH: Duration = Duration::from_secs(60);
+/// Largest quota payload accepted.
+const QUOTA_MAX_BYTES: usize = 256_000;
 
 #[derive(Default)]
 struct State {
@@ -133,12 +173,18 @@ struct State {
     last_interest: Option<Instant>,
     refreshing: HashSet<ProviderKind>,
     after_turn: HashSet<ProviderKind>,
+    /// Last usage snapshot per peer machine, for pooled answers.
+    peers: BTreeMap<String, PeerSnapshotCache>,
+    /// HTTP quota source health and last fetch times.
+    quota_status: BTreeMap<String, QuotaSourceStatus>,
+    quota_attempted: BTreeMap<String, Instant>,
 }
 
 #[derive(Default)]
 struct Entry {
     limits: Vec<UsageLimit>,
     plan: Option<String>,
+    reset_credits: Option<ResetCredits>,
     updated_at: Option<DateTime<Utc>>,
     source: Option<LimitsSource>,
     /// Last live read, successful or not. Paces retries for a provider that
@@ -192,6 +238,11 @@ fn entry_limits(kind: ProviderKind, instance: Option<String>, entry: &Entry, now
         stale: entry.stale.map(|(reason, _)| reason),
         retry_at: entry.stale.and_then(|(_, retry_at)| retry_at),
         instance,
+        account_key: None,
+        machine_id: None,
+        machine_name: None,
+        pooled_from: Vec::new(),
+        reset_credits: entry.reset_credits.clone(),
     }
 }
 
@@ -199,14 +250,16 @@ fn entry_limits(kind: ProviderKind, instance: Option<String>, entry: &Entry, now
 /// says why they are old; a successful one makes them current.
 #[cfg(test)]
 fn apply_read(entry: &mut Entry, kind: ProviderKind, read: Result<(Vec<UsageLimit>, Option<String>), UsageUnread>) {
-    apply_got(entry, kind, read.map(|(limits, plan)| Got::Here(limits, plan)));
+    apply_got(entry, kind, read.map(|(limits, plan)| Got::Here(AccountRead { limits, plan, reset_credits: None })));
 }
 
 fn apply_got(entry: &mut Entry, kind: ProviderKind, read: Result<Got, UsageUnread>) {
     entry.attempted = Some(Instant::now());
     match read {
-        Ok(Got::Here(limits, plan)) => {
-            entry.limits = limits;
+        Ok(Got::Here(read)) => {
+            entry.limits = read.limits;
+            entry.reset_credits = read.reset_credits;
+            let plan = read.plan;
             // `agy` gives no plan: drop the one an earlier version read.
             entry.plan = if kind == ProviderKind::Antigravity { plan } else { plan.or(entry.plan.take()) };
             entry.updated_at = Some(Utc::now());
@@ -220,6 +273,7 @@ fn apply_got(entry: &mut Entry, kind: ProviderKind, read: Result<Got, UsageUnrea
         // The lender's values, as old as they are there, with the lender's reason when they are stale.
         Ok(Got::Proxied(lent)) => {
             entry.limits = lent.limits;
+            entry.reset_credits = lent.reset_credits;
             entry.plan = lent.plan.or(entry.plan.take());
             entry.updated_at = lent.updated_at;
             entry.source = lent.source;
@@ -249,6 +303,9 @@ struct SavedLimits {
     providers: Vec<SavedProvider>,
     #[serde(default)]
     accounts: Vec<SavedAccount>,
+    /// Peer snapshots for pooled answers while a machine is away.
+    #[serde(default)]
+    peers: BTreeMap<String, PeerSnapshotCache>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -273,6 +330,8 @@ struct SavedEntry {
     limits: Vec<UsageLimit>,
     #[serde(default)]
     plan: Option<String>,
+    #[serde(default)]
+    reset_credits: Option<ResetCredits>,
     updated_at: DateTime<Utc>,
     source: LimitsSource,
 }
@@ -283,13 +342,20 @@ impl SavedEntry {
         if entry.limits.is_empty() {
             return None;
         }
-        Some(Self { limits: entry.limits.clone(), plan: entry.plan.clone(), updated_at: entry.updated_at?, source })
+        Some(Self {
+            limits: entry.limits.clone(),
+            plan: entry.plan.clone(),
+            reset_credits: entry.reset_credits.clone(),
+            updated_at: entry.updated_at?,
+            source,
+        })
     }
 
     /// Serve these as the last run's values, with their original time.
     fn load_into(self, entry: &mut Entry) {
         entry.limits = self.limits;
         entry.plan = self.plan;
+        entry.reset_credits = self.reset_credits;
         entry.updated_at = Some(self.updated_at);
         entry.source = Some(self.source);
         entry.stale = Some((LimitsStale::FromLastRun, None));
@@ -472,6 +538,13 @@ impl UsageMonitor {
             })
             .await;
         }
+        if params.cached {
+            let monitor = self.clone();
+            let force = params.refresh;
+            tokio::spawn(async move { monitor.refresh_quota_sources(force).await });
+        } else {
+            self.refresh_quota_sources(params.refresh).await;
+        }
         self.snapshot()
     }
 
@@ -621,7 +694,7 @@ impl UsageMonitor {
         let provider = settings.providers.get(kind).cloned().unwrap_or_default();
         let env = crate::provider_accounts::environment(&provider, *kind, instance).map_err(|error| unavailable(&error.to_string()))?;
         let cwd = self.inner.settings.dir().to_path_buf();
-        self.read_with(*kind, provider.binary.map(Into::into), &cwd, &env).await.map(|(limits, plan)| Got::Here(limits, plan))
+        self.read_with(*kind, provider.binary.map(Into::into), &cwd, &env).await.map(Got::Here)
     }
 
     /// An account that isn't read on this machine: a borrowed one is read from its lender, and one the user signed
@@ -722,6 +795,7 @@ impl UsageMonitor {
             return;
         }
         state.seeded = true;
+        state.peers = saved.peers.clone();
         let settings = self.inner.settings.get();
         // The last run's values come first: they are newer than the event log's.
         // They describe the account they were read for, so a changed account,
@@ -798,10 +872,10 @@ impl UsageMonitor {
         if let Some(read) = self.read_elsewhere(kind, &default).await {
             return read;
         }
-        self.read(kind).await.map(|(limits, plan)| Got::Here(limits, plan))
+        self.read(kind).await.map(Got::Here)
     }
 
-    async fn read(&self, kind: ProviderKind) -> Result<(Vec<UsageLimit>, Option<String>), UsageUnread> {
+    async fn read(&self, kind: ProviderKind) -> Result<AccountRead, UsageUnread> {
         let settings = self.inner.settings.get();
         let provider = crate::settings::provider_settings(&settings, kind, None);
         let binary: Option<PathBuf> = provider.binary.clone().map(Into::into);
@@ -815,32 +889,35 @@ impl UsageMonitor {
         binary: Option<PathBuf>,
         home: &std::path::Path,
         env: &BTreeMap<String, String>,
-    ) -> Result<(Vec<UsageLimit>, Option<String>), UsageUnread> {
+    ) -> Result<AccountRead, UsageUnread> {
         let started = Instant::now();
         let unavailable = |detail: &str| UsageUnread { reason: LimitsStale::Unavailable, retry_at: None, detail: detail.into() };
         // Tests never start a real harness to read a login's limits: they report them with `observe` instead.
         if cfg!(test) {
             return Err(unavailable("tests never read an account's limits live"));
         }
+        let plain = |(limits, plan): (Vec<UsageLimit>, Option<String>)| AccountRead { limits, plan, reset_credits: None };
         let read = match kind {
             ProviderKind::ClaudeCode => {
                 tokio::time::timeout(Duration::from_secs(20), koko_drivers::claude::read_account_usage(home, binary.as_ref(), env))
                     .await
                     .unwrap_or_else(|_| Err(unavailable("the read timed out")))
+                    .map(plain)
             }
-            ProviderKind::Codex => {
-                tokio::time::timeout(Duration::from_secs(8), koko_drivers::codex::read_account_limits(home, binary.as_ref(), env))
-                    .await
-                    .ok()
-                    .flatten()
-                    .map(|limits| (limits, None))
-                    .ok_or_else(|| unavailable("Codex reported no rate limits"))
-            }
+            ProviderKind::Codex => tokio::time::timeout(
+                Duration::from_secs(8),
+                koko_drivers::codex::read_account_limits_with_credits(home, binary.as_ref(), env),
+            )
+            .await
+            .ok()
+            .flatten()
+            .map(|(limits, reset_credits)| AccountRead { limits, plan: None, reset_credits })
+            .ok_or_else(|| unavailable("Codex reported no rate limits")),
             ProviderKind::Cursor => tokio::time::timeout(Duration::from_secs(10), koko_drivers::cursor::usage::read_account_usage(env))
                 .await
                 .ok()
                 .flatten()
-                .map(|usage| (usage.limits, usage.plan))
+                .map(|usage| plain((usage.limits, usage.plan)))
                 .ok_or_else(|| unavailable("Cursor reported no usage")),
             // `agy usage --json`, `agy`'s own answer (about 3 s, so 20 s is ample): no plan name, which `agy`
             // does not give.
@@ -848,12 +925,12 @@ impl UsageMonitor {
                 tokio::time::timeout(Duration::from_secs(20), koko_drivers::antigravity::read_account_usage(home, binary.as_ref(), env))
                     .await
                     .unwrap_or_else(|_| Err(unavailable("the read timed out")))
-                    .map(|limits| (limits, None))
+                    .map(|limits| plain((limits, None)))
             }
             _ => Err(unavailable("no account limits to read")),
         };
         tracing::debug!(provider = %kind, ok = read.is_ok(), elapsed_ms = started.elapsed().as_millis() as u64, "read account limits");
-        read.and_then(|(limits, plan)| if limits.is_empty() { Err(unavailable("the read returned no limits")) } else { Ok((limits, plan)) })
+        read.and_then(|read| if read.limits.is_empty() { Err(unavailable("the read returned no limits")) } else { Ok(read) })
     }
 
     fn publish(&self) {
@@ -883,7 +960,8 @@ impl UsageMonitor {
     fn saved_limits(&self) -> SavedLimits {
         let state = self.lock();
         SavedLimits {
-            version: 1,
+            version: 2,
+            peers: state.peers.clone(),
             providers: state
                 .providers
                 .iter()
@@ -972,6 +1050,11 @@ impl UsageMonitor {
                 stale: entry.stale.map(|(reason, _)| reason),
                 retry_at: entry.stale.and_then(|(_, retry_at)| retry_at),
                 instance: None,
+                account_key: None,
+                machine_id: None,
+                machine_name: None,
+                pooled_from: Vec::new(),
+                reset_credits: entry.reset_credits.clone(),
             })
             .collect::<Vec<_>>();
         providers.sort_by_key(|entry| provider_order(entry.provider));
@@ -1001,8 +1084,174 @@ impl UsageMonitor {
         accounts.sort_by_key(|entry| (provider_order(entry.provider), entry.instance.clone()));
         let mut refreshing = state.refreshing.iter().copied().collect::<Vec<_>>();
         refreshing.sort_by_key(|kind| provider_order(*kind));
-        UsageLimitsResult { providers, refreshing, accounts }
+        let quota_sources = state.quota_status.values().cloned().collect();
+        UsageLimitsResult { providers, refreshing, accounts, machines: Vec::new(), quota_sources }
     }
+
+    // ---- peer snapshots (pooled answers) ----
+
+    /// Keep a peer machine's latest usage snapshot for pooled answers.
+    pub fn note_peer_snapshot(&self, machine_id: &str, snapshot: PeerUsageSnapshot) {
+        self.seed();
+        {
+            let mut state = self.lock();
+            state.peers.insert(
+                machine_id.to_string(),
+                PeerSnapshotCache { machine_name: snapshot.machine_name.clone(), at: Utc::now(), snapshot },
+            );
+        }
+        self.schedule_persist();
+    }
+
+    pub fn peer_snapshot(&self, machine_id: &str) -> Option<PeerSnapshotCache> {
+        self.seed();
+        self.lock().peers.get(machine_id).cloned()
+    }
+
+    // ---- HTTP quota sources ----
+
+    pub fn quota_sources(&self) -> Vec<StoredQuotaSource> {
+        self.inner.store.meta_get(QUOTA_SOURCES_KEY).ok().flatten().and_then(|text| serde_json::from_str(&text).ok()).unwrap_or_default()
+    }
+
+    pub fn set_quota_sources(&self, sources: &[StoredQuotaSource]) -> Result<(), String> {
+        let text = serde_json::to_string(sources).map_err(|error| error.to_string())?;
+        self.inner.store.meta_set(QUOTA_SOURCES_KEY, &text).map_err(|error| error.to_string())?;
+        {
+            let mut state = self.lock();
+            let keep: HashSet<&str> = sources.iter().map(|source| source.id.as_str()).collect();
+            state.quota_status.retain(|id, _| keep.contains(id.as_str()));
+            state.quota_attempted.retain(|id, _| keep.contains(id.as_str()));
+        }
+        self.publish();
+        Ok(())
+    }
+
+    pub fn quota_status(&self) -> Vec<QuotaSourceStatus> {
+        self.lock().quota_status.values().cloned().collect()
+    }
+
+    /// Fetch every due quota source and fold its windows into the bound
+    /// accounts. A failed fetch keeps the last windows and records why on
+    /// the source's status row.
+    pub async fn refresh_quota_sources(&self, force: bool) {
+        let sources = self.quota_sources();
+        if sources.is_empty() {
+            return;
+        }
+        let due: Vec<StoredQuotaSource> = {
+            let mut state = self.lock();
+            let mut due = Vec::new();
+            for source in sources {
+                let attempted = state.quota_attempted.get(&source.id);
+                if force || attempted.is_none_or(|at| at.elapsed() >= QUOTA_FRESH) {
+                    state.quota_attempted.insert(source.id.clone(), Instant::now());
+                    due.push(source);
+                }
+            }
+            due
+        };
+        if due.is_empty() {
+            return;
+        }
+        let fetches = due.into_iter().map(|source| async move {
+            let outcome = fetch_quota_source(&source).await;
+            (source, outcome)
+        });
+        for (source, outcome) in futures::future::join_all(fetches).await {
+            let mut state = self.lock();
+            match outcome {
+                Ok(bound) => {
+                    state.quota_status.insert(
+                        source.id.clone(),
+                        QuotaSourceStatus {
+                            id: source.id.clone(),
+                            name: source.name.clone(),
+                            provider: source.provider,
+                            instance: source.instance.clone(),
+                            ok: true,
+                            error: None,
+                            updated_at: Some(Utc::now()),
+                        },
+                    );
+                    let settings = self.inner.settings.get();
+                    for (kind, instance, limits) in bound {
+                        let raw = settings.providers.get(&kind).cloned().unwrap_or_default();
+                        let default = crate::provider_accounts::resolve(&raw, None, None);
+                        let instance = instance.unwrap_or_else(|| default.clone());
+                        let entry = if instance == default {
+                            state.providers.entry(kind).or_default()
+                        } else {
+                            state.accounts.entry((kind, instance)).or_default()
+                        };
+                        for limit in limits {
+                            let key = window_key(&limit);
+                            match entry.limits.iter_mut().find(|old| window_key(old) == key) {
+                                Some(old) => *old = limit,
+                                None => entry.limits.push(limit),
+                            }
+                        }
+                        entry.limits.sort_by_key(|limit| limit.window_minutes.unwrap_or(u64::MAX));
+                        entry.updated_at = Some(Utc::now());
+                        entry.source = Some(LimitsSource::QuotaSource);
+                    }
+                }
+                Err(error) => {
+                    let updated_at = state.quota_status.get(&source.id).and_then(|status| status.updated_at);
+                    state.quota_status.insert(
+                        source.id.clone(),
+                        QuotaSourceStatus {
+                            id: source.id.clone(),
+                            name: source.name.clone(),
+                            provider: source.provider,
+                            instance: source.instance.clone(),
+                            ok: false,
+                            error: Some(error),
+                            updated_at,
+                        },
+                    );
+                }
+            }
+        }
+        self.publish();
+    }
+}
+
+/// Fetch and validate one quota source. The endpoint is the user's own
+/// service, so loopback and LAN addresses are allowed; only http(s) URLs
+/// without embedded credentials are fetched.
+async fn fetch_quota_source(source: &StoredQuotaSource) -> Result<crate::usage_pool::QuotaWindows, String> {
+    let url = reqwest::Url::parse(&source.url).map_err(|error| format!("invalid URL: {error}"))?;
+    if !matches!(url.scheme(), "http" | "https") || !url.username().is_empty() || url.password().is_some() {
+        return Err("the URL must be http or https without embedded credentials".into());
+    }
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .redirect(reqwest::redirect::Policy::limited(3))
+        .user_agent(format!("kokod/{}", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|error| error.to_string())?;
+    let mut request = client.get(url);
+    if let Some(bearer) = &source.bearer {
+        request = request.bearer_auth(bearer);
+    }
+    let response = request.send().await.map_err(|error| error.to_string())?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(format!("the source answered {status}"));
+    }
+    let mut body = Vec::new();
+    let mut stream = response.bytes_stream();
+    use futures::StreamExt;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|error| error.to_string())?;
+        if body.len() + chunk.len() > QUOTA_MAX_BYTES {
+            return Err(format!("the payload is larger than {QUOTA_MAX_BYTES} bytes"));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let value: serde_json::Value = serde_json::from_slice(&body).map_err(|error| format!("the payload is not valid JSON: {error}"))?;
+    crate::usage_pool::parse_quota_payload(&value, source.provider, source.instance.as_deref())
 }
 
 #[cfg(test)]
@@ -1467,7 +1716,7 @@ mod persistence_tests {
         assert_eq!(fine.due_after(base), MAX_BACKOFF, "a signed-out account waits the longest");
         // A read that works starts over.
         let limits = vec![UsageLimit { name: "5-hour".into(), used_percent: 1.0, window_minutes: Some(300), resets_at: None }];
-        apply_got(&mut entry, ProviderKind::ClaudeCode, Ok(Got::Here(limits, None)));
+        apply_got(&mut entry, ProviderKind::ClaudeCode, Ok(Got::Here(AccountRead { limits, plan: None, reset_credits: None })));
         assert_eq!((entry.failures, entry.due_after(base)), (0, base));
     }
 
@@ -1495,6 +1744,11 @@ mod persistence_tests {
             stale: Some(LimitsStale::FromLastRun),
             retry_at: None,
             instance: Some("lent".into()),
+            account_key: None,
+            machine_id: None,
+            machine_name: None,
+            pooled_from: Vec::new(),
+            reset_credits: None,
         };
         apply_got(&mut entry, ProviderKind::ClaudeCode, Ok(Got::Proxied(lent)));
         assert_eq!(entry.updated_at, Some(then), "not stamped as read just now");

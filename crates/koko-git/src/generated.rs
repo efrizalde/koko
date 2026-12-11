@@ -32,6 +32,13 @@ const GENERATED_FILE_NAMES: &[&str] = &[
     "pubspec.lock",
 ];
 
+/// Generated outputs whose names follow a fixed pattern rather than one
+/// exact name: the Python modules and stubs the protocol buffer compiler
+/// emits (`<name>_pb2.py`, `<name>_pb2_grpc.py`, and their `.pyi` stubs).
+/// The leading underscore keeps hand-written lookalikes (`pb2.py`,
+/// `notes_pb2.txt`) normal.
+const GENERATED_FILE_SUFFIXES: &[&str] = &["_pb2.py", "_pb2.pyi", "_pb2_grpc.py", "_pb2_grpc.pyi"];
+
 /// How deep into a file a generated-code header may sit and still count.
 pub const GENERATED_HEADER_LINES: u32 = 10;
 
@@ -43,11 +50,13 @@ fn basename(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
-/// Path-only classification: an exact lockfile/generated-output name, or a
-/// `.generated.` infix.
+/// Path-only classification: an exact lockfile/generated-output name, a
+/// fixed generated-output suffix, or a `.generated.` infix.
 pub fn is_generated_path(path: &str) -> bool {
     let name = basename(path);
-    GENERATED_FILE_NAMES.contains(&name) || name.contains(".generated.")
+    GENERATED_FILE_NAMES.contains(&name)
+        || GENERATED_FILE_SUFFIXES.iter().any(|suffix| name.ends_with(suffix))
+        || name.contains(".generated.")
 }
 
 /// Whether one line carries a generated-code marker.
@@ -134,6 +143,10 @@ mod tests {
             "mix.lock",
             "pubspec.lock",
             "src/api.generated.ts",
+            "proto/user_pb2.py",
+            "proto/user_pb2.pyi",
+            "proto/user_pb2_grpc.py",
+            "proto/user_pb2_grpc.pyi",
         ] {
             assert!(is_generated_path(path), "{path}");
         }
@@ -153,6 +166,10 @@ mod tests {
             "yarn.lock.md",
             "go.sum.go",
             "src/main.rs",
+            "pb2.py",
+            "notes_pb2.txt",
+            "pb2_grpc_notes.py",
+            "proto/user_pb2.py.md",
         ] {
             assert!(!is_generated_path(path), "{path}");
         }

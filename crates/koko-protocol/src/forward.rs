@@ -50,7 +50,8 @@ pub struct PeerToolCallParams {
 pub struct PeerToolCallResult {
     /// What the tool returned, as it would have returned it on B.
     pub result: Value,
-    /// The inbound thread that recorded the call.
+    /// The inbound thread that recorded the call; nil when the call created none (a machines
+    /// listing is answered directly).
     pub inbound_thread_id: ThreadId,
 }
 

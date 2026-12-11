@@ -426,6 +426,7 @@ fn fallback_card(target: &Candidate) -> MachineCard {
         added_via: Some(JoinVia::Code),
         added_at: None,
         online_ratio_7d: None,
+        often_offline: false,
     }
 }
 

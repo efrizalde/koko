@@ -81,6 +81,21 @@ test("the daemon's title and hint are the fallback only where the client has no 
   assert.equal(describeProblem(gh, { action: "load pull requests" }).title, "Install GitHub CLI to load pull requests");
 });
 
+test("a write to a record thread explains it only records calls from another machine", () => {
+  const refused = rpc(-32010, "This thread only records tool calls another machine made here.", {
+    problem: {
+      kind: "invalid_input",
+      subject: "record_thread",
+      title: "This thread only records calls from another machine",
+      hint: "\"From fedora · Parent\" has no agent to message or change. Open the thread that called to send or change anything.",
+    },
+  });
+  const view = describeProblem(refused, { action: "rename the thread" });
+  assert.equal(view.title, "This thread only records calls from another machine");
+  assert.equal(view.body, "\"From fedora · Parent\" has no agent to message or change. Open the thread that called to send or change anything.");
+  assert.equal(view.retryable, false);
+});
+
 test("a send naming an upload the chat's machine lacks names the file, and the machine when it is another one", () => {
   const missing = rpc(-32003, "clipboard.png didn't upload to this machine. Attach it again.", { problem: { kind: "not_found", subject: "attachment", title: "clipboard.png didn't upload", hint: "Attach it again." } });
   const here = describeProblem(missing, { action: "send your message" });

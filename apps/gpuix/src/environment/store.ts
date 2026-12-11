@@ -1,4 +1,5 @@
 import { REDUCED_MOTION } from '../ui.tsx'
+import { panelDuration, panelDurationMs } from '../motion/panelDuration.ts'
 import { useSyncExternalStore } from 'react'
 import { isWindowVisible, onWindowVisibility } from '../native/visibility.ts'
 
@@ -31,11 +32,11 @@ export function setEnvironmentDock(next: DockRect | null) {
 }
 /** Content inset while the panel is docked (`ENVIRONMENT_DOCKED_CONTENT_INSET_PX`). */
 export const DOCKED_INSET = 312
-/** composerPickerStyles.ts: Environment slide and content inset share the drawer curve. */
-export const ENVIRONMENT_MOTION = { duration: 0.3, ease: [0.32, 0.72, 0, 1] as [number, number, number, number] }
+/** composerPickerStyles.ts: Environment slide and content inset share the drawer curve, scaled by the panel-duration setting. */
+export const environmentMotion = () => ({ duration: panelDuration(0.3), ease: [0.32, 0.72, 0, 1] as [number, number, number, number] })
 export function openEnvironmentPanel(threadId: string, keyboard: boolean) {
   clearCloseRecovery()
-  instant = REDUCED_MOTION || keyboard
+  instant = REDUCED_MOTION || keyboard || panelDurationMs() === 0
   panel = { threadId, keyboard, leaving: false, generation: ++generation }
   emit()
 }

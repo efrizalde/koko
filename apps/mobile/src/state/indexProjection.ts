@@ -21,6 +21,13 @@ export function applyIndexEvent<S extends ThreadIndex>(
     case "thread_updated": {
       // Subagent and delegated threads are reached from their parent, never listed.
       if (event.thread.subagent || event.thread.delegation) return state;
+      // A record thread only audits tool calls another machine made here: never listed, and a live
+      // event removes it if some path listed it. Its approval cards still surface below.
+      if (event.thread.inbound) {
+        return state.threads.some((t) => t.id === event.thread.id)
+          ? { ...state, threads: state.threads.filter((t) => t.id !== event.thread.id) }
+          : state;
+      }
       const current = state.threads.find((t) => t.id === event.thread.id);
       if (current && current.last_seq > event.seq) return state;
       return {

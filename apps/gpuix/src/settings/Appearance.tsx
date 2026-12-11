@@ -31,6 +31,8 @@ import { UI_ZOOM_STEPS, availableSteps, formatZoom, setUiZoom, useUiZoom } from 
 import { setTranscriptDensity, useTranscriptDensity, type TranscriptDensity } from '../transcript/density.ts'
 import { osLabels } from '../platform/os.ts'
 import { setMathEnabled, useMathEnabled } from '../transcript/mathSetting.ts'
+import { PANEL_DURATION_DEFAULT_MS, PANEL_DURATION_MAX_MS, previewPanelDurationMs, setPanelDurationMs, usePanelDurationMs } from '../motion/panelDuration.ts'
+import { Sheet, SheetClose, SheetDescription, SheetFooter, SheetHeader, SheetPanel, SheetTitle } from '../kit/Sheet.tsx'
 
 const WINDOW_OPTIONS = [{ value: 'solid', label: 'Solid' }, { value: 'translucent', label: 'Translucent' }] as const
 /** Windows 11: the system backdrop instead of a blur radius (Windows sets the strength); Acrylic keeps a numeric blur in the prefs. */
@@ -175,6 +177,41 @@ function InterfaceSize() {
   </Section>
 }
 
+/**
+ * Panel animation (#271): how long the sidebar, dock, and sheets take to open and close on this device
+ * (`motion/panelDuration.ts`). The slider previews live; Preview opens a sheet at the shown value (the
+ * sidebar itself is hidden while Settings is open). OS Reduce Motion always wins, and the row says so
+ * while it is on.
+ */
+function PanelMotionSetting() {
+  const t = useTheme()
+  const ms = usePanelDurationMs()
+  const a11y = useAccessibilityDisplay()
+  const live = useLiveValue(previewPanelDurationMs, setPanelDurationMs)
+  const shown = live.live ?? ms
+  const [previewOpen, setPreviewOpen] = useState(false)
+  return <Section title="Motion">
+    <Row title="Panel animation" description="How long the sidebar, dock, and sheets take to open and close on this device. 0 is instant." status={a11y.reduceMotion ? 'Reduce Motion is on in system settings, so panels open instantly regardless.' : undefined}>
+      {ms !== PANEL_DURATION_DEFAULT_MS && <Button variant="ghost" size="sm" testId="settings-panel-duration-reset" onClick={() => setPanelDurationMs(PANEL_DURATION_DEFAULT_MS)}>Default</Button>}
+      <Button variant="ghost" size="sm" testId="settings-panel-duration-preview" onClick={() => setPreviewOpen(true)}>Preview</Button>
+      <Slider testId="settings-panel-duration" aria-label="Panel animation duration" ariaValueText={shown === 0 ? 'Instant' : `${shown} milliseconds`} value={ms} min={0} max={PANEL_DURATION_MAX_MS}
+        valueLabel={shown === 0 ? 'Instant' : `${shown} ms`} onChange={live.onChange} onCommit={live.onCommit} />
+    </Row>
+    <Sheet open={previewOpen} onOpenChange={setPreviewOpen} testId="settings-panel-duration-sheet">
+      <SheetHeader>
+        <SheetTitle>Panel animation</SheetTitle>
+        <SheetDescription>{shown === 0 ? 'Panels open instantly, with no transition.' : `Panels open and close in about ${shown} milliseconds.`}</SheetDescription>
+      </SheetHeader>
+      <SheetPanel>
+        <Label color={t.textSecondary} size={14} lineHeight={21}>{a11y.reduceMotion ? 'Reduce Motion is on, so this sheet only faded. The sidebar and dock open instantly.' : shown === 0 ? 'This sheet appeared at once. The sidebar and dock do the same.' : 'This sheet slid in at the current setting. The sidebar and dock follow the same duration.'}</Label>
+      </SheetPanel>
+      <SheetFooter>
+        <SheetClose testId="settings-panel-duration-sheet-close">Done</SheetClose>
+      </SheetFooter>
+    </Sheet>
+  </Section>
+}
+
 const DENSITY_OPTIONS = [
   { value: 'all', label: 'All' },
   { value: 'hide-successful', label: 'Hide successful' },
@@ -236,6 +273,7 @@ export function Appearance() {
       <Label color={t.textSecondary} size={12} lineHeight={19.2}>System follows your device’s light and dark appearance.</Label>
     </div></PageBlock>
     <InterfaceSize />
+    <PanelMotionSetting />
     <TranscriptDensitySetting />
     <MathSection />
     {order.map((variant) => <VariantSection key={variant} variant={variant} active={variant === t.variant} save={run} />)}

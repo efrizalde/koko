@@ -17,7 +17,7 @@ import { isFreeChatProject, type Thread, type UserMessage } from "../src/state/p
 import { ensureThread, refresh, rpc, startNewChat, supportsOptimisticCreate, useApp, useMachineView } from "../src/state/runtime";
 import { homeReach } from "../src/state/homeReach";
 import { useLists } from "../src/state/useLists";
-import { useMachineTarget, pickMachine } from "../src/state/machineTarget";
+import { useMachineTarget, recordMachineUse } from "../src/state/machineTarget";
 import { useProviders } from "../src/state/machineProviders";
 import { queueNewChat } from "../src/state/outbox";
 import { newThreadId } from "../src/state/ids";
@@ -223,7 +223,7 @@ function HomeScreen() {
       ...(draft.baseBranch && !isGroupProject(chosen) ? { base_branch: draft.baseBranch } : {}),
       ...groupCreateFields(chosen, draft, worktree),
     };
-    if (target.show && target.chosen) pickMachine(target.key, target.chosen.machineId);
+    if (target.show && target.chosen) recordMachineUse(target.key, target.chosen.machineId);
     if (chosenMachine && !target.reachable) {
       // The machine is away: the thread is ours, shown at once, and its create waits in the outbox ("Waiting for satyamas").
       const threadId = newThreadId();

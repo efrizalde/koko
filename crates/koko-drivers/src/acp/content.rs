@@ -5,7 +5,7 @@ use agent_client_protocol::schema::v1::{
     AvailableCommandsUpdate, ContentBlock, EnvVariable, HttpHeader, ImageContent, McpServer, McpServerHttp, McpServerStdio,
     PermissionOption, TextContent, ToolKind,
 };
-use koko_protocol::{ContentPart, ProviderCommand, UserMessage, thread_reference_text};
+use koko_protocol::{ContentPart, ProviderCommand, UserMessage, pull_request_reference_text, thread_reference_text};
 use serde_json::{Value, json};
 
 use super::wire::{McpSupport, McpTransports};
@@ -23,7 +23,12 @@ pub(crate) fn prompt_blocks(message: &UserMessage) -> Vec<ContentBlock> {
         match part {
             ContentPart::Text { text: t } => out.push(text(t.clone())),
             ContentPart::FileMention { path } => out.push(text(format!("@{path}"))),
-            ContentPart::ThreadReference { thread_id, title, .. } => out.push(text(thread_reference_text(*thread_id, title))),
+            ContentPart::ThreadReference { thread_id, title, agent, folder, .. } => {
+                out.push(text(thread_reference_text(*thread_id, title, agent.as_deref(), folder.as_deref())))
+            }
+            ContentPart::PullRequestReference { owner, repo, number, url, title, .. } => {
+                out.push(text(pull_request_reference_text(owner, repo, *number, url, title)))
+            }
             // An agent's own `$` command, picked from the skills menu, goes back as the agent wrote it.
             ContentPart::Skill { name, path } if path.starts_with(AGENT_SKILL_PREFIX) => out.push(text(format!("${name}"))),
             ContentPart::Skill { name, .. } => out.push(text(format!("/{name}"))),

@@ -177,7 +177,18 @@ mod tests {
         };
         let set = |thread: ThreadId, call: &str, text: &str| store.mcp_app_context_set(thread, call, "counter", "show", text).unwrap();
         let rewind = |turn_id: TurnId| {
-            store.event_append(thread, Some(turn_id), EventPayload::WorkspaceReverted { to_turn_id: turn_id, commit: "c".into() }).unwrap();
+            store
+                .event_append(
+                    thread,
+                    Some(turn_id),
+                    EventPayload::WorkspaceReverted {
+                        to_turn_id: turn_id,
+                        commit: "c".into(),
+                        files_restored: true,
+                        conversation: koko_protocol::RewindConversation::Forked,
+                    },
+                )
+                .unwrap();
             store.mcp_app_context_drop(thread, turn_id).unwrap();
         };
         let texts = |thread: ThreadId| store.mcp_app_context_for_thread(thread).unwrap().into_iter().map(|n| n.text).collect::<Vec<_>>();

@@ -18,8 +18,9 @@ import {
   summarizeChecks,
 } from "../../../packages/koko-client/src/pullRequests";
 import { CHECK_PHASE, PrStateGlyph, prStateColor } from "../src/features/PullRequests";
-import { ProblemState } from "../src/ui/Problem";
+import { ProblemRow } from "../src/ui/Problem";
 import { count } from "../src/state/format";
+import { prRepositoryLabel } from "../src/state/prCandidatesModel";
 import type { PrReviewEntry } from "../src/state/protocol";
 import { usePrPage, usePullRequest } from "../src/state/pulls";
 import { useApp } from "../src/state/runtime";
@@ -28,9 +29,9 @@ import { HeaderActions, type MenuItem } from "../src/ui/ActionMenu";
 import { confirm } from "../src/ui/Alert";
 import { Check } from "../src/ui/CheckRow";
 import { ChromeBar } from "../src/ui/ChromeBar";
-import { InsetGroup, ListRow, SectionHeader } from "../src/ui/List";
+import { InsetGroup, ListRow, ListSeparator, SectionHeader } from "../src/ui/List";
 import { Markdown } from "../src/ui/Markdown";
-import { Button, Empty, ErrorBanner, T, Tap } from "../src/ui/primitives";
+import { Button, Empty, ErrorBanner, Icon, T, Tap } from "../src/ui/primitives";
 import { StatusGlyph } from "../src/ui/TaskGlyphs";
 import { showToast } from "../src/ui/Toast";
 import { CONTENT_MAX_WIDTH, gutter, radius, space, useTheme } from "../src/ui/theme";
@@ -42,7 +43,7 @@ const CHECKS_SHOWN = 5;
 const BUCKET_WORD = { passed: "Passed", failed: "Failing", pending: "Running", skipped: "Skipped" } as const;
 
 export default function PullRequestScreen() {
-  const { projectId = "", number: raw = "0", repo } = useLocalSearchParams<{ projectId: string; number: string; repo?: string }>();
+  const { projectId = "", number: raw = "0", repo, threadId } = useLocalSearchParams<{ projectId: string; number: string; repo?: string; threadId?: string }>();
   const number = Number(raw);
   const app = useApp();
   // Every machine's projects: the computer the phone is at may be away (#245).
@@ -51,12 +52,12 @@ export default function PullRequestScreen() {
   const insets = useSafeAreaInsets();
   const { width } = useWindowDimensions();
   const project = lists.projects.find((p) => p.id === projectId);
-  const pr = usePullRequest(projectId, number, repo);
+  const pr = usePullRequest(projectId, number, repo, threadId);
   const detail = pr.detail;
   const head = detail?.head_sha;
-  const comments = usePrPage(projectId, number, "comments", pr.revision, head, repo);
-  const reviews = usePrPage(projectId, number, "reviews", pr.revision, head, repo);
-  const inline = usePrPage(projectId, number, "review_comments", pr.revision, head, repo);
+  const comments = usePrPage(pr.target, number, "comments", pr.attempt, head);
+  const reviews = usePrPage(pr.target, number, "reviews", pr.attempt, head);
+  const inline = usePrPage(pr.target, number, "review_comments", pr.attempt, head);
   const [allChecks, setAllChecks] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
 
@@ -98,7 +99,7 @@ export default function PullRequestScreen() {
   const openSheet = (mode: "review" | "checkout" | "repair") =>
     router.push({
       pathname: mode === "review" ? "/pull-review" : "/pull-send",
-      params: { projectId, number: String(number), ...(repo ? { repo } : {}), ...(mode === "review" ? {} : { mode }) },
+      params: { projectId, number: String(number), ...(repo ? { repo } : {}), ...(threadId ? { threadId } : {}), ...(mode === "review" ? {} : { mode }) },
     });
   const menu: MenuItem[] = [
     { title: "Send to agent…", icon: "paperplane", disabled: !open || !!repo, onPress: () => openSheet("repair") },
@@ -137,11 +138,19 @@ export default function PullRequestScreen() {
         }
       >
         {!detail ? (
-          pr.error ? (
-            <ProblemState problem={pr.error} onRetry={pr.reload} />
-          ) : (
-            <Working label="Loading pull request" />
-          )
+          <InsetGroup>
+            <PrHeaderRow repository={prRepositoryLabel(project, repo)} number={number} loaded={false} />
+            <ListSeparator />
+            {pr.error ? (
+              <View style={{ paddingHorizontal: space.lg }}>
+                <ProblemRow problem={pr.error} onRetry={pr.reload} retryLabel="Check again" />
+              </View>
+            ) : (
+              <View style={{ paddingHorizontal: space.lg, paddingVertical: space.md }}>
+                <Working label="Loading pull request" />
+              </View>
+            )}
+          </InsetGroup>
         ) : (
           <>
             <ErrorBanner error={pr.error} onRetry={pr.reload} />
@@ -267,6 +276,52 @@ export default function PullRequestScreen() {
             </Button>
           </View>
         </ChromeBar>
+      )}
+    </View>
+  );
+}
+
+/**
+ * The sheet's first row before a read answers (#241): the PR chip, the repository and the number,
+ * with the state slot neutral. The loaded header below takes over once a checkout answers, so the
+ * sheet never swaps its whole page for a problem.
+ */
+function PrHeaderRow({ repository, number, loaded }: { repository: string; number: number; loaded: boolean }) {
+  const { colors } = useTheme();
+  return (
+    <View
+      accessible
+      accessibilityLabel={`Pull request ${repository} number ${number}${loaded ? "" : ", not loaded"}`}
+      style={{ flexDirection: "row", alignItems: "center", gap: space.md, minHeight: 44, paddingHorizontal: space.lg, paddingVertical: space.sm }}
+    >
+      <View
+        style={{
+          flexDirection: "row",
+          alignItems: "center",
+          gap: space.xs,
+          height: 24,
+          paddingHorizontal: space.sm,
+          borderRadius: radius.full,
+          borderCurve: "continuous",
+          backgroundColor: colors.raised,
+        }}
+      >
+        <Icon name="arrow.triangle.pull" size={13} color={colors.secondary} />
+        <T variant="footnote" tone="secondary" style={{ fontWeight: "600" }}>
+          PR
+        </T>
+      </View>
+      <T variant="subhead" style={{ fontWeight: "600", flexShrink: 1 }} numberOfLines={1}>
+        {repository}
+      </T>
+      <T variant="footnote" tone="muted" style={{ fontVariant: ["tabular-nums"] }}>
+        {`#${number}`}
+      </T>
+      <View style={{ flex: 1 }} />
+      {!loaded && (
+        <T variant="footnote" tone="secondary">
+          Not loaded
+        </T>
       )}
     </View>
   );

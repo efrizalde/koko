@@ -143,6 +143,7 @@ expression: names
 - threads.checkpoints
 - threads.diff
 - threads.revert
+- threads.regenerate
 - terminals.create
 - terminals.list
 - terminals.input
@@ -172,6 +173,10 @@ expression: names
 - secrets.add
 - usage.summary
 - usage.limits
+- usage.quota_sources.get
+- usage.quota_sources.set
+- usage.reset_credit.redeem
+- peer.usage.snapshot
 - access.pairing.create
 - access.exposure.get
 - access.exposure.set

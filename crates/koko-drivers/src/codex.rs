@@ -304,6 +304,68 @@ pub async fn read_account_limits(
     account_limits(&result?)
 }
 
+/// [`read_account_limits`] plus the account's banked reset credits, when
+/// the rate-limit snapshot reports them.
+pub async fn read_account_limits_with_credits(
+    cwd: &std::path::Path,
+    binary: Option<&PathBuf>,
+    env: &std::collections::BTreeMap<String, String>,
+) -> Option<(Vec<koko_protocol::UsageLimit>, Option<koko_protocol::methods::ResetCredits>)> {
+    let bin = resolve(ProviderKind::Codex, binary).ok()?;
+    let mut cmd = crate::binary::command(bin).no_window();
+    cmd.current_dir(cwd).envs(env);
+    if cfg!(windows) {
+        for feature in &ONE_SHOT_FEATURES_OFF[..3] {
+            cmd.args(["-c", feature]);
+        }
+    }
+    cmd.arg("app-server");
+    let child = NdjsonChild::spawn(cmd).ok()?;
+    let initialized = catalog_call(
+        &child,
+        1,
+        "initialize",
+        json!({
+            "clientInfo": { "name": "koko", "title": "Koko", "version": env!("CARGO_PKG_VERSION") },
+            "capabilities": { "experimentalApi": true }
+        }),
+    )
+    .await
+    .is_some();
+    if !initialized || child.write(&json!({ "method": "initialized" })).await.is_err() {
+        stop_after_startup_work(child);
+        return None;
+    }
+    let result = catalog_call(&child, 2, "account/rateLimits/read", json!({})).await;
+    stop_after_startup_work(child);
+    let result = result?;
+    let snapshot = result.pointer("/rateLimitsByLimitId/codex").unwrap_or(&result["rateLimits"]);
+    Some((account_limits(&result)?, parse_reset_credits(snapshot)))
+}
+
+/// Banked reset credits in a rate-limit snapshot. The snapshot's `credits`
+/// object reports a balance; a balance with credits held back reads as
+/// that many banked resets. Redemption is not offered: no verified
+/// app-server method spends one, so `redeemable` stays false and the
+/// credits only show.
+fn parse_reset_credits(snapshot: &Value) -> Option<koko_protocol::methods::ResetCredits> {
+    let credits = snapshot.get("credits")?;
+    if credits.get("hasCredits").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
+    if credits.get("unlimited").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+    let balance = credits.get("balance")?;
+    let available = balance
+        .as_u64()
+        .or_else(|| balance.as_f64().filter(|value| value.is_finite() && *value >= 0.0).map(|value| value as u64))
+        .or_else(|| {
+            balance.as_str().and_then(|text| text.trim().parse::<f64>().ok()).filter(|value| *value >= 0.0).map(|value| value as u64)
+        })?;
+    Some(koko_protocol::methods::ResetCredits { available: available.min(u32::MAX as u64) as u32, redeemable: false })
+}
+
 /// Have Codex renew its own login ahead of expiry: `account/read { refreshToken: true }` runs Codex's
 /// normal refresh-token flow and saves the new tokens to its `auth.json`. Koko never redeems the
 /// refresh token itself. Used by a machine that shares its Codex sign-in, so a borrowed token never
@@ -2501,8 +2563,11 @@ fn input_items(message: &UserMessage) -> Vec<Value> {
         match part {
             ContentPart::Text { text } => items.push(json!({ "type": "text", "text": text, "text_elements": [] })),
             ContentPart::FileMention { path } => items.push(json!({ "type": "text", "text": format!("@{path}"), "text_elements": [] })),
-            ContentPart::ThreadReference { thread_id, title, .. } => {
-                items.push(json!({ "type": "text", "text": thread_reference_text(*thread_id, title), "text_elements": [] }))
+            ContentPart::ThreadReference { thread_id, title, agent, folder, .. } => {
+                items.push(json!({ "type": "text", "text": thread_reference_text(*thread_id, title, agent.as_deref(), folder.as_deref()), "text_elements": [] }))
+            }
+            ContentPart::PullRequestReference { owner, repo, number, url, title, .. } => {
+                items.push(json!({ "type": "text", "text": pull_request_reference_text(owner, repo, *number, url, title), "text_elements": [] }))
             }
             ContentPart::Skill { name, path } => {
                 // App-server currently expects both the visible `$skill` text
@@ -4104,6 +4169,18 @@ done
         });
         assert_eq!(usage.expect("turn completed").input_tokens, 700);
         handle.close().await.unwrap();
+    }
+
+    #[test]
+    fn banked_reset_credits_parse_only_when_held() {
+        let held = json!({ "credits": { "hasCredits": true, "unlimited": false, "balance": "2" } });
+        let credits = parse_reset_credits(&held).unwrap();
+        assert_eq!(credits.available, 2);
+        assert!(!credits.redeemable, "no verified redemption path yet");
+        assert!(parse_reset_credits(&json!({ "credits": { "hasCredits": false, "balance": "2" } })).is_none());
+        assert!(parse_reset_credits(&json!({ "credits": { "hasCredits": true, "unlimited": true, "balance": "2" } })).is_none());
+        assert!(parse_reset_credits(&json!({})).is_none());
+        assert!(parse_reset_credits(&json!({ "credits": { "hasCredits": true, "balance": "soon" } })).is_none());
     }
 
     /// Item 7: a model-specific (Spark) snapshot never replaces the main allowance.

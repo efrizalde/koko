@@ -37,10 +37,10 @@ interface Fix {
 }
 
 /** The buttons the model names that this screen can run: retry needs an `onRetry`, Machines is always there. */
-function useFixes(problem: ProblemModel, onRetry?: () => void): Fix[] {
+function useFixes(problem: ProblemModel, onRetry?: () => void, retryLabel?: string): Fix[] {
   const router = useRouter();
   return visibleActions(problem, !!onRetry).map((action) => ({
-    label: action.label,
+    label: action.id === "retry" && retryLabel ? retryLabel : action.label,
     onPress: action.id === "retry" ? onRetry! : () => router.push("/machines"),
   }));
 }
@@ -133,10 +133,10 @@ export function ProblemState({ problem, onRetry }: { problem: ProblemModel; onRe
 }
 
 /** A failure inside a section: the glyph, the headline and one sentence, then the fix, in the section's own padding. */
-export function ProblemRow({ problem, onRetry }: { problem: ProblemModel; onRetry?: () => void }) {
+export function ProblemRow({ problem, onRetry, retryLabel }: { problem: ProblemModel; onRetry?: () => void; retryLabel?: string }) {
   const { colors } = useTheme();
   const tone = toneColors(colors, problem.tone);
-  const fixes = useFixes(problem, onRetry);
+  const fixes = useFixes(problem, onRetry, retryLabel);
   return (
     <View accessibilityRole="alert" style={{ flexDirection: "row", alignItems: "flex-start", gap: 14, paddingVertical: 12 }}>
       <View style={{ paddingTop: 1 }}>

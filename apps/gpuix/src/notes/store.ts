@@ -16,7 +16,7 @@ import { isFreeChatProject } from '../../../../packages/koko-client/src/types.ts
 import { resolveNewNoteHome } from '@/state/notesModel'
 import { osLabels } from '../platform/os.ts'
 import { machineHub } from '../machines/index.ts'
-import { foreignOwner, MACHINE_ALL, ownerClient, recordFederation } from '../machines/federated.ts'
+import { foreignOwner, MACHINE_ALL, ownerClient, pinnedIds, recordFederation } from '../machines/federated.ts'
 
 export interface Capture { text: string; threadTitle: string; threadId: string }
 interface Display { layout: 'gallery' | 'list'; group: NotesGroupBy; sort: NotesSortBy; hints: boolean; outline: boolean }
@@ -49,6 +49,14 @@ export function recordNote(note: NoteSummary) {
 }
 const homeIds = new Set<string>()
 export function rpc(id?: string, global = false) { if (foreignOwner('notes', id)) return ownerClient('notes', id, getClient)!; const client = sharesHome() && (global || (id && homeIds.has(id))) ? homeClient(() => void refreshNotes()) : getClient(); if (!client) throw new Error('Reconnect to save your note.'); return client }
+/** Pinned foreign notes (opened from a thread on their machine) survive a list reload that does not include them. */
+const withPinnedNotes = (notes: NoteSummary[]) => {
+  const pinned = pinnedIds('notes')
+  if (!pinned.size) return notes
+  const present = new Set(notes.map((note) => note.id))
+  const kept = state.notes.filter((note) => pinned.has(note.id) && !present.has(note.id))
+  return kept.length ? [...notes, ...kept] : notes
+}
 let fetching: Promise<void> | null = null
 let again = false
 export function refreshNotes(): Promise<void> {
@@ -65,10 +73,10 @@ export function refreshNotes(): Promise<void> {
         recordFederation('notes', all ? result.federation : null)
         if (all) {
           homeIds.clear()
-          setNotes({ notes: result.notes, federation: result.federation ?? null, historySince: result.history_since ?? null, loaded: true, error: null })
+          setNotes({ notes: withPinnedNotes(result.notes), federation: result.federation ?? null, historySince: result.history_since ?? null, loaded: true, error: null })
         } else if (sharesHome()) {
           const home = await homeClient(() => void refreshNotes()).call('notes.list', {}).catch((error) => {
-            if (owner === activeEnvironment()) setNotes({ notes: [...result.notes.filter((note) => note.scope !== 'global'), ...state.notes.filter((note) => homeIds.has(note.id))], loaded: true, error: failure(`load your global notes ${osLabels().onThisComputer}`, error) })
+            if (owner === activeEnvironment()) setNotes({ notes: withPinnedNotes([...result.notes.filter((note) => note.scope !== 'global'), ...state.notes.filter((note) => homeIds.has(note.id))]), loaded: true, error: failure(`load your global notes ${osLabels().onThisComputer}`, error) })
             return null
           })
           if (!home) return
@@ -76,10 +84,10 @@ export function refreshNotes(): Promise<void> {
           homeIds.clear()
           const globals = home.notes.filter((note) => note.scope === 'global')
           globals.forEach((note) => homeIds.add(note.id))
-          setNotes({ notes: [...result.notes.filter((note) => note.scope !== 'global'), ...globals], federation: null, historySince: result.history_since ?? null, loaded: true, error: null })
+          setNotes({ notes: withPinnedNotes([...result.notes.filter((note) => note.scope !== 'global'), ...globals]), federation: null, historySince: result.history_since ?? null, loaded: true, error: null })
         } else {
           homeIds.clear()
-          setNotes({ notes: result.notes, federation: null, historySince: result.history_since ?? null, loaded: true, error: null })
+          setNotes({ notes: withPinnedNotes(result.notes), federation: null, historySince: result.history_since ?? null, loaded: true, error: null })
         }
       } catch (e) {
         if (owner !== activeEnvironment()) return

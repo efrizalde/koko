@@ -42,6 +42,8 @@ import { MiniChrome } from './MiniChrome.tsx'
 import { PreviewChrome } from './Chrome.tsx'
 import { PortForwardBar } from './PortForwardBar.tsx'
 import { SlowLoadStrip } from './SlowLoad.tsx'
+import { RecordStrip } from './RecordBar.tsx'
+import { recoverRecordings } from './recorder.ts'
 import { addressPath } from './remote.ts'
 import { shortMachineName } from '../../../../packages/koko-client/src/forkMachine.ts'
 import { PreviewStateView } from './States.tsx'
@@ -98,6 +100,7 @@ export function PreviewPane({ threadId }: { threadId: string }) {
   const openServer = (server: DiscoveredServer) => void openRemoteServer(threadId, { id: server.machine.machineId, name: shortMachineName(server.machine.name), port: server.port, path: addressPath(server.url), scheme: new URL(server.url).protocol === 'https:' ? 'https' : 'http' })
   return <div testId="dock-preview" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
     <PreviewChrome threadId={threadId} />
+    <RecordStrip threadId={threadId} />
     {entry && s.device && <DeviceToolbar threadId={threadId} />}
     {s.error && <div testId="preview-error" style={{ padding: 12 }}><Label color={t.red} size={12}>{s.error}</Label></div>}
     {s.forwardOpen && <PortForwardBar threadId={threadId} />}
@@ -165,6 +168,8 @@ export function PreviewIntegration({ insetBottom = 0 }: { insetBottom?: number }
   const dock = useDock(id), windowWidth = useWindowWidth(), sidebarWidth = useSidebarWidth(), sidebarOpen = useApp(s => s.sidebarOpen)
   const insetEnd = dock.open && page === 'home' && !settings ? dockGeometry(windowWidth, sidebarOpen ? sidebarWidth : 0, dock.width).width : 0
   useEffect(() => webHost.subscribe(event => { if (event.type === 'shortcut') onWindowKeyDown({ elementId: 0, eventType: 'keyDown', key: event.key, modifiers: event.modifiers }) }), [])
+  // A recording a previous run left mid-capture is finalized or discarded with a notice (`recorder.ts`).
+  useEffect(() => { void recoverRecordings() }, [])
   useEffect(() => addWindowKeyHandler(e => {
     if (!id || page !== 'home' || settings || !isPrimary(e.modifiers)) return
     if (e.key === 'l' && !e.modifiers?.alt) { showPreview(id); setPreview(id, { focusAddress: Date.now() }); return true }

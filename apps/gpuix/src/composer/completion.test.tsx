@@ -39,13 +39,13 @@ function harness() {
 }
 
 const attachment = (label: string, id: string): AttachmentReference => ({ token: `@${label}`, part: { type: 'attachment', asset_id: id, name: `${label}.png`, media_type: 'image/png', size: 1 } })
-let api: { text: string; setText: (text: string) => void; onKey: (key: string, shift: boolean) => boolean } | null = null
+let api: { text: string; setText: (text: string) => void; onKey: (key: string, shift: boolean) => boolean; buildParts: () => unknown[] } | null = null
 
 /** The composer's shape without the native editor: the text is state, the caret sits at its end. */
-function Probe({ initial }: { initial: string }) {
+function Probe({ initial, projectId, providers }: { initial: string; projectId?: string; providers?: never[] }) {
   const [text, setText] = useState(initial)
-  const completion = useCompletion({ draftKey: `probe:${initial}`, text, setText, attachments: [attachment('image1', 'a1'), attachment('image10', 'a10')], attachmentViews: new Map([['image1', { title: 'Pasted image 1', preview: null }], ['image10', { title: 'Pasted image 10', preview: null }]]), commands: [] })
-  api = { text, setText, onKey: completion.onKey }
+  const completion = useCompletion({ draftKey: `probe:${initial}`, text, setText, projectId, providers, attachments: [attachment('image1', 'a1'), attachment('image10', 'a10')], attachmentViews: new Map([['image1', { title: 'Pasted image 1', preview: null }], ['image10', { title: 'Pasted image 10', preview: null }]]), commands: [] })
+  api = { text, setText, onKey: completion.onKey, buildParts: completion.buildParts }
   return <div testId="probe">{completion.menu(600)}</div>
 }
 
@@ -99,5 +99,40 @@ test('without attached rows there is no group', () => {
   const h = harness()
   h.render(<Probe initial="@im" />)
   expect(h.has('completion-attached-group')).toBe(false)
+  h.root.unmount()
+})
+
+// #261: models are pickable with the same keyboard flow as every other kind,
+// and the send payload carries the structured reference.
+test('a model picked from the @ picker sends as a model reference', () => {
+  const h = harness()
+  const providers = [{
+    kind: 'codex', display_name: 'Codex', available: true, instances: ['default'], supported_permission_modes: [], supports_fork: false, supports_model_switch: true,
+    models: [
+      { id: 'gpt-5', display_name: 'GPT-5', efforts: [] },
+      { id: 'gpt-5-mini', display_name: 'GPT-5 Mini', efforts: [] },
+    ],
+  }] as never[]
+  h.render(<Probe initial="delegate to @model:gpt" providers={providers} />)
+  expect(h.has('completion-0')).toBe(true)
+  expect(h.has('completion-1')).toBe(true)
+  // Down then Enter picks the second model, like any other picker row.
+  flushSync(() => api!.onKey('down', false))
+  flushSync(() => api!.onKey('enter', false))
+  expect(api!.text).toBe('delegate to @"GPT-5 Mini" ')
+  const parts = api!.buildParts() as { type: string; path?: string }[]
+  expect(parts.find((p) => p.type === 'mention')?.path).toBe('koko://model/codex/default/gpt-5-mini')
+  h.root.unmount()
+})
+
+// #261: the `#` picker follows the same keyboard rules: Escape dismisses it,
+// and Enter then does nothing.
+test('escape dismisses the pull-request picker like the mention picker', () => {
+  const h = harness()
+  h.render(<Probe initial="see #4" projectId="project-one" />)
+  expect(h.has('completion')).toBe(true)
+  expect(api!.onKey('escape', false)).toBe(true)
+  expect(api!.onKey('enter', false)).toBe(false)
+  expect(api!.text).toBe('see #4')
   h.root.unmount()
 })

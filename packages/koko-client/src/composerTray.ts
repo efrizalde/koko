@@ -32,6 +32,8 @@ function partLabel(part: ContentPart): string | null {
       return `@${part.display_name ?? part.name}`;
     case "thread_reference":
       return `@${part.title}`;
+    case "pull_request_reference":
+      return `#${part.number} ${part.title}`;
     case "attachment":
       return part.media_type.startsWith("image/") ? null : part.name;
     default:

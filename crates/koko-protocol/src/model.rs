@@ -1126,12 +1126,35 @@ pub enum ContentPart {
         path: String,
     },
     /// Inert reference to an existing Koko thread. Selecting or rendering it
-    /// never reads, wakes, or sends to the referenced thread.
+    /// never reads, wakes, or sends to the referenced thread. `agent` and
+    /// `folder` snapshot the thread's agent and working folder at pick time,
+    /// so the injected context names them even for a thread on another
+    /// machine; the daemon prefers the live values when it holds the thread.
     ThreadReference {
         thread_id: ThreadId,
         title: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project_id: Option<ProjectId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<String>,
+    },
+    /// A pull request the user referenced with `#<number>`. The daemon
+    /// resolves it on the thread's machine when the message is sent and
+    /// degrades it to a named problem in the provider's copy when the pull
+    /// request cannot be reached from there.
+    PullRequestReference {
+        owner: String,
+        repo: String,
+        number: u64,
+        url: String,
+        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_id: Option<ProjectId>,
+        /// Group projects: the member repository (a `PullRequest.repo` path).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repo_path: Option<String>,
     },
     /// A user-selected agent skill. Drivers translate this into the provider's
     /// native invocation syntax instead of treating a lookalike `$NAME` as a
@@ -1272,8 +1295,26 @@ pub fn cut_on_sentence(text: &str, max: usize) -> (&str, bool) {
     (text[..cut].trim_end(), true)
 }
 
-pub fn thread_reference_text(thread_id: ThreadId, title: &str) -> String {
-    format!("@thread[{thread_id}] {title} (you can read it with koko_thread_read and message it with koko_thread_send)")
+/// Provider-facing text for a [`ContentPart::ThreadReference`]: names the
+/// thread's agent and folder when they are known, so the agent knows whose
+/// work it is looking at and where it lives.
+pub fn thread_reference_text(thread_id: ThreadId, title: &str, agent: Option<&str>, folder: Option<&str>) -> String {
+    let mut facts = Vec::new();
+    if let Some(agent) = agent.map(str::trim).filter(|agent| !agent.is_empty()) {
+        facts.push(format!("agent: {agent}"));
+    }
+    if let Some(folder) = folder.map(str::trim).filter(|folder| !folder.is_empty()) {
+        facts.push(format!("folder: {folder}"));
+    }
+    let facts = if facts.is_empty() { String::new() } else { format!(" ({})", facts.join(", ")) };
+    format!("@thread[{thread_id}] {title}{facts} (you can read it with koko_thread_read and message it with koko_thread_send)")
+}
+
+/// Provider-facing text for a [`ContentPart::PullRequestReference`] when the
+/// daemon could not expand it further (the daemon's copy carries the live
+/// state, or a named problem when the pull request is unreachable).
+pub fn pull_request_reference_text(owner: &str, repo: &str, number: u64, url: &str, title: &str) -> String {
+    format!("@pr[{owner}/{repo}#{number}] {title} ({url}; read it with `gh pr view {number}` in that repository)")
 }
 
 /// Provider-facing text for a [`ContentPart::ThreadMessage`]. Every driver
@@ -1423,8 +1464,11 @@ impl UserMessage {
                     out.push('@');
                     out.push_str(path);
                 }
-                ContentPart::ThreadReference { thread_id, title, .. } => {
-                    out.push_str(&thread_reference_text(*thread_id, title));
+                ContentPart::ThreadReference { thread_id, title, agent, folder, .. } => {
+                    out.push_str(&thread_reference_text(*thread_id, title, agent.as_deref(), folder.as_deref()));
+                }
+                ContentPart::PullRequestReference { owner, repo, number, url, title, .. } => {
+                    out.push_str(&pull_request_reference_text(owner, repo, *number, url, title));
                 }
                 ContentPart::Skill { name, .. } => {
                     out.push('$');
@@ -2976,6 +3020,12 @@ pub enum TranscriptEntry {
         #[serde(default)]
         seq: EventSeq,
         commit: String,
+        /// False for a conversation-only rewind (files kept). Entries from
+        /// before the choice existed always restored files.
+        #[serde(default = "default_true")]
+        files_restored: bool,
+        #[serde(default)]
+        conversation: RewindConversation,
         at: DateTime<Utc>,
     },
     /// Deselected repositories of a group worktree thread changed outside its
@@ -3166,6 +3216,78 @@ pub struct Settings {
     /// What happens when a thread settles, by project id. A project that is absent keeps everything off.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub thread_cleanup: BTreeMap<String, ThreadCleanupSettings>,
+    /// Usage pricing: per-model prices and model mappings for cost totals.
+    #[serde(default, skip_serializing_if = "UsageSettings::is_empty")]
+    pub usage: UsageSettings,
+}
+
+/// Per-model prices and model mappings for usage cost totals. Prices are
+/// API-equivalent estimates: they price recorded tokens, they are not a bill.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct UsageSettings {
+    /// Custom prices by model id, USD per million tokens.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_prices: Vec<ModelPrice>,
+    /// Alias or preview model ids counted toward a target model's totals.
+    /// Applied before totals; removing a mapping reverses it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub model_mappings: Vec<ModelMapping>,
+}
+
+impl UsageSettings {
+    pub fn is_empty(&self) -> bool {
+        self.model_prices.is_empty() && self.model_mappings.is_empty()
+    }
+
+    /// The model whose totals `model` counts toward, following mappings
+    /// (a mapping chain resolves to its end; a cycle stops at the repeat).
+    pub fn mapped_model<'a>(&'a self, model: &'a str) -> &'a str {
+        let mut current = model;
+        for _ in 0..self.model_mappings.len() {
+            match self.model_mappings.iter().find(|mapping| mapping.from == current) {
+                Some(mapping) if mapping.to != current => current = &mapping.to,
+                _ => break,
+            }
+        }
+        current
+    }
+
+    pub fn price_for(&self, model: &str) -> Option<&ModelPrice> {
+        self.model_prices.iter().find(|price| price.model == model)
+    }
+}
+
+/// A custom price for one model, USD per million tokens.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ModelPrice {
+    pub model: String,
+    pub input_per_million: f64,
+    pub output_per_million: f64,
+    /// Cache-read price. Absent: cache reads price at the input price.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_read_per_million: Option<f64>,
+    /// Cache-write price. Absent: cache writes price at the input price.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_per_million: Option<f64>,
+}
+
+impl ModelPrice {
+    /// The API-equivalent cost of these tokens at this price.
+    pub fn cost(&self, usage: &Usage) -> f64 {
+        let per_million = |tokens: u64, price: f64| tokens as f64 * price / 1_000_000.0;
+        per_million(usage.input_tokens, self.input_per_million)
+            + per_million(usage.output_tokens, self.output_per_million)
+            + per_million(usage.cache_read_tokens, self.cache_read_per_million.unwrap_or(self.input_per_million))
+            + per_million(usage.cache_write_tokens, self.cache_write_per_million.unwrap_or(self.input_per_million))
+    }
+}
+
+/// Count one model id's usage toward another model's totals.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ModelMapping {
+    pub from: String,
+    pub to: String,
 }
 
 /// When an idle thread counts as settled. An archived thread is always settled; a thread whose turn just ended is
@@ -3715,6 +3837,7 @@ impl Default for Settings {
             older_after: OlderAfter::default(),
             accounts_shared: AccountsShared::default(),
             thread_cleanup: BTreeMap::new(),
+            usage: UsageSettings::default(),
         }
     }
 }
@@ -3813,6 +3936,24 @@ impl SessionReleaseReason {
             Self::Idle | Self::Update => None,
         }
     }
+}
+
+/// How a rewind treated the provider conversation, so clients can label the
+/// result honestly instead of implying every rewind forks natively.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum RewindConversation {
+    /// The provider conversation itself was forked or resumed at the kept
+    /// turns; the rewound turns are gone from its history.
+    #[default]
+    Forked,
+    /// The provider cannot drop turns, so the next turn starts a fresh
+    /// session seeded with the kept history (a portable handoff).
+    FreshSession,
+    /// The conversation could not be rewound; the provider still holds the
+    /// rewound turns. Kept for events recorded before the fresh-session
+    /// fallback existed.
+    Unchanged,
 }
 
 /// Git snapshots bracketing one turn. `after` is absent while the turn runs.
@@ -4247,11 +4388,43 @@ mod orchestration_tests {
 
     #[test]
     fn thread_reference_text_tells_the_agent_how_to_read_and_message_the_thread() {
-        let text = thread_reference_text(id(1), "Fix login");
+        let text = thread_reference_text(id(1), "Fix login", None, None);
         assert_eq!(
             text,
             format!("@thread[{}] Fix login (you can read it with koko_thread_read and message it with koko_thread_send)", id(1))
         );
+        let named = thread_reference_text(id(1), "Fix login", Some("Claude Code · opus"), Some("/work/app"));
+        assert_eq!(
+            named,
+            format!(
+                "@thread[{}] Fix login (agent: Claude Code · opus, folder: /work/app) (you can read it with koko_thread_read and message it with koko_thread_send)",
+                id(1)
+            )
+        );
+    }
+
+    #[test]
+    fn pull_request_reference_text_names_the_pull_request_and_how_to_read_it() {
+        let text = pull_request_reference_text("acme", "app", 42, "https://github.com/acme/app/pull/42", "Fix login");
+        assert_eq!(
+            text,
+            "@pr[acme/app#42] Fix login (https://github.com/acme/app/pull/42; read it with `gh pr view 42` in that repository)"
+        );
+        let message = UserMessage {
+            parts: vec![ContentPart::PullRequestReference {
+                owner: "acme".into(),
+                repo: "app".into(),
+                number: 42,
+                url: "https://github.com/acme/app/pull/42".into(),
+                title: "Fix login".into(),
+                project_id: None,
+                repo_path: None,
+            }],
+        };
+        assert_eq!(message.plain_text(), text);
+        let encoded = serde_json::to_value(&message.parts[0]).unwrap();
+        assert_eq!(encoded["type"], "pull_request_reference");
+        assert!(encoded.get("project_id").is_none());
     }
 
     #[test]

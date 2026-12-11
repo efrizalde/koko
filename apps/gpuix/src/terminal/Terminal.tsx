@@ -2,7 +2,8 @@ import { readClipboardText } from '../platform/os.ts'
 import { shellExecutableLabel } from './title.ts'
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useGpuix, type PublicInstance, type EventPayload } from '@gpuix/react'
-import type { TerminalInfo, TerminalOutputNotification, TerminalExitedNotification, ProviderStatus } from '../../../../packages/koko-client/src/types.ts'
+import type { CommandHistoryEntry, TerminalInfo, TerminalOutputNotification, TerminalExitedNotification, ProviderStatus } from '../../../../packages/koko-client/src/types.ts'
+import { exitBadge, historyMeta, insertText, runText } from './history.ts'
 import { localClient, requireThreadClient, threadClient, useApp, useThreadLive } from '../state.ts'
 import { clientFor, glyphOfMachine, useMachines } from '../machines/index.ts'
 import { readClipboardFrom } from '../machines/clipboard.ts'
@@ -76,6 +77,7 @@ export function TerminalPane({ threadId, width }: { threadId: string; width: num
   const [providers, setProviders] = useState<ProviderStatus[]>([])
   const [error, setError] = useState<Error | null>(null)
   const [busy, setBusy] = useState(false)
+  const [historySignal, setHistorySignal] = useState(0)
   const alive = useRef(true)
   const current = tabs.find(tab => tab.id === selected) ?? tabs[tabs.length - 1]
   const cols = () => Math.max(20, fitTerminal(width, 0, CELL, ROW).cols)
@@ -143,6 +145,7 @@ export function TerminalPane({ threadId, width }: { threadId: string; width: num
         active={current?.id ?? null} onSelect={select} onClose={(id) => void close(id)}
         trailing={<SidebarIconButton icon={N.plus} size="sm" label="New terminal" tooltip="New terminal" tooltipSide="bottom" testId="terminal-new" onClick={() => { if (!busy) void create() }} />} />
       <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
+        <div style={{ opacity: current ? 1 : 0.45 }}><SidebarIconButton icon={N.clock} size="sm" label="Command history" tooltip="Command history" tooltipSide="bottom" testId="terminal-history" onClick={() => { if (current) setHistorySignal(v => v + 1) }} /></div>
         <Menu align="end" testId="terminal-cli" width={208} trigger={() => <SidebarIconButton icon={DOCK_ICONS.terminal} size="sm" label="Open an agent CLI" tooltip="Open an agent CLI" tooltipSide="bottom" />}>
           <MenuLabel>Open in a new tab</MenuLabel>
           <MenuItem id="shell" icon={DOCK_ICONS.terminal} label="Shell" onSelect={() => void create()} />
@@ -154,7 +157,7 @@ export function TerminalPane({ threadId, width }: { threadId: string; width: num
     </div>
     <ErrorLine error={error} action="open the terminal" retry={() => void refresh()} />
     {current ? <div key={current.id} paintTransform={PATCHED_NATIVE && fadeFor.current === current.id ? { initial: { opacity: 0 }, animate: { opacity: 1 }, transition: { duration: DURATION.quick, ease: [...EASE.out] as [number, number, number, number] } } : undefined} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0 }}>
-      <Screen info={current} threadId={threadId} width={width} onTitle={title => setTitles(old => old[current.id] === title ? old : { ...old, [current.id]: title })} onExit={() => void close(current.id)} />
+      <Screen info={current} threadId={threadId} width={width} historySignal={historySignal} onTitle={title => setTitles(old => old[current.id] === title ? old : { ...old, [current.id]: title })} onExit={() => void close(current.id)} />
     </div> : <Button style={{ alignSelf: 'flex-start', margin: 8 }} onClick={() => void create()}>Open terminal</Button>}
   </div>
 }
@@ -235,7 +238,7 @@ const TerminalLine = memo(function TerminalLine({ line, model, palette, surface,
 })
 
 /** Also embedded by the Add account sheet's sign-in terminal, which keeps its tab when the program ends. */
-export function Screen({ info, threadId, machineId, width, onTitle, onExit }: { info: TerminalInfo; threadId?: string; /** A terminal on another machine: its calls and notifications go to that machine's client. */ machineId?: string; width: number; onTitle?: (title: string) => void; onExit?: () => void }) {
+export function Screen({ info, threadId, machineId, width, historySignal = 0, onTitle, onExit }: { info: TerminalInfo; threadId?: string; /** A terminal on another machine: its calls and notifications go to that machine's client. */ machineId?: string; width: number; /** Bumped by the pane's history button to open the history palette. */ historySignal?: number; onTitle?: (title: string) => void; onExit?: () => void }) {
   const t = useTheme()
   const clientOf = () => { try { return machineId ? clientFor(machineId) : threadClient(threadId) } catch { return null } }
   const awayError = () => new OfflineError(machineId ?? '', false, offlineSentence(machineId ? machineHub().set.displayName(machineId) : 'This computer'))
@@ -244,7 +247,7 @@ export function Screen({ info, threadId, machineId, width, onTitle, onExit }: { 
   const host = useRef<PublicInstance | null>(null), list = useRef<PublicInstance | null>(null)
   // Keystrokes, pastes and the program's own query replies share one ordered stream (see inputStream.ts).
   const input = useRef<InputStream | null>(null)
-  const model = useMemo(() => new VT(info.cols, info.rows, 5000, 1_000_000, response => { input.current?.push(Buffer.from(response)) }), [info.id])
+  const model = useMemo(() => new VT(info.cols, info.rows, 24_000, 6_000_000, response => { input.current?.push(Buffer.from(response)) }), [info.id])
   model.colors = terminalColors(t.variant, t.surface)
   model.blinkOption = true // the desktop terminal sets `cursorBlink: true`
   const [version, update] = useState(0)
@@ -276,6 +279,15 @@ export function Screen({ info, threadId, machineId, width, onTitle, onExit }: { 
     if (end) selecting.current = false
   }, [model])
   const [search, setSearch] = useState<string | null>(null)
+  // Command history (#113): a keyboard-first palette over this machine's recorded commands.
+  const [historyOpen, setHistoryOpen] = useState(false)
+  const [historyQuery, setHistoryQuery] = useState('')
+  const [historyScope, setHistoryScope] = useState<'project' | 'all'>('project')
+  const [historyFailures, setHistoryFailures] = useState(false)
+  const [historyEntries, setHistoryEntries] = useState<CommandHistoryEntry[]>([])
+  const [historyIndex, setHistoryIndex] = useState(0)
+  const [historyError, setHistoryError] = useState<Error | null>(null)
+  const [historyTotal, setHistoryTotal] = useState<{ total: number; cap: number } | null>(null)
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null)
   const [match, setMatch] = useState(-1)
   const find = (query: string, backwards = false, from = match) => {
@@ -294,6 +306,33 @@ export function Screen({ info, threadId, machineId, width, onTitle, onExit }: { 
     setMatch(-1)
   }
   const send = (text: string, encoding: 'utf8' | 'latin1' = 'utf8') => { if (text) input.current?.push(Buffer.from(text, encoding)) }
+  const openHistory = useCallback(() => { setHistoryOpen(true); setHistoryQuery(''); setHistoryIndex(0) }, [])
+  useEffect(() => { if (historySignal > 0) openHistory() }, [historySignal, openHistory])
+  useEffect(() => {
+    if (!historyOpen) return
+    const client = clientOf()
+    if (!client) { setHistoryError(awayError()); return }
+    let live = true
+    const timer = setTimeout(() => {
+      void client.call('terminals.history.list', {
+        ...(historyQuery.trim() ? { query: historyQuery.trim() } : {}),
+        ...(historyScope === 'project' && threadId ? { thread_id: threadId } : {}),
+        failures_only: historyFailures,
+        limit: 100,
+      }).then(result => {
+        if (!live) return
+        setHistoryEntries(result.entries); setHistoryTotal({ total: result.total, cap: result.cap }); setHistoryError(null); setHistoryIndex(0)
+      }).catch(e => { if (live) setHistoryError(asError(e)) })
+    }, 120)
+    return () => { live = false; clearTimeout(timer) }
+  }, [historyOpen, historyQuery, historyScope, historyFailures, info.id, machineId, threadId])
+  const closeHistory = () => { setHistoryOpen(false); if (host.current) renderer?.focusElement?.(host.current.id) }
+  const pickHistory = (entry: CommandHistoryEntry | undefined, run: boolean) => {
+    if (!entry || exit !== null) return
+    follow.current = true
+    send(run ? runText(entry) : insertText(entry))
+    closeHistory()
+  }
   useEffect(() => {
     const stream = createInputStream(data => { const client = clientOf(); return client ? client.call('terminals.input', { terminal_id: info.id, data }) : Promise.reject(awayError()) }, e => setError(asError(e)))
     input.current = stream
@@ -405,6 +444,37 @@ export function Screen({ info, threadId, machineId, width, onTitle, onExit }: { 
   const renderLine = (line: Line, index: number) => <TerminalLine key={line.id} line={line} revision={line.revision} model={model} palette={palette} surface={t.surface} selectionColor={palette.selection} cursorColor={model.cursorOverride ? `rgb(${model.cursorOverride.join(',')})` : palette.cursor} selection={selectionColumns(indexedSelection, index, model.cols)} selectCell={selectCell} reportMouse={reportMouse} press={press} cursorShape={shape} cursor={cursorVisible && index === cursorLine ? Math.min(model.x, model.cols - 1) : -1} />
   return <>
     <ErrorLine error={error} action="keep the terminal running" machine={machineId ? machines.find(m => m.machineId === machineId)?.name : undefined} />
+    {historyOpen && <div testId="terminal-history-panel" style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingLeft: 8, paddingRight: 8, paddingTop: 6, paddingBottom: 6, flexShrink: 0, borderBottomWidth: 1, borderColor: t.border }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+        <TextField testId="terminal-history-search" autoFocus label="Search command history" value={historyQuery} placeholder="Search command history…" onChange={setHistoryQuery}
+          onSubmit={() => pickHistory(historyEntries[historyIndex], false)}
+          onKeyDown={e => {
+            if (e.key === 'escape') closeHistory()
+            else if (e.key === 'down') { e.preventDefault(); setHistoryIndex(i => Math.min(historyEntries.length - 1, i + 1)) }
+            else if (e.key === 'up') { e.preventDefault(); setHistoryIndex(i => Math.max(0, i - 1)) }
+            else if (e.key === 'enter' && e.modifiers?.shift) { e.preventDefault(); pickHistory(historyEntries[historyIndex], true) }
+          }} shell={{ flexGrow: 1 }} />
+        <Button testId="terminal-history-scope" variant="ghost" size="sm" onClick={() => setHistoryScope(s => s === 'project' ? 'all' : 'project')}>{historyScope === 'project' ? 'This project' : 'All projects'}</Button>
+        <Button testId="terminal-history-failures" variant={historyFailures ? 'primary' : 'ghost'} size="sm" onClick={() => setHistoryFailures(v => !v)}>Failures</Button>
+        <Button variant="ghost" size="sm" onClick={closeHistory}>Close</Button>
+      </div>
+      {historyError ? <Label color={t.red} size={11}>History could not be read: {historyError.message}</Label>
+        : historyEntries.length === 0 ? <Label color={t.textSecondary} size={11}>{historyQuery.trim() || historyFailures ? 'No commands match.' : 'No commands recorded yet. Commands you run in Koko terminals appear here.'}</Label>
+        : <div testId="terminal-history-list" style={{ display: 'flex', flexDirection: 'column', maxHeight: 220, overflow: 'auto' }}>
+          {historyEntries.map((entry, index) => {
+            const badge = exitBadge(entry)
+            return <div key={entry.id} testId={`terminal-history-entry-${entry.id}`} onClick={() => pickHistory(entry, false)} style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 6, paddingRight: 6, paddingTop: 4, paddingBottom: 4, borderRadius: 6, cursor: 'pointer', backgroundColor: index === historyIndex ? t.selected : undefined }}>
+              <Label color={badge.tone === 'ok' ? t.green : badge.tone === 'failed' ? t.red : t.textTertiary} size={10} style={{ flexShrink: 0, minWidth: 64 }}>{badge.label}</Label>
+              <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0 }}>
+                <Label color={t.text} size={12} style={{ fontFamily: FONT, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{entry.display_command}</Label>
+                <Label color={t.textTertiary} size={10}>{historyMeta(entry)}</Label>
+              </div>
+              <Button testId={`terminal-history-run-${entry.id}`} variant="ghost" size="sm" onClick={() => pickHistory(entry, true)}>Run</Button>
+            </div>
+          })}
+        </div>}
+      <Label color={t.textTertiary} size={10}>Enter inserts without running · Shift+Enter or Run runs it{historyTotal ? ` · ${historyTotal.total} of ${historyTotal.cap} kept on this machine` : ''}</Label>
+    </div>}
     {search !== null && <div style={{ display: 'flex', alignItems: 'center', height: 32, gap: 4, paddingLeft: 8 }}>
       <TextField testId="terminal-search" autoFocus label="Search terminal scrollback" value={search} placeholder="Search scrollback…" onChange={v => { find(v, false, -1) }} onSubmit={() => find(search)} onKeyDown={e => { if (e.key === 'escape') { setSearch(null); if (host.current) renderer?.focusElement?.(host.current.id) } }} shell={{ flexGrow: 1 }} />
       <Label color={t.textSecondary} size={10}>{match < 0 ? 'No match' : `Line ${match + 1}`}</Label><Button variant="ghost" size="sm" label="Previous match" onClick={() => find(search, true)}>↑</Button><Button variant="ghost" size="sm" label="Next match" onClick={() => find(search)}>↓</Button><Button variant="ghost" size="sm" onClick={() => setSearch(null)}>Close</Button>
@@ -420,7 +490,7 @@ export function Screen({ info, threadId, machineId, width, onTitle, onExit }: { 
         if (action === 'selectall') { setSelection(allRange(model.lines(), model.cols)); return }
         if (action === 'pageup' || action === 'pagedown') { follow.current = false; const at = Math.max(0, Math.min(lines.length - 1, (range.start + (action === 'pageup' ? -model.rows : model.rows)))); if (list.current) renderer?.scrollToItem?.(list.current.id, at); return }
         const command = terminalCommand(e)
-        if (command === 'copy') copy(); else if (command === 'paste') paste(); else if (command === 'find') setSearch(''); else if (command === 'latest') { follow.current = true; update(v => v + 1) }
+        if (command === 'copy') copy(); else if (command === 'paste') paste(); else if (command === 'find') setSearch(''); else if (command === 'history') openHistory(); else if (command === 'latest') { follow.current = true; update(v => v + 1) }
         // ⌘ never reaches the shell (off macOS that is the Windows / Super key).
         if (command || e.modifiers?.cmd) return
         const text = terminalKey(e, model.applicationCursor)
@@ -433,6 +503,7 @@ export function Screen({ info, threadId, machineId, width, onTitle, onExit }: { 
     </div>
     {menuAt && <ContextMenu at={menuAt} onClose={() => setMenuAt(null)} testId="terminal-menu">
       <MenuItem id="find" testId="terminal-find" label="Find" shortcut={SHORTCUT.terminalFind} onSelect={() => setSearch('')} />
+      <MenuItem id="history" testId="terminal-history-menu" label="Command history" shortcut={SHORTCUT.terminalHistory} onSelect={openHistory} />
       <MenuItem id="copy" testId="terminal-copy" label="Copy" shortcut={SHORTCUT.terminalCopy} onSelect={copy} />
       <MenuItem id="paste" label="Paste" shortcut={SHORTCUT.terminalPaste} disabled={exit !== null} onSelect={paste} />
       {clipboardSources(machines).length > 0 && <MenuSub id="paste-from" label="Paste from…" testId="terminal-paste-from" width={216} disabled={exit !== null}>

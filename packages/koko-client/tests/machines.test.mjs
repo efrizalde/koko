@@ -934,6 +934,22 @@ test("patchThread and removeThread follow a machine's live events without anothe
   set.dispose();
 });
 
+test("patchThread never lists a record thread, and removes one somehow listed", async () => {
+  const { world, set } = setup({ records: [rec("b", [tailnet(T)], { signingKey: "key-b" })], credentials: { b: "tok-b" } });
+  world.host(T, "b");
+  world.lists("b", [], []);
+  await set.ensureAll();
+  const record = { ...thread("rec", "p", "2026-10-28T10:00:00Z"), status: "running", last_seq: 5, inbound: { machine_id: "a", thread_id: "caller", title: "Parent on a" } };
+  assert.equal(set.patchThread("b", record), false, "a record thread is never listed by a live event");
+  assert.equal(set.merged().threads.all.length, 0);
+  // Somehow listed (a stray read): the next live event takes the row back out.
+  set.ingest("b", { threads: [record] });
+  assert.equal(set.merged().threads.all.length, 1);
+  assert.equal(set.patchThread("b", { ...record, last_seq: 6 }), true);
+  assert.equal(set.merged().threads.all.length, 0, "the live event removed the record thread");
+  set.dispose();
+});
+
 test("adding and removing a machine updates the store, credentials and cache", async () => {
   const { world, set, store, creds, cache } = setup();
   world.host(T, "b");

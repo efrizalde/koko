@@ -152,15 +152,42 @@ export type MentionPart = Extract<ContentPart, { type: "mention" }>
 export const NOTE_MENTION_PREFIX = "koko://note/"
 /** Tasks mentioned in a prompt: the daemon expands `koko://task/<id>` to the task's details in the provider's copy. */
 export const TASK_MENTION_PREFIX = "koko://task/"
+/** Projects mentioned in a prompt: the daemon expands `koko://project/<id>` to the project's name and folder; file access stays under the thread's permissions. */
+export const PROJECT_MENTION_PREFIX = "koko://project/"
+/** Models mentioned in a prompt: `koko://model/<kind>/<instance>/<model>` names the harness and model a delegation should use. */
+export const MODEL_MENTION_PREFIX = "koko://model/"
 
 export const noteMentionPath = (id: string): string => `${NOTE_MENTION_PREFIX}${id}`
 export const taskMentionPath = (id: string): string => `${TASK_MENTION_PREFIX}${id}`
+export const projectMentionPath = (id: string): string => `${PROJECT_MENTION_PREFIX}${id}`
+
+/** A model reference: the harness kind and instance, and the model selector that harness accepts. */
+export interface ModelReference {
+  kind: string
+  instance: string
+  model: string
+}
+
+export const modelMentionPath = (reference: ModelReference): string =>
+  `${MODEL_MENTION_PREFIX}${encodeURIComponent(reference.kind)}/${encodeURIComponent(reference.instance)}/${encodeURIComponent(reference.model)}`
 
 /** What a Koko mention path points at, or null for a plugin or any other path. */
-export function parseKokoMention(path: string): { kind: "note" | "task"; id: string } | { kind: "computer" } | null {
+export function parseKokoMention(
+  path: string,
+): { kind: "note" | "task" | "project"; id: string } | { kind: "model"; reference: ModelReference } | { kind: "computer" } | null {
   path = path.replace(/^koko:\/\//, "koko://")
   if (path === COMPUTER_MENTION_PATH) return { kind: "computer" }
-  for (const [kind, prefix] of [["note", NOTE_MENTION_PREFIX], ["task", TASK_MENTION_PREFIX]] as const) {
+  if (path.startsWith(MODEL_MENTION_PREFIX)) {
+    const segments = path.slice(MODEL_MENTION_PREFIX.length).split("/")
+    if (segments.length !== 3) return null
+    try {
+      const [kind, instance, model] = segments.map((segment) => decodeURIComponent(segment)) as [string, string, string]
+      return kind && model ? { kind: "model", reference: { kind, instance, model } } : null
+    } catch {
+      return null
+    }
+  }
+  for (const [kind, prefix] of [["note", NOTE_MENTION_PREFIX], ["task", TASK_MENTION_PREFIX], ["project", PROJECT_MENTION_PREFIX]] as const) {
     if (path.startsWith(prefix)) {
       const id = path.slice(prefix.length).trim()
       return id ? { kind, id } : null
@@ -181,6 +208,23 @@ export function noteMentionPart(note: { id: string; title: string }): MentionPar
 export function taskMentionPart(task: { id: string; key: string; title: string }): MentionPart {
   const title = mentionLabel(task.title, "Untitled task")
   return { type: "mention", name: title, path: taskMentionPath(task.id), display_name: task.key ? `${task.key} ${title}` : title }
+}
+
+/** The mention part for a project. The chip reads as the project's name; the daemon names its folder. */
+export function projectMentionPart(project: { id: string; name: string }): MentionPart {
+  const name = mentionLabel(project.name, "Project")
+  return { type: "mention", name, path: projectMentionPath(project.id), display_name: name }
+}
+
+/**
+ * The mention part for a model reference. `label` is what the chip reads: the
+ * model's display name, with its provider appended ("Opus 5.5 · Claude Code")
+ * when the same name exists under several providers, so the chip stays
+ * unambiguous. The path always carries kind, instance and model id.
+ */
+export function modelMentionPart(reference: ModelReference & { label: string }): MentionPart {
+  const label = mentionLabel(reference.label, reference.model)
+  return { type: "mention", name: reference.model, path: modelMentionPath(reference), display_name: label }
 }
 
 /** A secret the user pasted and Koko stored privately: the daemon turns `koko://secret/<KEY>?file=<file>` into the name and file, never a value. */

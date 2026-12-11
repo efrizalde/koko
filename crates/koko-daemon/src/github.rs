@@ -718,6 +718,30 @@ pub async fn pr_list(cwd: &Path, state: &str, limit: u32) -> Result<Vec<PullRequ
     pr_list_with("gh", cwd, state, limit).await
 }
 
+/// One pull request by number, read on this machine: how a `#<number>`
+/// reference in a prompt resolves at send time.
+pub async fn pr_view(cwd: &Path, number: u64) -> Result<PullRequest> {
+    pr_view_with("gh", cwd, number).await
+}
+
+pub async fn pr_view_with(gh: &str, cwd: &Path, number: u64) -> Result<PullRequest> {
+    let number = number.to_string();
+    let json = run(
+        cwd,
+        gh,
+        &[
+            "pr",
+            "view",
+            &number,
+            "--json",
+            "number,title,url,state,headRefName,baseRefName,isDraft,author,updatedAt,createdAt,additions,deletions,reviewDecision,mergeable,mergeStateStatus,autoMergeRequest,labels,statusCheckRollup",
+        ],
+    )
+    .await?;
+    let v: Value = serde_json::from_str(&json)?;
+    parse_pr_extended(&v).ok_or_else(|| anyhow::anyhow!("GitHub's answer for pull request #{number} could not be read"))
+}
+
 pub async fn pr_list_with(gh: &str, cwd: &Path, state: &str, limit: u32) -> Result<Vec<PullRequest>> {
     let limit = limit.to_string();
     let json = run(
