@@ -910,7 +910,7 @@ impl Orchestrator {
         self.validate_provider_selection(parent.project_id, &provider, model.as_deref(), effort.as_deref()).await?;
         let permission_mode = resolve_child_permission(parent.permission_mode, parent.provider.kind, kind, args.permission_mode)?;
         // Reject unsupported child harness modes before creating a child thread; never silently widen.
-        super::accounts::validate_driver_permission(&self.inner.drivers, kind, None, permission_mode)?;
+        self.validate_mode(&provider, None, permission_mode)?;
 
         // Workspace.
         let child_id = Uuid::now_v7();

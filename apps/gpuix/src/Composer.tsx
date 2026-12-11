@@ -55,7 +55,7 @@ import { Icon } from './icons.tsx'
 import { MatrixLoader } from './MatrixLoader.tsx'
 import { Spinner } from './kit/Spinner.tsx'
 import { upsert as upsertTask } from './tasks/store.ts'
-import { localClient, requireThreadClient, ownProjectId, machineOfThreadId, threadClientOrNull, cachedThreadBlocks, type StateThread, getState, refreshLists, setThreadOpen, usePaneCompact, focusPane, getFocusedPaneId, usePaneAccess, getPane, selectPaneThread, setPane, set, useApp } from './state.ts'
+import { localClient, requireThreadClient, ownProjectId, machineOfThreadId, threadClientOrNull, projectClientOrNull, cachedThreadBlocks, type StateThread, getState, refreshLists, setThreadOpen, usePaneCompact, focusPane, getFocusedPaneId, usePaneAccess, getPane, selectPaneThread, setPane, set, useApp } from './state.ts'
 import { withOwnerMachine } from './composer/threadMachine.ts'
 import { useCurrentSpaceId } from './spaces/current.ts'
 import { FONT_UI } from './theme.ts'
@@ -170,6 +170,7 @@ import {
   createOnMachine,
   loadCatalog,
   loadMachineLists,
+  loadPickerRefusals,
   loadProviders,
   loadQueue,
   loadTarget,
@@ -320,6 +321,10 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
       onModelChange={coordinator ? running ? undefined : (model, effort) => switchHarness(provider, model, effort) : (model, effort) => setThreadModel(threadId, model, effort, thread.machineId)}
       onProviderChange={coordinator ? running ? undefined : (next, choice) => switchHarness(next, choice?.model, choice?.effort) : (next, choice) => chooseTarget(next, choice?.model, choice?.effort, !choice?.pinAccount)}
       catalogLoading={catalogLoading === catalogKey}
+      loadPickerRefusals={async (target) => {
+        const client = threadClientOrNull(threadId, thread.machineId)
+        return client ? loadPickerRefusals(client, target, ownProjectId(thread), thread.provider_session_id ?? undefined) : {}
+      }}
       onReloadModels={(force) => loadCatalog(threadId, provider, ownProjectId(thread), force, thread.machineId).then(() => {})}
       onBrowseCatalog={async (next, force) => requireThreadClient(threadId, thread.machineId).call('providers.accounts.catalog', {
         provider: next, project_id: ownProjectId(thread), force_refresh: force,
@@ -432,6 +437,10 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
         }, pane.id)
       }}
       catalogLoading={loading}
+      loadPickerRefusals={async (target) => {
+        const client = projectClientOrNull(projectId ?? undefined, machine.machineId) ?? localClient()
+        return client ? loadPickerRefusals(client, target, projectId ?? undefined) : {}
+      }}
       onReloadModels={(force) => machine.machineId ? loadMachineLists(machine.machineId, force, machine.chosen?.projectId) : loadProviders(force, projectId ?? undefined).then(() => {})}
       machinePicker={machine.show ? <MachinePicker target={machine} /> : undefined}
       uploadMachine={machine.remote ? machine.machineId : undefined}
@@ -680,6 +689,8 @@ export interface ComposerViewProps {
   onModelChange?: (model: string | undefined, effort: string | undefined) => Promise<void>
   onProviderChange?: (provider: ProviderInstance, choice?: { model?: string; effort?: string; pinAccount?: boolean }) => Promise<void>
   catalogLoading: boolean
+  /** The daemon's refusal memory for a configuration (#337); pickers re-read it when they open. */
+  loadPickerRefusals?: (provider: ProviderInstance) => Promise<import('../../../packages/koko-client/src/types.ts').PickerRefusals>
   onReloadModels: (force: boolean) => Promise<void>
   onBrowseCatalog?: (provider: ProviderInstance, force: boolean) => Promise<ProviderStatus>
   above?: ReactNode
@@ -778,6 +789,12 @@ export function ComposerView(input: ComposerViewProps) {
   const [deliveryMode, setDeliveryMode] = useState<'queue' | 'steer'>('queue')
   useEffect(() => { setDeliveryMode('queue') }, [props.draftKey])
   const [changingModel, setChangingModel] = useState(false)
+  // Modes this agent definitively refused (#337), re-read each time the mode menu opens.
+  const [modeRefusals, setModeRefusals] = useState<import('../../../packages/koko-client/src/types.ts').PickerRefusals>({})
+  const refreshModeRefusals = useCallback(() => {
+    if (!props.loadPickerRefusals || !props.provider) return
+    void props.loadPickerRefusals(props.provider).then(setModeRefusals)
+  }, [props.loadPickerRefusals, props.provider])
   // Prompt recall (↑/↓ through this thread's sent prompts), the stash, and editing a queued follow-up
   // (`composer/promptDraft.ts`, `composer/stash.ts`).
   const queued = useComposer((d) => (props.currentThreadId ? d.queued[props.currentThreadId] ?? EMPTY_QUEUED : EMPTY_QUEUED))
@@ -1870,7 +1887,7 @@ export function ComposerView(input: ComposerViewProps) {
               <IconButton testId="stash-toggle" label={stashEntries.length ? `Stashed prompts (${stashEntries.length})` : 'Stashed prompts'} icon={G.note} active={stashOpen} onClick={() => { if (stashEntries.length) setStashOpen((open) => !open); else setFeedback(`No stashed prompts yet — ${shortcutLabel('⌘⇧S')} stashes the current draft`) }} />
               {stashEntries.length > 0 && <Label color={muted(t, 0.6)} size={11} weight={500}>{String(stashEntries.length)}</Label>}
             </div>
-            <PermissionPicker locked={props.lockMode} mode={mode} kind={provider?.kind} status={status} onChange={props.onModeChange} />
+            <PermissionPicker locked={props.lockMode} mode={mode} kind={provider?.kind} status={status} refusals={modeRefusals} onOpenChange={(open) => open && refreshModeRefusals()} onChange={props.onModeChange} />
           </div>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 4, flexGrow: 1, minWidth: 0 }}>
             {props.machinePicker}
@@ -1892,6 +1909,7 @@ export function ComposerView(input: ComposerViewProps) {
                 accountFollowsDefaults={props.accountFollowsDefaults}
                 accountKept={props.accountKept}
                 onAccountChange={props.onAccountChange ? (instance) => busyRun(() => props.onAccountChange!(instance)) : undefined}
+                loadRefusals={props.loadPickerRefusals}
                 onRegisterOpen={registerModelPicker}
                 onOpenChange={(open) => {
                   // Self-heal a stale catalog without re-probing on every open.

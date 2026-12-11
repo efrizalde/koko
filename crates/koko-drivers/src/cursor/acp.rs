@@ -192,7 +192,17 @@ impl AgentDriver for CursorAcpDriver {
 
     fn permission_mode_refusal(&self, mode: PermissionMode) -> Option<DriverError> {
         (mode == PermissionMode::AcceptEdits).then(|| {
-            DriverError::Unsupported("Legacy Cursor ACP does not support Accept edits. Choose Supervised, Auto, or Full access.".into())
+            DriverError::problem(
+                koko_protocol::rpc::Problem::new(
+                    koko_protocol::rpc::ProblemKind::InvalidInput,
+                    "Legacy Cursor ACP does not support Accept edits. Choose Supervised, Auto, or Full access.",
+                )
+                .with_subject("mode")
+                .with_copy(
+                    "That permission mode isn't available",
+                    "Legacy Cursor ACP supports Supervised, Auto, and Full access. Choose one of those modes.",
+                ),
+            )
         })
     }
 

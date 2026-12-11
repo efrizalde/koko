@@ -238,6 +238,10 @@ function copyFor(problem: Problem, message: string, context: ProblemContext): Co
       // A record thread has no agent: the daemon's hint names it and points at the thread that called.
       if (subject === RECORD_THREAD_SUBJECT)
         return { title: problem.title ?? "This thread only records calls from another machine", body: plainSentence(problem.hint ?? "") ?? "It has no agent to message or change. Open the thread that called to send or change anything.", secondary: copyDetail, retryable: false }
+      // A picker value the agent definitively refused: the daemon's title
+      // and hint already name the fix, and the picker stops offering it.
+      if (subject === "effort" || subject === "mode" || subject === "model" || subject === "antigravity")
+        return { title: problem.title ?? "That value isn't available", body: plainSentence(problem.hint ?? "") ?? plain ?? "Pick a value this agent supports.", secondary: copyDetail, retryable: false }
       // A subagent thread only records the subagent's work: the daemon's hint names the parent thread to send to instead.
       if (subject === SUBAGENT_THREAD_SUBJECT)
         return { title: problem.title ?? "This thread is read-only", body: plainSentence(problem.hint ?? "") ?? "It only records a provider subagent's work and cannot receive messages. Send to its parent thread instead.", secondary: copyDetail, retryable: false }

@@ -30,6 +30,8 @@ expression: scopes
   - "orchestration:operate"
 - - providers.list
   - "orchestration:read"
+- - picker.refusals
+  - "orchestration:read"
 - - providers.accounts.create
   - "accounts:write"
 - - providers.accounts.sign_in
