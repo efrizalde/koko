@@ -3006,6 +3006,39 @@ export interface TerminalsCloseParams {
   terminal_id: TerminalId;
 }
 
+export interface CommandHistoryEntry {
+  id: number;
+  terminal_id: TerminalId;
+  thread_id?: ThreadId | null;
+  project_id?: ProjectId | null;
+  project_name?: string | null;
+  cwd: string;
+  command: string;
+  display_command: string;
+  secret_like: boolean;
+  exit_code?: number | null;
+  started_at: DateTime;
+  finished_at?: DateTime | null;
+}
+
+export interface TerminalsHistoryListParams {
+  query?: string;
+  thread_id?: ThreadId;
+  project_id?: ProjectId;
+  failures_only?: boolean;
+  limit?: number;
+}
+
+export interface TerminalsHistoryListResult {
+  entries: CommandHistoryEntry[];
+  total: number;
+  cap: number;
+}
+
+export interface TerminalsHistoryClearResult {
+  cleared: number;
+}
+
 export interface TerminalsSubscribeParams {
   terminal_id: TerminalId;
   replay?: boolean;
@@ -5105,6 +5138,10 @@ export interface PeerFilesBeginParams { transfer_id: Uuid; name: string; is_fold
 export interface PeerFilesBeginResult { offsets: number[]; complete?: boolean; dest_path?: string | null }
 export interface PeerFilesChunkParams { transfer_id: Uuid; index: number; offset: number; data: string }
 export interface PeerFilesFinishResult { dest_path: string; files: number; bytes: number; skill?: SkillLanded | null }
+export interface PeerAssetsBeginParams { asset_id: AssetId; name: string; media_type: string; size: number; sha256: string }
+export interface PeerAssetsBeginResult { offset: number; complete?: boolean }
+export interface PeerAssetsChunkParams { asset_id: AssetId; offset: number; data: string }
+export interface PeerAssetsFinishResult { asset_id: AssetId; size: number }
 
 // ---- user skills on every machine (ADE-86; skill_sync.rs) ----
 
@@ -5829,6 +5866,8 @@ export interface Methods {
   "terminals.close": [TerminalsCloseParams, Empty];
   "terminals.subscribe": [TerminalsSubscribeParams, Empty];
   "terminals.unsubscribe": [TerminalsCloseParams, Empty];
+  "terminals.history.list": [TerminalsHistoryListParams, TerminalsHistoryListResult];
+  "terminals.history.clear": [Empty, TerminalsHistoryClearResult];
   "approvals.respond": [ApprovalsRespondParams, Empty];
   "approvals.list": [ApprovalsListParams, ApprovalsListResult];
   "requests.progress": [{ thread_id?: ThreadId | null }, { items: RequestProgress[] }];
@@ -5960,6 +5999,9 @@ export interface Methods {
   "peer.files.chunk": [PeerFilesChunkParams, { offset: number }];
   "peer.files.finish": [{ transfer_id: Uuid }, PeerFilesFinishResult];
   "peer.files.abort": [{ transfer_id: Uuid }, Empty];
+  "peer.assets.begin": [PeerAssetsBeginParams, PeerAssetsBeginResult];
+  "peer.assets.chunk": [PeerAssetsChunkParams, { offset: number }];
+  "peer.assets.finish": [{ asset_id: AssetId }, PeerAssetsFinishResult];
   "plugins.inventory": [Empty, PluginInventory];
   "plugins.network_view": [Empty, PluginsNetworkView];
   "plugins.copy": [PluginsCopyParams, PluginsCopyResult];

@@ -25,7 +25,16 @@ impl Orchestrator {
     /// Part of a live session's identity: a session started before the account was bound (or after it was
     /// unbound) must not be reused.
     pub(super) fn login_binding_tag(&self, thread: &Thread) -> Option<String> {
-        self.login_broker()?.binding(thread.provider.kind, &thread.provider.instance)
+        let broker = self.login_broker()?;
+        let binding = broker.binding(thread.provider.kind, &thread.provider.instance)?;
+        // A refused borrow changes the session identity, so a live session holding the lent
+        // token is not reused: the next message starts a session, asks the lender again, and
+        // surfaces its answer instead of running on the held token.
+        if broker.lease_refused(thread.provider.kind, &thread.provider.instance) {
+            Some(format!("{binding}:refused"))
+        } else {
+            Some(binding)
+        }
     }
 
     /// Borrow the login for a session of a bound account. Returns the handle to unregister once the driver

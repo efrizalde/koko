@@ -162,6 +162,54 @@ pub struct PeerFilesTransferParams {
     pub transfer_id: Uuid,
 }
 
+/// `peer.assets.begin`: stage one uploaded attachment on the target, so a queued send that names it can be
+/// delivered. The asset keeps the id the sending machine's client uploaded it under; a repeat finds the bytes
+/// already staged (or already landed) and resumes from there.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PeerAssetsBeginParams {
+    pub asset_id: crate::AssetId,
+    pub name: String,
+    pub media_type: String,
+    pub size: u64,
+    /// Lowercase hex SHA-256 of the whole file; `finish` checks the staged bytes against it.
+    pub sha256: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PeerAssetsBeginResult {
+    /// The bytes the target already holds; send from there.
+    pub offset: u64,
+    /// The asset already landed with this size and hash: nothing is left to do.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub complete: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PeerAssetsChunkParams {
+    pub asset_id: crate::AssetId,
+    /// Where this chunk starts in the file; it must be the target's current offset.
+    pub offset: u64,
+    /// Standard base64 of at most [`PUSH_CHUNK_BYTES`] bytes.
+    pub data: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PeerAssetsChunkResult {
+    /// The target's offset in that asset now.
+    pub offset: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PeerAssetsFinishParams {
+    pub asset_id: crate::AssetId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PeerAssetsFinishResult {
+    pub asset_id: crate::AssetId,
+    pub size: u64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PeerFilesFinishResult {
     /// The file or folder on the target.

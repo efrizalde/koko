@@ -516,8 +516,18 @@ async fn get_visual_snapshot(
 #[derive(Deserialize)]
 struct ImageQuery {
     path: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "query_flag")]
     preview: bool,
+}
+
+/// A query flag: `true`/`false`, and `1`/`0`, which desktop builds up to 0.1.9 send for `preview` (without it every
+/// response-image tile from those builds was refused with a 400).
+fn query_flag<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    match String::deserialize(deserializer)?.as_str() {
+        "true" | "1" => Ok(true),
+        "false" | "0" | "" => Ok(false),
+        _ => Err(serde::de::Error::custom("use true or false")),
+    }
 }
 
 /// A binary-preserving download, under the same workspace and outside-folder policy as file reads.

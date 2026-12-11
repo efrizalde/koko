@@ -33,6 +33,15 @@ export const GENERATED_FILE_NAMES: ReadonlySet<string> = new Set([
   "pubspec.lock",
 ]);
 
+/**
+ * Generated outputs whose names follow a fixed pattern rather than one
+ * exact name: the Python modules and stubs the protocol buffer compiler
+ * emits (`<name>_pb2.py`, `<name>_pb2_grpc.py`, and their `.pyi` stubs).
+ * The leading underscore keeps hand-written lookalikes (`pb2.py`,
+ * `notes_pb2.txt`) normal.
+ */
+export const GENERATED_FILE_SUFFIXES: readonly string[] = ["_pb2.py", "_pb2.pyi", "_pb2_grpc.py", "_pb2_grpc.pyi"];
+
 /** How deep into a file a generated-code header may sit and still count. */
 export const GENERATED_HEADER_LINES = 10;
 
@@ -50,11 +59,11 @@ export function basenameOf(path: string): string {
   return normalized.slice(normalized.lastIndexOf("/") + 1);
 }
 
-/** Path-only classification: an exact lockfile/generated-output name, or a `.generated.` infix. */
+/** Path-only classification: an exact lockfile/generated-output name, a fixed generated-output suffix, or a `.generated.` infix. */
 export function isGeneratedPath(path: string | null | undefined): boolean {
   if (!path) return false;
   const name = basenameOf(path);
-  return GENERATED_FILE_NAMES.has(name) || name.includes(".generated.");
+  return GENERATED_FILE_NAMES.has(name) || GENERATED_FILE_SUFFIXES.some((suffix) => name.endsWith(suffix)) || name.includes(".generated.");
 }
 
 /** Whether one of the file's first lines carries a generated-code marker. */
