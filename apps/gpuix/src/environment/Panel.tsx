@@ -25,7 +25,8 @@ import { toastProblem } from '../problems/toast.ts'
 import { Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { MatrixLoader } from '../MatrixLoader.tsx'
 import { copyText } from '../transcript/store.ts'
-import { ENVIRONMENT_MOTION, useEnvironmentPanel, useEnvironmentDock, openEnvironmentPanel, closeEnvironmentPanel, finishEnvironmentClose } from './store.ts'
+import { environmentMotion, useEnvironmentPanel, useEnvironmentDock, openEnvironmentPanel, closeEnvironmentPanel, finishEnvironmentClose } from './store.ts'
+import { usePanelDurationMs } from '../motion/panelDuration.ts'
 import { ThreadNote } from './ThreadNote.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
 import { commitDetail, includedMembers, isGroupThread, repoBadge } from '../../../../packages/koko-client/src/groups.ts'
@@ -56,13 +57,14 @@ export function EnvironmentOverlay() {
   const dock = useEnvironmentDock()
   const selected = useApp((s) => s.selectedId)
   const visible = useNav((s) => s.page === 'home' && !s.settingsOpen)
+  const panelMs = usePanelDurationMs()
   useEffect(() => { if (panel && (!visible || selected !== panel.threadId)) closeEnvironmentPanel(true) }, [selected, visible, panel?.threadId])
   if (!panel || !visible || selected !== panel.threadId || !dock) return null
   const { threadId, leaving, keyboard } = panel
   return <motion.div
-    initial={keyboard || REDUCED_MOTION ? false : { opacity: 0, translateX: 288 }}
-    animate={{ opacity: leaving ? 0 : 1, translateX: leaving && !REDUCED_MOTION && !keyboard ? 288 : 0 }}
-    transition={REDUCED_MOTION || keyboard ? { duration: 0 } : ENVIRONMENT_MOTION}
+    initial={keyboard || REDUCED_MOTION || panelMs === 0 ? false : { opacity: 0, translateX: 288 }}
+    animate={{ opacity: leaving ? 0 : 1, translateX: leaving && !REDUCED_MOTION && !keyboard && panelMs !== 0 ? 288 : 0 }}
+    transition={REDUCED_MOTION || keyboard || panelMs === 0 ? { duration: 0 } : environmentMotion()}
     onMotionComplete={() => { if (leaving) finishEnvironmentClose(panel.generation) }}
     style={{ position: 'absolute', left: dock.x + dock.width - 300, top: dock.y + 12, pointerEvents: leaving ? 'none' : 'auto' }}>
     <div testId="environment-panel" tabIndex={0} autoFocus onKeyDown={(e) => { if (e.key === 'escape') closeEnvironmentPanel() }}

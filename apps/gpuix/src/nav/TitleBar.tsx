@@ -46,6 +46,7 @@ import { parentMachineOf } from './remoteChildren.ts'
 import { providerLabel } from '../sidebar/model.ts'
 import { useSidebarDragging, useSidebarWidth } from '../shell/layout.ts'
 import { drawerSlide, fadeTo } from '../shell/motion.ts'
+import { usePanelDurationMs } from '../motion/panelDuration.ts'
 import { SHORTCUT } from '../platform/keys.ts'
 import { useWindowControlsLayout, WindowControls } from './WindowControls.tsx'
 
@@ -106,17 +107,20 @@ function ChromeIcon({
   )
 }
 
-export function TitleBar({ panelOpen }: { panelOpen: boolean }) {
+export function TitleBar({ panelOpen, panelSlideOpen }: { panelOpen: boolean; panelSlideOpen: boolean }) {
   const splitRoot = useSplitRoot()
   const t = useTheme()
   const page = useNav((s) => s.page)
   const settingsOpen = useNav((s) => s.settingsOpen)
   const instant = useNav((s) => s.panelInstant)
+  const panelMs = usePanelDurationMs()
   const { canBack, canForward } = useNavigationAvailability()
   const sidebarWidth = useSidebarWidth()
   const resizing = useSidebarDragging()
   const { leading, trailing } = useWindowControlsLayout()
-  const titleStart = panelOpen ? RAIL + sidebarWidth : leading + 84
+  // The title column rides the panel slide, so it follows the slide's start (a frame after the panel's
+  // content mounts on open), not the toggle itself.
+  const titleStart = panelSlideOpen ? RAIL + sidebarWidth : leading + 84
   const panelless = page === 'notes' || page === 'usage'
   const toggle = () => {
     setNav({ panelInstant: false })
@@ -162,7 +166,7 @@ export function TitleBar({ panelOpen }: { panelOpen: boolean }) {
           windowDrag
           initial={false}
           animate={{ left: panelless ? leading : titleStart }}
-          transition={REDUCED_MOTION || instant || resizing ? { duration: 0 } : drawerSlide(panelOpen)}
+          transition={REDUCED_MOTION || instant || resizing || panelMs === 0 ? { duration: 0 } : drawerSlide(panelSlideOpen)}
           style={{ position: 'absolute', top: 0, right: 8 + trailing, height: TITLEBAR, display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 20, paddingRight: 12 }}
         >
           {!settingsOpen && page === 'home' && <ThreadHeader />}
