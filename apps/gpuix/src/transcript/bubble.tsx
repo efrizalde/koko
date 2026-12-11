@@ -24,6 +24,8 @@ import { T } from './glyphs.ts'
 import { ResponseImage } from './images.tsx'
 import { mediaSource } from '../../../../packages/koko-client/src/responseImages.ts'
 import { AttachmentImage } from '../composer/AttachmentImage.tsx'
+import { AttachmentTextPreview } from '../composer/AttachmentTextPreview.tsx'
+import { isTextAttachment } from '../../../../packages/koko-client/src/mediaTypes.ts'
 import { cachedMarkdownTheme, CODE, fg, META, muted, TEXT } from './kit.tsx'
 import { FONT_MONO, FONT_UI } from '../theme.ts'
 import { revealTransform, Rise } from '../motion/kit.tsx'
@@ -92,6 +94,7 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
   const t = useTheme()
   const g = useGlass()
   const [hover, setHover] = useState(false)
+  const [textPreview, setTextPreview] = useState<{ assetId: string; name: string; size: number } | null>(null)
   // Keyboard focus reveals the footer too: tabbing must not land on invisible actions.
   const [focused, setFocused] = useState(false)
   const [editing, setEditing] = useState(false)
@@ -178,7 +181,7 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
                   ) : p.media_type.startsWith('image/') ? (
                     <AttachmentImage key={p.asset_id} assetId={p.asset_id} name={p.name} />
                   ) : (
-                    <FileChip key={i} name={p.name} />
+                    <FileChip key={i} name={p.name} assetId={p.asset_id} onPreview={isTextAttachment(p.name, p.media_type) ? () => setTextPreview({ assetId: p.asset_id, name: p.name, size: p.size }) : undefined} />
                   ),
                 )}
               </div>
@@ -259,16 +262,27 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
           </div>
         </Rise>
       )}
+      {textPreview && <AttachmentTextPreview assetId={textPreview.assetId} name={textPreview.name} size={textPreview.size} onClose={() => setTextPreview(null)} />}
     </div>
   )
 })
 
-/** A non-image attachment above the bubble. */
-function FileChip({ name }: { name: string }) {
+/** A non-image attachment above the bubble. A text attachment's chip opens its text preview. */
+function FileChip({ name, assetId, onPreview }: { name: string; assetId?: string; onPreview?: () => void }) {
   const t = useTheme()
   const g = useGlass()
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 6, height: 28, maxWidth: 256, paddingLeft: 8, paddingRight: 8, borderRadius: 14, borderWidth: 1, borderColor: t.border, backgroundColor: raisedFill(g, t.composer) }}>
+    <div
+      {...(onPreview ? {
+        role: 'button',
+        tabIndex: 0,
+        'aria-label': `Preview ${name}`,
+        testId: `attachment-text-chip-${assetId}`,
+        onClick: onPreview,
+        onKeyDown: (e: { key?: string }) => { if (e.key === 'enter' || e.key === 'space') onPreview() },
+      } : {})}
+      style={{ display: 'flex', alignItems: 'center', gap: 6, height: 28, maxWidth: 256, paddingLeft: 8, paddingRight: 8, borderRadius: 14, borderWidth: 1, borderColor: t.border, backgroundColor: raisedFill(g, t.composer), cursor: onPreview ? 'pointer' : undefined }}
+    >
       <Icon source={T.file} size={14} color={t.text} />
       <Label color={t.text} size={13} weight={500} truncate>
         {name}

@@ -36,6 +36,7 @@ import { PR_SCROLL_LAYOUT } from '../scroll-layout.ts'
 import { IssueDetail } from './IssueDetail.tsx'
 import { IssueRow } from './IssueRow.tsx'
 import { appendIssues, assigneeChoices, PAGE, STATES, toggleLabel, type IssueFilterState } from './model.ts'
+import { publishSurfaceReference, stripUrlCredentials } from '../../nav/copySurface.ts'
 
 const REPO_KEY = 'pulls.issues.repo'
 const TAG = glyph(Tag01Icon)
@@ -125,6 +126,12 @@ export function IssuesPage() {
   }, [loadKey, revision, connected])
   const shown = loaded?.key === loadKey ? loaded : null
   const issues = shown?.issues ?? []
+  // ⌘⇧C (#332): the selected issue's URL is this page's reference.
+  useEffect(() => {
+    const issue = selected !== null ? issues.find(i => i.number === selected) : undefined
+    publishSurfaceReference('pulls', issue ? { kind: 'issue-url', text: stripUrlCredentials(issue.url) } : null)
+  }, [selected, issues])
+  useEffect(() => () => publishSurfaceReference('pulls', null), [])
   const more = () => {
     if (!shown || paging) return
     setPaging(true)

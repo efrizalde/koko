@@ -9,6 +9,7 @@ import { goPage } from '../nav/history.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { N } from '../nav/glyphs.ts'
 import { Button } from '../kit/Button.tsx'
+import { publishSurfaceReference, stripUrlCredentials } from '../nav/copySurface.ts'
 export function ReviewPane({ thread, width }: { thread: Thread; width: number }) {
   const t = useTheme()
   const project = useApp(s => s.projects.find(p => p.id === thread.project_id))
@@ -21,6 +22,12 @@ export function ReviewPane({ thread, width }: { thread: Thread; width: number })
     void callThread(thread.id, 'git.status', { thread_id: thread.id }).then(result => { if (alive) setGit(result) }, e => { if (alive) setError(e ?? new Error('Unknown failure')) })
     return () => { alive = false }
   }, [thread.id, thread.status, revision])
+  // ⌘⇧C (#332): the linked pull request's URL is this surface's reference.
+  useEffect(() => {
+    const url = git?.pull_request?.url
+    publishSurfaceReference(`review:${thread.id}`, url ? { kind: 'pull-request-url', text: stripUrlCredentials(url) } : null)
+  }, [git, thread.id])
+  useEffect(() => () => publishSurfaceReference(`review:${thread.id}`, null), [thread.id])
   if (git?.pull_request && project) return <div testId="dock-review" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}><Detail key={`${git.pull_request.repo ?? ''}:${git.pull_request.number}`} project={project} number={git.pull_request.number} repo={git.pull_request.repo} width={width} onBack={() => goPage('pulls')} onChanged={() => refresh(n => n + 1)} /></div>
   if (error) {
     const view = describe(error, { action: 'load this branch', goal: 'see this branch' })
