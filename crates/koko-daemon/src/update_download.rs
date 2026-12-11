@@ -12,7 +12,7 @@
 //! completed file is handed back unverified; callers run the same signature
 //! verification as before and discard the file when it fails, so a corrupt
 //! partial never installs.
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -335,12 +335,14 @@ mod tests {
     use super::*;
     use axum::extract::State;
     use axum::http::{HeaderMap, StatusCode, header};
-    use axum::response::{IntoResponse, Response};
+    use axum::response::Response;
     use axum::routing::get;
     use axum::{Router, body::Body};
+    use futures::StreamExt as _;
     use std::sync::{Arc, Mutex};
 
-    const PAYLOAD: &[u8] = b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    const PAYLOAD: &[u8] =
+        b"0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
 
     #[derive(Clone, Default)]
     struct Seen {
@@ -349,7 +351,13 @@ mod tests {
     }
 
     fn test_policy() -> DownloadPolicy {
-        DownloadPolicy { idle: Duration::from_millis(300), zero_progress_retries: 2, max_attempts: 6, overall: Duration::from_secs(20), backoff: Duration::from_millis(10) }
+        DownloadPolicy {
+            idle: Duration::from_millis(300),
+            zero_progress_retries: 2,
+            max_attempts: 6,
+            overall: Duration::from_secs(20),
+            backoff: Duration::from_millis(10),
+        }
     }
 
     fn scratch(name: &str) -> PathBuf {
@@ -370,47 +378,42 @@ mod tests {
         seen.if_ranges.lock().unwrap().push(headers.get(header::IF_RANGE).and_then(|value| value.to_str().ok()).map(str::to_string));
     }
 
-    /// A range-capable artifact server with a fixed ETag. `drop_after` closes
-    /// the body early (announced length intact) on the first request only.
-    fn range_server(seen: Seen, drop_after: Option<usize>) -> Router {
-        let dropped = Arc::new(Mutex::new(false));
-        Router::new().route(
-            "/artifact",
-            get(move |State(seen): State<Seen>, headers: HeaderMap| {
-                let dropped = dropped.clone();
-                async move {
+    /// A range-capable artifact server with a fixed ETag.
+    fn range_server(seen: Seen) -> Router {
+        Router::new()
+            .route(
+                "/artifact",
+                get(move |State(seen): State<Seen>, headers: HeaderMap| async move {
                     record(&seen, &headers);
-                    let range = headers.get(header::RANGE).and_then(|value| value.to_str().ok()).and_then(|value| value.strip_prefix("bytes=")).and_then(|value| value.strip_suffix('-')).and_then(|value| value.parse::<usize>().ok());
+                    let range = headers
+                        .get(header::RANGE)
+                        .and_then(|value| value.to_str().ok())
+                        .and_then(|value| value.strip_prefix("bytes="))
+                        .and_then(|value| value.strip_suffix('-'))
+                        .and_then(|value| value.parse::<usize>().ok());
                     let if_range = headers.get(header::IF_RANGE).and_then(|value| value.to_str().ok()).map(str::to_string);
                     let total = PAYLOAD.len();
                     let mut builder = Response::builder().header(header::ETAG, "\"v1\"");
                     if let Some(start) = range.filter(|_| if_range.as_deref().is_none_or(|tag| tag == "\"v1\"")) {
                         if start >= total {
-                            return builder.status(StatusCode::RANGE_NOT_SATISFIABLE).header(header::CONTENT_RANGE, format!("bytes */{total}")).body(Body::empty()).unwrap();
+                            return builder
+                                .status(StatusCode::RANGE_NOT_SATISFIABLE)
+                                .header(header::CONTENT_RANGE, format!("bytes */{total}"))
+                                .body(Body::empty())
+                                .unwrap();
                         }
                         builder = builder
                             .status(StatusCode::PARTIAL_CONTENT)
                             .header(header::CONTENT_RANGE, format!("bytes {start}-{}/{total}", total - 1))
                             .header(header::CONTENT_LENGTH, total - start);
                         let body = &PAYLOAD[start..];
-                        if let Some(cut) = drop_after.filter(|_| !*dropped.lock().unwrap()) {
-                            *dropped.lock().unwrap() = true;
-                            let stream = futures::stream::iter(vec![Ok::<_, std::io::Error>(axum::body::Bytes::copy_from_slice(&body[..cut.min(body.len())]))]);
-                            return builder.body(Body::from_stream(stream)).unwrap();
-                        }
                         return builder.body(Body::from(axum::body::Bytes::copy_from_slice(body))).unwrap();
                     }
                     builder = builder.header(header::CONTENT_LENGTH, total);
-                    if let Some(cut) = drop_after.filter(|_| !*dropped.lock().unwrap()) {
-                        *dropped.lock().unwrap() = true;
-                        let stream = futures::stream::iter(vec![Ok::<_, std::io::Error>(axum::body::Bytes::copy_from_slice(&PAYLOAD[..cut]))]);
-                        return builder.body(Body::from_stream(stream)).unwrap();
-                    }
                     builder.body(Body::from(axum::body::Bytes::copy_from_slice(PAYLOAD))).unwrap()
-                }
-            }),
-        )
-        .with_state(seen)
+                }),
+            )
+            .with_state(seen)
     }
 
     fn seed_partial(dir: &Path, file_name: &str, url: &str, bytes: &[u8], etag: Option<&str>) {
@@ -422,17 +425,18 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_partial_resumes_with_a_range_request() {
         let seen = Seen::default();
-        let base = serve(range_server(seen.clone(), None)).await;
+        let base = serve(range_server(seen.clone())).await;
         let url = format!("{base}/artifact");
         let dir = scratch("resume");
         let cut = 40;
         seed_partial(&dir, "daemon-1.0.0-koko.tar.xz", &url, &PAYLOAD[..cut], Some("\"v1\""));
         let mut percents = Vec::new();
-        let done = download(&download_client().unwrap(), &url, &dir, "daemon", "daemon-1.0.0-koko.tar.xz", &test_policy(), &mut |have, total| {
-            percents.push((have, total));
-        })
-        .await
-        .unwrap();
+        let done =
+            download(&download_client().unwrap(), &url, &dir, "daemon", "daemon-1.0.0-koko.tar.xz", &test_policy(), &mut |have, total| {
+                percents.push((have, total));
+            })
+            .await
+            .unwrap();
         assert_eq!(std::fs::read(&done).unwrap(), PAYLOAD);
         assert_eq!(seen.ranges.lock().unwrap().as_slice(), [Some(format!("bytes={cut}-"))], "one resume request, from the partial's end");
         assert_eq!(seen.if_ranges.lock().unwrap().as_slice(), [Some("\"v1\"".to_string())]);
@@ -444,10 +448,56 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_interrupted_download_resumes_on_the_next_attempt() {
-        // First attempt: the connection drops at 50 bytes and the policy allows no retry,
-        // standing in for the daemon dying. Second call (a fresh process) resumes at 50.
-        let seen = Seen::default();
-        let base = serve(range_server(seen.clone(), Some(50))).await;
+        // A raw server: the first connection drops after 50 of 124 bytes and the
+        // policy allows no retry, standing in for the daemon dying. The second
+        // download call (a fresh process) resumes at 50 over a range request.
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let ranges = Arc::new(Mutex::new(Vec::new()));
+        let seen_ranges = ranges.clone();
+        tokio::spawn(async move {
+            let mut first = true;
+            loop {
+                let Ok((mut socket, _)) = listener.accept().await else { return };
+                let mut request = Vec::new();
+                let mut buffer = [0u8; 1024];
+                loop {
+                    match socket.read(&mut buffer).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(read) => {
+                            request.extend_from_slice(&buffer[..read]);
+                            if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                                break;
+                            }
+                        }
+                    }
+                }
+                let text = String::from_utf8_lossy(&request).to_string();
+                let range = text.lines().find_map(|line| {
+                    line.to_ascii_lowercase().strip_prefix("range: bytes=").map(|value| value.trim().trim_end_matches('-').to_string())
+                });
+                seen_ranges.lock().unwrap().push(range.clone());
+                if first {
+                    first = false;
+                    let head = format!("HTTP/1.1 200 OK\r\ncontent-length: {}\r\netag: \"v1\"\r\nconnection: close\r\n\r\n", PAYLOAD.len());
+                    let _ = socket.write_all(head.as_bytes()).await;
+                    let _ = socket.write_all(&PAYLOAD[..50]).await;
+                    let _ = socket.shutdown().await;
+                } else {
+                    let start: usize = range.and_then(|value| value.parse().ok()).unwrap_or(0);
+                    let head = format!(
+                        "HTTP/1.1 206 Partial Content\r\ncontent-length: {}\r\ncontent-range: bytes {start}-{}/{}\r\netag: \"v1\"\r\nconnection: close\r\n\r\n",
+                        PAYLOAD.len() - start,
+                        PAYLOAD.len() - 1,
+                        PAYLOAD.len()
+                    );
+                    let _ = socket.write_all(head.as_bytes()).await;
+                    let _ = socket.write_all(&PAYLOAD[start..]).await;
+                    let _ = socket.shutdown().await;
+                }
+            }
+        });
         let url = format!("{base}/artifact");
         let dir = scratch("restart");
         let mut once = test_policy();
@@ -458,7 +508,7 @@ mod tests {
         assert_eq!(std::fs::metadata(dir.join("daemon-1.0.0-koko.tar.xz.part")).unwrap().len(), 50);
         let done = download(&client, &url, &dir, "daemon", "daemon-1.0.0-koko.tar.xz", &test_policy(), &mut |_, _| {}).await.unwrap();
         assert_eq!(std::fs::read(&done).unwrap(), PAYLOAD);
-        assert_eq!(seen.ranges.lock().unwrap().last().cloned().flatten().as_deref(), Some("bytes=50-"));
+        assert_eq!(ranges.lock().unwrap().last().cloned().flatten().as_deref(), Some("50"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -466,13 +516,20 @@ mod tests {
     async fn a_server_without_ranges_restarts_cleanly() {
         let app = Router::new().route(
             "/artifact",
-            get(|| async { Response::builder().header(header::CONTENT_LENGTH, PAYLOAD.len()).body(Body::from(axum::body::Bytes::copy_from_slice(PAYLOAD))).unwrap() }),
+            get(|| async {
+                Response::builder()
+                    .header(header::CONTENT_LENGTH, PAYLOAD.len())
+                    .body(Body::from(axum::body::Bytes::copy_from_slice(PAYLOAD)))
+                    .unwrap()
+            }),
         );
         let base = serve(app).await;
         let url = format!("{base}/artifact");
         let dir = scratch("no-range");
         seed_partial(&dir, "daemon-1.0.0-koko.tar.xz", &url, &PAYLOAD[..40], Some("\"v1\""));
-        let done = download(&download_client().unwrap(), &url, &dir, "daemon", "daemon-1.0.0-koko.tar.xz", &test_policy(), &mut |_, _| {}).await.unwrap();
+        let done = download(&download_client().unwrap(), &url, &dir, "daemon", "daemon-1.0.0-koko.tar.xz", &test_policy(), &mut |_, _| {})
+            .await
+            .unwrap();
         assert_eq!(std::fs::read(&done).unwrap(), PAYLOAD, "the 200 answer replaced the partial instead of splicing onto it");
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -483,11 +540,13 @@ mod tests {
         // misses and the 200 answer restarts the file. The seeded prefix is garbage
         // that must not survive into the result.
         let seen = Seen::default();
-        let base = serve(range_server(seen.clone(), None)).await;
+        let base = serve(range_server(seen.clone())).await;
         let url = format!("{base}/artifact");
         let dir = scratch("changed");
         seed_partial(&dir, "daemon-1.0.0-koko.tar.xz", &url, &[b'X'; 40], Some("\"v0\""));
-        let done = download(&download_client().unwrap(), &url, &dir, "daemon", "daemon-1.0.0-koko.tar.xz", &test_policy(), &mut |_, _| {}).await.unwrap();
+        let done = download(&download_client().unwrap(), &url, &dir, "daemon", "daemon-1.0.0-koko.tar.xz", &test_policy(), &mut |_, _| {})
+            .await
+            .unwrap();
         assert_eq!(std::fs::read(&done).unwrap(), PAYLOAD);
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -495,19 +554,23 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn an_overlong_or_unkeyed_partial_is_discarded() {
         let seen = Seen::default();
-        let base = serve(range_server(seen.clone(), None)).await;
+        let base = serve(range_server(seen.clone())).await;
         let url = format!("{base}/artifact");
         let dir = scratch("overlong");
         let mut overlong = PAYLOAD.to_vec();
         overlong.extend_from_slice(b"extra");
         seed_partial(&dir, "daemon-1.0.0-koko.tar.xz", &url, &overlong, Some("\"v1\""));
-        let done = download(&download_client().unwrap(), &url, &dir, "daemon", "daemon-1.0.0-koko.tar.xz", &test_policy(), &mut |_, _| {}).await.unwrap();
+        let done = download(&download_client().unwrap(), &url, &dir, "daemon", "daemon-1.0.0-koko.tar.xz", &test_policy(), &mut |_, _| {})
+            .await
+            .unwrap();
         assert_eq!(std::fs::read(&done).unwrap(), PAYLOAD);
         assert_eq!(seen.ranges.lock().unwrap().as_slice(), [None], "no resume was attempted from the overlong partial");
 
         // A partial with no sidecar record cannot be keyed to the feed.
         std::fs::write(dir.join("daemon-1.0.0-koko.tar.xz.part"), &PAYLOAD[..40]).unwrap();
-        let done = download(&download_client().unwrap(), &url, &dir, "daemon", "daemon-1.0.0-koko.tar.xz", &test_policy(), &mut |_, _| {}).await.unwrap();
+        let done = download(&download_client().unwrap(), &url, &dir, "daemon", "daemon-1.0.0-koko.tar.xz", &test_policy(), &mut |_, _| {})
+            .await
+            .unwrap();
         assert_eq!(std::fs::read(&done).unwrap(), PAYLOAD);
         assert_eq!(seen.ranges.lock().unwrap().last().cloned().flatten(), None);
         std::fs::remove_dir_all(dir).unwrap();
@@ -516,11 +579,13 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_complete_partial_finishes_without_a_body_transfer() {
         let seen = Seen::default();
-        let base = serve(range_server(seen.clone(), None)).await;
+        let base = serve(range_server(seen.clone())).await;
         let url = format!("{base}/artifact");
         let dir = scratch("complete");
         seed_partial(&dir, "daemon-1.0.0-koko.tar.xz", &url, PAYLOAD, Some("\"v1\""));
-        let done = download(&download_client().unwrap(), &url, &dir, "daemon", "daemon-1.0.0-koko.tar.xz", &test_policy(), &mut |_, _| {}).await.unwrap();
+        let done = download(&download_client().unwrap(), &url, &dir, "daemon", "daemon-1.0.0-koko.tar.xz", &test_policy(), &mut |_, _| {})
+            .await
+            .unwrap();
         assert_eq!(std::fs::read(&done).unwrap(), PAYLOAD);
         assert_eq!(seen.ranges.lock().unwrap().as_slice(), [Some(format!("bytes={}-", PAYLOAD.len()))], "the 416 answer completed it");
         std::fs::remove_dir_all(dir).unwrap();
@@ -541,10 +606,16 @@ mod tests {
         let url = format!("{base}/artifact");
         let dir = scratch("stall");
         let started = Instant::now();
-        let error = download(&download_client().unwrap(), &url, &dir, "daemon", "daemon-1.0.0-koko.tar.xz", &test_policy(), &mut |_, _| {}).await.unwrap_err();
+        let error = download(&download_client().unwrap(), &url, &dir, "daemon", "daemon-1.0.0-koko.tar.xz", &test_policy(), &mut |_, _| {})
+            .await
+            .unwrap_err();
         assert!(started.elapsed() < Duration::from_secs(10), "the caps bound the stall: {:?}", started.elapsed());
         assert!(error.to_string().contains("stalled"), "{error:#}");
-        assert_eq!(std::fs::metadata(dir.join("daemon-1.0.0-koko.tar.xz.part")).unwrap().len(), 10, "received bytes stay for the next attempt");
+        assert_eq!(
+            std::fs::metadata(dir.join("daemon-1.0.0-koko.tar.xz.part")).unwrap().len(),
+            10,
+            "received bytes stay for the next attempt"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -554,7 +625,9 @@ mod tests {
         let base = serve(app).await;
         let url = format!("{base}/artifact");
         let dir = scratch("refused");
-        let error = download(&download_client().unwrap(), &url, &dir, "daemon", "daemon-1.0.0-koko.tar.xz", &test_policy(), &mut |_, _| {}).await.unwrap_err();
+        let error = download(&download_client().unwrap(), &url, &dir, "daemon", "daemon-1.0.0-koko.tar.xz", &test_policy(), &mut |_, _| {})
+            .await
+            .unwrap_err();
         assert!(error.to_string().contains("refused"), "{error:#}");
         std::fs::remove_dir_all(dir).unwrap();
     }

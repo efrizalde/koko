@@ -303,8 +303,8 @@ pub fn verify(data: &[u8], signature: &str, pubkey: &str) -> Result<String> {
 /// memory. A legacy (non-prehashed) signature cannot stream; those fall back
 /// to the in-memory check, exactly as downloads were verified before.
 pub fn verify_file(path: &Path, signature: &str, pubkey: &str) -> Result<String> {
-    let (key, signature) = decode_signature(signature, pubkey)?;
-    match key.verify_stream(&signature) {
+    let (key, decoded) = decode_signature(signature, pubkey)?;
+    match key.verify_stream(&decoded) {
         Ok(mut verifier) => {
             use std::io::Read;
             let mut file = std::fs::File::open(path).with_context(|| format!("read {}", path.display()))?;
@@ -317,7 +317,7 @@ pub fn verify_file(path: &Path, signature: &str, pubkey: &str) -> Result<String>
                 verifier.update(&buffer[..read]);
             }
             verifier.finalize().map_err(signature_error)?;
-            Ok(signature.trusted_comment().to_string())
+            Ok(decoded.trusted_comment().to_string())
         }
         Err(minisign_verify::Error::UnsupportedLegacyMode) => {
             let data = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
@@ -381,7 +381,7 @@ pub async fn prepare_with_progress(
     track: UpdateTrack,
     current: &str,
     downloads: &Path,
-    progress: impl Fn(&str, Option<u8>),
+    progress: impl Fn(&str, Option<u8>) + Sync,
 ) -> Result<Option<Prepared>> {
     let feeds = feeds(&|name| std::env::var(name).ok())?;
     let key = platform_key(std::env::consts::OS, std::env::consts::ARCH).context("Koko publishes no app for this platform")?;
@@ -396,7 +396,13 @@ pub async fn prepare_with_progress(
     let entry = release.entry.with_context(|| format!("Koko {} has no app for this platform yet. Try again later.", release.version))?;
     progress(&release.version, None);
     let file_name = download_name(&release.version, &entry.url);
-    async fn fetch(url: &str, downloads: &Path, file_name: &str, version: &str, progress: &(dyn Fn(&str, Option<u8>) + Sync)) -> Result<PathBuf> {
+    async fn fetch(
+        url: &str,
+        downloads: &Path,
+        file_name: &str,
+        version: &str,
+        progress: &(dyn Fn(&str, Option<u8>) + Sync),
+    ) -> Result<PathBuf> {
         let mut last = None;
         crate::update_download::download(
             &crate::update_download::download_client()?,
@@ -621,7 +627,8 @@ pub fn stage_installer(data: &[u8], parent: &Path) -> Result<PathBuf> {
 pub fn stage_installer_file(source: &Path, parent: &Path) -> Result<PathBuf> {
     use std::io::Read;
     let mut header = [0u8; 2];
-    let read = std::fs::File::open(source).and_then(|mut file| file.read(&mut header)).with_context(|| format!("read {}", source.display()))?;
+    let read =
+        std::fs::File::open(source).and_then(|mut file| file.read(&mut header)).with_context(|| format!("read {}", source.display()))?;
     check_installer(&header[..read])?;
     let dir = parent.join(format!("{STAGING_PREFIX}{}", uuid::Uuid::now_v7()));
     std::fs::create_dir_all(&dir)?;

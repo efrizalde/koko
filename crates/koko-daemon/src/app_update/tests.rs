@@ -306,13 +306,22 @@ fn the_app_bundle_is_swapped_in_place_and_only_for_koko() {
     tar_gz(&fake_bundle(&root.join("wrong"), "dev.koko.desktop", "9.0.0"), &root.join("wrong.tar.gz"));
 
     let expected = install::BundleCheck { version: "0.21.4", current: "0.21.3", track: UpdateTrack::Stable };
-    assert!(install::replace_bundle(&installed, &root.join("wrong.tar.gz"), &expected).unwrap_err().to_string().contains("dev.koko.desktop"));
+    assert!(
+        install::replace_bundle(&installed, &root.join("wrong.tar.gz"), &expected).unwrap_err().to_string().contains("dev.koko.desktop")
+    );
     assert_eq!(std::fs::read_to_string(installed.join("Contents/MacOS/kokod")).unwrap(), "0.21.3", "a refused update leaves the app alone");
     // An older signed build, or one that is not the release the feed named, is refused and leaves the app alone.
     tar_gz(&fake_bundle(&root.join("older"), "dev.koko.gpuix", "0.21.2"), &root.join("older.tar.gz"));
     let older_expected = install::BundleCheck { version: "0.21.2", ..expected };
-    assert!(install::replace_bundle(&installed, &root.join("older.tar.gz"), &older_expected).unwrap_err().to_string().contains("not newer"));
-    assert!(install::replace_bundle(&installed, &root.join("older.tar.gz"), &expected).unwrap_err().to_string().contains("contains Koko 0.21.2, not 0.21.4"));
+    assert!(
+        install::replace_bundle(&installed, &root.join("older.tar.gz"), &older_expected).unwrap_err().to_string().contains("not newer")
+    );
+    assert!(
+        install::replace_bundle(&installed, &root.join("older.tar.gz"), &expected)
+            .unwrap_err()
+            .to_string()
+            .contains("contains Koko 0.21.2, not 0.21.4")
+    );
     assert_eq!(std::fs::read_to_string(installed.join("Contents/MacOS/kokod")).unwrap(), "0.21.3");
     install::replace_bundle(&installed, &root.join("next.tar.gz"), &expected).unwrap();
     assert_eq!(std::fs::read_to_string(installed.join("Contents/MacOS/kokod")).unwrap(), "0.21.4");
