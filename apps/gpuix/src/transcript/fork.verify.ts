@@ -54,7 +54,10 @@ process.stdin.on('data', (chunk) => {
         write({ type: 'control_response', response: { subtype: 'success', request_id: frame.request_id, response: { commands: [], models: [] } } })
       } else if (frame.type === 'user') {
         n++
-        const text = ANSWERS[n - 1] ?? 'Continuing in the fork: the staging rollout goes first, then production once staging is green.'
+        const prompt = JSON.stringify(frame.message ?? frame)
+        const text = prompt.includes('staging rollout')
+          ? 'Continuing in the fork: the staging rollout goes first, then production once staging is green.'
+          : ANSWERS[n - 1] ?? 'Continuing in the fork: the staging rollout goes first, then production once staging is green.'
         write({ type: 'system', subtype: 'init', session_id: session, model: 'claude-fake' })
         write({ type: 'assistant', session_id: session, parent_tool_use_id: null, message: { id: 'msg_' + n + '_' + crypto.randomUUID(), role: 'assistant', model: 'claude-fake', content: [{ type: 'text', text }], usage: { input_tokens: 10, output_tokens: 20 } } })
         write({ type: 'result', subtype: 'success', session_id: session, duration_ms: 900, total_cost_usd: 0, usage: { input_tokens: 10, output_tokens: 20 }, is_error: false })
@@ -121,7 +124,7 @@ async function run(theme: 'dark' | 'light') {
       for (let attempt = 0; ; attempt++) {
         try { await app.screenshot({ path: `${OUT}/${name}.png` }); return } catch (error) {
           if (attempt >= 6) throw error
-          await Bun.sleep(1200)
+          await Bun.sleep(3000)
         }
       }
     }
@@ -142,7 +145,8 @@ async function run(theme: 'dark' | 'light') {
     await app.mouse.click({ x: middle.bounds!.x + middle.bounds!.width / 2, y: middle.bounds!.y + middle.bounds!.height / 2 })
     await app.getByTestId('fork-from-turn-dialog').waitFor({ timeoutMs: 15000 })
     await until(async () => (await painted()).includes('New worktree'), 'dialog paints')
-    await Bun.sleep(500)
+    await app.clock.fastForward(1000)
+    await Bun.sleep(800)
     await shot(`after-dialog-${theme}`)
     const dialogText = await painted()
     assert.ok(dialogText.includes('Fork from here'), 'dialog titles the turn fork')
@@ -150,14 +154,22 @@ async function run(theme: 'dark' | 'light') {
 
     await app.getByTestId('fork-local').click()
     await until(async () => (await painted()).includes('edits can collide'), 'collision warning paints')
-    await Bun.sleep(400)
+    await app.clock.fastForward(1000)
+    await Bun.sleep(800)
     await shot(`after-dialog-local-${theme}`)
     await app.getByTestId('fork-worktree').click()
     await Bun.sleep(300)
     await app.getByTestId('fork-from-turn-confirm').click()
 
+    await until(async () => (await painted()).includes('Release plan (fork)'), 'fork opens')
+    const listed = await client.call('threads.list', {})
+    const forkThread = (listed.threads ?? listed).find((t: any) => t.title.includes('(fork)'))
+    const forkSnapshot = await client.call('threads.get', { thread_id: forkThread.id })
+    if (forkSnapshot.transcript.at(-1)?.role !== 'forked') throw Error('fork snapshot does not end at the boundary')
     await until(async () => (await painted()).includes('Forked from'), 'boundary paints')
-    await Bun.sleep(600)
+    await until(async () => (await app.getByTestId('thread-forked').count()) > 0, 'boundary row mounts')
+    await until(async () => (await app.getByTestId('user-bubble').count()) >= 2, 'copied user bubbles mount')
+    await Bun.sleep(3000)
     await shot(`after-boundary-${theme}`)
     const boundaryText = await painted()
     assert.ok(boundaryText.includes('Forked from “Release plan”'), 'boundary names the source')
