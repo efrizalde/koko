@@ -100,7 +100,7 @@ function ShareImageDialog({ markdown, threadId, plain, onClose }: { markdown: st
       </AlertDialogHeader>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingLeft: 16, paddingRight: 16, paddingBottom: 4 }}>
         {error ? (
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'flex-start' }}>
+          <div testId="share-image-error" style={{ display: 'flex', flexDirection: 'column', gap: 8, alignItems: 'flex-start' }}>
             <Label color={muted(t)}>{error}</Label>
             <Button variant="secondary" testId="share-image-retry" onClick={() => setAttempt((n) => n + 1)}>Retry</Button>
           </div>
@@ -110,7 +110,7 @@ function ShareImageDialog({ markdown, threadId, plain, onClose }: { markdown: st
           </div>
         ) : (
           <>
-            <div style={{ display: 'flex', justifyContent: 'center', borderRadius: 12, backgroundColor: t.codeSurface, padding: 12 }}>
+            <div testId="share-image-preview" style={{ display: 'flex', justifyContent: 'center', borderRadius: 12, backgroundColor: t.codeSurface, padding: 12 }}>
               <img
                 src={previews[page]}
                 alt={`Message image${pages.length > 1 ? `, page ${page + 1} of ${pages.length}` : ''}`}

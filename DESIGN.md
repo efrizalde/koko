@@ -545,6 +545,19 @@ page-load failure is never a toast.
 (`ProblemRow`), background (toast). Tone icon, plain headline, one
 primary fix, technical detail behind "Show details" with Copy.
 
+**Share card.** A message shared as an image renders as one clean card
+at a fixed reading width, in the current theme's own colours made
+opaque: prose, headings, lists, tables, code and quotes keep the
+transcript's anatomy, diagrams and formulas appear as pictures, and
+nothing of the thread around the message is included. The only chrome
+is a quiet footer ("Koko", plus "n of m" when the message paginates).
+Long messages paginate at block boundaries rather than shrinking or
+cutting; the share surface states the page count before anything
+leaves the app. Desktop shows the exact image in a dialog with one
+primary action (Copy image) and Save beside it; mobile hands the
+pages to the platform share sheet. A render failure degrades to a
+plain sentence with Retry, never a broken or partial share.
+
 ## Do's and Don'ts
 
 Do:
