@@ -7,6 +7,7 @@ import { newChats } from './newChats.ts'
 import { queueSend, watchOutbox } from './outbox.ts'
 import type { NewChatCreate, QueuedCreate } from '../../../../packages/koko-client/src/newChat.ts'
 import { queuedCreate, type MachineChoice } from '../../../../packages/koko-client/src/machineTarget.ts'
+import { applyQueueMove, queueMoveAnchor, type QueueMoveDirection } from '../../../../packages/koko-client/src/queueMove.ts'
 import { OfflineError } from '../../../../packages/koko-client/src/machines.ts'
 import { uploadMediaType } from '../../../../packages/koko-client/src/mediaTypes.ts'
 import { TEXT_PREVIEW_BYTES, textPreviewRange } from '../../../../packages/koko-client/src/textPreview.ts'
@@ -22,7 +23,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { useRef, useSyncExternalStore } from 'react'
 import { clientFor } from '../machines/index.ts'
-import { localClient, threadClient, projectClient, machineOfThreadId, getState, refreshLists, selectPaneThread, getFocusedPaneId, getPane, getPaneState, setPane, usePaneAccess, useApp } from '../state.ts'
+import { localClient, threadClient, projectClient, machineOfThreadId, getState, refreshLists, selectPaneThread, getFocusedPaneId, getPane, getPaneState, setPane, usePaneAccess, useApp, onThreadEvent } from '../state.ts'
 import type { MentionPart } from '../../../../packages/koko-client/src/userInput.ts'
 import type {
   AccountSummary,
@@ -561,6 +562,33 @@ export async function updateQueued(threadId: ThreadId, item: QueuedMessage) {
   await client.call('queue.update', item)
   if (threadClient(threadId) === client) await loadQueue(threadId)
 }
+
+/** Moves a queued follow-up one position, past the neighbor it crosses. The swap shows at once; the daemon
+ *  resolves it against the current queue and refuses a stale anchor (the neighbor vanished, stopped being
+ *  adjacent, or is already sending) with a typed problem, and the queue re-reads either way so the tray
+ *  never shows an order the daemon would not send. */
+export async function moveQueued(threadId: ThreadId, id: string, direction: QueueMoveDirection) {
+  const items = data.queued[threadId] ?? []
+  const anchorId = queueMoveAnchor(items, id, direction)
+  if (!anchorId) return
+  const client = rpc(threadId)
+  patch((d) => ({ queued: { ...d.queued, [threadId]: applyQueueMove(d.queued[threadId] ?? [], id, anchorId) } }))
+  try {
+    await client.call('queue.move', { thread_id: threadId, id, anchor_id: anchorId })
+  } catch (e) {
+    if (threadClient(threadId) === client) await loadQueue(threadId)
+    throw e
+  }
+  if (threadClient(threadId) === client) await loadQueue(threadId)
+}
+
+// Another client's queue change (or this one's, echoed back) re-reads the
+// queue of any thread whose queue is on screen, so reorders converge live.
+onThreadEvent((threadId, event) => {
+  if (event.kind !== 'message_queued' && event.kind !== 'message_removed' && event.kind !== 'message_queue_updated' && event.kind !== 'message_queue_moved') return
+  if (!(threadId in data.queued) && getState().selectedId !== threadId) return
+  void loadQueue(threadId)
+})
 
 // Editing a queued follow-up loads it into that thread's composer (`ComposerView` registers by draft key, like the
 // failed-send restore above).

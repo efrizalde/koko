@@ -2322,10 +2322,25 @@ pub struct QueueRemoveParams {
     pub thread_id: ThreadId,
     pub id: MessageId,
 }
+
+/// Move one queued follow-up one position, past the neighbor it names. The
+/// daemon resolves the move against the current queue: the anchor must still
+/// be the immediate neighbor being crossed, so two clients reordering the
+/// same queue converge by refusal (a typed problem) instead of misplacing a
+/// row. A move never sends, steers, or unpauses anything by itself.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct QueueMoveParams {
+    pub thread_id: ThreadId,
+    pub id: MessageId,
+    /// The neighboring follow-up the moved one crosses: the row directly
+    /// above it to move up, or directly below it to move down.
+    pub anchor_id: MessageId,
+}
 method!(QueueAdd, "queue.add", Some(Scope::OrchestrationOperate), QueuedMessage, Empty);
 method!(QueueUpdate, "queue.update", Some(Scope::OrchestrationOperate), QueuedMessage, Empty);
 method!(QueueList, "queue.list", Some(Scope::OrchestrationRead), QueueListParams, QueueListResult);
 method!(QueueRemove, "queue.remove", Some(Scope::OrchestrationOperate), QueueRemoveParams, Empty);
+method!(QueueMove, "queue.move", Some(Scope::OrchestrationOperate), QueueMoveParams, Empty);
 
 // ---- provider-owned runtime tasks ----
 
@@ -6919,6 +6934,7 @@ registry!(
     QueueUpdate,
     QueueList,
     QueueRemove,
+    QueueMove,
     ThreadsRelease,
     ThreadsCompact,
     ThreadsAnswer,
