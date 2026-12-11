@@ -10750,6 +10750,7 @@ mod tests {
 
     #[tokio::test]
     async fn queue_move_refuses_gone_stale_and_boundary_anchors() {
+        use super::QueueMoveRefused;
         let fixture = Fixture::new();
         let thread = fixture.thread(ThreadStatus::Running);
         let queued = |text: &str| methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text(text) };
@@ -10757,7 +10758,7 @@ mod tests {
         for item in [&first, &second, &third] {
             fixture.orchestrator.enqueue(item.clone()).unwrap();
         }
-        let refused = |result: Result<()>| result.unwrap_err().downcast::<QueueMoveRefused>().unwrap();
+        let refused = |result: anyhow::Result<()>| result.unwrap_err().downcast::<QueueMoveRefused>().unwrap();
         let order = || fixture.store.queue_list(Some(thread.id)).unwrap().iter().map(|item| item.id).collect::<Vec<_>>();
 
         // A non-neighbor anchor is stale: the move would cross more than one row.
