@@ -149,9 +149,21 @@ export function useMorphSource({ radius, fit }: { radius: number; fit: MorphSour
   return { node, source }
 }
 
+/** Gallery navigation (#173): where the shown image sits among the group's viewable images, and how to move.
+ *  The owner swaps `src`/`label` (and its morph source) when a move lands; the preview resets its zoom. */
+export interface ImageViewerGallery {
+  /** 0-based position among the viewable images. */
+  index: number
+  count: number
+  onPrevious: () => void
+  onNext: () => void
+}
+
 export interface ImageViewerProps {
   src: string
   label: string
+  /** Present when the image was opened from a gallery strip: prev/next buttons, a counter and ←/→ keys. */
+  gallery?: ImageViewerGallery
   /** Where the image comes from when opened by pointer; null for a keyboard open (instant) or no thumbnail (a fade). */
   from: MorphSource | null
   /** Where the thumbnail is now, read when the preview closes; null when it has gone. */
@@ -168,7 +180,7 @@ export interface ImageViewerProps {
 /** The open preview: scrim, toolbar and the morphing image, on its own top layer. */
 const OPEN_TAB = glyph(SquareArrowExpand01Icon)
 
-export function ImageViewer({ src, label, from, source, onClose, finalFocus, onOpenInTab, testId = 'image-viewer' }: ImageViewerProps) {
+export function ImageViewer({ src, label, gallery, from, source, onClose, finalFocus, onOpenInTab, testId = 'image-viewer' }: ImageViewerProps) {
   useEffect(() => {
     noteFullscreenLayer(true)
     return () => noteFullscreenLayer(false)
@@ -184,6 +196,14 @@ export function ImageViewer({ src, label, from, source, onClose, finalFocus, onO
   const { area, rect, long } = lightboxLayout(window, size)
   const home = { x: rect.x + rect.width / 2 - area.x, y: rect.y + rect.height / 2 - area.y }
   const zoom = useZoomController({ image: size, viewport: { width: area.width, height: area.height }, origin: { x: area.x, y: area.y }, scaleFactor: window.scaleFactor, home, reduced: REDUCED_MOTION })
+  // Gallery navigation swaps the picture under the same preview: the new one opens fitted, never at the old zoom.
+  const galleryIndex = gallery?.index
+  const shownGalleryIndex = useRef(galleryIndex)
+  useEffect(() => {
+    if (galleryIndex === undefined || shownGalleryIndex.current === galleryIndex) return
+    shownGalleryIndex.current = galleryIndex
+    zoom.reset()
+  }, [galleryIndex, zoom])
   const clip = canClip(renderer)
   // A tall or wide image is shown as the top (or left) of itself, which no thumbnail matches: it fades in instead of morphing.
   const morph = PATCHED_NATIVE && !!from && !REDUCED_MOTION && !long
@@ -252,6 +272,8 @@ export function ImageViewer({ src, label, from, source, onClose, finalFocus, onO
           // handlers and the cards around the thumbnail must not see them (an empty composer's Escape cancels the agent's turn
           // while a request is pending, and the preview hands focus back to that composer as it closes).
           if (e.key === 'escape' && !kitOverlayOpen()) { e.preventDefault(); e.stopPropagation?.(); close(true) }
+          // Gallery navigation (#173): ←/→ move between the group's images and stop here, like the zoom keys.
+          else if (gallery && (e.key === 'left' || e.key === 'right')) { e.preventDefault(); e.stopPropagation?.(); if (e.key === 'left') gallery.onPrevious(); else gallery.onNext() }
           // ⌘+ ⌘− ⌘0 zoom the picture (`ZoomController.key`).
           else if (zoom.key(e)) { e.preventDefault(); e.stopPropagation?.() }
           // Modal while open: Tab and Shift-Tab wrap among its own stops instead of reaching the window behind it.
@@ -278,6 +300,11 @@ export function ImageViewer({ src, label, from, source, onClose, finalFocus, onO
         its backdrop, and every button press closed the preview. Later siblings paint and take the pointer first. */}
       <div testId={`${testId}-bar`} paintTransform={chrome} style={{ position: 'absolute', left: rect.x, top: rect.y - BAR - GAP, width: rect.width, height: BAR, display: 'flex', alignItems: 'center', gap: 12, paddingLeft: 16, paddingRight: onOpenInTab ? 148 : 116, borderRadius: 14, borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.popover }}>
         <Label color={t.text} size={13} weight={500} truncate style={{ flexShrink: 1, minWidth: 0 }}>{label}</Label>
+        {gallery && gallery.count > 1 && <>
+          <GalleryStep testId={`${testId}-previous`} label="Previous image" icon={N.arrowLeft} disabled={gallery.index <= 0} onStep={gallery.onPrevious} />
+          <div testId={`${testId}-counter`} style={{ display: 'flex', flexShrink: 0 }}><Label color={t.textSecondary} size={12}>{`${gallery.index + 1} / ${gallery.count}`}</Label></div>
+          <GalleryStep testId={`${testId}-next`} label="Next image" icon={N.arrowRight} disabled={gallery.index >= gallery.count - 1} onStep={gallery.onNext} />
+        </>}
         <ZoomHud controller={zoom} compact={rect.width < 520} testId={`${testId}-zoom`} />
         <ImageActions source={src} label={label} />
         {onOpenInTab && <div testId={`${testId}-open-tab`} role="button" aria-label="Open in tab" tabIndex={0} onClick={() => { onOpenInTab(); close(true) }}
@@ -295,6 +322,17 @@ export function ImageViewer({ src, label, from, source, onClose, finalFocus, onO
       </div>
     </anchored>
   )
+}
+
+/** A gallery step in the toolbar (#173), shaped like the bar's other buttons; at an end it rests, dimmed. */
+function GalleryStep({ testId, label, icon, disabled, onStep }: { testId: string; label: string; icon: string; disabled: boolean; onStep: () => void }) {
+  const t = useTheme()
+  return <div testId={testId} role="button" aria-label={label} aria-disabled={disabled || undefined} tabIndex={disabled ? -1 : 0}
+    onClick={() => { if (!disabled) onStep() }}
+    onKeyDown={(e: { key?: string }) => { if (!disabled && (e.key === 'enter' || e.key === 'space')) onStep() }}
+    style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, borderRadius: 8, flexShrink: 0, cursor: disabled ? 'default' : 'pointer', opacity: disabled ? 0.4 : 1, hover: disabled ? {} : { backgroundColor: t.buttonTertiaryHover } }}>
+    <Icon source={icon} size={14} color={t.iconSecondary} />
+  </div>
 }
 
 /** The picture's lift shadow, under it at fit and gone once it is zoomed (the picture then fills the room). */

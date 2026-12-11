@@ -114,3 +114,15 @@ test("delegated children stay out of the thread index like subagents", () => {
   assert.equal(applyIndexEvent(state, created({ ...thread, delegation: delegation("running") })), state);
   assert.equal(applyIndexEvent(state, created(thread)).threads.length, 1);
 });
+
+test("record threads never enter the thread index, leave it if listed, and still raise their cards", () => {
+  const record = { ...thread, id: "record", inbound: { machine_id: "other", thread_id: "caller", title: "Parent on other" } };
+  const created = (t) => ({ kind: "thread_created", thread: t, seq: 1, thread_id: t.id, at: t.created_at });
+  const empty = { threads: [], approvals: [], queue: [] };
+  assert.equal(applyIndexEvent(empty, created(record)), empty, "a record thread is never listed by a live event");
+  const listed = { threads: [record], approvals: [], queue: [] };
+  assert.deepEqual(applyIndexEvent(listed, { ...created(record), kind: "thread_updated" }).threads, [], "a live event removes a listed record thread");
+  const approval = { id: "card", thread_id: "record" };
+  const asked = applyIndexEvent(empty, { kind: "approval_requested", approval, seq: 2, thread_id: "record", at: thread.created_at });
+  assert.deepEqual(asked.approvals, [approval], "its approval cards still surface for answering");
+});

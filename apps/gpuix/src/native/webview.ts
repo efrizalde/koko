@@ -1,5 +1,5 @@
 import { dlopen, FFIType, JSCallback, ptr } from 'bun:ffi'
-import { existsSync } from 'node:fs'
+import { appendFileSync, existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import path from 'node:path'
 import type { LayoutRect, RoundedLayoutClip } from './layout.ts'
@@ -64,6 +64,14 @@ const zoomRect = (rect: LayoutRect, z: number): LayoutRect => (z === 1 ? rect : 
 type PlaceArgs = Parameters<typeof webHost.place>
 /** Each placed document's last placement, sent again when the zoom changes. */
 const placements = new Map<string, PlaceArgs>()
+
+/** Test seam: with `KOKO_WEBVIEW_PLACE_LOG` set, every placement and hide is appended to that file as one JSON line,
+ * so an on-screen check can prove a document's last placement matches its slot (`scripts/visual-send-check.ts`). */
+function placeLog(entry: Record<string, unknown>) {
+  const file = process.env.KOKO_WEBVIEW_PLACE_LOG
+  if (!file) return
+  try { appendFileSync(file, JSON.stringify({ at: Date.now(), ...entry }) + '\n') } catch { /* The log is a check seam; never break placement for it. */ }
+}
 let sentZoom = 1
 function load(file: string) {
   return dlopen(file, {
@@ -224,6 +232,7 @@ export const webHost = {
    * same frame while scrolling, under GPUI's own clips and popups.
    */
   place(id: string, rect: LayoutRect, clip: LayoutRect, logical: { width: number; height: number; scale: number; left: number; top: number; radius?: number; roundedClips?: RoundedLayoutClip[] | null; slot?: string; slotRect?: LayoutRect }, visible = true, layer = 0) {
+    placeLog({ op: 'place', id, rect, clip, visible, slot: logical.slot ?? '' })
     if (!bridge) return
     placed.set(id, rect)
     placements.set(id, [id, rect, clip, logical, visible, layer])
@@ -234,7 +243,7 @@ export const webHost = {
       layer, radius: (logical.radius ?? 0) * z, roundedClips: z === 1 ? logical.roundedClips ?? [] : (logical.roundedClips ?? []).map(shape => shape.map(value => value * z)), layout: `window.kokoLayout?.(${[logical.width, logical.height, logical.scale, logical.left, logical.top].join(',')})`,
       slot: logical.slot ?? '', frameX: rect.x - slot.x, frameY: rect.y - slot.y })
   },
-  hide(id: string) { const last = placements.get(id); if (last) last[4] = false; if (bridge) command({ op: 'hide', id }) },
+  hide(id: string) { placeLog({ op: 'hide', id }); const last = placements.get(id); if (last) last[4] = false; if (bridge) command({ op: 'hide', id }) },
   /** Give the keyboard back to GPUI if a document holds it (`native/webview.m` `releaseFocus`); otherwise nothing. */
   releaseFocus() { if (bridge) command({ op: 'release', id: '' }) },
   /** Test seam: the document layer's presented opacity and scale, as a `probe` event. */

@@ -30,6 +30,7 @@
 !/SECURITY.md
 !/THIRD_PARTY_NOTICES.md
 !/NETWORK.md
+!/DESIGN.md
 /.cursor/skills/
 /apps/gpuix/perf/bench/results/
 .env

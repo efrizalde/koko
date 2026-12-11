@@ -11,7 +11,13 @@ import { activeEnvironment, environmentKey } from './environment.ts'
 // safe from a drag handler or an effect; the write itself is atomic (temp file,
 // then rename) and runs off the render path. Every failure is swallowed: these
 // are conveniences, and a read-only home must not break the app.
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+//
+// One failure is not swallowed quietly: a state file that exists but cannot
+// be parsed holds the user's drafts, so it is moved aside under a dated
+// suffix before any fresh write can replace it, and the app tells the user
+// once where it went (`takeStateFileNotice`). If the file cannot be moved
+// aside either, nothing is written over it this session.
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import path from 'node:path'
@@ -44,17 +50,100 @@ let data: Record<string, unknown> | null = null
 let file: string | null = null
 let timer: ReturnType<typeof setTimeout> | undefined
 let dirty = false
+/** The state file exists but could not be moved aside: never write over it. */
+let blocked = false
+/** Set once when an unreadable state file was found; taken by the app for its one notice. */
+let stateFileNotice: { preserved: string | null } | null = null
+
+/** How many dated copies of an unreadable state file are kept. */
+const PRESERVED_KEEP = 3
+
+/** The dated name an unreadable state file is preserved under: `gpuix-ui.json.corrupt-2026-12-10T21-45-30`. */
+export function preservedStateFileName(target: string, at: Date): string {
+  const stamp = at.toISOString().replace(/\.\d+Z$/, '').replace(/:/g, '-')
+  return `${target}.corrupt-${stamp}`
+}
+
+/** Drop all but the newest `keep` preserved copies beside `target`. Best effort. */
+export function prunePreservedStateFiles(target: string, keep = PRESERVED_KEEP) {
+  try {
+    const dir = path.dirname(target)
+    const prefix = `${path.basename(target)}.corrupt-`
+    const copies = readdirSync(dir).filter(name => name.startsWith(prefix)).sort()
+    for (const name of copies.slice(0, Math.max(0, copies.length - keep))) rmSync(path.join(dir, name), { force: true })
+  } catch { /* pruning is housekeeping; the preserved file matters more */ }
+}
+
+export interface StateFileRead {
+  data: Record<string, unknown>
+  /** The state file existed but could not be read as saved state. */
+  corrupt: boolean
+  /** Where the unreadable file was moved, or null when it could not be moved. */
+  preserved: string | null
+}
+
+/**
+ * Read one state file. A missing file is a first launch and reads as empty.
+ * A file that exists but does not parse as a JSON object is preserved under
+ * a dated name (never overwritten) and reads as empty; when it cannot be
+ * moved aside, `preserved` stays null and the caller must not write over it.
+ */
+export function readStateFile(target: string, at = new Date()): StateFileRead {
+  let raw: string
+  try {
+    raw = readFileSync(target, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { data: {}, corrupt: false, preserved: null }
+    return preserveUnreadable(target, at)
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw)
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return { data: parsed as Record<string, unknown>, corrupt: false, preserved: null }
+  } catch { /* fall through to preservation */ }
+  return preserveUnreadable(target, at)
+}
+
+function preserveUnreadable(target: string, at: Date): StateFileRead {
+  if (!writeAllowed(target)) return { data: {}, corrupt: true, preserved: null }
+  const preserved = preservedStateFileName(target, at)
+  try {
+    renameSync(target, preserved)
+  } catch {
+    return { data: {}, corrupt: true, preserved: null }
+  }
+  prunePreservedStateFiles(target)
+  return { data: {}, corrupt: true, preserved }
+}
 
 function read(): Record<string, unknown> {
   if (data) return data
   file = filePath()
-  try {
-    const parsed: unknown = JSON.parse(readFileSync(file, 'utf8'))
-    data = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {}
-  } catch {
-    data = {}
+  const result = readStateFile(file)
+  data = result.data
+  if (result.corrupt) {
+    blocked = result.preserved === null
+    stateFileNotice = { preserved: result.preserved }
   }
   return data
+}
+
+/** The wording of the one startup notice for an unreadable state file. */
+export function stateFileNoticeText(preserved: string | null): { title: string; description: string } {
+  return {
+    title: 'Saved drafts could not be read',
+    description: preserved
+      ? `The saved UI state file was unreadable, so it was kept as ${preserved}. New drafts will save normally.`
+      : 'The saved UI state file was unreadable and could not be moved aside, so it was left untouched. Drafts typed now are kept for this session only.',
+  }
+}
+
+/** The one notice for an unreadable state file found at startup, or null. Taken once. */
+export function takeStateFileNotice(): { title: string; description: string } | null {
+  read()
+  if (!stateFileNotice) return null
+  const { preserved } = stateFileNotice
+  stateFileNotice = null
+  return stateFileNoticeText(preserved)
 }
 
 /** Write pending changes now. The debounce calls this; so does process exit. */
@@ -62,6 +151,7 @@ export function flush() {
   clearTimeout(timer)
   timer = undefined
   if (!dirty || !data || !file) return
+  if (blocked) return
   dirty = false
   if (!writeAllowed(file)) {
     if (!warned) { warned = true; console.error(`gpuix persist: automation run, not writing ${file}`) }

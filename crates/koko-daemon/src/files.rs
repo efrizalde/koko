@@ -688,7 +688,9 @@ pub async fn list_dir(root: &Path, rel: &str) -> Result<Vec<koko_protocol::metho
     use koko_protocol::methods::{FileEntry, FileEntryKind};
     let root = root.to_path_buf();
     let rel = rel.trim_matches('/').to_string();
-    let entries = tokio::task::spawn_blocking(move || -> Result<Vec<FileEntry>> {
+    let key = root.join(&rel).to_string_lossy().into_owned();
+    let name = if rel.is_empty() { crate::read_gate::display_name(&root) } else { crate::read_gate::display_name(Path::new(&rel)) };
+    crate::read_gate::blocking(&key, &name, move || -> Result<Vec<FileEntry>> {
         let dir = resolve(&root, &rel)?;
         let (canon_root, canon_dir, dir_guard) = open_verified_dir(&root, &dir)?;
         let mut out = list_verified_dir_entries(&canon_root, &canon_dir, &rel, &dir_guard)?;
@@ -699,8 +701,7 @@ pub async fn list_dir(root: &Path, rel: &str) -> Result<Vec<koko_protocol::metho
         });
         Ok(out)
     })
-    .await??;
-    Ok(entries)
+    .await
 }
 
 /// What a chat link or file reference names in a thread's workspace.
@@ -958,13 +959,15 @@ pub async fn read_file(
     let root = root.to_path_buf();
     let rel = rel.to_string();
     let if_version = if_version.map(str::to_owned);
-    tokio::task::spawn_blocking(move || -> Result<koko_protocol::methods::FilesReadResult> {
+    let key = root.join(&rel).to_string_lossy().into_owned();
+    let name = crate::read_gate::display_name(Path::new(&rel));
+    crate::read_gate::blocking(&key, &name, move || -> Result<koko_protocol::methods::FilesReadResult> {
         let canon_root = std::fs::canonicalize(&root)?;
         let target = resolve(&canon_root, &rel)?;
         let file = open_verified_read(&canon_root, &target)?;
         read_verified_handle(file, max_bytes, if_version.as_deref(), false)
     })
-    .await?
+    .await
 }
 
 #[cfg(unix)]

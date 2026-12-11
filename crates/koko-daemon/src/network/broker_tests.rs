@@ -1,11 +1,14 @@
 //! The login broker and pushed keys on the in-process multi-daemon harness (ADE-86 S4, design §9.3,
 //! §9.4, §11.2). They skip on a computer without the `127.x.0.n` loopback aliases.
 //!
-//! **The fake harness.** The broker's Claude is a shell script (`fake_claude`) with a login of its own
-//! in a named account's folder. `claude -p` rotates that login, as a real refresh does: the old token stops
-//! being valid at once and a new one is written. The borrower's agent is a fake driver that does what the
-//! real Claude driver does with a lent login: it asks the registry for the session's source, takes the
-//! token from it, and rejects the turn with Claude's own words when the token is no longer the valid one.
+//! **The fake harness.** The broker's Codex is a shell script (`fake_codex`) with a ChatGPT login of its own
+//! (`auth.json`) in a named account's folder. The test rotates that login by writing a new one: the old token
+//! stops being valid at once. The borrower's agent is a fake driver that does what the real Codex driver does
+//! with a lent login: it asks the registry for the session's source, takes the token from it, and rejects the
+//! turn with Codex' own words when the token is no longer the valid one.
+//!
+//! Claude Code is never lent (a Claude subscription sign-in stays on the machine that signed in), so the lent
+//! harness here is Codex.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -21,61 +24,44 @@ use serde_json::json;
 use super::harness::*;
 use super::manage::rename;
 
-/// A `claude` that signs in (`auth status`), logs out (`auth logout`) and refreshes (`-p`). The account's
-/// folder is `CLAUDE_CONFIG_DIR`, and its `.email` the account's email (broker@example.com without one);
-/// `FAKE_STATE` holds `valid` (the only token that works), a counter and a log of what was run.
-const FAKE_CLAUDE: &str = r#"#!/bin/sh
+/// A `codex` whose `login status` succeeds while the account's `auth.json` exists and whose `logout` removes it.
+/// The account's folder is `CODEX_HOME`; `FAKE_STATE` holds `valid` (the only token that works) and a log of what
+/// was run.
+const FAKE_CODEX_LENDER: &str = r#"#!/bin/sh
 state="$FAKE_STATE"
 case "$1" in
-  auth)
-    if [ "$2" = "logout" ]; then
-      echo "logout $(date +%s%N)" >> "$state/events"
-      rm -f "$CLAUDE_CONFIG_DIR/.credentials.json"
-      exit 0
-    fi
-    if [ -f "$CLAUDE_CONFIG_DIR/.credentials.json" ]; then
-      email=$(cat "$CLAUDE_CONFIG_DIR/.email" 2>/dev/null || echo broker@example.com)
-      echo "{\"loggedIn\":true,\"authMethod\":\"claude.ai\",\"email\":\"$email\",\"subscriptionType\":\"max\"}"
-    else
-      echo '{"loggedIn":false}'
-    fi
+  logout)
+    echo "logout $(date +%s%N)" >> "$state/events"
+    rm -f "$CODEX_HOME/auth.json"
     exit 0;;
-  -p)
-    n=$(cat "$state/n" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$state/n"
-    new="tok-$n"
-    printf '%s' "$new" > "$state/valid"
-    exp=$(( ($(date +%s) + 28800) * 1000 ))
-    printf '{"claudeAiOauth":{"accessToken":"%s","refreshToken":"refresh-%s","expiresAt":%s,"scopes":["user:inference","user:profile"],"subscriptionType":"max"}}' "$new" "$n" "$exp" > "$CLAUDE_CONFIG_DIR/.credentials.json"
-    echo "refresh $new" >> "$state/events"
-    echo '{"type":"result","result":"ok"}'
-    exit 0;;
+  login)
+    [ -f "$CODEX_HOME/auth.json" ] && exit 0
+    exit 1;;
 esac
 exit 0
 "#;
 
-const REVOKED: &str = "Failed to authenticate: OAuth token revoked. Please log in again or contact your administrator.";
+/// What Codex says when its access token is no longer valid.
+const REVOKED: &str = "workspace routing discovery unauthorized (401)";
 
-fn write_fake_claude(dir: &Path) -> PathBuf {
+fn write_fake_codex(dir: &Path) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();
-    let path = dir.join("claude");
-    koko_protocol::process::write_executable(&path, FAKE_CLAUDE).unwrap();
+    let path = dir.join("codex");
+    koko_protocol::process::write_executable(&path, FAKE_CODEX_LENDER).unwrap();
     path
 }
 
-fn now_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
-}
-
-/// Sign the fake account in with `token`, valid for `lifetime_ms` more.
-fn write_login(account_dir: &Path, state_dir: &Path, token: &str, lifetime_ms: i64) {
+/// Sign the fake account in to `email` with the access token `token`. The token is no JWT, so it has no expiry of
+/// its own and the lender never asks Codex to renew it.
+fn write_login(account_dir: &Path, state_dir: &Path, token: &str, email: &str) {
     std::fs::create_dir_all(account_dir).unwrap();
     std::fs::create_dir_all(state_dir).unwrap();
     std::fs::write(state_dir.join("valid"), token).unwrap();
+    let id = codex_jwt(json!({"email": email, "https://api.openai.com/auth": {"chatgpt_plan_type": "pro"}}));
     std::fs::write(
-        account_dir.join(".credentials.json"),
-        json!({"claudeAiOauth": {"accessToken": token, "refreshToken": "refresh-0", "expiresAt": now_ms() + lifetime_ms,
-            "scopes": ["user:inference", "user:profile"], "subscriptionType": "max"}})
-        .to_string(),
+        account_dir.join("auth.json"),
+        json!({"auth_mode": "chatgpt", "tokens": {"id_token": id, "access_token": token, "refresh_token": "refresh-0", "account_id": "acct-1"}})
+            .to_string(),
     )
     .unwrap();
 }
@@ -178,13 +164,13 @@ impl AgentSession for LentSession {
 #[async_trait::async_trait]
 impl AgentDriver for LentDriver {
     fn kind(&self) -> ProviderKind {
-        ProviderKind::ClaudeCode
+        ProviderKind::Codex
     }
 
     async fn probe(&self, _binary: Option<&PathBuf>) -> ProviderStatus {
         ProviderStatus {
-            kind: ProviderKind::ClaudeCode,
-            display_name: "Claude Code".into(),
+            kind: ProviderKind::Codex,
+            display_name: "Codex".into(),
             available: true,
             binary_path: None,
             version: None,
@@ -203,8 +189,8 @@ impl AgentDriver for LentDriver {
         // What the real driver does: resolve the handle, take the token, never put the handle in the child's env.
         let token = match login_lend::source_of(&config.env) {
             Some(source) => match source.current().await.map_err(koko_drivers::DriverError::Protocol)? {
-                BorrowedLogin::Claude { access_token, .. } => access_token,
-                other => panic!("a Claude session was lent {other:?}"),
+                BorrowedLogin::Codex { access_token, .. } => access_token,
+                other => panic!("a Codex session was lent {other:?}"),
             },
             None => "not lent".into(),
         };
@@ -238,21 +224,19 @@ fn captured_logs() -> &'static crate::auth::tests::Capture {
 
 /// A node whose harnesses look at an empty home. Without this a "default" account would be this computer's
 /// real CLI sign-in: it would show as lendable, and a borrow could read its login. Nothing here may.
-fn isolate(node: &Node, claude_binary: &Path) {
+fn isolate(node: &Node, codex_binary: &Path) {
     let home = node.root.join("home");
     std::fs::create_dir_all(home.join(".codex")).unwrap();
     let mut settings = node.state.settings.get();
-    for kind in [ProviderKind::ClaudeCode, ProviderKind::Codex, ProviderKind::Omp] {
+    for kind in [ProviderKind::Codex, ProviderKind::Omp] {
         let provider = settings.providers.entry(kind).or_default();
         provider.allow_lending = true;
         provider.env.insert("HOME".into(), home.to_string_lossy().into_owned());
         provider.env.insert("USERPROFILE".into(), home.to_string_lossy().into_owned());
         if kind == ProviderKind::Codex {
             provider.env.insert("CODEX_HOME".into(), home.join(".codex").to_string_lossy().into_owned());
-        }
-        if kind == ProviderKind::ClaudeCode {
-            provider.binary = Some(claude_binary.to_string_lossy().into_owned());
-            provider.env.insert("FAKE_STATE".into(), node.root.join("fake-claude").to_string_lossy().into_owned());
+            provider.binary = Some(codex_binary.to_string_lossy().into_owned());
+            provider.env.insert("FAKE_STATE".into(), node.root.join("fake-codex").to_string_lossy().into_owned());
         }
     }
     node.state.settings.set(settings).unwrap();
@@ -264,7 +248,7 @@ struct Lending {
     a: Node,
     b: Node,
     c: Node,
-    /// The broker's Claude: its account folder, its fake state and the account's instance id.
+    /// The broker's Codex: its account folder, its fake state and the account's instance id.
     broker_dir: PathBuf,
     broker_state: PathBuf,
     broker_account: String,
@@ -277,9 +261,9 @@ struct Lending {
 async fn lending() -> Option<Lending> {
     let cluster = Cluster::new(&[NodeSpec::owner("a"), NodeSpec::owner("b"), NodeSpec::tagged("c")])?;
     captured_logs();
-    let script = write_fake_claude(&cluster.dir.path().join("bin"));
+    let script = write_fake_codex(&cluster.dir.path().join("bin"));
     let valid_files =
-        vec![cluster.dir.path().join("vps-claude-state").join("valid"), cluster.dir.path().join("mac-claude-state").join("valid")];
+        vec![cluster.dir.path().join("vps-lender-state").join("valid"), cluster.dir.path().join("mac-lender-state").join("valid")];
     let spawned = Arc::new(Mutex::new(Vec::new()));
     let hold = Hold::default();
     let mut drivers = koko_drivers::registry::DriverRegistry::default();
@@ -300,22 +284,22 @@ async fn lending() -> Option<Lending> {
     }
     eventually("everyone is linked", WAIT, || linked(&a, &b) && linked(&a, &c) && linked(&b, &c)).await;
 
-    // The VPS has a signed-in Claude account of its own, with the fake binary.
-    let broker_state = cluster.dir.path().join("vps-claude-state");
+    // The VPS has a signed-in Codex account of its own, with the fake binary.
+    let broker_state = cluster.dir.path().join("vps-lender-state");
     std::fs::create_dir_all(&broker_state).unwrap();
     let account = crate::provider_accounts::create(
         &c.state,
-        AccountsCreateParams { kind: ProviderKind::ClaudeCode, name: "Shared".into(), directory: None },
+        AccountsCreateParams { kind: ProviderKind::Codex, name: "Shared".into(), directory: None },
     )
     .unwrap();
     let broker_dir =
-        std::path::PathBuf::from(c.state.settings.get().providers[&ProviderKind::ClaudeCode].accounts[&account.instance].directory.clone());
+        std::path::PathBuf::from(c.state.settings.get().providers[&ProviderKind::Codex].accounts[&account.instance].directory.clone());
     let mut settings = c.state.settings.get();
-    let provider = settings.providers.entry(ProviderKind::ClaudeCode).or_default();
+    let provider = settings.providers.entry(ProviderKind::Codex).or_default();
     provider.binary = Some(script.to_string_lossy().into_owned());
     provider.env.insert("FAKE_STATE".into(), broker_state.to_string_lossy().into_owned());
     c.state.settings.set(settings).unwrap();
-    write_login(&broker_dir, &broker_state, "tok-0", 8 * 3600 * 1000);
+    write_login(&broker_dir, &broker_state, "tok-0", "broker@example.com");
 
     // Only the initial lender (VPS) opts in to login lending; pure borrowers (`a`, `b`) keep `logins` & `secrets` off (`K-05`).
     set_login_sharing(&c, true, &[&a, &b]).await;
@@ -337,12 +321,12 @@ async fn lending() -> Option<Lending> {
     // The PC has a local named account that signs in through the broker.
     let local = crate::provider_accounts::create(
         &b.state,
-        AccountsCreateParams { kind: ProviderKind::ClaudeCode, name: "Via VPS".into(), directory: None },
+        AccountsCreateParams { kind: ProviderKind::Codex, name: "Via VPS".into(), directory: None },
     )
     .unwrap();
     let at_b = client(&b).await;
     at_b.call::<LoginBrokerBind>(LoginBrokerBindParams {
-        provider: ProviderKind::ClaudeCode,
+        provider: ProviderKind::Codex,
         instance: local.instance.clone(),
         broker_account: Some(account.instance.clone()),
     })
@@ -371,9 +355,9 @@ impl Lending {
         node.state.orchestrator.login_broker().cloned().unwrap()
     }
 
-    /// The broker's own Claude refreshed: a new token, and the old one is dead.
+    /// The broker's own Codex signed in again: a new token, and the old one is dead.
     fn rotate_on_vps(&self, token: &str) {
-        write_login(&self.broker_dir, &self.broker_state, token, 8 * 3600 * 1000);
+        write_login(&self.broker_dir, &self.broker_state, token, "broker@example.com");
     }
 
     /// A project and a thread on the PC that uses the bound account.
@@ -386,7 +370,7 @@ impl Lending {
             .call::<ThreadsCreate>(ThreadsCreateParams {
                 pin_account: true,
                 project_id: Some(project.id),
-                provider: ProviderInstance { kind: ProviderKind::ClaudeCode, instance: self.local_account.clone() },
+                provider: ProviderInstance { kind: ProviderKind::Codex, instance: self.local_account.clone() },
                 model: None,
                 effort: None,
                 permission_mode: None,
@@ -446,18 +430,17 @@ async fn a_bound_account_runs_its_session_on_the_token_the_broker_lent() {
         }
     }
     // The borrower's account row reads "signs in through vps" and counts as signed in.
-    let list = crate::provider_accounts::list(&l.b.state, AccountsListParams { kind: Some(ProviderKind::ClaudeCode), refresh: true })
-        .await
-        .unwrap();
+    let list =
+        crate::provider_accounts::list(&l.b.state, AccountsListParams { kind: Some(ProviderKind::Codex), refresh: true }).await.unwrap();
     let account = list.accounts.iter().find(|a| a.provider.instance == l.local_account).unwrap();
     let broker = account.broker.as_ref().expect("the account says where it signs in");
     assert_eq!((broker.machine_name.as_str(), broker.state, account.status), ("vps", BrokerLoginState::Borrowing, AccountStatus::SignedIn));
-    // The borrower never ran the broker's Claude: no refresh happened.
+    // The borrower never ran the broker's Codex: nothing was signed out.
     assert!(events_of(&l.broker_state).is_empty(), "{:?}", events_of(&l.broker_state));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_rotation_is_pushed_and_the_idle_session_resumes_once_on_the_new_token() {
+async fn a_rotation_is_pushed_to_the_borrower() {
     let Some(l) = lending().await else { return };
     let (thread, _) = l.thread().await;
     l.send(thread, "first").await;
@@ -467,22 +450,17 @@ async fn a_rotation_is_pushed_and_the_idle_session_resumes_once_on_the_new_token
     broker.watch_lent(&l.c.state).await;
     assert_eq!(l.spawns().len(), 1);
 
-    // The broker's Claude refreshes: every outstanding token is dead. The watch pushes the new one.
+    // The broker's Codex signs in again: the watch pushes the new token, and the borrower holds it.
     l.rotate_on_vps("tok-1");
     broker.watch_lent(&l.c.state).await;
-    eventually("the borrower holds the new token and ended its idle session", WAIT, || {
-        l.spawns()[0].closed.load(std::sync::atomic::Ordering::SeqCst)
+    let source = l.broker(&l.b).acquire(ProviderKind::Codex, &l.local_account, &l.broker_account).await.unwrap();
+    eventually_async("the borrower holds the new token", || {
+        let source = source.clone();
+        async move { matches!(source.current().await, Ok(BorrowedLogin::Codex { access_token, .. }) if access_token == "tok-1") }
     })
     .await;
     let lender = l.c.state.store.loans_open(koko_store::LoanRole::Lender).unwrap();
     assert!(lender[0].last_pushed_at.is_some() && lender[0].last_error.is_none(), "{lender:?}");
-
-    l.send(thread, "second").await;
-    eventually("second turn", WAIT, || l.turns(thread, "turn_completed") == 2).await;
-    let spawns = l.spawns();
-    assert_eq!(spawns.len(), 2, "exactly one resume for one rotation");
-    assert_eq!((spawns[1].token.as_str(), spawns[1].resume.as_deref()), ("tok-1", Some("native-1")));
-    assert_eq!(l.turns(thread, "turn_failed"), 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -530,30 +508,6 @@ async fn a_second_rejection_in_the_same_turn_is_reported_not_retried_forever() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn borrowers_never_make_the_broker_refresh_and_a_dying_token_refreshes_once() {
-    let Some(l) = lending().await else { return };
-    let (thread, _) = l.thread().await;
-    for i in 0..3 {
-        l.send(thread, &format!("turn {i}")).await;
-        eventually("turn", WAIT, || l.turns(thread, "turn_completed") == i + 1).await;
-        // End the session so the next turn borrows again (renewals are not refreshes).
-        let broker = l.broker(&l.b);
-        broker.renew(ProviderKind::ClaudeCode, &l.local_account, &l.broker_account).await.unwrap();
-    }
-    assert!(events_of(&l.broker_state).is_empty(), "borrowing never ran the broker's Claude: {:?}", events_of(&l.broker_state));
-
-    // A token that is about to die: three borrows at once cause exactly one refresh, and the rotation reaches the borrower.
-    write_login(&l.broker_dir, &l.broker_state, "tok-0", 20_000);
-    let broker = l.broker(&l.b);
-    let renewals = (0..3).map(|_| broker.renew(ProviderKind::ClaudeCode, &l.local_account, &l.broker_account));
-    for result in futures::future::join_all(renewals).await {
-        result.unwrap();
-    }
-    let refreshes: Vec<String> = events_of(&l.broker_state).into_iter().filter(|line| line.starts_with("refresh")).collect();
-    assert_eq!(refreshes.len(), 1, "{refreshes:?}");
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_broker_being_offline_falls_back_with_the_right_message_and_a_held_loan_keeps_working() {
     let Some(l) = lending().await else { return };
     let (thread, _) = l.thread().await;
@@ -568,15 +522,14 @@ async fn the_broker_being_offline_falls_back_with_the_right_message_and_a_held_l
 
     // A renewal needs the broker: the account says so, in words a person acts on.
     let broker = l.broker(&l.b);
-    let error = broker.renew(ProviderKind::ClaudeCode, &l.local_account, &l.broker_account).await.unwrap_err();
-    assert_eq!(error, "Claude Code signs in through vps, which is offline · Sign in here instead");
+    let error = broker.renew(ProviderKind::Codex, &l.local_account, &l.broker_account).await.unwrap_err();
+    assert_eq!(error, "Codex signs in through vps, which is offline · Sign in here instead");
     let status = client(&l.b).await.call::<LoginBrokerStatusMethod>(Empty {}).await.unwrap();
-    let claude = status.providers.iter().find(|p| p.provider == ProviderKind::ClaudeCode).unwrap();
-    assert_eq!(claude.state, BrokerLoginState::BrokerOffline);
-    assert_eq!(claude.message.as_deref(), Some(error.as_str()));
-    let list = crate::provider_accounts::list(&l.b.state, AccountsListParams { kind: Some(ProviderKind::ClaudeCode), refresh: true })
-        .await
-        .unwrap();
+    let codex = status.providers.iter().find(|p| p.provider == ProviderKind::Codex).unwrap();
+    assert_eq!(codex.state, BrokerLoginState::BrokerOffline);
+    assert_eq!(codex.message.as_deref(), Some(error.as_str()));
+    let list =
+        crate::provider_accounts::list(&l.b.state, AccountsListParams { kind: Some(ProviderKind::Codex), refresh: true }).await.unwrap();
     let account = list.accounts.iter().find(|a| a.provider.instance == l.local_account).unwrap();
     assert_eq!(account.status, AccountStatus::NeedsSignIn);
 
@@ -585,14 +538,14 @@ async fn the_broker_being_offline_falls_back_with_the_right_message_and_a_held_l
     let at_b = client(&l.b).await;
     for broker_account in [None, Some(l.broker_account.clone())] {
         at_b.call::<LoginBrokerBind>(LoginBrokerBindParams {
-            provider: ProviderKind::ClaudeCode,
+            provider: ProviderKind::Codex,
             instance: l.local_account.clone(),
             broker_account,
         })
         .await
         .unwrap();
     }
-    l.b.state.orchestrator.login_rotated(ProviderKind::ClaudeCode, &l.local_account).await;
+    l.b.state.orchestrator.end_login_sessions(ProviderKind::Codex, &l.local_account, true).await;
     l.send(thread, "after the drop").await;
     eventually("the turn fails with the fallback sentence", WAIT, || l.turns(thread, "turn_failed") == 1).await;
     let (failed, problem) =
@@ -606,26 +559,26 @@ async fn the_broker_being_offline_falls_back_with_the_right_message_and_a_held_l
                 _ => None,
             })
             .unwrap();
-    assert_eq!(failed, "Claude Code signs in through vps, which is offline · Sign in here instead");
+    assert_eq!(failed, "Codex signs in through vps, which is offline · Sign in here instead");
     // The failed turn carries the fix: "Sign in on pc instead", for this account.
     let problem = problem.expect("the turn says what failed");
     assert_eq!((problem.kind, problem.subject.as_deref()), (ProblemKind::Offline, Some(LOGIN_BORROW_SUBJECT)));
     let action = problem.action.unwrap();
     assert_eq!((action.id.as_str(), action.label.as_str()), (SIGN_IN_HERE_ACTION, "Sign in on pc instead"));
-    assert_eq!(action.params.unwrap(), json!({ "machine_id": l.b.id(), "provider": "claude-code", "instance": l.local_account }));
+    assert_eq!(action.params.unwrap(), json!({ "machine_id": l.b.id(), "provider": "codex", "instance": l.local_account }));
 
     // "Sign in here instead": unbinding returns the account to a local sign-in.
     let status = at_b
         .call::<LoginBrokerBind>(LoginBrokerBindParams {
-            provider: ProviderKind::ClaudeCode,
+            provider: ProviderKind::Codex,
             instance: l.local_account.clone(),
             broker_account: None,
         })
         .await
         .unwrap();
-    let claude = status.providers.iter().find(|p| p.provider == ProviderKind::ClaudeCode).unwrap();
-    assert_eq!((claude.local_account.as_deref(), claude.state), (None, BrokerLoginState::BrokerOffline));
-    assert!(l.b.state.orchestrator.login_broker().unwrap().binding(ProviderKind::ClaudeCode, &l.local_account).is_none());
+    let codex = status.providers.iter().find(|p| p.provider == ProviderKind::Codex).unwrap();
+    assert_eq!((codex.local_account.as_deref(), codex.state), (None, BrokerLoginState::BrokerOffline));
+    assert!(l.b.state.orchestrator.login_broker().unwrap().binding(ProviderKind::Codex, &l.local_account).is_none());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -635,24 +588,18 @@ async fn moving_the_broker_reissues_to_the_members_before_the_old_one_signs_out(
     l.send(thread, "on the vps").await;
     eventually("first turn", WAIT, || l.turns(thread, "turn_completed") == 1).await;
 
-    // The Mac has a signed-in Claude too, with its own fake state; the PC's account will borrow from it.
-    let mac_state = l.cluster.dir.path().join("mac-claude-state");
+    // The Mac has a signed-in Codex too, with its own fake state; the PC's account will borrow from it.
+    let mac_state = l.cluster.dir.path().join("mac-lender-state");
     let mac_account = crate::provider_accounts::create(
         &l.a.state,
-        AccountsCreateParams { kind: ProviderKind::ClaudeCode, name: "Mac".into(), directory: None },
+        AccountsCreateParams { kind: ProviderKind::Codex, name: "Mac".into(), directory: None },
     )
     .unwrap();
-    let mac_dir =
-        PathBuf::from(l.a.state.settings.get().providers[&ProviderKind::ClaudeCode].accounts[&mac_account.instance].directory.clone());
+    let mac_dir = PathBuf::from(l.a.state.settings.get().providers[&ProviderKind::Codex].accounts[&mac_account.instance].directory.clone());
     let mut settings = l.a.state.settings.get();
-    settings
-        .providers
-        .entry(ProviderKind::ClaudeCode)
-        .or_default()
-        .env
-        .insert("FAKE_STATE".into(), mac_state.to_string_lossy().into_owned());
+    settings.providers.entry(ProviderKind::Codex).or_default().env.insert("FAKE_STATE".into(), mac_state.to_string_lossy().into_owned());
     l.a.state.settings.set(settings).unwrap();
-    write_login(&mac_dir, &mac_state, "mac-0", 8 * 3600 * 1000);
+    write_login(&mac_dir, &mac_state, "mac-0", "broker@example.com");
     let vps_loan_before = l.b.state.store.loans_open(koko_store::LoanRole::Borrower).unwrap();
     assert_eq!(vps_loan_before[0].peer, l.c.id());
 
@@ -672,12 +619,12 @@ async fn moving_the_broker_reissues_to_the_members_before_the_old_one_signs_out(
         .await
         .unwrap();
     assert!(result.rebound.contains(&l.b.id()), "{result:?}");
-    assert_eq!(result.old_signed_out, vec![ProviderKind::ClaudeCode], "{result:?}");
+    assert_eq!(result.old_signed_out, vec![ProviderKind::Codex], "{result:?}");
     let after = l.b.state.store.loans_open(koko_store::LoanRole::Borrower).unwrap();
     assert_eq!(after.len(), 1);
     assert_eq!(after[0].peer, l.a.id(), "the PC now borrows from the Mac");
     assert_eq!(
-        l.b.state.orchestrator.login_broker().unwrap().binding(ProviderKind::ClaudeCode, &l.local_account),
+        l.b.state.orchestrator.login_broker().unwrap().binding(ProviderKind::Codex, &l.local_account),
         Some(mac_account.instance.clone()),
         "the account follows to the Mac's"
     );
@@ -770,7 +717,10 @@ async fn no_token_reaches_the_logs() {
     eventually("turn", WAIT, || l.turns(thread, "turn_completed") == 1).await;
     l.rotate_on_vps("tok-77");
     l.broker(&l.c).watch_lent(&l.c.state).await;
-    eventually("the push", WAIT, || l.spawns()[0].closed.load(std::sync::atomic::Ordering::SeqCst)).await;
+    eventually("the push", WAIT, || {
+        l.c.state.store.loans_open(koko_store::LoanRole::Lender).unwrap().iter().any(|loan| loan.last_pushed_at.is_some())
+    })
+    .await;
     let logs = String::from_utf8_lossy(&captured_logs().0.lock().unwrap()).into_owned();
     assert!(
         logs.contains("lent a login") && logs.contains("pushed a rotated login"),
@@ -780,7 +730,7 @@ async fn no_token_reaches_the_logs() {
     for secret in ["tok-0", "tok-1", "tok-2", "tok-77", "mac-0", "refresh-0", "refresh-1", "SENTINEL"] {
         assert!(!logs.contains(secret), "{secret} reached the logs");
     }
-    assert!(!logs.contains("claudeAiOauth"), "a credentials file reached the logs");
+    assert!(!logs.contains("\"tokens\""), "a credentials file reached the logs");
 }
 
 // ---- Codex and omp ----
@@ -931,7 +881,7 @@ async fn a_removed_machine_drops_its_borrowed_logins_ends_their_sessions_and_del
     })
     .await;
     // Nothing cached is lent out again: a new session of the account is refused with a sentence.
-    let refused = l.broker(&l.b).acquire(ProviderKind::ClaudeCode, &l.local_account, &l.broker_account).await.err().unwrap();
+    let refused = l.broker(&l.b).acquire(ProviderKind::Codex, &l.local_account, &l.broker_account).await.err().unwrap();
     assert!(refused.contains("not connected to your other machines"), "{refused}");
     // The mac keeps its own copy of the key.
     assert!(store.contains("provider.cursor.CURSOR_API_KEY").unwrap());
@@ -946,7 +896,7 @@ async fn turning_the_network_off_ends_the_sessions_on_borrowed_logins() {
     super::manage::set_enabled(&l.b.state, false).await.unwrap();
     eventually("the borrowed session ends", WAIT, || l.spawns()[0].closed.load(std::sync::atomic::Ordering::SeqCst)).await;
     eventually("the loan is released", WAIT, || l.b.state.store.loans_open(koko_store::LoanRole::Borrower).unwrap().is_empty()).await;
-    let refused = l.broker(&l.b).acquire(ProviderKind::ClaudeCode, &l.local_account, &l.broker_account).await.err().unwrap();
+    let refused = l.broker(&l.b).acquire(ProviderKind::Codex, &l.local_account, &l.broker_account).await.err().unwrap();
     assert!(refused.contains("not connected to your other machines"), "{refused}");
 }
 
@@ -961,7 +911,7 @@ async fn releasing_a_loan_ends_the_session_that_holds_it_and_the_account_reads_s
     client(&l.b)
         .await
         .call::<LoginBrokerBind>(LoginBrokerBindParams {
-            provider: ProviderKind::ClaudeCode,
+            provider: ProviderKind::Codex,
             instance: l.local_account.clone(),
             broker_account: None,
         })
@@ -973,9 +923,8 @@ async fn releasing_a_loan_ends_the_session_that_holds_it_and_the_account_reads_s
     assert!(l.b.state.orchestrator.session_activity().await.unwrap().live == 0);
     assert_eq!(l.turns(thread, "provider_session_released"), 1);
     assert!(l.b.state.store.loans_open(koko_store::LoanRole::Borrower).unwrap().is_empty());
-    let list = crate::provider_accounts::list(&l.b.state, AccountsListParams { kind: Some(ProviderKind::ClaudeCode), refresh: true })
-        .await
-        .unwrap();
+    let list =
+        crate::provider_accounts::list(&l.b.state, AccountsListParams { kind: Some(ProviderKind::Codex), refresh: true }).await.unwrap();
     let account = list.accounts.iter().find(|a| a.provider.instance == l.local_account).unwrap();
     assert!(
         matches!(account.status, AccountStatus::SignedOut | AccountStatus::NeedsSignIn),
@@ -1012,12 +961,9 @@ async fn make_legacy(l: &Lending) {
 }
 
 async fn new_local_account(node: &Node, name: &str) -> String {
-    crate::provider_accounts::create(
-        &node.state,
-        AccountsCreateParams { kind: ProviderKind::ClaudeCode, name: name.into(), directory: None },
-    )
-    .unwrap()
-    .instance
+    crate::provider_accounts::create(&node.state, AccountsCreateParams { kind: ProviderKind::Codex, name: name.into(), directory: None })
+        .unwrap()
+        .instance
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1047,7 +993,7 @@ async fn a_legacy_lender_that_isnt_always_on_takes_no_new_accounts_but_keeps_the
         .bind(
             &l.b.state,
             LoginBrokerBindParams {
-                provider: ProviderKind::ClaudeCode,
+                provider: ProviderKind::Codex,
                 instance: fresh.clone(),
                 broker_account: Some(l.broker_account.clone()),
             },
@@ -1061,7 +1007,7 @@ async fn a_legacy_lender_that_isnt_always_on_takes_no_new_accounts_but_keeps_the
     let action = problem.action.expect("a fix");
     assert_eq!((action.id.as_str(), action.label.as_str()), (SIGN_IN_HERE_ACTION, "Sign in on pc instead"));
     assert_eq!(action.params.unwrap()["machine_id"], json!(l.b.id()));
-    assert!(l.broker(&l.b).binding(ProviderKind::ClaudeCode, &fresh).is_none(), "the refused account stays unbound");
+    assert!(l.broker(&l.b).binding(ProviderKind::Codex, &fresh).is_none(), "the refused account stays unbound");
 
     // The account bound before keeps borrowing.
     let (thread, _) = l.thread().await;
@@ -1077,13 +1023,13 @@ async fn a_legacy_lender_that_isnt_always_on_takes_no_new_accounts_but_keeps_the
     assert_eq!(result.status.lender.as_ref().map(|lender| (lender.chosen, lender.usable_for_new)), Some((Some(LenderVia::Manual), true)));
     eventually("the PC hears the choice", WAIT, || l.broker(&l.b).lender_status().is_some_and(|lender| lender.usable_for_new)).await;
     at_b.call::<LoginBrokerBind>(LoginBrokerBindParams {
-        provider: ProviderKind::ClaudeCode,
+        provider: ProviderKind::Codex,
         instance: fresh.clone(),
         broker_account: Some(l.broker_account.clone()),
     })
     .await
     .unwrap();
-    assert_eq!(l.broker(&l.b).binding(ProviderKind::ClaudeCode, &fresh), Some(l.broker_account.clone()));
+    assert_eq!(l.broker(&l.b).binding(ProviderKind::Codex, &fresh), Some(l.broker_account.clone()));
     // The always-on offer is recorded as such.
     let result = client(&l.a)
         .await
@@ -1111,7 +1057,7 @@ async fn a_lender_that_refuses_says_which_machine_and_what_to_do_while_the_accou
         .bind(
             &l.b.state,
             LoginBrokerBindParams {
-                provider: ProviderKind::ClaudeCode,
+                provider: ProviderKind::Codex,
                 instance: fresh.clone(),
                 broker_account: Some(l.broker_account.clone()),
             },
@@ -1126,7 +1072,7 @@ async fn a_lender_that_refuses_says_which_machine_and_what_to_do_while_the_accou
     let problem = error.problem().unwrap();
     assert_eq!((problem.kind, problem.subject.as_deref()), (ProblemKind::Permission, Some(LOGIN_BORROW_SUBJECT)));
     assert_eq!(problem.action.unwrap().id, SIGN_IN_HERE_ACTION);
-    assert!(l.broker(&l.b).binding(ProviderKind::ClaudeCode, &fresh).is_none(), "a refused bind is undone");
+    assert!(l.broker(&l.b).binding(ProviderKind::Codex, &fresh).is_none(), "a refused bind is undone");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1146,7 +1092,7 @@ async fn stopping_sharing_signs_no_machine_out_unless_asked() {
         "the VPS was signed out: {:?}",
         events_of(&l.broker_state)
     );
-    assert!(l.broker_dir.join(".credentials.json").exists(), "the VPS keeps its own sign-in");
+    assert!(l.broker_dir.join("auth.json").exists(), "the VPS keeps its own sign-in");
     let choice = l.a.membership().projection().register(super::broker::CHOICE_REGISTER).map(|choice| choice.value.clone());
     assert_eq!(choice, Some(json!({})), "the choice is cleared with the lender");
 }
@@ -1166,24 +1112,18 @@ where
     }
 }
 
-/// A signed-in Claude account on `node` with `email`, its token `token`, and the node's fake state `state_dir`.
-fn claude_account(node: &Node, name: &str, email: &str, token: &str, state_dir: &Path) -> String {
+/// A signed-in Codex account on `node` with `email`, its token `token`, and the node's fake state `state_dir`.
+fn lender_account(node: &Node, name: &str, email: &str, token: &str, state_dir: &Path) -> String {
     let account = crate::provider_accounts::create(
         &node.state,
-        AccountsCreateParams { kind: ProviderKind::ClaudeCode, name: name.into(), directory: None },
+        AccountsCreateParams { kind: ProviderKind::Codex, name: name.into(), directory: None },
     )
     .unwrap();
-    let dir = PathBuf::from(node.state.settings.get().providers[&ProviderKind::ClaudeCode].accounts[&account.instance].directory.clone());
+    let dir = PathBuf::from(node.state.settings.get().providers[&ProviderKind::Codex].accounts[&account.instance].directory.clone());
     let mut settings = node.state.settings.get();
-    settings
-        .providers
-        .entry(ProviderKind::ClaudeCode)
-        .or_default()
-        .env
-        .insert("FAKE_STATE".into(), state_dir.to_string_lossy().into_owned());
+    settings.providers.entry(ProviderKind::Codex).or_default().env.insert("FAKE_STATE".into(), state_dir.to_string_lossy().into_owned());
     node.state.settings.set(settings).unwrap();
-    write_login(&dir, state_dir, token, 8 * 3600 * 1000);
-    std::fs::write(dir.join(".email"), email).unwrap();
+    write_login(&dir, state_dir, token, email);
     account.instance
 }
 
@@ -1205,22 +1145,24 @@ async fn a_failed_borrow_is_tried_again_when_the_lender_is_back_and_before_a_sen
     l.send(thread, "first").await;
     eventually("first turn", WAIT, || l.turns(thread, "turn_completed") == 1).await;
     let broker = l.broker(&l.b);
-    let state_of = || broker.account_view(ProviderKind::ClaudeCode, &l.local_account).unwrap().state;
+    let state_of = || broker.account_view(ProviderKind::Codex, &l.local_account).unwrap().state;
 
     // The VPS sleeps, and a renewal in the meantime fails: the account reads offline.
     l.c.set_network_enabled(false);
     eventually("the PC loses the VPS", WAIT, || l.b.state.network.peers.link(&l.c.id()).is_none()).await;
-    broker.renew(ProviderKind::ClaudeCode, &l.local_account, &l.broker_account).await.unwrap_err();
+    broker.renew(ProviderKind::Codex, &l.local_account, &l.broker_account).await.unwrap_err();
     assert_eq!(state_of(), BrokerLoginState::BrokerOffline);
     // It wakes up: the account reads as borrowing again, and the worker borrows again (no rotation, no push).
     l.c.set_network_enabled(true);
     eventually("the account reads as borrowing again", WAIT, || state_of() == BrokerLoginState::Borrowing).await;
-    eventually("the worker borrowed again", WAIT, || broker.lease_error_for_test(ProviderKind::ClaudeCode, &l.local_account).is_none())
-        .await;
+    eventually("the worker borrowed again", WAIT, || broker.lease_error_for_test(ProviderKind::Codex, &l.local_account).is_none()).await;
+    // The worker can borrow again from the held login before the direct link is back; the refusal below
+    // needs the renewal to reach the lender, so wait for the link itself.
+    eventually("the PC links to the VPS again", WAIT, || l.b.state.network.peers.link(&l.c.id()).is_some()).await;
 
     // The VPS turns Logins off: a renewal is refused, and so is a send, after asking the VPS again.
     set_login_sharing(&l.c, false, &[&l.b]).await;
-    broker.renew(ProviderKind::ClaudeCode, &l.local_account, &l.broker_account).await.unwrap_err();
+    broker.renew(ProviderKind::Codex, &l.local_account, &l.broker_account).await.unwrap_err();
     let refused = send_from_client(&l, thread, "while refused").await.unwrap_err().to_string();
     assert!(refused.contains("doesn't let other machines use its sign-ins"), "{refused}");
     // Logins on again: the next send borrows once more instead of refusing on the old answer.
@@ -1235,21 +1177,21 @@ async fn moving_the_lender_keeps_each_account_on_its_own_email_and_never_another
     let (thread, _) = l.thread().await;
     l.send(thread, "on the vps").await;
     eventually("first turn", WAIT, || l.turns(thread, "turn_completed") == 1).await;
-    assert_eq!(email_of(&l.b, ProviderKind::ClaudeCode, &l.local_account).as_deref(), Some("broker@example.com"));
+    assert_eq!(email_of(&l.b, ProviderKind::Codex, &l.local_account).as_deref(), Some("broker@example.com"));
 
     // The Mac is signed in to someone else's account only, opts in to logins, and becomes the lender.
     set_login_sharing(&l.a, true, &[&l.b, &l.c]).await;
-    let mac_state = l.cluster.dir.path().join("mac-claude-state");
-    let other = claude_account(&l.a, "Other", "other@example.com", "mac-other-0", &mac_state);
+    let mac_state = l.cluster.dir.path().join("mac-lender-state");
+    let other = lender_account(&l.a, "Other", "other@example.com", "mac-other-0", &mac_state);
     client(&l.a)
         .await
         .call::<LoginBrokerSet>(LoginBrokerSetParams { machine_id: Some(l.a.id()), sign_out_old: false, via: None, provider: None })
         .await
         .unwrap();
     let broker = l.broker(&l.b);
-    eventually("the PC leaves the account unbound", WAIT, || broker.binding(ProviderKind::ClaudeCode, &l.local_account).is_none()).await;
+    eventually("the PC leaves the account unbound", WAIT, || broker.binding(ProviderKind::Codex, &l.local_account).is_none()).await;
     assert!(l.b.state.store.loans_open(koko_store::LoanRole::Borrower).unwrap().is_empty(), "no loan of the other account");
-    let view = broker.account_view(ProviderKind::ClaudeCode, &l.local_account).expect("the account says why");
+    let view = broker.account_view(ProviderKind::Codex, &l.local_account).expect("the account says why");
     assert_eq!(view.state, BrokerLoginState::BrokerNotSignedIn);
     let message = view.message.unwrap();
     assert_eq!(
@@ -1261,9 +1203,9 @@ async fn moving_the_lender_keeps_each_account_on_its_own_email_and_never_another
     assert!(l.spawns().iter().all(|spawn| spawn.token != "mac-other-0"), "a session ran on another person's account");
 
     // The Mac signs in to the same account: the PC binds to that one, not the other.
-    let same = claude_account(&l.a, "Same", "broker@example.com", "mac-0", &mac_state);
+    let same = lender_account(&l.a, "Same", "broker@example.com", "mac-0", &mac_state);
     eventually("the PC binds to the same account", WAIT, || {
-        broker.binding(ProviderKind::ClaudeCode, &l.local_account).as_deref() == Some(&same)
+        broker.binding(ProviderKind::Codex, &l.local_account).as_deref() == Some(&same)
     })
     .await;
     assert_ne!(same, other);
@@ -1276,18 +1218,18 @@ async fn moving_the_lender_keeps_each_account_on_its_own_email_and_never_another
 async fn a_lender_that_lends_another_account_under_the_same_id_is_refused() {
     let Some(l) = lending().await else { return };
     // The VPS' account is signed in to someone else now; its id is the same.
-    std::fs::write(l.broker_dir.join(".email"), "other@example.com").unwrap();
-    l.c.state.account_identities.invalidate(&ProviderInstance { kind: ProviderKind::ClaudeCode, instance: l.broker_account.clone() });
+    write_login(&l.broker_dir, &l.broker_state, "tok-0", "other@example.com");
+    l.c.state.account_identities.invalidate(&ProviderInstance { kind: ProviderKind::Codex, instance: l.broker_account.clone() });
     let mut settings = l.c.state.settings.get();
-    settings.providers.get_mut(&ProviderKind::ClaudeCode).unwrap().accounts.get_mut(&l.broker_account).unwrap().email =
+    settings.providers.get_mut(&ProviderKind::Codex).unwrap().accounts.get_mut(&l.broker_account).unwrap().email =
         Some("other@example.com".into());
     l.c.state.settings.set(settings).unwrap();
-    let error = l.broker(&l.b).renew(ProviderKind::ClaudeCode, &l.local_account, &l.broker_account).await.unwrap_err();
+    let error = l.broker(&l.b).renew(ProviderKind::Codex, &l.local_account, &l.broker_account).await.unwrap_err();
     assert_eq!(
         error,
-        "vps now shares a different Claude Code account than broker@example.com. Sign in to broker@example.com on vps, or sign in on pc instead."
+        "vps now shares a different Codex account than broker@example.com. Sign in to broker@example.com on vps, or sign in on pc instead."
     );
-    assert_eq!(email_of(&l.b, ProviderKind::ClaudeCode, &l.local_account).as_deref(), Some("broker@example.com"));
+    assert_eq!(email_of(&l.b, ProviderKind::Codex, &l.local_account).as_deref(), Some("broker@example.com"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1297,7 +1239,7 @@ async fn the_machine_that_becomes_the_lender_stops_borrowing_itself() {
     l.send(thread, "on the vps").await;
     eventually("first turn", WAIT, || l.turns(thread, "turn_completed") == 1).await;
     // The PC has its own login of the same account, and is chosen to share its sign-ins.
-    let mine = claude_account(&l.b, "Mine", "broker@example.com", "pc-0", &l.b.root.join("fake-claude"));
+    let mine = lender_account(&l.b, "Mine", "broker@example.com", "pc-0", &l.b.root.join("fake-codex"));
     set_login_sharing(&l.b, true, &[&l.a, &l.c]).await;
     client(&l.a)
         .await
@@ -1308,49 +1250,46 @@ async fn the_machine_that_becomes_the_lender_stops_borrowing_itself() {
     // Unbinding ends with the lent email forgotten, after the loan goes back to the VPS (a peer call): wait for that
     // end state, not only for the binding and the loan.
     eventually("the PC's borrowed account stops borrowing", WAIT, || {
-        broker.binding(ProviderKind::ClaudeCode, &l.local_account).is_none()
+        broker.binding(ProviderKind::Codex, &l.local_account).is_none()
             && l.b.state.store.loans_open(koko_store::LoanRole::Borrower).unwrap().is_empty()
             // The shared account maps to the PC's own login, not to the empty one.
-            && email_of(&l.b, ProviderKind::ClaudeCode, &l.local_account).is_none()
+            && email_of(&l.b, ProviderKind::Codex, &l.local_account).is_none()
     })
     .await;
-    assert!(broker.account_view(ProviderKind::ClaudeCode, &l.local_account).is_none(), "the account still points at a lender");
+    assert!(broker.account_view(ProviderKind::Codex, &l.local_account).is_none(), "the account still points at a lender");
     let settings = l.b.state.settings.get();
     let terminal = crate::accounts_shared::terminal_emails(Some(&l.b.state.store));
-    assert_eq!(
-        crate::accounts_shared::instance_for_key(&settings, &terminal, "claude-code:broker@example.com").as_deref(),
-        Some(mine.as_str())
-    );
+    assert_eq!(crate::accounts_shared::instance_for_key(&settings, &terminal, "codex:broker@example.com").as_deref(), Some(mine.as_str()));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_borrowed_account_carries_the_lenders_email_so_shared_defaults_reach_it() {
     let Some(l) = lending().await else { return };
-    assert_eq!(email_of(&l.b, ProviderKind::ClaudeCode, &l.local_account).as_deref(), Some("broker@example.com"));
+    assert_eq!(email_of(&l.b, ProviderKind::Codex, &l.local_account).as_deref(), Some("broker@example.com"));
     let settings = l.b.state.settings.get();
     let terminal = crate::accounts_shared::terminal_emails(Some(&l.b.state.store));
     assert_eq!(
-        crate::accounts_shared::key_of_instance(&settings, &terminal, ProviderKind::ClaudeCode, &l.local_account).as_deref(),
-        Some("claude-code:broker@example.com"),
+        crate::accounts_shared::key_of_instance(&settings, &terminal, ProviderKind::Codex, &l.local_account).as_deref(),
+        Some("codex:broker@example.com"),
         "picking it as the default here names the lender's account"
     );
     // The shared default (chosen on another machine) reaches the borrowed account here.
     let mut settings = l.b.state.settings.get();
-    settings.accounts_shared.defaults.insert(ProviderKind::ClaudeCode, "claude-code:broker@example.com".into());
+    settings.accounts_shared.defaults.insert(ProviderKind::Codex, "codex:broker@example.com".into());
     l.b.state.settings.set(settings).unwrap();
-    assert_eq!(l.b.state.settings.get().providers[&ProviderKind::ClaudeCode].default_account.as_deref(), Some(l.local_account.as_str()));
+    assert_eq!(l.b.state.settings.get().providers[&ProviderKind::Codex].default_account.as_deref(), Some(l.local_account.as_str()));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn binding_a_signed_out_account_to_a_lender_that_lends_it_clears_signed_out() {
     let Some(l) = lending().await else { return };
-    let local = ProviderInstance { kind: ProviderKind::ClaudeCode, instance: l.local_account.clone() };
+    let local = ProviderInstance { kind: ProviderKind::Codex, instance: l.local_account.clone() };
     l.b.state.orchestrator.mark_account_signed_out(&local, true).unwrap();
     assert!(l.b.state.orchestrator.account_marked_signed_out(&local));
     client(&l.b)
         .await
         .call::<LoginBrokerBind>(LoginBrokerBindParams {
-            provider: ProviderKind::ClaudeCode,
+            provider: ProviderKind::Codex,
             instance: l.local_account.clone(),
             broker_account: Some(l.broker_account.clone()),
         })
@@ -1478,26 +1417,26 @@ async fn binding_to_a_codex_login_that_cant_be_shared_is_refused_while_setting_u
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_borrowed_default_reads_its_limits_from_the_lender_with_the_lenders_time() {
     let Some(l) = lending().await else { return };
-    let lent = ProviderInstance { kind: ProviderKind::ClaudeCode, instance: l.broker_account.clone() };
+    let lent = ProviderInstance { kind: ProviderKind::Codex, instance: l.broker_account.clone() };
     l.c.state
         .orchestrator
         .usage()
         .observe_account(&lent, &[UsageLimit { name: "5-hour".into(), used_percent: 42.0, window_minutes: Some(300), resets_at: None }]);
-    let at_lender = l.c.state.orchestrator.usage().cached_limits(ProviderKind::ClaudeCode, std::slice::from_ref(&l.broker_account));
+    let at_lender = l.c.state.orchestrator.usage().cached_limits(ProviderKind::Codex, std::slice::from_ref(&l.broker_account));
     assert_eq!(at_lender[&l.broker_account][0].used_percent, 42.0);
     // The PC's default is the borrowed account.
     let mut settings = l.b.state.settings.get();
-    settings.providers.get_mut(&ProviderKind::ClaudeCode).unwrap().default_account = Some(l.local_account.clone());
+    settings.providers.get_mut(&ProviderKind::Codex).unwrap().default_account = Some(l.local_account.clone());
     l.b.state.settings.set(settings).unwrap();
     let before = chrono::Utc::now();
     let result = l.b.state.orchestrator.usage().limits(UsageLimitsParams { cached: false, refresh: true, ..Default::default() }).await;
     let global =
-        result.providers.iter().find(|entry| entry.provider == ProviderKind::ClaudeCode).expect("the default's limits, from the lender");
+        result.providers.iter().find(|entry| entry.provider == ProviderKind::Codex).expect("the default's limits, from the lender");
     assert_eq!(global.limits[0].used_percent, 42.0);
     assert!(global.updated_at.is_some_and(|at| at < before), "the lender's time, not the time it was asked: {:?}", global.updated_at);
     assert_eq!(global.source, Some(LimitsSource::Session));
     // Counted once: the default is not listed again as an account entry.
-    assert_eq!(result.accounts.iter().filter(|entry| entry.provider == ProviderKind::ClaudeCode).count(), 1);
+    assert_eq!(result.accounts.iter().filter(|entry| entry.provider == ProviderKind::Codex).count(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1511,7 +1450,7 @@ async fn a_restart_renews_the_same_loan_and_a_removed_account_lets_its_loan_go()
     // A restart: the PC's leases are gone, its loans in the store are not. The next borrow renews the same loan.
     let broker = l.broker(&l.b);
     broker.forget_leases_for_test();
-    broker.acquire(ProviderKind::ClaudeCode, &l.local_account, &l.broker_account).await.unwrap();
+    broker.acquire(ProviderKind::Codex, &l.local_account, &l.broker_account).await.unwrap();
     let lent: Vec<String> =
         l.c.state.store.loans_open(koko_store::LoanRole::Lender).unwrap().into_iter().map(|loan| loan.loan_id).collect();
     assert_eq!(lent, vec![loan.clone()], "one loan on the lender, the same one");
@@ -1520,7 +1459,7 @@ async fn a_restart_renews_the_same_loan_and_a_removed_account_lets_its_loan_go()
     assert_eq!(held, vec![loan]);
 
     // The account is removed here: its loan goes back, and the binding with it.
-    crate::provider_accounts::remove(&l.b.state, ProviderInstance { kind: ProviderKind::ClaudeCode, instance: l.local_account.clone() })
+    crate::provider_accounts::remove(&l.b.state, ProviderInstance { kind: ProviderKind::Codex, instance: l.local_account.clone() })
         .await
         .unwrap();
     eventually("the loan is let go on both machines", WAIT, || {
@@ -1528,46 +1467,7 @@ async fn a_restart_renews_the_same_loan_and_a_removed_account_lets_its_loan_go()
             && l.c.state.store.loans_open(koko_store::LoanRole::Lender).unwrap().is_empty()
     })
     .await;
-    assert!(
-        l.b.state.store.meta_get(&format!("login_broker:bind:claude-code:{}", l.local_account)).unwrap().unwrap_or_default().is_empty()
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn the_lender_refreshes_ahead_of_expiry_only_once_a_running_turn_finished() {
-    let Some(l) = lending().await else { return };
-    let (thread, _) = l.thread().await;
-    let gate = Arc::new(tokio::sync::Notify::new());
-    *l.hold.0.lock().await = Some(gate.clone());
-    l.send(thread, "long task").await;
-    eventually("the turn is running", WAIT, || l.spawns().len() == 1 && !l.spawns()[0].sent.lock().unwrap().is_empty()).await;
-
-    // Four minutes left: due for a refresh, which would revoke the token the running turn uses. It waits.
-    write_login(&l.broker_dir, &l.broker_state, "tok-0", 4 * 60 * 1000);
-    let lender = l.broker(&l.c);
-    lender.watch_lent(&l.c.state).await;
-    assert!(!events_of(&l.broker_state).iter().any(|line| line.starts_with("refresh")), "{:?}", events_of(&l.broker_state));
-
-    // The turn finishes on the token it started with: no failure, no second send.
-    *l.hold.0.lock().await = None;
-    gate.notify_one();
-    eventually("the turn completes", WAIT, || l.turns(thread, "turn_completed") == 1).await;
-    assert_eq!((l.spawns().len(), l.turns(thread, "turn_failed")), (1, 0));
-    assert_eq!(l.spawns()[0].sent.lock().unwrap().len(), 1, "the message was sent once");
-    // Idle now: the refresh happens, and the next turn runs on the new token.
-    eventually_async("the lender refreshed", || {
-        let lender = lender.clone();
-        let state = l.c.state.clone();
-        let dir = l.broker_state.clone();
-        async move {
-            lender.watch_lent(&state).await;
-            events_of(&dir).iter().any(|line| line.starts_with("refresh"))
-        }
-    })
-    .await;
-    l.send(thread, "next").await;
-    eventually("the next turn", WAIT, || l.turns(thread, "turn_completed") == 2).await;
-    assert_eq!(l.spawns().last().unwrap().token, "tok-1");
+    assert!(l.b.state.store.meta_get(&format!("login_broker:bind:codex:{}", l.local_account)).unwrap().unwrap_or_default().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1576,7 +1476,7 @@ async fn choosing_a_lender_does_not_override_explicit_logins_opt_out() {
     set_login_sharing(&l.c, false, &[&l.a, &l.b]).await;
     let fresh = new_local_account(&l.b, "Refused").await;
     let bind = |instance: String| LoginBrokerBindParams {
-        provider: ProviderKind::ClaudeCode,
+        provider: ProviderKind::Codex,
         instance,
         broker_account: Some(l.broker_account.clone()),
     };
@@ -1638,6 +1538,8 @@ fn borrowed_from(node: &Node, kind: ProviderKind) -> Vec<String> {
         .into_iter()
         .filter(|loan| loan.provider == kind)
         .map(|loan| loan.peer)
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
         .collect()
 }
 
@@ -1653,7 +1555,7 @@ async fn each_agent_borrows_from_its_own_lender_and_falls_back_to_the_default() 
         provider.env.insert("FAKE_CODEX_LOG".into(), node.root.join("codex-calls").to_string_lossy().into_owned());
         node.state.settings.set(settings).unwrap();
     }
-    // The VPS lends everything: Claude (from `lending`) and Codex, to the PC and, for Codex, to the Mac.
+    // The VPS lends everything: Codex (from `lending`, and one more account), to the PC and the Mac.
     let (_, vps_login) = codex_login_of("codex@example.com", "vps-codex");
     let (vps_codex, _, pc_codex, bound) = codex_pair(&l, Some(vps_login)).await;
     bound.unwrap();
@@ -1686,9 +1588,9 @@ async fn each_agent_borrows_from_its_own_lender_and_falls_back_to_the_default() 
         })
         .await
         .unwrap_err();
-    assert!(refused.to_string().contains("Claude Code, Codex or omp"), "{refused}");
+    assert!(refused.to_string().contains("Choose a lender for Codex or omp"), "{refused}");
 
-    // The Mac has its own login of the same Codex account, opts in to logins, and lends Codex; the VPS still lends everything else.
+    // The Mac has its own login of the same Codex account, opts in to logins, and lends Codex; the VPS still lends omp.
     set_login_sharing(&l.a, true, &[&l.b]).await;
     let (mac_access, mac_login) = codex_login_of("codex@example.com", "mac-codex");
     let mac_codex = codex_account(&l.a, "Mine", Some(&mac_login));
@@ -1704,7 +1606,6 @@ async fn each_agent_borrows_from_its_own_lender_and_falls_back_to_the_default() 
     assert_eq!(moved.status.lender.as_ref().map(|lender| lender.machine_id.clone()), Some(l.c.id()), "the default stays");
     assert_eq!(moved.status.lenders_by_kind[&ProviderKind::Codex].machine_id, l.a.id());
     assert_eq!(moved.status.lenders_by_kind[&ProviderKind::Codex].chosen, Some(LenderVia::Manual));
-    assert_eq!(moved.status.lenders_by_kind[&ProviderKind::ClaudeCode].machine_id, l.c.id());
     assert_eq!(moved.status.lenders_by_kind[&ProviderKind::Omp].machine_id, l.c.id());
     assert!(moved.old_signed_out.is_empty(), "nothing is signed out unless asked");
     let pc = l.broker(&l.b);
@@ -1713,37 +1614,31 @@ async fn each_agent_borrows_from_its_own_lender_and_falls_back_to_the_default() 
             && borrowed_from(&l.b, ProviderKind::Codex) == vec![l.a.id()]
     })
     .await;
-    assert_eq!(borrowed_from(&l.b, ProviderKind::ClaudeCode), vec![l.c.id()], "Claude stays on the VPS");
     match pc.acquire(ProviderKind::Codex, &pc_codex, &mac_codex).await.unwrap().current().await.unwrap() {
         BorrowedLogin::Codex { access_token, .. } => assert_eq!(access_token, mac_access),
         other => panic!("{other:?}"),
     }
     assert_eq!(pc.account_view(ProviderKind::Codex, &pc_codex).unwrap().machine_id, l.a.id());
-    assert_eq!(pc.account_view(ProviderKind::ClaudeCode, &l.local_account).unwrap().machine_id, l.c.id());
     // The Mac lends Codex now, so it stops borrowing Codex from the VPS.
     let mac = l.broker(&l.a);
     eventually("the Mac stops borrowing Codex", WAIT, || {
         mac.binding(ProviderKind::Codex, &mac_borrowing).is_none() && borrowed_from(&l.a, ProviderKind::Codex).is_empty()
     })
     .await;
-    // Claude still runs on the VPS' token.
-    l.send(thread, "still on the vps").await;
-    eventually("second turn", WAIT, || l.turns(thread, "turn_completed") == 2).await;
     // Every machine sees the same lenders.
     for node in [&l.a, &l.b, &l.c] {
         let broker = l.broker(node);
         eventually("the agent's lender reaches everyone", WAIT, || broker.lender_for(ProviderKind::Codex) == Some(l.a.id())).await;
-        assert_eq!(broker.lender_for(ProviderKind::ClaudeCode), Some(l.c.id()));
+        assert_eq!(broker.lender_for(ProviderKind::Omp), Some(l.c.id()));
     }
     // The PC's own status names the Mac for Codex.
     let status = client(&l.b).await.call::<LoginBrokerStatusMethod>(Empty {}).await.unwrap();
     assert_eq!(status.lenders_by_kind[&ProviderKind::Codex].name, "mac");
 
-    // The Mac refuses: the sentences and the problem name the Mac, and Claude still borrows from the VPS.
+    // The Mac refuses: the sentences and the problem name the Mac.
     set_login_sharing(&l.a, false, &[&l.b]).await;
     let error = pc.renew(ProviderKind::Codex, &pc_codex, &mac_codex).await.unwrap_err();
     assert!(error.starts_with("mac doesn't let other machines use its sign-ins"), "{error}");
-    pc.renew(ProviderKind::ClaudeCode, &l.local_account, &l.broker_account).await.unwrap();
     let another = codex_account(&l.b, "Another", None);
     let refused = pc
         .bind(
@@ -1791,8 +1686,6 @@ async fn each_agent_borrows_from_its_own_lender_and_falls_back_to_the_default() 
     assert_eq!(again.old_signed_out, vec![ProviderKind::Codex], "{:?}", again.note);
     let calls = std::fs::read_to_string(l.c.root.join("codex-calls")).unwrap_or_default();
     assert!(calls.lines().any(|line| line == "logout"), "{calls}");
-    assert!(!events_of(&l.broker_state).iter().any(|event| event.starts_with("logout")), "Claude was signed out on the VPS");
-    pc.renew(ProviderKind::ClaudeCode, &l.local_account, &l.broker_account).await.unwrap();
     eventually("the PC's Codex borrows from the Mac again", WAIT, || borrowed_from(&l.b, ProviderKind::Codex) == vec![l.a.id()]).await;
 }
 

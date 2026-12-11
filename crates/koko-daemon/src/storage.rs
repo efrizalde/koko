@@ -73,6 +73,14 @@ pub async fn run(state: AppState) {
                         Ok(Err(error)) => tracing::warn!(%error, "the media sweep failed; it runs again later"),
                         _ => {}
                     }
+                    let store = state.store.clone();
+                    match tokio::task::spawn_blocking(move || store.asset_sweep(koko_store::ASSET_SWEEP_GRACE)).await {
+                        Ok(Ok(report)) if report.removed_files > 0 => {
+                            tracing::info!(files = report.removed_files, bytes = report.removed_bytes, "removed uploads no thread uses");
+                        }
+                        Ok(Err(error)) => tracing::warn!(%error, "the upload sweep failed; it runs again later"),
+                        _ => {}
+                    }
                     next_sweep = tokio::time::Instant::now() + SWEEP_EVERY;
                 }
                 next_sweep.saturating_duration_since(tokio::time::Instant::now()).max(Duration::from_secs(60))
@@ -107,6 +115,7 @@ pub async fn stats(state: &AppState) -> Result<StorageStats> {
         database_bytes: stats.database_bytes,
         files_bytes,
         reclaimable_bytes: stats.reclaimable_bytes,
+        reclaimable_files_bytes: stats.reclaimable_files_bytes,
         compacted_bytes: stats.compacted_bytes,
         needed_disk_bytes: stats.compacted_bytes.saturating_mul(2),
         free_disk_bytes: free_disk_bytes(&state.paths.db),
@@ -124,11 +133,12 @@ pub async fn reclaim(state: &AppState) -> Result<StorageReclaimStatus, RpcError>
     if !current.media_rewrite.done {
         return Err(refusal(ReclaimError::MediaMoving));
     }
-    if current.reclaimable_bytes < koko_store::NOTHING_TO_RECLAIM_BYTES {
+    let compacting = current.reclaimable_bytes >= koko_store::NOTHING_TO_RECLAIM_BYTES;
+    if !compacting && current.reclaimable_files_bytes == 0 {
         return Err(refusal(ReclaimError::NothingToReclaim));
     }
     let free = current.free_disk_bytes.unwrap_or(u64::MAX);
-    if free < current.needed_disk_bytes {
+    if compacting && free < current.needed_disk_bytes {
         return Err(refusal(ReclaimError::LowDisk { need: current.needed_disk_bytes, free }));
     }
     let running = StorageReclaimStatus::Running { written_bytes: Some(0), total_bytes: current.compacted_bytes, finishing: false };
@@ -146,13 +156,26 @@ pub async fn reclaim(state: &AppState) -> Result<StorageReclaimStatus, RpcError>
             };
             worker.storage.publish(status);
         };
+        // Uploads nothing references go first; their bytes count with the compaction's.
+        let freed_files = match worker.store.asset_sweep(koko_store::ASSET_SWEEP_GRACE) {
+            Ok(report) => {
+                if report.removed_files > 0 {
+                    tracing::info!(files = report.removed_files, bytes = report.removed_bytes, "removed uploads no thread uses");
+                }
+                report.removed_bytes
+            }
+            Err(error) => {
+                tracing::warn!(%error, "the upload sweep failed during reclaim; it runs again later");
+                0
+            }
+        };
         let outcome = worker.store.reclaim(free, &progress);
         let status = match outcome {
             Ok(freed) => {
                 tracing::info!(freed, "compacted the database");
-                StorageReclaimStatus::Done { freed_bytes: freed }
+                StorageReclaimStatus::Done { freed_bytes: freed + freed_files }
             }
-            Err(ReclaimError::NothingToReclaim) => StorageReclaimStatus::Done { freed_bytes: 0 },
+            Err(ReclaimError::NothingToReclaim) => StorageReclaimStatus::Done { freed_bytes: freed_files },
             // Another request started first; its run reports the outcome.
             Err(ReclaimError::Busy) => return,
             Err(error) => {

@@ -70,10 +70,10 @@ async fn clear_starts_the_next_turn_fresh_and_a_rewind_before_it_resumes_the_old
     }
 
     // The first turn after the clear: rewinding to it starts fresh again.
-    fixture.orchestrator.revert(thread.id, t3).await.unwrap();
+    fixture.orchestrator.revert(thread.id, t3, true).await.unwrap();
     assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().provider_session_id, None);
     // A turn before the clear: its session comes back.
-    fixture.orchestrator.revert(thread.id, t2).await.unwrap();
+    fixture.orchestrator.revert(thread.id, t2, true).await.unwrap();
     assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().provider_session_id.as_deref(), Some("session-a"));
     let _ = t1;
 }

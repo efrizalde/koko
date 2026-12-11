@@ -25,7 +25,10 @@ describe('inline code file references', () => {
   test('only path-like spans outside fences and links are candidates', () => {
     expect(fileRefCandidates(reply)).toEqual([
       'src/dashboard/UnlockPremium.tsx',
+      // Suffixed spans ask for their exact text first, then the shortened path.
+      'harga-undangan-digital.ts:100',
       'harga-undangan-digital.ts',
+      'src/server/email/templates.ts#L183',
       'src/server/email/templates.ts',
       '/panduan',
       '/api/health',
@@ -54,6 +57,26 @@ describe('inline code file references', () => {
     expect(chatLink('<https://test.everlace.cc/api/health>')).toEqual({ kind: 'external', url: 'https://test.everlace.cc/api/health' })
     const odd = linkifyFileRefs('`odd%name.ts`', () => 'odd%name.ts')
     expect(chatLink(/\]\((.*)\)$/.exec(odd)![1]!)).toEqual({ kind: 'file', path: 'odd%name.ts' })
+  })
+
+  test('a file whose name literally ends in :number wins over the line reading', () => {
+    const both: Record<string, string> = { 'docs/report.md:42': 'docs/report.md:42', 'docs/report.md': 'docs/report.md' }
+    const exact = linkifyFileRefs('see `docs/report.md:42`', path => both[path] ?? null)
+    expect(exact).toBe('see [`docs/report.md:42`](<docs/report.md%3A42>)')
+    // The encoded separator keeps the chat link parser from splitting off a line.
+    expect(chatLink(/\]\((.*)\)$/.exec(exact)![1]!)).toEqual({ kind: 'file', path: 'docs/report.md:42' })
+    // Only the shortened path on disk: the suffix is a line reference, as before.
+    const fallback = linkifyFileRefs('see `docs/report.md:42`', path => (path === 'docs/report.md' ? path : null))
+    expect(fallback).toBe('see [`docs/report.md:42`](<docs/report.md#L42>)')
+    // A literal #L name wins the same way; without it, #L keeps its line reading.
+    const hash = linkifyFileRefs('see `src/app.ts#L10`', path => (path === 'src/app.ts#L10' ? path : 'src/app.ts'))
+    expect(hash).toBe('see [`src/app.ts#L10`](<src/app.ts%23L10>)')
+    expect(chatLink(/\]\((.*)\)$/.exec(hash)![1]!)).toEqual({ kind: 'file', path: 'src/app.ts#L10' })
+    const hashFallback = linkifyFileRefs('see `src/app.ts#L10`', path => (path === 'src/app.ts' ? path : null))
+    expect(hashFallback).toBe('see [`src/app.ts#L10`](<src/app.ts#L10>)')
+    // A trailing colon without digits is not a suffix and stays untouched.
+    expect(fileRefCandidates('see `notes.md:`')).toEqual([])
+    expect(linkifyFileRefs('see `notes.md:`', () => 'notes.md')).toBe('see `notes.md:`')
   })
 
   // Review 2026-10-21: past 2,000 spans the cache was cleared whole, so links on screen turned back into code.

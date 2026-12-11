@@ -29,7 +29,8 @@ const methods = (verdict: Record<string, unknown> | undefined, ratio?: number | 
   const accounts = unifyAccounts([fresh(), vps()]).flatMap((group) => group.accounts)
   return planSetup(accounts, { machineId: 'new', name: 'laptop' }, { ...sharing, lendable }).map((item) => `${item.kind}:${item.method}`)
 }
-const BORROWED = ['claude-code:borrow', 'codex:borrow', 'cursor:sign_in']
+// Claude Code is never borrowed, even from a lender that lists it: each machine signs in to Claude Code itself.
+const BORROWED = ['codex:borrow', 'claude-code:sign_in', 'cursor:sign_in']
 const OWN = ['claude-code:sign_in', 'codex:sign_in', 'cursor:sign_in']
 
 describe('borrowing during set-up', () => {
@@ -58,8 +59,10 @@ describe('borrowing during set-up', () => {
   test('“Set up” follows the same rule', () => {
     const machines = [fresh(), vps()]
     const view = (usable: boolean) => ({ machines, groups: unifyAccounts(machines), sharing: { machineId: 'vps', machine: 'kdi-vps', usable } }) as unknown as UnifiedView
-    const offer = { id: 'new_machine:new', kind: 'new_machine', fingerprint: 'f', machine_id: 'new', machine_name: 'laptop', keys: ['claude-code:w@x.com'], machines: ['vps'] } as Offer
-    expect(setupItems(view(true), offer).map((i) => [i.method, i.lender?.account])).toEqual([['borrow', 'a1']])
+    const offer = { id: 'new_machine:new', kind: 'new_machine', fingerprint: 'f', machine_id: 'new', machine_name: 'laptop', keys: ['codex:c@x.com'], machines: ['vps'] } as Offer
+    expect(setupItems(view(true), offer).map((i) => [i.method, i.lender?.account])).toEqual([['borrow', 'c1']])
+    const claude = { ...offer, keys: ['claude-code:w@x.com'] } as Offer
+    expect(setupItems(view(true), claude).map((i) => [i.method, i.lender?.account])).toEqual([['sign_in', undefined]])
     expect(setupItems(view(false), offer).map((i) => [i.method, i.lender])).toEqual([['sign_in', undefined]])
   })
 })
@@ -92,10 +95,11 @@ describe('choosing who lends', () => {
     expect(supportsPerKind(['login.broker.v1'])).toBe(false)
   })
   test('marks the sharing machine only on the sign-ins it lends', () => {
-    const all = [fresh({ accounts: [account('claude-code', 'm1', 'w@x.com')] }), vps()]
+    const all = [fresh({ accounts: [account('claude-code', 'm1', 'w@x.com'), account('codex', 'm2', 'c@x.com')] }), vps()]
     const marked = (kind: string, sharing: string | null) => chipsFor(unifyAccounts(all).find((g) => g.kind === kind)!.accounts[0]!, all, sharing).filter((c) => c.lender).map((c) => c.machineId)
-    expect(marked('claude-code', 'vps')).toEqual(['vps'])
-    expect(marked('claude-code', null)).toEqual([])
+    expect(marked('codex', 'vps')).toEqual(['vps'])
+    expect(marked('codex', null)).toEqual([])
+    expect(marked('claude-code', 'vps')).toEqual([])
     expect(marked('cursor', 'vps')).toEqual([])
   })
 })
@@ -266,16 +270,17 @@ describe('a lender per agent', () => {
     const machines = [fresh(), vps()]
     const groups = unifyAccounts(machines)
     const lending = { machineId: 'vps', machine: 'kdi-vps', usable: true }
-    // Claude Code comes from kdi-vps; nobody lends Codex.
-    const view = { machines, groups, sharing: null, lenders: { 'claude-code': lending } } as unknown as UnifiedView
+    // Codex comes from kdi-vps; nobody lends omp, and Claude Code is never lent.
+    const view = { machines, groups, sharing: null, lenders: { codex: lending } } as unknown as UnifiedView
     const accounts = groups.flatMap((group) => group.accounts)
-    expect(planSetup(accounts, { machineId: 'new', name: 'laptop' }, lenderSource(view)).map((item) => `${item.kind}:${item.method}`)).toEqual(['claude-code:borrow', 'codex:sign_in', 'cursor:sign_in'])
+    expect(planSetup(accounts, { machineId: 'new', name: 'laptop' }, lenderSource(view)).map((item) => `${item.kind}:${item.method}`)).toEqual(['codex:borrow', 'claude-code:sign_in', 'cursor:sign_in'])
     const codex = accounts.find((a) => a.kind === 'codex')!
     const claude = accounts.find((a) => a.kind === 'claude-code')!
-    expect(planSignIn(codex, { machineId: 'new', name: 'laptop' }, lenderSource(view)).method).toBe('sign_in')
-    expect(planSignIn(claude, { machineId: 'new', name: 'laptop' }, lenderSource(view))).toMatchObject({ method: 'borrow', lender: { machine: 'kdi-vps', account: 'a1' } })
-    // A daemon with one lender for every agent: it lends both.
+    expect(planSignIn(codex, { machineId: 'new', name: 'laptop' }, lenderSource(view))).toMatchObject({ method: 'borrow', lender: { machine: 'kdi-vps', account: 'c1' } })
+    expect(planSignIn(claude, { machineId: 'new', name: 'laptop' }, lenderSource(view)).method).toBe('sign_in')
+    // A daemon with one lender for every agent: it lends Codex, and Claude Code still signs in here.
     const one = { machines, groups, sharing: lending, lenders: null } as unknown as UnifiedView
     expect(planSignIn(codex, { machineId: 'new', name: 'laptop' }, lenderSource(one)).method).toBe('borrow')
+    expect(planSignIn(claude, { machineId: 'new', name: 'laptop' }, lenderSource(one)).method).toBe('sign_in')
   })
 })

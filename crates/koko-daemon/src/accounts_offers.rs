@@ -396,9 +396,7 @@ mod tests {
     #[test]
     fn each_situation_has_its_offer() {
         let offers = compute(&network());
-        let always = find(&offers, "always_on:vps").expect("the VPS lends Claude");
-        assert_eq!(always.keys, vec!["claude-code:work@example.com"], "Cursor can't be lent");
-        assert_eq!(always.machines, vec!["mac"]);
+        assert!(find(&offers, "always_on:vps").is_none(), "Claude Code is never lent, and Cursor can't be");
         assert!(find(&offers, "always_on:mac").is_none(), "not reliably online");
         let new = find(&offers, "new_machine:mac").unwrap();
         assert_eq!(new.keys, vec!["claude-code:work@example.com", "cursor:work@example.com"]);
@@ -409,18 +407,28 @@ mod tests {
         assert_eq!((clash.was.as_str(), clash.now.as_str()), ("claude-code:me@home.org", "claude-code:work@example.com"));
         assert!(offers.iter().all(|offer| offer.machine_id != "old"));
         assert!(offers.iter().all(|offer| offer.dismissed.is_none()));
+        // With a signed-in Codex account, the always-on VPS is offered for Codex alone.
+        let with_codex = || {
+            let mut inputs = network();
+            inputs.holdings.get_mut("vps").unwrap().accounts.push(holding(
+                ProviderKind::Codex,
+                "x1",
+                Some("codex:work@example.com"),
+                AccountStatus::SignedIn,
+            ));
+            inputs
+        };
+        let always = find(&compute(&with_codex()), "always_on:vps").cloned().expect("the VPS lends Codex");
+        assert_eq!(always.keys, vec!["codex:work@example.com"], "Claude Code and Cursor can't be lent");
+        assert_eq!(always.machines, vec!["mac"]);
         // A machine already lending gets no always-on offer.
-        let mut lent = network();
+        let mut lent = with_codex();
         lent.lenders = koko_protocol::LENDABLE_KINDS.into_iter().map(|kind| (kind, "vps".to_string())).collect();
         assert!(find(&compute(&lent), "always_on:vps").is_none());
-        // Lending only Codex (its own lender), the VPS is still offered for Claude.
-        let mut codex_only = network();
+        // Lending Codex (its own lender), nothing else of the VPS is lendable: no offer, never one for Claude.
+        let mut codex_only = with_codex();
         codex_only.lenders = [(ProviderKind::Codex, "vps".to_string())].into();
-        assert_eq!(find(&compute(&codex_only), "always_on:vps").unwrap().keys, vec!["claude-code:work@example.com"]);
-        // Lending Claude for its agent, nothing else of the VPS is lendable: no offer.
-        let mut claude = network();
-        claude.lenders = [(ProviderKind::ClaudeCode, "vps".to_string())].into();
-        assert!(find(&compute(&claude), "always_on:vps").is_none());
+        assert!(find(&compute(&codex_only), "always_on:vps").is_none());
     }
 
     #[test]

@@ -25,6 +25,7 @@ import { FONT_MONO } from '../theme.ts'
 import { Dialog, DialogHeader } from '../nav/overlay.tsx'
 import { cachedCodeTheme, cachedMarkdownTheme, CODE, muted, TEXT } from './kit.tsx'
 import { CopyAction } from './bubble.tsx'
+import { RunCodeAction } from './RunCodeAction.tsx'
 import { Button } from '../kit/Button.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
 import { T } from './glyphs.ts'
@@ -42,6 +43,8 @@ import { StreamMarkdown } from './StreamMarkdown.tsx'
 import { DiffChunk } from './DiffChunk.tsx'
 import { hasDiffFence, isDiffLanguage, splitDiffFences } from './diffFence.ts'
 import { hasMath, rewriteInlineMath, splitMath } from './mathText.ts'
+import { splitTables, type ParsedTable } from '../../../../packages/koko-client/src/tableCopy.ts'
+import { TableBlock } from './TableBlock.tsx'
 import { MathBlock } from './MathBlock.tsx'
 import { useMathEnabled } from './mathSetting.ts'
 import { DocumentMarkdown } from '../native/markdownDocument.tsx'
@@ -51,8 +54,10 @@ import { observeElementBounds, type ElementBoundsEvent } from '../native/layout.
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { openTarget } from '../platform/os.ts'
 
-/** `image`: a Markdown image on a line of its own (`text` is its source as written, `alt` its caption). */
-export type MarkdownPart = { kind: 'prose' | 'code' | 'image'; text: string; language?: string; alt?: string; key: string }
+/** `image`: a Markdown image on a line of its own (`text` is its source as written, `alt` its caption).
+ *  `closed` on a code part: the closing fence was seen, so `text` is the whole fence body; an unclosed
+ *  fence (a reply cut off mid-block) is partial and must not be treated as a complete command. */
+export type MarkdownPart = { kind: 'prose' | 'code' | 'image'; text: string; language?: string; alt?: string; closed?: boolean; key: string }
 
 // Bare destinations may hold spaces: agents write `![x](/path/Booking form.png)` without the `<…>` CommonMark wants.
 const IMAGE = /!\[([^\]\n]*)\]\((?:<([^>\n]+)>|([^()\s](?:[^()\n]*?(?:\([^()\n]*\))?)*?))(?:\s+"[^"\n]*")?\s*\)/g
@@ -288,8 +293,8 @@ export function markdownParts(source: string): MarkdownPart[] {
   const parts: MarkdownPart[] = []
   const lines = source.split('\n')
   let prose: string[] = [], code: string[] = [], fence = '', language = ''
-  const push = (kind: MarkdownPart['kind'], text: string, lang?: string, alt?: string) => {
-    if (text) parts.push({ kind, text, language: lang, ...(alt !== undefined ? { alt } : {}), key: String(parts.length) })
+  const push = (kind: MarkdownPart['kind'], text: string, lang?: string, alt?: string, closed?: boolean) => {
+    if (text) parts.push({ kind, text, language: lang, ...(alt !== undefined ? { alt } : {}), ...(closed !== undefined ? { closed } : {}), key: String(parts.length) })
   }
   // Reference images resolve against the whole document's definitions, including ones after a fence.
   const definitions = collectReferenceDefinitions(source)
@@ -301,13 +306,13 @@ export function markdownParts(source: string): MarkdownPart[] {
     const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
     if (fence) {
       if (marker && marker[1]![0] === fence[0] && marker[1]!.length >= fence.length && !marker[2]!.trim()) {
-        push('code', code.join('\n'), language); code = []; fence = ''
+        push('code', code.join('\n'), language, undefined, true); code = []; fence = ''
       } else code.push(line)
     } else if (marker && !(marker[1]![0] === '`' && marker[2]!.includes('`'))) {
       flush(); fence = marker[1]!; language = marker[2]!.trim().split(/\s+/)[0] ?? ''
     } else prose.push(line)
   }
-  if (fence) push('code', code.join('\n'), language)
+  if (fence) push('code', code.join('\n'), language, undefined, false)
   flush()
   // Cache only small answers; retained source strings must remain bounded.
   if (source.length <= 32_768) {
@@ -429,13 +434,16 @@ function lineCount(text: string) {
 }
 
 /** `.chat-markdown-codeblock__header`: 1.6px 6.4px 1.6px 9.6px around 24px kit buttons; no border or rule under the header. */
-export const CodeHeader = memo(function CodeHeader({ part, expanded, wrap, onExpand, onWrap }: {
+export const CodeHeader = memo(function CodeHeader({ part, expanded, wrap, onExpand, onWrap, runThreadId }: {
   part: MarkdownPart; expanded: boolean; wrap: boolean; onExpand?: () => void; onWrap: () => void
+  /** Set when this block may run in the thread's terminal (#254); the caller gates shell/closed/truncation. */
+  runThreadId?: string
 }) {
   const t = useTheme()
   return <div testId="code-header" style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 1.6, paddingBottom: 1.6, paddingLeft: 9.6, paddingRight: 6.4, borderTopLeftRadius: CODE.radius, borderTopRightRadius: CODE.radius, overflow: 'hidden', backgroundColor: t.codeSurface }}>
     <Label color={muted(t)} size={11.52} lineHeight={16.128} font={FONT_MONO} style={{ flexGrow: 1 }}>{part.language === 'mermaid' ? 'Mermaid source' : part.language || 'text'}</Label>
     {onExpand && <Button testId="code-expand" variant="ghost" size="sm" onClick={onExpand}>{expanded ? 'Show less' : 'Show more'}</Button>}
+    {runThreadId && <RunCodeAction text={part.text} language={part.language} threadId={runThreadId} />}
     <IconButton testId="code-wrap" label={wrap ? 'Disable line wrap' : 'Wrap lines'} icon={T.textWrap} glyph={13} size="sm" active={wrap} onClick={onWrap} />
     <CopyAction text={part.text} testId="code-copy" />
   </div>
@@ -588,14 +596,15 @@ export const Prose = memo(function Prose({ text, definitions }: { text: string; 
   // A Markdown file opens rendered, whole (`ChatFileLink.tsx`); "Show source" goes back to the numbered code view.
   const rendered = !!preview?.markdown && !preview.raw
   const shown = preview && fromLine(preview.text, preview.whole || rendered ? undefined : preview.line)
-  const proseNode = (segmentSource: string) => <markdown testId="reply-prose" source={segmentSource} theme={theme} onLinkClick={e => { if (e.value) void open(e.value) }} onLinkContextMenu={e => { if (!e.value) return; const target = chatLink(e.value); if (target.kind === 'file') setFileMenu({ path: target.path, at: { x: e.x ?? 0, y: e.y ?? 0 } }) }} style={{ color: t.text, userSelect: 'text' }} />
+  // FencedMarkdown, not the raw node, so tables in the prose carry their copy menu (#253) beside the diff fences.
+  const proseNode = (segmentSource: string) => <FencedMarkdown testId="reply-prose" source={segmentSource} theme={theme} onLinkClick={e => { if (e.value) void open(e.value) }} onLinkContextMenu={e => { if (!e.value) return; const target = chatLink(e.value); if (target.kind === 'file') setFileMenu({ path: target.path, at: { x: e.x ?? 0, y: e.y ?? 0 } }) }} style={{ color: t.text, userSelect: 'text' }} />
   const alertNode = (segmentSource: string) => {
     const parts = splitAlerts(segmentSource)
     if (parts.length === 1 && parts[0]!.kind === 'text') return proseNode(withReferenceDefinitions(transform(segmentSource), definitions ?? ''))
     return <div testId="reply-prose" style={{ display: 'flex', flexDirection: 'column', gap: BLOCK_MARGIN }}>
       {parts.map((segment, i) => segment.kind === 'alert'
-        ? <AlertCallout key={i} kind={segment.alert}><markdown source={withReferenceDefinitions(transform(segment.body), definitions ?? '')} theme={theme} onLinkClick={e => { if (e.value) void open(e.value) }} style={{ color: t.text, userSelect: 'text' }} /></AlertCallout>
-        : <markdown key={i} source={withReferenceDefinitions(transform(segment.text), definitions ?? '')} theme={theme} onLinkClick={e => { if (e.value) void open(e.value) }} onLinkContextMenu={e => { if (!e.value) return; const target = chatLink(e.value); if (target.kind === 'file') setFileMenu({ path: target.path, at: { x: e.x ?? 0, y: e.y ?? 0 } }) }} style={{ color: t.text, userSelect: 'text' }} />)}
+        ? <AlertCallout key={i} kind={segment.alert}><FencedMarkdown source={withReferenceDefinitions(transform(segment.body), definitions ?? '')} theme={theme} onLinkClick={e => { if (e.value) void open(e.value) }} style={{ color: t.text, userSelect: 'text' }} /></AlertCallout>
+        : <FencedMarkdown key={i} source={withReferenceDefinitions(transform(segment.text), definitions ?? '')} theme={theme} onLinkClick={e => { if (e.value) void open(e.value) }} onLinkContextMenu={e => { if (!e.value) return; const target = chatLink(e.value); if (target.kind === 'file') setFileMenu({ path: target.path, at: { x: e.x ?? 0, y: e.y ?? 0 } }) }} style={{ color: t.text, userSelect: 'text' }} />)}
     </div>
   }
   return <>
@@ -638,7 +647,7 @@ export function TextDetail({ text, title, code = false, onClose }: { text: strin
     <div style={{ display: 'flex', justifyContent: 'flex-end', paddingRight: 16 }}><CopyAction text={text} /></div>
     <virtual-list style={{ height: 480 }} estimatedItemHeight={400} overdraw={240}>
       {chunks.map((chunk, i) => <div key={i} style={{ padding: 12 }}>
-        {code ? <CodeChunk text={chunk} wrap={true} /> : <markdown source={withReferenceDefinitions(chunk, definitions)} theme={cachedMarkdownTheme(t)} style={{ color: t.text, userSelect: 'text' }} />}
+        {code ? <CodeChunk text={chunk} wrap={true} /> : <FencedMarkdown source={chunk} definitions={definitions} theme={cachedMarkdownTheme(t)} style={{ color: t.text, userSelect: 'text' }} />}
       </div>)}
     </virtual-list>
   </Dialog>
@@ -683,6 +692,7 @@ type FencedBlock =
   | { kind: 'markdown'; text: string }
   | { kind: 'diff'; text: string; raw: string; language: string }
   | { kind: 'math'; tex: string; source: string }
+  | { kind: 'table'; text: string; table: ParsedTable }
 
 /** A display formula inside Markdown that native `<markdown>` or a worker-parsed document draws (#75). The Preview/Source
  *  choice is row state keyed by the formula, so a culled piece comes back as the reader left it. */
@@ -709,10 +719,22 @@ export const FencedMarkdown = memo(function FencedMarkdown({ document = false, d
     const base: FencedBlock[] = diffs?.some(segment => segment.kind === 'diff')
       ? diffs.map(segment => segment.kind === 'diff' ? segment : { kind: 'markdown', text: segment.text })
       : [{ kind: 'markdown', text: source }]
-    if (!mathOn || !hasMath(source)) return base.some(block => block.kind !== 'markdown') ? base : null
-    const out: FencedBlock[] = []
+    // Tables split out of the prose so each carries its copy menu (#253); the
+    // parsed table reads the source as written, before any math rewrite.
+    const withTables: FencedBlock[] = []
     let changed = base.some(block => block.kind !== 'markdown')
     for (const block of base) {
+      if (block.kind !== 'markdown') { withTables.push(block); continue }
+      for (const segment of splitTables(block.text)) {
+        if (segment.kind === 'table') { withTables.push({ kind: 'table', text: segment.text, table: segment.table }); changed = true }
+        else withTables.push({ kind: 'markdown', text: segment.text })
+      }
+    }
+    if (!mathOn || !hasMath(source)) return changed ? withTables : null
+    const out: FencedBlock[] = []
+    for (const block of withTables) {
+      // A table's render text takes the inline rewrite; its parsed cells keep the source for copying.
+      if (block.kind === 'table') { out.push({ ...block, text: rewriteInlineMath(block.text) }); continue }
       if (block.kind !== 'markdown') { out.push(block); continue }
       for (const segment of splitMath(block.text)) {
         if (segment.kind === 'math') { out.push({ kind: 'math', tex: segment.tex, source: segment.source }); changed = true; continue }
@@ -749,7 +771,9 @@ export const FencedMarkdown = memo(function FencedMarkdown({ document = false, d
       ? <DiffFence key={i} text={block.text} raw={block.raw} language={block.language} />
       : block.kind === 'math'
         ? <MathFence key={i} tex={block.tex} source={block.source} />
-        : <div key={i} style={{ display: 'flex', flexDirection: 'column' }}><Prose {...(i === firstProse ? props : rest)} style={text} source={withReferenceDefinitions(block.text, carried)} /></div>)}
+        : block.kind === 'table'
+          ? <TableBlock key={i} table={block.table}><Prose {...rest} style={text} source={withReferenceDefinitions(block.text, carried)} /></TableBlock>
+          : <div key={i} style={{ display: 'flex', flexDirection: 'column' }}><Prose {...(i === firstProse ? props : rest)} style={text} source={withReferenceDefinitions(block.text, carried)} /></div>)}
   </div>
 })
 

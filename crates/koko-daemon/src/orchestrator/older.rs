@@ -123,7 +123,7 @@ impl Orchestrator {
             return Err(anyhow!(subagents::READ_ONLY_ERROR));
         }
         if current.inbound.is_some() {
-            return Err(anyhow!(inbound::INBOUND_READ_ONLY));
+            return Err(inbound::record_thread_refused(&current));
         }
         if current.status != ThreadStatus::Archived {
             return Ok(current);

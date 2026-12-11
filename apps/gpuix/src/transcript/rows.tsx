@@ -543,7 +543,7 @@ const ToolRow = memo(function ToolRow({ block, ctx }: { block: ToolBlock; ctx: R
         stem={open && canExpand && children.length > 0}
         onClick={child ? () => openThread(child.id, (child as StateThread).machineId) : canExpand ? () => { if (!open) markTreeOpen(); setOpen(!open) } : undefined}
       />
-      {view.item?.write && agentItemWriteResult(view.itemResult) && (!ctx.inlineItemIds || ctx.inlineItemIds.has(block.call.id)) && <AgentItemCard result={agentItemWriteResult(view.itemResult)!} />}
+      {view.item?.write && agentItemWriteResult(view.itemResult) && (!ctx.inlineItemIds || ctx.inlineItemIds.has(block.call.id)) && <AgentItemCard result={agentItemWriteResult(view.itemResult)!} threadId={ctx.threadId} />}
       {canExpand && <ToolPanel block={block} ctx={ctx} view={view} open={open} nested={children} />}
       {tree.lines}
     </Rise>
