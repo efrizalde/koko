@@ -306,3 +306,20 @@ export function convertTypedSlashSkills(parts: readonly ContentPart[], skillItem
   }
   return converted ? out : [...parts]
 }
+
+export interface SkillTrigger {
+  start: number;
+  query: string;
+}
+/** A `$` skill query is empty (the full list) or letter-led name characters; prices never qualify. */
+export function isSkillTriggerQuery(query: string): boolean {
+  return /^(?:[A-Za-z][A-Za-z0-9:_-]*)?$/.test(query);
+}
+/** The `$` skill trigger ending at the caret, or null when the text is prose such as a price. */
+export function skillTriggerAt(text: string, caret: number): SkillTrigger | null {
+  const dollar = text.lastIndexOf("$", caret - 1);
+  if (dollar < 0 || (dollar > 0 && !/\s/.test(text[dollar - 1]!))) return null;
+  const query = text.slice(dollar + 1, caret);
+  if (!isSkillTriggerQuery(query)) return null;
+  return { start: dollar, query };
+}

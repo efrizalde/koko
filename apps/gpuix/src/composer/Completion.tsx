@@ -47,6 +47,7 @@ import { FONT_MONO } from '../theme.ts'
 import {
   buildStructuredTextParts,
   createComposerMentionReference,
+  skillTriggerAt,
   createComposerPullReference,
   pullReferenceIdentity,
   pullReferencePart,
@@ -244,14 +245,7 @@ export function useCompletion({
     const skillOnly = token.toLowerCase().startsWith('skill:')
     return { start, query: skillOnly ? token.slice(6) : token, skillOnly }
   }, [text, caret])
-  const skill = useMemo(() => {
-    if (!provider) return null
-    const dollar = text.lastIndexOf('$', caret - 1)
-    if (dollar < 0 || (dollar > 0 && !/\s/.test(text[dollar - 1]!))) return null
-    const query = text.slice(dollar + 1, caret)
-    if (!/^(?:[A-Za-z][A-Za-z0-9:_-]*)?$/.test(query)) return null
-    return { start: dollar, query }
-  }, [text, caret, provider])
+  const skill = useMemo(() => (provider ? skillTriggerAt(text, caret) : null), [text, caret, provider])
   // `#` browses the current repository's pull requests; it needs a project to list from.
   const hash = useMemo(() => (projectId ? hashAtCaret(text, caret) : null), [text, caret, projectId])
   const [pullList, setPullList] = useState<{ key: string; pulls: PullRequest[]; error: string | null }>({ key: '', pulls: [], error: null })
