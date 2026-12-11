@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { View } from "react-native";
 import { router } from "expo-router";
 import type { ContentPart } from "../state/protocol";
@@ -7,7 +8,9 @@ import { radius } from "../ui/theme";
 import { AgentResultsList, ThreadMessageCard } from "./OrchestrationParts";
 import { SystemRowLine } from "./CoordinatorCards";
 import { threadReferenceLabel } from "../../../../packages/koko-client/src/threadReferences";
+import { isTextAttachment } from "../../../../packages/koko-client/src/mediaTypes";
 import { AuthedImage } from "../ui/AuthedImage";
+import { AttachmentTextPreview } from "./AttachmentTextPreview";
 
 /** `owner` is the thread (or machine) the attachment lives on; without it, the computer the phone is at. */
 export function imageSource(part: ContentPart, localUri?: string, owner?: RequestOwner) {
@@ -21,6 +24,41 @@ export function imageSource(part: ContentPart, localUri?: string, owner?: Reques
     if (source) return source;
   }
   return undefined;
+}
+
+/** A text attachment in a sent message: its name line opens the text preview. */
+function TextAttachmentLine({
+  part,
+  owner,
+}: {
+  part: Extract<ContentPart, { type: "attachment" }>;
+  owner?: RequestOwner;
+}) {
+  const [previewing, setPreviewing] = useState(false);
+  return (
+    <>
+      <Tap
+        label={`Preview ${part.name}`}
+        onPress={() => setPreviewing(true)}
+        style={[styles.line, { paddingHorizontal: 2 }]}
+      >
+        <Icon name="doc.text" size={15} />
+        <T variant="footnote" numberOfLines={1} style={{ flexShrink: 1 }}>
+          {part.name}
+        </T>
+        <Icon name="chevron.right" size={12} />
+      </Tap>
+      {previewing && (
+        <AttachmentTextPreview
+          assetId={part.asset_id}
+          name={part.name}
+          size={part.size}
+          owner={owner}
+          onClose={() => setPreviewing(false)}
+        />
+      )}
+    </>
+  );
 }
 
 export function MessagePart({
@@ -54,6 +92,8 @@ export function MessagePart({
     );
   if (part.type === "text") return <T selectable={selectable}>{part.text}</T>;
   if (part.type === "image" || part.type === "media") return null;
+  if (part.type === "attachment" && isTextAttachment(part.name, part.media_type))
+    return <TextAttachmentLine part={part} owner={owner} />;
   if (part.type === "thread_message") return <ThreadMessageCard part={part} />;
   if (part.type === "agent_results") return <AgentResultsList items={part.items} />;
   if (part.type === "system_row") return <SystemRowLine text={part.text} />;

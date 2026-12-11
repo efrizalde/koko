@@ -16,6 +16,11 @@ const sources = {
   "expo-crypto": "export { randomUUID } from 'node:crypto'; export function getRandomValues(bytes) { bytes.fill(7); return bytes; }",
   "expo/fetch": `export async function fetch(url, init) {
       (globalThis.__fetches ??= []).push({ url, init });
+      // A test may stage an asset body (bytes + Content-Range) for ranged reads.
+      if (globalThis.__fetchAsset) {
+        const { bytes, contentRange } = globalThis.__fetchAsset;
+        return { ok: true, headers: { get: (name) => (name.toLowerCase() === "content-range" ? contentRange ?? null : null) }, arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) };
+      }
       return { ok: globalThis.__fetchOk !== false, json: async () => ({ id: "a1", name: "pic.png", media_type: "image/png", size: 3 }) };
     }`,
   react: "export const useCallback = fn => fn; export const useMemo = fn => fn(); export const useEffect = () => {}; export const useRef = (current) => ({ current }); export const useState = (value) => [typeof value === 'function' ? value() : value, () => {}]; export const useSyncExternalStore = (...args) => globalThis.reconnectSubscribe?.(...args) ?? args[1]();",

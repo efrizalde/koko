@@ -89,6 +89,8 @@ import {
   type SendSource,
 } from "../state/sendTransition";
 import { imageSource } from "./MessagePart";
+import { AttachmentTextPreview } from "./AttachmentTextPreview";
+import { isTextAttachment } from "../../../../packages/koko-client/src/mediaTypes";
 import {
   MorphingMenu,
   type MenuOrigin,
@@ -258,6 +260,7 @@ export const Composer = memo(function Composer({
     : "";
   const [adding, setAdding] = useState(false);
   const [attachments, setAttachments] = useState<ContentPart[]>([]);
+  const [previewingAttachment, setPreviewingAttachment] = useState<number | null>(null);
   const [selectedParts, setSelectedParts] = useState<ContentPart[]>([]);
   const [skillCatalog, setSkillCatalog] = useState<SkillInfo[]>([]);
   const tokenSources = useMemo(
@@ -884,9 +887,18 @@ export const Composer = memo(function Composer({
                     exiting={busy ? undefined : ATTACH_EXIT}
                   >
                     <Tap
-                      label={`Remove ${contextLabel(part)}`}
+                      label={
+                        part.type === "attachment" && isTextAttachment(part.name, part.media_type)
+                          ? `Preview ${part.name}`
+                          : `Remove ${contextLabel(part)}`
+                      }
                       disabled={busy}
                       onPress={() => {
+                        // A text attachment previews; removal lives in the preview. Other chips remove on tap, as before.
+                        if (part.type === "attachment" && isTextAttachment(part.name, part.media_type)) {
+                          setPreviewingAttachment(index);
+                          return;
+                        }
                         setAttachments((previous) =>
                           previous.filter((_, i) => i !== index),
                         );
@@ -964,7 +976,14 @@ export const Composer = memo(function Composer({
                             : { position: "absolute", right: 3, top: 3 }
                         }
                       >
-                        <Icon name="xmark" size={11} />
+                        <Icon
+                          name={
+                            part.type === "attachment" && isTextAttachment(part.name, part.media_type)
+                              ? "doc.text"
+                              : "xmark"
+                          }
+                          size={11}
+                        />
                       </View>
                     </Tap>
                   </Animated.View>
@@ -973,6 +992,22 @@ export const Composer = memo(function Composer({
             </ScrollView>
           </View>
         )}
+
+        {previewingAttachment !== null &&
+          attachments[previewingAttachment]?.type === "attachment" && (
+            <AttachmentTextPreview
+              assetId={attachments[previewingAttachment].asset_id}
+              name={attachments[previewingAttachment].name}
+              size={attachments[previewingAttachment].size}
+              owner={{ threadId: thread?.id }}
+              onRemove={() =>
+                setAttachments((previous) =>
+                  previous.filter((_, i) => i !== previewingAttachment),
+                )
+              }
+              onClose={() => setPreviewingAttachment(null)}
+            />
+          )}
 
         <View
           ref={inputBounds}
