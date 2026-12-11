@@ -8,8 +8,15 @@
 // adding one.
 import { traceThreadClick } from '../perf/startup.ts'
 import { useSyncExternalStore } from 'react'
-import { getState, selectDraft, selectThread, subscribe } from '../state.ts'
+import { isFreeChatProject } from '../../../../packages/koko-client/src/types.ts'
+import { machineMemoryKey } from '../../../../packages/koko-client/src/machineTarget.ts'
+import { getState, machinesOfProject, ownProjectId, selectDraft, selectThread, subscribe } from '../state.ts'
 import { patchDraft } from '../composer/store.ts'
+import { chooseMachine } from '../composer/machineTarget.ts'
+import { machineHub, machineRows } from '../machines/index.ts'
+import { orderProjects } from '../shared/state/sidebarOrganize.ts'
+import { getSpaces } from '../spaces/store.ts'
+import { resolveNewThreadScope } from './newThreadScope.ts'
 import { getNav, setNav, subscribeNav, type NavEntry, type NavHistory, type Page } from './store.ts'
 import { loadView, saveView } from '../environments/workspace.ts'
 
@@ -260,11 +267,69 @@ export function openThread(id: string, machineId?: string) {
   if (getState().selectedId !== id) void selectThread(id, machineId)
 }
 
-/** `newThread()` (`state/nav.ts`): a project's draft, or a free chat. */
+/** The project of the thread on screen (the focused pane's), or null for none or a free chat. */
+function currentThreadProjectId(): string | null {
+  const s = getState()
+  const id = s.selectedId
+  if (!id) return null
+  const thread = s.threads.find((t) => t.id === id) ?? getNav().children[id] ?? (s.open.thread?.id === id ? s.open.thread : undefined)
+  if (!thread) return null
+  const projectId = ownProjectId(thread)
+  return projectId && !isFreeChatProject(projectId) && s.projects.some((p) => p.id === projectId) ? projectId : null
+}
+
+/** The active Space's id, mirroring `currentSpaceId` in `spaces/current.ts` (that module imports this one). */
+function activeSpaceId(): string | null {
+  const { supported, spaces } = getSpaces()
+  const saved = getNav().spaceId
+  if (supported === false) return null
+  if (supported === null) return saved
+  if (saved && spaces.some((space) => space.id === saved)) return saved
+  return spaces[0]?.id ?? null
+}
+
+/** The sidebar's machine filter, when it still names a known machine. */
+function activeMachineFilter(): string | null {
+  const filter = getNav().machineFilter
+  return filter && machineRows(machineHub()).some((machine) => machine.machineId === filter) ? filter : null
+}
+
+/**
+ * `newThread()` (`state/nav.ts`): an explicit project's draft, or a generic New
+ * Thread in the current scope (Option A: the thread on screen's project, then
+ * the active Space, then the machine filter, then a free chat). The draft's
+ * headline picker shows the resolved project, and a matching machine filter
+ * pins the draft's machine so the chip shows it too.
+ */
 export function newThread(projectId?: string, purpose?: 'thread' | 'coordinator') {
   setNav({ page: 'home' })
-  if (projectId) selectDraft(projectId, purpose)
-  else selectFreeDraft()
+  if (projectId) return selectDraft(projectId, purpose)
+  const s = getState()
+  const spaceId = activeSpaceId()
+  const machineFilter = activeMachineFilter()
+  const local = machineHub().localMachineId
+  const onMachine = (id: string) => {
+    if (!machineFilter) return false
+    const machines = machinesOfProject(id)
+    return machines.length ? machines.includes(machineFilter) : machineFilter === local
+  }
+  const ordered = orderProjects(s.projects.filter((p) => !isFreeChatProject(p.id)), getNav().projectOrder)
+  const scope = resolveNewThreadScope({
+    threadProjectId: currentThreadProjectId(),
+    spaceProjectIds: spaceId ? ordered.filter((p) => p.space_id === spaceId).map((p) => p.id) : [],
+    machineFilter,
+    machineProjectIds: ordered.filter((p) => onMachine(p.id)).map((p) => p.id),
+    projectOnMachine: onMachine,
+  })
+  if (scope.projectId) selectDraft(scope.projectId, purpose)
+  else if (purpose) {
+    selectDraft(undefined, purpose)
+    patchDraft({ projectId: null, worktree: null, baseBranch: null })
+  } else selectFreeDraft()
+  if (scope.projectId && scope.machineId) {
+    const logical = machineHub().view().projects.find((item) => item.instances.some((instance) => instance.project.id === scope.projectId))
+    if (logical) chooseMachine(machineMemoryKey(logical), scope.machineId)
+  }
 }
 
 /**
