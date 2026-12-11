@@ -4,7 +4,7 @@ import type { Thread } from '../../../../packages/koko-client/src/types.ts'
 import { badgeCount, createBadgeWatcher, normalizeBadgeEnabled } from './osBadge.ts'
 
 const thread = (id: string, over: Partial<Thread> = {}): Thread => ({
-  id, title: id, project_id: 'p1', status: 'idle', updated_at: '2026-12-11T00:00:00Z', last_seq: 10,
+  id, title: id, project_id: 'p1', status: 'idle', updated_at: new Date(Date.now() - 60_000).toISOString(), last_seq: 10,
   provider: { kind: 'claude-code', instance: 'default' },
   ...over,
 } as unknown as Thread)
