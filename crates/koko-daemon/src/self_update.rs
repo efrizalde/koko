@@ -385,21 +385,38 @@ async fn install(state: &AppState, client: &reqwest::Client, release: &Release) 
     let repo = crate::github::configured_koko_repo()?;
     let base = release.archive_base(&repo);
     let signature = client.get(format!("{base}/{name}.koko.sig")).send().await?.error_for_status()?.bytes().await?;
-    let mut response = client.get(format!("{base}/{name}")).send().await?.error_for_status()?;
-    let total = response.content_length();
-    let mut archive = Vec::new();
-    let mut last_percent = None;
-    while let Some(chunk) = response.chunk().await.context("download the release archive")? {
-        archive.extend_from_slice(&chunk);
-        let percent = total.filter(|total| *total > 0).map(|total| ((archive.len() as u64 * 100 / total).min(100)) as u8);
-        if percent != last_percent {
-            let mut record = state.daemon_updates.get();
-            record.download_percent = percent;
-            record.message = format!("Downloading {version}…");
-            state.daemon_updates.save(&state.store, record);
-            last_percent = percent;
+
+    // The archive streams to a partial file under the data root and resumes
+    // across interruptions and restarts; a completed download from an earlier
+    // attempt is reused. Either way the signature check below runs on the
+    // completed file exactly as before, and a file that fails it is discarded.
+    let downloads = state.paths.root.join("update-downloads");
+    let file_name = format!("daemon-{version}-{name}");
+    let archive_path = match crate::update_download::completed(&downloads, &file_name) {
+        Some(done) => done,
+        None => {
+            let mut last_percent = None;
+            crate::update_download::download(
+                &crate::update_download::download_client()?,
+                &format!("{base}/{name}"),
+                &downloads,
+                "daemon",
+                &file_name,
+                &crate::update_download::DownloadPolicy::default(),
+                &mut |have, total| {
+                    let percent = total.filter(|total| *total > 0).map(|total| ((have * 100 / total).min(100)) as u8);
+                    if percent != last_percent {
+                        let mut record = state.daemon_updates.get();
+                        record.download_percent = percent;
+                        record.message = format!("Downloading {version}…");
+                        state.daemon_updates.save(&state.store, record);
+                        last_percent = percent;
+                    }
+                },
+            )
+            .await?
         }
-    }
+    };
     let mut record = state.daemon_updates.get();
     record.download_percent = None;
     record.message = format!("Installing {version}…");
@@ -408,11 +425,14 @@ async fn install(state: &AppState, client: &reqwest::Client, release: &Release) 
     let stage = std::env::temp_dir().join(format!("koko-update-{}", uuid::Uuid::now_v7()));
     std::fs::create_dir_all(&stage)?;
     let result = async {
-        let archive_path = stage.join(&name);
-        std::fs::write(&archive_path, &archive)?;
         let signature_path = stage.join("archive.sig");
         std::fs::write(&signature_path, &signature)?;
-        verify_release_archive(&key, &signature_path, &archive_path).await?;
+        if let Err(error) = verify_release_archive(&key, &signature_path, &archive_path).await {
+            // A corrupt or spliced download never installs and is not kept:
+            // the next attempt starts from a fresh download.
+            let _ = std::fs::remove_file(&archive_path);
+            return Err(error);
+        }
         let output = tokio::process::Command::new("tar")
             .no_window()
             .arg("-xf")
@@ -453,6 +473,9 @@ async fn install(state: &AppState, client: &reqwest::Client, release: &Release) 
     }
     .await;
     let _ = std::fs::remove_dir_all(&stage);
+    if result.is_ok() {
+        let _ = std::fs::remove_file(&archive_path);
+    }
     result
 }
 

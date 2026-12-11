@@ -274,20 +274,57 @@ async fn read_release(client: &reqwest::Client, url: &str, key: &str) -> Result<
 
 // ---- the signature ----
 
-/// Verify a feed `signature` (base64 of a minisign signature file) of `data` with `pubkey` (base64 of the public key
-/// file). Returns the trusted comment, which the signature covers.
-pub fn verify(data: &[u8], signature: &str, pubkey: &str) -> Result<String> {
+fn decode_signature(signature: &str, pubkey: &str) -> Result<(minisign_verify::PublicKey, minisign_verify::Signature)> {
     let text = |value: &str| -> Result<String> {
         let bytes = base64::engine::general_purpose::STANDARD.decode(value.trim()).context("The update signature is malformed")?;
         String::from_utf8(bytes).context("The update signature is malformed")
     };
     let key = minisign_verify::PublicKey::decode(&text(pubkey)?).map_err(|_| anyhow!("The update public key is invalid"))?;
     let signature = minisign_verify::Signature::decode(&text(signature)?).map_err(|_| anyhow!("The update signature is malformed"))?;
-    key.verify(data, &signature, true).map_err(|error| match error {
+    Ok((key, signature))
+}
+
+fn signature_error(error: minisign_verify::Error) -> anyhow::Error {
+    match error {
         minisign_verify::Error::UnexpectedKeyId => anyhow!("The update was signed with a different key"),
         _ => anyhow!("The update signature does not match the download"),
-    })?;
+    }
+}
+
+/// Verify a feed `signature` (base64 of a minisign signature file) of `data` with `pubkey` (base64 of the public key
+/// file). Returns the trusted comment, which the signature covers.
+pub fn verify(data: &[u8], signature: &str, pubkey: &str) -> Result<String> {
+    let (key, signature) = decode_signature(signature, pubkey)?;
+    key.verify(data, &signature, true).map_err(signature_error)?;
     Ok(signature.trusted_comment().to_string())
+}
+
+/// [`verify`] over a file, streamed in chunks so a large update never sits in
+/// memory. A legacy (non-prehashed) signature cannot stream; those fall back
+/// to the in-memory check, exactly as downloads were verified before.
+pub fn verify_file(path: &Path, signature: &str, pubkey: &str) -> Result<String> {
+    let (key, signature) = decode_signature(signature, pubkey)?;
+    match key.verify_stream(&signature) {
+        Ok(mut verifier) => {
+            use std::io::Read;
+            let mut file = std::fs::File::open(path).with_context(|| format!("read {}", path.display()))?;
+            let mut buffer = [0u8; 64 * 1024];
+            loop {
+                let read = file.read(&mut buffer).with_context(|| format!("read {}", path.display()))?;
+                if read == 0 {
+                    break;
+                }
+                verifier.update(&buffer[..read]);
+            }
+            verifier.finalize().map_err(signature_error)?;
+            Ok(signature.trusted_comment().to_string())
+        }
+        Err(minisign_verify::Error::UnsupportedLegacyMode) => {
+            let data = std::fs::read(path).with_context(|| format!("read {}", path.display()))?;
+            verify(&data, signature, pubkey)
+        }
+        Err(error) => Err(signature_error(error)),
+    }
 }
 
 /// The `file:` field of a `tauri signer sign` trusted comment (`timestamp:<unix>\tfile:<name>`).
@@ -317,21 +354,33 @@ pub fn appimage_name(version: &str, arch: &str) -> String {
 
 // ---- prepare: read the feed, download, verify ----
 
-/// A verified download, ready to install.
+/// A verified download, ready to install. The bytes live in `file`, under the
+/// downloads folder; [`apply`] removes it once the install has used it.
 pub struct Prepared {
     pub version: String,
-    pub data: Vec<u8>,
+    pub file: PathBuf,
     /// The update track it was read for and the version it replaces, which the macOS bundle is checked against once
     /// it is unpacked.
     pub track: UpdateTrack,
     pub current: String,
 }
 
-/// Read the feed of `track` and, when it has a newer release for this platform, download and verify it.
+/// The file name a download is keyed by: release and platform entry together,
+/// so a partial from another release is never resumed into this one.
+fn download_name(version: &str, url: &str) -> String {
+    let base = url.split(['?', '#']).next().unwrap_or(url).rsplit('/').next().unwrap_or("update");
+    let base: String = base.chars().map(|ch| if ch.is_ascii_alphanumeric() || matches!(ch, '.' | '-' | '_') { ch } else { '_' }).collect();
+    format!("app-{version}-{}", if base.is_empty() { "update".to_string() } else { base })
+}
+
+/// Read the feed of `track` and, when it has a newer release for this platform, download and verify it. The download
+/// streams to a partial file in `downloads` and resumes across interruptions; a completed file from an earlier
+/// attempt is re-verified and reused, and discarded for a fresh download when verification fails.
 pub async fn prepare_with_progress(
     install: &DesktopInstall,
     track: UpdateTrack,
     current: &str,
+    downloads: &Path,
     progress: impl Fn(&str, Option<u8>),
 ) -> Result<Option<Prepared>> {
     let feeds = feeds(&|name| std::env::var(name).ok())?;
@@ -346,60 +395,100 @@ pub async fn prepare_with_progress(
     let Some(release) = release.filter(|release| newer(&release.version, current)) else { return Ok(None) };
     let entry = release.entry.with_context(|| format!("Koko {} has no app for this platform yet. Try again later.", release.version))?;
     progress(&release.version, None);
-    let mut response = client.get(&entry.url).send().await?.error_for_status()?;
-    let total = response.content_length();
-    let mut data = Vec::new();
-    let mut last = None;
-    while let Some(chunk) = response.chunk().await.context("download the update")? {
-        data.extend_from_slice(&chunk);
-        let percent = total.filter(|n| *n > 0).map(|n| (data.len() as u64 * 100 / n).min(100) as u8);
-        if percent != last {
-            progress(&release.version, percent);
-            last = percent;
-        }
+    let file_name = download_name(&release.version, &entry.url);
+    async fn fetch(url: &str, downloads: &Path, file_name: &str, version: &str, progress: &(dyn Fn(&str, Option<u8>) + Sync)) -> Result<PathBuf> {
+        let mut last = None;
+        crate::update_download::download(
+            &crate::update_download::download_client()?,
+            url,
+            downloads,
+            "app",
+            file_name,
+            &crate::update_download::DownloadPolicy::default(),
+            &mut |have, total| {
+                let percent = total.filter(|n| *n > 0).map(|n| (have * 100 / n).min(100) as u8);
+                if percent != last {
+                    progress(version, percent);
+                    last = percent;
+                }
+            },
+        )
+        .await
     }
-    let trusted = verify(&data, &entry.signature, &feeds.pubkey)?;
-    match install {
-        DesktopInstall::Windows { .. } => check_signed_release(&trusted, &installer_name(&release.version), &release.version, current)?,
+    let mut file = match crate::update_download::completed(downloads, &file_name) {
+        Some(done) => done,
+        None => fetch(&entry.url, downloads, &file_name, &release.version, &progress).await?,
+    };
+    let trusted = match verify_file(&file, &entry.signature, &feeds.pubkey) {
+        Ok(trusted) => trusted,
+        Err(error) => {
+            // A corrupt or spliced download never installs. Discard it and
+            // download once more from scratch before reporting the failure.
+            let _ = std::fs::remove_file(&file);
+            file = fetch(&entry.url, downloads, &file_name, &release.version, &progress).await?;
+            match verify_file(&file, &entry.signature, &feeds.pubkey) {
+                Ok(trusted) => trusted,
+                Err(_) => {
+                    let _ = std::fs::remove_file(&file);
+                    return Err(error);
+                }
+            }
+        }
+    };
+    let checked = match install {
+        DesktopInstall::Windows { .. } => check_signed_release(&trusted, &installer_name(&release.version), &release.version, current),
         DesktopInstall::AppImage { .. } => {
-            check_signed_release(&trusted, &appimage_name(&release.version, std::env::consts::ARCH), &release.version, current)?
+            check_signed_release(&trusted, &appimage_name(&release.version, std::env::consts::ARCH), &release.version, current)
         }
-        DesktopInstall::MacApp { .. } => {}
+        DesktopInstall::MacApp { .. } => Ok(()),
         DesktopInstall::Package(_) => bail!("A package install is updated with its package manager"),
+    };
+    if let Err(error) = checked {
+        // Signed, but not this release's build: never reused, so a corrected
+        // feed is downloaded fresh next time.
+        let _ = std::fs::remove_file(&file);
+        return Err(error);
     }
-    Ok(Some(Prepared { version: release.version, data, track, current: current.to_string() }))
+    Ok(Some(Prepared { version: release.version, file, track, current: current.to_string() }))
 }
 
 /// Install a verified download. Returns the daemon binary to restart on, or `None` when the daemon cannot restart on
 /// the new version until the app opens.
 pub async fn apply(install: &DesktopInstall, prepared: Prepared) -> Result<Option<PathBuf>> {
     let install = install.clone();
-    tokio::task::spawn_blocking(move || match install {
-        DesktopInstall::MacApp { bundle } => {
-            let expected = BundleCheck { version: &prepared.version, current: &prepared.current, track: prepared.track };
-            replace_bundle(&bundle, &prepared.data, &expected)?;
-            Ok(Some(bundle.join("Contents").join("MacOS").join("kokod")))
-        }
-        DesktopInstall::Windows { dir } => {
-            run_windows_installer(&prepared.data, &dir)?;
-            Ok(Some(dir.join("kokod.exe")))
-        }
-        DesktopInstall::AppImage { image, bin } => {
-            check_appimage(&prepared.data, std::env::consts::ARCH)?;
-            check_installed_appimage(&image, std::env::consts::ARCH)?;
-            replace_appimage(&image, &prepared.data)?;
-            match stage_appimage_commands(&image, &bin) {
-                Ok(()) => Ok(Some(bin.join("kokod"))),
-                Err(error) => {
-                    tracing::warn!(target: super::TARGET, error = format!("{error:#}"), "the AppImage is updated, but its daemon could not be copied out of it");
-                    Ok(None)
+    let applied = tokio::task::spawn_blocking(move || {
+        let result = match install {
+            DesktopInstall::MacApp { bundle } => {
+                let expected = BundleCheck { version: &prepared.version, current: &prepared.current, track: prepared.track };
+                replace_bundle(&bundle, &prepared.file, &expected)?;
+                Ok(Some(bundle.join("Contents").join("MacOS").join("kokod")))
+            }
+            DesktopInstall::Windows { dir } => {
+                run_windows_installer(&prepared.file, &dir)?;
+                Ok(Some(dir.join("kokod.exe")))
+            }
+            DesktopInstall::AppImage { image, bin } => {
+                check_appimage_file(&prepared.file, std::env::consts::ARCH)?;
+                check_installed_appimage(&image, std::env::consts::ARCH)?;
+                replace_appimage(&image, &prepared.file)?;
+                match stage_appimage_commands(&image, &bin) {
+                    Ok(()) => Ok(Some(bin.join("kokod"))),
+                    Err(error) => {
+                        tracing::warn!(target: super::TARGET, error = format!("{error:#}"), "the AppImage is updated, but its daemon could not be copied out of it");
+                        Ok(None)
+                    }
                 }
             }
-        }
-        DesktopInstall::Package(_) => bail!("A package install is updated with its package manager"),
+            DesktopInstall::Package(_) => bail!("A package install is updated with its package manager"),
+        };
+        // The download has done its work either way; a retry re-verifies a
+        // fresh download rather than trusting this file again.
+        let _ = std::fs::remove_file(&prepared.file);
+        result
     })
     .await
-    .map_err(|error| anyhow!("The update stopped unexpectedly: {error}"))?
+    .map_err(|error| anyhow!("The update stopped unexpectedly: {error}"))?;
+    applied
 }
 
 // ---- macOS: the .app bundle ----
@@ -461,7 +550,7 @@ pub fn check_bundle_version(found: &str, expected: &BundleCheck) -> Result<()> {
 /// volume, so both renames are atomic) and the old bundle comes back if the swap fails. Both the installed and the new
 /// bundle must be Koko, so a mislabelled artifact never replaces it, and nothing else is ever replaced. The new
 /// bundle must also be the expected release ([`check_bundle_version`]), so an older signed build never replaces it.
-pub fn replace_bundle(bundle: &Path, archive: &[u8], expected: &BundleCheck) -> Result<()> {
+pub fn replace_bundle(bundle: &Path, archive: &Path, expected: &BundleCheck) -> Result<()> {
     let parent = bundle.parent().context("The app has no parent folder")?;
     if bundle_identifier(bundle)? != BUNDLE_ID {
         bail!("{} is not Koko", bundle.display());
@@ -470,7 +559,7 @@ pub fn replace_bundle(bundle: &Path, archive: &[u8], expected: &BundleCheck) -> 
     std::fs::create_dir(&staging).with_context(|| format!("{} is not writable by this user", parent.display()))?;
     let result = (|| {
         let file = staging.join("update.app.tar.gz");
-        std::fs::write(&file, archive)?;
+        std::fs::copy(archive, &file)?;
         let unpacked = staging.join("unpacked");
         std::fs::create_dir(&unpacked)?;
         let mut tar = std::process::Command::new("/usr/bin/tar");
@@ -527,10 +616,24 @@ pub fn stage_installer(data: &[u8], parent: &Path) -> Result<PathBuf> {
     Ok(file)
 }
 
+/// [`stage_installer`] from a downloaded file: the header is checked from the
+/// file's first bytes and the rest is copied, never held in memory.
+pub fn stage_installer_file(source: &Path, parent: &Path) -> Result<PathBuf> {
+    use std::io::Read;
+    let mut header = [0u8; 2];
+    let read = std::fs::File::open(source).and_then(|mut file| file.read(&mut header)).with_context(|| format!("read {}", source.display()))?;
+    check_installer(&header[..read])?;
+    let dir = parent.join(format!("{STAGING_PREFIX}{}", uuid::Uuid::now_v7()));
+    std::fs::create_dir_all(&dir)?;
+    let file = dir.join("koko-gpuix-setup.exe");
+    std::fs::copy(source, &file)?;
+    Ok(file)
+}
+
 /// Run the installer silently into `dir` and wait for it. It replaces the files in place; the running daemon's locked
 /// executable is moved aside (`.old`), not stopped, so this daemon restarts on the new one afterwards.
-fn run_windows_installer(data: &[u8], dir: &Path) -> Result<()> {
-    let file = stage_installer(data, &std::env::temp_dir())?;
+fn run_windows_installer(source: &Path, dir: &Path) -> Result<()> {
+    let file = stage_installer_file(source, &std::env::temp_dir())?;
     let result = run_installer(&file, dir);
     if let Some(folder) = file.parent() {
         let _ = std::fs::remove_dir_all(folder);
@@ -586,26 +689,30 @@ pub fn check_appimage(data: &[u8], arch: &str) -> Result<()> {
     Ok(())
 }
 
+/// [`check_appimage`] over a downloaded file's header.
+pub fn check_appimage_file(path: &Path, arch: &str) -> Result<()> {
+    use std::io::Read;
+    let mut header = Vec::with_capacity(20);
+    std::fs::File::open(path)
+        .and_then(|file| file.take(20).read_to_end(&mut header))
+        .with_context(|| format!("read {}", path.display()))?;
+    check_appimage(&header, arch)
+}
+
 /// The file the swap replaces must be an AppImage for this machine too: `bin/appimage` names it, and nothing else is
 /// ever renamed over.
 pub fn check_installed_appimage(image: &Path, arch: &str) -> Result<()> {
-    use std::io::Read;
-    let mut header = Vec::with_capacity(20);
-    std::fs::File::open(image)
-        .and_then(|file| file.take(20).read_to_end(&mut header))
-        .with_context(|| format!("read {}", image.display()))?;
-    check_appimage(&header, arch).map_err(|_| {
+    check_appimage_file(image, arch).map_err(|_| {
         anyhow!("{} is not a Koko AppImage, so it is not replaced. Download the update from the release page.", image.display())
     })
 }
 
-/// Write the new image beside `image` (created exclusively, with its mode) and rename it over, so a copy that runs
+/// Copy the new image beside `image` (created exclusively, with its mode) and rename it over, so a copy that runs
 /// keeps its mounted old image until it restarts.
-pub fn replace_appimage(image: &Path, data: &[u8]) -> Result<()> {
+pub fn replace_appimage(image: &Path, source: &Path) -> Result<()> {
     let dir = image.parent().context("The AppImage has no folder")?;
     let next = dir.join(format!(".{}.update-{}", image.file_name().unwrap_or_default().to_string_lossy(), std::process::id()));
     let result = (|| {
-        use std::io::Write;
         let mut options = std::fs::OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
@@ -614,14 +721,14 @@ pub fn replace_appimage(image: &Path, data: &[u8]) -> Result<()> {
             let mode = (std::fs::metadata(image)?.permissions().mode() & 0o777) | 0o100;
             options.mode(mode);
             let mut file = options.open(&next)?;
-            file.write_all(data)?;
+            std::io::copy(&mut std::fs::File::open(source)?, &mut file)?;
             file.sync_all()?;
             std::fs::set_permissions(&next, std::fs::Permissions::from_mode(mode))?;
         }
         #[cfg(not(unix))]
         {
             let mut file = options.open(&next)?;
-            file.write_all(data)?;
+            std::io::copy(&mut std::fs::File::open(source)?, &mut file)?;
         }
         std::fs::rename(&next, image)?;
         Ok::<_, std::io::Error>(())

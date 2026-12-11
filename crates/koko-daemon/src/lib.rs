@@ -82,6 +82,7 @@ mod thread_image;
 mod thread_projection;
 mod thread_video;
 mod thumbnail;
+mod update_download;
 mod usage;
 mod usage_pool;
 mod visuals;
