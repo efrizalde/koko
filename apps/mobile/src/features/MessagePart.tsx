@@ -76,6 +76,15 @@ export function MessagePart({
         <Icon name="chevron.right" size={12} />
       </Tap>
     );
+  if (part.type === "pull_request_reference")
+    return (
+      <View style={styles.line}>
+        <Icon name="arrow.triangle.pull" size={15} />
+        <T variant="footnote" numberOfLines={1} style={{ flexShrink: 1 }}>
+          {`#${part.number} ${part.title}`}
+        </T>
+      </View>
+    );
   return (
     <View style={styles.line}>
       <Icon
@@ -84,7 +93,11 @@ export function MessagePart({
             ? "doc"
             : part.type === "skill"
               ? "sparkles"
-              : "paperclip"
+              : part.type === "mention" && part.path.startsWith("koko://project/")
+                ? "folder"
+                : part.type === "mention" && part.path.startsWith("koko://model/")
+                  ? "cpu"
+                  : "paperclip"
         }
         size={15}
       />

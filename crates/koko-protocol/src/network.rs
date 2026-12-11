@@ -480,6 +480,10 @@ pub struct MachineCard {
     /// heartbeats. `None` until a day has been sampled.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub online_ratio_7d: Option<f32>,
+    /// Learned from the same samples: online less than about 22 hours on most recent days. Clears
+    /// after sustained uptime. Never true for the machine serving the card.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub often_offline: bool,
 }
 
 /// What to do with a machine found on the tailnet that is not a member.

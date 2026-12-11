@@ -43,6 +43,15 @@ test('a card: status, facts, harnesses, relay name, and whether it is behind', (
   expect(sat!.canPause).toBe(true)
 })
 
+test('a card carries the often-offline learning from the member card or the row', () => {
+  const [fromCard, fromRow, plain] = buildCards({
+    rows: [row({ machineId: 'lap', name: 'Laptop' }), row({ machineId: 'old', name: 'Old box', oftenOffline: true }), row({ machineId: 'mac', name: 'Mac', isLocal: true })],
+    members: [member({ machine_id: 'lap', name: 'Laptop', often_offline: true })],
+    infos: {},
+  })
+  expect([fromCard!.oftenOffline, fromRow!.oftenOffline, plain!.oftenOffline]).toEqual([true, true, false])
+})
+
 test('a saved machine that is not in the network cannot be paused or renamed', () => {
   const [card] = buildCards({ rows: [row({ machineId: 'old', name: 'Old box', member: false })], members: [], infos: {} })
   expect([card!.canPause, card!.canRename, card!.member]).toEqual([false, false, false])

@@ -1115,7 +1115,12 @@ fn prompt_text(message: &UserMessage, scratch: &Scratch) -> String {
                 out.push('@');
                 out.push_str(path);
             }
-            ContentPart::ThreadReference { thread_id, title, .. } => out.push_str(&thread_reference_text(*thread_id, title)),
+            ContentPart::ThreadReference { thread_id, title, agent, folder, .. } => {
+                out.push_str(&thread_reference_text(*thread_id, title, agent.as_deref(), folder.as_deref()))
+            }
+            ContentPart::PullRequestReference { owner, repo, number, url, title, .. } => {
+                out.push_str(&pull_request_reference_text(owner, repo, *number, url, title))
+            }
             ContentPart::Skill { name, .. } => {
                 out.push('/');
                 out.push_str(name);

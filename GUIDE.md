@@ -203,6 +203,8 @@ Moving to another account or harness keeps the Koko thread, draft, files, and ta
 | `terminal_idle_minutes` | 60 minutes | Close unattended terminals when they have no foreground work. |
 | `daemon_idle_exit_minutes` | 0, disabled | Optional exit for desktop-started daemons. External clients cannot restart one that exits. |
 
+Terminals keep the last 5,000 lines (up to 8 MiB) of output in daemon memory, 64 MiB across all terminals, so reconnecting replays a long build's tail instead of losing it. **Settings → Storage** shows the retained total as Terminal history while any is held. To choose the shell new terminals open, set `KOKO_TERMINAL_SHELL` in the daemon's environment to an executable name or full path (no arguments). The override applies to new shell terminals only, never to agent commands or setup scripts; when the named shell is missing or cannot start, Koko logs why and opens the default shell instead.
+
 `koko activity` shows clients, provider processes, terminals, and queued work. On a machine network, **Keep reachable** can register a per-user Windows scheduled task, macOS LaunchAgent, or Linux user service/autostart entry. Leaving the network or turning off `network.keep_reachable` removes it. Reachable daemons stay exempt from idle exit and reconnect promptly on wake or peer recovery. `koko machines doctor` checks registration and the Linux `OOMPolicy=continue` setting.
 
 ### Sign in to Claude Code on each machine

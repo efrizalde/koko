@@ -2,6 +2,7 @@ import { expect, test } from 'bun:test'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { THEMES } from '../theme.ts'
 import { drawerSlide, fadeTo, pressFill, pressRow } from './motion.ts'
+import { PANEL_DURATION_DEFAULT_MS, previewPanelDurationMs } from '../motion/panelDuration.ts'
 
 const native = PATCHED_NATIVE ? test : test.skip
 
@@ -24,8 +25,19 @@ test('pressRow puts the held fill under the native `active` state', () => {
 })
 
 test('drawerSlide opens in 260 ms and closes in 200 ms on the drawer curve', () => {
+  previewPanelDurationMs(PANEL_DURATION_DEFAULT_MS)
   expect(drawerSlide(true)).toEqual({ duration: 0.26, ease: [0.32, 0.72, 0, 1] })
   expect(drawerSlide(false)).toEqual({ duration: 0.2, ease: [0.32, 0.72, 0, 1] })
+})
+
+test('drawerSlide scales with the panel-duration setting and reaches 0 at 0 ms', () => {
+  previewPanelDurationMs(130)
+  expect(drawerSlide(true).duration).toBeCloseTo(0.13)
+  expect(drawerSlide(false).duration).toBeCloseTo(0.1)
+  previewPanelDurationMs(0)
+  expect(drawerSlide(true).duration).toBe(0)
+  expect(drawerSlide(false).duration).toBe(0)
+  previewPanelDurationMs(PANEL_DURATION_DEFAULT_MS)
 })
 
 native('fadeTo tweens opacity by paint over 150 ms and keeps the style free of opacity', () => {

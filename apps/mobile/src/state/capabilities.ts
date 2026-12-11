@@ -19,7 +19,7 @@ export function commandText(name: string) {
 }
 
 export interface ComposerTrigger {
-  marker: "$" | "@" | "/";
+  marker: "$" | "@" | "/" | "#";
   query: string;
   start: number;
   end: number;
@@ -30,7 +30,7 @@ export function composerTrigger(
   selection: { start: number; end: number },
 ): ComposerTrigger | null {
   if (selection.start !== selection.end) return null;
-  const match = /(?:^|\s)([$@/])([^\s$@]*)$/.exec(
+  const match = /(?:^|\s)([$@/#])([^\s$@#]*)$/.exec(
     text.slice(0, selection.start),
   );
   if (!match) return null;
@@ -59,8 +59,9 @@ export function insertComposerPart(
   selection: { start: number; end: number },
   part: ContentPart,
   replaceTrigger = true,
+  literalOverride?: string,
 ) {
-  const literal = part.type === "text" ? part.text : partToken(part);
+  const literal = literalOverride ?? (part.type === "text" ? part.text : partToken(part));
   if (literal === null) return { text, caret: selection.end };
   const trigger = replaceTrigger ? composerTrigger(text, selection) : null;
   const start = Math.min(trigger?.start ?? selection.start, text.length);

@@ -437,7 +437,7 @@ fn skills_images_and_thread_references_reach_grok() {
         parts: vec![
             ContentPart::Skill { name: "deploy".into(), path: "/skills/deploy/SKILL.md".into() },
             ContentPart::Text { text: " to staging, see ".into() },
-            ContentPart::ThreadReference { thread_id: thread, title: "Deploy notes".into(), project_id: None },
+            ContentPart::ThreadReference { thread_id: thread, title: "Deploy notes".into(), project_id: None, agent: None, folder: None },
             ContentPart::Image { media_type: "image/png".into(), data: "iVBOR".into() },
             ContentPart::Text { text: "and this".into() },
         ],
@@ -447,7 +447,7 @@ fn skills_images_and_thread_references_reach_grok() {
         panic!("text, image, text: {blocks:?}")
     };
     assert!(first.text.starts_with("/deploy to staging, see "), "{}", first.text);
-    assert!(first.text.contains(&thread_reference_text(thread, "Deploy notes")));
+    assert!(first.text.contains(&thread_reference_text(thread, "Deploy notes", None, None)));
     assert_eq!((image.mime_type.as_str(), image.data.as_str()), ("image/png", "iVBOR"));
     assert_eq!(last.text, "and this");
 

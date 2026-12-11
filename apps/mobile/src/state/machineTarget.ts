@@ -1,17 +1,23 @@
 // Where Home's next new thread runs (design §6.1, Q35), on the phone. The rules are the shared ones
 // (`packages/koko-client/src/machineTarget.ts`): the last machine used for the project, else the machine the phone is at
-// (the paired member). With one machine nothing here shows. The pick is kept across launches, per logical project.
+// (the paired member). With balancing on (`state/balancePrefs.ts`), a manual pick still wins; otherwise the shared
+// balancer picks by weight, model eligibility and load, and the chip names the pick as automatic. With one machine
+// nothing here shows. The pick is kept across launches, per logical project.
 import { File, Paths } from "expo-file-system";
-import { useMemo, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { Platform } from "react-native";
+import { accountEligibility, type Eligibility } from "../../../../packages/koko-client/src/machineBalance";
 import {
   machineChoices,
   machineMemoryKey,
-  resolveMachine,
+  resolveTarget,
   showMachinePicker,
   type MachineChoice,
 } from "../../../../packages/koko-client/src/machineTarget";
 import { isFreeChatProject, type MachineId, type Project } from "../../../../packages/koko-client/src/types";
+import { useBalancePrefs } from "./balancePrefs";
+import { useDraft } from "./draft";
+import { loadProviders, providersList, useProvidersVersion } from "./providerLists";
 import { useMachineView } from "./runtime";
 
 export interface MachineTarget {
@@ -23,6 +29,12 @@ export interface MachineTarget {
   remote: boolean;
   /** The chosen machine answers now; if not, the send waits in the outbox. */
   reachable: boolean;
+  /** Balancing picked the machine (no manual pick stands): the chip says so, with `reason`. */
+  auto?: boolean;
+  /** Why balancing picked it, one plain sentence. */
+  reason?: string;
+  /** Balancing is on for this draft: the menu offers the Auto row. */
+  balancing?: boolean;
   key: string;
 }
 
@@ -44,14 +56,15 @@ function readPicks(): Picks {
   }
 }
 let picks: Picks = readPicks();
+/** Machines picked by hand for the current draft, by logical project: they win over balancing until the send. */
+let manual: Picks = {};
 const listeners = new Set<() => void>();
 let writeTimer: ReturnType<typeof setTimeout> | undefined;
+const emit = () => listeners.forEach((fn) => fn());
 
-/** Pick (and so remember) the machine for a project's next threads. */
-export function pickMachine(key: string, machineId: MachineId) {
+function remember(key: string, machineId: MachineId) {
   if (picks[key] === machineId) return;
   picks = { ...picks, [key]: machineId };
-  listeners.forEach((fn) => fn());
   if (Platform.OS === "web") return;
   clearTimeout(writeTimer);
   writeTimer = setTimeout(() => {
@@ -64,6 +77,31 @@ export function pickMachine(key: string, machineId: MachineId) {
     }
   }, 400);
 }
+
+/** Pick (and so remember) the machine for a project's next threads: a manual pick, winning over balancing. */
+export function pickMachine(key: string, machineId: MachineId) {
+  manual = { ...manual, [key]: machineId };
+  remember(key, machineId);
+  emit();
+}
+
+/** The send went to this machine: remember it, and let the next draft balance again. */
+export function recordMachineUse(key: string, machineId: MachineId) {
+  if (manual[key]) {
+    manual = { ...manual };
+    delete manual[key];
+  }
+  remember(key, machineId);
+  emit();
+}
+
+/** Hand the choice back to balancing: the manual pick for this draft is cleared. */
+export function clearManualMachine(key: string) {
+  if (!manual[key]) return;
+  manual = { ...manual };
+  delete manual[key];
+  emit();
+}
 const subscribe = (fn: () => void) => {
   listeners.add(fn);
   return () => {
@@ -71,12 +109,17 @@ const subscribe = (fn: () => void) => {
   };
 };
 const readSnapshot = () => picks;
+const readManual = () => manual;
 
 /** `project` is the listed project (the paired machine's when it has one). */
 export function useMachineTarget(project: Project | undefined): MachineTarget {
   const view = useMachineView();
   const picked = useSyncExternalStore(subscribe, readSnapshot, readSnapshot);
-  return useMemo(() => {
+  const manualPicks = useSyncExternalStore(subscribe, readManual, readManual);
+  const prefs = useBalancePrefs();
+  const draft = useDraft();
+  const providersVersion = useProvidersVersion();
+  const target = useMemo(() => {
     if (view.machines.length < 2) return SOLO;
     const isFree = !project || isFreeChatProject(project.id);
     const logical = isFree ? null : view.projects.find((item) => item.instances.some((i) => i.project.id === project.id)) ?? null;
@@ -84,8 +127,47 @@ export function useMachineTarget(project: Project | undefined): MachineTarget {
     if (!isFree && !logical) return SOLO;
     const choices = machineChoices({ machines: view.machines, project: logical });
     const key = machineMemoryKey(logical);
-    const chosen = resolveMachine(choices, picked[key], picked[key]);
+    // Balancing inputs: which machines can run the chosen model, and how busy each one is. The
+    // phone reads providers per machine but accounts only on its own computer, so another
+    // machine's eligibility is known-no or unknown, never a guessed yes.
+    const eligibility = new Map<MachineId, Eligibility>();
+    const load = new Map<MachineId, number>();
+    for (const entry of view.threads.all) {
+      if (entry.thread.status === "running") load.set(entry.machineId, (load.get(entry.machineId) ?? 0) + 1);
+    }
+    for (const choice of choices) {
+      const providers = providersList(choice.machineId);
+      eligibility.set(choice.machineId, accountEligibility({
+        loaded: !!providers,
+        providers: providers ?? [],
+        accounts: null,
+        kind: draft.provider,
+        model: draft.model || null,
+      }));
+    }
+    const resolved = resolveTarget(choices, {
+      manual: manualPicks[key] ?? null,
+      remembered: picked[key] ?? null,
+      ...(prefs.enabled ? { balance: { prefs, eligibility, load } } : {}),
+    });
+    const chosen = resolved.choice;
     if (!chosen) return { ...SOLO, key };
-    return { show: showMachinePicker(choices, logical), choices, chosen, remote: !chosen.isLocal, reachable: chosen.state === "online", key };
-  }, [view, project?.id, picked]);
+    return {
+      show: showMachinePicker(choices, logical),
+      choices,
+      chosen,
+      remote: !chosen.isLocal,
+      reachable: chosen.state === "online",
+      ...(resolved.auto ? { auto: true, reason: resolved.reason } : {}),
+      ...(prefs.enabled ? { balancing: true } : {}),
+      key,
+    };
+  }, [view, project?.id, picked, manualPicks, prefs, draft.provider, draft.model, providersVersion]);
+  // Balancing weighs machines whose providers it has not read as unknown: read every reachable
+  // candidate's list once, so the pick settles on knowledge instead of staying a guess.
+  const candidates = prefs.enabled ? target.choices.filter((choice) => choice.selectable && choice.state === "online").map((choice) => choice.machineId).join(",") : "";
+  useEffect(() => {
+    for (const id of candidates ? candidates.split(",") : []) if (!providersList(id)) loadProviders(id);
+  }, [candidates]);
+  return target;
 }

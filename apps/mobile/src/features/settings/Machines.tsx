@@ -39,12 +39,15 @@ import { Button, ErrorBanner, Field, T, Icon } from "../../ui/primitives";
 import { Busy } from "../../ui/Busy";
 import { space, useTheme } from "../../ui/theme";
 import { MachineGlyph, StatusDot } from "../MachineGlyph";
+import { MACHINE_WEIGHT_LABELS, MACHINE_WEIGHTS } from "../../../../../packages/koko-client/src/machineBalance";
+import { setBalancingEnabled, setMachineWeight, useBalancePrefs } from "../../state/balancePrefs";
 import { Section, ToggleRow } from "./common";
 import { machineMenu } from "./machineActions";
 
 export function MachinesSettings() {
   const app = useApp();
   const view = useMachineView();
+  const balance = useBalancePrefs();
   const [error, setError] = useState("");
   const [network, setNetwork] = useState<NetworkStatus | null>(null);
   const [adding, setAdding] = useState(false);
@@ -185,7 +188,8 @@ export function MachinesSettings() {
             switchable: !here && live(connection.status) && app.environments.some((e) => e.id === id),
           };
           const address = addresses.get(id);
-          const line = address ? `${address} · ${subtitle}` : subtitle;
+          const often = summary?.oftenOffline ? " · Often offline" : "";
+          const line = address ? `${address} · ${subtitle}${often}` : `${subtitle}${often}`;
           return (
             <ListRow
               key={id}
@@ -203,6 +207,48 @@ export function MachinesSettings() {
           );
         })}
       </Section>
+      {connections.length > 1 ? (
+        <Section
+          title="New threads"
+          footer="Balancing picks the machine that can take a new thread best: online, with an account for the model, and least busy. A machine you pick in the composer always wins. Often offline means online less than about 22 hours on most recent days; it clears after sustained uptime."
+        >
+          <ToggleRow
+            title="Balance across machines"
+            subtitle="Start new threads in shared projects on the best machine"
+            value={balance.enabled}
+            leading="arrow.triangle.swap"
+            onChange={setBalancingEnabled}
+          />
+          {balance.enabled
+            ? connections.map((connection) => {
+                const id = connection.record.machineId;
+                const summary = view.machines.find((m) => m.machineId === id);
+                const weight = balance.weights[id] ?? "normal";
+                return (
+                  <ListRow
+                    key={id}
+                    title={connection.record.name}
+                    subtitle={summary?.oftenOffline ? "Often offline · picked only when nothing else can take the thread" : undefined}
+                    subtitleLines={2}
+                    leading={summary ? <MachineGlyph glyph={summary.glyph} size={24} /> : "laptopcomputer"}
+                    trailing={
+                      <MenuButton
+                        label={`Balancing weight for ${connection.record.name}: ${MACHINE_WEIGHT_LABELS[weight]}`}
+                        items={MACHINE_WEIGHTS.map((option) => ({
+                          title: MACHINE_WEIGHT_LABELS[option],
+                          checked: option === weight,
+                          onPress: () => setMachineWeight(id, option),
+                        }))}
+                      >
+                        <T variant="footnote" tone="secondary">{MACHINE_WEIGHT_LABELS[weight]}</T>
+                      </MenuButton>
+                    }
+                  />
+                );
+              })
+            : null}
+        </Section>
+      ) : null}
       {manage && (gated || older.length) ? (
         <Section title={MACHINES_COPY.yourNetwork} footer={older.length ? parityFooter(older) : undefined}>
           {adminGated ? (

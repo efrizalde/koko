@@ -10,12 +10,14 @@
 //
 // Motion: the scrim fades over 200 ms with Tailwind's default curve; the panel fades and slides 32px from
 // its edge over 200 ms `--ease-in-out`, in and out (Base UI keeps it mounted through `data-ending-style`; the
-// desktop exit is as long as the enter). Both are paint-only `paintTransform`s (no layout per frame). Reduce Motion keeps
-// the fades and drops the slide. Escape and a click on the scrim close it; focus returns to the opener.
+// desktop exit is as long as the enter), scaled by the panel-duration setting (`motion/panelDuration.ts`).
+// Both are paint-only `paintTransform`s (no layout per frame). Reduce Motion keeps the 200 ms fades and drops
+// the slide, whatever the setting says. Escape and a click on the scrim close it; focus returns to the opener.
 import { createContext, useContext, useState, type ReactNode } from 'react'
 import { muted } from '../composer/Menu.tsx'
 import { useSettingsModal } from '../settings/controls.tsx'
-import { Label, useTheme } from '../ui.tsx'
+import { Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
+import { panelDuration, usePanelDurationMs } from '../motion/panelDuration.ts'
 import { frostBackdrop, frostFill, useGlass } from '../platform/glass.ts'
 import {
   CLOSE_GLYPH, EASE_DEFAULT, EASE_IN_OUT_CSS, ModalLayer, useEscapeLayer, usePresence, useReturnFocus, WindowSized,
@@ -61,10 +63,13 @@ export function Sheet({
 }) {
   const t = useTheme()
   const g = useGlass()
+  usePanelDurationMs()
+  // Reduce Motion keeps the 200 ms fade; the setting scales the slide and fade only without it.
+  const duration = REDUCED_MOTION ? DURATION : panelDuration(DURATION)
   const [own, setOwn] = useState(defaultOpen)
   const open = openProp ?? own
   const setOpen = (next: boolean) => { if (openProp === undefined) setOwn(next); onOpenChange?.(next) }
-  const presence = usePresence(open, DURATION * 1000)
+  const presence = usePresence(open, duration * 1000)
   const escape = useEscapeLayer(open)
   useSettingsModal(open)
   useReturnFocus(open)
@@ -87,7 +92,7 @@ export function Sheet({
         <ModalLayer
           phase={presence.phase}
           gen={presence.gen}
-          duration={DURATION}
+          duration={duration}
           ease={EASE_DEFAULT}
           position={{ x: 0, y: 0 }}
           priority={5}
@@ -98,7 +103,7 @@ export function Sheet({
           phase={presence.phase}
           gen={presence.gen}
           onExited={presence.done}
-          duration={DURATION}
+          duration={duration}
           ease={EASE_IN_OUT_CSS}
           offset={offset}
           position={{ x, y }}

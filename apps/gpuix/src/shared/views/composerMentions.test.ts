@@ -1,0 +1,81 @@
+import { describe, expect, test } from 'bun:test'
+import { hashAtCaret, rankMentionModels, rankMentionProjects, rankPullRequests, type MentionModel } from './composerMentions.ts'
+import type { PullRequest } from '../../../../../packages/koko-client/src/types.ts'
+
+const pr = (number: number, title: string, extra: Partial<PullRequest> = {}): PullRequest => ({
+  number,
+  title,
+  url: `https://github.com/acme/app/pull/${number}`,
+  state: 'OPEN',
+  head: 'fix',
+  base: 'main',
+  is_draft: false,
+  author: 'ana',
+  updated_at: '2026-12-11T00:00:00Z',
+  ...extra,
+})
+
+describe('hashAtCaret', () => {
+  test('opens at a token start and stays closed mid-word', () => {
+    expect(hashAtCaret('#4', 2)).toEqual({ start: 0, query: '4' })
+    expect(hashAtCaret('see #42', 7)).toEqual({ start: 4, query: '42' })
+    expect(hashAtCaret('see #fix', 8)).toEqual({ start: 4, query: 'fix' })
+    expect(hashAtCaret('color#fff', 9)).toBeNull()
+    expect(hashAtCaret('see #42 done', 12)).toBeNull()
+    expect(hashAtCaret('no hash', 7)).toBeNull()
+  })
+})
+
+describe('rankPullRequests', () => {
+  const pulls = [
+    pr(41, 'Tidy the sidebar', { updated_at: '2026-12-11T03:00:00Z' }),
+    pr(42, 'Fix login redirect', { updated_at: '2026-12-11T01:00:00Z' }),
+    pr(420, 'Login analytics', { updated_at: '2026-12-11T02:00:00Z' }),
+    pr(7, 'Fix login again', { state: 'MERGED', updated_at: '2026-12-11T04:00:00Z' }),
+  ]
+  test('digits match by number, exact before prefix', () => {
+    expect(rankPullRequests(pulls, '42', new Set()).map((p) => p.number)).toEqual([42, 420])
+    expect(rankPullRequests(pulls, '4', new Set()).map((p) => p.number)).toEqual([41, 420, 42])
+  })
+  test('words search titles, open before closed, linked first', () => {
+    expect(rankPullRequests(pulls, 'login', new Set()).map((p) => p.number)).toEqual([420, 42, 7])
+    expect(rankPullRequests(pulls, 'login', new Set(['acme/app#7'])).map((p) => p.number)).toEqual([7, 420, 42])
+    expect(rankPullRequests(pulls, '', new Set()).map((p) => p.number)).toEqual([41, 420, 42, 7])
+  })
+})
+
+describe('rankMentionProjects', () => {
+  const projects = [
+    { name: 'Web', path: '/work/web' },
+    { name: 'Worker', path: '/work/worker' },
+    { name: 'Docs', path: '/work/docs' },
+  ]
+  test('name matches lead, folder matches follow', () => {
+    expect(rankMentionProjects(projects, 'wo').map((p) => p.name)).toEqual(['Worker', 'Docs', 'Web'])
+    expect(rankMentionProjects(projects, '').map((p) => p.name)).toEqual(['Docs', 'Web', 'Worker'])
+    expect(rankMentionProjects(projects, 'zzz')).toEqual([])
+  })
+})
+
+describe('rankMentionModels', () => {
+  const model = (kind: string, id: string, displayName: string, extra: Partial<MentionModel> = {}): MentionModel => ({
+    kind,
+    instance: 'default',
+    model: id,
+    displayName,
+    providerLabel: kind,
+    ...extra,
+  })
+  const models = [
+    model('codex', 'gpt-5', 'GPT-5'),
+    model('claude-code', 'sonnet', 'Sonnet', { isDefault: true }),
+    model('opencode', 'openai/gpt-5', 'GPT-5'),
+    model('claude-code', 'opus', 'Opus'),
+  ]
+  test('the thread provider leads and shared names are ambiguous', () => {
+    const ranked = rankMentionModels(models, '', 'claude-code')
+    expect(ranked.map((r) => r.model.model)).toEqual(['sonnet', 'opus', 'gpt-5', 'openai/gpt-5'])
+    expect(ranked.map((r) => r.ambiguous)).toEqual([false, false, true, true])
+    expect(rankMentionModels(models, 'gpt', 'claude-code').map((r) => r.model.model)).toEqual(['gpt-5', 'openai/gpt-5'])
+  })
+})

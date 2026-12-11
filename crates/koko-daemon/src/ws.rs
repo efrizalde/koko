@@ -488,15 +488,25 @@ impl ConnectionCtx {
         let id = terminal.info().id;
         self.unsubscribe_terminal(id).await;
         let (mut rx, data) = terminal.subscribe_output(replay);
-        let replay_data = (replay && !data.is_empty()).then(|| base64::engine::general_purpose::STANDARD.encode(&data));
+        // Replay in bounded chunks: retained scrollback can be several
+        // mebibytes, and one giant frame would crowd the outbox. The live
+        // receiver buffers meanwhile, so order is preserved.
+        const REPLAY_CHUNK_BYTES: usize = 256 * 1024;
+        let replay_chunks: Vec<String> = if replay {
+            data.chunks(REPLAY_CHUNK_BYTES).map(|chunk| base64::engine::general_purpose::STANDARD.encode(chunk)).collect()
+        } else {
+            Vec::new()
+        };
         // The terminal's own ring stays intact. Release only this owned replay copy
         // before a slow socket can make the serialized notification wait.
         drop(data);
         let out = self.out.clone();
         if replay {
-            if let Some(data) = replay_data {
+            for data in replay_chunks {
                 let params = koko_protocol::methods::TerminalOutputNotification { terminal_id: id, data };
-                let _ = out.notify(koko_protocol::methods::TERMINAL_OUTPUT_NOTIFICATION, params).await;
+                if out.notify(koko_protocol::methods::TERMINAL_OUTPUT_NOTIFICATION, params).await.is_err() {
+                    break;
+                }
             }
             if !terminal.info().alive {
                 let params = koko_protocol::methods::TerminalExitedNotification { terminal_id: id, exit_code: terminal.info().exit_code };

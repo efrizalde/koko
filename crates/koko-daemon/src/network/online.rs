@@ -128,6 +128,60 @@ pub fn ratio(store: &Store, machine_id: &str, self_id: &str, now: DateTime<Utc>)
     ratio_of(&tracks, machine_id, self_id, slot_of(now))
 }
 
+/// Slots in one day.
+const DAY_SLOTS: i64 = 24 * 4;
+/// A day is evidence when this daemon watched at least half of it.
+const MIN_OBSERVED_SLOTS: i64 = DAY_SLOTS / 2;
+/// A watched day is "low" when the machine was online for less than 22 of its 24 hours, in the
+/// watched share: it missed more than a twelfth of the slots this daemon saw.
+const LOW_MISS_DIVISOR: i64 = 12;
+/// Low days needed before the label sticks: a couple of days, not one bad night.
+const MIN_LOW_DAYS: usize = 2;
+
+/// Whether `machine_id` is learned often-offline: online less than about 22 hours on most of the
+/// recent days this daemon watched (`MachineCard::often_offline`). Complete days only, so today
+/// never counts half-way; the label clears on its own once up days outnumber low ones.
+pub fn often_offline(store: &Store, machine_id: &str, self_id: &str, now: DateTime<Utc>) -> bool {
+    let tracks = read(store);
+    often_offline_of(&tracks, machine_id, self_id, slot_of(now))
+}
+
+fn often_offline_of(tracks: &BTreeMap<String, Track>, machine_id: &str, self_id: &str, now: i64) -> bool {
+    if machine_id == self_id {
+        return false;
+    }
+    let Some(me) = tracks.get(self_id) else { return false };
+    let theirs = tracks.get(machine_id);
+    let today = now.div_euclid(DAY_SLOTS);
+    let mut evidence = 0usize;
+    let mut low = 0usize;
+    // The complete days inside the week window, newest first.
+    for day in (today - 7..today).rev() {
+        let first = day * DAY_SLOTS;
+        if first < now - SLOTS + 1 {
+            break;
+        }
+        let mut observed = 0i64;
+        let mut online = 0i64;
+        for slot in first..first + DAY_SLOTS {
+            if me.marked(slot) {
+                observed += 1;
+                if theirs.is_some_and(|track| track.marked(slot)) {
+                    online += 1;
+                }
+            }
+        }
+        if observed < MIN_OBSERVED_SLOTS {
+            continue;
+        }
+        evidence += 1;
+        if observed - online > observed / LOW_MISS_DIVISOR {
+            low += 1;
+        }
+    }
+    low >= MIN_LOW_DAYS && low * 2 > evidence
+}
+
 fn ratio_of(tracks: &BTreeMap<String, Track>, machine_id: &str, self_id: &str, now: i64) -> Option<f32> {
     let me = tracks.get(self_id)?;
     let first = me.since.max(now - SLOTS + 1);
@@ -193,5 +247,49 @@ mod tests {
         assert!((ratio_of(&tracks, "laptop", "me", now).unwrap() - 0.25).abs() < 0.01);
         assert_eq!(ratio_of(&tracks, "unknown", "me", now), Some(0.0));
         assert_eq!(ratio_of(&tracks, "vps", "me", start + 10), None, "under a day of samples");
+    }
+
+    /// Tracks where this daemon watched every slot of `days` complete days ending yesterday, and
+    /// each named machine was online for the given share of each day. `now` is midday today.
+    fn watched(days: i64, shares: &[(&str, &[f64])]) -> (BTreeMap<String, Track>, i64) {
+        let today = 40_000; // an arbitrary day number; slots are day * DAY_SLOTS
+        let mut tracks = BTreeMap::new();
+        let me = tracks.entry("me".to_string()).or_insert_with(Track::default);
+        for slot in (today - days) * DAY_SLOTS..today * DAY_SLOTS {
+            me.mark(slot);
+        }
+        for (id, per_day) in shares {
+            let track = tracks.entry(id.to_string()).or_insert_with(Track::default);
+            for (index, share) in per_day.iter().enumerate() {
+                let day = today - days + index as i64;
+                let online = (DAY_SLOTS as f64 * share) as i64;
+                for slot in day * DAY_SLOTS..day * DAY_SLOTS + online {
+                    track.mark(slot);
+                }
+            }
+        }
+        (tracks, today * DAY_SLOTS + DAY_SLOTS / 2)
+    }
+
+    #[test]
+    fn often_offline_needs_a_couple_of_low_days_and_clears_after_sustained_uptime() {
+        // A laptop up 10 hours a day for four days: learned.
+        let (tracks, now) = watched(4, &[("laptop", &[0.42, 0.42, 0.42, 0.42])]);
+        assert!(often_offline_of(&tracks, "laptop", "me", now));
+        // One low day is a bad night, not a pattern.
+        let (tracks, now) = watched(3, &[("laptop", &[1.0, 1.0, 0.42])]);
+        assert!(!often_offline_of(&tracks, "laptop", "me", now));
+        // Low days that stop being the majority clear the label: two low, then three full days.
+        let (tracks, now) = watched(5, &[("laptop", &[0.42, 0.42, 1.0, 1.0, 1.0])]);
+        assert!(!often_offline_of(&tracks, "laptop", "me", now), "sustained uptime clears it");
+        // 23 hours a day is not often offline; 21 is.
+        let (tracks, now) = watched(3, &[("a", &[23.0 / 24.0; 3]), ("b", &[21.0 / 24.0; 3])]);
+        assert!(!often_offline_of(&tracks, "a", "me", now));
+        assert!(often_offline_of(&tracks, "b", "me", now));
+        // This daemon never labels itself, and a machine it never saw needs watched days first.
+        assert!(!often_offline_of(&tracks, "me", "me", now));
+        let (tracks, now) = watched(1, &[("laptop", &[0.1])]);
+        assert!(!often_offline_of(&tracks, "laptop", "me", now), "one day is not a couple of days");
+        assert!(!often_offline_of(&tracks, "ghost", "me", now));
     }
 }

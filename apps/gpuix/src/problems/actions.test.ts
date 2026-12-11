@@ -41,7 +41,8 @@ describe('problem actions', () => {
   test('install_tool is offered only for a tool Koko can install', () => {
     expect(resolveAction(action('install_tool', { tool: 'gh' }), {})).not.toBeNull()
     expect(resolveAction(action('install_tool', { tool: 'claude' }), {})).not.toBeNull()
-    expect(resolveAction(action('install_tool', { tool: 'ffmpeg' }), {})).toBeNull()
+    expect(resolveAction(action('install_tool', { tool: 'ffmpeg' }), {})).not.toBeNull()
+    expect(resolveAction(action('install_tool', { tool: 'imagemagick' }), {})).toBeNull()
     expect(resolveAction(action('install_tool'), {})).toBeNull()
   })
 

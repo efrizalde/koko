@@ -48,9 +48,11 @@ export function reclaimView(stats: StorageStats | null): ReclaimView {
   if (reclaim.state === 'done' && reclaim.freed_bytes > 0) return { kind: 'done', freed: reclaim.freed_bytes }
   if (reclaim.state === 'failed') return { kind: 'failed' }
   if (!stats.media_rewrite.done) return { kind: 'moving' }
-  if (stats.reclaimable_bytes < NOTHING_TO_RECLAIM) return { kind: 'nothing' }
-  if (stats.free_disk_bytes != null && stats.free_disk_bytes < stats.needed_disk_bytes) return { kind: 'low-disk', need: stats.needed_disk_bytes, free: stats.free_disk_bytes }
-  return { kind: 'idle', free: stats.reclaimable_bytes }
+  const files = stats.reclaimable_files_bytes ?? 0
+  const compacting = stats.reclaimable_bytes >= NOTHING_TO_RECLAIM
+  if (!compacting && files === 0) return { kind: 'nothing' }
+  if (compacting && stats.free_disk_bytes != null && stats.free_disk_bytes < stats.needed_disk_bytes) return { kind: 'low-disk', need: stats.needed_disk_bytes, free: stats.free_disk_bytes }
+  return { kind: 'idle', free: stats.reclaimable_bytes + files }
 }
 
 /** The daemon's numbers, kept current while the page is open: progress arrives as notifications, the rewrite is read every few seconds. */
@@ -108,6 +110,37 @@ function Described({ children, extra }: { children: React.ReactNode; extra?: Rea
   return <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0, flexShrink: 1, width: '100%' }}>{children}{extra}</div>
 }
 
+/** Terminal command history (#113): kept on this machine only, bounded, and clearable here. */
+function CommandHistory() {
+  const t = useTheme()
+  const history = useResource('terminals.history.list', { limit: 1 })
+  const [confirming, setConfirming] = useState(false)
+  const [clearing, setClearing] = useState(false)
+  const total = history.data?.total
+  const cap = history.data?.cap
+  const clear = () => {
+    const client = getClient()
+    if (!client || clearing) return
+    setClearing(true)
+    void client.call('terminals.history.clear', {}).then(
+      () => { setConfirming(false); history.refresh() },
+      (error) => toastProblem(error, { action: 'clear command history' }),
+    ).finally(() => setClearing(false))
+  }
+  return <Section title="Terminal command history">
+    <Row title="Recorded commands" description={<Label color={t.textSecondary} size={14} lineHeight={21.7} style={{ maxWidth: METER, width: '100%' }}>
+      {total == null ? 'Commands run in Koko terminals, with their exit status. They stay on this computer.' : `${counts.format(total)} of ${counts.format(cap ?? 0)} kept on this computer. Commands run in Koko terminals, with their exit status; secret-looking commands are masked in lists.`}
+    </Label>}>
+      {confirming
+        ? <div style={{ display: 'flex', gap: 6 }}>
+            <Button testId="history-clear-confirm" variant="destructive" busy={clearing} onClick={clear}>Clear all</Button>
+            <Button variant="ghost" onClick={() => setConfirming(false)}>Keep</Button>
+          </div>
+        : <Button testId="history-clear" disabled={!total} onClick={() => setConfirming(true)}>Clear history</Button>}
+    </Row>
+  </Section>
+}
+
 export function Storage() {
   const { stats, error, setStats, refresh } = useStorageStats()
   const [starting, setStarting] = useState(false)
@@ -120,7 +153,7 @@ export function Storage() {
       () => setStats((current) => current && { ...current, reclaim: { state: 'failed', message: '' } }),
     ).finally(() => { setStarting(false); refresh() })
   }
-  return <StorageView stats={stats} error={!!error} starting={starting} onReclaim={start} />
+  return <><StorageView stats={stats} error={!!error} starting={starting} onReclaim={start} /><CommandHistory /></>
 }
 
 /** The page for given numbers; `storage.fixture.tsx` renders each state with it. */
@@ -181,6 +214,7 @@ export function StorageView({ stats, error = false, starting = false, onReclaim 
     <Row title="Images and files" description={movingLine
       ? <Described extra={<Progress testId="storage-move-meter" value={rewrite!.total ? rewrite!.processed / rewrite!.total : 0} line={movingLine} />}>{secondary('Screenshots, pasted images and documents agents read.')}</Described>
       : 'Screenshots, pasted images and documents agents read.'}><Value bytes={stats?.files_bytes ?? null} /></Row>
+    {(stats?.terminal_scrollback_bytes ?? 0) > 0 && <Row title="Terminal history" description="Kept in memory so terminals can reconnect mid-scroll."><Value bytes={stats!.terminal_scrollback_bytes!} /></Row>}
     <div testId={`storage-reclaim-${view.kind}`} style={{ display: 'flex', flexDirection: 'column' }}>
       <Row title="Reclaim space" description={description}>{action}</Row>
     </div>

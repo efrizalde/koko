@@ -41,9 +41,35 @@ export function moveBanner(thread: Pick<Thread, "moved"> | null | undefined): Mo
   };
 }
 
-/** Does the thread take messages? A moving or moved thread does not (the daemon refuses them too). */
-export function threadTakesMessages(thread: Pick<Thread, "moved"> | null | undefined): boolean {
-  return !moveBanner(thread);
+/** Does the thread take messages? A moving, moved or inbound thread does not (the daemon refuses them too). */
+export function threadTakesMessages(thread: Pick<Thread, "moved" | "inbound"> | null | undefined): boolean {
+  return !moveBanner(thread) && !inboundBanner(thread);
+}
+
+export interface InboundBanner {
+  machineId: MachineId;
+  machineName: string;
+  /** Plain words for the strip that takes the composer's place. */
+  text: string;
+  /** "Open the calling thread": the thread whose tool calls this one records. */
+  open: { label: string; href: string };
+  /** An inbound thread has no agent to message; the composer stays locked. */
+  composerLocked: true;
+}
+
+/** The banner an inbound record thread shows, or null for an ordinary thread. `machineName` names the calling
+ * machine when the client knows it; the record itself carries only its id. */
+export function inboundBanner(thread: Pick<Thread, "inbound"> | null | undefined, machineName?: string): InboundBanner | null {
+  const inbound = thread?.inbound;
+  if (!inbound) return null;
+  const name = machineName || "another machine";
+  return {
+    machineId: inbound.machine_id,
+    machineName: name,
+    text: `This thread records tool calls from ${name}.`,
+    open: { label: "Open the calling thread", href: threadLinkHref(inbound.machine_id, inbound.thread_id) },
+    composerLocked: true,
+  };
 }
 
 /** The `threads.move_to_machine` call for the sheet; an unedited note is sent as the generated one. */

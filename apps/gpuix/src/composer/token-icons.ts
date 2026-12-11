@@ -11,6 +11,9 @@ export function tokenIcon(kind: InlineTokenKind, token: string): string {
     case 'plugin': return G.plugin
     case 'computer': return G.laptop
     case 'thread': return G.message
+    case 'pull': return G.pullRequest
+    case 'project': return G.folder
+    case 'model': return G.model
     case 'note': return T.note
     case 'task': return T.listChecks
     case 'secret': return G.key

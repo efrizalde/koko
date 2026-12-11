@@ -149,6 +149,13 @@ export class ZoomController {
     if (this.state) { this.state = null; this.duration = EASED; this.changed() }
   }
 
+  /** Back to the fitted view at once, forgetting any drag: the preview moved to another image (#173). */
+  reset() {
+    this.drag = null
+    this.lastClick = null
+    if (this.state) { this.state = null; this.duration = 0; this.changed() }
+  }
+
   /** Two-finger scroll pans; ⌘-scroll (and a pinch that arrives as ctrl-scroll) zooms about the pointer. */
   wheel(input: WheelInput) {
     const now = this.current()

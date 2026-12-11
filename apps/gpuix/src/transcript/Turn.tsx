@@ -56,6 +56,8 @@ import { IconButton } from '../kit/IconButton.tsx'
 import { CopyAction, messageText, SaveToNoteAction, UserBubble } from './bubble.tsx'
 import { T } from './glyphs.ts'
 import { ThreadImage } from './ThreadImage.tsx'
+import { ImageGallery } from './ImageGallery.tsx'
+import { galleryEligible, groupImageRuns } from './imageGallery.ts'
 import { alpha, cachedMarkdownTheme, Chevron, fg, META, muted, Para, ROW_LINE, RowIcon, TEXT } from './kit.tsx'
 import { over } from '../theme.ts'
 import { Collapse, Rise } from '../motion/kit.tsx'
@@ -66,7 +68,7 @@ import { silenceNotice } from '../../../../packages/koko-client/src/silence.ts'
 import { accountNotice } from '../../../../packages/koko-client/src/accountNotices.ts'
 import { GROUP_TREE, HEADER_STEM, WorkRows, type RowContext } from './rows.tsx'
 import { markTreeOpen, TreeGroup, TreeLines } from '../tree/Tree.tsx'
-import { filePatch, hydrateToolOutput, loadFilePatch, reportError, revertTo, interrupt, useChildThreads, useRowState, useTurnDiff, type ToolBlock } from './store.ts'
+import { filePatch, hydrateToolOutput, loadFilePatch, regenerateReply, reportError, revertTo, interrupt, useChildThreads, useRowState, useTurnDiff, type ToolBlock } from './store.ts'
 import { signInRows } from '../../../../packages/koko-client/src/signIn.ts'
 
 const isTaskActive = (task: RuntimeTask) => task.status === 'pending' || task.status === 'running' || task.status === 'waiting' || task.status === 'stopping'
@@ -225,7 +227,7 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
       {subagentThread && group.user?.id === firstUserId && <SubagentDivider thread={subagentThread} />}
       {group.user && (
         <div ref={promptRef} highlight={promptMark.highlight} testId={`turn-user:${group.user.id}`} style={{ paddingBottom: running ? 20 : 16 }}>
-          <UserBubble parts={group.user.message.parts} at={group.user.at} id={group.user.id} clampLines={subagent ? 6 : undefined} />
+          <UserBubble parts={group.user.message.parts} at={group.user.at} id={group.user.id} clampLines={subagent ? 6 : undefined} edit={!subagent && !send && !preparing ? { threadId, turnId: group.turnId, disabled: threadRunning || running } : undefined} />
           {failed && <SendFailed threadId={threadId} id={send.id} error={send.error} parts={group.user.message.parts} />}
           {waiting && !running && <div testId={`send-waiting:${send!.id}`} style={{ display: 'flex', justifyContent: 'flex-end', paddingTop: 6 }}><Label color={muted(t)} size={12} lineHeight={16}>{waiting}</Label></div>}
         </div>
@@ -309,16 +311,37 @@ export const AnswerImages = memo(function AnswerImages({ group, threadId }: { gr
   useEffect(() => {
     for (const block of imageTools) if (block.outputOmitted) void hydrateToolOutput(threadId, block)
   }, [imageTools, threadId])
+  // Two or more answer images form one gallery strip (#173); a lone image keeps its full presentation.
+  const runs = groupImageRuns(images, image => galleryEligible(image.source))
   return <div style={{ display: 'flex', flexDirection: 'column' }}>
-          {images.length > 0 && (
-            <div style={{ display: 'flex', flexDirection: 'column' }}>
-              {images.map((image) => (
-                <ThreadImage key={image.source} threadId={threadId} source={image.source} alt={image.label} at={image.at} />
-              ))}
-            </div>
-          )}
+          {runs.map((run, i) => run.kind === 'gallery'
+            ? <ImageGallery key={`gallery:${i}`} threadId={threadId} images={run.items.map(image => ({ source: image.source, alt: image.label, at: image.at }))} />
+            : <ThreadImage key={run.item.source} threadId={threadId} source={run.item.source} alt={run.item.label} at={run.item.at} />)}
   </div>
 })
+
+/** Regenerate the last reply (#252): re-sends the last message as-is. The
+ *  daemon sends exactly one new turn even on a double-click. */
+function RegenerateAction({ threadId }: { threadId: ThreadId }) {
+  const [busy, setBusy] = useState(false)
+  return (
+    <IconButton
+      testId="answer-regenerate"
+      label="Regenerate"
+      icon={T.rotateCcw}
+      glyph={13.5}
+      size="sm"
+      disabled={busy}
+      onClick={() => {
+        if (busy) return
+        setBusy(true)
+        void regenerateReply(threadId)
+          .catch((e) => reportError('Unable to regenerate', e))
+          .finally(() => setBusy(false))
+      }}
+    />
+  )
+}
 
 export const TurnFooter = memo(function TurnFooter({ group, threadId, isLast }: { group: TurnGroup; threadId: ThreadId; isLast: boolean }) {
   const t = useTheme()
@@ -331,30 +354,39 @@ export const TurnFooter = memo(function TurnFooter({ group, threadId, isLast }: 
     for (const block of group.work) if (block.kind === 'tool' && block.outputOmitted && agentItemTool(block.call.name)?.write) void hydrateToolOutput(threadId, block)
   }, [threadId, group.work, group.end])
   const diff = useTurnDiff(threadId, group.turnId, !!group.end)
+  // Regenerate (#252): the last settled turn can be re-asked as-is. A failed
+  // turn keeps its own retry (`FailedTurn`); a rewound turn is history.
+  const canRegenerate = isLast && !!group.user && !!group.end && !group.end.error && !group.running && !group.rewound && !subagentThread
   return <div style={{ display: 'flex', flexDirection: 'column', paddingBottom: 10 }}>
-          {group.end && cards.below.map(card => <AgentItemCard key={card.id} result={card.result} inset={false} />)}
+          {group.end && cards.below.map(card => <AgentItemCard key={card.id} result={card.result} inset={false} threadId={threadId} />)}
           {group.end?.error && (
             <FailedTurn threadId={threadId} error={group.end.error} problem={group.end.problem} parts={group.user?.message.parts} projectId={projectId} />
           )}
           {group.end?.stopReason === 'interrupted' && <Para color={muted(t)}>Stopped.</Para>}
-          {diff && diff.files.length > 0 && <EditedFilesCard diff={diff} threadId={threadId} turnId={group.turnId} canUndo={isLast && !group.discarded} discarded={group.discarded} />}
+          {diff && diff.files.length > 0 && <EditedFilesCard diff={diff} threadId={threadId} turnId={group.turnId} canUndo={isLast && !group.discarded && !group.rewound} discarded={group.discarded} />}
           {group.outside?.map((block) => <OutsideChange key={block.id} repos={block.repos} />)}
           {group.pulls?.map((block) => <PrCard key={block.id} link={block.link} />)}
           {group.reverted ? (
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 8 }}>
               <Icon source={T.undo} size={12} color={muted(t)} />
-              <Para color={muted(t)}>Reverted to before this turn</Para>
+              <Para color={muted(t)}>{group.reverted.filesRestored ? 'Reverted to before this turn' : 'Rewound to before this turn · files kept'}</Para>
             </div>
-          ) : group.discarded && (
+          ) : group.discarded ? (
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 8 }}>
               <Icon source={T.undo} size={12} color={muted(t)} />
               <Para color={muted(t)}>Changes discarded by a revert</Para>
             </div>
+          ) : group.rewound && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 8 }}>
+              <Icon source={T.undo} size={12} color={muted(t)} />
+              <Para color={muted(t)}>Rewound · file changes kept</Para>
+            </div>
           )}
-          {answerText.trim() && (
+          {(answerText.trim() || canRegenerate) && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 2, marginLeft: -5 }}>
-              <CopyAction text={answerText} testId="answer-copy" />
-              <SaveToNoteAction text={answerText} testId="answer-save-note" />
+              {canRegenerate && <RegenerateAction threadId={threadId} />}
+              {answerText.trim() && <CopyAction text={answerText} testId="answer-copy" />}
+              {answerText.trim() && <SaveToNoteAction text={answerText} testId="answer-save-note" />}
               {group.end?.at && (
                 <Label color={muted(t)} size={META.size} lineHeight={META.lineHeight}>
                   {clockTime(group.end.at)}

@@ -239,6 +239,7 @@ fn main() {
     method::<ThreadsCheckpoints>(&mut methods);
     method::<ThreadsDiff>(&mut methods);
     method::<ThreadsRevert>(&mut methods);
+    method::<ThreadsRegenerate>(&mut methods);
     method::<TerminalsCreate>(&mut methods);
     method::<TerminalsList>(&mut methods);
     method::<TerminalsInput>(&mut methods);
@@ -267,6 +268,10 @@ fn main() {
     method::<SecretsStore>(&mut methods);
     method::<UsageSummary>(&mut methods);
     method::<UsageLimits>(&mut methods);
+    method::<UsageQuotaSourcesGet>(&mut methods);
+    method::<UsageQuotaSourcesSet>(&mut methods);
+    method::<UsageResetCreditRedeem>(&mut methods);
+    method::<PeerUsageSnapshotMethod>(&mut methods);
     method::<PairingCreate>(&mut methods);
     method::<ExposureGet>(&mut methods);
     method::<ExposureSet>(&mut methods);

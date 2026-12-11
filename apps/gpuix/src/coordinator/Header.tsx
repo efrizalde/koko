@@ -9,7 +9,7 @@ import { reportError } from '../transcript/store.ts'
 import { providerLabel } from '../sidebar/model.ts'
 export function ThreadContextChips({ thread }: { thread: Thread }) {
   const t = useTheme(), tasks = useThreadTasks(thread.id)
-  const open = (id: string) => { void openAgentItem('task', id).catch(e => reportError('Unable to open task', e)) }
+  const open = (id: string) => { void openAgentItem('task', id, thread.id).catch(e => reportError('Unable to open task', e)) }
   return <>
     {thread.coordinator_project_id && !coordinatorEditsEnforced(thread.provider.kind) && <Tip label={COORDINATOR_EDITS_NOT_BLOCKED_HINT} side="bottom"><div style={{ borderRadius: 6, paddingLeft: 6, paddingRight: 6, paddingTop: 3, paddingBottom: 3, backgroundColor: t.buttonSecondary }}><Label color={t.v('--warning')} size={10}>{`Edits not blocked on ${providerLabel(thread.provider.kind)}`}</Label></div></Tip>}
     {tasks.length === 1 && <Tip label={tasks[0]!.title} side="bottom"><Button variant="ghost" size="sm" testId="thread-task-chip" onClick={() => open(tasks[0]!.id)}>{tasks[0]!.key}</Button></Tip>}

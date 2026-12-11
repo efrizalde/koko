@@ -4,6 +4,7 @@ import type { PaintTransformProps } from '@gpuix/native/host'
 import type { StyleDesc } from '@gpuix/react'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { BLUR, DURATION, EASE } from '../motion/tokens.ts'
+import { panelDuration } from '../motion/panelDuration.ts'
 import type { Theme } from '../theme.ts'
 import { REDUCED_MOTION } from '../ui.tsx'
 
@@ -57,10 +58,11 @@ export function pressRow(t: Theme, rest: string): StyleDesc {
 
 /**
  * The thread panel is a drawer (`sidebar.tsx:40-48`): it opens in 260 ms and closes in 200 ms on `--ease-drawer` (a fast start and a long
- * settle). The title bar's title column moves with its edge on the same timing. A layout (width/left) tween: the frame-rate lane
- * owns its cost (F7), the mechanism is not changed here.
+ * settle), scaled by the panel-duration setting (`motion/panelDuration.ts`; the 260 ms default is the identity). The title bar's title
+ * column moves with its edge on the same timing. A layout (width/left) tween: the frame-rate lane owns its cost (F7), the mechanism
+ * is not changed here.
  */
-export const drawerSlide = (open: boolean) => ({ duration: open ? 0.26 : 0.2, ease: [...EASE.drawer] as [number, number, number, number] })
+export const drawerSlide = (open: boolean) => ({ duration: panelDuration(open ? 0.26 : 0.2), ease: [...EASE.drawer] as [number, number, number, number] })
 
 /** `t-icon-swap` entrance on its own (a glyph that appears with nothing to swap with): scale 0.6 and a 2 px blur → rest, opacity 0 → 1, 250 ms ease-in-out. Reduce Motion fades. */
 export function iconEnter(): PaintTransformProps | undefined {

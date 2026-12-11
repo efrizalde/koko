@@ -2246,8 +2246,11 @@ fn parts(message: &UserMessage) -> Vec<Value> {
         match part {
             ContentPart::Text { text } => out.push(json!({ "type": "text", "text": text })),
             ContentPart::FileMention { path } => out.push(json!({ "type": "text", "text": format!("@{path}") })),
-            ContentPart::ThreadReference { thread_id, title, .. } => {
-                out.push(json!({ "type": "text", "text": thread_reference_text(*thread_id, title) }))
+            ContentPart::ThreadReference { thread_id, title, agent, folder, .. } => {
+                out.push(json!({ "type": "text", "text": thread_reference_text(*thread_id, title, agent.as_deref(), folder.as_deref()) }))
+            }
+            ContentPart::PullRequestReference { owner, repo, number, url, title, .. } => {
+                out.push(json!({ "type": "text", "text": pull_request_reference_text(owner, repo, *number, url, title) }))
             }
             ContentPart::Skill { name, .. } => out.push(json!({ "type": "text", "text": format!("/{name}") })),
             ContentPart::Mention { name, .. } => out.push(json!({ "type": "text", "text": format!("@{name}") })),
@@ -2292,8 +2295,11 @@ fn skill_command(message: &UserMessage) -> Option<SkillCommand> {
                 arguments.push('@');
                 arguments.push_str(path);
             }
-            ContentPart::ThreadReference { thread_id, title, .. } => {
-                arguments.push_str(&thread_reference_text(*thread_id, title));
+            ContentPart::ThreadReference { thread_id, title, agent, folder, .. } => {
+                arguments.push_str(&thread_reference_text(*thread_id, title, agent.as_deref(), folder.as_deref()));
+            }
+            ContentPart::PullRequestReference { owner, repo, number, url, title, .. } => {
+                arguments.push_str(&pull_request_reference_text(owner, repo, *number, url, title));
             }
             ContentPart::Skill { name, .. } => {
                 arguments.push('/');

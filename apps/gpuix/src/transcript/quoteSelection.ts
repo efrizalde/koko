@@ -31,6 +31,9 @@ export function clearQuoteSelection() {
   emit()
 }
 
+/** The pending selection, whichever thread it belongs to (the stray-typing guard, #255). */
+export const getQuoteSelection = (): QuoteSelection | null => current
+
 /** The pending selection for `threadId`'s transcript, if any. */
 export function useQuoteSelection(threadId: ThreadId | null | undefined): QuoteSelection | null {
   return useSyncExternalStore(

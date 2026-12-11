@@ -32,6 +32,7 @@ import { copyText, useRowState } from './store.ts'
 import { SwapOnChange, useFresh } from './motion.tsx'
 import { claimFlight, reportFlightTarget, useFlightHidden } from '../draft/store.ts'
 import { observeElementBounds, type LayoutRect } from '../native/layout.ts'
+import { EditFromHereDialog } from './EditFromHereDialog.tsx'
 import { TokenText, tokenSegments } from './InlineTokens.tsx'
 
 /** `MessageActionButton` + `CopyAction`: a 2em square, copy glyph swapping to a
@@ -87,10 +88,13 @@ export function messageText(parts: ContentPart[]): string {
 /** The footer's height: `pt-1` over a 24px action. */
 const FOOTER_HEIGHT = 28
 
-export const UserBubble = memo(function UserBubble({ parts, at, id, pending = false, clampLines }: { parts: ContentPart[]; at: string; /** The message id: an optimistic bubble keeps it when the daemon's copy replaces it. */ id?: string; pending?: boolean; clampLines?: number }) {
+export const UserBubble = memo(function UserBubble({ parts, at, id, pending = false, clampLines, edit }: { parts: ContentPart[]; at: string; /** The message id: an optimistic bubble keeps it when the daemon's copy replaces it. */ id?: string; pending?: boolean; clampLines?: number; /** Edit-from-here (#252): the turn this message started, when rewinding to it is offered. */ edit?: { threadId: string; turnId: string; disabled: boolean } }) {
   const t = useTheme()
   const g = useGlass()
   const [hover, setHover] = useState(false)
+  // Keyboard focus reveals the footer too: tabbing must not land on invisible actions.
+  const [focused, setFocused] = useState(false)
+  const [editing, setEditing] = useState(false)
   const renderer = useGpuixRequired()
   const body = useRef<PublicInstance | null>(null)
   const [expanded, setExpanded] = useRowState(`prompt:${at}`, false)
@@ -218,8 +222,10 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
                 hover while it travels onto Copy; hidden, it takes no pointer so it shows no hand. */}
             <div
               testId="user-footer"
-              // Copy and Save fade in over 150 ms and out over 100 ms (opacity only: they sit under the text, no slide).
-              paintTransform={revealTransform(hover, false)}
+              onFocus={() => setFocused(true)}
+              onBlur={() => setFocused(false)}
+              // The actions fade in over 150 ms and out over 100 ms (opacity only: they sit under the text, no slide).
+              paintTransform={revealTransform(hover || focused, false)}
               style={{
                 position: 'absolute',
                 right: 2,
@@ -228,16 +234,28 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
                 alignItems: 'center',
                 gap: 8,
                 paddingTop: 4,
-                ...(PATCHED_NATIVE ? {} : { opacity: hover ? 1 : 0 }),
-                ...(hover ? {} : { pointerEvents: 'none' as const }),
+                ...(PATCHED_NATIVE ? {} : { opacity: hover || focused ? 1 : 0 }),
+                ...(hover || focused ? {} : { pointerEvents: 'none' as const }),
               }}
             >
               <Label color={muted(t, 0.45)} size={META.size} lineHeight={META.lineHeight}>
                 {clockTime(at)}
               </Label>
-              <CopyAction text={plainText || text} testId="user-copy" />
-              <SaveToNoteAction text={plainText || text} testId="user-save-note" />
+              {edit && (
+                <IconButton
+                  testId="user-edit"
+                  label={edit.disabled ? 'Edit from here (available when this thread finishes)' : 'Edit from here'}
+                  icon={T.pencil}
+                  glyph={13.5}
+                  size="sm"
+                  disabled={edit.disabled}
+                  onClick={() => setEditing(true)}
+                />
+              )}
+              <CopyAction text={text || plainText} testId="user-copy" />
+              <SaveToNoteAction text={text || plainText} testId="user-save-note" />
             </div>
+            {edit && editing && <EditFromHereDialog threadId={edit.threadId} turnId={edit.turnId} parts={parts} onClose={() => setEditing(false)} />}
           </div>
         </Rise>
       )}

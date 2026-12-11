@@ -6,8 +6,10 @@ import { matchSearchText, prepareSearchQuery, prepareSearchText } from "../../..
 // prefixes (`@note:login`, `@task:ADE-12`, `@thread:`) as on the desktop (parity P2-6).
 import { useEffect, useMemo, useState } from "react";
 import { ScrollView, View } from "react-native";
-import { threadReferencePart } from "../../../../packages/koko-client/src/threadReferences";
-import { noteMentionPart, taskMentionPart } from "../../../../packages/koko-client/src/userInput";
+import { threadAgeLabel, threadAgentLabel, threadReferencePart } from "../../../../packages/koko-client/src/threadReferences";
+import { modelMentionPart, noteMentionPart, projectMentionPart, taskMentionPart } from "../../../../packages/koko-client/src/userInput";
+import { pullReferencePart } from "../../../../packages/koko-client/src/composerTokens";
+import { isFreeChatProject, type PullRequest } from "../../../../packages/koko-client/src/types";
 import { isChildThread } from "../../../../packages/koko-client/src/subagents";
 import { uniqueSkills } from "../../../../packages/koko-client/src/skillSources";
 import {
@@ -31,7 +33,7 @@ import { IconButton, T } from "../ui/primitives";
 import { radius, space, useTheme } from "../ui/theme";
 import { useLists } from "../state/useLists";
 
-type MentionFilter = "all" | "thread" | "note" | "task" | "file";
+type MentionFilter = "all" | "thread" | "note" | "task" | "file" | "project" | "model";
 const PREFIXES: Record<string, Exclude<MentionFilter, "all"> | "plugin"> = {
   thread: "thread",
   threads: "thread",
@@ -41,6 +43,10 @@ const PREFIXES: Record<string, Exclude<MentionFilter, "all"> | "plugin"> = {
   tasks: "task",
   file: "file",
   files: "file",
+  project: "project",
+  projects: "project",
+  model: "model",
+  models: "model",
   plugin: "plugin",
   plugins: "plugin",
 };
@@ -56,7 +62,7 @@ const LIMIT = 20;
 
 type Row = {
   id: string;
-  kind: "action" | "command" | "skill" | "plugin" | "thread" | "note" | "task" | "file";
+  kind: "action" | "command" | "skill" | "plugin" | "thread" | "note" | "task" | "file" | "project" | "model" | "pull";
   title: string;
   detail: string;
   part?: ContentPart;
@@ -71,6 +77,9 @@ const ICONS: Record<Row["kind"], IconName> = {
   note: "square.and.pencil",
   task: "checklist",
   file: "doc.text",
+  project: "folder",
+  model: "cpu",
+  pull: "arrow.triangle.pull",
 };
 
 export function ComposerSuggestions({
@@ -103,15 +112,22 @@ export function ComposerSuggestions({
   const app = useApp();
   // Every machine's projects: the computer the phone is at may be away (#245).
   const lists = useLists(null);
+  // Project references resolve on the thread's machine, so offer its copies.
+  const threadMachine = threadId ? lists.ownerOf(threadId)?.machineId : undefined;
+  const projectLists = useLists(threadMachine ?? null);
   const notes = useNotes();
   const tasks = useTasks();
   const [filter, setFilter] = useState<MentionFilter>("all");
   const [skillsLoading, setSkillsLoading] = useState(true);
   const [skills, setSkills] = useState<SkillInfo[]>([]);
   const [files, setFiles] = useState<string[]>([]);
+  const [pulls, setPulls] = useState<PullRequest[]>([]);
+  const [pullsError, setPullsError] = useState("");
+  const [pullsLoading, setPullsLoading] = useState(false);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
   const mention = trigger.marker === "@";
+  const hash = trigger.marker === "#";
   const parsed = mention ? parseQuery(trigger.query) : { kind: null, term: trigger.query };
   const kind = parsed.kind ?? (filter === "all" ? null : filter);
   useEffect(() => {
@@ -172,11 +188,59 @@ export function ComposerSuggestions({
       clearTimeout(timer);
     };
   }, [projectId, wantsFiles, parsed.term]);
+  useEffect(() => {
+    if (!hash) return;
+    let alive = true;
+    setPullsLoading(true);
+    setPullsError("");
+    if (!projectId) {
+      setPullsLoading(false);
+      return;
+    }
+    void rpc("github.pr.list", { project_id: projectId, state: "all", limit: 30 })
+      .then((r) => {
+        if (alive) setPulls(r.pull_requests);
+      })
+      .catch((e) => {
+        if (alive) setPullsError(errorText(e, "load pull requests"));
+      })
+      .finally(() => {
+        if (alive) setPullsLoading(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [hash, projectId]);
   const preparedTerm = prepareSearchQuery(parsed.term);
   const matches = (s: string) => !preparedTerm.folded || matchSearchText(prepareSearchText(s), preparedTerm) !== null;
   const rows = useMemo(() => {
     const take = (list: Row[], k: Row["kind"]) =>
       list.slice(0, kind === null && mention ? PER_KIND : kind === k || !mention ? LIMIT : 0);
+    if (hash) {
+      const query = trigger.query.trim().toLowerCase();
+      const digits = /^\d+$/.test(query);
+      const branch = app.threads.find((t) => t.id === threadId)?.worktree?.branch;
+      const scored: { pr: PullRequest; score: number }[] = [];
+      for (const pr of pulls) {
+        let score: number | null;
+        if (!query) score = 0;
+        else if (digits) score = String(pr.number) === query ? 0 : String(pr.number).startsWith(query) ? 1 : null;
+        else score = matches(`${pr.title} ${pr.author} #${pr.number}`) ? 0 : null;
+        if (score === null) continue;
+        if (pr.state !== "OPEN") score += 4;
+        scored.push({ pr, score });
+      }
+      return scored
+        .sort((a, b) => Number(b.pr.head === branch) - Number(a.pr.head === branch) || a.score - b.score || b.pr.updated_at.localeCompare(a.pr.updated_at))
+        .slice(0, LIMIT)
+        .map(({ pr }): Row => ({
+          id: `pull:${pr.number}:${pr.url}`,
+          kind: "pull",
+          title: pr.title || `Pull request #${pr.number}`,
+          detail: `#${pr.number}${pr.author ? ` · ${pr.author}` : ""}${pr.head === branch ? " · Linked" : pr.is_draft ? " · Draft" : ""}`,
+          part: pullReferencePart(pr, projectId),
+        }));
+    }
     if (!mention)
       return [
         ...(trigger.marker === "/"
@@ -206,7 +270,7 @@ export function ComposerSuggestions({
         id: `thread:${t.id}`,
         kind: "thread",
         title: t.title || "Untitled thread",
-        detail: lists.projectLabelOf(t),
+        detail: `${threadAgentLabel(t)} · ${threadAgeLabel(t.updated_at)}`,
         part: threadReferencePart(t),
       }));
     const noteRows: Row[] = notes.notes
@@ -227,6 +291,40 @@ export function ComposerSuggestions({
       })
       .map((t) => ({ id: `task:${t.id}`, kind: "task", title: t.title || "Untitled task", detail: t.key, part: taskMentionPart(t) }));
     const fileRows: Row[] = files.map((path) => ({ id: `file:${path}`, kind: "file", title: path, detail: "Project file", part: { type: "file_mention", path } }));
+    const projectRows: Row[] = projectLists.projects
+      .filter((p) => p.id !== projectId && !isFreeChatProject(p.id) && matches(`${p.name} ${p.path}`))
+      .map((p) => ({ id: `project:${p.id}`, kind: "project" as const, title: p.name, detail: p.path, part: projectMentionPart(p) }));
+    const modelCatalog = (app.providers ?? []).flatMap((status) =>
+      status.available
+        ? (status.models ?? []).map((model) => ({
+            kind: status.kind,
+            instance: status.instances[0] ?? "default",
+            model: model.id,
+            displayName: model.display_name || model.id,
+            providerLabel: model.provider ? `${status.display_name} · ${model.provider}` : status.display_name,
+            isDefault: !!model.is_default,
+          }))
+        : [],
+    );
+    const nameCounts = new Map<string, number>();
+    for (const model of modelCatalog) {
+      nameCounts.set(model.displayName.toLowerCase(), (nameCounts.get(model.displayName.toLowerCase()) ?? 0) + 1);
+      nameCounts.set(model.model.toLowerCase(), (nameCounts.get(model.model.toLowerCase()) ?? 0) + 1);
+    }
+    const modelRows: Row[] = modelCatalog
+      .filter((model) => matches(`${model.displayName} ${model.model} ${model.providerLabel}`))
+      .sort((a, b) => Number(b.kind === provider) - Number(a.kind === provider) || Number(b.isDefault) - Number(a.isDefault) || a.displayName.localeCompare(b.displayName))
+      .map((model) => {
+        const ambiguous = (nameCounts.get(model.displayName.toLowerCase()) ?? 0) > 1 || (nameCounts.get(model.model.toLowerCase()) ?? 0) > 1;
+        const label = ambiguous ? `${model.displayName} · ${providerDisplayName(model.kind)}` : model.displayName;
+        return {
+          id: `model:${model.kind}:${model.instance}:${model.model}`,
+          kind: "model" as const,
+          title: model.displayName,
+          detail: model.providerLabel,
+          part: modelMentionPart({ kind: model.kind, instance: model.instance, model: model.model, label }),
+        };
+      });
     const plugins: Row[] = skills
       .filter((s) => s.scope === "plugin" && matches(`${s.name} ${s.display_name ?? ""} ${s.description}`))
       .map((s) => ({ id: s.path, kind: "plugin", title: s.display_name || s.name, detail: "Plugin", part: capabilityPart(s) }));
@@ -235,9 +333,11 @@ export function ComposerSuggestions({
       ...take(noteRows, "note"),
       ...take(taskRows, "task"),
       ...take(fileRows, "file"),
+      ...take(projectRows, "project"),
+      ...take(modelRows, "model"),
       ...(kind === null || kind === ("plugin" as string) ? plugins.slice(0, kind === null ? PER_KIND : LIMIT) : []),
     ];
-  }, [mention, trigger.marker, actions, commands, skills, files, app.threads, lists.projects, notes.notes, tasks.tasks, kind, preparedTerm, threadId, projectId]);
+  }, [mention, hash, pulls, trigger.marker, trigger.query, actions, commands, skills, files, app.threads, app.providers, lists.projects, projectLists.projects, notes.notes, tasks.tasks, kind, preparedTerm, threadId, projectId, provider]);
   return (
     <View
       style={{
@@ -264,11 +364,13 @@ export function ComposerSuggestions({
                 { value: "note", label: "Notes" },
                 { value: "task", label: "Tasks" },
                 { value: "file", label: "Files" },
+                { value: "project", label: "Projects" },
+                { value: "model", label: "Models" },
               ]}
             />
           ) : (
             <T variant="sectionHeader" tone="secondary">
-              {mention ? `Mention a ${parsed.kind}` : trigger.marker === "/" ? "Commands and skills" : "Skills"}
+              {hash ? "Pull requests" : mention ? `Mention a ${parsed.kind}` : trigger.marker === "/" ? "Commands and skills" : "Skills"}
             </T>
           )}
         </View>
@@ -292,12 +394,16 @@ export function ComposerSuggestions({
           </InsetGroup>
         ) : (
           <T variant="footnote" tone="secondary" style={{ padding: space.md }}>
-            {error ||
-              (loading || skillsLoading
-                ? "Loading suggestions…"
-                : !projectId && wantsFiles
-                  ? "Choose a project to find files and skills."
-                  : "No matches. Try another name.")}
+            {hash
+              ? pullsLoading
+                ? "Loading pull requests…"
+                : pullsError || (!projectId ? "Open a project chat to mention pull requests." : "No pull requests match. Try a number or another word.")
+              : error ||
+                (loading || skillsLoading
+                  ? "Loading suggestions…"
+                  : !projectId && wantsFiles
+                    ? "Choose a project to find files and skills."
+                    : "No matches. Try another name.")}
           </T>
         )}
       </ScrollView>

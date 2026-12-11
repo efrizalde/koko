@@ -738,12 +738,14 @@ impl LoginBroker {
             return Err(refusal(BrokerError::Left));
         }
         let lease = self.lease_for(kind, instance, account);
-        let (held, expired) = {
+        let (held, expired, refused) = {
             let state = lock(&lease.state);
-            (state.login.is_some(), expiring(state.expires_at))
+            (state.login.is_some(), expiring(state.expires_at), state.last_error.is_some() && renew_on_retry(&state))
         };
-        if !held || expired {
-            self.borrow(&lease, expired).await.map_err(refusal)?;
+        // A lender that said no is asked again before a session starts: the held token must not
+        // work around its answer. Only an offline lender leaves a held token in use.
+        if !held || expired || refused {
+            self.borrow(&lease, expired || refused).await.map_err(refusal)?;
         }
         Ok(Arc::new(LeaseSource { broker: self.clone(), lease }))
     }
@@ -1136,6 +1138,14 @@ impl LoginBroker {
     #[cfg(test)]
     pub fn forget_leases_for_test(&self) {
         lock(&self.leases).clear();
+    }
+
+    /// Whether the lender last refused this account's borrow, so a held token must not be used
+    /// until the lender is asked again. An offline lender does not count: its held token stays in use.
+    pub fn lease_refused(&self, kind: ProviderKind, instance: &str) -> bool {
+        let Some(lease) = lock(&self.leases).get(&(kind, instance.to_string())).cloned() else { return false };
+        let state = lock(&lease.state);
+        state.last_error.is_some() && renew_on_retry(&state)
     }
 
     /// The last borrow's failure for a local account, as its sentence.
@@ -2478,7 +2488,7 @@ fn lent_usage(limits: UsageLimitsResult, instance: &ProviderInstance, lender_def
         accounts.push(global);
     }
     let refreshing = limits.refreshing.into_iter().filter(|kind| *kind == instance.kind).collect();
-    UsageLimitsResult { providers: Vec::new(), refreshing, accounts }
+    UsageLimitsResult { providers: Vec::new(), refreshing, accounts, machines: Vec::new(), quota_sources: Vec::new() }
 }
 
 /// The lent account's entry in a lender's answer, and nothing else: never another account's limits.
@@ -3002,11 +3012,18 @@ mod tests {
             stale: None,
             retry_at: None,
             instance: instance.map(str::to_string),
+            account_key: None,
+            machine_id: None,
+            machine_name: None,
+            pooled_from: Vec::new(),
+            reset_credits: None,
         };
         let all = || UsageLimitsResult {
             providers: vec![entry(None, 90.0)],
             refreshing: vec![],
             accounts: vec![entry(Some("other"), 50.0), entry(Some("lent"), 10.0)],
+            machines: Vec::new(),
+            quota_sources: Vec::new(),
         };
         let instance = |id: &str| ProviderInstance { kind: ProviderKind::ClaudeCode, instance: id.into() };
         let out = lent_usage(all(), &instance("lent"), "default");

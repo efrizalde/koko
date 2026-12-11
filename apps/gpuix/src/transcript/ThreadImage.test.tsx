@@ -41,3 +41,10 @@ test('failure copy never blames the image folder', async () => {
   expect(imageFailure(413).reason).toContain('50 MB')
   for (const status of [401, 403, 404, 413, 415, 0]) expect(imageFailure(status).reason).not.toMatch(/folder|protected|names it/i)
 })
+
+// 2026-12-11: `preview=1` was refused with a 400 by the daemon (a boolean flag), so no response image loaded.
+test('the preview flag is spelled as the boolean the daemon reads', async () => {
+  const { threadImageUrl } = await import('./ThreadImage.tsx')
+  expect(threadImageUrl('thread', 'C:\\shots\\a b.png', true)).toBe('/threads/thread/image?path=C%3A%5Cshots%5Ca%20b.png&preview=true')
+  expect(threadImageUrl('thread', 'shots/a.png', false)).toBe('/threads/thread/image?path=shots%2Fa.png')
+})

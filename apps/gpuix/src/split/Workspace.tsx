@@ -25,8 +25,10 @@ import { EASE } from '../motion/tokens.ts'
 import { Presence } from '../motion/Presence.tsx'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { getNav } from '../nav/store.ts'
-import { DOCKED_INSET, ENVIRONMENT_MOTION, setEnvironmentDock, useEnvironmentPanel, useEnvironmentInstant } from '../environment/store.ts'
+import { DOCKED_INSET, environmentMotion, setEnvironmentDock, useEnvironmentPanel, useEnvironmentInstant } from '../environment/store.ts'
+import { usePanelDurationMs } from '../motion/panelDuration.ts'
 import { canSplitPane, collectThreadPanes, closePane, getSplitRoot, resizePane, splitPane, useFocusedPane, useSplitRoot, type Pane } from './store.ts'
+import { composerDropAt, dropThreadOnComposer, setComposerDropHover } from '../composer/threadDrop.ts'
 
 /** The desktop clones the whole sidebar row (it spans the panel minus 6px of inset), whatever depth it sits at. */
 const ROW_LEFT = 58
@@ -64,7 +66,7 @@ export function isLowerLeaf(rects: ReadonlyMap<string, LayoutRect>, id: string) 
 }
 type Source = { title: string; kind: string; bounds: () => { x: number; y: number; width: number; height: number } | null }
 type Ghost = { title: string; kind: string; offX: number; offY: number; width: number; height: number; homeY: number }
-type Drag = { kind: 'resize'; id: string; horizontal: boolean; rect: LayoutRect } | { kind: 'thread'; id: string; x: number; y: number; ghost?: Ghost; target?: { id: string; zone: DropZone }; settle?: Settle }
+type Drag = { kind: 'resize'; id: string; horizontal: boolean; rect: LayoutRect } | { kind: 'thread'; id: string; x: number; y: number; ghost?: Ghost; target?: { id: string; zone: DropZone } | { composer: string }; settle?: Settle }
 let drag: Drag | null = null
 let pending: { id: string; x: number; y: number; ghost?: Ghost } | null = null
 let stopSelection: (() => void) | undefined
@@ -110,6 +112,7 @@ export function consumeThreadDrag(id: string) {
 /** Escape, a release off target or a lost button: the held row springs back to where it was picked up. Reduce Motion drops it at once. */
 function settleHome(carry = 0) {
   const current = drag
+  setComposerDropHover(null)
   if (current?.kind !== 'thread' || !current.ghost || current.settle || REDUCED_MOTION) return cancel()
   suppressedThread = current.id
   stopReleaseWatch?.(); stopReleaseWatch = undefined
@@ -118,6 +121,7 @@ function settleHome(carry = 0) {
   publish({ ...current, target: undefined, settle: { to: { x: ROW_LEFT, y: current.ghost.homeY }, vx: v.x * carry, vy: v.y * carry, home: true } })
 }
 function cancel() {
+  setComposerDropHover(null)
   if (drag?.kind === 'thread') suppressedThread = drag.id
   stopReleaseWatch?.(); stopReleaseWatch = undefined
   pending = null; stopSelection?.(); stopSelection = undefined; publish(null)
@@ -184,6 +188,7 @@ function LeafBody({ id, focused, children }: { id: string; focused: boolean; chi
   const [node, ref] = useState<PublicInstance | null>(null)
   const panel = useEnvironmentPanel()
   const instant = useEnvironmentInstant()
+  const panelMs = usePanelDurationMs()
   const selected = useApp(s => s.selectedId)
   const docked = focused && !!panel && !panel.leaving && panel.threadId === selected
   useEffect(() => {
@@ -194,7 +199,7 @@ function LeafBody({ id, focused, children }: { id: string; focused: boolean; chi
   return <div ref={ref} testId={`environment-content-${id}`} style={{ display: 'flex', flexDirection: 'row', flexGrow: 1, minWidth: 0, minHeight: 0, position: 'relative' }}>
     <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, minHeight: 0 }}>{children}</div>
     {/* A native width tween is the layout equivalent of Tauri's padding-right transition. */}
-    <motion.div testId={`environment-inset-${id}`} initial={false} animate={{ width: docked ? DOCKED_INSET : 0 }} transition={instant ? { duration: 0 } : ENVIRONMENT_MOTION} style={{ width: 0, flexShrink: 0, pointerEvents: 'none' }} />
+    <motion.div testId={`environment-inset-${id}`} initial={false} animate={{ width: docked ? DOCKED_INSET : 0 }} transition={instant || panelMs === 0 ? { duration: 0 } : environmentMotion()} style={{ width: 0, flexShrink: 0, pointerEvents: 'none' }} />
   </div>
 }
 function LeafContent({ id, split, children }: { id: string; split: boolean; children: ReactNode }) {
@@ -236,10 +241,15 @@ export function moveSplitDrag(e: EventPayload) {
       const b = current.rect
       resizePane(current.id, clampSplitRatioForWidth(current.horizontal ? (x - b.x) / b.width : (y - b.y) / b.height, current.horizontal ? b.width : Infinity))
     } else {
-      let next: { id: string; zone: DropZone } | undefined
-      for (const [id, b] of bounds) {
-        const zone = dropZoneAt({ left: b.x, top: b.y, width: b.width, height: b.height }, x, y, direction => !getPane(id)?.selectedId || canSplitPane(getSplitRoot(), id, direction))
-        if (zone) { next = { id, zone }; break }
+      // A composer under the pointer wins over the pane's split zones: the drop mentions the thread.
+      const composer = composerDropAt(x, y)
+      setComposerDropHover(composer)
+      let next: { id: string; zone: DropZone } | { composer: string } | undefined = composer ? { composer } : undefined
+      if (!composer) {
+        for (const [id, b] of bounds) {
+          const zone = dropZoneAt({ left: b.x, top: b.y, width: b.width, height: b.height }, x, y, direction => !getPane(id)?.selectedId || canSplitPane(getSplitRoot(), id, direction))
+          if (zone) { next = { id, zone }; break }
+        }
       }
       velocity.push(x, y)
       publish({ ...current, x, y, target: next })
@@ -254,7 +264,11 @@ export function finishSplitDrag(e?: EventPayload) {
   if (!current) { cancel(); return }
   if (current.kind === 'thread' && current.settle) return
   const target = current?.kind === 'thread' ? current.target : undefined
-    if (current.kind === 'thread' && target) {
+    if (current.kind === 'thread' && target && 'composer' in target) {
+      setComposerDropHover(null)
+      dropThreadOnComposer(target.composer, current.id)
+      cancel()
+    } else if (current.kind === 'thread' && target && 'id' in target) {
       if (!getPane(target.id)?.selectedId) { focusPane(target.id); void selectPaneThread(target.id, current.id) }
       else { const { direction, side } = splitForZone(target.zone); splitPane(target.id, direction, current.id, side) }
       cancel()
@@ -270,7 +284,7 @@ export function SplitDragLayer() {
   const current = useDrag(), t = useTheme(), g = useGlass()
   const pacing = usePacing('split')
   useEffect(() => addWindowKeyHandler(e => { if (e.key === 'escape' && (drag || pending)) { drag?.kind === 'thread' ? settleHome() : cancel(); return true } }), [])
-  const target = current?.kind === 'thread' ? current.target : undefined
+  const target = current?.kind === 'thread' && current.target && 'id' in current.target ? current.target : undefined
   const rect = target ? bounds.get(target.id) : undefined
   const whole = target && !getPane(target.id)?.selectedId
   const zone = target?.zone

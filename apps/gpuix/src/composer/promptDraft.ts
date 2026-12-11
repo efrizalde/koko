@@ -5,8 +5,11 @@
 // it was sent as — mention chips included, not just plain text.
 import {
   createComposerMentionReference,
+  createComposerPullReference,
   nextAttachmentLabel,
+  pullReferenceIdentity,
   type ComposerMentionReference,
+  type ComposerPullReference,
 } from '../../../../packages/koko-client/src/composerTokens.ts'
 import {
   formatThreadReference,
@@ -23,15 +26,18 @@ export interface StoredReferences {
   picked: [string, SkillInfo][]
   threads: ComposerThreadReference[]
   mentions: ComposerMentionReference[]
+  /** Absent in drafts stored before pull-request references existed. */
+  pulls?: ComposerPullReference[]
 }
 
-export const emptyReferences = (): StoredReferences => ({ mentioned: [], picked: [], threads: [], mentions: [] })
+export const emptyReferences = (): StoredReferences => ({ mentioned: [], picked: [], threads: [], mentions: [], pulls: [] })
 
 export const storeReferences = (refs: DraftReferences): StoredReferences => ({
   mentioned: [...refs.mentioned],
   picked: [...refs.picked],
   threads: refs.threads,
   mentions: refs.mentions,
+  pulls: refs.pulls,
 })
 
 export const draftReferences = (stored: StoredReferences): DraftReferences => ({
@@ -39,6 +45,7 @@ export const draftReferences = (stored: StoredReferences): DraftReferences => ({
   picked: new Map(stored.picked),
   threads: stored.threads,
   mentions: stored.mentions,
+  pulls: stored.pulls ?? [],
 })
 
 /** An attachment a sent prompt carried: its upload on the thread's machine, and the label its `@token` uses. */
@@ -122,6 +129,12 @@ export function partsToDraft(parts: readonly ContentPart[]): PromptDraft {
         while (used.has(token)) token = formatThreadReference({ title: `${label} (${index++})` })
         references.threads.push({ token, part })
         text += token
+        break
+      }
+      case 'pull_request_reference': {
+        const reference = createComposerPullReference(part, references.pulls ?? [])
+        if (!(references.pulls ?? []).some((r) => pullReferenceIdentity(r.part) === pullReferenceIdentity(part))) (references.pulls ??= []).push(reference)
+        text += reference.token
         break
       }
       case 'attachment':

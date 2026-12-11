@@ -523,6 +523,15 @@ expression: schema_for!(TranscriptEntry)
         "commit": {
           "type": "string"
         },
+        "files_restored": {
+          "description": "False for a conversation-only rewind (files kept). Entries from\nbefore the choice existed always restored files.",
+          "type": "boolean",
+          "default": true
+        },
+        "conversation": {
+          "$ref": "#/$defs/RewindConversation",
+          "default": "forked"
+        },
         "at": {
           "type": "string",
           "format": "date-time"
@@ -1288,7 +1297,7 @@ expression: schema_for!(TranscriptEntry)
           ]
         },
         {
-          "description": "Inert reference to an existing Koko thread. Selecting or rendering it\nnever reads, wakes, or sends to the referenced thread.",
+          "description": "Inert reference to an existing Koko thread. Selecting or rendering it\nnever reads, wakes, or sends to the referenced thread. `agent` and\n`folder` snapshot the thread's agent and working folder at pick time,\nso the injected context names them even for a thread on another\nmachine; the daemon prefers the live values when it holds the thread.",
           "type": "object",
           "properties": {
             "thread_id": {
@@ -1305,6 +1314,18 @@ expression: schema_for!(TranscriptEntry)
               ],
               "format": "uuid"
             },
+            "agent": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "folder": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "type": {
               "type": "string",
               "const": "thread_reference"
@@ -1313,6 +1334,55 @@ expression: schema_for!(TranscriptEntry)
           "required": [
             "type",
             "thread_id",
+            "title"
+          ]
+        },
+        {
+          "description": "A pull request the user referenced with `#<number>`. The daemon\nresolves it on the thread's machine when the message is sent and\ndegrades it to a named problem in the provider's copy when the pull\nrequest cannot be reached from there.",
+          "type": "object",
+          "properties": {
+            "owner": {
+              "type": "string"
+            },
+            "repo": {
+              "type": "string"
+            },
+            "number": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "url": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "project_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            },
+            "repo_path": {
+              "description": "Group projects: the member repository (a `PullRequest.repo` path).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "pull_request_reference"
+            }
+          },
+          "required": [
+            "type",
+            "owner",
+            "repo",
+            "number",
+            "url",
             "title"
           ]
         },
@@ -2422,6 +2492,26 @@ expression: schema_for!(TranscriptEntry)
         "info",
         "warning",
         "error"
+      ]
+    },
+    "RewindConversation": {
+      "description": "How a rewind treated the provider conversation, so clients can label the\nresult honestly instead of implying every rewind forks natively.",
+      "oneOf": [
+        {
+          "description": "The provider conversation itself was forked or resumed at the kept\nturns; the rewound turns are gone from its history.",
+          "type": "string",
+          "const": "forked"
+        },
+        {
+          "description": "The provider cannot drop turns, so the next turn starts a fresh\nsession seeded with the kept history (a portable handoff).",
+          "type": "string",
+          "const": "fresh-session"
+        },
+        {
+          "description": "The conversation could not be rewound; the provider still holds the\nrewound turns. Kept for events recorded before the fresh-session\nfallback existed.",
+          "type": "string",
+          "const": "unchanged"
+        }
       ]
     },
     "OutsideRepoChange": {

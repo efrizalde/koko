@@ -34,6 +34,7 @@ import { prepareSearchQuery, rankSearchMatches } from '../../../../packages/koko
 import { HighlightedLabel } from './HighlightedLabel.tsx'
 import { GlassEdge } from './GlassEdge.tsx'
 import { frostBackdrop, frostFill, raisedFill, raisedRim, useGlass } from '../platform/glass.ts'
+import { useEditableFocusNote, useKeyboardOwnerRef } from '../platform/editableFocus.ts'
 import { useEscapeLayer } from './AlertDialog.tsx'
 import { IconButton } from './IconButton.tsx'
 import { TokenChip } from './TokenChip.tsx'
@@ -91,6 +92,8 @@ export function Combobox({
   const [input, setInput] = useState(!multiple && typeof value === 'string' ? itemToLabel(value) : '')
   const [open, setOpenState] = useState(false)
   const [active, setActive] = useState<string | null>(null)
+  const editableFocus = useEditableFocusNote()
+  const ownerRef = useKeyboardOwnerRef()
   const [focused, setFocused] = useState(false)
   const [anchorW, setAnchorW] = useState<number | null>(null)
   const fieldRef = useRef<PublicInstance | null>(null)
@@ -159,7 +162,7 @@ export function Combobox({
 
   const inputField = (chips: boolean) => (
     <input
-      ref={(el) => { inputRef.current = el }}
+      ref={(el) => { inputRef.current = el; ownerRef(el) }}
       testId={testId ? `${testId}-${chips ? 'chips-input' : 'input'}` : undefined}
       aria-label={label ?? placeholder}
       tabIndex={disabled ? -1 : 0}
@@ -174,8 +177,8 @@ export function Combobox({
       }}
       onSubmit={() => { if (open && active) pick(active) }}
       onKeyDown={onKeyDown}
-      onFocus={() => setFocused(true)}
-      onBlur={() => setFocused(false)}
+      onFocus={() => { editableFocus.onFocus(); setFocused(true) }}
+      onBlur={() => { editableFocus.onBlur(); setFocused(false) }}
       onClick={() => { if (!disabled && !open) setOpen(true) }}
       style={chips
         ? { flexGrow: 1, flexShrink: 1, width: 48, minWidth: 48, height: 24, paddingLeft: selectedList.length ? 2 : 8, fontFamily: FONT_UI, fontSize: 14, lineHeight: 20, color: t.text, backgroundColor: 'rgba(0, 0, 0, 0)', borderWidth: 0 }

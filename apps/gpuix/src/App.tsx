@@ -55,11 +55,13 @@ import { Palette } from './nav/Palette.tsx'
 import { SessionsDialog } from './nav/Sessions.tsx'
 import { ArchivedDialog } from './nav/Archived.tsx'
 import { ArchivedBar } from './archive/ArchivedBar.tsx'
+import { InboundBar } from './machines/InboundBar.tsx'
 import { SettledWork } from './archive/SettledWork.tsx'
 import { getNav, pointerNav, useNav, type Page } from './nav/store.ts'
 import { markUserInput } from './platform/userInput.ts'
 import { EASE, HOVER_FADE_ROOT, Rise } from './motion/kit.tsx'
 import { drawerSlide } from './shell/motion.ts'
+import { usePanelDurationMs } from './motion/panelDuration.ts'
 import { EXIT, Presence } from './motion/Presence.tsx'
 import { PATCHED_NATIVE } from './native/local-build.ts'
 import { TitleBar, usePanelOpen } from './nav/TitleBar.tsx'
@@ -72,7 +74,8 @@ import { useSidebarDragging, useSidebarWidth } from './shell/layout.ts'
 import { SidebarDragLayer, SidebarResizeHandle } from './shell/ResizeHandle.tsx'
 import { ResizeCaptureLayer } from './kit/Resize.tsx'
 import { ThemeFade } from './motion/themeFade.tsx'
-import { Toaster } from './shell/toasts.tsx'
+import { toast, Toaster } from './shell/toasts.tsx'
+import { takeStateFileNotice } from './shell/persist.ts'
 import { ZoomPill } from './shell/ZoomPill.tsx'
 import { startStarPrompt } from './shell/starPromptApp.ts'
 import { AppUpdateSurface } from './platform/UpdateSurface.tsx'
@@ -114,7 +117,7 @@ function FrameFill({ color }: { color: string }) {
   </>
 }
 
-// The thread panel slides as a drawer (`drawerSlide`); Reduce Motion, and toggles from the keyboard, change without movement.
+// The thread panel slides as a drawer (`drawerSlide`); Reduce Motion, a 0 ms panel duration, and toggles from the keyboard change without movement.
 
 /** Any press makes later navigation pointer-driven again, and counts as the user being here (`platform/userInput.ts`). */
 function onAppMouseDown() {
@@ -151,7 +154,11 @@ function Workspace() {
   // The slide plays only when the panel opens or closes; a drag or a window resize moves it at once.
   const [seenOpen, setSeenOpen] = useState(panelOpen)
   const [sliding, setSliding] = useState(false)
-  if (seenOpen !== panelOpen) {
+  // The toggle render itself must carry the slide transition: the render-phase `setSliding` below lands a
+  // commit later in this renderer, and that first commit would otherwise pair the new width with a
+  // zero-duration transition, snapping the panel open instead of sliding it.
+  const toggling = seenOpen !== panelOpen
+  if (toggling) {
     setSeenOpen(panelOpen)
     setSliding(true)
   }
@@ -159,8 +166,25 @@ function Workspace() {
   // elements still cost layout on every frame in GPUI.
   const [panelMounted, setPanelMounted] = useState(panelOpen)
   if (panelOpen && !panelMounted) setPanelMounted(true)
-  const still = REDUCED_MOTION || instant
+  const panelMs = usePanelDurationMs()
+  const still = REDUCED_MOTION || instant || panelMs === 0
   if (still && !panelOpen && panelMounted) setPanelMounted(false)
+  // Opening mounts the panel's content before the width animates, and the slide itself starts two frames
+  // after that mount: the first layout of the panel's rows can outlast the whole slide on a slow machine,
+  // and a motion created before that layout has presented is consumed by the mount instead of sliding
+  // (closing never had this problem, since the content stays mounted through the slide). The rows render
+  // from `panelOpen` so they mount on the toggle commit; the width follows once the mount has presented.
+  // Instant paths (Reduce Motion, keyboard toggles, a 0 ms setting) skip the wait.
+  const [slidePhase, setSlidePhase] = useState(panelOpen ? 2 : 0)
+  if (!panelOpen && slidePhase !== 0) setSlidePhase(0)
+  useEffect(() => {
+    if (!panelOpen || !panelMounted || slidePhase >= 2) return
+    const id = setTimeout(() => setSlidePhase((phase) => phase + 1), 0)
+    return () => clearTimeout(id)
+  }, [panelOpen, panelMounted, slidePhase])
+  const slideArmed = slidePhase >= 2
+  const animateWidth = panelOpen && panelMounted && (still || slideArmed) ? sidebarWidth : 0
+  const atTarget = animateWidth === (panelOpen ? sidebarWidth : 0)
   const edge = t.cardEdge
 
   useEffect(() => {
@@ -169,6 +193,8 @@ function Workspace() {
     startSpaces()
     startPreview()
     startStarPrompt()
+    const stateNotice = takeStateFileNotice()
+    if (stateNotice) toast.warning(stateNotice.title, { description: stateNotice.description, duration: 10_000 })
     installFindKeys()
     return startSpaceKeys()
   }, [])
@@ -193,16 +219,20 @@ function Workspace() {
     >
       {singleFill && <FrameFill color={fills.frame} />}
       {shell && <>
-      <TitleBar panelOpen={panelOpen} />
+      <TitleBar panelOpen={panelOpen} panelSlideOpen={panelOpen && (still || slideArmed)} />
       <div style={{ display: 'flex', position: 'absolute', left: 0, right: 0, bottom: 0, top: TITLEBAR, paddingRight: INSET, paddingBottom: INSET }}>
         <NavRail />
         {/* One rounded clipping boundary owns every workspace surface, including
             split panes and the narrow-window dock overlay (kit.css:172-198). */}
         <div testId="workspace-card" style={{ display: 'flex', flexGrow: 1, minWidth: 0, borderRadius: CARD_RADIUS, overflow: 'hidden' }}>
           <motion.div
-            initial={false}
-            animate={{ width: panelOpen ? sidebarWidth : 0 }}
-            transition={still || resizing || !sliding ? { duration: 0 } : drawerSlide(panelOpen)}
+            testId="sidebar-panel"
+            // An explicit starting width, like the dock's: the panel's content mounts as it opens, which
+            // recreates the motion node, and `initial={false}` would snap it to full width. The first mount
+            // still lands at once because the transition is zero until the first toggle.
+            initial={{ width: 0 }}
+            animate={{ width: animateWidth }}
+            transition={still || resizing || !(sliding || toggling) || !atTarget ? { duration: 0 } : drawerSlide(panelOpen)}
             onMotionComplete={() => {
               setPanelMounted(panelOpen)
               setSliding(false)
@@ -227,7 +257,7 @@ function Workspace() {
                 borderColor: edge,
               }}
             >
-              {panelMounted && (
+              {(panelOpen || panelMounted) && (
                 <ErrorBoundary label="the sidebar" compact>
                   {page === 'tasks' ? <TasksSidebar /> : page === 'schedules' ? <SchedulesSidebar /> : <Sidebar />}
                 </ErrorBoundary>
@@ -418,7 +448,7 @@ function ThreadPage({ selectedId }: { selectedId: string }) {
           )}
           {!blocking && (
             <ErrorBoundary label="the composer" compact>
-              {thread?.status === 'archived' && !thread.subagent ? <ArchivedBar thread={thread} {...((thread as { machineId?: string }).machineId ? { machineId: (thread as { machineId?: string }).machineId! } : {})} /> : thread?.moved ? <MoveBar thread={thread} {...((thread as { machineId?: string }).machineId ? { machineId: (thread as { machineId?: string }).machineId! } : {})} /> : thread?.subagent ? thread.provider.kind === 'claude-code' ? <NativeSubagentComposer key={thread.id} thread={thread} /> : <SubagentBar thread={thread} /> : <Composer thread={thread ?? listed} placeholderEnter={motion.placeholderEnter} />}
+              {thread?.status === 'archived' && !thread.subagent ? <ArchivedBar thread={thread} {...((thread as { machineId?: string }).machineId ? { machineId: (thread as { machineId?: string }).machineId! } : {})} /> : thread?.moved ? <MoveBar thread={thread} {...((thread as { machineId?: string }).machineId ? { machineId: (thread as { machineId?: string }).machineId! } : {})} /> : thread?.inbound ? <InboundBar thread={thread} /> : thread?.subagent ? thread.provider.kind === 'claude-code' ? <NativeSubagentComposer key={thread.id} thread={thread} /> : <SubagentBar thread={thread} /> : <Composer thread={thread ?? listed} placeholderEnter={motion.placeholderEnter} />}
             </ErrorBoundary>
           )}
         </div>

@@ -155,7 +155,9 @@ impl Orchestrator {
         })?;
         ensure!(recipient.id != sender.id, "You cannot message your own thread.");
         ensure!(recipient.subagent.is_none(), super::subagents::READ_ONLY_ERROR);
-        ensure!(recipient.inbound.is_none(), super::inbound::INBOUND_READ_ONLY);
+        if recipient.inbound.is_some() {
+            return Err(super::inbound::record_thread_refused(&recipient));
+        }
         ensure!(
             recipient.status != ThreadStatus::Archived,
             "That thread is archived. Ask the user to unarchive it, or start a new agent with koko_agent_delegate."
