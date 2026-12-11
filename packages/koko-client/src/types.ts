@@ -3006,6 +3006,39 @@ export interface TerminalsCloseParams {
   terminal_id: TerminalId;
 }
 
+export interface CommandHistoryEntry {
+  id: number;
+  terminal_id: TerminalId;
+  thread_id?: ThreadId | null;
+  project_id?: ProjectId | null;
+  project_name?: string | null;
+  cwd: string;
+  command: string;
+  display_command: string;
+  secret_like: boolean;
+  exit_code?: number | null;
+  started_at: DateTime;
+  finished_at?: DateTime | null;
+}
+
+export interface TerminalsHistoryListParams {
+  query?: string;
+  thread_id?: ThreadId;
+  project_id?: ProjectId;
+  failures_only?: boolean;
+  limit?: number;
+}
+
+export interface TerminalsHistoryListResult {
+  entries: CommandHistoryEntry[];
+  total: number;
+  cap: number;
+}
+
+export interface TerminalsHistoryClearResult {
+  cleared: number;
+}
+
 export interface TerminalsSubscribeParams {
   terminal_id: TerminalId;
   replay?: boolean;
@@ -5829,6 +5862,8 @@ export interface Methods {
   "terminals.close": [TerminalsCloseParams, Empty];
   "terminals.subscribe": [TerminalsSubscribeParams, Empty];
   "terminals.unsubscribe": [TerminalsCloseParams, Empty];
+  "terminals.history.list": [TerminalsHistoryListParams, TerminalsHistoryListResult];
+  "terminals.history.clear": [Empty, TerminalsHistoryClearResult];
   "approvals.respond": [ApprovalsRespondParams, Empty];
   "approvals.list": [ApprovalsListParams, ApprovalsListResult];
   "requests.progress": [{ thread_id?: ThreadId | null }, { items: RequestProgress[] }];
