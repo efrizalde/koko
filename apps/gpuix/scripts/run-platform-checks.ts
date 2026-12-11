@@ -149,6 +149,16 @@ const CHECKS: Record<string, Check> = {
       minutes: 20,
     }] : [],
   },
+  'visual-send': {
+    description: 'A live inline visual stays on its row after Enter: a seeded thread ends with a visual and its reply, a prompt goes out with Enter, and after the new message, the running turn and the reply the document placement still matches its slot (the placement log seam; needs the embedded web view)',
+    runs: ({ kokod, scratch }) => platform === 'windows' ? [] : [{
+      name: 'visual-send',
+      args: [script('visual-send-check.ts')],
+      // KOKO_HEADLESS: the scratch daemon keeps its secret-store key in a 0600 file; CI displays have no Secret Service.
+      env: { KOKOD: kokod, VISUAL_SCRATCH: path.join(scratch, 'visual-send'), KOKO_HEADLESS: '1' },
+      minutes: 20,
+    }],
+  },
   'webview-sandbox': {
     description: 'WP10 (Linux): with a Snap environment or WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS the web view falls back to the browser and no web process starts (JS probe, companion), WebKit itself aborts rather than run one unsandboxed and ignores the variable (needs native/build/libkoko-webview.so and native/build/wpe)',
     runs: () => platform === 'linux' ? [{ name: 'webview-sandbox', args: [native('webview-linux-sandbox-check.ts')], minutes: 5 }] : [],
