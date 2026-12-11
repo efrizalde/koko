@@ -70,7 +70,7 @@ mod session_clear;
 mod settle;
 mod spaces;
 mod subagent_messaging;
-mod subagents;
+pub(crate) mod subagents;
 mod tasks;
 mod visual_answer;
 mod worktrees;
@@ -1958,6 +1958,7 @@ impl Orchestrator {
             older_at: None,
             keep_out_of_older: false,
             latest_reply_preview: None,
+            read_only: false,
             subagent: None,
             delegation: None,
             members,
@@ -2172,6 +2173,7 @@ impl Orchestrator {
             older_at: None,
             keep_out_of_older: false,
             latest_reply_preview: None,
+            read_only: false,
             subagent: None,
             delegation: None,
             members,
@@ -2281,7 +2283,7 @@ impl Orchestrator {
     pub fn update_thread_fields(&self, params: methods::ThreadsUpdateParams) -> Result<Thread> {
         let mut t = self.inner.store.thread_get(params.thread_id)?.ok_or_else(|| anyhow!("thread not found"))?;
         if t.subagent.is_some() {
-            return Err(anyhow!(subagents::READ_ONLY_ERROR));
+            return Err(subagents::subagent_thread_refused(&self.inner.store, &t));
         }
         if t.inbound.is_some() {
             return Err(inbound::record_thread_refused(&t));
@@ -2406,7 +2408,7 @@ impl Orchestrator {
             let current = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("Thread not found."))?;
             let current = self.migrate_cursor_model(current)?;
             if current.subagent.is_some() {
-                return Err(anyhow!(subagents::READ_ONLY_ERROR));
+                return Err(subagents::subagent_thread_refused(&self.inner.store, &current));
             }
             if current.inbound.is_some() {
                 return Err(inbound::record_thread_refused(&current));
@@ -7386,6 +7388,7 @@ mod tests {
             older_at: None,
             keep_out_of_older: false,
             latest_reply_preview: None,
+            read_only: false,
             subagent: None,
             delegation: None,
             members: Vec::new(),
@@ -7806,6 +7809,7 @@ mod tests {
                 older_at: None,
                 keep_out_of_older: false,
                 latest_reply_preview: None,
+                read_only: false,
                 subagent: None,
                 delegation: None,
                 members: Vec::new(),

@@ -46,6 +46,8 @@ export const ANTIGRAVITY_SHARED_LOGIN_SUBJECT = "antigravity_shared_login"
 export const ATTACHMENT_SUBJECT = "attachment"
 /** `Problem.subject` of a write refused because the thread only records tool calls another machine made here. */
 export const RECORD_THREAD_SUBJECT = "record_thread"
+/** `Problem.subject` of a write refused because the thread only records a provider subagent's work; the daemon's hint names the parent thread to send to instead. */
+export const SUBAGENT_THREAD_SUBJECT = "subagent_thread"
 
 export interface ProblemViewAction {
   /** What the client does: `install_tool`, `sign_in`, `retry`, `open_machines`, `copy_detail`, `update`, … */
@@ -216,6 +218,9 @@ function copyFor(problem: Problem, message: string, context: ProblemContext): Co
       // A record thread has no agent: the daemon's hint names it and points at the thread that called.
       if (subject === RECORD_THREAD_SUBJECT)
         return { title: problem.title ?? "This thread only records calls from another machine", body: plainSentence(problem.hint ?? "") ?? "It has no agent to message or change. Open the thread that called to send or change anything.", secondary: copyDetail, retryable: false }
+      // A subagent thread only records the subagent's work: the daemon's hint names the parent thread to send to instead.
+      if (subject === SUBAGENT_THREAD_SUBJECT)
+        return { title: problem.title ?? "This thread is read-only", body: plainSentence(problem.hint ?? "") ?? "It only records a provider subagent's work and cannot receive messages. Send to its parent thread instead.", secondary: copyDetail, retryable: false }
       return { title: `Couldn't ${context.action}`, body: plain ?? "Koko didn't accept that. Check what you entered, then try again.", secondary: copyDetail, retryable: false }
     case "not_found":
       // "clipboard.png didn't upload to fedora": the draft's machine changed after the upload, or the upload failed.

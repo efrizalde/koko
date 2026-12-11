@@ -156,6 +156,7 @@ impl AppTools {
                 "cwd": thread.cwd,
                 "worktree": thread.worktree,
                 "parent_thread_id": thread.parent_thread_id,
+                "read_only": thread.read_only,
                 "coordinator_project_id": thread.coordinator_project_id,
             },
             "project": {
@@ -354,7 +355,8 @@ pub(crate) fn native_tool_definitions() -> Vec<koko_drivers::NativeToolDefinitio
             "delivery \"queue\" (default) lets the recipient read it when it is idle or finishes its turn; \"steer\" puts it into a running turn when the recipient's harness supports that and queues otherwise. ",
             "A message to a thread with broader permissions than yours is held until the user approves it in that thread (delivered_as \"held\"); do not resend it. ",
             "Messaging a finished agent you delegated work to reopens it, and you are notified again when it finishes. ",
-            "Two threads can exchange at most 16 messages before a person writes in either, so do not ping-pong."
+            "Two threads can exchange at most 16 messages before a person writes in either, so do not ping-pong. ",
+            "Provider subagent threads are read-only (listings mark them read_only): a send to one is refused with a typed error naming its parent thread, so send there instead."
         ).into(), input_schema: object(json!({
             "operation_id":{"type":"string","format":"uuid"}, "thread_id":{"type":"string","format":"uuid","description":"The thread to message (the id in @thread[<id>])."},
             "body":{"type":"string","description":"The message. Be self-contained: the recipient sees only this."},
@@ -730,6 +732,7 @@ mod tests {
                 older_at: None,
                 keep_out_of_older: false,
                 latest_reply_preview: None,
+                read_only: false,
                 subagent: None,
                 delegation: None,
                 members: Vec::new(),
