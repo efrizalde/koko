@@ -81,19 +81,24 @@ async function run(theme: 'dark' | 'light') {
       assert.ok(base, `thread ${id} listed`)
       const turnId = crypto.randomUUID(), messageId = crypto.randomUUID()
       const esc = (value: unknown) => JSON.stringify(value).replaceAll("'", "''")
+      // The thread was created an hour before it failed: age its creation stamps too, or the Older planner's
+      // inactivity clock (the latest of creation and last turn) reads it as brand new.
+      const createdAt = failedAt - HOUR
+      sql(`UPDATE events SET at = '${stamp(createdAt)}' WHERE thread_id = '${id}';`)
       sql(`INSERT INTO events(thread_id, turn_id, at, kind, payload) VALUES ('${id}', '${turnId}', '${stamp(failedAt - 5000)}', 'turn_started', '${esc({ kind: 'turn_started', message_id: messageId, message: { parts: [{ type: 'text', text: 'Say hello.' }] } })}');`)
       sql(`INSERT INTO events(thread_id, turn_id, at, kind, payload) VALUES ('${id}', '${turnId}', '${stamp(failedAt)}', 'turn_failed', '${esc({ kind: 'turn_failed', error: 'The provider refused the request (401).', problem: null })}');`)
       const seq = Number(execFileSync('sqlite3', [db, 'SELECT MAX(seq) FROM events;'], { encoding: 'utf8' }).trim()) + 1
-      const thread = { ...base, status: 'failed', updated_at: stamp(failedAt), last_seq: seq }
+      const thread = { ...base, status: 'failed', created_at: stamp(createdAt), updated_at: stamp(failedAt), last_seq: seq }
       sql(`INSERT INTO events(thread_id, turn_id, at, kind, payload) VALUES ('${id}', NULL, '${stamp(failedAt)}', 'thread_updated', '${esc({ kind: 'thread_updated', thread })}');`)
-      sql(`UPDATE threads SET status = 'failed', updated_at = '${stamp(failedAt)}', last_seq = ${seq} WHERE id = '${id}';`)
+      sql(`UPDATE threads SET status = 'failed', created_at = '${stamp(createdAt)}', updated_at = '${stamp(failedAt)}', last_seq = ${seq} WHERE id = '${id}';`)
     }
     seedFailure(freshId, now - 10 * 60000)
-    seedFailure(expiringId, now - 4 * HOUR + 45000)
+    // Three minutes of headroom: the Older sweep wait and the app launch happen before the bound is judged.
+    seedFailure(expiringId, now - 4 * HOUR + 180000)
     // Eight days old: past the attention bound and past the daemon's seven-day Older threshold, so the daemon's
     // own Older sweep stamps it (a hand-written older_at would be cleared by that sweep, rightly).
     seedFailure(staleId, now - 8 * 24 * HOUR)
-    const expiresAt = now + 45000
+    const expiresAt = now + 180000
 
     // Restart so the daemon serves exactly the seeded store, then prove the seeding through the API.
     client.close()
