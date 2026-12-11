@@ -447,6 +447,41 @@ mod tests {
     }
 
     #[test]
+    fn no_price_known_is_not_priced_at_zero() {
+        // Partial pricing keeps the known amount and flags the missing part.
+        let rows = vec![
+            detail("2026-01-01", ProviderKind::Codex, Some("gpt-x"), "t1", 1_000_000, 0, Some(2.0)),
+            detail("2026-01-01", ProviderKind::Codex, Some("gpt-y"), "t2", 1_000_000, 0, None),
+        ];
+        let (_, total) = summarize(&rows, &UsageSettings::default(), UsageGroup::Model);
+        assert_eq!(total.cost_usd, 2.0, "the known amount stands");
+        assert!(total.unpriced, "and the missing price is named");
+        // All unpriced: no estimate at all, flagged unpriced rather than zero-priced.
+        let (_, total) = summarize(&rows[1..], &UsageSettings::default(), UsageGroup::Model);
+        assert_eq!(total.cost_usd, 0.0);
+        assert!(total.unpriced && !total.cost_estimated);
+        // An explicit zero price stays zero: estimated, not unpriced.
+        let zero = UsageSettings {
+            model_prices: vec![ModelPrice {
+                model: "gpt-y".into(),
+                input_per_million: 0.0,
+                output_per_million: 0.0,
+                cache_read_per_million: None,
+                cache_write_per_million: None,
+            }],
+            model_mappings: Vec::new(),
+        };
+        let (rows, total) = summarize(&rows[1..], &zero, UsageGroup::Model);
+        assert_eq!(total.cost_usd, 0.0);
+        assert!(total.cost_estimated && !total.unpriced, "priced at zero is a price");
+        assert!(!rows[0].unpriced);
+        // An agent-reported zero is also a price, not a missing one.
+        let reported_zero = detail("2026-01-01", ProviderKind::Codex, Some("gpt-z"), "t3", 1000, 0, Some(0.0));
+        let (_, total) = summarize(&[reported_zero], &UsageSettings::default(), UsageGroup::Model);
+        assert!(!total.unpriced && !total.cost_estimated);
+    }
+
+    #[test]
     fn quota_payloads_validate_or_name_the_bad_field() {
         let good = serde_json::json!({
             "version": 1,

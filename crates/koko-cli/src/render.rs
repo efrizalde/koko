@@ -635,6 +635,9 @@ pub fn usage(r: &UsageSummaryResult) {
         } else {
             ""
         };
+        // No price known is not priced at zero: show no estimate.
+        let cost =
+            if row.unpriced && row.cost_usd == 0.0 && !row.cost_estimated { "—".to_string() } else { format!("${:.2}", row.cost_usd) };
         println!(
             "{:<28} {:>6} {:>10} {:>10} {:>10} {:>9}{}",
             row.key.chars().take(28).collect::<String>(),
@@ -642,7 +645,7 @@ pub fn usage(r: &UsageSummaryResult) {
             row.usage.input_tokens,
             row.usage.output_tokens,
             row.usage.cache_read_tokens + row.usage.cache_write_tokens,
-            format!("${:.2}", row.cost_usd),
+            cost,
             marker
         );
     }
