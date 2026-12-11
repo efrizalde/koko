@@ -1119,6 +1119,12 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             state.orchestrator.remove_queued(p.thread_id, p.id).map_err(bad)?;
             ok(Empty {})
         }
+        QueueMove::NAME => {
+            let p: QueueMoveParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            state.orchestrator.move_queued(p.thread_id, p.id, p.anchor_id).map_err(bad)?;
+            ok(Empty {})
+        }
         ThreadsRelease::NAME => {
             let p: ThreadsInterruptParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;

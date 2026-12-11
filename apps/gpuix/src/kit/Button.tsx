@@ -46,6 +46,9 @@ export interface ButtonProps {
   onClick?: () => void
   /** Called on Enter/Space before `onClick` (keyboard-navigation flags such as `keyboardAnswer`). */
   onKeyboard?: () => void
+  /** Focus reporters (a row that keeps its actions showing while one is focused). */
+  onFocus?: () => void
+  onBlur?: () => void
   /** Accessible name; defaults to a string child. */
   label?: string
   /** A label that reports state ("Send" → "Sending…"): the old text leaves while the new one rises in. */
@@ -58,7 +61,7 @@ export interface ButtonProps {
   style?: StyleDesc
 }
 
-export function Button({ children, variant = 'secondary', danger = false, accent = false, size = 'md', icon, iconAfter, chevron = false, kbd, busy = false, disabled = false, onClick, onKeyboard, label, swap = false, trailing, block = false, testId, style }: ButtonProps) {
+export function Button({ children, variant = 'secondary', danger = false, accent = false, size = 'md', icon, iconAfter, chevron = false, kbd, busy = false, disabled = false, onClick, onKeyboard, onFocus, onBlur, label, swap = false, trailing, block = false, testId, style }: ButtonProps) {
   const t = useTheme()
   const c = useControls()
   const g = CONTROL[size]
@@ -93,6 +96,8 @@ export function Button({ children, variant = 'secondary', danger = false, accent
       aria-disabled={off || undefined}
       onClick={onClick ? run : undefined}
       onKeyDown={onClick ? (e) => { if (e.key === 'enter' || e.key === 'space') { onKeyboard?.(); run() } } : undefined}
+      onFocus={onFocus}
+      onBlur={onBlur}
       onMouseEnter={variant === 'ghost' ? () => setHover(true) : undefined}
       onMouseLeave={variant === 'ghost' ? () => setHover(false) : undefined}
       paintTransform={pressTransform(!off && !!onClick && !block, SCALE.press)}

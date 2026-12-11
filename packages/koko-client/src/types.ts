@@ -1550,6 +1550,8 @@ export type EventPayload =
   | { kind: "message_queued"; message: QueuedMessage }
   | { kind: "message_removed"; message_id: MessageId }
   | { kind: "message_queue_updated"; message: QueuedMessage }
+  /** A queued follow-up moved one position, past the neighbor it crossed; the two rows swap places. */
+  | { kind: "message_queue_moved"; message_id: MessageId; anchor_id: MessageId }
   | { kind: "subagent_message_updated"; message: SubagentMessage }
   | { kind: "message_steered"; message_id: MessageId; message: UserMessage }
   | { kind: "thread_notes_updated"; notes: ThreadNotes }
@@ -5863,6 +5865,11 @@ export interface Methods {
   "queue.list": [{ thread_id?: ThreadId }, { messages: QueuedMessage[] }];
   "queue.remove": [
     { thread_id: ThreadId; id: MessageId },
+    Record<string, never>,
+  ];
+  /** Move one queued follow-up one position past the neighbor it names; a stale anchor refuses with a typed problem. */
+  "queue.move": [
+    { thread_id: ThreadId; id: MessageId; anchor_id: MessageId },
     Record<string, never>,
   ];
   "daemon.info": [Empty, DaemonInfo];

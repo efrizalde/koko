@@ -164,6 +164,36 @@ fn prompt_images_are_stored_as_references_and_the_queue_keeps_them() {
 }
 
 #[test]
+fn queue_move_swaps_positions_and_keeps_payloads() {
+    let (_dir, store) = on_disk();
+    let thread = fixture(&store);
+    let with_image = UserMessage { parts: vec![ContentPart::Image { media_type: "image/png".into(), data: png(1_000, 3) }] };
+    let first = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("first") };
+    let second = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: with_image };
+    let third = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("third") };
+    for item in [&first, &second, &third] {
+        store.event_append(thread.id, None, EventPayload::MessageQueued { message: item.clone() }).unwrap();
+    }
+    let before = store.queue_list(Some(thread.id)).unwrap();
+    assert_eq!(before.iter().map(|item| item.id).collect::<Vec<_>>(), vec![first.id, second.id, third.id]);
+    // Third crosses second, then first: two one-position moves.
+    store.event_append(thread.id, None, EventPayload::MessageQueueMoved { message_id: third.id, anchor_id: second.id }).unwrap();
+    store.event_append(thread.id, None, EventPayload::MessageQueueMoved { message_id: third.id, anchor_id: first.id }).unwrap();
+    let after = store.queue_list(Some(thread.id)).unwrap();
+    assert_eq!(after.iter().map(|item| item.id).collect::<Vec<_>>(), vec![third.id, first.id, second.id]);
+    // Payloads ride along byte for byte: each row still carries its own message.
+    for item in &after {
+        let original = before.iter().find(|b| b.id == item.id).unwrap();
+        assert_eq!(item.message, original.message);
+    }
+    // A move naming a row that is no longer pending leaves the order alone.
+    store.event_append(thread.id, None, EventPayload::MessageRemoved { message_id: third.id }).unwrap();
+    store.event_append(thread.id, None, EventPayload::MessageQueueMoved { message_id: first.id, anchor_id: third.id }).unwrap();
+    let settled = store.queue_list(Some(thread.id)).unwrap();
+    assert_eq!(settled.iter().map(|item| item.id).collect::<Vec<_>>(), vec![first.id, second.id]);
+}
+
+#[test]
 fn history_pages_read_large_results_as_stubs_and_tool_output_reads_them_whole() {
     let (_dir, store) = on_disk();
     let thread = fixture(&store);

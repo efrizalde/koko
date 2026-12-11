@@ -628,6 +628,11 @@ struct Inner {
     /// Woken whenever a queued follow-up may have become dispatchable, so the
     /// queue worker sleeps instead of polling the store.
     queue_wakeup: Notify,
+    /// The queued follow-up the queue worker has claimed for dispatch, by
+    /// thread: set under the command gate before the pre-send work, cleared
+    /// when the dispatch settles. A reorder that would cross the claimed
+    /// head refuses instead of silently losing to the send already under way.
+    queue_claims: std::sync::Mutex<HashMap<ThreadId, MessageId>>,
     /// The daemon is stopping ([`Orchestrator::begin_shutdown`]): a turn whose agent fails now was
     /// interrupted by the stop, not by its own error.
     shutting_down: std::sync::atomic::AtomicBool,
@@ -940,6 +945,38 @@ impl std::fmt::Display for MissingAttachment {
 
 impl std::error::Error for MissingAttachment {}
 
+/// `Problem.subject`s of a refused queue move (`packages/koko-client/src/problems.ts`).
+pub(crate) const QUEUE_ANCHOR_GONE_SUBJECT: &str = "queue_anchor_gone";
+pub(crate) const QUEUE_ANCHOR_STALE_SUBJECT: &str = "queue_anchor_stale";
+pub(crate) const QUEUE_BOUNDARY_SUBJECT: &str = "queue_boundary";
+
+/// A queue move the current queue refuses. Typed so the RPC layer answers
+/// with a conflict `Problem` the client resolves by re-reading the queue,
+/// not a bare failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum QueueMoveRefused {
+    /// The moved follow-up or its named neighbor already started or was removed.
+    Gone,
+    /// Both rows are still queued, but they are no longer neighbors: the
+    /// queue changed under the client (another reorder, insert, or removal).
+    Stale,
+    /// The move would cross the dispatch boundary: one of the two rows is
+    /// the head the queue worker has claimed and is already sending.
+    Boundary,
+}
+
+impl std::fmt::Display for QueueMoveRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Gone => "A follow-up in this move already started or was removed; refresh the queue",
+            Self::Stale => "The queue changed while moving; refresh the queue and try again",
+            Self::Boundary => "The next follow-up is already sending; refresh the queue and try again",
+        })
+    }
+}
+
+impl std::error::Error for QueueMoveRefused {}
+
 /// The file extension for an uploaded asset: its name's own (short and alphanumeric), else one for its media type.
 /// A `.jfif` name is handed over as `.jpg`: agents tell a file's kind by its extension, and the bytes are JPEG.
 fn asset_extension(name: &str, media_type: &str) -> Option<String> {
@@ -1206,6 +1243,7 @@ impl Orchestrator {
                 pending_rewinds: Mutex::new(HashMap::new()),
                 regenerating: Mutex::new(HashMap::new()),
                 queue_wakeup: Notify::new(),
+                queue_claims: std::sync::Mutex::new(HashMap::new()),
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
                 notes_changed: tokio::sync::broadcast::channel(1024).0,
                 tasks_changed: tokio::sync::broadcast::channel(1024).0,
@@ -1623,7 +1661,10 @@ impl Orchestrator {
         let ev = self.inner.store.event_append(thread_id, turn_id, payload)?;
         if matches!(
             ev.payload,
-            EventPayload::MessageQueued { .. } | EventPayload::ThreadUpdated { .. } | EventPayload::RuntimeTaskCompleted { .. }
+            EventPayload::MessageQueued { .. }
+                | EventPayload::MessageQueueMoved { .. }
+                | EventPayload::ThreadUpdated { .. }
+                | EventPayload::RuntimeTaskCompleted { .. }
         ) {
             self.inner.queue_wakeup.notify_one();
         }
@@ -2728,6 +2769,53 @@ impl Orchestrator {
         Ok(())
     }
 
+    /// Move one queued follow-up one position, past the neighbor it names.
+    /// The move resolves against the queue as it stands under the command
+    /// gate: a vanished row, a neighbor that is no longer adjacent, or the
+    /// dispatch boundary (the head the queue worker has claimed) refuses
+    /// with a typed problem so the client re-reads the queue instead of
+    /// misplacing the row. The messages themselves never change, and a move
+    /// sends, steers, and unpauses nothing.
+    pub fn move_queued(&self, thread_id: ThreadId, id: MessageId, anchor_id: MessageId) -> Result<()> {
+        let _command = self.inner.commands.lock().map_err(|_| anyhow!("command lock poisoned"))?;
+        let queued = self.inner.store.queue_list(Some(thread_id))?;
+        let position = |wanted: MessageId| queued.iter().position(|item| item.id == wanted);
+        let (Some(moved), Some(anchor)) = (position(id), position(anchor_id)) else {
+            return Err(QueueMoveRefused::Gone.into());
+        };
+        if moved.abs_diff(anchor) != 1 {
+            return Err(QueueMoveRefused::Stale.into());
+        }
+        let claimed = self.inner.queue_claims.lock().map_err(|_| anyhow!("queue claim lock poisoned"))?.get(&thread_id).copied();
+        if claimed == Some(id) || claimed == Some(anchor_id) {
+            return Err(QueueMoveRefused::Boundary.into());
+        }
+        self.emit(thread_id, None, EventPayload::MessageQueueMoved { message_id: id, anchor_id })?;
+        Ok(())
+    }
+
+    /// Claim a thread's queue head for dispatch: under the command gate, so
+    /// a reorder and a claim can never interleave. Returns the claimed id,
+    /// or `None` when the snapshot's candidate is no longer the head (the
+    /// queue changed; the next worker pass takes the new head).
+    fn claim_queue_head(&self, thread_id: ThreadId, candidate: MessageId) -> Result<Option<MessageId>> {
+        let _command = self.inner.commands.lock().map_err(|_| anyhow!("command lock poisoned"))?;
+        let head = self.inner.store.queue_list(Some(thread_id))?.first().map(|item| item.id);
+        if head != Some(candidate) {
+            return Ok(None);
+        }
+        self.inner.queue_claims.lock().map_err(|_| anyhow!("queue claim lock poisoned"))?.insert(thread_id, candidate);
+        Ok(Some(candidate))
+    }
+
+    fn release_queue_claim(&self, thread_id: ThreadId, id: MessageId) {
+        if let Ok(mut claims) = self.inner.queue_claims.lock()
+            && claims.get(&thread_id) == Some(&id)
+        {
+            claims.remove(&thread_id);
+        }
+    }
+
     /// Deliver new user input within the current native turn. The turn gate also
     /// serializes retries, so a lost RPC reply does not send the prompt twice.
     pub async fn steer(&self, params: methods::QueuedMessage) -> Result<methods::ThreadsSendResult> {
@@ -3295,10 +3383,19 @@ impl Orchestrator {
                 waiting = true;
                 continue;
             }
-            self.schedule_before_queued_send(thread.id, queued.id).await;
-            if let Err(error) = self.send_with_id(thread.id, queued.id, queued.message, true, false).await {
+            // Claim the head before the pre-send work: while the claim stands,
+            // a reorder crossing this row refuses instead of silently losing
+            // to the send already under way. A candidate that is no longer
+            // the head was reordered away; the next pass takes the new head.
+            let Some(claimed) = self.claim_queue_head(thread.id, queued.id)? else {
+                waiting = true;
+                continue;
+            };
+            self.schedule_before_queued_send(thread.id, claimed).await;
+            if let Err(error) = self.send_with_id(thread.id, claimed, queued.message, true, false).await {
                 tracing::debug!(%error, "queue changed before dispatch");
             }
+            self.release_queue_claim(thread.id, claimed);
         }
         Ok(waiting)
     }
@@ -10620,6 +10717,88 @@ mod tests {
         }));
         assert!(fixture.orchestrator.update_queued(edited).is_err());
         assert_eq!(fixture.store.queue_list(Some(thread.id)).unwrap()[0].id, second.id);
+    }
+
+    #[tokio::test]
+    async fn queue_move_reorders_and_drain_sends_the_new_head() {
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let (live, _, messages) = fixture.park_recording(&thread, Instant::now()).await;
+        let queued = |text: &str| methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text(text) };
+        let (first, second, third) = (queued("first"), queued("second"), queued("third"));
+        for item in [&first, &second, &third] {
+            fixture.orchestrator.enqueue(item.clone()).unwrap();
+        }
+        // Third crosses second, then first: two one-position moves.
+        fixture.orchestrator.move_queued(thread.id, third.id, second.id).unwrap();
+        fixture.orchestrator.move_queued(thread.id, third.id, first.id).unwrap();
+        let queue = fixture.store.queue_list(Some(thread.id)).unwrap();
+        assert_eq!(queue.iter().map(|item| item.id).collect::<Vec<_>>(), vec![third.id, first.id, second.id]);
+        // A move sends nothing by itself.
+        assert!(
+            !fixture
+                .store
+                .events_for_thread(thread.id)
+                .unwrap()
+                .iter()
+                .any(|event| matches!(event.payload, EventPayload::TurnStarted { .. }))
+        );
+        // The new head is what drains first.
+        fixture.orchestrator.drain_queues().await.unwrap();
+        live.turn_ready.notified().await;
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while messages.lock().await.is_empty() {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(messages.lock().await[0].plain_text(), "third");
+        assert_eq!(
+            fixture.store.queue_list(Some(thread.id)).unwrap().iter().map(|item| item.id).collect::<Vec<_>>(),
+            vec![first.id, second.id]
+        );
+    }
+
+    #[tokio::test]
+    async fn queue_move_refuses_gone_stale_and_boundary_anchors() {
+        use super::QueueMoveRefused;
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Running);
+        let queued = |text: &str| methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text(text) };
+        let (first, second, third) = (queued("first"), queued("second"), queued("third"));
+        for item in [&first, &second, &third] {
+            fixture.orchestrator.enqueue(item.clone()).unwrap();
+        }
+        let refused = |result: anyhow::Result<()>| result.unwrap_err().downcast::<QueueMoveRefused>().unwrap();
+        let order = || fixture.store.queue_list(Some(thread.id)).unwrap().iter().map(|item| item.id).collect::<Vec<_>>();
+
+        // A non-neighbor anchor is stale: the move would cross more than one row.
+        assert_eq!(refused(fixture.orchestrator.move_queued(thread.id, first.id, third.id)), QueueMoveRefused::Stale);
+        // Another client reorders first; this client's anchor is no longer adjacent.
+        fixture.orchestrator.move_queued(thread.id, third.id, second.id).unwrap();
+        assert_eq!(order(), vec![first.id, third.id, second.id]);
+        assert_eq!(refused(fixture.orchestrator.move_queued(thread.id, second.id, first.id)), QueueMoveRefused::Stale);
+        // A removed neighbor is gone, and so is a removed moved row.
+        fixture.orchestrator.remove_queued(thread.id, third.id).unwrap();
+        assert_eq!(refused(fixture.orchestrator.move_queued(thread.id, second.id, third.id)), QueueMoveRefused::Gone);
+        assert_eq!(refused(fixture.orchestrator.move_queued(thread.id, third.id, second.id)), QueueMoveRefused::Gone);
+        // Refusals never change the order.
+        assert_eq!(order(), vec![first.id, second.id]);
+
+        // The dispatch boundary: the claimed head cannot be crossed either way,
+        // while moves below it proceed.
+        let fourth = queued("fourth");
+        fixture.orchestrator.enqueue(fourth.clone()).unwrap();
+        assert_eq!(fixture.orchestrator.claim_queue_head(thread.id, first.id).unwrap(), Some(first.id));
+        assert_eq!(refused(fixture.orchestrator.move_queued(thread.id, second.id, first.id)), QueueMoveRefused::Boundary);
+        assert_eq!(refused(fixture.orchestrator.move_queued(thread.id, first.id, second.id)), QueueMoveRefused::Boundary);
+        fixture.orchestrator.move_queued(thread.id, fourth.id, second.id).unwrap();
+        assert_eq!(order(), vec![first.id, fourth.id, second.id]);
+        // Once the dispatch settles, the head can move again.
+        fixture.orchestrator.release_queue_claim(thread.id, first.id);
+        fixture.orchestrator.move_queued(thread.id, fourth.id, first.id).unwrap();
+        assert_eq!(order(), vec![fourth.id, first.id, second.id]);
     }
 
     #[tokio::test]

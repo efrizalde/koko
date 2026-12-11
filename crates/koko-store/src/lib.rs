@@ -183,6 +183,23 @@ fn append_event_in_transaction(
                 params![message.id.to_string(), thread_id.to_string(), serde_json::to_string(message)?],
             )?;
         }
+        EventPayload::MessageQueueMoved { message_id, anchor_id } => {
+            // The two rows trade queue positions; payloads (text, attachments,
+            // edits) ride along untouched. The daemon validated both rows as
+            // pending neighbors before appending, so a missing row here means
+            // the log and the projection disagree: leave the order as is
+            // rather than inventing one.
+            let positions = c.query_row(
+                "SELECT (SELECT seq FROM queued_messages WHERE id = ?1 AND thread_id = ?3 AND pending = 1),
+                            (SELECT seq FROM queued_messages WHERE id = ?2 AND thread_id = ?3 AND pending = 1)",
+                params![message_id.to_string(), anchor_id.to_string(), thread_id.to_string()],
+                |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, Option<i64>>(1)?)),
+            )?;
+            if let (Some(moved_seq), Some(anchor_seq)) = positions {
+                c.execute("UPDATE queued_messages SET seq = ?2 WHERE id = ?1", params![message_id.to_string(), anchor_seq])?;
+                c.execute("UPDATE queued_messages SET seq = ?2 WHERE id = ?1", params![anchor_id.to_string(), moved_seq])?;
+            }
+        }
         EventPayload::MessageQueued { message } => {
             c.execute(
                 "INSERT INTO queued_messages(id, thread_id, payload, seq) VALUES (?1, ?2, ?3, ?4)",

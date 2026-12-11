@@ -52,6 +52,11 @@ export const RECORD_THREAD_SUBJECT = "record_thread"
 /** `Problem.subject` of a write refused because the thread only records a provider subagent's work; the daemon's hint names the parent thread to send to instead. */
 export const SUBAGENT_THREAD_SUBJECT = "subagent_thread"
 
+/** `Problem.subject`s of a refused queue move: the row or its named neighbor vanished, the queue changed under the move, or the move would cross the follow-up already sending. The client re-reads the queue for all three. */
+export const QUEUE_ANCHOR_GONE_SUBJECT = "queue_anchor_gone"
+export const QUEUE_ANCHOR_STALE_SUBJECT = "queue_anchor_stale"
+export const QUEUE_BOUNDARY_SUBJECT = "queue_boundary"
+
 export interface ProblemViewAction {
   /** What the client does: `install_tool`, `sign_in`, `retry`, `open_machines`, `copy_detail`, `update`, … */
   id: string
@@ -220,6 +225,9 @@ function copyFor(problem: Problem, message: string, context: ProblemContext): Co
       }
     }
     case "conflict":
+      // A refused queue move: the daemon names the boundary it hit; the client has already re-read the queue.
+      if (subject === QUEUE_ANCHOR_GONE_SUBJECT || subject === QUEUE_ANCHOR_STALE_SUBJECT || subject === QUEUE_BOUNDARY_SUBJECT)
+        return { title: problem.title ?? "Couldn't move that follow-up", body: plainSentence(problem.hint ?? "") ?? "The queue is current now. Move from there.", retryable: true }
       // `/clear` while the thread works: the daemon's words name what to stop.
       if (subject === "turn_running" || subject === "background_work")
         return { title: problem.title ?? "Stop the current turn first", body: plainSentence(problem.hint ?? "") ?? "Then try again.", retryable: false }

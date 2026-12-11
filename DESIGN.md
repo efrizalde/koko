@@ -523,7 +523,13 @@ optional count and one trailing action.
 radius 24 plate) with the editor, a tray above it for queued follow-ups
 and attachments, and a footer of picker chips ending in a round Send
 that becomes Stop while a turn runs. Sent user messages reuse the
-composer surface. Disabled Send always has a stated reason.
+composer surface. Disabled Send always has a stated reason. The queue
+reads in send order (desktop rows top to bottom, mobile rows numbered);
+reordering is one position per action, quiet at rest and revealed on
+hover or keyboard focus on desktop (move actions, plus Alt+Arrow on the
+focused row, with focus following the moved row), and a long-press menu
+on mobile. A reorder slides the moved rows paint-only on the fast
+smooth-out token and is instant under Reduce Motion.
 
 **Transcript.** Assistant prose full width; user bubbles right-aligned
 (max 80% desktop, 94% mobile). Tool work folds into one muted summary

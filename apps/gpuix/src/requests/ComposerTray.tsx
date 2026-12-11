@@ -14,7 +14,8 @@
 // loader for a check or alert and dims to the finished ink (`Dim`, 150 ms, paint-only); a changed count in the summary swaps
 // in place (`SwapOnChange`). Reduce Motion: fades, or nothing.
 import { useNav } from '../nav/store.ts'
-import { createContext, memo, useContext, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useGpuix, type PublicInstance } from '@gpuix/react'
 import type { QueuedMessage, RuntimeTask, Thread } from '../../../../packages/koko-client/src/types.ts'
 import { commandSummary, queuedPreview, trayDefaultOpen, traySummary, type TrayCounts } from '../../../../packages/koko-client/src/composerTray.ts'
 import { stoppableSubagents, subagentCounts, subagentDetail, subagentSpan, subagentThreadPhase, subagentTypeLabel, type SubagentPhase } from '../../../../packages/koko-client/src/subagents.ts'
@@ -23,10 +24,11 @@ import { G } from '../composer/glyphs.ts'
 import { Dim, Leave, useLeavingList } from '../composer/motion.tsx'
 import { SECTION_LABEL, SectionLabel } from '../composer/Menu.tsx'
 import { canSteer } from '../../../../packages/koko-client/src/steering.ts'
-import { removeQueued, requestQueuedEdit, steerQueued } from '../composer/store.ts'
+import { moveQueued, removeQueued, requestQueuedEdit, steerQueued } from '../composer/store.ts'
+import { N } from '../nav/glyphs.ts'
 import { useApp, type StateThread } from '../state.ts'
 import { Chevron } from '../motion/Chevron.tsx'
-import { Collapse, Rise, SwapOnChange, revealTransform } from '../motion/kit.tsx'
+import { Collapse, DURATION, EASE, Rise, SwapOnChange, revealTransform } from '../motion/kit.tsx'
 import { openThread } from '../nav/history.ts'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { Elapsed } from '../subagents/Elapsed.tsx'
@@ -35,7 +37,7 @@ import { FONT_MONO } from '../theme.ts'
 import { T } from '../transcript/glyphs.ts'
 import { reportError } from '../transcript/store.ts'
 import { markTreeOpen, TICK_GAP, TreeGroup, TreeItem, TreeLines, useTreeSlot, type TreeShape } from '../tree/Tree.tsx'
-import { ink, Label, ProviderMark, useTheme } from '../ui.tsx'
+import { ink, Label, ProviderMark, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { controlSubagent, showDock, stopRuntimeTask, stoppableTasks } from './Activity.tsx'
 import { isActiveTask } from '../dock/Activity.tsx'
 import { Spinner } from '../kit/Spinner.tsx'
@@ -179,6 +181,8 @@ function TrayBody({ data, open }: { data: TrayData; open: boolean }) {
   const { threadId, subagents, tasks, helpers, queued } = data
   // Queued rows keep their last frame to leave (removed by hand, or sent when the turn ends); the others just go.
   const [entries, gone] = useLeavingList(queued)
+  // A reorder slides each moved row from its old place to its new one (paint-only, one row height per step).
+  const slide = useQueueSlide(entries)
   const freshSubagents = useFreshIds(subagents)
   const freshTasks = useFreshIds(tasks)
   const all: Section[] = [
@@ -191,9 +195,16 @@ function TrayBody({ data, open }: { data: TrayData; open: boolean }) {
     ) })) },
     { key: 'tasks', leaving: false, rows: tasks.map(task => ({ key: task.id, node: <Rise key={task.id} kind="row" play={freshTasks(task.id)}><TaskRow task={task} threadId={threadId} /></Rise> })) },
     { key: 'helpers', leaving: false, rows: helpers.map(child => ({ key: child.id, node: <HelperRow key={child.id} thread={child} /> })) },
-    { key: 'queued', leaving: entries.length > 0 && entries.every(entry => entry.leaving), rows: entries.map(({ item, leaving, fresh }) => ({ key: item.id, node: leaving
-      ? <Leave key={item.id} height={ROW} onDone={() => gone(item.id)}><QueuedRow item={item} threadId={threadId} /></Leave>
-      : <Rise key={item.id} kind="row" play={fresh}><QueuedRow item={item} threadId={threadId} /></Rise> })) },
+    { key: 'queued', leaving: entries.length > 0 && entries.every(entry => entry.leaving), rows: entries.map(({ item, leaving, fresh }) => {
+      const at = queued.findIndex(q => q.id === item.id)
+      const row = <QueuedRow item={item} threadId={threadId} canMoveUp={at > 0} canMoveDown={at >= 0 && at < queued.length - 1} />
+      const offset = leaving ? undefined : slide.get(item.id)
+      // The wrapper is always there: adding it only during a slide would remount the row and drop its focus.
+      const slid = <div paintTransform={offset} style={{ display: 'flex', flexDirection: 'column' }}>{row}</div>
+      return { key: item.id, node: leaving
+        ? <Leave key={item.id} height={ROW} onDone={() => gone(item.id)}>{row}</Leave>
+        : <Rise key={item.id} kind="row" play={fresh}>{slid}</Rise> }
+    }) },
   ]
   const sections = all.filter(section => section.rows.length > 0)
   const freshSections = useFreshIds(sections.map(section => ({ id: section.key })))
@@ -264,6 +275,29 @@ function TrayLabel({ section, first }: { section: SectionKey; first: boolean }) 
   )
 }
 
+/** Paint transforms that slide reordered queued rows from their old place to their new one: one row height per
+ *  step crossed, `DURATION.fast` on the smooth-out curve, instant under Reduce Motion. Only a pure reorder
+ *  slides (same rows, new order); arrivals rise and removals leave on their own motion. */
+function useQueueSlide(entries: readonly { item: QueuedMessage; leaving: boolean }[]) {
+  const prev = useRef<string[] | null>(null)
+  const generation = useRef(0)
+  const live = entries.filter(entry => !entry.leaving).map(entry => entry.item.id)
+  const slides = new Map<string, { initial: { translateY: number }; animate: { translateY: number }; transition: { duration: number; ease: [number, number, number, number] }; generation: number }>()
+  const before = prev.current
+  if (before && before.length === live.length && before.every(id => live.includes(id))) {
+    const moved = live.filter((id, at) => before.indexOf(id) !== at)
+    if (moved.length > 0) {
+      generation.current++
+      for (const id of moved) {
+        const dy = (before.indexOf(id) - live.indexOf(id)) * ROW
+        slides.set(id, { initial: { translateY: dy }, animate: { translateY: 0 }, transition: { duration: REDUCED_MOTION ? 0 : DURATION.fast, ease: [...EASE.smoothOut] as [number, number, number, number] }, generation: generation.current })
+      }
+    }
+  }
+  prev.current = live
+  return slides
+}
+
 /** Ids present at the first render are not fresh: only rows that arrive later rise in (initial loads do not animate). */
 const FRESH_MS = 400
 function useFreshIds(items: readonly { id: string }[]) {
@@ -285,7 +319,7 @@ function useRowFocus() {
 
 /** The shared row frame: a 16px glyph column, the text, and a right column that trades its value for actions on hover or
  *  keyboard focus (`pinned`: they stay, as a stopping task's spinner does). */
-function Row({ glyph, children, trailing, actions, pinned = false, onOpen, testId, hoverable = true }: { glyph: ReactNode; children: ReactNode; trailing?: ReactNode; actions?: ReactNode; pinned?: boolean; onOpen?: () => void; testId?: string; hoverable?: boolean }) {
+function Row({ glyph, children, trailing, actions, pinned = false, onOpen, onKeyDown, testId, hoverable = true }: { glyph: ReactNode; children: ReactNode; trailing?: ReactNode; actions?: ReactNode; pinned?: boolean; onOpen?: () => void; onKeyDown?: (e: { key?: string; modifiers?: { alt?: boolean } }) => void; testId?: string; hoverable?: boolean }) {
   const t = useTheme()
   const [hover, setHover] = useState(false)
   // Focused children, counted: Tab from one action to the next may focus the new one before blurring the old.
@@ -299,6 +333,7 @@ function Row({ glyph, children, trailing, actions, pinned = false, onOpen, testI
         testId={testId}
         onMouseEnter={() => setHover(true)}
         onMouseLeave={() => setHover(false)}
+        onKeyDown={onKeyDown}
         style={{ display: 'flex', alignItems: 'center', gap: 8, height: ROW, paddingLeft: 6, paddingRight: 4, borderRadius: 8, minWidth: 0, backgroundColor: hover && hoverable ? t.buttonSecondaryHover : 'transparent' }}
       >
         <div
@@ -420,8 +455,9 @@ const HelperRow = memo(function HelperRow({ thread }: { thread: Thread }) {
   )
 })
 
-const QueuedRow = memo(function QueuedRow({ item, threadId }: { item: QueuedMessage; threadId: string }) {
+const QueuedRow = memo(function QueuedRow({ item, threadId, canMoveUp, canMoveDown }: { item: QueuedMessage; threadId: string; canMoveUp: boolean; canMoveDown: boolean }) {
   const t = useTheme()
+  const { renderer } = useGpuix()
   const preview = queuedPreview(item.message)
   const thumb = preview.images[0]
   const outline = ink(t, 0.1)
@@ -431,17 +467,48 @@ const QueuedRow = memo(function QueuedRow({ item, threadId }: { item: QueuedMess
   const steer = () => void steerQueued(threadId, item).catch(e => reportError('Couldn’t steer with this follow-up. If the turn just ended it was already sent; otherwise try again', e))
   // Editing loads the follow-up into the composer; saving keeps its place in the queue (`composer/promptDraft.ts`).
   const edit = () => { if (!requestQueuedEdit(threadId, item)) reportError('Unable to edit follow-up', new Error('The composer is not open for this chat.')) }
+  // One position per move, past the neighbor crossed; a refusal re-reads the queue and says why (`queueMove.ts`).
+  const move = (direction: 'up' | 'down') => void moveQueued(threadId, item.id, direction).catch(e => reportError('Unable to move follow-up', e))
+  // A keyboard move keeps the reader on this row: focus returns to the move button that can still move it
+  // (the same direction first, so holding the path walks the row to the end, then offers the way back).
+  const upButton = useRef<PublicInstance | null>(null)
+  const downButton = useRef<PublicInstance | null>(null)
+  const refocus = useRef<'up' | 'down' | null>(null)
+  useEffect(() => {
+    const direction = refocus.current
+    if (!direction) return
+    refocus.current = null
+    const target = direction === 'up' ? (canMoveUp ? upButton.current : downButton.current) : (canMoveDown ? downButton.current : upButton.current)
+    if (target) renderer?.focusElement?.(target.id)
+  }, [canMoveUp, canMoveDown, renderer])
+  // Marks a keyboard move for the refocus effect; the move itself runs through `onClick` (Enter/Space) or the
+  // row's Alt+Arrow handler. A refused move changes nothing, so the effect never fires: drop the flag rather
+  // than steal a later focus.
+  const markKeyboardMove = (direction: 'up' | 'down') => {
+    refocus.current = direction
+    setTimeout(() => { if (refocus.current === direction) refocus.current = null }, 400)
+  }
+  const moveByKeyboard = (direction: 'up' | 'down') => { markKeyboardMove(direction); move(direction) }
+  const onKeyDown = (e: { key?: string; modifiers?: { alt?: boolean } }) => {
+    if (!e.modifiers?.alt) return
+    if (e.key === 'up' && canMoveUp) moveByKeyboard('up')
+    else if (e.key === 'down' && canMoveDown) moveByKeyboard('down')
+  }
+  const focus = useRowFocus()
+  const actions = <>
+    <IconButton ref={upButton} testId={`queued-move-up-${item.id}`} label="Move follow-up up" icon={N.arrowUp} glyph={12} size="sm" disabled={!canMoveUp} onClick={() => move('up')} onKeyboard={() => markKeyboardMove('up')} {...focus} />
+    <IconButton ref={downButton} testId={`queued-move-down-${item.id}`} label="Move follow-up down" icon={N.arrowDown} glyph={12} size="sm" disabled={!canMoveDown} onClick={() => move('down')} onKeyboard={() => markKeyboardMove('down')} {...focus} />
+    <Button testId={`queued-edit-${item.id}`} variant="ghost" size="sm" onClick={edit} {...focus}>Edit</Button>
+    {steerable && <Button testId={`queued-steer-${item.id}`} variant="ghost" size="sm" onClick={steer} {...focus}>Steer now</Button>}
+    <IconButton testId={`queued-remove-${item.id}`} label="Remove queued follow-up" icon={G.x} glyph={12} size="sm" onClick={remove} {...focus} />
+  </>
   return (
-    <Row testId={`queued-${item.id}`} hoverable={false}
+    <Row testId={`queued-${item.id}`} hoverable={false} onKeyDown={onKeyDown}
       glyph={thumb && preview.imagesOnly
         ? <img src={thumb} objectFit="cover" style={{ width: 16, height: 16, borderRadius: 4, borderWidth: 1, borderColor: outline }} />
         : <Icon source={preview.kind === 'update' ? G.workflow : G.clock} size={14} color={ink(t, 0.5)} />}
-      trailing={<div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-        {preview.imageCount > 0 && !preview.imagesOnly && <ImageCount count={preview.imageCount} thumb={thumb} />}
-        <Button testId={`queued-edit-${item.id}`} variant="ghost" size="sm" onClick={edit}>Edit</Button>
-        {steerable && <Button testId={`queued-steer-${item.id}`} variant="ghost" size="sm" onClick={steer}>Steer now</Button>}
-        <IconButton testId={`queued-remove-${item.id}`} label="Remove queued follow-up" icon={G.x} glyph={12} size="sm" onClick={remove} />
-      </div>}
+      trailing={preview.imageCount > 0 && !preview.imagesOnly ? <ImageCount count={preview.imageCount} thumb={thumb} /> : undefined}
+      actions={actions}
     >
       <Title testId="queued-preview">{preview.text}</Title>
       {preview.detail && <Meta shrink>{preview.detail}</Meta>}

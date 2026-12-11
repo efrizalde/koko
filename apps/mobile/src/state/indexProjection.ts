@@ -102,6 +102,15 @@ export function applyIndexEvent<S extends ThreadIndex>(
         ...state,
         queue: state.queue.filter((q) => q.id !== event.message_id),
       };
+    case "message_queue_moved": {
+      // The two rows trade places; other threads' rows between them keep theirs.
+      const at = state.queue.findIndex((q) => q.id === event.message_id);
+      const anchorAt = state.queue.findIndex((q) => q.id === event.anchor_id);
+      if (at < 0 || anchorAt < 0) return state;
+      const queue = [...state.queue];
+      [queue[at], queue[anchorAt]] = [queue[anchorAt], queue[at]];
+      return { ...state, queue };
+    }
     default:
       return state;
   }

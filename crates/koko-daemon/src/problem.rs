@@ -123,6 +123,27 @@ pub(crate) fn typed(error: &anyhow::Error) -> Option<Problem> {
                     ),
             );
         }
+        if let Some(refused) = cause.downcast_ref::<crate::orchestrator::QueueMoveRefused>() {
+            use crate::orchestrator::QueueMoveRefused;
+            let (subject, title, hint) = match refused {
+                QueueMoveRefused::Gone => (
+                    crate::orchestrator::QUEUE_ANCHOR_GONE_SUBJECT,
+                    "That follow-up is no longer queued",
+                    "It already started or was removed. The queue below is current; move from there.",
+                ),
+                QueueMoveRefused::Stale => (
+                    crate::orchestrator::QUEUE_ANCHOR_STALE_SUBJECT,
+                    "The queue changed while moving",
+                    "Another change landed first. The queue below is current; move from there.",
+                ),
+                QueueMoveRefused::Boundary => (
+                    crate::orchestrator::QUEUE_BOUNDARY_SUBJECT,
+                    "The next follow-up is already sending",
+                    "It crossed into its turn before the move landed. The queue below is current; move from there.",
+                ),
+            };
+            return Some(Problem::new(ProblemKind::Conflict, detail).with_subject(subject).with_copy(title, hint));
+        }
         if cause.is::<crate::files::WriteConflict>() {
             return Some(Problem::new(ProblemKind::Conflict, detail));
         }

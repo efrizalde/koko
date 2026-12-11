@@ -56,6 +56,12 @@ pub enum EventPayload {
     MessageQueueUpdated {
         message: crate::methods::QueuedMessage,
     },
+    /// A queued follow-up moved one position, past the neighbor it crossed.
+    /// The two rows swap queue positions; neither message changes.
+    MessageQueueMoved {
+        message_id: MessageId,
+        anchor_id: MessageId,
+    },
     SubagentMessageUpdated {
         message: SubagentMessage,
     },
@@ -433,6 +439,7 @@ impl EventPayload {
             Self::MessageQueued { .. } => "message_queued",
             Self::MessageRemoved { .. } => "message_removed",
             Self::MessageQueueUpdated { .. } => "message_queue_updated",
+            Self::MessageQueueMoved { .. } => "message_queue_moved",
             Self::SubagentMessageUpdated { .. } => "subagent_message_updated",
             Self::MessageSteered { .. } => "message_steered",
             Self::ThreadNotesUpdated { .. } => "thread_notes_updated",
