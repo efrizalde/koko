@@ -32,6 +32,8 @@ import { galleryEligible, galleryEstimate, imageRunLength } from './transcript/i
 import { AccountNoticeRow } from './transcript/AccountNotice.tsx'
 import { accountNotice } from '../../../packages/koko-client/src/accountNotices.ts'
 import { MermaidBlock } from './transcript/MermaidBlock.tsx'
+import { SvgBlock } from './transcript/SvgBlock.tsx'
+import { isSvgLanguage } from '../../../packages/koko-client/src/svgFence.ts'
 import { MathBlock } from './transcript/MathBlock.tsx'
 import { isMathLanguage } from './transcript/mathText.ts'
 import { useMathEnabled } from './transcript/mathSetting.ts'
@@ -272,6 +274,11 @@ export function Transcript() {
           // One row: the header (Preview/Source, copy) and the formula or its TeX source.
           const state = codeState[partKey] ?? { expanded: false, wrap: false }
           result.push({ key: partKey, turn, node: <Row><MathBlock tex={part.text} source={part.text} showSource={!!state.source} onSource={source => setCodeState(value => ({ ...value, [partKey]: { ...state, source } }))} /></Row> })
+        } else if (part.kind === 'code' && isSvgLanguage(part.language) && part.closed) {
+          // One row: the header (Preview/Source, expand, copy) and the picture or its source. A fence
+          // still streaming stays code below until its closing fence arrives (#338).
+          const state = codeState[partKey] ?? { expanded: false, wrap: false }
+          result.push({ key: partKey, turn, node: <Row><SvgBlock code={part.text} source={!!state.source} onSource={source => setCodeState(value => ({ ...value, [partKey]: { ...state, source } }))} /></Row> })
         } else if (part.kind === 'code' && part.language === 'mermaid') {
           // One row: the header (Preview/Source, expand, copy) and the diagram or its source.
           const state = codeState[partKey] ?? { expanded: false, wrap: false }

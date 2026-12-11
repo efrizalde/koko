@@ -284,7 +284,12 @@ function sanitize(node: SvgNode, rules: CssRule[], ancestors: SvgNode[], clean: 
   if (prefix && prefix !== 'svg') { clean.notes.add('embedded content removed'); return null }
   if (name === 'a') {
     // Links are dropped; the artwork inside them still draws.
-    const children = node.children.flatMap(child => (typeof child === 'string' ? [child] : sanitize(child, rules, [...ancestors, node], clean, inDefs) ?? []))
+    const children: (SvgNode | string)[] = []
+    for (const child of node.children) {
+      if (typeof child === 'string') { children.push(child); continue }
+      const kept = sanitize(child, rules, [...ancestors, node], clean, inDefs)
+      if (kept) children.push(kept)
+    }
     return { name: 'g', attrs: [], children }
   }
   if (name === 'switch') {
