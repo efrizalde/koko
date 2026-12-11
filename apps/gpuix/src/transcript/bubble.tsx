@@ -235,8 +235,8 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
               <Label color={muted(t, 0.45)} size={META.size} lineHeight={META.lineHeight}>
                 {clockTime(at)}
               </Label>
-              <CopyAction text={plainText || text} testId="user-copy" />
-              <SaveToNoteAction text={plainText || text} testId="user-save-note" />
+              <CopyAction text={text || plainText} testId="user-copy" />
+              <SaveToNoteAction text={text || plainText} testId="user-save-note" />
             </div>
           </div>
         </Rise>

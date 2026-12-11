@@ -108,6 +108,9 @@ pub(crate) fn require_message_mentions_project(
                 }
                 require_thread_project(state, principal, *thread_id)?;
             }
+            ContentPart::PullRequestReference { project_id: Some(pid), .. } => {
+                require_project(principal, *pid)?;
+            }
             ContentPart::Mention { path, .. } => {
                 if let Some(raw_id) = path.strip_prefix("koko://note/").or_else(|| path.strip_prefix("koko://note/")) {
                     let note_id = raw_id.parse::<NoteId>().map_err(|_| RpcError::forbidden("project access restricted"))?;
@@ -124,6 +127,11 @@ pub(crate) fn require_message_mentions_project(
                     let tid_str = raw_thread.rsplit('/').next().unwrap_or(raw_thread);
                     let tid = tid_str.parse::<ThreadId>().map_err(|_| RpcError::forbidden("project access restricted"))?;
                     require_thread_project(state, principal, tid)?;
+                } else if let Some(raw_id) = path.strip_prefix("koko://project/").or_else(|| path.strip_prefix("koko://project/")) {
+                    // A project reference names a folder; it never widens access,
+                    // and a restricted principal may only name its own projects.
+                    let project_id = raw_id.parse::<ProjectId>().map_err(|_| RpcError::forbidden("project access restricted"))?;
+                    require_project(principal, project_id)?;
                 }
             }
             ContentPart::Text { text } => {
@@ -142,6 +150,10 @@ pub(crate) fn require_message_mentions_project(
                             .map_err(internal)?
                             .ok_or_else(|| RpcError::forbidden("project access restricted"))?;
                         require_task_project(principal, &task)?;
+                    } else if let Some(raw_id) = clean.strip_prefix("koko://project/").or_else(|| clean.strip_prefix("koko://project/"))
+                        && let Ok(project_id) = raw_id.parse::<ProjectId>()
+                    {
+                        require_project(principal, project_id)?;
                     }
                 }
             }
@@ -230,4 +242,60 @@ fn refused(state: &AppState, scope: Scope) -> RpcError {
         .with_subject("accounts_write")
         .with_copy(format!("Couldn't change accounts on {name}"), hint);
     error.with_problem(&problem)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth::PrincipalKind;
+
+    fn restricted(allowed: ProjectId) -> crate::auth::Principal {
+        crate::auth::Principal {
+            token_id: uuid::Uuid::now_v7(),
+            label: "restricted".into(),
+            scopes: Vec::new(),
+            kind: PrincipalKind::Device,
+            role: None,
+            expires_at: None,
+            allowed_machines: None,
+            allowed_projects: Some(vec![allowed.to_string()]),
+        }
+    }
+
+    #[test]
+    fn project_references_stay_inside_a_restricted_principals_projects() {
+        let dir = crate::network::testutil::TempDir::new("policy-mentions");
+        let paths = crate::config::Paths::resolve(Some(dir.path().join("data"))).unwrap();
+        let state = AppState::initialize_in_memory(&paths).unwrap();
+        let allowed = uuid::Uuid::now_v7();
+        let other = uuid::Uuid::now_v7();
+        let principal = restricted(allowed);
+        let mention = |path: String| UserMessage { parts: vec![ContentPart::Mention { name: "x".into(), path, display_name: None }] };
+        assert!(require_message_mentions_project(&state, &principal, &mention(format!("koko://project/{allowed}"))).is_ok());
+        assert!(
+            require_message_mentions_project(&state, &principal, &mention(format!("koko://project/{other}"))).is_err(),
+            "another project's folder is refused"
+        );
+        assert!(require_message_mentions_project(&state, &principal, &mention("koko://project/not-an-id".into())).is_err());
+        assert!(
+            require_message_mentions_project(&state, &principal, &UserMessage::text(format!("see koko://project/{other} please"))).is_err(),
+            "the same reference typed as text is refused too"
+        );
+        // A model reference names no project, so it stays allowed.
+        assert!(require_message_mentions_project(&state, &principal, &mention("koko://model/codex/default/gpt-5".into())).is_ok());
+        let pull = |project_id: Option<ProjectId>| UserMessage {
+            parts: vec![ContentPart::PullRequestReference {
+                owner: "acme".into(),
+                repo: "app".into(),
+                number: 1,
+                url: "https://github.com/acme/app/pull/1".into(),
+                title: "One".into(),
+                project_id,
+                repo_path: None,
+            }],
+        };
+        assert!(require_message_mentions_project(&state, &principal, &pull(Some(allowed))).is_ok());
+        assert!(require_message_mentions_project(&state, &principal, &pull(Some(other))).is_err());
+        assert!(require_message_mentions_project(&state, &principal, &pull(None)).is_ok(), "no project named, nothing to restrict");
+    }
 }

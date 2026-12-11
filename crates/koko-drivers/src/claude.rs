@@ -2439,8 +2439,11 @@ fn content_blocks(message: &UserMessage) -> Vec<Value> {
                 trailing.push('@');
                 trailing.push_str(path);
             }
-            ContentPart::ThreadReference { thread_id, title, .. } => {
-                trailing.push_str(&thread_reference_text(*thread_id, title));
+            ContentPart::ThreadReference { thread_id, title, agent, folder, .. } => {
+                trailing.push_str(&thread_reference_text(*thread_id, title, agent.as_deref(), folder.as_deref()));
+            }
+            ContentPart::PullRequestReference { owner, repo, number, url, title, .. } => {
+                trailing.push_str(&pull_request_reference_text(owner, repo, *number, url, title));
             }
             ContentPart::Attachment { name, .. } => {
                 trailing.push_str(&format!("\n[attached file: {name}]"));
@@ -2477,8 +2480,11 @@ fn claude_block(part: &ContentPart) -> Option<Value> {
     match part {
         ContentPart::Text { text } => Some(json!({ "type": "text", "text": text })),
         ContentPart::FileMention { path } => Some(json!({ "type": "text", "text": format!("@{path}") })),
-        ContentPart::ThreadReference { thread_id, title, .. } => {
-            Some(json!({ "type": "text", "text": thread_reference_text(*thread_id, title) }))
+        ContentPart::ThreadReference { thread_id, title, agent, folder, .. } => {
+            Some(json!({ "type": "text", "text": thread_reference_text(*thread_id, title, agent.as_deref(), folder.as_deref()) }))
+        }
+        ContentPart::PullRequestReference { owner, repo, number, url, title, .. } => {
+            Some(json!({ "type": "text", "text": pull_request_reference_text(owner, repo, *number, url, title) }))
         }
         ContentPart::Skill { name, .. } => Some(json!({ "type": "text", "text": format!("${name}") })),
         ContentPart::Mention { name, .. } => Some(json!({ "type": "text", "text": format!("@{name}") })),

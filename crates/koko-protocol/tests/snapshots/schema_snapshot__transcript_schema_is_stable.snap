@@ -1288,7 +1288,7 @@ expression: schema_for!(TranscriptEntry)
           ]
         },
         {
-          "description": "Inert reference to an existing Koko thread. Selecting or rendering it\nnever reads, wakes, or sends to the referenced thread.",
+          "description": "Inert reference to an existing Koko thread. Selecting or rendering it\nnever reads, wakes, or sends to the referenced thread. `agent` and\n`folder` snapshot the thread's agent and working folder at pick time,\nso the injected context names them even for a thread on another\nmachine; the daemon prefers the live values when it holds the thread.",
           "type": "object",
           "properties": {
             "thread_id": {
@@ -1305,6 +1305,18 @@ expression: schema_for!(TranscriptEntry)
               ],
               "format": "uuid"
             },
+            "agent": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "folder": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "type": {
               "type": "string",
               "const": "thread_reference"
@@ -1313,6 +1325,55 @@ expression: schema_for!(TranscriptEntry)
           "required": [
             "type",
             "thread_id",
+            "title"
+          ]
+        },
+        {
+          "description": "A pull request the user referenced with `#<number>`. The daemon\nresolves it on the thread's machine when the message is sent and\ndegrades it to a named problem in the provider's copy when the pull\nrequest cannot be reached from there.",
+          "type": "object",
+          "properties": {
+            "owner": {
+              "type": "string"
+            },
+            "repo": {
+              "type": "string"
+            },
+            "number": {
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "url": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            },
+            "project_id": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            },
+            "repo_path": {
+              "description": "Group projects: the member repository (a `PullRequest.repo` path).",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "pull_request_reference"
+            }
+          },
+          "required": [
+            "type",
+            "owner",
+            "repo",
+            "number",
+            "url",
             "title"
           ]
         },

@@ -814,10 +814,13 @@ fn lead_capped_message(message: &UserMessage) -> Option<UserMessage> {
 }
 
 impl Orchestrator {
-    /// `provider_message` for a thread's own session: a Coordinator's copy also
-    /// has child results and thread messages cut to `LEAD_COPY_BYTES`, with a
-    /// pointer to the rest.
-    fn provider_message_for<'a>(&self, thread: &Thread, message: &'a UserMessage, live: &LiveSession) -> std::borrow::Cow<'a, UserMessage> {
+    /// `provider_message` for a thread's own session: pull-request references
+    /// resolve on this machine first, and a Coordinator's copy also has child
+    /// results and thread messages cut to `LEAD_COPY_BYTES`, with a pointer to
+    /// the rest.
+    async fn provider_message_for(&self, thread: &Thread, message: &UserMessage, live: &LiveSession) -> UserMessage {
+        let resolved = self.expand_pull_references(thread, message).await;
+        let message = resolved.as_ref().unwrap_or(message);
         let copy = if thread.coordinator_project_id.is_some()
             && let Some(capped) = lead_capped_message(message)
         {
@@ -843,9 +846,9 @@ impl Orchestrator {
                 *live.mcp_context_offered.lock().unwrap_or_else(|poison| poison.into_inner()) = Some(offered);
                 let mut message = copy.into_owned();
                 message.parts.splice(0..0, context);
-                std::borrow::Cow::Owned(message)
+                message
             }
-            None => copy,
+            None => copy.into_owned(),
         }
     }
 
@@ -2777,7 +2780,7 @@ impl Orchestrator {
             anyhow::ensure!(!self.is_rotating(params.thread_id), rotation::ROTATING_STEER_ERROR);
             live.touch();
             let active_id = active.id;
-            let provider_message = self.provider_message_for(&thread, &params.message, &live);
+            let provider_message = self.provider_message_for(&thread, &params.message, &live).await;
             match live.session.steer(&params.id.to_string(), &provider_message).await {
                 Ok(()) => {
                     self.emit(
@@ -2812,7 +2815,7 @@ impl Orchestrator {
             live.touch();
             active.id
         };
-        let provider_message = self.provider_message_for(&thread, &params.message, &live);
+        let provider_message = self.provider_message_for(&thread, &params.message, &live).await;
         let steer_id = params.id.to_string();
         let seq = live.steers.next_seq.fetch_add(1, Ordering::Relaxed);
         live.steers.pending.lock().unwrap_or_else(|poison| poison.into_inner()).insert(
@@ -3352,7 +3355,7 @@ impl Orchestrator {
                         tracing::warn!(thread_id = %thread.id, %error, "could not read the context refresh seed");
                         None
                     });
-                    let provider_message = self.provider_message_for(&thread, kickoff.as_ref().unwrap_or(&workspace_message), &live);
+                    let provider_message = self.provider_message_for(&thread, kickoff.as_ref().unwrap_or(&workspace_message), &live).await;
                     let updates: Vec<&str> = [
                         brief_update.as_ref().map(|(_, text)| text.as_str()),
                         settings_update.as_ref().map(|(_, text)| text.as_str()),
@@ -3367,10 +3370,10 @@ impl Orchestrator {
                     let provider_message = if updates.is_empty() {
                         provider_message
                     } else {
-                        std::borrow::Cow::Owned(lead::with_brief_update(&provider_message, &updates.join("\n\n")))
+                        lead::with_brief_update(&provider_message, &updates.join("\n\n"))
                     };
                     let provider_message = match &seed {
-                        Some(seed) => std::borrow::Cow::Owned(lead::with_brief_update(&provider_message, &seed.text)),
+                        Some(seed) => lead::with_brief_update(&provider_message, &seed.text),
                         None => provider_message,
                     };
                     if let Some(seed) = &seed
@@ -3739,7 +3742,7 @@ impl Orchestrator {
                 anyhow::ensure!(!self.is_rotating(params.thread_id), rotation::ROTATING_STEER_ERROR);
                 live.touch();
                 let active_id = active.id;
-                let provider_message = self.provider_message_for(&thread, &message, &live);
+                let provider_message = self.provider_message_for(&thread, &message, &live).await;
                 match live.session.steer(&message_id.to_string(), &provider_message).await {
                     Ok(()) => Some(active_id),
                     Err(koko_drivers::DriverError::SteerFallback) => {
@@ -3767,7 +3770,7 @@ impl Orchestrator {
                     live.touch();
                     active.id
                 };
-                let provider_message = self.provider_message_for(&thread, &message, &live);
+                let provider_message = self.provider_message_for(&thread, &message, &live).await;
                 let steer_id = message_id.to_string();
                 let queued = methods::QueuedMessage { id: message_id, thread_id: params.thread_id, message: message.clone() };
                 let seq = live.steers.next_seq.fetch_add(1, Ordering::Relaxed);

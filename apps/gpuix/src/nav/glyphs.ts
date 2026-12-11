@@ -21,6 +21,7 @@ import {
   ChevronRightIcon,
   Clock01Icon,
   CommandIcon,
+  Copy01Icon,
   Edit03Icon,
   FilterIcon,
   Folder01Icon,
@@ -135,6 +136,7 @@ export const N = {
   /** `BackToParentIcon` = ArrowTurnBackward. */
   backToParent: glyph(ArrowTurnBackwardIcon),
   stop: filled(StopIcon),
+  copy: glyph(Copy01Icon),
   check: glyph(Tick02Icon),
   x: glyph(Cancel01Icon),
   /** `Columns2Icon` = LayoutTwoColumn. */

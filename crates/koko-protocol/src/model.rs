@@ -1126,12 +1126,35 @@ pub enum ContentPart {
         path: String,
     },
     /// Inert reference to an existing Koko thread. Selecting or rendering it
-    /// never reads, wakes, or sends to the referenced thread.
+    /// never reads, wakes, or sends to the referenced thread. `agent` and
+    /// `folder` snapshot the thread's agent and working folder at pick time,
+    /// so the injected context names them even for a thread on another
+    /// machine; the daemon prefers the live values when it holds the thread.
     ThreadReference {
         thread_id: ThreadId,
         title: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         project_id: Option<ProjectId>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder: Option<String>,
+    },
+    /// A pull request the user referenced with `#<number>`. The daemon
+    /// resolves it on the thread's machine when the message is sent and
+    /// degrades it to a named problem in the provider's copy when the pull
+    /// request cannot be reached from there.
+    PullRequestReference {
+        owner: String,
+        repo: String,
+        number: u64,
+        url: String,
+        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        project_id: Option<ProjectId>,
+        /// Group projects: the member repository (a `PullRequest.repo` path).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        repo_path: Option<String>,
     },
     /// A user-selected agent skill. Drivers translate this into the provider's
     /// native invocation syntax instead of treating a lookalike `$NAME` as a
@@ -1272,8 +1295,26 @@ pub fn cut_on_sentence(text: &str, max: usize) -> (&str, bool) {
     (text[..cut].trim_end(), true)
 }
 
-pub fn thread_reference_text(thread_id: ThreadId, title: &str) -> String {
-    format!("@thread[{thread_id}] {title} (you can read it with koko_thread_read and message it with koko_thread_send)")
+/// Provider-facing text for a [`ContentPart::ThreadReference`]: names the
+/// thread's agent and folder when they are known, so the agent knows whose
+/// work it is looking at and where it lives.
+pub fn thread_reference_text(thread_id: ThreadId, title: &str, agent: Option<&str>, folder: Option<&str>) -> String {
+    let mut facts = Vec::new();
+    if let Some(agent) = agent.map(str::trim).filter(|agent| !agent.is_empty()) {
+        facts.push(format!("agent: {agent}"));
+    }
+    if let Some(folder) = folder.map(str::trim).filter(|folder| !folder.is_empty()) {
+        facts.push(format!("folder: {folder}"));
+    }
+    let facts = if facts.is_empty() { String::new() } else { format!(" ({})", facts.join(", ")) };
+    format!("@thread[{thread_id}] {title}{facts} (you can read it with koko_thread_read and message it with koko_thread_send)")
+}
+
+/// Provider-facing text for a [`ContentPart::PullRequestReference`] when the
+/// daemon could not expand it further (the daemon's copy carries the live
+/// state, or a named problem when the pull request is unreachable).
+pub fn pull_request_reference_text(owner: &str, repo: &str, number: u64, url: &str, title: &str) -> String {
+    format!("@pr[{owner}/{repo}#{number}] {title} ({url}; read it with `gh pr view {number}` in that repository)")
 }
 
 /// Provider-facing text for a [`ContentPart::ThreadMessage`]. Every driver
@@ -1423,8 +1464,11 @@ impl UserMessage {
                     out.push('@');
                     out.push_str(path);
                 }
-                ContentPart::ThreadReference { thread_id, title, .. } => {
-                    out.push_str(&thread_reference_text(*thread_id, title));
+                ContentPart::ThreadReference { thread_id, title, agent, folder, .. } => {
+                    out.push_str(&thread_reference_text(*thread_id, title, agent.as_deref(), folder.as_deref()));
+                }
+                ContentPart::PullRequestReference { owner, repo, number, url, title, .. } => {
+                    out.push_str(&pull_request_reference_text(owner, repo, *number, url, title));
                 }
                 ContentPart::Skill { name, .. } => {
                     out.push('$');
@@ -4247,11 +4291,43 @@ mod orchestration_tests {
 
     #[test]
     fn thread_reference_text_tells_the_agent_how_to_read_and_message_the_thread() {
-        let text = thread_reference_text(id(1), "Fix login");
+        let text = thread_reference_text(id(1), "Fix login", None, None);
         assert_eq!(
             text,
             format!("@thread[{}] Fix login (you can read it with koko_thread_read and message it with koko_thread_send)", id(1))
         );
+        let named = thread_reference_text(id(1), "Fix login", Some("Claude Code · opus"), Some("/work/app"));
+        assert_eq!(
+            named,
+            format!(
+                "@thread[{}] Fix login (agent: Claude Code · opus, folder: /work/app) (you can read it with koko_thread_read and message it with koko_thread_send)",
+                id(1)
+            )
+        );
+    }
+
+    #[test]
+    fn pull_request_reference_text_names_the_pull_request_and_how_to_read_it() {
+        let text = pull_request_reference_text("acme", "app", 42, "https://github.com/acme/app/pull/42", "Fix login");
+        assert_eq!(
+            text,
+            "@pr[acme/app#42] Fix login (https://github.com/acme/app/pull/42; read it with `gh pr view 42` in that repository)"
+        );
+        let message = UserMessage {
+            parts: vec![ContentPart::PullRequestReference {
+                owner: "acme".into(),
+                repo: "app".into(),
+                number: 42,
+                url: "https://github.com/acme/app/pull/42".into(),
+                title: "Fix login".into(),
+                project_id: None,
+                repo_path: None,
+            }],
+        };
+        assert_eq!(message.plain_text(), text);
+        let encoded = serde_json::to_value(&message.parts[0]).unwrap();
+        assert_eq!(encoded["type"], "pull_request_reference");
+        assert!(encoded.get("project_id").is_none());
     }
 
     #[test]

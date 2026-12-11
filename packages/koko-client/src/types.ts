@@ -677,6 +677,22 @@ export interface ThreadReferencePart {
   thread_id: ThreadId;
   title: string;
   project_id?: ProjectId | null;
+  /** The referenced thread's agent ("Claude Code · opus") and working folder at pick time; the daemon prefers live values when it holds the thread. */
+  agent?: string | null;
+  folder?: string | null;
+}
+
+/** A pull request referenced with `#<number>`; the daemon resolves it on the thread's machine at send time. */
+export interface PullRequestReferencePart {
+  type: "pull_request_reference";
+  owner: string;
+  repo: string;
+  number: number;
+  url: string;
+  title: string;
+  project_id?: ProjectId | null;
+  /** Group projects: the member repository path. */
+  repo_path?: string | null;
 }
 
 /** A message from another thread, or from Koko itself when `from_thread_id` is absent. Providers see flattened text. */
@@ -712,6 +728,7 @@ export interface MediaRef {
 export type ContentPart =
   | { type: "text"; text: string }
   | ThreadReferencePart
+  | PullRequestReferencePart
   | ThreadMessagePart
   | AgentResultsPart
   | { type: "image"; media_type: string; data: string }

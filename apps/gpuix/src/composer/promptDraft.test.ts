@@ -38,6 +38,27 @@ describe('partsToDraft', () => {
     expect(rebuilt).toEqual(parts)
   })
 
+  test('pull request, project and model references restore their chips', () => {
+    const parts: ContentPart[] = [
+      { type: 'text', text: 'review ' },
+      { type: 'pull_request_reference', owner: 'acme', repo: 'app', number: 42, url: 'https://github.com/acme/app/pull/42', title: 'Fix login', project_id: 'p1' as never },
+      { type: 'text', text: ' with ' },
+      { type: 'pull_request_reference', owner: 'acme', repo: 'web', number: 42, url: 'https://github.com/acme/web/pull/42', title: 'Fix login', project_id: 'p2' as never },
+      { type: 'text', text: ' in ' },
+      { type: 'mention', name: 'Web', path: 'koko://project/p2', display_name: 'Web' },
+      { type: 'text', text: ' via ' },
+      { type: 'mention', name: 'openai/gpt-5', path: 'koko://model/codex/default/openai%2Fgpt-5', display_name: 'GPT-5 · Codex' },
+    ]
+    const draft = partsToDraft(parts)
+    expect(draft.text).toBe('review #42 with #42 · web in @"Web" via @"GPT-5 · Codex"')
+    const refs = draftReferences(draft.references)
+    const rebuilt = buildStructuredTextParts(draft.text, refs.mentioned, [], refs.threads, [], refs.mentions, refs.pulls)
+    expect(rebuilt).toEqual(parts)
+    // Drafts stored before pull references existed still load.
+    const legacy = draftReferences({ mentioned: [], picked: [], threads: [], mentions: [] })
+    expect(legacy.pulls).toEqual([])
+  })
+
   test('attachments take the labels their tokens name; unmentioned ones get the next free label', () => {
     // As sent: a mentioned attachment rides after its first token, an unmentioned one at the end.
     const parts: ContentPart[] = [

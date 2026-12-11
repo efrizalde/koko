@@ -62,3 +62,77 @@ test("legacy secret and anchor chips remain readable", async () => {
   const anchor = anchorMentionPart("Button", { selector: "button" });
   assert.deepEqual(parseComposerChip(anchor.path.replace("koko://", "koko://")), { kind: "anchor", payload: { selector: "button" } });
 });
+
+import { createComposerPullReference, formatPullReference, partToken, pullReferenceIdentity, pullReferencePart } from "../src/composerTokens.ts";
+import { modelMentionPart, projectMentionPart } from "../src/userInput.ts";
+
+const pr = (number, repo = "app", title = "Fix login") => ({
+  number,
+  title,
+  url: `https://github.com/acme/${repo}/pull/${number}`,
+  state: "OPEN",
+  head: "fix",
+  base: "main",
+  is_draft: false,
+  author: "ana",
+  updated_at: "2026-12-11T00:00:00Z",
+});
+
+test("a picked pull request sends as its structured part", () => {
+  const part = pullReferencePart(pr(42), "project-one");
+  assert.deepEqual(part, {
+    type: "pull_request_reference",
+    owner: "acme",
+    repo: "app",
+    number: 42,
+    url: "https://github.com/acme/app/pull/42",
+    title: "Fix login",
+    project_id: "project-one",
+  });
+  const reference = createComposerPullReference(part, []);
+  assert.equal(reference.token, "#42");
+  assert.equal(partToken(part), "#42");
+  assert.deepEqual(buildStructuredTextParts("please review #42 today", new Set(), [], [], [], [], [reference]), [
+    { type: "text", text: "please review " },
+    part,
+    { type: "text", text: " today" },
+  ]);
+  // A sentence-final period stays text.
+  assert.deepEqual(buildStructuredTextParts("see #42.", new Set(), [], [], [], [], [reference]).map((p) => p.type), ["text", "pull_request_reference", "text"]);
+  // Typed but never picked: plain text, never silently converted.
+  assert.deepEqual(buildStructuredTextParts("see #42", new Set(), []), [{ type: "text", text: "see #42" }]);
+  assert.deepEqual(buildStructuredTextParts("color #42f", new Set(), [], [], [], [], [reference]), [{ type: "text", text: "color #42f" }]);
+});
+
+test("a second repository's same number reads with its repository", () => {
+  const first = createComposerPullReference(pullReferencePart(pr(42, "app")), []);
+  const second = createComposerPullReference(pullReferencePart(pr(42, "web")), [first]);
+  assert.equal(second.token, "#42 · web");
+  assert.equal(createComposerPullReference(pullReferencePart(pr(42, "app", "Renamed")), [first, second]), first);
+  const parts = buildStructuredTextParts("compare #42 with #42 · web", new Set(), [], [], [], [], [first, second]);
+  assert.deepEqual(parts.filter((p) => p.type === "pull_request_reference").map(pullReferenceIdentity), ["acme/app#42", "acme/web#42"]);
+  // Two registrations fighting over one token stay plain text.
+  const conflicting = { token: "#42", part: pullReferencePart(pr(42, "web")) };
+  assert.deepEqual(buildStructuredTextParts("#42", new Set(), [], [], [], [], [first, conflicting]), [{ type: "text", text: "#42" }]);
+  assert.equal(formatPullReference(pullReferencePart(pr(7)), "app"), "#7 · app");
+});
+
+test("project and model mentions round-trip as mention parts", () => {
+  const project = createComposerMentionReference(projectMentionPart({ id: "p2", name: "Web" }), []);
+  assert.equal(project.token, '@"Web"');
+  const model = createComposerMentionReference(
+    modelMentionPart({ kind: "codex", instance: "default", model: "openai/gpt-5", label: "GPT-5 · Codex" }),
+    [project],
+  );
+  assert.equal(model.token, '@"GPT-5 · Codex"');
+  assert.equal(model.part.path, "koko://model/codex/default/openai%2Fgpt-5");
+  const parts = buildStructuredTextParts(`ask ${model.token} about ${project.token}`, new Set(), [], [], [], [project, model]);
+  assert.deepEqual(parts.map((p) => p.type), ["text", "mention", "text", "mention"]);
+  assert.deepEqual(parseKokoMention(model.part.path), {
+    kind: "model",
+    reference: { kind: "codex", instance: "default", model: "openai/gpt-5" },
+  });
+  assert.deepEqual(parseKokoMention("koko://project/p2"), { kind: "project", id: "p2" });
+  assert.equal(parseKokoMention("koko://model/codex/default"), null);
+  assert.equal(parseKokoMention("koko://model//default/gpt"), null);
+});
