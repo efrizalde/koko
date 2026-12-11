@@ -1355,13 +1355,40 @@ impl Store {
         })
     }
 
-    /// Find the durable acceptance record for a client-supplied message id.
-    pub fn turn_started_receipt(&self, message_id: MessageId) -> Result<Option<(ThreadId, TurnId, UserMessage)>> {
+    /// Find the durable acceptance record for a client-supplied message id
+    /// on one thread. Receipts are per thread: a fork's copied log carries
+    /// the source's message ids, and a retry must resolve on its own thread.
+    pub fn turn_started_receipt(&self, thread_id: ThreadId, message_id: MessageId) -> Result<Option<(ThreadId, TurnId, UserMessage)>> {
         self.with(|c| {
             let event = c
                 .query_row(
                     "SELECT seq, thread_id, turn_id, at, payload FROM events
-                     WHERE kind='turn_started' AND json_extract(payload, '$.message_id')=?1 LIMIT 1",
+                     WHERE kind='turn_started' AND thread_id=?1 AND json_extract(payload, '$.message_id')=?2 LIMIT 1",
+                    params![thread_id.to_string(), message_id.to_string()],
+                    row_to_event,
+                )
+                .optional()?;
+            event
+                .map(|event| match event.payload {
+                    EventPayload::TurnStarted { message_id: stored_id, message } if stored_id == message_id => {
+                        Ok((event.thread_id, event.turn_id.ok_or_else(|| anyhow::anyhow!("turn_started event has no turn id"))?, message))
+                    }
+                    _ => Err(anyhow::anyhow!("turn_started receipt payload is inconsistent")),
+                })
+                .transpose()
+        })
+    }
+
+    /// The earliest thread that accepted a message id, for callers that
+    /// track a delivery without knowing its thread (schedule runs). A fork
+    /// copy carries the same id later, so the earliest record is the
+    /// original delivery.
+    pub fn turn_started_receipt_any(&self, message_id: MessageId) -> Result<Option<(ThreadId, TurnId, UserMessage)>> {
+        self.with(|c| {
+            let event = c
+                .query_row(
+                    "SELECT seq, thread_id, turn_id, at, payload FROM events
+                     WHERE kind='turn_started' AND json_extract(payload, '$.message_id')=?1 ORDER BY seq LIMIT 1",
                     [message_id.to_string()],
                     row_to_event,
                 )
@@ -3146,6 +3173,7 @@ mod tests {
             subagent: None,
             delegation: None,
             members: Vec::new(),
+            forked_from: None,
         };
         store.thread_upsert(&thread).unwrap();
         (store, thread)
@@ -3220,6 +3248,7 @@ mod tests {
             subagent: None,
             delegation: None,
             members: Vec::new(),
+            forked_from: None,
         };
         let history = vec![ThreadEvent {
             seq: 999,
@@ -3352,6 +3381,7 @@ mod tests {
             subagent: None,
             delegation: None,
             members: Vec::new(),
+            forked_from: None,
         };
         s.thread_upsert(&t).unwrap();
         let e = s.event_append(t.id, None, EventPayload::ThreadCreated { thread: t.clone() }).unwrap();
@@ -3463,6 +3493,7 @@ mod tests {
             subagent: None,
             delegation: None,
             members: Vec::new(),
+            forked_from: None,
         };
         store.thread_upsert(&thread).unwrap();
         let turn = Uuid::now_v7();
@@ -4224,6 +4255,7 @@ mod orchestration_tests {
             subagent: None,
             delegation,
             members: Vec::new(),
+            forked_from: None,
         }
     }
 
@@ -4834,6 +4866,7 @@ mod coordinator_upgrade_tests {
             subagent: None,
             delegation: None,
             members: Vec::new(),
+            forked_from: None,
         };
         store.thread_upsert(&thread).unwrap();
         (store, thread)

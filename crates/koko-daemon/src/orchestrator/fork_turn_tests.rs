@@ -43,6 +43,7 @@ async fn fork_at_a_middle_turn_copies_exactly_through_it() {
     let t2 = settled_turn(&fixture, &thread, "second prompt").await;
     let _t3 = settled_turn(&fixture, &thread, "third prompt").await;
     let source_events_before = fixture.store.events_for_thread(thread.id).unwrap().len();
+    let source_session_before = fixture.store.thread_get(thread.id).unwrap().unwrap().provider_session_id;
     let source_checkpoint = fixture.store.checkpoint_get(thread.id, t2).unwrap().unwrap();
 
     let result = fixture.orchestrator.fork_thread(fork_params(thread.id, Some(t2), ForkEnvironment::Local)).await.unwrap();
@@ -61,7 +62,7 @@ async fn fork_at_a_middle_turn_copies_exactly_through_it() {
     // The source is untouched: same log, same checkpoints, same session.
     assert_eq!(fixture.store.events_for_thread(thread.id).unwrap().len(), source_events_before);
     let after = fixture.store.thread_get(thread.id).unwrap().unwrap();
-    assert_eq!(after.provider_session_id, thread.provider_session_id);
+    assert_eq!(after.provider_session_id, source_session_before);
     assert!(after.forked_from.is_none());
 
     // Checkpoints came along under the fork's own thread id, so the same
@@ -111,9 +112,13 @@ async fn fork_refuses_unsettled_unknown_and_rewound_turns() {
     fixture.orchestrator.revert(thread.id, t2, false).await.unwrap();
     let rewound = fixture.orchestrator.fork_thread(fork_params(thread.id, Some(t2), ForkEnvironment::Local)).await.unwrap_err().to_string();
     assert!(rewound.contains("not in this thread's conversation"), "{rewound}");
-    // The turn before it still forks, and the rewind history comes along.
+    // The turn before it still forks, and the rewind history comes along
+    // faithfully: the rewound turn's events are copied with the revert that
+    // discards them, exactly as the source shows them.
     let ok = fixture.orchestrator.fork_thread(fork_params(thread.id, Some(t1), ForkEnvironment::Local)).await.unwrap();
-    assert_eq!(user_texts(&fixture, ok.thread.id), ["first prompt"]);
+    assert_eq!(user_texts(&fixture, ok.thread.id), ["first prompt", "second prompt"]);
+    assert_eq!(reverted_events(&fixture, &ok.thread).len(), 1, "the revert marker copied with the history it discards");
+    assert_eq!(forked_events(&fixture, ok.thread.id)[0].1, t1);
 }
 
 #[tokio::test]
@@ -177,6 +182,11 @@ async fn a_worktree_fork_starts_from_the_boundary_files() {
     std::fs::write(fixture.root.join("a.txt"), "two\n").unwrap();
     let _t2 = settled_turn(&fixture, &thread, "second prompt").await;
     std::fs::write(fixture.root.join("a.txt"), "three\n").unwrap();
+    // The fixture writes the project row directly; a real daemon probes git
+    // on add, so record what the probe would find.
+    let mut project = fixture.store.project_get(thread.project_id).unwrap().unwrap();
+    project.is_git = true;
+    fixture.store.project_update(&project).unwrap();
 
     let result = fixture.orchestrator.fork_thread(fork_params(thread.id, Some(t1), ForkEnvironment::Worktree)).await.unwrap();
     let fork = result.thread;
@@ -186,6 +196,72 @@ async fn a_worktree_fork_starts_from_the_boundary_files() {
     assert_eq!(std::fs::read_to_string(std::path::Path::new(&worktree.path).join("a.txt")).unwrap(), "one\n", "files as of the boundary turn");
     assert_eq!(std::fs::read_to_string(fixture.root.join("a.txt")).unwrap(), "three\n", "the source folder is untouched");
     assert_eq!(user_texts(&fixture, fork.id), ["first prompt"]);
+}
+
+#[tokio::test]
+async fn work_open_at_the_boundary_settles_in_the_fork_only() {
+    let (fixture, _launches) = scripted_claude(None, false);
+    git_fixture(&fixture);
+    let thread = fixture.thread(ThreadStatus::Idle);
+    let t1 = settled_turn(&fixture, &thread, "first prompt").await;
+    // A background task and an approval still open when the boundary falls.
+    let now = chrono::Utc::now();
+    let task = RuntimeTask {
+        id: "bg-1".into(),
+        thread_id: thread.id,
+        origin_turn_id: t1,
+        started_seq: 0,
+        updated_seq: 0,
+        kind: RuntimeTaskKind::Process,
+        status: RuntimeTaskStatus::Running,
+        title: "Long build".into(),
+        detail: None,
+        provider_type: None,
+        parent_id: None,
+        tool_call_id: None,
+        provider_thread_id: None,
+        model: None,
+        effort: None,
+        backgrounded: true,
+        last_tool_name: None,
+        usage: None,
+        stats: RuntimeTaskStats::default(),
+        capabilities: RuntimeTaskCapabilities::default(),
+        started_at: now,
+        updated_at: now,
+        completed_at: None,
+    };
+    fixture.store.event_append(thread.id, Some(t1), EventPayload::RuntimeTaskStarted { task }).unwrap();
+    let approval = ApprovalRequest {
+        id: Uuid::now_v7(),
+        thread_id: thread.id,
+        turn_id: t1,
+        tool_call_id: None,
+        tool_name: "Bash".into(),
+        input: serde_json::json!({ "command": "make release" }),
+        summary: "bash: make release".into(),
+        suggestions: Vec::new(),
+        created_at: now,
+        questions: Vec::new(),
+    };
+    fixture.store.event_append(thread.id, Some(t1), EventPayload::ApprovalRequested { approval: approval.clone() }).unwrap();
+
+    let result = fixture.orchestrator.fork_thread(fork_params(thread.id, Some(t1), ForkEnvironment::Local)).await.unwrap();
+    let fork_tasks = fixture.store.runtime_tasks_for_thread(result.thread.id).unwrap();
+    assert_eq!(fork_tasks.len(), 1);
+    assert_eq!(fork_tasks[0].status, RuntimeTaskStatus::Interrupted, "the fork does not own the running task");
+    assert_eq!(fork_tasks[0].thread_id, result.thread.id);
+    let fork_events = fixture.store.events_for_thread(result.thread.id).unwrap();
+    assert!(
+        fork_events.iter().any(|e| matches!(&e.payload, EventPayload::ApprovalResolved { approval_id, decision: ApprovalDecision::Deny { .. }, .. } if *approval_id == approval.id)),
+        "the unanswered approval settles in the fork"
+    );
+
+    // The source still owns both, untouched.
+    let source_tasks = fixture.store.runtime_tasks_for_thread(thread.id).unwrap();
+    assert_eq!(source_tasks[0].status, RuntimeTaskStatus::Running);
+    let source_events = fixture.store.events_for_thread(thread.id).unwrap();
+    assert!(!source_events.iter().any(|e| matches!(e.payload, EventPayload::ApprovalResolved { .. })));
 }
 
 #[tokio::test]

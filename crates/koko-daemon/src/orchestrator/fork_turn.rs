@@ -269,8 +269,16 @@ impl Orchestrator {
         for event in events.iter().filter(|event| event.seq <= boundary) {
             let mut payload = event.payload.clone();
             match &mut payload {
-                EventPayload::ThreadCreated { .. } | EventPayload::ThreadUpdated { .. } | EventPayload::ProviderSessionBound { .. } => continue,
+                EventPayload::ThreadCreated { .. } | EventPayload::ThreadUpdated { .. } | EventPayload::ProviderSessionBound { .. } => {
+                    continue;
+                }
                 EventPayload::CheckpointUpdated { checkpoint } => checkpoint.thread_id = thread.id,
+                EventPayload::RuntimeTaskStarted { task }
+                | EventPayload::RuntimeTaskUpdated { task }
+                | EventPayload::RuntimeTaskCompleted { task } => task.thread_id = thread.id,
+                EventPayload::ApprovalRequested { approval }
+                | EventPayload::UserInputRequested { approval }
+                | EventPayload::ApprovalAutoAllowed { approval } => approval.thread_id = thread.id,
                 _ => {}
             }
             let appended = self.inner.store.event_append(thread.id, event.turn_id, payload)?;
@@ -283,6 +291,40 @@ impl Orchestrator {
             copy.thread_id = thread.id;
             self.inner.store.checkpoint_upsert(&copy)?;
         }
+        // Work still open at the boundary belongs to the source, not the
+        // fork: settle it here the way a restart settles orphaned work, so
+        // the fork never shows immortal tasks or unanswerable approvals.
+        for mut task in self.inner.store.runtime_tasks_for_thread(thread.id)?.into_iter().filter(|task| task.status.is_active()) {
+            task.status = RuntimeTaskStatus::Interrupted;
+            task.detail = Some("This fork branched before the work finished".into());
+            task.capabilities = RuntimeTaskCapabilities::default();
+            task.updated_at = Utc::now();
+            task.completed_at = Some(task.updated_at);
+            self.inner.store.event_append(thread.id, Some(task.origin_turn_id), EventPayload::RuntimeTaskCompleted { task })?;
+        }
+        let mut unresolved: Vec<(ApprovalId, TurnId)> = Vec::new();
+        for event in events.iter().filter(|event| event.seq <= boundary) {
+            match &event.payload {
+                EventPayload::ApprovalRequested { approval } | EventPayload::UserInputRequested { approval } => {
+                    unresolved.push((approval.id, approval.turn_id));
+                }
+                EventPayload::ApprovalResolved { approval_id, .. } => unresolved.retain(|(id, _)| id != approval_id),
+                EventPayload::ApprovalAutoAllowed { approval } => unresolved.retain(|(id, _)| id != &approval.id),
+                _ => {}
+            }
+        }
+        for (approval_id, turn_id) in unresolved {
+            self.inner.store.event_append(
+                thread.id,
+                Some(turn_id),
+                EventPayload::ApprovalResolved {
+                    approval_id,
+                    decision: ApprovalDecision::Deny { reason: Some("forked before it was answered".into()) },
+                    answered_by: None,
+                },
+            )?;
+        }
+
         // Per-turn settings the transcript markers and handoff labels read.
         for turn in &live[..=chosen_index] {
             for key in [format!("turn_settings:{turn}"), format!("turn_target:{turn}")] {

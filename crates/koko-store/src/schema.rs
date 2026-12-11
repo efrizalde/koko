@@ -935,6 +935,17 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX checkpoints_thread ON checkpoints(thread_id, created_at);
     COMMIT;
     ",
+    // Send receipts key by (thread, message) (#277): a fork's copied log
+    // carries the source's turn_started message ids, so the retry-safe
+    // receipt index can no longer be global.
+    "
+    BEGIN;
+    DROP INDEX events_turn_started_message_id;
+    CREATE UNIQUE INDEX events_turn_started_message_id
+      ON events(thread_id, json_extract(payload, '$.message_id'))
+      WHERE kind = 'turn_started';
+    COMMIT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {

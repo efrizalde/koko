@@ -34,8 +34,8 @@ mod child_questions;
 mod claude_sessions;
 mod delegation;
 mod federated_tools;
-mod fork_turn;
 pub(crate) mod fork_machine;
+mod fork_turn;
 pub(crate) mod group_git;
 mod group_pr;
 mod group_transfer;
@@ -2602,7 +2602,9 @@ impl Orchestrator {
                 .message;
         }
         self.resolve_attachments(&mut message);
-        if retryable && let Some((stored_thread_id, turn_id, stored_message)) = self.inner.store.turn_started_receipt(message_id)? {
+        if retryable
+            && let Some((stored_thread_id, turn_id, stored_message)) = self.inner.store.turn_started_receipt(thread_id, message_id)?
+        {
             if stored_thread_id != thread_id || stored_message != self.stored_shape(&message)? {
                 return Err(anyhow!("message_id already belongs to a different thread or message"));
             }
@@ -2855,7 +2857,7 @@ impl Orchestrator {
         self.resolve_attachments(&mut params.message);
         let receipt = || -> Result<Option<methods::ThreadsSendResult>> {
             if let Some((thread, turn_id, message)) =
-                self.inner.store.steering_receipt(params.id)?.or(self.inner.store.turn_started_receipt(params.id)?)
+                self.inner.store.steering_receipt(params.id)?.or(self.inner.store.turn_started_receipt(params.thread_id, params.id)?)
             {
                 if thread != params.thread_id
                     || serde_json::to_value(message)? != serde_json::to_value(self.stored_shape(&params.message)?)?
@@ -2873,7 +2875,7 @@ impl Orchestrator {
                 if self.inner.store.queue_is_pending(params.id)? {
                     return Ok(Some(methods::ThreadsSendResult { turn_id: Uuid::nil(), message_id: params.id, queued: true }));
                 }
-                if let Some((thread, turn_id, _)) = self.inner.store.turn_started_receipt(params.id)?
+                if let Some((thread, turn_id, _)) = self.inner.store.turn_started_receipt(params.thread_id, params.id)?
                     && thread == params.thread_id
                 {
                     return Ok(Some(methods::ThreadsSendResult { turn_id, message_id: params.id, queued: false }));
@@ -3204,7 +3206,7 @@ impl Orchestrator {
             koko_drivers::SteerOutcome::RevertToFollowup => {
                 if self.inner.store.steering_receipt(queued.id)?.is_none()
                     && self.inner.store.queue_receipt(queued.id)?.is_none()
-                    && self.inner.store.turn_started_receipt(queued.id)?.is_none()
+                    && self.inner.store.turn_started_receipt(thread_id, queued.id)?.is_none()
                 {
                     self.messaging_steer_reverted(thread_id, turn_id, queued.id);
                     if let Err(error) = self.enqueue(queued) {
@@ -3274,7 +3276,7 @@ impl Orchestrator {
             let handled = (|| -> Result<bool> {
                 Ok(self.inner.store.steering_receipt(message.id)?.is_some()
                     || self.inner.store.queue_receipt(message.id)?.is_some()
-                    || self.inner.store.turn_started_receipt(message.id)?.is_some())
+                    || self.inner.store.turn_started_receipt(thread_id, message.id)?.is_some())
             })();
             match handled {
                 Ok(true) => continue,
@@ -4012,7 +4014,7 @@ impl Orchestrator {
                     },
                 );
                 let drained_answer_turn = || -> Result<Option<TurnId>> {
-                    if let Some((_, turn_id, _)) = self.inner.store.turn_started_receipt(message_id)? {
+                    if let Some((_, turn_id, _)) = self.inner.store.turn_started_receipt(params.thread_id, message_id)? {
                         return Ok(Some(turn_id));
                     }
                     if self.inner.store.queue_receipt(message_id)?.is_some() {

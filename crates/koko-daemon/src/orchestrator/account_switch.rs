@@ -477,7 +477,7 @@ impl Orchestrator {
         let name = self.account_label(&wait.account);
         if let Err(error) = self.resume_taken_wait(thread_id, wait.clone(), format!("Continuing on {name} now.")).await {
             // Nothing started: the thread keeps waiting for the reset, as before the tap.
-            if self.inner.store.turn_started_receipt(wait.message_id)?.is_none() && wait.until > Utc::now() {
+            if self.inner.store.turn_started_receipt(thread_id, wait.message_id)?.is_none() && wait.until > Utc::now() {
                 let restored = {
                     let _command = self.inner.commands.lock().map_err(|_| anyhow!("command lock poisoned"))?;
                     let free = self.pending_wait(thread_id)?.is_none();
@@ -649,13 +649,13 @@ impl Orchestrator {
                 previous.thread_id == params.thread_id && (params.provider.is_none() || params.provider == previous.provider),
                 "Continuation id belongs to a different account or request."
             );
-            if let Some((owner, turn_id, _)) = self.inner.store.turn_started_receipt(params.message_id)? {
+            if let Some((owner, turn_id, _)) = self.inner.store.turn_started_receipt(params.thread_id, params.message_id)? {
                 ensure!(owner == params.thread_id, "Continuation id belongs to another thread.");
                 return Ok(methods::ThreadsSendResult { turn_id, message_id: params.message_id, queued: false });
             }
         } else {
             ensure!(
-                self.inner.store.turn_started_receipt(params.message_id)?.is_none(),
+                self.inner.store.turn_started_receipt(params.thread_id, params.message_id)?.is_none(),
                 "Continuation id already belongs to another message."
             );
         }
@@ -748,7 +748,7 @@ impl Orchestrator {
             .await;
         if switching
             && result.is_err()
-            && self.inner.store.turn_started_receipt(params.message_id)?.is_none()
+            && self.inner.store.turn_started_receipt(params.thread_id, params.message_id)?.is_none()
             && self.thread_target(thread.id)?.target == target
         {
             self.set_thread_target(methods::ThreadTargetParams {

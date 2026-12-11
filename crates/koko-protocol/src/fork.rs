@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    ForkConversation, ForkEnvironment, GroupWork, MachineId, Origin, OutboxItem, PermissionMode, ProviderKind, RepoIdentity, Thread, ThreadId,
-    TurnId,
+    ForkConversation, ForkEnvironment, GroupWork, MachineId, Origin, OutboxItem, PermissionMode, ProviderKind, RepoIdentity, Thread,
+    ThreadId, TurnId,
 };
 
 /// The error `data` of a `peer.fork` that needs the fork branch first (`"needs": "bundle"`); the same
