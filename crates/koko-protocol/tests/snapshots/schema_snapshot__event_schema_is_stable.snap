@@ -186,6 +186,29 @@ expression: schema_for!(ThreadEvent)
       ]
     },
     {
+      "description": "A queued follow-up moved one position, past the neighbor it crossed.\nThe two rows swap queue positions; neither message changes.",
+      "type": "object",
+      "properties": {
+        "message_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "anchor_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "kind": {
+          "type": "string",
+          "const": "message_queue_moved"
+        }
+      },
+      "required": [
+        "kind",
+        "message_id",
+        "anchor_id"
+      ]
+    },
+    {
       "type": "object",
       "properties": {
         "message": {

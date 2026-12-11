@@ -119,6 +119,7 @@ expression: names
 - queue.update
 - queue.list
 - queue.remove
+- queue.move
 - threads.release
 - threads.compact
 - threads.answer
