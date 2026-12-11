@@ -233,16 +233,24 @@ export async function loadFilePatch(threadId: ThreadId, path: string, turnId: Tu
   return patch
 }
 
-export async function revertTo(threadId: ThreadId, turnId: TurnId) {
+export async function revertTo(threadId: ThreadId, turnId: TurnId, restoreFiles = true) {
   const paneId = getFocusedPaneId()
   const generation = getPane(paneId)?.generation
   const owner = activeEnvironment()
-  await rpc(threadId).call('threads.revert', { thread_id: threadId, turn_id: turnId })
-  if (owner !== activeEnvironment()) return
+  const result = await rpc(threadId).call('threads.revert', { thread_id: threadId, turn_id: turnId, restore_files: restoreFiles })
+  if (owner !== activeEnvironment()) return result
   for (const key of [...diffs.keys()]) if (key.startsWith(`${threadId}:`)) diffs.delete(key)
   for (const key of [...patches.keys()]) if (key.startsWith(`${threadId}:`)) patches.delete(key)
   diffCell.set(diffCell.get() + 1)
   if (getPane(paneId)?.generation === generation) void reloadPaneThread(paneId, threadId)
+  return result
+}
+
+/** Re-sends the thread's latest user message for a fresh reply. The daemon
+ *  guards double-clicks: a second call while the regeneration runs returns
+ *  the same turn instead of sending again. */
+export async function regenerateReply(threadId: ThreadId) {
+  return rpc(threadId).call('threads.regenerate', { thread_id: threadId })
 }
 
 // ---- earlier history (`loadEarlier`) ----

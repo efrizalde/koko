@@ -32,6 +32,7 @@ import { CommentBox } from '../comment/CommentBox.tsx'
 import { isGitLabMergeRequest } from "../../../../../packages/koko-client/src/pullRequests.ts"
 import { commentEvents } from '../issues/model.ts'
 import { GithubImages, GithubMarkdown } from '../markdown/GithubMarkdown.tsx'
+import { withoutFootnotes } from '../markdown/footnotes.ts'
 import { githubSegments } from '../markdown/segments.ts'
 
 const DOT = {
@@ -195,12 +196,13 @@ function CommitList({ commits }: { commits: PrTimelineEvent[] }) {
   </div>
 }
 
-/** A comment or review summary in a raised bubble: Markdown, clamped at 16 lines with Show more. */
+/** A comment or review summary in a raised bubble: Markdown, clamped at 16 lines with Show more. The clamped preview omits footnote syntax; expanding renders the full body. */
 function Body({ text }: { text: string }) {
   const t = useTheme(); const [clamped, setClamped] = useState(true)
   const lines = text.split('\n'); const tall = lines.length > 16
+  const preview = useMemo(() => withoutFootnotes(text).split('\n').slice(0, 16).join('\n'), [text])
   return <div style={{ ...column, gap: 4, marginTop: 6, paddingLeft: 12, paddingRight: 12, paddingTop: 8, paddingBottom: tall ? 6 : 8, borderRadius: RADIUS.lg, backgroundColor: ink(t, .035), borderWidth: 1, borderColor: t.cardEdge }}>
-    <GithubMarkdown source={tall && clamped ? lines.slice(0, 16).join('\n') : text} theme={markdownTheme(t)} onLinkClick={e => e.value && openUrl(e.value)} style={{ userSelect: 'text', color: t.text, fontSize: 14 }} />
+    <GithubMarkdown source={tall && clamped ? preview : text} theme={markdownTheme(t)} onLinkClick={e => e.value && openUrl(e.value)} style={{ userSelect: 'text', color: t.text, fontSize: 14 }} />
     {tall && <Button variant="ghost" size="sm" style={{ alignSelf: 'flex-start' }} onClick={() => setClamped(!clamped)}>{clamped ? 'Show more' : 'Show less'}</Button>}
   </div>
 }

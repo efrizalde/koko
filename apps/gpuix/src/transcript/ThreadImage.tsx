@@ -47,19 +47,20 @@ export function imageFailure(status: number, _text = ''): Failure {
 }
 
 /** The reference as the message wrote it: `<…>` destinations unwrapped, `file://` kept for the daemon to read. */
-const reference = (source: string) => source.replace(/^<(.*)>$/, '$1')
+export const reference = (source: string) => source.replace(/^<(.*)>$/, '$1')
 
-/** The daemon image URL for a reference: the tile's bounded preview, or the original for the viewer. */
+/** The daemon image URL for a reference: the tile's bounded preview, or the original for the viewer. The daemon reads the
+ *  flag as a boolean: daemons up to 0.1.9 refuse `preview=1` with a 400, so it is spelled `true`. */
 export const threadImageUrl = (threadId: string, source: string, preview: boolean): string =>
-  `/threads/${encodeURIComponent(threadId)}/image?path=${encodeURIComponent(reference(source))}${preview ? '&preview=1' : ''}`
+  `/threads/${encodeURIComponent(threadId)}/image?path=${encodeURIComponent(reference(source))}${preview ? '&preview=true' : ''}`
 
 async function load(threadId: string, source: string, signal: AbortSignal, preview = true): Promise<Loaded> {
   const owner = threadClient(threadId)
   if (!owner) throw imageFailure(0, '')
   const response = await owner.fetch(threadImageUrl(threadId, source, preview), { signal })
-  // No static preview could be made for this image: the tile falls back to the original. A 404 stays a 404 — the
-  // image itself is gone, and asking again for the original would only repeat the miss.
-  if (preview && response.status === 422) return load(threadId, source, signal, false)
+  // No static preview could be made for this image (422), or the daemon did not take the preview request (400): the tile
+  // falls back to the original. A 404 stays a 404 — the image itself is gone, and asking again would only repeat the miss.
+  if (preview && (response.status === 422 || response.status === 400)) return load(threadId, source, signal, false)
   if (!response.ok) throw imageFailure(response.status, await response.text().catch(() => ''))
   const media = response.headers.get('content-type')?.split(';')[0] ?? ''
   if (!media.startsWith('image/')) throw imageFailure(415, '')
@@ -67,7 +68,7 @@ async function load(threadId: string, source: string, signal: AbortSignal, previ
 }
 
 /** The original, for the viewer: fetched on open, cached beside the tile's preview. */
-async function loadFull(threadId: string, source: string): Promise<string | null> {
+export async function loadFull(threadId: string, source: string): Promise<string | null> {
   try {
     const image = await load(threadId, source, new AbortController().signal, false)
     return image.source
@@ -149,7 +150,8 @@ export function ImageCard({ label, reason, loading = false, onRetry, onReveal, t
 /** An image link clicked in a reply: the image, or the card that says why it cannot load, in the image viewer. */
 export function ThreadImagePreview({ threadId, source, onClose }: { threadId: string; source: string; onClose: () => void }) {
   const image = useThreadImage(threadId, source)
-  const label = reference(source).split('/').pop() ?? 'Image'
+  // The file's name: a Windows path (`C:\…\shot.png`) splits on its backslashes too.
+  const label = reference(source).split(/[\\/]/).pop() || 'Image'
   // The viewer shows the original; the tile's preview stands in until it lands.
   const [full, setFull] = useState<string | null>(null)
   useEffect(() => { let alive = true; void loadFull(threadId, source).then((loaded) => { if (alive && loaded) setFull(loaded) }); return () => { alive = false } }, [threadId, source])

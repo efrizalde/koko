@@ -4,6 +4,7 @@ import { toastProblem } from '../problems/toast.ts'
 import { startProjectRename, stopProjectRename, useRenamingProject } from './renameProject.ts'
 import { PROJECT_RENAME_COPY, renamedProject } from '../../../../packages/koko-client/src/projectName.ts'
 import { Button } from '../kit/Button.tsx'
+import { useEditableFocusNote, useKeyboardOwnerRef } from '../platform/editableFocus.ts'
 import { CONTROL } from '../kit/controls.ts'
 import { IconButton, type IconButtonProps } from '../kit/IconButton.tsx'
 import { MoveToSpaceMenu } from '../spaces/MoveToSpace.tsx'
@@ -428,6 +429,8 @@ export const ProjectHeader = memo(function ProjectHeader({
   const group = isGroupProject(project)
   const [name, setName] = useState(project.name)
   // Esc (and Enter) end the edit before the blur they cause: only the first one counts.
+  const editableFocus = useEditableFocusNote()
+  const ownerRef = useKeyboardOwnerRef()
   const finished = useRef(false)
   useEffect(() => { if (renaming) { finished.current = false; setName(project.name) } }, [renaming])
   const finishRename = (save: boolean) => {
@@ -500,9 +503,10 @@ export const ProjectHeader = memo(function ProjectHeader({
                 aria-label={PROJECT_RENAME_COPY.field}
                 onChange={(e) => setName(e.value ?? '')}
                 onSubmit={() => finishRename(true)}
-                onBlur={() => finishRename(true)}
+                onFocus={editableFocus.onFocus}
+                onBlur={() => { editableFocus.onBlur(); finishRename(true) }}
                 onKeyDown={(e) => { if (e.key === 'escape') finishRename(false) }}
-                testId={`rename-project-${project.id}`}
+                ref={ownerRef} testId={`rename-project-${project.id}`}
                 style={{ flexGrow: 1, minWidth: 0, height: 20, paddingLeft: 4, paddingRight: 4, borderRadius: 4, borderWidth: 1, borderColor: t.v('--ring'), backgroundColor: raisedFill(g, t.surface), color: t.text, fontSize: 14 }}
               />
             ) : (
@@ -604,6 +608,8 @@ export const ThreadRow = memo(function ThreadRow({
   const g = useGlass()
   const { hover, bind } = useHover()
   const menu = useContextMenu()
+  const editableFocus = useEditableFocusNote()
+  const ownerRef = useKeyboardOwnerRef()
   const [renaming, setRenaming] = useState(false)
   useSidebarRowLease(renaming)
   // A row hovered for a moment fetches its thread's first page, so the click draws it at once (#248).
@@ -678,14 +684,15 @@ export const ThreadRow = memo(function ThreadRow({
                 value={title}
                 onChange={(e) => setTitle(e.value ?? '')}
                 onSubmit={commitRename}
-                onBlur={commitRename}
+                onFocus={editableFocus.onFocus}
+                onBlur={() => { editableFocus.onBlur(); commitRename() }}
                 onKeyDown={(e) => {
                   if (e.key === 'escape') {
                     setTitle(thread.title)
                     setRenaming(false)
                   }
                 }}
-                testId={`rename-${thread.id}`}
+                ref={ownerRef} testId={`rename-${thread.id}`}
                 style={{ flexGrow: 1, minWidth: 0, height: 20, paddingLeft: 4, paddingRight: 4, borderRadius: 4, borderWidth: 1, borderColor: t.v('--ring'), backgroundColor: raisedFill(g, t.surface), color: t.text, fontSize: 14 }}
               />
             ) : (

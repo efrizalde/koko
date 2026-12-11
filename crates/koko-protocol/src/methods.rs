@@ -124,6 +124,10 @@ pub struct StorageStats {
     pub files_bytes: u64,
     /// Unused space inside the database that "Reclaim space" returns to the disk.
     pub reclaimable_bytes: u64,
+    /// Uploaded attachments nothing references any more, past their pending
+    /// grace: bytes "Reclaim space" (and the hourly sweep) frees.
+    #[serde(default)]
+    pub reclaimable_files_bytes: u64,
     /// About how large the database is after compacting.
     pub compacted_bytes: u64,
     /// Free space compacting needs: about twice the compacted size.
@@ -2415,16 +2419,48 @@ method!(ThreadsDiff, "threads.diff", Some(Scope::OrchestrationRead), ThreadsDiff
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadsRevertParams {
     pub thread_id: ThreadId,
-    /// Restore the working tree to the state before this turn.
+    /// Rewind to the state before this turn.
     pub turn_id: TurnId,
+    /// Restore the working tree to the checkpoint before the turn. False
+    /// rewinds the conversation only and leaves every file as it is.
+    /// Absent keeps the historical behavior: files are restored.
+    #[serde(default = "default_true")]
+    pub restore_files: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadsRevertResult {
+    /// The checkpoint commit the working tree was restored to; empty when
+    /// files were kept or the turn has no checkpoint.
     pub commit: String,
-    /// Whether the provider conversation was also rewound. False when the driver cannot fork yet.
+    /// Whether the provider conversation was also rewound.
     pub conversation_rewound: bool,
+    /// How the conversation was rewound, for honest labeling.
+    #[serde(default)]
+    pub conversation: RewindConversation,
+    /// Whether the working tree was restored to the checkpoint.
+    #[serde(default)]
+    pub files_restored: bool,
+    /// The rewound turn's original message, so clients can return it to the
+    /// composer as an editable draft ("Edit from here").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<UserMessage>,
 }
 method!(ThreadsRevert, "threads.revert", Some(Scope::OrchestrationOperate), ThreadsRevertParams, ThreadsRevertResult);
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsRegenerateParams {
+    pub thread_id: ThreadId,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsRegenerateResult {
+    /// The new turn re-sending the latest user message (nil when queued).
+    pub turn_id: TurnId,
+    pub message_id: MessageId,
+    /// The previous session had ended and was restarted for this reply; the
+    /// restart is also surfaced as a transcript notice before the new turn.
+    pub session_restarted: bool,
+}
+method!(ThreadsRegenerate, "threads.regenerate", Some(Scope::OrchestrationOperate), ThreadsRegenerateParams, ThreadsRegenerateResult);
 
 // ---- request cards ----
 
@@ -2548,6 +2584,70 @@ fn default_true() -> bool {
 }
 method!(TerminalsSubscribe, "terminals.subscribe", Some(Scope::TerminalOperate), TerminalsSubscribeParams, Empty);
 method!(TerminalsUnsubscribe, "terminals.unsubscribe", Some(Scope::TerminalOperate), TerminalsCloseParams, Empty);
+
+/// One command recorded from a terminal on this machine (#113). History never
+/// leaves the machine that recorded it. `display_command` is the masked form
+/// lists show when `secret_like` is set; `command` is the text as typed, for
+/// the local insert/run actions.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CommandHistoryEntry {
+    pub id: i64,
+    pub terminal_id: TerminalId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<ThreadId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<ProjectId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
+    pub cwd: String,
+    pub command: String,
+    pub display_command: String,
+    pub secret_like: bool,
+    /// The shell-reported exit code, when shell integration supplied one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    pub started_at: chrono::DateTime<chrono::Utc>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct TerminalsHistoryListParams {
+    /// Case-insensitive substring match on the command text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    /// Narrow to this thread's project (the current-project scope).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<ThreadId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<ProjectId>,
+    /// Only commands with a non-zero exit code.
+    #[serde(default)]
+    pub failures_only: bool,
+    /// Newest first; the daemon clamps to its maximum.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TerminalsHistoryListResult {
+    pub entries: Vec<CommandHistoryEntry>,
+    /// Rows stored on this machine, and the retention cap they are pruned to.
+    pub total: u32,
+    pub cap: u32,
+}
+method!(
+    TerminalsHistoryList,
+    "terminals.history.list",
+    Some(Scope::TerminalOperate),
+    TerminalsHistoryListParams,
+    TerminalsHistoryListResult
+);
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct TerminalsHistoryClearResult {
+    pub cleared: u32,
+}
+method!(TerminalsHistoryClear, "terminals.history.clear", Some(Scope::TerminalOperate), Empty, TerminalsHistoryClearResult);
 
 /// Params of the `terminal.output` notification.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -6455,6 +6555,10 @@ method!(PeerFilesBegin, "peer.files.begin", Some(Scope::MachineFiles), PeerFiles
 method!(PeerFilesChunk, "peer.files.chunk", Some(Scope::MachineFiles), PeerFilesChunkParams, PeerFilesChunkResult);
 method!(PeerFilesFinish, "peer.files.finish", Some(Scope::MachineFiles), PeerFilesTransferParams, PeerFilesFinishResult);
 method!(PeerFilesAbort, "peer.files.abort", Some(Scope::MachineFiles), PeerFilesTransferParams, Empty);
+// Attachment bytes for a queued send, staged on the target before the send is delivered (payloads in utilities.rs).
+method!(PeerAssetsBegin, "peer.assets.begin", Some(Scope::MachineDelegate), PeerAssetsBeginParams, PeerAssetsBeginResult);
+method!(PeerAssetsChunk, "peer.assets.chunk", Some(Scope::MachineDelegate), PeerAssetsChunkParams, PeerAssetsChunkResult);
+method!(PeerAssetsFinish, "peer.assets.finish", Some(Scope::MachineDelegate), PeerAssetsFinishParams, PeerAssetsFinishResult);
 method!(PortsForward, "ports.forward", Some(Scope::OrchestrationOperate), PortsForwardParams, PortForward);
 method!(PortsList, "ports.list", Some(Scope::OrchestrationRead), Empty, PortsListResult);
 method!(PortsStop, "ports.stop", Some(Scope::OrchestrationOperate), PortsStopParams, PortsListResult);
@@ -6646,6 +6750,7 @@ registry!(
     ThreadsCheckpoints,
     ThreadsDiff,
     ThreadsRevert,
+    ThreadsRegenerate,
     TerminalsCreate,
     TerminalsList,
     TerminalsInput,

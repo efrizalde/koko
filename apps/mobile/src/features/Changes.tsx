@@ -229,7 +229,7 @@ export function Changes({ threadId }: { threadId: string }) {
         title: "View",
         onPress: () =>
           thread?.project_id
-            ? router.push({ pathname: "/pull", params: { projectId: thread.project_id, number: String(r.number) } })
+            ? router.push({ pathname: "/pull", params: { projectId: thread.project_id, number: String(r.number), threadId } })
             : void Linking.openURL(r.url),
       });
       await reload();
@@ -373,7 +373,7 @@ export function Changes({ threadId }: { threadId: string }) {
                       thread?.project_id
                         ? router.push({
                             pathname: "/pull",
-                            params: { projectId: thread.project_id, number: String(status.pull_request!.number) },
+                            params: { projectId: thread.project_id, number: String(status.pull_request!.number), threadId },
                           })
                         : void Linking.openURL(status.pull_request!.url)
                     }

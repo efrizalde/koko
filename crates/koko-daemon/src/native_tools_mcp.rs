@@ -531,16 +531,27 @@ fn no_store(mut response: Response) -> Response {
 }
 
 fn bounded_text(text: &str, limit: usize) -> String {
-    let mut end = text.len().min(limit);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text[..end].to_owned()
+    // Byte budget, grapheme-safe cut: error text must not end inside a
+    // cluster (flag, ZWJ sequence, combining marks).
+    text[..koko_store::text::grapheme_floor(text, limit)].to_owned()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_text_never_splits_a_cluster() {
+        for cluster in
+            ["\u{1F1EF}\u{1F1F5}", "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}", "\u{1F44D}\u{1F3FD}", "e\u{0301}"]
+        {
+            let pad = "a".repeat(4095);
+            let bounded = bounded_text(&format!("{pad}{cluster}tail"), 4096);
+            assert!(bounded.len() <= 4096, "byte budget holds");
+            assert_eq!(bounded, pad, "cluster {cluster:?} must not be split");
+        }
+        assert_eq!(bounded_text("short", 4096), "short");
+    }
 
     #[tokio::test]
     async fn initialize_explains_effective_tools_before_discovery_without_widening_policy() {

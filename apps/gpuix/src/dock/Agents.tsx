@@ -64,6 +64,8 @@ export function Agents({ thread }: { thread: Thread }) {
       if (event.kind === 'thread_archived') return previous.filter((th) => th.id !== event.thread_id)
       if (event.kind !== 'thread_created' && event.kind !== 'thread_updated') return previous
       const th = event.thread
+      // A record thread has no agent: it only audits tool calls another machine made here.
+      if (th.inbound) return previous.filter((item) => item.id !== th.id)
       if (th.project_id !== ownProjectId(thread)) return previous
       const old = previous.find((item) => item.id === th.id)
       if (old && old.last_seq > th.last_seq) return previous

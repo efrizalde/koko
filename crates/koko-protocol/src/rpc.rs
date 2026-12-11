@@ -3,6 +3,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// JSON-RPC request id. Clients may use numbers or strings.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -172,16 +173,23 @@ pub struct ProblemAction {
 /// arguments (a pull request's whole body); the start says what failed.
 pub const PROBLEM_DETAIL_MAX: usize = 4000;
 
+/// The last grapheme boundary at or before byte offset `at` in `text`, so a
+/// byte-capped cut never lands inside a cluster (a flag's second regional
+/// indicator, a ZWJ sequence, a combining mark). Segments only up to `at`
+/// plus the one cluster straddling it.
+fn grapheme_floor(text: &str, at: usize) -> usize {
+    if at >= text.len() {
+        return text.len();
+    }
+    text.grapheme_indices(true).map(|(index, _)| index).take_while(|&index| index <= at).last().unwrap_or(0)
+}
+
 impl Problem {
     /// A problem of `kind` with `detail` (the full technical text) and nothing else.
     pub fn new(kind: ProblemKind, detail: impl Into<String>) -> Self {
         let mut detail: String = detail.into();
         if detail.len() > PROBLEM_DETAIL_MAX {
-            let mut end = PROBLEM_DETAIL_MAX;
-            while !detail.is_char_boundary(end) {
-                end -= 1;
-            }
-            detail.truncate(end);
+            detail.truncate(grapheme_floor(&detail, PROBLEM_DETAIL_MAX));
             detail.push('…');
         }
         Self {
@@ -313,5 +321,52 @@ impl RpcNotification {
 impl RpcRequest {
     pub fn new(id: RpcId, method: impl Into<String>, params: Value) -> Self {
         Self { jsonrpc: JsonRpcVersion, id, method: method.into(), params }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Clusters a byte cut must never split: flag, ZWJ family, skin tone,
+    /// and a decomposed accent.
+    const CLUSTERS: &[&str] = &[
+        "\u{1F1EF}\u{1F1F5}",                                           // flag: JP
+        "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}", // ZWJ family
+        "\u{1F44D}\u{1F3FD}",                                           // skin tone
+        "e\u{0301}",                                                    // combining mark
+    ];
+
+    #[test]
+    fn problem_detail_cut_never_splits_a_cluster() {
+        for cluster in CLUSTERS {
+            // Pad so the cluster straddles the byte cap: it starts one byte
+            // before the cap, so a char-boundary cut would keep part of it.
+            let pad = "a".repeat(PROBLEM_DETAIL_MAX - 1);
+            let detail = format!("{pad}{cluster}tail");
+            let problem = Problem::new(ProblemKind::NotFound, detail);
+            let kept = problem.detail.as_deref().unwrap();
+            assert!(kept.ends_with('…'), "cut detail keeps its ellipsis: {kept:?}");
+            let kept = kept.strip_suffix('…').unwrap();
+            assert!(kept.len() <= PROBLEM_DETAIL_MAX, "byte budget holds");
+            assert_eq!(kept, pad, "cluster {cluster:?} must be dropped whole, not split");
+        }
+    }
+
+    #[test]
+    fn problem_detail_keeps_a_cluster_that_fits() {
+        for cluster in CLUSTERS {
+            let pad = "a".repeat(PROBLEM_DETAIL_MAX - cluster.len());
+            let detail = format!("{pad}{cluster}tail");
+            let problem = Problem::new(ProblemKind::NotFound, detail);
+            let kept = problem.detail.as_deref().unwrap().strip_suffix('…').unwrap();
+            assert_eq!(kept, format!("{pad}{cluster}"), "cluster {cluster:?} fits whole");
+        }
+    }
+
+    #[test]
+    fn problem_detail_under_the_cap_is_untouched() {
+        let problem = Problem::new(ProblemKind::NotFound, "short \u{1F1EF}\u{1F1F5}");
+        assert_eq!(problem.detail.as_deref(), Some("short \u{1F1EF}\u{1F1F5}"));
     }
 }

@@ -20,6 +20,12 @@ import { paneRects } from '../split/Workspace.tsx'
 // with a focused terminal off macOS (Ctrl+= Ctrl+− Ctrl+0 are the window's there, as in Windows Terminal). An open image
 // takes the same chords for its own zoom first (`ImageMorph.tsx`, `motion/zoomController.ts`).
 //
+// Composer chords (`Composer.tsx`, `composer/sendAdvance.ts`): ↵ sends (queues behind a running turn), ⌘↵ steers a
+// running turn and, with nothing running, sends and advances (#256: a new chat starts in the background and leaves
+// a fresh draft; an idle thread opens the next thread in sidebar order), ⌘⇧↵ sends the oldest queued follow-up
+// now, ⌘⇧S stashes the draft, ⌘⇧E edits the newest queued follow-up. The advance chord composes with the send
+// chord and is remappable with the keybindings work (#35).
+//
 // `main.tsx` passes `onWindowKeyDown` to `render()`. Other surfaces can add
 // their own window shortcuts with `addWindowKeyHandler`; a handler that returns
 // true has consumed the event.

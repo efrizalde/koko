@@ -13,10 +13,13 @@ import { ProjectDot, notesTokens } from '../notes/kit.tsx'
 import { over } from '../theme.ts'
 import { PickerChip } from '../kit/PickerChip.tsx'
 import { TextField } from '../kit/Field.tsx'
+import { useEditableFocusNote, useKeyboardOwnerRef } from '../platform/editableFocus.ts'
 import { createTask, openTask, setTasks, taskState } from './store.ts'
 import { StatusGlyph } from './Glyphs.tsx'
 
 export function QuickAdd({ request, card = false }: { request: NonNullable<ReturnType<typeof taskState>['quick']>; card?: boolean }) {
+  const editableFocus = useEditableFocusNote()
+  const ownerRef = useKeyboardOwnerRef()
   const t = useTheme()
   const g = useGlass()
   const projects = useSpaceProjects()
@@ -127,7 +130,7 @@ export function QuickAdd({ request, card = false }: { request: NonNullable<Retur
       <div onMouseDownOutside={settle} testId="task-quick-card" style={{ position: 'relative', display: 'flex', flexDirection: 'column', paddingTop: 10, paddingBottom: 10, paddingLeft: 12, paddingRight: 12, borderRadius: 10, backgroundColor: raisedFill(g, dark ? over(ink(t, 0.03), t.surface) : t.surface), ...(g.on ? { borderWidth: 1, borderColor: g.rim } : { boxShadow: dark ? { offsetX: 0, offsetY: 1, blurRadius: 2, spreadRadius: 0, color: 'rgba(0, 0, 0, 0.25)' } : { offsetX: 0, offsetY: 1, blurRadius: 2, spreadRadius: 0, color: 'rgba(0, 0, 0, 0.05)' }, borderWidth: dark ? 0 : 0.5, borderColor: 'rgba(0, 0, 0, 0.09)' }) }}>
         <GlassEdge radius={10} color={g.highlight} />
         <textarea
-          ref={setField}
+          ref={(el) => { setField(el); ownerRef(el) }}
           testId="task-quick-title"
           aria-label="New task title"
           placeholder="Task title"
@@ -136,6 +139,8 @@ export function QuickAdd({ request, card = false }: { request: NonNullable<Retur
           maxRows={2}
           readOnly={busy}
           interceptKeys={['enter', 'escape']}
+          onFocus={editableFocus.onFocus}
+          onBlur={editableFocus.onBlur}
           onChange={onChange}
           onKeyDown={keys}
           theme={{ text: t.text, caret: t.text }}

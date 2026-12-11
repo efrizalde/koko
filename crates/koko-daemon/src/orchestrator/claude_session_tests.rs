@@ -930,7 +930,7 @@ async fn a_resend_that_panics_ends_its_turn() {
 /// the renewal says afterwards, nothing is sent and nothing fails. Without Stop, a failed renewal fails it.
 #[tokio::test]
 async fn stop_while_a_rejected_login_renews_ends_the_turn() {
-    for (stop, renewed) in [(true, Ok(())), (true, Err("Sign in to Claude Code on the lending machine again.")), (false, Err("Sign in to Claude Code on the lending machine again."))] {
+    for (stop, renewed) in [(true, Ok(())), (true, Err("Sign in to Codex on the lending machine again.")), (false, Err("Sign in to Codex on the lending machine again."))] {
         let (fixture, launches) = scripted_claude(None, false);
         let thread = fixture.thread(ThreadStatus::Idle);
         let (running, turn_id, message_id, message) = running_turn(&fixture, &thread, "Next question");

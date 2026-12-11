@@ -51,6 +51,30 @@ fn forwarded_key(thread_id: ThreadId) -> String {
 pub(super) const INBOUND_READ_ONLY: &str =
     "This thread only records tool calls another machine made here. It has no agent to message; message the thread that called instead.";
 
+/// `Problem.subject` of a refused write to a record thread (`packages/koko-client/src/problems.ts`).
+pub(crate) const RECORD_THREAD_SUBJECT: &str = "record_thread";
+
+/// A send, steer, queue, field update or target change aimed at a record thread. Typed so the RPC
+/// layer answers with an invalid-input `Problem` naming the record thread, not a bare failure.
+#[derive(Debug)]
+pub(crate) struct RecordThreadRefused {
+    /// The record thread's title, for the problem copy.
+    pub(crate) title: String,
+}
+
+impl std::fmt::Display for RecordThreadRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(INBOUND_READ_ONLY)
+    }
+}
+
+impl std::error::Error for RecordThreadRefused {}
+
+/// The typed refusal for a write to `thread`, a record thread.
+pub(super) fn record_thread_refused(thread: &Thread) -> anyhow::Error {
+    anyhow::Error::new(RecordThreadRefused { title: thread.title.clone() })
+}
+
 /// The inbound threads' live sessions and the results kept for retries.
 #[derive(Default)]
 pub(super) struct InboundState {
@@ -170,6 +194,15 @@ fn tool_error(error: impl std::fmt::Display) -> RpcError {
 impl Orchestrator {
     pub(super) fn forward_hub(&self) -> Result<&Arc<dyn RemoteHub>> {
         self.remote_hub().ok_or_else(|| anyhow!("This daemon cannot reach other machines."))
+    }
+
+    /// Record threads take no writes: sends, steers, queued messages, field updates and target
+    /// changes aimed at one are refused with the typed record-thread problem.
+    pub(super) fn ensure_not_inbound(&self, thread_id: ThreadId) -> Result<()> {
+        match self.inner.store.thread_get(thread_id)? {
+            Some(thread) if thread.inbound.is_some() => Err(record_thread_refused(&thread)),
+            _ => Ok(()),
+        }
     }
 
     // ---- the calling machine ----
@@ -436,6 +469,12 @@ impl Orchestrator {
             args @ Value::Object(_) => args,
             _ => return Err(RpcError::invalid_params("args must be an object")),
         };
+        // A machines listing only reads what this machine says about itself: answer it directly,
+        // without a record thread, session or turn (and without the result cache: a listing is
+        // only true now).
+        if class == ToolClass::Machines {
+            return Ok(PeerToolCallResult { result: self.machine_about_self().await, inbound_thread_id: Uuid::nil() });
+        }
         if let Some(cached) = self.inbound_cached(from, params.origin.operation_id) {
             return Ok(cached);
         }
@@ -760,7 +799,9 @@ impl Orchestrator {
         }
     }
 
-    /// A call ended: with none left in flight the thread rests as idle (an approval leaves it running).
+    /// A call ended: with none left in flight and no card waiting, the turn completes and the
+    /// session is released at once; the next call opens a fresh turn. A waiting card keeps the
+    /// turn open so the approval still resolves against it.
     async fn inbound_leave(&self, thread_id: ThreadId) {
         let idle = {
             let mut sessions = self.inner.inbound.sessions.lock().unwrap_or_else(|error| error.into_inner());
@@ -770,13 +811,57 @@ impl Orchestrator {
                 session.in_flight == 0
             })
         };
-        if idle
-            && let Ok(Some(mut thread)) = self.inner.store.thread_get(thread_id)
-            && matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval)
-        {
-            thread.status = ThreadStatus::Idle;
-            let _ = self.update_thread(thread);
+        if idle {
+            if let Ok(Some(mut thread)) = self.inner.store.thread_get(thread_id)
+                && matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval)
+            {
+                thread.status = ThreadStatus::Idle;
+                let _ = self.update_thread(thread);
+            }
+            self.inbound_retire_if_idle(thread_id).await;
         }
+    }
+
+    /// Whether an inbound session may retire now: no call in flight, no provider request pending,
+    /// and no daemon card waiting or approved but unconsumed (an approved card must stay
+    /// consumable by the call that repeats it).
+    async fn inbound_may_retire(&self, thread_id: ThreadId, live: &LiveSession) -> bool {
+        let in_flight = {
+            let sessions = self.inner.inbound.sessions.lock().unwrap_or_else(|error| error.into_inner());
+            sessions.get(&thread_id).map(|session| session.in_flight)
+        };
+        if in_flight != Some(0) {
+            return false;
+        }
+        if !live.pending.lock().await.is_empty() {
+            return false;
+        }
+        let card_blocks = live.daemon_approvals.lock().await.values().any(|entry| match &*entry.decision.borrow() {
+            None => true,
+            Some(ApprovalDecision::AllowOnce | ApprovalDecision::AllowAlways) => entry.consumed_by.is_none(),
+            Some(_) => false,
+        });
+        if card_blocks {
+            return false;
+        }
+        self.inner.store.approvals_pending(Some(thread_id)).map(|pending| pending.is_empty()).unwrap_or(false)
+    }
+
+    /// Retire an inbound session whose turn has nothing left to wait for. Called when a call
+    /// leaves and when a card on the thread is answered.
+    pub(super) async fn inbound_retire_if_idle(&self, thread_id: ThreadId) {
+        let live = self.inner.sessions.lock().await.get(&thread_id).cloned();
+        if let Some(live) = &live
+            && !self.inbound_may_retire(thread_id, live).await
+        {
+            return;
+        }
+        self.retire_inbound_session(thread_id, StopReason::Completed, false).await;
+    }
+
+    /// Stop a record thread: its open turn closes at once, exactly once, with its cards declined.
+    pub(super) async fn inbound_stop(&self, thread_id: ThreadId) {
+        self.retire_inbound_session(thread_id, StopReason::Interrupted, true).await;
     }
 
     /// Whether `thread_id` holds an inert inbound session (no child process), and whether a forwarded
@@ -793,48 +878,75 @@ impl Orchestrator {
         Some(pending_approval)
     }
 
-    /// Retire the inbound sessions nobody has called for a while. A session with a call in flight, or an
-    /// approval nobody answered yet, stays.
+    /// Retire the inbound sessions nobody has called for a while. Prompt retirement on leave
+    /// covers the ordinary path; this sweep is the backstop for a session kept open by an
+    /// approval nobody consumed. A session with a call in flight, or a card still waiting for
+    /// an answer, stays.
     pub(super) async fn inbound_sweep(&self) {
-        let stale: Vec<(ThreadId, TurnId, Instant)> = {
+        let stale: Vec<ThreadId> = {
             let sessions = self.inner.inbound.sessions.lock().unwrap_or_else(|error| error.into_inner());
             sessions
                 .iter()
                 .filter(|(_, session)| session.in_flight == 0 && session.last_call.elapsed() >= SESSION_IDLE)
-                .map(|(id, session)| (*id, session.turn_id, session.started))
+                .map(|(id, _)| *id)
                 .collect()
         };
-        for (thread_id, turn_id, started) in stale {
+        for thread_id in stale {
             let live = self.inner.sessions.lock().await.get(&thread_id).cloned();
             if let Some(live) = &live
-                && live.daemon_approvals.lock().await.values().any(|entry| entry.decision.borrow().is_none())
+                && (live.daemon_approvals.lock().await.values().any(|entry| entry.decision.borrow().is_none())
+                    || !live.pending.lock().await.is_empty())
             {
                 continue;
             }
-            self.retire_inbound_session(thread_id, turn_id, started.elapsed()).await;
+            self.retire_inbound_session(thread_id, StopReason::Completed, true).await;
         }
     }
 
-    async fn retire_inbound_session(&self, thread_id: ThreadId, turn_id: TurnId, ran_for: Duration) {
-        self.inner.inbound.sessions.lock().unwrap_or_else(|error| error.into_inner()).remove(&thread_id);
-        if let Some(live) = self.inner.sessions.lock().await.remove(&thread_id) {
+    /// Close an inbound session's turn and release the session. Taking the session record is the
+    /// once-guard: a second retire (stop then archive, sweep after leave) finds nothing and emits
+    /// no duplicate completion. Without `force`, a call that entered in the meantime keeps its
+    /// turn.
+    async fn retire_inbound_session(&self, thread_id: ThreadId, reason: StopReason, force: bool) {
+        // The create lock `inbound_session` holds: a call arriving mid-retire waits, so its
+        // `TurnStarted` and running status land after this turn's completion, never before it.
+        let _creating = self.inner.inbound.create.lock().await;
+        let session = {
+            let mut sessions = self.inner.inbound.sessions.lock().unwrap_or_else(|error| error.into_inner());
+            match sessions.get(&thread_id) {
+                Some(session) if force || session.in_flight == 0 => sessions.remove(&thread_id),
+                _ => None,
+            }
+        };
+        let Some(session) = session else { return };
+        let live = {
+            let mut sessions = self.inner.sessions.lock().await;
+            sessions.remove(&thread_id)
+        };
+        if let Some(live) = &live {
             live.mark_released();
             if let Some(turn) = live.turn.lock().await.as_mut() {
                 turn.completed = true;
             }
-            let _ = self.resolve_finished_requests(thread_id, turn_id, &live).await;
+            let _ = self.resolve_finished_requests(thread_id, session.turn_id, live).await;
         }
         let _ = self.emit(
             thread_id,
-            Some(turn_id),
+            Some(session.turn_id),
             EventPayload::TurnCompleted {
-                stop_reason: StopReason::Completed,
+                stop_reason: reason,
                 usage: Usage::default(),
                 cost_usd: None,
-                duration_ms: ran_for.as_millis() as u64,
+                duration_ms: session.started.elapsed().as_millis() as u64,
                 terminal_message_id: None,
             },
         );
+        if let Ok(Some(mut thread)) = self.inner.store.thread_get(thread_id)
+            && matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval)
+        {
+            thread.status = ThreadStatus::Idle;
+            let _ = self.update_thread(thread);
+        }
     }
 
     /// `peer.thread.archive_inbound`: the origin thread on `from` was archived.
@@ -843,11 +955,65 @@ impl Orchestrator {
             if thread.status == ThreadStatus::Archived {
                 continue;
             }
-            let session = self.inner.inbound.sessions.lock().unwrap_or_else(|error| error.into_inner()).remove(&thread.id);
-            if let Some(session) = session {
-                self.retire_inbound_session(thread.id, session.turn_id, session.started.elapsed()).await;
-            }
+            self.retire_inbound_session(thread.id, StopReason::Completed, true).await;
             self.archive_single(thread.id).await.map_err(rpc_internal)?;
+        }
+        Ok(())
+    }
+
+    /// Restart recovery for record threads: close any turn left open across the restart, decline
+    /// its waiting cards, and archive record threads whose only recorded call is a machines
+    /// listing (they hold no audit of a forwarded action; archiving is reversible).
+    pub(super) async fn inbound_recover_after_restart(&self) -> Result<()> {
+        let threads = self.inner.store.threads_list(None, true)?;
+        for mut thread in threads.into_iter().filter(|thread| thread.inbound.is_some() && thread.status != ThreadStatus::Archived) {
+            let events = self.inner.store.events_for_thread(thread.id)?;
+            let open_turn = events.iter().rev().find_map(|event| match &event.payload {
+                EventPayload::TurnStarted { .. } => event.turn_id,
+                _ => None,
+            });
+            let open_turn = open_turn.filter(|turn_id| {
+                !events.iter().any(|event| {
+                    event.turn_id == Some(*turn_id)
+                        && matches!(event.payload, EventPayload::TurnCompleted { .. } | EventPayload::TurnFailed { .. })
+                })
+            });
+            if let Some(turn_id) = open_turn {
+                for approval in self.inner.store.approvals_pending(Some(thread.id))? {
+                    let decision = ApprovalDecision::Deny { reason: Some("daemon restarted".into()) };
+                    self.inner.store.approval_resolve(approval.id, &decision)?;
+                    self.emit(
+                        thread.id,
+                        Some(approval.turn_id),
+                        EventPayload::ApprovalResolved { approval_id: approval.id, decision, answered_by: None },
+                    )?;
+                }
+                self.emit(
+                    thread.id,
+                    Some(turn_id),
+                    EventPayload::TurnCompleted {
+                        stop_reason: StopReason::Interrupted,
+                        usage: Usage::default(),
+                        cost_usd: None,
+                        duration_ms: 0,
+                        terminal_message_id: None,
+                    },
+                )?;
+                if matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
+                    thread.status = ThreadStatus::Idle;
+                    self.update_thread(thread.clone())?;
+                }
+            }
+            let calls: Vec<&str> = events
+                .iter()
+                .filter_map(|event| match &event.payload {
+                    EventPayload::ToolCallStarted { call, .. } => Some(call.name.as_str()),
+                    _ => None,
+                })
+                .collect();
+            if !calls.is_empty() && calls.iter().all(|name| *name == MACHINES_TOOL) {
+                self.archive_single(thread.id).await?;
+            }
         }
         Ok(())
     }

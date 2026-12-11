@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createTurnRows, workDuration } from "../src/state/turnRows.ts";
+import { createTurnRows, regenerableTurnId, workDuration } from "../src/state/turnRows.ts";
 
 const base = {
   turnId: "turn-1",
@@ -371,6 +371,22 @@ test("a context refresh closes its turn instead of folding into the work above t
   for (let i = 0; i < rows.length - 1; i++) assert.equal(settled[i].key, rows[i].key);
 });
 
+
+test("regenerate targets only the last settled, unrewound turn", () => {
+  assert.equal(regenerableTurnId(blocks), "turn-1");
+  // Still running: no turn_end yet.
+  assert.equal(regenerableTurnId([user, narration]), null);
+  // A failed turn keeps its own retry.
+  assert.equal(regenerableTurnId([user, { ...end, error: "boom" }]), null);
+  // A rewound turn is history, even though it settled.
+  const reverted = { ...base, kind: "reverted", id: "revert:6", seq: 6, commit: "", filesRestored: false, conversation: "fresh-session" };
+  assert.equal(regenerableTurnId([...blocks, reverted]), null);
+  // A newer settled turn takes over.
+  const user2 = { ...user, id: "user-2", turnId: "turn-2", seq: 7 };
+  const end2 = { ...end, id: "end-2", turnId: "turn-2", seq: 8 };
+  assert.equal(regenerableTurnId([...blocks, user2, end2]), "turn-2");
+  assert.equal(regenerableTurnId([]), null);
+});
 
 test("a completed handoff shows the compaction notice without an empty response", () => {
   const notice = { ...base, kind: "notice", id: "compacted", seq: 4, level: "info", text: "Context compacted" };

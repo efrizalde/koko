@@ -8,7 +8,7 @@ import { Icon } from '../icons.tsx'
 import { Button } from '../kit/Button.tsx'
 import { N } from '../nav/glyphs.ts'
 import { Label, useTheme } from '../ui.tsx'
-import { PROVIDER_NAMES } from '../shared/lib/providerUsage.ts'
+import { PROVIDER_NAMES, limitDualLabel } from '../shared/lib/providerUsage.ts'
 import { AccountMarkStack, AccountUsageRing } from './AccountMark.tsx'
 import { askAccountLimits } from './accounts.ts'
 import { readMachine, useAccountsEverywhere, type UnifiedView } from '../accounts/store.ts'
@@ -101,7 +101,7 @@ function CardAccountRow({ account, view, onChoose }: { account: UnifiedAccount; 
   return <div testId={`rail-account-${account.id}`} style={{ display: 'flex', alignItems: 'center', gap: 2, borderRadius: 8, ...(account.isDefault ? { backgroundColor: t.buttonSecondary } : {}) }}>
     <div testId={`rail-account-choose-${account.id}`} role="radio" aria-checked={account.isDefault} aria-label={account.name} tabIndex={0} onClick={onChoose} onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') onChoose() }} style={{ ...row, flexGrow: 1, flexShrink: 1, minWidth: 0, backgroundColor: 'transparent', cursor: 'pointer', ...(account.isDefault ? {} : { hover: { backgroundColor: t.buttonSecondaryHover } }) }}>
       {body}
-      {left !== null && <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}><AccountUsageRing left={left} size={16} /><Label color={t.textSecondary} size={13} lineHeight={19.5} style={{ fontVariantNumeric: 'tabular-nums' } as never}>{`${Math.round(left)}% left`}</Label></div>}
+      {left !== null && <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}><AccountUsageRing left={left} size={16} /><Label color={t.textSecondary} size={13} lineHeight={19.5} style={{ fontVariantNumeric: 'tabular-nums' } as never}>{limitDualLabel(100 - left)}</Label></div>}
       <div style={{ display: 'flex', width: 14, height: 14, flexShrink: 0 }}>{account.isDefault && <Icon source={N.check} size={14} color={t.text} />}</div>
     </div>
   </div>

@@ -166,7 +166,7 @@ export const McpAppCard = memo(function McpAppCard({ block, threadId }: { block:
       ask: req => new Promise<boolean>(resolve => { setDisplayMode('inline'); setAsking({ request: req, resolve }) }),
       pressedInApp: () => pressed.current,
       openUrl: url => void launchBrowser(url).catch(() => {}),
-      send: text => sendToThread(threadId, { parts: [{ type: 'text', text }] }, live.current.status === 'running' ? 'queue' : 'send'),
+      send: async text => { await sendToThread(threadId, { parts: [{ type: 'text', text }] }, live.current.status === 'running' ? 'queue' : 'send') },
       setContext: context => request(() => callThread(threadId, 'threads.mcp_apps.context', { ...scope, content: (context.content ?? null) as never, structured_content: (context.structuredContent ?? null) as never })).then(() => {}),
       save: async file => { await saveAppFile(renderer, file.name, file.bytes) },
     })

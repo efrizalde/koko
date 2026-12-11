@@ -30,12 +30,12 @@ import type { LoginRecipe } from "../../../../packages/koko-client/src/loginReci
 import { sendFollowUp } from "../state/followUp";
 import { createNote } from "../state/notes";
 import { type ApprovalDecision, type ApprovalRequest } from "../state/protocol";
-import { errorText, getState, problemFor, rpc, threadSupports } from "../state/runtime";
+import { errorText, getState, problemFor, rpc, threadSupports, useThreadValue } from "../state/runtime";
 import { agentImageSource } from "../state/machineRequests";
-import { type Block } from "../state/transcript";
+import { type Block, type ThreadState } from "../state/transcript";
 import type { TurnRow } from "../state/turnRows";
 import { turnFooterText } from "../state/format";
-import { workDuration } from "../state/turnRows";
+import { regenerableTurnId, workDuration } from "../state/turnRows";
 import { ContextMenu, type MenuItem } from "../ui/ActionMenu";
 import { Markdown } from "../ui/Markdown";
 import { Button, ErrorBanner, Icon, T, Tap, styles } from "../ui/primitives";
@@ -46,7 +46,7 @@ import { radius, space, useTheme } from "../ui/theme";
 import { ApprovalPanel } from "./Approvals";
 import { CoordinatorCardLine, IdleCompactionRow, RotationRow, SystemRowLine } from "./CoordinatorCards";
 import { SessionClearedRow, SettingsChangedRow } from "./SessionMarkers";
-import { EditedFilesCard, confirmRewind } from "./EditedFiles";
+import { EditedFilesCard, confirmRewind, regenerateReply } from "./EditedFiles";
 import { Lightbox } from "./Lightbox";
 import { HistoryRow } from "./HistoryRow";
 import { LongPressArea } from "./LongPressArea";
@@ -375,8 +375,8 @@ function Reasoning({ text, thinking, expanded, onToggle }: { text: string; think
   );
 }
 
-/** Long-press actions on an answer: Copy, Share, Save to note and, on a finished turn, Rewind. */
-function answerMenu(text: string, threadId: string, turnId: string | null): MenuItem[] {
+/** Long-press actions on an answer: Regenerate on the last reply, Copy, Share, Save to note and, on a finished turn, Rewind. */
+function answerMenu(text: string, threadId: string, turnId: string | null, regenerable = false): MenuItem[] {
   return [
     {
       title: "Copy",
@@ -399,6 +399,9 @@ function answerMenu(text: string, threadId: string, turnId: string | null): Menu
           .catch((e) => failedToast(e, "save the note"));
       },
     },
+    ...(regenerable
+      ? [{ title: "Regenerate", icon: "arrow.clockwise" as const, onPress: () => void regenerateReply(threadId) }]
+      : []),
     ...(turnId
       ? [{ title: "Rewind to before this turn", icon: "clock.arrow.circlepath" as const, destructive: true, onPress: () => confirmRewind(threadId, turnId) }]
       : []),
@@ -450,6 +453,14 @@ export const TranscriptBlock = memo(function TranscriptBlock({
 }) {
   const { colors } = useTheme();
   const expansionKey = `${block.kind}:${block.id}`;
+  // Regenerate shows only on the last settled reply (#252).
+  const regenerable = useThreadValue(
+    threadId,
+    useCallback(
+      (snapshot: ThreadState) => block.kind === "assistant" && regenerableTurnId(snapshot.blocks) === block.turnId,
+      [block],
+    ),
+  );
   const [expanded, setExpandedValue] = useState(() => expansions?.get(expansionKey) ?? false);
   const setExpanded = (value: boolean) => {
     expansions?.set(expansionKey, value);
@@ -479,7 +490,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
       );
       if (!block.complete || !block.text) return body;
       return (
-        <ContextMenu items={answerMenu(block.text, threadId, finalAnswer ? block.turnId : null)} title="Response">
+        <ContextMenu items={answerMenu(block.text, threadId, finalAnswer ? block.turnId : null, regenerable)} title="Response">
           {({ onLongPress }) => (
             <LongPressArea onLongPress={onLongPress} hint="Long-press for Copy, Share and more">
               {body}
@@ -555,7 +566,12 @@ export const TranscriptBlock = memo(function TranscriptBlock({
     case "history":
       return <HistoryRow block={block} />;
     case "reverted":
-      return <SettledLine icon="arrow.uturn.backward" text={`Rewound to checkpoint ${block.commit.slice(0, 7)}`} />;
+      return (
+        <SettledLine
+          icon="arrow.uturn.backward"
+          text={block.filesRestored ? `Rewound to checkpoint ${block.commit.slice(0, 7)}` : "Rewound · files kept"}
+        />
+      );
     case "visual":
       return <InlineVisual block={block} threadId={threadId} />;
     case "image":
@@ -573,5 +589,5 @@ const StreamedMarkdown = memo(function StreamedMarkdown({
   active: boolean;
 }) {
   const shown = useStreamedText(text, complete, active);
-  return <Markdown chat text={shown} />;
+  return <Markdown chat text={shown} settled={complete} />;
 });

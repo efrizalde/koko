@@ -3,7 +3,8 @@
 // The CLI account and any account without a known colour never show a dot.
 import { isAccountColor, isCliInstance, type AccountColor } from '../shared/lib/accounts.ts'
 import type { LimitPace } from '../shared/lib/providerUsage.ts'
-import { limitTone } from '../shared/lib/providerUsage.ts'
+import { limitFillPercent, limitPaceTickPercent, limitScreenReaderText, limitTone } from '../shared/lib/providerUsage.ts'
+import { useLimitFillMode } from './fillMode.ts'
 import type { ProviderKind } from '../../../../packages/koko-client/src/types.ts'
 import { useState } from 'react'
 import { MeterFill } from '../motion/Meter.tsx'
@@ -58,12 +59,15 @@ export function toneColor(t: Theme, tone: ReturnType<typeof limitTone>) {
   return tone === 'critical' ? t.v('--destructive') : tone === 'warning' ? t.warning : ink(t, 0.62)
 }
 
-/** A small ring filled with what is left of a limit, in the tone of how close it is to running out (`AccountUsageRing`). */
+/** A small ring filled by the reader's chosen direction, in the tone of how close the limit is to running out (`AccountUsageRing`). The tone always reads the used share, whichever way the ring fills. */
 export function AccountUsageRing({ left, size = 20 }: { left: number; size?: number }) {
   const t = useTheme()
+  const mode = useLimitFillMode()
+  const used = 100 - Math.max(0, Math.min(100, left))
+  const fill = limitFillPercent(used, mode) ?? 0
   // A refreshed limit eases from the old value to the new one (native ring, N2); it mounts at its value.
-  const arc = ringValue({ size: 24, radius: R, strokeWidth: 2.5, fraction: Math.max(0, Math.min(100, left)) / 100 })
-  return <div style={{ position: 'relative', width: size, height: size, flexShrink: 0, pointerEvents: 'none' }}><svg source={ringTrack(2.5)} style={{ position: 'absolute', left: 0, top: 0, width: size, height: size, color: ink(t, 0.12), pointerEvents: 'none' }} />{left > 0 && <svg source={arc.source} {...(arc.paintAnimation ? { paintAnimation: arc.paintAnimation } : {})} style={{ position: 'absolute', left: 0, top: 0, width: size, height: size, color: toneColor(t, limitTone(100 - left)), pointerEvents: 'none' }} />}</div>
+  const arc = ringValue({ size: 24, radius: R, strokeWidth: 2.5, fraction: fill / 100 })
+  return <div style={{ position: 'relative', width: size, height: size, flexShrink: 0, pointerEvents: 'none' }}><svg source={ringTrack(2.5)} style={{ position: 'absolute', left: 0, top: 0, width: size, height: size, color: ink(t, 0.12), pointerEvents: 'none' }} />{fill > 0 && <svg source={arc.source} {...(arc.paintAnimation ? { paintAnimation: arc.paintAnimation } : {})} style={{ position: 'absolute', left: 0, top: 0, width: size, height: size, color: toneColor(t, limitTone(used)), pointerEvents: 'none' }} />}</div>
 }
 
 /**
@@ -71,25 +75,28 @@ export function AccountUsageRing({ left, size = 20 }: { left: number; size?: num
  * known, so a refreshed value slides to its new length without a layout. Until then (one frame) a static fill of the same length stands in,
  * so a bar never shows empty; with `play` the bar instead starts empty and grows in when it first mounts (fresh content only).
  */
-export function LimitFill({ left, color, play = false, height = 4, radius = 2 }: { left: number; color: string; play?: boolean; height?: number; radius?: number }) {
+export function LimitFill({ fill, color, play = false, height = 4, radius = 2 }: { fill: number; color: string; play?: boolean; height?: number; radius?: number }) {
   const [ref, width] = useBoxWidth()
   const [grow] = useState(play)
-  const value = Math.max(0, Math.min(100, left))
+  const value = Math.max(0, Math.min(100, fill))
   return <div ref={ref} style={{ display: 'flex', width: '100%', height, flexShrink: 0 }}>
     {width > 0 ? <MeterFill value={value / 100} length={width} thickness={height} radius={radius} color={color} play={grow} /> : !grow && <div style={{ width: `${value}%`, height, borderRadius: radius, backgroundColor: color }} />}
   </div>
 }
 
 /**
- * What is left of a plan limit, as a bar that drains as it is used (`LimitMeter`). The tick marks
- * where even spending across the window would leave it: fill past the tick is reserve, fill short of
- * it means usage is running ahead of time.
+ * A plan limit as a bar, filled by the reader's chosen direction (`LimitMeter`). The tick marks where
+ * even spending across the window would leave it, flipped with the fill so it keeps naming the same
+ * point in the window. Screen readers always hear both readings, whichever way the bar fills.
  */
 export function LimitMeter({ left, pace, label }: { left: number; pace: LimitPace | null; label: string }) {
   const t = useTheme()
-  const tone = limitTone(100 - left)
-  return <div role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(left)} style={{ position: 'relative', width: '100%', paddingTop: 3, paddingBottom: 3 }}>
-    <div style={{ display: 'flex', height: 4, borderRadius: 2, overflow: 'hidden', backgroundColor: ink(t, 0.1) }}><LimitFill left={left} color={tone === 'critical' ? t.v('--destructive') : tone === 'warning' ? t.warning : ink(t, 0.65)} /></div>
-    {pace && <div style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: `${pace.evenLeft}%`, pointerEvents: 'none' }}><div style={{ position: 'absolute', right: -0.75, top: 0, bottom: 0, width: 1.5, borderRadius: 1, backgroundColor: ink(t, 0.45), pointerEvents: 'none' }} /></div>}
+  const mode = useLimitFillMode()
+  const used = 100 - Math.max(0, Math.min(100, left))
+  const tone = limitTone(used)
+  const fill = limitFillPercent(used, mode) ?? 0
+  return <div role="meter" aria-label={label} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(fill)} aria-valuetext={limitScreenReaderText(used)} style={{ position: 'relative', width: '100%', paddingTop: 3, paddingBottom: 3 }}>
+    <div style={{ display: 'flex', height: 4, borderRadius: 2, overflow: 'hidden', backgroundColor: ink(t, 0.1) }}><LimitFill fill={fill} color={tone === 'critical' ? t.v('--destructive') : tone === 'warning' ? t.warning : ink(t, 0.65)} /></div>
+    {pace && <div style={{ position: 'absolute', left: 0, top: 0, bottom: 0, width: `${limitPaceTickPercent(pace.evenLeft, mode)}%`, pointerEvents: 'none' }}><div style={{ position: 'absolute', right: -0.75, top: 0, bottom: 0, width: 1.5, borderRadius: 1, backgroundColor: ink(t, 0.45), pointerEvents: 'none' }} /></div>}
   </div>
 }
