@@ -1445,9 +1445,13 @@ async fn harness_updates_wait_for_turns_and_block_new_sends_during_installation(
     thread.status = ThreadStatus::Idle;
     host.state.store.thread_upsert(&thread).unwrap();
     let guard = host.state.orchestrator.idle_harness_for_update(thread.provider.kind).await.unwrap().unwrap();
+    // A send during installation waits for the update; shrink its budget so the refusal arrives.
+    host.state.orchestrator.set_harness_wait_for_test(150);
     let error = host.state.orchestrator.send(thread.id, UserMessage::text("do not launch a real CLI")).await.unwrap_err();
-    assert!(error.to_string().contains("updating"));
-    assert!(host.state.store.events_for_thread(thread.id).unwrap().is_empty());
+    assert!(error.to_string().contains("still updating"), "{error}");
+    let events = host.state.store.events_for_thread(thread.id).unwrap();
+    assert_eq!(events.len(), 1, "only the waiting notice lands: {events:?}");
+    assert!(matches!(&events[0].payload, EventPayload::ProviderNotice { text, .. } if text.contains("will send when the update finishes")));
     assert!(host.state.orchestrator.idle_harness_for_update(thread.provider.kind).await.unwrap().is_none());
     drop(guard);
     let now = chrono::Utc::now();
