@@ -19,7 +19,7 @@ import { HighlightedLabel } from '../kit/HighlightedLabel.tsx'
 import { isChildThread } from '../../../../packages/koko-client/src/subagents.ts'
 import { NotesOverlays } from '../notes/Overlays.tsx'
 import { newNote, openNote, openQuickNote, useNotes } from '../notes/store.ts'
-import { Icon } from '../icons.tsx'
+import { Icon, ICONS } from '../icons.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import { MatrixLoader } from '../MatrixLoader.tsx'
 import { getClient, getFocusedPaneId, getState, useApp } from '../state.ts'
@@ -40,6 +40,7 @@ import { G } from '../composer/glyphs.ts'
 import { N } from './glyphs.ts'
 import { canMoveNavHistory, goBack, goForward, goPage, isNavEntryValid, newThread, openThread } from './history.ts'
 import { goToNextAttention, markThreadUnread } from './attention.ts'
+import { copyActiveSurface } from './copySurfaceAction.ts'
 import { Dialog, muted } from './overlay.tsx'
 import { Kbd } from '../kit/Kbd.tsx'
 import { isEmacsCtrl, SHORTCUT, shortcutCaps } from '../platform/keys.ts'
@@ -179,6 +180,9 @@ function PaletteDialog() {
         : []),
       ...(page === 'home'
         ? [{ id: 'next-attention', label: 'Next thread needing attention', keywords: 'attention next waiting approval failed unread triage', group: 'Suggested' as const, icon: <Icon source={N.bell} size={15} color={muted(t, 1)} />, meta: kbd(shortcutCaps(SHORTCUT.nextAttention)), run: () => void goToNextAttention() }]
+        : []),
+      ...(page === 'home' || page === 'pulls'
+        ? [{ id: 'copy-surface', label: 'Copy link or path of this surface', keywords: 'copy link url path reference clipboard share surface page pull request file diff commit thread', group: 'Suggested' as const, icon: <Icon source={ICONS.copy} size={15} color={muted(t, 1)} />, meta: kbd(shortcutCaps(SHORTCUT.copySurface)), run: () => void copyActiveSurface() }]
         : []),
       ...(spacesOn ? spaceCommands() : []),
       ...(renamable

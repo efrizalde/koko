@@ -462,6 +462,8 @@ export interface OsHost {
   promptForNewPath?: (directory: string, suggestedName?: string | null) => Promise<string[] | null>
   /** GPUI window render to PNG (shipped by GPUIX). */
   captureScreenshot?: (path: string) => void
+  /** The window's current native text selection, as the Quote toolbar reads it. */
+  getSelectedText?: () => string | null
 }
 let host: OsHost | null = null
 let displayServer: string | undefined
@@ -537,6 +539,14 @@ export function writeClipboardTextSync(text: string, ctx: OsContext = osContext(
   const h = native(ctx)
   if (h?.writeClipboardText) return void h.writeClipboardText(text)
   runFirstSync(clipboardWriteCommands(ctx), { input: text, missing: clipboardMissing('Copying', ctx), discardOutput: true })
+}
+/** The window's native text selection (composer, editor, transcript), or null when nothing is selected. */
+export function nativeSelectedText(): string | null {
+  try {
+    return host?.getSelectedText?.() ?? null
+  } catch {
+    return null
+  }
 }
 /** The clipboard's text for a paste; rejects with a sentence when the clipboard cannot be read. */
 export async function readClipboardText(ctx: OsContext = osContext()): Promise<string> {

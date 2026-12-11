@@ -31,6 +31,7 @@ import { diffFileOpen, isGeneratedFile, orderFilesGeneratedLast, toggleDiffFileO
 import { discardedTurnIds } from '../../../../packages/koko-client/src/transcript.ts'
 import { fileParts, groupDiffRows, GroupEnvironmentRows, groupDirty, RepoHeader, repoBranch, useCollapsedRepos } from './GroupDiff.tsx'
 import { openQuietly } from '../platform/os.ts'
+import { publishSurfaceReference } from '../nav/copySurface.ts'
 
 export function openWeb(url: string) {
   // Only web links from daemon records; never hand arbitrary schemes to the system.
@@ -102,6 +103,14 @@ export function DiffPane({ thread, onStats, mode = 'list', path }: { thread: Thr
   useEffect(() => {
     if (source.kind === 'commit' && !source.commit && commits[0]) setSource({ kind: 'commit', commit: commits[0].hash })
   }, [source, commits])
+  // ⌘⇧C (#332): a commit or turn source's SHA is this surface's reference; other sources have none here
+  // (a single-file diff tab's path comes from the tab itself).
+  useEffect(() => {
+    const checkpoint = source.kind === 'turn' ? turns.find((c) => c.turn_id === source.turn_id) : undefined
+    const hash = source.kind === 'commit' ? source.commit : checkpoint?.after ?? checkpoint?.before
+    publishSurfaceReference(`diff:${thread.id}:${mode}`, hash ? { kind: 'commit', text: hash } : null)
+  }, [source, turns, thread.id, mode])
+  useEffect(() => () => publishSurfaceReference(`diff:${thread.id}:${mode}`, null), [thread.id, mode])
   useEffect(() => { setFindPatches(new Map()); setFindTruncated(false) }, [generation])
   useEffect(() => { setFindTruncated(false) }, [source])
   useEffect(() => {

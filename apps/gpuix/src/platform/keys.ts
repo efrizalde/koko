@@ -85,6 +85,8 @@ export const SHORTCUT = {
   get openParent() { return isMacKeys() ? '⌘↑' : '⌥↑' },
   get markUnread() { return '⌘⇧U' },
   get nextAttention() { return '⌘⇧A' },
+  /** Copy the active surface's link or path (#332); off macOS this is also the terminal's copy chord, and a terminal selection wins there. */
+  get copySurface() { return '⌘⇧C' },
   /** Focus the group toward an arrow; the arrow follows. */
   get focusGroup() { return isMacKeys() ? '⌘⌥' : '⌥⇧' },
   /** The space modifier glyph; the digit follows. */

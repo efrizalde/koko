@@ -14,6 +14,7 @@ import { SidebarIconButton } from '../sidebar/rows.tsx'
 import { Button } from '../kit/Button.tsx'
 import { TextField } from '../kit/Field.tsx'
 import { copyText } from '../transcript/store.ts'
+import { publishTerminalSelection } from '../nav/copySurface.ts'
 import { N } from '../nav/glyphs.ts'
 import { Icon } from '../icons.tsx'
 import { DOCK_ICONS } from '../dock/icons.ts'
@@ -369,6 +370,11 @@ export function Screen({ info, threadId, machineId, width, onTitle, onExit }: { 
   const machines = useMachines()
   const pasteFrom = (source: SendTarget) => void readClipboardFrom(source).then((text) => { if (text !== null) { follow.current = true; send(terminalPaste(text.replace(/\r?\n/g, '\r'), model.bracketedPaste)) } })
   const copy = () => { const text = selectedText(model.lines(), selection, model.cols); if (text) copyText(text) }
+  // ⌘⇧C (#332) reads the focused terminal's selection from here: native text selection never sees terminal cells.
+  useEffect(() => {
+    if (focused) publishTerminalSelection(selection ? selectedText(model.lines(), selection, model.cols) : null)
+  }, [focused, selection, model, version])
+  useEffect(() => () => publishTerminalSelection(null), [])
   const cursorLine = (model.alternate || model.mouseTracking ? 0 : model.history.length) + model.y
   const press = useCallback(() => { if (host.current) renderer?.focusElement?.(host.current.id) }, [renderer])
   const reportMouse = (line: Line, column: number, event: EventPayload, kind: TerminalMouseEvent['kind'], rows = 0) => {

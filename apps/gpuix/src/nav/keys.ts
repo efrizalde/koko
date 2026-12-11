@@ -4,7 +4,9 @@ import { paneRects } from '../split/Workspace.tsx'
 // focus areas (sidebar, conversation, composer, dock; Settings: section list, content), ⌘N new chat,
 // ⌘B thread panel, ⌘K search, ⌘[ / ⌘] back and forward, ⌘↑ a subagent's
 // parent, ⌘, Settings, ⌘⇧U mark the open thread unread, ⌘⇧A the next thread
-// needing attention (`nav/attention.ts`). In-thread tabs (ADE-54): ⌘1 the chat, ⌘2–⌘9 the tabs (⌘9 the
+// needing attention (`nav/attention.ts`), ⌘⇧C copy the active surface's link
+// or path (#332, `nav/copySurface.ts`: a text selection wins, then the dock
+// or pulls page when they hold focus, else the focused tab). In-thread tabs (ADE-54): ⌘1 the chat, ⌘2–⌘9 the tabs (⌘9 the
 // last), ⌃Tab / ⌃⇧Tab cycle, ⌘W closes the tab (never the thread; on a split's chat
 // tab, the pane), ⌘⇧W closes the focused pane, ⌘⇧T reopens the last closed one,
 // ⌘\ / ⌘⇧\ move the tab into a new group (on the chat: a second thread pane), ⌘⌥←/→/↑/↓ (Alt+Shift+arrows off
@@ -33,6 +35,7 @@ import { isAltOnly, isBackKey, isFocusGroupModifier, isForwardKey, isMacKeys, is
 import { terminalHasFocus } from '../terminal/focus.ts'
 import { kitOverlayOpen } from '../kit/AlertDialog.tsx'
 import { cycleFocusRegion } from './focusRegions.ts'
+import { copyActiveSurface } from './copySurfaceAction.ts'
 import { resetZoom, zoomIn, zoomKey, zoomOut } from '../shell/uiZoom.ts'
 
 type Handler = (event: EventPayload) => boolean | void
@@ -125,6 +128,9 @@ function shortcut(event: EventPayload): boolean {
     return true
   }
   if (key === 'a' && m?.shift && home && !nav.paletteOpen) return goToNextAttention()
+  // ⌘⇧C (#332): the palette and open dialogs keep their keys; everywhere else the chord is consumed,
+  // with a quiet word when the active surface has no reference.
+  if (key === 'c' && m?.shift && !nav.paletteOpen && !kitOverlayOpen()) { void copyActiveSurface(); return true }
   if (m?.shift) return false
   if (home && !nav.paletteOpen && key && /^[1-9]$/.test(key)) return numberTab(Number(key))
   if (key === 'w' && home && !nav.paletteOpen) return closeActiveTab()
@@ -171,5 +177,5 @@ const isShortcut = (event: EventPayload) => {
   if (isFocusGroupModifier(m, 'any') && ARROWS.has(event.key ?? '')) return true
   if (isBackKey(event) || isForwardKey(event) || isOpenParentKey(event)) return true
   if (zoomKey(event)) return true
-  return isPrimaryChord(m, { shift: 'any' }) && (!m?.shift || event.key === '\\' || event.key === 't' || event.key === 'w' || event.key === 'u' || event.key === 'a')
+  return isPrimaryChord(m, { shift: 'any' }) && (!m?.shift || event.key === '\\' || event.key === 't' || event.key === 'w' || event.key === 'u' || event.key === 'a' || event.key === 'c')
 }

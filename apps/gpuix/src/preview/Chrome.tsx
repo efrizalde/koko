@@ -24,6 +24,8 @@ import { getState } from '../state.ts'
 import { useForwardSources } from './PortForwardBar.tsx'
 import { activeEnvironment } from '../shell/environment.ts'
 import { copyText } from '../transcript/store.ts'
+import { SHORTCUT } from '../platform/keys.ts'
+import { stripUrlCredentials } from '../nav/copySurface.ts'
 import { canShowFileInExplorer, showFileInExplorer } from '../dock/explorerSelection.ts'
 import { currentAddress } from './address.ts'
 import { closePreview, launchPreview, navigatePreview, openPreview, setPreview, setPreviewFast, setPreviewProxy, usePreview } from './store.ts'
@@ -97,7 +99,7 @@ export function PreviewChrome({ threadId }: { threadId: string }) {
       <Menu align="end" testId="preview-more" minWidth={224} trigger={() => <IconButton icon={N.ellipsis} label="More" size="md" />}>
         {narrow && embedded && <><MenuItem id="device" testId="preview-device" label={deviceLabel} icon={deviceIcon} onSelect={() => setPreview(threadId, { device: !s.device })} /><MenuItem id="float" testId="preview-float" label={floatLabel} icon={floatIcon} disabled={entry.kind === 'external'} onSelect={() => setPreview(threadId, { floating: !s.floating })} /></>}
         {embedded && <MenuItem id="fresh" testId="preview-fresh" label="Reload without cache" icon={N.refresh} onSelect={() => previewCommand(threadId, 'reload', true)} />}
-        <MenuItem id="copy" label="Copy address" icon={ICONS.copy} onSelect={() => copyText(address?.full ?? '')} />
+        <MenuItem id="copy" label="Copy address" icon={ICONS.copy} shortcut={SHORTCUT.copySurface} onSelect={() => copyText(stripUrlCredentials(address?.full ?? ''))} />
         <MenuItem id="browser" label="Open in browser" icon={externalIcon} disabled={fileRemote} onSelect={() => void launchPreview(threadId)} />
         {entry.target?.kind === 'file' && entry.target.in_project && <MenuItem id="explorer" testId="preview-explorer" label="Show file in Explorer" icon={N.folder} disabled={!thread?.project_id || !canShowFileInExplorer(threadId, thread.project_id, explorerPath)} onSelect={showExplorer} />}
         <MenuSeparator />
