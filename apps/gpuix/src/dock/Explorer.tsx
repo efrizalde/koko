@@ -3,7 +3,7 @@ import { MarkdownPreview } from './MarkdownPreview.tsx'
 import { VirtualCode, type SyntaxDocument } from '../native/syntax.tsx'
 import { acquireSyntax, cachedRead, peekSyntax, rememberRead } from './fileCache.ts'
 import { adoptRead, bufferKey, EDITABLE_BYTES, getBuffer, keepMine, openBuffer, readFile, releaseBuffer, reloadBuffer, saveBuffer, setBufferText, useBufferState, type FileRoot } from './fileBuffers.ts'
-import { flushAutosaves } from './autosave.ts'
+import { flushAutosaves, setFileViewVisible } from './autosave.ts'
 import { FileEditor, type FileEditorHandle } from './FileEditor.tsx'
 import { defaultEditor, installedEditors, openInEditor, type Editor } from './editors.ts'
 import { setWrapLines, useWrapLines } from './filePrefs.ts'
@@ -305,8 +305,13 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
     return () => { current = false; clearInterval(timer) }
   }, [root, key, editable, path, owner])
   // A clean buffer goes with its tab; unsaved edits stay until saved or discarded. Leaving the file view (another
-  // tab, thread, or project) flushes a pending autosave now instead of waiting out its delay (#336).
-  useEffect(() => () => { if (key) { void flushAutosaves([key]); releaseBuffer(key) } }, [key])
+  // tab, thread, or project) flushes a pending autosave now instead of waiting out its delay (#336). While the
+  // view is mounted its error line is the autosave failure notice, so the toast stays quiet.
+  useEffect(() => {
+    if (!key) return
+    setFileViewVisible(key, true)
+    return () => { setFileViewVisible(key, false); void flushAutosaves([key]); releaseBuffer(key) }
+  }, [key])
   const save = useCallback(() => { if (key && editable) void saveBuffer(key) }, [key, editable])
   const editors = installedEditors()
   const preferred = defaultEditor()

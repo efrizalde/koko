@@ -11,6 +11,7 @@
 //
 // The scheduler core (`createAutosaver`) takes its clock, save, and notice as dependencies so the rules are unit
 // tested without timers or a daemon; the wiring below binds it to `fileBuffers.ts` and the problem toast.
+import { appendFileSync } from 'node:fs'
 import { useSyncExternalStore } from 'react'
 import { readPref, writePref } from '../platform/prefs.ts'
 import { toastProblem } from '../problems/toast.ts'
@@ -162,13 +163,28 @@ export function createAutosaver(deps: AutosaverDeps) {
   }
 }
 
+// File views currently mounted: while one shows a buffer, its inline error line is the failure notice, so the
+// toast stays quiet (DESIGN.md: never duplicate a failure as both). The toast is for failures the reader would
+// otherwise miss — autosave's whole point is saving while they are looking at the thread, not the file.
+const visibleViews = new Set<string>()
+export function setFileViewVisible(key: string, visible: boolean) {
+  if (visible) visibleViews.add(key)
+  else visibleViews.delete(key)
+}
+
+// Test seam (like KOKO_BADGE_LOG): KOKO_AUTOSAVE_LOG=<file> appends one line per scheduler decision.
+const LOG = process.env.KOKO_AUTOSAVE_LOG
+const log = (line: string) => { if (LOG) { try { appendFileSync(LOG, `${line}\n`) } catch { /* the seam never breaks the app */ } } }
+
 const autosaver = createAutosaver({
   enabled: autosaveEnabled,
   delayMs: autosaveDelayMs,
   buffer: (key) => getBuffer(key),
   dirtyKeys: dirtyBufferKeys,
-  save: (key) => saveBuffer(key),
+  save: async (key) => { const saved = await saveBuffer(key); log(`save ${key} -> ${saved}`); return saved },
   notify: (key, error) => {
+    log(`notify ${key} visible=${visibleViews.has(key)}: ${error.message}`)
+    if (visibleViews.has(key)) return // the file tab's error line already says it, with its own retry
     const name = getBuffer(key)?.path.split('/').pop() ?? 'the file'
     toastProblem(error, { action: `save ${name}`, id: `autosave:${key}`, retry: () => { void saveBuffer(key) } })
   },
@@ -176,8 +192,8 @@ const autosaver = createAutosaver({
   clearTimer: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>),
 })
 
-onBufferText((key) => autosaver.edited(key))
+onBufferText((key) => { log(`edited ${key}`); autosaver.edited(key) })
 subscribeBuffers(() => autosaver.sweep())
 
 /** Flush pending autosaves now (all dirty buffers, or the given keys). A no-op while autosave is off. */
-export const flushAutosaves = (keys?: string[], notify = true) => autosaver.flush(keys, notify)
+export const flushAutosaves = (keys?: string[], notify = true) => { log(`flush ${keys?.join(',') ?? 'all'} notify=${notify}`); return autosaver.flush(keys, notify) }
