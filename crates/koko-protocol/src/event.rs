@@ -8,6 +8,10 @@ use serde_json::Value;
 
 use crate::model::*;
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadEvent {
     pub seq: EventSeq,
@@ -345,10 +349,16 @@ pub enum EventPayload {
     CheckpointUpdated {
         checkpoint: Checkpoint,
     },
-    /// The working tree was reset to the state before `turn_id`.
+    /// The thread was rewound to before `turn_id`. `files_restored` is false
+    /// for a conversation-only rewind, which leaves the working tree as it
+    /// is; events recorded before the choice existed always restored files.
     WorkspaceReverted {
         to_turn_id: TurnId,
         commit: String,
+        #[serde(default = "default_true")]
+        files_restored: bool,
+        #[serde(default)]
+        conversation: RewindConversation,
     },
     /// After a turn of a group worktree thread: these deselected members' original
     /// checkouts changed (uncommitted files or HEAD) while the turn ran. Never reverted.
@@ -565,7 +575,12 @@ mod kind_tests {
                 cache_ttl_seconds: Some(3600),
             },
             EventPayload::ProviderCommandsUpdated { commands: Vec::new() },
-            EventPayload::WorkspaceReverted { to_turn_id: TurnId::nil(), commit: "abc".into() },
+            EventPayload::WorkspaceReverted {
+                to_turn_id: TurnId::nil(),
+                commit: "abc".into(),
+                files_restored: true,
+                conversation: RewindConversation::Forked,
+            },
             EventPayload::OutsideRepoChanged {
                 repos: vec![OutsideRepoChange {
                     repo: "infra".into(),

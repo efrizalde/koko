@@ -20,6 +20,7 @@ import type {
   OutsideRepoChange,
   PullRequestLink,
   RequestAnswerer,
+  RewindConversation,
   RotationCarried,
   RotationReason,
   RuntimeTask,
@@ -93,7 +94,7 @@ export type Block =
       /** What `error` means (signed out, rate limited, ...), when the daemon could tell. */
       problem?: Problem
     }
-  | { kind: "reverted"; id: string; turnId: TurnId; at: string; seq: number; commit: string }
+  | { kind: "reverted"; id: string; turnId: TurnId; at: string; seq: number; commit: string; /** False for a conversation-only rewind: files stayed as they were. */ filesRestored: boolean; conversation: RewindConversation }
   | {
       /** A Coordinator context refresh: `pending` while the old session writes its handoff. */
       kind: "rotation"
@@ -293,7 +294,7 @@ function entryToBlock(e: TranscriptEntry): Block | null {
       return noticeBlock(e.turn_id, e.at, e.seq ?? 0, e.level, e.text, e.data, e.problem)
     }
     case "reverted":
-      return { kind: "reverted", id: `revert:${e.seq}`, turnId: e.turn_id, at: e.at, seq: e.seq ?? 0, commit: e.commit }
+      return { kind: "reverted", id: `revert:${e.seq}`, turnId: e.turn_id, at: e.at, seq: e.seq ?? 0, commit: e.commit, filesRestored: e.files_restored ?? true, conversation: e.conversation ?? "forked" }
     case "rotation":
       return {
         kind: "rotation",
@@ -681,7 +682,7 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
       break
     }
     case "workspace_reverted":
-      blocks = [...blocks, { kind: "reverted", id: `revert:${ev.seq}`, turnId, at, seq: ev.seq, commit: ev.commit }]
+      blocks = [...blocks, { kind: "reverted", id: `revert:${ev.seq}`, turnId, at, seq: ev.seq, commit: ev.commit, filesRestored: ev.files_restored ?? true, conversation: ev.conversation ?? "forked" }]
       break
     case "outside_repo_changed": {
       // Recorded after the turn ends; it belongs to that turn.
@@ -1186,6 +1187,9 @@ export interface TurnGroup {
   /** A revert discarded this turn's workspace changes: the revert targeted this turn or an earlier one, and this
    * turn had already run when the revert landed. Turns started after the revert are new work and stay false. */
   discarded: boolean
+  /** A rewind (either kind) took this turn out of the conversation: it targeted this turn or an earlier one.
+   * `discarded` is the subset whose files were also restored away. */
+  rewound: boolean
   /** Group worktree threads: repositories that changed outside the worktree during this turn. */
   outside?: Extract<Block, { kind: "outside_repo_changed" }>[]
   /** Pull requests this turn created or pushed to, in the order they were linked. */
@@ -1415,15 +1419,17 @@ export function createTurnGrouper(): (blocks: Block[]) => TurnGroup[] {
       next.set(turnId, entry)
       groups.push(entry.group)
     }
-    // Discarded is a cross-turn fact (a revert on an earlier turn discards this one), so the per-turn grouping
-    // above cannot see it. Recompute over every block; a cached group whose flag flips gets a fresh object so
-    // memoized turn rows re-render instead of keeping the pre-revert card.
+    // Discarded and rewound are cross-turn facts (a revert on an earlier turn discards this one), so the
+    // per-turn grouping above cannot see them. Recompute over every block; a cached group whose flags flip
+    // gets a fresh object so memoized turn rows re-render instead of keeping the pre-revert card.
     const discarded = discardedTurnIds(blocks)
+    const rewound = rewoundTurnIds(blocks)
     groups.forEach((group, index) => {
-      const flag = discarded.has(group.turnId)
-      if (group.discarded === flag) return
+      const discardedFlag = discarded.has(group.turnId)
+      const rewoundFlag = rewound.has(group.turnId)
+      if (group.discarded === discardedFlag && group.rewound === rewoundFlag) return
       const entry = next.get(group.turnId)!
-      entry.group = { ...group, discarded: flag }
+      entry.group = { ...group, discarded: discardedFlag, rewound: rewoundFlag }
       groups[index] = entry.group
     })
     cache = next
@@ -1507,12 +1513,13 @@ export function pullRequestBlockId(turnId: TurnId, link: Pick<PullRequestLink, "
 }
 
 /**
- * The turns a revert discarded. Reverting restores the workspace to before the target turn, so the target and
- * every turn that had already run after it lose their changes; a turn that starts after the revert event is new
- * work on the restored workspace and is not discarded. Turn order is first appearance in `blocks`; a turn's start
- * is its earliest non-revert block, so the revert marker itself never moves its target.
+ * The turns a rewind took out of the conversation. Rewinding to before the target turn drops the target and
+ * every turn that had already run after it; a turn that starts after the rewind event is new work and stays.
+ * Turn order is first appearance in `blocks`; a turn's start is its earliest non-revert block, so the revert
+ * marker itself never moves its target. With `filesOnly`, only rewinds that restored files count: those turns
+ * also lost their workspace changes.
  */
-export function discardedTurnIds(blocks: readonly Block[]): Set<TurnId> {
+export function rewoundTurnIds(blocks: readonly Block[], filesOnly = false): Set<TurnId> {
   const order: TurnId[] = []
   const startSeq = new Map<TurnId, number>()
   const reverts: Extract<Block, { kind: "reverted" }>[] = []
@@ -1521,19 +1528,25 @@ export function discardedTurnIds(blocks: readonly Block[]): Set<TurnId> {
       startSeq.set(block.turnId, Number.POSITIVE_INFINITY)
       order.push(block.turnId)
     }
-    if (block.kind === "reverted") reverts.push(block)
-    else if (block.seq < startSeq.get(block.turnId)!) startSeq.set(block.turnId, block.seq)
+    if (block.kind === "reverted") {
+      if (!filesOnly || block.filesRestored) reverts.push(block)
+    } else if (block.seq < startSeq.get(block.turnId)!) startSeq.set(block.turnId, block.seq)
   }
-  const discarded = new Set<TurnId>()
+  const rewound = new Set<TurnId>()
   for (const revert of reverts) {
     const target = order.indexOf(revert.turnId)
     if (target < 0) continue
     for (let i = target; i < order.length; i++) {
       const turnId = order[i]!
-      if (startSeq.get(turnId)! < revert.seq) discarded.add(turnId)
+      if (startSeq.get(turnId)! < revert.seq) rewound.add(turnId)
     }
   }
-  return discarded
+  return rewound
+}
+
+/** The turns whose workspace changes a file-restoring revert discarded. */
+export function discardedTurnIds(blocks: readonly Block[]): Set<TurnId> {
+  return rewoundTurnIds(blocks, true)
 }
 
 export function groupTurns(blocks: Block[]): TurnGroup[] {
@@ -1542,7 +1555,7 @@ export function groupTurns(blocks: Block[]): TurnGroup[] {
   const get = (turnId: TurnId) => {
     let g = byId.get(turnId)
     if (!g) {
-      g = { turnId, user: null, images: [], work: [], answer: null, liveTextId: null, liveThinkingId: null, approvals: [], end: null, reverted: null, discarded: false, running: false }
+      g = { turnId, user: null, images: [], work: [], answer: null, liveTextId: null, liveThinkingId: null, approvals: [], end: null, reverted: null, discarded: false, rewound: false, running: false }
       byId.set(turnId, g)
       groups.push(g)
     }
@@ -1595,8 +1608,10 @@ export function groupTurns(blocks: Block[]): TurnGroup[] {
     }
   }
   const discarded = discardedTurnIds(blocks)
+  const rewound = rewoundTurnIds(blocks)
   for (const g of groups) {
     g.discarded = discarded.has(g.turnId)
+    g.rewound = rewound.has(g.turnId)
     g.running = !g.end && !!g.user
     // Explicit assistant image messages belong with the delivered response.
     // While running they stay in sequence; tool-result screenshots never enter

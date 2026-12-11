@@ -2411,16 +2411,48 @@ method!(ThreadsDiff, "threads.diff", Some(Scope::OrchestrationRead), ThreadsDiff
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadsRevertParams {
     pub thread_id: ThreadId,
-    /// Restore the working tree to the state before this turn.
+    /// Rewind to the state before this turn.
     pub turn_id: TurnId,
+    /// Restore the working tree to the checkpoint before the turn. False
+    /// rewinds the conversation only and leaves every file as it is.
+    /// Absent keeps the historical behavior: files are restored.
+    #[serde(default = "default_true")]
+    pub restore_files: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadsRevertResult {
+    /// The checkpoint commit the working tree was restored to; empty when
+    /// files were kept or the turn has no checkpoint.
     pub commit: String,
-    /// Whether the provider conversation was also rewound. False when the driver cannot fork yet.
+    /// Whether the provider conversation was also rewound.
     pub conversation_rewound: bool,
+    /// How the conversation was rewound, for honest labeling.
+    #[serde(default)]
+    pub conversation: RewindConversation,
+    /// Whether the working tree was restored to the checkpoint.
+    #[serde(default)]
+    pub files_restored: bool,
+    /// The rewound turn's original message, so clients can return it to the
+    /// composer as an editable draft ("Edit from here").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<UserMessage>,
 }
 method!(ThreadsRevert, "threads.revert", Some(Scope::OrchestrationOperate), ThreadsRevertParams, ThreadsRevertResult);
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsRegenerateParams {
+    pub thread_id: ThreadId,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsRegenerateResult {
+    /// The new turn re-sending the latest user message (nil when queued).
+    pub turn_id: TurnId,
+    pub message_id: MessageId,
+    /// The previous session had ended and was restarted for this reply; the
+    /// restart is also surfaced as a transcript notice before the new turn.
+    pub session_restarted: bool,
+}
+method!(ThreadsRegenerate, "threads.regenerate", Some(Scope::OrchestrationOperate), ThreadsRegenerateParams, ThreadsRegenerateResult);
 
 // ---- request cards ----
 
@@ -6710,6 +6742,7 @@ registry!(
     ThreadsCheckpoints,
     ThreadsDiff,
     ThreadsRevert,
+    ThreadsRegenerate,
     TerminalsCreate,
     TerminalsList,
     TerminalsInput,

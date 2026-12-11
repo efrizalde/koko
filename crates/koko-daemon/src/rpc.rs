@@ -1326,8 +1326,12 @@ async fn dispatch_part_9(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
         ThreadsRevert::NAME => {
             let p: ThreadsRevertParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
-            let (commit, conversation_rewound) = state.orchestrator.revert(p.thread_id, p.turn_id).await.map_err(bad)?;
-            ok(ThreadsRevertResult { commit, conversation_rewound })
+            ok(state.orchestrator.revert(p.thread_id, p.turn_id, p.restore_files).await.map_err(bad)?)
+        }
+        ThreadsRegenerate::NAME => {
+            let p: ThreadsRegenerateParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.orchestrator.regenerate(p.thread_id).await.map_err(bad)?)
         }
         TerminalsCreate::NAME => {
             let p: TerminalsCreateParams = parse(params)?;
