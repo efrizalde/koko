@@ -62,6 +62,8 @@ export interface DraftChoices {
   /** The machine a new chat starts on, by logical project (`composer/machineTarget.ts`): the pick, and the last machine used.
    *  A missing entry follows the default (the machine you are at). */
   machines?: Record<string, MachineId>
+  /** A machine picked by hand for this draft, by logical project: it wins over balancing until the chat is sent. */
+  machineManual?: Record<string, MachineId>
 }
 
 /** What the composer reads from another machine: its agents, accounts and settings (the local ones are `ComposerData`'s own). */

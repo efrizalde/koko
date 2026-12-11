@@ -4696,6 +4696,8 @@ export interface MachineCard {
   relay_via?: MachineId | null;
   /** The share of the last 7 days this machine was reachable (0–1). Absent until a day has been sampled, and on older daemons. */
   online_ratio_7d?: number | null;
+  /** Learned by the serving daemon: online less than about 22 hours on most recent days. Absent when false. */
+  often_offline?: boolean;
   harnesses?: HarnessSummary[];
   /** Capability name (`delegate`, `files`, ...) to whether the machine this card is served from may use it. */
   allow?: Record<string, boolean>;

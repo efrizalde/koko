@@ -31,6 +31,9 @@ import { TextField } from '../kit/Field.tsx'
 import { StatusChip } from '../kit/StatusChip.tsx'
 import { Switch } from '../kit/Switch.tsx'
 import { readClipboardAuto, setClipboardAuto } from '../machines/clipboard.ts'
+import { MACHINE_WEIGHT_LABELS, MACHINE_WEIGHTS, type MachineWeight } from '../../../../packages/koko-client/src/machineBalance.ts'
+import { Segmented } from '../kit/Segmented.tsx'
+import { setBalancingEnabled, setMachineWeight, useBalancePrefs } from '../machines/balancePrefs.ts'
 import { S } from './glyphs.ts'
 import { Row, Section } from './controls.tsx'
 import { buildCards, doctorRows, doctorSummary, outboxRows, reachableRow, unnamedMachines, type MachineCardModel } from './machinesModel.ts'
@@ -85,6 +88,7 @@ export function Machines() {
       {machines.length < 2 && <Row title="" description={<Hint>This is your only machine. Machines on your Tailscale network show up below, and you can add one with a code.</Hint>} />}
     </Section>
     {!net.unavailable && machines.length > 1 && <ClipboardAuto machineId={machines.find((machine) => machine.isLocal)?.machineId} />}
+    {machines.length > 1 && <Balancing cards={cards} />}
     {net.unavailable && <Section title="Your network"><Row title="Update this machine's daemon" description="It is older than your network features, so other machines can't be found from here yet. Update Koko, then come back." /></Section>}
     {!net.unavailable && status?.enabled && <MachineSetupSection />}
     {!net.unavailable && <TailnetSection found={found} tailscale={status?.tailscale} busy={net.busy} />}
@@ -153,6 +157,26 @@ function ClipboardAuto({ machineId }: { machineId: string | undefined }) {
   }
   return <Section title="This machine">
     <Row title="Share clipboard automatically" description="Copies you make here appear on your other machines that also turned this on. Anything that looks like a password or a key is never shared."><Switch aria-label="Share clipboard automatically" testId="machines-clipboard-auto" checked={!!on} disabled={on === null || busy} onCheckedChange={change} /></Row>
+  </Section>
+}
+
+/** Balancing new threads across machines (issue #268): this client's opt-in and per-machine weights. */
+function Balancing({ cards }: { cards: MachineCardModel[] }) {
+  const prefs = useBalancePrefs()
+  return <Section title="New threads">
+    <Row title="Balance across machines" description="New threads in shared projects start on the machine that can take them best: online, with an account for the model, and least busy. A machine you pick in the composer always wins, and the draft names where the thread will run before you send.">
+      <Switch aria-label="Balance across machines" testId="machines-balance" checked={prefs.enabled} onCheckedChange={setBalancingEnabled} />
+    </Row>
+    {prefs.enabled && cards.map((card) => <Row key={card.machineId} title={card.row.isLocal ? `${card.name} (this computer)` : card.name} description={card.oftenOffline ? 'Often offline: online less than about 22 hours on most recent days. Balancing picks it only when nothing else can take the thread, and the label clears after sustained uptime.' : undefined}>
+      <Segmented
+        aria-label={`Balancing weight for ${card.name}`}
+        testId={`machine-weight-${card.machineId}`}
+        size="sm"
+        options={MACHINE_WEIGHTS.map((weight) => ({ value: weight, label: MACHINE_WEIGHT_LABELS[weight] }))}
+        value={prefs.weights[card.machineId] ?? 'normal'}
+        onChange={(weight) => setMachineWeight(card.machineId, weight as MachineWeight)}
+      />
+    </Row>)}
   </Section>
 }
 
@@ -233,7 +257,7 @@ export function MachineCardRow({ card, busy, onRemove }: { card: MachineCardMode
       </div>
       {actions}
     </div>
-    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 6 }}><StatusDot tone={card.tone} /><Label color={t.textSecondary} size={13} lineHeight={20}>{[card.status, card.version].filter(Boolean).join(' · ')}</Label>{card.behind && <Label color={t.textSecondary} size={13} lineHeight={20}>· Needs an update</Label>}</div>
+    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', columnGap: 6 }}><StatusDot tone={card.tone} /><Label color={t.textSecondary} size={13} lineHeight={20}>{[card.status, card.version].filter(Boolean).join(' · ')}</Label>{card.oftenOffline && <Label color={t.textSecondary} size={13} lineHeight={20}>· Often offline</Label>}{card.behind && <Label color={t.textSecondary} size={13} lineHeight={20}>· Needs an update</Label>}</div>
     <div testId={`machine-specs-${card.machineId}`} style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
       {card.osLabel && <StatusChip icon={osGlyph}>{card.osLabel}</StatusChip>}
       {specs.cpu && <StatusChip icon={S.cpu}>{specs.cores ? `${specs.cpu} · ${specs.cores}` : specs.cpu}</StatusChip>}

@@ -728,6 +728,7 @@ mod tests {
             added_via: None,
             added_at: None,
             online_ratio_7d: None,
+            often_offline: false,
         }
     }
 
