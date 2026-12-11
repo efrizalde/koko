@@ -1,4 +1,6 @@
 import { clipboardAttachments, type ClipboardImage } from './composer/clipboard.ts'
+import { AttachmentTextPreview } from './composer/AttachmentTextPreview.tsx'
+import { isTextAttachment } from '../../../packages/koko-client/src/mediaTypes.ts'
 import { StatusGlyph } from './composer/StatusGlyph.tsx'
 import { FooterRow, useFooterFit } from './composer/footerWidth.tsx'
 import { TokenTextarea, type TokenTextareaHandle } from './composer/TokenTextarea.tsx'
@@ -2054,6 +2056,10 @@ export function Attachments({ items, uploading, moving, onRemove, onPreviewClose
     return !!box && e.x !== undefined && e.y !== undefined && e.x >= box.x && e.x < box.x + box.width && e.y >= box.y && e.y < box.y + box.height
   }
   const openPreview = (id: string, from: MorphSource | null) => setExpanded({ id, from })
+  // A text attachment's card opens its text preview; the × still only removes (the same guard as image tiles).
+  const [textPreviewId, setTextPreviewId] = useState<string | null>(null)
+  const textPreview = textPreviewId ? items.find(a => a.id === textPreviewId) : undefined
+  useEffect(() => { if (textPreviewId && !textPreview) setTextPreviewId(null) }, [textPreviewId, textPreview])
   const away = expanded?.from && PATCHED_NATIVE && !REDUCED_MOTION ? expanded.id : null
   const elevated = t.v('--color-background-elevated-secondary')
   // Only the ✕ removal leaves with an exit; sending clears the tray at once.
@@ -2087,6 +2093,13 @@ export function Attachments({ items, uploading, moving, onRemove, onPreviewClose
           ) : (
             <div
               testId={`attachment-${a.label}`}
+              {...(isTextAttachment(a.name, a.media_type) && !a.stale ? {
+                role: 'button',
+                tabIndex: 0,
+                'aria-label': `Preview ${a.name}`,
+                onClick: (e: { x?: number; y?: number }) => { if (onRemoveButton(a.id, e)) return; setTextPreviewId(a.id) },
+                onKeyDown: (e: { key?: string }) => { if (e.key === 'enter' || e.key === 'space') setTextPreviewId(a.id) },
+              } : {})}
               style={{
                 position: 'relative',
                 display: 'flex',
@@ -2103,6 +2116,7 @@ export function Attachments({ items, uploading, moving, onRemove, onPreviewClose
                 borderWidth: 1,
                 borderColor: a.stale ? t.red : t.borderLight,
                 backgroundColor: raisedFill(g, t.variant === 'dark' ? t.composer : '#ffffff'),
+                cursor: isTextAttachment(a.name, a.media_type) && !a.stale ? 'pointer' : undefined,
                 // Dimmed while it uploads again to the machine the chat moved to, beside "Uploading…".
                 opacity: moving?.has(a.id) ? 0.5 : 1,
               }}
@@ -2123,7 +2137,7 @@ export function Attachments({ items, uploading, moving, onRemove, onPreviewClose
                 </div>
                 {a.stale && onReattach && <Button variant="ghost" size="sm" testId={`reattach-${a.label}`} onClick={() => onReattach(a)}>Re-attach</Button>}
               </div>
-              <RemoveButton testId={`remove-attachment-${a.label}`} onClick={() => remove(a)} />
+              <RemoveButton testId={`remove-attachment-${a.label}`} nodeRef={(node) => { if (node) removes.current.set(a.id, node); else removes.current.delete(a.id) }} onClick={() => remove(a)} />
             </div>
           )}
         </Pop>
@@ -2138,6 +2152,7 @@ export function Attachments({ items, uploading, moving, onRemove, onPreviewClose
         </div>
       )}
       {open && expanded && <ImageViewer key={open.id} testId="attachment-lightbox" src={open.path} label={open.name} from={expanded.from} source={() => tileSource(open.id)} onClose={() => { setExpanded(null); onPreviewClose?.() }} />}
+      {textPreview && <AttachmentTextPreview key={textPreview.id} assetId={textPreview.asset ?? textPreview.id} name={textPreview.name} size={textPreview.size} machineId={textPreview.machine || undefined} onClose={() => { setTextPreviewId(null); onPreviewClose?.() }} />}
     </div>
   )
 }

@@ -9,6 +9,7 @@ import type { NewChatCreate, QueuedCreate } from '../../../../packages/koko-clie
 import { queuedCreate, type MachineChoice } from '../../../../packages/koko-client/src/machineTarget.ts'
 import { OfflineError } from '../../../../packages/koko-client/src/machines.ts'
 import { uploadMediaType } from '../../../../packages/koko-client/src/mediaTypes.ts'
+import { TEXT_PREVIEW_BYTES, textPreviewRange } from '../../../../packages/koko-client/src/textPreview.ts'
 import type { KokoClient } from '../../../../packages/koko-client/src/client.ts'
 // Composer data and actions: the agent catalog, settings and accounts, the open
 // thread's next-message target, queued follow-ups, and the home screen's draft
@@ -748,6 +749,21 @@ export async function assetBytes(assetId: string, threadId?: ThreadId, machineId
     const response = await assetsOwner(threadId, machineId).fetch(`/assets/${encodeURIComponent(assetId)}`)
     if (!response.ok) return null
     return new Uint8Array(await response.arrayBuffer())
+  } catch {
+    return null
+  }
+}
+
+/** A bounded head of an upload for a text preview: at most `TEXT_PREVIEW_BYTES`, with the file's full size so the
+ *  preview can say when it shows only the first part. Null when the upload cannot be read. */
+export async function assetTextHead(assetId: string, threadId?: ThreadId, machineId?: MachineId): Promise<{ bytes: Uint8Array; totalSize: number } | null> {
+  try {
+    const response = await assetsOwner(threadId, machineId).fetch(`/assets/${encodeURIComponent(assetId)}`, { headers: { range: textPreviewRange() } })
+    if (!response.ok) return null
+    const bytes = new Uint8Array(await response.arrayBuffer())
+    const rangeTotal = Number(response.headers.get('content-range')?.split('/')[1])
+    const totalSize = Number.isFinite(rangeTotal) && rangeTotal > 0 ? rangeTotal : bytes.length
+    return { bytes: bytes.subarray(0, TEXT_PREVIEW_BYTES), totalSize }
   } catch {
     return null
   }

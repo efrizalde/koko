@@ -97,9 +97,27 @@ test("requests go to the machine that owns the thing, with that machine's own to
   await requests.uploadAsset({ uri: "file:///photo.jfif" }, { name: "photo.jfif", mimeType: "application/octet-stream" }, { threadId: "t-other" });
   assert.equal(globalThis.__fetches[0].init.headers["content-type"], "image/jpeg");
 
+  // A subtitle uploads as the text it is, whatever type the picker reported.
+  globalThis.__fetches = [];
+  await requests.uploadAsset({ uri: "file:///subs.srt" }, { name: "subs.srt", mimeType: "application/x-subrip" }, { threadId: "t-other" });
+  assert.equal(globalThis.__fetches[0].init.headers["content-type"], "text/plain; charset=utf-8");
+
+  // A text preview fetches a bounded head from the owning machine, with its token.
+  const body = new TextEncoder().encode("1\n00:00:01,000 --> 00:00:02,000\nHello\n");
+  globalThis.__fetchAsset = { bytes: body, contentRange: `bytes 0-${body.length - 1}/5000` };
+  globalThis.__fetches = [];
+  const head = await requests.fetchAssetTextHead("a1", { machineId: "other" });
+  assert.equal(globalThis.__fetches[0].url, "https://other.example/assets/a1");
+  assert.equal(globalThis.__fetches[0].init.headers.authorization, "Bearer other-token");
+  assert.equal(globalThis.__fetches[0].init.headers.range, "bytes=0-262143");
+  assert.deepEqual(head.bytes, body);
+  assert.equal(head.totalSize, 5000);
+  delete globalThis.__fetchAsset;
+
   // Offline: no source, no client; an upload queues on the member the phone is at.
   other.close(); other.onclose?.({ code: 1006 }); await tick();
   assert.equal(requests.machineSource("/assets/a1", { machineId: "other" }), undefined);
+  assert.equal(await requests.fetchAssetTextHead("a1", { machineId: "other" }), null);
   assert.equal(requests.machineClient("other"), null);
   globalThis.__fetches = [];
   await requests.uploadAsset({ uri: "file:///a.png" }, { name: "a.png" }, { machineId: "other" });

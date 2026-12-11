@@ -4,6 +4,7 @@
 // header all come from that machine's client. This is the one place that builds such a request.
 import { assetPath } from "../../../../packages/koko-client/src/responseImages";
 import { uploadMediaType } from "../../../../packages/koko-client/src/mediaTypes";
+import { TEXT_PREVIEW_BYTES, textPreviewRange } from "../../../../packages/koko-client/src/textPreview";
 import { fetch as expoFetch } from "expo/fetch";
 import type { KokoClient } from "../../../../packages/koko-client/src/client";
 import type { MachinePage } from "../machines/hub";
@@ -110,6 +111,31 @@ export async function uploadAsset(
   const after = ownerClient(owner) ?? hub.memberClient() ?? currentClient() ?? null;
   if (after !== client) throw new Error("The connected computer changed. Attach the file again.");
   return result;
+}
+
+/**
+ * A bounded head of an upload for a text preview: at most
+ * `TEXT_PREVIEW_BYTES`, with the file's full size so the preview can say
+ * when it shows only the first part. Null when the upload cannot be read.
+ */
+export async function fetchAssetTextHead(
+  assetId: string,
+  owner: RequestOwner = {},
+): Promise<{ bytes: Uint8Array; totalSize: number } | null> {
+  const source = assetSource(assetId, owner);
+  if (!source) return null;
+  try {
+    const response = await expoFetch(source.uri, {
+      headers: { ...source.headers, range: textPreviewRange() },
+    });
+    if (!response.ok) return null;
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const rangeTotal = Number(response.headers.get("content-range")?.split("/")[1]);
+    const totalSize = Number.isFinite(rangeTotal) && rangeTotal > 0 ? rangeTotal : bytes.length;
+    return { bytes: bytes.subarray(0, TEXT_PREVIEW_BYTES), totalSize };
+  } catch {
+    return null;
+  }
 }
 
 /** A ticket page of a machine, loadable by a WebView. */
