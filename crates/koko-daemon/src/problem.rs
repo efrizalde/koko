@@ -157,7 +157,7 @@ pub(crate) const ATTACHMENT_SUBJECT: &str = "attachment";
 fn missing_attachment(name: &str, detail: String) -> Problem {
     Problem::new(ProblemKind::NotFound, detail)
         .with_subject(ATTACHMENT_SUBJECT)
-        .with_copy(format!("{name} didn't upload"), "Attach it again.")
+        .with_copy(format!("{name} didn't upload"), "Its upload expired or never reached this machine. Attach it again.")
 }
 
 /// Another machine of the network can't be reached. `machine` is its name, which clients show.

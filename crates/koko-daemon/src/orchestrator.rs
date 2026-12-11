@@ -917,7 +917,9 @@ impl Orchestrator {
     }
 }
 
-/// A message's attachment was never uploaded to this machine, or its file is gone.
+/// A message's attachment was never uploaded to this machine, or its upload
+/// expired before the message was sent (an unreferenced upload is reclaimed
+/// after its pending grace).
 #[derive(Debug)]
 pub(crate) struct MissingAttachment {
     pub name: String,
@@ -925,7 +927,7 @@ pub(crate) struct MissingAttachment {
 
 impl std::fmt::Display for MissingAttachment {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{} didn't upload to this machine. Attach it again.", self.name)
+        write!(f, "{} didn't upload to this machine, or its upload expired. Attach it again.", self.name)
     }
 }
 
