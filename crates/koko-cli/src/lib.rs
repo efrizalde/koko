@@ -2858,7 +2858,7 @@ pub async fn run() -> Result<()> {
             } else {
                 let group_by = serde_json::from_value(serde_json::Value::String(by))?;
                 let since = days.map(|d| chrono::Utc::now() - chrono::Duration::days(d));
-                let r = client.call::<UsageSummary>(UsageSummaryParams { since, group_by }).await?;
+                let r = client.call::<UsageSummary>(UsageSummaryParams { since, group_by, pooled: true }).await?;
                 if json { println!("{}", serde_json::to_string_pretty(&r)?) } else { render::usage(&r) }
             }
         }

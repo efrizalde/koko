@@ -16,6 +16,25 @@ export function pagesFixture() {
   const files: PrFile[] = Array.from({ length: 30 }, (_, i) => ({ path: `src/components/Transcript${i}.tsx`, old_path: null, status: 'modified', additions: 1200, deletions: 1200, patch_truncated: false, patch: `@@ -1,1200 +1,1200 @@\n${Array.from({ length: 1200 }, (_, j) => `-const row${j} = renderOld(${j});\n+const row${j} = renderStable(${j});`).join('\n')}` }))
   const entries: PrReviewEntry[] = Array.from({ length: 30 }, (_, i) => ({ id: i + 1, author: i % 2 ? 'teammate' : 'reviewer', body: `### Finding ${i + 1}\n\nKeep this row stable while streaming.\n\n\`row.id\` should survive a refresh.\n\n- Preserve focus\n- Preserve selection\n- Recheck wrapping`, state: i % 2 ? 'COMMENTED' : 'APPROVED', path: i % 3 ? null : 'src/components/Transcript.tsx', line: i % 3 ? null : i + 1, side: 'RIGHT', url: '', updated_at: now }))
   const usage = (key: string, n: number): UsageRow => ({ key, turns: n, usage: { input_tokens: n * 2400, output_tokens: n * 1200, cache_read_tokens: n * 8000, cache_write_tokens: n * 300 }, cost_usd: n * .52 })
+  const twoHoursAgo = new Date(Date.now() - 2 * 3600_000).toISOString()
+  const resetsSoon = Math.floor(Date.now() / 1000) + 5400
+  const resetsWeek = Math.floor(Date.now() / 1000) + 3 * 86_400
+  const pooledLimits = {
+    providers: [{ provider: 'claude-code', limits: [{ name: 'five_hour', used_percent: 62, window_minutes: 300, resets_at: resetsSoon }], updated_at: now, source: 'live', plan: 'Max' }],
+    accounts: [
+      { provider: 'claude-code', instance: 'default', account_key: 'claude-code:person@example.com', machine_id: 'laptop', machine_name: 'Laptop', pooled_from: ['Laptop', 'Studio'], plan: 'Max', updated_at: now, source: 'live', reset_credits: { available: 2, redeemable: true }, limits: [{ name: 'five_hour', used_percent: 62, window_minutes: 300, resets_at: resetsSoon }, { name: 'seven_day', used_percent: 41, window_minutes: 10080, resets_at: resetsWeek }] },
+      { provider: 'codex', instance: 'default', account_key: 'codex:person@example.com', machine_id: 'studio', machine_name: 'Studio', pooled_from: ['Studio'], plan: 'Plus', updated_at: twoHoursAgo, source: 'stored', stale: 'from_last_run', limits: [{ name: 'five_hour', used_percent: 88, window_minutes: 300, resets_at: resetsSoon }, { name: 'seven_day', used_percent: 73, window_minutes: 10080, resets_at: resetsWeek }] },
+    ],
+    refreshing: [],
+    machines: [
+      { machine_id: 'laptop', name: 'Laptop', reachable: true, updated_at: now, stale: false },
+      { machine_id: 'studio', name: 'Studio', reachable: false, updated_at: twoHoursAgo, stale: true },
+    ],
+    quota_sources: [
+      { id: 'q1', name: 'Team quota', provider: 'codex', ok: true, updated_at: now },
+      { id: 'q2', name: 'Lab quota', provider: 'claude-code', ok: false, error: 'The quota source answered 503.', updated_at: twoHoursAgo },
+    ],
+  }
   let problem: 'missing' | 'auth' | null = null
   const calls: string[] = []
   const server = Bun.serve({
@@ -33,13 +52,19 @@ export function pagesFixture() {
           case 'projects.list': result = { projects: [project] }; break
           case 'threads.list': result = { threads: [], activity: [] }; break
           case 'providers.list': result = { providers: [] }; break
-          case 'providers.accounts.list': result = { accounts: [] }; break
-          case 'settings.get': result = { default_provider: 'claude-code', default_permission_mode: 'supervised' }; break
+          case 'providers.accounts.list': result = { accounts: [{ provider: { kind: 'claude-code', instance: 'default' }, name: 'Person', status: 'signed_in', is_default: true, projects: [], managed: false, can_sign_out: true, key: 'claude-code:person@example.com', identity: { email: 'person@example.com', plan: 'Max' } }] }; break
+          case 'settings.get': result = { default_provider: 'claude-code', default_permission_mode: 'supervised', usage: { model_prices: [{ model: 'claude-opus-5-5', input_per_million: 5, output_per_million: 25, cache_read_per_million: 0.5 }], model_mappings: [{ from: 'claude-opus-5-5-preview', to: 'claude-opus-5-5' }] } }; break
+          case 'settings.update': result = (message.params as { settings: unknown }).settings; break
           case 'events.subscribe': result = { subscription_id: 'fixture', head_seq: 0, replay_ready: true }; break
-          case 'usage.limits': result = { providers: [], accounts: [], refreshing: [] }; break
+          case 'usage.limits': result = pooledLimits; break
+          case 'usage.quota_sources.get': result = { sources: [{ id: 'q1', name: 'Team quota', url: 'https://example.com/quota', provider: 'codex', has_bearer: true }, { id: 'q2', name: 'Lab quota', url: 'https://lab.example.com/quota', provider: 'claude-code' }], status: pooledLimits.quota_sources }; break
+          case 'usage.quota_sources.set': result = { sources: (message.params as { sources: { id?: string; name: string; url: string; provider: string; instance?: string }[] }).sources.map((source, i) => ({ id: source.id ?? `q${i + 1}`, name: source.name, url: source.url, provider: source.provider, instance: source.instance })), status: pooledLimits.quota_sources }; break
+          case 'usage.reset_credit.redeem': result = { message: 'The provider reset the window. New limits arrive on the next read.' }; break
           case 'usage.summary': {
-            const rows = message.params.group_by === 'day' ? Array.from({ length: 30 }, (_, i) => { const d = new Date(); d.setUTCDate(d.getUTCDate() - 29 + i); return usage(d.toISOString().slice(0, 10), 5 + (i * 17) % 50) }) : [usage(message.params.group_by === 'model' ? 'claude-opus-5-5' : 'claude-code', 420), usage(message.params.group_by === 'model' ? 'gpt-6' : 'codex', 260)]
-            result = { rows, total: usage('total', 680) }; break
+            const estimated = { ...usage('claude-opus-5-5', 420), cost_estimated: true }
+            const unpriced = { ...usage('gpt-6', 260), cost_usd: 0, unpriced: true }
+            const rows = message.params.group_by === 'day' ? Array.from({ length: 30 }, (_, i) => { const d = new Date(); d.setUTCDate(d.getUTCDate() - 29 + i); return usage(d.toISOString().slice(0, 10), 5 + (i * 17) % 50) }) : message.params.group_by === 'model' ? [estimated, unpriced] : [{ ...usage('claude-code', 420), cost_estimated: true }, { ...usage('codex', 260), cost_usd: 0, unpriced: true }]
+            result = { rows, total: { ...usage('total', 680), cost_estimated: true, unpriced: true }, machines: pooledLimits.machines }; break
           }
           case 'github.pr.list':
             if (problem) error = problem === 'missing' ? 'gh: command not found' : 'authentication required; run gh auth login'

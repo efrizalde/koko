@@ -2488,7 +2488,7 @@ fn lent_usage(limits: UsageLimitsResult, instance: &ProviderInstance, lender_def
         accounts.push(global);
     }
     let refreshing = limits.refreshing.into_iter().filter(|kind| *kind == instance.kind).collect();
-    UsageLimitsResult { providers: Vec::new(), refreshing, accounts }
+    UsageLimitsResult { providers: Vec::new(), refreshing, accounts, machines: Vec::new(), quota_sources: Vec::new() }
 }
 
 /// The lent account's entry in a lender's answer, and nothing else: never another account's limits.
@@ -3012,11 +3012,18 @@ mod tests {
             stale: None,
             retry_at: None,
             instance: instance.map(str::to_string),
+            account_key: None,
+            machine_id: None,
+            machine_name: None,
+            pooled_from: Vec::new(),
+            reset_credits: None,
         };
         let all = || UsageLimitsResult {
             providers: vec![entry(None, 90.0)],
             refreshing: vec![],
             accounts: vec![entry(Some("other"), 50.0), entry(Some("lent"), 10.0)],
+            machines: Vec::new(),
+            quota_sources: Vec::new(),
         };
         let instance = |id: &str| ProviderInstance { kind: ProviderKind::ClaudeCode, instance: id.into() };
         let out = lent_usage(all(), &instance("lent"), "default");

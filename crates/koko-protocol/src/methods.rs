@@ -3243,6 +3243,11 @@ pub struct UsageSummaryParams {
     pub since: Option<chrono::DateTime<chrono::Utc>>,
     #[serde(default)]
     pub group_by: UsageGroup,
+    /// Aggregate every reachable machine's recorded turns. Machines that
+    /// cannot be reached contribute their last snapshot and are named in
+    /// `machines` as stale; they are never silently dropped or read as zero.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pooled: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct UsageRow {
@@ -3250,11 +3255,39 @@ pub struct UsageRow {
     pub turns: u64,
     pub usage: Usage,
     pub cost_usd: f64,
+    /// Some of this cost was priced from the user's per-model prices: an
+    /// API-equivalent estimate, not an agent-reported figure.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cost_estimated: bool,
+    /// Tokens were recorded with neither an agent-reported cost nor a
+    /// custom price, so `cost_usd` understates this row.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unpriced: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct UsageSummaryResult {
     pub rows: Vec<UsageRow>,
     pub total: UsageRow,
+    /// Per-machine contribution state for pooled answers. Absent from
+    /// older daemons and from unpooled answers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub machines: Vec<MachineUsageStatus>,
+}
+
+/// One machine's part in a pooled usage answer.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct MachineUsageStatus {
+    pub machine_id: String,
+    pub name: String,
+    /// The machine answered for this result.
+    pub reachable: bool,
+    /// When this machine's values were observed. Absent when it has never
+    /// contributed a snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// The values are a kept snapshot, not a fresh answer.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stale: bool,
 }
 method!(UsageSummary, "usage.summary", Some(Scope::OrchestrationRead), UsageSummaryParams, UsageSummaryResult);
 
@@ -3279,6 +3312,12 @@ pub struct UsageLimitsParams {
     /// Also read every named account (Settings, rail popover, Usage page).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub all_accounts: bool,
+    /// Pool limits across machines: the same account (matched by its
+    /// `<kind>:<email>` key) becomes one entry with the freshest window
+    /// data; offline machines contribute their last snapshot, named stale
+    /// in `machines`. Accounts without a known email never merge.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pooled: bool,
 }
 /// Where a provider's current limits came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -3290,6 +3329,19 @@ pub enum LimitsSource {
     Session,
     /// The last report in the event log, from before this daemon read the account.
     Stored,
+    /// Read from a user-configured HTTP quota source.
+    QuotaSource,
+}
+
+/// Banked reset credits a provider reports for an account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ResetCredits {
+    /// Credits available to spend on a limit reset.
+    pub available: u32,
+    /// Koko can redeem a credit for this account. False until a provider
+    /// redemption path is verified; the credits still show.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub redeemable: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ProviderLimits {
@@ -3313,6 +3365,23 @@ pub struct ProviderLimits {
     /// Set on per-account entries; the global default per kind leaves it unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<String>,
+    /// The account across machines, `<kind>:<email>` lowercase, when its
+    /// email is known. Pooled answers group by this key; entries without
+    /// one are never merged across machines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_key: Option<String>,
+    /// The machine these values were read on, in pooled answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_name: Option<String>,
+    /// Machines whose readings pooled into this entry (names, freshest
+    /// first). More than one means the same account was read in two places.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pooled_from: Vec<String>,
+    /// Banked reset credits, when the provider reports them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_credits: Option<ResetCredits>,
 }
 /// Why a provider's live read did not update its limits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -3342,11 +3411,135 @@ pub struct UsageLimitsResult {
     /// Per-account entries (`instance` set). Absent from older daemons.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub accounts: Vec<ProviderLimits>,
+    /// Per-machine contribution state for pooled answers.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub machines: Vec<MachineUsageStatus>,
+    /// HTTP quota source health, one row per configured source.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub quota_sources: Vec<QuotaSourceStatus>,
+}
+
+/// The health of one configured HTTP quota source.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct QuotaSourceStatus {
+    pub id: String,
+    pub name: String,
+    pub provider: crate::ProviderKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
+    /// The last fetch validated and fed limit windows.
+    pub ok: bool,
+    /// Why the last fetch failed, in the source's or transport's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 method!(UsageLimits, "usage.limits", Some(Scope::OrchestrationRead), UsageLimitsParams, UsageLimitsResult);
 /// Sent to every client that may read orchestration state whenever the limits
 /// cache changes or a read finishes. Params are a full `UsageLimitsResult`.
 pub const USAGE_LIMITS_CHANGED_NOTIFICATION: &str = "usage.limits.changed";
+
+/// One user-configured HTTP quota source, as clients see it. The bearer
+/// token is never returned; `has_bearer` says whether one is stored.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct QuotaSourceView {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub provider: crate::ProviderKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
+    #[serde(default)]
+    pub has_bearer: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct QuotaSourcesResult {
+    pub sources: Vec<QuotaSourceView>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub status: Vec<QuotaSourceStatus>,
+}
+method!(UsageQuotaSourcesGet, "usage.quota_sources.get", Some(Scope::OrchestrationRead), Empty, QuotaSourcesResult);
+
+/// Replace the configured HTTP quota sources. A source whose `bearer` is
+/// absent keeps its stored token; an empty string clears it. The daemon
+/// fetches each source with a GET and expects a versioned payload:
+/// `{"version": 1, "accounts": [{"provider": "codex", "instance": "default",
+/// "windows": [{"name": "Weekly", "used_percent": 42, "window_minutes": 10080,
+/// "resets_at": 1767225600}]}]}`. Windows bind to the source's provider
+/// instance unless an account entry names its own.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct QuotaSourceInput {
+    /// Absent for a new source; the daemon assigns one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub name: String,
+    pub url: String,
+    pub provider: crate::ProviderKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bearer: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct QuotaSourcesSetParams {
+    pub sources: Vec<QuotaSourceInput>,
+}
+method!(UsageQuotaSourcesSet, "usage.quota_sources.set", Some(Scope::OrchestrationOperate), QuotaSourcesSetParams, QuotaSourcesResult);
+
+/// Spend one banked reset credit on an account's limit window. The client
+/// confirms first, naming the account and window; the daemon refuses an
+/// unconfirmed call. A provider refusal is reported in the provider's own
+/// words.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ResetCreditRedeemParams {
+    pub provider: ProviderInstance,
+    /// The window the credit resets, as shown on the account.
+    pub window: String,
+    /// The person confirmed the spend, naming this account and window.
+    #[serde(default)]
+    pub confirm: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ResetCreditRedeemResult {
+    /// The provider's answer, verbatim.
+    pub message: String,
+}
+method!(UsageResetCreditRedeem, "usage.reset_credit.redeem", Some(Scope::AccountsWrite), ResetCreditRedeemParams, ResetCreditRedeemResult);
+
+/// One machine's recorded turns, aggregated finely enough for another
+/// machine to price, map, and group them its own way.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct UsageDetailRow {
+    /// UTC day, `YYYY-MM-DD`.
+    pub day: String,
+    pub provider: crate::ProviderKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub thread_id: String,
+    pub turns: u64,
+    pub usage: Usage,
+    /// Sum of agent-reported costs; meaningful only with `has_reported_cost`.
+    pub reported_cost_usd: f64,
+    /// At least one turn reported a cost. False: the cost is unknown, not zero.
+    #[serde(default)]
+    pub has_reported_cost: bool,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
+pub struct PeerUsageSnapshotParams {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<chrono::DateTime<chrono::Utc>>,
+}
+/// A machine's own usage picture, for a peer pooling across machines.
+/// Limits carry account keys so the same account pools into one entry.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PeerUsageSnapshot {
+    pub machine_id: String,
+    pub machine_name: String,
+    pub limits: UsageLimitsResult,
+    pub detailed: Vec<UsageDetailRow>,
+}
+method!(PeerUsageSnapshotMethod, "peer.usage.snapshot", Some(Scope::MachineDelegate), PeerUsageSnapshotParams, PeerUsageSnapshot);
 
 // ---- access (pairing and tokens) ----
 
@@ -6780,6 +6973,10 @@ registry!(
     SecretsAdd,
     UsageSummary,
     UsageLimits,
+    UsageQuotaSourcesGet,
+    UsageQuotaSourcesSet,
+    UsageResetCreditRedeem,
+    PeerUsageSnapshotMethod,
     PairingCreate,
     ExposureGet,
     ExposureSet,

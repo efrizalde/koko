@@ -34,7 +34,9 @@ function attach(next: KokoClient, current: () => boolean) {
   isCurrent = current;
   next.onNotification(USAGE_LIMITS_CHANGED_NOTIFICATION, (params) => {
     if (!current() || !params || typeof params !== "object") return;
-    publish({ limits: mergeLimits(state.limits, params as UsageLimitsResult), error: "" });
+    // The event carries one machine's own reading; the cards show pooled
+    // accounts, so re-ask pooled instead of merging the local snapshot in.
+    void loadUsageLimits();
   });
 }
 onClientAttach(attach);
@@ -56,6 +58,7 @@ export async function loadUsageLimits(refresh = false) {
     const limits = await active.call("usage.limits", {
       cached: true,
       all_accounts: true,
+      pooled: true,
       ...(refresh ? { refresh: true } : {}),
     });
     if (client === own && isCurrent())
@@ -85,7 +88,7 @@ export function mergeLimits(
   next: UsageLimitsResult,
 ): UsageLimitsResult {
   if (!previous?.accounts?.length || !next.accounts) return next.accounts ? next : { ...next, accounts: previous?.accounts };
-  const key = (entry: ProviderLimits) => `${entry.provider}:${entry.instance ?? ""}`;
+  const key = (entry: ProviderLimits) => entry.account_key ?? `${entry.provider}:${entry.instance ?? ""}`;
   const merged = new Map(previous.accounts.map((entry) => [key(entry), entry]));
   for (const entry of next.accounts) merged.set(key(entry), entry);
   return { ...next, accounts: [...merged.values()] };

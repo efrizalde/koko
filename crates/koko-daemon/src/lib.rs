@@ -83,6 +83,7 @@ mod thread_projection;
 mod thread_video;
 mod thumbnail;
 mod usage;
+mod usage_pool;
 mod visuals;
 mod windows_path;
 mod ws;

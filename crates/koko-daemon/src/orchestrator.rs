@@ -64,6 +64,7 @@ mod request_tools;
 mod resend;
 mod rotation;
 mod schedules;
+mod usage_pooled;
 pub use schedules::ScheduleError;
 mod secret_request;
 mod session_clear;

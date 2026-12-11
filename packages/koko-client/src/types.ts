@@ -3313,6 +3313,30 @@ export interface Settings {
   older_after?: OlderAfter;
   /** What happens when a thread settles, by project id. Absent: everything off. */
   thread_cleanup?: Record<string, ThreadCleanupSettings>;
+  /** Per-model prices and model mappings for usage cost totals. Absent: agent-reported costs only. */
+  usage?: UsageSettings;
+}
+
+/** A custom price for one model, USD per million tokens. */
+export interface ModelPrice {
+  model: string;
+  input_per_million: number;
+  output_per_million: number;
+  /** Absent: cache reads price at the input price. */
+  cache_read_per_million?: number;
+  /** Absent: cache writes price at the input price. */
+  cache_write_per_million?: number;
+}
+
+/** Count one model id's usage toward another model's totals. */
+export interface ModelMapping {
+  from: string;
+  to: string;
+}
+
+export interface UsageSettings {
+  model_prices?: ModelPrice[];
+  model_mappings?: ModelMapping[];
 }
 
 /** How long a top-level thread goes without a turn before it moves to its project's Older group. */
@@ -3598,6 +3622,8 @@ export type UsageGroup = "provider" | "model" | "day" | "thread";
 export interface UsageSummaryParams {
   since?: DateTime;
   group_by?: UsageGroup;
+  /** Aggregate every reachable machine; unreachable ones contribute their last snapshot, named stale in `machines`. */
+  pooled?: boolean;
 }
 
 export interface UsageRow {
@@ -3605,11 +3631,25 @@ export interface UsageRow {
   turns: number;
   usage: Usage;
   cost_usd: number;
+  /** Some cost came from custom per-model prices: an API-equivalent estimate. */
+  cost_estimated?: boolean;
+  /** Tokens with neither a reported cost nor a custom price: cost understates this row. */
+  unpriced?: boolean;
+}
+
+/** One machine's part in a pooled usage answer. */
+export interface MachineUsageStatus {
+  machine_id: string;
+  name: string;
+  reachable: boolean;
+  updated_at?: string;
+  stale?: boolean;
 }
 
 export interface UsageSummaryResult {
   rows: UsageRow[];
   total: UsageRow;
+  machines?: MachineUsageStatus[];
 }
 
 export interface UsageLimitsParams {
@@ -3621,9 +3661,17 @@ export interface UsageLimitsParams {
   instances?: ProviderInstance[];
   /** Also read every named account. */
   all_accounts?: boolean;
+  /** Pool the same account across machines into one entry with the freshest windows. */
+  pooled?: boolean;
 }
 /** Where a provider's current limits came from. */
-export type LimitsSource = "live" | "session" | "stored";
+export type LimitsSource = "live" | "session" | "stored" | "quota_source";
+
+/** Banked reset credits a provider reports for an account. */
+export interface ResetCredits {
+  available: number;
+  redeemable?: boolean;
+}
 /** Why a provider's live read did not update its limits. */
 /**
  * Why a provider's live read left its limits as they were. `signed_out` (the provider itself has no login)
@@ -3644,13 +3692,73 @@ export interface ProviderLimits {
   retry_at?: string;
   /** Set on per-account entries; unset on the global default per kind. */
   instance?: string;
+  /** The account across machines, `<kind>:<email>` lowercase, when known. */
+  account_key?: string;
+  machine_id?: string;
+  machine_name?: string;
+  /** Machines whose readings pooled into this entry, freshest first. */
+  pooled_from?: string[];
+  reset_credits?: ResetCredits;
 }
+
+/** The health of one configured HTTP quota source. */
+export interface QuotaSourceStatus {
+  id: string;
+  name: string;
+  provider: ProviderKind;
+  instance?: string;
+  ok: boolean;
+  error?: string;
+  updated_at?: string;
+}
+
 export interface UsageLimitsResult {
   providers: ProviderLimits[];
   /** Providers with a live read in flight. */
   refreshing?: ProviderKind[];
   /** Per-account entries (`instance` set). Absent from older daemons. */
   accounts?: ProviderLimits[];
+  machines?: MachineUsageStatus[];
+  quota_sources?: QuotaSourceStatus[];
+}
+
+/** One configured HTTP quota source. The bearer is never returned. */
+export interface QuotaSourceView {
+  id: string;
+  name: string;
+  url: string;
+  provider: ProviderKind;
+  instance?: string;
+  has_bearer?: boolean;
+}
+
+export interface QuotaSourcesResult {
+  sources: QuotaSourceView[];
+  status?: QuotaSourceStatus[];
+}
+
+export interface QuotaSourceInput {
+  id?: string;
+  name: string;
+  url: string;
+  provider: ProviderKind;
+  instance?: string;
+  /** Absent keeps the stored token; empty clears it. */
+  bearer?: string;
+}
+
+export interface QuotaSourcesSetParams {
+  sources: QuotaSourceInput[];
+}
+
+export interface ResetCreditRedeemParams {
+  provider: ProviderInstance;
+  window: string;
+  confirm?: boolean;
+}
+
+export interface ResetCreditRedeemResult {
+  message: string;
 }
 
 export type AccountStatus = "signed_in" | "needs_sign_in" | "signed_out" | "unknown";
@@ -5924,6 +6032,9 @@ export interface Methods {
   "secrets.add": [SecretsAddParams, SecretsAddResult];
   "usage.summary": [UsageSummaryParams, UsageSummaryResult];
   "usage.limits": [UsageLimitsParams, UsageLimitsResult];
+  "usage.quota_sources.get": [Empty, QuotaSourcesResult];
+  "usage.quota_sources.set": [QuotaSourcesSetParams, QuotaSourcesResult];
+  "usage.reset_credit.redeem": [ResetCreditRedeemParams, ResetCreditRedeemResult];
   "git.status": [GitStatusParams, GitStatus];
   "git.log": [GitLogParams, GitLogResult];
   "git.branches": [GitBranchesParams, GitBranchesResult];

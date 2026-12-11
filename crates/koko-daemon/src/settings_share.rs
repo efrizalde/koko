@@ -95,6 +95,9 @@ classify!(SETTINGS_FIELDS, every_settings_field_is_classified, Settings, {
     accounts_shared => PerMachine,
     // Keyed by this machine's project ids.
     thread_cleanup => PerMachine,
+    // Prices and model mappings price pooled totals, so every machine
+    // should agree on them.
+    usage => Shared,
 });
 
 classify!(PROVIDER_FIELDS, every_provider_field_is_classified, ProviderSettings, {
@@ -556,6 +559,16 @@ mod tests {
                 ..Default::default()
             },
             thread_cleanup: [("p".to_string(), koko_protocol::ThreadCleanupSettings::default())].into(),
+            usage: koko_protocol::UsageSettings {
+                model_prices: vec![koko_protocol::ModelPrice {
+                    model: "m".into(),
+                    input_per_million: 1.0,
+                    output_per_million: 2.0,
+                    cache_read_per_million: None,
+                    cache_write_per_million: None,
+                }],
+                model_mappings: Vec::new(),
+            },
             ..Settings::default()
         };
         let mut provider = ProviderSettings::default();
