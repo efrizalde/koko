@@ -34,6 +34,7 @@ mod child_questions;
 mod claude_sessions;
 mod delegation;
 mod federated_tools;
+mod fork_turn;
 pub(crate) mod fork_machine;
 pub(crate) mod group_git;
 mod group_pr;
@@ -2041,6 +2042,7 @@ impl Orchestrator {
             subagent: None,
             delegation: None,
             members,
+            forked_from: None,
         };
         let store = self.inner.store.clone();
         let (thread, events) = tokio::task::spawn_blocking(move || store.thread_import(thread, history.events)).await??;
@@ -2256,6 +2258,7 @@ impl Orchestrator {
             subagent: None,
             delegation: None,
             members,
+            forked_from: None,
         };
         self.inner.store.thread_upsert(&thread)?;
         if params.pin_account || thread.provider.instance != "default" {
@@ -5087,7 +5090,45 @@ impl Orchestrator {
             let _ = waiting.changed().await;
         }
         let rewind = self.inner.pending_rewinds.lock().await.remove(&thread.id);
-        self.spawn_session(thread, rewind).await.map(|live| (live, false))
+        let native_fork = rewind.is_some()
+            && thread.forked_from.as_ref().is_some_and(|lineage| lineage.conversation == ForkConversation::Native)
+            && self.inner.store.meta_get(&format!("fork_native:{}", thread.id)).ok().flatten().as_deref() == Some("1");
+        match self.spawn_session(thread, rewind).await {
+            Ok(live) => {
+                if native_fork {
+                    let _ = self.inner.store.meta_set(&format!("fork_native:{}", thread.id), "");
+                }
+                Ok((live, false))
+            }
+            Err(error) if native_fork => {
+                // The provider could not fork its session at the boundary.
+                // The fork keeps its copied transcript and continues from it
+                // instead of failing the send; the lineage says so.
+                let mut fallback = thread.clone();
+                fallback.provider_session_id = None;
+                if let Some(lineage) = &mut fallback.forked_from {
+                    lineage.conversation = ForkConversation::Reconstructed;
+                }
+                self.inner.store.meta_set(&format!("fork_native:{}", thread.id), "")?;
+                if let Some(handoff) = self.inner.store.meta_get(&format!("fork_handoff:{}", thread.id))? {
+                    self.inner.store.meta_set(&format!("handoff:{}", thread.id), &handoff)?;
+                }
+                let fallback = self.update_thread(fallback)?;
+                self.save_account_binding(&fallback)?;
+                self.emit(
+                    thread.id,
+                    None,
+                    EventPayload::ProviderNotice {
+                        text: "The provider couldn't fork its session, so this thread continues from the copied transcript.".into(),
+                        level: NoticeLevel::Info,
+                        data: None,
+                        problem: None,
+                    },
+                )?;
+                self.spawn_session(&fallback, None).await.map(|live| (live, false)).map_err(|_| error)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     async fn spawn_session(&self, thread: &Thread, rewind: Option<RewindPoint>) -> Result<Arc<LiveSession>> {

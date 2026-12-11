@@ -718,6 +718,7 @@ impl Orchestrator {
             subagent: None,
             delegation: None,
             members: Vec::new(),
+            forked_from: None,
         };
         self.inner.store.thread_upsert(&thread).map_err(rpc_internal)?;
         let event = self.emit(thread.id, None, EventPayload::ThreadCreated { thread: thread.clone() }).map_err(rpc_internal)?;

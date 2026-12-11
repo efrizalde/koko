@@ -1338,6 +1338,11 @@ async fn dispatch_part_9(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             ok(state.orchestrator.revert(p.thread_id, p.turn_id, p.restore_files).await.map_err(bad)?)
         }
+        ThreadsFork::NAME => {
+            let p: ThreadsForkParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.orchestrator.fork_thread(p).await.map_err(bad)?)
+        }
         ThreadsRegenerate::NAME => {
             let p: ThreadsRegenerateParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
