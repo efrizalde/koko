@@ -653,6 +653,9 @@ export interface UploadedAsset {
   name: string
   media_type: string
   size: number
+  /** The machine the upload landed on when it is not the one asked for: the machine the user is at, when the
+   * thread's machine is away. The queued send carries the bytes from there; the draft re-uploads when it returns. */
+  uploadedTo?: string
 }
 
 /** `uploadFile`: POST the bytes to the daemon's `/assets`. */
@@ -696,7 +699,7 @@ export async function assetBytes(assetId: string, threadId?: ThreadId, machineId
 
 /** Clipboard images use the same upload contract as files, without a temporary file. */
 export async function uploadBytes(name: string, mediaType: string, bytes: ArrayBuffer | Uint8Array, threadId?: ThreadId, machineId?: MachineId): Promise<UploadedAsset> {
-  const response = await assetsOwner(threadId, machineId).fetch('/assets', {
+  const post = (client: ReturnType<typeof assetsOwner>) => client.fetch('/assets', {
     method: 'POST',
     headers: {
       origin: 'tauri://localhost',
@@ -705,9 +708,23 @@ export async function uploadBytes(name: string, mediaType: string, bytes: ArrayB
     },
     body: bytes as BodyInit,
   })
+  const owner = assetsOwner(threadId, machineId)
+  let response: Response
+  let uploadedTo: string | undefined
+  try {
+    response = await post(owner)
+  } catch (e) {
+    // The thread's machine is away: the upload lands on the machine the user is at instead, so the draft keeps
+    // its attachment and the queued send carries the bytes from there when the machine returns.
+    const home = localClient()
+    if (!(e instanceof OfflineError) || !home || home === owner) throw e
+    response = await post(home)
+    uploadedTo = ''
+  }
   if (!response.ok) {
     const detail = (await response.text()).trim()
     throw new Error(detail || `Upload failed (${response.status})`)
   }
-  return (await response.json()) as UploadedAsset
+  const asset = (await response.json()) as UploadedAsset
+  return uploadedTo === undefined ? asset : { ...asset, uploadedTo }
 }

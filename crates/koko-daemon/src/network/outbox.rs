@@ -315,6 +315,25 @@ async fn pass(state: &AppState, hub: &Arc<dyn RemoteHub>, in_flight: &InFlight) 
 }
 
 async fn deliver(state: &AppState, item: &OutboxItem) -> Delivery {
+    // A queued send names uploads by asset id; stage the ones this machine holds on the target first, so the
+    // send is not refused for an attachment that never travelled.
+    if matches!(item.kind, OutboxKind::ThreadCreate | OutboxKind::ThreadSend) {
+        let message = match item.kind {
+            OutboxKind::ThreadCreate => {
+                serde_json::from_value::<ThreadsCreateParams>(item.payload.clone()).ok().and_then(|create| create.message)
+            }
+            _ => serde_json::from_value::<ThreadsSendParams>(item.payload.clone()).ok().map(|send| send.message),
+        };
+        if let Some(message) = message {
+            let Some(hub) = state.orchestrator.remote_hub().cloned() else {
+                return Delivery::Failed("The machine network is not available on this machine.".into());
+            };
+            if let Err(delivery) = super::assets_push::push_message_assets(&state.paths, &state.store, &*hub, &item.target, &message).await
+            {
+                return delivery;
+            }
+        }
+    }
     match item.kind {
         OutboxKind::Delegate => state.orchestrator.remote_deliver_delegate(item).await,
         OutboxKind::ThreadCreate => state.orchestrator.remote_deliver_call(item, PeerThreadCreate::NAME).await,
