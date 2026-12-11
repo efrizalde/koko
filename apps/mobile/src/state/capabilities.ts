@@ -1,4 +1,7 @@
-import { partToken } from "../../../../packages/koko-client/src/composerTokens.ts";
+import {
+  isSkillTriggerQuery,
+  partToken,
+} from "../../../../packages/koko-client/src/composerTokens.ts";
 import type { ContentPart, SkillInfo } from "./protocol";
 /** Preserve the provider's native skill/plugin distinction on the wire. */
 export function capabilityPart(skill: SkillInfo): ContentPart {
@@ -31,6 +34,8 @@ export function composerTrigger(
     text.slice(0, selection.start),
   );
   if (!match) return null;
+  // Prices are prose: a `$` query must be letter-led, as on the desktop.
+  if (match[1] === "$" && !isSkillTriggerQuery(match[2]!)) return null;
   return {
     marker: match[1] as ComposerTrigger["marker"],
     query: match[2]!,

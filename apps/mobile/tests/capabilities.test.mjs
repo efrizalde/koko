@@ -73,6 +73,33 @@ test("typing triggers suggestions at the caret and preserves surrounding text", 
   assert.equal(composerTrigger("/review", { start: 7, end: 7 }).marker, "/");
 });
 
+test("prices never open the skill panel, letter-led names still do", () => {
+  const at = text => composerTrigger(text, { start: text.length, end: text.length });
+  for (const text of [
+    "$20/month",
+    "$5-10",
+    "$3/1M",
+    '$5"',
+    "$5*",
+    "$5'",
+    "$2bn",
+    "$20",
+    "$1,000",
+    "$5.99",
+    "$10-$20",
+    "$9lives",
+    "costs $20/month",
+    "$review.",
+  ])
+    assert.equal(at(text), null, text);
+  assert.deepEqual(at("$"), { marker: "$", query: "", start: 0, end: 1 });
+  assert.equal(at("$review").query, "review");
+  assert.equal(at("$my-skill_2").query, "my-skill_2");
+  assert.equal(at("$ns:skill").query, "ns:skill");
+  assert.equal(at("@src/file").marker, "@");
+  assert.equal(at("/review").marker, "/");
+});
+
 test("connector login links wait for complete lines and reject credential-bearing URLs", async () => {
   const { connectorLoginOutput } = await import("../../../packages/koko-client/src/connectorLogin.ts");
   const read = connectorLoginOutput();
