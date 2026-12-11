@@ -95,6 +95,12 @@ async function expectConfirmation(f: Fixture, label: string) {
 async function run(variant: 'dark' | 'light') {
   const data = path.join(out, `scratch-${mode}-${variant}`)
   const threadId = await seed(data, port + (variant === 'light' ? 1 : 0))
+  // Open the notes file as an inactive tab beside the chat; the file leg switches to it with ⌘2
+  // (a transcript link's text is not a locatable element for the harness).
+  writeFileSync(path.join(data, 'gpuix-ui.json'), JSON.stringify({
+    'koko.tabs.threads': [],
+    'koko.split-view.v2': { version: 2, root: { kind: 'leaf', id: 'main', threadId }, focusedPaneId: 'main', groups: { main: { threadId, tabs: [{ kind: 'chat' }, { kind: 'file', path: 'notes.md', root: 'project' }], active: 'chat', preview: null } } },
+  }))
   const f = await launch(path.join(appRoot, 'src/main.tsx'), {
     KOKO_APPEARANCE: variant,
     KOKO_DATA_DIR: data,
@@ -105,25 +111,31 @@ async function run(variant: 'dark' | 'light') {
     KOKO_URL: '',
     KOKO_TOKEN: '',
     KOKO_HEADLESS: '1',
+    KOKO_REDUCED_MOTION: '1',
   })
   try {
     await f.app.getByTestId('app-ready').waitFor({ timeoutMs: 90_000 })
     await f.app.getByTestId(`thread-${threadId}`).waitFor({ timeoutMs: 30_000 })
     await f.app.getByTestId(`thread-${threadId}`).click()
     await waitForPainted(f.app, 'The notes live in', 30_000)
-    // Chat surface: the thread link.
+    // The seeded harness is not signed in on this VM; its dialog would (correctly) keep the chord for itself.
+    if ((await painted(f)).includes('Sign in Codex')) {
+      await f.app.getByText('Not now').click()
+      await Bun.sleep(800)
+    }
+    // Chat surface: the thread link. Window chords go through the root, as the dock checks press them.
     await f.app.getByTestId('composer').click()
-    await f.app.getByTestId('composer').press(COPY)
+    await f.app.getByTestId('app-ready').press(COPY)
     await expectConfirmation(f, 'thread link')
-    await Bun.sleep(600)
+    await Bun.sleep(900)
     await capture(f, path.join(out, `${mode}-chat-${variant}.png`))
     console.log(`shot ${mode}-chat-${variant}`)
-    // File tab: open notes.md from the reply link, then copy its path.
-    await f.app.getByText('notes.md').click()
-    await waitForPainted(f.app, 'Release notes', 30_000)
+    // File tab: switch to the seeded notes.md tab, then copy its path.
+    await f.app.getByTestId('app-ready').press(process.platform === 'darwin' ? 'cmd-2' : 'ctrl-2')
+    await waitForPainted(f.app, 'Copy-surface evidence file.', 30_000)
     await f.app.getByTestId('app-ready').press(COPY)
     await expectConfirmation(f, 'file path')
-    await Bun.sleep(600)
+    await Bun.sleep(250)
     await capture(f, path.join(out, `${mode}-file-${variant}.png`))
     console.log(`shot ${mode}-file-${variant}`)
     // Discoverability: the palette lists the action with its shortcut.
