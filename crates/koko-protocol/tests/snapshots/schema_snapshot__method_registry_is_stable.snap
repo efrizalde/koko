@@ -16,6 +16,7 @@ expression: names
 - sessions.import_get
 - sessions.import_cancel
 - providers.list
+- picker.refusals
 - providers.accounts.create
 - providers.accounts.sign_in
 - providers.accounts.usage
