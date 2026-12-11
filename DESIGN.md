@@ -530,7 +530,14 @@ composer surface. Disabled Send always has a stated reason.
 line ("Edited 2 files · ran 3 commands") that opens into a tree of tool
 rows. Request cards (approvals, questions) stack over the composer and
 are keyboard-answerable on desktop. Density modes can hide successful
-or all tool rows; approvals and errors always show.
+or all tool rows; approvals and errors always show. Rendered fences
+(math, diagrams, SVG pictures) share one anatomy: a code header with a
+Preview/Source switch, expand, and copy; the picture sits at its own
+size until it outgrows the column; a fence that cannot be drawn stays
+source with a plain note, and a simplified picture names what was
+removed. Agent artwork is drawn only from a whitelist; fixed-color
+artwork keeps its colors on a light canvas in dark mode, while
+theme-following artwork recolors with the theme.
 
 **Menus, sheets, dialogs, toasts.** Menus anchor to their trigger, open
 in 250ms about the trigger corner, highlight nothing until pointer or

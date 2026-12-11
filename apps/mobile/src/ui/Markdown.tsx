@@ -27,6 +27,8 @@ import {
 import { MONO, radius, useTextScale, useTheme } from "./theme";
 import { scaleFont, scaleLine } from "./textScale";
 import { MermaidBlock } from "./Mermaid";
+import { SvgBlock } from "./Svg";
+import { isSvgLanguage } from "../../../../packages/koko-client/src/svgFence";
 import { taskLinkId } from "../state/tasksModel";
 import { TaskRef } from "./TaskRef";
 import { NoteRef } from "./NoteRef";
@@ -321,6 +323,11 @@ export const Markdown = memo(function Markdown({
             if (language === "mermaid" && first >= 0 && section.trimEnd().endsWith("```")) {
               const source = section.slice(first + 1).replace(/```\s*$/, "").trim();
               return <MermaidBlock key={`mermaid:${s}`} source={source} code={<Code text={source} language="mermaid" />} />;
+            }
+            // A finished svg fence is drawn as a picture; one still streaming stays code (#338).
+            if (isSvgLanguage(language) && first >= 0 && section.trimEnd().endsWith("```")) {
+              const source = section.slice(first + 1).replace(/```\s*$/, "").trim();
+              return <SvgBlock key={`svg:${s}`} source={source} code={<Code text={source} language="svg" />} />;
             }
             return (
               <Code

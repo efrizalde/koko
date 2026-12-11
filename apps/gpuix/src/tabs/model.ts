@@ -21,6 +21,7 @@ export type Tab =
   | { kind: 'visual'; id: string; title?: string }
   | { kind: 'artifact'; path: string; title?: string; url?: string }
   | { kind: 'mermaid'; code: string; title?: string }
+  | { kind: 'svg'; code: string; title?: string }
   | { kind: 'image'; source: string; label?: string }
   /** A pinned child thread (native subagent, delegated agent or helper). */
   | { kind: 'thread'; id: string; title?: string }
@@ -75,6 +76,7 @@ export function tabKey(tab: Tab): string {
     case 'note': case 'task': case 'visual': case 'thread': return `${tab.kind}:${tab.id}`
     case 'artifact': return `artifact:${tab.path}`
     case 'mermaid': return `mermaid:${hash(tab.code)}`
+    case 'svg': return `svg:${hash(tab.code)}`
     case 'image': return `image:${tab.source}`
   }
 }
@@ -280,6 +282,7 @@ const KINDS: Record<TabKind, (t: Record<string, unknown>) => boolean> = {
   thread: (t) => typeof t.id === 'string',
   artifact: (t) => typeof t.path === 'string',
   mermaid: (t) => typeof t.code === 'string' && t.code.length <= 64_000,
+  svg: (t) => typeof t.code === 'string' && t.code.length <= 140_000,
   image: (t) => typeof t.source === 'string',
 }
 
