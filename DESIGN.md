@@ -611,6 +611,16 @@ highlight, frost classes, readability floors), not a blur filter.
   branches: contrast forces Solid scope, real card borders, and
   stronger problem edges. Chrome text is non-selectable; document
   bodies opt into selection.
+- **File editor.** Save state reads at a glance and stays quiet: the
+  tab carries the unsaved dot, the file header says "Unsaved" or
+  "Saving…" in tertiary text, and a completed save simply clears
+  both — no success toast, no "Saved" banner. Optional autosave
+  (off by default, per device) writes after typing pauses for the
+  chosen delay; it never overwrites a file that changed on disk
+  (the conflict bar's Reload / Keep mine decides first), and a
+  failed autosave is one problem toast per failure episode with a
+  Retry, never a stack of repeats. Leaving the file view or
+  closing the window flushes a pending autosave at once.
 
 ## Mobile Conventions (Expo)
 
