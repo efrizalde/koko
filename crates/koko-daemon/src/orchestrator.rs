@@ -10732,7 +10732,12 @@ mod tests {
         assert_eq!(queue.iter().map(|item| item.id).collect::<Vec<_>>(), vec![third.id, first.id, second.id]);
         // A move sends nothing by itself.
         assert!(
-            !fixture.store.events_for_thread(thread.id).unwrap().iter().any(|event| matches!(event.payload, EventPayload::TurnStarted { .. }))
+            !fixture
+                .store
+                .events_for_thread(thread.id)
+                .unwrap()
+                .iter()
+                .any(|event| matches!(event.payload, EventPayload::TurnStarted { .. }))
         );
         // The new head is what drains first.
         fixture.orchestrator.drain_queues().await.unwrap();
@@ -10745,7 +10750,10 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(messages.lock().await[0].plain_text(), "third");
-        assert_eq!(fixture.store.queue_list(Some(thread.id)).unwrap().iter().map(|item| item.id).collect::<Vec<_>>(), vec![first.id, second.id]);
+        assert_eq!(
+            fixture.store.queue_list(Some(thread.id)).unwrap().iter().map(|item| item.id).collect::<Vec<_>>(),
+            vec![first.id, second.id]
+        );
     }
 
     #[tokio::test]
