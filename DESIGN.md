@@ -651,6 +651,16 @@ visual theme contract, so behaviour and language match across
 platforms. Brand seeds (carbon, bone, lime) and the twin-K mark are
 the same values on both platforms.
 
+- **Attention is a triage queue, not an archive.** One shared model
+  decides which threads claim attention (blocked, failed,
+  finished-unseen) for the bell, the rail dots, attention cycling,
+  and Older grouping. A failed thread's claim expires four
+  hours after its last activity, quietly and live in open lists: no
+  badge, banner, or animation marks the moment, and the thread's
+  failed state stays visible in the thread itself. Blocked and
+  finished-unseen claims never expire by age. Expiry never touches the
+  thread, its failure record, or its history.
+
 Deliberately diverged (recorded, not drift): mobile radii and control
 heights are larger for touch (48/36/32 vs desktop 24/28/32); mobile's
 commit button is a solid fill where desktop uses a tint; icon sets are
