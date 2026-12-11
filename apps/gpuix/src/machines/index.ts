@@ -66,6 +66,8 @@ export interface MachineRow {
   status: MachineConnectionStatus
   /** Not reachable now (offline, paused or unpaired): its threads are cached copies. */
   offline: boolean
+  /** Learned often-offline: online less than about 22 hours on most recent days. */
+  oftenOffline?: boolean
   isLocal: boolean
   lastSeenAt?: number
   glyph: MachineGlyph
@@ -98,6 +100,7 @@ export function machineRows(h: MachineHub): MachineRow[] {
       machineId, name,
       status: connection.status,
       offline: !LIVE.has(connection.status),
+      ...(connection.record.oftenOffline ? { oftenOffline: true } : {}),
       isLocal: machineId === local,
       ...(connection.lastSeenAt !== undefined ? { lastSeenAt: connection.lastSeenAt } : {}),
       glyph: glyphs.get(machineId) ?? machineGlyph({ machineId, name }),

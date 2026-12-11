@@ -31,6 +31,8 @@ export interface MachineCardModel {
   reaching: boolean
   /** This app reaches it, and the daemon of this computer has no session to it: what goes through the daemon fails. */
   linkDown: boolean
+  /** Learned often-offline: online less than about 22 hours on most recent days. */
+  oftenOffline: boolean
   /** The machine runs an older version than the one the user is at. */
   behind: boolean
   canPause: boolean
@@ -90,6 +92,7 @@ export function buildCards(input: {
       specs: machineSpecs(info),
       harnesses: harnessChips(info && info.harnesses?.length ? info.harnesses : harnesses),
       harnessesKnown: !!(info && info.harnesses) || !!card?.harnesses,
+      oftenOffline: !!(card?.often_offline ?? row.oftenOffline),
       behind: !row.isLocal && isBehind(version, input.latest),
       canPause: row.member && !row.isLocal,
       canRename: row.member,

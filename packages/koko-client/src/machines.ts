@@ -76,6 +76,8 @@ export interface MachineRecord {
   tsName?: string;
   /** Explicit user opt-in allowing plain HTTP/WS on private RFC1918/LAN routes saved for this machine. */
   allowLanCleartext?: boolean;
+  /** Learned often-offline, as the member list last reported it: connecting does not block loading. */
+  oftenOffline?: boolean;
 }
 
 type MaybePromise<T> = T | Promise<T>;
@@ -335,6 +337,8 @@ export interface MachineSummary {
   status: MachineConnectionStatus;
   /** The machine's lists are cached copies. */
   offline: boolean;
+  /** Learned often-offline by a member daemon: online less than about 22 hours on most recent days. */
+  oftenOffline?: boolean;
   lastSeenAt?: number;
   isLocal: boolean;
   glyph: MachineGlyph;
@@ -673,9 +677,12 @@ export class MachineSet {
     if (this.disposed) return;
     await this.connectAll();
     await this.syncMembers();
-    // A machine that had no token may be mintable now that a member is up.
+    // A machine that had no token may be mintable now that a member is up. An often-offline one
+    // is dialed without holding loading up, as in `connectAll`.
+    const unpaired = [...this.slots.values()].filter((slot) => slot.status === "unpaired" && !slot.record.paused);
+    for (const slot of unpaired) if (slot.record.oftenOffline) void this.connectSlot(slot);
     await mapLimit(
-      [...this.slots.values()].filter((slot) => slot.status === "unpaired" && !slot.record.paused),
+      unpaired.filter((slot) => !slot.record.oftenOffline),
       4,
       (slot) => this.connectSlot(slot),
     );
@@ -1266,6 +1273,7 @@ export class MachineSet {
           name: friendlyMachineName(slot.record.name, slot.record.tsName) || slot.record.name,
           status: slot.status,
           offline: offline.has(machineId),
+          ...(slot.record.oftenOffline ? { oftenOffline: true } : {}),
           lastSeenAt: lastSeenAt.get(machineId),
           isLocal: machineId === this.localId,
           glyph: glyphs.get(machineId) ?? machineGlyph({ machineId, name: slot.record.name }),
@@ -1444,7 +1452,10 @@ export class MachineSet {
 
   private async connectAll(): Promise<void> {
     const todo = [...this.slots.values()].filter((slot) => !slot.record.paused && !LIVE.has(slot.status));
-    await mapLimit(todo, 4, (slot) => this.connectSlot(slot));
+    // A machine learned often-offline is dialed in the background: loading does not wait for it.
+    const awaited = todo.filter((slot) => !slot.record.oftenOffline);
+    for (const slot of todo) if (slot.record.oftenOffline) void this.connectSlot(slot);
+    await mapLimit(awaited, 4, (slot) => this.connectSlot(slot));
     // A machine only reachable through a member waits for that member to be up.
     // Only machines that now have a relay route they have not tried; the direct routes that failed are not probed again.
     const waiting = todo.filter(
@@ -1476,12 +1487,14 @@ export class MachineSet {
           return;
         }
         if (result.kind === "open") this.adopt(slot, result.opened);
-        else this.goOffline(slot, result.kind === "unpaired" ? "unpaired" : "offline", result.error);
+        // An often-offline machine being away is expected, not a failure: no error on its row.
+        else this.goOffline(slot, result.kind === "unpaired" ? "unpaired" : "offline", slot.record.oftenOffline ? undefined : result.error);
       } catch (error) {
         // Never offline without a reason: the row shows what went wrong, so a broken attempt is not a silent "Offline".
+        // An often-offline machine is the exception: away is its normal state, and its row says so.
         if (gen === slot.gen) {
           const detail = error instanceof Error && error.message ? error.message : String(error);
-          this.goOffline(slot, "offline", { code: "unreachable", message: connectFailureMessage(slot.record.name, detail) });
+          this.goOffline(slot, "offline", slot.record.oftenOffline ? undefined : { code: "unreachable", message: connectFailureMessage(slot.record.name, detail) });
         }
       }
     })().finally(() => {
@@ -2018,13 +2031,17 @@ export class MachineSet {
           paused: card.status === "paused",
           ...(card.signing_key ? { signingKey: card.signing_key } : {}),
           ...(card.ts_name ? { tsName: card.ts_name } : {}),
+          ...(card.often_offline ? { oftenOffline: true } : {}),
         });
         fresh.push(slot);
       } else {
         const record = slot.record;
         const paused = card.status === "paused";
         const tsName = card.ts_name ?? undefined;
-        const changed = record.name !== card.name || record.os !== card.os || !record.member || !!record.paused !== paused || record.tsName !== tsName;
+        const oftenOffline = card.often_offline ? true : undefined;
+        const changed = record.name !== card.name || record.os !== card.os || !record.member || !!record.paused !== paused || record.tsName !== tsName || record.oftenOffline !== oftenOffline;
+        if (oftenOffline) record.oftenOffline = true;
+        else delete record.oftenOffline;
         record.name = card.name;
         if (tsName) record.tsName = tsName;
         else delete record.tsName;

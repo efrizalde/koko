@@ -59,19 +59,21 @@ export function threadMachineWord(home: { showGlyph: boolean; name: string } | u
   return home?.showGlyph ? shortMachineName(home.name) : "";
 }
 
-/** One row of the new-thread machine menu: pick the machine, or set the project up there. */
+/** One row of the new-thread machine menu: pick the machine, set the project up there, or hand the choice to balancing. */
 export interface MachineMenuRow {
   machineId: MachineId;
   title: string;
   subtitle: string;
   checked: boolean;
   disabled: boolean;
-  action: "pick" | "setup" | "none";
+  action: "pick" | "setup" | "none" | "auto";
 }
 
 /**
  * The machine chip's menu (§2.3): one row per machine. A machine without the project leads into Set up project when
- * `sender` (an online machine with the project) and the gate allow it; otherwise it is disabled and says why.
+ * `sender` (an online machine with the project) and the gate allow it; otherwise it is disabled and says why. With
+ * balancing on, an Auto row leads: it names the machine balancing picked and why, and picking a machine by hand
+ * still wins over it.
  */
 export function machineMenuRows(input: {
   choices: readonly MachineChoice[];
@@ -79,8 +81,22 @@ export function machineMenuRows(input: {
   online: (machineId: MachineId) => boolean;
   /** Whether the project can be set up on this machine from here (a sender exists and both run 0.21.0+). */
   canSetUp: (machineId: MachineId) => boolean;
+  /** Balancing state: the pick is automatic, with its one-sentence reason, and each machine's weight word. */
+  balance?: { auto: boolean; reason?: string; weightWord: (machineId: MachineId) => string | undefined };
 }): MachineMenuRow[] {
-  return input.choices.map((choice) => {
+  const rows: MachineMenuRow[] = [];
+  if (input.balance) {
+    const chosen = input.choices.find((choice) => choice.machineId === input.chosen);
+    rows.push({
+      machineId: input.chosen ?? "",
+      title: "Auto",
+      subtitle: input.balance.auto ? (input.balance.reason ?? "") : "Balance new threads across machines",
+      checked: input.balance.auto,
+      disabled: !chosen,
+      action: "auto",
+    });
+  }
+  for (const row of input.choices.map((choice): MachineMenuRow => {
     if (choice.state === "no-checkout") {
       const online = input.online(choice.machineId);
       const setUp = online && input.canSetUp(choice.machineId);
@@ -93,15 +109,17 @@ export function machineMenuRows(input: {
         action: setUp ? "setup" : "none",
       };
     }
+    const weight = input.balance?.weightWord(choice.machineId);
     return {
       machineId: choice.machineId,
       title: choice.name,
-      subtitle: withPaired(choice.detail, choice.isLocal),
-      checked: choice.machineId === input.chosen,
+      subtitle: withPaired(weight ? `${choice.detail} · ${weight}` : choice.detail, choice.isLocal),
+      checked: choice.machineId === input.chosen && !input.balance?.auto,
       disabled: !choice.selectable,
       action: choice.selectable ? "pick" : "none",
     };
-  });
+  })) rows.push(row);
+  return rows;
 }
 
 /**

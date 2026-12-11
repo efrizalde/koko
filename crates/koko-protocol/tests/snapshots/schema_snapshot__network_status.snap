@@ -252,6 +252,10 @@ expression: schema_for!(NetworkStatus)
             "null"
           ],
           "format": "float"
+        },
+        "often_offline": {
+          "description": "Learned from the same samples: online less than about 22 hours on most recent days. Clears\nafter sustained uptime. Never true for the machine serving the card.",
+          "type": "boolean"
         }
       },
       "required": [

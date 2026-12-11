@@ -446,7 +446,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
         const target = machine.remote && !coordinator && !extras.task ? machine.chosen : undefined
         const client = localClient()
         if (!client) throw new Error('Reconnect and try again.')
-        if (machine.show && machine.chosen) chooseMachine(machine.key, machine.chosen.machineId, pane.id)
+        if (machine.show && machine.chosen) chooseMachine(machine.key, machine.chosen.machineId, pane.id, undefined, { manual: false })
         // Enter starts the chat on this frame (`composer/newChats.ts`): the thread id is ours, the page switches and the
         // prompt flies into its bubble while the daemon makes the thread behind it.
         const threadId = uuidv7()

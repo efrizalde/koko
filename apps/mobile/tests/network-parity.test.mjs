@@ -236,6 +236,26 @@ test("a machine without the project is one row: set up when it can be, otherwise
   assert.ok(rows.every((row) => !/ on |this phone is here/.test(row.subtitle) && !row.title.includes("(")), "no machine name repeated, no aside in the title");
 });
 
+test("with balancing on, an Auto row leads and names the pick; a manual pick unchecks it", () => {
+  const choice = (machineId, name, extra = {}) => ({ machineId, name, state: "online", isLocal: false, selectable: true, detail: "Online", ...extra });
+  const choices = [choice("mac", "Mac", { isLocal: true }), choice("studio", "Studio"), choice("lap", "Laptop", { detail: "Online · often offline", oftenOffline: true })];
+  const balance = { auto: true, reason: "Auto: Studio — idle", weightWord: (id) => (id === "studio" ? "Prefer" : undefined) };
+  const rows = machineMenuRows({ choices, chosen: "studio", online: () => true, canSetUp: () => false, balance });
+  assert.deepEqual(
+    rows.map((row) => [row.title, row.subtitle, row.action, row.checked]),
+    [
+      ["Auto", "Auto: Studio — idle", "auto", true],
+      ["Mac", "Online · Paired with this phone", "pick", false],
+      ["Studio", "Online · Prefer", "pick", false],
+      ["Laptop", "Online · often offline", "pick", false],
+    ],
+  );
+  const manual = machineMenuRows({ choices, chosen: "mac", online: () => true, canSetUp: () => false, balance: { ...balance, auto: false, reason: undefined } });
+  assert.equal(manual[0].checked, false);
+  assert.equal(manual[0].subtitle, "Balance new threads across machines");
+  assert.equal(manual.find((row) => row.action === "pick" && row.machineId === "mac").checked, true, "the manual pick is the checked row");
+});
+
 test("the fork sheet's missing rows lead into setup only when the sender can send the project", () => {
   const model = threadMachineModel({
     machines: [machine("mac", "Mac Studio"), machine("vps", "vps"), machine("old", "old-box")],
