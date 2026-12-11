@@ -53,7 +53,7 @@ import { Icon } from './icons.tsx'
 import { MatrixLoader } from './MatrixLoader.tsx'
 import { Spinner } from './kit/Spinner.tsx'
 import { upsert as upsertTask } from './tasks/store.ts'
-import { localClient, requireThreadClient, ownProjectId, machineOfThreadId, type StateThread, getState, refreshLists, setThreadOpen, usePaneCompact, focusPane, getFocusedPaneId, usePaneAccess, getPane, selectPaneThread, setPane, set, useApp } from './state.ts'
+import { localClient, requireThreadClient, ownProjectId, machineOfThreadId, threadClientOrNull, cachedThreadBlocks, type StateThread, getState, refreshLists, setThreadOpen, usePaneCompact, focusPane, getFocusedPaneId, usePaneAccess, getPane, selectPaneThread, setPane, set, useApp } from './state.ts'
 import { withOwnerMachine } from './composer/threadMachine.ts'
 import { useCurrentSpaceId } from './spaces/current.ts'
 import { FONT_UI } from './theme.ts'
@@ -114,7 +114,11 @@ import { readClipboardFrom, sendClipboardTo } from './machines/clipboard.ts'
 import { MachineBadge } from './sidebar/MachineBadge.tsx'
 import { ThreadMachine } from './machines/ThreadMachine.tsx'
 import { useCompletion, type AttachmentView } from './composer/Completion.tsx'
-import { findSecret, scanInsert, type SecretMatch } from './composer/secretCatcher.ts'
+import { findSecret, insertedRange, scanInsert, type SecretMatch } from './composer/secretCatcher.ts'
+import { threadLinksInText } from '../../../packages/koko-client/src/threadReferences.ts'
+import { registerComposerDrop, unregisterComposerDrop, useComposerDropHover } from './composer/threadDrop.ts'
+import { threadSnapshotMarkdown, threadSnapshotName } from './composer/threadSnapshot.ts'
+import { prependThreadHistory, seedFromGet } from '../../../packages/koko-client/src/transcript.ts'
 import { isSummonedCard } from './shell/waitingLine.ts'
 import { SecretDetected, SecretNameForm, type SecretWorkspace, type StoredSecret } from './composer/SecretCatch.tsx'
 import { budgetLabel, budgetUsage, checkBudget } from '../../../packages/koko-client/src/attachmentBudget.ts'
@@ -144,7 +148,7 @@ import { observeElementBounds, type LayoutRect } from './native/layout.ts'
 import type { PaintTransformProps } from '@gpuix/native/host'
 
 import { hoverPressTransform } from './motion/press.ts'
-import { describe, problemLine } from './problems/describe.ts'
+import { describe, machineNameOf, problemLine } from './problems/describe.ts'
 import { toastProblem } from './problems/toast.ts'
 import {
   launchNewChat,
@@ -795,11 +799,22 @@ export function ComposerView(input: ComposerViewProps) {
   const card = useRef<PublicInstance | null>(null)
   // The completion list is as wide as the card. A layout observer feeds it: a synchronous bounds read returns nothing off macOS.
   const [cardWidth, setCardWidth] = useState<number | null>(null)
+  // A thread dragged from the sidebar lands here as a mention (`composer/threadDrop.ts`).
+  const threadDropHover = useComposerDropHover(props.draftKey)
+  const dropThreadRef = useRef<(threadId: string) => void>(() => {})
   useEffect(() => {
     const id = card.current?.id
     if (id == null) return
-    return observeElementBounds(renderer, { id }, (event) => { if (event.rect) setCardWidth((old) => (old !== null && Math.abs(old - event.rect!.width) < 0.5 ? old : event.rect!.width)) })
-  }, [renderer])
+    const stop = observeElementBounds(renderer, { id }, (event) => {
+      if (!event.rect) return
+      setCardWidth((old) => (old !== null && Math.abs(old - event.rect!.width) < 0.5 ? old : event.rect!.width))
+      if (!props.readOnly) registerComposerDrop(props.draftKey, event.rect, (threadId) => dropThreadRef.current(threadId))
+    })
+    return () => {
+      stop()
+      unregisterComposerDrop(props.draftKey)
+    }
+  }, [renderer, props.draftKey, props.readOnly])
   const [selection, setSelection] = useState<InputSelection>({ start: text.length, end: text.length, reversed: false, composing: false })
   const readSelection = () => {
     if (!tokenEditor.current) return
@@ -921,6 +936,7 @@ export function ComposerView(input: ComposerViewProps) {
     projectId: props.projectId,
     ...(props.listsOn ? { machine: props.listsOn } : {}),
     provider: provider ?? undefined,
+    providers,
     currentThreadId: props.currentThreadId,
     attachments: attachmentRefs,
     attachmentViews,
@@ -1433,6 +1449,53 @@ export function ComposerView(input: ComposerViewProps) {
     } finally { pendingHashes.current.delete(hash); cancelledPastes.current.delete(hash); setUploading((n) => n - 1) }
   }
 
+  /** A thread dropped from the sidebar: a chip when its machine is reachable, else a snapshot file of its transcript. */
+  const attachThreadSnapshot = async (thread: StateThread) => {
+    const machineName = machineNameOf(thread.machineId)
+    let blocks = await cachedThreadBlocks(thread.id, thread.machineId).catch(() => null)
+    if (!blocks?.length) {
+      try {
+        const client = requireThreadClient(thread.id, thread.machineId)
+        let state = seedFromGet(await client.call('threads.get', { thread_id: thread.id, transcript_limit: 500, include_tool_output: false }))
+        for (let page = 0; page < 10 && state.nextBeforeSeq != null; page++) {
+          const earlier = await client.call('threads.get', { thread_id: thread.id, transcript_limit: 500, include_tool_output: false, before_seq: state.nextBeforeSeq })
+          state = prependThreadHistory(state, earlier, [])
+        }
+        blocks = state.blocks
+      } catch {
+        blocks = null
+      }
+    }
+    if (!blocks?.length) {
+      setError(`“${thread.title || 'Untitled thread'}” is on ${machineName ?? 'another machine'}, which is away, and no copy of it is kept here.`)
+      focusEditor()
+      return
+    }
+    const bytes = new TextEncoder().encode(threadSnapshotMarkdown(thread, blocks, machineName ?? null))
+    const hash = contentHash(bytes)
+    const name = threadSnapshotName(thread, attachmentsNow.current.map((a) => a.name))
+    if (attachmentsNow.current.some((a) => a.hash === hash) || pendingHashes.current.has(hash)) { setFeedback(alreadyAttachedText([name])); focusEditor(); return }
+    pendingHashes.current.add(hash)
+    setUploading((n) => n + 1)
+    setError(null)
+    const machine = uploadTo
+    try {
+      const info = await uploadBytes(name, 'text/markdown', bytes, props.currentThreadId, props.uploadMachine)
+      const path = `data:text/markdown;base64,${Buffer.from(bytes).toString('base64')}`
+      setAttachments((list) => list.some((a) => a.hash === hash) ? list : [...list, { ...info, path, hash, machine, label: nextAttachmentLabel(info.media_type, list.map((a) => a.label)) }])
+      setFeedback(`Attached a snapshot of “${thread.title || 'Untitled thread'}”`)
+    } catch (e) {
+      setError(problemLine(e, { action: 'attach the thread snapshot' }))
+    } finally { pendingHashes.current.delete(hash); setUploading((n) => n - 1); focusEditor() }
+  }
+  dropThreadRef.current = (threadId) => {
+    const thread = getState().threads.find((t) => t.id === threadId)
+    if (!thread || props.readOnly) return
+    focusEditor()
+    if (threadClientOrNull(thread.id, thread.machineId)) completion.insertThreadChip(thread)
+    else void attachThreadSnapshot(thread)
+  }
+
   /** The inline undo: the file goes away (or never lands) and the text returns to where it was pasted. */
   const pasteInline = () => {
     const notice = pasteNotice
@@ -1587,7 +1650,7 @@ export function ComposerView(input: ComposerViewProps) {
         <GlassEdge radius={compact ? 14 : COMPOSER_RADIUS} color={g.frostHighlight} />
         {completion.menu(cardWidth)}
         {/* `dragOver && border-[color:var(--color-border-focus)]` with the card's `transition-colors duration-200`. */}
-        <DropHighlight over={dragOver} radius={compact ? 14 : COMPOSER_RADIUS} color={t.v('--color-border-focus')} />
+        <DropHighlight over={dragOver || threadDropHover} radius={compact ? 14 : COMPOSER_RADIUS} color={t.v('--color-border-focus')} />
         <div style={{ display: 'flex', flexDirection: 'column', paddingTop: 14, paddingBottom: 8, paddingLeft: 16, paddingRight: 16 }}>
           <QuoteChips
             quotes={quotes}
@@ -1651,12 +1714,18 @@ export function ComposerView(input: ComposerViewProps) {
                     setText(kept)
                     void addPastedText(large)
                   } else {
+                    // A pasted thread link (or copied reference) becomes a thread chip; typed text never converts.
+                    const inserted = !props.readOnly && !tokenEditor.current?.selection().composing ? insertedRange(textNow.current, next) : null
+                    const links = inserted && inserted.end - inserted.start > 1 ? threadLinksInText(next.slice(inserted.start, inserted.end)) : []
                     textNow.current = next
                     // Editing a recalled prompt makes it a normal draft (`composer/promptDraft.ts`).
                     setRecall((s) => recallEdited(s, next))
                     // A card waiting for a pause (`requests/typingGuard.ts`) starts its idle window over.
                     noteKeystroke()
                     setText(next)
+                    if (inserted && links.length) {
+                      for (const link of [...links].reverse()) completion.insertThreadChip(link, [inserted.start + link.start, inserted.start + link.end])
+                    }
                   }
                 }
                 if (error) setError(null)

@@ -930,6 +930,8 @@ mod tests {
                 thread_id: fixture.thread.id,
                 title: "Fixture".into(),
                 project_id: Some(fixture.thread.project_id),
+                agent: None,
+                folder: None,
             }],
         };
         fixture

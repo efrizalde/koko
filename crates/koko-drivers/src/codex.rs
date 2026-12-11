@@ -2563,8 +2563,11 @@ fn input_items(message: &UserMessage) -> Vec<Value> {
         match part {
             ContentPart::Text { text } => items.push(json!({ "type": "text", "text": text, "text_elements": [] })),
             ContentPart::FileMention { path } => items.push(json!({ "type": "text", "text": format!("@{path}"), "text_elements": [] })),
-            ContentPart::ThreadReference { thread_id, title, .. } => {
-                items.push(json!({ "type": "text", "text": thread_reference_text(*thread_id, title), "text_elements": [] }))
+            ContentPart::ThreadReference { thread_id, title, agent, folder, .. } => {
+                items.push(json!({ "type": "text", "text": thread_reference_text(*thread_id, title, agent.as_deref(), folder.as_deref()), "text_elements": [] }))
+            }
+            ContentPart::PullRequestReference { owner, repo, number, url, title, .. } => {
+                items.push(json!({ "type": "text", "text": pull_request_reference_text(owner, repo, *number, url, title), "text_elements": [] }))
             }
             ContentPart::Skill { name, path } => {
                 // App-server currently expects both the visible `$skill` text

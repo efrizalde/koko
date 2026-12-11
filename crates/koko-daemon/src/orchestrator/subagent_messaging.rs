@@ -47,7 +47,7 @@ impl Orchestrator {
         let Some(turn_id) = turn_id else {
             return self.save_unaccepted_subagent_message(input, &child, "Not delivered — subagent finished.");
         };
-        let native_message = self.subagent_provider_message(&input.message, &live)?;
+        let native_message = self.subagent_provider_message(&child, &input.message, &live).await?;
         let record = SubagentMessage {
             id: input.id,
             thread_id: child.id,
@@ -160,8 +160,9 @@ impl Orchestrator {
         Ok(record)
     }
 
-    fn subagent_provider_message(&self, message: &UserMessage, live: &LiveSession) -> Result<UserMessage> {
-        let expanded = self.provider_message(message, live);
+    async fn subagent_provider_message(&self, thread: &Thread, message: &UserMessage, live: &LiveSession) -> Result<UserMessage> {
+        let resolved = self.expand_pull_references(thread, message).await;
+        let expanded = self.provider_message(resolved.as_ref().unwrap_or(message), live);
         let mut parts = Vec::with_capacity(expanded.parts.len());
         for part in &expanded.parts {
             match part {

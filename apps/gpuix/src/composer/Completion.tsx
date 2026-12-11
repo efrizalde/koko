@@ -14,6 +14,10 @@ import { inlineTokenLabel, mentionTokenKind } from '@/lib/inlineTokenLabel'
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
   fuzzyScore,
+  hashAtCaret,
+  rankMentionModels,
+  rankMentionProjects,
+  rankPullRequests,
   rowScore,
   MENTION_ALL_PER_KIND,
   MENTION_FILTER_LABEL,
@@ -25,10 +29,11 @@ import {
   rankMentionTasks,
   type MentionFilter,
   type MentionKind,
+  type MentionModel,
 } from '../shared/views/composerMentions.ts'
 import { noteScopeLabel, noteTitle } from '@/state/notesModel'
 import { keyMatchesQuery, PRIORITY_LABEL, STATUS_LABEL } from '@/state/tasksModel'
-import { COMPUTER_MENTION_PATH, noteMentionPart, taskMentionPart } from '../../../../packages/koko-client/src/userInput.ts'
+import { COMPUTER_MENTION_PATH, modelMentionPart, noteMentionPart, projectMentionPart, taskMentionPart, type ModelReference } from '../../../../packages/koko-client/src/userInput.ts'
 import { sharesHome } from '../notes/home.ts'
 import { isMacKeys } from '../platform/keys.ts'
 import { MentionChips } from './MentionChips.tsx'
@@ -42,23 +47,28 @@ import { FONT_MONO } from '../theme.ts'
 import {
   buildStructuredTextParts,
   createComposerMentionReference,
+  createComposerPullReference,
+  pullReferenceIdentity,
+  pullReferencePart,
   type ComposerMentionReference,
+  type ComposerPullReference,
   convertTypedSlashSkills,
   type AttachmentReference,
 } from '../../../../packages/koko-client/src/composerTokens.ts'
-import { createComposerThreadReference, type ComposerThreadReference } from '../../../../packages/koko-client/src/threadReferences.ts'
+import { createComposerThreadReference, threadAgeLabel, threadAgentLabel, type ComposerThreadReference, type PastedThreadLink } from '../../../../packages/koko-client/src/threadReferences.ts'
 import { isChildThread } from '../../../../packages/koko-client/src/subagents.ts'
 import { skillSourceLabel, uniqueSkills } from '../../../../packages/koko-client/src/skillSources.ts'
 import { agentCommandSkills } from '../../../../packages/koko-client/src/nativeCommands.ts'
 import { skillsElsewhere, viewMachine, type ElsewhereSkill } from '../../../../packages/koko-client/src/skillSync.ts'
-import { FREE_CHAT_PROJECT_ID, isFreeChatProject, type ContentPart, type MachineId, type NoteId, type NoteSummary, type ProjectId, type ProviderKind, type SkillInfo, type TaskItem, type Thread } from '../../../../packages/koko-client/src/types.ts'
+import { FREE_CHAT_PROJECT_ID, isFreeChatProject, providerDisplayName, type ContentPart, type MachineId, type NoteId, type NoteSummary, type Project, type ProjectId, type ProviderKind, type ProviderStatus, type PullRequest, type SkillInfo, type TaskItem, type Thread } from '../../../../packages/koko-client/src/types.ts'
 import { getSkillsView, subscribeSkills, watchSkills } from '../skills/store.ts'
+import { problemLine } from '../problems/describe.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { copyKey, copySkillHere, isCopying, useCopies } from './copyHere.ts'
 import { Icon } from '../icons.tsx'
 import { useControls } from '../kit/controls.ts'
 import { removalEdit, standingTokens, type Range } from './attached.ts'
-import { getState, localClient, ownProjectId, projectClientOrNull, threadClientOrNull, useApp } from '../state.ts'
+import { getState, localClient, machineOfProjectId, ownProjectId, projectClientOrNull, threadClientOrNull, useApp } from '../state.ts'
 import { useMachineLive } from '../machines/away.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { useNativeWindowSize } from '../native/layout-hooks.ts'
@@ -85,6 +95,9 @@ type Item =
   | { id: string; type: 'task'; task: TaskItem }
   | { id: string; type: 'thread'; thread: Thread; snippet?: string | null }
   | { id: string; type: 'file'; path: string }
+  | { id: string; type: 'project'; project: Project }
+  | { id: string; type: 'model'; model: MentionModel; ambiguous: boolean }
+  | { id: string; type: 'pull'; pr: PullRequest; linked: boolean }
   | { id: string; type: 'attachment'; label: string; name: string; mediaType: string; title: string; preview: string | null }
   | { id: string; type: 'command'; command: SlashCommand }
   | { id: string; type: 'skill'; skill: SkillInfo }
@@ -96,6 +109,7 @@ type Item =
 // chips for later renders, so both read from these.
 const mentionReference = (r: { token: string; part: { path: string } }): TokenReference => { const kind = mentionTokenKind(r.part.path); return { token: r.token, label: inlineTokenLabel(kind, r.token), icon: tokenIcon(kind, r.token) } }
 const threadReference = (r: { token: string }): TokenReference => ({ token: r.token, label: inlineTokenLabel('thread', r.token), icon: tokenIcon('thread', r.token) })
+const pullReference = (r: ComposerPullReference): TokenReference => ({ token: r.token, label: r.token, icon: tokenIcon('pull', r.token) })
 const fileReference = (path: string): TokenReference => ({ token: `@${path}`, label: path, icon: tokenIcon('file', `@${path}`) })
 export const skillReference = (skill: Pick<SkillInfo, 'name' | 'display_name' | 'path' | 'scope'>): TokenReference => skill.scope === 'plugin'
   ? { token: `@${skill.display_name ?? skill.name}`, label: skill.display_name ?? skill.name, icon: tokenIcon(skill.path === COMPUTER_MENTION_PATH ? 'computer' : 'plugin', '') }
@@ -129,8 +143,8 @@ const parentPath = (p: string) => (p.lastIndexOf('/') === -1 ? '' : p.slice(0, p
 
 // Native text buffers remount across navigation. Keep the associated wire parts
 // with the draft, bounded independently of transcript history.
-/** The chips a draft's text carries (mentioned files, picked skills, thread and item references). */
-export type DraftReferences = { mentioned: Set<string>; picked: Map<string, SkillInfo>; threads: ComposerThreadReference[]; mentions: ComposerMentionReference[] }
+/** The chips a draft's text carries (mentioned files, picked skills, thread, item and pull-request references). */
+export type DraftReferences = { mentioned: Set<string>; picked: Map<string, SkillInfo>; threads: ComposerThreadReference[]; mentions: ComposerMentionReference[]; pulls: ComposerPullReference[] }
 const referenceDrafts = new Map<string, DraftReferences>()
 
 export function useCompletion({
@@ -143,6 +157,7 @@ export function useCompletion({
   projectId,
   machine,
   provider,
+  providers,
   currentThreadId,
   attachments,
   attachmentViews,
@@ -162,6 +177,8 @@ export function useCompletion({
    */
   machine?: { id: MachineId; projectId?: ProjectId }
   provider?: { kind: ProviderKind; instance: string }
+  /** Every provider the composer's machine offers, for `@` model mentions. */
+  providers?: readonly ProviderStatus[]
   currentThreadId?: string
   attachments: AttachmentReference[]
   /** How the picker shows an attachment, by its label (`image1`): a display name and a thumbnail source. */
@@ -174,12 +191,13 @@ export function useCompletion({
   const [mentioned, setMentioned] = useState<Set<string>>(() => referenceDrafts.get(draftKey)?.mentioned ?? new Set())
   const [picked, setPicked] = useState<Map<string, SkillInfo>>(() => referenceDrafts.get(draftKey)?.picked ?? new Map())
   const [threadRefs, setThreadRefs] = useState<ComposerThreadReference[]>(() => referenceDrafts.get(draftKey)?.threads ?? [])
+  const [pullRefs, setPullRefs] = useState<ComposerPullReference[]>(() => referenceDrafts.get(draftKey)?.pulls ?? [])
   useEffect(() => {
     if (!text) { referenceDrafts.delete(draftKey); return }
     referenceDrafts.delete(draftKey)
-    referenceDrafts.set(draftKey, { mentioned, picked, threads: threadRefs, mentions: mentionRefs })
+    referenceDrafts.set(draftKey, { mentioned, picked, threads: threadRefs, mentions: mentionRefs, pulls: pullRefs })
     if (referenceDrafts.size > 100) referenceDrafts.delete(referenceDrafts.keys().next().value!)
-  }, [draftKey, text, mentioned, picked, threadRefs, mentionRefs])
+  }, [draftKey, text, mentioned, picked, threadRefs, mentionRefs, pullRefs])
   const [dismissed, setDismissed] = useState<string | null>(null)
   const [sel, setSel] = useState<{ sig: string; index: number }>({ sig: '', index: 0 })
   const [files, setFiles] = useState<{ query: string; files: string[] }>({ query: '', files: [] })
@@ -234,6 +252,68 @@ export function useCompletion({
     if (!/^(?:[A-Za-z][A-Za-z0-9:_-]*)?$/.test(query)) return null
     return { start: dollar, query }
   }, [text, caret, provider])
+  // `#` browses the current repository's pull requests; it needs a project to list from.
+  const hash = useMemo(() => (projectId ? hashAtCaret(text, caret) : null), [text, caret, projectId])
+  const [pullList, setPullList] = useState<{ key: string; pulls: PullRequest[]; error: string | null }>({ key: '', pulls: [], error: null })
+  const pullKey = `${listMachine ?? ''}:${listProject ?? ''}`
+  const hashOpen = !!hash
+  useEffect(() => {
+    if (!hashOpen || !listProject) return
+    let live = true
+    const client = listClient()
+    if (!client) return
+    void client
+      .call('github.pr.list', { project_id: listProject, state: 'all', limit: 30 })
+      .then((r) => live && setPullList({ key: pullKey, pulls: r.pull_requests, error: null }))
+      .catch((error) => live && setPullList({ key: pullKey, pulls: [], error: problemLine(error, { action: 'load pull requests' }) }))
+    return () => {
+      live = false
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hashOpen, pullKey, listLive])
+  // Pull requests this thread created or pushed to lead the `#` list, as do ones on its branch.
+  const openBlocks = useApp((s) => (currentThreadId && s.open.thread?.id === currentThreadId ? s.open.blocks : undefined))
+  const linkedPulls = useMemo(() => {
+    const linked = new Set<string>()
+    for (const block of openBlocks ?? []) if (block.kind === 'pull_request') linked.add(`${block.link.owner}/${block.link.repo}#${block.link.number}`)
+    return linked
+  }, [openBlocks])
+  const pullHits = useMemo<Item[]>(() => {
+    if (!hash) return []
+    const pulls = pullList.key === pullKey ? pullList.pulls : []
+    const branch = ownThread?.worktree?.branch
+    const linked = new Set(linkedPulls)
+    if (branch) for (const pr of pulls) if (pr.head === branch) linked.add(pullReferenceIdentity(pullReferencePart(pr)))
+    return rankPullRequests(pulls, hash.query, linked).map((pr) => ({ id: `pull:${pullReferenceIdentity(pullReferencePart(pr))}`, type: 'pull' as const, pr, linked: linked.has(pullReferenceIdentity(pullReferencePart(pr))) }))
+  }, [hash, pullList, pullKey, linkedPulls, ownThread])
+  // Projects on the thread's machine other than its own: a reference names the folder, never moves the workspace.
+  const mentionProjects = useMemo(() => {
+    if (term === null) return { any: false, hits: [] as Project[] }
+    const own = listProject ?? projectId
+    const list = projects.filter((project) => !isFreeChatProject(project.id) && project.id !== own && machineOfProjectId(project.id, listMachine) === listMachine)
+    return { any: list.length > 0, hits: rankMentionProjects(list, term) }
+  }, [projects, term, listProject, projectId, listMachine])
+  // Every model the machine's providers offer, for delegation references.
+  const mentionModels = useMemo(() => {
+    if (term === null) return { any: false, hits: [] as { model: MentionModel; ambiguous: boolean }[] }
+    const models: MentionModel[] = []
+    for (const status of providers ?? []) {
+      if (!status.available) continue
+      const instance = status.instances[0] ?? 'default'
+      for (const model of status.models ?? []) {
+        models.push({
+          kind: status.kind,
+          instance,
+          model: model.id,
+          displayName: model.display_name || model.id,
+          providerLabel: model.provider ? `${status.display_name} · ${model.provider}` : status.display_name,
+          ...(model.description ? { description: model.description } : {}),
+          ...(model.is_default ? { isDefault: true } : {}),
+        })
+      }
+    }
+    return { any: models.length > 0, hits: rankMentionModels(models, term, provider?.kind) }
+  }, [providers, term, provider?.kind])
 
   // Searches wait 60ms for typing to settle, as on the desktop.
   useEffect(() => {
@@ -337,18 +417,21 @@ export function useCompletion({
   // Chips for kinds that can have results; none when there is only one kind to show.
   const chips = useMemo<MentionFilter[]>(() => {
     if (!mention) return []
-    const available: Record<MentionKind, boolean> = { thread: anyThread, note: mentionNotes.any, task: mentionTasks.any, file: !!projectId, plugin: anyPlugin }
+    const available: Record<MentionKind, boolean> = { thread: anyThread, note: mentionNotes.any, task: mentionTasks.any, file: !!projectId, project: mentionProjects.any, model: mentionModels.any, plugin: anyPlugin }
     const kinds = MENTION_KINDS.filter((kind) => available[kind] || kind === filter)
     return kinds.length > 1 || filter !== 'all' ? ['all', ...kinds] : []
-  }, [anyPlugin, anyThread, mention, filter, mentionNotes.any, mentionTasks.any, projectId])
+  }, [anyPlugin, anyThread, mention, filter, mentionNotes.any, mentionTasks.any, mentionProjects.any, mentionModels.any, projectId])
 
   const listed = useMemo<Item[]>(() => {
+    if (hash) return pullHits
     if (mention && term !== null) {
       const byKind: Record<MentionKind, Item[]> = {
         thread: threadHits.map((hit) => ({ id: `thread:${hit.thread.id}`, type: 'thread' as const, ...hit })),
         note: mentionNotes.hits.map(({ note, snippet }) => ({ id: `note:${note.id}`, type: 'note' as const, note, snippet })),
         task: mentionTasks.hits.map((task) => ({ id: `task:${task.id}`, type: 'task' as const, task })),
         file: (files.query === term ? files.files : []).map((path) => ({ id: `file:${path}`, type: 'file' as const, path })),
+        project: mentionProjects.hits.map((project) => ({ id: `project:${project.id}`, type: 'project' as const, project })),
+        model: mentionModels.hits.map(({ model, ambiguous }) => ({ id: `model:${model.kind}:${model.instance}:${model.model}`, type: 'model' as const, model, ambiguous })),
         plugin: rankSkills(skills, term, 12, 'plugin').map((s) => ({ id: `plugin:${s.path}`, type: 'plugin' as const, skill: s })),
       }
       if (filter !== 'all') return byKind[filter]
@@ -377,14 +460,23 @@ export function useCompletion({
     ].sort((a, b) => a.score - b.score || a.kind - b.kind).slice(0, 16)
     const first = ranked[0]?.kind ?? 0
     return [...ranked.filter((row) => row.kind === first), ...ranked.filter((row) => row.kind !== first)].map(({ item }) => item).concat(elsewhere)
-  }, [mention, term, filter, threadHits, files, skills, attachments, attachmentViews, skill, slash, commands, mentionNotes, mentionTasks, elsewhere])
+  }, [mention, term, filter, threadHits, files, skills, attachments, attachmentViews, skill, slash, commands, mentionNotes, mentionTasks, mentionProjects, mentionModels, elsewhere, hash, pullHits])
 
-  const menuKey = mention ? `@${mention.start}` : skill ? `$${skill.start}` : slash ? `/${slash.start}` : null
+  const menuKey = hash ? `#${hash.start}` : mention ? `@${mention.start}` : skill ? `$${skill.start}` : slash ? `/${slash.start}` : null
   const wants = (kind: MentionKind) => filter === 'all' || filter === kind
-  const loading =
-    mention && term !== null ? (wants('file') && !!projectId && files.query !== term) || (wants('thread') && !!term && found.query !== term) : (!!skill || !!slash) && catalog.key !== catalogKey
-  const empty =
-    mention && term !== null
+  const pullsLoading = !!hash && pullList.key !== pullKey
+  const loading = hash
+    ? pullsLoading
+    : mention && term !== null ? (wants('file') && !!projectId && files.query !== term) || (wants('thread') && !!term && found.query !== term) : (!!skill || !!slash) && catalog.key !== catalogKey
+  const empty = hash
+    ? pullsLoading
+      ? 'Loading pull requests…'
+      : pullList.error
+        ? 'Pull requests could not be loaded from this machine'
+        : hash.query.trim()
+          ? `No pull requests match “${hash.query.trim()}”`
+          : 'No pull requests in this repository'
+    : mention && term !== null
       ? loading
         ? 'Searching…'
         : mentionEmptyText(filter, term, !!projectId)
@@ -394,13 +486,16 @@ export function useCompletion({
           ? 'No matching skills'
           : 'No matching commands or skills'
 
-  // What the picker is typing right now (`@qu`, `$re`, `/co`): never counted as an attachment itself.
-  const trigger: Range | null = mention ? [mention.start, caret] : skill ? [skill.start, caret] : slash ? [slash.start, caret] : null
+  // What the picker is typing right now (`@qu`, `$re`, `/co`, `#12`): never counted as an attachment itself.
+  const trigger: Range | null = hash ? [hash.start, caret] : mention ? [mention.start, caret] : skill ? [skill.start, caret] : slash ? [slash.start, caret] : null
   /** The token an item stands for in the draft, when it has been picked; null for commands and anything not yet picked. */
   const tokenOf = (item: Item): string | null => {
     switch (item.type) {
       case 'note': return mentionRefs.find((r) => r.part.path === noteMentionPart({ id: item.note.id, title: noteTitle(item.note) }).path)?.token ?? null
       case 'task': return mentionRefs.find((r) => r.part.path === taskMentionPart(item.task).path)?.token ?? null
+      case 'project': return mentionRefs.find((r) => r.part.path === projectMentionPart(item.project).path)?.token ?? null
+      case 'model': return mentionRefs.find((r) => r.part.path === modelMentionPart({ ...item.model, label: item.model.displayName }).path)?.token ?? null
+      case 'pull': return pullRefs.find((r) => pullReferenceIdentity(r.part) === pullReferenceIdentity(pullReferencePart(item.pr)))?.token ?? null
       case 'thread': return threadRefs.find((r) => r.part.thread_id === item.thread.id)?.token ?? null
       case 'file': return mentioned.has(item.path) ? `@${item.path}` : null
       case 'attachment': return `@${item.label}`
@@ -410,7 +505,7 @@ export function useCompletion({
   }
   // Every token the editor can draw as a chip, so a mark (and a removal) sees the text exactly as the editor does.
   const knownTokens = (): string[] => [...new Set([
-    ...mentionRefs.map((r) => r.token), ...threadRefs.map((r) => r.token), ...[...mentioned].map((path) => `@${path}`),
+    ...mentionRefs.map((r) => r.token), ...threadRefs.map((r) => r.token), ...pullRefs.map((r) => r.token), ...[...mentioned].map((path) => `@${path}`),
     ...[...picked.values()].map((s) => skillReference(s).token), ...attachments.map((a) => a.token),
     ...listed.flatMap((item) => { const token = tokenOf(item); return token ? [token] : [] }),
   ])]
@@ -419,7 +514,7 @@ export function useCompletion({
     return new Set(listed.filter((item) => { const token = tokenOf(item); return !!token && standing.has(token) }).map((item) => item.id))
   },
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [listed, text, mention?.start, skill?.start, slash?.start, caret, mentionRefs, threadRefs, mentioned, picked, attachments])
+    [listed, text, mention?.start, skill?.start, slash?.start, hash?.start, caret, mentionRefs, threadRefs, pullRefs, mentioned, picked, attachments])
 
   // The @ list leads with what the draft already carries, as one group (#246). The highlight still starts where it did: on the
   // first row of the unsorted list, wherever that row moved to.
@@ -456,7 +551,20 @@ export function useCompletion({
     const item = items[i]
     if (!item) return
     if (attachedIds.has(item.id) && detach(tokenOf(item)!)) return
-    if ((item.type === 'note' || item.type === 'task') && mention) {
+    if (item.type === 'pull' && hash) {
+      const part = pullReferencePart(item.pr, listProject ?? projectId)
+      const reference = createComposerPullReference(part, pullRefs, [...threadRefs.map((r) => r.token), ...mentionRefs.map((r) => r.token)])
+      if (replace(hash.start, `${reference.token} `, pullReference(reference))) setPullRefs((list) => [...list.filter((r) => pullReferenceIdentity(r.part) !== pullReferenceIdentity(part)), reference])
+    } else if (item.type === 'project' && mention) {
+      const part = projectMentionPart(item.project)
+      const reference = createComposerMentionReference(part, mentionRefs, threadRefs.map((r) => r.token))
+      if (replace(mention.start, `${reference.token} `, mentionReference(reference))) setMentionRefs((list) => [...list.filter((r) => r.part.path !== part.path), reference])
+    } else if (item.type === 'model' && mention) {
+      const label = item.ambiguous ? `${item.model.displayName} · ${providerDisplayName(item.model.kind)}` : item.model.displayName
+      const part = modelMentionPart({ kind: item.model.kind, instance: item.model.instance, model: item.model.model, label })
+      const reference = createComposerMentionReference(part, mentionRefs, threadRefs.map((r) => r.token))
+      if (replace(mention.start, `${reference.token} `, mentionReference(reference))) setMentionRefs((list) => [...list.filter((r) => r.part.path !== part.path), reference])
+    } else if ((item.type === 'note' || item.type === 'task') && mention) {
       const part = item.type === 'note' ? noteMentionPart({ id: item.note.id, title: noteTitle(item.note) }) : taskMentionPart(item.task)
       const reference = createComposerMentionReference(part, mentionRefs, threadRefs.map(r => r.token))
       if (replace(mention.start, `${reference.token} `, mentionReference(reference))) setMentionRefs(list => [...list.filter(r => r.part.path !== part.path), reference])
@@ -555,7 +663,7 @@ export function useCompletion({
 
   const buildParts = (): ContentPart[] => {
     const skillItems = [...skills.filter((s) => !s.home), ...picked.values()]
-    return convertTypedSlashSkills(buildStructuredTextParts(text, mentioned, skillItems, threadRefs, attachments, mentionRefs), skillItems)
+    return convertTypedSlashSkills(buildStructuredTextParts(text, mentioned, skillItems, threadRefs, attachments, mentionRefs, pullRefs), skillItems)
   }
 
   const reset = () => {
@@ -563,6 +671,7 @@ export function useCompletion({
     setPicked(new Map())
     setThreadRefs([])
     setMentionRefs([])
+    setPullRefs([])
   }
   /** A chip the composer itself makes (a stored secret, a pointed-at element): registered as a mention, shown as `token`. */
   const addChip = (part: ComposerMentionReference['part'], token: string): TokenReference => {
@@ -570,13 +679,45 @@ export function useCompletion({
     setMentionRefs(list => [...list.filter(r => r.part.path !== part.path && r.token !== token), reference])
     return mentionReference(reference)
   }
-  const snapshot = (): DraftReferences => ({ mentioned, picked, threads: threadRefs, mentions: mentionRefs })
+  /**
+   * Insert a thread chip over `range` (a paste or drop), or at the caret.
+   * The thread comes from the live list when it is there; a pasted link to a
+   * thread this client cannot see still chips, carrying the link's snapshot.
+   */
+  const insertThreadChip = (target: Thread | PastedThreadLink, range?: readonly [number, number]): boolean => {
+    const [start, end] = range ?? [caret, caret]
+    const thread = 'provider' in target ? target : threads.find((th) => th.id === target.threadId && (!target.machineId || (th as { machineId?: string }).machineId === target.machineId || !(th as { machineId?: string }).machineId))
+    const project = thread ? projects.find((p) => p.id === thread.project_id) : undefined
+    const reference = thread
+      ? createComposerThreadReference(thread, threadRefs, project?.name ?? 'Free chat')
+      : (() => {
+          const link = target as PastedThreadLink
+          const part = {
+            type: 'thread_reference' as const,
+            thread_id: link.threadId,
+            title: link.title || 'Untitled thread',
+            ...(link.agent ? { agent: link.agent } : {}),
+            ...(link.folder ? { folder: link.folder } : {}),
+          }
+          const used = new Set(threadRefs.map((r) => r.token))
+          let token = `@"${part.title.replace(/\s+/g, ' ').trim() || 'Untitled thread'}"`
+          let index = 2
+          while (used.has(token)) token = `@"${part.title} (${index++})"`
+          return { token, part }
+        })()
+    const token = `${reference.token} `
+    const done = edit ? edit(start, end, token, [threadReference(reference)]) : (setText(`${text.slice(0, start)}${token}${text.slice(end)}`), true)
+    if (done) setThreadRefs((list) => [...list.filter((r) => r.part.thread_id !== reference.part.thread_id), reference])
+    return done
+  }
+  const snapshot = (): DraftReferences => ({ mentioned, picked, threads: threadRefs, mentions: mentionRefs, pulls: pullRefs })
   /** Adds a sent draft's chips back (a failed send's Edit); setters only, so a stale closure is safe. */
   const restore = (refs: DraftReferences) => {
     setMentioned(set => new Set([...set, ...refs.mentioned]))
     setPicked(map => new Map([...map, ...refs.picked]))
     setThreadRefs(list => [...list.filter(r => !refs.threads.some(t => t.part.thread_id === r.part.thread_id)), ...refs.threads])
     setMentionRefs(list => [...list.filter(r => !refs.mentions.some(m => m.part.path === r.part.path)), ...refs.mentions])
+    setPullRefs(list => [...list.filter(r => !refs.pulls.some(p => pullReferenceIdentity(p.part) === pullReferenceIdentity(r.part))), ...refs.pulls])
   }
 
   /** `width` is the composer card's width from a layout observer; unmeasured, the list sizes to its content (never wider than the window). */
@@ -603,10 +744,11 @@ export function useCompletion({
   const tokens = [
     ...mentionRefs.map(mentionReference),
     ...threadRefs.map(threadReference),
+    ...pullRefs.map(pullReference),
     ...[...mentioned].map(fileReference),
     ...[...picked.values()].map(skillReference),
   ].filter(r => text.includes(r.token))
-  return { menu, onKey, buildParts, reset, snapshot, restore, addChip, tokens, open: open && items.length > 0 }
+  return { menu, onKey, buildParts, reset, snapshot, restore, addChip, insertThreadChip, tokens, open: open && items.length > 0 }
 }
 
 const NO_NOTES: NoteSummary[] = []
@@ -617,7 +759,7 @@ function mentionEmptyText(filter: MentionFilter, term: string, hasProject: boole
   const query = term.trim()
   switch (filter) {
     case 'all':
-      return query ? `No results for “${query}”` : 'Type to search threads, notes, tasks, and files'
+      return query ? `No results for “${query}”` : 'Type to search threads, notes, tasks, files, projects, and models'
     case 'thread':
       return query ? 'No matching threads' : 'No other threads yet'
     case 'note':
@@ -626,6 +768,10 @@ function mentionEmptyText(filter: MentionFilter, term: string, hasProject: boole
       return query ? 'No matching tasks' : 'No tasks yet'
     case 'file':
       return !hasProject ? 'Open a project chat to mention its files' : query ? 'No matching files' : 'No files in this project'
+    case 'project':
+      return query ? 'No matching projects' : 'No other projects on this machine'
+    case 'model':
+      return query ? 'No matching models' : 'No models on this machine'
     case 'plugin':
       return query ? 'No matching plugins' : 'No plugins for this agent'
   }
@@ -639,6 +785,9 @@ function sectionOf(item: Item | undefined): string | null {
     case 'task': return 'Tasks'
     case 'attachment': return 'Attachments'
     case 'file': return 'Files'
+    case 'project': return 'Projects'
+    case 'model': return 'Models'
+    case 'pull': return 'Pull requests'
     case 'command': return 'Commands'
     case 'plugin': return 'Plugins'
     case 'elsewhere': return `On ${item.skill.source.name}`
@@ -663,11 +812,14 @@ function RowIcon({ item, active }: { item: Item; active: boolean }) {
   const color = active ? t.text : t.v('--color-text-foreground'), style = { opacity: item.type === 'elsewhere' ? 0.45 : active ? 1 : 0.85 }
   const source =
     item.type === 'thread' ? G.message
-      : item.type === 'note' ? G.note
-        : item.type === 'command' ? item.command.icon
-          : item.type === 'skill' || item.type === 'elsewhere' ? G.skill
-            : item.type === 'plugin' ? (item.skill.path === COMPUTER_MENTION_PATH ? G.laptop : G.plugin)
-              : G.file
+      : item.type === 'pull' ? G.pullRequest
+        : item.type === 'project' ? G.folder
+          : item.type === 'model' ? G.model
+            : item.type === 'note' ? G.note
+              : item.type === 'command' ? item.command.icon
+                : item.type === 'skill' || item.type === 'elsewhere' ? G.skill
+                  : item.type === 'plugin' ? (item.skill.path === COMPUTER_MENTION_PATH ? G.laptop : G.plugin)
+                    : G.file
   return <Icon source={source} size={16} color={color} style={style} />
 }
 
@@ -677,6 +829,9 @@ function itemTitle(item: Item): string {
     case 'note': return noteTitle(item.note)
     case 'task': return item.task.title.trim() || 'Untitled task'
     case 'thread': return item.thread.title || 'Untitled thread'
+    case 'pull': return item.pr.title || `Pull request #${item.pr.number}`
+    case 'project': return item.project.name
+    case 'model': return item.model.displayName
     case 'attachment': return item.title
     case 'file': return basename(item.path)
     case 'command': return item.command.label ?? titleCase(item.command.name)
@@ -772,13 +927,16 @@ function CompletionList({
           const section = sectionOf(item)
           const title = itemTitle(item)
           const description =
-            item.type === 'thread' ? item.snippet
-              : item.type === 'note' ? item.snippet ?? item.note.preview
-                : item.type === 'attachment' ? (item.title === item.name ? null : item.name)
-                  : item.type === 'command' ? item.command.hint
-                    : item.type === 'skill' || item.type === 'plugin' ? item.skill.description
-                      : item.type === 'elsewhere' ? item.skill.entry.description
-                        : null
+            item.type === 'thread' ? item.snippet ?? (isFreeChatProject(item.thread.project_id) ? 'Free chat' : projectName(item.thread.project_id) ?? null)
+              : item.type === 'pull' ? `#${item.pr.number}${item.pr.author ? ` · ${item.pr.author}` : ''}`
+                : item.type === 'project' ? item.project.path
+                  : item.type === 'model' ? (item.model.model !== item.model.displayName ? item.model.model : item.model.description ?? null)
+                    : item.type === 'note' ? item.snippet ?? item.note.preview
+                      : item.type === 'attachment' ? (item.title === item.name ? null : item.name)
+                        : item.type === 'command' ? item.command.hint
+                          : item.type === 'skill' || item.type === 'plugin' ? item.skill.description
+                            : item.type === 'elsewhere' ? item.skill.entry.description
+                              : null
           const dim = item.type === 'elsewhere'
           return (
             <div key={item.id} style={{ display: 'flex', flexDirection: 'column' }}>
@@ -834,12 +992,19 @@ function CompletionList({
   )
 }
 
-/** The right-hand column of a row: project, scope, path or source, at 45% ink. */
+/** The right-hand column of a row: agent and age, state, scope, path or source, at 45% ink. */
 function Trailing({ item, projectName, scopeLabel }: { item: Item; projectName: (id: string | null | undefined) => string | undefined; scopeLabel: string }) {
   const t = useTheme()
   const tail = (text: string, mono = false) => <Label color={muted(t, mono ? 0.4 : 0.45)} size={13} truncate style={{ flexShrink: 0, maxWidth: '38%' }} {...(mono ? { font: FONT_MONO } : {})}>{text}</Label>
   switch (item.type) {
-    case 'thread': return tail(isFreeChatProject(item.thread.project_id) ? 'Free chat' : projectName(item.thread.project_id) ?? 'Project')
+    case 'thread': {
+      const age = threadAgeLabel(item.thread.updated_at)
+      return tail(age ? `${threadAgentLabel(item.thread)} · ${age}` : threadAgentLabel(item.thread))
+    }
+    case 'pull': return tail(item.linked ? 'Linked' : item.pr.is_draft ? 'Draft' : item.pr.state.charAt(0) + item.pr.state.slice(1).toLowerCase())
+    // The full path is already the row's secondary text; a parent-path tail would repeat it.
+    case 'project': return null
+    case 'model': return tail(item.model.providerLabel)
     case 'file': return tail(parentPath(item.path))
     case 'attachment': return null
     case 'command': return tail(`/${item.command.name}`, true)

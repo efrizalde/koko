@@ -252,8 +252,8 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
                   onClick={() => setEditing(true)}
                 />
               )}
-              <CopyAction text={plainText || text} testId="user-copy" />
-              <SaveToNoteAction text={plainText || text} testId="user-save-note" />
+              <CopyAction text={text || plainText} testId="user-copy" />
+              <SaveToNoteAction text={text || plainText} testId="user-save-note" />
             </div>
             {edit && editing && <EditFromHereDialog threadId={edit.threadId} turnId={edit.turnId} parts={parts} onClose={() => setEditing(false)} />}
           </div>

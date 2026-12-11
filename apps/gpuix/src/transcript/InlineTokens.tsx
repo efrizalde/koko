@@ -14,6 +14,9 @@ import type { ContentPart } from '../../../../packages/koko-client/src/types.ts'
 import { tokenIcon } from '../composer/token-icons.ts'
 import { Icon } from '../icons.tsx'
 import { openNote } from '../notes/store.ts'
+import { knownPullTarget } from '../pulls/OpenPullRequest.tsx'
+import { openPullTab } from '../pulls/openTab.ts'
+import { openUrl } from '../pulls/PrStates.tsx'
 import { goPage, openThread } from '../nav/history.ts'
 import { openTask } from '../tasks/store.ts'
 import { FONT_UI } from '../theme.ts'
@@ -45,6 +48,12 @@ export function tokenSegments(parts: readonly ContentPart[]): Segment[] | null {
     if (!token) continue
     flush(); any = true
     if (part.type === 'thread_reference') segments.push({ token, kind: 'thread', label: inlineTokenLabel('thread', token), open: () => openThread(part.thread_id) })
+    else if (part.type === 'pull_request_reference') segments.push({
+      token,
+      kind: 'pull',
+      label: `#${part.number} ${part.title}`,
+      open: () => { void knownPullTarget(part.url).then((target) => target ? openPullTab(target) : openUrl(part.url)).catch(() => openUrl(part.url)) },
+    })
     else if (part.type === 'skill') segments.push({ token, kind: 'skill', label: inlineTokenLabel('skill', token) })
     else if (part.type === 'mention') {
       const target = parseKokoMention(part.path), kind = mentionTokenKind(part.path)

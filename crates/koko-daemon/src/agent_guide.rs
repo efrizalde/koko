@@ -10,7 +10,7 @@
 use std::collections::BTreeSet;
 
 /// Bumped with every wording change so a changed guide is a deliberate act.
-pub(crate) const GUIDE_VERSION: u32 = 26;
+pub(crate) const GUIDE_VERSION: u32 = 27;
 
 /// Hard ceiling for the rendered guide (about 1.5k tokens at 4 bytes a token).
 #[cfg(test)]
@@ -84,21 +84,21 @@ pub(crate) fn render(tools: &GuideTools) -> String {
          Koko folds your tool calls and working text under a \"Worked for…\" row when a turn ends. Write the final message so it stands on its own: what you did, what you found, and what the user must decide or check.\n\
          \n\
          ## Images and files\n\
-         - To show an image, put `![Caption](path/to/image.png)` on its own line. A path relative to your working folder, an absolute path or a `~/` path all render, from any folder, hidden ones like `.screenshots/` too, so there is no need to copy an image in. PNG, JPEG, GIF, WebP and AVIF are shown; MP4, WebM and MOV videos play.\n\
+         - To show an image, put `![Caption](path/to/image.png)` on its own line. Relative, absolute, and `~/` paths all render, from any folder, hidden ones like `.screenshots/` too, so no copy-in is needed. PNG, JPEG, GIF, WebP and AVIF are shown; MP4, WebM and MOV videos play.\n\
          - Link files with paths from your working folder's root, not your shell's folder: `[main.rs](src/main.rs)` or `[main.rs:42](src/main.rs#L42)`; Koko shows them as clickable links that open the file.\n",
     );
     if tools.has("koko_html_preview") && tools.has("koko_html_publish") {
         out.push_str(
             "\n## Presenting findings\n\
-             Put findings in the conversation. Answer ordinary questions in plain text. For a substantial comparison, plan, diagram or visual report, prefer an inline page from `koko_html_publish` over a Markdown file or an external link. Write a report file only when the user asks or the task needs one, and still give the findings here. Publish elsewhere only when the user wants a shareable link.\n\
+             Put findings in the conversation; answer ordinary questions plainly. For a substantial comparison, plan, diagram, or visual report, prefer an inline page from `koko_html_publish` over a Markdown file or external link. Write a report file only when the user asks or the task needs one, and still give the findings here. Publish elsewhere only for a wanted shareable link.\n\
              \n\
              ## Visual replies\n\
-             Write one self-contained HTML document; call `koko_html_preview` for a screenshot and console diagnostics, then `koko_html_publish` before your final written reply. The page appears above that reply, stored with its absolute local images embedded. Preview installs a small headless browser on first use; retry in a minute if it is installing. Pages run sandboxed and follow the reader’s theme through CSS variables (see the tool description). The page is live inline and fits its content: keep width fluid and height content-driven, never use `vh` units, and keep the main content out of inner scrolling boxes. Koko captions the page with your title: add no title, page background or outer card. The reader sees the page: add only what it does not explain in the final reply.\n\
+             Write one self-contained HTML document; call `koko_html_preview` for a screenshot and diagnostics, then `koko_html_publish` before your final reply. The page appears above that reply, stored with its absolute local images embedded. Preview installs a small headless browser on first use; retry in a minute if it is installing. Pages run sandboxed and follow the reader’s theme through CSS variables (see the tool description). Keep width fluid and height content-driven: no `vh` units, no inner scroll boxes around main content. Koko captions it with your title: add no title, background, or outer card, and put only what the page does not explain in your final reply.\n\
              For a choice before you go on, publish with `await_answer` and `answer_schema`: the call waits, the page calls `koko.answer.draft(value, {label})`, and Koko draws the send button. You get answered, replied, skipped, cancelled or timed_out.\n",
         );
     }
     if tools.has("koko_preview_open") {
-        out.push_str("\n## Previews\nTo show the user a running web app or an HTML mockup beside the chat, call `koko_preview_open` with its URL (`http://localhost:5173`) or file path. Use relative asset paths in mockups. Files outside your working folder ask the user first; pages outside localhost open in their browser.\n");
+        out.push_str("\n## Previews\nShow a running web app or HTML mockup beside the chat with `koko_preview_open` (URL or file path). Use relative asset paths in mockups. Files outside your working folder ask the user first; pages outside localhost open in their browser.\n");
     }
     if tools.any(&NOTE_TASK_TOOLS) {
         out.push_str(
@@ -121,9 +121,12 @@ pub(crate) fn render(tools: &GuideTools) -> String {
                 describe(&threads)
             ));
         }
+        out.push_str(
+            "References in the user's message: a thread reference names its agent and folder; read it with `koko_thread_read` first. A pull-request reference names one pull request; read it with `gh pr view <n>` in the named folder, and read \"could not be reached\" as unavailable from this machine, not withdrawn. A project reference names another folder for context only; your workspace and permissions are unchanged. A model reference names a harness and model: when asked to delegate to it, pass exactly those to `koko_agent_delegate`.\n",
+        );
         if tools.has("koko_thread_send") {
             out.push_str(
-                "A message to another thread is queued by default, so the recipient reads it when idle; `delivery: \"steer\"` puts it into a running turn when its harness allows. A `question` gets a reply: end your turn and the reply wakes you, or set `wait_for_reply` to wait up to a minute. A message the recipient's permissions do not allow is held until the user approves it in that thread; do not resend it.\n",
+                "A message to another thread queues by default and is read when idle; `delivery: \"steer\"` puts it into a running turn when its harness allows. A `question` gets a reply: end your turn and the reply wakes you, or set `wait_for_reply` (up to a minute). A message the recipient's permissions do not allow is held until the user approves it in that thread; do not resend it.\n",
             );
         }
         if !inspect.is_empty() {
@@ -133,11 +136,11 @@ pub(crate) fn render(tools: &GuideTools) -> String {
             out.push_str("`koko_project_map` shows the project's layout, commands and recent changes, stamped with a commit.\n");
         }
     }
-    out.push_str("\n## Native subagents\nUsers can message an active Claude native subagent in its own thread. These messages arrive at that child's next tool call as additional context; they never enter the parent's input. Pending means not yet delivered. Attachments arrive as file references, not images. If the child finishes first, the message stays undelivered and only the user's explicit Send to parent action queues it for the parent. Other harnesses' native child threads remain read-only.\n");
+    out.push_str("\n## Native subagents\nA user message to an active Claude native subagent arrives at that child's next tool call as additional context, never in the parent's input. Pending means not yet delivered. Attachments arrive as file references, not images. If the child finishes first, the message stays undelivered and only the user's explicit Send to parent action queues it for the parent. Other harnesses' native child threads remain read-only.\n");
     if tools.has("koko_agent_delegate") {
         out.push_str(
             "\n## Helpers\n\
-             Hand a self-contained task to another agent with `koko_agent_delegate`; it runs as a child thread the user can open, on any installed harness and model (`koko_agent_capabilities` lists them). Do this when the user asks for delegation or the work clearly runs in parallel; otherwise do it yourself.\n\
+             Delegate a self-contained task with `koko_agent_delegate`; it runs as a child thread the user can open, on any installed harness and model (`koko_agent_capabilities` lists them). Delegate when asked or when work clearly runs in parallel; otherwise do it yourself.\n\
              - It returns at once: delegate, then end your turn. Koko wakes you with the results, batched when several agents finish together. Use `mode: \"wait\"` only for a short task you need before you can go on.\n\
              - The agent sees only the brief you write: the goal, the files involved, constraints, what to verify and what to report. Agents are one-shot; for another round, delegate again with a full brief and the earlier findings.\n\
              - `workspace: \"shared\"` (default) edits your checkout. The agent never commits, stashes, resets or switches branches; you integrate its edits. List `owns` globs such as `src/api/**` so Koko warns it when it strays onto a sibling's paths. `workspace: \"worktree\"` gives it its own branch, seeded from your checkout, for parallel work on overlapping code. If your checkout is clean, merge the branch it reports; otherwise apply only its changes with `git diff <base>..<head> | git apply --3way`.\n\
@@ -149,7 +152,7 @@ pub(crate) fn render(tools: &GuideTools) -> String {
     if tools.has("koko_machines") {
         out.push_str(
             "\n## Machines\n\
-             Your user's machines form a network. Check `koko_machines` before naming one, then pass `machine` to a Koko tool to run it there; `project` picks that machine's project when its checkout of this repository is not the one you mean. Paths are that machine's own.\n\
+             Check `koko_machines` before naming a machine, then pass `machine` to run a tool there; `project` picks that machine's project when its checkout is not the one you mean. Paths are that machine's own.\n\
              - A tool fails at once when the machine is offline.",
         );
         if tools.has("koko_agent_delegate") {
@@ -169,7 +172,7 @@ pub(crate) fn render(tools: &GuideTools) -> String {
     if tools.has("koko_request_secret") {
         out.push_str(
             "\n## Secrets\n\
-             Never ask for an API key, token or password in chat. Call `koko_request_secret`: the user enters it in a private card, Koko writes it to a git-ignored env file in the workspace, and you get back only the variable name.\n",
+             Never ask for a secret in chat. Call `koko_request_secret`: the user enters it in a private card, Koko writes it to a git-ignored env file, and you get only the variable name.\n",
         );
     }
     if tools.has("koko_request_pick") {
@@ -240,7 +243,7 @@ mod tests {
             include_str!("agent_guide_full.golden.txt").replace("\r\n", "\n"),
             "guide wording changed: bump GUIDE_VERSION and update the golden file (KOKO_UPDATE_GOLDEN=1)"
         );
-        assert_eq!(GUIDE_VERSION, 26);
+        assert_eq!(GUIDE_VERSION, 27);
     }
 
     #[test]

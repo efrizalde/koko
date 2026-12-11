@@ -674,7 +674,12 @@ fn prompt(message: &UserMessage) -> Prompt {
                 text.push('@');
                 text.push_str(path);
             }
-            ContentPart::ThreadReference { thread_id, title, .. } => text.push_str(&thread_reference_text(*thread_id, title)),
+            ContentPart::ThreadReference { thread_id, title, agent, folder, .. } => {
+                text.push_str(&thread_reference_text(*thread_id, title, agent.as_deref(), folder.as_deref()))
+            }
+            ContentPart::PullRequestReference { owner, repo, number, url, title, .. } => {
+                text.push_str(&pull_request_reference_text(owner, repo, *number, url, title))
+            }
             ContentPart::Skill { name, .. } => {
                 // v2 activates attached skills itself; the slash keeps the text readable.
                 text.push('/');
