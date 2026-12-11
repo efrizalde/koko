@@ -47,7 +47,7 @@ export function imageFailure(status: number, _text = ''): Failure {
 }
 
 /** The reference as the message wrote it: `<…>` destinations unwrapped, `file://` kept for the daemon to read. */
-const reference = (source: string) => source.replace(/^<(.*)>$/, '$1')
+export const reference = (source: string) => source.replace(/^<(.*)>$/, '$1')
 
 /** The daemon image URL for a reference: the tile's bounded preview, or the original for the viewer. */
 export const threadImageUrl = (threadId: string, source: string, preview: boolean): string =>
@@ -67,7 +67,7 @@ async function load(threadId: string, source: string, signal: AbortSignal, previ
 }
 
 /** The original, for the viewer: fetched on open, cached beside the tile's preview. */
-async function loadFull(threadId: string, source: string): Promise<string | null> {
+export async function loadFull(threadId: string, source: string): Promise<string | null> {
   try {
     const image = await load(threadId, source, new AbortController().signal, false)
     return image.source
