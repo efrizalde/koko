@@ -5,6 +5,24 @@ import path from 'node:path'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 
 mock.module('../native/visibility.ts', () => ({ isWindowVisible: () => true, onWindowVisibility: () => () => {} }))
+// A fake daemon queue behind the real store: queue.move swaps the named neighbors, queue.list reads it back.
+const moveCalls: { thread_id: string; id: string; anchor_id: string }[] = []
+let serverQueue: { id: string; thread_id: string; message: unknown }[] = []
+const client = {
+  endpoint: { url: 'ws://127.0.0.1:1/ws', token: 'test' },
+  call: (method: string, params: Record<string, string> = {}) => {
+    if (method === 'queue.move') {
+      moveCalls.push({ thread_id: params.thread_id, id: params.id, anchor_id: params.anchor_id })
+      const at = serverQueue.findIndex(q => q.id === params.id), anchorAt = serverQueue.findIndex(q => q.id === params.anchor_id)
+      if (at >= 0 && anchorAt >= 0) [serverQueue[at], serverQueue[anchorAt]] = [serverQueue[anchorAt], serverQueue[at]]
+      return Promise.resolve({})
+    }
+    if (method === 'queue.list') return Promise.resolve({ messages: serverQueue })
+    return Promise.resolve({})
+  },
+}
+const realState = await import('../state.ts')
+mock.module('../state.ts', () => ({ ...realState, getClient: () => client, localClient: () => client, threadClient: () => client, projectClient: () => client }))
 const { ComposerTray, peekHeight } = await import('./ComposerTray.tsx')
 const { ThemeProvider } = await import('../ui.tsx')
 const entry = createRequire(import.meta.url).resolve('@gpuix/react')
@@ -16,6 +34,7 @@ function harness() {
   const children = new Map<number, number[]>(), custom = new Map<number, Record<string, any>>(), parent = new Map<number, number>()
   let rootId = 0
   const detach = (id: number) => { for (const list of children.values()) { const at = list.indexOf(id); if (at >= 0) list.splice(at, 1) } }
+  const focused: number[] = []
   const renderer = {
     applyBatch(json: string) {
       const gone: number[] = []
@@ -31,6 +50,7 @@ function harness() {
       return gone
     },
     setWindowKeyEvents() {}, setWindowSelectionChange() {},
+    focusElement: (id: number) => { focused.push(id) },
   }
   const root = createRoot(renderer)
   const walk = (id: number, out: number[] = []) => { out.push(id); for (const child of children.get(id) ?? []) walk(child, out); return out }
@@ -43,7 +63,9 @@ function harness() {
     /** The nearest ancestor of `id` (itself included) with a paint transform. */
     /** The nearest ancestor of `id` (itself included) whose paint transform animates opacity: a reveal, not a control's own press scale. */
     transformAbove: (id: number) => { for (let at: number | undefined = id; at !== undefined; at = parent.get(at)) { const transform = custom.get(at)?.paintTransform; if (transform?.animate?.opacity !== undefined) return transform } return undefined },
-    fire: (id: number, eventType: string) => flushSync(() => handleGpuixEvent({ eventType, elementId: id }, renderer)),
+    props: (id: number) => custom.get(id) ?? {},
+    focused,
+    fire: (id: number, eventType: string, extra: Record<string, unknown> = {}) => flushSync(() => handleGpuixEvent({ eventType, elementId: id, ...extra }, renderer)),
   }
 }
 
@@ -115,4 +137,78 @@ test('"Stop all" counts every row the tray can stop: subagents and background ta
   // A single stoppable row: its own action is enough.
   h.render(<ThemeProvider><ComposerTray data={{ threadId: 'parent', subagents: [], tasks: [task('t1'), task('t2', { status: 'stopping' })], helpers: [], queued: [] }} /></ThemeProvider>)
   expect(h.testIds()).not.toContain('subagents-stop-all')
+})
+
+const queuedItem = (id: string, text: string) => ({ id, thread_id: 'parent', message: { parts: [{ type: 'text', text }] } }) as never
+const queueData = (queued: unknown[]) => ({ threadId: 'parent', subagents: [], tasks: [], helpers: [], queued }) as never
+const tick = () => new Promise<void>(resolve => setTimeout(resolve, 10))
+/** Seed the store and the fake daemon with the same queue, as a loaded thread would. */
+async function seedQueue(items: ReturnType<typeof queuedItem>[]) {
+  const { patch } = await import('../composer/store.ts')
+  serverQueue = [...items] as never
+  patch({ queued: { parent: items } } as never)
+}
+
+test('queued rows carry move actions, disabled at the ends of the queue', () => {
+  const h = harness()
+  h.render(<ThemeProvider><ComposerTray data={queueData([queuedItem('q1', 'first'), queuedItem('q2', 'second'), queuedItem('q3', 'third')])} /></ThemeProvider>)
+  expect(h.props(h.find('queued-move-up-q1')!).tabIndex).toBe(-1)
+  expect(h.props(h.find('queued-move-down-q3')!).tabIndex).toBe(-1)
+  expect(h.props(h.find('queued-move-down-q1')!).tabIndex).not.toBe(-1)
+  expect(h.props(h.find('queued-move-up-q2')!).tabIndex).not.toBe(-1)
+  expect(h.props(h.find('queued-move-down-q2')!).tabIndex).not.toBe(-1)
+  // A single queued follow-up has nowhere to go.
+  const solo = harness()
+  solo.render(<ThemeProvider><ComposerTray data={queueData([queuedItem('only', 'alone')])} /></ThemeProvider>)
+  expect(solo.props(solo.find('queued-move-up-only')!).tabIndex).toBe(-1)
+  expect(solo.props(solo.find('queued-move-down-only')!).tabIndex).toBe(-1)
+})
+
+test('the move actions name the neighbor crossed, one position per press', async () => {
+  moveCalls.length = 0
+  const items = [queuedItem('q1', 'first'), queuedItem('q2', 'second'), queuedItem('q3', 'third')]
+  await seedQueue(items)
+  const h = harness()
+  h.render(<ThemeProvider><ComposerTray data={queueData(items)} /></ThemeProvider>)
+  h.fire(h.find('queued-move-up-q2')!, 'click')
+  await tick()
+  expect(moveCalls).toEqual([{ thread_id: 'parent', id: 'q2', anchor_id: 'q1' }])
+  // The store now reads q2, q1, q3: moving q2 down crosses q1 again.
+  h.render(<ThemeProvider><ComposerTray data={queueData([items[1], items[0], items[2]])} /></ThemeProvider>)
+  h.fire(h.find('queued-move-down-q2')!, 'click')
+  await tick()
+  expect(moveCalls).toEqual([
+    { thread_id: 'parent', id: 'q2', anchor_id: 'q1' },
+    { thread_id: 'parent', id: 'q2', anchor_id: 'q1' },
+  ])
+})
+
+test('Alt+Arrow moves from the row; a plain arrow does not; focus follows the moved row', async () => {
+  moveCalls.length = 0
+  const items = [queuedItem('q1', 'first'), queuedItem('q2', 'second'), queuedItem('q3', 'third')]
+  await seedQueue(items)
+  const h = harness()
+  h.render(<ThemeProvider><ComposerTray data={queueData(items)} /></ThemeProvider>)
+  const row = h.find('queued-q2')!
+  h.fire(row, 'keyDown', { key: 'up' })
+  await tick()
+  expect(moveCalls).toEqual([])
+  h.fire(row, 'keyDown', { key: 'up', modifiers: { alt: true } })
+  await tick()
+  expect(moveCalls).toEqual([{ thread_id: 'parent', id: 'q2', anchor_id: 'q1' }])
+  // q2 is now first: its up action disables, so focus lands on its down action.
+  const swapped = <ThemeProvider><ComposerTray data={queueData([items[1], items[0], items[2]])} /></ThemeProvider>
+  h.render(swapped)
+  h.render(swapped)
+  await tick()
+  expect(h.focused).toContain(h.find('queued-move-down-q2'))
+})
+
+;(PATCHED_NATIVE ? test : test.skip)('keyboard focus reveals the queued row actions, move buttons included', () => {
+  const h = harness()
+  h.render(<ThemeProvider><ComposerTray data={queueData([queuedItem('q1', 'first'), queuedItem('q2', 'second')])} /></ThemeProvider>)
+  const up = h.find('queued-move-up-q2')!
+  expect(h.transformAbove(up)?.animate.opacity).toBe(0)
+  h.fire(up, 'focus')
+  expect(h.transformAbove(up)?.animate.opacity).toBe(1)
 })
