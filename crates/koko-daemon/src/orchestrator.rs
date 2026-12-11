@@ -575,14 +575,9 @@ fn derived_operation_id(base: Uuid, discriminator: u8) -> Uuid {
 }
 
 fn truncate_utf8(text: &mut String, max_bytes: usize) {
-    if text.len() <= max_bytes {
-        return;
-    }
-    let mut end = max_bytes;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text.truncate(end);
+    // Byte budget, grapheme-safe cut: never split a cluster (flag, ZWJ
+    // sequence, combining marks) in text people read or copy.
+    koko_store::text::truncate_bytes(text, max_bytes);
 }
 
 /// Live filesystem probe for a project's git status, mirroring the check
@@ -6396,13 +6391,7 @@ fn reject_app_tool_request(live: Arc<LiveSession>, request_id: String, reason: &
 
 fn bounded_app_tool_error(mut error: String) -> String {
     const MAX_ERROR_BYTES: usize = 4096;
-    if error.len() > MAX_ERROR_BYTES {
-        let mut end = MAX_ERROR_BYTES;
-        while !error.is_char_boundary(end) {
-            end -= 1;
-        }
-        error.truncate(end);
-    }
+    koko_store::text::truncate_bytes(&mut error, MAX_ERROR_BYTES);
     error
 }
 
@@ -6664,6 +6653,22 @@ pub(crate) fn worktree_label(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn bounded_app_tool_error_never_splits_a_cluster() {
+        use super::bounded_app_tool_error;
+        // Flag, ZWJ family, skin tone, combining mark: each straddles the
+        // 4096-byte cap and must be dropped whole, never split.
+        for cluster in
+            ["\u{1F1EF}\u{1F1F5}", "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}", "\u{1F44D}\u{1F3FD}", "e\u{0301}"]
+        {
+            let pad = "a".repeat(4095);
+            let bounded = bounded_app_tool_error(format!("{pad}{cluster}tail"));
+            assert!(bounded.len() <= 4096, "byte budget holds");
+            assert_eq!(bounded, pad, "cluster {cluster:?} must not be split");
+        }
+        assert_eq!(bounded_app_tool_error("short".to_string()), "short");
+    }
+
     #[tokio::test]
     async fn disabled_provider_cannot_be_selected_until_reenabled() {
         let fixture = Fixture::new();
