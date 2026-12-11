@@ -17,10 +17,10 @@ describe('sharing one agent', () => {
     expect(calls).toEqual([{ machine_id: 'kdi', sign_out_old: false, provider: 'codex' }])
   })
   test('each machine signs in, while another machine lends every agent: the others stay where they were', async () => {
+    // An older daemon may still report a lender for Claude Code; it is never pinned, since Claude Code is never lent.
     const { client, calls } = fake({ broker: { machine_id: 'fedora' }, lenders_by_kind: { 'claude-code': { machine_id: 'fedora' }, codex: { machine_id: 'fedora' }, omp: { machine_id: 'kdi' } } })
     await setSharing(client, null, undefined, 'codex')
     expect(calls).toEqual([
-      { machine_id: 'fedora', sign_out_old: false, provider: 'claude-code' },
       { machine_id: 'kdi', sign_out_old: false, provider: 'omp' },
       { machine_id: null, sign_out_old: false },
       { machine_id: null, sign_out_old: false, provider: 'codex' },

@@ -3,7 +3,7 @@
 // Hovering it (250 ms in, 100 ms out) or pressing it opens the popover: prompt cache, context window, the account's
 // limits and a note, in the desktop's `provider-usage-*` layout (`koko.css:720-795`) at its 14px base type.
 import { useEffect, useState } from 'react'
-import { contextUsage, bindingLimit, limitLabel, limitLeftLabel, limitPace, limitTone, limitUsed, resetIn } from '@/lib/providerUsage'
+import { contextUsage, bindingLimit, limitLabel, limitPace, limitTone, limitUsageLabel, limitUsed, resetIn } from '@/lib/providerUsage'
 import { accountsOfKind, cacheState, cacheDotOpacity, cacheValue, glyphAriaLabel, glyphTone, type CacheState } from '@/lib/accountUi'
 import { CLI_ACCOUNT_NAME, CLI_INSTANCE, isCliInstance } from '@/lib/accounts'
 import { getAppTypographyScale } from '@/lib/kit/appTypography'
@@ -266,9 +266,9 @@ function UsagePopover({
             <div key={`${limit.name}-${index}`} testId="composer-status-limit" data-tone={limitTone(used)} style={{ display: 'flex', flexDirection: 'column', marginTop: index === 0 ? 0 : 16 }}>
               <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'baseline', justifyContent: 'space-between', columnGap: 12, rowGap: 4, marginBottom: 8, minWidth: 0 }}>
                 <Label color={t.text} size={UI} lineHeight={UI * 1.5} weight={500} style={{ minWidth: 0, flexShrink: 1 }}>{name}</Label>
-                <Label color={muted} size={UI} lineHeight={UI * 1.5} weight={500}>{limitLeftLabel(limit, now)}</Label>
+                <Label color={muted} size={UI} lineHeight={UI * 1.5} weight={500}>{limitUsageLabel(limit, now)}</Label>
               </div>
-              {used !== null && <LimitMeter left={100 - used} pace={pace} label={`${name} left`} />}
+              {used !== null && <LimitMeter left={100 - used} pace={pace} label={name} />}
               {/* No reset time, no line: `pace` needs one too. */}
               {reset !== null && <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 12, marginTop: used === null ? 0 : 8 }}>
                 <Label color={muted} size={SM} lineHeight={SM * 1.5} truncate>{reset}</Label>
