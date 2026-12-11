@@ -44,6 +44,9 @@ export const ANTIGRAVITY_LOGIN_SUBJECT = "antigravity_login"
 export const ANTIGRAVITY_SHARED_LOGIN_SUBJECT = "antigravity_shared_login"
 /** `Problem.subject` of a send naming an upload the chat's machine doesn't have; the daemon's title names the file. */
 export const ATTACHMENT_SUBJECT = "attachment"
+/** `Problem.subject` of a workspace file that did not answer within the read deadline; the daemon's title names the file. */
+export const FILE_NOT_RESPONDING_SUBJECT = "file_not_responding"
+
 /** `Problem.subject` of a write refused because the thread only records tool calls another machine made here. */
 export const RECORD_THREAD_SUBJECT = "record_thread"
 
@@ -142,6 +145,15 @@ function copyFor(problem: Problem, message: string, context: ProblemContext): Co
       body: plainSentence(problem.hint ?? "") ?? plain ?? "Try again, or sign in from a terminal.",
       ...(problem.action?.id === "retry" ? { action: retry(problem.action.label) } : {}),
       ...(problem.detail ? { secondary: copyDetail } : {}),
+      retryable: true,
+    }
+  // A workspace file that never answered (stalled mount, cloud file still downloading): the daemon names it.
+  if (subject === FILE_NOT_RESPONDING_SUBJECT)
+    return {
+      title: problem.title ?? "That file isn't responding",
+      body: plainSentence(problem.hint ?? "") ?? "It may be on a stalled mount or still downloading. Try again in a moment.",
+      action: retry(),
+      secondary: copyDetail,
       retryable: true,
     }
   if (subject === ANTIGRAVITY_LOGIN_SUBJECT)
