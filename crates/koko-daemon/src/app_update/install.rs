@@ -462,7 +462,7 @@ pub async fn prepare_with_progress(
 /// the new version until the app opens.
 pub async fn apply(install: &DesktopInstall, prepared: Prepared) -> Result<Option<PathBuf>> {
     let install = install.clone();
-    let applied = tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         let result = match install {
             DesktopInstall::MacApp { bundle } => {
                 let expected = BundleCheck { version: &prepared.version, current: &prepared.current, track: prepared.track };
@@ -493,8 +493,7 @@ pub async fn apply(install: &DesktopInstall, prepared: Prepared) -> Result<Optio
         result
     })
     .await
-    .map_err(|error| anyhow!("The update stopped unexpectedly: {error}"))?;
-    applied
+    .map_err(|error| anyhow!("The update stopped unexpectedly: {error}"))?
 }
 
 // ---- macOS: the .app bundle ----
@@ -613,6 +612,7 @@ pub fn check_installer(data: &[u8]) -> Result<()> {
 }
 
 /// Write a verified installer into its own scratch folder.
+#[cfg(test)]
 pub fn stage_installer(data: &[u8], parent: &Path) -> Result<PathBuf> {
     check_installer(data)?;
     let dir = parent.join(format!("{STAGING_PREFIX}{}", uuid::Uuid::now_v7()));
