@@ -168,6 +168,13 @@ struct CaptureState {
     current: Option<i64>,
     cwd: String,
     osc: OscScanner,
+    /// Shell integration is installed, so a finish marker only counts after
+    /// the shell confirmed the command started. Integrated shells report a
+    /// finish at the first prompt too; without this guard that report can
+    /// close a command typed during startup with the prompt's exit code.
+    require_start: bool,
+    /// The shell confirmed the current command started (`133;C` seen).
+    saw_start: bool,
 }
 
 #[derive(Default, PartialEq)]
@@ -259,10 +266,8 @@ impl OscScanner {
                 Some("D") => events.push(OscEvent::CommandFinished(parts.next().and_then(|code| code.trim().parse::<i32>().ok()))),
                 _ => {}
             }
-        } else if let Some(rest) = payload.strip_prefix("7;") {
-            if let Some(path) = osc7_path(rest) {
-                events.push(OscEvent::CwdChanged(path));
-            }
+        } else if let Some(path) = payload.strip_prefix("7;").and_then(osc7_path) {
+            events.push(OscEvent::CwdChanged(path));
         }
     }
 }
@@ -291,8 +296,8 @@ fn osc7_path(uri: &str) -> Option<String> {
 }
 
 impl CaptureState {
-    fn new(cwd: String) -> Self {
-        Self { cwd, ..Default::default() }
+    fn new(cwd: String, require_start: bool) -> Self {
+        Self { cwd, require_start, ..Default::default() }
     }
 
     /// Feed input bytes; returns a command to record when Enter commits a trusted line.
@@ -671,7 +676,9 @@ impl TerminalManager {
         // prompt wrapping stays out for now — its terminals record command
         // text, and OSC 133 when the user's own prompt emits it.
         let program_name = program.rsplit(['/', '\\']).next().unwrap_or(&program).to_string();
+        let mut shell_integration = false;
         if command.is_none() && program_name.starts_with("fish") {
+            shell_integration = true;
             args.push("--init-command".into());
             args.push(
                 "function __koko_history_preexec --on-event fish_preexec; printf '\\033]133;C\\007'; end; \
@@ -688,6 +695,7 @@ impl TerminalManager {
         // start, PROMPT_COMMAND reports the exit code. A user's rc file may
         // replace either; capture then falls back to command text only.
         if command.is_none() && program_name.starts_with("bash") {
+            shell_integration = true;
             env_map.entry("PS0".into()).or_insert_with(|| "\\033]133;C\\007".into());
             env_map.entry("PROMPT_COMMAND".into()).or_insert_with(|| "printf '\\033]133;D;%s\\007' \"$?\"".into());
         }
@@ -697,6 +705,7 @@ impl TerminalManager {
         if command.is_none() && program_name.starts_with("zsh") {
             match zsh_wrapper_dir() {
                 Ok(dir) => {
+                    shell_integration = true;
                     let original = env_map
                         .get("ZDOTDIR")
                         .cloned()
@@ -726,7 +735,7 @@ impl TerminalManager {
         let terminal = Arc::new(Terminal {
             command,
             capture_enabled,
-            capture: Mutex::new(CaptureState::new(cwd.clone())),
+            capture: Mutex::new(CaptureState::new(cwd.clone(), shell_integration)),
             history: self.history.clone(),
             info: Mutex::new(TerminalInfo {
                 id,
@@ -926,6 +935,7 @@ impl Terminal {
         let started = StartedCommand { terminal_id: info.id, thread_id: info.thread_id, cwd: capture.cwd.clone(), command };
         drop(info);
         capture.current = sink.started(started);
+        capture.saw_start = false;
     }
 
     fn capture_input(&self, data: &[u8]) {
@@ -952,9 +962,11 @@ impl Terminal {
                     {
                         self.record_started(&mut capture, command);
                     }
+                    capture.saw_start = true;
                 }
                 OscEvent::CommandFinished(code) => {
-                    if let Some(id) = capture.current.take()
+                    if (!capture.require_start || capture.saw_start)
+                        && let Some(id) = capture.current.take()
                         && let Some(sink) = self.history_sink()
                     {
                         sink.finished(id, code);
@@ -1434,7 +1446,7 @@ mod tests {
 
     #[test]
     fn input_capture_reconstructs_typed_lines_and_skips_untrusted_edits() {
-        let mut capture = CaptureState::new("/work".into());
+        let mut capture = CaptureState::new("/work".into(), false);
         assert_eq!(capture.feed_input(b"cargo builx\x7fd\r"), Some("cargo build".into()));
         // Ctrl-C cancels; nothing is recorded.
         assert_eq!(capture.feed_input(b"rm -rf /\x03\r"), None);
@@ -1453,7 +1465,7 @@ mod tests {
 
     #[test]
     fn osc_markers_report_exit_codes_and_cwd_across_chunks() {
-        let mut capture = CaptureState::new("/work".into());
+        let mut capture = CaptureState::new("/work".into(), false);
         let mut events = capture.feed_output(b"\x1b]133;C\x07output");
         assert!(matches!(events.pop(), Some(OscEvent::CommandStarted(None))));
         events = capture.feed_output(b"\x1b]133;D;10");
