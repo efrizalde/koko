@@ -33,8 +33,10 @@ const THREAD = 'thread-recorder-test'
 // Export needs ffmpeg with libx264; machines without it take the honest
 // failed branch (recording kept, install offered), which the tests assert.
 const canExport = (() => {
-  const probe = Bun.spawnSync(['ffmpeg', '-hide_banner', '-encoders'])
-  return probe.exitCode === 0 && probe.stdout.toString().includes('libx264')
+  try {
+    const probe = Bun.spawnSync(['ffmpeg', '-hide_banner', '-encoders'])
+    return probe.exitCode === 0 && probe.stdout.toString().includes('libx264')
+  } catch { return false }
 })()
 
 let host: FakeHost
