@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { codeTokens } from "../src/ui/codeTokens.ts";
+import { codeTokens } from "../../../packages/koko-client/src/codeTokens.ts";
 test("source highlighting preserves exact text and separates comments, strings and code", () => {
   const source =
     '/* const hidden = 42 */\nexport const answer = "hello \\"world\\""; // note\nreturn 42;';

@@ -19,6 +19,7 @@ import {
   type SendRect,
 } from "../state/sendTransition";
 import type { Block } from "../state/transcript";
+import { useShareMessageAsImage } from "./shareImage";
 import { useTextScale, useTheme } from "../ui/theme";
 import { Button, T, Tap } from "../ui/primitives";
 import { ContextMenu, type MenuItem } from "../ui/ActionMenu";
@@ -39,8 +40,13 @@ import { MessagePart, imageSource } from "./MessagePart";
 const messageText = (parts: Extract<Block, { kind: "user" }>["message"]["parts"]) =>
   inlineTextRuns(parts.filter((part) => part.type !== "image" && part.type !== "attachment")).map((run) => run.text).join("");
 
-/** Long-press on your own message: Edit from here, Copy and Save to note. */
-function bubbleMenu(block: Extract<Block, { kind: "user" }>, threadId: string, editable: boolean): MenuItem[] {
+/** Long-press on your own message: Edit from here, Copy, Share as image and Save to note. */
+function bubbleMenu(
+  block: Extract<Block, { kind: "user" }>,
+  threadId: string,
+  editable: boolean,
+  shareImage?: (markdown: string, threadId?: string, plain?: boolean) => Promise<void>,
+): MenuItem[] {
   const text = messageText(block.message.parts);
   return [
     ...(editable
@@ -48,6 +54,9 @@ function bubbleMenu(block: Extract<Block, { kind: "user" }>, threadId: string, e
       : []),
     ...(text.trim()
       ? [{ title: "Copy", icon: "doc.on.doc" as const, onPress: () => void Clipboard.setStringAsync(text).then(() => showToast("Copied")) }]
+      : []),
+    ...(text.trim() && shareImage
+      ? [{ title: "Share as image", icon: "photo" as const, onPress: () => void shareImage(text, threadId, true) }]
       : []),
     ...(text.trim()
       ? [
@@ -137,6 +146,7 @@ export function UserMessageBubble({
   threadId: string;
 }) {
   const { colors } = useTheme();
+  const shareImage = useShareMessageAsImage();
   const { height, width, fontScale } = useWindowDimensions();
   const { textScale } = useTextScale();
   const [viewing, setViewing] = useState<number | null>(null);
@@ -221,7 +231,7 @@ export function UserMessageBubble({
       >
         {images.length > 0 && body.length === 0 && !failed && (
           // An image-only message has no text bubble to long-press; the images carry the menu.
-          <ContextMenu items={bubbleMenu(block, threadId, true)} title="Your message" surface="transparent" radius={radius.lg} style={{ alignSelf: "flex-end", maxWidth: "100%" }}>
+          <ContextMenu items={bubbleMenu(block, threadId, true, shareImage)} title="Your message" surface="transparent" radius={radius.lg} style={{ alignSelf: "flex-end", maxWidth: "100%" }}>
             {({ onLongPress }) => (
               <LongPressArea onLongPress={onLongPress} hint="Long-press for Edit">
                 <ImagesRow images={images} tileSize={tileSize} threadId={threadId} localUris={localUris} register={register} onOpen={setViewing} colors={colors} />
@@ -234,7 +244,7 @@ export function UserMessageBubble({
         )}
 
         {body.length > 0 && (
-          <ContextMenu items={bubbleMenu(block, threadId, !failed)} title="Your message" surface="transparent" radius={radius.lg} style={{ alignSelf: "flex-end", maxWidth: "100%" }}>
+          <ContextMenu items={bubbleMenu(block, threadId, !failed, shareImage)} title="Your message" surface="transparent" radius={radius.lg} style={{ alignSelf: "flex-end", maxWidth: "100%" }}>
             {({ onLongPress }) => (
           <LongPressArea onLongPress={onLongPress} hint="Long-press for Edit, Copy and more">
           <View
