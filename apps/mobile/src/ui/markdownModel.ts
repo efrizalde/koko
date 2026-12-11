@@ -2,6 +2,7 @@
 // node tests can import them.
 
 import { videoReference } from "../../../../packages/koko-client/src/responseImages.ts";
+import { isShellLanguage } from "../../../../packages/koko-client/src/shellCode.ts";
 
 export type MarkdownImage = { alt: string; target: string };
 export type ParagraphPart = { text: string } | { image: MarkdownImage };
@@ -119,6 +120,25 @@ export const TABLE_MIN_COLUMN = 180;
 export const TABLE_MAX_COLUMN = 260;
 const CHAR_WIDTH = 8;
 const CELL_PADDING = 24;
+
+/**
+ * The exact text a fenced section may run in the thread's terminal (#254), or null: only a closed
+ * shell fence qualifies. An unclosed fence is a block still streaming (or a reply cut off mid-block),
+ * so its text is partial. The body is the fence's own lines, byte-identical; the display copy may trim
+ * trailing blank lines, which never changes what the body runs.
+ */
+export function fenceRunText(section: string): string | null {
+  if (!section.startsWith("```")) return null;
+  const first = section.indexOf("\n");
+  if (first < 0) return null;
+  const language = section.slice(3, first).trim();
+  if (!isShellLanguage(language)) return null;
+  const rest = section.slice(first + 1);
+  const closing = /\n```[^\S\n]*$/.exec(rest);
+  if (!closing) return null;
+  const body = rest.slice(0, closing.index);
+  return body.trim() ? body : null;
+}
 
 /** Column widths: 180 pt at least so a cell wraps readably, wider only for a long unbreakable word. */
 export function tableColumnWidths(rows: string[][]): number[] {

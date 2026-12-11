@@ -39,6 +39,7 @@ import { DockEmpty } from './parts.tsx'
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '../kit/Empty.tsx'
 import { pressTransform } from '../motion/press.ts'
 import { DURATION, EASE, enterTransform } from '../motion/kit.tsx'
+import { panelDuration, usePanelDurationMs } from '../motion/panelDuration.ts'
 import { nextPresenceGeneration, presenceTransform } from '../motion/Presence.tsx'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { TerminalOnMenu } from '../machines/TerminalOnMenu.tsx'
@@ -50,11 +51,12 @@ import { chooseTab, closeTab, dockGeometry, finishDockDrag, moveDockDrag, setDoc
  * The dock's width (`App.tsx`: stiffness 420, damping 42, mass 0.7, an overdamped spring that is visually done in ~300 ms). The width
  * is a layout tween (every frame re-lays out the window), and the physical spring's tail takes ~850 ms to fall under half a pixel,
  * all of it per-frame relayout nobody can see (measured: 45 island renders over 450 ms against 19 for the old 220 ms tween). The
- * critically damped duration spring has the same shape and ends at 300 ms.
+ * critically damped duration spring has the same shape and ends at 300 ms, scaled by the panel-duration setting
+ * (`motion/panelDuration.ts`; the spring's duration scales, its shape and bounce do not).
  */
-const dockSlide = () => ({ type: 'spring' as const, duration: 0.3, bounce: 0 })
-/** The spring ends at 300 ms; the guard that releases the content after a close waits a little longer. */
-const DOCK_EXIT_GUARD_MS = 420
+const dockSlide = () => ({ type: 'spring' as const, duration: panelDuration(0.3), bounce: 0 })
+/** The spring ends at 300 ms (scaled); the guard that releases the content after a close waits a little longer. */
+const dockExitGuardMs = () => Math.max(420, Math.round(panelDuration(0.3) * 1000) + 120)
 /**
  * The dock keeps navigational lists (ADE-54): what they list opens as a tab beside the chat. The viewers that used to be
  * panels here (terminal, browser, review) are reached from its + menu and the strip's own + menu.
@@ -91,13 +93,14 @@ export function Dock({ sidebarOpen }: { sidebarOpen: boolean }) {
   if (mountedFor !== threadId) { setMountedFor(threadId); setMounted(open) }
   if (open && !mounted) setMounted(true)
   const drag = useDockDrag()
-  const still = REDUCED_MOTION || dock.instant || !!drag
+  const panelMs = usePanelDurationMs()
+  const still = REDUCED_MOTION || dock.instant || !!drag || panelMs === 0
   if (still && !open && mounted) setMounted(false)
   useEffect(() => {
     if (open || !mounted || still) return
     // GPUIX 0.10 can omit motionComplete when the final frame has zero width
     // inside a cached parent. A one-shot exit guard also releases the content.
-    const timer = setTimeout(() => setMounted(false), DOCK_EXIT_GUARD_MS)
+    const timer = setTimeout(() => setMounted(false), dockExitGuardMs())
     return () => clearTimeout(timer)
   }, [open, mounted, still, threadId])
   if (!mounted && !open) return null
@@ -114,11 +117,11 @@ function DockShell({ threadId, open, mounted, setMounted, sidebarOpen, still, ba
   const dock = useDock(threadId)
   const geometry = dockGeometry(windowWidth, sidebarOpen ? sidebarWidth : 0, dock.width)
   const thread = useApp((s) => s.open.thread?.id === threadId ? s.open.thread : s.threads.find((th) => th.id === threadId))
-  // The content fades with the width: in over 250 ms, out over 150 ms (`generation` follows `open`, so a reversal retargets).
+  // The content fades with the width: in over 250 ms, out over 150 ms, scaled with the spring (`generation` follows `open`, so a reversal retargets).
   const phase = useRef({ open, generation: nextPresenceGeneration(), mounted: 0 })
   if (phase.current.mounted === 0) phase.current.mounted = phase.current.generation
   if (phase.current.open !== open) phase.current = { ...phase.current, open, generation: nextPresenceGeneration() }
-  const fade = still ? undefined : presenceTransform({ show: open, enter: { initial: { opacity: 0 }, animate: { opacity: 1 }, transition: { duration: DURATION.fast, ease: [...EASE.smoothOut] } }, exit: { to: { opacity: 0 }, duration: DURATION.quick }, generation: phase.current.generation, fresh: phase.current.generation === phase.current.mounted })
+  const fade = still ? undefined : presenceTransform({ show: open, enter: { initial: { opacity: 0 }, animate: { opacity: 1 }, transition: { duration: panelDuration(DURATION.fast), ease: [...EASE.smoothOut] } }, exit: { to: { opacity: 0 }, duration: panelDuration(DURATION.quick) }, generation: phase.current.generation, fresh: phase.current.generation === phase.current.mounted })
   // The dock is an F6 area while open; focus lands on its content surface.
   const { renderer } = useGpuix()
   const surface = useRef<PublicInstance | null>(null)

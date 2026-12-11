@@ -44,6 +44,11 @@ export const ANTIGRAVITY_LOGIN_SUBJECT = "antigravity_login"
 export const ANTIGRAVITY_SHARED_LOGIN_SUBJECT = "antigravity_shared_login"
 /** `Problem.subject` of a send naming an upload the chat's machine doesn't have; the daemon's title names the file. */
 export const ATTACHMENT_SUBJECT = "attachment"
+/** `Problem.subject` of a workspace file that did not answer within the read deadline; the daemon's title names the file. */
+export const FILE_NOT_RESPONDING_SUBJECT = "file_not_responding"
+
+/** `Problem.subject` of a write refused because the thread only records tool calls another machine made here. */
+export const RECORD_THREAD_SUBJECT = "record_thread"
 
 export interface ProblemViewAction {
   /** What the client does: `install_tool`, `sign_in`, `retry`, `open_machines`, `copy_detail`, `update`, … */
@@ -142,6 +147,15 @@ function copyFor(problem: Problem, message: string, context: ProblemContext): Co
       ...(problem.detail ? { secondary: copyDetail } : {}),
       retryable: true,
     }
+  // A workspace file that never answered (stalled mount, cloud file still downloading): the daemon names it.
+  if (subject === FILE_NOT_RESPONDING_SUBJECT)
+    return {
+      title: problem.title ?? "That file isn't responding",
+      body: plainSentence(problem.hint ?? "") ?? "It may be on a stalled mount or still downloading. Try again in a moment.",
+      action: retry(),
+      secondary: copyDetail,
+      retryable: true,
+    }
   if (subject === ANTIGRAVITY_LOGIN_SUBJECT)
     return {
       title: problem.title ?? "Antigravity couldn't finish signing in",
@@ -211,6 +225,9 @@ function copyFor(problem: Problem, message: string, context: ProblemContext): Co
         return { title: `Couldn't ${context.action}`, body: "Koko is busy with other work. Try again in a moment.", action: retry(), retryable: true }
       return { title: `Couldn't ${context.action}`, body: plain ?? "Something changed at the same time. Refresh, then try again.", action: retry(), retryable: true }
     case "invalid_input":
+      // A record thread has no agent: the daemon's hint names it and points at the thread that called.
+      if (subject === RECORD_THREAD_SUBJECT)
+        return { title: problem.title ?? "This thread only records calls from another machine", body: plainSentence(problem.hint ?? "") ?? "It has no agent to message or change. Open the thread that called to send or change anything.", secondary: copyDetail, retryable: false }
       return { title: `Couldn't ${context.action}`, body: plain ?? "Koko didn't accept that. Check what you entered, then try again.", secondary: copyDetail, retryable: false }
     case "not_found":
       // "clipboard.png didn't upload to fedora": the draft's machine changed after the upload, or the upload failed.

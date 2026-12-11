@@ -66,6 +66,18 @@ export function limitTone(percent: number | null): "normal" | "warning" | "criti
 // The pace math is shared with mobile.
 export { limitPace, type LimitPace } from "../../../../../packages/koko-client/src/limitPace.ts"
 
+// The fill-direction rules are shared with mobile too; desktop starts from
+// remaining-fill, the direction its bars have always drawn.
+export {
+  limitDualLabel,
+  limitFillPercent,
+  limitPaceTickPercent,
+  limitScreenReaderText,
+  normalizeLimitFillMode,
+  type LimitFillMode,
+} from "../../../../../packages/koko-client/src/limitFill.ts"
+import { limitDualLabel as dualLabel, limitScreenReaderText as screenReaderText } from "../../../../../packages/koko-client/src/limitFill.ts"
+
 /** A window that reset after its last reading: how much of it is used now is unknown. */
 export function resetSinceReading(limit: Limit, now: number): boolean {
   return limit.resets_at != null && Number.isFinite(limit.resets_at) && limit.resets_at * 1000 <= now
@@ -81,6 +93,20 @@ export function limitLeftLabel(limit: Limit, now: number): string {
   const used = limitUsed(limit, now)
   if (used !== null) return `${Math.round(100 - used)}% left`
   return resetSinceReading(limit, now) ? "Not read since reset" : "Unavailable"
+}
+
+/** Both readings ("38% used · 62% left"), or why there is no number; the fill direction never changes it. */
+export function limitUsageLabel(limit: Limit, now: number): string {
+  const used = limitUsed(limit, now)
+  if (used !== null) return dualLabel(used)
+  return resetSinceReading(limit, now) ? "Not read since reset" : "Unavailable"
+}
+
+/** The used/remaining pair in words for screen readers, or why there is no number. */
+export function limitUsageScreenReaderText(limit: Limit, now: number): string {
+  const used = limitUsed(limit, now)
+  if (used !== null) return screenReaderText(used)
+  return resetSinceReading(limit, now) ? "not read since reset" : "unavailable"
 }
 
 /** The limit closest to running out: it decides how much the account has left. */

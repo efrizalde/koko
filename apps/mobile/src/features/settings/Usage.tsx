@@ -9,6 +9,7 @@ import { settingsRpc, useSettingsChoice, useSettingsLive } from "../../state/mac
 import { limitCards, loadUsageLimits, useUsageLimits } from "../../state/usage";
 import { updateSettings, useSettings } from "../../state/settings";
 import { Alert, confirm } from "../../ui/Alert";
+import { useLimitFillMode } from "../../state/usageFill";
 import { ListRow, SectionHeader } from "../../ui/List";
 import { Empty, ErrorBanner, Field } from "../../ui/primitives";
 import { ProviderMark } from "../../ui/ProviderMark";
@@ -16,7 +17,7 @@ import { Segmented } from "../../ui/Segmented";
 import { View } from "react-native";
 import { space } from "../../ui/theme";
 import { Section } from "./common";
-import { limitLabel, resetsLabel, staleLabel, usedPercent } from "./labels";
+import { limitDualLabel, limitLabel, limitScreenReaderText, resetsLabel, staleLabel, usedPercent, type LimitFillMode } from "./labels";
 import { UsageRing } from "./UsageRing";
 import { limitPace } from "../../../../../packages/koko-client/src/limitPace";
 
@@ -29,6 +30,7 @@ export function UsageSettings() {
   // The computer these limits are read on: the one Settings shows, else the one the phone is at.
   const computer = choice?.name ?? activeEnvironment()?.name ?? currentClient()?.info?.hostname;
   const { limits, error, loading } = useUsageLimits();
+  const { fillMode, setFillMode } = useLimitFillMode();
   const { accounts } = useAccounts();
   useEffect(() => {
     if (!online) return;
@@ -76,9 +78,22 @@ export function UsageSettings() {
   return (
     <>
       <ErrorBanner error={error} onRetry={() => void loadUsageLimits(true)} />
+      <SectionHeader title="Limit bars" inset first />
+      <View style={{ marginBottom: space.md }}>
+        <Segmented
+          compact
+          label="Limit bars fill by"
+          value={fillMode}
+          onChange={(value: LimitFillMode) => setFillMode(value)}
+          options={[
+            { value: "used", label: "Used" },
+            { value: "remaining", label: "Remaining" },
+          ]}
+        />
+      </View>
       {cards.length === 0 ? (
         <>
-          <SectionHeader title="Plan limits" inset first />
+          <SectionHeader title="Plan limits" inset />
           <Empty
             variant="inline"
             title={!online ? "Connect your computer to see plan limits." : loading ? "Reading plan limits…" : "No agent has reported plan limits yet."}
@@ -104,9 +119,9 @@ export function UsageSettings() {
                   key={limit.name + limit.window_minutes}
                   title={limitLabel(limit, card.provider)}
                   subtitle={subtitle || undefined}
-                  leading={<UsageRing percent={percent} evenLeft={pace?.evenLeft} />}
-                  meta={percent === null ? "—" : `${Math.round(percent)}%`}
-                  label={[`${limitLabel(limit, card.provider)}, ${percent === null ? "unknown" : `${Math.round(percent)} percent used`}`, pace?.label].filter(Boolean).join(", ")}
+                  leading={<UsageRing percent={percent} evenLeft={pace?.evenLeft} mode={fillMode} />}
+                  meta={percent === null ? "—" : limitDualLabel(percent)}
+                  label={[`${limitLabel(limit, card.provider)}, ${percent === null ? "unknown" : limitScreenReaderText(percent)}`, pace?.label].filter(Boolean).join(", ")}
                 />
               );
             })}

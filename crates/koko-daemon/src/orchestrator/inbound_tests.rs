@@ -31,6 +31,24 @@ impl Pair {
         self.b.state.store.events_for_thread(thread_id).unwrap().into_iter().map(|event| event.payload).collect()
     }
 
+    fn completions_on_b(&self, thread_id: Uuid) -> usize {
+        self.events_on_b(thread_id).iter().filter(|event| matches!(event, EventPayload::TurnCompleted { .. })).count()
+    }
+
+    fn starts_on_b(&self, thread_id: Uuid) -> Vec<Uuid> {
+        self.b
+            .state
+            .store
+            .events_for_thread(thread_id)
+            .unwrap()
+            .into_iter()
+            .filter_map(|event| match event.payload {
+                EventPayload::TurnStarted { .. } => event.turn_id,
+                _ => None,
+            })
+            .collect()
+    }
+
     /// What `peer.tool.call` carries from a, for tests that talk to machine b's side directly.
     fn call_params(&self, tool: &str, args: serde_json::Value, cap: PermissionMode) -> PeerToolCallParams {
         PeerToolCallParams {
@@ -676,4 +694,265 @@ async fn idle_inbound_session_is_not_counted_as_busy_and_undeliverable_queued_me
     let (_, ()) = tokio::join!(call, check_busy);
     let after = p.b.state.orchestrator.session_activity().await.unwrap();
     assert_eq!((after.live, after.idle), (0, 0), "once the call finishes, inbound session is idle again");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_machines_listing_creates_no_thread_session_or_turn() {
+    let Some(p) = Pair::new().await else { return };
+    let served = p.serve_on_b(p.call_params("koko_machines", json!({}), PermissionMode::Auto)).await.unwrap();
+    assert!(served.result["projects"].as_array().is_some_and(|projects| projects.iter().any(|project| project["name"] == "repo-b")), "{}", served.result);
+    assert_eq!(served.inbound_thread_id, Uuid::nil(), "no record thread recorded the listing");
+    assert!(p.inbound_on_b().is_empty(), "a listing leaves no record thread behind");
+    assert!(p.b.state.orchestrator.inner.sessions.lock().await.is_empty(), "a listing starts no session");
+
+    // End to end the same: asking the network about itself records nothing on b.
+    let listing = p.tool("koko_machines", json!({})).await.unwrap();
+    assert_eq!(listing["machines"].as_array().map(Vec::len), Some(2), "{listing}");
+    assert!(p.inbound_on_b().is_empty(), "koko_machines created no inbound thread on b");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn the_turn_closes_when_the_last_call_leaves_and_the_next_call_opens_a_fresh_one() {
+    let Some(p) = Pair::new().await else { return };
+    let first = p.serve_on_b(p.call_params("koko_threads_search", json!({}), PermissionMode::Auto)).await.unwrap();
+    let thread = first.inbound_thread_id;
+    assert_eq!(p.completions_on_b(thread), 1, "the turn completed as soon as the call left");
+    assert!(p.b.state.orchestrator.inner.sessions.lock().await.get(&thread).is_none(), "the inert session was released");
+    assert_eq!(p.b.state.store.thread_get(thread).unwrap().unwrap().status, ThreadStatus::Idle);
+
+    let second = p.serve_on_b(p.call_params("koko_threads_search", json!({}), PermissionMode::Auto)).await.unwrap();
+    assert_eq!(second.inbound_thread_id, thread, "the same record thread takes the next call");
+    let starts = p.starts_on_b(thread);
+    assert_eq!(starts.len(), 2, "the next call opened a fresh turn");
+    assert_ne!(starts[0], starts[1]);
+    assert_eq!(p.completions_on_b(thread), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_waiting_card_keeps_the_turn_open_until_it_is_answered() {
+    let Some(p) = Pair::new().await else { return };
+    let call = p.serve_on_b(p.call_params("koko_preview_open", json!({"target": "https://example.com/card-wait"}), PermissionMode::Supervised));
+    let drive = async {
+        let card = eventually(|| async { p.pending_on_b().into_iter().next() }).await;
+        let thread = card.thread_id;
+        // A second card nobody answers yet: once the first call leaves, this one alone keeps the turn open.
+        let live = p.b.state.orchestrator.inner.sessions.lock().await.get(&thread).cloned().expect("the inert session");
+        let turn_id = live.turn.lock().await.as_ref().expect("the open turn").id;
+        let (waiting, answer) = p
+            .b
+            .state
+            .orchestrator
+            .ask_daemon_approval_within(thread, turn_id, &live, "test:waiting".into(), "koko_preview_open", json!({}), "waiting card".into(), None, Duration::from_millis(50))
+            .await
+            .unwrap();
+        assert!(matches!(answer, super::DaemonAnswer::Pending), "the second card is still waiting");
+        p.b.state.orchestrator.respond_approval(card.id, ApprovalDecision::AllowOnce).await.unwrap();
+        eventually(|| async {
+            (p.completions_on_b(thread) == 0 && p.b.state.orchestrator.inner.sessions.lock().await.get(&thread).is_some()).then_some(())
+        })
+        .await;
+        // The first call has left by now (its own card was answered and consumed); the waiting card holds the turn.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(p.completions_on_b(thread), 0, "a waiting card keeps the turn open");
+        assert!(p.b.state.orchestrator.inner.sessions.lock().await.get(&thread).is_some(), "the session stays while a card waits");
+        p.b.state.orchestrator.respond_approval(waiting, ApprovalDecision::Deny { reason: None }).await.unwrap();
+        eventually(|| async { (p.completions_on_b(thread) == 1).then_some(()) }).await;
+        assert!(p.b.state.orchestrator.inner.sessions.lock().await.get(&thread).is_none(), "answering the last card releases the session");
+    };
+    let (result, ()) = tokio::join!(call, drive);
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn stop_closes_an_open_record_turn_exactly_once_even_when_archived_after() {
+    let Some(p) = Pair::new().await else { return };
+    let call = p.serve_on_b(p.call_params("koko_preview_open", json!({"target": "https://example.com/stop"}), PermissionMode::Supervised));
+    let drive = async {
+        let card = eventually(|| async { p.pending_on_b().into_iter().next() }).await;
+        let thread = card.thread_id;
+        let started = std::time::Instant::now();
+        p.b.state.orchestrator.stop_thread(thread, "test").await.unwrap();
+        assert!(started.elapsed() < Duration::from_secs(2), "stop did not wait out an interrupt grace");
+        assert_eq!(p.completions_on_b(thread), 1, "stop closed the turn once");
+        assert!(p.pending_on_b().is_empty(), "the waiting card was declined");
+        p.b.state.orchestrator.archive_thread(thread).await.unwrap();
+        assert_eq!(p.completions_on_b(thread), 1, "archiving after stop adds no second completion");
+        assert_eq!(p.b.state.store.thread_get(thread).unwrap().unwrap().status, ThreadStatus::Archived);
+    };
+    let (result, ()) = tokio::join!(call, drive);
+    assert!(result.is_err(), "the stopped call did not run: {result:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn restart_closes_open_record_turns_declines_cards_and_archives_listing_only_threads() {
+    let fixture = Fixture::new();
+    let caller_machine = Uuid::now_v7().to_string();
+    let caller_thread = Uuid::now_v7();
+    let record = |title: &str| {
+        let now = chrono::Utc::now();
+        Thread {
+            id: Uuid::now_v7(),
+            project_id: fixture.project.id,
+            title: title.into(),
+            provider: ProviderInstance::default_for(ProviderKind::ClaudeCode),
+            model: None,
+            effort: None,
+            permission_mode: PermissionMode::Supervised,
+            status: ThreadStatus::Idle,
+            worktree: None,
+            cwd: fixture.project.path.clone(),
+            provider_session_id: None,
+            pinned: false,
+            created_at: now,
+            updated_at: now,
+            last_seq: 0,
+            parent_thread_id: None,
+            coordinator_project_id: None,
+            origin: Some(Origin {
+                machine_id: caller_machine.clone(),
+                machine_name: "caller".into(),
+                thread_id: Some(caller_thread),
+                operation_id: Uuid::now_v7(),
+                kind: OriginKind::ToolCall,
+                permission_cap: PermissionMode::Auto,
+                hops: vec![caller_machine.clone()],
+            }),
+            inbound: Some(Box::new(InboundInfo { machine_id: caller_machine.clone(), thread_id: caller_thread, title: "Parent on caller".into() })),
+            moved: None,
+            older_at: None,
+            keep_out_of_older: false,
+            latest_reply_preview: None,
+            subagent: None,
+            delegation: None,
+            members: Vec::new(),
+        }
+    };
+    let orchestrator = &fixture.orchestrator;
+    let completions = |thread_id: Uuid| {
+        fixture.store.events_for_thread(thread_id).unwrap().iter().filter(|event| matches!(event.payload, EventPayload::TurnCompleted { .. })).count()
+    };
+    let call = |thread: &Thread, turn: Uuid, name: &str| {
+        orchestrator
+            .emit(
+                thread.id,
+                Some(turn),
+                EventPayload::ToolCallStarted {
+                    call: ToolCall { id: format!("fwd:{name}"), name: name.into(), input: json!({}), parent_id: None },
+                    origin: EventOrigin::Root,
+                },
+            )
+            .unwrap();
+    };
+    let open_turn = |thread: &Thread| {
+        let turn = Uuid::now_v7();
+        orchestrator.emit(thread.id, Some(turn), EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("Tool calls from caller") }).unwrap();
+        turn
+    };
+
+    // A record thread whose turn was left open across the restart, with a card still waiting.
+    let open = record("From caller · open turn");
+    fixture.store.thread_upsert(&open).unwrap();
+    let open_turn_id = open_turn(&open);
+    call(&open, open_turn_id, "koko_read_file");
+    let card = ApprovalRequest {
+        id: Uuid::now_v7(),
+        thread_id: open.id,
+        turn_id: open_turn_id,
+        tool_call_id: None,
+        tool_name: "koko_preview_open".into(),
+        input: json!({}),
+        summary: "waiting across the restart".into(),
+        suggestions: Vec::new(),
+        created_at: chrono::Utc::now(),
+        questions: Vec::new(),
+    };
+    fixture.store.approval_insert(&card).unwrap();
+
+    // A listing-only record thread: its only recorded call is a machines listing.
+    let listing = record("From caller · listing only");
+    fixture.store.thread_upsert(&listing).unwrap();
+    let listing_turn = open_turn(&listing);
+    call(&listing, listing_turn, "koko_machines");
+
+    // A settled record thread with a real call: recovery leaves it alone.
+    let settled = record("From caller · settled");
+    fixture.store.thread_upsert(&settled).unwrap();
+    let settled_turn = open_turn(&settled);
+    call(&settled, settled_turn, "koko_read_file");
+    orchestrator
+        .emit(
+            settled.id,
+            Some(settled_turn),
+            EventPayload::TurnCompleted { stop_reason: StopReason::Completed, usage: Usage::default(), cost_usd: None, duration_ms: 5, terminal_message_id: None },
+        )
+        .unwrap();
+
+    orchestrator.recover_after_restart().await.unwrap();
+
+    assert_eq!(completions(open.id), 1, "the open record turn was closed");
+    assert!(fixture.store.approvals_pending(Some(open.id)).unwrap().is_empty(), "its waiting card was declined");
+    assert!(fixture.store.approval_get(card.id).unwrap().unwrap().1, "the card is recorded resolved");
+    assert_eq!(fixture.store.thread_get(open.id).unwrap().unwrap().status, ThreadStatus::Idle, "a real audit thread stays");
+    assert_eq!(fixture.store.thread_get(listing.id).unwrap().unwrap().status, ThreadStatus::Archived, "a listing-only record thread is archived");
+    assert_eq!(completions(listing.id), 1, "its open turn closed before archiving");
+    assert_eq!(completions(settled.id), 1, "a settled turn is not completed twice");
+    assert_eq!(fixture.store.thread_get(settled.id).unwrap().unwrap().status, ThreadStatus::Idle);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn writes_to_a_record_thread_are_refused_with_the_typed_problem() {
+    let fixture = Fixture::new();
+    let mut thread = fixture.thread(ThreadStatus::Idle);
+    thread.inbound = Some(Box::new(InboundInfo { machine_id: Uuid::now_v7().to_string(), thread_id: Uuid::now_v7(), title: "Parent on caller".into() }));
+    fixture.store.thread_upsert(&thread).unwrap();
+    let orchestrator = &fixture.orchestrator;
+    let typed = |error: &anyhow::Error| {
+        let problem = crate::problem::typed(error).expect("a typed problem");
+        assert_eq!(problem.kind, koko_protocol::rpc::ProblemKind::InvalidInput, "{problem:?}");
+        assert_eq!(problem.subject.as_deref(), Some("record_thread"), "{problem:?}");
+        assert!(problem.title.as_deref().is_some_and(|title| title.contains("only records calls")), "{problem:?}");
+    };
+
+    let error = orchestrator
+        .update_thread_fields(methods::ThreadsUpdateParams {
+            thread_id: thread.id,
+            title: Some("Renamed".into()),
+            pinned: None,
+            permission_mode: None,
+            model: None,
+            effort: None,
+            keep_out_of_older: None,
+            move_out_of_older: false,
+        })
+        .unwrap_err();
+    typed(&error);
+    let error = orchestrator
+        .update_session_fields(methods::ThreadsUpdateParams {
+            thread_id: thread.id,
+            title: None,
+            pinned: None,
+            permission_mode: Some(PermissionMode::FullAccess),
+            model: None,
+            effort: None,
+            keep_out_of_older: None,
+            move_out_of_older: false,
+        })
+        .await
+        .unwrap_err();
+    typed(&error);
+    let target = orchestrator.thread_target(thread.id).unwrap().target;
+    let error = orchestrator.set_thread_target(methods::ThreadTargetParams { thread_id: thread.id, target, inherit_account: false }).await.unwrap_err();
+    typed(&error);
+    let error = orchestrator.send(thread.id, UserMessage::text("hello?")).await.unwrap_err();
+    typed(&error);
+    let error = orchestrator
+        .steer(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("steer") })
+        .await
+        .unwrap_err();
+    typed(&error);
+    let error = orchestrator.enqueue(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("later") }).unwrap_err();
+    typed(&error);
+
+    let after = fixture.store.thread_get(thread.id).unwrap().unwrap();
+    assert_eq!((after.title, after.permission_mode), (thread.title, thread.permission_mode), "no refused write landed");
 }

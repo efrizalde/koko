@@ -990,7 +990,9 @@ async fn edit_from_here_after_failed_harness_switch_preserves_handoff_for_non_an
 
     // "Edit from here" on turn 3 (`idx > 0` with `provider_session_id == None`) must keep a handoff
     // covering turns 1 and 2 instead of clearing it to "".
-    let (_, rewound) = fixture.orchestrator.revert(thread.id, t3).await.unwrap();
+    // A rewind refuses while a checkpoint is being written (#252): let turn 3's snapshot land first.
+    drop(fixture.orchestrator.checkpoint_lock(thread.id).lock_owned().await);
+    let rewound = fixture.orchestrator.revert(thread.id, t3, true).await.unwrap().conversation_rewound;
     assert!(rewound);
     assert!(
         fixture.store.meta_get(&format!("handoff:{}", thread.id)).unwrap().is_some_and(|v| !v.is_empty()),
@@ -1008,7 +1010,8 @@ async fn edit_from_here_after_failed_harness_switch_preserves_handoff_for_non_an
     assert!(edited_prompt.contains("edited codex prompt"), "{edited_prompt}");
 
     // Rewinding to turn 1 (`idx == 0`) DOES clear the handoff.
-    let (_, rewound_first) = fixture.orchestrator.revert(thread.id, t1).await.unwrap();
+    drop(fixture.orchestrator.checkpoint_lock(thread.id).lock_owned().await);
+    let rewound_first = fixture.orchestrator.revert(thread.id, t1, true).await.unwrap().conversation_rewound;
     assert!(rewound_first);
     assert_eq!(fixture.store.meta_get(&format!("handoff:{}", thread.id)).unwrap().as_deref(), Some(""));
 }
@@ -1099,7 +1102,7 @@ async fn antigravity_revert_rewinds_by_starting_a_fresh_conversation_seeded_with
     wait_for_after_checkpoint(&fixture, thread.id, t2).await;
 
     // Rewind to before Turn 2.
-    let (_, rewound) = fixture.orchestrator.revert(thread.id, t2).await.unwrap();
+    let rewound = fixture.orchestrator.revert(thread.id, t2, true).await.unwrap().conversation_rewound;
     assert!(rewound, "Antigravity rewind must report conversation_rewound=true");
     assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().provider_session_id, None);
 
@@ -1120,7 +1123,7 @@ async fn antigravity_revert_rewinds_by_starting_a_fresh_conversation_seeded_with
     let (t4, _) = fixture.orchestrator.send(thread.id, UserMessage::text("drop second branch question")).await.unwrap();
     wait_for_turn_settled(&mut events, thread.id, t4, ThreadStatus::Idle).await;
     wait_for_after_checkpoint(&fixture, thread.id, t4).await;
-    let (_, rewound2) = fixture.orchestrator.revert(thread.id, t4).await.unwrap();
+    let rewound2 = fixture.orchestrator.revert(thread.id, t4, true).await.unwrap().conversation_rewound;
     assert!(rewound2);
 
     let (t5, _) = fixture.orchestrator.send(thread.id, UserMessage::text("final replacement")).await.unwrap();
@@ -1227,7 +1230,7 @@ async fn edit_from_here_at_first_checkpoint_preserves_imported_history() {
 
     // Edit from here on `t1` (`idx == 0`) must clear `provider_session_id` AND keep a handoff
     // covering the pre-checkpoint imported history.
-    let (_, rewound) = fixture.orchestrator.revert(thread.id, t1).await.unwrap();
+    let rewound = fixture.orchestrator.revert(thread.id, t1, true).await.unwrap().conversation_rewound;
     assert!(rewound);
     assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().provider_session_id, None);
     assert!(

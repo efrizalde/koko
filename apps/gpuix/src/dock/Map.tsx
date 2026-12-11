@@ -132,7 +132,7 @@ const BusyRow = memo(function BusyRow({ index, path: rel, commits, share, onOpen
   const t = useTheme()
   return <RowShell onOpen={onOpen} testId={`dock-map-busy-${index}`}>
     <div style={{ display: 'flex', flexGrow: 1, flexShrink: 1, minWidth: 0, pointerEvents: 'none' }}><Mono truncate color={t.text}>{rel}</Mono></div>
-    <div style={{ display: 'flex', width: 96, height: 4, flexShrink: 0, borderRadius: 2, overflow: 'hidden', backgroundColor: ink(t, 0.1), pointerEvents: 'none' }}><LimitFill left={Math.round(share * 100)} color={ink(t, 0.65)} /></div>
+    <div style={{ display: 'flex', width: 96, height: 4, flexShrink: 0, borderRadius: 2, overflow: 'hidden', backgroundColor: ink(t, 0.1), pointerEvents: 'none' }}><LimitFill fill={Math.round(share * 100)} color={ink(t, 0.65)} /></div>
     <Label color={muted(t, 0.6)} size={12} style={{ width: 22, textAlign: 'right', fontVariantNumeric: 'tabular-nums', pointerEvents: 'none' } as never}>{String(commits)}</Label>
   </RowShell>
 })

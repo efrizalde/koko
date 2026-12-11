@@ -96,7 +96,10 @@ export class VT {
   private joinWidth = 0
   private titleStack: string[] = []
   private linesCache: Line[] = []; private linesVersion = -1
-  constructor(public cols = 80, public rows = 24, readonly maxHistory = 5000, readonly maxCells = 1_000_000, private reply: (text: string) => void = () => {}, public colors: TerminalColors = DEFAULT_COLORS) {
+  // History bounds cover the daemon's retained scrollback (5,000 lines /
+  // 8 MiB) with headroom for wrapped rows, so a replay is not trimmed
+  // again on arrival. Cells stay the hard bound for narrow output.
+  constructor(public cols = 80, public rows = 24, readonly maxHistory = 24_000, readonly maxCells = 6_000_000, private reply: (text: string) => void = () => {}, public colors: TerminalColors = DEFAULT_COLORS) {
     this.normal = this.newBuf(); this.alt = this.newBuf(); this.buf = this.normal
   }
   private newBuf(): Buf { return { screen: Array.from({ length: this.rows }, () => blank()), top: 0, bottom: this.rows - 1, saved: { x: 0, y: 0, pen: {}, charset: undefined }, tabs: defaultTabs(this.cols) } }

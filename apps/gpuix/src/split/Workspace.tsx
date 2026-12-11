@@ -15,6 +15,7 @@ import { useGlass } from '../platform/glass.ts'
 import { Para, alpha } from '../transcript/kit.tsx'
 import { Button } from '../kit/Button.tsx'
 import { addWindowKeyHandler } from '../nav/keys.ts'
+import { newThread } from '../nav/history.ts'
 import { usePacing } from '../drag/pacing.ts'
 import { DragGhost, type Settle } from '../drag/Ghost.tsx'
 import { createVelocityTracker } from '../drag/velocity.ts'
@@ -24,7 +25,8 @@ import { EASE } from '../motion/tokens.ts'
 import { Presence } from '../motion/Presence.tsx'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { getNav } from '../nav/store.ts'
-import { DOCKED_INSET, ENVIRONMENT_MOTION, setEnvironmentDock, useEnvironmentPanel, useEnvironmentInstant } from '../environment/store.ts'
+import { DOCKED_INSET, environmentMotion, setEnvironmentDock, useEnvironmentPanel, useEnvironmentInstant } from '../environment/store.ts'
+import { usePanelDurationMs } from '../motion/panelDuration.ts'
 import { canSplitPane, collectThreadPanes, closePane, getSplitRoot, resizePane, splitPane, useFocusedPane, useSplitRoot, type Pane } from './store.ts'
 
 /** The desktop clones the whole sidebar row (it spans the panel minus 6px of inset), whatever depth it sits at. */
@@ -183,6 +185,7 @@ function LeafBody({ id, focused, children }: { id: string; focused: boolean; chi
   const [node, ref] = useState<PublicInstance | null>(null)
   const panel = useEnvironmentPanel()
   const instant = useEnvironmentInstant()
+  const panelMs = usePanelDurationMs()
   const selected = useApp(s => s.selectedId)
   const docked = focused && !!panel && !panel.leaving && panel.threadId === selected
   useEffect(() => {
@@ -193,7 +196,7 @@ function LeafBody({ id, focused, children }: { id: string; focused: boolean; chi
   return <div ref={ref} testId={`environment-content-${id}`} style={{ display: 'flex', flexDirection: 'row', flexGrow: 1, minWidth: 0, minHeight: 0, position: 'relative' }}>
     <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, minHeight: 0 }}>{children}</div>
     {/* A native width tween is the layout equivalent of Tauri's padding-right transition. */}
-    <motion.div testId={`environment-inset-${id}`} initial={false} animate={{ width: docked ? DOCKED_INSET : 0 }} transition={instant ? { duration: 0 } : ENVIRONMENT_MOTION} style={{ width: 0, flexShrink: 0, pointerEvents: 'none' }} />
+    <motion.div testId={`environment-inset-${id}`} initial={false} animate={{ width: docked ? DOCKED_INSET : 0 }} transition={instant || panelMs === 0 ? { duration: 0 } : environmentMotion()} style={{ width: 0, flexShrink: 0, pointerEvents: 'none' }} />
   </div>
 }
 function LeafContent({ id, split, children }: { id: string; split: boolean; children: ReactNode }) {
@@ -208,7 +211,7 @@ function LeafContent({ id, split, children }: { id: string; split: boolean; chil
     <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 32, height: 32, borderRadius: 8, marginBottom: 12, backgroundColor: t.buttonSecondary }}><Icon source={N.columns} size={16} color={t.textSecondary} /></div>
     <Label color={t.text} size={15} weight={500} lineHeight={18}>Start a conversation</Label>
     <div style={{ display: 'flex', maxWidth: 216, marginTop: 4, justifyContent: 'center' }}><Para color={t.textSecondary} size={13} lineHeight={19} style={{ textAlign: 'center' }}>Start a new thread, choose a recent one, or drag one here.</Para></div>
-    <Button testId={`pane-new-${id}`} variant="primary" style={{ marginTop: 16 }} onClick={() => { focusPane(id); showDraft(true) }}>New thread</Button>
+    <Button testId={`pane-new-${id}`} variant="primary" style={{ marginTop: 16 }} onClick={() => { focusPane(id); newThread(); showDraft(true) }}>New thread</Button>
     {recent.length > 0 && <div style={{ display: 'flex', flexDirection: 'column', gap: 2, width: '100%', marginTop: 16 }}>
       {recent.map(thread => <Button key={thread.id} testId={`pane-recent-${id}-${thread.id}`} variant="ghost" block label={thread.title || 'Untitled'} style={{ justifyContent: 'flex-start', paddingLeft: 8, paddingRight: 8 }} onClick={() => { focusPane(id); void selectPaneThread(id, thread.id) }}><ProviderMark kind={thread.provider.kind} size={14} /><Label color={t.text} size={14} lineHeight={20} truncate style={{ pointerEvents: 'none' }}>{thread.title || 'Untitled'}</Label></Button>)}
     </div>}

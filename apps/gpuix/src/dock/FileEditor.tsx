@@ -17,6 +17,7 @@ import { N } from '../nav/glyphs.ts'
 import { codeKeyEdit, indentUnit, lineOf } from './codeEditing.ts'
 import { getBuffer, setBufferText } from './fileBuffers.ts'
 import { noteEditorFocus } from './editorFocus.ts'
+import { useKeyboardOwnerRef } from '../platform/editableFocus.ts'
 
 export interface FileEditorHandle {
   /** Show text that came from disk: one native edit of the changed span, so the caret and scroll stay (and ⌘Z undoes it). */
@@ -141,6 +142,7 @@ export function FileEditor({ bufferKey, path, wrap, line, handle, onEdit }: { bu
   }
   const closeFind = () => { setFind(null); if (node.current) renderer.focusElement?.(node.current.id) }
   // While the editor or its find field has focus, ⌘F and ⌘G are the file's, not the thread's (`find/keys.ts`).
+  const ownerRef = useKeyboardOwnerRef()
   const focused = useRef(false)
   const focus = (gained: boolean) => { if (focused.current !== gained) { focused.current = gained; noteEditorFocus(gained) } }
   useEffect(() => () => focus(false), [])
@@ -160,7 +162,7 @@ export function FileEditor({ bufferKey, path, wrap, line, handle, onEdit }: { bu
       <IconButton testId="file-find-close" icon={N.x} label="Close find" onClick={closeFind} />
     </div>}
     <CodeEditorInput
-      ref={(element) => { node.current = element }}
+      ref={(element) => { node.current = element; ownerRef(element) }}
       testId="file-editor"
       value={initial}
       theme={theme}

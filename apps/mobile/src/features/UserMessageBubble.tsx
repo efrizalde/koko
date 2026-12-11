@@ -27,6 +27,7 @@ import { radius, space } from "../ui/theme";
 import { groupInlineParts, inlineTextRuns } from "../state/inlineMessage";
 import { createNote } from "../state/notes";
 import { errorText, getState } from "../state/runtime";
+import { confirmEditFromHere } from "./EditedFiles";
 import { Lightbox } from "./Lightbox";
 import { LongPressArea } from "./LongPressArea";
 import { editPending, retryPending, usePendingSend } from "../state/pendingSends";
@@ -38,22 +39,94 @@ import { MessagePart, imageSource } from "./MessagePart";
 const messageText = (parts: Extract<Block, { kind: "user" }>["message"]["parts"]) =>
   inlineTextRuns(parts.filter((part) => part.type !== "image" && part.type !== "attachment")).map((run) => run.text).join("");
 
-/** Long-press on your own message: Copy and Save to note. */
-function bubbleMenu(text: string, threadId: string): MenuItem[] {
-  if (!text.trim()) return [];
+/** Long-press on your own message: Edit from here, Copy and Save to note. */
+function bubbleMenu(block: Extract<Block, { kind: "user" }>, threadId: string, editable: boolean): MenuItem[] {
+  const text = messageText(block.message.parts);
   return [
-    { title: "Copy", icon: "doc.on.doc", onPress: () => void Clipboard.setStringAsync(text).then(() => showToast("Copied")) },
-    {
-      title: "Save to note",
-      icon: "doc.badge.plus",
-      onPress: () => {
-        const projectId = getState().threads.find((thread) => thread.id === threadId)?.project_id ?? null;
-        void createNote({ projectId, body: text })
-          .then((note) => showToast("Saved to a new note", { title: "Open", onPress: () => router.push({ pathname: "/note", params: { id: note.id } }) }))
-          .catch((e) => showToast(errorText(e, "save the note")));
-      },
-    },
+    ...(editable
+      ? [{ title: "Edit from here", icon: "pencil" as const, onPress: () => confirmEditFromHere(threadId, block.turnId, block.message.parts) }]
+      : []),
+    ...(text.trim()
+      ? [{ title: "Copy", icon: "doc.on.doc" as const, onPress: () => void Clipboard.setStringAsync(text).then(() => showToast("Copied")) }]
+      : []),
+    ...(text.trim()
+      ? [
+          {
+            title: "Save to note",
+            icon: "doc.badge.plus" as const,
+            onPress: () => {
+              const projectId = getState().threads.find((thread) => thread.id === threadId)?.project_id ?? null;
+              void createNote({ projectId, body: text })
+                .then((note) => showToast("Saved to a new note", { title: "Open", onPress: () => router.push({ pathname: "/note", params: { id: note.id } }) }))
+                .catch((e) => showToast(errorText(e, "save the note")));
+            },
+          },
+        ]
+      : []),
   ];
+}
+
+/** The attached-images row above a message bubble. */
+function ImagesRow({
+  images,
+  tileSize,
+  threadId,
+  localUris,
+  register,
+  onOpen,
+  colors,
+}: {
+  images: { part: Extract<Block, { kind: "user" }>["message"]["parts"][number]; index: number }[];
+  tileSize: number;
+  threadId: string;
+  localUris: { current: Map<number, string> };
+  register: (index: number, view: View | null) => void;
+  onOpen: (index: number) => void;
+  colors: ReturnType<typeof useTheme>["colors"];
+}) {
+  return (
+    <ScrollView
+      horizontal
+      showsHorizontalScrollIndicator={images.length > 1}
+      accessibilityLabel={
+        images.length > 1
+          ? `${images.length} attached images. Swipe horizontally to browse`
+          : undefined
+      }
+      style={{ alignSelf: "flex-end", maxWidth: "100%" }}
+      contentContainerStyle={{ gap: 10 }}
+    >
+      {images.map(({ part, index }) => (
+        <Tap
+          key={index}
+          label={`Open image ${images.findIndex((image) => image.index === index) + 1} of ${images.length}`}
+          onPress={() => onOpen(index)}
+          static
+          style={{ width: tileSize, height: tileSize }}
+        >
+          <View
+            collapsable={false}
+            ref={(view) => register(index, view)}
+            style={{
+              width: tileSize,
+              height: tileSize,
+              borderRadius: radius.lg,
+              borderCurve: "continuous",
+              overflow: "hidden",
+              backgroundColor: colors.raised,
+            }}
+          >
+            <Image
+              source={imageSource(part, localUris.current.get(index), { threadId })}
+              fadeDuration={0}
+              resizeMode="cover"
+              style={{ width: "100%", height: "100%" }}
+            />
+          </View>
+        </Tap>
+      ))}
+    </ScrollView>
+  );
 }
 
 export function UserMessageBubble({
@@ -146,53 +219,24 @@ export function UserMessageBubble({
           opacity: matching ? 0 : 1,
         }}
       >
-        {images.length > 0 && (
-          <ScrollView
-            horizontal
-            showsHorizontalScrollIndicator={images.length > 1}
-            accessibilityLabel={
-              images.length > 1
-                ? `${images.length} attached images. Swipe horizontally to browse`
-                : undefined
-            }
-            style={{ alignSelf: "flex-end", maxWidth: "100%" }}
-            contentContainerStyle={{ gap: 10 }}
-          >
-            {images.map(({ part, index }) => (
-              <Tap
-                key={index}
-                label={`Open image ${images.findIndex((image) => image.index === index) + 1} of ${images.length}`}
-                onPress={() => setViewing(index)}
-                static
-                style={{ width: tileSize, height: tileSize }}
-              >
-                <View
-                  collapsable={false}
-                  ref={(view) => register(index, view)}
-                  style={{
-                    width: tileSize,
-                    height: tileSize,
-                    borderRadius: radius.lg,
-                    borderCurve: "continuous",
-                    overflow: "hidden",
-                    backgroundColor: colors.raised,
-                  }}
-                >
-                  <Image
-                    source={imageSource(part, localUris.current.get(index), { threadId })}
-                    fadeDuration={0}
-                    resizeMode="cover"
-                    style={{ width: "100%", height: "100%" }}
-                  />
-                </View>
-              </Tap>
-            ))}
-          </ScrollView>
-        )}
-        {body.length > 0 && (
-          <ContextMenu items={bubbleMenu(messageText(block.message.parts), threadId)} title="Your message" surface="transparent" radius={radius.lg} style={{ alignSelf: "flex-end", maxWidth: "100%" }}>
+        {images.length > 0 && body.length === 0 && !failed && (
+          // An image-only message has no text bubble to long-press; the images carry the menu.
+          <ContextMenu items={bubbleMenu(block, threadId, true)} title="Your message" surface="transparent" radius={radius.lg} style={{ alignSelf: "flex-end", maxWidth: "100%" }}>
             {({ onLongPress }) => (
-          <LongPressArea onLongPress={onLongPress} hint="Long-press for Copy and Save to note">
+              <LongPressArea onLongPress={onLongPress} hint="Long-press for Edit">
+                <ImagesRow images={images} tileSize={tileSize} threadId={threadId} localUris={localUris} register={register} onOpen={setViewing} colors={colors} />
+              </LongPressArea>
+            )}
+          </ContextMenu>
+        )}
+        {images.length > 0 && (body.length > 0 || failed) && (
+          <ImagesRow images={images} tileSize={tileSize} threadId={threadId} localUris={localUris} register={register} onOpen={setViewing} colors={colors} />
+        )}
+
+        {body.length > 0 && (
+          <ContextMenu items={bubbleMenu(block, threadId, !failed)} title="Your message" surface="transparent" radius={radius.lg} style={{ alignSelf: "flex-end", maxWidth: "100%" }}>
+            {({ onLongPress }) => (
+          <LongPressArea onLongPress={onLongPress} hint="Long-press for Edit, Copy and more">
           <View
             ref={textSurface}
             collapsable={false}

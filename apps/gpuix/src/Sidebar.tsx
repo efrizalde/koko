@@ -89,9 +89,9 @@ export function Sidebar() {
   const archivedCounts = useApp((s) => s.archivedCounts)
   const space = useCurrentSpace()
   const spaceCount = useSpaces((s) => s.spaces.length)
-  const [showAll, setShowAll] = useState<Record<string, boolean>>({})
+  const showAll = useNav((s) => s.sidebarShowAll)
   const omitted = useApp((s) => s.omitted)
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({})
+  const expanded = useNav((s) => s.sidebarExpanded)
 
   const onHome = page === 'home'
   const rows = useMemo(
@@ -115,7 +115,7 @@ export function Sidebar() {
   )
   const toggleChildren = useCallback((id: string, open: boolean) => {
     markDisclosure()
-    setExpanded((v) => ({ ...v, [id]: open }))
+    setNav((s) => ({ sidebarExpanded: { ...s.sidebarExpanded, [id]: open } }))
   }, [])
   const toggleOlder = useCallback((id: string) => {
     markDisclosure()
@@ -131,11 +131,11 @@ export function Sidebar() {
     markDisclosure()
     // Rows the bounded list left out load first; the project then stays open.
     if ((getState().omitted[id] ?? 0) > 0) {
-      setShowAll((v) => ({ ...v, [id]: true }))
+      setNav((s) => ({ sidebarShowAll: { ...s.sidebarShowAll, [id]: true } }))
       void loadMoreThreads(id).catch((e) => console.error('[sidebar] Unable to load more threads:', e))
       return
     }
-    setShowAll((v) => ({ ...v, [id]: !v[id] }))
+    setNav((s) => ({ sidebarShowAll: { ...s.sidebarShowAll, [id]: !s.sidebarShowAll[id] } }))
   }, [])
   const freeDraftSelected = onHome && !selectedId && !draft.projectId
   // The thread rows on screen get their first page fetched ahead (at most 6, two at a time; `state.ts`).

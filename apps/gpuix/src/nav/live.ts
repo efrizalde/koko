@@ -17,7 +17,7 @@ import { environmentKey } from '../shell/environment.ts'
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { createHash } from 'node:crypto'
-import { isChildThread, isRemoteChildThread } from '../../../../packages/koko-client/src/subagents.ts'
+import { isChildThread, isInboundThread, isRemoteChildThread } from '../../../../packages/koko-client/src/subagents.ts'
 import { isChildWorking } from '../../../../packages/koko-client/src/delegations.ts'
 import { IdleCompactionTurns } from '../../../../packages/koko-client/src/compaction.ts'
 import {
@@ -67,7 +67,20 @@ export function markUnarchived(id: ThreadId) {
   archived.delete(id)
 }
 
-function upsertThread(thread: Thread) {
+/** Exported for tests: folds one `thread_created`/`thread_updated` event's thread into the lists. */
+export function upsertThread(thread: Thread) {
+  // A record thread only audits tool calls another machine made here: list reads hide it, and a live
+  // event must never surface it either. Drop any row a stray path already listed.
+  if (isInboundThread(thread)) {
+    const threads = getState().threads
+    if (threads.some((t) => t.id === thread.id && !t.machineId)) set({ threads: threads.filter((t) => t.id !== thread.id || t.machineId) })
+    if (getNav().children[thread.id]) {
+      const children = { ...getNav().children }
+      delete children[thread.id]
+      setNav({ children })
+    }
+    return
+  }
   if (thread.status === 'archived') { markArchived(thread.id); forgetThreadTranscript(thread.id) }
   else if (archived.has(thread.id)) return
   if (isChildThread(thread)) {

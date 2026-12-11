@@ -203,11 +203,17 @@ Moving to another account or harness keeps the Koko thread, draft, files, and ta
 | `terminal_idle_minutes` | 60 minutes | Close unattended terminals when they have no foreground work. |
 | `daemon_idle_exit_minutes` | 0, disabled | Optional exit for desktop-started daemons. External clients cannot restart one that exits. |
 
+Terminals keep the last 5,000 lines (up to 8 MiB) of output in daemon memory, 64 MiB across all terminals, so reconnecting replays a long build's tail instead of losing it. **Settings → Storage** shows the retained total as Terminal history while any is held. To choose the shell new terminals open, set `KOKO_TERMINAL_SHELL` in the daemon's environment to an executable name or full path (no arguments). The override applies to new shell terminals only, never to agent commands or setup scripts; when the named shell is missing or cannot start, Koko logs why and opens the default shell instead.
+
 `koko activity` shows clients, provider processes, terminals, and queued work. On a machine network, **Keep reachable** can register a per-user Windows scheduled task, macOS LaunchAgent, or Linux user service/autostart entry. Leaving the network or turning off `network.keep_reachable` removes it. Reachable daemons stay exempt from idle exit and reconnect promptly on wake or peer recovery. `koko machines doctor` checks registration and the Linux `OOMPolicy=continue` setting.
+
+### Sign in to Claude Code on each machine
+
+Claude Code signs in on every machine on its own. A Claude subscription login is for Claude Code on the machine that signed in, so Koko never reads its OAuth token to send it to another machine, and it never labels itself as another client: Claude Code's requests carry Koko's own `koko` entrypoint. Run `claude` and sign in on each machine you use, or push an Anthropic API key (`ANTHROPIC_API_KEY`) to your other machines instead.
 
 ### Lend credentials only between trusted machines
 
-Prefer separate native logins. Cross-machine logins and secrets depend on peer scopes and lender provider opt-in, and picking a lender does not re-enable a disabled permission. A loan lasts at most eight hours and renewal checks account, peer, generation, and revocation. Use `login.broker.status` to inspect a lease or `login.broker.revoke` to end it. Pushed secrets cannot replace a local secret, plaintext settings entry, or another peer’s pushed value.
+Only Codex and omp sign-ins can be lent; Claude Code sign-ins are not. Prefer separate native logins. Cross-machine logins and secrets depend on peer scopes and lender provider opt-in, and picking a lender does not re-enable a disabled permission. A loan lasts at most eight hours and renewal checks account, peer, generation, and revocation. Use `login.broker.status` to inspect a lease or `login.broker.revoke` to end it. Pushed secrets cannot replace a local secret, plaintext settings entry, or another peer’s pushed value.
 
 The borrowing host keeps active credentials in memory and can supply them to the native child. A same-user process or host diagnostic may still inspect that environment. Only lend to a host you trust. A default native account sign-out requires a local bootstrap client.
 

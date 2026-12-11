@@ -4,7 +4,9 @@ import { resolveAction } from '../problems/actions.ts'
 import { asError } from '../../../../packages/koko-client/src/problem.ts'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { tokens, usd } from '@/lib/format'
-import { PROVIDER_NAMES, limitLabel, limitLeftLabel, limitPace, limitUsed, limitTone, resetIn, staleCaption, staleFix, updatedAgo } from '@/lib/providerUsage'
+import { PROVIDER_NAMES, limitFillPercent, limitLabel, limitPace, limitPaceTickPercent, limitUsageLabel, limitUsageScreenReaderText, limitUsed, limitTone, resetIn, staleCaption, staleFix, updatedAgo, type LimitFillMode } from '@/lib/providerUsage'
+import { setLimitFillMode, useLimitFillMode } from './fillMode.ts'
+import { accountsOfKind, limitsForAccount } from '@/lib/accountUi'
 import type { AccountSummary, MachineUsageStatus, QuotaSourceStatus, UsageLimitsResult, UsageGroup, UsageRow, UsageSummaryResult, ProviderLimits } from '../../../../packages/koko-client/src/types.ts'
 import { PooledDialog, PricingDialog, QuotaSourcesDialog, RedeemDialog } from './PooledDialogs.tsx'
 import { getClient, useApp } from '../state.ts'
@@ -33,6 +35,7 @@ export function UsagePage() {
   const connection = useApp(s => s.status)
   const running = useApp(s => s.threads.filter(t => t.status === 'running').length)
   const limits = useNav(s => s.limits)
+  const fillMode = useLimitFillMode()
   const refreshing = useNav(s => s.limitsRefreshing.length > 0)
   const [accounts, setAccounts] = useState<AccountSummary[]>([])
   const [accountLimits, setAccountLimits] = useState<ProviderLimits[]>([])
@@ -130,6 +133,7 @@ export function UsagePage() {
         {PERIODS.map(([value, label]) => <MenuItem key={value} id={value} label={label} checked={period === value} testId={`usage-period-${value}`} onSelect={() => changePeriod(value)} />)}
       </Menu>
       <Segmented aria-label="Group by" value={group} options={[{ value: 'provider', label: 'Agent' }, { value: 'model', label: 'Model' }, { value: 'day', label: 'Day' }]} onChange={v => changeGroup(v as UsageGroup)} testId="usage-group" />
+      <div style={row}><Label color={t.textSecondary} size={12}>Limit bars fill by</Label><Segmented aria-label="Limit bars fill by" value={fillMode} options={[{ value: 'remaining', label: 'Remaining' }, { value: 'used', label: 'Used' }]} onChange={v => setLimitFillMode(v as LimitFillMode)} testId="usage-fill-mode" /></div>
       <div style={row}>
         <Button testId="usage-prices" variant="ghost" label="Prices" onClick={() => setDialog({ kind: 'pricing' })}>Prices</Button>
         <Button testId="usage-refresh" variant="ghost" icon={N.refresh} label="Refresh" disabled={loading} onClick={refreshAll}>{loading && data ? 'Refreshing…' : 'Refresh'}</Button>
@@ -197,11 +201,13 @@ function Heading({ title, detail }: { title: string; detail?: string }) { const 
 function Stat({ label, value, note, salt }: { label: string; value: string; note: string; salt: number }) { const t = useTheme(); return <div style={{ ...column, flexBasis: 0, flexGrow: 1, gap: 8 }}><Label color={t.textSecondary} size={12} lineHeight={18}>{label}</Label><SwapOnChange key={salt} active={value} style={{ justifyContent: 'flex-start' }}><Label color={t.text} size={34} lineHeight={40.8} weight={500}>{value}</Label></SwapOnChange><Label color={t.textSecondary} size={12} lineHeight={18}>{note}</Label></div> }
 function LimitCard({ entry, account, showDefault, showMachine, play, onPooled, onRedeem }: { entry: ProviderLimits; account?: AccountSummary; showDefault: boolean; showMachine: boolean; /** The bars grow in when the page was opened by pointer. */ play: boolean; onPooled: () => void; onRedeem: () => void }) {
   const t = useTheme(); const now = Date.now(); const signIn = resolveAction(staleFix(entry), {}, 'usage-sign-in')
+  const fillMode = useLimitFillMode()
   const pooled = (entry.pooled_from?.length ?? 0) > 1
   const title = account?.name ?? entry.account_key?.split(':').slice(1).join(':') ?? 'CLI account'
   return <div style={{ ...column, flexBasis: 248, flexGrow: 1, gap: 16, padding: 16, borderWidth: 1, borderColor: t.border, borderRadius: 12 }}><div style={row}><ProviderMark kind={entry.provider} size={20} /><Label color={t.text} size={13} weight={500} style={{ flexGrow: 1 }} truncate>{title}</Label>{showDefault && account?.is_default && <Label color={t.textSecondary} size={11}>Default</Label>}<Label color={t.textSecondary} size={12}>{entry.plan ?? account?.identity?.plan ?? ''}</Label></div>{entry.limits.map((limit, i) => {
     const used = limitUsed(limit, now); const pace = limitPace(limit, now); const reset = resetIn(limit.resets_at, now)
-    return <div key={i} style={{ ...column, gap: 7 }}><div style={{ ...row, justifyContent: 'space-between' }}><Label color={t.text} size={12}>{limitLabel(limit, entry.provider)}</Label><Label color={t.textSecondary} size={12}>{limitLeftLabel(limit, now)}</Label></div>{used !== null && <div style={{ position: 'relative', height: 4, backgroundColor: ink(t, .1), borderRadius: 2 }}><LimitFill left={Math.max(0, 100 - used)} play={play} color={limitTone(used) === 'critical' ? t.red : limitTone(used) === 'warning' ? t.warning : ink(t, .65)} />{pace && <div style={{ position: 'absolute', left: 0, top: -3, height: 10, width: `${pace.evenLeft}%`, borderRightWidth: 1, borderColor: ink(t, .45) }} />}</div>}{reset !== null && <div style={{ ...row, justifyContent: 'space-between' }}><Label color={t.textSecondary} size={11}>{reset}</Label>{pace && <Label color={pace.short ? t.warning : t.textSecondary} size={11}>{pace.label}</Label>}</div>}</div>
+    const fill = limitFillPercent(used, fillMode)
+    return <div key={i} style={{ ...column, gap: 7 }}><div style={{ ...row, justifyContent: 'space-between' }}><Label color={t.text} size={12}>{limitLabel(limit, entry.provider)}</Label><Label color={t.textSecondary} size={12}>{limitUsageLabel(limit, now)}</Label></div>{used !== null && fill !== null && <div role="meter" aria-label={limitLabel(limit, entry.provider)} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(fill)} aria-valuetext={limitUsageScreenReaderText(limit, now)} style={{ position: 'relative', height: 4, backgroundColor: ink(t, .1), borderRadius: 2 }}><LimitFill fill={fill} play={play} color={limitTone(used) === 'critical' ? t.red : limitTone(used) === 'warning' ? t.warning : ink(t, .65)} />{pace && <div style={{ position: 'absolute', left: 0, top: -3, height: 10, width: `${limitPaceTickPercent(pace.evenLeft, fillMode)}%`, borderRightWidth: 1, borderColor: ink(t, .45) }} />}</div>}{reset !== null && <div style={{ ...row, justifyContent: 'space-between' }}><Label color={t.textSecondary} size={11}>{reset}</Label>{pace && <Label color={pace.short ? t.warning : t.textSecondary} size={11}>{pace.label}</Label>}</div>}</div>
   })}{entry.reset_credits && entry.reset_credits.available > 0 && <div style={{ ...row, justifyContent: 'space-between' }}><Label color={t.textSecondary} size={12}>{`${entry.reset_credits.available} reset ${entry.reset_credits.available === 1 ? 'credit' : 'credits'}`}</Label>{entry.reset_credits.redeemable && <Button testId={`usage-redeem-${entry.instance ?? 'default'}`} variant="ghost" label="Use reset" onClick={onRedeem}>Use reset</Button>}</div>}
   {staleCaption(entry, now) && <Label color={t.textSecondary} size={11}>{staleCaption(entry, now)}</Label>}
   {pooled ? <div testId={`usage-pooled-${entry.instance ?? 'default'}`} onClick={onPooled} style={{ alignSelf: 'flex-start', cursor: 'pointer' }}><Label color={t.text} size={12} weight={500}>{`Pooled · ${entry.pooled_from!.length} machines`}</Label></div> : showMachine && entry.machine_name ? <Label color={t.textSecondary} size={11}>{`On ${entry.machine_name}`}</Label> : null}

@@ -4,9 +4,11 @@
 //!
 //! * **Lender** (the machine the `broker` register names): [`LoginBroker::serve_borrow`] reads the harness'
 //!   own login, seals the access token to the borrower and records a loan. [`run`] watches the credential
-//!   and, when Claude rotates it, pushes the new token to every borrower (a Claude refresh revokes every
-//!   outstanding token at once). It refreshes a Claude login close to expiry by running Claude itself, never
-//!   by redeeming a refresh token.
+//!   and, when the harness rotates it, pushes the new token to every borrower. It renews a Codex login close
+//!   to expiry by running Codex itself, never by redeeming a refresh token.
+//! * **Claude Code is never lent.** A Claude subscription sign-in is for Claude Code on the machine that signed
+//!   in, so its OAuth token never leaves that machine: each machine signs in to Claude Code on its own. An
+//!   Anthropic API key can still be pushed to other machines ([`push_secret`]).
 //! * **Borrower**: a named account bound to the broker ([`LoginBroker::bind`]) gets its session's login from
 //!   a [`Lease`]. The lease hands the drivers a [`LoginSource`]; the token lives in memory and in the
 //!   harness process' environment only. A rejected login is borrowed again; the orchestrator resumes the
@@ -30,8 +32,8 @@
 //!   rejected/pruned on expiry or peer pause/removal, and can be inventoried (`login.broker.status`) or revoked on
 //!   demand (`login.broker.revoke`).
 //! - **Spawned process & diagnostic exposure.** On a borrowing host, active session tokens live in process memory and
-//!   are passed into the spawned harness environment (`CLAUDE_CODE_OAUTH_TOKEN` for Claude Code, app-server external auth
-//!   payloads for Codex, or `omp` broker URL + bearer token for `omp`). Any local same-UID process or OS crash/proc
+//!   are passed into the spawned harness environment (app-server external auth payloads for Codex, or `omp` broker
+//!   URL + bearer token for `omp`). Any local same-UID process or OS crash/proc
 //!   inspection (e.g. `/proc/<pid>/environ`) capable of inspecting child process environments on the borrower can read an
 //!   active token until the loan expires or is rotated/revoked; treat every borrowing host as trusted for active tokens
 //!   and revoke immediately if a borrower is compromised.
@@ -60,11 +62,6 @@ pub use secrets::{deliver_secrets_put, push_secret, serve_secrets_put};
 
 /// How often the broker looks at its own credentials and a borrower looks at the register.
 const TICK: Duration = Duration::from_secs(30);
-/// A Claude login within this long of expiring is refreshed (by Claude itself) while it has borrowers, at a
-/// moment no borrower has a turn running: a Claude refresh revokes the token those turns run on.
-const REFRESH_AHEAD_MS: i64 = 30 * 60 * 1000;
-/// Within this long of expiring the refresh no longer waits for running turns: they would fail at expiry anyway.
-const REFRESH_FORCED_MS: i64 = 3 * 60 * 1000;
 /// A Codex login within this long of expiring is renewed by Codex itself while it has borrowers. Codex keeps
 /// the old access token valid until it expires, so this never waits for running turns.
 const CODEX_REFRESH_AHEAD_MS: i64 = 24 * 3600 * 1000;
@@ -75,7 +72,9 @@ const REFRESH_RETRY: Duration = Duration::from_secs(10 * 60);
 const RETRY_REFUSED: Duration = Duration::from_secs(5 * 60);
 /// Every this many ticks a member looks whether the lender now has the account an unmatched borrower wants.
 const UNMATCHED_EVERY: u64 = 10;
-/// A borrow never hands out a token that is about to die: below this, Claude refreshes first.
+/// Why a Claude Code sign-in is never lent: a subscription login is for Claude Code on the machine that signed in.
+pub const CLAUDE_NOT_LENT: &str = "Claude Code sign-ins stay on the machine that signed in. Sign in to Claude Code on each machine, or push an Anthropic API key instead.";
+/// A borrow never hands out a token that is about to die: below this, the harness renews it first.
 const HARD_EXPIRY_MS: i64 = 60 * 1000;
 /// How long a move waits for the online members to re-borrow from the new broker.
 const REBIND_WAIT: Duration = Duration::from_secs(45);
@@ -148,14 +147,13 @@ fn fingerprint(token: &str) -> [u8; 32] {
 
 fn login_token(login: &BorrowedLogin) -> &str {
     match login {
-        BorrowedLogin::Claude { access_token, .. } | BorrowedLogin::Codex { access_token, .. } => access_token,
+        BorrowedLogin::Codex { access_token, .. } => access_token,
         BorrowedLogin::Omp { token, .. } => token,
     }
 }
 
 fn expiry_of(login: &BorrowedLogin) -> Option<DateTime<Utc>> {
     match login {
-        BorrowedLogin::Claude { expires_at_ms: Some(ms), .. } => Utc.timestamp_millis_opt(*ms).single(),
         BorrowedLogin::Codex { access_token, .. } => {
             login_lend::codex_expires_at(access_token).and_then(|seconds| Utc.timestamp_opt(seconds, 0).single())
         }
@@ -535,7 +533,7 @@ pub struct LoginBroker {
     leases: Mutex<HashMap<LeaseKey, Arc<Lease>>>,
     /// Turns that already had one automatic recovery.
     recovered: Mutex<HashSet<Uuid>>,
-    /// The broker refreshes one Claude login at a time.
+    /// The broker renews one lent login at a time.
     refresh_gate: tokio::sync::Mutex<()>,
     /// Serialize lender loan open/renewal writes against concurrent borrows/revokes.
     borrow_gate: tokio::sync::Mutex<()>,
@@ -740,12 +738,14 @@ impl LoginBroker {
             return Err(refusal(BrokerError::Left));
         }
         let lease = self.lease_for(kind, instance, account);
-        let (held, expired) = {
+        let (held, expired, refused) = {
             let state = lock(&lease.state);
-            (state.login.is_some(), expiring(state.expires_at))
+            (state.login.is_some(), expiring(state.expires_at), state.last_error.is_some() && renew_on_retry(&state))
         };
-        if !held || expired {
-            self.borrow(&lease, expired).await.map_err(refusal)?;
+        // A lender that said no is asked again before a session starts: the held token must not
+        // work around its answer. Only an offline lender leaves a held token in use.
+        if !held || expired || refused {
+            self.borrow(&lease, expired || refused).await.map_err(refusal)?;
         }
         Ok(Arc::new(LeaseSource { broker: self.clone(), lease }))
     }
@@ -1016,7 +1016,7 @@ impl LoginBroker {
     }
 
     /// The worker's retry of failed borrows: at once when the lender that was offline is online again, and every
-    /// [`RETRY_REFUSED`] for any other refusal. Both Claude and Codex recover without a push.
+    /// [`RETRY_REFUSED`] for any other refusal. Codex recovers without a push.
     async fn retry_failed_leases(&self) {
         let leases: Vec<Arc<Lease>> = lock(&self.leases).values().cloned().collect();
         for lease in leases {
@@ -1140,6 +1140,14 @@ impl LoginBroker {
         lock(&self.leases).clear();
     }
 
+    /// Whether the lender last refused this account's borrow, so a held token must not be used
+    /// until the lender is asked again. An offline lender does not count: its held token stays in use.
+    pub fn lease_refused(&self, kind: ProviderKind, instance: &str) -> bool {
+        let Some(lease) = lock(&self.leases).get(&(kind, instance.to_string())).cloned() else { return false };
+        let state = lock(&lease.state);
+        state.last_error.is_some() && renew_on_retry(&state)
+    }
+
     /// The last borrow's failure for a local account, as its sentence.
     #[cfg(test)]
     pub fn lease_error_for_test(&self, kind: ProviderKind, instance: &str) -> Option<String> {
@@ -1164,8 +1172,9 @@ impl LoginBroker {
     /// broker, or whose provider has not opted in to lending (`allow_lending`), are never lent on.
     pub async fn lendable(&self, state: &AppState) -> Vec<LendableAccount> {
         let mut lendable = Vec::new();
-        // Only harnesses with an account sign-in: omp, OpenCode and pi have none to lend or borrow.
-        for kind in [ProviderKind::ClaudeCode, ProviderKind::Codex] {
+        // Only harnesses with an account sign-in that may be lent: omp, OpenCode and pi have none, and a Claude
+        // Code sign-in stays on the machine that signed in.
+        for kind in [ProviderKind::Codex] {
             if !self.provider_lending_allowed(kind) {
                 continue;
             }
@@ -1190,6 +1199,11 @@ impl LoginBroker {
 
     /// Only the lender serves a borrow, and only when the provider has opted in (`allow_lending`).
     fn ensure_broker(&self, kind: ProviderKind) -> Result<(), RpcError> {
+        if kind == ProviderKind::ClaudeCode {
+            // An older borrower may still ask: a Claude Code sign-in stays on the machine that signed in.
+            return Err(RpcError::new(codes::NOT_AVAILABLE, CLAUDE_NOT_LENT)
+                .with_problem(&Problem::new(ProblemKind::Permission, CLAUDE_NOT_LENT).with_subject(NOT_LENDER)));
+        }
         if !self.lends(kind) {
             let name = self.hub.self_name();
             let message = format!(
@@ -1220,28 +1234,9 @@ impl LoginBroker {
             ));
         }
         let unavailable = |text: String| RpcError::new(codes::NOT_AVAILABLE, text);
-        let instance = ProviderInstance { kind, instance: account.to_string() };
         let name = self.hub.self_name();
         match kind {
-            ProviderKind::ClaudeCode => {
-                let context = crate::provider_accounts::context(state, &instance).map_err(|error| unavailable(error.to_string()))?;
-                let not_signed_in = || unavailable(format!("Claude is not signed in on {name}. Sign in on {name} first."));
-                let mut stored = login_lend::read_claude(&context).await.ok_or_else(not_signed_in)?;
-                if claude_expires_within(&stored, HARD_EXPIRY_MS) {
-                    let _gate = self.refresh_gate.lock().await;
-                    // Another borrow may have refreshed while this one waited for the gate.
-                    stored = login_lend::read_claude(&context).await.ok_or_else(not_signed_in)?;
-                    if claude_expires_within(&stored, HARD_EXPIRY_MS) {
-                        login_lend::refresh_claude(&context, context.binary.as_deref())
-                            .await
-                            .map_err(|reason| unavailable(format!("{reason} ({name})")))?;
-                        stored = login_lend::read_claude(&context).await.ok_or_else(not_signed_in)?;
-                    }
-                }
-                let login = BorrowedLogin::Claude { access_token: stored.access_token.clone(), expires_at_ms: stored.expires_at_ms };
-                let rotated = self.record_seen(kind, account, &login);
-                Ok((login, stored.plan, rotated))
-            }
+            ProviderKind::ClaudeCode => Err(unavailable(CLAUDE_NOT_LENT.to_string())),
             ProviderKind::Codex => {
                 let provider = state.settings.get().providers.get(&kind).cloned().unwrap_or_default();
                 let env =
@@ -1348,6 +1343,9 @@ impl LoginBroker {
         params: PeerLoginBorrowParams,
     ) -> Result<PeerLoginBorrowResult, RpcError> {
         if !broker_supports(params.provider) {
+            if params.provider == ProviderKind::ClaudeCode {
+                return Err(RpcError::invalid_params(CLAUDE_NOT_LENT));
+            }
             return Err(RpcError::invalid_params(format!("{} sign-ins are not lent.", params.provider.display_name())));
         }
         {
@@ -1550,13 +1548,13 @@ impl LoginBroker {
             let previous = seen.insert((kind, account.to_string()), print);
             previous.is_some_and(|previous| previous != print)
         };
-        // Claude revokes every outstanding token when it refreshes; Codex keeps the old one until it expires, but a
-        // borrower holding the new one never needs to borrow again at expiry.
-        changed && matches!(kind, ProviderKind::ClaudeCode | ProviderKind::Codex)
+        // Codex keeps the old token until it expires, but a borrower holding the new one never needs to borrow
+        // again at expiry.
+        changed && kind == ProviderKind::Codex
     }
 
     /// Note the token a lent account has now. When it differs from the last one seen, the harness rotated
-    /// it and every outstanding Claude loan is dead: push the new token to the other borrowers.
+    /// it: push the new token to the other borrowers.
     async fn observe(&self, state: &AppState, kind: ProviderKind, account: &str, login: &BorrowedLogin) {
         if self.record_seen(kind, account, login) {
             self.push_rotation_excluding(state, kind, account, login, None).await;
@@ -1644,14 +1642,13 @@ impl LoginBroker {
         }
     }
 
-    /// One look at the lent accounts: notice a rotation, and have the harness refresh a login that is about to
-    /// expire. A Claude refresh revokes the token borrowers run on, so it waits until no borrower has a turn running
-    /// (up to [`REFRESH_FORCED_MS`] before expiry). A failed refresh is not tried again for [`REFRESH_RETRY`].
+    /// One look at the lent accounts: notice a rotation, and have the harness renew a login that is about to
+    /// expire. A failed renewal is not tried again for [`REFRESH_RETRY`].
     pub(crate) async fn watch_lent(&self, state: &AppState) {
         let loans = self.store.loans_open(LoanRole::Lender).unwrap_or_default();
         let mut accounts: Vec<(ProviderKind, String)> = Vec::new();
         for loan in &loans {
-            if matches!(loan.provider, ProviderKind::ClaudeCode | ProviderKind::Codex)
+            if loan.provider == ProviderKind::Codex
                 && self.provider_lending_allowed(loan.provider)
                 && !accounts.contains(&(loan.provider, loan.account.clone()))
             {
@@ -1661,90 +1658,42 @@ impl LoginBroker {
         for (kind, account) in accounts {
             let key = (kind, account.clone());
             let backing_off = lock(&self.refresh_failed).get(&key).is_some_and(|at| at.elapsed() < REFRESH_RETRY);
-            let instance = ProviderInstance { kind, instance: account.clone() };
-            let login = match kind {
-                ProviderKind::ClaudeCode => {
-                    let Ok(context) = crate::provider_accounts::context(state, &instance) else { continue };
-                    let Some(mut stored) = login_lend::read_claude(&context).await else { continue };
-                    let forced = claude_expires_within(&stored, REFRESH_FORCED_MS);
-                    if claude_expires_within(&stored, REFRESH_AHEAD_MS) && !backing_off {
-                        let borrowers: Vec<&LoanRow> =
-                            loans.iter().filter(|loan| loan.provider == kind && loan.account == account).collect();
-                        if forced || !self.borrowers_busy(&borrowers).await {
-                            let _gate = self.refresh_gate.lock().await;
-                            if let Some(again) = login_lend::read_claude(&context).await {
-                                stored = again;
-                            }
-                            if claude_expires_within(&stored, REFRESH_AHEAD_MS) {
-                                match login_lend::refresh_claude(&context, context.binary.as_deref()).await {
-                                    Ok(()) => {
-                                        lock(&self.refresh_failed).remove(&key);
-                                        if let Some(again) = login_lend::read_claude(&context).await {
-                                            stored = again;
-                                        }
-                                    }
-                                    Err(reason) => {
-                                        lock(&self.refresh_failed).insert(key.clone(), std::time::Instant::now());
-                                        tracing::warn!(target: TARGET, reason, "could not refresh the lent Claude login");
-                                    }
+            let login = {
+                let provider = state.settings.get().providers.get(&kind).cloned().unwrap_or_default();
+                let Ok(env) = crate::provider_accounts::environment(&provider, kind, &account) else { continue };
+                let Ok(mut stored) = login_lend::read_codex(&env) else { continue };
+                if codex_expires_within(&stored, CODEX_REFRESH_AHEAD_MS) && !backing_off {
+                    let _gate = self.refresh_gate.lock().await;
+                    // Another look may have renewed it while this one waited for the gate.
+                    if let Ok(again) = login_lend::read_codex(&env) {
+                        stored = again;
+                    }
+                    if codex_expires_within(&stored, CODEX_REFRESH_AHEAD_MS) {
+                        let binary = provider.binary.clone().map(std::path::PathBuf::from);
+                        match koko_drivers::codex::refresh_account_login(state.settings.dir(), binary.as_ref(), &env).await {
+                            Ok(()) => {
+                                if let Ok(again) = login_lend::read_codex(&env) {
+                                    stored = again;
                                 }
                             }
+                            Err(reason) => tracing::warn!(target: TARGET, reason, "could not renew the lent Codex login"),
                         }
                     }
-                    BorrowedLogin::Claude { access_token: stored.access_token, expires_at_ms: stored.expires_at_ms }
+                    if codex_expires_within(&stored, CODEX_REFRESH_AHEAD_MS) {
+                        lock(&self.refresh_failed).insert(key.clone(), std::time::Instant::now());
+                    } else {
+                        lock(&self.refresh_failed).remove(&key);
+                    }
                 }
-                _ => {
-                    let provider = state.settings.get().providers.get(&kind).cloned().unwrap_or_default();
-                    let Ok(env) = crate::provider_accounts::environment(&provider, kind, &account) else { continue };
-                    let Ok(mut stored) = login_lend::read_codex(&env) else { continue };
-                    if codex_expires_within(&stored, CODEX_REFRESH_AHEAD_MS) && !backing_off {
-                        let _gate = self.refresh_gate.lock().await;
-                        // Another look may have renewed it while this one waited for the gate.
-                        if let Ok(again) = login_lend::read_codex(&env) {
-                            stored = again;
-                        }
-                        if codex_expires_within(&stored, CODEX_REFRESH_AHEAD_MS) {
-                            let binary = provider.binary.clone().map(std::path::PathBuf::from);
-                            match koko_drivers::codex::refresh_account_login(state.settings.dir(), binary.as_ref(), &env).await {
-                                Ok(()) => {
-                                    if let Ok(again) = login_lend::read_codex(&env) {
-                                        stored = again;
-                                    }
-                                }
-                                Err(reason) => tracing::warn!(target: TARGET, reason, "could not renew the lent Codex login"),
-                            }
-                        }
-                        if codex_expires_within(&stored, CODEX_REFRESH_AHEAD_MS) {
-                            lock(&self.refresh_failed).insert(key.clone(), std::time::Instant::now());
-                        } else {
-                            lock(&self.refresh_failed).remove(&key);
-                        }
-                    }
-                    BorrowedLogin::Codex {
-                        access_token: stored.access_token,
-                        account_id: stored.account_id,
-                        plan_type: stored.plan_type,
-                        id_token: stored.id_token,
-                    }
+                BorrowedLogin::Codex {
+                    access_token: stored.access_token,
+                    account_id: stored.account_id,
+                    plan_type: stored.plan_type,
+                    id_token: stored.id_token,
                 }
             };
             self.observe(state, kind, &account, &login).await;
         }
-    }
-
-    /// Whether any of these borrowers has a turn running on its loan now (`busy_loans`). A borrower that doesn't
-    /// answer, or an older one that doesn't say, counts as idle: the refresh is never put off for good.
-    async fn borrowers_busy(&self, loans: &[&LoanRow]) -> bool {
-        let peers: HashSet<&str> = loans.iter().map(|loan| loan.peer.as_str()).collect();
-        for peer in peers {
-            if let Ok(Ok(value)) = tokio::time::timeout(STATUS_WAIT, self.hub.call(peer, PeerLoginStatusMethod::NAME, Value::Null)).await
-                && let Ok(status) = serde_json::from_value::<PeerLoginStatus>(value)
-                && loans.iter().any(|loan| loan.peer == peer && status.busy_loans.contains(&loan.loan_id))
-            {
-                return true;
-            }
-        }
-        false
     }
 
     // ---- omp ----
@@ -1841,8 +1790,9 @@ impl LoginBroker {
         let mut local_lendable: Option<Vec<LendableAccount>> = None;
         let settings = state.settings.get();
         let mut providers = Vec::new();
-        // Only harnesses with an account sign-in: omp, OpenCode and pi have none to lend or borrow.
-        for kind in [ProviderKind::ClaudeCode, ProviderKind::Codex] {
+        // Only harnesses with an account sign-in that may be lent: omp, OpenCode and pi have none, and a Claude
+        // Code sign-in stays on the machine that signed in.
+        for kind in [ProviderKind::Codex] {
             let lender = self.lender_for(kind);
             let lends_here = lender.as_deref() == Some(me.as_str());
             let lender_info = lender.as_ref().map(info);
@@ -1986,6 +1936,9 @@ impl LoginBroker {
 
     /// `login.broker.bind`.
     pub async fn bind(&self, state: &AppState, params: LoginBrokerBindParams) -> Result<LoginBrokerStatus, RpcError> {
+        if params.provider == ProviderKind::ClaudeCode {
+            return Err(RpcError::invalid_params(CLAUDE_NOT_LENT));
+        }
         if !broker_supports(params.provider) {
             return Err(RpcError::invalid_params(format!(
                 "{} sign-ins are not lent. Push its key instead.",
@@ -2238,7 +2191,7 @@ impl LoginBroker {
                 continue;
             }
             let Some((kind, instance)) = parse_account_key(BINDING_PREFIX, &key) else { continue };
-            if !matches!(kind, ProviderKind::ClaudeCode | ProviderKind::Codex) {
+            if kind != ProviderKind::Codex {
                 continue;
             }
             let instance = instance.to_string();
@@ -2547,10 +2500,6 @@ fn login_lend_supports(kind: ProviderKind) -> bool {
     broker_supports(kind)
 }
 
-fn claude_expires_within(stored: &login_lend::ClaudeStored, window_ms: i64) -> bool {
-    stored.expires_at_ms.is_some_and(|expires| expires < Utc::now().timestamp_millis() + window_ms)
-}
-
 fn codex_expires_within(stored: &login_lend::CodexStored, window_ms: i64) -> bool {
     stored.expires_at.is_some_and(|expires| expires * 1000 < Utc::now().timestamp_millis() + window_ms)
 }
@@ -2652,8 +2601,9 @@ pub async fn set_broker(state: &AppState, params: LoginBrokerSetParams) -> Resul
         && !broker_supports(kind)
     {
         return Err(RpcError::invalid_params(format!(
-            "{} sign-ins can't be shared from another machine. Choose a lender for Claude Code, Codex or omp.",
-            kind.display_name()
+            "{} sign-ins can't be shared from another machine. {}",
+            kind.display_name(),
+            if kind == ProviderKind::ClaudeCode { CLAUDE_NOT_LENT } else { "Choose a lender for Codex or omp." }
         )));
     }
     let broker = state
@@ -3093,7 +3043,7 @@ mod tests {
     #[test]
     fn a_retry_asks_the_lender_again_unless_it_was_only_offline() {
         let held = |error: BrokerError, expires_in_ms: i64| LeaseState {
-            login: Some(BorrowedLogin::Claude { access_token: "t".into(), expires_at_ms: None }),
+            login: Some(BorrowedLogin::Codex { access_token: "t".into(), account_id: "acct".into(), plan_type: None, id_token: None }),
             expires_at: Utc.timestamp_millis_opt(Utc::now().timestamp_millis() + expires_in_ms).single(),
             last_error: Some(error),
             ..Default::default()
@@ -3413,7 +3363,7 @@ mod tests {
             .settings
             .update(|s| {
                 let mut next = s.clone();
-                next.providers.entry(ProviderKind::ClaudeCode).or_default().allow_lending = true;
+                next.providers.entry(ProviderKind::Omp).or_default().allow_lending = true;
                 Some((next, ()))
             })
             .unwrap();
@@ -3422,7 +3372,7 @@ mod tests {
                 &state,
                 &peer_id,
                 PeerLoginBorrowParams {
-                    provider: ProviderKind::ClaudeCode,
+                    provider: ProviderKind::Omp,
                     account: "default".into(),
                     loan_id: Some(valid_for_cross_provider.loan_id.clone()),
                 },
@@ -3435,10 +3385,29 @@ mod tests {
             .settings
             .update(|s| {
                 let mut next = s.clone();
-                next.providers.entry(ProviderKind::ClaudeCode).or_default().allow_lending = false;
+                next.providers.entry(ProviderKind::Omp).or_default().allow_lending = false;
                 Some((next, ()))
             })
             .unwrap();
+
+        // A Claude Code sign-in is never lent, even with lending allowed for it.
+        state
+            .settings
+            .update(|s| {
+                let mut next = s.clone();
+                next.providers.entry(ProviderKind::ClaudeCode).or_default().allow_lending = true;
+                Some((next, ()))
+            })
+            .unwrap();
+        let claude = broker
+            .serve_borrow(
+                &state,
+                &peer_id,
+                PeerLoginBorrowParams { provider: ProviderKind::ClaudeCode, account: "default".into(), loan_id: None },
+            )
+            .await
+            .unwrap_err();
+        assert!(claude.message.contains("Sign in to Claude Code on each machine"), "{}", claude.message);
 
         // Removed peer is rejected cleanly.
         membership.set(&format!("machine.{other_id}.paused"), json!(false)).unwrap();
@@ -3668,13 +3637,15 @@ mod tests {
             match method {
                 PeerLoginBorrow::NAME => {
                     let loan_id = Uuid::now_v7().to_string();
-                    let login = BorrowedLogin::Claude {
+                    let login = BorrowedLogin::Codex {
                         access_token: "tok-no-email".into(),
-                        expires_at_ms: Some((Utc::now() + chrono::TimeDelta::hours(2)).timestamp_millis()),
+                        account_id: "acct".into(),
+                        plan_type: None,
+                        id_token: None,
                     };
                     let sealed = seal_login(
                         &self.borrower_sealing_pub,
-                        &login_context(&loan_id, &self.broker_id, &self.me, ProviderKind::ClaudeCode),
+                        &login_context(&loan_id, &self.broker_id, &self.me, ProviderKind::Codex),
                         &login,
                     )
                     .unwrap();
@@ -3740,14 +3711,14 @@ mod tests {
         membership.set("broker", json!(lender_id)).unwrap();
         let created = crate::provider_accounts::create(
             &state,
-            AccountsCreateParams { kind: ProviderKind::ClaudeCode, name: "Work".into(), directory: None },
+            AccountsCreateParams { kind: ProviderKind::Codex, name: "Work".into(), directory: None },
         )
         .unwrap();
         state
             .settings
             .update(|s| {
                 let mut next = s.clone();
-                next.providers.get_mut(&ProviderKind::ClaudeCode).unwrap().accounts.get_mut(&created.instance).unwrap().email =
+                next.providers.get_mut(&ProviderKind::Codex).unwrap().accounts.get_mut(&created.instance).unwrap().email =
                     Some("work@example.com".into());
                 Some((next, ()))
             })
@@ -3762,8 +3733,8 @@ mod tests {
             shutdown: tokio_util::sync::CancellationToken::new(),
         });
         let stub_broker = LoginBroker::new(hub.clone(), state.network.clone(), state.store.clone(), state.settings.clone());
-        stub_broker.set_binding(ProviderKind::ClaudeCode, &created.instance, Some("default")).unwrap();
-        let lease = stub_broker.lease_for(ProviderKind::ClaudeCode, &created.instance, "default");
+        stub_broker.set_binding(ProviderKind::Codex, &created.instance, Some("default")).unwrap();
+        let lease = stub_broker.lease_for(ProviderKind::Codex, &created.instance, "default");
 
         // 1. Bound account with expected email refuses lender answer missing email, releasing the loan on lender.
         let err = stub_broker.borrow_as(&lease, false, false).await.unwrap_err();
@@ -3771,7 +3742,7 @@ mod tests {
         assert_eq!(hub.released.lock().unwrap().len(), 1);
 
         // Unbinding prevents borrow_from_broker from committing a loan row even with matching email/adopt=true.
-        stub_broker.set_binding(ProviderKind::ClaudeCode, &created.instance, None).unwrap();
+        stub_broker.set_binding(ProviderKind::Codex, &created.instance, None).unwrap();
         let unbound_err = stub_broker.borrow_as(&lease, true, true).await.unwrap_err();
         assert!(matches!(unbound_err, BrokerError::NotLender(_)), "{unbound_err:?}");
         assert!(state.store.loans_open(LoanRole::Borrower).unwrap().is_empty());
@@ -3785,7 +3756,7 @@ mod tests {
                 loan_id: active_loan_id.clone(),
                 role: LoanRole::Borrower,
                 peer: lender_id.clone(),
-                provider: ProviderKind::ClaudeCode,
+                provider: ProviderKind::Codex,
                 account: "default".into(),
                 local_instance: Some(created.instance.clone()),
                 generation: 3,
@@ -3801,10 +3772,10 @@ mod tests {
             st.broker = lender_id.clone();
             st.generation = 3;
         }
-        let expired_login = BorrowedLogin::Claude { access_token: "old".into(), expires_at_ms: Some(1000) };
+        let expired_login = BorrowedLogin::Codex { access_token: "old".into(), account_id: "acct".into(), plan_type: None, id_token: None };
         let bad_sealed = seal_login(
             &membership.keys().sealing_public_b64(),
-            &login_context(&active_loan_id, &lender_id, &me, ProviderKind::ClaudeCode),
+            &login_context(&active_loan_id, &lender_id, &me, ProviderKind::Codex),
             &expired_login,
         )
         .unwrap();
@@ -3813,7 +3784,7 @@ mod tests {
                 "wrong-peer",
                 PeerLoginPushParams {
                     loan_id: active_loan_id.clone(),
-                    provider: ProviderKind::ClaudeCode,
+                    provider: ProviderKind::Codex,
                     sealed: bad_sealed.clone(),
                     expires_at: None,
                 },
@@ -3826,7 +3797,7 @@ mod tests {
                 &lender_id,
                 PeerLoginPushParams {
                     loan_id: active_loan_id.clone(),
-                    provider: ProviderKind::ClaudeCode,
+                    provider: ProviderKind::Codex,
                     sealed: bad_sealed,
                     expires_at: Some(Utc::now() - chrono::TimeDelta::minutes(1)),
                 },
@@ -3837,10 +3808,11 @@ mod tests {
 
         // Valid push increments generation from stored generation (3 -> 4).
         let fresh_exp = Utc::now() + chrono::TimeDelta::hours(4);
-        let good_login = BorrowedLogin::Claude { access_token: "new-tok".into(), expires_at_ms: Some(fresh_exp.timestamp_millis()) };
+        let good_login =
+            BorrowedLogin::Codex { access_token: "new-tok".into(), account_id: "acct".into(), plan_type: None, id_token: None };
         let good_sealed = seal_login(
             &membership.keys().sealing_public_b64(),
-            &login_context(&active_loan_id, &lender_id, &me, ProviderKind::ClaudeCode),
+            &login_context(&active_loan_id, &lender_id, &me, ProviderKind::Codex),
             &good_login,
         )
         .unwrap();
@@ -3849,7 +3821,7 @@ mod tests {
                 &lender_id,
                 PeerLoginPushParams {
                     loan_id: active_loan_id.clone(),
-                    provider: ProviderKind::ClaudeCode,
+                    provider: ProviderKind::Codex,
                     sealed: good_sealed,
                     expires_at: Some(fresh_exp),
                 },
@@ -3873,7 +3845,7 @@ mod tests {
             loan_id: unmatched_loan_id.clone(),
             role: LoanRole::Borrower,
             peer: lender_id.clone(),
-            provider: ProviderKind::ClaudeCode,
+            provider: ProviderKind::Codex,
             account: "default".into(),
             local_instance: Some(created.instance.clone()),
             generation: 1,
@@ -3883,8 +3855,8 @@ mod tests {
             created_at: Utc::now(),
         };
         state.store.loan_open(&unmatched_row).unwrap();
-        stub_broker.set_binding(ProviderKind::ClaudeCode, &created.instance, Some("default")).unwrap();
-        let unmatched_lease = stub_broker.lease_for(ProviderKind::ClaudeCode, &created.instance, "default");
+        stub_broker.set_binding(ProviderKind::Codex, &created.instance, Some("default")).unwrap();
+        let unmatched_lease = stub_broker.lease_for(ProviderKind::Codex, &created.instance, "default");
         {
             let mut st = lock(&unmatched_lease.state);
             st.loan_id = Some(unmatched_loan_id.clone());
@@ -3894,9 +3866,9 @@ mod tests {
         stub_broker.leave_unmatched(&state, &unmatched_row, &created.instance, "other-lender", Some("u@example.com")).await;
         assert!(state.store.loan_get(&unmatched_loan_id).unwrap().is_none());
         assert!(lock(&unmatched_lease.state).loan_id.is_none());
-        assert!(stub_broker.binding(ProviderKind::ClaudeCode, &created.instance).is_none());
+        assert!(stub_broker.binding(ProviderKind::Codex, &created.instance).is_none());
         assert_eq!(
-            stub_broker.unmatched(ProviderKind::ClaudeCode, &created.instance),
+            stub_broker.unmatched(ProviderKind::Codex, &created.instance),
             Some(("other-lender".into(), Some("u@example.com".into())))
         );
 
@@ -3905,9 +3877,9 @@ mod tests {
         let newer_loan_id = Uuid::now_v7().to_string();
         state.store.loan_open(&LoanRow { loan_id: stale_loan_id.clone(), ..unmatched_row.clone() }).unwrap();
         state.store.loan_open(&LoanRow { loan_id: newer_loan_id.clone(), account: "work".into(), ..unmatched_row.clone() }).unwrap();
-        stub_broker.set_binding(ProviderKind::ClaudeCode, &created.instance, Some("work")).unwrap();
-        stub_broker.set_unmatched(ProviderKind::ClaudeCode, &created.instance, None);
-        let newer_lease = stub_broker.lease_for(ProviderKind::ClaudeCode, &created.instance, "work");
+        stub_broker.set_binding(ProviderKind::Codex, &created.instance, Some("work")).unwrap();
+        stub_broker.set_unmatched(ProviderKind::Codex, &created.instance, None);
+        let newer_lease = stub_broker.lease_for(ProviderKind::Codex, &created.instance, "work");
         {
             let mut st = lock(&newer_lease.state);
             st.loan_id = Some(newer_loan_id.clone());
@@ -3918,8 +3890,8 @@ mod tests {
         stub_broker.leave_unmatched(&state, &stale_row, &created.instance, "other-lender", Some("u@example.com")).await;
         assert!(state.store.loan_get(&stale_loan_id).unwrap().is_none());
         assert!(state.store.loan_get(&newer_loan_id).unwrap().is_some());
-        assert_eq!(stub_broker.binding(ProviderKind::ClaudeCode, &created.instance).as_deref(), Some("work"));
-        assert!(stub_broker.unmatched(ProviderKind::ClaudeCode, &created.instance).is_none());
+        assert_eq!(stub_broker.binding(ProviderKind::Codex, &created.instance).as_deref(), Some("work"));
+        assert!(stub_broker.unmatched(ProviderKind::Codex, &created.instance).is_none());
         assert_eq!(lock(&newer_lease.state).loan_id.as_deref(), Some(newer_loan_id.as_str()));
 
         // (a) Detached stale_lease waiting on stale_lease.gate must not clobber a concurrent rebind to "work".
@@ -3927,9 +3899,9 @@ mod tests {
         let detached_newer_loan = Uuid::now_v7().to_string();
         let detached_stale_row = LoanRow { loan_id: detached_stale_loan.clone(), ..unmatched_row.clone() };
         state.store.loan_open(&detached_stale_row).unwrap();
-        stub_broker.set_binding(ProviderKind::ClaudeCode, &created.instance, Some("default")).unwrap();
-        stub_broker.set_unmatched(ProviderKind::ClaudeCode, &created.instance, None);
-        let stale_lease = stub_broker.lease_for(ProviderKind::ClaudeCode, &created.instance, "default");
+        stub_broker.set_binding(ProviderKind::Codex, &created.instance, Some("default")).unwrap();
+        stub_broker.set_unmatched(ProviderKind::Codex, &created.instance, None);
+        let stale_lease = stub_broker.lease_for(ProviderKind::Codex, &created.instance, "default");
         {
             let mut st = lock(&stale_lease.state);
             st.loan_id = Some(detached_stale_loan.clone());
@@ -3942,8 +3914,8 @@ mod tests {
         let rebind_task = async {
             tokio::task::yield_now().await;
             tokio::task::yield_now().await;
-            stub_broker.set_binding(ProviderKind::ClaudeCode, &created.instance, Some("work")).unwrap();
-            let swapped_lease = stub_broker.lease_for(ProviderKind::ClaudeCode, &created.instance, "work");
+            stub_broker.set_binding(ProviderKind::Codex, &created.instance, Some("work")).unwrap();
+            let swapped_lease = stub_broker.lease_for(ProviderKind::Codex, &created.instance, "work");
             state
                 .store
                 .loan_open(&LoanRow { loan_id: detached_newer_loan.clone(), account: "work".into(), ..unmatched_row.clone() })
@@ -3960,14 +3932,14 @@ mod tests {
         assert!(state.store.loan_get(&detached_stale_loan).unwrap().is_none());
         assert!(lock(&stale_lease.state).loan_id.is_none());
         assert!(state.store.loan_get(&detached_newer_loan).unwrap().is_some());
-        assert_eq!(stub_broker.binding(ProviderKind::ClaudeCode, &created.instance).as_deref(), Some("work"));
-        assert!(stub_broker.unmatched(ProviderKind::ClaudeCode, &created.instance).is_none());
+        assert_eq!(stub_broker.binding(ProviderKind::Codex, &created.instance).as_deref(), Some("work"));
+        assert!(stub_broker.unmatched(ProviderKind::Codex, &created.instance).is_none());
         assert_eq!(lock(&swapped_lease.state).loan_id.as_deref(), Some(detached_newer_loan.as_str()));
 
         // (b) Empty self.leases (None branch) with a newer open borrower loan on the same account must not clear binding or mark unmatched.
         lock(&stub_broker.leases).clear();
-        stub_broker.set_binding(ProviderKind::ClaudeCode, &created.instance, Some("default")).unwrap();
-        stub_broker.set_unmatched(ProviderKind::ClaudeCode, &created.instance, None);
+        stub_broker.set_binding(ProviderKind::Codex, &created.instance, Some("default")).unwrap();
+        stub_broker.set_unmatched(ProviderKind::Codex, &created.instance, None);
         let stale_loan_id_2 = Uuid::now_v7().to_string();
         let newer_loan_id_2 = Uuid::now_v7().to_string();
         let stale_row_2 = LoanRow { loan_id: stale_loan_id_2.clone(), ..unmatched_row.clone() };
@@ -3976,8 +3948,8 @@ mod tests {
         stub_broker.leave_unmatched(&state, &stale_row_2, &created.instance, "other-lender", Some("u@example.com")).await;
         assert!(state.store.loan_get(&stale_loan_id_2).unwrap().is_none());
         assert!(state.store.loan_get(&newer_loan_id_2).unwrap().is_some());
-        assert_eq!(stub_broker.binding(ProviderKind::ClaudeCode, &created.instance).as_deref(), Some("default"));
-        assert!(stub_broker.unmatched(ProviderKind::ClaudeCode, &created.instance).is_none());
+        assert_eq!(stub_broker.binding(ProviderKind::Codex, &created.instance).as_deref(), Some("default"));
+        assert!(stub_broker.unmatched(ProviderKind::Codex, &created.instance).is_none());
 
         let _ = std::fs::remove_dir_all(root);
     }
