@@ -10,7 +10,7 @@ import { N } from '../nav/glyphs.ts'
 import { Menu, MenuItem, MenuLabel, MenuSeparator, muted } from '../nav/overlay.tsx'
 import { surfaceShadow } from '../composer/Menu.tsx'
 import { frostBackdrop, frostFill, useGlass } from '../platform/glass.ts'
-import { onOpenEvent, requireThreadClient, threadClient, useApp } from '../state.ts'
+import { onOpenEvent, requireThreadClient, threadClient, useApp, useThreadLive } from '../state.ts'
 import type { KokoClient } from '../../../../packages/koko-client/src/client.ts'
 import { openTab } from '../tabs/open.ts'
 import { chooseTab, setDock, type DockTab } from '../dock/store.ts'
@@ -31,6 +31,9 @@ import { IconButton } from '../kit/IconButton.tsx'
 import { commitDetail, includedMembers, isGroupThread, repoBadge } from '../../../../packages/koko-client/src/groups.ts'
 import { GroupEnvironmentRows, groupDirty } from '../dock/GroupDiff.tsx'
 import { openQuietly, osLabels, revealQuietly } from '../platform/os.ts'
+import { DOCK_ICONS } from '../dock/icons.ts'
+import { machineNameOf } from '../problems/describe.ts'
+import { terminalHereState } from './terminalHere.ts'
 
 // Changes is the plain pencil the dock's Changes view uses (`N.pencil`, Edit03): Edit02's underline put its ink 2.25 px below the
 // label's baseline at 15 px tall, larger than every other glyph in the panel (12–13.7 px).
@@ -73,12 +76,16 @@ export function EnvironmentOverlay() {
   </motion.div>
 }
 
-/** `glyph`: a smaller drawing inside the same 16 px slot, for a mark whose ink fills its whole box (GitHub's). */
-function Row({ icon, label, trailing, onClick, disabled, testId, decorative, spinning, glyph: glyphSize }: { icon: string; label: string; trailing?: ReactNode; onClick?: () => void; disabled?: boolean; testId?: string; decorative?: boolean; spinning?: boolean; glyph?: number }) {
+/** `glyph`: a smaller drawing inside the same 16 px slot, for a mark whose ink fills its whole box (GitHub's). `detail` is
+ *  a second line under the label, aligned with it: a disabled row uses it to say why. */
+function Row({ icon, label, trailing, onClick, disabled, testId, decorative, spinning, glyph: glyphSize, detail }: { icon: string; label: string; trailing?: ReactNode; onClick?: () => void; disabled?: boolean; testId?: string; decorative?: boolean; spinning?: boolean; glyph?: number; detail?: string }) {
   const t = useTheme()
   return <div testId={testId} tabIndex={onClick && !disabled ? 0 : -1} onClick={disabled ? undefined : onClick} onKeyDown={(e) => { if (!disabled && (e.key === 'enter' || e.key === 'space')) onClick?.() }}
-    style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, width: '100%', minHeight: 29, paddingLeft: 8, paddingRight: 8, paddingTop: 4, paddingBottom: 4, borderRadius: 8, opacity: disabled ? 0.5 : 1, pointerEvents: decorative ? 'none' : 'auto', hover: { backgroundColor: t.buttonSecondaryHover } }}>
-    {spinning || glyphSize ? <div style={{ width: 16, height: 16, flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>{spinning ? <MatrixLoader variant="orbit" /> : <Icon source={icon} size={glyphSize} color={t.text} />}</div> : <Icon source={icon} size={16} color={t.text} />}<Label color={t.text} size={14} lineHeight={21} truncate style={{ flexGrow: 1 }}>{label}</Label><div style={{ display: 'flex', alignItems: 'center', gap: 4, pointerEvents: 'none' }}>{trailing}</div>
+    style={{ display: 'flex', flexDirection: 'column', minWidth: 0, width: '100%', borderRadius: 8, opacity: disabled ? 0.5 : 1, pointerEvents: decorative ? 'none' : 'auto', hover: { backgroundColor: t.buttonSecondaryHover } }}>
+    <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, width: '100%', minHeight: 29, paddingLeft: 8, paddingRight: 8, paddingTop: 4, paddingBottom: 4 }}>
+      {spinning || glyphSize ? <div style={{ width: 16, height: 16, flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>{spinning ? <MatrixLoader variant="orbit" /> : <Icon source={icon} size={glyphSize} color={t.text} />}</div> : <Icon source={icon} size={16} color={t.text} />}<Label color={t.text} size={14} lineHeight={21} truncate style={{ flexGrow: 1 }}>{label}</Label><div style={{ display: 'flex', alignItems: 'center', gap: 4, pointerEvents: 'none' }}>{trailing}</div>
+    </div>
+    {detail && <Label color={muted(t, 0.55)} size={12} lineHeight={17} style={{ paddingLeft: 32, paddingRight: 8, paddingBottom: 4 }}>{detail}</Label>}
   </div>
 }
 function SectionTitle({ children }: { children: string }) {
@@ -102,6 +109,7 @@ function EnvironmentPanel({ threadId }: { threadId: string }) {
   const [diff, setDiff] = useState<Diff | null>(null)
   const [error, setError] = useState<unknown>(null)
   const [busy, setBusy] = useState(false)
+  const [termBusy, setTermBusy] = useState(false)
   const [reload, setReload] = useState(0)
   const refresh = () => setReload((n) => n + 1)
   // The thread may live on another machine than this one: its git status, diff and commits are that machine's.
@@ -131,6 +139,26 @@ function EnvironmentPanel({ threadId }: { threadId: string }) {
   const chevron = <Icon source={N.chevronDown} size={12} color={t.textSecondary} />
   const external = <Icon source={G.external} size={14} color={t.text} />
   const local = activeEnvironment().local
+  // "Open terminal here": a shell in this thread's worktree, started by the daemon that runs the thread, which
+  // resolves the folder from its own thread record. Disabled with its reason when there is no worktree to open
+  // in, or when that machine cannot be reached to start a shell.
+  const live = useThreadLive(threadId, machineId)
+  const here = terminalHereState({ worktreePath: thread ? thread.worktree?.path ?? null : undefined, live, machineName: machineNameOf(machineId) })
+  // Set synchronously on activation, before any re-render: a held Enter key repeats keydowns, and the
+  // panel stays mounted through its closing slide, so the row must not open a second shell either way.
+  const termOpening = useRef(false)
+  const openTerminalHere = async () => {
+    if (!here.enabled || termOpening.current) return
+    termOpening.current = true
+    setTermBusy(true)
+    try {
+      const info = await requireThreadClient(threadId, machineId).call('terminals.create', { thread_id: threadId, cols: 100, rows: 24 })
+      // The panel holds keyboard focus while it is open; closing it hands focus to the new terminal tab,
+      // whose screen focuses itself when it attaches. The row stays busy through the closing slide.
+      closeEnvironmentPanel()
+      openTab(threadId, { kind: 'terminal', id: info.id })
+    } catch (e) { termOpening.current = false; setTermBusy(false); toastProblem(e, { action: 'open a terminal', retry: () => void openTerminalHere(), projectId: thread?.project_id }) }
+  }
   const dock = (tab: DockTab) => { chooseTab(threadId, tab); setDock(threadId, { open: true }) }
   const run = async (kind: 'commit' | 'pr') => {
     if (busy) return
@@ -158,6 +186,7 @@ function EnvironmentPanel({ threadId }: { threadId: string }) {
     {error != null && <ProblemRow flush {...problemProps(branchProblem(error), { retry: refresh, projectId: thread?.project_id }, 'environment-problem')} />}
     {!hidden.changes && <Row testId="environment-changes" icon={G.changes} label="Changes" disabled={!diff?.files.length} onClick={() => dock('changes')} trailing={(diff?.files.length ?? 0) > 0 && <><Label color={t.green} size={12}>{`+${diff?.files.reduce((n, f) => n + f.additions, 0) ?? 0}`}</Label><Label color={t.red} size={12}>{`−${diff?.files.reduce((n, f) => n + f.deletions, 0) ?? 0}`}</Label></>} />}
     <Menu testId="environment-running" width={260} trigger={() => <Row decorative icon={thread?.worktree ? N.worktree : N.laptop} label={thread?.worktree ? 'Worktree' : local ? 'Local' : 'Remote'} trailing={group ? <><Label color={t.textSecondary} size={12}>{repoBadge(included.length)}</Label>{chevron}</> : chevron} />}><MenuLabel>Running in</MenuLabel><MenuItem id="cwd" label={cwd || 'Local'} checked disabled={!local || !cwd} onSelect={() => revealQuietly(cwd)} /></Menu>
+    <Row testId="environment-terminal-here" icon={DOCK_ICONS.terminal} label="Open terminal here" spinning={termBusy} disabled={!here.enabled || termBusy} detail={!here.enabled ? here.reason : undefined} onClick={() => void openTerminalHere()} />
     {git?.is_git && <><Menu testId="environment-branch" width={260} trigger={() => <Row decorative icon={N.branch} label={(group ? thread?.worktree?.branch : null) ?? git.branch ?? 'detached'} trailing={group ? <><Label color={t.textSecondary} size={12}>{`in ${repoBadge(included.length)}`}</Label>{chevron}</> : chevron} />}><MenuLabel>Branch</MenuLabel><MenuItem id="branch" label={git.branch ?? 'detached'} detail={`${git.ahead ? `↑${git.ahead}` : ''}${git.behind ? ` ↓${git.behind}` : ''}`} disabled onSelect={() => {}} />{git.upstream && <MenuItem id="upstream" label={`Tracks ${git.upstream}`} disabled onSelect={() => {}} />}<MenuSeparator /><MenuItem id="copy" icon={G.copy} label="Copy branch name" onSelect={() => copyText(git.branch ?? '')} /></Menu>
       <Row testId="environment-commit" icon={G.commit} spinning={busy} label="Commit and push" disabled={busy || (group ? dirty.files : git.dirty_files) === 0} onClick={() => void run('commit')} trailing={group ? (dirty.files > 0 ? <Label color={t.textSecondary} size={12}>{commitDetail(dirty.files, dirty.repos)}</Label> : chevron) : git.dirty_files > 0 ? <Label color={t.textSecondary} size={12}>{String(git.dirty_files)}</Label> : chevron} />
     </>}
