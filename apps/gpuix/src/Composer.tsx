@@ -31,7 +31,7 @@ import { load as loadEnvironmentPreference, save as saveEnvironmentPreference } 
 // `ThreadComposer` and `DraftComposer` wire it the way `views/Thread.tsx` and
 // `views/Draft.tsx` do; the pickers and data live in `src/composer/`.
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { keepsAccount } from '@/lib/accountUi'
 import { formatEffort, PROVIDER_LABEL } from '@/lib/format'
 import { createComposerMentionReference, nextAttachmentLabel, type AttachmentReference } from '../../../packages/koko-client/src/composerTokens.ts'
@@ -40,12 +40,15 @@ import { promptText } from '../../../packages/koko-client/src/prompts.ts'
 import {
   FREE_CHAT_PROJECT_ID,
   isFreeChatProject,
+  type AccountSummary,
   type ContentPart,
   type MachineId,
   type PermissionMode,
   type ProjectId,
   type QueuedMessage,
   type ProviderInstance,
+  type ProviderKind,
+  type ProviderModel,
   type ProviderStatus,
   type TaskItem,
   type Thread,
@@ -336,15 +339,16 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
 export function useDraftTarget(stayLocal = false) {
   const draft = useComposer((d) => d.draft)
   const projects = useApp((s) => s.projects)
-  // The most recently active thread's project, or the first project.
+  const entry = useApp(s => s.draft)
+  // The most recently active thread's project, or the first project; skipped once a project is chosen.
   const spaceId = useCurrentSpaceId()
+  const needRecent = !entry.projectId && draft.projectId === undefined
   const recentProject = useApp((s) => {
-    // Runs on every store update (streaming included): one pass over each list.
+    if (!needRecent) return null
     const here = s.projects.filter((p) => !isFreeChatProject(p.id) && (spaceId === null || p.space_id === spaceId))
     const ids = new Set(here.map((p) => p.id))
     return s.threads.find((th) => ids.has(th.project_id))?.project_id ?? here[0]?.id
   })
-  const entry = useApp(s => s.draft)
   const projectId = entry.projectId ? entry.projectId : draft.projectId === undefined ? recentProject ?? null : draft.projectId
   const listed = projectId ? projects.find((p) => p.id === projectId) : undefined
   // Where the chat runs (`composer/machineTarget.ts`): with one machine this is the machine you are at, at no cost. A project that
@@ -636,7 +640,9 @@ const EMPTY_QUEUED: QueuedMessage[] = []
 const EMPTY_BLOCKS: never[] = []
 
 /** Text and attachments kept per thread or project while the composer is away (`composer/drafts.ts`). */
-const drafts = createDraftStore<Attachment>(() => loadEnvironmentPreference<[string, { text: string; attachments: Attachment[] }][]>('koko.composer.drafts', []), (entries) => saveEnvironmentPreference('koko.composer.drafts', entries))
+const EMPTY_MODELS: ProviderModel[] = []
+const NO_TOKEN_REFS: TokenReference[] = []
+const drafts = createDraftStore<Attachment>(() => loadEnvironmentPreference<[string, { text: string; attachments: Attachment[] }][]>('koko.composer.drafts', []), (entries) => saveEnvironmentPreference('koko.composer.drafts', entries), 400)
 
 /** Pasted keys the person chose to keep as text (this session, in memory only): they are not flagged again. */
 const keptSecrets = new Set<string>()
@@ -920,7 +926,8 @@ export function ComposerView(input: ComposerViewProps) {
     },
     visible: () => true,
   }), [pane.id])
-  useEffect(() => { props.focusRef?.(focusEditor) })
+  const stableFocusEditor = useCallback(() => focusEditorRef.current(), [])
+  useEffect(() => { props.focusRef?.(stableFocusEditor) }, [props.focusRef, stableFocusEditor])
 
   const attachmentRefs = useMemo<AttachmentReference[]>(
     () => attachments.map((a) => ({ token: `@${a.label}`, part: { type: 'attachment', asset_id: a.asset ?? a.id, name: a.name, media_type: a.media_type, size: a.size } })),
@@ -928,7 +935,19 @@ export function ComposerView(input: ComposerViewProps) {
   )
   // The @ list names a pasted image by its number ("Pasted image 1") and shows it as a thumbnail; the upload keeps its own name.
   const attachmentViews = useMemo(() => new Map(attachments.map((a): [string, AttachmentView] => [a.label, attachmentView(a)])), [attachments])
-  const threadCommands = useThreadCommands(props.thread ?? null, () => void addFiles())
+  const addFilesProxy = useRef<() => void>(() => {})
+  const runAddFiles = useCallback(() => addFilesProxy.current(), [])
+  const threadCommands = useThreadCommands(props.thread ?? null, runAddFiles)
+  const commands = useMemo(
+    () => props.thread ? threadCommands : [
+      { name: 'resume', hint: 'Continue a saved session', icon: G.clock, run: () => setNav({ sessions: { projectId: props.projectId ?? null } }) },
+      { name: 'sessions', hint: 'Browse saved sessions', icon: G.clock, run: () => setNav({ sessions: { projectId: props.projectId ?? null } }) },
+      { name: 'attach', hint: 'Attach files or images', icon: G.paperclip, run: runAddFiles },
+      { name: 'settings', hint: 'Open settings', icon: N.settings, run: () => setNav({ settingsOpen: true }) },
+      { name: 'usage', hint: 'Review token usage and cost', icon: N.usage, run: () => goPage('usage') },
+    ],
+    [props.thread, threadCommands, props.projectId, runAddFiles],
+  )
   const completion = useCompletion({
     draftKey: props.draftKey,
     text,
@@ -943,14 +962,10 @@ export function ComposerView(input: ComposerViewProps) {
     currentThreadId: props.currentThreadId,
     attachments: attachmentRefs,
     attachmentViews,
-    commands: props.thread ? threadCommands : [
-      { name: 'resume', hint: 'Continue a saved session', icon: G.clock, run: () => setNav({ sessions: { projectId: props.projectId ?? null } }) },
-      { name: 'sessions', hint: 'Browse saved sessions', icon: G.clock, run: () => setNav({ sessions: { projectId: props.projectId ?? null } }) },
-      { name: 'attach', hint: 'Attach files or images', icon: G.paperclip, run: () => void addFiles() },
-      { name: 'settings', hint: 'Open settings', icon: N.settings, run: () => setNav({ settingsOpen: true }) },
-      { name: 'usage', hint: 'Review token usage and cost', icon: N.usage, run: () => goPage('usage') },
-    ],
+    commands,
   })
+  const completionRef = useRef(completion)
+  completionRef.current = completion
 
   // ---- stash, recall, queued editing (`composer/promptDraft.ts`, `composer/stash.ts`) ----
 
@@ -1122,17 +1137,17 @@ export function ComposerView(input: ComposerViewProps) {
       approvalDigit.current = null
     }, 0)
     return true
-  }), [renderer, completion, empty, sending, props.currentThreadId])
+  }), [renderer, empty, sending, props.currentThreadId])
 
   // A card waiting for a pause (`requests/typingGuard.ts`) opens at once on Esc in the composer; a password or secret never does.
   useEffect(() => addWindowKeyHandler((e) => {
     const m = e.modifiers
     if (e.key !== 'escape' || m?.cmd || m?.alt || m?.ctrl || m?.shift) return false
     // An open `@ $ /` menu takes Esc first: it closes the menu, not the composer.
-    if (completion.open || pane.frozen || secretCatchRef.current || kitOverlayOpen() || !editor.current || renderer.getFocusedElementId?.() !== editor.current.id) return false
+    if (completionRef.current.open || pane.frozen || secretCatchRef.current || kitOverlayOpen() || !editor.current || renderer.getFocusedElementId?.() !== editor.current.id) return false
     const approval = pane.get().open.pendingApprovals[0]
     return !!approval && approval.thread_id === props.currentThreadId && openHeldCard(approval)
-  }), [renderer, pane.frozen, props.currentThreadId, completion.open])
+  }), [renderer, pane.frozen, props.currentThreadId])
 
   /** The attachment half of a paste: files and images attach; false when the clipboard holds text (or nothing) instead. */
   const pasteAttachments = (): boolean => {
@@ -1553,15 +1568,16 @@ export function ComposerView(input: ComposerViewProps) {
   // A file made outside the composer (a preview recording) attaches like a picked one; attaching never sends.
   const addFilesLatest = useRef(addFiles)
   addFilesLatest.current = addFiles
+  addFilesProxy.current = () => { void addFilesLatest.current() }
   useEffect(() => onComposerAttachFile(props.draftKey, path => void addFilesLatest.current([path])), [props.draftKey])
 
   // ---- model trigger ----
-  const status = provider ? providers.find((p) => p.kind === provider.kind) : undefined
-  const models = status?.models ?? []
-  const current = model ? findModel(models, model) : models.find((m) => m.is_default)
-  const traits = triggerTraits(current, model)
-  const effortLabel = effort ?? selectorEffort(current, model) ?? selectedVariant(current, model)?.default_effort ?? current?.default_effort ?? null
-  const qualifier = modelQualifier(models, current)
+  const status = useMemo(() => (provider ? providers.find((p) => p.kind === provider.kind) : undefined), [provider, providers])
+  const models = status?.models ?? EMPTY_MODELS
+  const current = useMemo(() => (model ? findModel(models, model) : models.find((m) => m.is_default)), [models, model])
+  const traits = useMemo(() => triggerTraits(current, model), [current, model])
+  const effortLabel = useMemo(() => effort ?? selectorEffort(current, model) ?? selectedVariant(current, model)?.default_effort ?? current?.default_effort ?? null, [effort, current, model])
+  const qualifier = useMemo(() => modelQualifier(models, current), [models, current])
   const canPickModel = !!props.onModelChange
   const canReload = canPickModel && !!status?.available && status.supports_model_switch
   const canPickProvider = !!props.onProviderChange
@@ -1579,8 +1595,55 @@ export function ComposerView(input: ComposerViewProps) {
     }
   }
 
-  const triggerAccount = provider && provider.instance !== 'default' ? props.accounts.find(a => a.provider.kind === provider.kind && a.provider.instance === provider.instance) ?? null : null
+  const triggerAccount = useMemo(
+    () => (provider && provider.instance !== 'default' ? props.accounts.find(a => a.provider.kind === provider.kind && a.provider.instance === provider.instance) ?? null : null),
+    [provider, props.accounts],
+  )
   const modelName = current?.display_name ?? (model ? uncataloguedName(model) : provider ? PROVIDER_LABEL[provider.kind] : '')
+  const tokenReferences = useMemo(
+    () => (completion.tokens.length === 0 && attachmentRefs.length === 0
+      ? NO_TOKEN_REFS
+      : [...completion.tokens, ...attachmentRefs.map(r => ({ token: r.token, label: r.token.slice(1), icon: tokenIcon('attachment', r.token) }))]),
+    [completion.tokens, attachmentRefs],
+  )
+  const footerActionsRef = useRef<ComposerFooterActions>(null as unknown as ComposerFooterActions)
+  footerActionsRef.current = {
+    addFiles: () => void addFiles(),
+    stashCurrent: () => stashCurrent(),
+    openStash: () => setStashOpen(true),
+    toggleStash: () => { if (stashEntries.length) setStashOpen((open) => !open); else setFeedback(`No stashed prompts yet — ${shortcutLabel('⌘⇧S')} stashes the current draft`) },
+    sendClipboard: (target) => void sendClipboardTo(target),
+    pasteClipboard: (source) => void readClipboardFrom(source).then((clip) => { if (clip !== null && edit(selection.start, selection.end, clip)) setFeedback('Pasted text') }),
+    changeMode: (m) => props.onModeChange?.(m),
+    registerModelPicker,
+    openChange: (open) => {
+      // Self-heal a stale catalog without re-probing on every open.
+      if (!open || !canReload || Date.now() - lastModelRefresh.current < 60_000) return
+      lastModelRefresh.current = Date.now()
+      void props.onReloadModels(false).catch(() => {})
+    },
+    modelChange: (next, nextEffort) => busyRun(() => props.onModelChange!(next || undefined, nextEffort)),
+    effortChange: (next) => busyRun(() => props.onModelChange!(variantSelector(current, model) ?? model ?? undefined, next)),
+    providerChange: (next, choice) => busyRun(() => props.onProviderChange!(next, choice)),
+    browseCatalog: props.onBrowseCatalog
+      ? (async (next, force) => {
+          try {
+            return await props.onBrowseCatalog!(next, !!force)
+          } catch (e) {
+            if (force) setError(problemLine(e, { action: 'reload the models' }))
+            throw e
+          }
+        })
+      : undefined,
+    reload: () => {
+      lastModelRefresh.current = Date.now()
+      void props.onReloadModels(true).catch((e) => setError(problemLine(e, { action: 'reload the models' })))
+    },
+    accountChange: props.onAccountChange ? (instance) => busyRun(() => props.onAccountChange!(instance)) : undefined,
+    changeDelivery: (m) => setDeliveryMode(m),
+    submit: (override) => void submit(override),
+    stop: () => props.onStop?.(),
+  }
 
   return (
     <div ref={measureOverlay} testId="composer-overlay" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '100%', maxWidth: 736 }}>
@@ -1688,7 +1751,7 @@ export function ComposerView(input: ComposerViewProps) {
               editorRef={tokenEditor}
               onEditorError={setError}
               wash={secretCatch?.phase === 'detected' ? { start: secretCatch.match.start, end: secretCatch.match.end } : null}
-              references={[...completion.tokens, ...attachmentRefs.map(r => ({ token: r.token, label: r.token.slice(1), icon: tokenIcon('attachment', r.token) }))]}
+              references={tokenReferences}
               nativeRef={(el) => {
                 editor.current = el
               }}
@@ -1828,123 +1891,269 @@ export function ComposerView(input: ComposerViewProps) {
             </div>
           )}
         </div>
-        <FooterRow style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4, paddingLeft: 12, paddingRight: 12, paddingBottom: 12, minWidth: 0 }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0, minWidth: 0 }}>
-            <PickerMenu
-              testId="composer-plus"
-              side="top"
-              align="start"
-              trigger={(open) => (
-                <IconButton icon="plus" label="Add" active={open} />
-              )}
-            >
-              <PickerItem id="files" testId="add-files" onSelect={() => void addFiles()}>
-                <Icon source={G.paperclip} size={16} color={t.text} style={{ opacity: 0.8 }} />
-                <Label color={t.text}>Add files</Label>
-              </PickerItem>
-              <PickerItem id="stash" testId="stash-prompt" disabled={empty || props.readOnly} onSelect={() => stashCurrent()}>
-                <Icon source={G.note} size={16} color={t.text} style={{ opacity: 0.8 }} />
-                <Label color={t.text}>Stash prompt</Label>
-                <Label color={muted(t, 0.6)} size={12}>{shortcutLabel('⌘⇧S')}</Label>
-              </PickerItem>
-              {stashEntries.length > 0 && <PickerItem id="stash-list-open" testId="stash-list-open" onSelect={() => setStashOpen(true)}>
-                <Icon source={G.clock} size={16} color={t.text} style={{ opacity: 0.8 }} />
-                <Label color={t.text}>{`Stashed prompts (${stashEntries.length})`}</Label>
-              </PickerItem>}
-              {sendTargets(machines).length > 0 && <>
-                <PickerLabel>Send clipboard to…</PickerLabel>
-                {sendTargets(machines).map((target) => <PickerItem key={target.machineId} id={`clipboard-send-${target.machineId}`} testId={`clipboard-send-${target.machineId}`} onSelect={() => void sendClipboardTo(target)}>
-                  <MachineBadge glyph={glyphOfMachine(target.machineId)} size={16} />
-                  <Label color={t.text}>{target.name}</Label>
-                </PickerItem>)}
-              </>}
-              {clipboardSources(machines).length > 0 && <>
-                <PickerLabel>Paste from…</PickerLabel>
-                {clipboardSources(machines).map((source) => <PickerItem key={source.machineId} id={`clipboard-paste-${source.machineId}`} testId={`clipboard-paste-${source.machineId}`} disabled={props.readOnly} onSelect={() => void readClipboardFrom(source).then((text) => { if (text !== null && edit(selection.start, selection.end, text)) setFeedback('Pasted text') })}>
-                  <MachineBadge glyph={glyphOfMachine(source.machineId)} size={16} />
-                  <Label color={t.text}>{source.name}</Label>
-                </PickerItem>)}
-              </>}
-            </PickerMenu>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-              <IconButton testId="stash-toggle" label={stashEntries.length ? `Stashed prompts (${stashEntries.length})` : 'Stashed prompts'} icon={G.note} active={stashOpen} onClick={() => { if (stashEntries.length) setStashOpen((open) => !open); else setFeedback(`No stashed prompts yet — ${shortcutLabel('⌘⇧S')} stashes the current draft`) }} />
-              {stashEntries.length > 0 && <Label color={muted(t, 0.6)} size={11} weight={500}>{String(stashEntries.length)}</Label>}
-            </div>
-            <PermissionPicker locked={props.lockMode} mode={mode} kind={provider?.kind} status={status} onChange={props.onModeChange} />
-          </div>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 4, flexGrow: 1, minWidth: 0 }}>
-            {props.machinePicker}
-            {provider && props.currentThreadId && <StatusGlyph provider={provider} running={running} />}
-            {provider && (
-              <ModelPicker
-                provider={provider}
-                providers={providers}
-                {...(props.agentsOn ? { machineName: props.agentsOn } : {})}
-                model={model}
-                effort={effort}
-                canPickModel={canPickModel}
-                canPickProvider={canPickProvider}
-                canReload={canReload}
-                loading={props.catalogLoading}
-                busy={changingModel}
-                accounts={props.accounts}
-                accountInstance={provider.instance}
-                accountFollowsDefaults={props.accountFollowsDefaults}
-                accountKept={props.accountKept}
-                onAccountChange={props.onAccountChange ? (instance) => busyRun(() => props.onAccountChange!(instance)) : undefined}
-                onRegisterOpen={registerModelPicker}
-                onOpenChange={(open) => {
-                  // Self-heal a stale catalog without re-probing on every open.
-                  if (!open || !canReload || Date.now() - lastModelRefresh.current < 60_000) return
-                  lastModelRefresh.current = Date.now()
-                  void props.onReloadModels(false).catch(() => {})
-                }}
-                onModelChange={(next, nextEffort) => busyRun(() => props.onModelChange!(next || undefined, nextEffort))}
-                onEffortChange={(next) => busyRun(() => props.onModelChange!(variantSelector(current, model) ?? model ?? undefined, next))}
-                onProviderChange={(next, choice) => busyRun(() => props.onProviderChange!(next, choice))}
-                onBrowseCatalog={props.onBrowseCatalog && (async (next, force) => {
-                  try {
-                    return await props.onBrowseCatalog!(next, force)
-                  } catch (e) {
-                    if (force) setError(problemLine(e, { action: 'reload the models' }))
-                    throw e
-                  }
-                })}
-                onReload={() => {
-                  lastModelRefresh.current = Date.now()
-                  void props.onReloadModels(true).catch((e) => setError(problemLine(e, { action: 'reload the models' })))
-                }}
-                lead={accountLead(provider.kind, triggerAccount)}
-                label={() => (
-                  <ModelTriggerLabel
-                    account={triggerAccount}
-                    model={modelName}
-                    qualifier={qualifier}
-                    fast={traits.fast}
-                    effort={(current?.display_name ?? model) && effortLabel ? formatEffort(effortLabel) : null}
-                    traits={traits.labels}
-                  />
-                )}
-              />
-            )}
-            {running && props.canSteer !== undefined && (
-              <RunningControls
-                sending={sending}
-                steering={steering}
-                mode={deliveryMode}
-                canSend={canSend}
-                canSteer={!!props.canSteer}
-                onModeChange={setDeliveryMode}
-                onSubmit={(steer) => void submit(steer ? 'steer' : 'queue')}
-              />
-            )}
-            <SendButton running={!!running && !props.starting} sending={sending || !!props.starting} canSend={canSend} steering={steering} disabledReason={disabledReason} advanceHint={props.advanceHint} onSubmit={() => void submit()} onStop={props.onStop} />
-          </div>
-        </FooterRow>
+        <ComposerFooter
+          empty={empty}
+          readOnly={!!props.readOnly}
+          stashCount={stashEntries.length}
+          stashOpen={stashOpen}
+          machines={machines}
+          lockMode={props.lockMode}
+          mode={mode}
+          provider={provider}
+          providers={providers}
+          status={status}
+          machinePicker={props.machinePicker}
+          currentThreadId={props.currentThreadId}
+          running={!!running}
+          starting={!!props.starting}
+          agentsOn={props.agentsOn}
+          model={model}
+          effort={effort}
+          current={current}
+          triggerAccount={triggerAccount}
+          modelName={modelName}
+          qualifier={qualifier}
+          traits={traits}
+          effortLabel={effortLabel}
+          canPickModel={canPickModel}
+          canPickProvider={canPickProvider}
+          canReload={canReload}
+          hasBrowseCatalog={!!props.onBrowseCatalog}
+          hasAccountChange={!!props.onAccountChange}
+          hasStop={!!props.onStop}
+          catalogLoading={props.catalogLoading}
+          changingModel={changingModel}
+          accounts={props.accounts}
+          accountFollowsDefaults={props.accountFollowsDefaults}
+          accountKept={props.accountKept}
+          canSteer={props.canSteer}
+          sending={sending}
+          steering={steering}
+          deliveryMode={deliveryMode}
+          canSend={canSend}
+          disabledReason={disabledReason}
+          advanceHint={props.advanceHint}
+          actionsRef={footerActionsRef}
+        />
       </div>
     </div>
   )
 }
+
+type DeliveryMode = 'queue' | 'steer'
+
+interface ComposerFooterActions {
+  addFiles: () => void
+  stashCurrent: () => void
+  openStash: () => void
+  toggleStash: () => void
+  sendClipboard: (target: ReturnType<typeof sendTargets>[number]) => void
+  pasteClipboard: (source: ReturnType<typeof clipboardSources>[number]) => void
+  changeMode: (mode: PermissionMode) => void
+  registerModelPicker: (open: () => void) => (() => void) | undefined
+  openChange: (open: boolean) => void
+  modelChange: (next: string, nextEffort?: string) => Promise<boolean>
+  effortChange: (next: string) => Promise<boolean>
+  providerChange: (next: ProviderInstance, choice?: { model?: string; effort?: string; pinAccount?: boolean }) => Promise<boolean>
+  browseCatalog?: (next: ProviderInstance, force?: boolean) => Promise<ProviderStatus>
+  reload: () => void
+  accountChange?: (instance: string | null) => Promise<boolean>
+  changeDelivery: (mode: DeliveryMode) => void
+  submit: (override?: DeliveryMode) => void
+  stop: () => void
+}
+
+const ComposerFooter = memo(function ComposerFooter({
+  empty,
+  readOnly,
+  stashCount,
+  stashOpen,
+  machines,
+  lockMode,
+  mode,
+  provider,
+  providers,
+  status,
+  machinePicker,
+  currentThreadId,
+  running,
+  starting,
+  agentsOn,
+  model,
+  effort,
+  current,
+  triggerAccount,
+  modelName,
+  qualifier,
+  traits,
+  effortLabel,
+  canPickModel,
+  canPickProvider,
+  canReload,
+  hasBrowseCatalog,
+  hasAccountChange,
+  hasStop,
+  catalogLoading,
+  changingModel,
+  accounts,
+  accountFollowsDefaults,
+  accountKept,
+  canSteer,
+  sending,
+  steering,
+  deliveryMode,
+  canSend,
+  disabledReason,
+  advanceHint,
+  actionsRef,
+}: {
+  empty: boolean
+  readOnly: boolean
+  stashCount: number
+  stashOpen: boolean
+  machines: ReturnType<typeof useMachines>
+  lockMode?: boolean
+  mode: PermissionMode
+  provider: ProviderInstance | null
+  providers: ProviderStatus[]
+  status: ProviderStatus | undefined
+  machinePicker?: ReactNode
+  currentThreadId?: string
+  running: boolean
+  starting: boolean
+  agentsOn?: string
+  model?: string | null
+  effort?: string | null
+  current: ProviderModel | undefined
+  triggerAccount: AccountSummary | null
+  modelName: string
+  qualifier: string | null
+  traits: ReturnType<typeof triggerTraits>
+  effortLabel: string | null
+  canPickModel: boolean
+  canPickProvider: boolean
+  canReload: boolean
+  hasBrowseCatalog: boolean
+  hasAccountChange: boolean
+  hasStop: boolean
+  catalogLoading: boolean
+  changingModel: boolean
+  accounts: AccountSummary[]
+  accountFollowsDefaults?: boolean
+  accountKept?: boolean
+  canSteer?: boolean
+  sending: boolean
+  steering: boolean
+  deliveryMode: DeliveryMode
+  canSend: boolean
+  disabledReason: string | null
+  advanceHint?: string
+  actionsRef: { current: ComposerFooterActions }
+}) {
+  const t = useTheme()
+  const clipboardSend = sendTargets(machines)
+  const clipboardPaste = clipboardSources(machines)
+  return (
+    <FooterRow style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4, paddingLeft: 12, paddingRight: 12, paddingBottom: 12, minWidth: 0 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0, minWidth: 0 }}>
+        <PickerMenu
+          testId="composer-plus"
+          side="top"
+          align="start"
+          trigger={(open) => (
+            <IconButton icon="plus" label="Add" active={open} />
+          )}
+        >
+          <PickerItem id="files" testId="add-files" onSelect={() => actionsRef.current.addFiles()}>
+            <Icon source={G.paperclip} size={16} color={t.text} style={{ opacity: 0.8 }} />
+            <Label color={t.text}>Add files</Label>
+          </PickerItem>
+          <PickerItem id="stash" testId="stash-prompt" disabled={empty || readOnly} onSelect={() => actionsRef.current.stashCurrent()}>
+            <Icon source={G.note} size={16} color={t.text} style={{ opacity: 0.8 }} />
+            <Label color={t.text}>Stash prompt</Label>
+            <Label color={muted(t, 0.6)} size={12}>{shortcutLabel('⌘⇧S')}</Label>
+          </PickerItem>
+          {stashCount > 0 && <PickerItem id="stash-list-open" testId="stash-list-open" onSelect={() => actionsRef.current.openStash()}>
+            <Icon source={G.clock} size={16} color={t.text} style={{ opacity: 0.8 }} />
+            <Label color={t.text}>{`Stashed prompts (${stashCount})`}</Label>
+          </PickerItem>}
+          {clipboardSend.length > 0 && <>
+            <PickerLabel>Send clipboard to…</PickerLabel>
+            {clipboardSend.map((target) => <PickerItem key={target.machineId} id={`clipboard-send-${target.machineId}`} testId={`clipboard-send-${target.machineId}`} onSelect={() => actionsRef.current.sendClipboard(target)}>
+              <MachineBadge glyph={glyphOfMachine(target.machineId)} size={16} />
+              <Label color={t.text}>{target.name}</Label>
+            </PickerItem>)}
+          </>}
+          {clipboardPaste.length > 0 && <>
+            <PickerLabel>Paste from…</PickerLabel>
+            {clipboardPaste.map((source) => <PickerItem key={source.machineId} id={`clipboard-paste-${source.machineId}`} testId={`clipboard-paste-${source.machineId}`} disabled={readOnly} onSelect={() => actionsRef.current.pasteClipboard(source)}>
+              <MachineBadge glyph={glyphOfMachine(source.machineId)} size={16} />
+              <Label color={t.text}>{source.name}</Label>
+            </PickerItem>)}
+          </>}
+        </PickerMenu>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+          <IconButton testId="stash-toggle" label={stashCount ? `Stashed prompts (${stashCount})` : 'Stashed prompts'} icon={G.note} active={stashOpen} onClick={() => actionsRef.current.toggleStash()} />
+          {stashCount > 0 && <Label color={muted(t, 0.6)} size={11} weight={500}>{String(stashCount)}</Label>}
+        </div>
+        <PermissionPicker locked={lockMode} mode={mode} kind={provider?.kind} status={status} onChange={(m) => actionsRef.current.changeMode(m)} />
+      </div>
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 4, flexGrow: 1, minWidth: 0 }}>
+        {machinePicker}
+        {provider && currentThreadId && <StatusGlyph provider={provider} running={running} />}
+        {provider && (
+          <ModelPicker
+            provider={provider}
+            providers={providers}
+            {...(agentsOn ? { machineName: agentsOn } : {})}
+            model={model}
+            effort={effort}
+            canPickModel={canPickModel}
+            canPickProvider={canPickProvider}
+            canReload={canReload}
+            loading={catalogLoading}
+            busy={changingModel}
+            accounts={accounts}
+            accountInstance={provider.instance}
+            accountFollowsDefaults={accountFollowsDefaults}
+            accountKept={accountKept}
+            onAccountChange={hasAccountChange ? (instance) => actionsRef.current.accountChange!(instance) : undefined}
+            onRegisterOpen={(open) => actionsRef.current.registerModelPicker(open)}
+            onOpenChange={(open) => actionsRef.current.openChange(open)}
+            onModelChange={(next, nextEffort) => actionsRef.current.modelChange(next, nextEffort)}
+            onEffortChange={(next) => actionsRef.current.effortChange(next)}
+            onProviderChange={(next, choice) => actionsRef.current.providerChange(next, choice)}
+            onBrowseCatalog={hasBrowseCatalog ? (next, force) => actionsRef.current.browseCatalog!(next, force) : undefined}
+            onReload={() => actionsRef.current.reload()}
+            lead={accountLead(provider.kind, triggerAccount)}
+            label={() => (
+              <ModelTriggerLabel
+                account={triggerAccount}
+                model={modelName}
+                qualifier={qualifier}
+                fast={traits.fast}
+                effort={(current?.display_name ?? model) && effortLabel ? formatEffort(effortLabel) : null}
+                traits={traits.labels}
+              />
+            )}
+          />
+        )}
+        {running && canSteer !== undefined && (
+          <RunningControls
+            sending={sending}
+            steering={steering}
+            mode={deliveryMode}
+            canSend={canSend}
+            canSteer={!!canSteer}
+            onModeChange={(m) => actionsRef.current.changeDelivery(m)}
+            onSubmit={(steer) => actionsRef.current.submit(steer ? 'steer' : 'queue')}
+          />
+        )}
+        <SendButton running={running && !starting} sending={sending || starting} canSend={canSend} steering={steering} disabledReason={disabledReason} advanceHint={advanceHint} onSubmit={() => actionsRef.current.submit()} onStop={hasStop ? () => actionsRef.current.stop() : undefined} />
+      </div>
+    </FooterRow>
+  )
+})
 
 /**
  * One button for send, sending and stop, so the glyph can cross-swap (`IconSwap`: the arrow shrinks and blurs out while the

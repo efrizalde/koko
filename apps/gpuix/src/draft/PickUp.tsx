@@ -2,7 +2,7 @@
 // open tasks, click to attach one to the message), two quiet lists of 32 pt rows hanging 32 below the composer, out of the
 // layout flow, so their data arriving, changing or being absent never moves the composer.
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { memo, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { TaskItem, Thread } from '../../../../packages/koko-client/src/types.ts'
 import { RADIUS, useControls } from '../kit/controls.ts'
 import { DURATION, EASE } from '../motion/kit.tsx'
@@ -19,7 +19,7 @@ export interface PickUpHandle { focusFirst: () => boolean }
 /** Long titles get the full text in a tooltip (a title over this many characters may truncate in a 348 pt column). */
 const TIP_FROM = 38
 
-export function PickUp({ threads, tasks, tasksReady, attachedId, rows, narrow, onOpen, onToggleTask, onLeave, handleRef, frozen = false }: {
+export const PickUp = memo(function PickUp({ threads, tasks, tasksReady, attachedId, rows, narrow, onOpen, onToggleTask, onLeave, handleRef, frozen = false }: {
   threads: Thread[]
   tasks: TaskItem[]
   /** The tasks have loaded; until then Up next is empty and fades in when they arrive. */
@@ -112,7 +112,7 @@ export function PickUp({ threads, tasks, tasksReady, attachedId, rows, narrow, o
       {groups.length === 1 && !narrow && <div style={{ flexGrow: 1, flexBasis: 0 }} />}
     </div>
   )
-}
+})
 
 /** The list as it was while `held`, with fresh objects for rows still in it; the new order applies once released. */
 function useHeldOrder<T extends { id: string }>(list: T[], held: boolean): T[] {

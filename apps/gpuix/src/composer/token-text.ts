@@ -10,6 +10,7 @@ export const ICON_PAD = CHIP_PAD.text
 export interface TokenSpan { sourceStart: number; sourceEnd: number; start: number; end: number; token: string }
 export interface TokenText { source: string; text: string; spans: TokenSpan[] }
 export function tokenText(source: string, references: readonly TokenReference[]): TokenText {
+  if (references.length === 0) return { source, text: source, spans: [] }
   const result: TokenText = { source, text: '', spans: [] }
   const refs = [...references].filter(r => r.token && r.label).sort((a, b) => b.token.length - a.token.length)
   for (let at = 0; at < source.length;) {

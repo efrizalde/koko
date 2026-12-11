@@ -8,7 +8,7 @@
 // 70 ms apart. It plays once per mount, never on the launch mount; a mount from a keyboard shortcut (⌘N, ⌘[ / ⌘]) appears
 // settled.
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { TaskItem, Thread } from '../../../packages/koko-client/src/types.ts'
 import { DraftComposer, useDraftTarget, type ComposerSnapshot } from './Composer.tsx'
 import { selectDraft, useApp, usePaneAccess, usePaneCompact } from './state.ts'
@@ -71,25 +71,50 @@ export function Draft() {
   // ---- geometry: rows that fit under the card, and whether the column is narrow ----
   const root = useRef<PublicInstance | null>(null)
   const block = useRef<PublicInstance | null>(null)
-  const [rects, setRects] = useState<{ root: LayoutRect | null; block: LayoutRect | null }>({ root: null, block: null })
+  const rectsRef = useRef<{ root: LayoutRect | null; block: LayoutRect | null }>({ root: null, block: null })
+  const [layout, setLayout] = useState<{ rows: number; narrow: boolean }>({ rows: 0, narrow: false })
   useEffect(() => {
     const stops = (['root', 'block'] as const).flatMap((key) => {
       const node = key === 'root' ? root.current : block.current
-      return node ? [observeElementBounds(renderer, { id: node.id }, (event) => setRects((old) => (sameRect(old[key], event.rect) ? old : { ...old, [key]: event.rect })))] : []
+      return node
+        ? [
+            observeElementBounds(renderer, { id: node.id }, (event) => {
+              if (sameRect(rectsRef.current[key], event.rect)) return
+              rectsRef.current[key] = event.rect
+              const nextRows =
+                rectsRef.current.root && rectsRef.current.block
+                  ? pickupRowsFor(rectsRef.current.root.y + rectsRef.current.root.height, rectsRef.current.block.y + rectsRef.current.block.height)
+                  : 0
+              const nextNarrow = (rectsRef.current.block?.width ?? COLUMN) < 600
+              setLayout((old) => (old.rows === nextRows && old.narrow === nextNarrow ? old : { rows: nextRows, narrow: nextNarrow }))
+            }),
+          ]
+        : []
     })
     return () => stops.forEach((stop) => stop())
   }, [renderer])
-  const rows = rects.root && rects.block ? pickupRowsFor(rects.root.y + rects.root.height, rects.block.y + rects.block.height) : 0
-  const narrow = (rects.block?.width ?? COLUMN) < 600
+  const { rows, narrow } = layout
 
   // ---- the composer's hooks into the screen ----
   const focusEditor = useRef<() => void>(() => {})
   const pickup = useRef<PickUpHandle | null>(null)
   const trayShown = landingTrayShown(projectId, attached)
-  const pick = (id: string | null) => {
-    patchDraft({ projectId: id, worktree: null, baseBranch: null })
-    if (coordinator && id) selectDraft(id, 'coordinator')
-  }
+  const pick = useCallback(
+    (id: string | null) => {
+      patchDraft({ projectId: id, worktree: null, baseBranch: null })
+      if (coordinator && id) selectDraft(id, 'coordinator')
+    },
+    [coordinator],
+  )
+  const openPickUpThread = useCallback((thread: { id: string }) => openThread(thread.id), [])
+  const toggleTask = useCallback(
+    (task: { id: string }) => {
+      toggleAttachedTask(pane.id, task.id)
+      focusEditor.current()
+    },
+    [pane.id],
+  )
+  const leavePickUp = useCallback(() => focusEditor.current(), [])
   const headline = (frozen: boolean) => <Headline projects={list} projectId={projectId} name={project?.name ?? null} coordinator={coordinator} onPick={pick} frozen={frozen} />
   const pickupView = (frozen: boolean, data: { recent: Thread[]; upNext: TaskItem[] } = { recent, upNext }) => (
     <PickUp
@@ -100,9 +125,9 @@ export function Draft() {
       rows={rows}
       narrow={narrow}
       frozen={frozen}
-      onOpen={(thread) => openThread(thread.id)}
-      onToggleTask={(task) => { toggleAttachedTask(pane.id, task.id); focusEditor.current() }}
-      onLeave={() => focusEditor.current()}
+      onOpen={openPickUpThread}
+      onToggleTask={toggleTask}
+      onLeave={leavePickUp}
       handleRef={frozen ? undefined : (handle) => { pickup.current = handle }}
     />
   )

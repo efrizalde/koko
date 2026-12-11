@@ -40,7 +40,7 @@ function harness() {
     addLayoutObserver() { return 1 }, removeLayoutObserver() {}, isLayoutObserverActive() { return false },
   }
   const root = createRoot(renderer)
-  return { native, committed: () => committed, render: (node: React.ReactNode) => { flushSync(() => root.render(node)) },
+  return { renderer, native, committed: () => committed, render: (node: React.ReactNode) => { flushSync(() => root.render(node)) },
     fire: (payload: Record<string, unknown>) => flushSync(() => handleGpuixEvent(payload, renderer)) }
 }
 
@@ -236,4 +236,25 @@ test('an event that carries its selection is read from the event, not from the n
   h.fire({ elementId: id, eventType: 'keyUp', key: 'left' })
   expect(seen.at(-1)).toEqual({ start: 11, end: 11, reversed: false, composing: false })
   expect(h.native.reads).toBe(1)
+})
+
+test('plain printable single-char keyUp skips redundant native selection reads', () => {
+  const h = harness()
+  let id = 0
+  let decorations = 0
+  const ref: { current: TokenTextareaHandle | null } = { current: null }
+  h.renderer.setInputDecorations = () => { decorations++ }
+  function PlainEditor() {
+    const [val, setVal] = useState('hello')
+    return <TokenTextarea testId="composer" editorRef={ref} nativeRef={element => { if (element) id = element.id }} value={val} references={[]}
+      onChange={e => setVal(e.value ?? '')} />
+  }
+  h.render(<PlainEditor />)
+  const initDecorations = decorations
+  h.native.text = 'hellox'
+  h.fire({ elementId: id, eventType: 'change', value: 'hellox' })
+  const afterChange = h.native.reads
+  h.fire({ elementId: id, eventType: 'keyUp', key: 'x' })
+  expect(h.native.reads).toBe(afterChange)
+  expect(decorations).toBe(initDecorations)
 })

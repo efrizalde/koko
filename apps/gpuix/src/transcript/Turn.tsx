@@ -138,7 +138,7 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
   const t = useTheme()
   const subagentThread = useApp(s => s.open.thread?.subagent ? s.open.thread : null)
   const subagent = !!subagentThread
-  const firstUserId = useApp(s => s.open.blocks.find(b => b.kind === 'user')?.id)
+  const firstUserId = useApp(s => (subagent ? s.open.blocks.find(b => b.kind === 'user')?.id : undefined))
   // An optimistic send the daemon rejected (`composer/pending.ts`): its bubble stays, with Retry and Edit, and no turn runs.
   const send = usePendingSend(threadId, group.user?.id)
   const failed = send?.state === 'failed'
@@ -298,6 +298,10 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
     </div>
   )
 })
+
+/** Whether `AnswerImages` has any direct images or root image-generation tool blocks to show for `group`. */
+export const hasAnswerImages = (group: TurnGroup) =>
+  group.images.length > 0 || group.work.some((b): b is ToolBlock => b.kind === 'tool' && b.origin.kind === 'root' && isImageGenerationTool(b.call))
 
 export const AnswerImages = memo(function AnswerImages({ group, threadId }: { group: TurnGroup; threadId: ThreadId }) {
   const t = useTheme()

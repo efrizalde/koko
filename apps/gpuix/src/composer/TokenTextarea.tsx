@@ -1,7 +1,7 @@
 import { useGpuixRequired, type PublicInstance, type TextareaProps } from '@gpuix/react'
-import { useImperativeHandle, useRef, useEffect, type Ref } from 'react'
+import { useImperativeHandle, useMemo, useRef, useEffect, type Ref } from 'react'
 import { DecoratedTextarea } from '../native/decorated-input.tsx'
-import { nativeCapabilities, type InputSelection } from '../native/api.ts'
+import { nativeCapabilities, type InputDecoration, type InputSelection } from '../native/api.ts'
 import { useTheme } from '../ui.tsx'
 import { FONT_MONO, FONT_UI } from '../theme.ts'
 import { alpha, tinted } from '../transcript/kit.tsx'
@@ -27,6 +27,7 @@ interface Props extends TextareaProps {
   wash?: { start: number; end: number } | null
 }
 const historyDoc = (text: string) => ({ text, marks: [], lines: [] })
+const EMPTY_DECORATIONS: InputDecoration[] = []
 /** Inline labels are native atomic runs. Offset conversion is confined here;
  * completion queries, clipboard serialization and wire parts use raw tokens. */
 export function TokenTextarea({ references, editorRef, nativeRef, onEditorError, wash, ...props }: Props) {
@@ -146,12 +147,17 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
     const selection = read()
     history.current.selection(selection.start, selection.end, selection.reversed)
   }
-  return <DecoratedTextarea {...props} value={projection.text}
-    ref={element => { node.current = element; if (typeof nativeRef === 'function') nativeRef(element); else if (nativeRef) nativeRef.current = element }}
-    decorations={[...projection.spans.map((span, index) => {
+  const decorations = useMemo(() => {
+    const washMarks = washDecoration(projection, wash, accent)
+    if (projection.spans.length === 0 && washMarks.length === 0) return EMPTY_DECORATIONS
+    return [...projection.spans.map((span, index) => {
       const icon = references.find(r => r.token === span.token)?.icon
       return { start: span.start, end: span.end, atomic: true, id: `token:${index}:${span.token}`, style: { color: accent, fontWeight: 500 }, ...(icon ? { icon: { svg: tinted(icon, accent), color: '', font: CHIP_PAD.ui ? FONT_UI : FONT_MONO, size: CHIP_ICON_SIZE } } : {}) }
-    }), ...washDecoration(projection, wash, accent)]}
+    }), ...washMarks]
+  }, [projection, references, wash, accent])
+  return <DecoratedTextarea {...props} value={projection.text}
+    ref={element => { node.current = element; if (typeof nativeRef === 'function') nativeRef(element); else if (nativeRef) nativeRef.current = element }}
+    decorations={decorations}
     interceptKeys={[...new Set([...(props.interceptKeys ?? []), 'c', 'x', 'z', 'y', 'backspace', 'delete'])]}
     onChange={event => {
       adopt(event)
@@ -169,6 +175,10 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
     onClick={event => { adopt(event); rememberSelection(); props.onClick?.(event) }}
     onKeyUp={event => {
       adopt(event)
+      if (!composing.current && references.length === 0 && !wash && typeof event.key === 'string' && event.key.length === 1 && !event.modifiers?.cmd && !event.modifiers?.ctrl && !event.modifiers?.alt) {
+        props.onKeyUp?.(event)
+        return
+      }
       const range = read()
       if (composing.current && !range.composing) {
         composing.current = false

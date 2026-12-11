@@ -95,6 +95,13 @@ interface Pending<T> {
 }
 
 const keyOf = (machineId: string, threadId: string) => `${machineId}\u0000${threadId}`;
+const MAX_HOT_ENTRIES = 16;
+
+interface HotEntry<T> {
+  lastSeq: number;
+  data: T;
+  usedAt: number;
+}
 
 export class TranscriptCache<T> {
   private readonly store: TranscriptCacheStore;
@@ -111,6 +118,7 @@ export class TranscriptCache<T> {
   private indexLoad: Promise<Map<string, TranscriptCacheIndexRow>> | undefined;
   private readonly pending = new Map<string, Pending<T>>();
   private readonly lastWrite = new Map<string, number>();
+  private readonly hot = new Map<string, HotEntry<T>>();
   /** Store operations run one at a time, in order. */
   private queue: Promise<unknown> = Promise.resolve();
 
@@ -133,6 +141,7 @@ export class TranscriptCache<T> {
   setEnabled(enabled: boolean): void {
     this.enabled = enabled;
     if (!enabled) {
+      this.hot.clear();
       for (const key of [...this.pending.keys()]) this.cancel(key);
     }
   }
@@ -156,29 +165,56 @@ export class TranscriptCache<T> {
   /** The cached copy of a thread, or nothing. Never throws. */
   load(machineId: string, threadId: string): Promise<CachedTranscript<T> | undefined> {
     if (!this.enabled) return Promise.resolve(undefined);
+    const key = keyOf(machineId, threadId);
+    if (!this.pending.has(key)) {
+      const mem = this.hot.get(key);
+      if (mem) {
+        const ttlMs = this.limits.ttlMs;
+        const now = this.now();
+        if (ttlMs !== undefined && ttlMs >= 0 && now - mem.usedAt > ttlMs) {
+          this.hot.delete(key);
+        } else {
+          this.rememberHot(key, { lastSeq: mem.lastSeq, data: mem.data, usedAt: now });
+          const idxRow = this.index?.get(key);
+          if (idxRow) idxRow.usedAt = now;
+          // Refresh store `used_at` in the background so LRU eviction preserves hot read recency.
+          void this.serial(async () => {
+            if (!this.enabled) return;
+            const index = await this.loadIndex();
+            const entry = index.get(key);
+            if (entry) entry.usedAt = now;
+            await this.store.touch(machineId, threadId, now);
+          }, undefined);
+          return Promise.resolve({ lastSeq: mem.lastSeq, data: mem.data });
+        }
+      }
+    }
     return this.serial(async () => {
       if (!this.enabled) return undefined;
       const index = await this.loadIndex();
-      const key = keyOf(machineId, threadId);
       const row = await this.store.read(machineId, threadId);
       if (!row) {
+        this.hot.delete(key);
         index.delete(key);
         return undefined;
       }
       const ttlMs = this.limits.ttlMs;
       const now = this.now();
       if (ttlMs !== undefined && ttlMs >= 0 && now - row.usedAt > ttlMs) {
+        this.hot.delete(key);
         index.delete(key);
         await this.store.remove(machineId, threadId);
         return undefined;
       }
       const data = this.decode(row);
       if (data === undefined) {
+        this.hot.delete(key);
         index.delete(key);
         await this.store.remove(machineId, threadId);
         return undefined;
       }
       index.set(key, { machineId, threadId, bytes: row.bytes, usedAt: now });
+      this.rememberHot(key, { lastSeq: row.lastSeq, data, usedAt: now });
       await this.store.touch(machineId, threadId, now);
       return { lastSeq: row.lastSeq, data };
     }, undefined);
@@ -234,6 +270,7 @@ export class TranscriptCache<T> {
   /** Drop one thread's record (deleted or archived thread). */
   forget(machineId: string, threadId: string): Promise<void> {
     const key = keyOf(machineId, threadId);
+    this.hot.delete(key);
     this.cancel(key);
     return this.serial(async () => {
       (await this.loadIndex()).delete(key);
@@ -243,7 +280,9 @@ export class TranscriptCache<T> {
 
   /** Remove everything cached for a machine that left the network. */
   wipeMachine(machineId: string): Promise<void> {
-    for (const key of [...this.pending.keys()]) if (key.startsWith(`${machineId}\u0000`)) this.cancel(key);
+    const prefix = `${machineId}\u0000`;
+    for (const key of [...this.hot.keys()]) if (key.startsWith(prefix)) this.hot.delete(key);
+    for (const key of [...this.pending.keys()]) if (key.startsWith(prefix)) this.cancel(key);
     return this.serial(async () => {
       const index = await this.loadIndex();
       for (const [key, row] of index) if (row.machineId === machineId) index.delete(key);
@@ -253,6 +292,7 @@ export class TranscriptCache<T> {
 
   /** Remove everything (unpaired). */
   clear(): Promise<void> {
+    this.hot.clear();
     for (const key of [...this.pending.keys()]) this.cancel(key);
     return this.serial(async () => {
       (await this.loadIndex()).clear();
@@ -311,13 +351,24 @@ export class TranscriptCache<T> {
       const index = await this.loadIndex();
       // One record larger than the whole budget is never kept.
       if (row.bytes > this.limits.maxBytes) {
+        this.hot.delete(key);
         if (index.delete(key)) await this.store.remove(machineId, threadId);
         return;
       }
       await this.store.write(row);
       index.set(key, { machineId, threadId, bytes: row.bytes, usedAt });
+      this.rememberHot(key, { lastSeq: snapshot.lastSeq, data: snapshot.data, usedAt });
       await this.evict(key);
     }, undefined);
+  }
+
+  private rememberHot(key: string, entry: HotEntry<T>) {
+    this.hot.delete(key);
+    this.hot.set(key, entry);
+    if (this.hot.size > MAX_HOT_ENTRIES) {
+      const oldest = this.hot.keys().next().value;
+      if (oldest !== undefined) this.hot.delete(oldest);
+    }
   }
 
   private async evict(keep: string) {
@@ -328,6 +379,7 @@ export class TranscriptCache<T> {
       for (const [key, row] of [...index.entries()]) {
         if (key === keep) continue;
         if (now - row.usedAt > ttlMs) {
+          this.hot.delete(key);
           index.delete(key);
           await this.store.remove(row.machineId, row.threadId);
         }
@@ -340,6 +392,7 @@ export class TranscriptCache<T> {
     for (const [key, row] of oldestFirst) {
       if (index.size <= this.limits.maxEntries && bytes <= this.limits.maxBytes) break;
       if (key === keep) continue;
+      this.hot.delete(key);
       index.delete(key);
       bytes -= row.bytes;
       await this.store.remove(row.machineId, row.threadId);

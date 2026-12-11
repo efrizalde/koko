@@ -100,3 +100,17 @@ test("show more pages one project's older settled rows", () => {
   assert.equal(more.headSeq, 9, "a page leaves the cursor alone");
   assert.equal(more.threads.length, 6);
 });
+
+test("sameThread compares nested and scalar fields without false equality", () => {
+  const a = thread("n", { worktree: { path: "/tmp/wt", branch: "feat/a" }, delegation: { task_id: "d1", operation_id: "o1", parent_thread_id: "p1", depth: 1, role: "general", workspace: "shared", status: "running", started_at: "2026-10-20T00:00:00Z" } });
+  const same = thread("n", { worktree: { path: "/tmp/wt", branch: "feat/a" }, delegation: { task_id: "d1", operation_id: "o1", parent_thread_id: "p1", depth: 1, role: "general", workspace: "shared", status: "running", started_at: "2026-10-20T00:00:00Z" } });
+  const branchChanged = thread("n", { worktree: { path: "/tmp/wt", branch: "feat/b" }, delegation: { task_id: "d1", operation_id: "o1", parent_thread_id: "p1", depth: 1, role: "general", workspace: "shared", status: "running", started_at: "2026-10-20T00:00:00Z" } });
+  const statusChanged = thread("n", { worktree: { path: "/tmp/wt", branch: "feat/a" }, delegation: { task_id: "d1", operation_id: "o1", parent_thread_id: "p1", depth: 1, role: "general", workspace: "shared", status: "completed", started_at: "2026-10-20T00:00:00Z" } });
+  const first = applyThreadList(undefined, refreshParams(undefined), { threads: [a] });
+  const unchanged = applyThreadList(first, refreshParams(first), { threads: [same] });
+  assert.equal(unchanged.threads[0], a);
+  const afterBranch = applyThreadList(first, refreshParams(first), { threads: [branchChanged] });
+  assert.notEqual(afterBranch.threads[0], a);
+  const afterDelegation = applyThreadList(first, refreshParams(first), { threads: [statusChanged] });
+  assert.notEqual(afterDelegation.threads[0], a);
+});

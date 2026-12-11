@@ -24,15 +24,53 @@ export interface ThreadListState {
 
 export const EMPTY_THREAD_LIST: ThreadListState = { threads: [], activity: [], omitted: {}, loadedSettled: {} };
 
-/** Same content: the previous object is kept. `last_seq` and `updated_at` decide fast; the rest is compared whole. */
+function sameValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true;
+  if (typeof a !== typeof b || a === null || b === null || typeof a !== "object") return false;
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) if (!sameValue(a[i], b[i])) return false;
+    return true;
+  }
+  const oa = a as Record<string, unknown>;
+  const ob = b as Record<string, unknown>;
+  const keysA = Object.keys(oa);
+  if (keysA.length !== Object.keys(ob).length) return false;
+  for (const key of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(ob, key) || !sameValue(oa[key], ob[key])) return false;
+  }
+  return true;
+}
+
+/** Same content: the previous object is kept. Fast scalar fields decide quickly before deep structural checks. */
 export function sameThread(a: Thread, b: Thread): boolean {
   if (a === b) return true;
-  if (a.id !== b.id || a.last_seq !== b.last_seq || a.updated_at !== b.updated_at) return false;
-  return JSON.stringify(a) === JSON.stringify(b);
+  if (
+    a.id !== b.id ||
+    a.last_seq !== b.last_seq ||
+    a.updated_at !== b.updated_at ||
+    a.status !== b.status ||
+    a.title !== b.title ||
+    a.pinned !== b.pinned ||
+    a.older_at !== b.older_at ||
+    a.latest_reply_preview !== b.latest_reply_preview
+  ) return false;
+  return sameValue(a, b);
 }
 
 function sameSummary(a: ThreadActivitySummary, b: ThreadActivitySummary): boolean {
-  return a === b || JSON.stringify(a) === JSON.stringify(b);
+  if (a === b) return true;
+  if (
+    a.thread_id !== b.thread_id ||
+    a.state !== b.state ||
+    a.active_agents !== b.active_agents ||
+    a.active_processes !== b.active_processes ||
+    a.active_monitors !== b.active_monitors ||
+    a.active_children !== b.active_children ||
+    a.pending_request !== b.pending_request ||
+    a.pending_child_request !== b.pending_child_request
+  ) return false;
+  return sameValue(a, b);
 }
 
 /** Reuse the previous object of every row that did not change. */

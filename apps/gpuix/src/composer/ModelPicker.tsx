@@ -5,7 +5,7 @@
 // (sections, favorites, recents, "Show more"), and the effort card of the
 // selected model. The panel keeps one size whichever agent is selected. The pure list logic comes from the shared
 // `packages/koko-client/src/models.ts` and the desktop's `lib/accountUi.ts`.
-import { motion, useGpuix, useGpuixRequired, type PublicInstance } from '@gpuix/react'
+import { useGpuix, useGpuixRequired, type PublicInstance } from '@gpuix/react'
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { followLine, pickerTabs, type PickerTab } from '@/lib/accountUi'
 import { formatEffort, PROVIDER_LABEL } from '@/lib/format'
@@ -40,10 +40,11 @@ import type {
 } from '../../../../packages/koko-client/src/types.ts'
 import { Icon } from '../icons.tsx'
 import { MatrixLoader } from '../MatrixLoader.tsx'
+import { useLoopRunning } from '../native/loop-visibility.ts'
+import { Tip } from '../nav/overlay.tsx'
 import { FONT_UI } from '../theme.ts'
-import { EASE_OUT, ink, Label, ProviderMark, REDUCED_MOTION, useTheme } from '../ui.tsx'
+import { ink, Label, ProviderMark, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { Button } from '../kit/Button.tsx'
-import { IconButton } from '../kit/IconButton.tsx'
 import { Kbd } from '../kit/Kbd.tsx'
 import { PickerChip } from '../kit/PickerChip.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
@@ -53,17 +54,27 @@ import { ModelRail, RAIL_WIDTH } from './ModelRail.tsx'
 import { observeElementBounds } from '../native/layout.ts'
 import { G } from './glyphs.ts'
 import { CheckMark, muted, PickerItem, PickerMenu, PopupLayer, popoverStyle } from './Menu.tsx'
-import { DURATION, EASE, SPRING } from '../motion/kit.tsx'
+import { DURATION, EASE } from '../motion/kit.tsx'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { Dim, SwapOnChange } from './motion.tsx'
 import { patch, useComposer } from './store.ts'
 import { isPrimary } from '../platform/keys.ts'
 import { showDialog } from '../dialogs/store.ts'
+import {
+  burstParticles,
+  effortDescription,
+  effortTierStyle,
+  fastModeStyle,
+  isPeakEffort,
+  resolveEffortTier,
+  tierUpIntensity,
+  type EffortTierStyle,
+} from './effortVisuals.ts'
 
 const SEARCH_RESULT_LIMIT = 150
 const SECTION_STEP = 100
 /** The pane right of the rail: search, models, effort. */
-const PANE_WIDTH = 300
+const PANE_WIDTH = 328
 /** The rail, the pane and the popover's 2 px border. */
 const PANEL_WIDTH = RAIL_WIDTH + PANE_WIDTH + 2
 /** One fixed height, so switching agent never resizes the popover. */
@@ -230,8 +241,10 @@ function ModelPickerPanel({
   onReload,
   onBrowseCatalog,
   machineName,
+  priority,
   close,
 }: ModelPickerProps & { close: () => void }) {
+  const tipPriority = (priority ?? 1) + 1
   const t = useTheme()
   const { renderer } = useGpuix()
   const inputRef = useRef<PublicInstance | null>(null)
@@ -527,6 +540,7 @@ function ModelPickerPanel({
       onHover={onRowHover}
       onPick={onRowPick}
       onStar={onRowStar}
+      tipPriority={tipPriority}
     />
   )
   // The empty states and the result cap, after the rows in either list.
@@ -565,6 +579,7 @@ function ModelPickerPanel({
       tabs={tabs}
       busy={busy}
       bordered={canPickModel}
+      tipPriority={tipPriority}
       onStarred={() => {
         setView('favorites')
         setBrowse(null)
@@ -611,7 +626,7 @@ function ModelPickerPanel({
             // The input consumes Enter as its own submit action; it never reaches onKeyDown.
             onSubmit={() => onKeyDown('enter', false)}
           />
-          {canReloadCatalog && <ReloadButton loading={catalogLoading} onReload={preview ? () => browseCatalog(preview, true) : onReload} />}
+          {canReloadCatalog && <ReloadButton loading={catalogLoading} tipPriority={tipPriority} onReload={preview ? () => browseCatalog(preview, true) : onReload} />}
         </div>
         {divider}
         {virtual ? (
@@ -645,7 +660,7 @@ function ModelPickerPanel({
             style={{ display: 'flex', flexDirection: 'column', padding: LIST_PAD, overflowY: 'scroll', flexGrow: 1, flexShrink: 1, minHeight: 0 }}
           >
             {blocks.map((block) => (
-              <div key={block.key} style={{ display: 'flex', flexDirection: 'column', flexShrink: 0 }}>
+              <div key={block.key} style={{ display: 'flex', flexDirection: 'column', flexShrink: 0, width: '100%', minWidth: 0 }}>
                 {block.label && <SectionHeader label={block.label} icon={block.icon} />}
                 {block.rows.map(renderRow)}
               </div>
@@ -666,6 +681,7 @@ function ModelPickerPanel({
             fallbackEfforts={status?.supported_efforts}
             busy={busy}
             divider={divider}
+            tipPriority={tipPriority}
             onModelChange={onModelChange}
             onEffortChange={onEffortChange}
           />}
@@ -676,29 +692,31 @@ function ModelPickerPanel({
 }
 
 /** Reload the agent's model list; next to the search field. */
-function ReloadButton({ loading, onReload }: { loading: boolean; onReload: () => void }) {
+function ReloadButton({ loading, tipPriority, onReload }: { loading: boolean; tipPriority?: number; onReload: () => void }) {
   const t = useTheme()
   const [hover, setHover] = useState(false)
   return (
-    <div
-      testId="model-reload"
-      onMouseEnter={() => setHover(true)}
-      onMouseLeave={() => setHover(false)}
-      onClick={() => !loading && onReload()}
-      style={{
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'center',
-        width: 28,
-        height: 28,
-        borderRadius: ROW_RADIUS,
-        flexShrink: 0,
-        cursor: 'pointer',
-        ...(hover && !loading ? { backgroundColor: t.buttonSecondaryHover } : {}),
-      }}
-    >
-      {loading ? <MatrixLoader /> : <Icon source={G.refresh} size={14} color={hover ? t.text : muted(t, 0.6)} />}
-    </div>
+    <Tip label={loading ? 'Refreshing models…' : 'Refresh model catalog'} side="bottom" size={28} priority={tipPriority}>
+      <div
+        testId="model-reload"
+        onMouseEnter={() => setHover(true)}
+        onMouseLeave={() => setHover(false)}
+        onClick={() => !loading && onReload()}
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          width: 28,
+          height: 28,
+          borderRadius: ROW_RADIUS,
+          flexShrink: 0,
+          cursor: 'pointer',
+          ...(hover && !loading ? { backgroundColor: t.buttonSecondaryHover } : {}),
+        }}
+      >
+        {loading ? <MatrixLoader /> : <Icon source={G.refresh} size={14} color={hover ? t.text : muted(t, 0.6)} />}
+      </div>
+    </Tip>
   )
 }
 
@@ -738,6 +756,7 @@ interface ModelRowProps {
   selected: boolean
   favorite: boolean
   starOnHover: boolean
+  tipPriority?: number
   onHover: (key: string) => void
   onPick: (row: Row) => void
   onStar: (row: Row) => void
@@ -745,8 +764,8 @@ interface ModelRowProps {
 
 const sameModelRow = (a: ModelRowProps, b: ModelRowProps) =>
   a.active === b.active && a.shortcut === b.shortcut && a.selected === b.selected && a.favorite === b.favorite &&
-  a.starOnHover === b.starOnHover && a.agentName === b.agentName && a.onHover === b.onHover && a.onPick === b.onPick &&
-  a.onStar === b.onStar && sameRowData(a.row, b.row)
+  a.starOnHover === b.starOnHover && a.agentName === b.agentName && a.tipPriority === b.tipPriority &&
+  a.onHover === b.onHover && a.onPick === b.onPick && a.onStar === b.onStar && sameRowData(a.row, b.row)
 
 /** `PickerRow`: the selected model keeps a soft fill; the trailing edge holds ⌘N and the star. */
 const ModelRow = memo(function ModelRow({
@@ -757,6 +776,7 @@ const ModelRow = memo(function ModelRow({
   selected,
   favorite,
   starOnHover,
+  tipPriority,
   onHover,
   onPick,
   onStar,
@@ -767,9 +787,10 @@ const ModelRow = memo(function ModelRow({
     display: 'flex',
     alignItems: 'center',
     gap: 8,
+    width: '100%',
     minWidth: 0,
     paddingLeft: 8,
-    paddingRight: 8,
+    paddingRight: 6,
     borderRadius: ROW_RADIUS,
     cursor: 'default' as const,
     ...(selected ? { backgroundColor: t.buttonSecondary } : active ? { backgroundColor: t.buttonSecondaryHover } : {}),
@@ -828,25 +849,26 @@ const ModelRow = memo(function ModelRow({
       </div>
       {shortcut && <Kbd keys={['⌘', String(shortcut)]} testId={`model-shortcut-${shortcut}`} />}
       {row.kind === 'model' && (
-        <div
-          onMouseDown={() => {
-            starClicked.current = true
-          }}
-          onClick={() => onStar(row)}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            width: 24,
-            height: 24,
-            marginRight: -6,
-            borderRadius: 4.8,
-            flexShrink: 0,
-            opacity: (favorite && !starOnHover) || active ? 1 : 0,
-          }}
-        >
-          <Icon source={favorite ? G.starFilled : G.star} size={12} color={favorite ? t.v('--color-accent-yellow') : muted(t, 0.5)} />
-        </div>
+        <Tip label={favorite ? 'Remove from favorites' : 'Pin to favorites'} side="left" size={22} priority={tipPriority}>
+          <div
+            onMouseDown={() => {
+              starClicked.current = true
+            }}
+            onClick={() => onStar(row)}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              width: 22,
+              height: 22,
+              borderRadius: 4.8,
+              flexShrink: 0,
+              opacity: (favorite && !starOnHover) || active ? 1 : 0,
+            }}
+          >
+            <Icon source={favorite ? G.starFilled : G.star} size={12} color={favorite ? t.v('--color-accent-yellow') : muted(t, 0.5)} />
+          </div>
+        </Tip>
       )}
     </div>
   )
@@ -854,12 +876,7 @@ const ModelRow = memo(function ModelRow({
 
 const isFastParameter = (parameter: ModelParameter) => !!parameterSwitch(parameter) && /fast|speed/i.test(`${parameter.id} ${parameter.label}`)
 
-/** `oklch(0.62 0.1 255)` / `oklch(0.76 0.08 255)`: the effort label and bolt. */
-const effortAccent = (dark: boolean) => (dark ? 'oklch(0.76 0.08 255)' : 'oklch(0.62 0.1 255)')
-/** `--effort-fill`. */
-const effortFill = (dark: boolean) => (dark ? 'oklch(0.72 0.085 255)' : 'oklch(0.68 0.1 255)')
-
-/** `ModelFooter`: the effort card (bolt, label, reset, slider) and one row per other trait. */
+/** `ModelFooter`: the effort + fast/UltraCode/Reset controls and one row per other trait. */
 function ModelFooter({
   current,
   model,
@@ -867,6 +884,7 @@ function ModelFooter({
   fallbackEfforts,
   busy,
   divider,
+  tipPriority,
   onModelChange,
   onEffortChange,
   onClose,
@@ -878,12 +896,13 @@ function ModelFooter({
   fallbackEfforts?: string[]
   busy: boolean
   divider: ReactNode
+  tipPriority?: number
   onModelChange: (model: string, effort: string | undefined) => Promise<boolean>
   onEffortChange: (effort: string) => Promise<boolean>
 }) {
   const t = useTheme()
   const variant = selectedVariant(current, model)
-  const efforts = current ? (variant?.efforts?.length ? variant.efforts : current.efforts ?? []) : fallbackEfforts ?? []
+  const efforts = useMemo(() => (current ? (variant?.efforts?.length ? variant.efforts : current.efforts ?? []) : fallbackEfforts ?? []), [current, variant?.efforts, fallbackEfforts])
   const defaultEffort = variant?.default_effort ?? current?.default_effort ?? null
   const effortValue = effort ?? selectorEffort(current, model) ?? defaultEffort
   const parameters = current?.parameters ?? []
@@ -930,22 +949,31 @@ function ModelFooter({
     }
   }
   const dark = t.variant === 'dark'
-  const resetButton =
-    traitsChanged || effortChanged ? (
-      <IconButton testId="effort-reset" size="sm" label="Reset to defaults" icon={G.reset} disabled={busy} onClick={() => void reset()} style={{ marginLeft: -2, marginRight: -2 }} />
-    ) : null
-  // The model's fast mode, offered only when it declares a fast parameter: a labelled switch above the effort slider.
+  const fastColors = fastModeStyle(dark)
+  const changed = traitsChanged || effortChanged
+  const fastControl = fast && fastToggle
+    ? {
+        active: fastOn,
+        disabled: busy || !!fastReason,
+        reason: fastReason,
+        onToggle: () => void change(fast.id, fastOn ? fastToggle.off : fastToggle.on),
+      }
+    : undefined
+
+  // For models without an effort slider that still offer Fast mode, keep a compact switch row.
   const fastRow =
-    fast && fastToggle ? (
-      <Dim dimmed={busy} style={{ paddingLeft: 12, paddingRight: 12, paddingTop: 10, paddingBottom: hasEffort ? 0 : 6 }}>
+    !hasEffort && fast && fastToggle ? (
+      <Dim dimmed={busy} style={{ paddingLeft: 12, paddingRight: 12, paddingTop: 10, paddingBottom: 8 }}>
         <div testId="fast-row" style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 28 }}>
-          <Icon source={fastOn ? G.bolt : G.boltOutline} size={16} color={fastOn ? effortAccent(dark) : t.textSecondary} />
+          <Icon source={fastOn ? G.bolt : G.boltOutline} size={16} color={fastOn ? fastColors.accent : t.textSecondary} />
           <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0 }}>
             <Label color={t.text} weight={500}>Fast mode</Label>
             {fastReason && <Label color={t.textTertiary} size={11} lineHeight={14} truncate>{fastReason}</Label>}
           </div>
-          {!hasEffort && resetButton}
-          <Switch testId="fast-toggle" aria-label={fastOn ? 'Turn off fast mode' : 'Turn on fast mode'} checked={fastOn} disabled={busy || !!fastReason} onCheckedChange={(next) => void change(fast.id, next ? fastToggle.on : fastToggle.off)} />
+          {changed && <CompactResetButton disabled={busy} tipPriority={tipPriority} onReset={() => void reset()} />}
+          <Tip label={fastReason ?? (fastOn ? 'Fast mode on — click to switch back to standard speed' : 'Fast mode — prioritize response speed')} side="top" size={24} priority={tipPriority}>
+            <Switch testId="fast-toggle" aria-label={fastOn ? 'Turn off fast mode' : 'Turn on fast mode'} checked={fastOn} disabled={busy || !!fastReason} onCheckedChange={(next) => void change(fast.id, next ? fastToggle.on : fastToggle.off)} />
+          </Tip>
         </div>
       </Dim>
     ) : null
@@ -955,7 +983,19 @@ function ModelFooter({
     <>
       {divider}
       {fastRow}
-      {hasEffort ? <EffortSlider onEscape={onClose} efforts={efforts} value={effortValue} disabled={busy} trailing={resetButton} onChange={onEffortChange} /> : null}
+      {hasEffort ? (
+        <EffortSlider
+          onEscape={onClose}
+          efforts={efforts}
+          value={effortValue}
+          defaultEffort={defaultEffort}
+          disabled={busy}
+          tipPriority={tipPriority}
+          fast={fastControl}
+          onReset={changed ? () => void reset() : undefined}
+          onChange={onEffortChange}
+        />
+      ) : null}
       {rows.length > 0 && (
         <Dim dimmed={busy} style={{ paddingLeft: 4, paddingRight: 4, paddingBottom: 4, paddingTop: hasEffort || fast ? 2 : 4 }}>
           {rows.map((parameter) => (
@@ -974,38 +1014,256 @@ function ModelFooter({
   )
 }
 
-/** Bolt on the left, state in the middle, reset on the right; each end a fixed 24px slot. */
-function CardHeader({ leading, trailing, children }: { leading?: ReactNode; trailing?: ReactNode; children: ReactNode }) {
+function CompactResetButton({ disabled, tipPriority, onReset }: { disabled: boolean; tipPriority?: number; onReset: () => void }) {
+  const t = useTheme()
+  const [hover, setHover] = useState(false)
+  const ease = [...EASE.out] as [number, number, number, number]
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 24, marginBottom: 6 }}>
-      <div style={{ display: 'flex', width: 24, flexShrink: 0, justifyContent: 'flex-start' }}>{leading}</div>
-      <div style={{ display: 'flex', flexGrow: 1, minWidth: 0, justifyContent: 'center' }}>{children}</div>
-      <div style={{ display: 'flex', width: 24, flexShrink: 0, justifyContent: 'flex-end' }}>{trailing}</div>
-    </div>
+    <Tip label="Reset effort and model options to defaults" side="top" size={22} priority={tipPriority}>
+      <div
+        testId="effort-reset"
+        role="button"
+        aria-label="Reset to defaults"
+        tabIndex={disabled ? -1 : 0}
+        onMouseEnter={() => setHover(true)}
+        onMouseLeave={() => setHover(false)}
+        onClick={() => !disabled && onReset()}
+        onKeyDown={(e) => {
+          if (!disabled && (e.key === 'enter' || e.key === 'space')) onReset()
+        }}
+        paintTransform={PATCHED_NATIVE && !REDUCED_MOTION ? { initial: { opacity: 0, scale: 0.9 }, animate: { opacity: 1, scale: 1 }, transition: { duration: DURATION.quick, ease } } : undefined}
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 3,
+          height: 22,
+          paddingLeft: 6,
+          paddingRight: 7,
+          borderRadius: 11,
+          flexShrink: 0,
+          cursor: disabled ? 'default' : 'pointer',
+          backgroundColor: hover && !disabled ? t.buttonSecondaryHover : ink(t, 0.05),
+          ...(disabled ? { opacity: 0.45 } : {}),
+        }}
+      >
+        <Icon source={G.reset} size={11} color={hover && !disabled ? t.text : t.textSecondary} style={{ pointerEvents: 'none' }} />
+        <Label size={11} weight={500} lineHeight={14} color={hover && !disabled ? t.text : t.textSecondary} style={{ pointerEvents: 'none' }}>
+          Reset
+        </Label>
+      </div>
+    </Tip>
   )
 }
 
+function CompactFastButton({
+  active,
+  disabled,
+  reason,
+  tipPriority,
+  onToggle,
+}: {
+  active: boolean
+  disabled: boolean
+  reason?: string | null
+  tipPriority?: number
+  onToggle: () => void
+}) {
+  const t = useTheme()
+  const dark = t.variant === 'dark'
+  const fastColors = fastModeStyle(dark)
+  const [hover, setHover] = useState(false)
+  const prevActive = useRef(active)
+  const [igniteGen, setIgniteGen] = useState(0)
+  useEffect(() => {
+    if (active && !prevActive.current) setIgniteGen((g) => g + 1)
+    prevActive.current = active
+  }, [active])
+  const tipLabel = reason ?? (active ? 'Fast mode active — click to switch back to standard speed' : 'Fast mode — prioritize response speed')
+  const ease = [...EASE.out] as [number, number, number, number]
+  return (
+    <Tip label={tipLabel} side="top" size={22} priority={tipPriority}>
+      <div
+        testId="fast-toggle"
+        role="switch"
+        aria-checked={active}
+        aria-label={active ? 'Turn off fast mode' : 'Turn on fast mode'}
+        tabIndex={disabled ? -1 : 0}
+        onMouseEnter={() => setHover(true)}
+        onMouseLeave={() => setHover(false)}
+        onClick={() => !disabled && onToggle()}
+        onKeyDown={(e) => {
+          if (!disabled && (e.key === 'enter' || e.key === 'space')) onToggle()
+        }}
+        paintTransform={
+          PATCHED_NATIVE && !REDUCED_MOTION && igniteGen > 0
+            ? {
+                generation: igniteGen,
+                retain: true,
+                origin: [0.5, 0.5],
+                initial: { scale: 1, rotate: 0 },
+                keyframes: [
+                  { offset: 0.3, scale: 1.24, rotate: -10 },
+                  { offset: 0.7, scale: 0.94, rotate: 5 },
+                ],
+                animate: { scale: 1, rotate: 0 },
+                transition: { duration: 0.34, ease },
+              }
+            : undefined
+        }
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          width: 24,
+          height: 22,
+          borderRadius: 7,
+          borderWidth: 1,
+          flexShrink: 0,
+          cursor: disabled ? 'default' : 'pointer',
+          borderColor: active ? fastColors.border : hover && !disabled ? ink(t, 0.14) : ink(t, 0.08),
+          backgroundColor: active ? fastColors.bg : hover && !disabled ? t.buttonSecondaryHover : 'transparent',
+          ...(disabled ? { opacity: 0.4 } : {}),
+        }}
+      >
+        <Icon source={active ? G.bolt : G.boltOutline} size={13} color={active ? fastColors.accent : hover && !disabled ? t.text : t.textSecondary} style={{ pointerEvents: 'none' }} />
+      </div>
+    </Tip>
+  )
+}
+
+function UltraCodePill({
+  active,
+  disabled,
+  peakStyle,
+  peakLabel,
+  fallbackLabel,
+  tipPriority,
+  onClick,
+}: {
+  active: boolean
+  disabled: boolean
+  peakStyle: EffortTierStyle
+  peakLabel: string
+  fallbackLabel: string
+  tipPriority?: number
+  onClick: () => void
+}) {
+  const t = useTheme()
+  const [hover, setHover] = useState(false)
+  const loop = useLoopRunning(active && PATCHED_NATIVE && !REDUCED_MOTION)
+  const tip = active
+    ? `UltraCode active (${peakLabel}) — click to return to ${fallbackLabel}`
+    : `Engage UltraCode (${peakLabel}) — maximum reasoning depth`
+  return (
+    <Tip label={tip} side="top" size={22} priority={tipPriority}>
+      <div
+        ref={(el) => {
+          loop.ref.current = el
+        }}
+        testId="effort-ultracode"
+        role="button"
+        aria-pressed={active}
+        aria-label={active ? `Disable UltraCode (${peakLabel})` : `Enable UltraCode (${peakLabel})`}
+        tabIndex={disabled ? -1 : 0}
+        onMouseEnter={() => setHover(true)}
+        onMouseLeave={() => setHover(false)}
+        onClick={() => !disabled && onClick()}
+        onKeyDown={(e) => {
+          if (!disabled && (e.key === 'enter' || e.key === 'space')) onClick()
+        }}
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 4,
+          height: 22,
+          paddingLeft: 7,
+          paddingRight: 8,
+          borderRadius: 11,
+          borderWidth: 1,
+          flexShrink: 0,
+          cursor: disabled ? 'default' : 'pointer',
+          borderColor: active ? peakStyle.pillBorder : hover && !disabled ? ink(t, 0.16) : ink(t, 0.1),
+          ...(active
+            ? {
+                background: {
+                  type: 'linear-gradient',
+                  angle: 90,
+                  stops: [
+                    { color: peakStyle.pillBg, position: 0 },
+                    { color: peakStyle.pillBgEnd, position: 1 },
+                  ],
+                },
+              }
+            : { backgroundColor: hover && !disabled ? t.buttonSecondaryHover : 'transparent' }),
+          ...(disabled ? { opacity: 0.45 } : {}),
+        }}
+      >
+        <div
+          {...(active && PATCHED_NATIVE && !REDUCED_MOTION && loop.running ? { paintAnimation: { kind: 'hue' as const, cycleMs: 2800 } } : {})}
+          style={{ display: 'flex', width: 12, height: 12, alignItems: 'center', justifyContent: 'center', pointerEvents: 'none', flexShrink: 0 }}
+        >
+          <Icon
+            source={G.spark}
+            size={12}
+            color={active ? peakStyle.accent : hover && !disabled ? peakStyle.accent : t.textSecondary}
+            style={{ pointerEvents: 'none' }}
+          />
+        </div>
+        <Label size={11} weight={600} lineHeight={14} color={active ? peakStyle.accent : hover && !disabled ? t.text : t.textSecondary} style={{ pointerEvents: 'none' }}>
+          UltraCode
+        </Label>
+      </div>
+    </Tip>
+  )
+}
+
+interface TierBurstState {
+  gen: number
+  targetAt: number
+  intensity: number
+  peak: boolean
+  style: EffortTierStyle
+}
+
+interface EffortFastControl {
+  active: boolean
+  disabled: boolean
+  reason?: string | null
+  onToggle: () => void
+}
+
+const SURGE_EASE: [number, number, number, number] = [0.16, 1, 0.3, 1]
+const ELASTIC_KICK_EASE: [number, number, number, number] = [0.22, 1.22, 0.36, 1]
+
 /**
- * Effort as a stepped slider: one dot per level, the fill trails a 28px
- * thumb. A press moves the thumb to the nearest level, a drag follows the
- * pointer, release commits. Pointer moves glide on the ease-out (none under
- * Reduce Motion); keys move instantly.
+ * Effort as a stepped slider with per-tier color themes, UltraCode peak boost,
+ * compact Fast mode & Reset actions, tooltips, and compositor-only tier-up
+ * burst choreography (shockwave rings, radial plasma sparks, track surge
+ * sweep, thumb ignition kick, and badge pop). Stepping down glides calmly.
  */
 export function EffortSlider({
   efforts,
   value,
+  defaultEffort,
   disabled,
   leading,
   trailing,
+  fast,
+  tipPriority,
+  onReset,
   onChange,
   onEscape,
 }: {
   onEscape: () => void
   efforts: string[]
   value: string | null
+  defaultEffort?: string | null
   disabled: boolean
   leading?: ReactNode
   trailing?: ReactNode
+  fast?: EffortFastControl
+  tipPriority?: number
+  onReset?: () => void
   onChange: (effort: string) => Promise<boolean>
 }) {
   const t = useTheme()
@@ -1016,14 +1274,63 @@ export function EffortSlider({
   const dragRef = useRef<number | null>(null)
   const [pending, setPending] = useState<{ effort: string; from: string | null } | null>(null)
   const [glide, setGlide] = useState(true)
+  const [burst, setBurst] = useState<TierBurstState | null>(null)
+  const burstSeq = useRef(0)
+
   const shown = pending && pending.from === value ? pending.effort : value
-  const max = efforts.length - 1
+  const max = Math.max(1, efforts.length - 1)
   const index = Math.max(0, efforts.indexOf(shown ?? ''))
   const at = drag ?? index / max
   const live = drag === null ? index : Math.round(drag * max)
-  const label = efforts[live]!
+  const label = efforts[live] ?? efforts[0] ?? 'medium'
   const dark = t.variant === 'dark'
   const span = TRACK - THUMB
+
+  const visual = useMemo(() => effortTierStyle(label, live, efforts.length, dark), [label, live, efforts.length, dark])
+  const peakEffort = efforts[efforts.length - 1] ?? label
+  const peakStyle = useMemo(() => effortTierStyle(peakEffort, efforts.length - 1, efforts.length, dark), [peakEffort, efforts.length, dark])
+  const peakActive = isPeakEffort(efforts, live)
+  const rawDefaultIndex = defaultEffort ? efforts.indexOf(defaultEffort) : -1
+  const fallbackIndex = rawDefaultIndex >= 0 && rawDefaultIndex < max ? rawDefaultIndex : Math.max(0, max - 1)
+  const fallbackEffort = efforts[fallbackIndex] ?? efforts[0] ?? 'medium'
+
+  // Detect strictly upward committed/optimistic notch transitions across click, drag release, keys, and UltraCode.
+  const prevCommittedIndex = useRef(index)
+  const prevEffortsKey = useRef(efforts.join(','))
+  useEffect(() => {
+    const effortsKey = efforts.join(',')
+    if (effortsKey !== prevEffortsKey.current) {
+      prevEffortsKey.current = effortsKey
+      prevCommittedIndex.current = index
+      setBurst(null)
+      return
+    }
+    const prev = prevCommittedIndex.current
+    if (index === prev) return
+    prevCommittedIndex.current = index
+    if (index > prev && !REDUCED_MOTION) {
+      const nextGen = ++burstSeq.current
+      const intensity = tierUpIntensity(index, max, index - prev)
+      const targetEffort = efforts[index] ?? label
+      setBurst({
+        gen: nextGen,
+        targetAt: index / max,
+        intensity,
+        peak: isPeakEffort(efforts, index),
+        style: effortTierStyle(targetEffort, index, efforts.length, dark),
+      })
+    } else if (index < prev) {
+      // Stepping down stays calm and cuts any leftover burst immediately.
+      setBurst(null)
+    }
+  }, [index, efforts, max, dark, label])
+
+  // Fallback cleanup if unpatched addon never fires onMotionComplete.
+  useEffect(() => {
+    if (!burst || PATCHED_NATIVE) return
+    const timer = setTimeout(() => setBurst((cur) => (cur?.gen === burst.gen ? null : cur)), 650)
+    return () => clearTimeout(timer)
+  }, [burst])
 
   const ratio = (x: number | undefined) => {
     const bounds = track.current ? renderer?.getElementBounds?.(track.current.id) : null
@@ -1031,27 +1338,92 @@ export function EffortSlider({
     return Math.min(1, Math.max(0, (x - bounds.x - THUMB / 2) / (bounds.width - THUMB)))
   }
   const commit = async (next: number) => {
-    const effort = efforts[Math.min(max, Math.max(0, next))]!
+    const clamped = Math.min(max, Math.max(0, next))
+    const effort = efforts[clamped]!
     if (effort === shown) return
     setPending({ effort, from: value })
     if (!(await onChange(effort))) setPending(null)
   }
-  // Dragging tracks the pointer in 70 ms; letting go settles onto the notch with the desktop's spring (`--ease-spring`).
-  const transition = REDUCED_MOTION || !glide ? { duration: 0 } : drag === null ? SPRING : { duration: 0.07, ease: EASE_OUT }
-  // The held thumb grows to 1.06 over 200 ms and a soft glow rises under it; letting go eases back in 150 ms.
-  const held = drag !== null && PATCHED_NATIVE && !REDUCED_MOTION
+
   const ease = [...EASE.out] as [number, number, number, number]
+  const slideDuration = REDUCED_MOTION || !glide ? 0 : drag !== null ? 0.065 : burst ? 0.36 : 0.24
+  const slideTransition = { duration: slideDuration, ease: drag === null && burst ? ELASTIC_KICK_EASE : SURGE_EASE }
+  const held = drag !== null && PATCHED_NATIVE && !REDUCED_MOTION
+  const particles = useMemo(() => (burst ? burstParticles(burst.intensity) : []), [burst])
+  const burstCenterX = burst ? span * burst.targetAt + THUMB / 2 : 0
+  const burstCenterY = THUMB / 2
 
   return (
-    <Dim dimmed={disabled} style={{ paddingLeft: 12, paddingRight: 12, paddingTop: 10, paddingBottom: 10 }}>
-      <CardHeader leading={leading} trailing={trailing}>
-        {/* `TextSwap` on the level name (`ModelPicker.tsx:789`). */}
-        <SwapOnChange active={label}>
-          <Label color={effortAccent(dark)} weight={500}>
-            {formatEffort(label)}
-          </Label>
-        </SwapOnChange>
-      </CardHeader>
+    <Dim dimmed={disabled} style={{ paddingLeft: 12, paddingRight: 12, paddingTop: 9, paddingBottom: 10 }}>
+      {/* Unified compact header: Left = colored tier pill with tooltip; Right = Reset + Fast icon + UltraCode */}
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, minHeight: 24, marginBottom: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flexShrink: 1 }}>
+          {leading}
+          <Tip label={effortDescription(label, peakActive)} side="top" size={24} priority={tipPriority}>
+            <div
+              testId="effort-tier-badge"
+              paintTransform={
+                burst && PATCHED_NATIVE && !REDUCED_MOTION
+                  ? {
+                      generation: burst.gen,
+                      retain: true,
+                      origin: [0.5, 0.5],
+                      initial: { scale: 1, translateY: 0 },
+                      keyframes: [{ offset: 0.32, scale: 1.11, translateY: -2 }],
+                      animate: { scale: 1, translateY: 0 },
+                      transition: { duration: 0.34, ease: SURGE_EASE },
+                    }
+                  : undefined
+              }
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 5,
+                height: 22,
+                paddingLeft: 7,
+                paddingRight: 9,
+                borderRadius: 11,
+                borderWidth: 1,
+                borderColor: visual.pillBorder,
+                backgroundColor: visual.pillBg,
+                minWidth: 0,
+              }}
+            >
+              {peakActive ? (
+                <Icon source={G.spark} size={11} color={visual.accent} style={{ flexShrink: 0 }} />
+              ) : (
+                <div style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: visual.accent, flexShrink: 0 }} />
+              )}
+              <SwapOnChange active={label}>
+                <Label color={visual.accent} weight={600} size={12} lineHeight={16} style={{ whiteSpace: 'nowrap' }}>
+                  {formatEffort(label)}
+                </Label>
+              </SwapOnChange>
+            </div>
+          </Tip>
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+          {trailing}
+          {onReset && <CompactResetButton disabled={disabled} tipPriority={tipPriority} onReset={onReset} />}
+          {fast && <CompactFastButton active={fast.active} disabled={fast.disabled} reason={fast.reason} tipPriority={tipPriority} onToggle={fast.onToggle} />}
+          {efforts.length >= 2 && (
+            <UltraCodePill
+              active={peakActive}
+              disabled={disabled}
+              peakStyle={peakStyle}
+              peakLabel={formatEffort(peakEffort)}
+              fallbackLabel={formatEffort(fallbackEffort)}
+              tipPriority={tipPriority}
+              onClick={() => {
+                setGlide(true)
+                void commit(peakActive ? fallbackIndex : max)
+              }}
+            />
+          )}
+        </div>
+      </div>
+
       <div
         ref={(el) => {
           track.current = el
@@ -1084,24 +1456,64 @@ export function EffortSlider({
           void commit(next)
         }}
         onKeyDown={(e) => {
-          if (e.key === 'escape') { onEscape(); return }
+          if (e.key === 'escape') {
+            onEscape()
+            return
+          }
           if (disabled) return
           const step = e.key === 'right' || e.key === 'up' ? 1 : e.key === 'left' || e.key === 'down' ? -1 : 0
           if (step || e.key === 'home' || e.key === 'end') {
-            setGlide(false)
+            setGlide(step > 0 || e.key === 'end')
             void commit(e.key === 'home' ? 0 : e.key === 'end' ? max : index + step)
           }
         }}
-        style={{ position: 'relative', height: 28, width: TRACK, cursor: disabled ? 'default' : drag !== null ? 'grabbing' : 'grab' }}
+        style={{ position: 'relative', height: THUMB, width: TRACK, cursor: disabled ? 'default' : drag !== null ? 'grabbing' : 'grab' }}
       >
-        {/* The parts paint fills, which would take the press from the track. */}
+        {/* Resting capsule track */}
         <div style={{ position: 'absolute', left: 0, right: 0, top: 2, height: 24, borderRadius: 12, backgroundColor: ink(t, 0.08), pointerEvents: 'none' }} />
-        <motion.div
-          initial={false}
-          animate={{ width: THUMB + span * at }}
-          transition={transition}
-          style={{ position: 'absolute', left: 0, top: 2, height: 24, borderRadius: 12, backgroundColor: effortFill(dark), pointerEvents: 'none' }}
-        />
+
+        {/* Compositor-translated 2-stop tier gradient fill bar (zero width-layout animation) */}
+        <div style={{ position: 'absolute', left: 0, top: 2, width: TRACK, height: 24, borderRadius: 12, overflow: 'hidden', pointerEvents: 'none' }}>
+          <div
+            paintTransform={PATCHED_NATIVE ? { initial: false, animate: { translateX: -(span * (1 - at)) }, transition: slideTransition } : undefined}
+            style={{
+              position: 'relative',
+              width: TRACK,
+              height: 24,
+              borderRadius: 12,
+              ...(PATCHED_NATIVE ? {} : { marginLeft: -(span * (1 - at)) }),
+              background: {
+                type: 'linear-gradient',
+                angle: 90,
+                stops: [
+                  { color: visual.fillStart, position: 0 },
+                  { color: visual.fillEnd, position: 1 },
+                ],
+              },
+              overflow: 'hidden',
+              pointerEvents: 'none',
+            }}
+          >
+            {/* Energy surge wave sweeping across the fill capsule on tier-up */}
+            {burst && PATCHED_NATIVE && !REDUCED_MOTION && (
+              <div
+                paintTransform={{
+                  generation: burst.gen,
+                  retain: true,
+                  initial: { translateX: -96, opacity: 0.92 },
+                  animate: { translateX: TRACK + 24, opacity: 0 },
+                  transition: { duration: 0.4, ease: SURGE_EASE },
+                }}
+                style={{ position: 'absolute', top: 0, left: 0, width: 96, height: 24, display: 'flex', pointerEvents: 'none' }}
+              >
+                <div style={{ width: 48, height: 24, background: { type: 'linear-gradient', angle: 90, stops: [{ color: 'rgba(255,255,255,0)', position: 0 }, { color: burst.style.sparkPrimary, position: 1 }] } }} />
+                <div style={{ width: 48, height: 24, background: { type: 'linear-gradient', angle: 90, stops: [{ color: burst.style.sparkPrimary, position: 0 }, { color: 'rgba(255,255,255,0)', position: 1 }] } }} />
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Notch step dots */}
         {efforts.map((item, i) => (
           <div
             key={item}
@@ -1112,27 +1524,142 @@ export function EffortSlider({
               width: 4,
               height: 4,
               borderRadius: 2,
-              backgroundColor: i / max <= at + 0.001 ? 'rgba(255, 255, 255, 0.65)' : ink(t, 0.22),
+              backgroundColor: i / max <= at + 0.001 ? 'rgba(255, 255, 255, 0.72)' : ink(t, 0.24),
               pointerEvents: 'none',
             }}
           />
         ))}
-        <motion.div
-          initial={false}
-          animate={{ left: span * at }}
-          transition={transition}
-          style={{ position: 'absolute', top: 0, width: THUMB, height: THUMB, pointerEvents: 'none' }}
+
+        {/* Custom crazy tier-up shockwaves & radial spark shards (only on upward tier transition) */}
+        {burst && !REDUCED_MOTION && (
+          <div testId="effort-tier-burst" style={{ position: 'absolute', left: 0, top: 0, width: TRACK, height: THUMB, pointerEvents: 'none' }}>
+            {/* Ring 1: razor primary shockwave */}
+            <div
+              paintTransform={
+                PATCHED_NATIVE
+                  ? {
+                      generation: burst.gen,
+                      retain: true,
+                      origin: [0.5, 0.5],
+                      initial: { scale: 0.5, opacity: 0.95 },
+                      animate: { scale: 2.0 + burst.intensity * 0.75, opacity: 0 },
+                      transition: { duration: 0.46, ease: SURGE_EASE },
+                    }
+                  : undefined
+              }
+              onMotionComplete={(e) => {
+                if (e.motionGeneration === burst.gen) setBurst((cur) => (cur?.gen === burst.gen ? null : cur))
+              }}
+              style={{
+                position: 'absolute',
+                left: burstCenterX - 18,
+                top: burstCenterY - 18,
+                width: 36,
+                height: 36,
+                borderRadius: 18,
+                borderWidth: burst.peak ? 2.5 : 2,
+                borderColor: burst.style.accent,
+                pointerEvents: 'none',
+              }}
+            />
+            {/* Ring 2: delayed blurred outer aura halo */}
+            <div
+              paintTransform={
+                PATCHED_NATIVE
+                  ? {
+                      generation: burst.gen,
+                      retain: true,
+                      origin: [0.5, 0.5],
+                      initial: { scale: 0.6, opacity: 0.85, blur: 0 },
+                      animate: { scale: 2.5 + burst.intensity * 0.85, opacity: 0, blur: 3.5 },
+                      transition: { duration: 0.56, delay: 0.055, ease: SURGE_EASE },
+                    }
+                  : undefined
+              }
+              style={{
+                position: 'absolute',
+                left: burstCenterX - 18,
+                top: burstCenterY - 18,
+                width: 36,
+                height: 36,
+                borderRadius: 18,
+                borderWidth: 2,
+                borderColor: burst.style.sparkSecondary,
+                boxShadow: { offsetX: 0, offsetY: 0, blurRadius: 8, spreadRadius: 1, color: burst.style.glow },
+                pointerEvents: 'none',
+              }}
+            />
+            {/* Radial plasma sparks */}
+            {particles.map((p, idx) => (
+              <div
+                key={idx}
+                paintTransform={
+                  PATCHED_NATIVE
+                    ? {
+                        generation: burst.gen,
+                        retain: true,
+                        origin: [0.5, 0.5],
+                        initial: { translateX: 0, translateY: 0, rotate: p.angleDeg, scale: 0.3, opacity: 0 },
+                        keyframes: [
+                          { offset: 0.24, translateX: p.dx * 0.45, translateY: p.dy * 0.45, rotate: p.angleDeg, scale: p.peakScale, opacity: 1 },
+                        ],
+                        animate: { translateX: p.dx, translateY: p.dy, rotate: p.angleDeg + 10, scale: 0.15, opacity: 0 },
+                        transition: { duration: 0.44 + burst.intensity * 0.08, delay: p.delay, ease: SURGE_EASE },
+                      }
+                    : undefined
+                }
+                style={{
+                  position: 'absolute',
+                  left: burstCenterX - p.width / 2,
+                  top: burstCenterY - p.height / 2,
+                  width: p.width,
+                  height: p.height,
+                  borderRadius: p.height / 2,
+                  backgroundColor: p.secondary ? burst.style.sparkSecondary : burst.style.sparkPrimary,
+                  pointerEvents: 'none',
+                }}
+              />
+            ))}
+          </div>
+        )}
+
+        {/* Compositor-translated thumb with ignition kick & jewel tier core */}
+        <div
+          paintTransform={PATCHED_NATIVE ? { initial: false, animate: { translateX: span * at }, transition: slideTransition } : undefined}
+          style={{ position: 'absolute', top: 0, left: PATCHED_NATIVE ? 0 : span * at, width: THUMB, height: THUMB, pointerEvents: 'none' }}
         >
           <div
-            paintTransform={PATCHED_NATIVE && !REDUCED_MOTION ? { initial: false, animate: { scale: held ? 1.06 : 1 }, transition: { duration: held ? 0.2 : DURATION.quick, ease } } : undefined}
+            paintTransform={
+              PATCHED_NATIVE && !REDUCED_MOTION
+                ? burst
+                  ? {
+                      generation: burst.gen,
+                      retain: true,
+                      origin: [0.5, 0.5],
+                      initial: { scale: 1, rotate: 0 },
+                      keyframes: [
+                        { offset: 0.28, scale: 1.24, rotate: -6 },
+                        { offset: 0.62, scale: 0.94, rotate: 3 },
+                      ],
+                      animate: { scale: 1, rotate: 0 },
+                      transition: { duration: 0.38, ease: SURGE_EASE },
+                    }
+                  : { initial: false, origin: [0.5, 0.5], animate: { scale: held ? 1.08 : 1, rotate: 0 }, transition: { duration: held ? 0.18 : DURATION.quick, ease } }
+                : undefined
+            }
             style={{ position: 'relative', width: THUMB, height: THUMB }}
           >
+            {/* Under-thumb tier-colored halo */}
             <div
-              paintTransform={PATCHED_NATIVE && !REDUCED_MOTION ? { initial: false, animate: { opacity: held ? 1 : 0 }, transition: { duration: held ? 0.2 : DURATION.quick, ease } } : undefined}
-              style={{ position: 'absolute', left: 0, top: 0, width: THUMB, height: THUMB, borderRadius: THUMB / 2, boxShadow: { offsetX: 0, offsetY: 2, blurRadius: 8, spreadRadius: 0, color: 'rgba(0, 0, 0, 0.28)' }, pointerEvents: 'none' }}
+              paintTransform={PATCHED_NATIVE && !REDUCED_MOTION ? { initial: false, animate: { opacity: held || burst ? 1 : 0.45 }, transition: { duration: held ? 0.18 : DURATION.quick, ease } } : undefined}
+              style={{ position: 'absolute', left: 0, top: 0, width: THUMB, height: THUMB, borderRadius: THUMB / 2, boxShadow: { offsetX: 0, offsetY: 2, blurRadius: 10, spreadRadius: 1, color: visual.glow }, pointerEvents: 'none' }}
             />
+            {/* Crisp white capsule knob with centered tier reactor jewel */}
             <div
               style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
                 width: THUMB,
                 height: THUMB,
                 borderRadius: THUMB / 2,
@@ -1140,9 +1667,11 @@ export function EffortSlider({
                 boxShadow: { offsetX: 0, offsetY: 1, blurRadius: 3, spreadRadius: 0, color: 'rgba(0, 0, 0, 0.22)' },
                 pointerEvents: 'none',
               }}
-            />
+            >
+              <div style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: visual.accent, pointerEvents: 'none' }} />
+            </div>
           </div>
-        </motion.div>
+        </div>
       </div>
     </Dim>
   )
@@ -1252,12 +1781,16 @@ export function ModelTriggerLabel({
   model: string
   qualifier: string | null
   fast: boolean
-  /** The thinking level, in small gray text after the model name. */
+  /** The thinking level, shown with its tier tint after the model name. */
   effort?: string | null
   traits: string[]
 }) {
   const t = useTheme()
+  const dark = t.variant === 'dark'
   const fit = useFooterFit()
+  const tierId = effort ? resolveEffortTier(effort, 2, 5) : null
+  const tierStyle = effort ? effortTierStyle(effort, 2, 5, dark) : null
+  const fastColors = fastModeStyle(dark)
   return (
     <div testId="model-label" style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flexShrink: 1, overflow: 'hidden' }}>
       {account && fit.labels && <Label color={t.textSecondary} lineHeight={16} style={{ maxWidth: 96, flexShrink: 0, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{account.name}</Label>}
@@ -1272,11 +1805,14 @@ export function ModelTriggerLabel({
           {qualifier}
         </Label>
       )}
-      {fast && <Icon source={G.bolt} size={14} color={t.text} />}
-      {effort && fit.effort && (
-        <Label color={t.textTertiary} size={12} lineHeight={16} style={{ flexShrink: 0 }}>
-          {effort}
-        </Label>
+      {fast && <Icon source={G.bolt} size={14} color={fastColors.accent} />}
+      {effort && tierStyle && fit.effort && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 3, flexShrink: 0 }}>
+          {tierId === 'ultracode' && <Icon source={G.spark} size={11} color={tierStyle.accent} />}
+          <Label color={tierStyle.accent} size={12} weight={tierId === 'ultracode' || tierId === 'xhigh' ? 600 : 500} lineHeight={16} style={{ flexShrink: 0 }}>
+            {effort}
+          </Label>
+        </div>
       )}
       {traits.length > 0 && fit.effort && (
         <Label color={t.textSecondary} lineHeight={16} style={{ flexShrink: 0 }}>

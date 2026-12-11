@@ -54,4 +54,20 @@ describe('composer drafts', () => {
     expect(saved().length).toBe(100)
     expect(saved()[0]![0]).toBe('k5')
   })
+
+  test('debounced keep keeps reads immediate, coalesces disk saves, and flushes on drop or persist', async () => {
+    let writes = 0
+    let saved: [string, StoredDraft<string>][] = []
+    const drafts = createDraftStore<string>(() => saved, (entries) => { writes++; saved = entries }, 25)
+    for (let i = 1; i <= 10; i++) drafts.keep('pane:1', `typing-${i}`, [])
+    expect(drafts.get('pane:1')?.text).toBe('typing-10')
+    expect(writes).toBe(0)
+    await new Promise((r) => setTimeout(r, 45))
+    expect(writes).toBe(1)
+    expect(saved).toEqual([['pane:1', { text: 'typing-10', attachments: [] }]])
+    drafts.keep('pane:1', 'typing-again', [])
+    drafts.drop('pane:1', true)
+    expect(writes).toBe(2)
+    expect(saved).toEqual([])
+  })
 })
