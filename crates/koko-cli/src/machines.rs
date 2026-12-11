@@ -140,8 +140,14 @@ pub enum BrokerCmd {
 }
 
 fn parse_agent(value: &str) -> Result<ProviderKind> {
-    serde_json::from_value(serde_json::Value::String(value.to_lowercase()))
-        .map_err(|_| anyhow!("Agents the login broker lends are claude-code, codex and omp."))
+    let kind: ProviderKind = serde_json::from_value(serde_json::Value::String(value.to_lowercase()))
+        .map_err(|_| anyhow!("Agents the login broker lends are codex and omp."))?;
+    if kind == ProviderKind::ClaudeCode {
+        return Err(anyhow!(
+            "Claude Code sign-ins are not lent: sign in to Claude Code on each machine, or push an Anthropic API key instead."
+        ));
+    }
+    Ok(kind)
 }
 
 fn render_broker(status: &LoginBrokerStatus) {

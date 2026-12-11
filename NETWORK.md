@@ -21,7 +21,7 @@ Koko’s reviewed desktop, daemon, and mobile source contains no product analyti
 
 ## Controls for sensitive data
 
-Keep prompts, code, credentials, and project identifiers out of shared traffic traces. Prefer separate logins per machine and leave credential lending off until both ends deliberately opt in. If a usage interface is unavailable, retain a stale or unavailable view instead of using consumer OAuth credentials directly. Current mobile builds encrypt cached transcripts with a device key before writing them to SQLite. Machine and thread IDs, cursors, and list caches have separate storage rules. Remove a paired computer from the phone to clear its cached copies. See [mobile cache and machine routing](apps/mobile/README.md#machines).
+Keep prompts, code, credentials, and project identifiers out of shared traffic traces. Prefer separate logins per machine and leave credential lending off until both ends deliberately opt in. Claude Code is never lent: sign in to Claude Code on each machine, or push an Anthropic API key. If a usage interface is unavailable, retain a stale or unavailable view instead of using consumer OAuth credentials directly. Current mobile builds encrypt cached transcripts with a device key before writing them to SQLite. Machine and thread IDs, cursors, and list caches have separate storage rules. Remove a paired computer from the phone to clear its cached copies. See [mobile cache and machine routing](apps/mobile/README.md#machines).
 
 <a id="controlled-traffic-verification"></a>
 
