@@ -1,13 +1,14 @@
 // Follow-ups queued behind a running turn. The bottom bar shows one capsule ("2 queued");
-// the list, with edit and remove, lives in the Queued messages sheet (ux-thread S2: no
+// the list, with edit, reorder and remove, lives in the Queued messages sheet (ux-thread S2: no
 // lists expanding inside the floating chrome).
 import { router } from "expo-router";
 import { useState } from "react";
 import { View } from "react-native";
 import { promptText, replacePromptText } from "../../../../packages/koko-client/src/prompts";
+import { isQueueMoveRefusal, queueMoveAnchor, type QueueMoveDirection } from "../../../../packages/koko-client/src/queueMove";
 import type { QueuedMessage } from "../state/protocol";
 import { orchestrationLabel } from "../state/orchestration";
-import { errorText, rpc, useThreadLive } from "../state/runtime";
+import { errorText, refreshQueue, rpc, useThreadLive } from "../state/runtime";
 import { showToast } from "../ui/Toast";
 import { InsetGroup, ListRow } from "../ui/List";
 import { Button, Field, Icon, T, Tap } from "../ui/primitives";
@@ -41,7 +42,7 @@ export function QueuedCapsule({ threadId, count }: { threadId: string; count: nu
   );
 }
 
-/** The queue as inset rows: tap to edit a prompt, Remove to drop it. */
+/** The queue as inset rows, numbered in send order: tap to edit a prompt, long-press to move or remove it. */
 export function QueuedPrompts({ items }: { items: QueuedMessage[] }) {
   const [editing, setEditing] = useState<string | null>(null);
   const editingItem = items.find((item) => item.id === editing);
@@ -51,6 +52,8 @@ export function QueuedPrompts({ items }: { items: QueuedMessage[] }) {
         {items.map((item, index) => {
           const relayed = orchestrationLabel(item.message);
           const text = promptText(item.message) || relayed || "Attached context";
+          const canUp = queueMoveAnchor(items, item.id, "up") !== null;
+          const canDown = queueMoveAnchor(items, item.id, "down") !== null;
           return (
             <ListRow
               key={item.id}
@@ -62,6 +65,8 @@ export function QueuedPrompts({ items }: { items: QueuedMessage[] }) {
               swipe={{ trailing: [{ title: "Remove", icon: "trash", tone: "negative", full: true, onPress: () => void remove(item) }] }}
               menu={[
                 ...(relayed ? [] : [{ title: "Edit", icon: "pencil" as const, onPress: () => setEditing(item.id) }]),
+                { title: "Move up", icon: "arrow.up" as const, disabled: !canUp, onPress: () => void move(items, item, "up") },
+                { title: "Move down", icon: "arrow.down" as const, disabled: !canDown, onPress: () => void move(items, item, "down") },
                 { title: "Remove from queue", icon: "trash" as const, destructive: true, onPress: () => void remove(item) },
               ]}
             />
@@ -71,6 +76,18 @@ export function QueuedPrompts({ items }: { items: QueuedMessage[] }) {
       {editingItem && <QueuedEditor key={editingItem.id} item={editingItem} onDone={() => setEditing(null)} />}
     </View>
   );
+}
+
+/** One position per move, past the neighbor crossed. A refusal re-reads the queue and says why. */
+async function move(items: QueuedMessage[], item: QueuedMessage, direction: QueueMoveDirection) {
+  const anchorId = queueMoveAnchor(items, item.id, direction);
+  if (!anchorId) return;
+  try {
+    await rpc("queue.move", { thread_id: item.thread_id, id: item.id, anchor_id: anchorId });
+  } catch (e) {
+    if (isQueueMoveRefusal(e)) refreshQueue(item.thread_id);
+    showToast(errorText(e, "move the queued message"));
+  }
 }
 
 async function remove(item: QueuedMessage) {
