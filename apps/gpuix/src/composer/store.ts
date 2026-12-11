@@ -508,6 +508,32 @@ export function insertQuoteIntoComposer(draftKey: string, quote: Quote): boolean
   return true
 }
 
+// A file made outside the composer (a preview recording) attaches to that thread's draft like a picked file.
+const fileAttachers = new Map<string, (path: string) => void>()
+/** Files made while no composer showed the thread: they attach when its composer is back. */
+const waitingFiles = new Map<string, string[]>()
+export function onComposerAttachFile(draftKey: string, attach: (path: string) => void) {
+  fileAttachers.set(draftKey, attach)
+  const bare = draftKey.slice(draftKey.indexOf(':') + 1)
+  const waiting = waitingFiles.get(bare)
+  if (waiting) { waitingFiles.delete(bare); for (const path of waiting) setTimeout(() => attach(path), 0) }
+  return () => { if (fileAttachers.get(draftKey) === attach) fileAttachers.delete(draftKey) }
+}
+
+/** Attaches the file at `path` to the composer showing `draftKey` (without its pane prefix): the focused pane's
+ *  first. False when none shows it yet; the file then attaches when one does. Attaching never sends. */
+export function attachFileToComposer(draftKey: string, path: string): boolean {
+  const keys = [...fileAttachers.keys()].filter((key) => key === draftKey || key.endsWith(`:${draftKey}`))
+  const focused = `${getFocusedPaneId()}:${draftKey}`
+  const attach = fileAttachers.get(keys.includes(focused) ? focused : keys[0] ?? '')
+  if (!attach) {
+    waitingFiles.set(draftKey, [...(waitingFiles.get(draftKey) ?? []).slice(-3), path])
+    return false
+  }
+  attach(path)
+  return true
+}
+
 /** Inserts `part` into the composer showing `draftKey` (without its pane prefix): the focused pane's first. False when none shows it. */
 export function insertChipIntoComposer(draftKey: string, part: MentionPart): boolean {
   const keys = [...chipInserters.keys()].filter((key) => key === draftKey || key.endsWith(`:${draftKey}`))

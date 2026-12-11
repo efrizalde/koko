@@ -19,6 +19,7 @@ const INSTALLERS: Record<string, Installer> = {
   git: { title: 'Install Git', win: 'winget install --id Git.Git -e', brew: 'brew install git', url: 'https://git-scm.com/downloads' },
   node: { title: 'Install Node.js', win: 'winget install --id OpenJS.NodeJS.LTS -e', brew: 'brew install node', url: 'https://nodejs.org/en/download' },
   tailscale: { title: 'Install Tailscale', win: 'winget install --id Tailscale.Tailscale -e', brew: 'brew install --cask tailscale', url: 'https://tailscale.com/download' },
+  ffmpeg: { title: 'Install ffmpeg', win: 'winget install --id Gyan.FFmpeg -e', brew: 'brew install ffmpeg', url: 'https://ffmpeg.org/download.html' },
 }
 const ALIASES: Record<string, string> = { npm: 'node', npx: 'node' }
 

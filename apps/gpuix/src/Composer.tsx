@@ -161,6 +161,7 @@ import {
   onComposerRestore,
   onComposerInsertChip,
   onComposerInsertQuote,
+  onComposerAttachFile,
   rememberSentDraft,
   getData,
   interruptThread,
@@ -1546,6 +1547,11 @@ export function ComposerView(input: ComposerViewProps) {
     }
     focusEditor()
   }
+
+  // A file made outside the composer (a preview recording) attaches like a picked one; attaching never sends.
+  const addFilesLatest = useRef(addFiles)
+  addFilesLatest.current = addFiles
+  useEffect(() => onComposerAttachFile(props.draftKey, path => void addFilesLatest.current([path])), [props.draftKey])
 
   // ---- model trigger ----
   const status = provider ? providers.find((p) => p.kind === provider.kind) : undefined
