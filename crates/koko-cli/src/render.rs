@@ -621,16 +621,29 @@ pub async fn watch(client: &Client, subscription_id: SubscriptionId, json: bool)
 }
 
 pub fn usage(r: &UsageSummaryResult) {
+    if r.machines.len() > 1 {
+        for machine in &r.machines {
+            println!("{}: {}", machine.name, if machine.stale { "last reading (stale)" } else { "live" });
+        }
+    }
     println!("{:<28} {:>6} {:>10} {:>10} {:>10} {:>9}", "", "turns", "input", "output", "cache", "cost");
     for row in r.rows.iter().chain(std::iter::once(&r.total)) {
+        let marker = if row.unpriced {
+            " (unpriced)"
+        } else if row.cost_estimated {
+            " (est.)"
+        } else {
+            ""
+        };
         println!(
-            "{:<28} {:>6} {:>10} {:>10} {:>10} {:>9}",
+            "{:<28} {:>6} {:>10} {:>10} {:>10} {:>9}{}",
             row.key.chars().take(28).collect::<String>(),
             row.turns,
             row.usage.input_tokens,
             row.usage.output_tokens,
             row.usage.cache_read_tokens + row.usage.cache_write_tokens,
-            format!("${:.2}", row.cost_usd)
+            format!("${:.2}", row.cost_usd),
+            marker
         );
     }
 }

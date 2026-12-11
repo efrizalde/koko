@@ -342,6 +342,14 @@ expression: scopes
   - "orchestration:read"
 - - usage.limits
   - "orchestration:read"
+- - usage.quota_sources.get
+  - "orchestration:read"
+- - usage.quota_sources.set
+  - "orchestration:operate"
+- - usage.reset_credit.redeem
+  - "accounts:write"
+- - peer.usage.snapshot
+  - "machine:delegate"
 - - access.pairing.create
   - "access:write"
 - - access.exposure.get

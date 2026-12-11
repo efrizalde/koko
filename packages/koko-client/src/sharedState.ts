@@ -135,6 +135,7 @@ export const SHARED_SETTINGS = [
   "tell_agents_about_koko",
   "ask_deadlines",
   "older_after",
+  "usage",
 ] as const;
 
 /** A shared field's value in a settings document: the daemon reports an unset optional field as `null`. */

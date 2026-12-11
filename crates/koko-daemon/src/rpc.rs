@@ -1553,18 +1553,20 @@ async fn dispatch_part_11(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         }
         UsageSummary::NAME => {
             let p: UsageSummaryParams = parse_or_default(params)?;
-            let rows = state.store.usage_summary(p.since, p.group_by).map_err(internal)?;
-            let mut total = UsageRow { key: "total".into(), turns: 0, usage: Usage::default(), cost_usd: 0.0 };
-            for r in &rows {
-                total.turns += r.turns;
-                total.usage.add(&r.usage);
-                total.cost_usd += r.cost_usd;
-            }
-            ok(UsageSummaryResult { rows, total })
+            ok(state.orchestrator.usage_summary(p).await.map_err(internal)?)
         }
         UsageLimits::NAME => {
             let p: UsageLimitsParams = parse_or_default(params)?;
-            ok(state.orchestrator.usage().limits(p).await)
+            ok(state.orchestrator.usage_limits(p).await)
+        }
+        UsageQuotaSourcesGet::NAME => ok(state.orchestrator.quota_sources_get()),
+        UsageQuotaSourcesSet::NAME => {
+            let p: QuotaSourcesSetParams = parse(params)?;
+            ok(state.orchestrator.quota_sources_set(p.sources).await.map_err(bad)?)
+        }
+        UsageResetCreditRedeem::NAME => {
+            let p: ResetCreditRedeemParams = parse(params)?;
+            ok(state.orchestrator.redeem_reset_credit(p).await.map_err(bad)?)
         }
         PairingCreate::NAME => {
             let p: PairingCreateParams = parse_or_default(params)?;
