@@ -14,7 +14,7 @@ const themes = (process.env.PAIRING_THEMES ?? 'dark,light').split(',').filter(Bo
 for (const theme of themes) {
   const scratch = mkdtempSync(path.join(tmpdir(), 'gpuix-pairing-'))
   const f = await launchFixture(path.join(import.meta.dir, 'pairing.fixture.tsx'), {
-    GPUIX_BACKGROUND: '1', KOKO_NO_ACTIVATE: '1', KOKO_APPEARANCE: theme, KOKO_REDUCED_MOTION: '1', KOKO_DATA_DIR: scratch, KOKO_CLIENT_CONFIG_DIR: scratch,
+    GPUIX_BACKGROUND: '1', KOKO_NO_ACTIVATE: '1', KOKO_APPEARANCE: theme, KOKO_REDUCED_MOTION: process.env.PAIRING_FRAMES ? '0' : '1', KOKO_DATA_DIR: scratch, KOKO_CLIENT_CONFIG_DIR: scratch,
     KOKO_GPUIX_CREDENTIALS_DIR: scratch, KOKO_URL: '', KOKO_TOKEN: '', KOKO_ENVIRONMENT_NAME: 'Studio', KOKO_WINDOW_SIZE: '1280x900',
   })
   const a = f.app
@@ -36,6 +36,26 @@ for (const theme of themes) {
     await a.getByTestId('pairing-qr').waitFor({ timeoutMs: 15_000 })
     assert.match(await a.getByTestId('pairing-code').textContent(), /482913/)
     await shot('pair-invitation')
+    // The QR enlarges over the dialog; Escape returns to the invitation without closing the dialog, and so does a click.
+    if (process.env.PAIRING_FRAMES) {
+      await a.getByTestId('pairing-qr-open').click()
+      for (const ms of [40, 90, 140]) { await Bun.sleep(ms === 40 ? 40 : 50); await a.screenshot({ path: path.join(out, `pair-qr-zoom-frame${ms}-${theme}.png`) }) }
+      await a.getByTestId('pairing-qr-zoom').click()
+      await Bun.sleep(60)
+      await a.screenshot({ path: path.join(out, `pair-qr-zoom-closing-${theme}.png`) })
+      await Bun.sleep(600)
+    }
+    await click('pairing-qr-open')
+    await a.getByTestId('pairing-qr-zoom').waitFor({ timeoutMs: 5_000 })
+    await shot('pair-qr-zoom')
+    await a.getByTestId('pairing-qr-zoom').press('escape')
+    const gone = Date.now() + 3000
+    while (await a.getByTestId('pairing-qr-zoom').count()) { assert.ok(Date.now() < gone, 'Escape closes the enlarged QR'); await Bun.sleep(50) }
+    assert.equal(await a.getByTestId('pairing-copy').count(), 1, 'Escape leaves the dialog open')
+    await click('pairing-qr-open')
+    await a.getByTestId('pairing-qr-zoom').click()
+    const closed = Date.now() + 3000
+    while (await a.getByTestId('pairing-qr-zoom').count()) { assert.ok(Date.now() < closed, 'A click closes the enlarged QR'); await Bun.sleep(50) }
   } catch (error) {
     await a.screenshot({ path: path.join(out, `failed-${theme}.png`) }).catch(() => {})
     console.error(f.diagnostics())

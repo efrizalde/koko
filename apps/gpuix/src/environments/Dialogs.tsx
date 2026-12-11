@@ -12,7 +12,11 @@ import { activeEnvironment } from '../shell/environment.ts'
 import { machineHub } from '../machines/index.ts'
 import { getClient } from '../state.ts'
 import { ink, Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
-import { DURATION, EASE } from '../motion/tokens.ts'
+import { DURATION, EASE, ZOOM } from '../motion/tokens.ts'
+import { nextPresenceGeneration } from '../motion/Presence.tsx'
+import { useEscapeLayer } from '../kit/AlertDialog.tsx'
+import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
+import type { PaintTransformValue } from '@gpuix/native/host'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { copyText } from '../transcript/store.ts'
 import { asError, errorMessage } from '../../../../packages/koko-client/src/problem.ts'
@@ -34,7 +38,7 @@ import {
   tailscaleSummaryHint,
 } from './pairingAccess.ts'
 import { pairingQrSvg } from './qr.ts'
-import { ArrowUpRight01Icon, Delete02Icon, Shield01Icon, SmartPhone01Icon, Wifi01Icon } from '@hugeicons/core-free-icons'
+import { ArrowUpRight01Icon, Delete02Icon, Shield01Icon, SmartPhone01Icon, SquareArrowExpand01Icon, Wifi01Icon } from '@hugeicons/core-free-icons'
 import { glyph, Icon } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
 import { listSshHosts, type BootstrapProgress, type BootstrapStep } from './ssh.ts'
@@ -188,6 +192,7 @@ const ARROW_UP_RIGHT = glyph(ArrowUpRight01Icon)
 const PHONE = glyph(SmartPhone01Icon)
 const SHIELD = glyph(Shield01Icon)
 const WIFI = glyph(Wifi01Icon)
+const EXPAND = glyph(SquareArrowExpand01Icon)
 
 /** What each pairing role may do, from `ClientRole::scopes` (`koko-protocol/src/auth.rs`). */
 const ROLES: { value: ClientRole; label: string; hint: string }[] = [
@@ -251,6 +256,65 @@ function CodeDigits({ code, expired }: { code: string; expired: boolean }) {
   return <div testId="pairing-code" aria-label={`Pairing code ${code}`} style={{ display: 'flex', alignItems: 'center', gap: 4 }}>{code.split('').map((digit, index) => <div key={index} style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 26, height: 34, marginLeft: index === 3 ? 6 : 0, borderRadius: 7, borderWidth: 1, borderColor: t.cardEdge, backgroundColor: ink(t, t.variant === 'dark' ? .05 : .03) }}><Label color={expired ? t.textTertiary : t.text} size={19} lineHeight={24} weight={500} font={FONT_MONO}>{digit}</Label></div>)}</div>
 }
 
+type Rect = { x: number; y: number; width: number; height: number }
+/** The white QR tile at any size: the same margin and corner in proportion, so a scaled large tile lands exactly on the small one. */
+function QrTile({ qr, size, testId }: { qr: string; size: number; testId?: string }) {
+  const margin = Math.round(size * 0.0625)
+  return <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: size, height: size, borderRadius: Math.round(size * 0.078), backgroundColor: '#ffffff', flexShrink: 0 }}><svg testId={testId} source={qr} style={{ width: size - margin * 2, height: size - margin * 2, color: '#000000' }} /></div>
+}
+const QR_THUMB = 128
+/** Under the large QR: a 14 px gap, the code (34), an 8 px gap and one caption line. */
+const QR_ZOOM_TAIL = 14 + 34 + 8 + 16.5
+type Timing = { duration: number; ease: [number, number, number, number] }
+const ZOOM_OPEN: Timing = { duration: ZOOM.open, ease: [...ZOOM.ease] }
+const ZOOM_CLOSE: Timing = { duration: ZOOM.close, ease: [...ZOOM.ease] }
+
+/**
+ * The QR enlarged over the dialog. Pointer: the tile travels from the thumbnail to the centre on the zoom curve while the dialog fades
+ * under it and the code rises in; a click anywhere or Escape sends it back into the thumbnail. Paint-only (no layout moves). Keyboard,
+ * Reduce Motion and the stock addon open and close at once.
+ */
+function QrLightbox({ qr, code, expired, from, card, source, onClose }: { qr: string; code: string; expired: boolean; from: Rect | null; card: Rect; source: () => Rect | null; onClose: () => void }) {
+  const t = useTheme()
+  const renderer = useGpuixRequired()
+  const root = useRef<PublicInstance | null>(null)
+  const layer = useEscapeLayer(true)
+  const size = Math.round(Math.max(160, Math.min(384, card.width - 96, card.height - QR_ZOOM_TAIL - 48)))
+  const target: Rect = { x: card.x + (card.width - size) / 2, y: card.y + (card.height - (size + QR_ZOOM_TAIL)) / 2, width: size, height: size }
+  const animated = PATCHED_NATIVE && !REDUCED_MOTION
+  const onto = (r: Rect): PaintTransformValue => ({ scale: r.width / size, translateX: r.x + r.width / 2 - (target.x + size / 2), translateY: r.y + r.height / 2 - (target.y + size / 2) })
+  // Decided once: the opening values must not restart on a re-render.
+  const [start] = useState(() => (animated && from ? onto(from) : null))
+  const [closing, setClosing] = useState<{ to: PaintTransformValue; generation: number } | null>(null)
+  const done = useRef(false)
+  const finish = () => { if (!done.current) { done.current = true; onClose() } }
+  useEffect(() => { try { if (root.current) (renderer as { focusElement?: (id: number) => void }).focusElement?.(root.current.id) } catch { /* Window closed. */ } }, [renderer])
+  const close = (keyboard: boolean) => {
+    if (closing) return
+    if (keyboard || !animated || !start) return finish()
+    const back = source()
+    setClosing({ to: back ? onto(back) : { scale: 0.9, opacity: 0 }, generation: nextPresenceGeneration() })
+    setTimeout(finish, ZOOM.close * 1000 + 40)
+  }
+  const timing = closing ? ZOOM_CLOSE : ZOOM_OPEN
+  return <>
+    <div paintTransform={start ? { initial: { opacity: 0 }, animate: { opacity: closing ? 0 : 1 }, transition: timing, ...(closing ? { generation: closing.generation } : {}) } : undefined} style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0, backgroundColor: t.popover }} />
+    <div ref={root} testId="pairing-qr-zoom" role="dialog" aria-label="Pairing QR code, enlarged" tabIndex={0}
+      onClick={() => close(false)}
+      onKeyDown={e => { if ((e.key === 'escape' || e.key === 'enter' || e.key === 'space') && layer.claim()) close(true) }}
+      style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}>
+      <div paintTransform={start ? { initial: start, animate: closing ? closing.to : { scale: 1, translateX: 0, translateY: 0, opacity: 1 }, transition: timing, ...(closing ? { generation: closing.generation } : {}) } : undefined} style={{ display: 'flex' }}>
+        <QrTile qr={qr} size={size} />
+      </div>
+      {/* The code waits until the tile is most of the way there, so it never shows over the dialog it is leaving. */}
+      <div paintTransform={start ? { initial: { opacity: 0, translateY: 6 }, animate: closing ? { opacity: 0, translateY: 6 } : { opacity: 1, translateY: 0 }, ...(closing ? { transition: { duration: ZOOM.close * 0.5, ease: timing.ease }, generation: closing.generation } : { transition: timing, keyframes: [{ offset: 0.45, opacity: 0, translateY: 6 }] }) } : undefined} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 8, paddingTop: 14 }}>
+        <CodeDigits code={code} expired={expired} />
+        <Caption center>Click anywhere or press Esc to close</Caption>
+      </div>
+    </div>
+  </>
+}
+
 const DEVICES_POLL_MS = 5000
 function DeviceAccess({ close }: { close: () => void }) {
   const t = useTheme()
@@ -267,6 +331,10 @@ function DeviceAccess({ close }: { close: () => void }) {
   const [allowElevated, setAllowElevated] = useState(false)
   const [expiry, setExpiry] = useState('never')
   const [showRevoked, setShowRevoked] = useState(false)
+  const renderer = useGpuixRequired()
+  const thumb = useRef<PublicInstance | null>(null)
+  const cardProbe = useRef<PublicInstance | null>(null)
+  const [zoom, setZoom] = useState<{ from: Rect | null; card: Rect } | null>(null)
   const [error, setError] = useState<Failure | null>(null)
   const [exposureError, setExposureError] = useState<Error | null>(null)
   useEffect(() => {
@@ -296,6 +364,10 @@ function DeviceAccess({ close }: { close: () => void }) {
   }, [invitation])
   const link = useMemo(() => { try { return invitation && address && client.info ? pairingInvitation(address, invitation.code, client.info.environment_id) : null } catch { return null } }, [invitation, address, client])
   const qr = useMemo(() => { if (!link || expired || isLoopbackAddress(address)) return null; try { return pairingQrSvg(link) } catch { return null } }, [link, expired, address])
+  // A QR that goes away (expired, a new address) takes its enlarged view with it.
+  useEffect(() => { if (!qr) setZoom(null) }, [qr])
+  const boundsOf = (node: PublicInstance | null): Rect | null => { const box = node ? (renderer as { getElementBounds?: (id: number) => Rect | null }).getElementBounds?.(node.id) : null; return box && box.width > 0 && box.height > 0 ? { x: box.x, y: box.y, width: box.width, height: box.height } : null }
+  const openZoom = (keyboard: boolean) => { const card = boundsOf(cardProbe.current); if (card) setZoom({ from: keyboard ? null : boundsOf(thumb.current), card }) }
   const create = async (nextExposure = exposure) => {
     const expires_in_secs = expiry === 'never' ? undefined : Number(expiry)
     const next = await client.call('access.pairing.create', {
@@ -397,9 +469,13 @@ function DeviceAccess({ close }: { close: () => void }) {
         </GroupTitle>
         <Group testId="pairing-invitation">
           <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
-            {qr && <div role="img" aria-label="Pairing QR code" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 128, height: 128, borderRadius: 10, backgroundColor: '#ffffff', flexShrink: 0 }}><svg testId="pairing-qr" source={qr} style={{ width: 112, height: 112, color: '#000000' }} /></div>}
+            {qr && <div ref={thumb} testId="pairing-qr-open" role="button" aria-label="Enlarge pairing QR code" tabIndex={0} onClick={() => openZoom(false)} onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') openZoom(true) }}
+              style={{ display: 'flex', position: 'relative', flexShrink: 0, cursor: 'pointer', opacity: zoom ? 0 : 1 }}>
+              <QrTile qr={qr} size={QR_THUMB} testId="pairing-qr" />
+              <div style={{ position: 'absolute', right: 6, bottom: 6, display: 'flex', alignItems: 'center', justifyContent: 'center', width: 22, height: 22, borderRadius: 6, backgroundColor: 'rgba(0, 0, 0, 0.62)' }}><Icon source={EXPAND} size={13} color="#ffffff" /></div>
+            </div>}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8, flexGrow: 1, minWidth: 0 }}>
-              <Caption>{qr ? 'Scan with the Koko app, or enter the code' : 'Enter this code on the other device'}</Caption>
+              <Caption>{qr ? 'Scan with the Koko app (click to enlarge), or enter the code' : 'Enter this code on the other device'}</Caption>
               <CodeDigits code={invitation.code} expired={expired} />
               <Caption testId="pairing-expiry-note" color={expired ? t.red : undefined}>{expired ? 'This code has expired.' : `Single use, valid until ${expiresAt}`}</Caption>
               {expired
@@ -456,6 +532,9 @@ function DeviceAccess({ close }: { close: () => void }) {
         </>}
       </div>
     </DialogBody>
+    {/* The card's box, for the lightbox's geometry: absolute children of the dialog card cover it. */}
+    <div ref={cardProbe} style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0, pointerEvents: 'none' }} />
+    {zoom && qr && invitation && <QrLightbox qr={qr} code={invitation.code} expired={expired} from={zoom.from} card={zoom.card} source={() => boundsOf(thumb.current)} onClose={() => setZoom(null)} />}
   </>
 }
 
