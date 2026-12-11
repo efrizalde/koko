@@ -39,8 +39,8 @@ async function run(theme: 'dark' | 'light') {
   const repo = path.join(R3, 'repo')
   execFileSync('git', ['init', '-q', repo])
   writeFileSync(path.join(repo, 'README.md'), '# Restore fixture\n')
-  execFileSync('git', ['-C', repo', 'add', 'README.md'])
-  execFileSync('git', ['-C', repo', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', 'commit', '-q', '-m', 'Fixture'])
+  execFileSync('git', ['-C', repo, 'add', 'README.md'])
+  execFileSync('git', ['-C', repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', 'commit', '-q', '-m', 'Fixture'])
 
   let daemon = startDaemon()
   const closers: (() => Promise<void> | void)[] = []
