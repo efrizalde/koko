@@ -12,9 +12,10 @@
 //!   cannot be reached contributes its last snapshot and is reported stale,
 //!   never as zero.
 //! - Costs price from the user's per-model prices when set (an
-//!   API-equivalent estimate), else from the agent's reported cost. Tokens
-//!   with neither are flagged unpriced instead of reading as free. Model
-//!   mappings apply before totals and are reversible by editing settings.
+//!   API-equivalent estimate), else from the agent's reported cost, else
+//!   from a known model's built-in list rate. Tokens with none of those are
+//!   flagged unpriced instead of reading as free. Model mappings apply
+//!   before totals and are reversible by editing settings.
 
 use std::collections::BTreeMap;
 
@@ -31,11 +32,19 @@ pub fn summarize(detail: &[UsageDetailRow], pricing: &UsageSettings, group: Usag
         let (cost, estimated, unpriced) = match pricing.price_for(mapped) {
             Some(price) => (price.cost(&row.usage), true, false),
             None if row.has_reported_cost => (row.reported_cost_usd, false, false),
-            None => (
-                0.0,
-                false,
-                row.usage.input_tokens + row.usage.output_tokens + row.usage.cache_read_tokens + row.usage.cache_write_tokens > 0,
-            ),
+            None => match koko_store::estimate_model_cost(Some(mapped), &row.usage) {
+                Some(cost) => {
+                    let priced_tokens = row.usage.input_tokens + row.usage.output_tokens + row.usage.cache_read_tokens;
+                    // Built-in list rates cover input, output, and cache
+                    // reads. Cache writes remain visibly unpriced.
+                    (cost, priced_tokens > 0, row.usage.cache_write_tokens > 0)
+                }
+                None => (
+                    0.0,
+                    false,
+                    row.usage.input_tokens + row.usage.output_tokens + row.usage.cache_read_tokens + row.usage.cache_write_tokens > 0,
+                ),
+            },
         };
         let key = match group {
             UsageGroup::Provider => row.provider.as_str().to_string(),
@@ -319,6 +328,16 @@ mod tests {
         let b = rows.iter().find(|row| row.key == "model-b").unwrap();
         assert!(b.unpriced && b.cost_usd == 0.0, "no price and no reported cost reads as unpriced, not free");
         assert!(total.cost_estimated && total.unpriced);
+    }
+
+    #[test]
+    fn known_list_rates_price_unreported_codex_turns() {
+        let mut row = detail("2026-12-10", ProviderKind::Codex, Some("gpt-6.2-sol"), "t1", 107_904, 3_702, None);
+        row.usage.cache_read_tokens = 726_016;
+        let (rows, total) = summarize(&[row], &UsageSettings::default(), UsageGroup::Model);
+        assert!((rows[0].cost_usd - 0.325_429_6).abs() < 1e-9, "{}", rows[0].cost_usd);
+        assert!(rows[0].cost_estimated && !rows[0].unpriced);
+        assert!(total.cost_estimated && !total.unpriced);
     }
 
     #[test]
