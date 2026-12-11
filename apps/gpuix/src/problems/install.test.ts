@@ -29,7 +29,8 @@ describe('install plans', () => {
   })
 
   test('a tool Koko knows no installer for has none', () => {
-    expect(installPlan('ffmpeg', true, 'win32')).toBeNull()
+    expect(installPlan('ffmpeg', true, 'win32')).toEqual({ kind: 'command', title: 'Install ffmpeg', command: 'winget install --id Gyan.FFmpeg -e' })
+    expect(installPlan('imagemagick', true, 'win32')).toBeNull()
     expect(providerOf('claude')).toBe('claude-code')
     expect(providerOf('git')).toBeNull()
   })

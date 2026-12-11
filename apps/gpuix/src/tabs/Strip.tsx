@@ -20,6 +20,7 @@ import { useApp, getThreadOpen, threadClient } from '../state.ts'
 import { useNotes } from '../notes/store.ts'
 import { useTasks } from '../tasks/store.ts'
 import { usePreview } from '../preview/store.ts'
+import { useRecording } from '../preview/recorder.ts'
 import { useFocusedPane, useGroup, useSplitRoot } from '../split/store.ts'
 import { ink, ProviderMark, useTheme } from '../ui.tsx'
 import { CHAT, tabKey, type Tab } from './model.ts'
@@ -52,6 +53,7 @@ export function useTabItems(threadId: string | null, tabs: Tab[], preview: strin
   const tasks = useTasks((s) => s.tasks)
   const previewState = usePreview(threadId ?? '')
   const page = previewState.pageTitle || previewState.entries[previewState.index]?.title
+  const recording = useRecording(threadId ?? '').phase === 'recording'
   const dirtyKeys = useDirtyKeys()
   const dirty = useMemo(() => new Set(dirtyKeys.split('\n')), [dirtyKeys])
   // A thread on another machine says which in its chat tab (`MachinePill`).
@@ -67,7 +69,7 @@ export function useTabItems(threadId: string | null, tabs: Tab[], preview: strin
       case 'diff': return tab.path ? { ...common, label: base(tab.path), icon: DOCK_ICONS.changes, tooltip: `Changes in ${tab.path}` } : { ...common, label: 'Changes', icon: DOCK_ICONS.changes }
       case 'terminal': if (tab.machineId) return { ...common, label: terminalTabLabel(tab.title, machineHub().set.connection(tab.machineId)?.record.name), iconNode: <MachineBadge glyph={glyphOfMachine(tab.machineId)} size={14} />, tooltip: terminalTooltip(machineHub().set.connection(tab.machineId)?.record.name ?? 'another machine', tab.title) }
         return tab.cli ? { ...common, label: tab.title || 'Terminal', mark: tab.cli } : { ...common, label: terminalTabLabel(tab.title), icon: DOCK_ICONS.terminal }
-      case 'preview': return { ...common, label: page || 'Browser', icon: ICONS.browser, tooltip: page ? `Browser · ${page}` : 'Browser' }
+      case 'preview': return { ...common, label: page || 'Browser', icon: ICONS.browser, ...(recording ? { detail: 'Recording', tooltip: 'Browser · recording this tab' } : { tooltip: page ? `Browser · ${page}` : 'Browser' }) }
       case 'review': return { ...common, label: 'Review', icon: N.pullRequest }
       case 'pr': return { ...common, label: `#${tab.number}${tab.title ? ` ${tab.title}` : ''}`, icon: N.pullRequest, tooltip: `${tab.repo ? `${tab.repo} · ` : ''}#${tab.number}${tab.title ? ` ${tab.title}` : ''}` }
       case 'note': return { ...common, label: notes.find((n) => n.id === tab.id)?.title || tab.title || 'Note', icon: N.note }
@@ -82,7 +84,7 @@ export function useTabItems(threadId: string | null, tabs: Tab[], preview: strin
         return { ...common, label: child?.title || tab.title || 'Agent', mark: child?.provider.kind, ...(phase === 'working' ? { dirty: true } : phase === 'done' ? { detail: 'Done' } : phase === 'failed' ? { detail: 'Failed' } : {}) }
       }
     }
-  }), [tabs, preview, thread?.title, thread?.provider.kind, remoteMachine, children, threads, notes, tasks, page, dirty, threadId])
+  }), [tabs, preview, thread?.title, thread?.provider.kind, remoteMachine, children, threads, notes, tasks, page, dirty, threadId, recording])
 }
 
 /**
