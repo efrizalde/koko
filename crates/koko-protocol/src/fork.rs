@@ -11,7 +11,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::{GroupWork, MachineId, Origin, OutboxItem, PermissionMode, ProviderKind, RepoIdentity, ThreadId};
+use crate::{
+    ForkConversation, ForkEnvironment, GroupWork, MachineId, Origin, OutboxItem, PermissionMode, ProviderKind, RepoIdentity, Thread, ThreadId,
+    TurnId,
+};
 
 /// The error `data` of a `peer.fork` that needs the fork branch first (`"needs": "bundle"`); the same
 /// word `peer.delegate` uses.
@@ -126,6 +129,40 @@ pub struct PeerForkResult {
     pub branch: String,
     /// The harness the thread runs, which differs from the request only when B lacked the default.
     pub provider: ProviderKind,
+}
+
+/// `threads.fork`: branch a thread on this machine from one settled turn
+/// ("Fork from here"), or from its last settled turn when `turn_id` is
+/// absent (the whole-thread fork). The new thread imports the transcript
+/// only through that turn and shows a source divider at the boundary. The
+/// source thread is never changed.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsForkParams {
+    pub thread_id: ThreadId,
+    /// The settled turn the fork's history ends at. Absent forks through
+    /// the thread's last settled turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<TurnId>,
+    /// Where the fork runs: its own worktree at the boundary checkpoint, or
+    /// the source's current folder.
+    pub environment: ForkEnvironment,
+    /// Title of the new thread; defaults to the source's title with a
+    /// "(fork)" suffix.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// Reuse the same key to make a repeated request return the first fork.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_id: Option<Uuid>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsForkResult {
+    /// The new thread, with its `forked_from` lineage set.
+    pub thread: Thread,
+    /// How the provider conversation carries over. `native` forks the
+    /// provider session at the boundary on the first send; if that fails,
+    /// the first send falls back to reconstruction and the lineage updates.
+    pub conversation: ForkConversation,
 }
 
 /// The link from the new thread back to its source: `koko://thread/<machine>/<thread>`.

@@ -1584,7 +1584,7 @@ impl Orchestrator {
                 }
             }
             for turn_id in checkpoint_turns {
-                if self.inner.store.checkpoint_get(turn_id)?.is_some_and(|checkpoint| checkpoint.after.is_none()) {
+                if self.inner.store.checkpoint_get(t.id, turn_id)?.is_some_and(|checkpoint| checkpoint.after.is_none()) {
                     self.checkpoint(t, turn_id, "after").await;
                 }
             }
@@ -4510,7 +4510,7 @@ impl Orchestrator {
                 repos: Vec::new(),
                 incomplete: false,
             },
-            _ => match self.inner.store.checkpoint_get(turn_id) {
+            _ => match self.inner.store.checkpoint_get(thread.id, turn_id) {
                 Ok(Some(mut c)) => {
                     c.after = Some(commit);
                     c
@@ -4720,7 +4720,7 @@ impl Orchestrator {
         const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
         let (from, to, base) = match &source {
             DiffSource::Turn { turn_id } => {
-                let c = self.inner.store.checkpoint_get(*turn_id)?.ok_or_else(|| anyhow!("no checkpoint for that turn"))?;
+                let c = self.inner.store.checkpoint_get(thread_id, *turn_id)?.ok_or_else(|| anyhow!("no checkpoint for that turn"))?;
                 let to = match c.after {
                     Some(a) => a,
                     None => repo.snapshot("koko diff (in progress)").await?,
@@ -6396,7 +6396,7 @@ impl Orchestrator {
                 turn.pending_completion = Some(completion.clone());
                 let PendingTurnCompletion { stop_reason, usage, cost_usd, duration_ms, anchors } = completion;
                 if (anchors.turn_id.is_some() || anchors.previous_end.is_some())
-                    && let Ok(Some(mut c)) = self.inner.store.checkpoint_get(turn.id)
+                    && let Ok(Some(mut c)) = self.inner.store.checkpoint_get(thread_id, turn.id)
                 {
                     c.provider_turn_id = anchors.turn_id.clone();
                     c.provider_turn_end = anchors.previous_end.clone();
@@ -9225,7 +9225,7 @@ mod tests {
         let turn_id = live.turn.lock().await.as_ref().unwrap().id;
         // The before snapshot is taken once the turn is ready, and announced after it is stored.
         // Wait for that, however long git takes on a loaded runner, not against a short clock.
-        while fixture.store.checkpoint_get(turn_id).unwrap().is_none() {
+        while fixture.store.checkpoint_get(thread.id, turn_id).unwrap().is_none() {
             match tokio::time::timeout(Duration::from_secs(60), events.recv()).await.expect("the before checkpoint is announced") {
                 Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                 Err(error) => panic!("thread events ended: {error:?}"),
@@ -9251,7 +9251,7 @@ mod tests {
 
         // The after snapshot lands after the turn ended; wait for it to be
         // recorded (a revert refuses while a checkpoint is still being written).
-        while fixture.store.checkpoint_get(turn_id).unwrap().is_none_or(|c| c.after.is_none()) {
+        while fixture.store.checkpoint_get(thread.id, turn_id).unwrap().is_none_or(|c| c.after.is_none()) {
             match tokio::time::timeout(Duration::from_secs(60), events.recv()).await.expect("the after checkpoint is announced") {
                 Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                 Err(error) => panic!("thread events ended: {error:?}"),
@@ -9264,7 +9264,7 @@ mod tests {
             .find(|event| matches!(&event.payload, EventPayload::CheckpointUpdated { checkpoint } if checkpoint.after.is_some()))
             .expect("the after checkpoint is recorded");
         assert!(after.seq > completed, "the checkpoint follows the turn's end");
-        let checkpoint = fixture.store.checkpoint_get(turn_id).unwrap().unwrap();
+        let checkpoint = fixture.store.checkpoint_get(thread.id, turn_id).unwrap().unwrap();
         let shown = std::process::Command::new("git")
             .arg("-C")
             .arg(&fixture.root)
@@ -9289,7 +9289,7 @@ mod tests {
         live.turn_ready.notified().await;
         let turn_id = live.turn.lock().await.as_ref().unwrap().id;
         // Wait for the before checkpoint's announcement, not against a short clock.
-        while fixture.store.checkpoint_get(turn_id).unwrap().is_none() {
+        while fixture.store.checkpoint_get(thread.id, turn_id).unwrap().is_none() {
             match tokio::time::timeout(Duration::from_secs(60), events.recv()).await.expect("the before checkpoint is announced") {
                 Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                 Err(error) => panic!("thread events ended: {error:?}"),

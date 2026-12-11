@@ -221,8 +221,7 @@ impl AppTools {
         let repo = Repo::new(&thread.cwd);
         let checkpoint = match args.turn_id {
             Some(turn_id) => {
-                let checkpoint = self.store.checkpoint_get(turn_id)?.ok_or_else(|| anyhow!("no checkpoint for that turn"))?;
-                ensure!(checkpoint.thread_id == thread_id, "checkpoint belongs to another thread");
+                let checkpoint = self.store.checkpoint_get(thread_id, turn_id)?.ok_or_else(|| anyhow!("no checkpoint for that turn"))?;
                 Some(checkpoint)
             }
             None => None,

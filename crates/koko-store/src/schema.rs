@@ -902,6 +902,39 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX terminal_command_history_project ON terminal_command_history(project_id, id);
     COMMIT;
     ",
+    // Fork lineage (#277): a thread forked from another thread on this
+    // machine records its source thread and turn, how the provider
+    // conversation carried over, and where it runs (`ForkLineage` as JSON).
+    "
+    BEGIN;
+    ALTER TABLE threads ADD COLUMN forked_from TEXT;
+    COMMIT;
+    ",
+    // Checkpoints key by (thread, turn) (#277): a fork copies its source's
+    // kept turns under the same turn ids, so one turn id can hold a
+    // checkpoint in two threads.
+    "
+    BEGIN;
+    CREATE TABLE checkpoints_v2 (
+        turn_id TEXT NOT NULL,
+        thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+        before_commit TEXT NOT NULL,
+        after_commit TEXT,
+        created_at TEXT NOT NULL,
+        provider_turn_id TEXT,
+        provider_turn_end TEXT,
+        repos TEXT,
+        incomplete INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (thread_id, turn_id)
+    );
+    INSERT INTO checkpoints_v2(turn_id, thread_id, before_commit, after_commit, created_at, provider_turn_id, provider_turn_end, repos, incomplete)
+    SELECT turn_id, thread_id, before_commit, after_commit, created_at, provider_turn_id, provider_turn_end, repos, incomplete
+    FROM checkpoints ORDER BY rowid;
+    DROP TABLE checkpoints;
+    ALTER TABLE checkpoints_v2 RENAME TO checkpoints;
+    CREATE INDEX checkpoints_thread ON checkpoints(thread_id, created_at);
+    COMMIT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {

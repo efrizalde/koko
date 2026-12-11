@@ -2929,7 +2929,7 @@ mod tests {
         std::fs::write(workspace.join("a.txt"), "one\nTWO\nthree\nfour\n").unwrap();
         std::fs::write(workspace.join("b.txt"), "new file\n").unwrap();
         let after = repo.snapshot("after").await.unwrap();
-        let mut checkpoint = fixture.store.checkpoint_get(turn_id).unwrap().unwrap();
+        let mut checkpoint = fixture.store.checkpoint_get(thread.id, turn_id).unwrap().unwrap();
         checkpoint.after = Some(after);
         fixture.store.checkpoint_upsert(&checkpoint).unwrap();
         fixture.emit(&thread, EventPayload::CheckpointUpdated { checkpoint });

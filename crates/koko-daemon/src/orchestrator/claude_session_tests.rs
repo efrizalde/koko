@@ -843,7 +843,7 @@ async fn a_resent_turn_stop_ended_takes_no_checkpoint() {
     started.unwrap();
     drop(guard);
 
-    assert!(fixture.store.checkpoint_get(turn_id).unwrap().is_none(), "no snapshot for a stopped turn");
+    assert!(fixture.store.checkpoint_get(thread.id, turn_id).unwrap().is_none(), "no snapshot for a stopped turn");
     assert_eq!(interrupted_turns(&fixture, &thread), [Some(turn_id)]);
     assert!(live.turn.lock().await.is_none());
     assert!(launches.lock().unwrap()[0].messages.try_lock().unwrap().is_empty());

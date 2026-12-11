@@ -308,7 +308,7 @@ mod tests {
             ..start.clone()
         };
         store.checkpoint_upsert(&end).unwrap();
-        let stored = store.checkpoint_get(turn_id).unwrap().unwrap();
+        let stored = store.checkpoint_get(thread.id, turn_id).unwrap().unwrap();
         assert_eq!(stored.repos, [repo("api", "a1", Some("a2")), repo("web", "w1", Some("w2"))]);
         assert!(stored.incomplete, "an incomplete snapshot stays incomplete");
         assert_eq!(store.checkpoints_for_thread(thread.id).unwrap()[0].repos.len(), 2);
