@@ -1355,13 +1355,40 @@ impl Store {
         })
     }
 
-    /// Find the durable acceptance record for a client-supplied message id.
-    pub fn turn_started_receipt(&self, message_id: MessageId) -> Result<Option<(ThreadId, TurnId, UserMessage)>> {
+    /// Find the durable acceptance record for a client-supplied message id
+    /// on one thread. Receipts are per thread: a fork's copied log carries
+    /// the source's message ids, and a retry must resolve on its own thread.
+    pub fn turn_started_receipt(&self, thread_id: ThreadId, message_id: MessageId) -> Result<Option<(ThreadId, TurnId, UserMessage)>> {
         self.with(|c| {
             let event = c
                 .query_row(
                     "SELECT seq, thread_id, turn_id, at, payload FROM events
-                     WHERE kind='turn_started' AND json_extract(payload, '$.message_id')=?1 LIMIT 1",
+                     WHERE kind='turn_started' AND thread_id=?1 AND json_extract(payload, '$.message_id')=?2 LIMIT 1",
+                    params![thread_id.to_string(), message_id.to_string()],
+                    row_to_event,
+                )
+                .optional()?;
+            event
+                .map(|event| match event.payload {
+                    EventPayload::TurnStarted { message_id: stored_id, message } if stored_id == message_id => {
+                        Ok((event.thread_id, event.turn_id.ok_or_else(|| anyhow::anyhow!("turn_started event has no turn id"))?, message))
+                    }
+                    _ => Err(anyhow::anyhow!("turn_started receipt payload is inconsistent")),
+                })
+                .transpose()
+        })
+    }
+
+    /// The earliest thread that accepted a message id, for callers that
+    /// track a delivery without knowing its thread (schedule runs). A fork
+    /// copy carries the same id later, so the earliest record is the
+    /// original delivery.
+    pub fn turn_started_receipt_any(&self, message_id: MessageId) -> Result<Option<(ThreadId, TurnId, UserMessage)>> {
+        self.with(|c| {
+            let event = c
+                .query_row(
+                    "SELECT seq, thread_id, turn_id, at, payload FROM events
+                     WHERE kind='turn_started' AND json_extract(payload, '$.message_id')=?1 ORDER BY seq LIMIT 1",
                     [message_id.to_string()],
                     row_to_event,
                 )
@@ -2153,7 +2180,11 @@ impl Store {
                 None
             } else {
                 let existing: Option<String> = tx
-                    .query_row("SELECT repos FROM checkpoints WHERE turn_id = ?1", [c.turn_id.to_string()], |r| r.get(0))
+                    .query_row(
+                        "SELECT repos FROM checkpoints WHERE thread_id = ?1 AND turn_id = ?2",
+                        params![c.thread_id.to_string(), c.turn_id.to_string()],
+                        |r| r.get(0),
+                    )
                     .optional()?
                     .flatten();
                 let mut merged: Vec<RepoCheckpoint> = existing.map(|json| serde_json::from_str(&json)).transpose()?.unwrap_or_default();
@@ -2168,7 +2199,7 @@ impl Store {
             tx.execute(
                 "INSERT INTO checkpoints(turn_id, thread_id, before_commit, after_commit, created_at, provider_turn_id, provider_turn_end, repos, incomplete)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-                 ON CONFLICT(turn_id) DO UPDATE SET after_commit = excluded.after_commit,
+                 ON CONFLICT(thread_id, turn_id) DO UPDATE SET after_commit = excluded.after_commit,
                     provider_turn_id = COALESCE(excluded.provider_turn_id, checkpoints.provider_turn_id),
                     provider_turn_end = COALESCE(excluded.provider_turn_end, checkpoints.provider_turn_end),
                     repos = COALESCE(excluded.repos, checkpoints.repos),
@@ -2190,15 +2221,31 @@ impl Store {
         })
     }
 
-    pub fn checkpoint_get(&self, turn_id: TurnId) -> Result<Option<Checkpoint>> {
+    pub fn checkpoint_get(&self, thread_id: ThreadId, turn_id: TurnId) -> Result<Option<Checkpoint>> {
         self.with(|conn| {
             Ok(conn
                 .query_row(
-                    "SELECT turn_id, thread_id, before_commit, after_commit, created_at, provider_turn_id, provider_turn_end, repos, incomplete FROM checkpoints WHERE turn_id = ?1",
-                    [turn_id.to_string()],
+                    "SELECT turn_id, thread_id, before_commit, after_commit, created_at, provider_turn_id, provider_turn_end, repos, incomplete FROM checkpoints WHERE thread_id = ?1 AND turn_id = ?2",
+                    params![thread_id.to_string(), turn_id.to_string()],
                     row_to_checkpoint,
                 )
                 .optional()?)
+        })
+    }
+
+    /// The thread that owns a checkpoint for this turn, if any. Turn ids are
+    /// unique per conversation, but a fork copies its source's turn ids, so
+    /// ownership questions ("is this another thread's checkpoint?") need the
+    /// unscoped lookup.
+    pub fn checkpoint_owner(&self, turn_id: TurnId) -> Result<Option<ThreadId>> {
+        self.with(|conn| {
+            Ok(conn
+                .query_row("SELECT thread_id FROM checkpoints WHERE turn_id = ?1 LIMIT 1", [turn_id.to_string()], |row| {
+                    row.get::<_, String>(0)
+                })
+                .optional()?
+                .map(|id| id.parse())
+                .transpose()?)
         })
     }
 
@@ -2434,7 +2481,7 @@ fn stamp_runtime_task_sequence(payload: &mut EventPayload, seq: EventSeq) -> boo
 
 const THREAD_SELECT: &str = "SELECT id, project_id, title, provider_kind, provider_instance, model, effort, permission_mode, status,
     worktree_path, worktree_branch, cwd, provider_session_id, pinned, created_at, updated_at, last_seq,
-    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, moved, older_at, keep_out_of_older FROM threads";
+    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, moved, older_at, keep_out_of_older, forked_from FROM threads";
 
 const THREAD_MESSAGE_SELECT: &str = "SELECT id, operation_id, from_thread_id, to_thread_id, purpose, reply_to, body, delivery, state,
     held_reason, created_at, updated_at FROM thread_messages";
@@ -2585,6 +2632,7 @@ fn row_to_thread(r: &rusqlite::Row<'_>) -> rusqlite::Result<Thread> {
         moved: r.get::<_, Option<String>>(24)?.map(|json| serde_json::from_str(&json).map_err(other)).transpose()?,
         older_at: r.get::<_, Option<String>>(25)?.map(parse_time).transpose()?,
         keep_out_of_older: r.get(26)?,
+        forked_from: r.get::<_, Option<String>>(27)?.map(|json| serde_json::from_str(&json).map_err(other)).transpose()?,
         latest_reply_preview: None,
     })
 }
@@ -2782,8 +2830,8 @@ fn write_thread(c: &Connection, t: &Thread) -> Result<()> {
     c.execute(
         "INSERT INTO threads(id, project_id, title, provider_kind, provider_instance, model, effort, permission_mode,
                     status, worktree_path, worktree_branch, cwd, provider_session_id, pinned, created_at, updated_at, last_seq,
-                    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)
+                    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, forked_from)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)
                  ON CONFLICT(id) DO UPDATE SET
                     provider_kind = excluded.provider_kind, provider_instance = excluded.provider_instance,
                     title = excluded.title, model = excluded.model, effort = excluded.effort, permission_mode = excluded.permission_mode,
@@ -2796,7 +2844,8 @@ fn write_thread(c: &Connection, t: &Thread) -> Result<()> {
                     delegation = COALESCE(excluded.delegation, threads.delegation),
                     members = COALESCE(excluded.members, threads.members),
                     origin = COALESCE(threads.origin, excluded.origin),
-                    inbound = COALESCE(threads.inbound, excluded.inbound)",
+                    inbound = COALESCE(threads.inbound, excluded.inbound),
+                    forked_from = COALESCE(excluded.forked_from, threads.forked_from)",
         params![
             t.id.to_string(),
             t.project_id.to_string(),
@@ -2822,6 +2871,7 @@ fn write_thread(c: &Connection, t: &Thread) -> Result<()> {
             (!t.members.is_empty()).then(|| serde_json::to_string(&t.members)).transpose()?,
             t.origin.as_ref().map(serde_json::to_string).transpose()?,
             t.inbound.as_ref().map(serde_json::to_string).transpose()?,
+            t.forked_from.as_ref().map(serde_json::to_string).transpose()?,
         ],
     )?;
     Ok(())
@@ -3139,6 +3189,7 @@ mod tests {
             subagent: None,
             delegation: None,
             members: Vec::new(),
+            forked_from: None,
         };
         store.thread_upsert(&thread).unwrap();
         (store, thread)
@@ -3213,6 +3264,7 @@ mod tests {
             subagent: None,
             delegation: None,
             members: Vec::new(),
+            forked_from: None,
         };
         let history = vec![ThreadEvent {
             seq: 999,
@@ -3345,6 +3397,7 @@ mod tests {
             subagent: None,
             delegation: None,
             members: Vec::new(),
+            forked_from: None,
         };
         s.thread_upsert(&t).unwrap();
         let e = s.event_append(t.id, None, EventPayload::ThreadCreated { thread: t.clone() }).unwrap();
@@ -3456,6 +3509,7 @@ mod tests {
             subagent: None,
             delegation: None,
             members: Vec::new(),
+            forked_from: None,
         };
         store.thread_upsert(&thread).unwrap();
         let turn = Uuid::now_v7();
@@ -4217,6 +4271,7 @@ mod orchestration_tests {
             subagent: None,
             delegation,
             members: Vec::new(),
+            forked_from: None,
         }
     }
 
@@ -4827,6 +4882,7 @@ mod coordinator_upgrade_tests {
             subagent: None,
             delegation: None,
             members: Vec::new(),
+            forked_from: None,
         };
         store.thread_upsert(&thread).unwrap();
         (store, thread)

@@ -366,6 +366,18 @@ pub enum EventPayload {
         #[serde(default)]
         conversation: RewindConversation,
     },
+    /// This thread forked from another thread: the copied history ends at
+    /// `source_turn_id`, and this event is the visible boundary. Emitted
+    /// once, right after the copied events, with the source turn as its
+    /// turn so clients draw the divider after that turn.
+    ThreadForked {
+        source_thread_id: ThreadId,
+        source_turn_id: TurnId,
+        /// The source thread's title when the fork was made.
+        source_title: String,
+        conversation: crate::ForkConversation,
+        environment: crate::ForkEnvironment,
+    },
     /// After a turn of a group worktree thread: these deselected members' original
     /// checkouts changed (uncommitted files or HEAD) while the turn ran. Never reverted.
     OutsideRepoChanged {
@@ -487,6 +499,7 @@ impl EventPayload {
             Self::ProviderNotice { .. } => "provider_notice",
             Self::CheckpointUpdated { .. } => "checkpoint_updated",
             Self::WorkspaceReverted { .. } => "workspace_reverted",
+            Self::ThreadForked { .. } => "thread_forked",
             Self::OutsideRepoChanged { .. } => "outside_repo_changed",
             Self::PullRequestLinked { .. } => "pull_request_linked",
             Self::ContextRotationStarted { .. } => "context_rotation_started",

@@ -433,6 +433,18 @@ fn apply_transcript_event(
             EventPayload::SessionImported { .. } => {
                 out.push(TranscriptEntry::Notice { turn_id: last_turn_id_value.unwrap_or_default(), seq: ev.seq, at: ev.at, level: NoticeLevel::Info, text: "Session resumed. Earlier messages are shown above.".into(), data: None, problem: None });
             }
+            EventPayload::ThreadForked { source_thread_id, source_turn_id, source_title, conversation, environment } => {
+                out.push(TranscriptEntry::Forked {
+                    turn_id: *source_turn_id,
+                    seq: ev.seq,
+                    source_thread_id: *source_thread_id,
+                    source_turn_id: *source_turn_id,
+                    source_title: source_title.clone(),
+                    conversation: *conversation,
+                    environment: *environment,
+                    at: ev.at,
+                });
+            }
             EventPayload::TurnResumed => {
                 let Some(turn_id) = turn_id else { continue };
                 last_turn_id_value = Some(turn_id);

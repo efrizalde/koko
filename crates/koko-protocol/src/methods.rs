@@ -6753,6 +6753,8 @@ method!(
     ThreadsForkToMachineResult
 );
 method!(PeerFork, "peer.fork", Some(Scope::MachineDelegate), PeerForkParams, PeerForkResult);
+// Fork from a turn on this machine (payloads in fork.rs).
+method!(ThreadsFork, "threads.fork", Some(Scope::OrchestrationOperate), ThreadsForkParams, ThreadsForkResult);
 // Continue on another machine (M3, F2; payloads in move_thread.rs).
 method!(
     ThreadsMoveToMachine,
@@ -7163,6 +7165,7 @@ registry!(
     ThreadsForkNote,
     ThreadsForkToMachine,
     PeerFork,
+    ThreadsFork,
     ThreadsMoveToMachine,
     ThreadsMoveAbandon,
     PeerMovePrepare,

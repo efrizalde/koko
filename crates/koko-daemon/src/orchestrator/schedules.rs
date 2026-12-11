@@ -710,7 +710,7 @@ impl Orchestrator {
 
     /// The thread on this machine that got `message_id`, sent or waiting in its queue.
     fn delivered_thread(&self, message_id: Uuid) -> Option<ThreadId> {
-        if let Ok(Some((thread_id, _, _))) = self.inner.store.turn_started_receipt(message_id) {
+        if let Ok(Some((thread_id, _, _))) = self.inner.store.turn_started_receipt_any(message_id) {
             return Some(thread_id);
         }
         self.inner.store.queue_receipt(message_id).ok().flatten().map(|queued| queued.thread_id)
@@ -1118,7 +1118,7 @@ impl Orchestrator {
         message: UserMessage,
     ) -> Result<ScheduleLaunchResult> {
         // Sent or queued already: a repeated request after a lost answer.
-        if self.inner.store.turn_started_receipt(launch.message_id)?.is_some()
+        if self.inner.store.turn_started_receipt(thread_id, launch.message_id)?.is_some()
             || self.inner.store.queue_receipt(launch.message_id)?.is_some()
         {
             return Ok(ScheduleLaunchResult::Started { thread_id });
@@ -1170,7 +1170,7 @@ impl Orchestrator {
         let launch = &params.launch;
         // Followed from before the send, as a run of this machine's own is; a repeated request whose turn already
         // started follows nothing new.
-        let follow = launch.run_id.filter(|_| self.inner.store.turn_started_receipt(launch.message_id).ok().flatten().is_none());
+        let follow = launch.run_id.filter(|_| self.inner.store.turn_started_receipt_any(launch.message_id).ok().flatten().is_none());
         if let Some(run_id) = follow {
             let home = RemoteRun { run_id, schedule_id: launch.schedule_id, home: from.to_string() };
             self.follow_run_message(launch.message_id, &home.encode());

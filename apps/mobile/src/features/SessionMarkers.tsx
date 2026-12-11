@@ -9,9 +9,21 @@ import { modelLabel } from "../state/tasksModel";
 import type { Block } from "../state/transcript";
 import { SystemRowLine } from "./CoordinatorCards";
 import { SettledLine } from "./RequestCards";
+import { openThread } from "./taskActions";
 
 export function SessionClearedRow() {
   return <SystemRowLine text="New session" />;
+}
+
+/** The fork boundary (#277): where this thread branched off its source. Tapping opens the original. */
+export function ForkedRow({ block }: { block: Extract<Block, { kind: "forked" }> }) {
+  return (
+    <SystemRowLine
+      text={`Forked from “${block.sourceTitle}”`}
+      hint="Opens the original thread"
+      onPress={() => openThread(block.sourceThreadId)}
+    />
+  );
 }
 
 const effortName = (effort: string) => (effort === "xhigh" ? "X-High" : effort.charAt(0).toUpperCase() + effort.slice(1));

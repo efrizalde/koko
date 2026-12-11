@@ -272,6 +272,7 @@ async fn below_full_access_a_call_may_change_only_threads_the_calling_machine_st
             subagent: None,
             delegation: None,
             members: Vec::new(),
+            forked_from: None,
         }
     };
     let started_by_a = own(
@@ -827,6 +828,7 @@ async fn restart_closes_open_record_turns_declines_cards_and_archives_listing_on
             subagent: None,
             delegation: None,
             members: Vec::new(),
+            forked_from: None,
         }
     };
     let orchestrator = &fixture.orchestrator;

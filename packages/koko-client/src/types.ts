@@ -464,6 +464,26 @@ export interface Thread {
    * the listed value when a row arrives without it.
    */
   latest_reply_preview?: string | null;
+  /**
+   * Set when this thread was forked from another thread's settled turn: the
+   * source, the boundary turn, and how the provider conversation carried
+   * over. Only the daemon sets it; the source thread is never changed.
+   */
+  forked_from?: ForkLineage | null;
+}
+
+/** How a fork carried the provider conversation across the boundary. */
+export type ForkConversation = "native" | "reconstructed";
+
+/** Where a fork runs: its own worktree at the boundary, or the source's folder. */
+export type ForkEnvironment = "worktree" | "local";
+
+export interface ForkLineage {
+  thread_id: ThreadId;
+  turn_id: TurnId;
+  title: string;
+  conversation: ForkConversation;
+  environment: ForkEnvironment;
 }
 
 export type DelegationRole = "implementation" | "research" | "review" | "design" | "test" | "general";
@@ -1349,6 +1369,18 @@ export type TranscriptEntry =
       at: DateTime;
     }
   | {
+      /** This thread forked from another thread after `source_turn_id`: history above is copied, below is the fork's own. */
+      role: "forked";
+      turn_id: TurnId;
+      seq: EventSeq;
+      source_thread_id: ThreadId;
+      source_turn_id: TurnId;
+      source_title: string;
+      conversation: ForkConversation;
+      environment: ForkEnvironment;
+      at: DateTime;
+    }
+  | {
       /** A pull request this turn created or pushed to. */
       role: "pull_request_linked";
       turn_id: TurnId;
@@ -1663,6 +1695,15 @@ export type EventPayload =
     }
   | { kind: "checkpoint_updated"; checkpoint: Checkpoint }
   | { kind: "workspace_reverted"; to_turn_id: TurnId; commit: string; files_restored?: boolean; conversation?: RewindConversation }
+  /** This thread was forked from another thread after `source_turn_id`; earlier history is copied, later turns are the fork's own. */
+  | {
+      kind: "thread_forked";
+      source_thread_id: ThreadId;
+      source_turn_id: TurnId;
+      source_title: string;
+      conversation: ForkConversation;
+      environment: ForkEnvironment;
+    }
   /** After a turn of a group worktree thread: deselected members' checkouts changed. Never reverted. */
   | { kind: "outside_repo_changed"; repos: OutsideRepoChange[] }
   /** After a turn: it created or pushed to this pull request. Once per pull request per turn. */
@@ -3017,6 +3058,22 @@ export interface ThreadsRevertResult {
   files_restored?: boolean;
   /** The rewound turn's original message, for returning it to the composer. */
   message?: UserMessage | null;
+}
+
+export interface ThreadsForkParams {
+  thread_id: ThreadId;
+  /** The settled turn to fork from; absent forks the whole thread through its last settled turn. */
+  turn_id?: TurnId | null;
+  environment: ForkEnvironment;
+  /** Absent names the fork after the source. */
+  title?: string | null;
+  /** Repeating a call with the same id returns the fork it already made. */
+  operation_id?: string | null;
+}
+
+export interface ThreadsForkResult {
+  thread: Thread;
+  conversation: ForkConversation;
 }
 
 export interface ThreadsRegenerateParams {
@@ -6043,6 +6100,7 @@ export interface Methods {
   "threads.checkpoints": [ThreadsCheckpointsParams, ThreadsCheckpointsResult];
   "threads.diff": [ThreadsDiffParams, Diff];
   "threads.revert": [ThreadsRevertParams, ThreadsRevertResult];
+  "threads.fork": [ThreadsForkParams, ThreadsForkResult];
   "threads.regenerate": [ThreadsRegenerateParams, ThreadsRegenerateResult];
   "terminals.create": [TerminalsCreateParams, TerminalInfo];
   "terminals.list": [TerminalsListParams, TerminalsListResult];

@@ -414,6 +414,7 @@ pub fn transcript(r: &ThreadsGetResult) {
             TranscriptEntry::Notice { text, .. } => println!("  ! {text}"),
             TranscriptEntry::Reverted { commit, .. } => println!("  ↶ reverted to {commit}"),
             TranscriptEntry::SessionCleared { .. } => println!("  ── new session ──"),
+            TranscriptEntry::Forked { source_title, .. } => println!("  ── forked from \"{source_title}\" ──"),
             TranscriptEntry::SettingsChanged { model, effort, .. } => {
                 println!("  · {} · {}", model.as_deref().unwrap_or("default model"), effort.as_deref().unwrap_or("default effort"))
             }

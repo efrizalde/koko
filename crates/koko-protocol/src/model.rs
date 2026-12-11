@@ -642,6 +642,13 @@ pub struct Thread {
     /// that continues the work). Only the daemon writes it, and a stale copy of the thread never changes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved: Option<MoveInfo>,
+    /// Set when this thread was forked from another thread on this machine
+    /// (`threads.fork`): the source thread and turn its history ends at, how
+    /// the provider conversation carried over, and where the fork runs.
+    /// Written once at fork time; the conversation field alone may change if
+    /// a native fork falls back to reconstruction at the first send.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forked_from: Option<ForkLineage>,
     /// Set while the thread sits in its project's Older group: no turn ran for the `older_after` setting's time.
     /// Only the daemon moves a thread there (never a pinned, busy, child or opted-out one); a new turn, "Move out of
     /// Older" and unarchiving take it out. Older threads are listed like any other; clients group them.
@@ -3034,6 +3041,19 @@ pub enum TranscriptEntry {
         conversation: RewindConversation,
         at: DateTime<Utc>,
     },
+    /// This thread forked from another thread after `source_turn_id`: the
+    /// history above is copied, everything below is the fork's own.
+    Forked {
+        turn_id: TurnId,
+        #[serde(default)]
+        seq: EventSeq,
+        source_thread_id: ThreadId,
+        source_turn_id: TurnId,
+        source_title: String,
+        conversation: ForkConversation,
+        environment: ForkEnvironment,
+        at: DateTime<Utc>,
+    },
     /// Deselected repositories of a group worktree thread changed outside its
     /// worktree during this turn. Koko never reverts them; clients show a quiet warning.
     OutsideRepoChanged {
@@ -3960,6 +3980,45 @@ pub enum RewindConversation {
     /// rewound turns. Kept for events recorded before the fresh-session
     /// fallback existed.
     Unchanged,
+}
+
+/// How a fork's provider conversation carried over from its source, so
+/// clients can label the boundary honestly.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum ForkConversation {
+    /// The provider session itself forks at the boundary turn on the fork's
+    /// first send; later source turns never enter its history.
+    Native,
+    /// The provider cannot fork its session here, so the fork's first send
+    /// starts a fresh session seeded with the retained transcript.
+    Reconstructed,
+}
+
+/// Where a fork runs, chosen when it is created.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum ForkEnvironment {
+    /// Its own git worktree and branch, starting at the boundary turn's
+    /// checkpoint.
+    Worktree,
+    /// The source thread's current folder: its worktree when it has one,
+    /// else the project checkout. Two threads can then write one folder.
+    Local,
+}
+
+/// The lineage of a thread forked from another thread on this machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ForkLineage {
+    /// The thread this one forked from.
+    pub thread_id: ThreadId,
+    /// The source turn this thread's copied history ends at.
+    pub turn_id: TurnId,
+    /// The source thread's title when the fork was made, for the boundary
+    /// divider when the source is renamed or gone.
+    pub title: String,
+    pub conversation: ForkConversation,
+    pub environment: ForkEnvironment,
 }
 
 /// Git snapshots bracketing one turn. `after` is absent while the turn runs.

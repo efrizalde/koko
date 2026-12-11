@@ -622,6 +622,8 @@ expression: scopes
   - "orchestration:operate"
 - - peer.fork
   - "machine:delegate"
+- - threads.fork
+  - "orchestration:operate"
 - - threads.move_to_machine
   - "orchestration:operate"
 - - threads.move_abandon

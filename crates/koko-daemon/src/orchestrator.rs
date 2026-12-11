@@ -35,6 +35,7 @@ mod claude_sessions;
 mod delegation;
 mod federated_tools;
 pub(crate) mod fork_machine;
+mod fork_turn;
 pub(crate) mod group_git;
 mod group_pr;
 mod group_transfer;
@@ -1584,7 +1585,7 @@ impl Orchestrator {
                 }
             }
             for turn_id in checkpoint_turns {
-                if self.inner.store.checkpoint_get(turn_id)?.is_some_and(|checkpoint| checkpoint.after.is_none()) {
+                if self.inner.store.checkpoint_get(t.id, turn_id)?.is_some_and(|checkpoint| checkpoint.after.is_none()) {
                     self.checkpoint(t, turn_id, "after").await;
                 }
             }
@@ -2041,6 +2042,7 @@ impl Orchestrator {
             subagent: None,
             delegation: None,
             members,
+            forked_from: None,
         };
         let store = self.inner.store.clone();
         let (thread, events) = tokio::task::spawn_blocking(move || store.thread_import(thread, history.events)).await??;
@@ -2256,6 +2258,7 @@ impl Orchestrator {
             subagent: None,
             delegation: None,
             members,
+            forked_from: None,
         };
         self.inner.store.thread_upsert(&thread)?;
         if params.pin_account || thread.provider.instance != "default" {
@@ -2599,7 +2602,9 @@ impl Orchestrator {
                 .message;
         }
         self.resolve_attachments(&mut message);
-        if retryable && let Some((stored_thread_id, turn_id, stored_message)) = self.inner.store.turn_started_receipt(message_id)? {
+        if retryable
+            && let Some((stored_thread_id, turn_id, stored_message)) = self.inner.store.turn_started_receipt(thread_id, message_id)?
+        {
             if stored_thread_id != thread_id || stored_message != self.stored_shape(&message)? {
                 return Err(anyhow!("message_id already belongs to a different thread or message"));
             }
@@ -2852,7 +2857,7 @@ impl Orchestrator {
         self.resolve_attachments(&mut params.message);
         let receipt = || -> Result<Option<methods::ThreadsSendResult>> {
             if let Some((thread, turn_id, message)) =
-                self.inner.store.steering_receipt(params.id)?.or(self.inner.store.turn_started_receipt(params.id)?)
+                self.inner.store.steering_receipt(params.id)?.or(self.inner.store.turn_started_receipt(params.thread_id, params.id)?)
             {
                 if thread != params.thread_id
                     || serde_json::to_value(message)? != serde_json::to_value(self.stored_shape(&params.message)?)?
@@ -2870,7 +2875,7 @@ impl Orchestrator {
                 if self.inner.store.queue_is_pending(params.id)? {
                     return Ok(Some(methods::ThreadsSendResult { turn_id: Uuid::nil(), message_id: params.id, queued: true }));
                 }
-                if let Some((thread, turn_id, _)) = self.inner.store.turn_started_receipt(params.id)?
+                if let Some((thread, turn_id, _)) = self.inner.store.turn_started_receipt(params.thread_id, params.id)?
                     && thread == params.thread_id
                 {
                     return Ok(Some(methods::ThreadsSendResult { turn_id, message_id: params.id, queued: false }));
@@ -3201,7 +3206,7 @@ impl Orchestrator {
             koko_drivers::SteerOutcome::RevertToFollowup => {
                 if self.inner.store.steering_receipt(queued.id)?.is_none()
                     && self.inner.store.queue_receipt(queued.id)?.is_none()
-                    && self.inner.store.turn_started_receipt(queued.id)?.is_none()
+                    && self.inner.store.turn_started_receipt(thread_id, queued.id)?.is_none()
                 {
                     self.messaging_steer_reverted(thread_id, turn_id, queued.id);
                     if let Err(error) = self.enqueue(queued) {
@@ -3271,7 +3276,7 @@ impl Orchestrator {
             let handled = (|| -> Result<bool> {
                 Ok(self.inner.store.steering_receipt(message.id)?.is_some()
                     || self.inner.store.queue_receipt(message.id)?.is_some()
-                    || self.inner.store.turn_started_receipt(message.id)?.is_some())
+                    || self.inner.store.turn_started_receipt(thread_id, message.id)?.is_some())
             })();
             match handled {
                 Ok(true) => continue,
@@ -4009,7 +4014,7 @@ impl Orchestrator {
                     },
                 );
                 let drained_answer_turn = || -> Result<Option<TurnId>> {
-                    if let Some((_, turn_id, _)) = self.inner.store.turn_started_receipt(message_id)? {
+                    if let Some((_, turn_id, _)) = self.inner.store.turn_started_receipt(params.thread_id, message_id)? {
                         return Ok(Some(turn_id));
                     }
                     if self.inner.store.queue_receipt(message_id)?.is_some() {
@@ -4510,7 +4515,7 @@ impl Orchestrator {
                 repos: Vec::new(),
                 incomplete: false,
             },
-            _ => match self.inner.store.checkpoint_get(turn_id) {
+            _ => match self.inner.store.checkpoint_get(thread.id, turn_id) {
                 Ok(Some(mut c)) => {
                     c.after = Some(commit);
                     c
@@ -4720,7 +4725,7 @@ impl Orchestrator {
         const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
         let (from, to, base) = match &source {
             DiffSource::Turn { turn_id } => {
-                let c = self.inner.store.checkpoint_get(*turn_id)?.ok_or_else(|| anyhow!("no checkpoint for that turn"))?;
+                let c = self.inner.store.checkpoint_get(thread_id, *turn_id)?.ok_or_else(|| anyhow!("no checkpoint for that turn"))?;
                 let to = match c.after {
                     Some(a) => a,
                     None => repo.snapshot("koko diff (in progress)").await?,
@@ -5087,7 +5092,45 @@ impl Orchestrator {
             let _ = waiting.changed().await;
         }
         let rewind = self.inner.pending_rewinds.lock().await.remove(&thread.id);
-        self.spawn_session(thread, rewind).await.map(|live| (live, false))
+        let native_fork = rewind.is_some()
+            && thread.forked_from.as_ref().is_some_and(|lineage| lineage.conversation == ForkConversation::Native)
+            && self.inner.store.meta_get(&format!("fork_native:{}", thread.id)).ok().flatten().as_deref() == Some("1");
+        match self.spawn_session(thread, rewind).await {
+            Ok(live) => {
+                if native_fork {
+                    let _ = self.inner.store.meta_set(&format!("fork_native:{}", thread.id), "");
+                }
+                Ok((live, false))
+            }
+            Err(error) if native_fork => {
+                // The provider could not fork its session at the boundary.
+                // The fork keeps its copied transcript and continues from it
+                // instead of failing the send; the lineage says so.
+                let mut fallback = thread.clone();
+                fallback.provider_session_id = None;
+                if let Some(lineage) = &mut fallback.forked_from {
+                    lineage.conversation = ForkConversation::Reconstructed;
+                }
+                self.inner.store.meta_set(&format!("fork_native:{}", thread.id), "")?;
+                if let Some(handoff) = self.inner.store.meta_get(&format!("fork_handoff:{}", thread.id))? {
+                    self.inner.store.meta_set(&format!("handoff:{}", thread.id), &handoff)?;
+                }
+                let fallback = self.update_thread(fallback)?;
+                self.save_account_binding(&fallback)?;
+                self.emit(
+                    thread.id,
+                    None,
+                    EventPayload::ProviderNotice {
+                        text: "The provider couldn't fork its session, so this thread continues from the copied transcript.".into(),
+                        level: NoticeLevel::Info,
+                        data: None,
+                        problem: None,
+                    },
+                )?;
+                self.spawn_session(&fallback, None).await.map(|live| (live, false)).map_err(|_| error)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     async fn spawn_session(&self, thread: &Thread, rewind: Option<RewindPoint>) -> Result<Arc<LiveSession>> {
@@ -6396,7 +6439,7 @@ impl Orchestrator {
                 turn.pending_completion = Some(completion.clone());
                 let PendingTurnCompletion { stop_reason, usage, cost_usd, duration_ms, anchors } = completion;
                 if (anchors.turn_id.is_some() || anchors.previous_end.is_some())
-                    && let Ok(Some(mut c)) = self.inner.store.checkpoint_get(turn.id)
+                    && let Ok(Some(mut c)) = self.inner.store.checkpoint_get(thread_id, turn.id)
                 {
                     c.provider_turn_id = anchors.turn_id.clone();
                     c.provider_turn_end = anchors.previous_end.clone();
@@ -7747,6 +7790,7 @@ mod tests {
             subagent: None,
             delegation: None,
             members: Vec::new(),
+            forked_from: None,
         };
         store.thread_upsert(&thread).unwrap();
         let (events_tx, _) = crate::bounded_broadcast::channel(32, 8 * 1024 * 1024);
@@ -8168,6 +8212,7 @@ mod tests {
                 subagent: None,
                 delegation: None,
                 members: Vec::new(),
+                forked_from: None,
             };
             self.store.thread_upsert(&thread).unwrap();
             thread
@@ -9225,7 +9270,7 @@ mod tests {
         let turn_id = live.turn.lock().await.as_ref().unwrap().id;
         // The before snapshot is taken once the turn is ready, and announced after it is stored.
         // Wait for that, however long git takes on a loaded runner, not against a short clock.
-        while fixture.store.checkpoint_get(turn_id).unwrap().is_none() {
+        while fixture.store.checkpoint_get(thread.id, turn_id).unwrap().is_none() {
             match tokio::time::timeout(Duration::from_secs(60), events.recv()).await.expect("the before checkpoint is announced") {
                 Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                 Err(error) => panic!("thread events ended: {error:?}"),
@@ -9251,7 +9296,7 @@ mod tests {
 
         // The after snapshot lands after the turn ended; wait for it to be
         // recorded (a revert refuses while a checkpoint is still being written).
-        while fixture.store.checkpoint_get(turn_id).unwrap().is_none_or(|c| c.after.is_none()) {
+        while fixture.store.checkpoint_get(thread.id, turn_id).unwrap().is_none_or(|c| c.after.is_none()) {
             match tokio::time::timeout(Duration::from_secs(60), events.recv()).await.expect("the after checkpoint is announced") {
                 Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                 Err(error) => panic!("thread events ended: {error:?}"),
@@ -9264,7 +9309,7 @@ mod tests {
             .find(|event| matches!(&event.payload, EventPayload::CheckpointUpdated { checkpoint } if checkpoint.after.is_some()))
             .expect("the after checkpoint is recorded");
         assert!(after.seq > completed, "the checkpoint follows the turn's end");
-        let checkpoint = fixture.store.checkpoint_get(turn_id).unwrap().unwrap();
+        let checkpoint = fixture.store.checkpoint_get(thread.id, turn_id).unwrap().unwrap();
         let shown = std::process::Command::new("git")
             .arg("-C")
             .arg(&fixture.root)
@@ -9289,7 +9334,7 @@ mod tests {
         live.turn_ready.notified().await;
         let turn_id = live.turn.lock().await.as_ref().unwrap().id;
         // Wait for the before checkpoint's announcement, not against a short clock.
-        while fixture.store.checkpoint_get(turn_id).unwrap().is_none() {
+        while fixture.store.checkpoint_get(thread.id, turn_id).unwrap().is_none() {
             match tokio::time::timeout(Duration::from_secs(60), events.recv()).await.expect("the before checkpoint is announced") {
                 Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                 Err(error) => panic!("thread events ended: {error:?}"),
@@ -12339,4 +12384,5 @@ for line in sys.stdin:
     include!("orchestrator/claude_session_tests.rs");
     include!("orchestrator/session_clear_tests.rs");
     include!("orchestrator/rewind_tests.rs");
+    include!("orchestrator/fork_turn_tests.rs");
 }

@@ -752,7 +752,7 @@ async fn a_user_steer_that_switches_model_restarts_the_turn_but_keeps_the_childr
         .steer(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: t.parent.id, message: UserMessage::text("use sonnet now") })
         .await
         .unwrap();
-    assert!(t.fixture.store.turn_started_receipt(steered.message_id).unwrap().is_some(), "the message started a new turn");
+    assert!(t.fixture.store.turn_started_receipt(t.parent.id, steered.message_id).unwrap().is_some(), "the message started a new turn");
     assert_eq!(t.fixture.store.thread_get(t.parent.id).unwrap().unwrap().model.as_deref(), Some("sonnet"));
     assert_eq!(t.delegation(&b["task_id"]).delegation.unwrap().status, DelegationStatus::Running);
     assert_eq!(beta.interrupts.load(Ordering::SeqCst), 0);

@@ -1086,6 +1086,52 @@ test("work started after a revert is new work, not discarded", () => {
   ])
 })
 
+test("a fork boundary lands as a marker on the copied turn, live and seeded", () => {
+  const turn = (turnId, n) => [
+    { turn_id: turnId, kind: "turn_started", message_id: `u${n}`, message: { parts: [{ type: "text", text: `turn ${n}` }] } },
+    { turn_id: turnId, ...done },
+  ]
+  const forked = {
+    turn_id: "turn-1",
+    kind: "thread_forked",
+    source_thread_id: "source-thread",
+    source_turn_id: "turn-1",
+    source_title: "Original",
+    conversation: "native",
+    environment: "worktree",
+  }
+  const state = fold([...turn("turn-1", 1), forked, ...turn("turn-2", 2)])
+  const groups = groupTurns(state.blocks)
+  const marker = groups[0].markers?.find((block) => block.kind === "forked")
+  assert.equal(marker?.sourceThreadId, "source-thread")
+  assert.equal(marker?.sourceTitle, "Original")
+  assert.equal(marker?.conversation, "native")
+  assert.equal(marker?.environment, "worktree")
+  assert.equal(groups[1].markers, undefined, "the fork's own turns carry no boundary")
+
+  const seeded = seedFromGet({
+    thread: { id: "t", last_seq: 3 },
+    transcript: [
+      { role: "user", id: "u1", turn_id: "turn-1", seq: 1, message: { parts: [{ type: "text", text: "hi" }] }, at: AT },
+      {
+        role: "forked",
+        turn_id: "turn-1",
+        seq: 3,
+        source_thread_id: "source-thread",
+        source_turn_id: "turn-1",
+        source_title: "Original",
+        conversation: "reconstructed",
+        environment: "local",
+        at: AT,
+      },
+    ],
+    pending_approvals: [],
+  })
+  const seededMarker = groupTurns(seeded.blocks)[0].markers?.find((block) => block.kind === "forked")
+  assert.equal(seededMarker?.conversation, "reconstructed")
+  assert.equal(seededMarker?.environment, "local")
+})
+
 test("the cached grouper flips a later turn to discarded when the revert lands", () => {
   const turn = (turnId, n) => [
     { turn_id: turnId, kind: "turn_started", message_id: `u${n}`, message: { parts: [{ type: "text", text: `turn ${n}` }] } },
