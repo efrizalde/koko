@@ -23,7 +23,7 @@ export function goToNextAttention(): boolean {
   const state = getState()
   const nav = getNav()
   const threads = state.threads.filter((thread) => inSpace(thread.project_id, state.projects, currentSpaceId()))
-  const items = attentionItems(threads, { unread: nav.unread, attentionDismissals: nav.attentionDismissals, pending: nav.pending })
+  const items = attentionItems(threads, { unread: nav.unread, attentionDismissals: nav.attentionDismissals, pending: nav.pending, now: Date.now() })
   const next = nextAttentionThread(items, state.selectedId)
   if (!next) return false
   openThread(next.id)

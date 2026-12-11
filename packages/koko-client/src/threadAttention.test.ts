@@ -15,8 +15,8 @@ function thread(partial: Partial<Thread> & { id: string }): Thread {
   return {
     project_id: "project-1",
     title: partial.id,
-    provider: { kind: "claude", instance_id: "claude-1" },
-    permission_mode: "ask",
+    provider: { kind: "claude-code", instance: "claude-1" },
+    permission_mode: "supervised",
     status: "failed",
     cwd: "/tmp/project",
     pinned: false,
