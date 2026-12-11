@@ -120,7 +120,7 @@ window.kokoRaster = async job => {
     const chunks = Math.ceil(data.length / CHUNK)
     for (let i = 0; i < chunks; i++) send({ kind: 'share-chunk', id: job.id, index: i, data: data.slice(i * CHUNK, (i + 1) * CHUNK) })
     send({ kind: 'share-done', id: job.id, chunks })
-  } catch (error) { send({ kind: 'share-error', id: job.id, message: String(error && error.message || error) }) }
+  } catch (error) { send({ kind: 'share-error', id: job.id }) }
 }
 send({ kind: 'share-wrapper' })
 </script>`
@@ -190,7 +190,7 @@ function listen() {
       const job = active
       active = undefined
       clearTimeout(deadline)
-      job.reject(Error(data.message || 'The image did not render.'))
+      job.reject(Error('The image did not render.'))
       pump()
     }
   })

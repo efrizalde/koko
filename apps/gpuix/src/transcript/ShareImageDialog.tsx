@@ -9,6 +9,7 @@ import { AlertDialog, AlertDialogDescription, AlertDialogFooter, AlertDialogHead
 import { Button } from '../kit/Button.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
 import { copyImage, saveImagePages } from '../platform/files.ts'
+import { problemSentence } from '../problems/sentence.ts'
 import { toast } from '../shell/toasts.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import { T } from './glyphs.ts'
@@ -57,7 +58,7 @@ function ShareImageDialog({ markdown, threadId, plain, onClose }: { markdown: st
         setResult(rendered)
         setPreviews(files)
       } catch (e) {
-        if (!abort.signal.aborted) setError(e instanceof Error ? e.message : 'The image did not render.')
+        if (!abort.signal.aborted) setError(problemSentence(e, { action: 'share the message as an image' }))
       }
     })()
     return () => abort.abort()
