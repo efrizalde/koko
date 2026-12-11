@@ -611,6 +611,12 @@ highlight, frost classes, readability floors), not a blur filter.
   branches: contrast forces Solid scope, real card borders, and
   stronger problem edges. Chrome text is non-selectable; document
   bodies opt into selection.
+- **OS badge.** The app icon's badge count is the attention model's
+  total (waiting, failed, finished unseen), capped at 99+, clearing as
+  threads are viewed or dismissed. It spans spaces and machines, like
+  the rail's dots; view filters never shrink it. A platform that
+  cannot show a count shows nothing rather than a stale number, and
+  Settings › Notifications turns it off per device.
 
 ## Mobile Conventions (Expo)
 
