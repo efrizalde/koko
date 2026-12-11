@@ -110,6 +110,7 @@ function UpdateAllButton({ disabled, onClick }: { disabled: boolean; onClick: ()
  */
 export function RailUpdateButton() {
   const t = useTheme()
+  const c = useControls()
   const version = useAppUpdate(s => s.version)
   const { busy, label, errorKind, manual } = useUpdateLabel()
   const progress = useAppUpdate(s => s.progress)
@@ -122,20 +123,34 @@ export function RailUpdateButton() {
   if (!name) return null
   const short = version?.replace(/^v/, '')
   const both = rows.length > 0
+  const anyBusy = (app && busy) || rows.some((row) => row.busy || starting.includes(row.kind))
   const tip = both ? 'Updates available' : busy ? label : `Koko v${short} is ready`
   const idle = idleKinds(rows, starting)
   // The capsule's word: Restart, or Download for a deb or rpm install, Retry after a failed install, the percent while installing.
   const capsuleText = busy ? (progress === null ? '' : `${Math.round(progress * 100)}%`) : manual ? 'Download' : errorKind === 'install' ? 'Retry' : 'Restart'
   return <div style={{ display: 'flex', position: 'relative' }}>
     <Tip label={tip} side="right" sideOffset={6} size={36} disabled={open}>
-      <div testId="rail-update" role="button" aria-label={name}
+      <div testId="rail-update" role="button" aria-label={name} aria-expanded={open} tabIndex={0}
         onMouseDown={() => { pressedWhileOpen.current = open }}
         onClick={() => { if (pressedWhileOpen.current) { pressedWhileOpen.current = false; return setOpen(false) } setOpen(true) }}
+        onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') setOpen((v) => !v) }}
         paintTransform={pressTransform()}
-        style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 36, height: 36, borderRadius: 10, cursor: 'pointer', hover: { backgroundColor: ink(t, 0.06) } }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, borderRadius: 14, backgroundColor: t.link, pointerEvents: 'none' }}>
-          {app && busy ? <Spinner size={14} color="#ffffff" /> : <Icon source={ICON.download} size={16} color="#ffffff" />}
-        </div>
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          width: 36,
+          height: 36,
+          borderRadius: 10,
+          cursor: 'pointer',
+          backgroundColor: open ? c.primary.hover : c.primary.bg,
+          hover: { backgroundColor: c.primary.hover },
+          active: { backgroundColor: c.primary.press },
+          focusVisible: { outlineWidth: 2, outlineColor: c.focus, outlineOffset: 0 },
+        }}>
+        {anyBusy
+          ? <Spinner size={16} color={c.primary.fg} />
+          : <Icon source={ICON.download} size={18} color={c.primary.fg} style={{ pointerEvents: 'none' }} />}
       </div>
     </Tip>
     {open && <PopupLayer side="right" align="end" sideOffset={10} tabIndex={0} autoFocus testId="rail-update-card"

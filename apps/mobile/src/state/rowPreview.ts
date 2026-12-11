@@ -2,9 +2,12 @@
 // agent reply, shown under the row subtitle so the list can be triaged
 // without opening each thread. The daemon's `latest_reply_preview` wins when
 // present (it arrives already stripped and cut); the transcript already on
-// the device is the fallback, stripped and cut here. Pure, so it runs in
-// tests. Previews are the person's own thread text: they stay on the device,
-// out of notifications and logs.
+// the device is the fallback, extracted here with the shared first-line rule
+// (`notificationQuote`, the same rule done notifications quote). Previews
+// are the person's own thread text: they stay on the device, out of
+// notifications and logs.
+
+import { firstLineQuote } from "../../../../packages/koko-client/src/notificationQuote.ts";
 
 /** Characters a row preview keeps before it is cut on a word with "…". */
 export const ROW_PREVIEW_CHARS = 240;
@@ -170,8 +173,7 @@ export function rowPreview({
   const daemon = daemonPreview?.trim();
   let text: string | null = daemon || null;
   if (!text && fallbackReply) {
-    const stripped = stripMarkdown(fallbackReply);
-    text = stripped ? cutAtWord(stripped, ROW_PREVIEW_CHARS) : null;
+    text = firstLineQuote(fallbackReply, ROW_PREVIEW_CHARS);
   }
   const numbers = prNumbers ?? [];
   return {

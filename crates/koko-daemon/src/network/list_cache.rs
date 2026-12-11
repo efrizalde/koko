@@ -37,6 +37,7 @@ fn bounded(mut value: NetworkListSnapshot) -> NetworkListSnapshot {
             cwd: String::new(),
             worktree: None,
             provider_session_id: None,
+            read_only: false,
             subagent: None,
             delegation: None,
             members: Vec::new(),

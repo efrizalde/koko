@@ -1732,6 +1732,11 @@ export async function ensureThread(id: string) {
   if (!snapshots.get(id)?.loaded || snapshots.isStale(id)) await loadThread(id);
 }
 
+/** Re-read one thread's queue from its machine: after a refused move, the list on screen may be stale. */
+export function refreshQueue(id: string) {
+  refreshRemoteQueue(id);
+}
+
 /** Another machine's thread: its queued prompts come from that machine (the computer lists only its own). */
 function refreshRemoteQueue(id: string) {
   const epoch = generation;

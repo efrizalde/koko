@@ -238,6 +238,8 @@ expression: scopes
   - "orchestration:read"
 - - queue.remove
   - "orchestration:operate"
+- - queue.move
+  - "orchestration:operate"
 - - threads.release
   - "orchestration:operate"
 - - threads.compact

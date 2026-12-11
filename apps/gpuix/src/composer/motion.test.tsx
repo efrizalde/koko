@@ -91,6 +91,17 @@ native('putting a leaving item back revives it without a new entrance', () => {
   expect(h.ids()).toEqual(['a', 'b'])
 })
 
+native('a reorder moves its rows; a leaving entry holds its old place through it', () => {
+  const h = harness()
+  h.render(<List items={[a, b, c]} />)
+  h.render(<List items={[c, a, b]} />)
+  expect(h.ids()).toEqual(['c', 'a', 'b'])
+  h.render(<List items={[c, b]} />)
+  expect(h.ids()).toEqual(['c', 'a*', 'b'])
+  h.render(<List items={[b, c]} />)
+  expect(h.ids()).toEqual(['b', 'a*', 'c'])
+})
+
 native('a hidden window cannot complete an exit, so nothing is kept', () => {
   visible = false
   const h = harness()

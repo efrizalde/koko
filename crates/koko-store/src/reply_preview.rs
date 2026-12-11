@@ -38,11 +38,12 @@ impl Store {
     }
 }
 
-/// Markdown to a one-paragraph plain-text preview: no heading, list, quote or emphasis marks, no backticks, link
-/// labels without their targets, code fences dropped (a reply that is only code reads "Code"), whitespace
-/// collapsed, cut to [`REPLY_PREVIEW_CHARS`] on a word with "…". `None` when nothing readable is left.
+/// Markdown to a plain-text preview: the first meaningful line, with no heading, list, quote or emphasis marks,
+/// no backticks, link labels without their targets, code fences dropped (a reply that is only code reads "Code"),
+/// whitespace collapsed, cut to [`REPLY_PREVIEW_CHARS`] at a sentence boundary when one falls in the second half,
+/// else on a word with "…". `None` when nothing readable is left. The clients' `notificationQuote` applies the
+/// same extraction for done-notification bodies; keep the two in step.
 fn reply_preview(markdown: &str) -> Option<String> {
-    let mut lines = Vec::new();
     let mut fence: Option<(char, usize)> = None;
     let mut had_code = false;
     for line in markdown.lines() {
@@ -68,14 +69,13 @@ fn reply_preview(markdown: &str) -> Option<String> {
             }
         }
         if let Some(text) = block_text(trimmed) {
-            lines.push(inline_text(text));
+            let text = inline_text(text).split_whitespace().collect::<Vec<_>>().join(" ");
+            if !text.is_empty() {
+                return Some(cut(&text, REPLY_PREVIEW_CHARS));
+            }
         }
     }
-    let text = lines.join(" ").split_whitespace().collect::<Vec<_>>().join(" ");
-    if text.is_empty() {
-        return had_code.then(|| "Code".to_string());
-    }
-    Some(cut(&text, REPLY_PREVIEW_CHARS))
+    had_code.then(|| "Code".to_string())
 }
 
 /// A line without its block markers (headings, quotes, list bullets, task boxes), or `None` for a line that
@@ -232,17 +232,47 @@ fn matching(chars: &[char], open: usize, left: char, right: char) -> Option<usiz
     None
 }
 
-/// `text` cut to at most `limit` grapheme clusters plus "…", on the last space when one falls in the second half.
+/// `text` cut to at most `limit` grapheme clusters: at the last sentence end in the second half when one
+/// falls there (no "…", the sentence is complete), else on the last space in the second half plus "…".
 fn cut(text: &str, limit: usize) -> String {
     if !crate::text::exceeds_graphemes(text, limit) {
         return text.to_string();
     }
     let head = crate::text::grapheme_prefix(text, limit);
+    if let Some(sentence) = last_sentence_end(head)
+        && crate::text::grapheme_count_up_to(&head[..sentence], limit) >= limit / 2
+    {
+        return head[..sentence].trim_end().to_string();
+    }
     let head = match head.rfind(' ') {
         Some(space) if crate::text::grapheme_count_up_to(&head[..space], limit) >= limit / 2 => &head[..space],
         _ => head,
     };
     format!("{}…", head.trim_end_matches(|ch: char| ch.is_whitespace() || matches!(ch, ',' | ';' | ':' | '-' | '—')))
+}
+
+/// Byte index just after the last sentence-ending punctuation in `head`. A decimal or version number
+/// ("1.5", "v0.1.10") is not a sentence end.
+fn last_sentence_end(head: &str) -> Option<usize> {
+    let chars: Vec<(usize, char)> = head.char_indices().collect();
+    let mut best = None;
+    for (index, (byte, ch)) in chars.iter().enumerate() {
+        if !matches!(ch, '.' | '!' | '?' | '…') {
+            continue;
+        }
+        if *ch == '.' {
+            let before = index.checked_sub(1).map(|i| chars[i].1);
+            let after = chars.get(index + 1).map(|(_, c)| *c);
+            if before.is_some_and(|c| c.is_ascii_digit()) && after.is_some_and(|c| c.is_ascii_digit()) {
+                continue;
+            }
+        }
+        let after = chars.get(index + 1).map(|(_, c)| *c);
+        if after.is_none_or(|c| matches!(c, ' ' | '"' | '\'' | ')' | ']')) {
+            best = Some(byte + ch.len_utf8());
+        }
+    }
+    best
 }
 
 #[cfg(test)]
@@ -251,20 +281,40 @@ mod tests {
 
     #[test]
     fn markdown_reads_as_plain_text() {
-        let reply = "# Done\n\nI **fixed** the `login` bug in [auth.rs](src/auth.rs#L4) and ~~removed~~ _old_ code.\n\n\
+        let reply = "I **fixed** the `login` bug in [auth.rs](src/auth.rs#L4) and ~~removed~~ _old_ code.\n\n\
                      - First item\n2. Second item\n> quoted [^1]\n\n---\n| a | b |\n|---|:-:|\n![shot](x.png) <https://example.com>";
-        assert_eq!(
-            reply_preview(reply).unwrap(),
-            "Done I fixed the login bug in auth.rs and removed old code. First item Second item quoted a b shot https://example.com"
-        );
+        assert_eq!(reply_preview(reply).unwrap(), "I fixed the login bug in auth.rs and removed old code.");
+    }
+
+    #[test]
+    fn the_first_meaningful_line_wins() {
+        assert_eq!(reply_preview("# Done\n\nThe login bug is fixed.").unwrap(), "Done");
+        assert_eq!(reply_preview("\n\n---\n> All **green** now.").unwrap(), "All green now.");
+        assert_eq!(reply_preview("- [x] Shipped the fix").unwrap(), "Shipped the fix");
+        assert_eq!(reply_preview("| Name | Value |\n|---|---|\n| a | b |").unwrap(), "Name Value");
     }
 
     #[test]
     fn code_fences_are_dropped_and_words_keep_their_marks() {
         let reply = "Run this:\n\n```rust\nfn main() { println!(\"*hi*\") }\n```\n\nThen check snake_case_names, 2 \\* 3 and a < b.";
-        assert_eq!(reply_preview(reply).unwrap(), "Run this: Then check snake_case_names, 2 * 3 and a < b.");
+        assert_eq!(reply_preview(reply).unwrap(), "Run this:");
+        assert_eq!(
+            reply_preview("```rust\nfn main() {}\n```\n\nThen check snake_case_names, 2 \\* 3 and a < b.").unwrap(),
+            "Then check snake_case_names, 2 * 3 and a < b."
+        );
         assert_eq!(reply_preview("```\nonly code\n```").unwrap(), "Code");
         assert_eq!(reply_preview("  \n\n---\n"), None);
+    }
+
+    #[test]
+    fn long_lines_cut_at_a_sentence_before_a_word() {
+        let reply = format!("{}done. {}", "word ".repeat(30), "more ".repeat(40));
+        let preview = reply_preview(&reply).unwrap();
+        assert!(preview.ends_with("done."), "{preview}");
+        let versioned = format!("Released v0.1.10 with {}fixes", "many ".repeat(60));
+        let preview = reply_preview(&versioned).unwrap();
+        assert!(preview.starts_with("Released v0.1.10 with"), "{preview}");
+        assert!(preview.ends_with('…'), "{preview}");
     }
 
     #[test]
@@ -275,7 +325,7 @@ mod tests {
         assert!(preview.chars().count() <= REPLY_PREVIEW_CHARS + 1);
         let unbroken = "x".repeat(500);
         assert_eq!(reply_preview(&unbroken).unwrap().chars().count(), REPLY_PREVIEW_CHARS + 1);
-        assert_eq!(reply_preview("Short  and\n\nsweet.").unwrap(), "Short and sweet.");
+        assert_eq!(reply_preview("Short  and   sweet.\n\nMore follows.").unwrap(), "Short and sweet.");
     }
 
     #[test]

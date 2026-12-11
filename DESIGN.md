@@ -529,14 +529,27 @@ optional count and one trailing action.
 radius 24 plate) with the editor, a tray above it for queued follow-ups
 and attachments, and a footer of picker chips ending in a round Send
 that becomes Stop while a turn runs. Sent user messages reuse the
-composer surface. Disabled Send always has a stated reason.
+composer surface. Disabled Send always has a stated reason. The queue
+reads in send order (desktop rows top to bottom, mobile rows numbered);
+reordering is one position per action, quiet at rest and revealed on
+hover or keyboard focus on desktop (move actions, plus Alt+Arrow on the
+focused row, with focus following the moved row), and a long-press menu
+on mobile. A reorder slides the moved rows paint-only on the fast
+smooth-out token and is instant under Reduce Motion.
 
 **Transcript.** Assistant prose full width; user bubbles right-aligned
 (max 80% desktop, 94% mobile). Tool work folds into one muted summary
 line ("Edited 2 files · ran 3 commands") that opens into a tree of tool
 rows. Request cards (approvals, questions) stack over the composer and
 are keyboard-answerable on desktop. Density modes can hide successful
-or all tool rows; approvals and errors always show.
+or all tool rows; approvals and errors always show. Rendered fences
+(math, diagrams, SVG pictures) share one anatomy: a code header with a
+Preview/Source switch, expand, and copy; the picture sits at its own
+size until it outgrows the column; a fence that cannot be drawn stays
+source with a plain note, and a simplified picture names what was
+removed. Agent artwork is drawn only from a whitelist; fixed-color
+artwork keeps its colors on a light canvas in dark mode, while
+theme-following artwork recolors with the theme.
 
 **Menus, sheets, dialogs, toasts.** Menus anchor to their trigger, open
 in 250ms about the trigger corner, highlight nothing until pointer or
@@ -617,6 +630,12 @@ highlight, frost classes, readability floors), not a blur filter.
   branches: contrast forces Solid scope, real card borders, and
   stronger problem edges. Chrome text is non-selectable; document
   bodies opt into selection.
+- **OS badge.** The app icon's badge count is the attention model's
+  total (waiting, failed, finished unseen), capped at 99+, clearing as
+  threads are viewed or dismissed. It spans spaces and machines, like
+  the rail's dots; view filters never shrink it. A platform that
+  cannot show a count shows nothing rather than a stale number, and
+  Settings › Notifications turns it off per device.
 
 ## Mobile Conventions (Expo)
 
@@ -656,6 +675,16 @@ transcript projection, project hues, composer token rules, and the
 visual theme contract, so behaviour and language match across
 platforms. Brand seeds (carbon, bone, lime) and the twin-K mark are
 the same values on both platforms.
+
+- **Attention is a triage queue, not an archive.** One shared model
+  decides which threads claim attention (blocked, failed,
+  finished-unseen) for the bell, the rail dots, attention cycling,
+  and Older grouping. A failed thread's claim expires four
+  hours after its last activity, quietly and live in open lists: no
+  badge, banner, or animation marks the moment, and the thread's
+  failed state stays visible in the thread itself. Blocked and
+  finished-unseen claims never expire by age. Expiry never touches the
+  thread, its failure record, or its history.
 
 Deliberately diverged (recorded, not drift): mobile radii and control
 heights are larger for touch (48/36/32 vs desktop 24/28/32); mobile's

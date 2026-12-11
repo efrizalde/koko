@@ -149,10 +149,13 @@ export function buildRows(input: SidebarInput): Row[] {
   const filtering = isFiltering(nav.filter)
   const rows: Row[] = []
 
+  // The attention signals every row decision reads, judged at the build's clock so failed claims expire on time.
+  const signals = { unread: nav.unread, attentionDismissals: nav.attentionDismissals, pending: nav.pending, now: input.now }
+
   // Threads the bell and the filter both allow; null when neither is on.
   let shown: Set<string> | null = null
   if (nav.attentionFilter || filtering) {
-    const attention = nav.attentionFilter ? new Set(attentionItems(input.threads, nav).map((i) => i.thread.id)) : null
+    const attention = nav.attentionFilter ? new Set(attentionItems(input.threads, signals).map((i) => i.thread.id)) : null
     shown = new Set()
     for (const thread of input.threads) {
       if (attention && !attention.has(thread.id)) continue
@@ -228,7 +231,7 @@ export function buildRows(input: SidebarInput): Row[] {
       const withChildren = new Set(shownChildren.map((t) => t.parent_thread_id))
       const defaultOpen = (thread: Thread) => withChildren.has(thread.id)
       // Inactive threads go to the Older group, below the rest. Filters and the bell list every match together.
-      const { recent, older } = shown ? { recent: threads, older: [] as Thread[] } : splitOlder(threads, nav)
+      const { recent, older } = shown ? { recent: threads, older: [] as Thread[] } : splitOlder(threads, signals)
       const olderIds = new Set(older.map((t) => t.id))
       const childRoot = (child: Thread) => {
         let id = child.parent_thread_id

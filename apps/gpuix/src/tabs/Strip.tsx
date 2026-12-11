@@ -77,6 +77,7 @@ export function useTabItems(threadId: string | null, tabs: Tab[], preview: strin
       case 'visual': return { ...common, label: tab.title || 'Visual', icon: DOCK_ICONS.preview }
       case 'artifact': return { ...common, label: tab.title || base(tab.path), icon: DOCK_ICONS.artifacts, tooltip: tab.path }
       case 'mermaid': return { ...common, label: tab.title || 'Diagram', icon: ICONS.diagram }
+      case 'svg': return { ...common, label: tab.title || 'Picture', icon: ICONS.image }
       case 'image': return { ...common, label: tab.label || base(tab.source), icon: ICONS.image, tooltip: tab.source }
       case 'thread': {
         const child = children[tab.id] ?? threads.find((th) => th.id === tab.id) ?? getThreadOpen(tab.id)?.thread ?? undefined

@@ -19,7 +19,7 @@ use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::Instant;
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use chrono::Utc;
 use koko_drivers::DriverEvent;
 use koko_protocol::*;
@@ -35,6 +35,45 @@ const PROMPT_LIMIT: usize = 24_000;
 const PROMPT_CACHE_LIMIT: usize = 256;
 
 pub(super) const READ_ONLY_ERROR: &str = "This action is unavailable in a read-only subagent thread. Active Claude subagents can receive messages in their own composer. Open its parent for other actions.";
+
+/// What clients key the subagent-refusal copy on (`packages/koko-client/src/problems.ts`).
+pub(crate) const SUBAGENT_THREAD_SUBJECT: &str = "subagent_thread";
+
+/// A send or other write aimed at a provider subagent's read-only thread.
+/// Typed so the RPC layer answers with an invalid-input `Problem` naming the
+/// parent thread to send to instead, and agents can route around it without
+/// parsing prose.
+#[derive(Debug)]
+pub(crate) struct SubagentThreadRefused {
+    /// The subagent thread's title, for the problem copy.
+    pub(crate) title: String,
+    /// The thread that launched the subagent, when it is known.
+    pub(crate) parent_thread_id: Option<ThreadId>,
+    /// The parent thread's title, when it could be read.
+    pub(crate) parent_title: Option<String>,
+}
+
+impl std::fmt::Display for SubagentThreadRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "\"{}\" only records a provider subagent's work and is read-only. ", self.title)?;
+        match (&self.parent_title, self.parent_thread_id) {
+            (Some(parent_title), Some(parent_id)) => {
+                write!(f, "Send to its parent thread \"{parent_title}\" ({parent_id}) instead.")
+            }
+            (None, Some(parent_id)) => write!(f, "Send to its parent thread ({parent_id}) instead."),
+            _ => f.write_str("Send to its parent thread instead."),
+        }
+    }
+}
+
+impl std::error::Error for SubagentThreadRefused {}
+
+/// The typed refusal for a write to `thread`, a provider subagent's thread.
+/// The parent title is read best-effort: the refusal stands without it.
+pub(super) fn subagent_thread_refused(store: &koko_store::Store, thread: &Thread) -> anyhow::Error {
+    let parent_title = thread.parent_thread_id.and_then(|parent| store.thread_get(parent).ok().flatten()).map(|parent| parent.title);
+    anyhow::Error::new(SubagentThreadRefused { title: thread.title.clone(), parent_thread_id: thread.parent_thread_id, parent_title })
+}
 
 #[derive(Default)]
 pub(super) struct SubagentRouter {
@@ -155,7 +194,7 @@ impl Orchestrator {
     /// Reject a mutation of a subagent thread.
     pub(super) fn ensure_not_subagent(&self, thread_id: ThreadId) -> Result<()> {
         match self.inner.store.thread_get(thread_id)? {
-            Some(thread) if thread.subagent.is_some() => Err(anyhow!(READ_ONLY_ERROR)),
+            Some(thread) if thread.subagent.is_some() => Err(subagent_thread_refused(&self.inner.store, &thread)),
             _ => Ok(()),
         }
     }
@@ -270,6 +309,7 @@ impl Orchestrator {
                     older_at: None,
                     keep_out_of_older: false,
                     latest_reply_preview: None,
+                    read_only: true,
                     subagent: Some(info.clone()),
                     delegation: None,
                     members: Vec::new(),
@@ -351,6 +391,7 @@ impl Orchestrator {
         let mut changed = false;
         if child_thread.subagent.as_ref() != Some(&info) {
             child_thread.subagent = Some(info);
+            child_thread.read_only = true;
             changed = true;
         }
         if child_thread.status != status && child_thread.status != ThreadStatus::Archived {

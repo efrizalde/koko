@@ -13,7 +13,8 @@ const doneNew = thread("done-new", "idle", "2026-12-08T12:00:00Z")
 const doneOld = thread("done-old", "idle", "2026-12-08T09:00:00Z")
 const quiet = thread("quiet", "idle", "2026-12-08T13:00:00Z")
 const archived = thread("archived", "archived", "2026-12-08T14:00:00Z")
-const signals = { unread: { "done-new": true, "done-old": true, archived: true } }
+// Judged the same afternoon, inside the failed claim's four-hour bound (expiry itself is covered in src tests).
+const signals = { unread: { "done-new": true, "done-old": true, archived: true }, now: Date.parse("2026-12-08T14:30:00Z") }
 
 test("the cycle runs blocked, then failed, then finished-unseen newest first", () => {
   const items = attentionItems([doneOld, quiet, failed, archived, doneNew, blocked], signals)
@@ -47,12 +48,12 @@ test("a dismissed thread stays out of the cycle until newer events arrive", () =
 })
 
 test("marking unread restores the badge a dismissal waved off", () => {
-  const dismissed = { unread: {}, attentionDismissals: { failed: 10 } }
+  const dismissed = { unread: {}, attentionDismissals: { failed: 10 }, now: signals.now }
   assert.equal(attentionKind(failed, dismissed), null)
   const marked = markUnreadSignals(dismissed, "failed")
   assert.deepEqual(marked.unread, { failed: true })
   assert.deepEqual(marked.attentionDismissals, {})
-  assert.equal(attentionKind(failed, marked), "failed")
+  assert.equal(attentionKind(failed, { ...marked, now: signals.now }), "failed")
 })
 
 test("marking a finished thread unread makes it done-unseen again", () => {

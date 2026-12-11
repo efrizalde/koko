@@ -2,10 +2,11 @@
 // (unread finished turns, dismissed attention, waiting requests) and the delegated
 // and subagent children nested under their parents. Rules are the desktop's,
 // shared through `threadAttention.ts`, `subagents.ts` and `threadRows.ts`.
-import { pendingOf, type AttentionSignals, type ThreadPending } from "../../../../packages/koko-client/src/threadAttention";
+import { nextFailedAttentionExpiry, pendingOf, type AttentionSignals, type ThreadPending } from "../../../../packages/koko-client/src/threadAttention";
 import { isChildThread } from "../../../../packages/koko-client/src/subagents";
 import { IdleCompactionTurns } from "../../../../packages/koko-client/src/compaction";
 import { useSyncExternalStore } from "react";
+import { AppState } from "react-native";
 import type { Thread, ThreadActivitySummary } from "./protocol";
 import { EMPTY_PREFS, readPrefs, writePrefs, type ListPrefs } from "./prefs";
 import {
@@ -24,9 +25,11 @@ type ListState = ListPrefs & {
   pending: Record<string, ThreadPending>;
   /** Delegated and subagent children by id (left out of `threads.list`). */
   children: Record<string, Thread>;
+  /** The clock failed-thread attention expiry is judged against; the expiry timer below advances it. */
+  attentionNow: number;
 };
 
-let state: ListState = { ...EMPTY_PREFS, pending: {}, children: {} };
+let state: ListState = { ...EMPTY_PREFS, pending: {}, children: {}, attentionNow: Date.now() };
 let environmentId: string | null = null;
 const listeners = new Set<() => void>();
 function publish(patch: Partial<ListState>) {
@@ -53,20 +56,20 @@ export function useListState() {
 
 /** The signals `threadAttention` reads. */
 export function attentionSignals(s: ListState = state): AttentionSignals {
-  return { unread: s.unread, attentionDismissals: s.attentionDismissals, pending: s.pending };
+  return { unread: s.unread, attentionDismissals: s.attentionDismissals, pending: s.pending, now: s.attentionNow };
 }
 
 function hydrate() {
   const id = activeEnvironment()?.id ?? null;
   if (id === environmentId) return;
   environmentId = id;
-  state = { ...(id ? readPrefs(id) : EMPTY_PREFS), pending: {}, children: {} };
+  state = { ...(id ? readPrefs(id) : EMPTY_PREFS), pending: {}, children: {}, attentionNow: Date.now() };
   listeners.forEach((fn) => fn());
 }
 
 onEnvironmentReset(() => {
   environmentId = null;
-  state = { ...EMPTY_PREFS, pending: {}, children: {} };
+  state = { ...EMPTY_PREFS, pending: {}, children: {}, attentionNow: Date.now() };
   listeners.forEach((fn) => fn());
 });
 onSubscriptionReady(hydrate);
@@ -146,6 +149,43 @@ subscribeApp(() => {
     if (summary.active_agents > 0 || (summary.active_children ?? 0) > 0) void loadChildren(summary.thread_id);
   }
   if (JSON.stringify(pending) !== JSON.stringify(state.pending)) publish({ pending });
+});
+
+// ---- failed-attention expiry: wake at the next bound so markers clear in open lists ----
+
+let expiryTimer: ReturnType<typeof setTimeout> | undefined;
+let expiryArmedFor: number | null = null;
+
+function armAttentionExpiry() {
+  const at = nextFailedAttentionExpiry(getState().threads, attentionSignals());
+  // Passed while timers slept (a backgrounded app): advance now; the publish re-arms.
+  if (at !== null && at <= Date.now()) {
+    publish({ attentionNow: Date.now() });
+    return;
+  }
+  if (at === expiryArmedFor) return;
+  if (expiryTimer !== undefined) clearTimeout(expiryTimer);
+  expiryTimer = undefined;
+  expiryArmedFor = at;
+  if (at === null) return;
+  expiryTimer = setTimeout(() => {
+    expiryTimer = undefined;
+    expiryArmedFor = null;
+    publish({ attentionNow: Date.now() });
+  }, Math.max(0, at - Date.now()));
+}
+
+let lastThreads: readonly Thread[] | null = null;
+subscribeApp(() => {
+  const threads = getState().threads;
+  if (threads === lastThreads) return;
+  lastThreads = threads;
+  armAttentionExpiry();
+});
+subscribe(armAttentionExpiry);
+// Timers sleep in the background; coming back re-judges expiry at once.
+AppState.addEventListener("change", (next) => {
+  if (next === "active") publish({ attentionNow: Date.now() });
 });
 
 function upsertChild(thread: Thread) {

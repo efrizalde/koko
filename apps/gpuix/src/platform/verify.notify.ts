@@ -1,7 +1,7 @@
 // OS notifications from the packaged app (bundle id dev.koko.gpuix) while its
 // window is unfocused: Settings › Notifications shows the access state, then a
-// real turn on the scratch daemon finishes and the app posts "Finished
-// working" through UNUserNotificationCenter, plus the in-app toast.
+// real turn on the scratch daemon finishes and the app posts the reply's
+// first line ("OK") through UNUserNotificationCenter, plus the in-app toast.
 //
 //   KOKO_DATA_DIR=<scratch> bun src/platform/verify.notify.ts <thread id> <out-dir> [dark|light]
 import assert from 'node:assert/strict'
@@ -30,7 +30,7 @@ try {
   execFileSync(cli, ['--data-dir', process.env.KOKO_DATA_DIR!, 'send', thread, 'Reply with only the word OK. Do not use any tools.'], { stdio: 'ignore', timeout: 120_000 })
   const posted = await until(() => /\[notifications\] (posted|not posted).*/.exec(diagnostics())?.[0], 'notification attempt', 20_000)
   console.log(posted)
-  assert.ok(posted.startsWith('[notifications] posted true') && posted.includes('Finished working'))
+  assert.ok(posted.startsWith('[notifications] posted true') && posted.endsWith(' OK'))
   await app.getByTestId('toast-default').waitFor({ timeoutMs: 5000 })
   await Bun.sleep(500)
   shot('finished-toast')
