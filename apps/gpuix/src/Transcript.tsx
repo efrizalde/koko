@@ -25,6 +25,7 @@ import { BLUR, DISTANCE, DURATION, EASE } from './motion/kit.tsx'
 import { Presence } from './motion/Presence.tsx'
 import { PATCHED_NATIVE } from './native/local-build.ts'
 import { chunkGap, CodeChunk, CodeHeader, collectReferenceDefinitions, lineChunks, markdownParts, partGap, Prose, referenceDefinitionText, textChunks } from './transcript/markdown.tsx'
+import { runnableCode } from './transcript/runInTerminal.ts'
 import { ThreadImage } from './transcript/ThreadImage.tsx'
 import { ImageGallery } from './transcript/ImageGallery.tsx'
 import { galleryEligible, galleryEstimate, imageRunLength } from './transcript/imageGallery.ts'
@@ -281,7 +282,7 @@ export function Transcript() {
           const update = (patch: Partial<typeof state>) => setCodeState(value => ({ ...value, [partKey]: { ...state, ...patch } }))
           const partStart = locate(part.text, cursor)
           cursor = partStart + part.text.length
-          result.push({ key: partKey, turn, estimate: 27.2, answer: { start: partStart, end: cursor, partKey, code: true, header: true }, node: <Row><CodeHeader part={part} {...state} onWrap={() => update({ wrap: !state.wrap })} onExpand={chunks.length > 1 ? () => update({ expanded: !state.expanded }) : undefined} /></Row> })
+          result.push({ key: partKey, turn, estimate: 27.2, answer: { start: partStart, end: cursor, partKey, code: true, header: true }, node: <Row><CodeHeader part={part} {...state} onWrap={() => update({ wrap: !state.wrap })} onExpand={chunks.length > 1 ? () => update({ expanded: !state.expanded }) : undefined} runThreadId={runnableCode(part, chunks.length, state.expanded) ? threadId! : undefined} /></Row> })
           let inPart = partStart
           for (const [chunkIndex, chunk] of (state.expanded ? chunks : chunks.slice(0, 1)).entries()) {
             const start = locate(chunk, inPart)

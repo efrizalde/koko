@@ -4,12 +4,16 @@ import { createContext, memo, useContext, useEffect, useMemo, useState, type Rea
 import { router } from "expo-router";
 import { chatLink, kokoRef, splitKokoRefs, type KokoRef } from "../../../../packages/koko-client/src/chatLinks";
 import { ChatFileContext } from "../state/chatFileContext";
-import { Alert } from "./Alert";
+import { Alert, confirm } from "./Alert";
+import { isMultiLineCommand } from "../../../../packages/koko-client/src/shellCode";
+import { errorText } from "../state/runtime";
+import { runInTerminal } from "../state/runInTerminal";
 import { Linking, ScrollView, Text, View, type ViewStyle } from "react-native";
 import { threadImageSource } from "../state/machineRequests";
 import { Lightbox } from "../features/Lightbox";
 import { Icon, IconButton, T, Tap, styles } from "./primitives";
 import {
+  fenceRunText,
   IMAGE_TALLEST_ASPECT,
   imageFrameSize,
   imagePlaceholderText,
@@ -208,13 +212,38 @@ export const Code = memo(function Code({
   text,
   language = "",
   diff = false,
+  runText,
 }: {
   text: string;
   language?: string;
   diff?: boolean;
+  /** The exact fence body when this block may run in the thread's terminal (#254). */
+  runText?: string;
 }) {
   const { colors } = useTheme();
   const { textScale } = useTextScale();
+  const chatFile = useContext(ChatFileContext);
+  const threadId = chatFile?.threadId;
+  const [running, setRunning] = useState(false);
+  const run = () => {
+    if (!threadId || !runText || running) return;
+    const start = () => {
+      setRunning(true);
+      void runInTerminal(threadId, runText)
+        .catch((e) => Alert.alert("Could not run the command", errorText(e, "run the command")))
+        .finally(() => setRunning(false));
+    };
+    // A multi-line block asks first, showing the exact text; a single line runs on the tap.
+    if (isMultiLineCommand(runText)) {
+      confirm({
+        title: "Run in terminal?",
+        message: `${runText.replace(/\n+$/, "")}\n\nRuns in this thread's terminal, in its folder.`,
+        confirm: "Run",
+        destructive: false,
+        onConfirm: start,
+      });
+    } else start();
+  };
   const codeStyle = {
     fontFamily: MONO,
     fontSize: scaleFont(13, textScale),
@@ -234,6 +263,14 @@ export const Code = memo(function Code({
         <T variant="footnote" tone="secondary">
           {language || (diff ? "Changes" : "Code")}
         </T>
+        {runText && threadId ? (
+          <IconButton
+            name="terminal"
+            label="Run in terminal"
+            disabled={running}
+            onPress={run}
+          />
+        ) : null}
         <IconButton
           name="doc.on.doc"
           label="Copy code"
@@ -290,6 +327,7 @@ export const Markdown = memo(function Markdown({
                 key={`code:${s}`}
                 language={language}
                 diff={isDiffLanguage(language)}
+                runText={fenceRunText(section) ?? undefined}
                 text={
                   first < 0
                     ? ""
