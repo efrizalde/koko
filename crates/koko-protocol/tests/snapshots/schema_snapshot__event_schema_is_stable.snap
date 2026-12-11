@@ -1617,6 +1617,10 @@ expression: schema_for!(ThreadEvent)
             }
           ]
         },
+        "read_only": {
+          "description": "True exactly when `subagent` is set: the thread only records a provider\nsubagent's work and refuses sends. Listings carry this marker so agents\nand clients never treat the thread as sendable; send to\n`parent_thread_id` instead.",
+          "type": "boolean"
+        },
         "delegation": {
           "description": "Set when this thread is a child another thread delegated work to with\n`koko_agent_delegate`. Unlike `subagent` it is a normal, writable\nthread; `parent_thread_id` is the delegating thread. Clients that do\nnot know about delegation hide such threads from thread lists the same\nway they hide subagents.",
           "anyOf": [

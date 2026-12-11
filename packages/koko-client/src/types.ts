@@ -407,6 +407,13 @@ export interface Thread {
    */
   subagent?: SubagentInfo | null;
   /**
+   * True exactly when `subagent` is set: the thread only records a provider
+   * subagent's work and refuses sends. Listings carry this marker so agents
+   * and clients never treat the thread as sendable; send to
+   * `parent_thread_id` instead.
+   */
+  read_only?: boolean;
+  /**
    * Set when another thread delegated this one with `koko_agent_delegate`.
    * Unlike a subagent it is a normal, writable thread; `parent_thread_id` is the
    * delegating thread. Hidden from ordinary thread lists like subagents.

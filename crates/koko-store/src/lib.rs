@@ -2531,6 +2531,8 @@ fn known_threads(rows: impl Iterator<Item = rusqlite::Result<Thread>>) -> rusqli
 }
 
 fn row_to_thread(r: &rusqlite::Row<'_>) -> rusqlite::Result<Thread> {
+    let subagent: Option<SubagentInfo> =
+        r.get::<_, Option<String>>(19)?.map(|json| serde_json::from_str(&json).map_err(other)).transpose()?;
     let kind: String = r.get(3)?;
     let mode: String = r.get(7)?;
     let status: String = r.get(8)?;
@@ -2557,7 +2559,8 @@ fn row_to_thread(r: &rusqlite::Row<'_>) -> rusqlite::Result<Thread> {
         last_seq: r.get(16)?,
         parent_thread_id: r.get::<_, Option<String>>(17)?.map(parse_uuid).transpose()?,
         coordinator_project_id: r.get::<_, Option<String>>(18)?.map(parse_uuid).transpose()?,
-        subagent: r.get::<_, Option<String>>(19)?.map(|json| serde_json::from_str(&json).map_err(other)).transpose()?,
+        read_only: subagent.is_some(),
+        subagent,
         delegation: r.get::<_, Option<String>>(20)?.map(|json| serde_json::from_str(&json).map_err(other)).transpose()?,
         members: r.get::<_, Option<String>>(21)?.map(|json| serde_json::from_str(&json).map_err(other)).transpose()?.unwrap_or_default(),
         origin: r.get::<_, Option<String>>(22)?.map(|json| serde_json::from_str(&json).map_err(other)).transpose()?,
@@ -3115,6 +3118,7 @@ mod tests {
             older_at: None,
             keep_out_of_older: false,
             latest_reply_preview: None,
+            read_only: false,
             subagent: None,
             delegation: None,
             members: Vec::new(),
@@ -3188,6 +3192,7 @@ mod tests {
             older_at: None,
             keep_out_of_older: false,
             latest_reply_preview: None,
+            read_only: false,
             subagent: None,
             delegation: None,
             members: Vec::new(),
@@ -3319,6 +3324,7 @@ mod tests {
             older_at: None,
             keep_out_of_older: false,
             latest_reply_preview: None,
+            read_only: false,
             subagent: None,
             delegation: None,
             members: Vec::new(),
@@ -3429,6 +3435,7 @@ mod tests {
             older_at: None,
             keep_out_of_older: false,
             latest_reply_preview: None,
+            read_only: false,
             subagent: None,
             delegation: None,
             members: Vec::new(),
@@ -4189,6 +4196,7 @@ mod orchestration_tests {
             older_at: None,
             keep_out_of_older: false,
             latest_reply_preview: None,
+            read_only: false,
             subagent: None,
             delegation,
             members: Vec::new(),
@@ -4798,6 +4806,7 @@ mod coordinator_upgrade_tests {
             older_at: None,
             keep_out_of_older: false,
             latest_reply_preview: None,
+            read_only: false,
             subagent: None,
             delegation: None,
             members: Vec::new(),

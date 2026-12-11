@@ -609,6 +609,12 @@ pub struct Thread {
     /// thread lists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent: Option<SubagentInfo>,
+    /// True exactly when `subagent` is set: the thread only records a provider
+    /// subagent's work and refuses sends. Listings carry this marker so agents
+    /// and clients never treat the thread as sendable; send to
+    /// `parent_thread_id` instead.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only: bool,
     /// Set when this thread is a child another thread delegated work to with
     /// `koko_agent_delegate`. Unlike `subagent` it is a normal, writable
     /// thread; `parent_thread_id` is the delegating thread. Clients that do
