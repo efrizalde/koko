@@ -29,6 +29,7 @@ import { ChildThreadBar } from "../../src/features/ChildThreadBar";
 import { MachineGlyph } from "../../src/features/MachineGlyph";
 import { InboundBanner } from "../../src/features/InboundBanner";
 import { MoveBanner } from "../../src/features/MoveBanner";
+import { ExpiredAnswersBanner } from "../../src/features/ExpiredAnswers";
 import { machineParity } from "../../src/state/machineActions";
 import { threadMachineLine } from "../../src/state/threadMachineModel";
 import { QueuedCapsule } from "../../src/features/QueuedPrompts";
@@ -335,6 +336,7 @@ function ThreadScreenBody() {
   }, [id, snapshot.loaded, snapshot.blocks.length]);
   const chat = useNewChat(id);
   const [editPrompt, setEditPrompt] = useState("");
+  const [restoreLines, setRestoreLines] = useState<string[] | undefined>(undefined);
   const [editAttachments, setEditAttachments] = useState<ContentPart[] | undefined>(undefined);
   // The daemon made this chat under its own id (an older daemon ignores ours): follow it.
   useEffect(() => {
@@ -692,6 +694,7 @@ function ThreadScreenBody() {
             <View style={{ paddingHorizontal: side, gap: space.sm }}>
               <ChildThreadBar thread={thread} />
               <MoveBanner thread={thread} />
+              <ExpiredAnswersBanner threadId={id} blocks={snapshot.blocks} onRestore={setRestoreLines} />
               <InboundBanner thread={thread} />
               {(capsule || queued.length > 0) && (
                 <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
@@ -738,6 +741,8 @@ function ThreadScreenBody() {
                 prompt={editPrompt}
                 promptAttachments={editAttachments}
                 onPromptConsumed={() => { setEditPrompt(""); setEditAttachments(undefined); }}
+                restoreLines={restoreLines}
+                onRestoreConsumed={() => setRestoreLines(undefined)}
               />
             )}
           </View>

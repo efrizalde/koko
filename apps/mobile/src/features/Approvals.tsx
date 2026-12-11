@@ -39,6 +39,7 @@ import { commandOf } from "../../../../packages/koko-client/src/signIn";
 import { toolLine, unwrapShellCommand } from "../../../../packages/koko-client/src/toolActivity";
 import type { QuestionDeadline } from "../state/protocol";
 import { actOnRequest, useRequestProgress } from "../state/requestProgress";
+import { clearQuestionDraft, questionDraft, saveQuestionDraft, useQuestionDrafts } from "../state/questionDrafts";
 import {
   agentFor,
   LoginRequestCard,
@@ -74,6 +75,31 @@ export function AsyncQuestions({
   );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // Kept answers reopen where the user left them.
+  const drafts = useQuestionDrafts();
+  const draftAdopted = useRef(false);
+  useEffect(() => {
+    if (draftAdopted.current) return;
+    const kept = drafts[`async:${request.id}`];
+    if (!kept) return;
+    draftAdopted.current = true;
+    setAnswers(request.questions.map((_, i) => {
+      const a = kept.answers.find((x) => x.id === String(i));
+      return a?.touched ? a.custom || a.selected[0] || "" : "";
+    }));
+  }, [drafts, request.id]);
+  useEffect(() => {
+    saveQuestionDraft({
+      key: `async:${request.id}`,
+      threadId,
+      updatedAt: Date.now(),
+      answers: request.questions.map((q, i) => {
+        const value = answers[i] ?? "";
+        const picked = q.options.includes(value);
+        return { id: String(i), title: q.title, selected: picked ? [value] : [], custom: picked ? "" : value, touched: value !== "" };
+      }),
+    });
+  }, [answers, request.id, threadId]);
   async function send() {
     setBusy(true);
     try {
@@ -82,6 +108,7 @@ export function AsyncQuestions({
         request_id: request.id,
         answers,
       });
+      clearQuestionDraft(`async:${request.id}`);
       await loadThread(threadId);
       void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
     } catch (e) {
@@ -260,6 +287,34 @@ function DecisionPanel({ approval }: { approval: ApprovalRequest }) {
   const touch = usePauseController(approval.id, !!deadline);
   const chosenDefault = deadline && questions.length === 1 ? (deadline.defaults[questions[0]!.title] ?? null) : null;
   const [custom, setCustom] = useState<Record<string, string>>({});
+  // Kept draft answers reopen where the user left them; the store hydrates once at start.
+  const drafts = useQuestionDrafts();
+  const [touched, setTouched] = useState<Record<string, boolean>>({});
+  const draftAdopted = useRef(false);
+  useEffect(() => {
+    if (draftAdopted.current) return;
+    const kept = drafts[approval.id];
+    if (!kept) return;
+    draftAdopted.current = true;
+    setSelected((s) => ({ ...s, ...Object.fromEntries(kept.answers.filter((a) => a.touched).map((a) => [a.id, a.selected])) }));
+    setCustom((c) => ({ ...c, ...Object.fromEntries(kept.answers.filter((a) => a.custom).map((a) => [a.id, a.custom])) }));
+    setTouched(Object.fromEntries(kept.answers.filter((a) => a.touched).map((a) => [a.id, true])));
+  }, [drafts, approval.id]);
+  useEffect(() => {
+    if (!questions.length) return;
+    saveQuestionDraft({
+      key: approval.id,
+      threadId: approval.thread_id,
+      updatedAt: Date.now(),
+      answers: questions.filter((q) => !q.secret).map((q) => ({
+        id: q.id,
+        title: q.title,
+        selected: selected[q.id] ?? [],
+        custom: custom[q.id] ?? "",
+        touched: !!touched[q.id],
+      })),
+    });
+  }, [approval.id, approval.thread_id, selected, custom, touched]);
   const [value, setValue] = useState(string(input.prefill ?? input.value));
   const [fields, setFields] = useState<Record<string, string>>({});
   // Secret form fields show masked with a Show/Hide toggle; their values are
@@ -279,6 +334,7 @@ function DecisionPanel({ approval }: { approval: ApprovalRequest }) {
     setError("");
     try {
       await respondApproval(approval, decision);
+      clearQuestionDraft(approval.id);
       setFields((current) =>
         Object.fromEntries(
           Object.entries(current).filter(
@@ -382,6 +438,7 @@ function DecisionPanel({ approval }: { approval: ApprovalRequest }) {
               )}
               onChange={(id, answer) => {
                 touch();
+                setTouched((t) => (t[id] ? t : { ...t, [id]: true }));
                 setSelected((s) => ({ ...s, [id]: answer.selected }));
                 setCustom((c) => ({ ...c, [id]: answer.custom }));
               }}
