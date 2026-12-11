@@ -549,6 +549,56 @@ expression: schema_for!(TranscriptEntry)
       ]
     },
     {
+      "description": "This thread forked from another thread after `source_turn_id`: the\nhistory above is copied, everything below is the fork's own.",
+      "type": "object",
+      "properties": {
+        "turn_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "int64",
+          "default": 0
+        },
+        "source_thread_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "source_turn_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "source_title": {
+          "type": "string"
+        },
+        "conversation": {
+          "$ref": "#/$defs/ForkConversation"
+        },
+        "environment": {
+          "$ref": "#/$defs/ForkEnvironment"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "role": {
+          "type": "string",
+          "const": "forked"
+        }
+      },
+      "required": [
+        "role",
+        "turn_id",
+        "source_thread_id",
+        "source_turn_id",
+        "source_title",
+        "conversation",
+        "environment",
+        "at"
+      ]
+    },
+    {
       "description": "Deselected repositories of a group worktree thread changed outside its\nworktree during this turn. Koko never reverts them; clients show a quiet warning.",
       "type": "object",
       "properties": {
@@ -2511,6 +2561,36 @@ expression: schema_for!(TranscriptEntry)
           "description": "The conversation could not be rewound; the provider still holds the\nrewound turns. Kept for events recorded before the fresh-session\nfallback existed.",
           "type": "string",
           "const": "unchanged"
+        }
+      ]
+    },
+    "ForkConversation": {
+      "description": "How a fork's provider conversation carried over from its source, so\nclients can label the boundary honestly.",
+      "oneOf": [
+        {
+          "description": "The provider session itself forks at the boundary turn on the fork's\nfirst send; later source turns never enter its history.",
+          "type": "string",
+          "const": "native"
+        },
+        {
+          "description": "The provider cannot fork its session here, so the fork's first send\nstarts a fresh session seeded with the retained transcript.",
+          "type": "string",
+          "const": "reconstructed"
+        }
+      ]
+    },
+    "ForkEnvironment": {
+      "description": "Where a fork runs, chosen when it is created.",
+      "oneOf": [
+        {
+          "description": "Its own git worktree and branch, starting at the boundary turn's\ncheckpoint.",
+          "type": "string",
+          "const": "worktree"
+        },
+        {
+          "description": "The source thread's current folder: its worktree when it has one,\nelse the project checkout. Two threads can then write one folder.",
+          "type": "string",
+          "const": "local"
         }
       ]
     },

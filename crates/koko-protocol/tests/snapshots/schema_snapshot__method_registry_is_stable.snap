@@ -312,6 +312,7 @@ expression: names
 - threads.fork_note
 - threads.fork_to_machine
 - peer.fork
+- threads.fork
 - threads.move_to_machine
 - threads.move_abandon
 - peer.move.prepare

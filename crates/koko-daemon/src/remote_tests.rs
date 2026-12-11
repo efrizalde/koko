@@ -88,6 +88,7 @@ impl Host {
             subagent: None,
             delegation: None,
             members: Vec::new(),
+            forked_from: None,
         };
         self.state.store.thread_upsert(&thread).unwrap();
         thread
@@ -3186,6 +3187,7 @@ async fn project_scoped_token_isolates_rpc_http_and_wildcard_ws_broadcasts() {
             subagent: None,
             delegation: None,
             members: Vec::new(),
+            forked_from: None,
         };
         host.state.store.thread_upsert(&t).unwrap();
         t

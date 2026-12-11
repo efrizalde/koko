@@ -7755,6 +7755,7 @@ mod tests {
             updated_at: now,
             kind: Default::default(),
             members: Vec::new(),
+            forked_from: None,
             worktree_copy: Vec::new(),
             worktree_seed: true,
             instructions_offer_dismissed: false,
@@ -7788,6 +7789,7 @@ mod tests {
             subagent: None,
             delegation: None,
             members: Vec::new(),
+            forked_from: None,
         };
         store.thread_upsert(&thread).unwrap();
         let (events_tx, _) = crate::bounded_broadcast::channel(32, 8 * 1024 * 1024);
@@ -8162,6 +8164,7 @@ mod tests {
                 updated_at: now,
                 kind: Default::default(),
                 members: Vec::new(),
+                forked_from: None,
                 worktree_copy: Vec::new(),
                 worktree_seed: true,
                 instructions_offer_dismissed: false,
@@ -8209,6 +8212,7 @@ mod tests {
                 subagent: None,
                 delegation: None,
                 members: Vec::new(),
+                forked_from: None,
             };
             self.store.thread_upsert(&thread).unwrap();
             thread
@@ -12380,4 +12384,5 @@ for line in sys.stdin:
     include!("orchestrator/claude_session_tests.rs");
     include!("orchestrator/session_clear_tests.rs");
     include!("orchestrator/rewind_tests.rs");
+    include!("orchestrator/fork_turn_tests.rs");
 }

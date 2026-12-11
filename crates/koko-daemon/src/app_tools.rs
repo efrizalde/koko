@@ -735,6 +735,7 @@ mod tests {
                 subagent: None,
                 delegation: None,
                 members: Vec::new(),
+                forked_from: None,
             };
             let thread = make_thread(Uuid::now_v7());
             let other_thread = make_thread(Uuid::now_v7());

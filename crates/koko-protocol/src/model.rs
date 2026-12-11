@@ -3041,6 +3041,19 @@ pub enum TranscriptEntry {
         conversation: RewindConversation,
         at: DateTime<Utc>,
     },
+    /// This thread forked from another thread after `source_turn_id`: the
+    /// history above is copied, everything below is the fork's own.
+    Forked {
+        turn_id: TurnId,
+        #[serde(default)]
+        seq: EventSeq,
+        source_thread_id: ThreadId,
+        source_turn_id: TurnId,
+        source_title: String,
+        conversation: ForkConversation,
+        environment: ForkEnvironment,
+        at: DateTime<Utc>,
+    },
     /// Deselected repositories of a group worktree thread changed outside its
     /// worktree during this turn. Koko never reverts them; clients show a quiet warning.
     OutsideRepoChanged {

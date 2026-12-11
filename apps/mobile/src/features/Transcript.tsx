@@ -45,7 +45,7 @@ import { useStreamedText } from "../ui/useStreamedText";
 import { radius, space, useTheme } from "../ui/theme";
 import { ApprovalPanel } from "./Approvals";
 import { CoordinatorCardLine, IdleCompactionRow, RotationRow, SystemRowLine } from "./CoordinatorCards";
-import { SessionClearedRow, SettingsChangedRow } from "./SessionMarkers";
+import { ForkedRow, SessionClearedRow, SettingsChangedRow } from "./SessionMarkers";
 import { EditedFilesCard, confirmRewind, regenerateReply } from "./EditedFiles";
 import { Lightbox } from "./Lightbox";
 import { HistoryRow } from "./HistoryRow";
@@ -170,7 +170,7 @@ const threadLive = (threadId: string) =>
 function rowGap(row: Extract<TurnRow, { kind: "block" }>) {
   const kind = row.block.kind;
   if (row.nested) return kind === "tool" || kind === "runtime_task" ? 0 : space.sm;
-  if (kind === "rotation" || kind === "idle_compaction" || kind === "session_cleared") return 0;
+  if (kind === "rotation" || kind === "idle_compaction" || kind === "session_cleared" || kind === "forked") return 0;
   if (kind === "settings_changed") return space.sm;
   if (kind === "user") return row.first ? space["2xl"] : space.md;
   if (kind === "turn_end") return space.xs;
@@ -561,6 +561,8 @@ export const TranscriptBlock = memo(function TranscriptBlock({
       return <IdleCompactionRow block={block} />;
     case "session_cleared":
       return <SessionClearedRow />;
+    case "forked":
+      return <ForkedRow block={block} />;
     case "settings_changed":
       return <SettingsChangedRow block={block} threadId={threadId} />;
     case "history":

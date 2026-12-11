@@ -16,7 +16,7 @@ import { useContext, useMemo, useEffect, useState, useSyncExternalStore } from '
 import { TranscriptRowStateScope } from './rowStateScope.ts'
 import { prependThreadHistory, type Block } from '../../../../packages/koko-client/src/transcript.ts'
 import { EARLIER_HISTORY_PAGE, historyPageShowedNothing, historyTop } from '../../../../packages/koko-client/src/historyPaging.ts'
-import type { ApprovalDecision, Diff, Thread, ThreadEvent, ThreadId, TurnId } from '../../../../packages/koko-client/src/types.ts'
+import type { ApprovalDecision, Diff, ForkEnvironment, Thread, ThreadEvent, ThreadId, TurnId } from '../../../../packages/koko-client/src/types.ts'
 import { useNav } from '../nav/store.ts'
 import { machineOfThreadId, threadClient, getPaneIds, getThreadSession, primeThreadHistory, takeThreadHistory, reloadPaneThread, getThreadOpen, setThreadOpen, getFocusedPaneId, getPane, getPaneState, onThreadEvent, subscribe, useApp, usePaneAccess, usePaneId } from '../state.ts'
 import { readClipboardText as readSystemClipboardText, writeClipboardText } from '../platform/os.ts'
@@ -251,6 +251,13 @@ export async function revertTo(threadId: ThreadId, turnId: TurnId, restoreFiles 
  *  the same turn instead of sending again. */
 export async function regenerateReply(threadId: ThreadId) {
   return rpc(threadId).call('threads.regenerate', { thread_id: threadId })
+}
+
+/** Forks the thread from a settled turn (or the whole thread when `turnId`
+ *  is null) into a new thread; the source is never changed. Returns the
+ *  fork so the caller can open it. */
+export async function forkThread(threadId: ThreadId, turnId: TurnId | null, environment: ForkEnvironment) {
+  return rpc(threadId).call('threads.fork', { thread_id: threadId, turn_id: turnId, environment, operation_id: crypto.randomUUID() })
 }
 
 // ---- earlier history (`loadEarlier`) ----

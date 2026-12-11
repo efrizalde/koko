@@ -25,6 +25,7 @@ import {
   Edit03Icon,
   EyeIcon,
   File01Icon,
+  GitForkIcon,
   GithubIcon,
   Globe02Icon,
   HammerIcon,
@@ -57,6 +58,8 @@ export const T = {
   listChecks: glyph(CheckListIcon), // ListChecksIcon
   chatBubble: glyph(BubbleChatIcon), // ChatBubbleIcon
   github: glyph(GithubIcon), // GitHubIcon
+  /** Fork from here (#277): one conversation becoming two. */
+  fork: glyph(GitForkIcon),
   globe: glyph(Globe02Icon), // GlobeIcon, WebSearchIcon
   mcp: MCP, // McpIcon
   laptop: glyph(LaptopIcon), // DeviceLaptopIcon

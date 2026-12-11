@@ -156,6 +156,7 @@ mod tests {
             updated_at: now,
             kind: Default::default(),
             members: Vec::new(),
+            forked_from: None,
             worktree_copy: Vec::new(),
             worktree_seed: true,
             instructions_offer_dismissed: false,
@@ -189,6 +190,7 @@ mod tests {
             subagent: None,
             delegation: None,
             members: Vec::new(),
+            forked_from: None,
         };
         store.thread_upsert(&thread).unwrap();
         thread.id

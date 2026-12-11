@@ -1597,6 +1597,7 @@ mod tests {
                 subagent: None,
                 delegation: None,
                 members: Vec::new(),
+                forked_from: None,
             };
             self.store.thread_upsert(&thread).unwrap();
             self.store.task_run_start(task.id, thread.id, &thread.provider, thread.model.as_deref(), &[]).unwrap();

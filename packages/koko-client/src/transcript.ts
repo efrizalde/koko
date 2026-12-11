@@ -12,6 +12,8 @@ import type {
   ApprovalRequest,
   Checkpoint,
   EventOrigin,
+  ForkConversation,
+  ForkEnvironment,
   HandoffStatus,
   HarnessRef,
   HistoryItem,
@@ -28,6 +30,7 @@ import type {
   StopReason,
   Thread,
   ThreadEvent,
+  ThreadId,
   ThreadsGetResult,
   ToolCall,
   TranscriptEntry,
@@ -132,6 +135,19 @@ export type Block =
     }
   /** `/clear`: a fresh provider session began after this turn ("New session"). */
   | { kind: "session_cleared"; id: string; turnId: TurnId; at: string; seq: number }
+  /** This thread forked from another thread after this turn: history above is copied, below is the fork's own. */
+  | {
+      kind: "forked"
+      id: string
+      turnId: TurnId
+      at: string
+      seq: number
+      sourceThreadId: ThreadId
+      sourceTurnId: TurnId
+      sourceTitle: string
+      conversation: ForkConversation
+      environment: ForkEnvironment
+    }
   /** The model or effort changed before the next turn, on the same account ("Opus 5.5 · High"). */
   | { kind: "settings_changed"; id: string; turnId: TurnId; at: string; seq: number; change: SettingsChange }
   /** Deselected repositories of a group worktree thread changed outside its worktree during this turn. */
@@ -334,6 +350,19 @@ function entryToBlock(e: TranscriptEntry): Block | null {
       return { kind: "pull_request", id: pullRequestBlockId(e.turn_id, e.link), turnId: e.turn_id, at: e.at, seq: e.seq ?? 0, link: e.link }
     case "session_cleared":
       return { kind: "session_cleared", id: `cleared:${e.seq}`, turnId: e.turn_id, at: e.at, seq: e.seq ?? 0 }
+    case "forked":
+      return {
+        kind: "forked",
+        id: `forked:${e.seq}`,
+        turnId: e.turn_id,
+        at: e.at,
+        seq: e.seq ?? 0,
+        sourceThreadId: e.source_thread_id,
+        sourceTurnId: e.source_turn_id,
+        sourceTitle: e.source_title,
+        conversation: e.conversation,
+        environment: e.environment,
+      }
     case "settings_changed":
       return { kind: "settings_changed", id: `settings:${e.seq}`, turnId: e.turn_id, at: e.at, seq: e.seq ?? 0, change: settingsChangeOf(e) }
     case "turn_summary":
@@ -707,6 +736,28 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
     case "turn_settings_changed": {
       const owner = turnId || latestConversationTurnId(blocks)
       if (owner && !blocks.some((block) => block.id === `settings:${ev.seq}`)) blocks = [...blocks, { kind: "settings_changed", id: `settings:${ev.seq}`, turnId: owner, at, seq: ev.seq, change: settingsChangeOf(ev) }]
+      break
+    }
+    case "thread_forked": {
+      // The boundary after the copied turn it names.
+      const owner = ev.source_turn_id
+      if (!blocks.some((block) => block.id === `forked:${ev.seq}`)) {
+        blocks = [
+          ...blocks,
+          {
+            kind: "forked",
+            id: `forked:${ev.seq}`,
+            turnId: owner,
+            at,
+            seq: ev.seq,
+            sourceThreadId: ev.source_thread_id,
+            sourceTurnId: ev.source_turn_id,
+            sourceTitle: ev.source_title,
+            conversation: ev.conversation,
+            environment: ev.environment,
+          },
+        ]
+      }
       break
     }
     case "provider_session_bound":
@@ -1195,7 +1246,7 @@ export interface TurnGroup {
   /** Pull requests this turn created or pushed to, in the order they were linked. */
   pulls?: Extract<Block, { kind: "pull_request" }>[]
   /** Lines after this turn: "New session" (`/clear`) and model/effort changes, in order. */
-  markers?: Extract<Block, { kind: "session_cleared" | "settings_changed" }>[]
+  markers?: Extract<Block, { kind: "session_cleared" | "settings_changed" | "forked" }>[]
   running: boolean
 }
 
@@ -1601,6 +1652,7 @@ export function groupTurns(blocks: Block[]): TurnGroup[] {
         break
       case "session_cleared":
       case "settings_changed":
+      case "forked":
         (g.markers ??= []).push(b)
         break
       default:
