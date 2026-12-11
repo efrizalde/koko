@@ -36,6 +36,9 @@ for (const theme of themes) {
     await a.getByTestId('pairing-qr').waitFor({ timeoutMs: 15_000 })
     assert.match(await a.getByTestId('pairing-code').textContent(), /482913/)
     await shot('pair-invitation')
+    await a.getByTestId('pairing-qr-open').hover()
+    await Bun.sleep(400)
+    await a.screenshot({ path: path.join(out, `pair-qr-hover-${theme}.png`) })
     // The QR enlarges over the dialog; Escape returns to the invitation without closing the dialog, and so does a click.
     if (process.env.PAIRING_FRAMES) {
       await a.getByTestId('pairing-qr-open').click()

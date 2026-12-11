@@ -334,6 +334,8 @@ function DeviceAccess({ close }: { close: () => void }) {
   const renderer = useGpuixRequired()
   const thumb = useRef<PublicInstance | null>(null)
   const cardProbe = useRef<PublicInstance | null>(null)
+  /** Pointer over (or keyboard focus on) the QR thumbnail: its enlarge badge shows. */
+  const [thumbHot, setThumbHot] = useState(false)
   const [zoom, setZoom] = useState<{ from: Rect | null; card: Rect } | null>(null)
   const [error, setError] = useState<Failure | null>(null)
   const [exposureError, setExposureError] = useState<Error | null>(null)
@@ -470,12 +472,18 @@ function DeviceAccess({ close }: { close: () => void }) {
         <Group testId="pairing-invitation">
           <div style={{ display: 'flex', alignItems: 'center', gap: 14 }}>
             {qr && <div ref={thumb} testId="pairing-qr-open" role="button" aria-label="Enlarge pairing QR code" tabIndex={0} onClick={() => openZoom(false)} onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') openZoom(true) }}
+              onMouseEnter={() => setThumbHot(true)} onMouseLeave={() => setThumbHot(false)} onFocus={() => setThumbHot(true)} onBlur={() => setThumbHot(false)}
               style={{ display: 'flex', position: 'relative', flexShrink: 0, cursor: 'pointer', opacity: zoom ? 0 : 1 }}>
               <QrTile qr={qr} size={QR_THUMB} testId="pairing-qr" />
-              <div style={{ position: 'absolute', right: 6, bottom: 6, display: 'flex', alignItems: 'center', justifyContent: 'center', width: 22, height: 22, borderRadius: 6, backgroundColor: 'rgba(0, 0, 0, 0.62)' }}><Icon source={EXPAND} size={13} color="#ffffff" /></div>
+              {/* Only while pointed at, and inside the white margin's corner (tile margin plus the code's 4-module quiet zone, about
+                  16 px at this size), so it never covers a module; at rest nothing sits on the code a phone scans. */}
+              <div testId="pairing-qr-badge" paintTransform={PATCHED_NATIVE ? { initial: false, animate: { opacity: thumbHot ? 1 : 0, scale: thumbHot ? 1 : 0.85 }, transition: { duration: DURATION.quick, ease: [...EASE.out] } } : undefined}
+                style={{ position: 'absolute', right: 1, bottom: 1, display: 'flex', alignItems: 'center', justifyContent: 'center', width: 15, height: 15, borderRadius: 4, backgroundColor: 'rgba(0, 0, 0, 0.72)', pointerEvents: 'none', ...(PATCHED_NATIVE ? {} : { opacity: thumbHot ? 1 : 0 }) }}>
+                <Icon source={EXPAND} size={10} color="#ffffff" />
+              </div>
             </div>}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8, flexGrow: 1, minWidth: 0 }}>
-              <Caption>{qr ? 'Scan with the Koko app (click to enlarge), or enter the code' : 'Enter this code on the other device'}</Caption>
+              <Caption>{qr ? 'Scan with the Koko app, or enter the code' : 'Enter this code on the other device'}</Caption>
               <CodeDigits code={invitation.code} expired={expired} />
               <Caption testId="pairing-expiry-note" color={expired ? t.red : undefined}>{expired ? 'This code has expired.' : `Single use, valid until ${expiresAt}`}</Caption>
               {expired
