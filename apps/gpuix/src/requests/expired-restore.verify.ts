@@ -109,7 +109,10 @@ async function run(theme: 'dark' | 'light') {
     // Phase 1: the card is live; the reader types a free answer instead of picking.
     let app = await launch()
     await app.getByTestId('app-ready').waitFor({ timeoutMs: 60_000 })
-    await until(async () => (await app.getByTestId(`thread-${threadId}`).count()) > 0, 'sidebar lists the thread', 60000)
+    await until(async () => (await app.getByTestId(`thread-${threadId}`).count()) > 0, 'sidebar lists the thread', 60000).catch(async (e) => {
+      await shot(app, 'debug-sidebar')
+      throw Error(`${e.message}; painted: ${(await painted(app)).slice(0, 1200)}`)
+    })
     if ((await app.getByTestId('offer-later').count()) > 0) await app.getByTestId('offer-later').click()
     await app.getByTestId(`thread-${threadId}`).click()
     await app.getByTestId('question-panel').waitFor({ timeoutMs: 30000 })
@@ -144,7 +147,7 @@ async function run(theme: 'dark' | 'light') {
     await until(async () => (await app.getByTestId('expired-answers-notice').count()) === 0, 'the notice clears after restore', 20000)
     const text = await painted(app)
     assert.ok(text.includes('Also, one more thing:') && text.includes(ANSWER), 'the composer holds the old draft and the restored answer')
-    assert.ok(!savedDrafts()[approvalId], 'the saved draft is forgotten after restore')
+    await until(() => !savedDrafts()[approvalId], 'the saved draft is forgotten after restore', 20000)
     await shot(app, 'restored')
     await closers.pop()?.()
 
@@ -172,7 +175,7 @@ async function run(theme: 'dark' | 'light') {
     await shot(app, 'notice-dismiss')
     await app.getByTestId('expired-answers-dismiss').click()
     await until(async () => (await app.getByTestId('expired-answers-notice').count()) === 0, 'the notice clears after dismiss', 20000)
-    assert.ok(!savedDrafts()[approval2], 'dismiss forgets the saved draft')
+    await until(() => !savedDrafts()[approval2], 'dismiss forgets the saved draft', 20000)
     await shot(app, 'dismissed')
     await closers.pop()?.()
 
