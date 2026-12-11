@@ -2,7 +2,7 @@ import { actOnThreadFile, absoluteThreadFile } from '../transcript/threadFiles.t
 import { MarkdownPreview } from './MarkdownPreview.tsx'
 import { VirtualCode, type SyntaxDocument } from '../native/syntax.tsx'
 import { acquireSyntax, cachedRead, peekSyntax, rememberRead } from './fileCache.ts'
-import { adoptRead, bufferKey, EDITABLE_BYTES, getBuffer, keepMine, openBuffer, readFile, releaseBuffer, reloadBuffer, saveBuffer, useBufferState, type FileRoot } from './fileBuffers.ts'
+import { adoptRead, bufferKey, EDITABLE_BYTES, getBuffer, keepMine, openBuffer, readFile, releaseBuffer, reloadBuffer, saveBuffer, setBufferText, useBufferState, type FileRoot } from './fileBuffers.ts'
 import { FileEditor, type FileEditorHandle } from './FileEditor.tsx'
 import { defaultEditor, installedEditors, openInEditor, type Editor } from './editors.ts'
 import { setWrapLines, useWrapLines } from './filePrefs.ts'
@@ -358,7 +358,7 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
     {file ? <Rise kind="pane" play={play} style={{ flexGrow: 1, minHeight: 0, minWidth: 0 }}>{file.binary ? <DockEmpty icon={N.note} title="Binary file" body="Open this file in your editor to view it." /> : <>
       {!editable && <ReadOnlyNote size={file.size} outside={file.read_only} />}
       {showPreview ? <virtual-list testId="dock-file-content" {...EXPLORER_SCROLL_LAYOUT} overdraw={0} style={{ flexGrow: 1, minHeight: 0, overflowX: 'scroll' }}>
-        <div style={{ padding: 12 }}><MarkdownPreview source={(key ? getBuffer(key)?.text : undefined) ?? file.content} threadId={threadId} file={path} /></div>
+        <div style={{ padding: 12 }}><MarkdownPreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} threadId={threadId} file={path} editable={editable && !!key} onChange={key ? (next) => setBufferText(key, next) : undefined} /></div>
       </virtual-list> : editable && key && buffer ? <FileEditor key={key} bufferKey={key} path={path} wrap={wrap} line={line} handle={editor} />
         : <FileCode content={file.content} path={path} line={line} wrap={wrap} />}
     </>}</Rise> : !error && <LoadingLines testId="dock-file-loading" />}

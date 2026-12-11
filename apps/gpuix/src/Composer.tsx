@@ -70,7 +70,7 @@ import { registerThreadModelPicker, setThreadComposerFocus } from './composer/fo
 import { noteRegionFocus, registerFocusRegion } from './nav/focusRegions.ts'
 import { markLaunchEnter } from './draft/store.ts'
 import { handleCardKey, isRowCard } from './requests/actions.ts'
-import { cardKeyHandler, focusCard, setComposerEmpty } from './requests/ui.ts'
+import { cardHasFocus, cardKeyHandler, focusCard, setComposerEmpty } from './requests/ui.ts'
 import { noteKeystroke, openHeldCard } from './requests/typingGuard.ts'
 import { createDraftStore } from './composer/drafts.ts'
 import {
@@ -91,12 +91,23 @@ import {
 } from './composer/promptDraft.ts'
 import { stashes, stashPreview, useStashes, type StashEntry } from './composer/stash.ts'
 import { kitOverlayOpen } from './kit/AlertDialog.tsx'
+import { navDialogOpen, navMenuOpen } from './nav/overlay.tsx'
+import { terminalHasFocus } from './terminal/focus.ts'
+import { editorHasFocus } from './dock/editorFocus.ts'
+import { editableHasFocus, keyboardOwnerFocused } from './platform/editableFocus.ts'
+import { fullscreenLayerOpen } from './shell/fullscreenLayer.ts'
+import { getQuoteSelection } from './transcript/quoteSelection.ts'
+import { focusedGroup } from './tabs/open.ts'
+import { CHAT } from './tabs/model.ts'
+import { readClipboardText } from './platform/os.ts'
+import { isStrayPaste, strayAllowed, strayChar } from './composer/strayTyping.ts'
 import { useControls } from './kit/controls.ts'
 import { IconButton } from './kit/IconButton.tsx'
 import { Button } from './kit/Button.tsx'
 import { TrayFrame } from './composer/Tray.tsx'
 import { G } from './composer/glyphs.ts'
-import { muted, PickerItem, PickerLabel, PickerMenu } from './composer/Menu.tsx'
+import { muted, pickerMenuOpen, PickerItem, PickerLabel, PickerMenu } from './composer/Menu.tsx'
+import { effectiveSteer, RunningControls } from './composer/DeliveryPicker.tsx'
 import { clipboardSources, sendTargets } from '../../../packages/koko-client/src/machineUtilities.ts'
 import { glyphOfMachine, useMachines } from './machines/index.ts'
 import { readClipboardFrom, sendClipboardTo } from './machines/clipboard.ts'
@@ -141,6 +152,8 @@ import {
   assetBytes,
   assetExists,
   onComposerEditQueued,
+  onComposerEditFromHere,
+  type EditFromHereDraft,
   onComposerRestore,
   onComposerInsertChip,
   onComposerInsertQuote,
@@ -752,6 +765,11 @@ export function ComposerView(input: ComposerViewProps) {
   const submitLatest = useRef<() => Promise<void>>(async () => {})
   // ⌘ (Ctrl off macOS) held: the follow-up goes as a steer. Tracked from key events, so the icon shows it before the click.
   const [steerHeld, setSteerHeld] = useState(false)
+  // The delivery mode picked from the composer's Queue/Steer menu (#249): it persists while this composer stays open, so
+  // Enter and the button follow it until the person changes it. A held modifier still overrides it for one send. A new
+  // draft (another thread's composer) starts from Queue again.
+  const [deliveryMode, setDeliveryMode] = useState<'queue' | 'steer'>('queue')
+  useEffect(() => { setDeliveryMode('queue') }, [props.draftKey])
   const [changingModel, setChangingModel] = useState(false)
   // Prompt recall (↑/↓ through this thread's sent prompts), the stash, and editing a queued follow-up
   // (`composer/promptDraft.ts`, `composer/stash.ts`).
@@ -799,7 +817,7 @@ export function ComposerView(input: ComposerViewProps) {
   }
   const lastModelRefresh = useRef(0)
   const approvalDigit = useRef<string | null>(null)
-  const steering = !!running && !!props.canSteer && steerHeld
+  const steering = !!running && effectiveSteer(deliveryMode, steerHeld, !!props.canSteer)
   useEffect(() => addWindowKeyHandler((e) => { setSteerHeld(isPrimary(e.modifiers)); return false }), [])
 
   useEffect(() => {
@@ -941,7 +959,7 @@ export function ComposerView(input: ComposerViewProps) {
       if (a.path) {
         try {
           const info = await uploadAgain(a, props.currentThreadId, props.uploadMachine)
-          setAttachments((current) => current.map((b) => (b.id === a.id ? { ...b, asset: info.id, stale: false } : b)))
+          setAttachments((current) => current.map((b) => (b.id === a.id ? { ...b, asset: info.id, machine: info.uploadedTo ?? b.machine, stale: false } : b)))
           refreshed = true
         } catch { /* flagged below */ }
       }
@@ -1037,6 +1055,20 @@ export function ComposerView(input: ComposerViewProps) {
   editQueuedLatest.current = editQueuedItem
   useEffect(() => onComposerEditQueued(props.draftKey, (item) => editQueuedLatest.current(item)), [props.draftKey])
 
+  /** Loads a rewound earlier message for editing; sending it starts a new turn from there. */
+  const editFromHere = (draft: EditFromHereDraft) => {
+    if (props.readOnly) return
+    if (!empty && !stashCurrent()) return
+    const prompt = partsToDraft(draft.parts)
+    setEditingQueued(null)
+    setRecall(idleRecall())
+    loadPromptDraft(prompt, seedAttachments(prompt.attachments))
+    setFeedback(draft.outcome)
+  }
+  const editFromHereLatest = useRef(editFromHere)
+  editFromHereLatest.current = editFromHere
+  useEffect(() => onComposerEditFromHere(props.draftKey, (draft) => editFromHereLatest.current(draft)), [props.draftKey])
+
   /** ⌘⇧↵: the oldest queued follow-up goes now, steered into the running turn. */
   const sendOldestQueued = () => {
     const oldest = queued[0]
@@ -1083,6 +1115,80 @@ export function ComposerView(input: ComposerViewProps) {
     return !!approval && approval.thread_id === props.currentThreadId && openHeldCard(approval)
   }), [renderer, pane.frozen, props.currentThreadId, completion.open])
 
+  /** The attachment half of a paste: files and images attach; false when the clipboard holds text (or nothing) instead. */
+  const pasteAttachments = (): boolean => {
+    try {
+      const payload = clipboardAttachments(renderer)
+      if (!payload.paths.length && !payload.image) return false
+      if (payload.paths.length) void addFiles(payload.paths)
+      else void addClipboardImage(payload.image!)
+      return true
+    } catch (error) { setError(problemLine(error, { action: 'paste' })); return false }
+  }
+  const pasteAttachmentsRef = useRef(pasteAttachments)
+  pasteAttachmentsRef.current = pasteAttachments
+
+  // Stray typing and paste (#255): with focus on a non-editable surface (the transcript, the sidebar), printable
+  // typing and the paste chord land here instead of going nowhere. The guard snapshot (`composer/strayTyping.ts`)
+  // stands the redirect down for every surface that owns the keyboard; the focus query runs last, since off macOS
+  // it waits on the UI thread and this handler sees every key typed anywhere.
+  useEffect(() => addWindowKeyHandler((e) => {
+    const paste = isStrayPaste(e)
+    const char = paste ? null : strayChar(e)
+    if (!paste && !char) return false
+    // Fast path: a counter already knows a keyboard owner is focused (normal typing in the composer
+    // included), so the native focus query below runs only for genuine stray candidates.
+    if (editableHasFocus() || editorHasFocus() || cardHasFocus()) return false
+    // Focus events lag the native focus move by a tick; the focused id does not. A keyboard owner
+    // that took focus in the same tick as this keystroke (find opening, a card arriving) stands us down.
+    const focusedId = renderer.getFocusedElementId?.()
+    if (keyboardOwnerFocused(focusedId)) return false
+    const nav = getNav()
+    const group = focusedGroup()
+    const allowed = strayAllowed({
+      readOnly: !!props.readOnly,
+      paneFocused: getFocusedPaneId() === pane.id,
+      paneFrozen: pane.frozen,
+      chatTabActive: !group || group.group.active === CHAT,
+      pageHome: nav.page === 'home',
+      settingsOpen: nav.settingsOpen,
+      paletteOpen: nav.paletteOpen,
+      navOverlayOpen: !!(nav.sessions || nav.archived || nav.handoff),
+      kitOverlayOpen: kitOverlayOpen(),
+      dialogOpen: navDialogOpen(),
+      menuOpen: navMenuOpen(),
+      pickerOpen: pickerMenuOpen(),
+      terminalFocused: terminalHasFocus(),
+      fileEditorFocused: editorHasFocus(),
+      editableFocused: editableHasFocus(),
+      cardFocused: cardHasFocus(),
+      fullscreenOpen: fullscreenLayerOpen(),
+      secretCatch: !!secretCatchRef.current,
+      completionOpen: completion.open,
+      selectionActive: !!getQuoteSelection() || !!((renderer as { getSelectedText?: () => string | null }).getSelectedText?.() ?? '').trim(),
+    }, paste ? 'paste' : 'type')
+    if (!allowed) return false
+    if (!editor.current || focusedId === editor.current.id) return false
+    if (char) {
+      const sel = tokenEditor.current?.selection()
+      const at = sel ? { start: sel.start, end: sel.end } : { start: textNow.current.length, end: textNow.current.length }
+      if (!edit(at.start, at.end, char)) focusEditor()
+      return true
+    }
+    // Paste: focus first so the caret shows where the paste will land, then the composer's own intake. Text goes
+    // through `edit`, so the secret scan and large-paste handling in `onChange` run exactly as for a focused paste.
+    focusEditor()
+    if (pasteAttachmentsRef.current()) return true
+    pastePending.current = true
+    void readClipboardText().then((text) => {
+      if (!text) { pastePending.current = false; return }
+      const sel = tokenEditor.current?.selection()
+      const at = sel ? { start: sel.start, end: sel.end } : { start: textNow.current.length, end: textNow.current.length }
+      if (!edit(at.start, at.end, text)) pastePending.current = false
+    }, () => { pastePending.current = false })
+    return true
+  }), [renderer, pane.frozen, pane.id, props.readOnly, completion.open])
+
   const buildParts = (): ContentPart[] => {
     // Quotes lead the message as attributed text; the user's own words follow.
     const parts = [...quoteParts(quotes), ...completion.buildParts()]
@@ -1092,7 +1198,7 @@ export function ComposerView(input: ComposerViewProps) {
     return parts
   }
 
-  const submit = async (delivery: 'queue' | 'steer' = 'queue', advance = false) => {
+  const submit = async (delivery: 'queue' | 'steer' = deliveryMode, advance = false) => {
     if (!canSend || secretCatchRef.current || tokenEditor.current?.selection().composing) return
     const status = provider ? providers.find((p) => p.kind === provider.kind) : undefined
     if (status && provider?.kind !== 'cursor' && !status.supported_permission_modes.includes(mode)) {
@@ -1259,7 +1365,7 @@ export function ComposerView(input: ComposerViewProps) {
       setMoving((ids) => new Set(ids).add(a.id))
       setUploading((n) => n + 1)
       void uploadAgain(a, props.currentThreadId, props.uploadMachine)
-        .then((info) => setAttachments((list) => list.map((b) => (b.id === a.id ? { ...b, asset: info.id, machine: target, stale: false } : b))))
+        .then((info) => setAttachments((list) => list.map((b) => (b.id === a.id ? { ...b, asset: info.id, machine: info.uploadedTo ?? target, stale: false } : b))))
         .catch((e) => {
           // Its bytes could not be read again: flag it instead of letting the send name a missing upload.
           setAttachments((list) => list.map((b) => (b.id === a.id ? { ...b, stale: true } : b)))
@@ -1287,7 +1393,7 @@ export function ComposerView(input: ComposerViewProps) {
       const info = await uploadBytes(name, image.mediaType, image.data, props.currentThreadId, props.uploadMachine)
       // Native images accept data URIs, so previews need no temporary file.
       const path = `data:${image.mediaType};base64,${Buffer.from(image.data).toString('base64')}`
-      setAttachments((list) => list.some((a) => a.hash === hash) ? list : [...list, { ...info, path, hash, machine, label: nextAttachmentLabel(info.media_type, list.map((a) => a.label)) }])
+      setAttachments((list) => list.some((a) => a.hash === hash) ? list : [...list, { ...info, path, hash, machine: info.uploadedTo ?? machine, label: nextAttachmentLabel(info.media_type, list.map((a) => a.label)) }])
     } catch (e) { setError(problemLine(e, { action: 'attach the image' })) }
     finally { pendingHashes.current.delete(hash); setUploading((n) => n - 1); focusEditor() }
   }
@@ -1301,7 +1407,7 @@ export function ComposerView(input: ComposerViewProps) {
     setError(null)
     try {
       const info = await uploadPath(path, props.currentThreadId, props.uploadMachine)
-      setAttachments((list) => list.map((b) => (b.id === a.id ? { ...b, asset: info.id, name: info.name, media_type: info.media_type, size: info.size, path, machine: uploadTo, stale: false } : b)))
+      setAttachments((list) => list.map((b) => (b.id === a.id ? { ...b, asset: info.id, name: info.name, media_type: info.media_type, size: info.size, path, machine: info.uploadedTo ?? uploadTo, stale: false } : b)))
     } catch (e) { setError(problemLine(e, { action: `attach ${a.name} again` })) }
     finally { setUploading((n) => n - 1); focusEditor() }
   }
@@ -1320,7 +1426,7 @@ export function ComposerView(input: ComposerViewProps) {
     try {
       const info = await uploadBytes(name, 'text/plain', bytes, props.currentThreadId, props.uploadMachine)
       const path = `data:text/plain;base64,${Buffer.from(bytes).toString('base64')}`
-      if (!cancelledPastes.current.has(hash)) setAttachments((list) => list.some((a) => a.hash === hash) ? list : [...list, { ...info, path, hash, machine, label: nextAttachmentLabel(info.media_type, list.map((a) => a.label)) }])
+      if (!cancelledPastes.current.has(hash)) setAttachments((list) => list.some((a) => a.hash === hash) ? list : [...list, { ...info, path, hash, machine: info.uploadedTo ?? machine, label: nextAttachmentLabel(info.media_type, list.map((a) => a.label)) }])
     } catch (e) {
       setError(problemLine(e, { action: 'attach the pasted text' }))
       if (!cancelledPastes.current.has(hash)) { setPasteNotice(null); setText((current) => withPasteInline(current, paste)) }
@@ -1367,7 +1473,7 @@ export function ComposerView(input: ComposerViewProps) {
       try {
         const info = await uploadPath(path, props.currentThreadId, props.uploadMachine)
         // Checked again as it lands: another add may have raced it between this upload and the next render.
-        setAttachments((list) => newFiles(list, [path]).fresh.length ? [...list, { ...info, path, machine, label: nextAttachmentLabel(info.media_type, list.map((a) => a.label)) }] : list)
+        setAttachments((list) => newFiles(list, [path]).fresh.length ? [...list, { ...info, path, machine: info.uploadedTo ?? machine, label: nextAttachmentLabel(info.media_type, list.map((a) => a.label)) }] : list)
       } catch (e) {
         setError(problemLine(e, { action: `attach ${path.split('/').pop()}` }))
       } finally {
@@ -1559,15 +1665,7 @@ export function ComposerView(input: ComposerViewProps) {
                 readSelection()
                 // Not with Alt: Windows sends AltGr as Ctrl+Alt (Hungarian AltGr+V is `@`), which is text, not a paste.
                 if (isPrimaryChord(e.modifiers, { shift: 'any' }) && e.key === 'v' && !props.readOnly) {
-                  try {
-                    const payload = clipboardAttachments(renderer)
-                    if (payload.paths.length || payload.image) {
-                      e.preventDefault()
-                      if (payload.paths.length) void addFiles(payload.paths)
-                      else void addClipboardImage(payload.image!)
-                      return
-                    }
-                  } catch (error) { setError(problemLine(error, { action: 'paste' })) }
+                  if (pasteAttachments()) { e.preventDefault(); return }
                   pastePending.current = true
                 }
                 // Native navigation is applied after the key notification.
@@ -1756,8 +1854,10 @@ export function ComposerView(input: ComposerViewProps) {
               <RunningControls
                 sending={sending}
                 steering={steering}
+                mode={deliveryMode}
                 canSend={canSend}
                 canSteer={!!props.canSteer}
+                onModeChange={setDeliveryMode}
                 onSubmit={(steer) => void submit(steer ? 'steer' : 'queue')}
               />
             )}
@@ -1848,47 +1948,6 @@ function RoundButton({ children, disabled, inactive, onClick, onMouseEnter, onMo
     >
       {children}
     </div>
-  )
-}
-
-/**
- * Send while the thread runs, as one icon: the clock queues the follow-up (Enter); with ⌘ (Ctrl off macOS) held it turns into the
- * pointer and the click, or ⌘↵, steers the current turn instead. The spinner stands in while sending.
- */
-function RunningControls({
-  sending,
-  steering,
-  canSend,
-  canSteer,
-  onSubmit,
-}: {
-  sending: boolean
-  steering: boolean
-  canSend: boolean
-  canSteer: boolean
-  onSubmit: (steer: boolean) => void
-}) {
-  const t = useTheme()
-  const text = sending ? 'Sending…' : steering ? 'Steer now' : 'Queue follow-up'
-  const hint = canSteer
-    ? steering
-      ? shortcutLabel('Steer now: guides the current turn immediately · ⌘↵')
-      : shortcutLabel('Queue follow-up · ↵  ·  Hold ⌘ to steer · ⌘↵')
-    : shortcutLabel('Queue follow-up · ↵')
-  return (
-    <Tip label={hint}>
-      <IconButton
-        testId="queue"
-        icon={steering ? G.pointer : G.clock}
-        label={text}
-        glyph={16}
-        disabled={!canSend}
-        active={steering}
-        onClick={(e) => onSubmit(canSteer && isPrimary(e?.modifiers))}
-      >
-        {sending ? <Spinner size={12} color={t.text} /> : undefined}
-      </IconButton>
-    </Tip>
   )
 }
 

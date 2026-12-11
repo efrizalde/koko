@@ -35,7 +35,7 @@ async fn rewinding_to_a_turn_before_a_pi_session_switch_is_refused_before_anythi
     fixture.orchestrator.handle_driver_event(thread.id, &live, completed_response(StopReason::Completed)).await.unwrap();
     assert_eq!(crate::pi_sessions::earlier_sessions(&fixture.store, thread.id), ["provider-session"]);
 
-    let error = fixture.orchestrator.revert(thread.id, earlier[1]).await.unwrap_err().to_string();
+    let error = fixture.orchestrator.revert(thread.id, earlier[1], true).await.unwrap_err().to_string();
     assert_eq!(error, "This turn is from an earlier Pi session. Start a new thread from here instead.");
     // Nothing was done: no revert event, and the conversation is not marked rewound.
     assert!(!fixture.store.events_for_thread(thread.id).unwrap().iter().any(|event| matches!(event.payload, EventPayload::WorkspaceReverted { .. })));

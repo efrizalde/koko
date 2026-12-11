@@ -7,7 +7,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import {
-  MissingToolError, UnsafeTargetError, appCacheDir, appConfigDir, appLocalDataDir, clipboardReadCommands, clipboardWriteCommands, desktopConfigDir, downloadsDir, executableName, fileUri, folderPickerCommands,
+  MissingToolError, UnsafeTargetError, appCacheDir, appConfigDir, appLocalDataDir, cfHtml, clipboardHtmlCommands, clipboardReadCommands, clipboardWriteCommands, desktopConfigDir, downloadsDir, executableName, fileUri, folderPickerCommands,
   gpuixCacheDir, gpuixConfigDir, homeFor, launchFirst, observeLaunch, openCommands, openManyCommands, osLabels, pathPlan, pickFolderDialog, powershell, revealCommands, runFirst, runFirstSync,
   openTarget, openTargets, savePanelCommands, userDirsDownload, windowCaptureCommand, windowsTarget, withPath, type Cmd, type OsContext,
 } from './os.ts'
@@ -117,6 +117,35 @@ test('the clipboard uses pbcopy, PowerShell, wl-clipboard or xclip by session', 
   expect(decode(read!)).toContain('Get-Clipboard -Raw')
   // The text arrives on stdin, never in the command line.
   expect(write!.args.join(' ')).not.toContain('hello')
+})
+
+test('rich clipboard writes HTML with a plain fallback per platform', () => {
+  const [macHtml] = clipboardHtmlCommands(mac)
+  expect(macHtml!.command).toBe('osascript')
+  expect(macHtml!.args.slice(0, 2)).toEqual(['-l', 'JavaScript'])
+  // Both pasteboard types are set from the stdin payload; the script is fixed text.
+  expect(macHtml!.args.at(-1)).toContain('NSPasteboardTypeHTML')
+  expect(macHtml!.args.at(-1)).toContain('NSPasteboardTypeString')
+  expect(macHtml!.args.join(' ')).not.toContain('<table>')
+  const [winHtml] = clipboardHtmlCommands(win)
+  expect(winHtml!.command).toBe('powershell.exe')
+  expect(winHtml!.args).toContain('-STA')
+  expect(decode(winHtml!)).toContain('DataFormats]::Html')
+  expect(decode(winHtml!)).toContain('DataFormats]::UnicodeText')
+  expect(clipboardHtmlCommands(linux).map(c => [c.command, ...c.args])).toEqual([
+    ['xclip', '-selection', 'clipboard', '-t', 'text/html', '-in'],
+    ['wl-copy', '--type', 'text/html'],
+  ])
+  expect(clipboardHtmlCommands(wayland)[0]!.command).toBe('wl-copy')
+})
+
+test('CF_HTML offsets are byte offsets around the fragment', () => {
+  const payload = cfHtml('<table><tr><td>ü</td></tr></table>')
+  const field = (name: string) => Number(new RegExp(`${name}:(\\d+)`).exec(payload)![1])
+  const bytes = Buffer.from(payload, 'utf8')
+  expect(bytes.subarray(field('StartHTML'), field('StartHTML') + 6).toString()).toBe('<html>')
+  expect(bytes.subarray(field('StartFragment'), field('EndFragment')).toString()).toBe('<table><tr><td>ü</td></tr></table>')
+  expect(field('EndHTML')).toBe(bytes.length)
 })
 
 test('PowerShell scripts travel encoded and carry no caller text', () => {

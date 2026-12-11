@@ -89,8 +89,8 @@ export async function setSharing(client: KokoClient, machineId: MachineId | null
   return set(null, provider)
 }
 
-/** The agents another machine can lend sign-ins for. */
-export const SHAREABLE_KINDS: readonly ProviderKind[] = ['claude-code', 'codex', 'omp']
+/** The agents another machine can lend sign-ins for. Never Claude Code: each machine signs in to it itself. */
+export const SHAREABLE_KINDS: readonly ProviderKind[] = ['codex', 'omp']
 
 type Members = readonly Pick<MachineCard, 'machine_id' | 'name' | 'online_ratio_7d'>[]
 interface KindLender { machine_id?: unknown; name?: unknown; usable_for_new?: unknown; reason?: unknown }

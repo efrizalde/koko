@@ -307,6 +307,51 @@ export function clipboardReadCommands(ctx: OsContext = osContext()): Cmd[] {
 /** The tools to name when no clipboard command runs. */
 export const clipboardTools = (ctx: OsContext = osContext()) => osName(ctx.platform) === 'linux' ? (isWayland(ctx) ? 'wl-clipboard (wl-copy, wl-paste)' : 'xclip or xsel') : 'the system clipboard'
 
+/**
+ * The Windows clipboard's HTML format (CF_HTML): a header of byte offsets
+ * around the fragment. Offsets count UTF-8 bytes from the start of the
+ * whole payload, header included, so the header is built with fixed-width
+ * numbers and measured after.
+ */
+export function cfHtml(html: string): string {
+  const fragment = `<!--StartFragment-->${html}<!--EndFragment-->`
+  const body = `<html><body>${fragment}</body></html>`
+  const header = (startHtml: number, endHtml: number, startFragment: number, endFragment: number) =>
+    `Version:0.9\r\nStartHTML:${String(startHtml).padStart(10, '0')}\r\nEndHTML:${String(endHtml).padStart(10, '0')}\r\nStartFragment:${String(startFragment).padStart(10, '0')}\r\nEndFragment:${String(endFragment).padStart(10, '0')}\r\n`
+  const bytes = (text: string) => Buffer.byteLength(text, 'utf8')
+  const headerLength = bytes(header(0, 0, 0, 0))
+  const startFragment = headerLength + bytes('<html><body><!--StartFragment-->')
+  return header(headerLength, headerLength + bytes(body), startFragment, startFragment + bytes(html)) + body
+}
+
+/**
+ * Put HTML on the clipboard with a plain-text fallback, for rich paste into
+ * documents and mail. The payload rides stdin as JSON (`{html, cfHtml,
+ * text}` on macOS and Windows, the HTML alone on Linux); scripts are fixed
+ * text. macOS (JXA pasteboard types) and Windows (a Forms DataObject) hold
+ * both types at once. Linux clipboard tools offer one type per selection
+ * (wl-clipboard documents this), so the HTML type is written and text-only
+ * targets receive the markup.
+ */
+export function clipboardHtmlCommands(ctx: OsContext = osContext()): Cmd[] {
+  switch (osName(ctx.platform)) {
+    case 'macos': return [{ command: 'osascript', args: ['-l', 'JavaScript', '-e', MAC_HTML_CLIPBOARD] }]
+    case 'windows': return [powershell(`${UTF8_IO}$j=[Console]::In.ReadToEnd() | ConvertFrom-Json;Add-Type -AssemblyName System.Windows.Forms;$d=New-Object System.Windows.Forms.DataObject;$d.SetData([System.Windows.Forms.DataFormats]::Html,[string]$j.cfHtml);$d.SetData([System.Windows.Forms.DataFormats]::UnicodeText,[string]$j.text);[System.Windows.Forms.Clipboard]::SetDataObject($d,$true)`, { sta: true })]
+    case 'linux': {
+      const wl = { command: 'wl-copy', args: ['--type', 'text/html'] }
+      const xclip = { command: 'xclip', args: ['-selection', 'clipboard', '-t', 'text/html', '-in'] }
+      return isWayland(ctx) ? [wl, xclip] : [xclip, wl]
+    }
+  }
+}
+const MAC_HTML_CLIPBOARD = `ObjC.import('AppKit');var data=$.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;var json=ObjC.unwrap($.NSString.alloc.initWithDataEncoding(data,$.NSUTF8StringEncoding));var payload=JSON.parse(json);var pb=$.NSPasteboard.generalPasteboard;pb.clearContents;pb.setStringForType(payload.html,$.NSPasteboardTypeHTML);pb.setStringForType(payload.text,$.NSPasteboardTypeString);`
+
+/** Put HTML (with its plain-text fallback) on the clipboard; rejects with a sentence when no clipboard tool runs. */
+export async function writeClipboardHtml(html: string, text: string, ctx: OsContext = osContext()): Promise<void> {
+  const input = osName(ctx.platform) === 'linux' ? html : JSON.stringify({ html, cfHtml: cfHtml(html), text })
+  await runFirst(clipboardHtmlCommands(ctx), { input, missing: clipboardMissing('Copying', ctx), timeout: 5000, discardOutput: true })
+}
+
 /** The folder picker, when the addon's `promptForPaths` is absent. macOS keeps its osascript dialog. */
 export function folderPickerCommands(ctx: OsContext = osContext()): Cmd[] {
   switch (osName(ctx.platform)) {

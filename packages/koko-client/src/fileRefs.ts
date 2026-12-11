@@ -63,19 +63,39 @@ function eachCodeSpan(markdown: string, rewrite: (span: string, ticks: string) =
   }).join("\n");
 }
 
-/** Every distinct path the answer's inline code might name, in order, for one resolve call. */
+/**
+ * Every distinct path the answer's inline code might name, in order, for one resolve call.
+ * A span with a line suffix contributes its exact text first: a file whose name
+ * literally ends in `:number` (or `#Lnumber`) wins over the shortened path.
+ */
 export function fileRefCandidates(markdown: string): string[] {
   if (!markdown.includes("`")) return [];
   const paths = new Set<string>();
   eachCodeSpan(markdown, (span) => {
     const candidate = URL_ONLY.test(span) ? null : fileRefCandidate(span);
-    if (candidate) paths.add(candidate.path);
+    if (candidate) {
+      if (candidate.text !== candidate.path) paths.add(candidate.text);
+      paths.add(candidate.path);
+    }
     return null;
   });
   return [...paths];
 }
 
 const destination = (target: string) => `<${target.replace(/%/g, "%25").replace(/[<>]/g, encodeURIComponent)}>`;
+
+/**
+ * A destination for a file whose name itself ends in a line suffix. The suffix
+ * separator is percent-encoded so the chat link parser reads the whole name as
+ * the path instead of splitting off a line.
+ */
+function exactDestination(file: string): string {
+  const encoded = file.replace(/%/g, "%25").replace(/[<>]/g, encodeURIComponent);
+  const location = LOCATION.exec(encoded);
+  if (!location) return `<${encoded}>`;
+  const separator = encoded[location.index] === ":" ? "%3A" : "%23";
+  return `<${encoded.slice(0, location.index)}${separator}${encoded.slice(location.index + 1)}>`;
+}
 
 /**
  * The answer with each inline code span that names a resolved file (or holds
@@ -89,8 +109,14 @@ export function linkifyFileRefs(markdown: string, resolved: (path: string) => st
     const code = `${ticks}${span}${ticks}`;
     if (URL_ONLY.test(span)) return `[${code}](<${span}>)`;
     const candidate = fileRefCandidate(span);
-    const file = candidate && resolved(candidate.path);
-    if (!candidate || !file) return null;
+    if (!candidate) return null;
+    // An exact file beats the line reading: `report.md:42` on disk opens as itself.
+    if (candidate.text !== candidate.path) {
+      const exact = resolved(candidate.text);
+      if (exact) return `[${code}](${exactDestination(exact)})`;
+    }
+    const file = resolved(candidate.path);
+    if (!file) return null;
     return `[${code}](${destination(candidate.line ? `${file}#L${candidate.line}` : file)})`;
   });
 }

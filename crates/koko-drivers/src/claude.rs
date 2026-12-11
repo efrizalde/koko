@@ -38,9 +38,9 @@ const MIN_VERSION: (u64, u64, u64) = (2, 1, 0);
 const HOOK_EVENTS_MIN_VERSION: (u64, u64, u64) = (2, 1, 286);
 
 /// Claude Code labels its API requests with this variable. Headless runs default to `sdk-cli` (or
-/// inherit `sdk-*` from a parent Claude process), and measurements in anthropics/claude-code#97074
-/// show those labels drawing the 5-hour window about 1.8× faster per token than any other label.
-/// Anthropic has not confirmed this, so the fix is only to name Koko honestly.
+/// inherit `sdk-*` from a parent Claude process). Koko sets its own label, `koko`, so requests say
+/// honestly which client started them. The label is identification only: Koko never sets another
+/// client's label, and it is not meant to change how Anthropic meters or limits usage.
 pub(crate) const ENTRYPOINT_ENV: &str = "CLAUDE_CODE_ENTRYPOINT";
 /// Claude Code's auto-compact window (100k..=1M tokens), ahead of its `autoCompactWindow` setting.
 pub(crate) const AUTO_COMPACT_WINDOW_ENV: &str = "CLAUDE_CODE_AUTO_COMPACT_WINDOW";
@@ -320,21 +320,12 @@ impl AgentDriver for ClaudeDriver {
         {
             cmd.env(MCP_NONBLOCKING_ENV, "0");
         }
-        // A login another machine lent (design §9.4): the access token rides in this process' environment
-        // only. A named account blanks `CLAUDE_CODE_OAUTH_TOKEN`, so this comes after the loop.
-        let lent = crate::login_lend::source_of(&config.env);
-        let hotswap = lent.is_some() && config.env.get(crate::login_lend::CLAUDE_HOTSWAP_ENV).is_some_and(|value| value == "1");
-        if let Some(source) = &lent {
-            let login = source.current().await.map_err(DriverError::Protocol)?;
-            let env = crate::login_lend::claude_env(&login)
-                .ok_or_else(|| DriverError::Protocol("The broker lent a login Claude Code cannot use.".into()))?;
-            for (k, v) in env {
-                cmd.env(k, v);
-            }
-            if hotswap {
-                // Optional and undocumented: Claude asks the host for a new token on a 401 instead of failing the turn.
-                cmd.env("CLAUDE_CODE_SDK_HAS_OAUTH_REFRESH", "1").env("CLAUDE_CODE_ENTRYPOINT", "claude-vscode");
-            }
+        // Claude Code signs in on each machine on its own: Koko never passes it a login another machine
+        // lent, so a subscription's OAuth token never leaves the machine that signed in.
+        if crate::login_lend::source_of(&config.env).is_some() {
+            return Err(DriverError::Protocol(
+                "Claude Code can't use another machine's sign-in. Sign in to Claude Code on this machine.".into(),
+            ));
         }
         tracing::info!(bin = %bin.display(), cwd = %config.cwd.display(), session_id, "spawning claude");
 
@@ -371,13 +362,6 @@ impl AgentDriver for ClaudeDriver {
             _native_mcp_config: native_mcp_config,
         });
 
-        if lent.is_some() {
-            let mut state = session.state.lock().await;
-            state.lent_login = true;
-            if hotswap {
-                state.login_source = lent.clone();
-            }
-        }
         // Initialize is optional; we send it for the command and model catalogs and to be a well-behaved client.
         // Its answer is also the sign that Claude Code started: one that never comes fails the turn.
         let initialized = session.send_control_watched("initialize", json!({ "supportedDialogKinds": ["resume_return"], "hooks": {"PreToolUse": [{"matcher": null, "hookCallbackIds": [CHILD_MESSAGE_HOOK]}]} })).await?;
@@ -943,11 +927,6 @@ fn resolved_model_id(selector: &str, target: &str) -> String {
 
 #[derive(Default)]
 struct TurnState {
-    /// The lent login to answer `oauth_token_refresh` from, only when the optional hot swap is on.
-    login_source: Option<Arc<dyn crate::login_lend::LoginSource>>,
-    /// This process runs on a login another machine lent, so a turn that ends on a rejected token is a
-    /// failure the daemon can recover from (it borrows again, resumes and sends the message once more).
-    lent_login: bool,
     last_context: Option<(String, u64)>,
     /// The prompt-cache TTL this session's requests last reported. The TTL is the
     /// account's, so it covers a later request served fully from cache.
@@ -1668,21 +1647,6 @@ impl ClaudeSession {
         let req = &v["request"];
         let subtype = req.get("subtype").and_then(|s| s.as_str()).unwrap_or("");
         match subtype {
-            // The hot swap: a 401 with no refresh token of its own. Answer from a fresh borrow, and the same turn continues.
-            "oauth_token_refresh" => {
-                let source = self.state.lock().await.login_source.clone();
-                let answer = match source {
-                    Some(source) => match source.renew(crate::login_lend::RenewReason::Unauthorized).await {
-                        Ok(login) => match crate::login_lend::claude_env(&login) {
-                            Some(env) => Ok(json!({ "accessToken": env[0].1 })),
-                            None => Err("The broker lent a login Claude Code cannot use.".to_string()),
-                        },
-                        Err(reason) => Err(reason),
-                    },
-                    None => Err("This session has no lent login to renew.".to_string()),
-                };
-                let _ = self.respond_control(&request_id, answer).await;
-            }
             "can_use_tool" => {
                 let tool_name = req.get("tool_name").and_then(|s| s.as_str()).unwrap_or("tool").to_string();
                 let input = req.get("input").cloned().unwrap_or(Value::Null);
@@ -2185,12 +2149,6 @@ impl ClaudeSession {
             .and_then(|e| e.as_array())
             .map(|a| a.iter().filter_map(|e| e.as_str()).collect::<Vec<_>>().join("; "))
             .unwrap_or_default();
-        // Claude reports a rejected token as a result with `is_error` (subtype "success") whose text says why.
-        let rejected_login = v.get("is_error").and_then(Value::as_bool) == Some(true)
-            && self.state.lock().await.lent_login
-            && v.get("result")
-                .and_then(Value::as_str)
-                .is_some_and(|text| crate::login_lend::is_login_failure(ProviderKind::ClaudeCode, text));
         // Claude also reports a key it refused, a usage limit and a lost connection as an error result
         // (subtype "success"): the turn failed, and the text says why.
         let named_failure = v.get("is_error").and_then(Value::as_bool) == Some(true)
@@ -2198,7 +2156,7 @@ impl ClaudeSession {
                 .and_then(Value::as_str)
                 .is_some_and(|text| crate::failure::classify(ProviderKind::ClaudeCode, text).is_some());
         let ev = match subtype {
-            _ if (named_failure || rejected_login) && !matches!(terminal, "aborted_streaming" | "aborted") => {
+            _ if named_failure && !matches!(terminal, "aborted_streaming" | "aborted") => {
                 DriverEvent::turn_failed(ProviderKind::ClaudeCode, v.get("result").and_then(Value::as_str).unwrap_or_default())
             }
             "success" => DriverEvent::TurnCompleted { stop_reason: StopReason::Completed, usage, cost_usd, duration_ms, anchors },

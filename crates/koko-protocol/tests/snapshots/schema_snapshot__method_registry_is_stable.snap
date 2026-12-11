@@ -143,6 +143,7 @@ expression: names
 - threads.checkpoints
 - threads.diff
 - threads.revert
+- threads.regenerate
 - terminals.create
 - terminals.list
 - terminals.input

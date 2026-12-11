@@ -551,6 +551,32 @@ export function requestQueuedEdit(threadId: ThreadId, item: QueuedMessage): bool
   return true
 }
 
+/** What an edit-from-here rewind hands the composer: the rewound message's
+ *  parts, and one line naming what the rewind did (files kept or restored). */
+export interface EditFromHereDraft {
+  parts: ContentPart[]
+  outcome: string
+}
+
+// Editing an earlier message rewinds the thread first, then loads the message
+// into that thread's composer (`ComposerView` registers by draft key, like the
+// queued edit above).
+const editFromHereLoaders = new Map<string, (draft: EditFromHereDraft) => void>()
+export function onComposerEditFromHere(draftKey: string, load: (draft: EditFromHereDraft) => void) {
+  editFromHereLoaders.set(draftKey, load)
+  return () => { if (editFromHereLoaders.get(draftKey) === load) editFromHereLoaders.delete(draftKey) }
+}
+/** Loads `draft` into the composer showing `thread:<id>`: the focused pane's first. False when none shows it. */
+export function requestEditFromHere(threadId: ThreadId, draft: EditFromHereDraft): boolean {
+  const draftKey = `thread:${threadId}`
+  const keys = [...editFromHereLoaders.keys()].filter((key) => key === draftKey || key.endsWith(`:${draftKey}`))
+  const focused = `${getFocusedPaneId()}:${draftKey}`
+  const load = editFromHereLoaders.get(keys.includes(focused) ? focused : keys[0] ?? '')
+  if (!load) return false
+  load(draft)
+  return true
+}
+
 /** A queued follow-up sent into the running turn now. It leaves the queue first, so the turn's end cannot deliver it too;
  *  if the queue no longer has it (the turn just ended and sent it), nothing more is sent. A steer whose turn has ended by
  *  then goes as a normal send (`deliverPending`). */
@@ -655,6 +681,9 @@ export interface UploadedAsset {
   name: string
   media_type: string
   size: number
+  /** The machine the upload landed on when it is not the one asked for: the machine the user is at, when the
+   * thread's machine is away. The queued send carries the bytes from there; the draft re-uploads when it returns. */
+  uploadedTo?: string
 }
 
 /** `uploadFile`: POST the bytes to the daemon's `/assets`. */
@@ -698,7 +727,7 @@ export async function assetBytes(assetId: string, threadId?: ThreadId, machineId
 
 /** Clipboard images use the same upload contract as files, without a temporary file. */
 export async function uploadBytes(name: string, mediaType: string, bytes: ArrayBuffer | Uint8Array, threadId?: ThreadId, machineId?: MachineId): Promise<UploadedAsset> {
-  const response = await assetsOwner(threadId, machineId).fetch('/assets', {
+  const post = (client: ReturnType<typeof assetsOwner>) => client.fetch('/assets', {
     method: 'POST',
     headers: {
       origin: 'tauri://localhost',
@@ -707,9 +736,23 @@ export async function uploadBytes(name: string, mediaType: string, bytes: ArrayB
     },
     body: bytes as BodyInit,
   })
+  const owner = assetsOwner(threadId, machineId)
+  let response: Response
+  let uploadedTo: string | undefined
+  try {
+    response = await post(owner)
+  } catch (e) {
+    // The thread's machine is away: the upload lands on the machine the user is at instead, so the draft keeps
+    // its attachment and the queued send carries the bytes from there when the machine returns.
+    const home = localClient()
+    if (!(e instanceof OfflineError) || !home || home === owner) throw e
+    response = await post(home)
+    uploadedTo = ''
+  }
   if (!response.ok) {
     const detail = (await response.text()).trim()
     throw new Error(detail || `Upload failed (${response.status})`)
   }
-  return (await response.json()) as UploadedAsset
+  const asset = (await response.json()) as UploadedAsset
+  return uploadedTo === undefined ? asset : { ...asset, uploadedTo }
 }

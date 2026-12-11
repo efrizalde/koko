@@ -17,16 +17,17 @@ import { haptics } from "../src/ui/haptics";
 import { space, useTheme } from "../src/ui/theme";
 
 export default function PullSendSheet() {
-  const { projectId = "", number: raw = "0", mode = "repair", repo } = useLocalSearchParams<{
+  const { projectId = "", number: raw = "0", mode = "repair", repo, threadId } = useLocalSearchParams<{
     projectId: string;
     number: string;
     repo?: string;
     mode?: "repair" | "checkout";
+    threadId?: string;
   }>();
   const number = Number(raw);
   const app = useApp();
   const { colors } = useTheme();
-  const pr = usePullRequest(projectId, number, repo);
+  const pr = usePullRequest(projectId, number, repo, threadId);
   const choices = repairChoices(app.threads, projectId);
   const [choice, setChoice] = useState<string | null>(null);
   const [error, setError] = useState("");
