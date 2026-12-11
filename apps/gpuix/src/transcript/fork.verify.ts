@@ -164,6 +164,7 @@ async function run(theme: 'dark' | 'light') {
     await until(async () => (await painted()).includes('Release plan (fork)'), 'fork opens')
     const listed = await client.call('threads.list', {})
     const forkThread = (listed.threads ?? listed).find((t: any) => t.title.includes('(fork)'))
+    if (!forkThread) throw Error('fork thread not listed')
     const forkSnapshot = await client.call('threads.get', { thread_id: forkThread.id })
     if (forkSnapshot.transcript.at(-1)?.role !== 'forked') throw Error('fork snapshot does not end at the boundary')
     await until(async () => (await painted()).includes('Forked from'), 'boundary paints')

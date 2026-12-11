@@ -2233,6 +2233,22 @@ impl Store {
         })
     }
 
+    /// The thread that owns a checkpoint for this turn, if any. Turn ids are
+    /// unique per conversation, but a fork copies its source's turn ids, so
+    /// ownership questions ("is this another thread's checkpoint?") need the
+    /// unscoped lookup.
+    pub fn checkpoint_owner(&self, turn_id: TurnId) -> Result<Option<ThreadId>> {
+        self.with(|conn| {
+            Ok(conn
+                .query_row("SELECT thread_id FROM checkpoints WHERE turn_id = ?1 LIMIT 1", [turn_id.to_string()], |row| {
+                    row.get::<_, String>(0)
+                })
+                .optional()?
+                .map(|id| id.parse())
+                .transpose()?)
+        })
+    }
+
     pub fn checkpoints_for_thread(&self, thread_id: ThreadId) -> Result<Vec<Checkpoint>> {
         self.with(|conn| {
             let mut st = conn.prepare(
