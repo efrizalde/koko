@@ -1,5 +1,52 @@
 # Versions and what shipped
 
+### Stable 0.1.10
+
+This release stops lending subscription logins between machines and posing as another client. You can edit an earlier prompt and rewind the conversation, choosing whether to keep the files it changed, and regenerate the last reply. The composer gains mentions for pull requests, projects, and models, a Queue or Steer picker, stray typing and paste landing in the composer, and send-and-advance to the next thread or a background start. Usage and subscription limits now pool across machines, limit bars can fill by used or remaining, and new threads balance across machines that are reliably online. Terminals keep far more scrollback, record searchable command history with exit status, and accept a shell override. Inbound record threads stay hidden and inert, attachments ride along with sends queued for an away machine, orphaned uploads are reclaimed, and a stuck file can no longer wedge previews. Transcript tables copy as Markdown, CSV, HTML, or spreadsheet text, shell code blocks run in the thread's terminal, reply images group into a gallery strip, and browser interactions can be recorded from the preview tab. Mobile reads pull requests on the thread's own machine, follows every live machine's events, previews subtitle and transcript attachments as text, and no longer opens the skill panel on prices. New Thread starts in the current scope, Markdown front matter edits as properties, panel animation speed is adjustable, and an unreadable UI state file is preserved instead of overwritten.
+
+- [Stop lending subscription logins](https://github.com/efrizalde/koko/pull/188)
+- [Edit an earlier prompt with a keep-changes choice](https://github.com/efrizalde/koko/pull/321)
+- [Mention pull requests, projects, and models](https://github.com/efrizalde/koko/pull/346)
+- [Queue or Steer picker in the composer](https://github.com/efrizalde/koko/pull/318)
+- [Stray typing and paste land in the composer](https://github.com/efrizalde/koko/pull/325)
+- [Send and advance to the next thread](https://github.com/efrizalde/koko/pull/326)
+- [Usage and limits pooled across machines](https://github.com/efrizalde/koko/pull/329)
+- [Limit bars fill by used or remaining](https://github.com/efrizalde/koko/pull/182)
+- [New threads balanced across machines](https://github.com/efrizalde/koko/pull/348)
+- [More terminal scrollback and a shell override](https://github.com/efrizalde/koko/pull/327)
+- [Searchable terminal command history](https://github.com/efrizalde/koko/pull/184)
+- [Inbound record threads hidden and inert](https://github.com/efrizalde/koko/pull/315)
+- [Inbound threads get a bar instead of a composer](https://github.com/efrizalde/koko/pull/222)
+- [Attachments carried with sends to away machines](https://github.com/efrizalde/koko/pull/225)
+- [Orphaned uploads reclaimed](https://github.com/efrizalde/koko/pull/317)
+- [Bounded workspace file reads](https://github.com/efrizalde/koko/pull/322)
+- [Copy tables as Markdown, CSV, HTML, or spreadsheet text](https://github.com/efrizalde/koko/pull/323)
+- [Run a shell code block in the terminal](https://github.com/efrizalde/koko/pull/324)
+- [Reply images grouped into a gallery strip](https://github.com/efrizalde/koko/pull/185)
+- [Record browser interactions from the preview tab](https://github.com/efrizalde/koko/pull/350)
+- [Mobile: pull requests read on the thread's machine](https://github.com/efrizalde/koko/pull/319)
+- [Mobile: follow every live machine's events](https://github.com/efrizalde/koko/pull/320)
+- [Mobile: subtitle and transcript previews](https://github.com/efrizalde/koko/pull/353)
+- [Mobile: prices no longer open the skill panel](https://github.com/efrizalde/koko/pull/351)
+- [New Thread starts in the current scope](https://github.com/efrizalde/koko/pull/180)
+- [Subagent results previewed as clean text](https://github.com/efrizalde/koko/pull/181)
+- [Open a terminal in the thread's worktree](https://github.com/efrizalde/koko/pull/186)
+- [Edit Markdown front matter as properties](https://github.com/efrizalde/koko/pull/187)
+- [Pairing invitation shown once created](https://github.com/efrizalde/koko/pull/347)
+- [Response images load again](https://github.com/efrizalde/koko/pull/349)
+- [Wait for harness updates instead of refusing sends](https://github.com/efrizalde/koko/pull/221)
+- [Protocol buffer Python outputs classified as generated](https://github.com/efrizalde/koko/pull/223)
+- [On-screen check that a live visual stays on its row](https://github.com/efrizalde/koko/pull/224)
+- [Unreadable UI state file preserved](https://github.com/efrizalde/koko/pull/229)
+- [Error text cut at grapheme boundaries](https://github.com/efrizalde/koko/pull/230)
+- [File links prefer a literal :number name](https://github.com/efrizalde/koko/pull/231)
+- [Footnotes kept out of comment previews](https://github.com/efrizalde/koko/pull/232)
+- [Agent notes and tasks open on the owning machine](https://github.com/efrizalde/koko/pull/247)
+- [Design system documented in DESIGN.md](https://github.com/efrizalde/koko/pull/316)
+- [Panel animation duration setting](https://github.com/efrizalde/koko/pull/328)
+- [Copy the active surface's link or path](https://github.com/efrizalde/koko/pull/354)
+- [Published macOS, Windows, Linux, and Android assets](https://github.com/efrizalde/koko/releases/tag/release-v0.1.10)
+
 ### Stable 0.1.9
 
 Approval cards now name the concrete file paths and commands a request will touch, with secret-shaped text masked, so approving an agent action never means guessing what it does. Diffs classify generated files (lockfiles, `@generated` output), list them last, and start them collapsed, and files saved in legacy encodings decode into readable diffs instead of replacement characters. Workspace diffs report the branch actually checked out, and archived-thread search snippets tolerate empty text. MCP servers an agent cannot use are named in a once-per-session warning instead of being skipped silently, and a GitHub "not found" answer now says which account it was for, with a private-repo explanation. The terminal sends modified Insert keys to programs and draws underlines in the color the program sets (SGR 58). Reverted turns mark their edited files and open diffs as discarded, .jfif photos are accepted as JPEG images everywhere, and on Windows a background updater no longer flashes a console window.
