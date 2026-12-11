@@ -18,12 +18,16 @@ for (const variant of ['dark', 'light']) {
     await until(async () => await app.getByTestId('connected').textContent() === 'open', 'connected')
     const painted = async () => String((await app.call('getPaintedText', {})).text)
     const composer = app.getByTestId('composer')
+    // Type like a person: fill() rewrites the whole buffer and drops picked tokens.
+    const type = async (text: string) => { for (const ch of text) await composer.press(ch === ' ' ? 'space' : ch) }
+    const closed = () => until(async () => (await app.getByTestId('completion').count()) === 0, 'picker closes')
     // `#` opens the pull-request picker.
-    await composer.fill('#')
+    await type('#')
     if (before) {
       await Bun.sleep(600)
       await app.screenshot({ path: `${out}/before-hash-${variant}.png` })
-      await composer.fill('@')
+      await composer.press('backspace')
+      await type('@')
       await until(async () => (await app.getByTestId('completion').count()) > 0, 'mention picker opens')
       await Bun.sleep(400)
       await app.screenshot({ path: `${out}/before-mention-${variant}.png` })
@@ -34,36 +38,36 @@ for (const variant of ['dark', 'light']) {
     await Bun.sleep(300)
     await app.screenshot({ path: `${out}/after-hash-${variant}.png` })
     // Digits match by number.
-    await composer.fill('#32')
+    await type('32')
     await until(async () => { const t = await painted(); return t.includes('Pool usage') && !t.includes('Queue or Steer') }, 'digits narrow to #329')
-    await composer.fill('#')
+    await composer.press('backspace'); await composer.press('backspace')
     await until(async () => (await painted()).includes('Mention pull requests'), 'rows return')
     // Enter picks the first row (#261, most recent).
     await composer.press('enter')
-    await until(async () => (await app.getByTestId('completion').count()) === 0, 'picker closes on pick')
+    await closed()
     await until(async () => (await painted()).includes('#261'), 'pull chip in composer')
     // `@` offers threads with agent and age, plus Projects and Models sections.
-    await composer.fill('Compare #261 with @')
-    await until(async () => { const t = await painted(); return t.includes('Projects') && t.includes('Models') && t.includes('Release review') }, 'mention sections')
+    await type('with @')
+    await until(async () => { const t = await painted(); return t.includes('Projects') && t.includes('Models') && t.includes('Release review') }, 'mention sections').catch(async (e) => { console.log('painted:', (await painted()).slice(-800)); throw e })
     await Bun.sleep(300)
     await app.screenshot({ path: `${out}/after-mention-${variant}.png` })
     // Pick the web project.
-    await composer.fill('Compare #261 with @web')
+    await type('web')
     await until(async () => (await painted()).includes('/work/web'), 'project row')
     await composer.press('enter')
-    await until(async () => (await app.getByTestId('completion').count()) === 0, 'project picked')
+    await closed()
     // Pick the ambiguous GPT-5: two providers carry the name; take the second row.
-    await composer.fill('Compare #261 with @"web" and delegate to @GPT-5')
+    await type('delegate to @GPT-5')
     await until(async () => { const t = await painted(); return t.includes('Codex') && t.includes('Oh My Pi') }, 'both GPT-5 rows')
     await composer.press('down')
     await composer.press('enter')
-    await until(async () => (await app.getByTestId('completion').count()) === 0, 'model picked')
+    await closed()
     await until(async () => (await painted()).includes('GPT-5 · Oh My Pi'), 'ambiguous model chip names its provider')
     await Bun.sleep(300)
     await app.screenshot({ path: `${out}/after-chips-${variant}.png` })
     // Send: the parts carry the structured references, and the bubble renders the chips.
     await composer.press('enter')
-    await until(async () => (await app.getByTestId('message-record').textContent()).includes('pull_request_reference'), 'send carries the pull reference')
+    await until(async () => (await app.getByTestId('message-record').textContent()).includes('pull_request_reference'), 'send carries the pull reference').catch(async (e) => { console.log('record:', await app.getByTestId('message-record').textContent()); throw e })
     const parts = JSON.parse(await app.getByTestId('message-record').textContent()).parts as { type: string; path?: string; owner?: string; number?: number }[]
     assert.ok(parts.some(p => p.type === 'pull_request_reference' && p.owner === 'acme' && p.number === 261), 'pull part')
     assert.ok(parts.some(p => p.path === 'koko://project/web'), 'project part')

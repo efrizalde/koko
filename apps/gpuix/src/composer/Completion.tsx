@@ -1002,7 +1002,8 @@ function Trailing({ item, projectName, scopeLabel }: { item: Item; projectName: 
       return tail(age ? `${threadAgentLabel(item.thread)} · ${age}` : threadAgentLabel(item.thread))
     }
     case 'pull': return tail(item.linked ? 'Linked' : item.pr.is_draft ? 'Draft' : item.pr.state.charAt(0) + item.pr.state.slice(1).toLowerCase())
-    case 'project': return tail(parentPath(item.project.path) || item.project.path)
+    // The full path is already the row's secondary text; a parent-path tail would repeat it.
+    case 'project': return null
     case 'model': return tail(item.model.providerLabel)
     case 'file': return tail(parentPath(item.path))
     case 'attachment': return null
