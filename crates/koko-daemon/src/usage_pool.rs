@@ -1,0 +1,522 @@
+//! Pooled usage: pricing recorded turns, merging limit entries across
+//! machines, and validating HTTP quota source payloads.
+//!
+//! The rules that keep pooled numbers honest:
+//!
+//! - Limits pool only by account key (`<kind>:<email>`). An entry without a
+//!   known email never merges with another machine's entry, so two people
+//!   sharing a machine, or two logins whose email was never read, stay
+//!   distinct. Per window, the freshest reading wins.
+//! - Recorded turns sum across machines: each turn is recorded once, by the
+//!   daemon that ran it, so summing cannot double-count. A machine that
+//!   cannot be reached contributes its last snapshot and is reported stale,
+//!   never as zero.
+//! - Costs price from the user's per-model prices when set (an
+//!   API-equivalent estimate), else from the agent's reported cost, else
+//!   from a known model's built-in list rate. Tokens with none of those are
+//!   flagged unpriced instead of reading as free. Model mappings apply
+//!   before totals and are reversible by editing settings.
+
+use std::collections::BTreeMap;
+
+use koko_protocol::methods::{MachineUsageStatus, ProviderLimits, UsageDetailRow, UsageGroup, UsageLimitsResult, UsageRow};
+use koko_protocol::{ProviderKind, Usage, UsageLimit, UsageSettings};
+
+/// Price and group recorded turns. Mapping applies to the model first, then
+/// the mapped model's price (when set) prices the tokens.
+pub fn summarize(detail: &[UsageDetailRow], pricing: &UsageSettings, group: UsageGroup) -> (Vec<UsageRow>, UsageRow) {
+    let mut rows: BTreeMap<String, UsageRow> = BTreeMap::new();
+    for row in detail {
+        let model_label = row.model.as_deref().unwrap_or("(default)");
+        let mapped = pricing.mapped_model(model_label);
+        let (cost, estimated, unpriced) = match pricing.price_for(mapped) {
+            Some(price) => (price.cost(&row.usage), true, false),
+            None if row.has_reported_cost => (row.reported_cost_usd, false, false),
+            None => match koko_store::estimate_model_cost(Some(mapped), &row.usage) {
+                Some(cost) => {
+                    let priced_tokens = row.usage.input_tokens + row.usage.output_tokens + row.usage.cache_read_tokens;
+                    // Built-in list rates cover input, output, and cache
+                    // reads. Cache writes remain visibly unpriced.
+                    (cost, priced_tokens > 0, row.usage.cache_write_tokens > 0)
+                }
+                None => (
+                    0.0,
+                    false,
+                    row.usage.input_tokens + row.usage.output_tokens + row.usage.cache_read_tokens + row.usage.cache_write_tokens > 0,
+                ),
+            },
+        };
+        let key = match group {
+            UsageGroup::Provider => row.provider.as_str().to_string(),
+            UsageGroup::Model => mapped.to_string(),
+            UsageGroup::Day => row.day.clone(),
+            UsageGroup::Thread => row.thread_id.clone(),
+        };
+        let entry = rows.entry(key.clone()).or_insert_with(|| UsageRow {
+            key,
+            turns: 0,
+            usage: Usage::default(),
+            cost_usd: 0.0,
+            cost_estimated: false,
+            unpriced: false,
+        });
+        entry.turns += row.turns;
+        entry.usage.add(&row.usage);
+        entry.cost_usd += cost;
+        entry.cost_estimated |= estimated;
+        entry.unpriced |= unpriced;
+    }
+    let rows: Vec<UsageRow> = rows.into_values().collect();
+    let mut total =
+        UsageRow { key: "total".into(), turns: 0, usage: Usage::default(), cost_usd: 0.0, cost_estimated: false, unpriced: false };
+    for row in &rows {
+        total.turns += row.turns;
+        total.usage.add(&row.usage);
+        total.cost_usd += row.cost_usd;
+        total.cost_estimated |= row.cost_estimated;
+        total.unpriced |= row.unpriced;
+    }
+    (rows, total)
+}
+
+fn window_key(limit: &UsageLimit) -> String {
+    limit.window_minutes.map(|minutes| format!("window:{minutes}")).unwrap_or_else(|| format!("name:{}", limit.name))
+}
+
+/// One machine's contribution to a pooled limits answer.
+pub struct MachineLimits {
+    pub status: MachineUsageStatus,
+    pub result: UsageLimitsResult,
+}
+
+/// The entries of one machine worth pooling: per-account entries when the
+/// machine reported them, plus provider entries for providers with no
+/// per-account entry (their instance reads as the default account).
+fn machine_entries(result: &UsageLimitsResult) -> Vec<ProviderLimits> {
+    let mut entries: Vec<ProviderLimits> = Vec::new();
+    for entry in &result.accounts {
+        if !entry.limits.is_empty() {
+            entries.push(entry.clone());
+        }
+    }
+    for entry in &result.providers {
+        let covered = entries.iter().any(|account| {
+            account.provider == entry.provider
+                && account.instance.as_deref().unwrap_or("default") == entry.instance.as_deref().unwrap_or("default")
+        });
+        if !covered && !entry.limits.is_empty() {
+            entries.push(entry.clone());
+        }
+    }
+    entries
+}
+
+/// Merge per-machine limit entries into pooled account entries. The same
+/// account key pools into one entry whose windows come from the freshest
+/// reading of each window; everything else stays machine-distinct.
+pub fn pool_limits(sources: Vec<MachineLimits>) -> UsageLimitsResult {
+    struct Contributor {
+        machine_name: String,
+        entry: ProviderLimits,
+    }
+    let mut groups: BTreeMap<String, Vec<Contributor>> = BTreeMap::new();
+    let mut machines = Vec::new();
+    for source in sources {
+        machines.push(source.status.clone());
+        for entry in machine_entries(&source.result) {
+            let group_key = match &entry.account_key {
+                Some(key) => format!("account:{key}"),
+                None => format!(
+                    "machine:{}:{}:{}",
+                    source.status.machine_id,
+                    entry.provider.as_str(),
+                    entry.instance.as_deref().unwrap_or("default")
+                ),
+            };
+            groups.entry(group_key).or_default().push(Contributor { machine_name: source.status.name.clone(), entry });
+        }
+    }
+    let mut accounts: Vec<ProviderLimits> = Vec::new();
+    for contributors in groups.into_values() {
+        // Freshest first; a reading with no time counts as the oldest.
+        let mut contributors = contributors;
+        contributors.sort_by_key(|contributor| std::cmp::Reverse(contributor.entry.updated_at));
+        let freshest = &contributors[0].entry;
+        let mut windows: BTreeMap<String, UsageLimit> = BTreeMap::new();
+        for contributor in &contributors {
+            for limit in &contributor.entry.limits {
+                windows.entry(window_key(limit)).or_insert_with(|| limit.clone());
+            }
+        }
+        let mut limits: Vec<UsageLimit> = windows.into_values().collect();
+        limits.sort_by_key(|limit| limit.window_minutes.unwrap_or(u64::MAX));
+        let mut pooled_from: Vec<String> = Vec::new();
+        for contributor in &contributors {
+            if !pooled_from.contains(&contributor.machine_name) {
+                pooled_from.push(contributor.machine_name.clone());
+            }
+        }
+        accounts.push(ProviderLimits {
+            provider: freshest.provider,
+            limits,
+            updated_at: contributors.iter().filter_map(|c| c.entry.updated_at).max(),
+            source: freshest.source,
+            plan: contributors.iter().find_map(|c| c.entry.plan.clone()),
+            stale: freshest.stale,
+            retry_at: freshest.retry_at,
+            instance: freshest.instance.clone(),
+            account_key: freshest.account_key.clone(),
+            machine_id: freshest.machine_id.clone(),
+            machine_name: freshest.machine_name.clone(),
+            pooled_from,
+            reset_credits: contributors.iter().find_map(|c| c.entry.reset_credits.clone()),
+        });
+    }
+    accounts.sort_by(|a, b| {
+        (a.provider.as_str(), a.account_key.clone().unwrap_or_default(), a.instance.clone().unwrap_or_default()).cmp(&(
+            b.provider.as_str(),
+            b.account_key.clone().unwrap_or_default(),
+            b.instance.clone().unwrap_or_default(),
+        ))
+    });
+    // The per-provider list keeps the freshest pooled entry per provider,
+    // for surfaces that show one ring per provider.
+    let mut providers: Vec<ProviderLimits> = Vec::new();
+    for kind in ProviderKind::ALL {
+        if let Some(entry) = accounts.iter().filter(|entry| entry.provider == kind).max_by(|a, b| a.updated_at.cmp(&b.updated_at)) {
+            let mut global = entry.clone();
+            global.instance = None;
+            providers.push(global);
+        }
+    }
+    UsageLimitsResult { providers, refreshing: Vec::new(), accounts, machines, quota_sources: Vec::new() }
+}
+
+/// A validated quota payload: windows bound to provider instances.
+pub type QuotaWindows = Vec<(ProviderKind, Option<String>, Vec<UsageLimit>)>;
+
+/// Validate an HTTP quota source payload. The shape is versioned; anything
+/// else is an error naming the field that failed, so the source row can
+/// show what to fix.
+pub fn parse_quota_payload(
+    value: &serde_json::Value,
+    bound_provider: ProviderKind,
+    bound_instance: Option<&str>,
+) -> Result<QuotaWindows, String> {
+    let object = value.as_object().ok_or("payload is not a JSON object")?;
+    match object.get("version").and_then(|version| version.as_u64()) {
+        Some(1) => {}
+        Some(other) => return Err(format!("unsupported payload version {other}; this Koko reads version 1")),
+        None => return Err("payload has no numeric \"version\"".into()),
+    }
+    let accounts = object.get("accounts").and_then(|accounts| accounts.as_array()).ok_or("payload has no \"accounts\" array")?;
+    let mut bound: QuotaWindows = Vec::new();
+    for (index, account) in accounts.iter().enumerate() {
+        let at = format!("accounts[{index}]");
+        let account = account.as_object().ok_or_else(|| format!("{at} is not an object"))?;
+        let provider = match account.get("provider") {
+            None => bound_provider,
+            Some(provider) => provider
+                .as_str()
+                .and_then(|text| text.parse::<ProviderKind>().ok())
+                .ok_or_else(|| format!("{at}.provider is not a known provider"))?,
+        };
+        let instance = match account.get("instance") {
+            None => bound_instance.map(str::to_string),
+            Some(instance) => Some(
+                instance
+                    .as_str()
+                    .filter(|text| !text.is_empty() && text.len() <= 128)
+                    .ok_or_else(|| format!("{at}.instance is not a valid account id"))?
+                    .to_string(),
+            ),
+        };
+        let windows =
+            account.get("windows").and_then(|windows| windows.as_array()).ok_or_else(|| format!("{at} has no \"windows\" array"))?;
+        let mut limits = Vec::new();
+        for (window_index, window) in windows.iter().enumerate() {
+            let at = format!("{at}.windows[{window_index}]");
+            let window = window.as_object().ok_or_else(|| format!("{at} is not an object"))?;
+            let name = window
+                .get("name")
+                .and_then(|name| name.as_str())
+                .filter(|name| !name.trim().is_empty() && name.len() <= 64)
+                .ok_or_else(|| format!("{at}.name is missing or too long"))?
+                .to_string();
+            let used_percent = window
+                .get("used_percent")
+                .and_then(|used| used.as_f64())
+                .filter(|used| used.is_finite() && (0.0..=100.0).contains(used))
+                .ok_or_else(|| format!("{at}.used_percent must be a number from 0 to 100"))?;
+            let window_minutes = match window.get("window_minutes") {
+                None => None,
+                Some(minutes) => Some(
+                    minutes
+                        .as_u64()
+                        .filter(|minutes| (1..=525_600).contains(minutes))
+                        .ok_or_else(|| format!("{at}.window_minutes must be from 1 to 525600"))?,
+                ),
+            };
+            let resets_at = match window.get("resets_at") {
+                None => None,
+                Some(reset) => {
+                    Some(reset.as_i64().filter(|reset| *reset >= 0).ok_or_else(|| format!("{at}.resets_at must be a Unix time"))?)
+                }
+            };
+            limits.push(UsageLimit { name, used_percent, window_minutes, resets_at });
+        }
+        if !limits.is_empty() {
+            bound.push((provider, instance, limits));
+        }
+    }
+    Ok(bound)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use koko_protocol::methods::LimitsStale;
+    use koko_protocol::{ModelMapping, ModelPrice};
+
+    fn detail(
+        day: &str,
+        provider: ProviderKind,
+        model: Option<&str>,
+        thread: &str,
+        input: u64,
+        output: u64,
+        cost: Option<f64>,
+    ) -> UsageDetailRow {
+        UsageDetailRow {
+            day: day.into(),
+            provider,
+            model: model.map(str::to_string),
+            thread_id: thread.into(),
+            turns: 1,
+            usage: Usage { input_tokens: input, output_tokens: output, cache_read_tokens: 0, cache_write_tokens: 0 },
+            reported_cost_usd: cost.unwrap_or(0.0),
+            has_reported_cost: cost.is_some(),
+        }
+    }
+
+    fn pricing() -> UsageSettings {
+        UsageSettings {
+            model_prices: vec![ModelPrice {
+                model: "model-a".into(),
+                input_per_million: 3.0,
+                output_per_million: 15.0,
+                cache_read_per_million: Some(0.3),
+                cache_write_per_million: None,
+            }],
+            model_mappings: vec![ModelMapping { from: "model-a-preview".into(), to: "model-a".into() }],
+        }
+    }
+
+    #[test]
+    fn mapping_applies_before_totals_and_custom_prices_estimate() {
+        let rows = vec![
+            detail("2026-12-10", ProviderKind::ClaudeCode, Some("model-a"), "t1", 1_000_000, 100_000, Some(99.0)),
+            detail("2026-12-10", ProviderKind::ClaudeCode, Some("model-a-preview"), "t2", 1_000_000, 0, None),
+            detail("2026-12-10", ProviderKind::Codex, Some("model-b"), "t3", 500, 500, None),
+        ];
+        let (rows, total) = summarize(&rows, &pricing(), UsageGroup::Model);
+        let a = rows.iter().find(|row| row.key == "model-a").unwrap();
+        assert_eq!(a.turns, 2, "the preview id counts toward model-a");
+        // (1M in + 100k out) + (1M in) at $3/$15 per million.
+        assert!((a.cost_usd - 7.5).abs() < 1e-9, "custom price replaces the reported figure: {}", a.cost_usd);
+        assert!(a.cost_estimated && !a.unpriced);
+        let b = rows.iter().find(|row| row.key == "model-b").unwrap();
+        assert!(b.unpriced && b.cost_usd == 0.0, "no price and no reported cost reads as unpriced, not free");
+        assert!(total.cost_estimated && total.unpriced);
+    }
+
+    #[test]
+    fn known_list_rates_price_unreported_codex_turns() {
+        let mut row = detail("2026-12-10", ProviderKind::Codex, Some("gpt-6.2-sol"), "t1", 107_904, 3_702, None);
+        row.usage.cache_read_tokens = 726_016;
+        let (rows, total) = summarize(&[row], &UsageSettings::default(), UsageGroup::Model);
+        assert!((rows[0].cost_usd - 0.325_429_6).abs() < 1e-9, "{}", rows[0].cost_usd);
+        assert!(rows[0].cost_estimated && !rows[0].unpriced);
+        assert!(total.cost_estimated && !total.unpriced);
+    }
+
+    #[test]
+    fn removing_a_mapping_reverses_it() {
+        let rows = vec![detail("2026-12-10", ProviderKind::ClaudeCode, Some("model-a-preview"), "t1", 10, 10, Some(1.0))];
+        let (mapped, _) = summarize(&rows, &pricing(), UsageGroup::Model);
+        assert_eq!(mapped[0].key, "model-a");
+        let (unmapped, _) = summarize(&rows, &UsageSettings::default(), UsageGroup::Model);
+        assert_eq!(unmapped[0].key, "model-a-preview");
+        assert_eq!(unmapped[0].cost_usd, 1.0, "without a custom price the reported cost stands");
+    }
+
+    fn entry(provider: ProviderKind, instance: Option<&str>, key: Option<&str>, used: f64, updated: i64, machine: &str) -> ProviderLimits {
+        ProviderLimits {
+            provider,
+            limits: vec![UsageLimit {
+                name: "Weekly".into(),
+                used_percent: used,
+                window_minutes: Some(10_080),
+                resets_at: Some(updated + 3600),
+            }],
+            updated_at: chrono::DateTime::from_timestamp(updated, 0),
+            source: None,
+            plan: None,
+            stale: None,
+            retry_at: None,
+            instance: instance.map(str::to_string),
+            account_key: key.map(str::to_string),
+            machine_id: Some(machine.into()),
+            machine_name: Some(machine.into()),
+            pooled_from: Vec::new(),
+            reset_credits: None,
+        }
+    }
+
+    fn machine(id: &str, reachable: bool, accounts: Vec<ProviderLimits>) -> MachineLimits {
+        MachineLimits {
+            status: MachineUsageStatus { machine_id: id.into(), name: id.into(), reachable, updated_at: None, stale: !reachable },
+            result: UsageLimitsResult {
+                providers: Vec::new(),
+                refreshing: Vec::new(),
+                accounts,
+                machines: Vec::new(),
+                quota_sources: Vec::new(),
+            },
+        }
+    }
+
+    #[test]
+    fn the_same_account_pools_with_the_freshest_window() {
+        let key = Some("codex:person@example.com");
+        let pooled = pool_limits(vec![
+            machine("laptop", true, vec![entry(ProviderKind::Codex, Some("default"), key, 40.0, 1000, "laptop")]),
+            machine("studio", true, vec![entry(ProviderKind::Codex, Some("work"), key, 55.0, 2000, "studio")]),
+        ]);
+        assert_eq!(pooled.accounts.len(), 1, "one account, one entry");
+        assert_eq!(pooled.accounts[0].limits[0].used_percent, 55.0, "the freshest reading wins");
+        assert_eq!(pooled.accounts[0].pooled_from, ["studio", "laptop"]);
+        assert_eq!(pooled.machines.len(), 2);
+    }
+
+    #[test]
+    fn distinct_accounts_and_unknown_emails_never_merge() {
+        let pooled = pool_limits(vec![
+            machine(
+                "laptop",
+                true,
+                vec![
+                    entry(ProviderKind::Codex, Some("default"), Some("codex:one@example.com"), 10.0, 1000, "laptop"),
+                    entry(ProviderKind::Codex, Some("default"), None, 20.0, 1000, "laptop"),
+                ],
+            ),
+            machine(
+                "studio",
+                false,
+                vec![
+                    entry(ProviderKind::Codex, Some("default"), Some("codex:two@example.com"), 30.0, 900, "studio"),
+                    entry(ProviderKind::Codex, Some("default"), None, 40.0, 900, "studio"),
+                ],
+            ),
+        ]);
+        assert_eq!(pooled.accounts.len(), 4, "two known accounts and two unkeyed machine entries stay distinct");
+        let studio = pooled.machines.iter().find(|m| m.machine_id == "studio").unwrap();
+        assert!(!studio.reachable && studio.stale, "the offline machine is named stale, not dropped");
+    }
+
+    #[test]
+    fn a_stale_freshest_reading_keeps_its_reason() {
+        let key = Some("claude-code:person@example.com");
+        let mut stale_entry = entry(ProviderKind::ClaudeCode, Some("default"), key, 70.0, 3000, "studio");
+        stale_entry.stale = Some(LimitsStale::FromLastRun);
+        let pooled = pool_limits(vec![
+            machine("laptop", true, vec![entry(ProviderKind::ClaudeCode, Some("default"), key, 60.0, 2000, "laptop")]),
+            machine("studio", false, vec![stale_entry]),
+        ]);
+        assert_eq!(pooled.accounts[0].limits[0].used_percent, 70.0);
+        assert_eq!(pooled.accounts[0].stale, Some(LimitsStale::FromLastRun), "the pooled entry says why its values are old");
+    }
+
+    #[test]
+    fn pooled_totals_sum_each_recorded_turn_once() {
+        // The same account worked on two machines: each turn was recorded by
+        // the daemon that ran it, so the pooled total is the plain sum.
+        let rows = vec![
+            detail("2026-01-01", ProviderKind::Codex, Some("gpt-x"), "t1", 1_000_000, 0, Some(2.0)),
+            detail("2026-01-01", ProviderKind::Codex, Some("gpt-x"), "t2", 2_000_000, 0, Some(4.0)),
+        ];
+        let (rows, total) = summarize(&rows, &UsageSettings::default(), UsageGroup::Model);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(total.turns, 2);
+        assert_eq!(total.cost_usd, 6.0);
+        assert!(!total.cost_estimated && !total.unpriced, "reported costs stay reported");
+    }
+
+    #[test]
+    fn single_machine_totals_match_reported_costs_without_pricing() {
+        let rows = vec![detail("2026-01-01", ProviderKind::ClaudeCode, Some("opus"), "t1", 500_000, 0, Some(1.25))];
+        let (rows, total) = summarize(&rows, &UsageSettings::default(), UsageGroup::Provider);
+        assert_eq!(rows[0].key, "claude-code");
+        assert_eq!(total.cost_usd, 1.25);
+        // A row with tokens but no reported cost and no price is unpriced, not free.
+        let unreported = detail("2026-01-01", ProviderKind::ClaudeCode, Some("opus"), "t2", 100_000, 0, None);
+        let (_, total) = summarize(&[unreported], &UsageSettings::default(), UsageGroup::Model);
+        assert!(total.unpriced);
+        assert_eq!(total.cost_usd, 0.0);
+    }
+
+    #[test]
+    fn no_price_known_is_not_priced_at_zero() {
+        // Partial pricing keeps the known amount and flags the missing part.
+        let rows = vec![
+            detail("2026-01-01", ProviderKind::Codex, Some("gpt-x"), "t1", 1_000_000, 0, Some(2.0)),
+            detail("2026-01-01", ProviderKind::Codex, Some("gpt-y"), "t2", 1_000_000, 0, None),
+        ];
+        let (_, total) = summarize(&rows, &UsageSettings::default(), UsageGroup::Model);
+        assert_eq!(total.cost_usd, 2.0, "the known amount stands");
+        assert!(total.unpriced, "and the missing price is named");
+        // All unpriced: no estimate at all, flagged unpriced rather than zero-priced.
+        let (_, total) = summarize(&rows[1..], &UsageSettings::default(), UsageGroup::Model);
+        assert_eq!(total.cost_usd, 0.0);
+        assert!(total.unpriced && !total.cost_estimated);
+        // An explicit zero price stays zero: estimated, not unpriced.
+        let zero = UsageSettings {
+            model_prices: vec![ModelPrice {
+                model: "gpt-y".into(),
+                input_per_million: 0.0,
+                output_per_million: 0.0,
+                cache_read_per_million: None,
+                cache_write_per_million: None,
+            }],
+            model_mappings: Vec::new(),
+        };
+        let (rows, total) = summarize(&rows[1..], &zero, UsageGroup::Model);
+        assert_eq!(total.cost_usd, 0.0);
+        assert!(total.cost_estimated && !total.unpriced, "priced at zero is a price");
+        assert!(!rows[0].unpriced);
+        // An agent-reported zero is also a price, not a missing one.
+        let reported_zero = detail("2026-01-01", ProviderKind::Codex, Some("gpt-z"), "t3", 1000, 0, Some(0.0));
+        let (_, total) = summarize(&[reported_zero], &UsageSettings::default(), UsageGroup::Model);
+        assert!(!total.unpriced && !total.cost_estimated);
+    }
+
+    #[test]
+    fn quota_payloads_validate_or_name_the_bad_field() {
+        let good = serde_json::json!({
+            "version": 1,
+            "accounts": [{ "windows": [{ "name": "Weekly", "used_percent": 42.5, "window_minutes": 10080, "resets_at": 1767225600 }] }]
+        });
+        let bound = parse_quota_payload(&good, ProviderKind::Codex, Some("default")).unwrap();
+        assert_eq!(bound.len(), 1);
+        assert_eq!(bound[0].0, ProviderKind::Codex);
+        assert_eq!(bound[0].2[0].used_percent, 42.5);
+
+        let bad_version = serde_json::json!({ "version": 2, "accounts": [] });
+        assert!(parse_quota_payload(&bad_version, ProviderKind::Codex, None).unwrap_err().contains("version 2"));
+        let bad_percent = serde_json::json!({ "version": 1, "accounts": [{ "windows": [{ "name": "Weekly", "used_percent": 140 }] }] });
+        let error = parse_quota_payload(&bad_percent, ProviderKind::Codex, None).unwrap_err();
+        assert!(error.contains("accounts[0].windows[0].used_percent"), "{error}");
+        let bad_provider = serde_json::json!({ "version": 1, "accounts": [{ "provider": "nope", "windows": [] }] });
+        assert!(parse_quota_payload(&bad_provider, ProviderKind::Codex, None).unwrap_err().contains("provider"));
+    }
+}

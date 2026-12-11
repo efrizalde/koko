@@ -48,6 +48,14 @@ pub(crate) const NOTE_MENTION_PREFIX: &str = "koko://note/";
 /// Path prefix of a mention that points at a task. Like a note mention, it is a
 /// reference: the provider's copy carries the task, and it never changes the task.
 pub(crate) const TASK_MENTION_PREFIX: &str = "koko://task/";
+/// Path prefix of a mention that points at a project (`koko://project/<id>`):
+/// the provider's copy names the project and its folder, and never widens the
+/// thread's file access.
+pub(crate) const PROJECT_MENTION_PREFIX: &str = "koko://project/";
+/// Path prefix of a mention that names a model for delegation
+/// (`koko://model/<kind>/<instance>/<model>`, segments percent-encoded): the
+/// provider's copy names the harness and model to delegate with.
+pub(crate) const MODEL_MENTION_PREFIX: &str = "koko://model/";
 
 fn invalid<T>(message: &str) -> Result<T> {
     Err(TaskError::Invalid(message.into()).into())
@@ -1006,13 +1014,19 @@ impl Orchestrator {
 
     // ---- note and task mentions ----
 
-    /// The provider's copy of a message whose `koko://note/<id>` and
-    /// `koko://task/<id>` mentions became the note or task text, or `None` when it
-    /// has none. Each is capped at 16 KiB and all of them together at 48 KiB; a
-    /// deleted or missing note becomes "Note unavailable", a task "Task not found".
-    /// The stored message keeps the mention chips.
+    /// The provider's copy of a message whose references became text, or `None`
+    /// when it has none: `koko://note/<id>` and `koko://task/<id>` mentions
+    /// become the note or task text (each capped at 16 KiB, all together at
+    /// 48 KiB; a deleted or missing note becomes "Note unavailable", a task
+    /// "Task not found"), a thread reference names the thread's agent and
+    /// folder, a `koko://project/<id>` mention names the project and its
+    /// folder, and a `koko://model/…` mention names the harness and model to
+    /// delegate with. The stored message keeps the chips.
     pub(super) fn expand_item_mentions(&self, message: &UserMessage) -> Option<UserMessage> {
-        let is_item = |part: &ContentPart| matches!(part, ContentPart::Mention { path, .. } if item_suffix(path, NOTE_MENTION_PREFIX).is_some() || item_suffix(path, TASK_MENTION_PREFIX).is_some());
+        let is_item = |part: &ContentPart| {
+            matches!(part, ContentPart::ThreadReference { .. })
+                || matches!(part, ContentPart::Mention { path, .. } if item_suffix(path, NOTE_MENTION_PREFIX).is_some() || item_suffix(path, TASK_MENTION_PREFIX).is_some() || item_suffix(path, PROJECT_MENTION_PREFIX).is_some() || item_suffix(path, MODEL_MENTION_PREFIX).is_some())
+        };
         if !message.parts.iter().any(is_item) {
             return None;
         }
@@ -1037,10 +1051,94 @@ impl Orchestrator {
                         .and_then(|id| self.inner.store.task_item_get(id).ok().flatten());
                     ContentPart::Text { text: self.task_block(task.as_ref(), &mut remaining) }
                 }
+                ContentPart::Mention { path, .. } if item_suffix(path, PROJECT_MENTION_PREFIX).is_some() => {
+                    let project = item_suffix(path, PROJECT_MENTION_PREFIX)
+                        .unwrap()
+                        .parse::<ProjectId>()
+                        .ok()
+                        .and_then(|id| self.inner.store.project_get(id).ok().flatten());
+                    ContentPart::Text { text: project_block(project.as_ref()) }
+                }
+                ContentPart::Mention { path, .. } if item_suffix(path, MODEL_MENTION_PREFIX).is_some() => {
+                    ContentPart::Text { text: model_block(item_suffix(path, MODEL_MENTION_PREFIX).unwrap()) }
+                }
+                ContentPart::ThreadReference { thread_id, title, agent, folder, .. } => {
+                    // The live thread wins over the pick-time snapshot: its agent
+                    // and folder are what the reference points at now.
+                    let live = self.inner.store.thread_get(*thread_id).ok().flatten();
+                    let (agent, folder) = match &live {
+                        Some(thread) => (Some(thread_agent_label(thread)), Some(thread.cwd.clone())),
+                        None => (agent.clone(), folder.clone()),
+                    };
+                    ContentPart::Text { text: thread_reference_text(*thread_id, title, agent.as_deref(), folder.as_deref()) }
+                }
                 other => other.clone(),
             })
             .collect();
         Some(UserMessage { parts })
+    }
+
+    /// The provider's copy of a message whose pull-request references were
+    /// resolved on this machine, or `None` when it has none. A pull request
+    /// that cannot be reached from here degrades to a named problem in the
+    /// text; the stored message keeps the chip either way.
+    pub(super) async fn expand_pull_references(&self, thread: &Thread, message: &UserMessage) -> Option<UserMessage> {
+        if !message.parts.iter().any(|part| matches!(part, ContentPart::PullRequestReference { .. })) {
+            return None;
+        }
+        let mut parts = Vec::with_capacity(message.parts.len());
+        for part in &message.parts {
+            match part {
+                ContentPart::PullRequestReference { .. } => {
+                    let text = self.pull_reference_block(thread, part).await;
+                    parts.push(ContentPart::Text { text });
+                }
+                other => parts.push(other.clone()),
+            }
+        }
+        Some(UserMessage { parts })
+    }
+
+    async fn pull_reference_block(&self, thread: &Thread, part: &ContentPart) -> String {
+        let ContentPart::PullRequestReference { owner, repo, number, url, title, project_id, repo_path } = part else {
+            return String::new();
+        };
+        let (number, project_id, repo_path) = (*number, *project_id, repo_path.as_deref());
+        let head = format!("Pull request #{number} \"{title}\" ({owner}/{repo})");
+        let project = project_id.or(Some(thread.project_id)).and_then(|id| self.inner.store.project_get(id).ok().flatten());
+        let Some(project) = project else {
+            return format!("{head} could not be reached from this machine: its project is not on this machine.\nURL: {url}");
+        };
+        let mut cwd = std::path::PathBuf::from(&project.path);
+        if let Some(member) = repo_path.filter(|member| !member.is_empty() && *member != ".") {
+            cwd.push(member);
+        }
+        let resolved = tokio::time::timeout(std::time::Duration::from_secs(10), crate::github::pr_view(&cwd, number)).await;
+        match resolved {
+            Ok(Ok(pr)) => {
+                let mut facts = vec![pr.state.to_lowercase()];
+                if pr.is_draft {
+                    facts.push("draft".into());
+                }
+                if !pr.author.is_empty() {
+                    facts.push(format!("by {}", pr.author));
+                }
+                if !pr.head.is_empty() && !pr.base.is_empty() {
+                    facts.push(format!("{} into {}", pr.head, pr.base));
+                }
+                format!(
+                    "Pull request #{} \"{}\" ({owner}/{repo})\n{}\nURL: {}\nRead it with `gh pr view {}` in {}; its diff and review comments are there.",
+                    pr.number,
+                    pr.title,
+                    facts.join(" · "),
+                    pr.url,
+                    pr.number,
+                    cwd.display()
+                )
+            }
+            Ok(Err(error)) => format!("{head} could not be reached from this machine: {}\nURL: {url}", pull_problem_reason(&error)),
+            Err(_) => format!("{head} could not be reached from this machine: GitHub did not answer in time.\nURL: {url}"),
+        }
     }
 
     /// One task as prompt text, spending from the shared `remaining` byte budget.
@@ -1109,7 +1207,11 @@ fn followup_saved_text(message: &UserMessage) -> Result<String> {
         match part {
             ContentPart::Text { text: part } => text.push_str(part),
             ContentPart::Mention { name, path, display_name } => {
-                if item_suffix(path, NOTE_MENTION_PREFIX).is_some() || item_suffix(path, TASK_MENTION_PREFIX).is_some() {
+                if item_suffix(path, NOTE_MENTION_PREFIX).is_some()
+                    || item_suffix(path, TASK_MENTION_PREFIX).is_some()
+                    || item_suffix(path, PROJECT_MENTION_PREFIX).is_some()
+                    || item_suffix(path, MODEL_MENTION_PREFIX).is_some()
+                {
                     let label = display_name.as_deref().map(str::trim).filter(|label| !label.is_empty()).unwrap_or(name);
                     text.push_str(&format!("{label} ({path})"));
                 } else {
@@ -1120,6 +1222,9 @@ fn followup_saved_text(message: &UserMessage) -> Result<String> {
             ContentPart::Skill { name, .. } => text.push_str(&format!("${name}")),
             ContentPart::ThreadReference { thread_id, title, .. } => {
                 text.push_str(&format!("\u{201c}{title}\u{201d} (thread {thread_id})"))
+            }
+            ContentPart::PullRequestReference { owner, repo, number, url, title, .. } => {
+                text.push_str(&format!("#{number} \u{201c}{title}\u{201d} ({owner}/{repo}, {url})"))
             }
             ContentPart::ThreadMessage { .. } | ContentPart::AgentResults { .. } | ContentPart::SystemRow { .. } => {
                 return invalid(
@@ -1183,6 +1288,78 @@ fn live_note(note: Option<Note>) -> Result<Note> {
 }
 
 /// One note as prompt text, spending from the shared `remaining` byte budget.
+/// How a thread's agent reads in a reference: the harness, and the model it
+/// runs when one is set ("Claude Code · opus").
+pub(crate) fn thread_agent_label(thread: &Thread) -> String {
+    match thread.model.as_deref().map(str::trim).filter(|model| !model.is_empty()) {
+        Some(model) => format!("{} · {model}", thread.provider.kind.display_name()),
+        None => thread.provider.kind.display_name().to_owned(),
+    }
+}
+
+/// One project reference as prompt text. The folder is context, not access:
+/// the thread's own permissions still decide what the agent may read.
+fn project_block(project: Option<&Project>) -> String {
+    match project {
+        Some(project) => format!(
+            "Project \"{}\"\nFolder: {}\nThis reference points at that folder for context. It does not change your workspace, and file access stays under this thread's permissions.",
+            project.name, project.path
+        ),
+        None => "Project unavailable (the referenced project no longer exists on this machine)".into(),
+    }
+}
+
+/// One model reference as prompt text: the harness and model a delegation
+/// should use. The path is `<kind>/<instance>/<model>`, percent-encoded.
+fn model_block(rest: &str) -> String {
+    let unavailable = || "Model reference unavailable".to_owned();
+    let mut segments = rest.split('/');
+    let (Some(kind), Some(_instance), Some(model), None) = (segments.next(), segments.next(), segments.next(), segments.next()) else {
+        return unavailable();
+    };
+    let Some(model) = percent_decode(model).filter(|model| !model.trim().is_empty()) else { return unavailable() };
+    let harness = kind.parse::<ProviderKind>().map(|kind| kind.display_name().to_owned()).unwrap_or_else(|_| kind.to_owned());
+    format!(
+        "Model reference: {model} on {harness}. When the user asks you to delegate work to this model, pass this harness and model to koko_agent_delegate. The reference does not change this thread's model."
+    )
+}
+
+fn percent_decode(value: &str) -> Option<String> {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at] == b'%' {
+            let hex = value.get(at + 1..at + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            at += 3;
+        } else {
+            out.push(bytes[at]);
+            at += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Why a pull request could not be reached, in one plain line: the first line
+/// of the `gh` error, bounded, with the sign-in and missing-tool cases named.
+fn pull_problem_reason(error: &anyhow::Error) -> String {
+    let text = format!("{error:#}");
+    let lower = text.to_lowercase();
+    if lower.contains("gh auth login") || lower.contains("not logged") || lower.contains("authentication") {
+        return "GitHub CLI is not signed in on this machine".into();
+    }
+    if lower.contains("no such file") || lower.contains("not found") && lower.contains("gh") {
+        return "GitHub CLI is not installed on this machine".into();
+    }
+    let first = text.lines().next().unwrap_or("GitHub did not answer").trim();
+    let mut reason: String = first.chars().take(200).collect();
+    if reason.is_empty() {
+        reason = "GitHub did not answer".into();
+    }
+    reason
+}
+
 fn note_block(note: Option<&Note>, remaining: &mut usize) -> String {
     let Some(note) = note.filter(|note| note.summary.deleted_at.is_none()) else { return "Note unavailable".into() };
     let title = if note.summary.title.trim().is_empty() { "Untitled note" } else { note.summary.title.trim() };
@@ -1546,16 +1723,36 @@ mod tests {
         let params =
             TaskItemsSendParams { thread_id: Some(thread_id), message_id: Some(Uuid::now_v7()), ..fixture.send_params(&task, vec![]) };
 
-        // The first message cannot go out (the harness is updating): the run is undone, but the
-        // thread the client named stays for the retry.
+        // The harness is updating: a send waits out its budget, then fails
+        // with the run undone but the thread the client named kept for the
+        // retry.
+        fixture.orchestrator.inner.harness_wait_ms.store(150, std::sync::atomic::Ordering::Relaxed);
         let gate = fixture.orchestrator.inner.harness_gates[&ProviderKind::ClaudeCode].clone().write_owned().await;
         assert!(fixture.orchestrator.task_item_send(params.clone()).await.is_err());
-        drop(gate);
         assert!(fixture.store.thread_get(thread_id).unwrap().is_some_and(|thread| thread.status == ThreadStatus::Idle));
         assert!(fixture.current(&task).runs.is_empty());
 
-        let sent = fixture.orchestrator.task_item_send(params.clone()).await.unwrap();
-        assert_eq!(sent.thread_id, thread_id, "the retry runs in the kept thread");
+        // An update that finishes inside the budget lets the same send
+        // through, and the thread says it is waiting while the gate is held.
+        fixture.orchestrator.inner.harness_wait_ms.store(10_000, std::sync::atomic::Ordering::Relaxed);
+        let orchestrator = fixture.orchestrator.clone();
+        let sending_params = params.clone();
+        let sending = tokio::spawn(async move { orchestrator.task_item_send(sending_params).await });
+        let mut announced = false;
+        for _ in 0..200 {
+            announced = fixture.store.events_for_thread(thread_id).unwrap().iter().any(|event| {
+                matches!(&event.payload, EventPayload::ProviderNotice { text, .. } if text.contains("will send when the update finishes"))
+            });
+            if announced {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(announced, "the waiting send announces itself on the thread");
+        assert!(!sending.is_finished(), "the send is still waiting on the update");
+        drop(gate);
+        let sent = sending.await.unwrap().unwrap();
+        assert_eq!(sent.thread_id, thread_id, "the waited send runs in the kept thread");
         let repeat = fixture.orchestrator.task_item_send(params).await.unwrap();
         assert_eq!(repeat.thread_id, thread_id);
         assert_eq!(fixture.current(&task).runs.len(), 1, "a repeat records no second run");
@@ -2228,6 +2425,96 @@ mod tests {
         let expanded = fixture.orchestrator.expand_item_mentions(&UserMessage { parts: vec![mention(wide.summary.id)] }).unwrap();
         let ContentPart::Text { text } = &expanded.parts[0] else { panic!() };
         assert!(text.ends_with("\n[truncated]") || text.len() <= NOTE_MENTION_MAX_BYTES + 64);
+    }
+
+    #[test]
+    fn project_model_and_thread_mentions_expand_to_named_references() {
+        let fixture = Fixture::new();
+        let run = fixture.manual_run(&fixture.task("Referenced"));
+        let project_mention = |id: ProjectId| ContentPart::Mention {
+            name: "ade".into(),
+            path: format!("{PROJECT_MENTION_PREFIX}{id}"),
+            display_name: Some("ade".into()),
+        };
+        let message = UserMessage {
+            parts: vec![
+                project_mention(fixture.project.id),
+                project_mention(Uuid::now_v7()),
+                ContentPart::Mention {
+                    name: "sonnet".into(),
+                    path: format!("{MODEL_MENTION_PREFIX}claude-code/default/sonnet"),
+                    display_name: Some("Sonnet".into()),
+                },
+                ContentPart::Mention {
+                    name: "gpt".into(),
+                    path: format!("{MODEL_MENTION_PREFIX}codex/default/openai%2Fgpt-5"),
+                    display_name: Some("GPT".into()),
+                },
+                ContentPart::Mention { name: "bad".into(), path: format!("{MODEL_MENTION_PREFIX}only-two/parts"), display_name: None },
+                ContentPart::ThreadReference {
+                    thread_id: run.id,
+                    title: run.title.clone(),
+                    project_id: Some(fixture.project.id),
+                    agent: Some("Stale Agent".into()),
+                    folder: Some("/stale".into()),
+                },
+                ContentPart::ThreadReference {
+                    thread_id: Uuid::now_v7(),
+                    title: "Elsewhere".into(),
+                    project_id: None,
+                    agent: Some("Codex · gpt-5".into()),
+                    folder: Some("/work/elsewhere".into()),
+                },
+            ],
+        };
+        let expanded = fixture.orchestrator.expand_item_mentions(&message).unwrap();
+        let text = |index: usize| match &expanded.parts[index] {
+            ContentPart::Text { text } => text.clone(),
+            other => panic!("expected text, got {other:?}"),
+        };
+        assert!(text(0).starts_with("Project \"ade\""), "{}", text(0));
+        assert!(text(0).contains(&format!("Folder: {}", fixture.project.path)), "{}", text(0));
+        assert!(text(0).contains("does not change your workspace"), "{}", text(0));
+        assert_eq!(text(1), "Project unavailable (the referenced project no longer exists on this machine)");
+        assert!(text(2).contains("Claude Code") && text(2).contains("sonnet") && text(2).contains("koko_agent_delegate"), "{}", text(2));
+        assert!(text(3).contains("openai/gpt-5"), "the encoded model id decodes: {}", text(3));
+        assert_eq!(text(4), "Model reference unavailable");
+        // Live values win over the pick-time snapshot; a thread this machine
+        // does not hold keeps its snapshot.
+        assert!(text(5).contains("(agent: Claude Code · opus, folder: ") && !text(5).contains("Stale"), "{}", text(5));
+        assert!(text(6).contains("(agent: Codex · gpt-5, folder: /work/elsewhere)"), "{}", text(6));
+        assert!(matches!(message.parts[5], ContentPart::ThreadReference { .. }), "the stored message keeps the chip");
+    }
+
+    #[tokio::test]
+    async fn pull_request_references_degrade_to_a_named_problem_when_unreachable() {
+        let fixture = Fixture::new();
+        let thread = fixture.manual_run(&fixture.task("Pulls"));
+        let part = |project_id: Option<ProjectId>| ContentPart::PullRequestReference {
+            owner: "acme".into(),
+            repo: "app".into(),
+            number: 42,
+            url: "https://github.com/acme/app/pull/42".into(),
+            title: "Fix login".into(),
+            project_id,
+            repo_path: None,
+        };
+        // A project this machine does not hold: named, with the URL kept.
+        let message = UserMessage { parts: vec![ContentPart::Text { text: "see".into() }, part(Some(Uuid::now_v7()))] };
+        let expanded = fixture.orchestrator.expand_pull_references(&thread, &message).await.unwrap();
+        let ContentPart::Text { text } = &expanded.parts[1] else { panic!("the reference became text") };
+        assert!(text.contains("Pull request #42 \"Fix login\" (acme/app) could not be reached from this machine"), "{text}");
+        assert!(text.contains("URL: https://github.com/acme/app/pull/42"), "{text}");
+        assert!(matches!(message.parts[1], ContentPart::PullRequestReference { .. }), "the stored message keeps the chip");
+        // The fixture folder is not a GitHub checkout, so `gh` cannot answer:
+        // still a named problem, never a broken send.
+        let message = UserMessage { parts: vec![part(Some(fixture.project.id))] };
+        let expanded = fixture.orchestrator.expand_pull_references(&thread, &message).await.unwrap();
+        let ContentPart::Text { text } = &expanded.parts[0] else { panic!("the reference became text") };
+        assert!(text.contains("could not be reached from this machine"), "{text}");
+        // No references: nothing to expand.
+        let plain = UserMessage::text("plain");
+        assert!(fixture.orchestrator.expand_pull_references(&thread, &plain).await.is_none());
     }
 
     #[tokio::test]

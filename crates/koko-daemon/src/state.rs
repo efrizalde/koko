@@ -168,6 +168,7 @@ impl AppState {
         let harness_updates = crate::harness_updates::HarnessUpdates::new(&store)?;
         let daemon_updates = crate::self_update::DaemonUpdates::new(&store)?;
         let terminals = TerminalManager::default();
+        terminals.set_history_sink(std::sync::Arc::new(crate::terminal::StoreCommandHistory::new(store.clone())));
         let native_tools = crate::native_tools_mcp::NativeToolsGateway::default();
         let previews = Arc::new(crate::previews::tickets::PreviewTickets::new());
         // The network comes first: remote delegation reaches other machines through it.

@@ -14,7 +14,7 @@ members = [
 exclude = ["apps/gpuix/native/upstream"]
 
 [workspace.package]
-version = "0.1.9"
+version = "0.1.10"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/efrizalde/koko"

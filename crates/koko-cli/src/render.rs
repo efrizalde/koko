@@ -57,6 +57,12 @@ pub fn storage(s: &koko_protocol::methods::StorageStats) {
     println!("database          {}", bytes(s.database_bytes));
     println!("images and files  {}", bytes(s.files_bytes));
     println!("reclaimable       {}", bytes(s.reclaimable_bytes));
+    if s.reclaimable_files_bytes > 0 {
+        println!("orphan uploads    {}", bytes(s.reclaimable_files_bytes));
+    }
+    if s.terminal_scrollback_bytes > 0 {
+        println!("terminal history  {} (in memory)", bytes(s.terminal_scrollback_bytes));
+    }
     if let Some(free) = s.free_disk_bytes {
         println!("free disk         {} (compacting needs about {})", bytes(free), bytes(s.needed_disk_bytes));
     }
@@ -621,16 +627,32 @@ pub async fn watch(client: &Client, subscription_id: SubscriptionId, json: bool)
 }
 
 pub fn usage(r: &UsageSummaryResult) {
+    if r.machines.len() > 1 {
+        for machine in &r.machines {
+            println!("{}: {}", machine.name, if machine.stale { "last reading (stale)" } else { "live" });
+        }
+    }
     println!("{:<28} {:>6} {:>10} {:>10} {:>10} {:>9}", "", "turns", "input", "output", "cache", "cost");
     for row in r.rows.iter().chain(std::iter::once(&r.total)) {
+        let marker = if row.unpriced {
+            " (unpriced)"
+        } else if row.cost_estimated {
+            " (est.)"
+        } else {
+            ""
+        };
+        // No price known is not priced at zero: show no estimate.
+        let cost =
+            if row.unpriced && row.cost_usd == 0.0 && !row.cost_estimated { "—".to_string() } else { format!("${:.2}", row.cost_usd) };
         println!(
-            "{:<28} {:>6} {:>10} {:>10} {:>10} {:>9}",
+            "{:<28} {:>6} {:>10} {:>10} {:>10} {:>9}{}",
             row.key.chars().take(28).collect::<String>(),
             row.turns,
             row.usage.input_tokens,
             row.usage.output_tokens,
             row.usage.cache_read_tokens + row.usage.cache_write_tokens,
-            format!("${:.2}", row.cost_usd)
+            cost,
+            marker
         );
     }
 }

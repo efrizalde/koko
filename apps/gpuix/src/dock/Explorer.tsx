@@ -2,7 +2,7 @@ import { actOnThreadFile, absoluteThreadFile } from '../transcript/threadFiles.t
 import { MarkdownPreview } from './MarkdownPreview.tsx'
 import { VirtualCode, type SyntaxDocument } from '../native/syntax.tsx'
 import { acquireSyntax, cachedRead, peekSyntax, rememberRead } from './fileCache.ts'
-import { adoptRead, bufferKey, EDITABLE_BYTES, getBuffer, keepMine, openBuffer, readFile, releaseBuffer, reloadBuffer, saveBuffer, useBufferState, type FileRoot } from './fileBuffers.ts'
+import { adoptRead, bufferKey, EDITABLE_BYTES, getBuffer, keepMine, openBuffer, readFile, releaseBuffer, reloadBuffer, saveBuffer, setBufferText, useBufferState, type FileRoot } from './fileBuffers.ts'
 import { FileEditor, type FileEditorHandle } from './FileEditor.tsx'
 import { defaultEditor, installedEditors, openInEditor, type Editor } from './editors.ts'
 import { setWrapLines, useWrapLines } from './filePrefs.ts'
@@ -38,7 +38,8 @@ import { DockEmpty, ErrorLine } from './parts.tsx'
 import { MotionFileTreeRows, type TreeRow } from './MotionFileTree.tsx'
 import { TREE_ROW_HEIGHT, TREE_WINDOW_THRESHOLD, treeWindowRange } from './fileTreeMotion.ts'
 import { osLabels, revealQuietly } from '../platform/os.ts'
-import { isOtherCommand, isPrimary } from '../platform/keys.ts'
+import { publishSurfaceReference } from '../nav/copySurface.ts'
+import { isOtherCommand, isPrimary, SHORTCUT } from '../platform/keys.ts'
 import { listScrollTop } from '../native/listScroll.ts'
 
 type Listing = FileEntry[] | 'loading' | 'error'
@@ -149,6 +150,13 @@ export function Explorer({ projectId, thread, rootKind = 'project', width }: { p
   }, [listings, expanded, results, pinned])
   // Folders whose listing is still being read show a spinner in their chevron slot (after 150 ms).
   const loadingDirs = useMemo(() => new Set(Object.entries(listings).filter(([, value]) => value === 'loading').map(([dir]) => dir)), [listings])
+  // ⌘⇧C (#332): the focused row's absolute path is this panel's reference.
+  useEffect(() => {
+    const row = rows[focus]
+    const absolute = row && (row.kind === 'file' || row.kind === 'directory') ? absoluteThreadFile(thread.id, row.path, rootKind) : null
+    publishSurfaceReference(`explorer:${thread.id}`, absolute && row ? { kind: row.kind === 'directory' ? 'folder-path' : 'file-path', text: absolute } : null)
+  }, [rows, focus, thread.id, rootKind])
+  useEffect(() => () => publishSurfaceReference(`explorer:${thread.id}`, null), [thread.id])
   const virtualTree = rows.length > TREE_WINDOW_THRESHOLD
   const TreeHost = virtualTree ? 'virtual-list' : 'div'
   useEffect(() => { setTreeWindow({ start: 0, end: 128 }) }, [virtualTree, results])
@@ -345,7 +353,7 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
         <MenuItem id="reveal" label={osLabels().reveal} icon={N.folder} disabled={!threadId} onSelect={() => { if (threadId) void actOnThreadFile(threadId, absolutePath ?? path, 'reveal') }} />
         <SendToMenu thread={projectId && !path.startsWith('/') ? thread : undefined} path={path} separated />
         <MenuItem id="relative" label="Copy relative path" onSelect={() => copyText(path)} />
-        <MenuItem id="absolute" label="Copy absolute path" disabled={!absolutePath} onSelect={() => { if (absolutePath) copyText(absolutePath) }} />
+        <MenuItem id="absolute" label="Copy absolute path" shortcut={SHORTCUT.copySurface} disabled={!absolutePath} onSelect={() => { if (absolutePath) copyText(absolutePath) }} />
         <MenuItem id="contents" label="Copy contents" disabled={!file || file.binary} onSelect={() => { const text = key ? getBuffer(key)?.text : undefined; if (text != null) copyText(text); else if (file && !file.binary) copyText(file.content) }} />
       </Menu>
     </div>
@@ -358,7 +366,7 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
     {file ? <Rise kind="pane" play={play} style={{ flexGrow: 1, minHeight: 0, minWidth: 0 }}>{file.binary ? <DockEmpty icon={N.note} title="Binary file" body="Open this file in your editor to view it." /> : <>
       {!editable && <ReadOnlyNote size={file.size} outside={file.read_only} />}
       {showPreview ? <virtual-list testId="dock-file-content" {...EXPLORER_SCROLL_LAYOUT} overdraw={0} style={{ flexGrow: 1, minHeight: 0, overflowX: 'scroll' }}>
-        <div style={{ padding: 12 }}><MarkdownPreview source={(key ? getBuffer(key)?.text : undefined) ?? file.content} threadId={threadId} file={path} /></div>
+        <div style={{ padding: 12 }}><MarkdownPreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} threadId={threadId} file={path} editable={editable && !!key} onChange={key ? (next) => setBufferText(key, next) : undefined} /></div>
       </virtual-list> : editable && key && buffer ? <FileEditor key={key} bufferKey={key} path={path} wrap={wrap} line={line} handle={editor} />
         : <FileCode content={file.content} path={path} line={line} wrap={wrap} />}
     </>}</Rise> : !error && <LoadingLines testId="dock-file-loading" />}

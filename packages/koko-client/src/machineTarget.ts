@@ -5,6 +5,7 @@
 // network: those with a checkout can be chosen, online or not (an offline one queues the send), and those without one are
 // offered setup on desktop before they can become the send target. A free chat has no project, so every machine counts as having it.
 
+import { balancedChoice, type BalanceInput } from "./machineBalance.ts";
 import { completeProvisionProject } from "./provision.ts";
 import type { LogicalProject, ProjectInstance } from "./machineMerge.ts";
 import type { MachineSummary } from "./machines.ts";
@@ -27,6 +28,8 @@ export interface MachineChoice {
   project?: Project;
   /** Free to choose: it has a checkout (a paused or offline machine queues the send). */
   selectable: boolean;
+  /** Learned often-offline by the daemon serving the member list (`MachineCard::often_offline`). */
+  oftenOffline?: boolean;
   /** The row's second line. */
   detail: string;
 }
@@ -37,7 +40,7 @@ export function machineReachable(status: MachineSummary["status"]): boolean {
 }
 
 export interface ChoicesInput {
-  machines: readonly Pick<MachineSummary, "machineId" | "name" | "status" | "isLocal">[];
+  machines: readonly Pick<MachineSummary, "machineId" | "name" | "status" | "isLocal" | "oftenOffline">[];
   /** The logical project the thread starts in; `null` for a free chat. */
   project: Pick<LogicalProject, "instances"> | null;
   sourceProject?: Project;
@@ -52,6 +55,7 @@ export function machineChoices({ machines, project, sourceProject = project?.ins
     if (project && (!instance || !completeProvisionProject(sourceProject, instance.project))) {
       return { machineId: machine.machineId, name: machine.name, isLocal: machine.isLocal, state: "no-checkout", selectable: false, detail: instance ? "Missing repositories · add to this machine…" : "No checkout · add to this machine…" };
     }
+    const often = machine.oftenOffline ? " · often offline" : "";
     return {
       machineId: machine.machineId,
       name: machine.name,
@@ -59,7 +63,10 @@ export function machineChoices({ machines, project, sourceProject = project?.ins
       state: reachable ? "online" : "offline",
       ...(instance ? { projectId: instance.project.id, project: instance.project } : {}),
       selectable: true,
-      detail: reachable ? (machine.status === "needs-update" ? "Online · needs an update" : "Online") : "Offline · sends when it returns",
+      ...(machine.oftenOffline ? { oftenOffline: true } : {}),
+      detail: reachable
+        ? `${machine.status === "needs-update" ? "Online · needs an update" : "Online"}${often}`
+        : `Offline${often} · sends when it returns`,
     };
   });
   return rows.sort((a, b) => Number(b.isLocal) - Number(a.isLocal));
@@ -104,6 +111,34 @@ export const machineMemoryKey = (project: Pick<LogicalProject, "key"> | null | u
 export function resolveMachine(choices: readonly MachineChoice[], picked: MachineId | null | undefined, remembered: MachineId | null | undefined): MachineChoice | undefined {
   const id = (picked && choices.find((choice) => choice.machineId === picked && choice.selectable)?.machineId) ?? defaultMachine({ choices, lastUsed: remembered });
   return choices.find((choice) => choice.machineId === id);
+}
+
+export interface TargetResolution {
+  choice?: MachineChoice;
+  /** Balancing picked it (no manual pick stands): the draft names it as automatic, with `reason`. */
+  auto: boolean;
+  /** Why balancing picked it, one plain sentence; set only when `auto`. */
+  reason?: string;
+}
+
+/**
+ * Resolve the machine a draft sends to, with balancing: a manual pick for this draft always wins;
+ * otherwise balancing (when on) picks by weight, eligibility and load; otherwise the ordinary
+ * default. `manual` is the pick made in the picker for this draft, `remembered` the last machine
+ * the project ran on.
+ */
+export function resolveTarget(
+  choices: readonly MachineChoice[],
+  input: { manual?: MachineId | null; remembered?: MachineId | null; balance?: BalanceInput },
+): TargetResolution {
+  const manual = input.manual && choices.find((choice) => choice.machineId === input.manual && choice.selectable);
+  if (manual) return { choice: manual, auto: false };
+  if (input.balance) {
+    const pick = balancedChoice(choices, { ...input.balance, lastUsed: input.balance.lastUsed ?? input.remembered });
+    const choice = pick && choices.find((candidate) => candidate.machineId === pick.machineId);
+    if (pick && choice) return { choice, auto: true, reason: pick.reason };
+  }
+  return { choice: resolveMachine(choices, null, input.remembered), auto: false };
 }
 
 /** The outbox operation for a new thread an away machine will make: the composer's `threads.create` parameters, with ids fixed now. */

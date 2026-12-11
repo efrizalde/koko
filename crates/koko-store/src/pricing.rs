@@ -25,7 +25,7 @@ fn rate(model: &str) -> Option<Rate> {
 
 /// The estimated cost of `usage` on `model`, or `None` when the model has no known rate.
 /// `usage.input_tokens` is the uncached input only; `usage_summary` takes Codex's cached part out first.
-pub(crate) fn estimate_cost(model: Option<&str>, usage: &Usage) -> Option<f64> {
+pub fn estimate_cost(model: Option<&str>, usage: &Usage) -> Option<f64> {
     let rate = rate(model?)?;
     let dollars = usage.input_tokens as f64 * rate.input
         + usage.output_tokens as f64 * rate.output
@@ -89,10 +89,21 @@ mod summary_tests {
         // sol: 0.2 + 1.0 + 0.09; luna: 0.01 + 0.05 + 0.009; the unknown model adds nothing.
         assert_eq!(codex.turns, 3);
         assert!((codex.cost_usd - 1.359).abs() < 1e-9, "{}", codex.cost_usd);
+        assert!(codex.cost_estimated, "known list rates are estimates");
+        assert!(codex.unpriced, "the unknown model remains visibly unpriced");
         assert_eq!((codex.usage.input_tokens, codex.usage.cache_read_tokens), (300_000, 2_700_000));
         // Other agents count cached input apart already: theirs is left alone.
         assert_eq!(rows.iter().find(|r| r.key == "omp").unwrap().usage.input_tokens, 1_000_000);
         // A reported cost is kept as reported.
-        assert!((rows.iter().find(|r| r.key == "omp").unwrap().cost_usd - 5.0).abs() < 1e-9);
+        let omp = rows.iter().find(|r| r.key == "omp").unwrap();
+        assert!((omp.cost_usd - 5.0).abs() < 1e-9);
+        assert!(!omp.cost_estimated && !omp.unpriced);
+
+        // Detail rows carry the same normalized Codex token basis and split
+        // reported from unreported costs for pooled pricing.
+        let detail = store.usage_detail(None).unwrap();
+        let codex_detail: Vec<_> = detail.iter().filter(|r| r.provider == ProviderKind::Codex).collect();
+        assert_eq!(codex_detail.iter().map(|r| r.usage.input_tokens).sum::<u64>(), 300_000);
+        assert!(codex_detail.iter().all(|r| !r.has_reported_cost));
     }
 }

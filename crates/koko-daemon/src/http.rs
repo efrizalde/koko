@@ -212,6 +212,12 @@ async fn upload_asset_inner(state: &AppState, headers: &HeaderMap, body: Bytes) 
             name = png_name(&name);
         }
     }
+    // Subtitles and line-delimited transcripts are plain text whatever type
+    // the platform reported (`application/x-subrip`, `application/x-ndjson`);
+    // store them as text so every client previews them as text.
+    if text_attachment_name(&name) {
+        media_type = "text/plain; charset=utf-8".into();
+    }
     let id = Uuid::now_v7();
     if let Err(e) = std::fs::create_dir_all(&state.paths.assets) {
         return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
@@ -224,6 +230,63 @@ async fn upload_asset_inner(state: &AppState, headers: &HeaderMap, body: Bytes) 
         return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
     }
     Json(info).into_response()
+}
+
+/// Extensions whose content is plain text although platforms report a
+/// non-text media type for them. Mirrors `TEXT_ATTACHMENT_EXTENSIONS` in the
+/// shared client (`packages/koko-client/src/mediaTypes.ts`); keep in step.
+const TEXT_ATTACHMENT_EXTENSIONS: [&str; 5] = ["srt", "smi", "sami", "jsonl", "ndjson"];
+
+fn text_attachment_name(name: &str) -> bool {
+    std::path::Path::new(name)
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| TEXT_ATTACHMENT_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
+}
+
+/// Read a whole asset file, or one span of it for a ranged request, so a
+/// bounded preview never loads a whole large file.
+async fn read_span(path: &std::path::Path, span: Option<&std::ops::RangeInclusive<u64>>) -> std::io::Result<Vec<u8>> {
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    let Some(span) = span else { return tokio::fs::read(path).await };
+    let mut file = tokio::fs::File::open(path).await?;
+    file.seek(std::io::SeekFrom::Start(*span.start())).await?;
+    let mut bytes = Vec::with_capacity((span.end() - span.start() + 1) as usize);
+    file.take(span.end() - span.start() + 1).read_to_end(&mut bytes).await?;
+    Ok(bytes)
+}
+
+/// One byte range from a `Range` header, resolved against the file size.
+enum ByteRange {
+    Satisfiable(std::ops::RangeInclusive<u64>),
+    Unsatisfiable,
+}
+
+/// Parse a single-range `Range` header (`bytes=start-end`, `bytes=start-`,
+/// `bytes=-suffix`). Anything else — multiple ranges, other units, malformed
+/// numbers — reads as no range at all, and the whole file is served.
+fn parse_byte_range(value: &str, size: u64) -> Option<ByteRange> {
+    let spec = value.trim().strip_prefix("bytes=")?;
+    if spec.contains(',') {
+        return None;
+    }
+    let (start, end) = spec.split_once('-')?;
+    if start.is_empty() {
+        let suffix: u64 = end.trim().parse().ok()?;
+        if suffix == 0 {
+            return Some(ByteRange::Unsatisfiable);
+        }
+        return Some(ByteRange::Satisfiable(size.saturating_sub(suffix)..=size - 1));
+    }
+    let start: u64 = start.trim().parse().ok()?;
+    if start >= size {
+        return Some(ByteRange::Unsatisfiable);
+    }
+    let end = if end.trim().is_empty() { size - 1 } else { end.trim().parse::<u64>().ok()?.min(size - 1) };
+    if end < start {
+        return Some(ByteRange::Unsatisfiable);
+    }
+    Some(ByteRange::Satisfiable(start..=end))
 }
 
 /// `name.tiff` → `name.png`; a name without an extension gains one.
@@ -305,17 +368,42 @@ async fn get_asset_inner(state: AppState, headers: HeaderMap, id: String) -> Res
     }
     let Ok(id) = id.parse::<Uuid>() else { return (StatusCode::NOT_FOUND, "no such asset").into_response() };
     let Ok(Some(info)) = state.store.asset_get(id) else { return (StatusCode::NOT_FOUND, "no such asset").into_response() };
-    match tokio::fs::read(state.paths.assets.join(id.to_string())).await {
-        Ok(bytes) => (
-            [
-                (header::CONTENT_TYPE, info.media_type),
-                (header::CONTENT_DISPOSITION, format!("inline; filename=\"{}\"", info.name.replace('"', ""))),
-            ],
-            bytes,
-        )
-            .into_response(),
-        Err(_) => (StatusCode::NOT_FOUND, "asset file missing").into_response(),
+    let path = state.paths.assets.join(id.to_string());
+    let Ok(meta) = tokio::fs::metadata(&path).await else { return (StatusCode::NOT_FOUND, "asset file missing").into_response() };
+    let size = meta.len();
+    let range = if size == 0 {
+        None
+    } else {
+        headers.get(header::RANGE).and_then(|value| value.to_str().ok()).and_then(|value| parse_byte_range(value, size))
+    };
+    let (status, span) = match range {
+        Some(ByteRange::Satisfiable(span)) => (StatusCode::PARTIAL_CONTENT, Some(span)),
+        Some(ByteRange::Unsatisfiable) => {
+            return (StatusCode::RANGE_NOT_SATISFIABLE, [(header::CONTENT_RANGE, format!("bytes */{size}"))], "range not satisfiable")
+                .into_response();
+        }
+        None => (StatusCode::OK, None),
+    };
+    let bytes = match read_span(&path, span.as_ref()).await {
+        Ok(bytes) => bytes,
+        Err(_) => return (StatusCode::NOT_FOUND, "asset file missing").into_response(),
+    };
+    let mut response = (
+        status,
+        [
+            (header::CONTENT_TYPE, info.media_type),
+            (header::CONTENT_DISPOSITION, format!("inline; filename=\"{}\"", info.name.replace('"', ""))),
+            (header::ACCEPT_RANGES, "bytes".to_string()),
+        ],
+        bytes,
+    )
+        .into_response();
+    if let Some(span) = span {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_RANGE, HeaderValue::from_str(&format!("bytes {}-{}/{size}", span.start(), span.end())).unwrap());
     }
+    response
 }
 
 /// The asset's thumbnail (`thumbnail::make`): a bounded PNG with EXIF
@@ -440,8 +528,38 @@ async fn get_media(state: &AppState, hash: &str) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use super::{allowed_asset_origin, asset_preflight, png_name};
+    use super::{ByteRange, allowed_asset_origin, asset_preflight, parse_byte_range, png_name, text_attachment_name};
     use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+
+    #[test]
+    fn subtitle_and_transcript_names_are_text_attachments() {
+        for name in ["subs.srt", "subs.smi", "subs.sami", "chat.jsonl", "chat.ndjson", "SUBS.SRT", "dir/chat.Jsonl"] {
+            assert!(text_attachment_name(name), "{name}");
+        }
+        for name in ["photo.png", "subs.srt.bak", "srt", ".srt", "notes.txt"] {
+            assert!(!text_attachment_name(name), "{name}");
+        }
+    }
+
+    #[test]
+    fn byte_ranges_resolve_against_the_file_size() {
+        let span = |value: &str, size: u64| match parse_byte_range(value, size) {
+            Some(ByteRange::Satisfiable(span)) => Some((*span.start(), *span.end())),
+            Some(ByteRange::Unsatisfiable) => None,
+            None => panic!("{value} should parse"),
+        };
+        assert_eq!(span("bytes=0-99", 1000), Some((0, 99)));
+        assert_eq!(span("bytes=0-262143", 1000), Some((0, 999)), "the end clamps to the file");
+        assert_eq!(span("bytes=500-", 1000), Some((500, 999)));
+        assert_eq!(span("bytes=-100", 1000), Some((900, 999)));
+        assert_eq!(span("bytes=-2000", 1000), Some((0, 999)));
+        assert_eq!(span("bytes=1000-", 1000), None, "starting at the end is unsatisfiable");
+        assert_eq!(span("bytes=50-40", 1000), None);
+        assert_eq!(span("bytes=-0", 1000), None);
+        assert!(parse_byte_range("bytes=0-1,5-6", 1000).is_none(), "multiple ranges fall back to the whole file");
+        assert!(parse_byte_range("items=0-1", 1000).is_none());
+        assert!(parse_byte_range("bytes=soon-", 1000).is_none());
+    }
 
     #[test]
     fn converted_uploads_are_named_png() {
@@ -516,8 +634,18 @@ async fn get_visual_snapshot(
 #[derive(Deserialize)]
 struct ImageQuery {
     path: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "query_flag")]
     preview: bool,
+}
+
+/// A query flag: `true`/`false`, and `1`/`0`, which desktop builds up to 0.1.9 send for `preview` (without it every
+/// response-image tile from those builds was refused with a 400).
+fn query_flag<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    match String::deserialize(deserializer)?.as_str() {
+        "true" | "1" => Ok(true),
+        "false" | "0" | "" => Ok(false),
+        _ => Err(serde::de::Error::custom("use true or false")),
+    }
 }
 
 /// A binary-preserving download, under the same workspace and outside-folder policy as file reads.

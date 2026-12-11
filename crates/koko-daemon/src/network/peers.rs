@@ -963,7 +963,12 @@ pub async fn dispatch(state: &AppState, link: &Arc<PeerLink>, method: &str, para
         | PeerMoveCommit::NAME
         | PeerMoveGet::NAME
         | PeerMoveAbort::NAME
-        | PeerAccountsList::NAME => state.orchestrator.peer_dispatch(&link.machine_id, method, params).await,
+        | PeerAccountsList::NAME
+        | PeerUsageSnapshotMethod::NAME => state.orchestrator.peer_dispatch(&link.machine_id, method, params).await,
+        // Attachment bytes staged for a queued send, settled before the send itself is delivered.
+        PeerAssetsBegin::NAME | PeerAssetsChunk::NAME | PeerAssetsFinish::NAME => {
+            super::assets_push::serve(state, link, method, params).await
+        }
         // Adding a project to this machine from another one.
         PeerProvisionProbeMethod::NAME
         | PeerProvisionPrepare::NAME
@@ -1070,8 +1075,7 @@ async fn serve_login(state: &AppState, link: &Arc<PeerLink>, method: &str, param
             ok(broker.serve_release_all(state, parse(params)?).await)
         }
         _ => {
-            let (kind, instance) = broker.apply_push(&link.machine_id, parse(params)?).await?;
-            state.orchestrator.login_rotated(kind, &instance).await;
+            broker.apply_push(&link.machine_id, parse(params)?).await?;
             ok(Empty {})
         }
     }

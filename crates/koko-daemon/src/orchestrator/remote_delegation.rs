@@ -1301,6 +1301,9 @@ impl Orchestrator {
             methods::PeerAccountsList::NAME => {
                 to_value(Ok::<_, RpcError>(methods::PeerAccountsListResult { accounts: self.delegation_accounts().await }))
             }
+            methods::PeerUsageSnapshotMethod::NAME => {
+                to_value(self.peer_usage_snapshot(from_value(params)?).await.map_err(|error| internal(error.to_string())))
+            }
             _ => Err(RpcError::method_not_found(method)),
         }
     }

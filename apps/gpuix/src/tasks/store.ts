@@ -17,7 +17,7 @@ import { activeEnvironment } from '../shell/environment.ts'
 import { load, save } from '../shell/persist.ts'
 import { toast } from '../shell/toasts.tsx'
 import { machineHub } from '../machines/index.ts'
-import { MACHINE_ALL, ownerClient, recordFederation } from '../machines/federated.ts'
+import { MACHINE_ALL, ownerClient, pinnedIds, recordFederation } from '../machines/federated.ts'
 
 const PREFS = 'koko.tasks.prefs:local'
 interface State {
@@ -140,6 +140,8 @@ export async function refreshTasks() {
     if (token !== generation) return
     recordFederation('tasks', all ? result.federation : null)
     let map = Object.fromEntries(result.tasks.map((task) => [task.id, task]))
+    // Pinned foreign tasks (opened from a thread on their machine) survive a list reload that does not include them.
+    for (const id of pinnedIds('tasks')) if (!map[id] && state.tasks[id]) map[id] = state.tasks[id]
     for (const event of queue) map = change(map, event)
     setTasks({ tasks: map, loaded: true, error: null, federation: all ? (result.federation ?? null) : null })
   } catch (error) {

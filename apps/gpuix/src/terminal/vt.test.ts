@@ -27,9 +27,19 @@ describe('bounded terminal', () => {
   test('200000 lines stay bounded with the last line intact', () => {
     const vt = new VT(80, 24)
     for (let i = 0; i < 200000; i++) vt.write(`${i}\r\n`)
-    expect(vt.history.length).toBeLessThanOrEqual(5128)
+    expect(vt.history.length).toBeLessThanOrEqual(24128)
     expect(vt.text()).toContain('199999')
     expect(vt.text()).not.toContain('100000\n')
+  })
+  test('a replay of long wrapped lines keeps its first line', () => {
+    // 3,000 lines of ~215 chars wrap to ~6,000 rows at 120 cols: beyond
+    // the old 5,000-row history, inside the raised bounds.
+    const vt = new VT(120, 36)
+    const pad = 'x'.repeat(200)
+    for (let i = 1; i <= 3000; i++) vt.write(`build-line-${String(i).padStart(4, '0')} ${pad}\r\n`)
+    const all = [...vt.history, ...vt.screen].map(line => line.chars.join('')).join('\n')
+    expect(all).toContain('build-line-0001')
+    expect(all).toContain('build-line-3000')
   })
   test('true colour, indexed colour, scroll region and row insertion', () => {
     const vt = new VT(10, 4)

@@ -1,13 +1,13 @@
 // The composer's @ picker model: filter chips, typed `@note:` style prefixes and
 // ranking for notes and tasks. Pure helpers, so ranking is testable without React.
 
-import type { NoteId, NoteSummary, ProjectId, TaskItem } from "@/protocol"
+import type { NoteId, NoteSummary, ProjectId, PullRequest, TaskItem } from "@/protocol"
 
-export type MentionKind = "thread" | "note" | "task" | "file" | "plugin"
+export type MentionKind = "thread" | "note" | "task" | "file" | "project" | "model" | "plugin"
 export type MentionFilter = "all" | MentionKind
 
 /** Chip order, which is also the order of the sections under All. */
-export const MENTION_KINDS: readonly MentionKind[] = ["thread", "note", "task", "file", "plugin"]
+export const MENTION_KINDS: readonly MentionKind[] = ["thread", "note", "task", "file", "project", "model", "plugin"]
 
 export const MENTION_FILTER_LABEL: Record<MentionFilter, string> = {
   all: "All",
@@ -15,6 +15,8 @@ export const MENTION_FILTER_LABEL: Record<MentionFilter, string> = {
   note: "Notes",
   task: "Tasks",
   file: "Files",
+  project: "Projects",
+  model: "Models",
   plugin: "Plugins",
 }
 
@@ -31,6 +33,10 @@ const PREFIXES: Record<string, MentionKind> = {
   tasks: "task",
   file: "file",
   files: "file",
+  project: "project",
+  projects: "project",
+  model: "model",
+  models: "model",
   plugin: "plugin",
   plugins: "plugin",
 }
@@ -54,6 +60,21 @@ export function mentionAtCaret(text: string, caret: number): { start: number; qu
   const query = before.slice(at + 1)
   if (/\s/.test(query)) return null
   return { start: at, query }
+}
+
+/**
+ * The `#` token the caret is in, or null. Like `@`, `#` must begin a token, so
+ * a colour (`#fff`) typed mid-word or a URL fragment never opens the picker.
+ * The query is digits (a number to match) or words (text to search).
+ */
+export function hashAtCaret(text: string, caret: number): { start: number; query: string } | null {
+  const before = text.slice(0, caret)
+  const hash = before.lastIndexOf("#")
+  if (hash === -1) return null
+  if (hash > 0 && !/\s/.test(before[hash - 1]!)) return null
+  const query = before.slice(hash + 1)
+  if (/\s/.test(query)) return null
+  return { start: hash, query }
 }
 
 /**
@@ -166,4 +187,95 @@ export function rankMentionTasks(
     .sort((a, b) => a.score - b.score || b.task.updated_at.localeCompare(a.task.updated_at))
     .slice(0, limit)
     .map(({ task }) => task)
+}
+
+/**
+ * Pull requests for the `#` picker. Linked ones (the thread's own, by number
+ * key `owner/repo#n`) lead; then recent by update. Digits match by number
+ * (exact, then prefix); words search title and author. Open pull requests
+ * rank above closed ones at the same score.
+ */
+export function rankPullRequests(
+  pulls: readonly PullRequest[],
+  query: string,
+  linked: ReadonlySet<string>,
+  limit = MENTION_KIND_LIMIT,
+): PullRequest[] {
+  const needle = query.trim().toLowerCase()
+  const digits = /^\d+$/.test(needle)
+  const scored: { pr: PullRequest; score: number }[] = []
+  for (const pr of pulls) {
+    let score: number | null
+    if (!needle) score = 0
+    else if (digits) {
+      const number = String(pr.number)
+      score = number === needle ? 0 : number.startsWith(needle) ? 1 : null
+    } else {
+      score = rowScore([pr.title, `#${pr.number}`], [pr.author, pr.head], needle)
+      if (score !== null && score >= SCATTERED_SCORE) score = null
+    }
+    if (score === null) continue
+    if (pr.state !== "OPEN") score += 4
+    scored.push({ pr, score })
+  }
+  const key = (pr: PullRequest) => {
+    const match = /github\.com\/([^/]+)\/([^/]+)\/pull\/\d+/.exec(pr.url)
+    return match ? `${match[1]}/${match[2]}#${pr.number}` : `#${pr.number}`
+  }
+  return scored
+    .sort((a, b) => Number(linked.has(key(b.pr))) - Number(linked.has(key(a.pr))) || a.score - b.score || b.pr.updated_at.localeCompare(a.pr.updated_at))
+    .slice(0, limit)
+    .map(({ pr }) => pr)
+}
+
+/** Projects for the picker: name matches first, then folder matches; the thread's own project is the caller's to exclude. */
+export function rankMentionProjects<T extends { name: string; path: string }>(projects: readonly T[], term: string, limit = MENTION_KIND_LIMIT): T[] {
+  const needle = term.trim()
+  const scored: { project: T; score: number }[] = []
+  for (const project of projects) {
+    const score = needle ? rowScore([project.name], [project.path], needle) : 0
+    if (score !== null && score < SCATTERED_SCORE + 1) scored.push({ project, score })
+  }
+  return scored.sort((a, b) => a.score - b.score || a.project.name.localeCompare(b.project.name)).slice(0, limit).map(({ project }) => project)
+}
+
+/** One model a picker can offer: its harness, instance, selector and display name. */
+export interface MentionModel {
+  kind: string
+  instance: string
+  model: string
+  displayName: string
+  providerLabel: string
+  description?: string
+  isDefault?: boolean
+}
+
+/**
+ * Models for the picker, across every provider the machine offers. The
+ * thread's own provider leads; a name that exists under several providers is
+ * flagged ambiguous so its chip can carry the provider.
+ */
+export function rankMentionModels(
+  models: readonly MentionModel[],
+  term: string,
+  ownKind: string | undefined,
+  limit = MENTION_KIND_LIMIT,
+): { model: MentionModel; ambiguous: boolean }[] {
+  const counts = new Map<string, number>()
+  for (const model of models) {
+    const key = model.displayName.toLowerCase()
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+    const idKey = model.model.toLowerCase()
+    if (idKey !== key) counts.set(idKey, (counts.get(idKey) ?? 0) + 1)
+  }
+  const needle = term.trim()
+  const scored: { model: MentionModel; score: number }[] = []
+  for (const model of models) {
+    const score = needle ? rowScore([model.displayName, model.model], [model.providerLabel, model.description ?? ""], needle) : 0
+    if (score !== null && score < SCATTERED_SCORE + 1) scored.push({ model, score })
+  }
+  return scored
+    .sort((a, b) => Number(b.model.kind === ownKind) - Number(a.model.kind === ownKind) || a.score - b.score || Number(b.model.isDefault ?? false) - Number(a.model.isDefault ?? false) || a.model.displayName.localeCompare(b.model.displayName))
+    .slice(0, limit)
+    .map(({ model }) => ({ model, ambiguous: (counts.get(model.displayName.toLowerCase()) ?? 0) > 1 || (counts.get(model.model.toLowerCase()) ?? 0) > 1 }))
 }

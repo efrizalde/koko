@@ -522,7 +522,12 @@ fn sdk_message(message: &UserMessage) -> Value {
         match part {
             ContentPart::Text { text: part } => text.push_str(part),
             ContentPart::FileMention { path } => text.push_str(&format!("@{path}")),
-            ContentPart::ThreadReference { thread_id, title, .. } => text.push_str(&thread_reference_text(*thread_id, title)),
+            ContentPart::ThreadReference { thread_id, title, agent, folder, .. } => {
+                text.push_str(&thread_reference_text(*thread_id, title, agent.as_deref(), folder.as_deref()))
+            }
+            ContentPart::PullRequestReference { owner, repo, number, url, title, .. } => {
+                text.push_str(&pull_request_reference_text(owner, repo, *number, url, title))
+            }
             ContentPart::Skill { name, path } => {
                 text.push_str(&format!("/{name}"));
                 if inlined_names.insert(name.clone())

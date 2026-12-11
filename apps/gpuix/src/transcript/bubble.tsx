@@ -24,6 +24,8 @@ import { T } from './glyphs.ts'
 import { ResponseImage } from './images.tsx'
 import { mediaSource } from '../../../../packages/koko-client/src/responseImages.ts'
 import { AttachmentImage } from '../composer/AttachmentImage.tsx'
+import { AttachmentTextPreview } from '../composer/AttachmentTextPreview.tsx'
+import { isTextAttachment } from '../../../../packages/koko-client/src/mediaTypes.ts'
 import { cachedMarkdownTheme, CODE, fg, META, muted, TEXT } from './kit.tsx'
 import { FONT_MONO, FONT_UI } from '../theme.ts'
 import { revealTransform, Rise } from '../motion/kit.tsx'
@@ -32,6 +34,7 @@ import { copyText, useRowState } from './store.ts'
 import { SwapOnChange, useFresh } from './motion.tsx'
 import { claimFlight, reportFlightTarget, useFlightHidden } from '../draft/store.ts'
 import { observeElementBounds, type LayoutRect } from '../native/layout.ts'
+import { EditFromHereDialog } from './EditFromHereDialog.tsx'
 import { TokenText, tokenSegments } from './InlineTokens.tsx'
 
 /** `MessageActionButton` + `CopyAction`: a 2em square, copy glyph swapping to a
@@ -87,10 +90,14 @@ export function messageText(parts: ContentPart[]): string {
 /** The footer's height: `pt-1` over a 24px action. */
 const FOOTER_HEIGHT = 28
 
-export const UserBubble = memo(function UserBubble({ parts, at, id, pending = false, clampLines }: { parts: ContentPart[]; at: string; /** The message id: an optimistic bubble keeps it when the daemon's copy replaces it. */ id?: string; pending?: boolean; clampLines?: number }) {
+export const UserBubble = memo(function UserBubble({ parts, at, id, pending = false, clampLines, edit }: { parts: ContentPart[]; at: string; /** The message id: an optimistic bubble keeps it when the daemon's copy replaces it. */ id?: string; pending?: boolean; clampLines?: number; /** Edit-from-here (#252): the turn this message started, when rewinding to it is offered. */ edit?: { threadId: string; turnId: string; disabled: boolean } }) {
   const t = useTheme()
   const g = useGlass()
   const [hover, setHover] = useState(false)
+  const [textPreview, setTextPreview] = useState<{ assetId: string; name: string; size: number } | null>(null)
+  // Keyboard focus reveals the footer too: tabbing must not land on invisible actions.
+  const [focused, setFocused] = useState(false)
+  const [editing, setEditing] = useState(false)
   const renderer = useGpuixRequired()
   const body = useRef<PublicInstance | null>(null)
   const [expanded, setExpanded] = useRowState(`prompt:${at}`, false)
@@ -174,7 +181,7 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
                   ) : p.media_type.startsWith('image/') ? (
                     <AttachmentImage key={p.asset_id} assetId={p.asset_id} name={p.name} />
                   ) : (
-                    <FileChip key={i} name={p.name} />
+                    <FileChip key={i} name={p.name} assetId={p.asset_id} onPreview={isTextAttachment(p.name, p.media_type) ? () => setTextPreview({ assetId: p.asset_id, name: p.name, size: p.size }) : undefined} />
                   ),
                 )}
               </div>
@@ -218,8 +225,10 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
                 hover while it travels onto Copy; hidden, it takes no pointer so it shows no hand. */}
             <div
               testId="user-footer"
-              // Copy and Save fade in over 150 ms and out over 100 ms (opacity only: they sit under the text, no slide).
-              paintTransform={revealTransform(hover, false)}
+              onFocus={() => setFocused(true)}
+              onBlur={() => setFocused(false)}
+              // The actions fade in over 150 ms and out over 100 ms (opacity only: they sit under the text, no slide).
+              paintTransform={revealTransform(hover || focused, false)}
               style={{
                 position: 'absolute',
                 right: 2,
@@ -228,29 +237,52 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
                 alignItems: 'center',
                 gap: 8,
                 paddingTop: 4,
-                ...(PATCHED_NATIVE ? {} : { opacity: hover ? 1 : 0 }),
-                ...(hover ? {} : { pointerEvents: 'none' as const }),
+                ...(PATCHED_NATIVE ? {} : { opacity: hover || focused ? 1 : 0 }),
+                ...(hover || focused ? {} : { pointerEvents: 'none' as const }),
               }}
             >
               <Label color={muted(t, 0.45)} size={META.size} lineHeight={META.lineHeight}>
                 {clockTime(at)}
               </Label>
-              <CopyAction text={plainText || text} testId="user-copy" />
-              <SaveToNoteAction text={plainText || text} testId="user-save-note" />
+              {edit && (
+                <IconButton
+                  testId="user-edit"
+                  label={edit.disabled ? 'Edit from here (available when this thread finishes)' : 'Edit from here'}
+                  icon={T.pencil}
+                  glyph={13.5}
+                  size="sm"
+                  disabled={edit.disabled}
+                  onClick={() => setEditing(true)}
+                />
+              )}
+              <CopyAction text={text || plainText} testId="user-copy" />
+              <SaveToNoteAction text={text || plainText} testId="user-save-note" />
             </div>
+            {edit && editing && <EditFromHereDialog threadId={edit.threadId} turnId={edit.turnId} parts={parts} onClose={() => setEditing(false)} />}
           </div>
         </Rise>
       )}
+      {textPreview && <AttachmentTextPreview assetId={textPreview.assetId} name={textPreview.name} size={textPreview.size} onClose={() => setTextPreview(null)} />}
     </div>
   )
 })
 
-/** A non-image attachment above the bubble. */
-function FileChip({ name }: { name: string }) {
+/** A non-image attachment above the bubble. A text attachment's chip opens its text preview. */
+function FileChip({ name, assetId, onPreview }: { name: string; assetId?: string; onPreview?: () => void }) {
   const t = useTheme()
   const g = useGlass()
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 6, height: 28, maxWidth: 256, paddingLeft: 8, paddingRight: 8, borderRadius: 14, borderWidth: 1, borderColor: t.border, backgroundColor: raisedFill(g, t.composer) }}>
+    <div
+      {...(onPreview ? {
+        role: 'button',
+        tabIndex: 0,
+        'aria-label': `Preview ${name}`,
+        testId: `attachment-text-chip-${assetId}`,
+        onClick: onPreview,
+        onKeyDown: (e: { key?: string }) => { if (e.key === 'enter' || e.key === 'space') onPreview() },
+      } : {})}
+      style={{ display: 'flex', alignItems: 'center', gap: 6, height: 28, maxWidth: 256, paddingLeft: 8, paddingRight: 8, borderRadius: 14, borderWidth: 1, borderColor: t.border, backgroundColor: raisedFill(g, t.composer), cursor: onPreview ? 'pointer' : undefined }}
+    >
       <Icon source={T.file} size={14} color={t.text} />
       <Label color={t.text} size={13} weight={500} truncate>
         {name}

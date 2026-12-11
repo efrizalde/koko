@@ -1,4 +1,4 @@
-import type { ContentPart, SkillInfo } from "./types.ts"
+import type { ContentPart, PullRequestReferencePart, SkillInfo } from "./types.ts"
 import { formatThreadReference, type ComposerThreadReference } from "./threadReferences.ts"
 import type { MentionPart } from "./userInput.ts"
 
@@ -49,6 +49,53 @@ export function createComposerMentionReference(part: MentionPart, existing: read
   return { token, part }
 }
 
+/**
+ * A picked pull request, shown in the composer as `#123` and sent as its
+ * `pull_request_reference` part. A second repository's `#123` in the same
+ * draft reads `#123 · repo`, so a token never silently retargets.
+ */
+export interface ComposerPullReference {
+  token: string
+  part: PullRequestReferencePart
+}
+
+/** `#123`: display text only; the part carries owner, repository and number on the wire. */
+export function formatPullReference(part: Pick<PullRequestReferencePart, "number">, repoName?: string): string {
+  const repo = repoName?.replace(/\s+/g, " ").trim()
+  return repo ? `#${part.number} · ${repo}` : `#${part.number}`
+}
+
+export function pullReferenceIdentity(part: Pick<PullRequestReferencePart, "owner" | "repo" | "number">): string {
+  return `${part.owner}/${part.repo}#${part.number}`
+}
+
+/** The wire part for a listed pull request. Owner and repository come from its URL; a URL that does not parse keeps the repository the list named. */
+export function pullReferencePart(pr: { number: number; title: string; url: string; repo?: string }, projectId?: string): PullRequestReferencePart {
+  const match = /github\.com\/([^/]+)\/([^/]+)\/pull\/\d+/.exec(pr.url)
+  return {
+    type: "pull_request_reference",
+    owner: match?.[1] ?? "",
+    repo: match?.[2] ?? pr.repo ?? "",
+    number: pr.number,
+    url: pr.url,
+    title: pr.title.replace(/\s+/g, " ").trim() || `Pull request #${pr.number}`,
+    ...(projectId ? { project_id: projectId } : {}),
+    ...(pr.repo ? { repo_path: pr.repo } : {}),
+  }
+}
+
+/** Reuse the token of an earlier pick of the same pull request; qualify a number another repository already uses. */
+export function createComposerPullReference(part: PullRequestReferencePart, existing: readonly ComposerPullReference[], taken: Iterable<string> = []): ComposerPullReference {
+  const previous = existing.find((reference) => pullReferenceIdentity(reference.part) === pullReferenceIdentity(part))
+  if (previous) return previous
+  const used = new Set([...existing.map((reference) => reference.token), ...taken])
+  let token = formatPullReference(part)
+  if (used.has(token)) token = formatPullReference(part, part.repo)
+  let index = 2
+  while (used.has(token)) token = formatPullReference(part, `${part.repo} (${index++})`)
+  return { token, part }
+}
+
 /** Plugins answer to their display name ("@Computer Use") and their slug ("@computer-use"). */
 export function pluginMentionNames(item: SkillInfo): string[] {
   return [...new Set([item.display_name?.trim() ?? "", item.name.trim()].filter(Boolean))]
@@ -60,7 +107,7 @@ export function pluginMentionNames(item: SkillInfo): string[] {
  * catalog and may contain spaces, punctuation, or plugin namespaces.
  * Catalog entries scoped `plugin` are `@` mentions; everything else is a `$` skill.
  */
-export function buildStructuredTextParts(text: string, mentionedPaths: ReadonlySet<string>, skillItems: readonly SkillInfo[], threadReferences: readonly ComposerThreadReference[] = [], attachmentReferences: readonly AttachmentReference[] = [], mentionReferences: readonly ComposerMentionReference[] = []): ContentPart[] {
+export function buildStructuredTextParts(text: string, mentionedPaths: ReadonlySet<string>, skillItems: readonly SkillInfo[], threadReferences: readonly ComposerThreadReference[] = [], attachmentReferences: readonly AttachmentReference[] = [], mentionReferences: readonly ComposerMentionReference[] = [], pullReferences: readonly ComposerPullReference[] = []): ContentPart[] {
   const value = text.trim()
   if (!value) return []
   const parts: ContentPart[] = []
@@ -72,7 +119,7 @@ export function buildStructuredTextParts(text: string, mentionedPaths: ReadonlyS
   // An attachment rides directly after its first `@image1`, so the agent sees
   // the file where the prompt refers to it. Later mentions stay plain text.
   const placed = new Set<string>()
-  for (const segment of structuredSegments(value, mentionedPaths, skillItems, threadReferences, attachmentReferences, mentionReferences)) {
+  for (const segment of structuredSegments(value, mentionedPaths, skillItems, threadReferences, attachmentReferences, mentionReferences, pullReferences)) {
     if (segment.kind === "token" && segment.part.type === "attachment") {
       pushText(segment.text)
       if (!placed.has(segment.part.asset_id)) parts.push(segment.part)
@@ -88,10 +135,10 @@ export function buildStructuredTextParts(text: string, mentionedPaths: ReadonlyS
  * Split text into plain runs and recognised tokens, in order, without trimming,
  * so the composer can paint the same tokens it will send exactly where they sit.
  */
-export function structuredSegments(value: string, mentionedPaths: ReadonlySet<string>, skillItems: readonly SkillInfo[], threadReferences: readonly ComposerThreadReference[] = [], attachmentReferences: readonly AttachmentReference[] = [], mentionReferences: readonly ComposerMentionReference[] = []): StructuredSegment[] {
+export function structuredSegments(value: string, mentionedPaths: ReadonlySet<string>, skillItems: readonly SkillInfo[], threadReferences: readonly ComposerThreadReference[] = [], attachmentReferences: readonly AttachmentReference[] = [], mentionReferences: readonly ComposerMentionReference[] = [], pullReferences: readonly ComposerPullReference[] = []): StructuredSegment[] {
   const segments: StructuredSegment[] = []
   let last = 0
-  for (const token of structuredTokens(value, mentionedPaths, skillItems, threadReferences, attachmentReferences, mentionReferences)) {
+  for (const token of structuredTokens(value, mentionedPaths, skillItems, threadReferences, attachmentReferences, mentionReferences, pullReferences)) {
     if (token.start < last) continue
     const before = value.slice(last, token.start)
     if (before) segments.push({ kind: "text", text: before })
@@ -103,8 +150,8 @@ export function structuredSegments(value: string, mentionedPaths: ReadonlySet<st
   return segments
 }
 
-/** Every recognised `@attachment`, `@thread`, `@note`/`@task`, `@file`, `@plugin` and `$skill` token in `value`, sorted by position. */
-export function structuredTokens(value: string, mentionedPaths: ReadonlySet<string>, skillItems: readonly SkillInfo[], threadReferences: readonly ComposerThreadReference[] = [], attachmentReferences: readonly AttachmentReference[] = [], mentionReferences: readonly ComposerMentionReference[] = []): StructuredToken[] {
+/** Every recognised `@attachment`, `@thread`, `@note`/`@task`, `@file`, `@plugin`, `#pull-request` and `$skill` token in `value`, sorted by position. */
+export function structuredTokens(value: string, mentionedPaths: ReadonlySet<string>, skillItems: readonly SkillInfo[], threadReferences: readonly ComposerThreadReference[] = [], attachmentReferences: readonly AttachmentReference[] = [], mentionReferences: readonly ComposerMentionReference[] = [], pullReferences: readonly ComposerPullReference[] = []): StructuredToken[] {
   const tokens: StructuredToken[] = []
   for (const reference of attachmentReferences) {
     const pattern = new RegExp(`(^|\\s)${escapeRegExp(reference.token)}(?=[\\s,.;:!?]|$)`, "g")
@@ -123,6 +170,7 @@ export function structuredTokens(value: string, mentionedPaths: ReadonlySet<stri
   }
   for (const reference of threadReferences) addReference(reference.token, reference.part.thread_id ? `thread:${reference.part.thread_id}` : "", reference.part)
   for (const reference of mentionReferences) addReference(reference.token, reference.part.path ? `mention:${reference.part.path}` : "", reference.part)
+  for (const reference of pullReferences) addReference(reference.token, `pull:${pullReferenceIdentity(reference.part)}`, reference.part)
   for (const [token, reference] of references) {
     if (!reference) continue
     const pattern = new RegExp(`(^|\\s)${escapeRegExp(token)}(?=[\\s,.;:!?]|$)`, "g")
@@ -182,6 +230,8 @@ export function partToken(part: ContentPart): string | null {
   switch (part.type) {
     case "thread_reference":
       return formatThreadReference(part)
+    case "pull_request_reference":
+      return formatPullReference(part)
     case "skill":
       return `$${part.name}`
     case "mention":
@@ -255,4 +305,21 @@ export function convertTypedSlashSkills(parts: readonly ContentPart[], skillItem
     pushText(part.text.slice(last))
   }
   return converted ? out : [...parts]
+}
+
+export interface SkillTrigger {
+  start: number;
+  query: string;
+}
+/** A `$` skill query is empty (the full list) or letter-led name characters; prices never qualify. */
+export function isSkillTriggerQuery(query: string): boolean {
+  return /^(?:[A-Za-z][A-Za-z0-9:_-]*)?$/.test(query);
+}
+/** The `$` skill trigger ending at the caret, or null when the text is prose such as a price. */
+export function skillTriggerAt(text: string, caret: number): SkillTrigger | null {
+  const dollar = text.lastIndexOf("$", caret - 1);
+  if (dollar < 0 || (dollar > 0 && !/\s/.test(text[dollar - 1]!))) return null;
+  const query = text.slice(dollar + 1, caret);
+  if (!isSkillTriggerQuery(query)) return null;
+  return { start: dollar, query };
 }

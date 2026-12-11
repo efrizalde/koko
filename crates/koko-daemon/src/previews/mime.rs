@@ -31,6 +31,9 @@ pub fn content_type(path: &Path) -> &'static str {
         "ogg" => "audio/ogg",
         "wasm" => "application/wasm",
         "txt" | "md" => "text/plain; charset=utf-8",
+        // Subtitles and line-delimited transcripts are plain text; platforms
+        // report some of them under non-text types, so the name decides.
+        "srt" | "smi" | "sami" | "jsonl" | "ndjson" => "text/plain; charset=utf-8",
         "xml" => "application/xml; charset=utf-8",
         "pdf" => "application/pdf",
         "csv" => "text/csv; charset=utf-8",
@@ -59,5 +62,14 @@ mod tests {
         assert_eq!(content_type(Path::new("photo.JFIF")), "image/jpeg");
         assert_eq!(content_type(Path::new("photo.jpg")), "image/jpeg");
         assert_eq!(content_type(Path::new("photo.jfif.bak")), "application/octet-stream");
+    }
+
+    #[test]
+    fn subtitles_and_transcripts_are_served_as_text() {
+        for name in ["subs.srt", "subs.smi", "subs.sami", "chat.jsonl", "chat.ndjson", "SUBS.SRT"] {
+            assert_eq!(content_type(Path::new(name)), "text/plain; charset=utf-8", "{name}");
+        }
+        assert_eq!(content_type(Path::new("subs.srt.bak")), "application/octet-stream");
+        assert_eq!(content_type(Path::new("page.html")), "text/html; charset=utf-8", "html keeps its own type");
     }
 }

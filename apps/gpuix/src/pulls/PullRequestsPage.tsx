@@ -35,6 +35,7 @@ import { ALL_PROJECTS, availableScope, groupRows, hasPullRequests, inScope, isGr
 import { PartialProblem, PrLoading, Problem } from './PrStates.tsx'
 import { SwapOnChange } from '../motion/kit.tsx'
 import { isPrimaryNotAltGr } from '../platform/keys.ts'
+import { publishSurfaceReference, stripUrlCredentials } from '../nav/copySurface.ts'
 
 /** One project or member that didn't list: `text` names it for the partial list, `error` keeps its `Problem`. */
 interface LoadError { /** "Project" or "Project / member", for the headline's list. */ name: string; text: string; error: unknown; projectId: string }
@@ -147,6 +148,12 @@ function PullRequestsList() {
     if (isPrimaryNotAltGr(e.modifiers) && e.key === 'f') { if (!wide) back(); renderer?.focusElement?.(search.current?.id ?? 0); return true }
   }), [renderer, wide])
   const keyFor = (r: Row) => refOf(r.project.id, r.pr.number, r.pr.repo)
+  // ⌘⇧C (#332): the selected pull request's URL is this page's reference.
+  useEffect(() => {
+    const row = selection ? loaded?.rows.find(r => keyFor(r) === refOf(selection.project.id, selection.number, selection.repo)) : undefined
+    publishSurfaceReference('pulls', row ? { kind: 'pull-request-url', text: stripUrlCredentials(row.pr.url) } : null)
+  }, [selection, loaded])
+  useEffect(() => () => publishSurfaceReference('pulls', null), [])
   const stateWord = filter === 'all' ? '' : `${filter} `
   // A gh problem replaces the list only when nothing listed: one member repository
   // signed out of an organization must not hide the others' pull requests.

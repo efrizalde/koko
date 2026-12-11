@@ -124,3 +124,44 @@ test("picker insertion replaces only the caret token and keeps its wire identity
     "before @Figma Design ",
   );
 });
+
+import { pickedToken, sameReference } from "../src/state/inlineMessage.ts";
+import { modelMentionPart, projectMentionPart } from "../../../packages/koko-client/src/userInput.ts";
+import { pullReferencePart } from "../../../packages/koko-client/src/composerTokens.ts";
+
+test("picked thread, pull, project and model references send as their parts", () => {
+  const pull = pullReferencePart(
+    { number: 42, title: "Fix login", url: "https://github.com/acme/app/pull/42" },
+    "project-1",
+  );
+  const project = projectMentionPart({ id: "p2", name: "Web" });
+  const model = modelMentionPart({ kind: "codex", instance: "default", model: "gpt-5", label: "GPT-5" });
+  const selected = [];
+  let text = "";
+  let caret = 0;
+  for (const part of [threadReference, pull, project, model]) {
+    const next = insertComposerPart(text, { start: caret, end: caret }, part, false, pickedToken(part, selected) ?? undefined);
+    text = next.text;
+    caret = next.caret;
+    if (!selected.some((p) => sameReference(p, part))) selected.push(part);
+  }
+  assert.equal(text, '@"Release review" #42 @"Web" @"GPT-5" ');
+  const sources = inlineTokenSources(selected);
+  const parts = buildStructuredTextParts(
+    text,
+    sources.mentions,
+    sources.skills,
+    sources.threads,
+    [],
+    sources.mentionRefs,
+    sources.pulls,
+  );
+  assert.deepEqual(
+    parts.filter((p) => p.type !== "text").map((p) => p.type),
+    ["thread_reference", "pull_request_reference", "mention", "mention"],
+  );
+  assert.equal(parts.find((p) => p.type === "pull_request_reference").number, 42);
+  // A second repository's #42 gets its own token instead of retargeting.
+  const other = pullReferencePart({ number: 42, title: "Other", url: "https://github.com/acme/web/pull/42" });
+  assert.equal(pickedToken(other, selected), "#42 · web");
+});

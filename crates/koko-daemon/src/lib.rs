@@ -51,6 +51,7 @@ mod problem;
 mod project_map;
 mod provider_accounts;
 mod provider_assets;
+mod read_gate;
 #[cfg(test)]
 mod remote_tests;
 mod requests;
@@ -82,6 +83,7 @@ mod thread_projection;
 mod thread_video;
 mod thumbnail;
 mod usage;
+mod usage_pool;
 mod visuals;
 mod windows_path;
 mod ws;

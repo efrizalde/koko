@@ -19,6 +19,7 @@ const STATES: Record<string, Partial<StorageStats>> = {
   'low-disk': { free_disk_bytes: 1.8 * GB },
   nothing: { database_bytes: 2.6 * GB, reclaimable_bytes: 4 * 1024 * 1024 },
   failed: { reclaim: { state: 'failed', message: 'disk I/O error' } },
+  'terminal-history': { terminal_scrollback_bytes: 12.4 * 1000 * 1000 },
 }
 const state = process.env.STORAGE_FIXTURE ?? 'idle'
 

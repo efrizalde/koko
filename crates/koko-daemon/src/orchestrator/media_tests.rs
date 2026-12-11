@@ -135,6 +135,9 @@ async fn a_new_chat_naming_an_upload_another_machine_holds_is_refused_in_words_a
     let error = fixture.orchestrator.create_thread(params).await.unwrap_err();
     let problem = crate::problem::problem_from(&error);
     assert_eq!((problem.kind, problem.subject.as_deref()), (koko_protocol::rpc::ProblemKind::NotFound, Some("attachment")));
-    assert_eq!((problem.title.as_deref(), problem.hint.as_deref()), (Some("clipboard.png didn't upload"), Some("Attach it again.")));
+    assert_eq!(
+        (problem.title.as_deref(), problem.hint.as_deref()),
+        (Some("clipboard.png didn't upload"), Some("Its upload expired or never reached this machine. Attach it again."))
+    );
     assert!(fixture.store.thread_get(thread_id).unwrap().is_none(), "no empty chat is left behind");
 }

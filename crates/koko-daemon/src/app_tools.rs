@@ -532,15 +532,9 @@ fn ensure_relative_path(path: Option<&str>) -> Result<()> {
 }
 
 fn truncate_utf8(text: &mut String, max_bytes: usize) -> bool {
-    if text.len() <= max_bytes {
-        return false;
-    }
-    let mut end = max_bytes;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text.truncate(end);
-    true
+    // Byte budget, grapheme-safe cut: a capped patch must not end inside a
+    // cluster (flag, ZWJ sequence, combining marks).
+    koko_store::text::truncate_bytes(text, max_bytes)
 }
 
 #[derive(Deserialize)]
@@ -936,6 +930,8 @@ mod tests {
                 thread_id: fixture.thread.id,
                 title: "Fixture".into(),
                 project_id: Some(fixture.thread.project_id),
+                agent: None,
+                folder: None,
             }],
         };
         fixture

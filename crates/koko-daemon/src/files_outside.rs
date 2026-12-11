@@ -213,11 +213,13 @@ pub async fn read_outside(file: &Path, max_bytes: u64, if_version: Option<&str>,
     let file = file.to_path_buf();
     let if_version = if_version.map(str::to_owned);
     let outside = outside.clone();
-    tokio::task::spawn_blocking(move || -> Result<FilesReadResult> {
+    let key = file.to_string_lossy().into_owned();
+    let name = crate::read_gate::display_name(&file);
+    crate::read_gate::blocking(&key, &name, move || -> Result<FilesReadResult> {
         let opened = open_verified(&file, &outside)?;
         files::read_verified_handle(opened, max_bytes, if_version.as_deref(), true)
     })
-    .await?
+    .await
 }
 
 #[cfg(test)]

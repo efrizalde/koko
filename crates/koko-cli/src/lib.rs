@@ -2725,7 +2725,9 @@ pub async fn run() -> Result<()> {
             }
         }
         Cmd::Revert { thread, turn } => {
-            let r = client.call::<ThreadsRevert>(ThreadsRevertParams { thread_id: thread.parse()?, turn_id: turn.parse()? }).await?;
+            let r = client
+                .call::<ThreadsRevert>(ThreadsRevertParams { thread_id: thread.parse()?, turn_id: turn.parse()?, restore_files: true })
+                .await?;
             println!("working tree restored to {}{}", &r.commit[..10], if r.conversation_rewound { " (conversation rewound)" } else { "" });
         }
         Cmd::Settings { cmd } => match cmd.unwrap_or(SettingsCmd::Show) {
@@ -2856,7 +2858,7 @@ pub async fn run() -> Result<()> {
             } else {
                 let group_by = serde_json::from_value(serde_json::Value::String(by))?;
                 let since = days.map(|d| chrono::Utc::now() - chrono::Duration::days(d));
-                let r = client.call::<UsageSummary>(UsageSummaryParams { since, group_by }).await?;
+                let r = client.call::<UsageSummary>(UsageSummaryParams { since, group_by, pooled: true }).await?;
                 if json { println!("{}", serde_json::to_string_pretty(&r)?) } else { render::usage(&r) }
             }
         }

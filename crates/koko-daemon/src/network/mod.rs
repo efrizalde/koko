@@ -14,6 +14,7 @@
 //! [`Network::publish_ops`], [`peers::Peers`] and [`Network::found`].
 
 pub mod accounts_sync;
+pub mod assets_push;
 pub mod broker;
 pub mod client_grant;
 pub mod clipboard;

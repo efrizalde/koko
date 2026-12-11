@@ -24,10 +24,13 @@ import { getState } from '../state.ts'
 import { useForwardSources } from './PortForwardBar.tsx'
 import { activeEnvironment } from '../shell/environment.ts'
 import { copyText } from '../transcript/store.ts'
+import { SHORTCUT } from '../platform/keys.ts'
+import { stripUrlCredentials } from '../nav/copySurface.ts'
 import { canShowFileInExplorer, showFileInExplorer } from '../dock/explorerSelection.ts'
 import { currentAddress } from './address.ts'
 import { closePreview, launchPreview, navigatePreview, openPreview, setPreview, setPreviewFast, setPreviewProxy, usePreview } from './store.ts'
 import { previewCommand } from './Surface.tsx'
+import { RecordButton, RecordMenuItems } from './RecordBar.tsx'
 const deviceIcon = glyph(SmartPhone01Icon), floatIcon = glyph(PictureInPictureIcon), externalIcon = glyph(LinkSquare02Icon), warningIcon = glyph(Alert02Icon), fastIcon = glyph(FlashIcon)
 
 export function PreviewChrome({ threadId }: { threadId: string }) {
@@ -93,11 +96,13 @@ export function PreviewChrome({ threadId }: { threadId: string }) {
       {entry && !editing && <div paintTransform={revealTransform(hover)} style={{ ...(hover ? {} : { pointerEvents: 'none' }), ...(PATCHED_NATIVE ? {} : { opacity: hover ? 1 : 0 }) }}><div style={{ opacity: fileRemote ? 0.4 : 1 }}><IconButton testId="preview-browser" icon={externalIcon} size="sm" glyph={13} label={fileRemote ? `This file is on ${environment.name}` : 'Open in browser'} onClick={() => !fileRemote && void launchPreview(threadId)} /></div></div>}
     </div>
     {entry && <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+      {embedded && entry.kind !== 'external' && <RecordButton threadId={threadId} />}
       {!narrow && embedded && <><IconButton testId="preview-device" icon={deviceIcon} size="md" label={deviceLabel} active={s.device} onClick={() => setPreview(threadId, { device: !s.device })} /><IconButton testId="preview-float" icon={floatIcon} size="md" label={floatLabel} active={s.floating} onClick={() => entry.kind !== 'external' && setPreview(threadId, { floating: !s.floating })} /></>}
       <Menu align="end" testId="preview-more" minWidth={224} trigger={() => <IconButton icon={N.ellipsis} label="More" size="md" />}>
         {narrow && embedded && <><MenuItem id="device" testId="preview-device" label={deviceLabel} icon={deviceIcon} onSelect={() => setPreview(threadId, { device: !s.device })} /><MenuItem id="float" testId="preview-float" label={floatLabel} icon={floatIcon} disabled={entry.kind === 'external'} onSelect={() => setPreview(threadId, { floating: !s.floating })} /></>}
+        {embedded && entry.kind !== 'external' && <RecordMenuItems threadId={threadId} />}
         {embedded && <MenuItem id="fresh" testId="preview-fresh" label="Reload without cache" icon={N.refresh} onSelect={() => previewCommand(threadId, 'reload', true)} />}
-        <MenuItem id="copy" label="Copy address" icon={ICONS.copy} onSelect={() => copyText(address?.full ?? '')} />
+        <MenuItem id="copy" label="Copy address" icon={ICONS.copy} shortcut={SHORTCUT.copySurface} onSelect={() => copyText(stripUrlCredentials(address?.full ?? ''))} />
         <MenuItem id="browser" label="Open in browser" icon={externalIcon} disabled={fileRemote} onSelect={() => void launchPreview(threadId)} />
         {entry.target?.kind === 'file' && entry.target.in_project && <MenuItem id="explorer" testId="preview-explorer" label="Show file in Explorer" icon={N.folder} disabled={!thread?.project_id || !canShowFileInExplorer(threadId, thread.project_id, explorerPath)} onSelect={showExplorer} />}
         <MenuSeparator />

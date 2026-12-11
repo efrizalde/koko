@@ -57,6 +57,11 @@ export interface NavState {
   archived: { projectId: string } | null
   /** Projects whose Older group the reader opened. Kept with the panel's other preferences. */
   olderOpen: Record<string, true>
+  /** Projects whose thread list the reader expanded past the bounded rows ("Show more"). Shared so the visible
+   *  sidebar order can be rebuilt outside the panel (`sidebar/visibleRows.ts`). */
+  sidebarShowAll: Record<string, boolean>
+  /** Threads whose children the reader expanded in the panel. Shared with `sidebarShowAll`'s readers. */
+  sidebarExpanded: Record<string, boolean>
   /** The Hand off dialog for a thread, with the agent picked in the menu. */
   handoff: { threadId: ThreadId; target: ProviderKind | null } | null
   /** Provider subagent and delegated child threads, which `threads.list` leaves out. */
@@ -104,6 +109,8 @@ const initialNav: NavState = {
   sessions: null,
   archived: null,
   olderOpen: {},
+  sidebarShowAll: {},
+  sidebarExpanded: {},
   handoff: null,
   children: {},
   activity: {},

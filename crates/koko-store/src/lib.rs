@@ -4,6 +4,7 @@
 //! they may take more than a few milliseconds (replays, projections).
 
 mod broker;
+mod command_history;
 mod find;
 mod groups;
 mod mcp_app_context;
@@ -28,6 +29,7 @@ mod thread_history;
 mod transcript_page;
 mod visuals;
 pub use broker::{LoanRole, LoanRow};
+pub use command_history::{COMMAND_HISTORY_CAP, COMMAND_HISTORY_MAX_LIMIT, CommandHistoryRow, NewCommandHistory};
 pub use find::{FIND_DEFAULT_LIMIT, FIND_MAX_LIMIT, FIND_MAX_QUERY_CHARS, FindOutcome, FindQuery};
 pub use groups::{GROUP_FOLDER_MEMBER, folder_name, member_display_names};
 pub use mcp_app_context::McpAppNote;
@@ -37,11 +39,13 @@ pub use notes::{
     NOTE_BODY_MAX_BYTES, NOTE_RETENTION_DAYS, NOTE_TITLE_MAX_CHARS, NoteError, NoteTarget, checklist as note_checklist,
     preview as note_preview,
 };
+pub use pricing::estimate_cost as estimate_model_cost;
 pub use schedules::ScheduleClaim;
 pub use secrets::{SecretMeta, SecretRow};
 pub use spaces::SpaceError;
 pub use storage::{
-    MEDIA_SWEEP_GRACE, MediaRewriteProgress, NOTHING_TO_RECLAIM_BYTES, ReclaimError, ReclaimPhase, StorageStats, SweepReport,
+    ASSET_SWEEP_GRACE, MEDIA_SWEEP_GRACE, MediaRewriteProgress, NOTHING_TO_RECLAIM_BYTES, ReclaimError, ReclaimPhase, StorageStats,
+    SweepReport,
 };
 pub use tasks::{
     GLOBAL_TASK_PREFIX, NewTask, TASK_BODY_MAX_BYTES, TASK_RETENTION_DAYS, TASK_TITLE_MAX_CHARS, TaskError, TaskPatch, TaskRunPatch,
@@ -2216,6 +2220,47 @@ impl Store {
         })
     }
 
+    /// Recorded turns aggregated by day, provider, model, and thread: fine
+    /// enough for pricing, model mapping, and cross-machine pooling to
+    /// regroup them without losing the model split. `has_reported_cost`
+    /// separates "the agent reported no cost" from "the cost was zero".
+    pub fn usage_detail(&self, since: Option<DateTime<Utc>>) -> Result<Vec<methods::UsageDetailRow>> {
+        self.with(|c| {
+            let since = since.map(|s| s.to_rfc3339()).unwrap_or_else(|| "1970-01-01T00:00:00Z".into());
+            // Codex counts cached input inside `input_tokens`; normalize it to
+            // fresh input here so every pooled total uses the same token basis.
+            // Reported and unreported costs stay in separate detail rows so a
+            // priced fallback can cover only the turns that reported no cost.
+            let mut st = c.prepare(
+                "SELECT substr(at, 1, 10), provider_kind, model, thread_id, COUNT(*),
+                        SUM(CASE WHEN provider_kind = 'codex' THEN MAX(input_tokens - cache_read_tokens, 0) ELSE input_tokens END),
+                        SUM(output_tokens), SUM(cache_read_tokens), SUM(cache_write_tokens),
+                        COALESCE(SUM(cost_usd), 0), MAX(cost_usd IS NOT NULL)
+                 FROM turn_usage WHERE at >= ?1
+                 GROUP BY substr(at, 1, 10), provider_kind, model, thread_id, (cost_usd IS NULL)
+                 ORDER BY substr(at, 1, 10), provider_kind, model, thread_id, (cost_usd IS NULL)",
+            )?;
+            let rows = st.query_map([since], |r| {
+                Ok(methods::UsageDetailRow {
+                    day: r.get::<_, String>(0)?,
+                    provider: r.get::<_, String>(1)?.parse().unwrap_or(ProviderKind::ClaudeCode),
+                    model: r.get::<_, Option<String>>(2)?,
+                    thread_id: r.get::<_, String>(3)?,
+                    turns: r.get::<_, i64>(4)? as u64,
+                    usage: Usage {
+                        input_tokens: r.get::<_, i64>(5)? as u64,
+                        output_tokens: r.get::<_, i64>(6)? as u64,
+                        cache_read_tokens: r.get::<_, i64>(7)? as u64,
+                        cache_write_tokens: r.get::<_, i64>(8)? as u64,
+                    },
+                    reported_cost_usd: r.get::<_, f64>(9)?,
+                    has_reported_cost: r.get::<_, i64>(10)? != 0,
+                })
+            })?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+    }
+
     pub fn usage_summary(&self, since: Option<DateTime<Utc>>, group: methods::UsageGroup) -> Result<Vec<methods::UsageRow>> {
         self.with(|c| {
             let key_expr = match group {
@@ -2233,20 +2278,27 @@ impl Store {
                     COALESCE(SUM(cost_usd), 0),
                     SUM(CASE WHEN cost_usd IS NULL THEN {INPUT} ELSE 0 END),
                     SUM(CASE WHEN cost_usd IS NULL THEN output_tokens ELSE 0 END),
-                    SUM(CASE WHEN cost_usd IS NULL THEN cache_read_tokens ELSE 0 END)
+                    SUM(CASE WHEN cost_usd IS NULL THEN cache_read_tokens ELSE 0 END),
+                    SUM(CASE WHEN cost_usd IS NULL THEN cache_write_tokens ELSE 0 END)
                  FROM turn_usage WHERE at >= ?1 GROUP BY k, provider_kind, model ORDER BY k"
             );
             let since = since.map(|s| s.to_rfc3339()).unwrap_or_else(|| "1970-01-01T00:00:00Z".into());
             let mut st = c.prepare(&sql)?;
             let parts = st.query_map([since], |r| {
                 let n = |i: usize| r.get::<_, i64>(i).map(|v| v as u64);
-                let unpriced = Usage { input_tokens: n(9)?, output_tokens: n(10)?, cache_read_tokens: n(11)?, cache_write_tokens: 0 };
-                let estimate = pricing::estimate_cost(r.get::<_, Option<String>>(2)?.as_deref(), &unpriced).unwrap_or(0.0);
+                let unpriced = Usage { input_tokens: n(9)?, output_tokens: n(10)?, cache_read_tokens: n(11)?, cache_write_tokens: n(12)? };
+                let estimate = pricing::estimate_cost(r.get::<_, Option<String>>(2)?.as_deref(), &unpriced);
+                let priced_tokens = unpriced.input_tokens + unpriced.output_tokens + unpriced.cache_read_tokens;
+                let has_unpriced_tokens = priced_tokens + unpriced.cache_write_tokens > 0;
                 Ok(methods::UsageRow {
                     key: r.get::<_, String>(0)?,
                     turns: n(3)?,
                     usage: Usage { input_tokens: n(4)?, output_tokens: n(5)?, cache_read_tokens: n(6)?, cache_write_tokens: n(7)? },
-                    cost_usd: r.get::<_, f64>(8)? + estimate,
+                    cost_usd: r.get::<_, f64>(8)? + estimate.unwrap_or(0.0),
+                    cost_estimated: estimate.is_some() && priced_tokens > 0,
+                    // The built-in rates have no cache-write component, so
+                    // cache-write tokens without a reported cost stay unpriced.
+                    unpriced: has_unpriced_tokens && (estimate.is_none() || unpriced.cache_write_tokens > 0),
                 })
             })?;
             let mut rows: Vec<methods::UsageRow> = Vec::new();
@@ -2260,6 +2312,8 @@ impl Store {
                         row.usage.cache_read_tokens += part.usage.cache_read_tokens;
                         row.usage.cache_write_tokens += part.usage.cache_write_tokens;
                         row.cost_usd += part.cost_usd;
+                        row.cost_estimated |= part.cost_estimated;
+                        row.unpriced |= part.unpriced;
                     }
                     _ => rows.push(part),
                 }
@@ -2318,6 +2372,11 @@ impl Store {
                         stale: None,
                         retry_at: None,
                         instance: None,
+                        account_key: None,
+                        machine_id: None,
+                        machine_name: None,
+                        pooled_from: Vec::new(),
+                        reset_credits: None,
                     })
                 })
                 .collect();

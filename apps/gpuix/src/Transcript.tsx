@@ -25,7 +25,10 @@ import { BLUR, DISTANCE, DURATION, EASE } from './motion/kit.tsx'
 import { Presence } from './motion/Presence.tsx'
 import { PATCHED_NATIVE } from './native/local-build.ts'
 import { chunkGap, CodeChunk, CodeHeader, collectReferenceDefinitions, lineChunks, markdownParts, partGap, Prose, referenceDefinitionText, textChunks } from './transcript/markdown.tsx'
+import { runnableCode } from './transcript/runInTerminal.ts'
 import { ThreadImage } from './transcript/ThreadImage.tsx'
+import { ImageGallery } from './transcript/ImageGallery.tsx'
+import { galleryEligible, galleryEstimate, imageRunLength } from './transcript/imageGallery.ts'
 import { AccountNoticeRow } from './transcript/AccountNotice.tsx'
 import { accountNotice } from '../../../packages/koko-client/src/accountNotices.ts'
 import { MermaidBlock } from './transcript/MermaidBlock.tsx'
@@ -236,7 +239,7 @@ export function Transcript() {
       const result: RenderRow[] = [{ key, turn, main: true, estimate: (turn.user ? 52 : 0) + (turn.work.length ? 36 : 0) + (startsDay ? 44 : 0), node: <TurnItem nodes={turnNodes.current} turn={turn} threadId={threadId!} isLast={i === turns.length - 1} threadRunning={i === turns.length - 1 && threadRunning} dateAt={startsDay ? at : null} /> }]
       const remember = () => { rowCache.set(key, {turn, date, isLast, running, code:codeState, math:mathOn, rows:result}); return result }
       if (running) return remember()
-      result.push({ key: `${key}:images`, turn, estimate: turn.images.length * 234, node: <Row><AnswerImages group={turn} threadId={threadId!} /></Row> })
+      result.push({ key: `${key}:images`, turn, estimate: galleryEstimate(turn.images.length), node: <Row><AnswerImages group={turn} threadId={threadId!} /></Row> })
       const answerText = turn.answer?.text ?? ''
       const answerSeq = turn.answer?.seq ?? -1
       const parts = markdownParts(answerText)
@@ -246,15 +249,25 @@ export function Transcript() {
       // Where each piece sits in the answer's text, so find can tell which row holds a match (`find/jump.ts`).
       let cursor = 0
       const locate = (text: string, from: number) => { const at = text ? answerText.indexOf(text, from) : -1; return at < 0 ? from : at }
-      for (const [partIndex, part] of parts.entries()) {
+      for (let partIndex = 0; partIndex < parts.length; partIndex++) {
+        const part = parts[partIndex]!
         const partKey = `${key}:answer:${part.key}`
         const chunks = part.kind === 'code' ? lineChunks(part.text) : textChunks(part.text)
         // Native Markdown owns spacing inside prose; separate virtual parts
         // share the desktop's collapsed margin at their boundary (`partGap`).
         if (partIndex > 0) result.push({ key: `${partKey}:before`, turn, estimate: partGap(parts[partIndex - 1]!, part), node: <div style={{ height: partGap(parts[partIndex - 1]!, part) }} /> })
         if (part.kind === 'image') {
-          // A Markdown image on its own line (`splitImages`): the image itself, or why it cannot show.
-          result.push({ key: partKey, turn, estimate: 234, node: <Row><ThreadImage threadId={threadId!} source={part.text} alt={part.alt ?? ''} at={turn.answer?.at} /></Row> })
+          // A run of two or more consecutive images is one gallery strip (#173); a lone image (or a video, which
+          // keeps its card) renders as before. Text and code parts break runs by not being images.
+          const run = imageRunLength(parts, partIndex, p => p.kind === 'image' && galleryEligible(p.text))
+          if (run >= 2) {
+            const runParts = parts.slice(partIndex, partIndex + run)
+            result.push({ key: `${partKey}:gallery`, turn, estimate: galleryEstimate(run), node: <Row><ImageGallery threadId={threadId!} images={runParts.map(p => ({ source: p.text, alt: p.alt ?? '', at: turn.answer?.at }))} /></Row> })
+            partIndex += run - 1
+          } else {
+            // A Markdown image on its own line (`splitImages`): the image itself, or why it cannot show.
+            result.push({ key: partKey, turn, estimate: 234, node: <Row><ThreadImage threadId={threadId!} source={part.text} alt={part.alt ?? ''} at={turn.answer?.at} /></Row> })
+          }
         } else if (part.kind === 'code' && isMathLanguage(part.language) && mathOn) {
           // One row: the header (Preview/Source, copy) and the formula or its TeX source.
           const state = codeState[partKey] ?? { expanded: false, wrap: false }
@@ -269,7 +282,7 @@ export function Transcript() {
           const update = (patch: Partial<typeof state>) => setCodeState(value => ({ ...value, [partKey]: { ...state, ...patch } }))
           const partStart = locate(part.text, cursor)
           cursor = partStart + part.text.length
-          result.push({ key: partKey, turn, estimate: 27.2, answer: { start: partStart, end: cursor, partKey, code: true, header: true }, node: <Row><CodeHeader part={part} {...state} onWrap={() => update({ wrap: !state.wrap })} onExpand={chunks.length > 1 ? () => update({ expanded: !state.expanded }) : undefined} /></Row> })
+          result.push({ key: partKey, turn, estimate: 27.2, answer: { start: partStart, end: cursor, partKey, code: true, header: true }, node: <Row><CodeHeader part={part} {...state} onWrap={() => update({ wrap: !state.wrap })} onExpand={chunks.length > 1 ? () => update({ expanded: !state.expanded }) : undefined} runThreadId={runnableCode(part, chunks.length, state.expanded) ? threadId! : undefined} /></Row> })
           let inPart = partStart
           for (const [chunkIndex, chunk] of (state.expanded ? chunks : chunks.slice(0, 1)).entries()) {
             const start = locate(chunk, inPart)
