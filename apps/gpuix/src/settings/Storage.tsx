@@ -48,9 +48,11 @@ export function reclaimView(stats: StorageStats | null): ReclaimView {
   if (reclaim.state === 'done' && reclaim.freed_bytes > 0) return { kind: 'done', freed: reclaim.freed_bytes }
   if (reclaim.state === 'failed') return { kind: 'failed' }
   if (!stats.media_rewrite.done) return { kind: 'moving' }
-  if (stats.reclaimable_bytes < NOTHING_TO_RECLAIM) return { kind: 'nothing' }
-  if (stats.free_disk_bytes != null && stats.free_disk_bytes < stats.needed_disk_bytes) return { kind: 'low-disk', need: stats.needed_disk_bytes, free: stats.free_disk_bytes }
-  return { kind: 'idle', free: stats.reclaimable_bytes }
+  const files = stats.reclaimable_files_bytes ?? 0
+  const compacting = stats.reclaimable_bytes >= NOTHING_TO_RECLAIM
+  if (!compacting && files === 0) return { kind: 'nothing' }
+  if (compacting && stats.free_disk_bytes != null && stats.free_disk_bytes < stats.needed_disk_bytes) return { kind: 'low-disk', need: stats.needed_disk_bytes, free: stats.free_disk_bytes }
+  return { kind: 'idle', free: stats.reclaimable_bytes + files }
 }
 
 /** The daemon's numbers, kept current while the page is open: progress arrives as notifications, the rewrite is read every few seconds. */

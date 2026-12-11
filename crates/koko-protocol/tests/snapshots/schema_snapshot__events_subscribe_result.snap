@@ -1878,6 +1878,15 @@ expression: schema_for!(EventsSubscribeResult)
             "commit": {
               "type": "string"
             },
+            "files_restored": {
+              "description": "False for a conversation-only rewind (files kept). Entries from\nbefore the choice existed always restored files.",
+              "type": "boolean",
+              "default": true
+            },
+            "conversation": {
+              "$ref": "#/$defs/RewindConversation",
+              "default": "forked"
+            },
             "at": {
               "type": "string",
               "format": "date-time"
@@ -3564,6 +3573,26 @@ expression: schema_for!(EventsSubscribeResult)
         "info",
         "warning",
         "error"
+      ]
+    },
+    "RewindConversation": {
+      "description": "How a rewind treated the provider conversation, so clients can label the\nresult honestly instead of implying every rewind forks natively.",
+      "oneOf": [
+        {
+          "description": "The provider conversation itself was forked or resumed at the kept\nturns; the rewound turns are gone from its history.",
+          "type": "string",
+          "const": "forked"
+        },
+        {
+          "description": "The provider cannot drop turns, so the next turn starts a fresh\nsession seeded with the kept history (a portable handoff).",
+          "type": "string",
+          "const": "fresh-session"
+        },
+        {
+          "description": "The conversation could not be rewound; the provider still holds the\nrewound turns. Kept for events recorded before the fresh-session\nfallback existed.",
+          "type": "string",
+          "const": "unchanged"
+        }
       ]
     },
     "OutsideRepoChange": {

@@ -96,6 +96,7 @@ import { Button } from './kit/Button.tsx'
 import { TrayFrame } from './composer/Tray.tsx'
 import { G } from './composer/glyphs.ts'
 import { muted, PickerItem, PickerLabel, PickerMenu } from './composer/Menu.tsx'
+import { effectiveSteer, RunningControls } from './composer/DeliveryPicker.tsx'
 import { clipboardSources, sendTargets } from '../../../packages/koko-client/src/machineUtilities.ts'
 import { glyphOfMachine, useMachines } from './machines/index.ts'
 import { readClipboardFrom, sendClipboardTo } from './machines/clipboard.ts'
@@ -140,6 +141,8 @@ import {
   assetBytes,
   assetExists,
   onComposerEditQueued,
+  onComposerEditFromHere,
+  type EditFromHereDraft,
   onComposerRestore,
   onComposerInsertChip,
   onComposerInsertQuote,
@@ -715,6 +718,11 @@ export function ComposerView(input: ComposerViewProps) {
   const submitLatest = useRef<() => Promise<void>>(async () => {})
   // ⌘ (Ctrl off macOS) held: the follow-up goes as a steer. Tracked from key events, so the icon shows it before the click.
   const [steerHeld, setSteerHeld] = useState(false)
+  // The delivery mode picked from the composer's Queue/Steer menu (#249): it persists while this composer stays open, so
+  // Enter and the button follow it until the person changes it. A held modifier still overrides it for one send. A new
+  // draft (another thread's composer) starts from Queue again.
+  const [deliveryMode, setDeliveryMode] = useState<'queue' | 'steer'>('queue')
+  useEffect(() => { setDeliveryMode('queue') }, [props.draftKey])
   const [changingModel, setChangingModel] = useState(false)
   // Prompt recall (↑/↓ through this thread's sent prompts), the stash, and editing a queued follow-up
   // (`composer/promptDraft.ts`, `composer/stash.ts`).
@@ -762,7 +770,7 @@ export function ComposerView(input: ComposerViewProps) {
   }
   const lastModelRefresh = useRef(0)
   const approvalDigit = useRef<string | null>(null)
-  const steering = !!running && !!props.canSteer && steerHeld
+  const steering = !!running && effectiveSteer(deliveryMode, steerHeld, !!props.canSteer)
   useEffect(() => addWindowKeyHandler((e) => { setSteerHeld(isPrimary(e.modifiers)); return false }), [])
 
   useEffect(() => {
@@ -1000,6 +1008,20 @@ export function ComposerView(input: ComposerViewProps) {
   editQueuedLatest.current = editQueuedItem
   useEffect(() => onComposerEditQueued(props.draftKey, (item) => editQueuedLatest.current(item)), [props.draftKey])
 
+  /** Loads a rewound earlier message for editing; sending it starts a new turn from there. */
+  const editFromHere = (draft: EditFromHereDraft) => {
+    if (props.readOnly) return
+    if (!empty && !stashCurrent()) return
+    const prompt = partsToDraft(draft.parts)
+    setEditingQueued(null)
+    setRecall(idleRecall())
+    loadPromptDraft(prompt, seedAttachments(prompt.attachments))
+    setFeedback(draft.outcome)
+  }
+  const editFromHereLatest = useRef(editFromHere)
+  editFromHereLatest.current = editFromHere
+  useEffect(() => onComposerEditFromHere(props.draftKey, (draft) => editFromHereLatest.current(draft)), [props.draftKey])
+
   /** ⌘⇧↵: the oldest queued follow-up goes now, steered into the running turn. */
   const sendOldestQueued = () => {
     const oldest = queued[0]
@@ -1055,7 +1077,7 @@ export function ComposerView(input: ComposerViewProps) {
     return parts
   }
 
-  const submit = async (delivery: 'queue' | 'steer' = 'queue') => {
+  const submit = async (delivery: 'queue' | 'steer' = deliveryMode) => {
     if (!canSend || secretCatchRef.current || tokenEditor.current?.selection().composing) return
     const status = provider ? providers.find((p) => p.kind === provider.kind) : undefined
     if (status && provider?.kind !== 'cursor' && !status.supported_permission_modes.includes(mode)) {
@@ -1707,8 +1729,10 @@ export function ComposerView(input: ComposerViewProps) {
               <RunningControls
                 sending={sending}
                 steering={steering}
+                mode={deliveryMode}
                 canSend={canSend}
                 canSteer={!!props.canSteer}
+                onModeChange={setDeliveryMode}
                 onSubmit={(steer) => void submit(steer ? 'steer' : 'queue')}
               />
             )}
@@ -1799,47 +1823,6 @@ function RoundButton({ children, disabled, inactive, onClick, onMouseEnter, onMo
     >
       {children}
     </div>
-  )
-}
-
-/**
- * Send while the thread runs, as one icon: the clock queues the follow-up (Enter); with ⌘ (Ctrl off macOS) held it turns into the
- * pointer and the click, or ⌘↵, steers the current turn instead. The spinner stands in while sending.
- */
-function RunningControls({
-  sending,
-  steering,
-  canSend,
-  canSteer,
-  onSubmit,
-}: {
-  sending: boolean
-  steering: boolean
-  canSend: boolean
-  canSteer: boolean
-  onSubmit: (steer: boolean) => void
-}) {
-  const t = useTheme()
-  const text = sending ? 'Sending…' : steering ? 'Steer now' : 'Queue follow-up'
-  const hint = canSteer
-    ? steering
-      ? shortcutLabel('Steer now: guides the current turn immediately · ⌘↵')
-      : shortcutLabel('Queue follow-up · ↵  ·  Hold ⌘ to steer · ⌘↵')
-    : shortcutLabel('Queue follow-up · ↵')
-  return (
-    <Tip label={hint}>
-      <IconButton
-        testId="queue"
-        icon={steering ? G.pointer : G.clock}
-        label={text}
-        glyph={16}
-        disabled={!canSend}
-        active={steering}
-        onClick={(e) => onSubmit(canSteer && isPrimary(e?.modifiers))}
-      >
-        {sending ? <Spinner size={12} color={t.text} /> : undefined}
-      </IconButton>
-    </Tip>
   )
 }
 

@@ -2982,6 +2982,12 @@ pub enum TranscriptEntry {
         #[serde(default)]
         seq: EventSeq,
         commit: String,
+        /// False for a conversation-only rewind (files kept). Entries from
+        /// before the choice existed always restored files.
+        #[serde(default = "default_true")]
+        files_restored: bool,
+        #[serde(default)]
+        conversation: RewindConversation,
         at: DateTime<Utc>,
     },
     /// Deselected repositories of a group worktree thread changed outside its
@@ -3819,6 +3825,24 @@ impl SessionReleaseReason {
             Self::Idle | Self::Update => None,
         }
     }
+}
+
+/// How a rewind treated the provider conversation, so clients can label the
+/// result honestly instead of implying every rewind forks natively.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum RewindConversation {
+    /// The provider conversation itself was forked or resumed at the kept
+    /// turns; the rewound turns are gone from its history.
+    #[default]
+    Forked,
+    /// The provider cannot drop turns, so the next turn starts a fresh
+    /// session seeded with the kept history (a portable handoff).
+    FreshSession,
+    /// The conversation could not be rewound; the provider still holds the
+    /// rewound turns. Kept for events recorded before the fresh-session
+    /// fallback existed.
+    Unchanged,
 }
 
 /// Git snapshots bracketing one turn. `after` is absent while the turn runs.

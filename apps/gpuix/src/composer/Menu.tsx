@@ -303,6 +303,9 @@ export interface PickerMenuProps {
   children: ReactNode
   open?: boolean
   onOpenChange?: (open: boolean) => void
+  /** Focus entering/leaving the trigger, for owners that react to keyboard focus (e.g. a pill that expands on focus). */
+  onTriggerFocus?: () => void
+  onTriggerBlur?: () => void
   side?: 'top' | 'bottom'
   align?: 'start' | 'center' | 'end'
   sideOffset?: number
@@ -326,6 +329,8 @@ export function PickerMenu({
   children,
   open: openProp,
   onOpenChange,
+  onTriggerFocus,
+  onTriggerBlur,
   side = 'top',
   align = 'start',
   sideOffset = 4,
@@ -399,6 +404,8 @@ export function PickerMenu({
         }}
         testId={testId}
         tabIndex={disabled ? -1 : 0}
+        onFocus={onTriggerFocus}
+        onBlur={onTriggerBlur}
         onMouseDown={() => {
           pressedWhileOpen.current = open
         }}

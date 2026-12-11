@@ -570,3 +570,159 @@ fn a_compacted_copy_that_went_missing_never_replaces_the_database() {
     store.reclaim(u64::MAX, &|_| {}).unwrap();
     assert_eq!(store.events_for_thread(thread.id).unwrap().len(), 101);
 }
+
+/// An upload as the daemon records it: bytes in `assets/<id>`, a row in
+/// `assets`, both `age` old.
+fn upload(dir: &tempfile::TempDir, store: &Store, bytes: &[u8], age: std::time::Duration) -> Uuid {
+    let id = Uuid::now_v7();
+    let assets = dir.path().join("assets");
+    std::fs::create_dir_all(&assets).unwrap();
+    let path = assets.join(id.to_string());
+    std::fs::write(&path, bytes).unwrap();
+    age_file(&path, age);
+    let info = methods::AssetInfo {
+        id,
+        name: "photo.png".into(),
+        media_type: "image/png".into(),
+        size: bytes.len() as u64,
+        created_at: Utc::now() - chrono::Duration::from_std(age).unwrap(),
+    };
+    store.asset_insert(&info).unwrap();
+    id
+}
+
+fn age_file(path: &std::path::Path, age: std::time::Duration) {
+    let old = std::time::SystemTime::now() - age;
+    std::fs::OpenOptions::new().write(true).open(path).unwrap().set_modified(old).unwrap();
+}
+
+fn attachment(id: Uuid) -> UserMessage {
+    UserMessage { parts: vec![ContentPart::Attachment { asset_id: id, name: "photo.png".into(), media_type: "image/png".into(), size: 4 }] }
+}
+
+const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+#[test]
+fn an_orphan_upload_is_reclaimed_after_the_grace_with_its_derived_files() {
+    let (dir, store) = on_disk();
+    let id = upload(&dir, &store, b"12345678", DAY * 2);
+    let assets = dir.path().join("assets");
+    let thumb = assets.join(format!("{id}.thumb.png"));
+    std::fs::write(&thumb, b"thumb").unwrap();
+    age_file(&thumb, DAY * 2);
+    // The hard link agents read by: same bytes, counted once.
+    std::fs::hard_link(assets.join(id.to_string()), assets.join(format!("{id}.png"))).unwrap();
+
+    let stats = store.storage_stats().unwrap();
+    assert_eq!(stats.reclaimable_files_bytes, 8 + 5, "the upload and its thumbnail, not the link twice");
+
+    let report = store.asset_sweep(ASSET_SWEEP_GRACE).unwrap();
+    assert_eq!(report.removed_files, 1);
+    assert_eq!(report.removed_bytes, 8 + 5);
+    assert!(!assets.join(id.to_string()).exists() && !thumb.exists() && !assets.join(format!("{id}.png")).exists());
+    assert!(store.asset_get(id).unwrap().is_none(), "file and record go together");
+    assert_eq!(store.storage_stats().unwrap().reclaimable_files_bytes, 0);
+}
+
+#[test]
+fn a_pending_upload_within_the_grace_is_kept() {
+    let (dir, store) = on_disk();
+    // A draft's upload: attached, not sent yet, still inside its grace.
+    let id = upload(&dir, &store, b"draft bytes", std::time::Duration::from_secs(60));
+    assert_eq!(store.storage_stats().unwrap().reclaimable_files_bytes, 0);
+    assert_eq!(store.asset_sweep(ASSET_SWEEP_GRACE).unwrap().removed_files, 0);
+    assert!(dir.path().join("assets").join(id.to_string()).exists());
+    assert!(store.asset_get(id).unwrap().is_some());
+}
+
+#[test]
+fn uploads_referenced_by_messages_queues_and_logos_survive() {
+    let (dir, store) = on_disk();
+    let thread = fixture(&store);
+    let sent = upload(&dir, &store, b"sent", DAY * 3);
+    store
+        .event_append(thread.id, Some(Uuid::now_v7()), EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: attachment(sent) })
+        .unwrap();
+    store.event_append(thread.id, None, EventPayload::ThreadArchived).unwrap();
+
+    let queued = upload(&dir, &store, b"queued", DAY * 3);
+    let queued_message = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: attachment(queued) };
+    store
+        .with(|c| {
+            c.execute(
+                "INSERT INTO queued_messages(id, thread_id, payload, seq, pending) VALUES (?1, ?2, ?3, 1, 1)",
+                params![queued_message.id.to_string(), thread.id.to_string(), serde_json::to_string(&queued_message)?],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+
+    let logo = upload(&dir, &store, b"logo", DAY * 3);
+    store
+        .with(|c| {
+            c.execute("UPDATE spaces SET logo = ?1", [json!({ "kind": "image", "asset_id": logo }).to_string()])?;
+            Ok(())
+        })
+        .unwrap();
+
+    assert_eq!(store.storage_stats().unwrap().reclaimable_files_bytes, 0);
+    assert_eq!(store.asset_sweep(ASSET_SWEEP_GRACE).unwrap().removed_files, 0);
+    for id in [sent, queued, logo] {
+        assert!(dir.path().join("assets").join(id.to_string()).exists(), "{id} survives");
+        assert!(store.asset_get(id).unwrap().is_some());
+    }
+}
+
+#[test]
+fn a_shared_upload_stays_until_the_last_thread_that_uses_it_is_deleted() {
+    let (dir, store) = on_disk();
+    let first = fixture(&store);
+    let second = fixture(&store);
+    let id = upload(&dir, &store, b"shared", DAY * 3);
+    for thread in [&first, &second] {
+        store
+            .event_append(
+                thread.id,
+                Some(Uuid::now_v7()),
+                EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: attachment(id) },
+            )
+            .unwrap();
+    }
+    store.project_delete(first.project_id).unwrap();
+    assert_eq!(store.asset_sweep(ASSET_SWEEP_GRACE).unwrap().removed_files, 0, "the second thread still uses it");
+    assert!(dir.path().join("assets").join(id.to_string()).exists());
+
+    store.project_delete(second.project_id).unwrap();
+    let report = store.asset_sweep(ASSET_SWEEP_GRACE).unwrap();
+    assert_eq!(report.removed_files, 1, "deleting the last thread makes it reclaimable");
+    assert!(!dir.path().join("assets").join(id.to_string()).exists());
+    assert!(store.asset_get(id).unwrap().is_none());
+}
+
+#[test]
+fn rowless_uploads_follow_the_same_rules_and_staged_files_are_left_alone() {
+    let (dir, store) = on_disk();
+    let assets = dir.path().join("assets");
+    std::fs::create_dir_all(&assets).unwrap();
+    // A file whose record never landed, old enough to reclaim.
+    let rowless = Uuid::now_v7();
+    std::fs::write(assets.join(rowless.to_string()), b"rowless").unwrap();
+    age_file(&assets.join(rowless.to_string()), DAY * 2);
+    // A young rowless file: an upload still landing.
+    let landing = Uuid::now_v7();
+    std::fs::write(assets.join(landing.to_string()), b"landing").unwrap();
+    // A staged peer transfer and a hash-named media file: not uploads.
+    let staged = Uuid::now_v7();
+    std::fs::create_dir_all(assets.join(".staging")).unwrap();
+    std::fs::write(assets.join(".staging").join(staged.to_string()), b"staged").unwrap();
+    age_file(&assets.join(".staging").join(staged.to_string()), DAY * 2);
+    let hash = store.media_dir().unwrap().write(b"media bytes").unwrap();
+    age_file(&assets.join(&hash), DAY * 2);
+
+    let report = store.asset_sweep(ASSET_SWEEP_GRACE).unwrap();
+    assert_eq!(report.removed_files, 1);
+    assert!(!assets.join(rowless.to_string()).exists());
+    assert!(assets.join(landing.to_string()).exists(), "in-flight uploads survive");
+    assert!(assets.join(".staging").join(staged.to_string()).exists(), "staged transfers survive");
+    assert!(assets.join(&hash).exists(), "media files belong to the media sweep");
+}

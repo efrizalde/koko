@@ -1,5 +1,6 @@
 import {
   createTurnGrouper,
+  rewoundTurnIds,
   type Block,
   type TurnGroup,
 } from "../../../../packages/koko-client/src/transcript.ts";
@@ -12,6 +13,23 @@ import { visualAnswerInput } from "../../../../packages/koko-client/src/visualAn
 import { plural } from "./format.ts";
 
 type RuntimeTaskBlock = Extract<Block, { kind: "runtime_task" }>;
+
+/**
+ * The turn Regenerate may re-ask (#252): the latest user turn that settled
+ * without an error and was not rewound away. Null while a turn runs or the
+ * thread has no settled reply yet.
+ */
+export function regenerableTurnId(blocks: Block[]): string | null {
+  const rewound = rewoundTurnIds(blocks);
+  let lastUser: string | null = null;
+  const settledOk = new Set<string>();
+  for (const block of blocks) {
+    if (block.kind === "user") lastUser = block.turnId;
+    if (block.kind === "turn_end" && !block.error) settledOk.add(block.turnId);
+  }
+  if (!lastUser || rewound.has(lastUser) || !settledOk.has(lastUser)) return null;
+  return lastUser;
+}
 
 export type TurnRow =
   | {
