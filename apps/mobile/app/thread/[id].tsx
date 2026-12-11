@@ -27,6 +27,7 @@ import { agentsCapsuleLabel } from "../../src/state/agents";
 import { HeldBubbles, useHeldMessages, useSenderName } from "../../src/features/HeldMessages";
 import { ChildThreadBar } from "../../src/features/ChildThreadBar";
 import { MachineGlyph } from "../../src/features/MachineGlyph";
+import { InboundBanner } from "../../src/features/InboundBanner";
 import { MoveBanner } from "../../src/features/MoveBanner";
 import { machineParity } from "../../src/state/machineActions";
 import { threadMachineLine } from "../../src/state/threadMachineModel";
@@ -691,6 +692,7 @@ function ThreadScreenBody() {
             <View style={{ paddingHorizontal: side, gap: space.sm }}>
               <ChildThreadBar thread={thread} />
               <MoveBanner thread={thread} />
+              <InboundBanner thread={thread} />
               {(capsule || queued.length > 0) && (
                 <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
                   {capsule && (
@@ -717,10 +719,13 @@ function ThreadScreenBody() {
                   !snapshot.loaded ||
                   thread?.status === "archived" ||
                   !!thread?.moved ||
+                  !!thread?.inbound ||
                   (subagent && !subagentWorking)
                 }
                 placeholder={
-                  thread?.moved
+                  thread?.inbound
+                    ? "This thread only records tool calls from another machine"
+                    : thread?.moved
                     ? "This thread is moving or has moved to another machine"
                     : subagent
                     ? subagentWorking
