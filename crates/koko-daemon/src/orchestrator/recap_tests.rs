@@ -50,7 +50,7 @@ impl koko_drivers::AgentDriver for RecapDriver {
 
     async fn one_shot(
         &self,
-        _cwd: &Path,
+        _cwd: &std::path::Path,
         prompt: &str,
         _binary: Option<&PathBuf>,
         _env: &std::collections::BTreeMap<String, String>,
@@ -78,7 +78,7 @@ fn recap_fixture(driver: RecapDriver) -> Fixture {
 }
 
 /// Append one settled turn (request, reply, completion) to the thread.
-fn settled_turn(fixture: &Fixture, thread: &Thread, request: &str, reply: &str) -> TurnId {
+fn recap_settled_turn(fixture: &Fixture, thread: &Thread, request: &str, reply: &str) -> TurnId {
     let turn_id = Uuid::now_v7();
     let orchestrator = &fixture.orchestrator;
     orchestrator
@@ -125,8 +125,8 @@ async fn recap_generates_from_settled_history_and_caches_it() {
     let (driver, prompts) = RecapDriver::answering("## Objective\nFix the login redirect.");
     let fixture = recap_fixture(driver);
     let thread = fixture.thread(ThreadStatus::Idle);
-    settled_turn(&fixture, &thread, "Fix the login redirect loop", "The redirect loop came from a stale cookie.");
-    let second = settled_turn(&fixture, &thread, "Add a regression test", "Added the test; it passes.");
+    recap_settled_turn(&fixture, &thread, "Fix the login redirect loop", "The redirect loop came from a stale cookie.");
+    let second = recap_settled_turn(&fixture, &thread, "Add a regression test", "Added the test; it passes.");
 
     let started = fixture.orchestrator.start_thread_recap(thread.id).unwrap();
     assert!(started.generating || started.recap.is_some(), "generation starts at once: {started:?}");
@@ -156,7 +156,7 @@ async fn recap_marks_stale_when_a_new_turn_lands() {
     let (driver, _) = RecapDriver::answering("## Objective\nFirst pass.");
     let fixture = recap_fixture(driver);
     let thread = fixture.thread(ThreadStatus::Idle);
-    settled_turn(&fixture, &thread, "Start the work", "Started.");
+    recap_settled_turn(&fixture, &thread, "Start the work", "Started.");
     fixture.orchestrator.start_thread_recap(thread.id).unwrap();
     let fresh = recap_until_settled(&fixture, thread.id).await;
     assert!(!fresh.recap.unwrap().stale);
@@ -169,7 +169,7 @@ async fn recap_marks_stale_when_a_new_turn_lands() {
     assert!(!fixture.orchestrator.thread_recap_state(thread.id).unwrap().recap.unwrap().stale);
 
     // A new turn does, and the cached text stays readable meanwhile.
-    settled_turn(&fixture, &thread, "Keep going", "Continued.");
+    recap_settled_turn(&fixture, &thread, "Keep going", "Continued.");
     let stale = fixture.orchestrator.thread_recap_state(thread.id).unwrap();
     let recap = stale.recap.expect("the old recap stays");
     assert!(recap.stale);
@@ -198,7 +198,7 @@ async fn recap_failure_keeps_the_old_recap_and_records_the_error() {
     };
     let fixture = recap_fixture(driver);
     let thread = fixture.thread(ThreadStatus::Idle);
-    settled_turn(&fixture, &thread, "Do the thing", "Done.");
+    recap_settled_turn(&fixture, &thread, "Do the thing", "Done.");
     fixture.orchestrator.start_thread_recap(thread.id).unwrap();
     let good = recap_until_settled(&fixture, thread.id).await;
     assert_eq!(good.recap.as_ref().unwrap().text, "## Objective\nGood recap.");
@@ -235,13 +235,16 @@ async fn recap_generate_is_idempotent_while_running() {
     let prompts = driver.prompts.clone();
     let fixture = recap_fixture(driver);
     let thread = fixture.thread(ThreadStatus::Idle);
-    settled_turn(&fixture, &thread, "Long thread", "Long answer.");
+    recap_settled_turn(&fixture, &thread, "Long thread", "Long answer.");
 
     let first = fixture.orchestrator.start_thread_recap(thread.id).unwrap();
     assert!(first.generating);
     let second = fixture.orchestrator.start_thread_recap(thread.id).unwrap();
     assert!(second.generating, "a second request reports the running generation");
-    gate.notify_waiters();
+    // Let the generation reach the model call, then release it. `notify_one`
+    // stores a permit when the waiter has not registered yet.
+    eventually(|| async { (!prompts.lock().unwrap().is_empty()).then_some(()) }).await;
+    gate.notify_one();
     let done = recap_until_settled(&fixture, thread.id).await;
     assert!(done.recap.is_some());
     assert_eq!(prompts.lock().unwrap().len(), 1, "one generation ran, not two");
@@ -254,7 +257,7 @@ async fn recap_survives_a_store_reopen() {
     drivers.register(Arc::new(driver));
     let fixture = Fixture::build(drivers, None, true);
     let thread = fixture.thread(ThreadStatus::Idle);
-    settled_turn(&fixture, &thread, "Persist me", "Persisted.");
+    recap_settled_turn(&fixture, &thread, "Persist me", "Persisted.");
     fixture.orchestrator.start_thread_recap(thread.id).unwrap();
     let state = recap_until_settled(&fixture, thread.id).await;
     assert_eq!(state.recap.as_ref().unwrap().text, "## Objective\nPersisted.");
@@ -272,7 +275,7 @@ async fn recap_covers_only_settled_turns_while_one_runs() {
     let (driver, prompts) = RecapDriver::answering("## Objective\nSettled part.");
     let fixture = recap_fixture(driver);
     let thread = fixture.thread(ThreadStatus::Idle);
-    settled_turn(&fixture, &thread, "Settled request", "Settled reply.");
+    recap_settled_turn(&fixture, &thread, "Settled request", "Settled reply.");
     // A second turn starts but never settles.
     let running = Uuid::now_v7();
     fixture

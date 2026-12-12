@@ -94,6 +94,8 @@ expression: names
 - subagents.send_to_parent
 - threads.notes.get
 - threads.notes.set
+- threads.recap.get
+- threads.recap.generate
 - notes.list
 - notes.get
 - notes.create

@@ -33,5 +33,9 @@
     "@types/bun": "1.4.3",
     "@types/react": "19.2.18",
     "typescript": "7.0.2"
+  },
+  "patchedDependencies": {
+    "@gpuix/native@0.11.0": "patches/@gpuix__native@0.11.0.patch",
+    "@gpuix/react@0.11.0": "patches/@gpuix__react@0.11.0.patch"
   }
 }

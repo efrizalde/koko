@@ -72,5 +72,8 @@
         ]
       }
     }
+  },
+  "patchedDependencies": {
+    "expo-camera@58.0.14": "patches/expo-camera@58.0.14.patch"
   }
 }
