@@ -567,8 +567,8 @@ version and date, scrolling notes, one primary Done) so the pre-update
 announcement and the post-update dialog read as one story. Notes are
 bundled at build time; the dialog never waits on the network and never
 blocks startup work. Settings › About carries the full release history
-offline: one row per version with its date, the running version marked
-and expanded, older notes on demand.
+offline: one row per version with its date, the running version marked,
+notes on demand.
 
 **Problems.** Three registers: page (`ProblemState`), section
 (`ProblemRow`), background (toast). Tone icon, plain headline, one

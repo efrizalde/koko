@@ -101,14 +101,10 @@ export function ReleaseHistorySection() {
   const appVersion = useAppUpdate(s => s.appVersion)
   const current = appVersion?.replace(/^v/, '')
   const [open, setOpen] = useState<string | null>(null)
-  const [touched, setTouched] = useState(false)
-  // The running version starts expanded; once the person opens or closes
-  // anything, their choice stands.
-  const expanded = (entry: ReleaseEntry) => touched ? open === entry.version : entry.version === current
-  const toggle = (entry: ReleaseEntry) => {
-    setTouched(true)
-    setOpen(expanded(entry) ? null : entry.version)
-  }
+  // Every version starts as one scannable row; notes open on demand. The
+  // running version is marked, not expanded: its notes were the dialog's.
+  const expanded = (entry: ReleaseEntry) => open === entry.version
+  const toggle = (entry: ReleaseEntry) => setOpen(expanded(entry) ? null : entry.version)
   return <Section id="release-history" title="Release history">
     {RELEASE_HISTORY.map((entry) => {
       const isOpen = expanded(entry)
