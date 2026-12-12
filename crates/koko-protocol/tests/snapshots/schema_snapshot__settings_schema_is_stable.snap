@@ -118,7 +118,8 @@ expression: schema_for!(Settings)
         "max_idle_sessions": 4,
         "terminal_idle_minutes": 60,
         "daemon_idle_exit_minutes": 0,
-        "save_power_on_battery": false
+        "save_power_on_battery": false,
+        "keep_awake_while_working": false
       }
     },
     "access": {
@@ -556,6 +557,11 @@ expression: schema_for!(Settings)
         },
         "save_power_on_battery": {
           "description": "While the host runs on battery, release idle agent processes after\n`BATTERY_SESSION_IDLE` instead of `session_idle_minutes` and hold\nautomatic harness updates until power returns.",
+          "type": "boolean",
+          "default": false
+        },
+        "keep_awake_while_working": {
+          "description": "Keep the host awake while any agent turn is running on it, via the OS\npower assertion APIs. The hold releases when the last turn settles,\nnever blocks sleep the user asks for, and never wakes a sleeping\nmachine. Off by default: it spends battery to protect unattended work.",
           "type": "boolean",
           "default": false
         }

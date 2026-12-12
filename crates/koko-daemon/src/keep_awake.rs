@@ -70,11 +70,7 @@ pub async fn run(state: AppState) {
     let mut last_error: Option<String> = None;
     loop {
         let enabled = state.settings.get().background.keep_awake_while_working;
-        let running = if enabled {
-            state.store.threads_running().map(|threads| threads.len()).unwrap_or(0)
-        } else {
-            0
-        };
+        let running = if enabled { state.store.threads_running().map(|threads| threads.len()).unwrap_or(0) } else { 0 };
         if desired(enabled, running) {
             if hold.as_mut().is_some_and(|hold| !hold.alive()) {
                 hold = None;
@@ -186,11 +182,7 @@ mod platform {
             CFRelease(kind);
             CFRelease(name);
         }
-        if result == 0 {
-            Ok(Hold { id })
-        } else {
-            Err(format!("IOPMAssertionCreateWithName failed with {result}"))
-        }
+        if result == 0 { Ok(Hold { id }) } else { Err(format!("IOPMAssertionCreateWithName failed with {result}")) }
     }
 
     impl Hold {
