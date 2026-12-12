@@ -240,6 +240,8 @@ expression: scopes
   - "orchestration:operate"
 - - queue.move
   - "orchestration:operate"
+- - threads.pins.set
+  - "orchestration:operate"
 - - threads.release
   - "orchestration:operate"
 - - threads.compact

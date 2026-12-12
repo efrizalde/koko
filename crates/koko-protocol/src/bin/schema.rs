@@ -64,6 +64,7 @@ fn main() {
     add::<Note>(&mut types, "Note");
     add::<NoteSummary>(&mut types, "NoteSummary");
     add::<NotesChangedNotification>(&mut types, "NotesChangedNotification");
+    add::<MessagePin>(&mut types, "MessagePin");
     add::<TaskItem>(&mut types, "TaskItem");
     add::<TaskItemsChangedNotification>(&mut types, "TaskItemsChangedNotification");
     add::<Schedule>(&mut types, "Schedule");
@@ -190,6 +191,7 @@ fn main() {
     method::<SubagentsSendToParent>(&mut methods);
     method::<ThreadNotesGet>(&mut methods);
     method::<ThreadNotesSet>(&mut methods);
+    method::<ThreadsPinsSet>(&mut methods);
     method::<NotesList>(&mut methods);
     method::<NotesGet>(&mut methods);
     method::<NotesCreate>(&mut methods);

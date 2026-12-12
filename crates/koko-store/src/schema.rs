@@ -902,6 +902,25 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX terminal_command_history_project ON terminal_command_history(project_id, id);
     COMMIT;
     ",
+    // Pinned messages (#282): one row per pinned transcript message, current
+    // state beside the `message_pin_updated` events that maintain it. The
+    // preview snapshot keeps a pin readable when its history page is not
+    // loaded, and after its turn is rewound away.
+    "
+    BEGIN;
+    CREATE TABLE thread_message_pins (
+        thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+        message_id TEXT NOT NULL,
+        turn_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        role TEXT NOT NULL,
+        preview TEXT NOT NULL,
+        pinned_at TEXT NOT NULL,
+        PRIMARY KEY (thread_id, message_id)
+    );
+    CREATE INDEX thread_message_pins_thread ON thread_message_pins(thread_id, seq);
+    COMMIT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {

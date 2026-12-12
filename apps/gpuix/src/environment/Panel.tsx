@@ -28,6 +28,7 @@ import { copyText } from '../transcript/store.ts'
 import { environmentMotion, useEnvironmentPanel, useEnvironmentDock, openEnvironmentPanel, closeEnvironmentPanel, finishEnvironmentClose } from './store.ts'
 import { usePanelDurationMs } from '../motion/panelDuration.ts'
 import { ThreadNote } from './ThreadNote.tsx'
+import { PinnedMessages } from './PinnedMessages.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
 import { commitDetail, includedMembers, isGroupThread, repoBadge } from '../../../../packages/koko-client/src/groups.ts'
 import { GroupEnvironmentRows, groupDirty } from '../dock/GroupDiff.tsx'
@@ -39,7 +40,7 @@ import { terminalHereState } from './terminalHere.ts'
 // Changes is the plain pencil the dock's Changes view uses (`N.pencil`, Edit03): Edit02's underline put its ink 2.25 px below the
 // label's baseline at 15 px tall, larger than every other glyph in the panel (12–13.7 px).
 const G = { commit: glyph(GitCommitIcon), github: glyph(GithubIcon), changes: N.pencil, copy: glyph(Copy01Icon), external: glyph(ArrowUpRight01Icon) }
-const SECTIONS = [['changes', 'Changes'], ['repository', 'Repository'], ['pullRequest', 'Pull request'], ['editor', 'Editor'], ['notes', 'Notes']] as const
+const SECTIONS = [['changes', 'Changes'], ['repository', 'Repository'], ['pullRequest', 'Pull request'], ['editor', 'Editor'], ['pinned', 'Pinned'], ['notes', 'Notes']] as const
 type Section = typeof SECTIONS[number][0]
 export function EnvironmentTrigger({ threadId }: { threadId: string }) {
   const keyed = useRef(false)
@@ -202,6 +203,7 @@ function EnvironmentPanel({ threadId }: { threadId: string }) {
     {!group && !hidden.repository && git?.remote_url && <><SectionTitle>Repository</SectionTitle><Row icon={G.github} glyph={14} label={/[:/]([^/:]+\/[^/]+?)(?:\.git)?$/.exec(git.remote_url)?.[1] ?? git.remote_url} trailing={external} onClick={() => openWeb(git.remote_url!.replace(/^git@([^:]+):/, 'https://$1/').replace(/\.git$/, ''))} /></>}
     {!group && !hidden.pullRequest && git?.is_git && <><SectionTitle>Pull request</SectionTitle>{git.pull_request ? <Row testId="environment-pr" icon={N.pullRequest} label={`#${git.pull_request.number} ${git.pull_request.title}`} trailing={<>{git.pull_request.is_draft && <div style={{ paddingLeft: 6, paddingRight: 6, paddingTop: 1, paddingBottom: 1, borderRadius: 9999, backgroundColor: t.buttonSecondary }}><Label color={muted(t, 0.6)} size={10}>Draft</Label></div>}{external}</>} onClick={() => openTab(threadId, { kind: 'review' })} /> : <Row icon={N.pullRequest} spinning={busy} label="Create pull request" disabled={busy || !git.remote_url} onClick={() => void run('pr')} />}</>}
     {!hidden.editor && <><SectionTitle>Editor</SectionTitle><Row testId="environment-editor" icon={N.layoutSidebar} label="Editor view" onClick={() => dock('explorer')} /><Menu testId="environment-folder" width={192} trigger={() => <Row decorative icon={N.folder} label={osLabels().openFolder} trailing={chevron} />}><MenuItem id="reveal" icon={N.folder} label={osLabels().reveal} disabled={!local || !cwd} onSelect={() => revealQuietly(cwd)} /><MenuItem id="open" icon={G.external} label="Open folder" disabled={!local || !cwd} onSelect={() => openQuietly(cwd)} /><MenuItem id="copy" icon={G.copy} label="Copy path" onSelect={() => copyText(cwd)} /></Menu></>}
+    {!hidden.pinned && <PinnedMessages threadId={threadId} />}
     {!hidden.notes && <><div style={{ height: 1, backgroundColor: t.borderLight, marginTop: 4, marginBottom: 4 }} /><div testId="environment-notes-toggle" tabIndex={0} aria-expanded={notesOpen} onClick={() => { setNotesOpen(!notesOpen); save('koko.env.notes', !notesOpen) }} onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') { setNotesOpen(!notesOpen); save('koko.env.notes', !notesOpen) } }} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, minHeight: 25, paddingLeft: 8, paddingRight: 8, paddingTop: 4, paddingBottom: 4, borderRadius: 8, hover: { backgroundColor: t.buttonSecondaryHover } }}><Label color={muted(t, 0.4)} size={13} lineHeight={16}>Notes</Label><Icon source={notesOpen ? N.chevronDown : N.chevronRight} size={12} color={muted(t, 0.6)} /></div>{notesOpen && <div style={{ display: 'flex', flexDirection: 'column', paddingTop: 2 }}><ThreadNote key={threadId} threadId={threadId} /></div>}</>}
   </>
 }

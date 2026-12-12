@@ -62,6 +62,15 @@ pub enum EventPayload {
         message_id: MessageId,
         anchor_id: MessageId,
     },
+    /// A message was pinned or unpinned. Emitted with no turn id: a pin is
+    /// the user's organization of the thread, never part of a turn, so a
+    /// rewind never truncates it. `pin` carries the full record when pinning.
+    MessagePinUpdated {
+        message_id: MessageId,
+        pinned: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pin: Option<crate::methods::MessagePin>,
+    },
     SubagentMessageUpdated {
         message: SubagentMessage,
     },
@@ -440,6 +449,7 @@ impl EventPayload {
             Self::MessageRemoved { .. } => "message_removed",
             Self::MessageQueueUpdated { .. } => "message_queue_updated",
             Self::MessageQueueMoved { .. } => "message_queue_moved",
+            Self::MessagePinUpdated { .. } => "message_pin_updated",
             Self::SubagentMessageUpdated { .. } => "subagent_message_updated",
             Self::MessageSteered { .. } => "message_steered",
             Self::ThreadNotesUpdated { .. } => "thread_notes_updated",
@@ -553,6 +563,7 @@ mod kind_tests {
             EventPayload::ThreadArchived,
             EventPayload::TurnResumed,
             EventPayload::MessageRemoved { message_id: MessageId::nil() },
+            EventPayload::MessagePinUpdated { message_id: MessageId::nil(), pinned: false, pin: None },
             EventPayload::ToolCallOutputDelta { tool_call_id: "a:b".into(), delta: "😀\n\0".into() },
             EventPayload::ToolCallCompleted {
                 tool_call_id: "a:b".into(),

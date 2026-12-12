@@ -209,6 +209,38 @@ expression: schema_for!(ThreadEvent)
       ]
     },
     {
+      "description": "A message was pinned or unpinned. Emitted with no turn id: a pin is\nthe user's organization of the thread, never part of a turn, so a\nrewind never truncates it. `pin` carries the full record when pinning.",
+      "type": "object",
+      "properties": {
+        "message_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "pin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MessagePin"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "type": "string",
+          "const": "message_pin_updated"
+        }
+      },
+      "required": [
+        "kind",
+        "message_id",
+        "pinned"
+      ]
+    },
+    {
       "type": "object",
       "properties": {
         "message": {
@@ -3118,6 +3150,55 @@ expression: schema_for!(ThreadEvent)
           "type": "string",
           "const": "schedule"
         }
+      ]
+    },
+    "MessagePin": {
+      "description": "One message the user pinned in a thread. The daemon captures `turn_id`,\n`seq` and `preview` from the transcript at pin time, so the pin renders\n(and orders) without loading the message's history page. `reverted` is\ncomputed when pins are listed: the message's turn was rewound away, and\nthe pin is marked rather than dropped.",
+      "type": "object",
+      "properties": {
+        "message_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "turn_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "seq": {
+          "description": "Event sequence of the message, for transcript order and jump-to.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "role": {
+          "$ref": "#/$defs/MessagePinRole"
+        },
+        "preview": {
+          "description": "Plain-text opening of the message, bounded at pin time.",
+          "type": "string"
+        },
+        "pinned_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "reverted": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "message_id",
+        "turn_id",
+        "seq",
+        "role",
+        "preview",
+        "pinned_at"
+      ]
+    },
+    "MessagePinRole": {
+      "description": "Which side of the conversation a pinned message came from.",
+      "type": "string",
+      "enum": [
+        "user",
+        "assistant"
       ]
     },
     "SubagentMessage": {

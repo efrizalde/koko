@@ -27,7 +27,9 @@ import { showToast } from "../ui/Toast";
 import { radius, space } from "../ui/theme";
 import { groupInlineParts, inlineTextRuns } from "../state/inlineMessage";
 import { createNote } from "../state/notes";
-import { errorText, getState } from "../state/runtime";
+import { errorText, getState, useThreadValue } from "../state/runtime";
+import { isMessagePinned, setMessagePin } from "../state/pins";
+import type { ThreadState } from "../state/transcript";
 import { confirmEditFromHere } from "./EditedFiles";
 import { Lightbox } from "./Lightbox";
 import { LongPressArea } from "./LongPressArea";
@@ -40,15 +42,23 @@ import { MessagePart, imageSource } from "./MessagePart";
 const messageText = (parts: Extract<Block, { kind: "user" }>["message"]["parts"]) =>
   inlineTextRuns(parts.filter((part) => part.type !== "image" && part.type !== "attachment")).map((run) => run.text).join("");
 
-/** Long-press on your own message: Edit from here, Copy, Share as image and Save to note. */
+/** Long-press on your own message: Edit from here, Copy, Share as image, Save to note and Pin. */
 function bubbleMenu(
   block: Extract<Block, { kind: "user" }>,
   threadId: string,
   editable: boolean,
   shareImage?: (markdown: string, threadId?: string, plain?: boolean) => Promise<void>,
+  pinned = false,
 ): MenuItem[] {
   const text = messageText(block.message.parts);
   return [
+    {
+      title: pinned ? "Unpin message" : "Pin message",
+      icon: pinned ? "pin.slash" as const : "pin" as const,
+      onPress: () => void setMessagePin(threadId, block.id, !pinned)
+        .then(() => showToast(pinned ? "Unpinned" : "Pinned"))
+        .catch((e) => showToast(errorText(e, pinned ? "unpin this message" : "pin this message"))),
+    },
     ...(editable
       ? [{ title: "Edit from here", icon: "pencil" as const, onPress: () => confirmEditFromHere(threadId, block.turnId, block.message.parts) }]
       : []),
@@ -147,6 +157,7 @@ export function UserMessageBubble({
 }) {
   const { colors } = useTheme();
   const shareImage = useShareMessageAsImage();
+  const pinned = useThreadValue(threadId, useCallback((snapshot: ThreadState) => isMessagePinned(snapshot.pins ?? [], block.id), [block.id]));
   const { height, width, fontScale } = useWindowDimensions();
   const { textScale } = useTextScale();
   const [viewing, setViewing] = useState<number | null>(null);
@@ -231,7 +242,7 @@ export function UserMessageBubble({
       >
         {images.length > 0 && body.length === 0 && !failed && (
           // An image-only message has no text bubble to long-press; the images carry the menu.
-          <ContextMenu items={bubbleMenu(block, threadId, true, shareImage)} title="Your message" surface="transparent" radius={radius.lg} style={{ alignSelf: "flex-end", maxWidth: "100%" }}>
+          <ContextMenu items={bubbleMenu(block, threadId, true, shareImage, pinned)} title="Your message" surface="transparent" radius={radius.lg} style={{ alignSelf: "flex-end", maxWidth: "100%" }}>
             {({ onLongPress }) => (
               <LongPressArea onLongPress={onLongPress} hint="Long-press for Edit">
                 <ImagesRow images={images} tileSize={tileSize} threadId={threadId} localUris={localUris} register={register} onOpen={setViewing} colors={colors} />
@@ -244,7 +255,7 @@ export function UserMessageBubble({
         )}
 
         {body.length > 0 && (
-          <ContextMenu items={bubbleMenu(block, threadId, !failed, shareImage)} title="Your message" surface="transparent" radius={radius.lg} style={{ alignSelf: "flex-end", maxWidth: "100%" }}>
+          <ContextMenu items={bubbleMenu(block, threadId, !failed, shareImage, pinned)} title="Your message" surface="transparent" radius={radius.lg} style={{ alignSelf: "flex-end", maxWidth: "100%" }}>
             {({ onLongPress }) => (
           <LongPressArea onLongPress={onLongPress} hint="Long-press for Edit, Copy and more">
           <View
