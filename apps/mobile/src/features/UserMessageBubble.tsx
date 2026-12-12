@@ -27,6 +27,7 @@ import { showToast } from "../ui/Toast";
 import { radius, space } from "../ui/theme";
 import { groupInlineParts, inlineTextRuns } from "../state/inlineMessage";
 import { createNote } from "../state/notes";
+import { newChatFromMessage, quoteMessage } from "../state/quote";
 import { errorText, getState } from "../state/runtime";
 import { confirmEditFromHere } from "./EditedFiles";
 import { Lightbox } from "./Lightbox";
@@ -40,7 +41,7 @@ import { MessagePart, imageSource } from "./MessagePart";
 const messageText = (parts: Extract<Block, { kind: "user" }>["message"]["parts"]) =>
   inlineTextRuns(parts.filter((part) => part.type !== "image" && part.type !== "attachment")).map((run) => run.text).join("");
 
-/** Long-press on your own message: Edit from here, Copy, Share as image and Save to note. */
+/** Long-press on your own message: Edit from here, Copy, Quote, New chat, Share as image and Save to note. */
 function bubbleMenu(
   block: Extract<Block, { kind: "user" }>,
   threadId: string,
@@ -54,6 +55,12 @@ function bubbleMenu(
       : []),
     ...(text.trim()
       ? [{ title: "Copy", icon: "doc.on.doc" as const, onPress: () => void Clipboard.setStringAsync(text).then(() => showToast("Copied")) }]
+      : []),
+    ...(text.trim()
+      ? [
+          { title: "Quote", icon: "text.bubble" as const, onPress: () => quoteMessage(threadId, text, "user") },
+          { title: "New chat from message", icon: "square.and.pencil" as const, onPress: () => newChatFromMessage(threadId, block.seq, text, "user") },
+        ]
       : []),
     ...(text.trim() && shareImage
       ? [{ title: "Share as image", icon: "photo" as const, onPress: () => void shareImage(text, threadId, true) }]
