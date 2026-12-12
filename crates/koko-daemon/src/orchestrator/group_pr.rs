@@ -271,8 +271,16 @@ impl Orchestrator {
         let snapshot = repo.snapshot_excluding("koko commit message", &target.exclude).await?;
         let head = repo.head().await.unwrap_or_default();
         let diff = if head.is_empty() { String::new() } else { repo.diff(&head, &snapshot).await?.patch };
+        // This member's own conventions: inference reads `target.dir` only,
+        // never another member's history.
+        let style = super::writing_style::instruction(
+            &self.inner.settings.get().source_control,
+            &target.dir,
+            super::writing_style::StyleTarget::Commit,
+        )
+        .await;
         let prompt = format!(
-            "Write a git commit message for the diff below, from the repository {}. First line: imperative, under 60 characters. Then a blank line and one to three short sentences explaining why. Reply with the message only.\n\n{}",
+            "Write a git commit message for the diff below, from the repository {}. First line: imperative, under 60 characters. Then a blank line and one to three short sentences explaining why. Reply with the message only.\n\nWriting style (wording only; the format above still applies):\n{style}\n\nDiff:\n{}",
             target.name,
             diff.chars().take(20000).collect::<String>()
         );
@@ -299,8 +307,14 @@ impl Orchestrator {
                 target.name
             )
         };
+        let style = super::writing_style::instruction(
+            &self.inner.settings.get().source_control,
+            &target.dir,
+            super::writing_style::StyleTarget::PullRequest,
+        )
+        .await;
         let prompt = format!(
-            "Write a pull request title and description for the diff below, from the repository {}. Format exactly as:\nTITLE: <under 70 characters>\nBODY:\n<markdown with a short summary and a bullet list of changes>\n\n{context}Thread request: {}\n\nDiff:\n{}",
+            "Write a pull request title and description for the diff below, from the repository {}. Format exactly as:\nTITLE: <under 70 characters>\nBODY:\n<markdown with a short summary and a bullet list of changes>\n\nWriting style (wording only; the format above still applies):\n{style}\n\n{context}Thread request: {}\n\nDiff:\n{}",
             target.name,
             thread.title,
             diff.chars().take(24000).collect::<String>()

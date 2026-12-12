@@ -3225,6 +3225,43 @@ pub struct Settings {
     /// Usage pricing: per-model prices and model mappings for cost totals.
     #[serde(default, skip_serializing_if = "UsageSettings::is_empty")]
     pub usage: UsageSettings,
+    /// How generated commit messages and pull request text are written.
+    pub source_control: SourceControlSettings,
+}
+
+/// The writing style for generated commit messages and pull request text.
+/// Wording only: the generation format (subject length, `TITLE:`/`BODY:`
+/// shape) always applies, and text the user typed is never rewritten. The
+/// writing model choice (`title_provider` and the thread's own provider)
+/// stays independent of this setting.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(default)]
+pub struct SourceControlSettings {
+    pub writing_style: WritingStyle,
+    /// The user's own style instructions, used when `writing_style` is
+    /// `Custom`. Kept across style switches; only the first
+    /// [`CUSTOM_WRITING_STYLE_MAX_CHARS`] characters reach a generation
+    /// prompt.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub custom_writing_style: String,
+}
+
+/// How much of the custom writing style a generation prompt carries.
+pub const CUSTOM_WRITING_STYLE_MAX_CHARS: usize = 2000;
+
+/// Which voice generated source-control text follows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WritingStyle {
+    /// Match the repository's own conventions, inferred from its recent
+    /// commit subjects and pull request titles. Empty history (or no
+    /// GitHub CLI) falls back to concise writing.
+    #[default]
+    Repository,
+    /// Conventional Commits (`feat(scope): description`).
+    Conventional,
+    /// The user's custom instructions.
+    Custom,
 }
 
 /// Per-model prices and model mappings for usage cost totals. Prices are
@@ -3844,6 +3881,7 @@ impl Default for Settings {
             accounts_shared: AccountsShared::default(),
             thread_cleanup: BTreeMap::new(),
             usage: UsageSettings::default(),
+            source_control: SourceControlSettings::default(),
         }
     }
 }
