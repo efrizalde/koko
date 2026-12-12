@@ -6,7 +6,12 @@ fn claude() -> ProviderInstance {
 }
 
 fn anchor(session: &str, turn: TurnId) -> Anchor {
-    Anchor { session_id: session.into(), turn_id: turn, end: "assistant-uuid".into() }
+    Anchor { session_id: session.into(), turn_id: turn, cut: Cut::Through { end: "assistant-uuid".into() }, follows_turn: false }
+}
+
+/// Codex, OpenCode, Pi and OMP fork before a turn.
+fn anchor_before(session: &str, turn: TurnId, follows_turn: bool) -> Anchor {
+    Anchor { session_id: session.into(), turn_id: turn, cut: Cut::Before { turn: "provider-turn".into() }, follows_turn }
 }
 
 fn facts(used: u64) -> StartFacts {
@@ -46,9 +51,15 @@ fn no_copy_when_the_switch_is_off_the_harness_has_no_safe_path_or_the_thread_is_
     let mut off = facts(190_000);
     off.enabled = false;
     assert_eq!(start(&off).unwrap_err(), Skip::Off);
-    let mut codex = facts(190_000);
-    codex.kind = ProviderKind::Codex;
-    assert_eq!(start(&codex).unwrap_err(), Skip::Unsupported);
+    let mut cursor = facts(190_000);
+    cursor.kind = ProviderKind::Cursor;
+    assert_eq!(start(&cursor).unwrap_err(), Skip::Unsupported);
+    for kind in [ProviderKind::Codex, ProviderKind::Opencode, ProviderKind::Pi, ProviderKind::Omp] {
+        let mut other = facts(190_000);
+        other.kind = kind;
+        other.anchor = Some(anchor_before("source", Uuid::now_v7(), true));
+        assert_eq!(start(&other).unwrap().kind, kind, "{kind:?} forks before a turn");
+    }
     let mut excluded = facts(190_000);
     excluded.excluded = true;
     assert_eq!(start(&excluded).unwrap_err(), Skip::Excluded);
@@ -65,6 +76,10 @@ fn no_copy_without_a_finished_turn_of_the_current_session() {
     let mut fresh = facts(190_000);
     fresh.session = None;
     assert_eq!(start(&fresh).unwrap_err(), Skip::NoSession);
+    let mut first = facts(190_000);
+    first.kind = ProviderKind::Codex;
+    first.anchor = Some(anchor_before("source", Uuid::now_v7(), false));
+    assert_eq!(start(&first).unwrap_err(), Skip::NoAnchor, "a cut before the session's first turn leaves nothing to compact");
 }
 
 #[test]
@@ -85,7 +100,12 @@ fn one_copy_at_a_time_and_no_retry_until_the_context_grew() {
 }
 
 fn plan() -> StartPlan {
-    StartPlan { source_session_id: "source".into(), anchor: anchor("source", Uuid::now_v7()), context_tokens: 150_000 }
+    StartPlan {
+        kind: ProviderKind::ClaudeCode,
+        source_session_id: "source".into(),
+        anchor: anchor("source", Uuid::now_v7()),
+        context_tokens: 150_000,
+    }
 }
 
 fn compacted() -> Outcome {
@@ -103,7 +123,7 @@ fn compacted() -> Outcome {
 
 #[test]
 fn a_copy_is_kept_only_when_it_compacted_into_a_new_and_much_smaller_session() {
-    assert_eq!(check_copy(&compacted(), &plan()).unwrap(), ("copy".into(), 150_000, 20_000));
+    assert_eq!(check_copy(&compacted(), &plan()).unwrap(), ("copy".into(), 150_000, Some(20_000)));
 
     type Change = fn(&mut Outcome);
     let checks: [(&str, Change); 6] = [
@@ -123,7 +143,32 @@ fn a_copy_is_kept_only_when_it_compacted_into_a_new_and_much_smaller_session() {
     let mut from_usage = compacted();
     from_usage.post_tokens = None;
     from_usage.context_after = Some(30_000);
-    assert_eq!(check_copy(&from_usage, &plan()).unwrap().2, 30_000, "the usage report stands in for the notice's size");
+    assert_eq!(check_copy(&from_usage, &plan()).unwrap().2, Some(30_000), "the usage report stands in for the notice's size");
+}
+
+#[test]
+fn a_harness_that_reports_no_size_until_its_next_reply_is_checked_by_its_own_notice() {
+    let mut codex = plan();
+    codex.kind = ProviderKind::Codex;
+    let mut outcome = compacted();
+    outcome.pre_tokens = None;
+    outcome.post_tokens = None;
+    // What Codex reports as the compaction ends is the summarizing call, about the source's size.
+    outcome.context_after = Some(149_000);
+    assert_eq!(check_copy(&outcome, &codex).unwrap(), ("copy".into(), 150_000, None));
+    outcome.compacted = false;
+    assert_eq!(check_copy(&outcome, &codex).unwrap_err(), BackgroundCompactionDiscard::ValidationFailed, "no notice, no switch");
+    let mut grew = compacted();
+    grew.post_tokens = Some(140_000);
+    assert_eq!(check_copy(&grew, &codex).unwrap_err(), BackgroundCompactionDiscard::ValidationFailed, "a size it does report still counts");
+}
+
+#[test]
+fn opencode_says_it_compacted_in_lower_case() {
+    assert!(is_compacted_notice("Context compacted to 18000 tokens"));
+    assert!(is_compacted_notice("context compacted"));
+    assert!(!is_compacted_notice("Compacting context…"));
+    assert!(!is_compacted_notice("Context compaction failed: too short"));
 }
 
 struct Log {
@@ -181,8 +226,9 @@ fn copy_at(turn: TurnId) -> Copy {
         source_session_id: "source".into(),
         session_id: "copy".into(),
         anchor_turn: turn,
+        anchor_in_tail: false,
         context_tokens_before: 150_000,
-        context_tokens_after: 20_000,
+        context_tokens_after: Some(20_000),
         cost_usd: None,
     }
 }
@@ -219,6 +265,28 @@ fn turns_after_the_cut_ride_along_as_text() {
     assert!(text.starts_with("[Koko] This session continues from a compacted copy"), "{text}");
     assert!(text.contains("[User]\nthird question") && text.contains("[Assistant]\nthird answer"), "{text}");
     assert!(!text.contains("second"), "the copy already holds the anchor turn: {text}");
+}
+
+#[test]
+fn a_copy_cut_before_the_anchor_turn_carries_that_turn_too() {
+    let (mut log, anchor) = log_with_anchor();
+    log.turn(UserMessage::text("third question"), "third answer");
+    let current = send(&mut log, "next");
+    let copy = Copy { anchor_in_tail: true, ..copy_at(anchor) };
+    let tail = log.decide(&copy, current).unwrap();
+    assert_eq!(tail.turns, 2);
+    let text = tail.text.unwrap();
+    let (second, third) = (text.find("[User]\nsecond").unwrap(), text.find("[User]\nthird question").unwrap());
+    assert!(second < third, "oldest first: {text}");
+    assert!(text.contains("[Assistant]\nsecond reply"), "{text}");
+    assert!(!text.contains("[User]\nfirst"), "the copy holds the turns before the anchor: {text}");
+
+    let mut compact = Log::new();
+    compact.turn(UserMessage::text("first"), "first reply");
+    let compacting = compact.turn(UserMessage::text("/compact"), "done");
+    let current = send(&mut compact, "next");
+    let copy = Copy { anchor_in_tail: true, ..copy_at(compacting) };
+    assert_eq!(compact.decide(&copy, current).unwrap_err(), BackgroundCompactionDiscard::Stale);
 }
 
 #[test]

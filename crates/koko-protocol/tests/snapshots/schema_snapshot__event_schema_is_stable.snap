@@ -1299,8 +1299,11 @@ expression: schema_for!(ThreadEvent)
           "minimum": 0
         },
         "context_tokens_after": {
-          "description": "Context size of the copy after its compaction.",
-          "type": "integer",
+          "description": "Context size of the copy after its compaction, when the harness reports it\n(Codex, OpenCode, Pi and OMP report it only with their next reply).",
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "uint64",
           "minimum": 0
         },
@@ -1329,7 +1332,6 @@ expression: schema_for!(ThreadEvent)
         "previous_session_id",
         "session_id",
         "context_tokens_before",
-        "context_tokens_after",
         "tail_turns"
       ]
     },

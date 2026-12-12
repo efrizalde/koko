@@ -3483,10 +3483,14 @@ pub struct CompactionSettings {
     pub background_start_percent: Option<u8>,
 }
 
-/// Harnesses with a safe native path for background compaction: they fork a saved
-/// session at a turn boundary and leave the source untouched (Claude Code's
-/// `--fork-session` with `--resume-session-at`).
-pub const BACKGROUND_COMPACTION_HARNESSES: [ProviderKind; 1] = [ProviderKind::ClaudeCode];
+/// Harnesses with a safe native path for background compaction: each forks a saved
+/// session at a turn boundary into a new session and leaves the source untouched.
+/// Claude Code keeps everything through the last finished turn (`--fork-session`
+/// with `--resume-session-at`); Codex (`thread/fork`), OpenCode (`fork`), Pi (`fork`)
+/// and OMP (`branch`) cut before it, and that turn rides along as text. Cursor,
+/// Antigravity, Grok Build and ACP agents cannot fork a saved session.
+pub const BACKGROUND_COMPACTION_HARNESSES: [ProviderKind; 5] =
+    [ProviderKind::ClaudeCode, ProviderKind::Codex, ProviderKind::Opencode, ProviderKind::Pi, ProviderKind::Omp];
 /// Where the background copy starts when no percentage is set.
 pub const DEFAULT_BACKGROUND_START_PERCENT: u8 = 75;
 /// The range of percentages Koko accepts.
@@ -3552,8 +3556,12 @@ pub fn token_size(tokens: u64) -> String {
 }
 
 /// The transcript's line for `BackgroundCompactionSwitched`.
-pub fn background_compaction_text(before: u64, after: u64) -> String {
-    format!("Compacted in the background: {} → {} tokens", token_size(before), token_size(after))
+/// `after` is `None` for a harness that reports no size until its next reply.
+pub fn background_compaction_text(before: u64, after: Option<u64>) -> String {
+    match after {
+        Some(after) => format!("Compacted in the background: {} → {} tokens", token_size(before), token_size(after)),
+        None => format!("Compacted in the background from {} tokens", token_size(before)),
+    }
 }
 
 /// The transcript's line for `BackgroundCompactionDiscarded`.
@@ -5061,13 +5069,17 @@ mod compaction_settings_tests {
         let settings: CompactionSettings = serde_json::from_str("{}").unwrap();
         assert!(!settings.background_for(ProviderKind::ClaudeCode), "off by default");
         assert_eq!(settings.background_start_percent(), DEFAULT_BACKGROUND_START_PERCENT);
-        let on =
-            CompactionSettings { background: [ProviderKind::ClaudeCode, ProviderKind::Codex].into_iter().collect(), ..Default::default() };
+        let on = CompactionSettings {
+            background: [ProviderKind::ClaudeCode, ProviderKind::Codex, ProviderKind::Cursor].into_iter().collect(),
+            ..Default::default()
+        };
         assert!(on.background_for(ProviderKind::ClaudeCode));
-        assert!(!on.background_for(ProviderKind::Codex), "a harness without a safe native path keeps today's behavior");
+        assert!(on.background_for(ProviderKind::Codex));
+        assert!(!on.background_for(ProviderKind::Cursor), "a harness without a safe native path keeps today's behavior");
+        assert!(!on.background_for(ProviderKind::Pi), "off unless listed");
         assert_eq!(
             serde_json::to_value(&on).unwrap(),
-            serde_json::json!({ "idle": "when_you_return", "background": ["claude-code", "codex"] })
+            serde_json::json!({ "idle": "when_you_return", "background": ["claude-code", "codex", "cursor"] })
         );
     }
 
@@ -5077,7 +5089,8 @@ mod compaction_settings_tests {
         assert_eq!(token_size(1_000_000), "1M");
         assert_eq!(token_size(1_250_000), "1.3M");
         assert_eq!(token_size(750), "750");
-        assert_eq!(background_compaction_text(160_000, 18_400), "Compacted in the background: 160K → 18K tokens");
+        assert_eq!(background_compaction_text(160_000, Some(18_400)), "Compacted in the background: 160K → 18K tokens");
+        assert_eq!(background_compaction_text(160_000, None), "Compacted in the background from 160K tokens");
         assert_eq!(
             background_compaction_discarded_text(BackgroundCompactionDiscard::Reverted),
             "Background compaction not used: the conversation was rewound"

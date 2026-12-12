@@ -8,17 +8,22 @@
 //!
 //! - **Start.** When a turn reports a context at or above
 //!   `background_start_percent` of the known limit (the auto-compact threshold if
-//!   one is set, else the window), Koko forks the session at the end of its last
-//!   finished turn ([`Anchor`]) into a second harness process and asks it to
-//!   `/compact`. The fork is cut at a turn boundary, so a turn still running (its
-//!   tool calls, parallel or not) never reaches the copy half-done. The source
-//!   session is never written to.
-//! - **Check.** The copy must finish its compaction, report a new session id and
-//!   come back at most [`MAX_AFTER_PERCENT`] of the source's size.
+//!   one is set, else the window), Koko forks the session at a turn boundary
+//!   ([`Anchor`]) into a second harness process and asks it to `/compact`. Claude
+//!   Code keeps everything through the last finished turn ([`Cut::Through`]); Codex,
+//!   OpenCode, Pi and OMP can only fork before a turn, so they keep everything
+//!   before the last finished turn ([`Cut::Before`]) and that turn rides along as
+//!   text at the switch. Either way a turn still running (its tool calls, parallel
+//!   or not) never reaches the copy half-done, and the source session is never
+//!   written to.
+//! - **Check.** The copy must finish its compaction, report a new session id and,
+//!   where the harness reports its size right away (Claude Code), come back at most
+//!   [`MAX_AFTER_PERCENT`] of the source's size. The others report it only with
+//!   their next reply: their own "Context compacted" is the check.
 //! - **Switch.** At the next message ([`Orchestrator::switch_to_background_copy`])
 //!   the copy replaces the thread's session if nothing made it stale: no rewind,
 //!   edit, `/clear`, account or harness change, and no compaction of the source
-//!   since the copy was cut. The exchanges since the cut ride in front of the
+//!   since the copy was cut. The exchanges after the cut ride in front of the
 //!   message as text (provider copy only); one with an image or file, or more than
 //!   [`MAX_TAIL_TURNS`] / [`MAX_TAIL_BYTES`], discards the copy instead.
 //! - **Fallback.** Every unsafe case discards the copy
@@ -34,7 +39,8 @@
 //!   daemon that stopped without that discards them when it starts again.
 //!
 //! Only harnesses that can fork a saved session at a turn boundary without touching
-//! it take part ([`BACKGROUND_COMPACTION_HARNESSES`]): today Claude Code.
+//! it take part ([`BACKGROUND_COMPACTION_HARNESSES`]): Claude Code, Codex, OpenCode,
+//! Pi and OMP. Cursor, Antigravity, Grok Build and ACP agents cannot fork one.
 //!
 //! The decisions are pure functions ([`start`], [`check_copy`], [`decide_switch`]),
 //! tested without a harness.
@@ -59,6 +65,8 @@ pub(super) const MAX_TAIL_TURNS: usize = 6;
 pub(super) const MAX_TAIL_BYTES: usize = 24 * 1024;
 /// Copies prepared at once across the daemon.
 pub(super) const MAX_PREPARING: usize = 2;
+/// How long a copy's harness may take to say it compacted after its call ended.
+const COMPACTED_NOTICE_GRACE: Duration = Duration::from_secs(5);
 /// How long a copy has to compact.
 pub(super) const PREPARE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
@@ -82,13 +90,47 @@ fn attempt_key(thread_id: ThreadId) -> String {
     format!("bg_compaction_attempt:{thread_id}")
 }
 
-/// The end of the last finished turn of a session: where a copy is cut.
+/// The last finished turn of a session: where a copy is cut.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(super) struct Anchor {
     pub session_id: String,
     pub turn_id: TurnId,
-    /// The harness's id of the turn's last entry (Claude: the last assistant uuid).
-    pub end: String,
+    pub cut: Cut,
+    /// The session finished a turn before this one. A cut before the session's first
+    /// turn would leave nothing to compact.
+    #[serde(default)]
+    pub follows_turn: bool,
+}
+
+/// Where the fork is cut, in the harness's own ids.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(super) enum Cut {
+    /// Keep everything through the turn's last entry (Claude: the last assistant uuid).
+    Through { end: String },
+    /// Keep everything before the turn (Codex turn id, OpenCode user message id, Pi and
+    /// OMP user entry id); the turn itself rides along as text.
+    Before { turn: String },
+}
+
+impl Cut {
+    /// Whether the copy leaves out the anchor's own turn.
+    pub(super) fn leaves_out_turn(&self) -> bool {
+        matches!(self, Cut::Before { .. })
+    }
+}
+
+/// Whether the harness reports a compacted session's size as soon as it compacts.
+/// The others report it with their next reply, and what they report at the end of
+/// the compaction itself is the size of the call that summarized the session.
+pub(super) fn reports_size_after_compaction(kind: ProviderKind) -> bool {
+    kind == ProviderKind::ClaudeCode
+}
+
+/// A harness's notice that it compacted (OpenCode writes it in lower case).
+pub(super) fn is_compacted_notice(text: &str) -> bool {
+    let marker = koko_drivers::mcp_apps::CONTEXT_COMPACTED;
+    text.get(..marker.len()).is_some_and(|start| start.eq_ignore_ascii_case(marker))
 }
 
 /// A compacted copy waiting for the next message.
@@ -97,10 +139,14 @@ pub(super) struct Copy {
     pub provider: ProviderInstance,
     pub source_session_id: String,
     pub session_id: String,
-    /// The last turn the copy holds (as a summary).
+    /// The last finished turn when the copy was cut.
     pub anchor_turn: TurnId,
+    /// The copy was cut before `anchor_turn`, which rides along as text.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub anchor_in_tail: bool,
     pub context_tokens_before: u64,
-    pub context_tokens_after: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_tokens_after: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_usd: Option<f64>,
 }
@@ -132,6 +178,7 @@ pub(super) struct StartFacts {
 /// A copy to prepare.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct StartPlan {
+    pub kind: ProviderKind,
     pub source_session_id: String,
     pub anchor: Anchor,
     pub context_tokens: u64,
@@ -174,7 +221,11 @@ pub(super) fn start(facts: &StartFacts) -> Result<StartPlan, Skip> {
         return Err(Skip::Excluded);
     }
     let session = facts.session.clone().ok_or(Skip::NoSession)?;
-    let anchor = facts.anchor.clone().filter(|anchor| anchor.session_id == session).ok_or(Skip::NoAnchor)?;
+    let anchor = facts
+        .anchor
+        .clone()
+        .filter(|anchor| anchor.session_id == session && (anchor.follows_turn || !anchor.cut.leaves_out_turn()))
+        .ok_or(Skip::NoAnchor)?;
     let context = facts.context.as_ref().ok_or(Skip::Small)?;
     let limit = limit(context, facts.auto_compact_tokens);
     if limit == 0 || context.used_tokens * 100 < limit * u64::from(facts.start_percent) {
@@ -189,7 +240,7 @@ pub(super) fn start(facts: &StartFacts) -> Result<StartPlan, Skip> {
     {
         return Err(Skip::Retried);
     }
-    Ok(StartPlan { source_session_id: session, anchor, context_tokens: context.used_tokens })
+    Ok(StartPlan { kind: facts.kind, source_session_id: session, anchor, context_tokens: context.used_tokens })
 }
 
 /// What the copy's harness reported while it compacted.
@@ -206,19 +257,25 @@ pub(super) struct Outcome {
     pub cost_usd: Option<f64>,
 }
 
-/// Whether the copy is fit to switch to. Returns its id and size before and after.
-pub(super) fn check_copy(outcome: &Outcome, plan: &StartPlan) -> Result<(String, u64, u64), BackgroundCompactionDiscard> {
+/// Whether the copy is fit to switch to. Returns its id and size before and after
+/// (after only where the harness reports it at once).
+pub(super) fn check_copy(outcome: &Outcome, plan: &StartPlan) -> Result<(String, u64, Option<u64>), BackgroundCompactionDiscard> {
     use BackgroundCompactionDiscard::ValidationFailed;
     if outcome.stop_reason != Some(StopReason::Completed) || !outcome.compacted {
         return Err(ValidationFailed);
     }
     let session_id = outcome.session_id.clone().filter(|id| !id.is_empty() && *id != plan.source_session_id).ok_or(ValidationFailed)?;
     let before = outcome.pre_tokens.unwrap_or(plan.context_tokens);
-    let after = outcome.post_tokens.or(outcome.context_after).ok_or(ValidationFailed)?;
-    if before == 0 || after * 100 > before * MAX_AFTER_PERCENT {
+    if before == 0 {
         return Err(ValidationFailed);
     }
-    Ok((session_id, before, after))
+    let reported = outcome.post_tokens.or(outcome.context_after.filter(|_| reports_size_after_compaction(plan.kind)));
+    match reported {
+        Some(after) if after * 100 > before * MAX_AFTER_PERCENT => Err(ValidationFailed),
+        Some(after) => Ok((session_id, before, Some(after))),
+        None if reports_size_after_compaction(plan.kind) => Err(ValidationFailed),
+        None => Ok((session_id, before, None)),
+    }
 }
 
 /// What [`decide_switch`] needs besides the log.
@@ -261,6 +318,17 @@ pub(super) fn decide_switch(
         .position(|event| event.turn_id == Some(copy.anchor_turn) && matches!(event.payload, EventPayload::TurnStarted { .. }))
         .ok_or(Discard::Reverted)?;
     let mut tail_turns: Vec<TurnId> = Vec::new();
+    // A copy cut before the anchor's turn carries that turn as text.
+    if copy.anchor_in_tail {
+        let EventPayload::TurnStarted { message, .. } = &events[anchor_started].payload else { return Err(Discard::Reverted) };
+        if is_compact_message(message) {
+            return Err(Discard::Stale);
+        }
+        if has_attachment(message) {
+            return Err(Discard::Attachment);
+        }
+        tail_turns.push(copy.anchor_turn);
+    }
     for event in &events[anchor_started + 1..] {
         if event.turn_id == Some(copy.anchor_turn) || event.turn_id == Some(current) {
             continue;
@@ -273,7 +341,7 @@ pub(super) fn decide_switch(
             | EventPayload::ContextRotationStarted { .. }
             | EventPayload::ContextRotated { .. }
             | EventPayload::BackgroundCompactionSwitched { .. } => return Err(Discard::SessionChanged),
-            EventPayload::ProviderNotice { text, .. } if text.starts_with(koko_drivers::mcp_apps::CONTEXT_COMPACTED) => {
+            EventPayload::ProviderNotice { text, .. } if is_compacted_notice(text) => {
                 return Err(Discard::Stale);
             }
             EventPayload::IdleCompactionStarted { .. } => return Err(Discard::Stale),
@@ -281,11 +349,7 @@ pub(super) fn decide_switch(
                 if is_compact_message(message) {
                     return Err(Discard::Stale);
                 }
-                if message
-                    .parts
-                    .iter()
-                    .any(|part| matches!(part, ContentPart::Image { .. } | ContentPart::Media { .. } | ContentPart::Attachment { .. }))
-                {
+                if has_attachment(message) {
                     return Err(Discard::Attachment);
                 }
                 if let Some(turn_id) = event.turn_id {
@@ -303,6 +367,11 @@ pub(super) fn decide_switch(
         return Err(Discard::TailTooLarge);
     }
     Ok(Tail { turns: tail_turns.len() as u32, text })
+}
+
+/// An image, media or file can't ride along as text.
+fn has_attachment(message: &UserMessage) -> bool {
+    message.parts.iter().any(|part| matches!(part, ContentPart::Image { .. } | ContentPart::Media { .. } | ContentPart::Attachment { .. }))
 }
 
 /// The exchanges of `turns`, the user's words and the final reply of each, oldest first.
@@ -418,8 +487,20 @@ impl Orchestrator {
         if !self.inner.settings.get().compaction.background_for(thread.provider.kind) {
             return Ok(());
         }
-        let (Some(session_id), Some(end)) = (thread.provider_session_id.clone(), anchors.previous_end.clone()) else { return Ok(()) };
-        let anchor = Anchor { session_id, turn_id, end };
+        let Some(session_id) = thread.provider_session_id.clone() else { return Ok(()) };
+        // Cut after the turn where the harness can, else before it.
+        let cut = match (anchors.previous_end.clone(), anchors.turn_id.clone()) {
+            (Some(end), _) => Cut::Through { end },
+            (None, Some(turn)) => Cut::Before { turn },
+            (None, None) => return Ok(()),
+        };
+        let follows_turn = self
+            .inner
+            .store
+            .meta_get(&anchor_key(thread.id))?
+            .and_then(|saved| serde_json::from_str::<Anchor>(&saved).ok())
+            .is_some_and(|earlier| earlier.session_id == session_id);
+        let anchor = Anchor { session_id, turn_id, cut, follows_turn };
         self.inner.store.meta_set(&anchor_key(thread.id), &serde_json::to_string(&anchor)?)
     }
 
@@ -553,7 +634,7 @@ impl Orchestrator {
                         return Err(BackgroundCompactionDiscard::Failed);
                     }
                     Some(DriverEvent::SessionBound { session_id, .. }) => outcome.session_id = Some(session_id),
-                    Some(DriverEvent::Notice { text, data, .. }) if text.starts_with(koko_drivers::mcp_apps::CONTEXT_COMPACTED) => {
+                    Some(DriverEvent::Notice { text, data, .. }) if is_compacted_notice(&text) => {
                         outcome.compacted = true;
                         let tokens = |key: &str| data.as_ref().and_then(|data| data.get(key)).and_then(serde_json::Value::as_u64);
                         outcome.pre_tokens = tokens("pre_tokens");
@@ -568,6 +649,20 @@ impl Orchestrator {
                         outcome.stop_reason = Some(stop_reason);
                         outcome.usage = Some(usage);
                         outcome.cost_usd = cost_usd;
+                        if !outcome.compacted {
+                            // OpenCode can end the call before its compaction notice arrives.
+                            let late = tokio::time::timeout(COMPACTED_NOTICE_GRACE, async {
+                                while let Some(event) = events.recv().await {
+                                    if let DriverEvent::Notice { text, .. } = event
+                                        && is_compacted_notice(&text)
+                                    {
+                                        return true;
+                                    }
+                                }
+                                false
+                            });
+                            outcome.compacted = late.await.unwrap_or(false);
+                        }
                         return Ok(());
                     }
                     // A compaction calls no tools and asks nothing: anything else is work nobody would see.
@@ -610,9 +705,14 @@ impl Orchestrator {
             resume_session_id: Some(plan.source_session_id.clone()),
             resume_lacks_instructions: false,
             fork: true,
-            rewind: Some(RewindPoint {
-                drop_from: TurnAnchors::default(),
-                keep_through: Some(TurnAnchors { turn_id: None, previous_end: Some(plan.anchor.end.clone()) }),
+            rewind: Some(match &plan.anchor.cut {
+                Cut::Through { end } => RewindPoint {
+                    drop_from: TurnAnchors::default(),
+                    keep_through: Some(TurnAnchors { turn_id: None, previous_end: Some(end.clone()) }),
+                },
+                Cut::Before { turn } => {
+                    RewindPoint { drop_from: TurnAnchors { turn_id: Some(turn.clone()), previous_end: None }, keep_through: None }
+                }
             }),
             binary: provider_settings.binary.map(std::path::PathBuf::from),
             env: provider_settings.env.into_iter().collect(),
@@ -660,11 +760,12 @@ impl Orchestrator {
                     source_session_id: plan.source_session_id.clone(),
                     session_id,
                     anchor_turn: plan.anchor.turn_id,
+                    anchor_in_tail: plan.anchor.cut.leaves_out_turn(),
                     context_tokens_before: before,
                     context_tokens_after: after,
                     cost_usd: outcome.cost_usd,
                 };
-                tracing::info!(%thread_id, before, after, "a compacted copy is ready for the next message");
+                tracing::info!(%thread_id, before, ?after, "a compacted copy is ready for the next message");
                 self.inner.store.meta_set(&copy_key(thread_id), &serde_json::to_string(&copy)?)
             }
             Err(reason) => {

@@ -110,7 +110,8 @@ test("an idle compaction's turn ends without an unread mark or a notification", 
 
 test("a background compaction shows one notice as it happens", async () => {
   const { BACKGROUND_COMPACTION_HARNESSES, backgroundCompactionDiscardedText, backgroundCompactionText } = await import("../src/compaction.ts")
-  assert.deepEqual(BACKGROUND_COMPACTION_HARNESSES, ["claude-code"])
+  assert.deepEqual(BACKGROUND_COMPACTION_HARNESSES, ["claude-code", "codex", "opencode", "pi", "omp"])
+  assert.equal(backgroundCompactionText(160_000), "Compacted in the background from 160K tokens")
   const live = fold([
     { kind: "turn_started", message_id: "m1", message: { parts: [{ type: "text", text: "next" }] } },
     {

@@ -356,8 +356,10 @@ pub enum EventPayload {
         session_id: String,
         /// Context size of the source when it was copied.
         context_tokens_before: u64,
-        /// Context size of the copy after its compaction.
-        context_tokens_after: u64,
+        /// Context size of the copy after its compaction, when the harness reports it
+        /// (Codex, OpenCode, Pi and OMP report it only with their next reply).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context_tokens_after: Option<u64>,
         /// Exchanges after the copy was made, carried into it as text.
         tail_turns: u32,
         /// What the copy's compaction cost, when the harness reported it.
@@ -664,7 +666,7 @@ mod kind_tests {
                 previous_session_id: "s1".into(),
                 session_id: "s2".into(),
                 context_tokens_before: 700_000,
-                context_tokens_after: 40_000,
+                context_tokens_after: Some(40_000),
                 tail_turns: 1,
                 cost_usd: Some(0.42),
             },

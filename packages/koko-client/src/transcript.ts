@@ -669,7 +669,7 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
         noticeBlock(turnId, at, ev.seq, "info", backgroundCompactionText(ev.context_tokens_before, ev.context_tokens_after), {
           kind: "background_compaction",
           context_tokens: ev.context_tokens_before,
-          context_after: ev.context_tokens_after,
+          context_after: ev.context_tokens_after ?? null,
           tail_turns: ev.tail_turns,
           cost_usd: ev.cost_usd ?? null,
         }, null),

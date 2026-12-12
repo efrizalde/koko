@@ -320,7 +320,7 @@ mod tests {
                 previous_session_id: from.into(),
                 session_id: format!("{from}-copy"),
                 context_tokens_before: 700_000,
-                context_tokens_after: 40_000,
+                context_tokens_after: Some(40_000),
                 tail_turns: 0,
                 cost_usd: None,
             },

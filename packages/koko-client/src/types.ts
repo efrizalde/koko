@@ -1659,7 +1659,7 @@ export type EventPayload =
       previous_session_id: string
       session_id: string
       context_tokens_before: number
-      context_tokens_after: number
+      context_tokens_after?: number | null
       tail_turns: number
       cost_usd?: number | null
     }

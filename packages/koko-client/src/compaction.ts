@@ -42,7 +42,7 @@ export const AUTO_COMPACT_HARNESSES: readonly ProviderKind[] = ["claude-code", "
 export const IDLE_COMPACTION_HARNESSES: readonly ProviderKind[] = ["claude-code", "codex", "opencode", "pi", "omp"]
 
 /** Labs: harnesses that can prepare a compacted copy in the background (the daemon's `BACKGROUND_COMPACTION_HARNESSES`). */
-export const BACKGROUND_COMPACTION_HARNESSES: readonly ProviderKind[] = ["claude-code"]
+export const BACKGROUND_COMPACTION_HARNESSES: readonly ProviderKind[] = ["claude-code", "codex", "opencode", "pi", "omp"]
 
 /** When a background copy starts when the setting names none, in percent of the compaction limit. */
 export const DEFAULT_BACKGROUND_START_PERCENT = 75
@@ -67,8 +67,10 @@ const DISCARD_LABELS: Record<BackgroundCompactionDiscard, string> = {
   shutdown: "Koko stopped before it was used",
 }
 
-/** The notice for a switch to a background copy (the daemon's `background_compaction_text`). */
-export function backgroundCompactionText(before: number, after: number): string {
+/** The notice for a switch to a background copy (the daemon's `background_compaction_text`). `after` is absent for
+ * agents that report the compacted size only with their next reply. */
+export function backgroundCompactionText(before: number, after?: number | null): string {
+  if (after == null) return `Compacted in the background from ${tokenSize(before)} tokens`
   return `Compacted in the background: ${tokenSize(before)} → ${tokenSize(after)} tokens`
 }
 
