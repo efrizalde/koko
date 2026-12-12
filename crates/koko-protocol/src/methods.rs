@@ -3468,6 +3468,152 @@ pub struct UsageLimitsResult {
     /// HTTP quota source health, one row per configured source.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub quota_sources: Vec<QuotaSourceStatus>,
+    /// Capacity across accounts and when it comes back, computed by the
+    /// daemon so every client shows the same numbers. Absent from older
+    /// daemons and when no window can be forecast.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forecast: Option<QuotaForecast>,
+}
+
+/// Accounts pooled by comparable window, and when their capacity returns.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct QuotaForecast {
+    /// One pool per provider, window length and window name. Accounts that
+    /// are paused, signed out, or whose reading has expired are left out.
+    pub pools: Vec<QuotaPool>,
+    /// Windows longer than a day that reset within 24 hours with at least
+    /// 10 points projected unused at the current pace, soonest first, at
+    /// most three.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub use_before_reset: Vec<UseBeforeReset>,
+    /// Per provider with a cycle window: the cycle pool with the most left.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headlines: Vec<QuotaHeadline>,
+    /// Providers whose model-scoped readings differ from their all-models
+    /// readings, so clients offer grouped and all-models views. Elsewhere
+    /// the model-scoped pools repeat the all-models numbers and are folded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub split_views: Vec<crate::ProviderKind>,
+}
+
+/// A provider's headline: its cycle pool with the most capacity left. When
+/// the provider reports all-models cycles, only those compete, because they
+/// bound every model; otherwise its model-scoped cycles do.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct QuotaHeadline {
+    pub provider: crate::ProviderKind,
+    pub window: String,
+    pub window_minutes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    pub remaining_percent: f64,
+    pub estimated: bool,
+    /// Accounts in the chosen pool.
+    pub accounts: u32,
+    /// Cycle pools that competed for the headline.
+    pub pools_compared: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waves: Vec<RecoveryWave>,
+}
+
+/// Comparable windows of one provider's accounts, weighted by capacity.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct QuotaPool {
+    pub provider: crate::ProviderKind,
+    /// The window's name as the provider reports it, shared by every member.
+    pub window: String,
+    pub window_minutes: u64,
+    /// The model or model group the window covers, such as "Opus" or
+    /// "Gemini". Absent for a window that covers all models.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    /// Six hours or shorter: a session window rather than a billing cycle.
+    pub short: bool,
+    /// Capacity-weighted share left across members, 0–100.
+    pub remaining_percent: f64,
+    /// At least one member's capacity is an estimate, so the pooled share is
+    /// an estimate too and must not read as an exact spendable amount.
+    pub estimated: bool,
+    pub members: Vec<QuotaPoolMember>,
+    /// Resets grouped into waves (within 30 minutes of the wave's first),
+    /// soonest first. A short window forecasts waves only while one of its
+    /// members is exhausted; a cycle window always does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waves: Vec<RecoveryWave>,
+    /// Set on a short pool whose every window is exhausted while the
+    /// provider's longer windows still have capacity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unlock: Option<QuotaUnlock>,
+}
+
+/// One account's window inside a pool.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct QuotaPoolMember {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_name: Option<String>,
+    pub used_percent: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<i64>,
+    /// This member's share of the pool's capacity, 0–1.
+    pub share: f64,
+    pub capacity: QuotaCapacity,
+    /// The window's budget is spent. It comes back at its reset, not by
+    /// retrying, unlike a transient rate limit.
+    pub exhausted: bool,
+}
+
+/// Where a member's capacity weight came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QuotaCapacity {
+    /// Measured for this account and window.
+    Measured,
+    /// Estimated from the multiple in the plan name, such as "Max 20x".
+    Plan,
+    /// Nothing known: weighted the same as an unknown-plan account.
+    Assumed,
+}
+
+/// Accounts whose windows reset close together, and the pool's level on
+/// either side of them, if nothing else is spent before then.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RecoveryWave {
+    /// The first reset in the wave, Unix seconds.
+    pub at: i64,
+    /// Members resetting in this wave, by account key or instance.
+    pub accounts: Vec<String>,
+    pub remaining_before: f64,
+    pub remaining_after: f64,
+}
+
+/// When an exhausted short window opens again, and how far it recovers.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct QuotaUnlock {
+    /// The short pool's first reset, Unix seconds.
+    pub at: i64,
+    /// The short pool's level right after that reset.
+    pub remaining_after: f64,
+    /// The longer window that still has capacity, and its pooled level.
+    pub cycle_window: String,
+    pub cycle_remaining: f64,
+}
+
+/// A long window about to reset with allowance the current pace leaves unused.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct UseBeforeReset {
+    pub provider: crate::ProviderKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_key: Option<String>,
+    pub window: String,
+    pub resets_at: i64,
+    /// Points projected to be left at the reset at the current pace.
+    pub unused_percent: f64,
 }
 
 /// The health of one configured HTTP quota source.
@@ -6294,6 +6440,9 @@ method!(PeerSchedulesReport, "peer.schedules.report", Some(Scope::MachineDelegat
 // Hand a schedule to the machine it runs on (`schedules.home.v1`), with its run history.
 method!(SchedulesMove, "schedules.move", Some(Scope::OrchestrationOperate), SchedulesMoveParams, Schedule);
 method!(PeerSchedulesAdopt, "peer.schedules.adopt", Some(Scope::MachineDelegate), PeerSchedulesAdoptParams, Schedule);
+// Shared schedules (#300): approve a repository's schedule on this machine, or write one made here into the repository.
+method!(SchedulesApprove, "schedules.approve", Some(Scope::OrchestrationOperate), SchedulesApproveParams, Schedule);
+method!(SchedulesShare, "schedules.share", Some(Scope::OrchestrationOperate), SchedulesShareParams, Schedule);
 
 // ---- user tasks ----
 
@@ -7261,6 +7410,8 @@ registry!(
     PeerSchedulesReport,
     SchedulesMove,
     PeerSchedulesAdopt,
+    SchedulesApprove,
+    SchedulesShare,
     ThreadsForkNote,
     ThreadsForkToMachine,
     PeerFork,

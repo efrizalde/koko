@@ -1082,6 +1082,20 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             ok(state.orchestrator.schedule_run_now(p.id).await.map_err(schedule_err)?)
         }
         SchedulesPreview::NAME => ok(state.orchestrator.schedule_preview(parse(params)?)),
+        SchedulesApprove::NAME => {
+            let p: SchedulesApproveParams = parse(params)?;
+            if let Some(schedule) = state.store.schedule_get(p.id).map_err(internal)? {
+                require_project(&ctx.principal, schedule.project_id)?;
+            }
+            ok(state.orchestrator.schedule_approve(p).map_err(schedule_err)?)
+        }
+        SchedulesShare::NAME => {
+            let p: SchedulesShareParams = parse(params)?;
+            if let Some(schedule) = state.store.schedule_get(p.id).map_err(internal)? {
+                require_project(&ctx.principal, schedule.project_id)?;
+            }
+            ok(state.orchestrator.schedule_share(p).map_err(schedule_err)?)
+        }
         QueueUpdate::NAME => {
             let p: QueuedMessage = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;

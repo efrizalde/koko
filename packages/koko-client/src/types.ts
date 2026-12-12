@@ -1652,6 +1652,19 @@ export type EventPayload =
   | { kind: "provider_usage_updated"; usage: ProviderUsage }
   /** Koko started this turn's compaction because the thread sat idle above 200K tokens and its cache was about to expire. */
   | { kind: "idle_compaction_started"; context_tokens: number; cache_expires_at: DateTime; cache_ttl_seconds?: number | null }
+  /** Labs: the thread moved onto a copy compacted in the background. `tail_turns` exchanges after the copy was made rode along as text. */
+  | {
+      kind: "background_compaction_switched"
+      provider: ProviderInstance
+      previous_session_id: string
+      session_id: string
+      context_tokens_before: number
+      context_tokens_after?: number | null
+      tail_turns: number
+      cost_usd?: number | null
+    }
+  /** Labs: a copy compacted in the background was thrown away; the thread kept its own session. */
+  | { kind: "background_compaction_discarded"; reason: BackgroundCompactionDiscard; context_tokens_before: number; cost_usd?: number | null }
   /** `problem` says what the failure means (signed out, rate limited, offline, ...) when Koko could tell; events from before it existed have none. */
   | { kind: "turn_failed"; error: string; problem?: Problem | null }
   | {
@@ -2870,6 +2883,43 @@ export interface Schedule extends ScheduleDraft {
   paused_reason?: string | null;
   /** Where the kept thread went, when the schedule is paused because it moved. */
   moved_thread?: MovedThreadTarget | null;
+  /** Set when it comes from the repository's `.koko/schedules.json` (#300): its settings follow the file, and it runs
+   * only while approved on this machine. */
+  repo?: ScheduleRepoSource | null;
+}
+
+/** Where a repository keeps its shared schedules, relative to the project folder (#300). */
+export const REPO_SCHEDULES_FILE = ".koko/schedules.json";
+
+/** A shared schedule's entry in the repository file, and whether this machine approved it (#300). */
+export interface ScheduleRepoSource {
+  /** The entry's key in the file. */
+  key: string;
+  /** SHA-256 of the entry as the daemon last read it; empty while it can't be read. */
+  content_hash: string;
+  /** The content hash approved on this machine. It runs only while this equals `content_hash`. */
+  approved_hash?: string | null;
+  /** When it left the repository: it never runs again, and its history stays. */
+  retired_at?: string | null;
+  /** Why the entry can't be read now. */
+  problem?: string | null;
+}
+
+export type ScheduleRepoState = "pending" | "approved" | "changed" | "invalid" | "retired";
+
+/** A shared schedule's standing on this machine (the daemon's `ScheduleRepoSource::state`). */
+export function scheduleRepoState(repo: ScheduleRepoSource): ScheduleRepoState {
+  if (repo.retired_at) return "retired";
+  if (repo.content_hash && repo.approved_hash === repo.content_hash) return "approved";
+  if (!repo.content_hash) return "invalid";
+  return repo.approved_hash ? "changed" : "pending";
+}
+
+/** A project whose shared-schedule file can't be read as a whole. */
+export interface RepoScheduleProblem {
+  project_id: ProjectId;
+  file: string;
+  message: string;
 }
 
 export interface SchedulesChangedNotification {
@@ -3206,7 +3256,25 @@ export interface CompactionSettings {
   idle: IdleCompaction;
   /** Context size at which each agent compacts on its own (100 000-1 000 000). An agent absent here keeps its default. */
   auto_compact_tokens?: Partial<Record<ProviderKind, number>>;
+  /** Labs: harnesses whose threads prepare a compacted copy in the background and switch to it between turns. Off when absent. */
+  background?: ProviderKind[];
+  /** When a background copy starts, in percent of the compaction limit (50-95). Absent: 75. */
+  background_start_percent?: number;
 }
+
+/** Why Koko threw a background compaction copy away. */
+export type BackgroundCompactionDiscard =
+  | "stale"
+  | "session_changed"
+  | "reverted"
+  | "cleared"
+  | "attachment"
+  | "tail_too_large"
+  | "validation_failed"
+  | "failed"
+  | "setting_off"
+  | "superseded"
+  | "shutdown"
 
 /** Limits on what the daemon keeps alive after work finishes. Minutes; 0 turns a limit off. */
 export interface BackgroundSettings {
@@ -3762,6 +3830,89 @@ export interface UsageLimitsResult {
   accounts?: ProviderLimits[];
   machines?: MachineUsageStatus[];
   quota_sources?: QuotaSourceStatus[];
+  /** Capacity across accounts and when it returns. Absent from older daemons. */
+  forecast?: QuotaForecast;
+}
+
+/** Accounts pooled by comparable window, and when their capacity returns. */
+export interface QuotaForecast {
+  pools: QuotaPool[];
+  /** Long windows resetting within 24h with 10+ points projected unused, soonest first, at most three. */
+  use_before_reset?: UseBeforeReset[];
+  /** Per provider with a cycle window: the cycle pool with the most left. */
+  headlines?: QuotaHeadline[];
+  /** Providers whose model-scoped readings differ from their all-models ones. */
+  split_views?: ProviderKind[];
+}
+
+/** A provider's cycle pool with the most left. All-models cycles compete first. */
+export interface QuotaHeadline {
+  provider: ProviderKind;
+  window: string;
+  window_minutes: number;
+  scope?: string;
+  remaining_percent: number;
+  estimated: boolean;
+  accounts: number;
+  pools_compared: number;
+  waves?: RecoveryWave[];
+}
+
+/** How a pool member's capacity weight is known. */
+export type QuotaCapacity = "measured" | "plan" | "assumed";
+
+export interface QuotaPool {
+  provider: ProviderKind;
+  window: string;
+  window_minutes: number;
+  /** The model or model group the window covers; absent for all models. */
+  scope?: string;
+  /** Six hours or shorter. */
+  short: boolean;
+  /** Capacity-weighted share left, 0–100. */
+  remaining_percent: number;
+  /** Some weight is an estimate: never show the level as exact. */
+  estimated: boolean;
+  members: QuotaPoolMember[];
+  waves?: RecoveryWave[];
+  unlock?: QuotaUnlock;
+}
+
+export interface QuotaPoolMember {
+  instance?: string;
+  account_key?: string;
+  machine_name?: string;
+  used_percent: number;
+  resets_at?: number;
+  /** Share of the pool's capacity, 0–1. */
+  share: number;
+  capacity: QuotaCapacity;
+  /** Spent: it comes back at its reset, not by retrying. */
+  exhausted: boolean;
+}
+
+export interface RecoveryWave {
+  /** Unix seconds. */
+  at: number;
+  accounts: string[];
+  remaining_before: number;
+  remaining_after: number;
+}
+
+export interface QuotaUnlock {
+  at: number;
+  remaining_after: number;
+  cycle_window: string;
+  cycle_remaining: number;
+}
+
+export interface UseBeforeReset {
+  provider: ProviderKind;
+  instance?: string;
+  account_key?: string;
+  window: string;
+  resets_at: number;
+  unused_percent: number;
 }
 
 /** One configured HTTP quota source. The bearer is never returned. */
@@ -5906,7 +6057,7 @@ export interface Methods {
   "notes.tidy_offer": [{ project_id: ProjectId }, TidyOffer];
   "notes.tidy_snooze": [{ project_id: ProjectId }, TidyOffer];
   "notes.tidy_start": [{ project_id: ProjectId }, { thread_id: ThreadId; notes: number }];
-  "schedules.list": [{ project_id?: ProjectId | null }, { schedules: Schedule[]; time_zone: string }];
+  "schedules.list": [{ project_id?: ProjectId | null }, { schedules: Schedule[]; time_zone: string; repo_problems?: RepoScheduleProblem[] }];
   "schedules.get": [{ id: ScheduleId; run_limit?: number | null }, { schedule: Schedule; runs: ScheduleRun[] }];
   "schedules.create": [ScheduleDraft, Schedule];
   "schedules.update": [{ id: ScheduleId; draft: ScheduleDraft }, Schedule];
@@ -5917,6 +6068,10 @@ export interface Methods {
   "schedules.run": [{ id: ScheduleId }, ScheduleRun];
   /** Hand a schedule, with its run history, to the machine that should keep it; the result is its copy there. */
   "schedules.move": [{ id: ScheduleId; machine_id: string; draft?: ScheduleDraft | null }, Schedule];
+  /** Let a shared schedule (#300) run on this machine, for exactly the content hash the person reviewed. */
+  "schedules.approve": [{ id: ScheduleId; content_hash: string }, Schedule];
+  /** Write a schedule made on this machine into its project's `.koko/schedules.json`; it stays approved here. */
+  "schedules.share": [{ id: ScheduleId; key?: string }, Schedule];
   "schedules.preview": [{ timing: ScheduleTiming; time_zone?: string; count?: number | null }, SchedulesPreviewResult];
   "tasks.items.list": [TaskItemsListParams, { tasks: TaskItem[]; federation?: Federation | null }];
   "tasks.items.get": [{ id?: TaskItemId | null; key?: string | null }, { task?: TaskItem | null }];

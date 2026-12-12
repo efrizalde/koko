@@ -825,6 +825,41 @@ fn apply_transcript_event(
                     problem: None,
                 });
             }
+            EventPayload::BackgroundCompactionSwitched { context_tokens_before, context_tokens_after, tail_turns, cost_usd, .. } => {
+                let Some(turn_id) = turn_id else { continue };
+                out.push(TranscriptEntry::Notice {
+                    turn_id,
+                    seq: ev.seq,
+                    level: NoticeLevel::Info,
+                    text: background_compaction_text(*context_tokens_before, *context_tokens_after),
+                    at: ev.at,
+                    data: Some(serde_json::json!({
+                        "kind": "background_compaction",
+                        "context_tokens": context_tokens_before,
+                        "context_after": context_tokens_after,
+                        "tail_turns": tail_turns,
+                        "cost_usd": cost_usd,
+                    })),
+                    problem: None,
+                });
+            }
+            EventPayload::BackgroundCompactionDiscarded { reason, context_tokens_before, cost_usd } => {
+                let Some(turn_id) = turn_id.or(last_turn_id_value) else { continue };
+                out.push(TranscriptEntry::Notice {
+                    turn_id,
+                    seq: ev.seq,
+                    level: NoticeLevel::Info,
+                    text: background_compaction_discarded_text(*reason),
+                    at: ev.at,
+                    data: Some(serde_json::json!({
+                        "kind": "background_compaction_discarded",
+                        "reason": reason,
+                        "context_tokens": context_tokens_before,
+                        "cost_usd": cost_usd,
+                    })),
+                    problem: None,
+                });
+            }
             EventPayload::WorkspaceReverted { commit, files_restored, conversation, .. } => {
                 let Some(turn_id) = turn_id else { continue };
                 out.push(TranscriptEntry::Reverted {

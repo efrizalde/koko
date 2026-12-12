@@ -961,6 +961,24 @@ expression: schema_for!(Settings)
             }
           },
           "additionalProperties": false
+        },
+        "background": {
+          "description": "Labs, \"Compact in the background\" (issue #386), per harness: off unless the\nharness is listed. While a turn runs, Koko prepares a compacted copy of the\nthread's session and switches to it at the next message. Only harnesses in\n[`BACKGROUND_COMPACTION_HARNESSES`] take part; others keep today's behavior.",
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/ProviderKind"
+          }
+        },
+        "background_start_percent": {
+          "description": "When the background copy is prepared, as a percentage of the known limit (the\nauto-compact threshold, else the context window), 50..=95. Absent: 75.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint8",
+          "minimum": 0,
+          "maximum": 255
         }
       }
     },
