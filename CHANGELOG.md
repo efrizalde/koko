@@ -1,5 +1,23 @@
 # Versions and what shipped
 
+### Stable 0.1.11
+
+The Usage page gains tabs over the pooled limits surface, with fill-mode bars kept, and the rail Updates button is readable again. Provider subagent threads are read-only, and sends to them are refused with a typed error naming the parent thread. An OS badge counts threads needing attention from the same attention model as the rail dots, and failed-thread attention now expires after four hours while blocked and finished-unseen attention never expire. Finished-turn notifications quote the reply's first line, with credential shapes scrubbed before anything reaches an OS notification. Files can save automatically after typing pauses, and conflicted buffers are never autosaved over. Agent-refused picker values are remembered and stop being offered, and the model picker gains a richer effort slider while typing and chat loading get noticeably faster. SVG code fences in replies render as pictures, rebuilt from a strict whitelist so no script runs. Queued follow-ups can be reordered with neighbor-anchored moves. A message can be shared as an image, diagrams, formulas, and SVG pictures included, paginated for long messages.
+
+- [Usage and Limits tabs on the Usage page](https://github.com/efrizalde/koko/pull/183)
+- [Rail Updates Available button readable again](https://github.com/efrizalde/koko/pull/352)
+- [Provider subagent threads read-only with typed send refusals](https://github.com/efrizalde/koko/pull/355)
+- [OS badge count for threads needing attention](https://github.com/efrizalde/koko/pull/356)
+- [Finished-turn notifications quote the reply's first line](https://github.com/efrizalde/koko/pull/358)
+- [Optional editor autosave after typing pauses](https://github.com/efrizalde/koko/pull/360)
+- [Agent-refused picker values remembered](https://github.com/efrizalde/koko/pull/361)
+- [SVG code fences render as pictures, safely](https://github.com/efrizalde/koko/pull/362)
+- [Failed-thread attention expires after four hours](https://github.com/efrizalde/koko/pull/363)
+- [Reorder queued follow-ups with neighbor-anchored moves](https://github.com/efrizalde/koko/pull/364)
+- [Share a message as an image, diagrams included](https://github.com/efrizalde/koko/pull/365)
+- [Model picker effort UX upgrade and faster typing and chat](https://github.com/efrizalde/koko/pull/366)
+- [Published macOS, Windows, Linux, and Android assets](https://github.com/efrizalde/koko/releases/tag/release-v0.1.11)
+
 ### Stable 0.1.10
 
 This release stops lending subscription logins between machines and posing as another client. You can edit an earlier prompt and rewind the conversation, choosing whether to keep the files it changed, and regenerate the last reply. The composer gains mentions for pull requests, projects, and models, a Queue or Steer picker, stray typing and paste landing in the composer, and send-and-advance to the next thread or a background start. Usage and subscription limits now pool across machines, limit bars can fill by used or remaining, and new threads balance across machines that are reliably online. Terminals keep far more scrollback, record searchable command history with exit status, and accept a shell override. Inbound record threads stay hidden and inert, attachments ride along with sends queued for an away machine, orphaned uploads are reclaimed, and a stuck file can no longer wedge previews. Transcript tables copy as Markdown, CSV, HTML, or spreadsheet text, shell code blocks run in the thread's terminal, reply images group into a gallery strip, and browser interactions can be recorded from the preview tab. Mobile reads pull requests on the thread's own machine, follows every live machine's events, previews subtitle and transcript attachments as text, and no longer opens the skill panel on prices. New Thread starts in the current scope, Markdown front matter edits as properties, panel animation speed is adjustable, and an unreadable UI state file is preserved instead of overwritten.

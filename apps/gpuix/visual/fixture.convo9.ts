@@ -137,6 +137,43 @@ export const TOKEN_PARTS = [
   { type: 'text', text: '.' },
 ]
 
+/** A rich answer for the share-as-image captures: prose, a diagram, a table, code and a task list. */
+export const SHARE_IMAGE = `## Release train notes
+
+The train merged **41 pull requests** and published 58 assets. The one failure was a runner change, not a code change: \`unzip\` vanished from the Windows image, so the install script now falls back to Python and then PowerShell.
+
+\`\`\`mermaid
+flowchart LR
+  A[Merge train] --> B{CI green?}
+  B -->|yes| C[Tag release]
+  B -->|no| D[Fix forward]
+  D --> A
+  C --> E[Publish assets]
+\`\`\`
+
+| Stage | Result | Time |
+| :--- | :--- | ---: |
+| Merge | 41 PRs | 2h 10m |
+| Verify | green | 7m 46s |
+| Publish | 58 assets | 12m |
+
+\`\`\`ts
+const total = assets.reduce((sum, asset) => sum + asset.size, 0)
+console.log(\`publishing \${assets.length} assets, \${total} bytes\`)
+\`\`\`
+
+- [x] Merge everything ready
+- [x] Bump the version
+- [ ] Announce in the channel
+
+> [!NOTE]
+> The Android build needed four attempts; the plugin registry flaked twice.
+
+One more paragraph so the card has ordinary prose to wrap at its own width, with *emphasis*, a [link](https://example.com/release) and \`inline code\` mixed in.`
+
+/** A long answer that shares as several pages. */
+export const SHARE_IMAGE_LONG = Array.from({ length: 60 }, (_, i) => `Paragraph ${i + 1}. The quick brown fox jumps over the lazy dog while the release train rolls on, and every paragraph in this fixture exists to push the share card past one page so the pagination can be seen and checked.`).join('\n\n')
+
 export const MERMAID_INVALID = `This diagram is invalid:
 
 \`\`\`mermaid
@@ -168,7 +205,7 @@ export async function seed(client: KokoClient, ctx: { projects: { id: string }[]
   const db = new Database(path.join(DATA_DIR, 'state.sqlite'))
   db.exec('PRAGMA busy_timeout = 5000')
   const usage = { input_tokens: 4200, output_tokens: 880, cache_read_tokens: 12000, cache_write_tokens: 300 }
-  for (const [title, text] of [['Markdown A', BLOCKS_A], ['Markdown B', BLOCKS_B], ['Markdown C', BLOCKS_C], ['Code languages', fences(0, 3)], ['Code languages 2', fences(3, 6)], ['Code languages 3', fences(6, 9)], ['Mermaid diagram', MERMAID], ['Mermaid invalid', MERMAID_INVALID], ['SVG picture', SVG_PICTURE], ['SVG invalid', SVG_INVALID], ['Tokens in message', 'Done.'], ['Note links', LINKS]] as const) {
+  for (const [title, text] of [['Markdown A', BLOCKS_A], ['Markdown B', BLOCKS_B], ['Markdown C', BLOCKS_C], ['Code languages', fences(0, 3)], ['Code languages 2', fences(3, 6)], ['Code languages 3', fences(6, 9)], ['Mermaid diagram', MERMAID], ['Mermaid invalid', MERMAID_INVALID], ['SVG picture', SVG_PICTURE], ['SVG invalid', SVG_INVALID], ['Share image', SHARE_IMAGE], ['Share image long', SHARE_IMAGE_LONG], ['Tokens in message', 'Done.'], ['Note links', LINKS]] as const) {
     const thread = await client.call('threads.create', { project_id: ctx.projects[0]!.id, provider: { kind: 'claude-code', instance: 'default' }, permission_mode: 'supervised', title })
     const turn = randomUUID(), answer = randomUUID()
     const events = [

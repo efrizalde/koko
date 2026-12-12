@@ -11,6 +11,7 @@ import { accountNotice } from "../../../../packages/koko-client/src/accountNotic
 import { ACCOUNT_WAIT_CONTINUE_FEATURE } from "../../../../packages/koko-client/src/types";
 import { hookWarningDetails, hookWarningHelp } from "../../../../packages/koko-client/src/hookWarnings";
 import { Details } from "../ui/Problem";
+import { useShareMessageAsImage } from "./shareImage";
 import { coordinatorCardLine } from "../../../../packages/koko-client/src/coordinatorCards";
 import { secretRequestInput } from "../../../../packages/koko-client/src/secretRequest";
 import { agentResultItems, threadMessagePart } from "../../../../packages/koko-client/src/delegations";
@@ -375,8 +376,14 @@ function Reasoning({ text, thinking, expanded, onToggle }: { text: string; think
   );
 }
 
-/** Long-press actions on an answer: Regenerate on the last reply, Copy, Share, Save to note and, on a finished turn, Rewind. */
-function answerMenu(text: string, threadId: string, turnId: string | null, regenerable = false): MenuItem[] {
+/** Long-press actions on an answer: Regenerate on the last reply, Copy, Share, Share as image, Save to note and, on a finished turn, Rewind. */
+function answerMenu(
+  text: string,
+  threadId: string,
+  turnId: string | null,
+  regenerable = false,
+  shareImage?: (markdown: string, threadId?: string, plain?: boolean) => Promise<void>,
+): MenuItem[] {
   return [
     {
       title: "Copy",
@@ -384,6 +391,9 @@ function answerMenu(text: string, threadId: string, turnId: string | null, regen
       onPress: () => void Clipboard.setStringAsync(text).then(() => showToast("Copied")),
     },
     { title: "Share…", icon: "square.and.arrow.up", onPress: () => void Share.share({ message: text }) },
+    ...(shareImage
+      ? [{ title: "Share as image", icon: "photo" as const, onPress: () => void shareImage(text, threadId) }]
+      : []),
     {
       title: "Save to note",
       icon: "doc.badge.plus",
@@ -452,6 +462,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
   signIn?: LoginRecipe;
 }) {
   const { colors } = useTheme();
+  const shareImage = useShareMessageAsImage();
   const expansionKey = `${block.kind}:${block.id}`;
   // Regenerate shows only on the last settled reply (#252).
   const regenerable = useThreadValue(
@@ -490,7 +501,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
       );
       if (!block.complete || !block.text) return body;
       return (
-        <ContextMenu items={answerMenu(block.text, threadId, finalAnswer ? block.turnId : null, regenerable)} title="Response">
+        <ContextMenu items={answerMenu(block.text, threadId, finalAnswer ? block.turnId : null, regenerable, shareImage)} title="Response">
           {({ onLongPress }) => (
             <LongPressArea onLongPress={onLongPress} hint="Long-press for Copy, Share and more">
               {body}
