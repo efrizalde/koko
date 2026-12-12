@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   changeTrait,
+  favoriteEffort,
+  favoriteForModel,
+  favoriteSpeedVariant,
   findModel,
   isFavorite,
   isFavoriteModel,
@@ -211,6 +214,49 @@ test("favorites store the model row and still honor variant favorites saved earl
   assert.equal(isFavoriteModel([{ kind: "claude", id: "claude-opus-5-5" }], "claude", { id: "opus", resolved_id: "claude-opus-5-5" }), false);
   assert.deepEqual(toggleFavoriteModel(legacy, "cursor", opus), [{ kind: "claude", id: "opus" }]);
   assert.deepEqual(toggleFavoriteModel([], "cursor", opus), [{ kind: "cursor", id: opus.id }]);
+});
+
+test("starring captures the effort and speed; re-starring updates them in place", () => {
+  let favorites = toggleFavoriteModel([], "cursor", opus, "default", { effort: "high", speed: "true" });
+  assert.deepEqual(favorites, [{ kind: "cursor", id: opus.id, effort: "high", speed: "true" }]);
+  favorites = [...favorites, { kind: "claude", id: "opus" }];
+  // Changing effort does not rewrite the favorite; starring again with the
+  // new combination updates it where it sits, order kept.
+  favorites = toggleFavoriteModel(favorites, "cursor", opus, "default", { effort: "low", speed: "false" });
+  assert.deepEqual(favorites, [
+    { kind: "cursor", id: opus.id, effort: "low", speed: "false" },
+    { kind: "claude", id: "opus" },
+  ]);
+  // Starring with the stored combination, or with no config, still unstars.
+  assert.deepEqual(toggleFavoriteModel(favorites, "cursor", opus, "default", { effort: "low", speed: "false" }), [
+    { kind: "claude", id: "opus" },
+  ]);
+  assert.deepEqual(toggleFavoriteModel(favorites, "cursor", opus), [{ kind: "claude", id: "opus" }]);
+  // A legacy favorite adopts the current effort when re-starred.
+  const legacy = [{ kind: "cursor", id: opus.id }];
+  assert.deepEqual(toggleFavoriteModel(legacy, "cursor", opus, "default", { effort: "high" }), [
+    { kind: "cursor", id: opus.id, effort: "high" },
+  ]);
+  assert.equal(favoriteForModel(favorites, "cursor", opus)?.effort, "low");
+  assert.equal(favoriteForModel(favorites, "cursor", opus, "work"), undefined);
+});
+
+test("a favorite's stored effort applies only while the model offers it", () => {
+  assert.equal(favoriteEffort({ effort: "high" }, ["low", "high"]), "high");
+  // Stale effort (the model dropped the step) degrades to no stored choice.
+  assert.equal(favoriteEffort({ effort: "ultra" }, ["low", "high"]), undefined);
+  assert.equal(favoriteEffort({}, ["low", "high"]), undefined);
+  assert.equal(favoriteEffort(undefined, ["low", "high"]), undefined);
+});
+
+test("a favorite's stored speed picks the matching variant, keeping other traits", () => {
+  assert.equal(favoriteSpeedVariant(opus, opus.variants[2].id, { speed: "true" }), opus.variants[3]);
+  assert.equal(favoriteSpeedVariant(opus, opus.variants[3].id, { speed: "true" }), opus.variants[3]);
+  assert.equal(favoriteSpeedVariant(opus, opus.variants[3].id, { speed: "false" }), opus.variants[2]);
+  // No stored speed, an unknown value, or no speed trait: nothing to apply.
+  assert.equal(favoriteSpeedVariant(opus, opus.id, {}), undefined);
+  assert.equal(favoriteSpeedVariant(opus, opus.id, { speed: "maybe" }), undefined);
+  assert.equal(favoriteSpeedVariant({ id: "plain" }, "plain", { speed: "true" }), undefined);
 });
 
 const gptSelector = (params, effortValues) => selector({ id: "gpt-5.5", params, ...(effortValues ? { effortParam: "reasoning", effortValues, defaultEffort: "medium" } : {}) });

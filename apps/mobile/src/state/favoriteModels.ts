@@ -9,6 +9,7 @@ import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { Platform } from "react-native";
 import {
   toggleFavoriteModel,
+  type FavoriteConfig,
   type FavoriteModel,
 } from "../../../../packages/koko-client/src/models.ts";
 import type { ProviderModel } from "../../../../packages/koko-client/src/types.ts";
@@ -69,9 +70,10 @@ export function useFavoriteModels() {
       model: Pick<ProviderModel, "id" | "resolved_id" | "variants">,
       kind: string,
       instance = "default",
+      config?: FavoriteConfig,
     ) => {
       if (!loaded) toggledBeforeLoad = true;
-      publish(toggleFavoriteModel(favorites, kind, model, instance));
+      publish(toggleFavoriteModel(favorites, kind, model, instance, config));
       save();
     },
     [],
