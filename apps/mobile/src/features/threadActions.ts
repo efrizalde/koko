@@ -1,5 +1,8 @@
 import { router } from "expo-router";
 import { useMemo } from "react";
+import { Directory, File, Paths } from "expo-file-system";
+import * as Sharing from "expo-sharing";
+import { ownerClient } from "../state/machineRequests";
 import { moveBanner } from "../../../../packages/koko-client/src/continueOn";
 import { isSubagentThread } from "../../../../packages/koko-client/src/subagents";
 import { machineParity } from "../state/machineActions";
@@ -33,6 +36,31 @@ export async function unarchiveThread(threadId: string): Promise<boolean> {
   }
 }
 
+/**
+ * Export a thread as a ZIP (#289): the daemon builds the archive on the
+ * thread's own machine, the phone downloads it to its cache, and the share
+ * sheet hands it wherever the user chooses. Nothing is sent anywhere else.
+ */
+export async function exportThread(thread: Thread) {
+  showToast("Preparing export…");
+  try {
+    const built = await rpc("threads.export", { thread_id: thread.id });
+    const client = ownerClient({ threadId: thread.id });
+    if (!client) throw Error("The machine that owns this thread is offline.");
+    const response = await client.fetch(`/exports/${built.export_id}`);
+    if (!response.ok) throw Error(response.status === 404 ? "The export expired. Try again." : `The export could not be fetched (${response.status}).`);
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    const dir = new Directory(Paths.cache, "koko-export");
+    dir.create({ idempotent: true, intermediates: true });
+    const file = new File(dir, built.file_name);
+    if (!file.exists) file.create();
+    file.writeSync(bytes);
+    await Sharing.shareAsync(file.uri, { mimeType: "application/zip", dialogTitle: "Export thread" });
+  } catch (e) {
+    failedToast(e, "export the thread", { params: { thread_id: thread.id }, retry: () => void exportThread(thread) });
+  }
+}
+
 /** The actions behind a thread row's long-press (Threads list, iPad sidebar). */
 export function threadMenuItems(
   thread: Thread,
@@ -63,6 +91,7 @@ export function threadMenuItems(
     items.push({ title: "Allow moving to Older", icon: "clock", onPress: () => update({ keep_out_of_older: false }) });
   else if (!archived && options.older && !thread.pinned)
     items.push({ title: "Never move to Older", icon: "clock.badge.xmark", onPress: () => update({ keep_out_of_older: true }) });
+  items.push({ title: "Export thread", icon: "arrow.down.circle", onPress: () => void exportThread(thread) });
   items.push(
     archived
       ? { title: "Unarchive thread", icon: "tray.and.arrow.up", onPress: () => void unarchiveThread(thread.id) }
