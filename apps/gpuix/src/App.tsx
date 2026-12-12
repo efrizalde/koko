@@ -52,6 +52,7 @@ import { startSpaceKeys } from './spaces/keys.ts'
 import { startLive } from './nav/live.ts'
 import { NavRail } from './nav/NavRail.tsx'
 import { Palette } from './nav/Palette.tsx'
+import { NewChatFromSelectionOverlay } from './transcript/newChatFromSelection.tsx'
 import { SessionsDialog } from './nav/Sessions.tsx'
 import { ArchivedDialog } from './nav/Archived.tsx'
 import { ArchivedBar } from './archive/ArchivedBar.tsx'
@@ -301,6 +302,7 @@ function Workspace() {
       <OnboardingLayer show={onboarding} />
       <HandoffController />
       <Palette />
+      <NewChatFromSelectionOverlay />
       <HandoffDialog />
       <SessionsDialog />
       <ArchivedDialog />

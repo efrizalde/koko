@@ -111,6 +111,17 @@ expression: schema_for!(ThreadsCreateParams)
       "additionalProperties": {
         "type": "string"
       }
+    },
+    "quoted_from": {
+      "description": "The selection this chat was started from (#290): recorded on the thread\nas its source linkage. The quoted text itself travels in `message`.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/QuotedFrom"
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "required": [
@@ -784,6 +795,35 @@ expression: schema_for!(ThreadsCreateParams)
           "type": "string",
           "const": "schedule"
         }
+      ]
+    },
+    "QuotedFrom": {
+      "description": "Where a thread started from a quoted selection (#290): the source thread,\nthe message the selection ended in (its event sequence there), and whose\nmessage it was. Written once at creation and never changes, so the quote\nin the first message stays traceable to its source.",
+      "type": "object",
+      "properties": {
+        "thread_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "role": {
+          "$ref": "#/$defs/QuotedRole"
+        }
+      },
+      "required": [
+        "thread_id",
+        "seq",
+        "role"
+      ]
+    },
+    "QuotedRole": {
+      "type": "string",
+      "enum": [
+        "user",
+        "assistant"
       ]
     }
   }

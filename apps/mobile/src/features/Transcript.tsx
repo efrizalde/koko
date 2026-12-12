@@ -30,6 +30,7 @@ import { commandOf } from "../../../../packages/koko-client/src/signIn";
 import type { LoginRecipe } from "../../../../packages/koko-client/src/loginRecipes";
 import { sendFollowUp } from "../state/followUp";
 import { createNote } from "../state/notes";
+import { newChatFromMessage, quoteMessage } from "../state/quote";
 import { type ApprovalDecision, type ApprovalRequest } from "../state/protocol";
 import { errorText, getState, problemFor, rpc, threadSupports, useThreadValue } from "../state/runtime";
 import { agentImageSource } from "../state/machineRequests";
@@ -376,10 +377,11 @@ function Reasoning({ text, thinking, expanded, onToggle }: { text: string; think
   );
 }
 
-/** Long-press actions on an answer: Regenerate on the last reply, Copy, Share, Share as image, Save to note and, on a finished turn, Rewind. */
+/** Long-press actions on an answer: Copy, Quote, New chat, Share, Share as image, Save to note, Regenerate on the last reply and, on a finished turn, Rewind. */
 function answerMenu(
   text: string,
   threadId: string,
+  seq: number,
   turnId: string | null,
   regenerable = false,
   shareImage?: (markdown: string, threadId?: string, plain?: boolean) => Promise<void>,
@@ -390,6 +392,8 @@ function answerMenu(
       icon: "doc.on.doc",
       onPress: () => void Clipboard.setStringAsync(text).then(() => showToast("Copied")),
     },
+    { title: "Quote", icon: "text.bubble", onPress: () => quoteMessage(threadId, text, "assistant") },
+    { title: "New chat from message", icon: "square.and.pencil", onPress: () => newChatFromMessage(threadId, seq, text, "assistant") },
     { title: "Share…", icon: "square.and.arrow.up", onPress: () => void Share.share({ message: text }) },
     ...(shareImage
       ? [{ title: "Share as image", icon: "photo" as const, onPress: () => void shareImage(text, threadId) }]
@@ -501,7 +505,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
       );
       if (!block.complete || !block.text) return body;
       return (
-        <ContextMenu items={answerMenu(block.text, threadId, finalAnswer ? block.turnId : null, regenerable, shareImage)} title="Response">
+        <ContextMenu items={answerMenu(block.text, threadId, block.seq, finalAnswer ? block.turnId : null, regenerable, shareImage)} title="Response">
           {({ onLongPress }) => (
             <LongPressArea onLongPress={onLongPress} hint="Long-press for Copy, Share and more">
               {body}

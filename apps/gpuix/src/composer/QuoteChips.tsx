@@ -6,18 +6,22 @@
 import { useState } from 'react'
 import { openFind, setFindQuery } from '../find/store.ts'
 import { Icon } from '../icons.tsx'
+import { Button } from '../kit/Button.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
+import { isPrimary } from '../platform/keys.ts'
 import { TextField } from '../kit/Field.tsx'
 import { T } from '../transcript/glyphs.ts'
 import { ink, Label, useTheme } from '../ui.tsx'
 import { G } from './glyphs.ts'
-import { quoteJumpQuery, quotePreview, type Quote } from './quotes.ts'
+import { quoteJumpQuery, quotePreview, quoteSourceLabel, type Quote } from './quotes.ts'
 
-export function QuoteChips({ quotes, paneId, onComment, onRemove }: {
+export function QuoteChips({ quotes, paneId, onComment, onRemove, onSend }: {
   quotes: readonly Quote[]
   paneId: string
   onComment: (id: string, comment: string) => void
   onRemove: (id: string) => void
+  /** Send the composer from the comment editor (⌘/Ctrl+Enter, or its Send button). Absent where there is no composer to send. */
+  onSend?: () => void
 }) {
   const [editing, setEditing] = useState<string | null>(null)
   if (!quotes.length) return null
@@ -32,19 +36,21 @@ export function QuoteChips({ quotes, paneId, onComment, onRemove }: {
           onEdit={() => setEditing(editing === quote.id ? null : quote.id)}
           onComment={(comment) => onComment(quote.id, comment)}
           onRemove={() => onRemove(quote.id)}
+          onSend={onSend ? () => { setEditing(null); onSend() } : undefined}
         />
       ))}
     </div>
   )
 }
 
-function QuoteChip({ quote, paneId, editing, onEdit, onComment, onRemove }: {
+function QuoteChip({ quote, paneId, editing, onEdit, onComment, onRemove, onSend }: {
   quote: Quote
   paneId: string
   editing: boolean
   onEdit: () => void
   onComment: (comment: string) => void
   onRemove: () => void
+  onSend?: () => void
 }) {
   const t = useTheme()
   const jump = () => {
@@ -58,24 +64,29 @@ function QuoteChip({ quote, paneId, editing, onEdit, onComment, onRemove }: {
         <div testId={`quote-jump-${quote.id}`} role="button" aria-label="Jump to the quoted passage" tabIndex={0} onClick={jump} onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') jump() }}
           style={{ display: 'flex', alignItems: 'center', gap: 6, flexGrow: 1, flexShrink: 1, minWidth: 0, cursor: 'pointer' }}>
           <Label color={t.text} size={12.5} lineHeight={17} truncate>{quotePreview(quote.text)}</Label>
-          <Label color={t.textTertiary} size={11.5} lineHeight={16} style={{ flexShrink: 0 }}>{quote.truncated ? 'Assistant reply · truncated' : 'Assistant reply'}</Label>
+          <Label color={t.textTertiary} size={11.5} lineHeight={16} style={{ flexShrink: 0 }}>{quoteSourceLabel(quote)}</Label>
         </div>
         <IconButton testId={`quote-comment-${quote.id}`} label={quote.comment ? 'Edit comment' : 'Add comment'} icon={G.pencil} glyph={12} size="sm" active={editing || !!quote.comment} onClick={onEdit} />
         <IconButton testId={`quote-remove-${quote.id}`} label="Remove quote" icon={G.x} glyph={12} size="sm" onClick={onRemove} />
       </div>
       {quote.comment && !editing && <Label color={t.textSecondary} size={12} lineHeight={16} style={{ paddingLeft: 21, paddingTop: 2 }}>{quote.comment}</Label>}
       {editing && (
-        <div style={{ paddingLeft: 21, paddingTop: 6, paddingBottom: 2 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingLeft: 21, paddingTop: 6, paddingBottom: 2 }}>
           <TextField
             testId={`quote-comment-input-${quote.id}`}
             label="Comment on this quote"
             placeholder="Your comment on this quote…"
             value={quote.comment}
             onChange={onComment}
-            onSubmit={onEdit}
+            onSubmit={(event) => { if (isPrimary(event.modifiers) && onSend) onSend(); else onEdit() }}
             autoFocus
             width="100%"
           />
+          {/* Save and Send are visible, with their chords, never keyboard-only (#290). */}
+          <div style={{ display: 'flex', flexDirection: 'row', justifyContent: 'flex-end', gap: 6 }}>
+            <Button variant="ghost" size="sm" testId={`quote-comment-save-${quote.id}`} kbd="↵" onClick={onEdit}>Save</Button>
+            {onSend && <Button variant="primary" size="sm" testId={`quote-comment-send-${quote.id}`} kbd="⌘↵" onClick={onSend}>Send</Button>}
+          </div>
         </div>
       )}
     </div>

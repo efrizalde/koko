@@ -222,7 +222,10 @@ function HomeScreen() {
       // A group names a base branch per repository instead.
       ...(draft.baseBranch && !isGroupProject(chosen) ? { base_branch: draft.baseBranch } : {}),
       ...groupCreateFields(chosen, draft, worktree),
+      ...(draft.quotedFrom ? { quoted_from: draft.quotedFrom } : {}),
     };
+    // The quoted source belongs to this one chat (#290).
+    if (draft.quotedFrom) setDraft({ quotedFrom: null });
     if (target.show && target.chosen) recordMachineUse(target.key, target.chosen.machineId);
     if (chosenMachine && !target.reachable) {
       // The machine is away: the thread is ours, shown at once, and its create waits in the outbox ("Waiting for satyamas").
@@ -236,7 +239,7 @@ function HomeScreen() {
           worktree,
           machineId: chosenMachine.machineId,
           machineName: chosenMachine.name,
-          thread: optimisticThread({ id: threadId, projectId: project.id, provider, model: draft.model || null, effort: draft.effort || null, permissionMode: draft.permission, message }),
+          thread: optimisticThread({ id: threadId, projectId: project.id, provider, model: draft.model || null, effort: draft.effort || null, permissionMode: draft.permission, message, quotedFrom: draft.quotedFrom ?? undefined }),
         },
         (first, id) => queueNewChat(chosenMachine.machineId, { ...params, message: first, thread_id: threadId, message_id: id }),
       );
@@ -267,6 +270,7 @@ function HomeScreen() {
           effort: draft.effort || null,
           permissionMode: draft.permission,
           message,
+          quotedFrom: draft.quotedFrom ?? undefined,
         }),
       },
       (first, id) => rpc("threads.create", { ...params, message: first, thread_id: threadId, message_id: id }),

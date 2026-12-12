@@ -59,6 +59,7 @@ fn fixture(store: &Store) -> Thread {
         older_at: None,
         keep_out_of_older: false,
         latest_reply_preview: None,
+        quoted_from: None,
         read_only: false,
         subagent: None,
         delegation: None,
@@ -120,6 +121,21 @@ fn legacy(store: &Store, thread: ThreadId, payload: &EventPayload) -> i64 {
             Ok(c.last_insert_rowid())
         })
         .unwrap()
+}
+
+#[test]
+fn quoted_from_round_trips_and_never_changes() {
+    let (_dir, store) = on_disk();
+    let mut thread = fixture(&store);
+    let source = QuotedFrom { thread_id: Uuid::now_v7(), seq: 42, role: QuotedRole::User };
+    thread.quoted_from = Some(source.clone());
+    store.thread_upsert(&thread).unwrap();
+    assert_eq!(store.thread_get(thread.id).unwrap().unwrap().quoted_from, Some(source.clone()));
+    // A later upsert without it (or with another) keeps the recorded source:
+    // the linkage is written once at creation.
+    thread.quoted_from = None;
+    store.thread_upsert(&thread).unwrap();
+    assert_eq!(store.thread_get(thread.id).unwrap().unwrap().quoted_from, Some(source));
 }
 
 #[test]

@@ -19,7 +19,7 @@ import { ArchivedBar } from "../../src/features/ArchivedBar";
 import { InspectorColumn } from "../../src/features/Inspector";
 import { TranscriptRow } from "../../src/features/Transcript";
 import { ThreadPanels } from "../../src/features/ThreadPanels";
-import { SubagentDivider, SubagentEndRow } from "../../src/features/SubagentDividers";
+import { QuotedFromDivider, SubagentDivider, SubagentEndRow } from "../../src/features/SubagentDividers";
 import { onEditPending, sendWithPending, settlePending, usePendingSends, withPending } from "../../src/state/pendingSends";
 import { WorkspaceMenu } from "../../src/features/WorkspaceMenu";
 import { AgentsCapsule, openAgents, useAgents } from "../../src/features/AgentsSheet";
@@ -602,6 +602,8 @@ function ThreadScreenBody() {
                 </View>
               ) : subagent && thread ? (
                 <SubagentDivider thread={thread} />
+              ) : thread?.quoted_from ? (
+                <QuotedFromDivider thread={thread} />
               ) : null
             }
             ListEmptyComponent={

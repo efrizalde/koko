@@ -43,6 +43,31 @@ export function SubagentDivider({ thread }: { thread: Thread }) {
   );
 }
 
+/** "— Started from a selection in Fix the sidebar —" on a chat begun from a quoted message (#290), the source tappable. */
+export function QuotedFromDivider({ thread }: { thread: Thread }) {
+  const { colors } = useTheme();
+  const source = useListedThread(thread.quoted_from?.thread_id ?? null);
+  if (!thread.quoted_from) return null;
+  const name = source?.title?.trim() || "another chat";
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: space.md, paddingTop: space.sm }}>
+      <Rule />
+      <Tap
+        label={source ? `Started from a selection in ${name}. Open that chat` : `Started from a selection in ${name}`}
+        disabled={!source}
+        onPress={() => source && router.push({ pathname: "/thread/[id]", params: { id: source.id } })}
+        style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, flexShrink: 1 }}
+      >
+        <Icon name="text.bubble" size={12} color={colors.muted} />
+        <T variant="caption" tone="muted" numberOfLines={1} style={{ flexShrink: 1, fontWeight: "500" }}>
+          {`Started from a selection in ${name}`}
+        </T>
+      </Tap>
+      <Rule />
+    </View>
+  );
+}
+
 /** "— ✓ Result returned to Fix the sidebar —" once the subagent settled; nothing while it works. */
 export function SubagentEndRow({ thread }: { thread: Thread }) {
   const { colors } = useTheme();

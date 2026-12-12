@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import type { PermissionMode, ProviderKind } from "./protocol";
+import type { PermissionMode, ProviderKind, QuotedFrom } from "./protocol";
 import { emptyGroupDraft, type GroupDraft } from "./groups";
 /** Group choices (`GroupDraft`) apply only to the project they were made for. */
 export interface DraftOptions extends GroupDraft {
@@ -11,6 +11,8 @@ export interface DraftOptions extends GroupDraft {
   permission: PermissionMode;
   worktree: boolean;
   baseBranch: string;
+  /** The message this new chat was started from (#290), recorded on the thread at create. One chat only. */
+  quotedFrom?: QuotedFrom | null;
 }
 let draft: DraftOptions = {
   projectId: "",
@@ -65,5 +67,31 @@ export function useContextParts(key: string) {
     },
     () => context.get(key) ?? noParts,
     () => noParts,
+  );
+}
+
+// Text seeded into a composer from outside it (Quote / New chat from a
+// long-pressed message, #290): keyed by thread id, or "new" for the
+// new-chat composer. The composer prepends it to whatever is drafted and
+// clears the seed; nothing sends on its own.
+const seeds = new Map<string, string>();
+export function seedComposerText(key: string, text: string) {
+  seeds.set(key, text);
+  listeners.forEach((fn) => fn());
+}
+export function clearComposerSeed(key: string) {
+  if (!seeds.delete(key)) return;
+  listeners.forEach((fn) => fn());
+}
+export function useComposerSeed(key: string): string | null {
+  return useSyncExternalStore(
+    (fn) => {
+      listeners.add(fn);
+      return () => {
+        listeners.delete(fn);
+      };
+    },
+    () => seeds.get(key) ?? null,
+    () => null,
   );
 }

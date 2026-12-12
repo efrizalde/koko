@@ -1,6 +1,6 @@
 // Citation chips: capping, attribution on send, and the jump-back query.
 import { expect, test } from 'bun:test'
-import { capQuoteText, makeQuote, MAX_QUOTE_CHARS, quoteJumpQuery, quoteParts, quotePreview, serializeQuote } from './quotes.ts'
+import { capQuoteText, makeQuote, MAX_QUOTE_CHARS, quoteJumpQuery, quoteParts, quotePreview, quoteSourceLabel, serializeQuote } from './quotes.ts'
 
 test('a short selection is kept whole and trimmed', () => {
   expect(capQuoteText('  hello\nworld  ')).toEqual({ text: 'hello\nworld', truncated: false })
@@ -53,4 +53,17 @@ test('quote parts lead the message as one text part; none when empty', () => {
   expect(parts[0]).toMatchObject({ type: 'text' })
   expect((parts[0] as { text: string }).text).toContain('> one')
   expect((parts[0] as { text: string }).text).toContain('> two')
+})
+
+test('a quote from the user\'s own message says so, on the chip and when sent', () => {
+  const quote = makeQuote('q1', 'use the warm cache', 'thread-1' as never, 3, 'user')!
+  expect(quote.role).toBe('user')
+  expect(quoteSourceLabel(quote)).toBe('Your message')
+  expect(serializeQuote(quote)).toBe(['Quoting my own earlier message:', '> use the warm cache'].join('\n'))
+})
+
+test('a quote saved before roles existed still reads as the assistant\'s', () => {
+  const quote = makeQuote('q1', 'the cache is warm', 'thread-1' as never, 3)!
+  delete quote.role
+  expect(serializeQuote(quote).startsWith("Quoting the assistant's earlier reply:")).toBe(true)
 })

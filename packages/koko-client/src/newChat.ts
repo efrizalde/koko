@@ -10,7 +10,7 @@
 import { partToken } from "./composerTokens.ts";
 import { clipGraphemes } from "./text.ts";
 import { queuedPhase } from "./pendingSends.ts";
-import type { MachineId, MessageId, OutboxItem, PermissionMode, ProjectId, ProviderInstance, Thread, ThreadId, UserMessage } from "./types.ts";
+import type { MachineId, MessageId, OutboxItem, PermissionMode, ProjectId, ProviderInstance, QuotedFrom, Thread, ThreadId, UserMessage } from "./types.ts";
 
 /** The quiet status line under the first message while the daemon makes a worktree. */
 export const PREPARING_WORKTREE = "Preparing worktree…";
@@ -69,6 +69,8 @@ export interface OptimisticThreadInput {
   /** A task run keeps the task's title; a Coordinator its own. */
   title?: string;
   coordinatorProjectId?: ProjectId | null;
+  /** The selection this chat was started from, so its source line shows before the daemon lists it. */
+  quotedFrom?: QuotedFrom | null;
   now?: Date;
 }
 
@@ -91,6 +93,7 @@ export function optimisticThread(input: OptimisticThreadInput): Thread {
     cwd: "",
     provider_session_id: null,
     pinned: false,
+    quoted_from: input.quotedFrom ?? null,
     created_at: at,
     updated_at: at,
     last_seq: 0,

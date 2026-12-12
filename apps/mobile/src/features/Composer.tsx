@@ -24,8 +24,10 @@ import {
   useWindowDimensions,
 } from "react-native";
 import {
+  clearComposerSeed,
   clearContext,
   setDraft,
+  useComposerSeed,
   useContextParts,
   useDraft,
 } from "../state/draft";
@@ -379,6 +381,16 @@ export const Composer = memo(function Composer({
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<ErrorValue>("");
   const input = useRef<TextInput>(null);
+  // A quote seeded from a long-pressed message (#290) lands above whatever
+  // is drafted, unsent, and takes the keyboard.
+  const seed = useComposerSeed(thread?.id ?? "new");
+  useEffect(() => {
+    if (!seed) return;
+    clearComposerSeed(thread?.id ?? "new");
+    setText((current) => (current.trim() ? `${seed}\n\n${current}` : `${seed}\n\n`));
+    input.current?.focus();
+  }, [seed, thread?.id]);
+
   const lastPrompt = useRef("");
   useEffect(() => {
     if (prompt && prompt !== lastPrompt.current) {

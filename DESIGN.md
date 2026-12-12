@@ -551,6 +551,21 @@ removed. Agent artwork is drawn only from a whitelist; fixed-color
 artwork keeps its colors on a light canvas in dark mode, while
 theme-following artwork recolors with the theme.
 
+**Selection actions.** Selecting text in any settled message (the
+assistant's or the user's own) raises one quiet floating bar at the
+selection: Quote, Note, New chat, short labels with bound-chord hints.
+It never takes focus, so native selection and copy keep working under
+it; copying or collapsing the selection dismisses it. In a narrow pane
+the hints drop first, then the labels (icon-only, accessible names
+kept), before any action does. Right-clicking a settled message offers
+the same actions plus Copy, which takes the selection as captured on
+mouse-down or the whole message source; streaming replies and images
+get no menu. A quote chip names whose message it came from, and its
+comment editor shows visible Save and Send with their chords. A chat
+started from a selection records its source and shows one quiet source
+line with a way back. On mobile the long-press menu carries Quote and
+New chat for the whole message.
+
 **Menus, sheets, dialogs, toasts.** Menus anchor to their trigger, open
 in 250ms about the trigger corner, highlight nothing until pointer or
 key moves, and return focus to the trigger on close. Desktop sheets
