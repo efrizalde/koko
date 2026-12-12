@@ -217,6 +217,10 @@ impl AgentDriver for ClaudeDriver {
         crate::sessions::reader(self.kind(), context).await
     }
 
+    async fn native_transcript(&self, context: &ProbeContext, session_id: &str) -> crate::sessions::NativeTranscript {
+        crate::sessions::native_transcript(self.kind(), context, session_id).await
+    }
+
     async fn spawn(&self, config: SessionConfig) -> Result<SpawnedSession> {
         let bin = resolve(ProviderKind::ClaudeCode, config.binary.as_ref())?;
         let native_mcp_config = config.native_tool_bridge.as_ref().map(write_claude_mcp_config).transpose()?;
