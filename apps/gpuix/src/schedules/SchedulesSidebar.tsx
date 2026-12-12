@@ -5,6 +5,7 @@ import { useMemo } from 'react'
 import { useApp } from '../state.ts'
 import { N } from '../nav/glyphs.ts'
 import { IconButton } from '../kit/IconButton.tsx'
+import { ProblemRow } from '../kit/Problem.tsx'
 import { Tip } from '../nav/overlay.tsx'
 import { ProjectDot } from '../notes/kit.tsx'
 import { ink, Label, useTheme } from '../ui.tsx'
@@ -51,9 +52,15 @@ export function SchedulesSidebar() {
           <div style={{ display: 'flex', flexShrink: 0 }}><IconButton testId="schedule-new" icon={N.newThread} label="New schedule" glyph={16} onClick={() => newSchedule()} /></div>
         </Tip>
       </div>
-      {repoProblems.map((problem) => (
-        <div key={`${problem.project_id}:${problem.file}`} testId={`schedules-repo-problem-${problem.project_id}`} style={{ paddingLeft: 16, paddingRight: 16, paddingBottom: 8 }}>
-          <Label color={t.red} size={12} lineHeight={16}>{`${projects.find((p) => p.id === problem.project_id)?.name ?? 'A project'}: ${problem.file} can’t be read. ${problem.message}`}</Label>
+      {repoProblems.map((unreadable) => (
+        <div key={`${unreadable.project_id}:${unreadable.file}`} style={{ paddingLeft: 8, paddingRight: 8 }}>
+          <ProblemRow
+            flush
+            testId={`schedules-repo-problem-${unreadable.project_id}`}
+            title={`${projects.find((p) => p.id === unreadable.project_id)?.name ?? 'A project'}’s shared schedules can’t be read`}
+            body={`Fix ${unreadable.file} to see them again.`}
+            detail={unreadable.message}
+          />
         </div>
       ))}
       <virtual-list style={{ flexGrow: 1, minHeight: 0, width: '100%' }}>

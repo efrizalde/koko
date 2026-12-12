@@ -352,6 +352,7 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
             icon={N.folder}
             title={review.title}
             body={review.body}
+            detail={review.detail}
             primary={review.approve ? { label: 'Approve on this computer', busy: approving, testId: 'schedule-approve', onClick: () => void approve() } : undefined}
           />
         </div>

@@ -239,12 +239,13 @@ const PERMISSION_WORDS: Record<NonNullable<ScheduleDraft['permission_mode']>, st
  * approval lets it do. Approving lets a file anyone with push access wrote run an agent on this computer, so the review names
  * the agent, its permissions and when it runs, and calls out full access.
  */
-export function repoReview(schedule: Schedule, agent: string): { tone: 'info' | 'warning' | 'danger' | 'neutral'; title: string; body: string; approve: boolean } | null {
+export function repoReview(schedule: Schedule, agent: string): { tone: 'info' | 'warning' | 'danger' | 'neutral'; title: string; body: string; detail?: string; approve: boolean } | null {
   const repo = schedule.repo
   if (!repo) return null
   const file = REPO_SCHEDULES_FILE
   if (repo.retired_at) return { tone: 'neutral', title: 'Removed from the repository', body: `Its entry left ${file}, so it won’t run again. Its past runs stay below, and you can delete it.`, approve: false }
-  if (!repo.content_hash) return { tone: 'danger', title: `Its entry in ${file} can’t be read`, body: `${repo.problem ?? 'The entry isn’t valid.'} It won’t run until the file is fixed.`, approve: false }
+  // The daemon's reason can quote the parser, so it goes behind "Show details".
+  if (!repo.content_hash) return { tone: 'danger', title: `Its entry in ${file} can’t be read`, body: 'It won’t run until the file is fixed.', detail: repo.problem ?? undefined, approve: false }
   if (repo.approved_hash === repo.content_hash) return { tone: 'info', title: `Shared in ${file}`, body: 'Approved on this computer. To change it, edit the file; any change needs your approval again.', approve: false }
   const permission = PERMISSION_WORDS[schedule.permission_mode ?? 'supervised']
   const what = `If you approve, ${agent} runs the prompt below in this project ${timingPhrase(schedule.timing)}, and ${permission}.`
