@@ -87,9 +87,12 @@ export function RecapPane({ threadId }: { threadId: string }) {
         )}
         <div style={{ flexGrow: 1 }} />
         {generating && <Label color={t.textSecondary} size={12}>Generating…</Label>}
-        <Button size="sm" variant={recap ? 'secondary' : 'primary'} busy={generating} testId="recap-generate" onClick={() => void generate()}>
-          {generating ? 'Generating' : recap ? 'Regenerate' : 'Generate'}
-        </Button>
+        {/* With no recap yet, the empty state owns the one primary action. */}
+        {recap && (
+          <Button size="sm" variant="secondary" busy={generating} testId="recap-generate" onClick={() => void generate()}>
+            {generating ? 'Generating' : 'Regenerate'}
+          </Button>
+        )}
       </div>
       {view.error && (
         <div testId="recap-error" style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 16, paddingRight: 8, paddingTop: 8, paddingBottom: 8, flexShrink: 0, borderBottomWidth: 1, borderColor: t.surfaceDivider }}>

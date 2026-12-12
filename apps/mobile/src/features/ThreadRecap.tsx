@@ -102,9 +102,12 @@ export function ThreadRecap({ threadId, active }: { threadId: string; active: bo
           <T variant="headline" accessibilityRole="header" style={{ flex: 1 }}>
             Recap
           </T>
-          <Button size="small" busy={generating} onPress={() => void generate()}>
-            {generating ? "Generating" : recap ? "Regenerate" : "Generate"}
-          </Button>
+          {/* With no recap yet, the empty state owns the one prominent action. */}
+          {recap ? (
+            <Button size="small" busy={generating} onPress={() => void generate()}>
+              {generating ? "Generating" : "Regenerate"}
+            </Button>
+          ) : null}
         </View>
         {recap ? (
           <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, flexWrap: "wrap" }}>
