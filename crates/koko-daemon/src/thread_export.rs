@@ -1250,7 +1250,7 @@ impl<W: Write> ZipWriter<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use koko_protocol::{EventOrigin, EventPayload, MessageId, Project, ProviderInstance, ProviderKind, StopReason, ToolCall, TurnId, Usage, UserMessage};
+    use koko_protocol::{EventOrigin, EventPayload, MessageId, Project, ProviderInstance, ProviderKind, StopReason, TurnId, Usage, UserMessage};
     use std::io::Read as _;
 
     #[test]
