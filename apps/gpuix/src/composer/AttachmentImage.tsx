@@ -5,13 +5,23 @@ import { Label, useTheme } from '../ui.tsx'
 import { ResponseImage } from '../transcript/images.tsx'
 
 // Virtual rows may remount. Keep a bounded preview cache, scoped to the connection.
+const CACHE_ENTRIES = 16, CACHE_BYTES = 16 * 1024 * 1024
 const cache = new Map<string, { source: string; bytes: number }>()
 let bytes = 0
+/** Adds an entry under the cache's bounds, evicting the oldest first. Sources larger than the byte budget are not kept. */
+function remember(key: string, source: string, size: number) {
+  if (size > CACHE_BYTES) return
+  const prior = cache.get(key)
+  if (prior) { bytes -= prior.bytes; cache.delete(key) }
+  while (cache.size && (cache.size >= CACHE_ENTRIES || bytes + size > CACHE_BYTES)) { const oldest = cache.keys().next().value!; bytes -= cache.get(oldest)!.bytes; cache.delete(oldest) }
+  cache.set(key, { source, bytes: size }); bytes += size
+}
 /** A just-sent image the composer already holds (a file path or a data URI): the bubble shows it at once instead of
- *  loading it back from the daemon, so the new chat's image flight lands on the picture (`draft/Morph.tsx`). */
+ *  loading it back from the daemon, so the new chat's image flight lands on the picture (`draft/Morph.tsx`). Counted by
+ *  the length of its source (a data URI holds the image) and bounded like a fetched one, so primed images cannot pile up. */
 export function primeAttachmentImage(assetId: string, source: string) {
   const key = `${activeEnvironment().revision}:${assetId}`
-  if (!cache.has(key)) cache.set(key, { source, bytes: 0 })
+  if (!cache.has(key)) remember(key, source, source.length)
 }
 export function AttachmentImage({ assetId, name }: { assetId: string; name: string }) {
   const t = useTheme(), environment = useEnvironment(), threadId = useApp(s => s.selectedId), machineId = useApp(s => s.selectedMachineId)
@@ -33,12 +43,7 @@ export function AttachmentImage({ assetId, name }: { assetId: string; name: stri
       const data = await response.arrayBuffer()
       if (abort.signal.aborted || threadClientOrNull(threadId, machineId) !== owner) return
       const source = `data:${media};base64,${Buffer.from(data).toString('base64')}`
-      if (data.byteLength <= 16 * 1024 * 1024) {
-        const prior = cache.get(key)
-        if (prior) { bytes -= prior.bytes; cache.delete(key) }
-        while (cache.size && (cache.size >= 16 || bytes + data.byteLength > 16 * 1024 * 1024)) { const oldest = cache.keys().next().value!; bytes -= cache.get(oldest)!.bytes; cache.delete(oldest) }
-        cache.set(key, { source, bytes: data.byteLength }); bytes += data.byteLength
-      }
+      remember(key, source, data.byteLength)
       setImage({ key, source })
     })().catch(() => { if (!abort.signal.aborted) setImage({ key, failed: true }) })
     return () => abort.abort()

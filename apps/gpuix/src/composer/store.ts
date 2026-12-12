@@ -122,6 +122,12 @@ const catalogs = new Map<string, NonNullable<ComposerData['catalog']>>()
 const catalogLoads = new Map<string, string>()
 const paneDrafts = new Map<string, DraftChoices>()
 const listeners = new Set<() => void>()
+/** Module-level so `useSyncExternalStore` keeps one subscription per component: an inline closure is a new function each
+ *  render, which React treats as a new store and unsubscribes and resubscribes on every render. */
+function subscribe(listener: () => void) {
+  listeners.add(listener)
+  return () => { listeners.delete(listener) }
+}
 function scopedData(paneId: string, threadId: string | null): ComposerData {
   if (!paneDrafts.has(paneId)) paneDrafts.set(paneId, data.draft)
   return { ...data, draft: paneDrafts.get(paneId) ?? data.draft,
@@ -161,10 +167,7 @@ export function useComposer<T>(select: (d: ComposerData) => T): T {
   const frozen = useRef(scopedData(pane.id, threadId))
   if (!pane.frozen) frozen.current = scopedData(pane.id, threadId)
   return useSyncExternalStore(
-    (l) => {
-      listeners.add(l)
-      return () => listeners.delete(l)
-    },
+    subscribe,
     () => select(pane.frozen ? frozen.current : scopedData(pane.id, threadId)),
   )
 }
