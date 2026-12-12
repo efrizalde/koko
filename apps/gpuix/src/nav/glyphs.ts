@@ -13,6 +13,7 @@ import {
   ArrowUp01Icon,
   Cancel01Icon,
   Delete02Icon,
+  Download04Icon,
   ImageUploadIcon,
   CheckListIcon,
   TimeScheduleIcon,
@@ -106,6 +107,8 @@ export const N = {
   arrowDown: glyph(ArrowDown01Icon),
   /** `ArchiveIcon` = Archive02. */
   archive: glyph(Archive02Icon),
+  /** Export a thread as a ZIP. */
+  download: glyph(Download04Icon),
   /** `Trash2Icon` = Delete02 (Delete space). */
   trash: glyph(Delete02Icon),
   /** The space editor's image well. */

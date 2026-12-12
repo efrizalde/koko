@@ -16,3 +16,8 @@
 52b189b9d69dfbfc52859777a2bd88fd5181e9e3:crates/koko-daemon/src/ws_deflate_tests.rs:generic-api-key:206
 # Synthetic bearer <redacted> in the ACP card-summary redaction test (assembled in source since the next commit).
 b171fc2cdbed1ac4488232ff046d8b6b8e0f5c46:crates/koko-drivers/src/acp/permission_tests.rs:curl-auth-header:328
+# Synthetic private-key block in the thread export redaction test; the body is the literal text "abc".
+78369db41ceada552e4c3e3c980b19b7c6960181:crates/koko-daemon/src/thread_export.rs:private-key:1265
+# Synthetic Slack-shaped token in the thread export redaction test; assembled from a prefix and digits, never a real credential.
+78369db41ceada552e4c3e3c980b19b7c6960181:crates/koko-daemon/src/thread_export.rs:slack-access-token:1262
+e686b7389d4be3daf892c5abdf631a404f5ed437:crates/koko-daemon/src/thread_export.rs:slack-access-token:1225

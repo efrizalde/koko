@@ -256,6 +256,107 @@ impl TranscriptFold {
     pub fn rows(&self) -> &[TranscriptEntry] {
         &self.out
     }
+
+    /// Remove and return the longest settled prefix of rows, for a consumer
+    /// that writes rows out as it goes (thread export) instead of holding a
+    /// whole long transcript in memory. A row is settled when nothing in its
+    /// own turn can still change it: a completed message or tool call, a
+    /// decided approval, an answered visual, a finished task or rotation.
+    /// Rows of the most recent turn never drain, because late events of that
+    /// turn (an unscoped continuation, a resume) still rewrite them, and the
+    /// prefix stops at the first unsettled row, so order is preserved.
+    ///
+    /// A drained row is final for the caller: a rare late update aimed at it
+    /// (an edited handoff, a re-answered visual, a task update after it
+    /// finished) no longer lands. That is the trade a streaming export makes
+    /// for bounded memory; the live projection never drains.
+    pub fn drain_settled(&mut self) -> Vec<TranscriptEntry> {
+        let Some(last_turn) = self.last_turn_id else { return Vec::new() };
+        let mut count = 0;
+        for row in &self.out {
+            if entry_turn_id(row) == last_turn || !entry_settled(row) {
+                break;
+            }
+            count += 1;
+        }
+        if count == 0 {
+            return Vec::new();
+        }
+        let drained: Vec<TranscriptEntry> = self.out.drain(..count).collect();
+        // Row indices moved: rebuild the assistant/turn index over what
+        // stays. Seen user message ids stay seen, so a repeated prompt event
+        // cannot re-add a drained row.
+        self.lookup.assistants.clear();
+        self.lookup.turns.clear();
+        self.lookup.extend(&self.out, 0);
+        let kept_turns: std::collections::HashSet<TurnId> = self.out.iter().map(entry_turn_id).collect();
+        self.turn_started_at.retain(|turn, _| *turn == last_turn || kept_turns.contains(turn));
+        if let Some(max_seq) = drained.iter().map(entry_seq).max() {
+            self.streams.recoverable.retain(|seq| *seq > max_seq);
+            self.streams.latest.retain(|_, (seq, _)| *seq > max_seq);
+        }
+        drained
+    }
+}
+
+/// The turn a transcript row belongs to. Every row carries one; an imported
+/// history row carries the nil turn.
+fn entry_turn_id(row: &TranscriptEntry) -> TurnId {
+    match row {
+        TranscriptEntry::BrowserOpen { turn_id, .. }
+        | TranscriptEntry::Visual { turn_id, .. }
+        | TranscriptEntry::Image { turn_id, .. }
+        | TranscriptEntry::User { turn_id, .. }
+        | TranscriptEntry::Assistant { turn_id, .. }
+        | TranscriptEntry::ToolCall { turn_id, .. }
+        | TranscriptEntry::Approval { turn_id, .. }
+        | TranscriptEntry::TurnSummary { turn_id, .. }
+        | TranscriptEntry::RuntimeTask { turn_id, .. }
+        | TranscriptEntry::Notice { turn_id, .. }
+        | TranscriptEntry::Reverted { turn_id, .. }
+        | TranscriptEntry::OutsideRepoChanged { turn_id, .. }
+        | TranscriptEntry::PullRequestLinked { turn_id, .. }
+        | TranscriptEntry::Rotation { turn_id, .. }
+        | TranscriptEntry::SessionCleared { turn_id, .. }
+        | TranscriptEntry::SettingsChanged { turn_id, .. }
+        | TranscriptEntry::History { turn_id, .. } => *turn_id,
+    }
+}
+
+fn entry_seq(row: &TranscriptEntry) -> EventSeq {
+    match row {
+        TranscriptEntry::BrowserOpen { seq, .. }
+        | TranscriptEntry::Visual { seq, .. }
+        | TranscriptEntry::Image { seq, .. }
+        | TranscriptEntry::User { seq, .. }
+        | TranscriptEntry::Assistant { seq, .. }
+        | TranscriptEntry::ToolCall { seq, .. }
+        | TranscriptEntry::Approval { seq, .. }
+        | TranscriptEntry::TurnSummary { seq, .. }
+        | TranscriptEntry::RuntimeTask { seq, .. }
+        | TranscriptEntry::Notice { seq, .. }
+        | TranscriptEntry::Reverted { seq, .. }
+        | TranscriptEntry::OutsideRepoChanged { seq, .. }
+        | TranscriptEntry::PullRequestLinked { seq, .. }
+        | TranscriptEntry::Rotation { seq, .. }
+        | TranscriptEntry::SessionCleared { seq, .. }
+        | TranscriptEntry::SettingsChanged { seq, .. }
+        | TranscriptEntry::History { seq, .. } => *seq,
+    }
+}
+
+/// Whether a row can still be changed by an event of its own turn. See
+/// [`TranscriptFold::drain_settled`].
+fn entry_settled(row: &TranscriptEntry) -> bool {
+    match row {
+        TranscriptEntry::Assistant { complete, .. } | TranscriptEntry::ToolCall { complete, .. } => *complete,
+        TranscriptEntry::Approval { decision, .. } => decision.is_some(),
+        TranscriptEntry::RuntimeTask { task, .. } => !task.status.is_active(),
+        TranscriptEntry::Visual { answer, .. } => answer.is_some(),
+        TranscriptEntry::BrowserOpen { resolution, .. } => resolution.is_some(),
+        TranscriptEntry::Rotation { pending, .. } => !pending,
+        _ => true,
+    }
 }
 
 /// Fold append-only runtime task events into one latest-state row per task.
@@ -2516,5 +2617,78 @@ mod session_marker_tests {
             })
             .collect();
         assert_eq!(shape, [("user", t1), ("summary", t1), ("cleared", t1), ("settings", t1), ("user", t2)]);
+    }
+
+    #[test]
+    fn drain_settled_writes_old_turns_out_and_keeps_the_last_turn_whole() {
+        use chrono::{TimeZone, Utc};
+        use uuid::Uuid;
+        let thread_id = Uuid::from_u128(1);
+        let at = Utc.timestamp_opt(1_700_000_000, 0).single().unwrap();
+        let ev = |seq, turn, payload| ThreadEvent { seq, thread_id, turn_id: Some(turn), at, payload };
+        let turn = |n: u128| TurnId::from_u128(n);
+        let done = |id: u128, text: &str| EventPayload::AssistantMessageCompleted {
+            message_id: MessageId::from_u128(id),
+            origin: EventOrigin::Root,
+            text: text.into(),
+            thinking: None,
+        };
+        let summary = || EventPayload::TurnCompleted {
+            stop_reason: StopReason::Completed,
+            usage: Usage::default(),
+            cost_usd: None,
+            duration_ms: 10,
+            terminal_message_id: None,
+        };
+        let events = vec![
+            ev(1, turn(2), EventPayload::TurnStarted { message_id: MessageId::from_u128(11), message: UserMessage::text("one") }),
+            ev(2, turn(2), done(51, "first answer")),
+            ev(3, turn(2), summary()),
+            ev(4, turn(3), EventPayload::TurnStarted { message_id: MessageId::from_u128(12), message: UserMessage::text("two") }),
+            ev(5, turn(3), done(52, "second answer")),
+            ev(6, turn(3), summary()),
+            ev(7, turn(4), EventPayload::TurnStarted { message_id: MessageId::from_u128(13), message: UserMessage::text("three") }),
+        ];
+        let mut fold = super::TranscriptFold::default();
+        for event in &events {
+            fold.apply(event);
+        }
+        let drained = fold.drain_settled();
+        assert_eq!(drained.len(), 6, "two settled turns drain, the live turn stays");
+        assert_eq!(fold.rows().len(), 1);
+        let mut all = drained;
+        all.extend(fold.finish());
+        assert_eq!(serde_json::to_value(&all).unwrap(), serde_json::to_value(project_transcript(&events)).unwrap());
+    }
+
+    #[test]
+    fn drain_settled_stops_at_an_unsettled_row() {
+        use chrono::{TimeZone, Utc};
+        use uuid::Uuid;
+        let thread_id = Uuid::from_u128(1);
+        let at = Utc.timestamp_opt(1_700_000_000, 0).single().unwrap();
+        let ev = |seq, turn, payload| ThreadEvent { seq, thread_id, turn_id: Some(turn), at, payload };
+        let tool = ToolCall { id: "call-1".into(), name: "bash".into(), input: serde_json::Value::Null, parent_id: None };
+        let events = vec![
+            ev(
+                1,
+                TurnId::from_u128(2),
+                EventPayload::TurnStarted { message_id: MessageId::from_u128(11), message: UserMessage::text("one") },
+            ),
+            // A tool call that never completed blocks the prefix behind it.
+            ev(2, TurnId::from_u128(2), EventPayload::ToolCallStarted { call: tool, origin: EventOrigin::Root }),
+            ev(
+                3,
+                TurnId::from_u128(3),
+                EventPayload::TurnStarted { message_id: MessageId::from_u128(12), message: UserMessage::text("two") },
+            ),
+        ];
+        let mut fold = super::TranscriptFold::default();
+        for event in &events {
+            fold.apply(event);
+        }
+        let drained = fold.drain_settled();
+        assert_eq!(drained.len(), 1, "only the prompt before the running tool drains");
+        assert_eq!(fold.rows().len(), 2);
     }
 }

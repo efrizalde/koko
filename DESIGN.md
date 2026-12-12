@@ -577,6 +577,15 @@ primary action (Copy image) and Save beside it; mobile hands the
 pages to the platform share sheet. A render failure degrades to a
 plain sentence with Retry, never a broken or partial share.
 
+**Thread export.** Exporting a thread is a quiet menu action, never a
+resting toolbar button. The archive is built on the thread's own
+machine; desktop states what is inside (entries, attachments included
+or listed by name, size) in a dialog with one primary action (Save
+ZIP) before any file is written, and mobile hands the ZIP to the
+platform share sheet. Progress reads plainly ("Preparing export…");
+a failure is a plain sentence with Retry, and a failed save never
+leaves a partial file presented as complete.
+
 ## Do's and Don'ts
 
 Do:
