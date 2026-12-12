@@ -2,6 +2,7 @@ import { ensureSshTunnel, stopSshTunnel, bootstrapSsh, runSsh, type BootstrapInp
 import { KokoClient, type Endpoint } from '../../../../packages/koko-client/src/client.ts'
 import { httpBase, normalizeDaemonUrl, parsePairingInvitation } from '../../../../packages/koko-client/src/address.ts'
 import { routeRefusal } from '../../../../packages/koko-client/src/machineRoutes.ts'
+import { PairingError, pairWithCode } from '../../../../packages/koko-client/src/pairWithCode.ts'
 import { machineHub } from '../machines/index.ts'
 import { desktopVersion } from '../shell/daemon.ts'
 import { enableUnconfigured } from '../machines/setup.ts'
@@ -36,7 +37,7 @@ export interface SavedMachine { machineId: string; name: string }
  * threads into the sidebar. The device token is kept under `machine:<id>` before any socket opens, so a pairing code that
  * was used once is never lost to a network failure.
  */
-export async function saveMachine(input: { id?: string; name: string; address: string; code?: string; token?: string; ssh?: SavedSsh; expectedIdentity?: string; allowLanCleartext?: boolean }): Promise<SavedMachine> {
+export async function saveMachine(input: { id?: string; name: string; address: string; code?: string; token?: string; ssh?: SavedSsh; expectedIdentity?: string; allowLanCleartext?: boolean; onAwaitingApproval?: () => void; signal?: AbortSignal }): Promise<SavedMachine> {
   const name = input.name.trim()
   if (!name || name.length > 80) throw Error('Enter a machine name of 1–80 characters')
   const invitation = parsePairingInvitation(input.address)
@@ -55,11 +56,9 @@ export async function saveMachine(input: { id?: string; name: string; address: s
   const duplicate = (id: string | undefined) => !!id && !!hub.set.connection(id)
   if (duplicate(expected)) throw Error('This machine is already in your list.')
   if (code) {
-    const response = await fetch(`${httpBase(url)}/pair`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code, device_name: `Koko desktop · ${name}` }), redirect: 'error', signal: AbortSignal.timeout(15000) })
-    if (!response.ok) throw Error(`Pairing failed (${response.status}). Create a new invitation on that machine.`)
-    const result = await response.json() as { token: string; environment_id: string }
-    if (!result.token || !result.environment_id) throw Error('The pairing response was incomplete. Create a new invitation.')
-    if (expected && expected !== result.environment_id) throw Error('This invitation belongs to a different machine. Add it separately.')
+    // The other machine may hold this device until someone there approves it; `onAwaitingApproval` says so.
+    const result = await pairWithCode({ base: httpBase(url), code, deviceName: `Koko desktop · ${name}`, expectedEnvironmentId: expected, onAwaitingApproval: input.onAwaitingApproval, signal: input.signal })
+      .catch((e: unknown) => { throw desktopPairingProblem(e) })
     token = result.token; expected = result.environment_id
     if (duplicate(expected)) throw Error('This machine is already in your list.')
   }
@@ -76,6 +75,19 @@ export async function saveMachine(input: { id?: string; name: string; address: s
   // `member: false`: a daemon added by hand is not in the network (design §4.3); the network offers to add it from Settings → Machines.
   await hub.set.addMachine({ machineId: expected, name, routes: [route], member: false, ...(allowLanCleartext && !input.ssh ? { allowLanCleartext: true } : {}), ...(legacyProfileId ? { legacyProfileId } : {}), ...(input.ssh ? { ssh: input.ssh } : {}) } as Parameters<typeof hub.set.addMachine>[0], token)
   return { machineId: expected, name }
+}
+
+/** Say what went wrong in pairing and what to do next. */
+export function desktopPairingProblem(e: unknown): Error {
+  if (!(e instanceof PairingError)) return e instanceof Error ? e : Error(String(e))
+  switch (e.reason) {
+    case 'mismatch': return Error('This invitation belongs to a different machine. Add it separately.')
+    case 'incomplete': return Error('The pairing response was incomplete. Create a new invitation.')
+    case 'rejected': return Error('The other machine rejected this device. Ask for a new invitation if that was a mistake.')
+    case 'lapsed': return Error('The other machine did not approve this device in time. Create a new invitation and approve it there.')
+    case 'aborted': return Error('Stopped waiting for approval. The code is used up; create a new invitation to try again.')
+    default: return Error(`Pairing failed (${e.status ?? 'error'}). Create a new invitation on that machine.`)
+  }
 }
 
 // Several saved aliases can point at the same host. Serialize pairing by verified identity.

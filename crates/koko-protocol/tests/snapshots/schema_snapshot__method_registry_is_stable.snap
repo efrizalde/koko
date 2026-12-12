@@ -181,6 +181,9 @@ expression: names
 - peer.usage.snapshot
 - access.pairing.create
 - access.pairing.status
+- access.pairing.approve
+- access.pairing.reject
+- access.pairing.cancel
 - access.exposure.get
 - access.exposure.set
 - access.tokens.list

@@ -620,8 +620,13 @@ enum Cmd {
         limits: bool,
     },
     /// Pair another device: prints a single-use code, this host's identity and the addresses to use.
-    /// At a terminal it also draws a QR code and waits until a device has used the code.
+    /// At a terminal it also draws a QR code and waits until a device has used the code. A device
+    /// that uses the code only asks to join; approve or reject it at the prompt or with
+    /// `koko pair approve|reject <pairing-id>`.
+    #[command(args_conflicts_with_subcommands = true)]
     Pair {
+        #[command(subcommand)]
+        cmd: Option<pair::PairCmd>,
         #[arg(long)]
         label: Option<String>,
         /// New pairings default to agent; operator/admin require --allow-elevated.
@@ -646,6 +651,9 @@ enum Cmd {
         /// Print the invitation and return at once.
         #[arg(long)]
         no_wait: bool,
+        /// Let whoever uses the code join at once, without asking you first.
+        #[arg(long)]
+        no_approval: bool,
     },
     /// List or revoke access tokens.
     Tokens {
@@ -2873,8 +2881,9 @@ pub async fn run() -> Result<()> {
                 if json { println!("{}", serde_json::to_string_pretty(&r)?) } else { render::usage(&r) }
             }
         }
-        Cmd::Pair { label, role, allow_elevated, address, tailscale, no_qr, wait, no_wait } => {
-            let args = pair::PairArgs { label, role, allow_elevated, address, tailscale, no_qr, wait, no_wait };
+        Cmd::Pair { cmd: Some(cmd), .. } => pair::run_command(&client, cmd, json).await?,
+        Cmd::Pair { cmd: None, label, role, allow_elevated, address, tailscale, no_qr, wait, no_wait, no_approval } => {
+            let args = pair::PairArgs { label, role, allow_elevated, address, tailscale, no_qr, wait, no_wait, no_approval };
             let target = pair::Target { url: cli.url.as_deref(), data_dir: cli.data_dir.as_deref(), token_given: cli.token.is_some() };
             pair::run(&client, args, json, target).await?;
         }

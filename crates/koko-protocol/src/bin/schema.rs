@@ -49,6 +49,8 @@ fn main() {
     add::<Settings>(&mut types, "Settings");
     add::<PairRequest>(&mut types, "PairRequest");
     add::<PairResponse>(&mut types, "PairResponse");
+    add::<PairAwaitingApproval>(&mut types, "PairAwaitingApproval");
+    add::<PairClaimRequest>(&mut types, "PairClaimRequest");
     add::<AssetInfo>(&mut types, "AssetInfo");
     add::<SkillInfo>(&mut types, "SkillInfo");
     add::<PullRequest>(&mut types, "PullRequest");
@@ -275,6 +277,9 @@ fn main() {
     method::<PeerUsageSnapshotMethod>(&mut methods);
     method::<PairingCreate>(&mut methods);
     method::<PairingStatus>(&mut methods);
+    method::<PairingApprove>(&mut methods);
+    method::<PairingReject>(&mut methods);
+    method::<PairingCancel>(&mut methods);
     method::<ExposureGet>(&mut methods);
     method::<ExposureSet>(&mut methods);
     method::<TokensList>(&mut methods);

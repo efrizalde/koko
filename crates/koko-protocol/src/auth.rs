@@ -298,5 +298,12 @@ mod accounts_write_tests {
         // Following an invitation is inspection: it can neither mint nor reveal a code.
         assert_eq!(crate::methods::scope_for("access.pairing.status"), Some(Some(Scope::AccessRead)));
         assert!(!ClientRole::Admin.scopes().contains(&Scope::AccessRead));
+        // Deciding who joins is access administration: no paired role can approve, reject or cancel.
+        for method in ["access.pairing.approve", "access.pairing.reject", "access.pairing.cancel"] {
+            assert_eq!(crate::methods::scope_for(method), Some(Some(Scope::AccessWrite)), "{method}");
+        }
+        for role in [ClientRole::Viewer, ClientRole::Agent, ClientRole::Operator, ClientRole::Admin] {
+            assert!(!role.scopes().contains(&Scope::AccessWrite), "{role}");
+        }
     }
 }

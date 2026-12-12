@@ -8,7 +8,8 @@ use std::sync::Mutex;
 use anyhow::{Result, anyhow};
 use chrono::{DateTime, Duration, Utc};
 use koko_protocol::methods::{
-    PairedDevice, PairingCreateParams, PairingState, PairingStatusResult, StepUpConfirmParams, StepUpConfirmResult, StepUpRequestResult,
+    PairedDevice, PairingCreateParams, PairingRequest, PairingState, PairingStatusResult, StepUpConfirmParams, StepUpConfirmResult,
+    StepUpRequestResult,
 };
 use koko_protocol::{ClientRole, RpcError, Scope};
 use koko_store::Store;
@@ -23,17 +24,53 @@ enum Purpose {
     Machine,
 }
 
+/// What a redeemed code grants. Fixed when the invitation is made; the device cannot change it.
+struct Grant {
+    role: ClientRole,
+    scopes: Vec<Scope>,
+    token_expires_in_secs: Option<u64>,
+    allowed_machines: Option<Vec<String>>,
+    allowed_projects: Option<Vec<String>>,
+}
+
 struct Pending {
     /// Opaque handle for `access.pairing.status`; never accepted in place of the code.
     id: Uuid,
     label: String,
     expires_at: DateTime<Utc>,
     purpose: Purpose,
-    role: ClientRole,
-    scopes: Vec<Scope>,
-    token_expires_in_secs: Option<u64>,
-    allowed_machines: Option<Vec<String>>,
-    allowed_projects: Option<Vec<String>>,
+    /// Using the code only asks; the host must approve before a token exists.
+    require_approval: bool,
+    grant: Grant,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Decision {
+    Waiting,
+    Approved,
+    Rejected,
+}
+
+/// A device that spent a code needing approval. It is found by the hash of its secret claim,
+/// which only that device holds; the host addresses it by the invitation's id.
+struct Claim {
+    id: Uuid,
+    request: PairingRequest,
+    expires_at: DateTime<Utc>,
+    decision: Decision,
+    grant: Grant,
+}
+
+#[derive(Clone)]
+enum Outcome {
+    Joined(PairedDevice),
+    Rejected(PairingRequest),
+    Cancelled,
+}
+
+struct Remembered {
+    outcome: Outcome,
+    at: DateTime<Utc>,
 }
 
 /// Default paired client scopes: least-privilege `Agent` role. Agent operations
@@ -54,6 +91,24 @@ pub struct RedeemedPairing {
     pub allowed_projects: Option<Vec<String>>,
 }
 
+/// What using a code got the device.
+#[derive(Debug)]
+pub enum PairOutcome {
+    Paired(RedeemedPairing),
+    /// The code needs approval. `claim` is the secret the device collects its token with.
+    AwaitingApproval {
+        claim: String,
+        expires_at: DateTime<Utc>,
+    },
+}
+
+/// What a device polling `POST /pair/claim` gets.
+#[derive(Debug)]
+pub enum ClaimAnswer {
+    Waiting { expires_at: DateTime<Utc> },
+    Paired(RedeemedPairing),
+}
+
 const MAX_PAIRING_CODES: usize = 128;
 const MAX_PAIRING_LABEL_BYTES: usize = 256;
 const MAX_PAIRING_ATTEMPTS_PER_SOURCE: usize = 5;
@@ -63,6 +118,9 @@ const MAX_TRACKED_PAIRING_SOURCES: usize = 4096;
 /// Only the device's token id, label and role are kept, never the code or the token.
 const MAX_REMEMBERED_JOINS: usize = 128;
 const JOIN_MEMORY_MINUTES: i64 = 10;
+/// Devices waiting for approval at once, and how long one waits before its request lapses.
+const MAX_WAITING_CLAIMS: usize = 128;
+const CLAIM_MINUTES: i64 = 10;
 
 fn normalize_allow_list(list: Option<Vec<String>>, kind: &str) -> Result<Option<Vec<String>>> {
     let Some(items) = list else {
@@ -92,7 +150,9 @@ struct PairingAttempts {
 pub struct Pairing {
     codes: Mutex<HashMap<String, Pending>>,
     attempts: Mutex<PairingAttempts>,
-    joined: Mutex<HashMap<Uuid, PairedDevice>>,
+    /// Keyed by the hash of the device's claim, never the claim itself.
+    claims: Mutex<HashMap<String, Claim>>,
+    outcomes: Mutex<HashMap<Uuid, Remembered>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -102,6 +162,10 @@ pub struct PairingRateLimited;
 #[derive(Debug, thiserror::Error)]
 #[error("That device name is reserved. Choose another name and pair again")]
 pub struct ReservedDeviceName;
+
+#[derive(Debug, thiserror::Error)]
+#[error("The host rejected this device. Ask for a new invitation if that was a mistake")]
+pub struct PairingRejected;
 
 impl Pairing {
     #[cfg(test)]
@@ -163,44 +227,117 @@ impl Pairing {
                 label: params.label.unwrap_or_else(|| "paired device".into()),
                 expires_at,
                 purpose,
-                role,
-                scopes,
-                token_expires_in_secs: params.expires_in_secs,
-                allowed_machines,
-                allowed_projects,
+                require_approval: purpose == Purpose::Device && params.require_approval,
+                grant: Grant { role, scopes, token_expires_in_secs: params.expires_in_secs, allowed_machines, allowed_projects },
             },
         );
         Ok((code, expires_at, id))
     }
 
     /// Where the device invitation `id` stands. Answers only for device codes, and only with
-    /// what the host may already see in `access.tokens.list`: never the code or the token.
+    /// what the host may already see in `access.tokens.list` or about who is asking to join:
+    /// never the code, the claim, or the token.
     pub fn status(&self, id: Uuid) -> PairingStatusResult {
         let now = Utc::now();
+        let answer = |state, expires_at, device, request| PairingStatusResult { state, expires_at, device, request };
         {
-            let mut joined = self.joined.lock().unwrap_or_else(|p| p.into_inner());
-            joined.retain(|_, device| device.joined_at > now - Duration::minutes(JOIN_MEMORY_MINUTES));
-            if let Some(device) = joined.get(&id) {
-                return PairingStatusResult { state: PairingState::Joined, expires_at: None, device: Some(device.clone()) };
+            let mut outcomes = self.outcomes.lock().unwrap_or_else(|p| p.into_inner());
+            outcomes.retain(|_, remembered| remembered.at > now - Duration::minutes(JOIN_MEMORY_MINUTES));
+            if let Some(remembered) = outcomes.get(&id) {
+                return match remembered.outcome.clone() {
+                    Outcome::Joined(device) => answer(PairingState::Joined, None, Some(device), None),
+                    Outcome::Rejected(request) => answer(PairingState::Rejected, None, None, Some(request)),
+                    Outcome::Cancelled => answer(PairingState::Cancelled, None, None, None),
+                };
+            }
+        }
+        {
+            let mut claims = self.claims.lock().unwrap_or_else(|p| p.into_inner());
+            claims.retain(|_, claim| claim.expires_at > now);
+            if let Some(claim) = claims.values().find(|claim| claim.id == id) {
+                let state = match claim.decision {
+                    Decision::Waiting => PairingState::AwaitingApproval,
+                    Decision::Approved => PairingState::Approved,
+                    Decision::Rejected => PairingState::Rejected,
+                };
+                return answer(state, Some(claim.expires_at), None, Some(claim.request.clone()));
             }
         }
         let mut codes = self.codes.lock().unwrap_or_else(|p| p.into_inner());
         codes.retain(|_, p| p.expires_at > now);
         match codes.values().find(|p| p.id == id && p.purpose == Purpose::Device) {
-            Some(pending) => PairingStatusResult { state: PairingState::Pending, expires_at: Some(pending.expires_at), device: None },
-            None => PairingStatusResult { state: PairingState::Expired, expires_at: None, device: None },
+            Some(pending) => answer(PairingState::Pending, Some(pending.expires_at), None, None),
+            None => answer(PairingState::Expired, None, None, None),
         }
     }
 
-    fn remember_join(&self, id: Uuid, device: PairedDevice) {
-        let mut joined = self.joined.lock().unwrap_or_else(|p| p.into_inner());
-        let cutoff = Utc::now() - Duration::minutes(JOIN_MEMORY_MINUTES);
-        joined.retain(|_, device| device.joined_at > cutoff);
-        while joined.len() >= MAX_REMEMBERED_JOINS {
-            let Some(oldest) = joined.iter().min_by_key(|(_, device)| device.joined_at).map(|(id, _)| *id) else { break };
-            joined.remove(&oldest);
+    fn remember(&self, id: Uuid, outcome: Outcome) {
+        let mut outcomes = self.outcomes.lock().unwrap_or_else(|p| p.into_inner());
+        let now = Utc::now();
+        outcomes.retain(|_, remembered| remembered.at > now - Duration::minutes(JOIN_MEMORY_MINUTES));
+        while outcomes.len() >= MAX_REMEMBERED_JOINS {
+            let Some(oldest) = outcomes.iter().min_by_key(|(_, remembered)| remembered.at).map(|(id, _)| *id) else { break };
+            outcomes.remove(&oldest);
         }
-        joined.insert(id, device);
+        outcomes.insert(id, Remembered { outcome, at: now });
+    }
+
+    /// Let the device waiting on invitation `id` collect its token. Approving twice is harmless;
+    /// a rejected or lapsed request cannot be approved.
+    pub fn approve(&self, id: Uuid) -> Result<PairingStatusResult, RpcError> {
+        {
+            let mut claims = self.claims.lock().unwrap_or_else(|p| p.into_inner());
+            claims.retain(|_, claim| claim.expires_at > Utc::now());
+            let Some(claim) = claims.values_mut().find(|claim| claim.id == id) else {
+                return Err(RpcError::not_found("pairing request waiting for approval"));
+            };
+            if claim.decision == Decision::Rejected {
+                return Err(RpcError::invalid_params("this pairing request was already rejected"));
+            }
+            claim.decision = Decision::Approved;
+        }
+        Ok(self.status(id))
+    }
+
+    /// Refuse the device waiting on invitation `id`. Also works after approving, until the device
+    /// has collected its token; after that, revoke the token instead.
+    pub fn reject(&self, id: Uuid) -> Result<PairingStatusResult, RpcError> {
+        let request = self.refuse_claim(id).ok_or_else(|| self.not_waiting(id))?;
+        self.remember(id, Outcome::Rejected(request));
+        Ok(self.status(id))
+    }
+
+    /// Withdraw invitation `id` before a device has joined with it: an unused code stops working,
+    /// and a device waiting for approval is refused.
+    pub fn cancel(&self, id: Uuid) -> Result<PairingStatusResult, RpcError> {
+        let removed = {
+            let mut codes = self.codes.lock().unwrap_or_else(|p| p.into_inner());
+            codes.retain(|_, p| p.expires_at > Utc::now());
+            let code = codes.iter().find(|(_, p)| p.id == id && p.purpose == Purpose::Device).map(|(code, _)| code.clone());
+            code.and_then(|code| codes.remove(&code)).is_some()
+        };
+        if !removed && self.refuse_claim(id).is_none() {
+            return Err(self.not_waiting(id));
+        }
+        self.remember(id, Outcome::Cancelled);
+        Ok(self.status(id))
+    }
+
+    /// Mark the live request for `id` rejected, so the device learns it at its next poll.
+    fn refuse_claim(&self, id: Uuid) -> Option<PairingRequest> {
+        let mut claims = self.claims.lock().unwrap_or_else(|p| p.into_inner());
+        claims.retain(|_, claim| claim.expires_at > Utc::now());
+        let claim = claims.values_mut().find(|claim| claim.id == id && claim.decision != Decision::Rejected)?;
+        claim.decision = Decision::Rejected;
+        Some(claim.request.clone())
+    }
+
+    fn not_waiting(&self, id: Uuid) -> RpcError {
+        match self.status(id).state {
+            PairingState::Joined => RpcError::invalid_params("a device already joined with this invitation; revoke its token instead"),
+            PairingState::Rejected | PairingState::Cancelled => RpcError::invalid_params("this invitation was already refused"),
+            _ => RpcError::not_found("pairing invitation"),
+        }
     }
 
     /// Count an attempt against per-source fairness (5/min per source IP) and global ceiling (20/min).
@@ -247,39 +384,87 @@ impl Pairing {
     /// Exchange a code for a new token. Returns the raw token, role, scopes, and attenuation constraints.
     #[cfg(test)]
     pub fn redeem(&self, store: &Store, code: &str, device_name: Option<String>) -> Result<RedeemedPairing> {
-        self.redeem_from(store, code, device_name, None)
+        match self.redeem_from(store, code, device_name, None)? {
+            PairOutcome::Paired(redeemed) => Ok(redeemed),
+            PairOutcome::AwaitingApproval { .. } => Err(anyhow!("this code needs approval")),
+        }
     }
 
-    /// Exchange a code for a new token, attributing the attempt to `source` for per-IP fairness.
-    pub fn redeem_from(&self, store: &Store, code: &str, device_name: Option<String>, source: Option<IpAddr>) -> Result<RedeemedPairing> {
+    /// Use a code, attributing the attempt to `source` for per-IP fairness. A code that needs
+    /// approval is spent here too, but yields only a claim; nothing is granted until the host approves.
+    pub fn redeem_from(&self, store: &Store, code: &str, device_name: Option<String>, source: Option<IpAddr>) -> Result<PairOutcome> {
         self.spend_attempt(source)?;
         // Refused before the code is spent, so the device can retry under another name.
         if device_name.as_deref().is_some_and(crate::auth::is_reserved_label) {
             return Err(ReservedDeviceName.into());
         }
+        if self.waiting_claims_full() {
+            return Err(anyhow!("Too many devices are waiting for approval on this host. Try again later"));
+        }
         let pending = self.take(code, Purpose::Device)?;
+        let label = device_name.unwrap_or(pending.label);
+        if pending.require_approval {
+            let claim = crate::auth::generate();
+            let now = Utc::now();
+            let expires_at = now + Duration::minutes(CLAIM_MINUTES);
+            let request = PairingRequest { label, role: pending.grant.role, source: source.map(|ip| ip.to_string()), requested_at: now };
+            self.claims.lock().unwrap_or_else(|p| p.into_inner()).insert(
+                crate::auth::hash(&claim),
+                Claim { id: pending.id, request, expires_at, decision: Decision::Waiting, grant: pending.grant },
+            );
+            return Ok(PairOutcome::AwaitingApproval { claim, expires_at });
+        }
+        self.mint(store, pending.id, label, pending.grant).map(PairOutcome::Paired)
+    }
+
+    fn waiting_claims_full(&self) -> bool {
+        let mut claims = self.claims.lock().unwrap_or_else(|p| p.into_inner());
+        claims.retain(|_, claim| claim.expires_at > Utc::now());
+        claims.len() >= MAX_WAITING_CLAIMS
+    }
+
+    /// A waiting device asks whether it may join. Once approved, the first poll mints its token
+    /// and forgets the claim, so the token is handed out once and never held here.
+    pub fn collect(&self, store: &Store, claim: &str) -> Result<ClaimAnswer> {
+        let key = crate::auth::hash(claim.trim());
+        let approved = {
+            let mut claims = self.claims.lock().unwrap_or_else(|p| p.into_inner());
+            claims.retain(|_, claim| claim.expires_at > Utc::now());
+            match claims.get(&key).map(|claim| (claim.decision, claim.expires_at)) {
+                None => return Err(anyhow!("pairing request is unknown or expired")),
+                Some((Decision::Waiting, expires_at)) => return Ok(ClaimAnswer::Waiting { expires_at }),
+                Some((Decision::Rejected, _)) => {
+                    claims.remove(&key);
+                    return Err(PairingRejected.into());
+                }
+                Some((Decision::Approved, _)) => claims.remove(&key).expect("just found"),
+            }
+        };
+        self.mint(store, approved.id, approved.request.label, approved.grant).map(ClaimAnswer::Paired)
+    }
+
+    fn mint(&self, store: &Store, id: Uuid, label: String, grant: Grant) -> Result<RedeemedPairing> {
         let token = crate::auth::generate();
         let token_id = Uuid::now_v7();
-        let label = device_name.unwrap_or(pending.label);
-        let expires_at = pending.token_expires_in_secs.map(|secs| Utc::now() + Duration::seconds(secs.min(i64::MAX as u64 / 2) as i64));
+        let expires_at = grant.token_expires_in_secs.map(|secs| Utc::now() + Duration::seconds(secs.min(i64::MAX as u64 / 2) as i64));
         store.token_insert_with(
             token_id,
             &crate::auth::hash(&token),
             &label,
-            &pending.scopes,
-            Some(pending.role),
+            &grant.scopes,
+            Some(grant.role),
             expires_at,
-            pending.allowed_machines.as_deref(),
-            pending.allowed_projects.as_deref(),
+            grant.allowed_machines.as_deref(),
+            grant.allowed_projects.as_deref(),
         )?;
-        self.remember_join(pending.id, PairedDevice { token_id, label, role: pending.role, joined_at: Utc::now() });
+        self.remember(id, Outcome::Joined(PairedDevice { token_id, label, role: grant.role, joined_at: Utc::now() }));
         Ok(RedeemedPairing {
             token,
-            scopes: pending.scopes,
-            role: pending.role,
+            scopes: grant.scopes,
+            role: grant.role,
             expires_at,
-            allowed_machines: pending.allowed_machines,
-            allowed_projects: pending.allowed_projects,
+            allowed_machines: grant.allowed_machines,
+            allowed_projects: grant.allowed_projects,
         })
     }
 
@@ -640,22 +825,154 @@ mod tests {
     #[test]
     fn pairing_status_remembers_a_bounded_number_of_recent_joins() {
         let pairing = Pairing::default();
-        let device = |minutes_ago: i64| PairedDevice {
-            token_id: Uuid::now_v7(),
-            label: "d".into(),
-            role: ClientRole::Agent,
-            joined_at: Utc::now() - Duration::minutes(minutes_ago),
-        };
+        let device = || PairedDevice { token_id: Uuid::now_v7(), label: "d".into(), role: ClientRole::Agent, joined_at: Utc::now() };
         let stale = Uuid::new_v4();
-        pairing.remember_join(stale, device(JOIN_MEMORY_MINUTES + 1));
+        pairing.remember(stale, Outcome::Joined(device()));
+        pairing.outcomes.lock().unwrap().get_mut(&stale).unwrap().at = Utc::now() - Duration::minutes(JOIN_MEMORY_MINUTES + 1);
         assert_eq!(pairing.status(stale).state, PairingState::Expired);
         let first = Uuid::new_v4();
-        pairing.remember_join(first, device(1));
+        pairing.remember(first, Outcome::Joined(device()));
+        pairing.outcomes.lock().unwrap().get_mut(&first).unwrap().at = Utc::now() - Duration::minutes(1);
         for _ in 0..MAX_REMEMBERED_JOINS {
-            pairing.remember_join(Uuid::new_v4(), device(0));
+            pairing.remember(Uuid::new_v4(), Outcome::Joined(device()));
         }
-        assert_eq!(pairing.joined.lock().unwrap().len(), MAX_REMEMBERED_JOINS);
-        assert_eq!(pairing.status(first).state, PairingState::Expired, "the oldest join is dropped first");
+        assert_eq!(pairing.outcomes.lock().unwrap().len(), MAX_REMEMBERED_JOINS);
+        assert_eq!(pairing.status(first).state, PairingState::Expired, "the oldest outcome is dropped first");
+    }
+
+    fn approval_code(pairing: &Pairing, role: ClientRole) -> (String, Uuid) {
+        let (code, _, id) = pairing
+            .create_tracked(PairingCreateParams { role: Some(role), allow_elevated: true, require_approval: true, ..Default::default() })
+            .unwrap();
+        (code, id)
+    }
+
+    fn ask(pairing: &Pairing, store: &Store, code: &str, name: &str, ip: &str) -> String {
+        match pairing.redeem_from(store, code, Some(name.into()), Some(ip.parse().unwrap())).unwrap() {
+            PairOutcome::AwaitingApproval { claim, .. } => claim,
+            PairOutcome::Paired(_) => panic!("a code that needs approval must not mint a token"),
+        }
+    }
+
+    #[test]
+    fn a_code_that_needs_approval_grants_nothing_until_the_host_approves() {
+        let store = Store::open_in_memory().unwrap();
+        let pairing = Pairing::default();
+        let (code, id) = approval_code(&pairing, ClientRole::Agent);
+        let tokens_before = store.tokens_list().unwrap().len();
+        let claim = ask(&pairing, &store, &code, "Pixel", "10.0.0.7");
+
+        // Spent and waiting: no token exists, the code is gone, and the host sees who asks.
+        assert_eq!(store.tokens_list().unwrap().len(), tokens_before, "no token before approval");
+        assert!(pairing.redeem(&store, &code, None).is_err(), "the code is single-use even while waiting");
+        let waiting = pairing.status(id);
+        assert_eq!(waiting.state, PairingState::AwaitingApproval);
+        let request = waiting.request.clone().unwrap();
+        assert_eq!((request.label.as_str(), request.role, request.source.as_deref()), ("Pixel", ClientRole::Agent, Some("10.0.0.7")));
+        let wire = serde_json::to_string(&waiting).unwrap();
+        assert!(!wire.contains(&claim) && !wire.contains(&code), "status never carries the claim or the code: {wire}");
+        assert!(matches!(pairing.collect(&store, &claim).unwrap(), ClaimAnswer::Waiting { .. }));
+
+        // The id and the code cannot stand in for the claim.
+        assert!(pairing.collect(&store, &id.to_string()).is_err());
+        assert!(pairing.collect(&store, &code).is_err());
+
+        pairing.approve(id).unwrap();
+        assert_eq!(pairing.status(id).state, PairingState::Approved);
+        assert_eq!(store.tokens_list().unwrap().len(), tokens_before, "approval alone mints nothing");
+        let ClaimAnswer::Paired(redeemed) = pairing.collect(&store, &claim).unwrap() else { panic!("approved claim must pair") };
+        assert_eq!(redeemed.role, ClientRole::Agent);
+        let principal = crate::auth::authenticate(&store, &redeemed.token).unwrap().unwrap();
+        let joined = pairing.status(id);
+        assert_eq!(joined.state, PairingState::Joined);
+        assert_eq!(joined.device.unwrap().token_id, principal.token_id);
+
+        // Collected once: the claim cannot mint a second token, and the request is no longer open.
+        assert!(pairing.collect(&store, &claim).is_err());
+        assert_eq!(store.tokens_list().unwrap().len(), tokens_before + 1);
+        assert!(pairing.reject(id).is_err(), "a joined device is revoked, not rejected");
+        assert!(pairing.cancel(id).is_err());
+    }
+
+    #[test]
+    fn a_rejected_or_cancelled_request_never_becomes_a_token() {
+        let store = Store::open_in_memory().unwrap();
+        let pairing = Pairing::default();
+
+        let (code, id) = approval_code(&pairing, ClientRole::Admin);
+        let claim = ask(&pairing, &store, &code, "Stranger", "10.0.0.8");
+        let rejected = pairing.reject(id).unwrap();
+        assert_eq!(rejected.state, PairingState::Rejected);
+        assert_eq!(rejected.request.unwrap().role, ClientRole::Admin);
+        assert!(pairing.approve(id).is_err(), "a rejection cannot be turned into an approval");
+        assert!(pairing.collect(&store, &claim).unwrap_err().is::<PairingRejected>());
+        assert!(pairing.collect(&store, &claim).is_err());
+        assert_eq!(pairing.status(id).state, PairingState::Rejected);
+
+        // Changing one's mind after approving still works until the device collects.
+        let (code, id) = approval_code(&pairing, ClientRole::Agent);
+        let claim = ask(&pairing, &store, &code, "Laptop", "10.0.0.9");
+        pairing.approve(id).unwrap();
+        pairing.reject(id).unwrap();
+        assert!(pairing.collect(&store, &claim).unwrap_err().is::<PairingRejected>());
+
+        // Cancelling a waiting request refuses it too.
+        let (code, id) = approval_code(&pairing, ClientRole::Agent);
+        let claim = ask(&pairing, &store, &code, "Tablet", "10.0.0.10");
+        assert_eq!(pairing.cancel(id).unwrap().state, PairingState::Cancelled);
+        assert!(pairing.collect(&store, &claim).unwrap_err().is::<PairingRejected>());
+        assert!(store.tokens_list().unwrap().is_empty(), "nothing refused was ever granted");
+
+        // A lapsed request cannot be approved or collected.
+        let (code, id) = approval_code(&pairing, ClientRole::Agent);
+        let claim = ask(&pairing, &store, &code, "Old", "10.0.0.11");
+        pairing.claims.lock().unwrap().values_mut().for_each(|c| c.expires_at = Utc::now() - Duration::seconds(1));
+        assert!(pairing.approve(id).is_err());
+        assert!(pairing.collect(&store, &claim).is_err());
+        assert_eq!(pairing.status(id).state, PairingState::Expired);
+
+        // Unknown ids cannot be approved, rejected or cancelled.
+        let stranger = Uuid::new_v4();
+        assert!(pairing.approve(stranger).is_err() && pairing.reject(stranger).is_err() && pairing.cancel(stranger).is_err());
+    }
+
+    #[test]
+    fn cancelling_an_unused_code_stops_it_working() {
+        let store = Store::open_in_memory().unwrap();
+        let pairing = Pairing::default();
+        let (code, _, id) = pairing.create_tracked(PairingCreateParams::default()).unwrap();
+        assert_eq!(pairing.cancel(id).unwrap().state, PairingState::Cancelled);
+        assert!(pairing.redeem(&store, &code, None).is_err(), "a cancelled code cannot be used");
+        assert!(pairing.cancel(id).is_err(), "cancelling twice says it was already refused");
+        assert_eq!(pairing.status(id).state, PairingState::Cancelled);
+
+        // A code that joined cannot be cancelled after the fact; its token is revoked instead.
+        let (code, _, id) = pairing.create_tracked(PairingCreateParams::default()).unwrap();
+        pairing.redeem(&store, &code, None).unwrap();
+        assert!(pairing.cancel(id).is_err());
+
+        // Machine codes are not device invitations and cannot be cancelled by their (hidden) id.
+        let (_, _, machine_id) = pairing.create_for(Purpose::Machine, PairingCreateParams::default()).unwrap();
+        assert!(pairing.cancel(machine_id).is_err());
+        // Only device codes can ask for approval.
+        let (machine, _, _) =
+            pairing.create_for(Purpose::Machine, PairingCreateParams { require_approval: true, ..Default::default() }).unwrap();
+        assert!(!pairing.codes.lock().unwrap()[&machine].require_approval);
+    }
+
+    #[test]
+    fn devices_waiting_for_approval_are_bounded() {
+        let store = Store::open_in_memory().unwrap();
+        let pairing = Pairing::default();
+        for n in 0..MAX_WAITING_CLAIMS {
+            let (code, _) = approval_code(&pairing, ClientRole::Agent);
+            let ip = format!("10.{}.{}.1", n / 200, n % 200);
+            ask(&pairing, &store, &code, "d", &ip);
+            pairing.attempts.lock().unwrap().global.clear();
+        }
+        let (code, id) = approval_code(&pairing, ClientRole::Agent);
+        assert!(pairing.redeem_from(&store, &code, None, Some("10.9.9.9".parse().unwrap())).is_err());
+        assert_eq!(pairing.status(id).state, PairingState::Pending, "a refused attempt does not spend the code");
     }
 
     #[test]
@@ -719,6 +1036,7 @@ mod tests {
                 allowed_machines: Some(vec!["m1".into()]),
                 allowed_projects: Some(vec![proj.clone()]),
                 allow_elevated: false,
+                require_approval: false,
             })
             .unwrap();
         let viewer = pairing.redeem(&store, &code, None).unwrap();
@@ -809,7 +1127,9 @@ mod tests {
         }
 
         let legit: IpAddr = "198.51.100.20".parse().unwrap();
-        let redeemed = pairing.redeem_from(&store, &valid_code, None, Some(legit)).expect("attacker budget must not starve legitimate IP");
+        let Ok(PairOutcome::Paired(redeemed)) = pairing.redeem_from(&store, &valid_code, None, Some(legit)) else {
+            panic!("attacker budget must not starve legitimate IP")
+        };
         assert!(crate::auth::authenticate(&store, &redeemed.token).unwrap().is_some());
 
         // Consume the rest of the global 20/min ceiling using distinct IPs (already spent: 5 + 1 = 6; remaining: 14).

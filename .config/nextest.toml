@@ -32,6 +32,8 @@ package(koko-daemon) & (
   | test(=access::tests::tickets_expire_and_cannot_revive_revoked_devices)
   | test(=access::tests::pairing_respects_roles_expiry_and_allow_lists_and_step_up_expires)
   | test(=access::tests::pairing_status_follows_a_code_without_revealing_or_redeeming_it)
+  | test(=access::tests::a_code_that_needs_approval_grants_nothing_until_the_host_approves)
+  | test(=access::tests::a_rejected_or_cancelled_request_never_becomes_a_token)
   | test(=network::broker::tests::k05_broker_opt_in_replay_ttl_revocation_and_secrets_guards)
   | test(=network::broker::secrets::tests::only_a_harness_credential_variable_can_be_wired_by_a_push)
   | test(=remote_tests::remote_privileged_ops_require_step_up_and_succeed_after_bootstrap_confirmation)

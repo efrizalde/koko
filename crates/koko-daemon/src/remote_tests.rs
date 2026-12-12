@@ -3008,6 +3008,68 @@ async fn pair_with(host: &Host, params: PairingCreateParams, device_name: &str) 
 }
 
 #[tokio::test]
+async fn a_device_that_needs_approval_waits_and_only_its_claim_collects_the_token() {
+    let host = Host::start().await;
+    let desktop = host.client().await;
+    let http = reqwest::Client::new();
+    let create = || desktop.call::<PairingCreate>(PairingCreateParams { require_approval: true, ..Default::default() });
+    let ask = |code: String| http.post(format!("{}/pair", host.url)).json(&PairRequest { code, device_name: Some("Phone".into()) }).send();
+    let poll = |claim: &str| http.post(format!("{}/pair/claim", host.url)).json(&PairClaimRequest { claim: claim.into() }).send();
+
+    let pairing = create().await.unwrap();
+    assert!(pairing.require_approval, "the daemon says it will hold the device");
+    let pairing_id = pairing.pairing_id.unwrap();
+    let asked = ask(pairing.code.clone()).await.unwrap();
+    assert_eq!(asked.status(), reqwest::StatusCode::ACCEPTED);
+    let waiting: PairAwaitingApproval = asked.json().await.unwrap();
+    assert_eq!(waiting.environment_id, host.state.environment_id);
+    let claim = waiting.claim.expect("the device gets its claim once");
+
+    // Waiting: no token, the claim is never echoed, and guesses or the code itself get nothing.
+    let pending = poll(&claim).await.unwrap();
+    assert_eq!(pending.status(), reqwest::StatusCode::ACCEPTED);
+    let body: serde_json::Value = pending.json().await.unwrap();
+    assert!(body.get("claim").is_none() && body.get("token").is_none(), "{body}");
+    for guess in [pairing.code.as_str(), &pairing_id.to_string(), "guess"] {
+        assert_eq!(poll(guess).await.unwrap().status(), reqwest::StatusCode::UNAUTHORIZED);
+    }
+    assert_eq!(ask(pairing.code.clone()).await.unwrap().status(), reqwest::StatusCode::UNAUTHORIZED, "the code is spent");
+    let status = desktop.call::<PairingStatus>(PairingStatusParams { pairing_id }).await.unwrap();
+    assert_eq!(status.state, PairingState::AwaitingApproval);
+    assert_eq!(status.request.unwrap().label, "Phone");
+
+    desktop.call::<PairingApprove>(PairingStatusParams { pairing_id }).await.unwrap();
+    let paired: PairResponse = poll(&claim).await.unwrap().error_for_status().unwrap().json().await.unwrap();
+    assert_eq!(paired.role, Some(ClientRole::Agent));
+    assert_eq!(poll(&claim).await.unwrap().status(), reqwest::StatusCode::UNAUTHORIZED, "the token is handed out once");
+    let device =
+        Client::connect(&Endpoint { url: format!("{}/ws", host.url.replace("http:", "ws:")), token: paired.token.clone() }).await.unwrap();
+    assert_eq!(desktop.call::<PairingStatus>(PairingStatusParams { pairing_id }).await.unwrap().state, PairingState::Joined);
+
+    // A paired device cannot decide for others, even about its own invitation.
+    let other = create().await.unwrap();
+    let other_id = other.pairing_id.unwrap();
+    let other_claim = ask(other.code).await.unwrap().json::<PairAwaitingApproval>().await.unwrap().claim.unwrap();
+    assert!(device.call::<PairingApprove>(PairingStatusParams { pairing_id: other_id }).await.is_err());
+    assert!(device.call::<PairingCancel>(PairingStatusParams { pairing_id: other_id }).await.is_err());
+    assert_eq!(poll(&other_claim).await.unwrap().status(), reqwest::StatusCode::ACCEPTED);
+
+    // Rejected: the device learns it once and never gets a token.
+    desktop.call::<PairingReject>(PairingStatusParams { pairing_id: other_id }).await.unwrap();
+    assert_eq!(poll(&other_claim).await.unwrap().status(), reqwest::StatusCode::FORBIDDEN);
+    assert_eq!(poll(&other_claim).await.unwrap().status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    // Cancelled before use: the code stops working.
+    let unused = create().await.unwrap();
+    desktop.call::<PairingCancel>(PairingStatusParams { pairing_id: unused.pairing_id.unwrap() }).await.unwrap();
+    assert_eq!(ask(unused.code).await.unwrap().status(), reqwest::StatusCode::UNAUTHORIZED);
+
+    // Invitations made without approval still pair at once, as older clients expect.
+    let (open, _) = pair_with(&host, PairingCreateParams::default(), "Laptop").await;
+    assert_eq!(open.role, Some(ClientRole::Agent));
+}
+
+#[tokio::test]
 async fn viewer_agent_and_explicit_operator_enforce_least_privilege_boundaries() {
     let host = Host::start().await;
     let project = host.state.orchestrator.add_project(host.root.to_string_lossy().into_owned(), Some("Proj".into()), None).unwrap();

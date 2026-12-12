@@ -24,6 +24,9 @@ pub struct PairingReport {
     /// Follows the invitation with `access.pairing.status`; absent from older daemons.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pairing_id: Option<String>,
+    /// A device that uses the code only asks to join; the host approves or rejects it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub require_approval: bool,
 }
 
 /// What `render_with` draws besides the code and addresses.
@@ -80,6 +83,7 @@ impl PairingReport {
             environment_id: environment_id.into(),
             addresses,
             pairing_id: pairing.pairing_id.map(|id| id.to_string()),
+            require_approval: pairing.require_approval,
         })
     }
 
@@ -100,7 +104,11 @@ impl PairingReport {
         writeln!(out, "Pairing code: {}", self.code).unwrap();
         writeln!(out, "Use once before {} (10 minutes).", self.expires_at.format("%Y-%m-%d %H:%M:%S UTC")).unwrap();
         writeln!(out, "Host identity: {}", self.environment_id).unwrap();
-        writeln!(out, "The invitation carries this identity, and the joining device refuses a host that answers with another.\n").unwrap();
+        writeln!(out, "The invitation carries this identity, and the joining device refuses a host that answers with another.").unwrap();
+        if self.require_approval {
+            writeln!(out, "A device that uses the code gets no access until you approve it on this host.").unwrap();
+        }
+        writeln!(out).unwrap();
         if let Some(remote) = self.remote() {
             match qr_text(&remote.invitation) {
                 Ok(qr) if options.qr => {
@@ -182,6 +190,7 @@ mod tests {
             expires_at: chrono::Utc::now(),
             endpoints: vec!["wss://vps.example/koko/ws".into(), "ws://[2001:db8::1]:4173/ws".into()],
             pairing_id: None,
+            require_approval: false,
         };
         let report = PairingReport::new(&pairing, "environment-one").unwrap();
         assert_eq!(report.addresses[0].address, "https://vps.example/koko");
@@ -206,6 +215,7 @@ mod tests {
                 "ws://100.64.0.1:4173/ws".into(),
             ],
             pairing_id: None,
+            require_approval: false,
         };
         let report = PairingReport::new(&pairing, "env").unwrap();
         assert_eq!(report.addresses[0].kind, "HTTPS");
@@ -219,6 +229,7 @@ mod tests {
             expires_at: chrono::Utc::now(),
             endpoints: vec!["ws://127.0.0.1:4173/ws".into()],
             pairing_id: None,
+            require_approval: false,
         };
         let output = PairingReport::new(&pairing, "host").unwrap().render();
         assert!(output.contains("No remote address detected"));
@@ -234,6 +245,7 @@ mod tests {
             expires_at: chrono::Utc::now(),
             endpoints: vec!["ws://100.64.0.9:4173/ws".into()],
             pairing_id: Some("9a1f2b3c-0000-4000-8000-000000000001".parse().unwrap()),
+            require_approval: false,
         };
         let report = PairingReport::new(&pairing, "env-headless").unwrap();
         // The identity printed is the one in the invitation, which the joining device compares with the host's answer.
