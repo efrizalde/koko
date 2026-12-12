@@ -33,9 +33,9 @@ async function seedThread(client: Awaited<ReturnType<typeof launchLive>>['client
     const turn = randomUUID(), user = randomUUID(), answerId = randomUUID()
     ids.push({ user, answer: answerId, turn })
     const at = (offset: number) => new Date(start + i * 600_000 + offset).toISOString()
-    insert.run(thread.id, turn, at(0), 'turn_started', JSON.stringify({ message_id: user, message: { parts: [{ type: 'text', text: prompt }] } }))
-    insert.run(thread.id, turn, at(4000), 'assistant_message_completed', JSON.stringify({ message_id: answerId, origin: { kind: 'root' }, text: answer, thinking: null }))
-    insert.run(thread.id, turn, at(5000), 'turn_completed', JSON.stringify({ stop_reason: 'completed', usage, cost_usd: 0.001, duration_ms: 5000, terminal_message_id: answerId }))
+    insert.run(thread.id, turn, at(0), 'turn_started', JSON.stringify({ kind: 'turn_started', message_id: user, message: { parts: [{ type: 'text', text: prompt }] } }))
+    insert.run(thread.id, turn, at(4000), 'assistant_message_completed', JSON.stringify({ kind: 'assistant_message_completed', message_id: answerId, origin: { kind: 'root' }, text: answer, thinking: null }))
+    insert.run(thread.id, turn, at(5000), 'turn_completed', JSON.stringify({ kind: 'turn_completed', stop_reason: 'completed', usage, cost_usd: 0.001, duration_ms: 5000, terminal_message_id: answerId }))
   })
   const last = db.query('SELECT max(seq) AS s FROM events WHERE thread_id = ?1').get(thread.id) as { s: number }
   db.prepare('UPDATE threads SET last_seq = ?2, status = ?3 WHERE id = ?1').run(thread.id, last.s ?? 0, 'idle')
@@ -48,16 +48,20 @@ for (const theme of ['dark', 'light'] as const) {
   const { thread, ids } = await seedThread(boot.client, `Pin messages ${theme}`)
   await boot.close()
 
-  const f = await launchLive({ theme, thread: `Pin messages ${theme}`, env: { KOKO_WINDOW_SIZE: '1280x820' } })
+  let f = await launchLive({ theme, thread: `Pin messages ${theme}`, env: { KOKO_WINDOW_SIZE: '1280x820' } })
   try {
-    const app = f.app
+    let app = f.app
     await until(async () => (await app.getByTestId('answer-pin').count()) >= 4, 'answer pin actions', 30000)
+    // The scratch machine may offer a provider sign-in over the panel; dismiss it.
+    if ((await app.getByText('Not now').count()) > 0) { await app.getByText('Not now').click(); await Bun.sleep(400) }
     // Prove the footer toggle itself on the first answer, then pin the
     // second prompt and the last answer through the daemon.
-    await app.getByTestId('answer-pin').hover()
+    const firstPin = (await app.getByTestId('answer-pin').all())[0]!
+    const center = { x: firstPin.bounds!.x + firstPin.bounds!.width / 2, y: firstPin.bounds!.y + firstPin.bounds!.height / 2 }
+    await app.mouse.move(center)
     await Bun.sleep(500)
     await app.screenshot({ path: `${out}/footer-${theme}.png` })
-    await app.getByTestId('answer-pin').click()
+    await app.mouse.click(center)
     await until(async () => {
       const pins = await f.client.call('threads.pins.set', { thread_id: thread.id, message_id: ids[0]!.answer, pinned: true })
       return pins.length === 1
@@ -71,10 +75,16 @@ for (const theme of ['dark', 'light'] as const) {
     const db = new Database(path.join(DATA_DIR, 'state.sqlite'))
     db.exec('PRAGMA busy_timeout = 5000')
     db.prepare('INSERT INTO events(thread_id, turn_id, at, kind, payload) VALUES (?1, ?2, ?3, ?4, ?5)')
-      .run(thread.id, ids[1]!.turn, new Date().toISOString(), 'workspace_reverted', JSON.stringify({ to_turn_id: ids[1]!.turn, commit: '0000000', files_restored: false, conversation: 'forked' }))
+      .run(thread.id, ids[1]!.turn, new Date().toISOString(), 'workspace_reverted', JSON.stringify({ kind: 'workspace_reverted', to_turn_id: ids[1]!.turn, commit: '0000000', files_restored: false, conversation: 'forked' }))
     const last = db.query('SELECT max(seq) AS s FROM events WHERE thread_id = ?1').get(thread.id) as { s: number }
     db.prepare('UPDATE threads SET last_seq = ?2 WHERE id = ?1').run(thread.id, last.s ?? 0)
     db.close()
+    // Relaunch: pins survive reload, and the reverted mark arrives with the snapshot.
+    await f.close()
+    f = await launchLive({ theme, thread: `Pin messages ${theme}`, env: { KOKO_WINDOW_SIZE: '1280x820' } })
+    app = f.app
+    await until(async () => (await app.getByTestId('answer-pin').count()) >= 4, 'answer pin actions after relaunch', 30000)
+    if ((await app.getByText('Not now').count()) > 0) { await app.getByText('Not now').click(); await Bun.sleep(400) }
 
     await app.getByTestId('environment-toggle').click()
     await until(async () => (await app.getByTestId('environment-pins-toggle').count()) > 0, 'pinned section', 15000)
@@ -86,7 +96,9 @@ for (const theme of ['dark', 'light'] as const) {
     assert.ok(panelText.includes('Notes'), 'pinned section sits beside notes')
 
     // Jump to the first pin, then unpin it from the panel.
-    await app.getByTestId(`environment-pin-${ids[0]!.answer}`).click()
+    const pinRow = (await app.getByTestId(`environment-pin-${ids[0]!.answer}`).all())[0]!
+    console.log(`pin row bounds ${JSON.stringify(pinRow.bounds)}`)
+    await app.mouse.click({ x: pinRow.bounds!.x + 60, y: pinRow.bounds!.y + pinRow.bounds!.height / 2 })
     await Bun.sleep(900)
     await app.screenshot({ path: `${out}/jump-${theme}.png` })
     await app.getByTestId('environment-toggle').click()

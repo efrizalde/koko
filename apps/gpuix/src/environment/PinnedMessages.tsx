@@ -45,7 +45,7 @@ function PinRow({ threadId, pin, reverted, onJump }: { threadId: string; pin: Me
   const t = useTheme()
   const controls = useControls()
   const [busy, setBusy] = useState(false)
-  const detail = `${pin.role === 'user' ? 'You' : 'Reply'} · ${clockTime(pin.pinned_at)}${reverted ? ' · Reverted' : ''}`
+  const detail = `${pin.role === 'user' ? 'You' : 'Reply'} · pinned ${clockTime(pin.pinned_at)}${reverted ? ' · Reverted' : ''}`
   const unpin = async () => {
     if (busy) return
     setBusy(true)
@@ -68,7 +68,8 @@ function PinRow({ threadId, pin, reverted, onJump }: { threadId: string; pin: Me
         </div>
       </div>
       <div style={{ display: 'flex', paddingTop: 2, paddingRight: 2, flexShrink: 0 }}>
-        <IconButton testId={`environment-unpin-${pin.message_id}`} label="Unpin message" icon={N.pinFilled} glyph={13.5} size="sm" active disabled={busy} onClick={() => void unpin()} />
+        {/* Quiet at rest: the row's filled pin already says pinned; this is only the way out. */}
+        <IconButton testId={`environment-unpin-${pin.message_id}`} label="Unpin message" icon={N.pin} glyph={13.5} size="sm" disabled={busy} onClick={() => void unpin()} />
       </div>
     </div>
   )
