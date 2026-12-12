@@ -136,6 +136,7 @@ export const SHARED_SETTINGS = [
   "ask_deadlines",
   "older_after",
   "usage",
+  "source_control",
 ] as const;
 
 /** A shared field's value in a settings document: the daemon reports an unset optional field as `null`. */
@@ -171,6 +172,10 @@ export function describeSharedValue(path: string, value: unknown, labels: Record
   if (path === "ask_deadlines" && typeof value === "object") {
     const deadlines = value as { enabled?: boolean; max_seconds?: number };
     return deadlines.enabled ? `On, up to ${Math.round((deadlines.max_seconds ?? 0) / 60)} min` : "Off";
+  }
+  if (path === "source_control" && typeof value === "object") {
+    const style = (value as { writing_style?: string }).writing_style;
+    return style === "conventional" ? "Conventional Commits" : style === "custom" ? "Custom" : "Repository conventions";
   }
   if (path === "orchestration" && typeof value === "object") {
     const orchestration = value as { max_active_children?: number; lead_max_children?: number; max_depth?: number };

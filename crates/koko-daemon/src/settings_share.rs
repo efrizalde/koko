@@ -98,6 +98,9 @@ classify!(SETTINGS_FIELDS, every_settings_field_is_classified, Settings, {
     // Prices and model mappings price pooled totals, so every machine
     // should agree on them.
     usage => Shared,
+    // A writing preference, like `generate_titles`: the same voice on
+    // every machine. Inference itself reads each repository locally.
+    source_control => Shared,
 });
 
 classify!(PROVIDER_FIELDS, every_provider_field_is_classified, ProviderSettings, {
@@ -609,6 +612,7 @@ mod tests {
             "ask_deadlines",
             "compaction",
             "older_after",
+            "source_control",
         ] {
             assert_eq!(class(shared), Sharing::Shared, "{shared}");
         }

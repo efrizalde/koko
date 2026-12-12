@@ -6,11 +6,11 @@ import { CursorAccountSection, useCursorSetup } from './Cursor.tsx'
 import { InstalledAgents } from './InstalledAgents.tsx'
 import { AcpAgents } from './AcpAgents.tsx'
 import { load, save } from '../shell/persist.ts'
-import { useState, useSyncExternalStore } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { globalNotesHome, setGlobalNotesHome, watchGlobalNotesHome } from '../notes/home.ts'
 import { PERMISSION_HINT, PERMISSION_LABEL } from '../shared/lib/format.ts'
 import { AUTONOMY_OPTIONS, WORKSPACE_OPTIONS, COORDINATOR_ROLES, COORDINATOR_SETTINGS_COPY as COPY, autonomyHint, effectiveCoordinatorSettings, withGlobalRoleDefault } from '../../../../packages/koko-client/src/coordinatorSettings.ts'
-import type { OlderAfter, PermissionMode, ProviderKind, OrchestrationSettings, RoleDefault } from '../../../../packages/koko-client/src/types.ts'
+import type { OlderAfter, PermissionMode, ProviderKind, OrchestrationSettings, RoleDefault, WritingStyle } from '../../../../packages/koko-client/src/types.ts'
 import { OLDER_AFTER_CHOICES, olderAfter } from '../../../../packages/koko-client/src/older.ts'
 import { ROTATION_COPY, rotationBudgetChoices } from '../../../../packages/koko-client/src/rotation.ts'
 import { ASK_DEADLINE_DEFAULTS, askDeadlineOptions } from '../../../../packages/koko-client/src/requestCards.ts'
@@ -26,6 +26,7 @@ import { PageBlock, Row, Section, Select } from './controls.tsx'
 import { Button } from '../kit/Button.tsx'
 import { NumberField } from '../kit/NumberField.tsx'
 import { TextField } from '../kit/Field.tsx'
+import { TextArea } from '../kit/TextArea.tsx'
 import { Switch } from '../kit/Switch.tsx'
 import { latestSettings, updateSettings, useSettings } from './store.ts'
 import { setAppearance, useAppearance } from './appearance.ts'
@@ -54,10 +55,68 @@ export function General() {
       <Row title="Tell agents about Koko" description="Adds a short guide to new agent sessions: how to show images, link notes and tasks, and reach other threads." shared="tell_agents_about_koko"><Switch aria-label="Tell agents about Koko" checked={s.tell_agents_about_koko ?? true} onCheckedChange={(tell_agents_about_koko) => void updateSettings({ tell_agents_about_koko })} /></Row>
       <Row title="Ask before closing while threads work" description="Agents keep going after the window closes. The prompt lists them and offers to stop them."><Switch testId="settings-close-confirmation" aria-label="Ask before closing while threads work" checked={ask} onCheckedChange={value => { save('koko.askBeforeClose', value); setAsk(value) }} /></Row>
     </Section>
+    <SourceControlSection />
     <FilesSection />
     <Section title="Notes"><Row title="Global notes" description={`Notes that belong to no project. Shared keeps one set ${osLabels().onThisComputer} for every environment window. Switching never moves or deletes a note.`}><Select label="Global notes" testId="settings-global-notes" value={notesHome} onChange={(value) => setGlobalNotesHome(value as 'shared' | 'separate')} options={[{ value: 'shared', label: 'Shared across environments' }, { value: 'separate', label: 'Separate per environment' }]} /></Row></Section>
     <PreviewFolders />
   </>
+}
+
+const WRITING_STYLE_OPTIONS = [
+  { value: 'repository', label: 'Repository conventions' },
+  { value: 'conventional', label: 'Conventional Commits' },
+  { value: 'custom', label: 'Custom' },
+] as const
+
+const WRITING_STYLE_HINT: Record<WritingStyle, string> = {
+  repository: "Generated commit messages and pull request text match each project's recent commit subjects and pull request titles.",
+  conventional: 'Generated commit messages and pull request titles use Conventional Commits, like feat(scope): description.',
+  custom: 'Generated commit messages and pull request text follow your instructions below.',
+}
+
+/** The most custom style text the daemon carries into a generation prompt. */
+const CUSTOM_WRITING_STYLE_MAX = 2000
+
+/**
+ * How generated commit messages and pull request text are written. Wording
+ * only: the required format still applies, and text typed by hand is never
+ * rewritten. The custom instructions save as they are typed and survive
+ * style switches; Reset returns to repository conventions and keeps them.
+ */
+function SourceControlSection() {
+  const { settings: s } = useSettings()
+  const [draft, setDraft] = useState<string | null>(null)
+  const pending = useRef<string | null>(null)
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const save = (patch: { writing_style?: WritingStyle; custom_writing_style?: string }) => {
+    const current = latestSettings()?.source_control ?? { writing_style: 'repository' as WritingStyle }
+    void updateSettings({ source_control: { ...current, ...patch } })
+  }
+  const flush = () => {
+    if (timer.current) clearTimeout(timer.current)
+    timer.current = null
+    if (pending.current !== null) { save({ custom_writing_style: pending.current }); pending.current = null }
+  }
+  // Leaving Settings mid-typing still saves the last keystrokes.
+  useEffect(() => flush, [])
+  if (!s) return null
+  const style = s.source_control?.writing_style ?? 'repository'
+  const custom = draft ?? s.source_control?.custom_writing_style ?? ''
+  return <Section title="Source control">
+    <Row title="Writing style" description={WRITING_STYLE_HINT[style]} shared="source_control">
+      {style !== 'repository' && <Button testId="settings-writing-style-reset" size="sm" variant="ghost" label="Reset writing style to repository conventions" onClick={() => save({ writing_style: 'repository' })}>Reset</Button>}
+      <Select label="Writing style" testId="settings-writing-style" value={style} onChange={(value) => { flush(); save({ writing_style: value as WritingStyle }) }} options={[...WRITING_STYLE_OPTIONS]} />
+    </Row>
+    {style === 'custom' && <Row title="Custom instructions" description="Saved automatically and kept when you switch styles. Wording only: the required format still applies." status={custom.length > CUSTOM_WRITING_STYLE_MAX - 200 ? `${custom.length} of ${CUSTOM_WRITING_STYLE_MAX} characters` : undefined}>
+      <TextArea label="Custom writing style instructions" testId="settings-writing-style-custom" width={320} minRows={3} maxRows={6} placeholder="e.g. Sentence case, no prefixes, explain the why in two short sentences." value={custom} onChange={(value) => {
+        const bounded = [...value].slice(0, CUSTOM_WRITING_STYLE_MAX).join('')
+        setDraft(bounded)
+        pending.current = bounded
+        if (timer.current) clearTimeout(timer.current)
+        timer.current = setTimeout(flush, 600)
+      }} onBlur={flush} />
+    </Row>}
+  </Section>
 }
 
 /** File tabs (ADE-60/61): the editor "Open in" and ⌘⇧O use, and whether long lines wrap. Both are kept on this Mac. */

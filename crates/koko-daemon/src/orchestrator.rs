@@ -76,6 +76,7 @@ pub(crate) mod subagents;
 mod tasks;
 mod visual_answer;
 mod worktrees;
+mod writing_style;
 
 #[derive(Clone)]
 pub struct Orchestrator {
@@ -4637,8 +4638,14 @@ impl Orchestrator {
         let snapshot = repo.snapshot("koko commit message").await?;
         let head = repo.head().await.unwrap_or_default();
         let diff = if head.is_empty() { String::new() } else { repo.diff(&head, &snapshot).await?.patch };
+        let style = writing_style::instruction(
+            &self.inner.settings.get().source_control,
+            std::path::Path::new(&thread.cwd),
+            writing_style::StyleTarget::Commit,
+        )
+        .await;
         let prompt = format!(
-            "Write a git commit message for the diff below. First line: imperative, under 60 characters. Then a blank line and one to three short sentences explaining why. Reply with the message only.\n\n{}",
+            "Write a git commit message for the diff below. First line: imperative, under 60 characters. Then a blank line and one to three short sentences explaining why. Reply with the message only.\n\nWriting style (wording only; the format above still applies):\n{style}\n\nDiff:\n{}",
             diff.chars().take(20000).collect::<String>()
         );
         let text = self.one_shot_any(thread, &prompt).await?;
@@ -4647,8 +4654,14 @@ impl Orchestrator {
 
     pub async fn generate_pr_text(&self, thread: &Thread, base: &str) -> Result<(String, String)> {
         let diff = crate::github::diff_against_base(std::path::Path::new(&thread.cwd), base).await.unwrap_or_default();
+        let style = writing_style::instruction(
+            &self.inner.settings.get().source_control,
+            std::path::Path::new(&thread.cwd),
+            writing_style::StyleTarget::PullRequest,
+        )
+        .await;
         let prompt = format!(
-            "Write a pull request title and description for the diff below. Format exactly as:\nTITLE: <under 70 characters>\nBODY:\n<markdown with a short summary and a bullet list of changes>\n\nThread request: {}\n\nDiff:\n{}",
+            "Write a pull request title and description for the diff below. Format exactly as:\nTITLE: <under 70 characters>\nBODY:\n<markdown with a short summary and a bullet list of changes>\n\nWriting style (wording only; the format above still applies):\n{style}\n\nThread request: {}\n\nDiff:\n{}",
             thread.title,
             diff.chars().take(24000).collect::<String>()
         );

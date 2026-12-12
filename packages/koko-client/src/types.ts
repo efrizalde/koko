@@ -3357,6 +3357,18 @@ export interface Settings {
   thread_cleanup?: Record<string, ThreadCleanupSettings>;
   /** Per-model prices and model mappings for usage cost totals. Absent: agent-reported costs only. */
   usage?: UsageSettings;
+  /** How generated commit messages and pull request text are written. Absent from an older daemon (repository conventions). */
+  source_control?: SourceControlSettings;
+}
+
+/** Which voice generated source-control text follows. */
+export type WritingStyle = "repository" | "conventional" | "custom";
+
+/** The writing style for generated commit messages and pull request text: wording only, never the format. */
+export interface SourceControlSettings {
+  writing_style: WritingStyle;
+  /** The user's own style instructions for `custom`, kept across style switches. At most 2000 characters reach a prompt. */
+  custom_writing_style?: string;
 }
 
 /** A custom price for one model, USD per million tokens. */

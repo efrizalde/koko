@@ -659,6 +659,15 @@ highlight, frost classes, readability floors), not a blur filter.
   the rail's dots; view filters never shrink it. A platform that
   cannot show a count shows nothing rather than a stale number, and
   Settings › Notifications turns it off per device.
+- **Generated source-control text.** Commit messages and pull request
+  text are generated in the writing style chosen in Settings › General
+  › Source control: repository conventions by default (inferred from
+  that project's own recent subjects and titles, never another's),
+  Conventional Commits, or custom instructions. The choice is one quiet
+  select with a plain-language hint; custom instructions autosave,
+  survive style switches, and reset returns to repository conventions
+  without deleting them. Style steers wording only, the required
+  format always applies, and text typed by hand is never rewritten.
 
 ## Mobile Conventions (Expo)
 

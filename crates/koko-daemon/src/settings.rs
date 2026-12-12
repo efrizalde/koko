@@ -250,6 +250,13 @@ fn validate_settings(settings: &mut Settings) -> ValidateResult {
 }
 
 fn validate_core(settings: &mut Settings) -> ValidateResult {
+    // Bounded like the prompt that carries it; the desktop caps typing at
+    // the same length, so this only trims a hand-edited file or a patch
+    // from another machine instead of rejecting the whole document.
+    let custom = &mut settings.source_control.custom_writing_style;
+    if custom.chars().count() > koko_protocol::CUSTOM_WRITING_STYLE_MAX_CHARS {
+        *custom = custom.chars().take(koko_protocol::CUSTOM_WRITING_STYLE_MAX_CHARS).collect();
+    }
     validate_network(&mut settings.network)?;
     validate_orchestration(&settings.orchestration)?;
     settings.compaction.validate().map_err(|message| reject("compaction.auto_compact_tokens", message))?;

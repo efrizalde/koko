@@ -276,6 +276,13 @@ expression: schema_for!(Settings)
     "usage": {
       "description": "Usage pricing: per-model prices and model mappings for cost totals.",
       "$ref": "#/$defs/UsageSettings"
+    },
+    "source_control": {
+      "description": "How generated commit messages and pull request text are written.",
+      "$ref": "#/$defs/SourceControlSettings",
+      "default": {
+        "writing_style": "repository"
+      }
     }
   },
   "$defs": {
@@ -1236,6 +1243,40 @@ expression: schema_for!(Settings)
       "required": [
         "from",
         "to"
+      ]
+    },
+    "SourceControlSettings": {
+      "description": "The writing style for generated commit messages and pull request text.\nWording only: the generation format (subject length, `TITLE:`/`BODY:`\nshape) always applies, and text the user typed is never rewritten. The\nwriting model choice (`title_provider` and the thread's own provider)\nstays independent of this setting.",
+      "type": "object",
+      "properties": {
+        "writing_style": {
+          "$ref": "#/$defs/WritingStyle",
+          "default": "repository"
+        },
+        "custom_writing_style": {
+          "description": "The user's own style instructions, used when `writing_style` is\n`Custom`. Kept across style switches; only the first\n[`CUSTOM_WRITING_STYLE_MAX_CHARS`] characters reach a generation\nprompt.",
+          "type": "string"
+        }
+      }
+    },
+    "WritingStyle": {
+      "description": "Which voice generated source-control text follows.",
+      "oneOf": [
+        {
+          "description": "Match the repository's own conventions, inferred from its recent\ncommit subjects and pull request titles. Empty history (or no\nGitHub CLI) falls back to concise writing.",
+          "type": "string",
+          "const": "repository"
+        },
+        {
+          "description": "Conventional Commits (`feat(scope): description`).",
+          "type": "string",
+          "const": "conventional"
+        },
+        {
+          "description": "The user's custom instructions.",
+          "type": "string",
+          "const": "custom"
+        }
       ]
     }
   }
