@@ -3799,6 +3799,89 @@ export interface UsageLimitsResult {
   accounts?: ProviderLimits[];
   machines?: MachineUsageStatus[];
   quota_sources?: QuotaSourceStatus[];
+  /** Capacity across accounts and when it returns. Absent from older daemons. */
+  forecast?: QuotaForecast;
+}
+
+/** Accounts pooled by comparable window, and when their capacity returns. */
+export interface QuotaForecast {
+  pools: QuotaPool[];
+  /** Long windows resetting within 24h with 10+ points projected unused, soonest first, at most three. */
+  use_before_reset?: UseBeforeReset[];
+  /** Per provider with a cycle window: the cycle pool with the most left. */
+  headlines?: QuotaHeadline[];
+  /** Providers whose model-scoped readings differ from their all-models ones. */
+  split_views?: ProviderKind[];
+}
+
+/** A provider's cycle pool with the most left. All-models cycles compete first. */
+export interface QuotaHeadline {
+  provider: ProviderKind;
+  window: string;
+  window_minutes: number;
+  scope?: string;
+  remaining_percent: number;
+  estimated: boolean;
+  accounts: number;
+  pools_compared: number;
+  waves?: RecoveryWave[];
+}
+
+/** How a pool member's capacity weight is known. */
+export type QuotaCapacity = "measured" | "plan" | "assumed";
+
+export interface QuotaPool {
+  provider: ProviderKind;
+  window: string;
+  window_minutes: number;
+  /** The model or model group the window covers; absent for all models. */
+  scope?: string;
+  /** Six hours or shorter. */
+  short: boolean;
+  /** Capacity-weighted share left, 0–100. */
+  remaining_percent: number;
+  /** Some weight is an estimate: never show the level as exact. */
+  estimated: boolean;
+  members: QuotaPoolMember[];
+  waves?: RecoveryWave[];
+  unlock?: QuotaUnlock;
+}
+
+export interface QuotaPoolMember {
+  instance?: string;
+  account_key?: string;
+  machine_name?: string;
+  used_percent: number;
+  resets_at?: number;
+  /** Share of the pool's capacity, 0–1. */
+  share: number;
+  capacity: QuotaCapacity;
+  /** Spent: it comes back at its reset, not by retrying. */
+  exhausted: boolean;
+}
+
+export interface RecoveryWave {
+  /** Unix seconds. */
+  at: number;
+  accounts: string[];
+  remaining_before: number;
+  remaining_after: number;
+}
+
+export interface QuotaUnlock {
+  at: number;
+  remaining_after: number;
+  cycle_window: string;
+  cycle_remaining: number;
+}
+
+export interface UseBeforeReset {
+  provider: ProviderKind;
+  instance?: string;
+  account_key?: string;
+  window: string;
+  resets_at: number;
+  unused_percent: number;
 }
 
 /** One configured HTTP quota source. The bearer is never returned. */

@@ -21,6 +21,7 @@ use koko_protocol::{ProviderInstance, ProviderKind, Settings};
 use serde_json::json;
 
 use super::Orchestrator;
+use crate::quota_forecast::{MeasuredCapacity, forecast};
 use crate::usage::{StoredQuotaSource, UsageMonitor};
 use crate::usage_pool::{MachineLimits, pool_limits, summarize};
 
@@ -128,19 +129,31 @@ impl Orchestrator {
         out
     }
 
-    /// `usage.limits`, pooled when asked.
+    /// `usage.limits`, pooled when asked, with the quota forecast across
+    /// accounts attached.
     pub async fn usage_limits(&self, params: UsageLimitsParams) -> UsageLimitsResult {
-        if !params.pooled {
+        let mut result = if params.pooled {
+            let snapshots = self.all_snapshots(None).await;
+            let sources: Vec<MachineLimits> =
+                snapshots.into_iter().map(|(status, snapshot)| MachineLimits { status, result: snapshot.limits }).collect();
+            let mut pooled = pool_limits(sources);
+            pooled.quota_sources = self.usage().quota_status();
+            pooled
+        } else {
             let mut result = self.usage().limits(params).await;
             self.enrich_local_limits(&mut result);
-            return result;
-        }
-        let snapshots = self.all_snapshots(None).await;
-        let sources: Vec<MachineLimits> =
-            snapshots.into_iter().map(|(status, snapshot)| MachineLimits { status, result: snapshot.limits }).collect();
-        let mut pooled = pool_limits(sources);
-        pooled.quota_sources = self.usage().quota_status();
-        pooled
+            result
+        };
+        self.attach_forecast(&mut result);
+        result
+    }
+
+    /// Pool the answer's accounts and forecast their recovery. Accounts of a
+    /// provider turned off on this machine count as paused. No capacity is
+    /// measured yet, so every pool weights by plan estimates and says so.
+    fn attach_forecast(&self, result: &mut UsageLimitsResult) {
+        let paused = self.inner.settings.get().disabled_providers;
+        result.forecast = forecast(result, &paused, &MeasuredCapacity::new(), Utc::now().timestamp());
     }
 
     /// `usage.summary`, priced and mapped; pooled across machines when asked.
