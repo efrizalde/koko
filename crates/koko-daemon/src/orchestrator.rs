@@ -60,6 +60,7 @@ mod picker_refusals;
 mod project_map;
 pub(crate) mod provision;
 mod pull_links;
+mod recap;
 pub(crate) mod remote_delegation;
 mod request_tools;
 mod resend;
@@ -633,6 +634,9 @@ struct Inner {
     /// Regenerations in flight, by thread: a second regenerate while one is
     /// running returns it instead of sending another turn.
     regenerating: Mutex<HashMap<ThreadId, (TurnId, MessageId, bool)>>,
+    /// Threads with a recap generation running (`recap`): a second generate
+    /// request reports the running one instead of starting another.
+    recap_generating: std::sync::Mutex<HashSet<ThreadId>>,
     /// Woken whenever a queued follow-up may have become dispatchable, so the
     /// queue worker sleeps instead of polling the store.
     queue_wakeup: Notify,
@@ -1250,6 +1254,7 @@ impl Orchestrator {
                 harness_wait_ms: std::sync::atomic::AtomicU64::new(600_000),
                 pending_rewinds: Mutex::new(HashMap::new()),
                 regenerating: Mutex::new(HashMap::new()),
+                recap_generating: std::sync::Mutex::new(HashSet::new()),
                 queue_wakeup: Notify::new(),
                 queue_claims: std::sync::Mutex::new(HashMap::new()),
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
@@ -4556,6 +4561,36 @@ impl Orchestrator {
     }
 
     pub async fn generate_title(&self, thread: &Thread, first: &UserMessage) -> Result<Option<String>> {
+        let prompt = format!(
+            "Write a title for a coding session that starts with the request below. Reply with the title only, with no label or preface such as \"Title:\": at most 6 words, sentence case, no quotes, no trailing period.\n\nRequest:\n{}",
+            first.plain_text().chars().take(1500).collect::<String>()
+        );
+        match self
+            .one_shot_title_path(thread, &prompt, |text| {
+                let title = clean_title(text);
+                (!title.is_empty()).then_some(title)
+            })
+            .await
+        {
+            Ok(title) => Ok(Some(title)),
+            Err(e) => {
+                tracing::debug!(%e, "title generation skipped");
+                Ok(None)
+            }
+        }
+    }
+
+    /// Ask a model for a short prompt answer through the title-generation
+    /// path: the configured title provider first, then the thread's own
+    /// provider, then Claude Code and Codex, each under `one_shot_env`'s
+    /// account rules. `clean` judges each answer; an answer it rejects moves
+    /// on to the next provider. Shared by titles and thread recaps.
+    pub(crate) async fn one_shot_title_path(
+        &self,
+        thread: &Thread,
+        prompt: &str,
+        clean: impl Fn(&str) -> Option<String>,
+    ) -> Result<String> {
         let settings = self.inner.settings.get();
         let mut kinds = vec![thread.provider.kind];
         if let Some(k) = settings.title_provider {
@@ -4563,12 +4598,9 @@ impl Orchestrator {
         }
         kinds.push(ProviderKind::ClaudeCode);
         kinds.push(ProviderKind::Codex);
-        let prompt = format!(
-            "Write a title for a coding session that starts with the request below. Reply with the title only, with no label or preface such as \"Title:\": at most 6 words, sentence case, no quotes, no trailing period.\n\nRequest:\n{}",
-            first.plain_text().chars().take(1500).collect::<String>()
-        );
         let cwd = PathBuf::from(&thread.cwd);
         let mut seen = std::collections::HashSet::new();
+        let mut last: Option<anyhow::Error> = None;
         for kind in kinds {
             if !seen.insert(kind) {
                 continue;
@@ -4577,18 +4609,20 @@ impl Orchestrator {
             let Some(env) = self.one_shot_env(thread, kind) else { continue };
             let _harness = self.inner.harness_gates[&kind].read().await;
             let binary = self.binary_for(kind);
-            match driver.one_shot(&cwd, &prompt, binary.as_ref(), &env).await {
+            match driver.one_shot(&cwd, prompt, binary.as_ref(), &env).await {
                 Ok(text) => {
-                    let title = clean_title(&text);
-                    if !title.is_empty() {
-                        return Ok(Some(title));
+                    if let Some(cleaned) = clean(&text) {
+                        return Ok(cleaned);
                     }
                 }
                 Err(koko_drivers::DriverError::Unsupported(_)) => continue,
-                Err(e) => tracing::debug!(%kind, %e, "title provider failed"),
+                Err(e) => {
+                    tracing::debug!(%kind, %e, "title provider failed");
+                    last = Some(e.into());
+                }
             }
         }
-        Ok(None)
+        Err(last.unwrap_or_else(|| anyhow!("no provider can generate text right now")))
     }
 
     /// The environment a one-shot helper call on behalf of `thread` runs with, or `None` when that harness
@@ -12339,4 +12373,5 @@ for line in sys.stdin:
     include!("orchestrator/claude_session_tests.rs");
     include!("orchestrator/session_clear_tests.rs");
     include!("orchestrator/rewind_tests.rs");
+    include!("orchestrator/recap_tests.rs");
 }

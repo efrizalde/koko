@@ -14,6 +14,16 @@ test('open appends, focuses and dedupes', () => {
   expect(g.tabs[1]).toEqual(file('a.ts', 12))
 })
 
+test('the recap tab is a singleton that persists and reopens focused', () => {
+  let g = openIn(chatGroup(), { kind: 'recap' })
+  g = openIn(g, { kind: 'recap' })
+  expect(keys(g)).toEqual([CHAT, 'recap'])
+  expect(g.active).toBe('recap')
+  // A stored group keeps it; closing it returns to the chat.
+  expect(readGroup(JSON.parse(JSON.stringify(g)))?.tabs).toEqual(g.tabs)
+  expect(closeIn(g, 'recap').active).toBe(CHAT)
+})
+
 test('a preview tab is replaced by the next preview open and kept by a permanent one', () => {
   let g = openIn(chatGroup(), file('a.ts'), true)
   expect(g.preview).toBe('file:project:a.ts')

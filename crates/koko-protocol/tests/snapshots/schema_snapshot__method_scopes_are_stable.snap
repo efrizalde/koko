@@ -186,6 +186,10 @@ expression: scopes
   - "orchestration:read"
 - - threads.notes.set
   - "orchestration:operate"
+- - threads.recap.get
+  - "orchestration:read"
+- - threads.recap.generate
+  - "orchestration:operate"
 - - notes.list
   - "orchestration:read"
 - - notes.get
