@@ -78,8 +78,8 @@ export async function saveMachine(input: { id?: string; name: string; address: s
 }
 
 /** Say what went wrong in pairing and what to do next. */
-export function desktopPairingProblem(e: unknown): Error {
-  if (!(e instanceof PairingError)) return e instanceof Error ? e : Error(String(e))
+export function desktopPairingProblem(e: unknown): unknown {
+  if (!(e instanceof PairingError)) return e
   switch (e.reason) {
     case 'mismatch': return Error('This invitation belongs to a different machine. Add it separately.')
     case 'incomplete': return Error('The pairing response was incomplete. Create a new invitation.')
