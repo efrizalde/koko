@@ -30,9 +30,9 @@ use anyhow::{Context, Result};
 use base64::Engine;
 use chrono::{DateTime, Utc};
 use koko_protocol::methods::ThreadsExportResult;
-use koko_protocol::{ContentPart, MediaRef, Thread, TranscriptEntry, MEDIA_REF_KEY};
+use koko_protocol::{ContentPart, MEDIA_REF_KEY, MediaRef, Thread, TranscriptEntry};
 use koko_store::{Store, TranscriptFold};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
@@ -240,18 +240,10 @@ fn build_inner(store: &Store, paths: &Paths, thread: &Thread, spool_path: &Path,
 /// Suggested archive name from the thread title: no separators or control
 /// characters, never empty, always `.zip`.
 fn export_file_name(title: &str) -> String {
-    let cleaned: String = title
-        .chars()
-        .map(|c| if matches!(c, '/' | '\\' | ':') { '-' } else { c })
-        .filter(|c| !c.is_control())
-        .collect();
+    let cleaned: String = title.chars().map(|c| if matches!(c, '/' | '\\' | ':') { '-' } else { c }).filter(|c| !c.is_control()).collect();
     let stem: String = cleaned.trim().trim_start_matches('.').trim().chars().take(100).collect();
     let stem = stem.trim();
-    if stem.is_empty() {
-        "Koko thread.zip".into()
-    } else {
-        format!("{stem}.zip")
-    }
+    if stem.is_empty() { "Koko thread.zip".into() } else { format!("{stem}.zip") }
 }
 
 /// One entry as written to the machine file: credential shapes scrubbed from
@@ -266,10 +258,7 @@ fn entry_value(row: &TranscriptEntry) -> (Value, bool) {
             truncated = true;
             let preview: String = serde_json::to_string(output).unwrap_or_default().chars().take(64 * 1024).collect();
             if let Some(map) = value.as_object_mut() {
-                map.insert(
-                    "output".into(),
-                    json!({ "koko_export_truncated": true, "bytes": bytes, "preview": preview }),
-                );
+                map.insert("output".into(), json!({ "koko_export_truncated": true, "bytes": bytes, "preview": preview }));
             }
         }
     }
@@ -581,12 +570,7 @@ fn resolve_attachments(refs: Vec<AttachmentRef>) -> Vec<ManifestEntry> {
     let mut used_names: HashSet<String> = HashSet::new();
     refs.into_iter()
         .map(|attachment| {
-            let size = attachment
-                .file
-                .as_ref()
-                .and_then(|file| std::fs::metadata(file).ok())
-                .map(|meta| meta.len())
-                .or(attachment.size);
+            let size = attachment.file.as_ref().and_then(|file| std::fs::metadata(file).ok()).map(|meta| meta.len()).or(attachment.size);
             let mut reason: Option<String> = attachment.unavailable.map(str::to_string);
             if reason.is_none() {
                 match size {
@@ -651,11 +635,7 @@ fn readme(thread: &Thread, exported_at: DateTime<Utc>, entries: u64, manifest: &
     let listed = manifest.len() - included;
     let mut out = String::new();
     out.push_str(&format!("# {}\n\n", scrub_secrets(&thread.title)));
-    out.push_str(&format!(
-        "Exported from Koko on {} (UTC). {} transcript entries.\n\n",
-        exported_at.format("%Y-%m-%d %H:%M"),
-        entries
-    ));
+    out.push_str(&format!("Exported from Koko on {} (UTC). {} transcript entries.\n\n", exported_at.format("%Y-%m-%d %H:%M"), entries));
     out.push_str(
         "## Files\n\n\
          - `transcript.md` — the readable transcript. Tool input and output are previewed; \
@@ -917,11 +897,7 @@ fn render_entry(row: &TranscriptEntry, agent: &str, by_key: &HashMap<&str, &Mani
             format!("\n> Pull request: [{}/{}#{}]({})\n", link.owner, link.repo, link.number, link.url)
         }
         TranscriptEntry::Rotation { handoff, pending, .. } => {
-            let mut out = if *pending {
-                "\n> Context refresh started\n".to_string()
-            } else {
-                "\n> Context refreshed\n".to_string()
-            };
+            let mut out = if *pending { "\n> Context refresh started\n".to_string() } else { "\n> Context refreshed\n".to_string() };
             if let Some(handoff) = handoff.as_deref().filter(|text| !text.trim().is_empty()) {
                 out.push_str(&format!("\n<details><summary>Handoff</summary>\n\n{}\n\n</details>\n", handoff.trim()));
             }
@@ -1007,17 +983,9 @@ fn attachment_line(entry: Option<&ManifestEntry>, fallback_name: &str) -> String
         Some(entry) => match &entry.path {
             Some(path) => {
                 let image = entry.media_type.as_deref().is_some_and(|kind| kind.starts_with("image/"));
-                if image {
-                    format!("![{}]({path})", entry.name)
-                } else {
-                    format!("[{}]({path})", entry.name)
-                }
+                if image { format!("![{}]({path})", entry.name) } else { format!("[{}]({path})", entry.name) }
             }
-            None => format!(
-                "_(attachment `{}` not included: {})_",
-                entry.name,
-                entry.reason.as_deref().unwrap_or("not included")
-            ),
+            None => format!("_(attachment `{}` not included: {})_", entry.name, entry.reason.as_deref().unwrap_or("not included")),
         },
         None => format!("_(attachment `{fallback_name}`)_"),
     }
@@ -1194,14 +1162,7 @@ impl<W: Write> ZipWriter<W> {
         descriptor.extend_from_slice(&(compressed as u32).to_le_bytes());
         descriptor.extend_from_slice(&(uncompressed as u32).to_le_bytes());
         self.write_all(&descriptor)?;
-        self.central.push(CentralEntry {
-            name: name.to_string(),
-            method,
-            crc,
-            compressed,
-            uncompressed,
-            local_offset,
-        });
+        self.central.push(CentralEntry { name: name.to_string(), method, crc, compressed, uncompressed, local_offset });
         Ok(())
     }
 
@@ -1250,7 +1211,9 @@ impl<W: Write> ZipWriter<W> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use koko_protocol::{EventOrigin, EventPayload, MessageId, Project, ProviderInstance, ProviderKind, StopReason, TurnId, Usage, UserMessage};
+    use koko_protocol::{
+        EventOrigin, EventPayload, MessageId, Project, ProviderInstance, ProviderKind, StopReason, TurnId, Usage, UserMessage,
+    };
     use std::io::Read as _;
 
     #[test]
@@ -1261,10 +1224,7 @@ mod tests {
         assert_eq!(scrub_secrets("AKIAIOSFODNN7EXAMPLE"), "…");
         assert_eq!(scrub_secrets("xoxb-1234567890-abcd"), "…");
         assert_eq!(scrub_secrets("AIzaSyA1234567890abcdefghij"), "…");
-        assert_eq!(
-            scrub_secrets("before\n-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----\nafter"),
-            "before\n…\nafter"
-        );
+        assert_eq!(scrub_secrets("before\n-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----\nafter"), "before\n…\nafter");
         assert_eq!(scrub_secrets("-----BEGIN PRIVATE KEY-----\nnever closed"), "…");
         // Prose about tokens, short lookalikes, and embedded words stay.
         assert_eq!(scrub_secrets("the token count is high"), "the token count is high");
@@ -1402,10 +1362,7 @@ mod tests {
                 ContentPart::Text { text: "use sk-abcdefghijklmnop1234 and read these".into() },
                 ContentPart::Attachment { asset_id: present_id, name: "notes.txt".into(), media_type: "text/plain".into(), size: 10 },
                 ContentPart::Attachment { asset_id: missing_id, name: "gone.pdf".into(), media_type: "application/pdf".into(), size: 99 },
-                ContentPart::Image {
-                    media_type: "image/png".into(),
-                    data: base64::engine::general_purpose::STANDARD.encode(b"png-bytes"),
-                },
+                ContentPart::Image { media_type: "image/png".into(), data: base64::engine::general_purpose::STANDARD.encode(b"png-bytes") },
             ],
         };
         turn(&store, &thread, prompt, "Done. The token count is fine.");
@@ -1461,8 +1418,7 @@ mod tests {
         assert_eq!(result.file_name, "Koko thread.zip");
         assert_eq!(result.entries, 0);
         let files = read_zip(&std::fs::read(export_file(&paths, &result.export_id).unwrap()).unwrap());
-        let machine: Value =
-            serde_json::from_slice(&files.iter().find(|(name, _)| name == "thread.json").unwrap().1).unwrap();
+        let machine: Value = serde_json::from_slice(&files.iter().find(|(name, _)| name == "thread.json").unwrap().1).unwrap();
         assert_eq!(machine["entries"].as_array().unwrap().len(), 0);
 
         // Many turns exercise the drain path; every row still lands, in order.

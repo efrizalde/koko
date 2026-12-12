@@ -2621,6 +2621,8 @@ mod session_marker_tests {
 
     #[test]
     fn drain_settled_writes_old_turns_out_and_keeps_the_last_turn_whole() {
+        use chrono::{TimeZone, Utc};
+        use uuid::Uuid;
         let thread_id = Uuid::from_u128(1);
         let at = Utc.timestamp_opt(1_700_000_000, 0).single().unwrap();
         let ev = |seq, turn, payload| ThreadEvent { seq, thread_id, turn_id: Some(turn), at, payload };
@@ -2661,15 +2663,25 @@ mod session_marker_tests {
 
     #[test]
     fn drain_settled_stops_at_an_unsettled_row() {
+        use chrono::{TimeZone, Utc};
+        use uuid::Uuid;
         let thread_id = Uuid::from_u128(1);
         let at = Utc.timestamp_opt(1_700_000_000, 0).single().unwrap();
         let ev = |seq, turn, payload| ThreadEvent { seq, thread_id, turn_id: Some(turn), at, payload };
         let tool = ToolCall { id: "call-1".into(), name: "bash".into(), input: serde_json::Value::Null, parent_id: None };
         let events = vec![
-            ev(1, TurnId::from_u128(2), EventPayload::TurnStarted { message_id: MessageId::from_u128(11), message: UserMessage::text("one") }),
+            ev(
+                1,
+                TurnId::from_u128(2),
+                EventPayload::TurnStarted { message_id: MessageId::from_u128(11), message: UserMessage::text("one") },
+            ),
             // A tool call that never completed blocks the prefix behind it.
             ev(2, TurnId::from_u128(2), EventPayload::ToolCallStarted { call: tool, origin: EventOrigin::Root }),
-            ev(3, TurnId::from_u128(3), EventPayload::TurnStarted { message_id: MessageId::from_u128(12), message: UserMessage::text("two") }),
+            ev(
+                3,
+                TurnId::from_u128(3),
+                EventPayload::TurnStarted { message_id: MessageId::from_u128(12), message: UserMessage::text("two") },
+            ),
         ];
         let mut fold = super::TranscriptFold::default();
         for event in &events {
