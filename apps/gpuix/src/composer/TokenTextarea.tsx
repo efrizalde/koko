@@ -28,6 +28,9 @@ interface Props extends TextareaProps {
 }
 const historyDoc = (text: string) => ({ text, marks: [], lines: [] })
 const EMPTY_DECORATIONS: InputDecoration[] = []
+/** Keys this editor handles before native editing: copy/cut (chip-aware text), undo/redo (its own history), and deletion
+ *  (the history records the selection the deletion started from). */
+const EDITOR_KEYS = ['c', 'x', 'z', 'y', 'backspace', 'delete'] as const
 /** Inline labels are native atomic runs. Offset conversion is confined here;
  * completion queries, clipboard serialization and wire parts use raw tokens. */
 export function TokenTextarea({ references, editorRef, nativeRef, onEditorError, wash, ...props }: Props) {
@@ -35,7 +38,9 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
   const accent = t.v('--color-accent-blue')
   const renderer = useGpuixRequired()
   const node = useRef<PublicInstance | null>(null)
-  const projection = tokenText(props.value, references)
+  // Memoized: a new projection object on every render would also rebuild `decorations` below, which the decorated input
+  // then re-serializes. The value and references are unchanged on renders that only touch other composer state.
+  const projection = useMemo(() => tokenText(props.value, references), [props.value, references])
   const live = useRef(projection)
   live.current = projection
   const history = useRef(new RichHistory({ doc: historyDoc(props.value), start: props.value.length, end: props.value.length }))
@@ -80,11 +85,11 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
     const range = nativeSelection(node.current.id), doc = live.current
     return { ...range, start: tokenSourceOffset(doc, range.start), end: tokenSourceOffset(doc, range.end, true) }
   }
-  const emit = (value: string, at: number, typed: boolean, record = true, refs: readonly TokenReference[] = references) => {
+  const emit = (value: string, at: number, typed: boolean, record = true, refs: readonly TokenReference[] = references, doc?: TokenText) => {
     lastEmitted.current = value; uncommitted.current.push(value)
     if (uncommitted.current.length > 32) uncommitted.current.shift()
     caret.current = { start: at, end: at, reversed: false }
-    live.current = tokenText(value, refs)
+    live.current = doc ?? tokenText(value, refs)
     if (record) history.current.record({ doc: historyDoc(value), start: at, end: at }, typed)
     props.onChange?.({ value, elementId: node.current?.id ?? 0, eventType: 'change' })
   }
@@ -105,7 +110,7 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
     eventRange.current = null
     nativeCapabilities(renderer).editInput(id, { ...change, expectedValue: previous.text })
     const wanted = selection ?? { start: at, end: at, reversed: false }
-    emit(value, at, false, record, refs)
+    emit(value, at, false, record, refs, next)
     caret.current = wanted
     // `editInput` is synchronous, so the native buffer is `next.text` right now: place the caret against it here rather
     // than from a timer that can run before or after the host's own value write.
@@ -147,6 +152,8 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
     const selection = read()
     history.current.selection(selection.start, selection.end, selection.reversed)
   }
+  const ownKeys = props.interceptKeys?.join('\u0000') ?? ''
+  const interceptKeys = useMemo(() => [...new Set([...(props.interceptKeys ?? []), ...EDITOR_KEYS])], [ownKeys])
   const decorations = useMemo(() => {
     const washMarks = washDecoration(projection, wash, accent)
     if (projection.spans.length === 0 && washMarks.length === 0) return EMPTY_DECORATIONS
@@ -158,7 +165,7 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
   return <DecoratedTextarea {...props} value={projection.text}
     ref={element => { node.current = element; if (typeof nativeRef === 'function') nativeRef(element); else if (nativeRef) nativeRef.current = element }}
     decorations={decorations}
-    interceptKeys={[...new Set([...(props.interceptKeys ?? []), 'c', 'x', 'z', 'y', 'backspace', 'delete'])]}
+    interceptKeys={interceptKeys}
     onChange={event => {
       adopt(event)
       const value = event.value ?? ''
@@ -168,7 +175,7 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
       const interim = tokenText(next.value, references)
       const at = range ? tokenSourceOffset(interim, range.start, true) : next.caret
       // Ordinary native typing has already placed the caret; no second write.
-      emit(next.value, at, !composing.current && Math.abs(value.length - previous.text.length) === 1, !range?.composing)
+      emit(next.value, at, !composing.current && Math.abs(value.length - previous.text.length) === 1, !range?.composing, references, interim)
       composing.current = !!range?.composing
       caret.current = null
     }}

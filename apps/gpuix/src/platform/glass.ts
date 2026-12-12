@@ -27,8 +27,15 @@ export const wash = (t: Theme, g: GlassTokens, a: number) => g.on ? ink(t, a) : 
 export const frostedWith = (on: boolean, backdrops: boolean, patched: boolean, enabled: ReadonlySet<FrostClass>, c: FrostClass) => on && backdrops && patched && enabled.has(c)
 /** Whether a frost class blurs right now: whole-window glass, scene backdrops allowed, an addon whose renderer blurs (`BACKDROP_BLUR`), class enabled. */
 export const frosted = (g: GlassTokens, c: FrostClass) => frostedWith(g.on, backdropAllowed(), BACKDROP_BLUR, FROST_ENABLED, c)
-/** The `backdrop` prop for a frosted element, or undefined. */
-export const frostBackdrop = (g: GlassTokens, c: FrostClass, radius: number): BackdropFilter | undefined => frosted(g, c) ? { ...BACKDROP.frost, radius } : undefined
+const frostByRadius = new Map<number, BackdropFilter>()
+/** The `backdrop` prop for a frosted element, or undefined. One shared object per radius: a fresh object each render would
+ *  make the host diff it as a changed prop on every render of the element (the composer card re-renders per keystroke). */
+export const frostBackdrop = (g: GlassTokens, c: FrostClass, radius: number): BackdropFilter | undefined => {
+  if (!frosted(g, c)) return undefined
+  let filter = frostByRadius.get(radius)
+  if (!filter) frostByRadius.set(radius, filter = { ...BACKDROP.frost, radius })
+  return filter
+}
 /** A frost class's fill: the frost tint when it blurs, `denseFloat` when glass but not blurred, else the Solid fill. */
 export function frostFill(g: GlassTokens, c: FrostClass, solid: string, tint: 'frost' | 'frostMenu' | 'frostStacked' = 'frost'): string {
   if (!g.on) return solid
