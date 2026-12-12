@@ -77,17 +77,15 @@ export function AsyncQuestions({
   const [error, setError] = useState("");
   // Kept answers reopen where the user left them.
   const drafts = useQuestionDrafts();
-  const draftAdopted = useRef(false);
-  useEffect(() => {
-    if (draftAdopted.current) return;
-    const kept = drafts[`async:${request.id}`];
-    if (!kept) return;
-    draftAdopted.current = true;
+  const [draftAdopted, setDraftAdopted] = useState(false);
+  const keptAsync = drafts[`async:${request.id}`];
+  if (keptAsync && !draftAdopted) {
+    setDraftAdopted(true);
     setAnswers(request.questions.map((_, i) => {
-      const a = kept.answers.find((x) => x.id === String(i));
+      const a = keptAsync.answers.find((x) => x.id === String(i));
       return a?.touched ? a.custom || a.selected[0] || "" : "";
     }));
-  }, [drafts, request.id]);
+  }
   useEffect(() => {
     saveQuestionDraft({
       key: `async:${request.id}`,
@@ -290,16 +288,14 @@ function DecisionPanel({ approval }: { approval: ApprovalRequest }) {
   // Kept draft answers reopen where the user left them; the store hydrates once at start.
   const drafts = useQuestionDrafts();
   const [touched, setTouched] = useState<Record<string, boolean>>({});
-  const draftAdopted = useRef(false);
-  useEffect(() => {
-    if (draftAdopted.current) return;
-    const kept = drafts[approval.id];
-    if (!kept) return;
-    draftAdopted.current = true;
+  const [draftAdopted, setDraftAdopted] = useState(false);
+  const kept = drafts[approval.id];
+  if (kept && !draftAdopted) {
+    setDraftAdopted(true);
     setSelected((s) => ({ ...s, ...Object.fromEntries(kept.answers.filter((a) => a.touched).map((a) => [a.id, a.selected])) }));
     setCustom((c) => ({ ...c, ...Object.fromEntries(kept.answers.filter((a) => a.custom).map((a) => [a.id, a.custom])) }));
     setTouched(Object.fromEntries(kept.answers.filter((a) => a.touched).map((a) => [a.id, true])));
-  }, [drafts, approval.id]);
+  }
   useEffect(() => {
     if (!questions.length) return;
     saveQuestionDraft({

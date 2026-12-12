@@ -25,7 +25,7 @@ import { useTidyOffer } from '../coordinator/tidy.ts'
 import { ApprovalCard } from '../requests/ApprovalCard.tsx'
 import { AsyncQuestionPanel, UserInputPanel } from '../requests/Question.tsx'
 import { ExpiredAnswersNotice } from '../requests/ExpiredNotice.tsx'
-import { useQuestionDrafts } from '../requests/questionDrafts.ts'
+import { clearQuestionDraft, useQuestionDrafts } from '../requests/questionDrafts.ts'
 import { isRowCard } from '../requests/actions.ts'
 import { loginRequestInput, permissionRequestInput, promptRequestInput } from '../../../../packages/koko-client/src/requestCards.ts'
 import { LoginRequestPanel } from '../requests/Login.tsx'
@@ -109,6 +109,12 @@ function RequestStack({ threadId }: { threadId: string }) {
   const blocks = useApp((s) => s.open.blocks)
   const expiredKeys = blocks.flatMap((block) => (block.kind === 'approval' && expiredQuestion(block.approval, block.decision) ? [block.approval.id] : []))
   const drafts = useQuestionDrafts()
+  // A question resolved any other way (answered elsewhere, auto-answered, turn ended) leaves no restore behind.
+  useEffect(() => {
+    for (const block of blocks) {
+      if (block.kind === 'approval' && block.decision && !expiredQuestion(block.approval, block.decision) && drafts[block.approval.id]?.threadId === threadId) clearQuestionDraft(block.approval.id)
+    }
+  }, [blocks, drafts, threadId])
   const showExpired = expiredKeys.some((key) => drafts[key]?.threadId === threadId)
   const visible = !!(request || held || activity.visible || showTray || showTidy || showExpired)
   const closed = !!approval && takesComposer(approval, phase) && !collapsed

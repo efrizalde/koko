@@ -2,6 +2,7 @@
 // the composer offering them back. Restore puts the answers into the composer
 // as editable text and sends nothing; Dismiss forgets them. Either way the
 // saved draft is gone, so the strip shows once.
+import { useEffect } from "react";
 import { View } from "react-native";
 import { expiredRestoreLines } from "../../../../packages/koko-client/src/questionDrafts";
 import { expiredQuestion } from "../../../../packages/koko-client/src/requestCards";
@@ -20,6 +21,13 @@ export function ExpiredAnswersBanner({
   onRestore: (lines: string[]) => void;
 }) {
   const drafts = useQuestionDrafts();
+  // A question resolved any other way (answered elsewhere, auto-answered, turn ended) leaves no restore behind.
+  useEffect(() => {
+    for (const block of blocks) {
+      if (block.kind === "approval" && block.decision && !expiredQuestion(block.approval, block.decision) && drafts[block.approval.id]?.threadId === threadId)
+        clearQuestionDraft(block.approval.id);
+    }
+  }, [blocks, drafts, threadId]);
   const expiredKeys = blocks.flatMap((block) =>
     block.kind === "approval" && expiredQuestion(block.approval, block.decision) ? [block.approval.id] : [],
   );

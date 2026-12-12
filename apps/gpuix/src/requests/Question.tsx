@@ -307,7 +307,7 @@ function QuestionCard({ specs, count, busy, error, onSend, onDecline, deadline, 
       updatedAt: Date.now(),
       answers: specs.filter((q) => !q.secret).map((q) => ({
         id: q.id,
-        title: splitQuestion(q.title, q.header).title,
+        title: q.title,
         selected: selected[q.id] ?? [],
         custom: custom[q.id] ?? '',
         touched: !!touched[q.id],

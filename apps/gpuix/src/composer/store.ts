@@ -569,19 +569,19 @@ export function insertChipIntoComposer(draftKey: string, part: MentionPart): boo
 
 // Restored answers to expired questions land in that thread's composer as editable
 // text (`ComposerView` registers by draft key and merges without duplicating).
-const answerRestorers = new Map<string, (lines: string[]) => void>()
-export function onComposerRestoreAnswers(draftKey: string, restore: (lines: string[]) => void) {
+const answerRestorers = new Map<string, (lines: string[]) => boolean>()
+export function onComposerRestoreAnswers(draftKey: string, restore: (lines: string[]) => boolean) {
   answerRestorers.set(draftKey, restore)
   return () => { if (answerRestorers.get(draftKey) === restore) answerRestorers.delete(draftKey) }
 }
-/** Puts `lines` into the composer showing `draftKey` (without its pane prefix): the focused pane's first. False when none shows it. */
+/** Puts `lines` into the composer showing `draftKey` (without its pane prefix): the focused pane first, then any other
+ *  pane that accepts them. False when no composer took them (none shows it, or every one is read-only), so the caller
+ *  keeps the saved answers instead of forgetting them. */
 export function restoreAnswersToComposer(draftKey: string, lines: string[]): boolean {
   const keys = [...answerRestorers.keys()].filter((key) => key === draftKey || key.endsWith(`:${draftKey}`))
   const focused = `${getFocusedPaneId()}:${draftKey}`
-  const restore = answerRestorers.get(keys.includes(focused) ? focused : keys[0] ?? '')
-  if (!restore) return false
-  restore(lines)
-  return true
+  const ordered = keys.includes(focused) ? [focused, ...keys.filter((key) => key !== focused)] : keys
+  return ordered.some((key) => answerRestorers.get(key)?.(lines))
 }
 
 export async function removeQueued(threadId: ThreadId, id: string) {

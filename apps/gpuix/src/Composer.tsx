@@ -1364,10 +1364,11 @@ export function ComposerView(input: ComposerViewProps) {
   // Answers restored from expired questions: editable text after whatever is already
   // drafted, lines already present skipped, then focus so the user can review and send.
   useEffect(() => onComposerRestoreAnswers(props.draftKey, (lines) => {
-    if (props.readOnly) return
+    if (props.readOnly) return false
     setText((current) => mergeRestoreText(current, lines))
     focusEditor()
-  }), [props.draftKey])
+    return true
+  }), [props.draftKey, props.readOnly])
 
   // A quote from the transcript's selection toolbar lands here as a chip.
   const insertQuote = (quote: Quote) => {
