@@ -241,10 +241,8 @@ fn recap_block(entry: &TranscriptEntry) -> Option<String> {
         }
         TranscriptEntry::Visual { visual, answer, .. } => {
             let mut block = format!("Visual shown: {}", cap_chars(visual.title.trim(), 200));
-            if let Some(answer) = answer {
-                if let Some(label) = &answer.label {
-                    block.push_str(&format!(" Answered: {}", cap_chars(label.trim(), 200)));
-                }
+            if let Some(label) = answer.as_ref().and_then(|answer| answer.label.as_ref()) {
+                block.push_str(&format!(" Answered: {}", cap_chars(label.trim(), 200)));
             }
             Some(block)
         }
