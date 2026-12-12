@@ -286,10 +286,20 @@ function ownLineImages(line: string, definitions: Map<string, ReferenceDefinitio
   return images.length ? images : null
 }
 const cache = new Map<string, MarkdownPart[]>()
+const MAX_MD_CACHE = 256
 /** Top-level fences only: nested list/quote fences remain native Markdown. */
 export function markdownParts(source: string): MarkdownPart[] {
   const hit = cache.get(source)
   if (hit) return hit
+  // Fast path: plain prose with no fenced code blocks or Markdown images avoids line splits and regex passes.
+  if (!source.includes('```') && !source.includes('~~~') && !source.includes('![')) {
+    const parts: MarkdownPart[] = source ? [{ kind: 'prose', text: source, language: undefined, key: '0' }] : []
+    if (source.length <= 32_768) {
+      if (cache.size >= MAX_MD_CACHE) cache.delete(cache.keys().next().value!)
+      cache.set(source, parts)
+    }
+    return parts
+  }
   const parts: MarkdownPart[] = []
   const lines = source.split('\n')
   let prose: string[] = [], code: string[] = [], fence = '', language = ''
@@ -316,7 +326,7 @@ export function markdownParts(source: string): MarkdownPart[] {
   flush()
   // Cache only small answers; retained source strings must remain bounded.
   if (source.length <= 32_768) {
-    if (cache.size >= 64) cache.delete(cache.keys().next().value!)
+    if (cache.size >= MAX_MD_CACHE) cache.delete(cache.keys().next().value!)
     cache.set(source, parts)
   }
   return parts

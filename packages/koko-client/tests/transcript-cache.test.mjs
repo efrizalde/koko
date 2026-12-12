@@ -231,3 +231,31 @@ test("privacy controls support disabling writes/reads, TTL expiry across load/ha
   assert.equal(await cache.has("mac", "t3"), false);
   assert.equal(await cache.load("mac", "t3"), undefined);
 });
+
+test("hot in-memory LRU serves warm reopens without re-reading the store and invalidates cleanly", async () => {
+  const clock = fakeTimers();
+  const store = memoryTranscriptCacheStore();
+  let reads = 0;
+  const origRead = store.read.bind(store);
+  store.read = async (machineId, threadId) => {
+    reads++;
+    return origRead(machineId, threadId);
+  };
+  const cache = new TranscriptCache(store, {
+    schema: 1,
+    now: clock.now,
+    timers: clock.timers,
+    limits: { maxEntries: 4, ttlMs: 1_000 },
+  });
+  cache.schedule("mac", "t1", () => ({ lastSeq: 5, data: page(1) }));
+  await cache.flush();
+  assert.equal(reads, 0);
+  // Write populated hot LRU: repeated reopens skip disk/decode while honoring forget/clear/disable.
+  assert.deepEqual(await cache.load("mac", "t1"), { lastSeq: 5, data: page(1) });
+  assert.deepEqual(await cache.load("mac", "t1"), { lastSeq: 5, data: page(1) });
+  assert.equal(reads, 0);
+
+  await cache.forget("mac", "t1");
+  assert.equal(await cache.load("mac", "t1"), undefined);
+  assert.equal(reads, 1);
+});

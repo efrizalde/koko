@@ -4,7 +4,7 @@ import { expect, mock, test } from 'bun:test'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import path from 'node:path'
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import type { ProviderModel, ProviderStatus } from '../../../../packages/koko-client/src/types.ts'
 import type { ModelPickerProps } from './ModelPicker.tsx'
 
@@ -285,4 +285,126 @@ test('the arrow keys scroll the active row into view only when it leaves the lis
   h.fire(list, { eventType: 'visibleRange', startIndex: 8, endIndex: 21 })
   for (let i = 0; i < 9; i++) h.fire(search, { eventType: 'keyDown', key: 'up' })
   expect(h.scrolled.at(-1)?.[1]).toBeLessThanOrEqual(8)
+})
+
+test('effort bar offers UltraCode boost, inline Fast icon, compact Reset, and upward-only burst', async () => {
+  const h = harness()
+  const modelBase = 'claude-opus-4-6'
+  const models: ProviderModel[] = [
+    {
+      id: modelBase,
+      display_name: 'Claude Opus 4.6',
+      efforts: ['low', 'medium', 'high', 'max'],
+      default_effort: 'medium',
+      parameters: [
+        {
+          id: 'fast',
+          label: 'Fast mode',
+          default: 'off',
+          values: [
+            { value: 'off', label: 'Standard' },
+            { value: 'on', label: 'Fast' },
+          ],
+        },
+      ],
+      variants: [
+        { id: modelBase, params: { fast: 'off' }, efforts: ['low', 'medium', 'high', 'max'], default_effort: 'medium' },
+        { id: `${modelBase}:fast`, params: { fast: 'on' }, efforts: ['low', 'medium', 'high', 'max'], default_effort: 'medium' },
+      ],
+    },
+  ]
+  const providers: ProviderStatus[] = [{
+    kind: 'claude-code',
+    display_name: 'Claude Code',
+    available: true,
+    supported_permission_modes: [],
+    supports_fork: false,
+    supports_model_switch: true,
+    models,
+    instances: ['default'],
+  }]
+  const events: string[] = []
+  function Host() {
+    const [model, setModel] = useState(modelBase)
+    const [effort, setEffort] = useState<string>('medium')
+    return (
+      <ThemeProvider>
+        <ModelPicker
+          provider={{ kind: 'claude-code', instance: 'default' }}
+          providers={providers}
+          model={model}
+          effort={effort}
+          canPickModel
+          canPickProvider={false}
+          canReload={false}
+          loading={false}
+          busy={false}
+          accounts={[]}
+          onModelChange={async (m, e) => {
+            events.push(`model:${m}:${e ?? ''}`)
+            setModel(m)
+            if (e) setEffort(e)
+            return true
+          }}
+          onEffortChange={async (e) => {
+            events.push(`effort:${e}`)
+            setEffort(e)
+            return true
+          }}
+          onProviderChange={async () => true}
+          onReload={() => {}}
+          label={() => null}
+        />
+      </ThemeProvider>
+    )
+  }
+  h.render(<Host />)
+  h.fire(h.find('model-picker')!, { eventType: 'mouseDown' })
+  h.fire(h.find('model-picker')!, { eventType: 'click' })
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 15))
+  await settle()
+
+  // Inline compact Fast toggle replaces the tall separate switch row on multi-effort models.
+  expect(h.find('fast-row')).toBeUndefined()
+  expect(h.find('fast-toggle')).toBeDefined()
+  expect(h.find('effort-ultracode')).toBeDefined()
+  expect(h.find('effort-reset')).toBeUndefined()
+  expect(h.find('effort-tier-burst')).toBeUndefined()
+
+  // Stepping UP triggers the tier burst choreography; stepping DOWN stays calm.
+  h.fire(h.find('effort-slider')!, { eventType: 'keyDown', key: 'right' })
+  await settle()
+  expect(events.at(-1)).toBe('effort:high')
+  expect(h.find('effort-reset')).toBeDefined()
+  expect(h.find('effort-tier-burst')).toBeDefined()
+
+  h.fire(h.find('effort-slider')!, { eventType: 'keyDown', key: 'left' })
+  await settle()
+  expect(events.at(-1)).toBe('effort:medium')
+  expect(h.find('effort-tier-burst')).toBeUndefined()
+
+  // UltraCode pill jumps straight to peak effort (`max`) with tier burst, then toggles back cleanly.
+  h.fire(h.find('effort-ultracode')!, { eventType: 'click' })
+  await settle()
+  expect(events.at(-1)).toBe('effort:max')
+  expect(h.find('effort-tier-burst')).toBeDefined()
+  expect(h.text()).toContain('Max')
+
+  h.fire(h.find('effort-ultracode')!, { eventType: 'click' })
+  await settle()
+  expect(events.at(-1)).toBe('effort:medium')
+  expect(h.find('effort-tier-burst')).toBeUndefined()
+
+  // Fast toggle + compact Reset restores both fast mode and default effort.
+  h.fire(h.find('fast-toggle')!, { eventType: 'click' })
+  await settle()
+  expect(events.at(-1)).toBe(`model:${modelBase}:fast:medium`)
+  h.fire(h.find('effort-slider')!, { eventType: 'keyDown', key: 'right' })
+  await settle()
+  expect(h.find('effort-reset')).toBeDefined()
+
+  h.fire(h.find('effort-reset')!, { eventType: 'click' })
+  await settle()
+  expect(events.at(-1)).toBe(`model:${modelBase}:medium`)
+  expect(h.find('effort-reset')).toBeUndefined()
 })

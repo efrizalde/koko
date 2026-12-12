@@ -42,7 +42,7 @@ import { createTranscriptNavigation } from './shared/lib/transcriptNavigation.ts
 import { T } from './transcript/glyphs.ts'
 import { alpha, CODE, muted } from './transcript/kit.tsx'
 import { over } from './theme.ts'
-import { AnswerImages, DateSeparator, Turn, TurnFooter, turnTimestamp } from './transcript/Turn.tsx'
+import { AnswerImages, DateSeparator, hasAnswerImages, Turn, TurnFooter, turnTimestamp } from './transcript/Turn.tsx'
 import { QuoteToolbar } from './transcript/QuoteToolbar.tsx'
 import { noteQuoteMouseUp } from './transcript/quoteSelection.ts'
 import { RotationRow } from './transcript/Rotation.tsx'
@@ -218,7 +218,13 @@ export function Transcript() {
   // Every answer block/chunk is a direct virtual-list item. Expanding a 5k
   // line fence never mounts 5k native rows, nor adds a nested scroller.
   type RenderRow = FindRowInfo & {key: string; turn: TurnGroup; node: React.ReactNode; estimate?: number}
-  const rowCache = useMemo(() => new Map<string, {turn: TurnGroup; date: string | null; isLast: boolean; running: boolean; code: typeof codeState; math: boolean; rows: RenderRow[]}>(), [threadId])
+  type CodeSlice = [string, CodeState | undefined][]
+  const EMPTY_CODE_SLICE: CodeSlice = []
+  const sameCodeSlice = (slice: CodeSlice, next: Record<string, CodeState>) => {
+    for (let i = 0; i < slice.length; i++) if (next[slice[i]![0]] !== slice[i]![1]) return false
+    return true
+  }
+  const rowCache = useMemo(() => new Map<string, {turn: TurnGroup; date: string | null; isLast: boolean; running: boolean; codeSlice: CodeSlice; math: boolean; rows: RenderRow[]}>(), [threadId])
   const keyOf = useMemo(() => keyTurns(new Map()), [threadId])
   const rows = useMemo(() => {
     const keep = new Set<string>()
@@ -230,18 +236,19 @@ export function Transcript() {
       const date = startsDay ? at : null, isLast = i === turns.length - 1
       keep.add(key)
       const cached = rowCache.get(key)
-      if(cached && cached.turn === turn && cached.date === date && cached.isLast === isLast && cached.running === running && cached.code === codeState && cached.math === mathOn) return cached.rows
+      if(cached && cached.turn === turn && cached.date === date && cached.isLast === isLast && cached.running === running && cached.math === mathOn && sameCodeSlice(cached.codeSlice, codeState)) return cached.rows
       // Koko's compaction of an idle thread is one notice row: no message, work or footer of its own.
       const idle = turn.work.find((block): block is Extract<typeof block, { kind: 'idle_compaction' }> => block.kind === 'idle_compaction')
       if (idle) {
         const rows: RenderRow[] = [{ key, turn, estimate: 34, node: <Row><IdleCompactionRow block={idle} /></Row> }]
-        rowCache.set(key, { turn, date, isLast, running, code: codeState, math: mathOn, rows })
+        rowCache.set(key, { turn, date, isLast, running, codeSlice: EMPTY_CODE_SLICE, math: mathOn, rows })
         return rows
       }
       const result: RenderRow[] = [{ key, turn, main: true, estimate: (turn.user ? 52 : 0) + (turn.work.length ? 36 : 0) + (startsDay ? 44 : 0), node: <TurnItem nodes={turnNodes.current} turn={turn} threadId={threadId!} isLast={i === turns.length - 1} threadRunning={i === turns.length - 1 && threadRunning} dateAt={startsDay ? at : null} /> }]
-      const remember = () => { rowCache.set(key, {turn, date, isLast, running, code:codeState, math:mathOn, rows:result}); return result }
+      let codeSlice: CodeSlice = EMPTY_CODE_SLICE
+      const remember = () => { rowCache.set(key, {turn, date, isLast, running, codeSlice, math:mathOn, rows:result}); return result }
       if (running) return remember()
-      result.push({ key: `${key}:images`, turn, estimate: galleryEstimate(turn.images.length), node: <Row><AnswerImages group={turn} threadId={threadId!} /></Row> })
+      if (hasAnswerImages(turn)) result.push({ key: `${key}:images`, turn, estimate: galleryEstimate(turn.images.length), node: <Row><AnswerImages group={turn} threadId={threadId!} /></Row> })
       const answerText = turn.answer?.text ?? ''
       const answerSeq = turn.answer?.seq ?? -1
       const parts = markdownParts(answerText)
@@ -272,20 +279,32 @@ export function Transcript() {
           }
         } else if (part.kind === 'code' && isMathLanguage(part.language) && mathOn) {
           // One row: the header (Preview/Source, copy) and the formula or its TeX source.
-          const state = codeState[partKey] ?? { expanded: false, wrap: false }
+          const entry = codeState[partKey]
+          if (codeSlice === EMPTY_CODE_SLICE) codeSlice = []
+          codeSlice.push([partKey, entry])
+          const state = entry ?? { expanded: false, wrap: false }
           result.push({ key: partKey, turn, node: <Row><MathBlock tex={part.text} source={part.text} showSource={!!state.source} onSource={source => setCodeState(value => ({ ...value, [partKey]: { ...state, source } }))} /></Row> })
         } else if (part.kind === 'code' && isSvgLanguage(part.language) && part.closed) {
           // One row: the header (Preview/Source, expand, copy) and the picture or its source. A fence
           // still streaming stays code below until its closing fence arrives (#338).
-          const state = codeState[partKey] ?? { expanded: false, wrap: false }
+          const entry = codeState[partKey]
+          if (codeSlice === EMPTY_CODE_SLICE) codeSlice = []
+          codeSlice.push([partKey, entry])
+          const state = entry ?? { expanded: false, wrap: false }
           result.push({ key: partKey, turn, node: <Row><SvgBlock code={part.text} source={!!state.source} onSource={source => setCodeState(value => ({ ...value, [partKey]: { ...state, source } }))} /></Row> })
         } else if (part.kind === 'code' && part.language === 'mermaid') {
           // One row: the header (Preview/Source, expand, copy) and the diagram or its source.
-          const state = codeState[partKey] ?? { expanded: false, wrap: false }
+          const entry = codeState[partKey]
+          if (codeSlice === EMPTY_CODE_SLICE) codeSlice = []
+          codeSlice.push([partKey, entry])
+          const state = entry ?? { expanded: false, wrap: false }
           result.push({ key: partKey, turn, node: <Row><MermaidBlock code={part.text} source={!!state.source} onSource={source => setCodeState(value => ({ ...value, [partKey]: { ...state, source } }))} /></Row> })
         } else if (part.kind === 'code') {
           // Desktop code starts unwrapped; horizontal scrolling preserves long lines.
-          const state = codeState[partKey] ?? { expanded: false, wrap: false }
+          const entry = codeState[partKey]
+          if (codeSlice === EMPTY_CODE_SLICE) codeSlice = []
+          codeSlice.push([partKey, entry])
+          const state = entry ?? { expanded: false, wrap: false }
           const update = (patch: Partial<typeof state>) => setCodeState(value => ({ ...value, [partKey]: { ...state, ...patch } }))
           const partStart = locate(part.text, cursor)
           cursor = partStart + part.text.length

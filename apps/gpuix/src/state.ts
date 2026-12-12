@@ -402,7 +402,7 @@ const prefetch = createThreadPrefetch({
   listed: (id, machineId) => state.threads.find(t => t.id === id && t.machineId === machineId),
   hasSession: (key) => sessions.has(key),
 })
-const PREFETCH_AFTER_LAUNCH_MS = 1500
+const PREFETCH_AFTER_LAUNCH_MS = 400
 /** Fetch a thread's first page ahead of a click (a hovered sidebar row). */
 export function prefetchThread(id: ThreadId, machineId?: MachineId) {
   if (process.env.KOKO_THREAD_PREFETCH !== '0') prefetch.hover(id, machineOfThreadId(id, machineId))
