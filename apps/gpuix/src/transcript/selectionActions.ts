@@ -19,7 +19,7 @@ import { clearNativeSelection } from '../platform/os.ts'
 import { isPrimaryChord } from '../platform/keys.ts'
 import { focusPane, getPaneState } from '../state.ts'
 import { clearQuoteSelection, getQuoteSelection, type QuoteSelection } from './quoteSelection.ts'
-import { openNewChatFromSelection } from './newChatFromSelection.ts'
+import { openNewChatFromSelection } from './newChatFromSelection.tsx'
 
 /** The selection as a citation chip in its own chat's composer; that composer takes the keyboard. */
 export function quoteSelection(selection: QuoteSelection) {

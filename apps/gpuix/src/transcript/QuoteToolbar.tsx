@@ -63,7 +63,12 @@ export function QuoteToolbar({ paneId, threadId, paneWidth }: { paneId: string; 
       position={{ x: selection.x, y: selection.y - 8 }}
       anchor="bottomCenter"
       fit="switch"
-      onMouseDownOutside={() => { clearQuoteSelection(); clearNativeSelection() }}
+      onMouseDownOutside={(event: { button?: number; isRightClick?: boolean }) => {
+        clearQuoteSelection()
+        // A right press is headed for the message menu, whose mouse-down
+        // capture still needs the selection; its actions clear it.
+        if (!event?.isRightClick && event?.button !== 2) clearNativeSelection()
+      }}
       style={{ ...popoverStyle(t), padding: 4 }}
     >
       <div style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 2 }}>
