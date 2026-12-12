@@ -285,7 +285,7 @@ impl Orchestrator {
         self.validate_provider_selection(params.project_id, &params.provider, model.as_deref(), params.effort.as_deref()).await?;
         let permission_mode =
             params.permission_mode.unwrap_or_else(|| default_provider_permission(params.provider.kind, settings.default_permission_mode));
-        super::accounts::validate_driver_permission(&self.inner.drivers, params.provider.kind, None, permission_mode)?;
+        self.validate_mode(&params.provider, None, permission_mode)?;
         let rotation = self.begin_rotation(current.id, RotationReason::HarnessSwitch, parked_live).await.map_err(|_| busy())?;
         let switch = super::rotation::HarnessSwitch { provider: params.provider, model, effort: params.effort, permission_mode };
         self.run_rotation(rotation, Some(switch)).await

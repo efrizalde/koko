@@ -67,6 +67,7 @@ import { PATCHED_NATIVE } from './native/local-build.ts'
 import { TitleBar, usePanelOpen } from './nav/TitleBar.tsx'
 import { Sidebar } from './Sidebar.tsx'
 import { startAgentToasts } from './shell/agentToasts.ts'
+import { startOsBadge } from './shell/osBadge.ts'
 import { startRequestProgress } from './requests/progress.ts'
 import { ConnectionBanner, useWelcome, Welcome, type WelcomeKind } from './shell/Connection.tsx'
 import { ErrorBoundary } from './shell/ErrorBoundary.tsx'
@@ -202,6 +203,7 @@ function Workspace() {
   useEffect(() => {
     startLive()
     startAgentToasts()
+    startOsBadge()
     startRequestProgress()
     installWindowSurface()
   }, [connectionStatus])

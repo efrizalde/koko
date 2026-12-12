@@ -83,6 +83,8 @@ export interface NavState {
   attentionFilter: boolean
   /** "Dismiss all": the event sequence each waiting or failed thread was dismissed at. */
   attentionDismissals: Record<ThreadId, number>
+  /** The clock attention expiry is judged against; the attention clock (`nav/attentionClock.ts`) advances it at each expiry. */
+  attentionNow: number
   /** The reader's project order; projects it does not name follow alphabetically. */
   projectOrder: string[]
   /** The sidebar lists one machine's threads when set (the "All machines" filter); null lists them all. Per window. */
@@ -124,6 +126,7 @@ const initialNav: NavState = {
   filter: DEFAULT_FILTER,
   attentionFilter: false,
   attentionDismissals: {},
+  attentionNow: Date.now(),
   projectOrder: [],
   machineFilter: null,
   composerDrafts: {},

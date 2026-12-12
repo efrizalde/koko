@@ -16,9 +16,11 @@ test("the daemon preview is preferred and used as-is", () => {
   assert.equal(preview.spoken, "Fixed the login bug.");
 });
 
-test("without a daemon preview the on-device reply is stripped and shown", () => {
+test("without a daemon preview the on-device reply quotes its first line", () => {
   const preview = rowPreview({ daemonPreview: null, fallbackReply: "## Done\n\nThe **login** bug is fixed." });
-  assert.equal(preview.text, "Done The login bug is fixed.");
+  assert.equal(preview.text, "Done");
+  const prose = rowPreview({ daemonPreview: null, fallbackReply: "The **login** bug is fixed.\n\nDetails follow." });
+  assert.equal(prose.text, "The login bug is fixed.");
 });
 
 test("a blank daemon preview falls through to the on-device reply", () => {

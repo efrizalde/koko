@@ -1385,8 +1385,7 @@ impl Orchestrator {
         // The mode can only narrow: never above what the delegating parent held.
         let permission_mode = narrower(params.permission_mode, origin.permission_cap);
         super::antigravity_rules::require_full_access_here(&self.inner.drivers, kind, permission_mode, &hub.self_name())?;
-        super::accounts::validate_driver_permission(&self.inner.drivers, kind, None, permission_mode)
-            .map_err(|error| RpcError::new(codes::INVALID_PARAMS, format!("{error:#}")))?;
+        self.validate_mode(&provider, None, permission_mode).map_err(|error| RpcError::new(codes::INVALID_PARAMS, format!("{error:#}")))?;
 
         let child_id = Uuid::now_v7();
         let mut members = Vec::new();
@@ -1482,6 +1481,7 @@ impl Orchestrator {
             older_at: None,
             keep_out_of_older: false,
             latest_reply_preview: None,
+            read_only: false,
             subagent: None,
             delegation: Some(info),
             members,

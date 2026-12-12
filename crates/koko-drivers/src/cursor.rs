@@ -51,8 +51,13 @@ fn validate_mode(mode: PermissionMode) -> Result<()> {
     if matches!(mode, PermissionMode::Auto | PermissionMode::FullAccess) {
         Ok(())
     } else {
-        Err(DriverError::Unsupported(
-            "Cursor SDK has no interactive approvals. Choose Auto-review (auto) or Full access. Existing CLI chats retain their original approvals.".into(),
+        Err(DriverError::problem(
+            koko_protocol::rpc::Problem::new(
+                koko_protocol::rpc::ProblemKind::InvalidInput,
+                "Cursor SDK has no interactive approvals. Choose Auto-review (auto) or Full access. Existing CLI chats retain their original approvals.",
+            )
+            .with_subject("mode")
+            .with_copy("That permission mode isn't available", "Cursor supports Auto and Full access. Choose one of those modes."),
         ))
     }
 }

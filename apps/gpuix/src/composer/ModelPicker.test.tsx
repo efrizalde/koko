@@ -205,6 +205,70 @@ test('search results are one item each in the virtual list, and rows that stay l
   expect(h.created() - before).toBe(0)
 })
 
+test('a refused model stops being offered; the current one stays, disabled', async () => {
+  const h = harness()
+  const models: ProviderModel[] = [
+    { id: 'p/current', display_name: 'Current', efforts: ['low', 'high'] },
+    { id: 'p/refused', display_name: 'Refused', efforts: ['low', 'high'] },
+    { id: 'p/plain', display_name: 'Plain', efforts: ['low', 'high'] },
+  ]
+  const providers: ProviderStatus[] = [{ kind: 'opencode', display_name: 'OpenCode', available: true, supported_permission_modes: [], supports_fork: false, supports_model_switch: true, models, instances: ['default'] }]
+  const picks: string[] = []
+  const panel = (
+    <ThemeProvider>
+      <ModelPicker provider={{ kind: 'opencode', instance: 'default' }} providers={providers} model="p/current" effort="low" canPickModel canPickProvider={false} canReload={false}
+        loading={false} busy={false} accounts={[]}
+        loadRefusals={async () => ({ models: ['p/current', 'p/refused'] })}
+        onModelChange={async (model) => { picks.push(model); return true }} onEffortChange={async () => true} onProviderChange={async () => true}
+        onReload={() => {}} label={() => null} />
+    </ThemeProvider>
+  )
+  h.render(panel)
+  h.fire(h.find('model-picker')!, { eventType: 'mouseDown' })
+  h.fire(h.find('model-picker')!, { eventType: 'click' })
+  // The refusal memory lands asynchronously; settle, then re-render the
+  // same panel so its state (open, query) survives.
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  h.render(panel)
+  expect(h.find('model-row-p/refused')).toBeUndefined()
+  expect(h.find('model-row-p/plain')).toBeDefined()
+  expect(h.find('model-row-p/current')).toBeDefined()
+  expect(h.text()).toContain('Not available for this agent')
+  // The disabled current row cannot be picked; a plain row still can.
+  h.fire(h.find('model-row-p/current')!, { eventType: 'click' })
+  expect(picks).toEqual([])
+  h.fire(h.find('model-row-p/plain')!, { eventType: 'click' })
+  expect(picks).toEqual(['p/plain'])
+})
+
+test('refused efforts leave the slider; a refused current effort cannot be re-committed', async () => {
+  const h = harness()
+  const models: ProviderModel[] = [{ id: 'p/m', display_name: 'Model', efforts: ['low', 'high', 'xhigh'], default_effort: 'low' }]
+  const providers: ProviderStatus[] = [{ kind: 'opencode', display_name: 'OpenCode', available: true, supported_permission_modes: [], supports_fork: false, supports_model_switch: true, models, instances: ['default'] }]
+  const committed: string[] = []
+  const panel = (
+    <ThemeProvider>
+      <ModelPicker provider={{ kind: 'opencode', instance: 'default' }} providers={providers} model="p/m" effort="xhigh" canPickModel canPickProvider={false} canReload={false}
+        loading={false} busy={false} accounts={[]}
+        loadRefusals={async () => ({ efforts: [{ model: 'p/m', effort: 'xhigh' }] })}
+        onModelChange={async () => true} onEffortChange={async (effort) => { committed.push(effort); return true }} onProviderChange={async () => true}
+        onReload={() => {}} label={() => null} />
+    </ThemeProvider>
+  )
+  h.render(panel)
+  h.fire(h.find('model-picker')!, { eventType: 'mouseDown' })
+  h.fire(h.find('model-picker')!, { eventType: 'click' })
+  await new Promise((resolve) => setTimeout(resolve, 0))
+  h.render(panel)
+  const slider = h.find('effort-slider')!
+  expect(slider).toBeDefined()
+  // Right from the refused top step commits nothing; left lands on an offered step.
+  h.fire(slider, { eventType: 'keyDown', key: 'right' })
+  expect(committed).toEqual([])
+  h.fire(slider, { eventType: 'keyDown', key: 'left' })
+  expect(committed).toEqual(['high'])
+})
+
 test('the arrow keys scroll the active row into view only when it leaves the list', () => {
   const h = harness()
   const { search, list } = open(h, catalog(600))

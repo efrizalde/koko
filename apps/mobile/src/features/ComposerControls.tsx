@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { limitPace } from "../../../../packages/koko-client/src/limitPace";
 import { Keyboard, Pressable, ScrollView, View } from "react-native";
 import Animated, { useReducedMotion } from "react-native-reanimated";
@@ -9,7 +9,8 @@ import { router } from "expo-router";
 import { useComposerProviders } from "../state/machineProviders";
 import { setDraft, useDraft } from "../state/draft";
 import { accountLabel } from "../state/accountLabel";
-import type { CoordinatorSwitchHarnessParams, PermissionMode, ProviderStatus, Thread } from "../state/protocol";
+import type { CoordinatorSwitchHarnessParams, PermissionMode, PickerRefusals, ProviderStatus, Thread } from "../state/protocol";
+import { NO_REFUSALS, isRefusedMode, isRefusedModel, modeOffered, modelOffered, offerableEfforts } from "../../../../packages/koko-client/src/pickerRefusals";
 import { coordinatorEditsEnforced } from "../../../../packages/koko-client/src/coordinator";
 import { providerDisplayName } from "../state/protocol";
 import {
@@ -240,12 +241,27 @@ export function ComposerOptions({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [modelQuery, setModelQuery] = useState("");
+  // Values this agent definitively refused (#337), re-read when the sheet
+  // opens and after a failed change, so they stop being offered.
+  const [refusals, setRefusals] = useState<PickerRefusals>(NO_REFUSALS);
+  const projectId = thread?.project_id ?? (draft.projectId || undefined);
+  const refreshRefusals = useCallback(() => {
+    void rpc("picker.refusals", {
+      provider: { kind, instance },
+      ...(projectId ? { project_id: projectId } : {}),
+      ...(thread?.provider_session_id ? { session_id: thread.provider_session_id } : {}),
+    })
+      .then(setRefusals)
+      .catch(() => setRefusals(NO_REFUSALS));
+  }, [kind, instance, projectId, thread?.provider_session_id]);
+  useEffect(refreshRefusals, [refreshRefusals]);
   const coordinator = !!thread?.coordinator_project_id;
   const idle = !thread || thread.status === "idle" || thread.status === "failed";
   // A provider subagent's harness and model belong to its parent.
   const canSwitchAgent = !thread?.subagent && idle;
   const { favorites, toggleFavorite } = useFavoriteModels();
-  const { models: visibleModels, customId } = modelChoices(provider?.models ?? [], model, modelQuery);
+  const { models: allChoices, customId } = modelChoices(provider?.models ?? [], model, modelQuery);
+  const visibleModels = allChoices.filter((choice) => !choice.id || modelOffered(refusals, choice.id, selectedModel?.id ?? model));
   // Starred models surface first: their own section when browsing, ahead of
   // the other matches when searching. A choice only carries a star when it
   // resolves to a catalog row (the Agent default and custom IDs have none).
@@ -267,14 +283,19 @@ export function ComposerOptions({
   const searching = modelQuery.trim().length > 0;
   // One harness can route the same model name through several backends.
   const multiBackend = catalogBackends(provider?.models ?? []).length > 1;
-  const efforts = [
-    "",
-    ...((selectedVariant(selectedModel, model)?.efforts?.length
+  const catalogEfforts =
+    (selectedVariant(selectedModel, model)?.efforts?.length
       ? selectedVariant(selectedModel, model)!.efforts
       : selectedModel?.efforts) ??
-      provider?.supported_efforts ??
-      []),
-  ];
+    provider?.supported_efforts ??
+    [];
+  const { steps: effortSteps, refused: refusedEfforts } = offerableEfforts(
+    catalogEfforts,
+    refusals,
+    [selectedVariant(selectedModel, model)?.id, selectedModel?.id, model],
+    effort,
+  );
+  const efforts = ["", ...effortSteps];
   const traits = selectedModel?.parameters ?? [];
   const values = traitValues(selectedModel, model);
 
@@ -286,6 +307,8 @@ export function ComposerOptions({
       return true;
     } catch (cause) {
       setError(errorText(cause, "change that setting"));
+      // The agent may just have refused this value; re-read its memory.
+      refreshRefusals();
       return false;
     } finally {
       setBusy(false);
@@ -359,17 +382,20 @@ export function ComposerOptions({
     const row = catalogRow(m);
     const starred = !!row && isFavoriteModel(favorites, kind, row, instance);
     const checked = selectedModelId === m.id;
+    const refused = !!m.id && isRefusedModel(refusals, m.id);
     return (
       <ListRow
         key={m.id || "default"}
         title={m.display_name}
         subtitle={
-          [multiBackend && m.provider ? backendLabel(m.provider) : null, m.id ? m.description : `${provider?.display_name ?? "The agent"} picks its own default`, m.custom ? "Custom model ID" : null]
-            .filter(Boolean)
-            .join(" · ") || undefined
+          refused
+            ? "Not available for this agent"
+            : [multiBackend && m.provider ? backendLabel(m.provider) : null, m.id ? m.description : `${provider?.display_name ?? "The agent"} picks its own default`, m.custom ? "Custom model ID" : null]
+                .filter(Boolean)
+                .join(" · ") || undefined
         }
         checked={checked}
-        disabled={busy}
+        disabled={busy || refused}
         onPress={() => chooseModel(m.id, m.default_effort, m.custom)}
         trailing={
           row ? (
@@ -414,14 +440,15 @@ export function ComposerOptions({
         <InsetGroup>
           {permissionChoices(kind, thread?.provider_session_id)
             .filter((m) => (kind === "cursor" && !!thread?.provider_session_id && !thread.provider_session_id.startsWith("cursor-sdk:")) || provider?.supported_permission_modes.includes(m.value))
+            .filter((m) => modeOffered(refusals, m.value, mode))
             .map((m) => (
               <ListRow
                 key={m.value}
                 title={m.label}
-                subtitle={m.detail}
+                subtitle={isRefusedMode(refusals, m.value) ? "Not available for this agent" : m.detail}
                 leading={m.value === "full-access" ? <Icon name="lock.open" size={20} color={colors.warning} /> : "lock.shield"}
                 checked={mode === m.value}
-                disabled={busy || locked}
+                disabled={busy || locked || isRefusedMode(refusals, m.value)}
                 onPress={() => void update({ permission_mode: m.value }).then((saved) => saved && router.back())}
               />
             ))}
@@ -524,6 +551,8 @@ export function ComposerOptions({
             valueMenu={efforts.map((e) => ({
               title: effortWord(e),
               checked: (effort ?? "") === e,
+              disabled: refusedEfforts.has(e),
+              subtitle: refusedEfforts.has(e) ? "Not available for this agent" : undefined,
               onPress: () => void update({ effort: e }),
             }))}
             disabled={busy}
@@ -601,14 +630,14 @@ export function ComposerOptions({
         ) : visibleModels.length > 0 ? (
           <InsetGroup>{[...favoriteChoices, ...otherChoices].map(modelRow)}</InsetGroup>
         ) : null}
-        {customId && (
+        {customId && modelOffered(refusals, customId, model) && (
           <InsetGroup>
             <ListRow
               title={`Use “${customId}”`}
               mono
-              subtitle="Custom model ID"
+              subtitle={isRefusedModel(refusals, customId) ? "Not available for this agent" : "Custom model ID"}
               leading="plus"
-              disabled={busy}
+              disabled={busy || isRefusedModel(refusals, customId)}
               onPress={() => chooseModel(customId, null, true)}
             />
           </InsetGroup>

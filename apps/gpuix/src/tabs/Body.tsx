@@ -33,6 +33,7 @@ import { TaskDetail } from '../tasks/TaskDetail.tsx'
 import { useTasks } from '../tasks/store.ts'
 import { VisualTab } from '../transcript/Visual.tsx'
 import { MermaidTab } from '../transcript/MermaidBlock.tsx'
+import { SvgTab } from '../transcript/SvgBlock.tsx'
 import { useThreadImage } from '../transcript/ThreadImage.tsx'
 import { imageSource } from '../../../../packages/koko-client/src/responseImages.ts'
 import { ZoomPane } from '../motion/ZoomSurface.tsx'
@@ -102,6 +103,7 @@ function TabBody({ leafId, threadId, tab, children }: { leafId: string; threadId
     case 'visual': return <VisualTab threadId={threadId} visualId={tab.id} />
     case 'artifact': return <ArtifactTab threadId={threadId} path={tab.path} url={tab.url} />
     case 'mermaid': return <MermaidTab code={tab.code} />
+    case 'svg': return <SvgTab code={tab.code} />
     case 'image': return <ImageTab threadId={threadId} source={tab.source} label={tab.label} />
     case 'thread': return <ChildThreadTab leafId={leafId} childId={tab.id}>{children}</ChildThreadTab>
   }

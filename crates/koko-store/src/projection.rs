@@ -933,6 +933,7 @@ fn apply_transcript_event(
             | EventPayload::ThreadUpdated { .. }
             | EventPayload::MessageQueued { .. }
             | EventPayload::MessageQueueUpdated { .. }
+            | EventPayload::MessageQueueMoved { .. }
             | EventPayload::ThreadNotesUpdated { .. }
             | EventPayload::ThreadMessageHeld { .. }
             | EventPayload::ThreadMessageResolved { .. }

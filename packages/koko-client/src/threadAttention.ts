@@ -4,6 +4,13 @@ import type { PendingRequestKind, Thread, ThreadActivitySummary } from "./types.
 
 export type AttentionKind = "blocked" | "failed" | "done";
 
+/**
+ * How long a failed thread keeps claiming attention: four hours from its last activity, which for a thread nobody has
+ * touched since is the failure itself (viewing never moves it). Past the bound the attention claim expires; the thread,
+ * its failed state and its history stay exactly as they are. Blocked and finished-unseen attention never expire.
+ */
+export const FAILED_ATTENTION_TTL_MS = 4 * 60 * 60 * 1000;
+
 /** A thread's waiting requests: its own oldest one, and the strongest of its delegated agents' (a question outranks an approval). */
 export interface ThreadPending {
   own?: PendingRequestKind;
@@ -17,6 +24,8 @@ export interface AttentionSignals {
   /** The `last_seq` at which the reader waved a blocked or failed thread off; newer events bring it back. */
   attentionDismissals?: Readonly<Record<string, number>>;
   pending?: Readonly<Record<string, ThreadPending>>;
+  /** The clock failed-thread expiry is judged against (ms epoch). Absent: the wall clock. Live surfaces pass a ticking value so markers clear without a restart. */
+  now?: number;
 }
 
 export interface ThreadAttention {
@@ -47,6 +56,12 @@ export function pendingBadge(status: Thread["status"], pending: ThreadPending | 
   return null;
 }
 
+/** When a failed thread's attention claim runs out (ms epoch), or null when its last activity carries no readable time. */
+function failedAttentionExpiresAt(thread: Thread): number | null {
+  const at = Date.parse(thread.updated_at);
+  return Number.isNaN(at) ? null : at + FAILED_ATTENTION_TTL_MS;
+}
+
 /** Desktop `threadAttentionKind` over a client's unread marks and dismissals. A delegated agent that waits blocks its parent. */
 export function attentionKind(thread: Thread, signals: AttentionSignals): AttentionKind | null {
   if (thread.parent_thread_id || thread.subagent || thread.status === "archived") return null;
@@ -59,9 +74,29 @@ export function attentionKind(thread: Thread, signals: AttentionSignals): Attent
           ? "done"
           : null;
   if (!kind) return null;
+  // A failure nobody acted on for the whole bound has been triaged by neglect: its claim expires, quietly. Blocked
+  // and finished-unseen claims never expire, and an unreadable timestamp keeps the claim rather than dropping it.
+  if (kind === "failed") {
+    const expiresAt = failedAttentionExpiresAt(thread);
+    if (expiresAt !== null && (signals.now ?? Date.now()) >= expiresAt) return null;
+  }
   const dismissed = signals.attentionDismissals?.[thread.id];
   if (kind !== "done" && dismissed !== undefined && thread.last_seq <= dismissed) return null;
   return kind;
+}
+
+/**
+ * The next instant (ms epoch) at which a currently counted failed thread stops claiming attention, or null when no
+ * failed claim is pending expiry. Live surfaces wake at that instant so the marker clears in open lists.
+ */
+export function nextFailedAttentionExpiry(threads: readonly Thread[], signals: AttentionSignals): number | null {
+  let next: number | null = null;
+  for (const thread of threads) {
+    if (attentionKind(thread, signals) !== "failed") continue;
+    const expiresAt = failedAttentionExpiresAt(thread);
+    if (expiresAt !== null && (next === null || expiresAt < next)) next = expiresAt;
+  }
+  return next;
 }
 
 /** Everything a thread row shows about needing the reader. */

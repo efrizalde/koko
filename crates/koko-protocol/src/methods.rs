@@ -501,6 +501,42 @@ pub struct ProvidersListResult {
 method!(ProvidersList, "providers.list", Some(Scope::OrchestrationRead), ProvidersListParams, ProvidersListResult);
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PickerRefusalsParams {
+    /// The agent configuration whose refusal memory is read.
+    pub provider: ProviderInstance,
+    /// Resolve project-scoped harness settings for this project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<ProjectId>,
+    /// The thread's provider session, when the memory is transport-scoped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+}
+
+/// One effort an agent definitively refused. An absent `effort` means the
+/// model takes no effort at all; an absent `model` means every model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RefusedEffort {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
+
+/// Picker values an agent definitively refused for one configuration.
+/// Pickers re-read this when they open and stop offering the values;
+/// uncertain failures are never recorded here.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PickerRefusals {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub models: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub efforts: Vec<RefusedEffort>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub modes: Vec<PermissionMode>,
+}
+method!(PickerRefusalsGet, "picker.refusals", Some(Scope::OrchestrationRead), PickerRefusalsParams, PickerRefusals);
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct AccountsCreateParams {
     pub kind: ProviderKind,
     pub name: String,
@@ -2322,10 +2358,25 @@ pub struct QueueRemoveParams {
     pub thread_id: ThreadId,
     pub id: MessageId,
 }
+
+/// Move one queued follow-up one position, past the neighbor it names. The
+/// daemon resolves the move against the current queue: the anchor must still
+/// be the immediate neighbor being crossed, so two clients reordering the
+/// same queue converge by refusal (a typed problem) instead of misplacing a
+/// row. A move never sends, steers, or unpauses anything by itself.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct QueueMoveParams {
+    pub thread_id: ThreadId,
+    pub id: MessageId,
+    /// The neighboring follow-up the moved one crosses: the row directly
+    /// above it to move up, or directly below it to move down.
+    pub anchor_id: MessageId,
+}
 method!(QueueAdd, "queue.add", Some(Scope::OrchestrationOperate), QueuedMessage, Empty);
 method!(QueueUpdate, "queue.update", Some(Scope::OrchestrationOperate), QueuedMessage, Empty);
 method!(QueueList, "queue.list", Some(Scope::OrchestrationRead), QueueListParams, QueueListResult);
 method!(QueueRemove, "queue.remove", Some(Scope::OrchestrationOperate), QueueRemoveParams, Empty);
+method!(QueueMove, "queue.move", Some(Scope::OrchestrationOperate), QueueMoveParams, Empty);
 
 // ---- provider-owned runtime tasks ----
 
@@ -6816,6 +6867,7 @@ registry!(
     SessionsImportGet,
     SessionsImportCancel,
     ProvidersList,
+    PickerRefusalsGet,
     AccountsCreate,
     AccountsSignIn,
     AccountsUsage,
@@ -6919,6 +6971,7 @@ registry!(
     QueueUpdate,
     QueueList,
     QueueRemove,
+    QueueMove,
     ThreadsRelease,
     ThreadsCompact,
     ThreadsAnswer,

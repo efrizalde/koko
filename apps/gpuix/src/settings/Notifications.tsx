@@ -3,7 +3,9 @@
 // to system notifications: macOS for the packaged app, the toast and freedesktop services elsewhere (`native/notifications.ts`).
 import { toastProblem } from '../problems/toast.ts'
 import { useEffect, useState } from 'react'
+import { osBadge } from '../native/badge.ts'
 import { notifications, type NotificationStatus } from '../native/notifications.ts'
+import { setOsBadgeEnabled, useOsBadgeEnabled } from '../shell/osBadge.ts'
 import { toast } from '../shell/toasts.tsx'
 import { Row, Section } from './controls.tsx'
 import { Button } from '../kit/Button.tsx'
@@ -12,6 +14,7 @@ import { updateSettings, useSettings } from './store.ts'
 
 export function Notifications() {
   const { settings } = useSettings()
+  const badge = useOsBadgeEnabled()
   const [permission, setPermission] = useState<NotificationStatus>('not-determined')
   const [busy, setBusy] = useState(false)
   useEffect(() => { let active = true; void notifications.status().then(value => { if (active) setPermission(value) }).catch(() => { if (active) setPermission('unsupported') }); return () => { active = false } }, [])
@@ -25,8 +28,16 @@ export function Notifications() {
     finally { setBusy(false) }
   }
   const description = permission === 'granted' ? 'System alerts appear when Koko is in the background.' : permission === 'denied' ? 'Allow Koko notifications in system settings, then try again.' : permission === 'unsupported' ? "System notifications aren't available in this environment. In-app alerts still work." : 'Enable access to receive alerts outside Koko.'
+  const badgeDescription = !osBadge.supported
+    ? 'Not available on this platform yet. The attention list in the sidebar still shows what needs you.'
+    : process.platform === 'darwin'
+      ? 'Dock count of threads waiting, failed, or unseen.'
+      : 'Counts threads that need you, where desktops show it.'
   return <>
-    <Section title="Agent activity"><Row title="Show agent notifications" description="When work finishes, fails, or needs your input." shared="notifications"><Switch aria-label="Show agent notifications" testId="settings-notifications" checked={settings?.notifications ?? false} onCheckedChange={(notifications) => void updateSettings({ notifications })} /></Row></Section>
+    <Section title="Agent activity">
+      <Row title="Show agent notifications" description="When work finishes, fails, or needs your input." shared="notifications"><Switch aria-label="Show agent notifications" testId="settings-notifications" checked={settings?.notifications ?? false} onCheckedChange={(notifications) => void updateSettings({ notifications })} /></Row>
+      <Row title="Show badge count" description={badgeDescription}><Switch aria-label="Show badge count" testId="settings-badge" disabled={!osBadge.supported} checked={badge} onCheckedChange={setOsBadgeEnabled} /></Row>
+    </Section>
     <Section title="System notifications"><Row title="Notification access" description={description}><Button testId="settings-notification-access" disabled={busy || permission === 'unsupported'} onClick={() => void test()}>{permission === 'granted' ? 'Send test notification' : 'Enable notifications'}</Button></Row></Section>
   </>
 }

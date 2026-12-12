@@ -566,9 +566,24 @@ async fn recipients_must_exist_be_open_and_not_the_caller() {
         }))
         .unwrap(),
     );
+    native.thread.parent_thread_id = Some(a.thread.id);
+    native.thread.read_only = true;
     chat.fixture.store.thread_upsert(&native.thread).unwrap();
+    // Listings carry the read-only marker for the subagent thread only.
+    let listed = chat.fixture.store.thread_get(native.thread.id).unwrap().unwrap();
+    assert!(listed.read_only, "subagent thread is marked read-only");
+    assert!(!chat.fixture.store.thread_get(a.thread.id).unwrap().unwrap().read_only, "ordinary threads are not");
     let error = chat.try_send(&a, json!({"thread_id": native.thread.id, "body": "x"})).await.unwrap_err();
-    assert!(error.to_string().contains("read-only"), "{error}");
+    // The refusal is typed and names the parent thread to send to instead.
+    let refused = error.downcast_ref::<super::subagents::SubagentThreadRefused>().expect("typed subagent refusal");
+    assert_eq!(refused.parent_thread_id, Some(a.thread.id));
+    assert_eq!(refused.parent_title.as_deref(), Some("Alpha"));
+    assert!(error.to_string().contains("read-only") && error.to_string().contains("Alpha"), "{error}");
+    let problem = crate::problem::problem_from(&error);
+    assert_eq!(problem.subject.as_deref(), Some(super::subagents::SUBAGENT_THREAD_SUBJECT));
+    assert!(problem.hint.as_deref().is_some_and(|hint| hint.contains("Alpha")), "{problem:?}");
+    // Refused before dispatch: nothing was recorded for the subagent thread.
+    assert!(chat.fixture.store.thread_message_list_for_thread(native.thread.id, None, 10).unwrap().is_empty());
 
     // A retry with the same key is the same message.
     let b = chat.party("Beta", ProviderKind::ClaudeCode, PermissionMode::Supervised, false).await;

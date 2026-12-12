@@ -29,3 +29,28 @@ describe("file_not_responding", () => {
     expect(view.action?.id).toBe("retry");
   });
 });
+
+describe("queue move refusals", () => {
+  const refused = (subject: string, title?: string, hint?: string) =>
+    fail({ kind: "conflict", subject, title, hint, retryable: true });
+
+  test("a vanished anchor says the queue is current and stays retryable", () => {
+    const view = describeProblem(refused("queue_anchor_gone", "That follow-up is no longer queued", "It already started or was removed. The queue below is current; move from there."), { action: "move the queued message" });
+    expect(view.title).toBe("That follow-up is no longer queued");
+    expect(view.body).toContain("current");
+    expect(view.retryable).toBe(true);
+  });
+
+  test("a stale anchor falls back to plain words without daemon copy", () => {
+    const view = describeProblem(refused("queue_anchor_stale"), { action: "move the queued message" });
+    expect(view.title).toBe("Couldn't move that follow-up");
+    expect(view.body).toContain("current");
+    expect(view.retryable).toBe(true);
+  });
+
+  test("the dispatch boundary names the sending follow-up", () => {
+    const view = describeProblem(refused("queue_boundary", "The next follow-up is already sending", "It crossed into its turn before the move landed. The queue below is current; move from there."), { action: "move the queued message" });
+    expect(view.title).toBe("The next follow-up is already sending");
+    expect(view.retryable).toBe(true);
+  });
+});

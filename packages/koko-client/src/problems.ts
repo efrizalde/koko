@@ -49,6 +49,13 @@ export const FILE_NOT_RESPONDING_SUBJECT = "file_not_responding"
 
 /** `Problem.subject` of a write refused because the thread only records tool calls another machine made here. */
 export const RECORD_THREAD_SUBJECT = "record_thread"
+/** `Problem.subject` of a write refused because the thread only records a provider subagent's work; the daemon's hint names the parent thread to send to instead. */
+export const SUBAGENT_THREAD_SUBJECT = "subagent_thread"
+
+/** `Problem.subject`s of a refused queue move: the row or its named neighbor vanished, the queue changed under the move, or the move would cross the follow-up already sending. The client re-reads the queue for all three. */
+export const QUEUE_ANCHOR_GONE_SUBJECT = "queue_anchor_gone"
+export const QUEUE_ANCHOR_STALE_SUBJECT = "queue_anchor_stale"
+export const QUEUE_BOUNDARY_SUBJECT = "queue_boundary"
 
 export interface ProblemViewAction {
   /** What the client does: `install_tool`, `sign_in`, `retry`, `open_machines`, `copy_detail`, `update`, … */
@@ -218,6 +225,9 @@ function copyFor(problem: Problem, message: string, context: ProblemContext): Co
       }
     }
     case "conflict":
+      // A refused queue move: the daemon names the boundary it hit; the client has already re-read the queue.
+      if (subject === QUEUE_ANCHOR_GONE_SUBJECT || subject === QUEUE_ANCHOR_STALE_SUBJECT || subject === QUEUE_BOUNDARY_SUBJECT)
+        return { title: problem.title ?? "Couldn't move that follow-up", body: plainSentence(problem.hint ?? "") ?? "The queue is current now. Move from there.", retryable: true }
       // `/clear` while the thread works: the daemon's words name what to stop.
       if (subject === "turn_running" || subject === "background_work")
         return { title: problem.title ?? "Stop the current turn first", body: plainSentence(problem.hint ?? "") ?? "Then try again.", retryable: false }
@@ -228,6 +238,13 @@ function copyFor(problem: Problem, message: string, context: ProblemContext): Co
       // A record thread has no agent: the daemon's hint names it and points at the thread that called.
       if (subject === RECORD_THREAD_SUBJECT)
         return { title: problem.title ?? "This thread only records calls from another machine", body: plainSentence(problem.hint ?? "") ?? "It has no agent to message or change. Open the thread that called to send or change anything.", secondary: copyDetail, retryable: false }
+      // A picker value the agent definitively refused: the daemon's title
+      // and hint already name the fix, and the picker stops offering it.
+      if (subject === "effort" || subject === "mode" || subject === "model" || subject === "antigravity")
+        return { title: problem.title ?? "That value isn't available", body: plainSentence(problem.hint ?? "") ?? plain ?? "Pick a value this agent supports.", secondary: copyDetail, retryable: false }
+      // A subagent thread only records the subagent's work: the daemon's hint names the parent thread to send to instead.
+      if (subject === SUBAGENT_THREAD_SUBJECT)
+        return { title: problem.title ?? "This thread is read-only", body: plainSentence(problem.hint ?? "") ?? "It only records a provider subagent's work and cannot receive messages. Send to its parent thread instead.", secondary: copyDetail, retryable: false }
       return { title: `Couldn't ${context.action}`, body: plain ?? "Koko didn't accept that. Check what you entered, then try again.", secondary: copyDetail, retryable: false }
     case "not_found":
       // "clipboard.png didn't upload to fedora": the draft's machine changed after the upload, or the upload failed.

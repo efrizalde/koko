@@ -195,6 +195,10 @@ async fn dispatch_part_2(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             let p: SessionsImportRef = parse(params)?;
             ok(state.session_imports.import_cancel(&p.job_id).ok_or_else(|| RpcError::not_found("import job"))?)
         }
+        PickerRefusalsGet::NAME => {
+            let p: PickerRefusalsParams = parse(params)?;
+            ok(state.orchestrator.picker_refusals(p).map_err(bad)?)
+        }
         ProvidersList::NAME => {
             let p: ProvidersListParams = parse_or_default(params)?;
             if let Some(project_id) = p.project_id {
@@ -1117,6 +1121,12 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             let p: QueueRemoveParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             state.orchestrator.remove_queued(p.thread_id, p.id).map_err(bad)?;
+            ok(Empty {})
+        }
+        QueueMove::NAME => {
+            let p: QueueMoveParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            state.orchestrator.move_queued(p.thread_id, p.id, p.anchor_id).map_err(bad)?;
             ok(Empty {})
         }
         ThreadsRelease::NAME => {
