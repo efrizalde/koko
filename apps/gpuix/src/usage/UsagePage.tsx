@@ -7,8 +7,10 @@ import { tokens, usd } from '@/lib/format'
 import { PROVIDER_NAMES, limitFillPercent, limitLabel, limitPace, limitPaceTickPercent, limitUsageLabel, limitUsageScreenReaderText, limitUsed, limitTone, resetIn, staleCaption, staleFix, updatedAgo, type LimitFillMode } from '@/lib/providerUsage'
 import { setLimitFillMode, useLimitFillMode } from './fillMode.ts'
 import { accountsOfKind, limitsForAccount } from '@/lib/accountUi'
-import type { AccountSummary, MachineUsageStatus, QuotaSourceStatus, UsageLimitsResult, UsageGroup, UsageRow, UsageSummaryResult, ProviderLimits } from '../../../../packages/koko-client/src/types.ts'
+import type { AccountSummary, MachineUsageStatus, QuotaForecast, QuotaSourceStatus, UsageLimitsResult, UsageGroup, UsageRow, UsageSummaryResult, ProviderLimits } from '../../../../packages/koko-client/src/types.ts'
 import { PooledDialog, PricingDialog, QuotaSourcesDialog, RedeemDialog } from './PooledDialogs.tsx'
+import { ForecastSection } from './Forecast.tsx'
+import { forecastPools } from '../../../../packages/koko-client/src/quotaForecast.ts'
 import { getClient, useApp } from '../state.ts'
 import { askLimits } from '../nav/live.ts'
 import { getNav, useNav } from '../nav/store.ts'
@@ -45,6 +47,7 @@ export function UsagePage() {
   const [accountLimits, setAccountLimits] = useState<ProviderLimits[]>([])
   const [machines, setMachines] = useState<MachineUsageStatus[]>([])
   const [quotaSources, setQuotaSources] = useState<QuotaSourceStatus[]>([])
+  const [forecast, setForecast] = useState<QuotaForecast | undefined>(undefined)
   const [accountRevision, refreshAccounts] = useState(0)
   const [pooledRevision, refetchPooled] = useState(0)
   const [dialog, setDialog] = useState<{ kind: 'pooled'; entry: ProviderLimits } | { kind: 'redeem'; entry: ProviderLimits } | { kind: 'pricing'; model?: string } | { kind: 'quota' } | null>(null)
@@ -60,6 +63,7 @@ export function UsagePage() {
       setAccountLimits(r.accounts ?? [])
       setMachines(r.machines ?? [])
       setQuotaSources(r.quota_sources ?? [])
+      setForecast(r.forecast)
     }, () => {})
     return () => { canceled = true; unsubscribe() }
   }, [connection, accountRevision, pooledRevision])
@@ -151,6 +155,7 @@ export function UsagePage() {
   if (tab === 'limits' && !groups.length) sections.push({ key: 'limits-empty', content: <div style={{ ...column, gap: 10, paddingTop: 30, paddingBottom: 30, alignItems: 'flex-start' }}><Label color={t.text}>{refreshing ? 'Reading account limits…' : 'No account limits yet'}</Label><Label color={t.textSecondary} size={13} lineHeight={20.8} style={{ maxWidth: 440 }}>Limits appear here once a signed-in agent reports its plan windows. Refresh to read them now.</Label></div> })
   if (tab === 'limits' && groups.length) {
     sections.push({ key: 'limits-heading', content: <Heading title="Account limits" detail={refreshing ? 'Updating…' : newest ? `Updated ${updatedAgo(newest, Date.now())}` : undefined} /> })
+    if (forecastPools(forecast).length || forecast?.use_before_reset?.length) sections.push({ key: 'forecast', content: <ForecastSection forecast={forecast} accounts={accounts} /> })
     if (machines.length > 1) sections.push({ key: 'machines', content: <div testId="usage-machines" style={{ ...row, flexWrap: 'wrap', gap: 16 }}>{machines.map(machine => <Label key={machine.machine_id} color={machine.stale ? t.warning : t.textSecondary} size={12}>{machine.stale ? `${machine.name} · last seen ${updatedAgo(machine.updated_at, Date.now()) ?? 'earlier'} (stale)` : `${machine.name} · live`}</Label>)}</div> })
     for (const group of groups) sections.push({ key: `limits-${group.kind}`, content: <div style={{ ...column, gap: 10 }}><div style={row}><ProviderMark kind={group.kind} size={14} /><Label color={t.textSecondary} size={12} weight={500}>{PROVIDER_NAMES[group.kind] ?? group.kind}</Label></div><div style={{ ...row, width: '100%', alignItems: 'stretch', flexWrap: 'wrap', gap: 14 }}>{group.cards.map(({ entry, account }) => <LimitCard key={entry.account_key ?? `${entry.provider}:${entry.instance ?? 'default'}`} entry={entry} account={account} showDefault={group.cards.length > 1} showMachine={machines.length > 1} play={entryMotion} onPooled={() => setDialog({ kind: 'pooled', entry })} onRedeem={() => setDialog({ kind: 'redeem', entry })} />)}</div></div> })
   }

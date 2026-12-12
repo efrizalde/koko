@@ -1085,7 +1085,7 @@ impl UsageMonitor {
         let mut refreshing = state.refreshing.iter().copied().collect::<Vec<_>>();
         refreshing.sort_by_key(|kind| provider_order(*kind));
         let quota_sources = state.quota_status.values().cloned().collect();
-        UsageLimitsResult { providers, refreshing, accounts, machines: Vec::new(), quota_sources }
+        UsageLimitsResult { providers, refreshing, accounts, machines: Vec::new(), quota_sources, forecast: None }
     }
 
     // ---- peer snapshots (pooled answers) ----
