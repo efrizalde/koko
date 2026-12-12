@@ -902,6 +902,18 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX terminal_command_history_project ON terminal_command_history(project_id, id);
     COMMIT;
     ",
+    // Shared schedules (#300): a schedule read from the repository's `.koko/schedules.json`. `repo` is its
+    // `ScheduleRepoSource` as JSON and `repo_key` its key there (one row per key and project). `runnable` is 0 while a
+    // shared schedule is not approved for its current content, or retired: claiming a run checks it, so nothing the
+    // repository carries runs without that approval, whatever else reads the row.
+    "
+    BEGIN;
+    ALTER TABLE schedules ADD COLUMN repo TEXT;
+    ALTER TABLE schedules ADD COLUMN repo_key TEXT;
+    ALTER TABLE schedules ADD COLUMN runnable INTEGER NOT NULL DEFAULT 1;
+    CREATE UNIQUE INDEX schedules_repo_key ON schedules(project_id, repo_key) WHERE repo_key IS NOT NULL;
+    COMMIT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {

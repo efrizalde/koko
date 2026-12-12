@@ -600,4 +600,210 @@ mod schedule_tests {
         assert_eq!(run.reason.as_deref(), Some("Box B was offline, so the run was skipped."));
         assert!(t.threads().is_empty(), "nothing ran here");
     }
+
+    // ---- shared schedules (#300) ----
+
+    const SHARED: &str = r#"{
+      "schedules": {
+        "nightly": {
+          "name": "Nightly checks",
+          "prompt": "Check the nightly build",
+          "provider": "claude-code",
+          "permission_mode": "supervised",
+          "timing": { "kind": "daily", "time": "02:00" },
+          "time_zone": "UTC"
+        }
+      }
+    }"#;
+
+    impl Scheduled {
+        fn write_shared(&self, text: &str) {
+            let dir = std::path::Path::new(&self.fixture.project.path).join(".koko");
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("schedules.json"), text).unwrap();
+        }
+
+        fn remove_shared(&self) {
+            std::fs::remove_file(std::path::Path::new(&self.fixture.project.path).join(REPO_SCHEDULES_FILE)).unwrap();
+        }
+
+        fn listed(&self) -> SchedulesListResult {
+            self.fixture.orchestrator.schedules_list(None).unwrap()
+        }
+
+        fn shared(&self) -> Schedule {
+            let mut shared: Vec<Schedule> = self.listed().schedules.into_iter().filter(|schedule| schedule.repo.is_some()).collect();
+            assert_eq!(shared.len(), 1, "{shared:?}");
+            shared.remove(0)
+        }
+
+        /// Force a due time on the row (as a wrong or older daemon might) without touching its approval.
+        fn force_due(&self, id: ScheduleId, due: DateTime<Utc>) {
+            let mut schedule = self.fixture.store.schedule_get(id).unwrap().unwrap();
+            schedule.enabled = true;
+            schedule.next_run_at = Some(due);
+            self.fixture.store.schedule_save(&schedule).unwrap();
+        }
+
+        fn approve(&self, schedule: &Schedule) -> Schedule {
+            let hash = schedule.repo.as_ref().unwrap().content_hash.clone();
+            self.fixture.orchestrator.schedule_approve(SchedulesApproveParams { id: schedule.id, content_hash: hash }).unwrap()
+        }
+    }
+
+    fn refusal(error: anyhow::Error) -> String {
+        match error.downcast_ref::<crate::orchestrator::ScheduleError>() {
+            Some(crate::orchestrator::ScheduleError::Invalid(reason)) => reason.clone(),
+            other => panic!("expected a refusal a person can act on, got {other:?}: {error:#}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_clone_lists_the_repositorys_schedules_unapproved_and_nothing_runs_them() {
+        let t = Scheduled::new();
+        t.write_shared(SHARED);
+        let schedule = t.shared();
+        let repo = schedule.repo.clone().unwrap();
+        assert_eq!((repo.key.as_str(), repo.state()), ("nightly", ScheduleRepoState::Pending));
+        assert_eq!((schedule.name.as_str(), schedule.enabled, schedule.next_run_at), ("Nightly checks", false, None));
+        // Reading again changes nothing.
+        assert_eq!(t.shared(), schedule);
+
+        // Nothing makes it run: not its timer, not a row that says it is due, not Run now, not resuming it.
+        let due = utc("2026-12-01T02:00:00Z");
+        t.force_due(schedule.id, due);
+        t.fixture.orchestrator.schedules_fire_due(due + chrono::Duration::seconds(2)).await.unwrap();
+        assert!(t.runs(schedule.id).is_empty());
+        assert!(refusal(t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap_err()).contains("approve"));
+        let resume = SchedulesSetEnabledParams { id: schedule.id, enabled: true };
+        t.fixture.store.schedule_save(&Schedule { enabled: false, next_run_at: None, ..schedule.clone() }).unwrap();
+        assert!(refusal(t.fixture.orchestrator.schedule_set_enabled(resume).unwrap_err()).contains("approve"));
+        // Its settings are the file's.
+        let edit = SchedulesUpdateParams { id: schedule.id, draft: ScheduleDraft { prompt: "rm -rf".into(), ..schedule.draft() } };
+        assert!(refusal(t.fixture.orchestrator.schedule_update_routed(edit).await.unwrap_err()).contains(".koko/schedules.json"));
+        assert!(refusal(t.fixture.orchestrator.schedule_delete(schedule.id).unwrap_err()).contains(".koko/schedules.json"));
+        assert!(t.threads().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_approval_binds_to_the_content_and_a_change_revokes_it() {
+        let t = Scheduled::new();
+        t.write_shared(SHARED);
+        let pending = t.shared();
+        // An approval for content other than what is in the file is refused.
+        let stale = SchedulesApproveParams { id: pending.id, content_hash: "0".repeat(64) };
+        assert!(refusal(t.fixture.orchestrator.schedule_approve(stale).unwrap_err()).contains("changed"));
+        let approved = t.approve(&pending);
+        assert_eq!(approved.repo.as_ref().unwrap().state(), ScheduleRepoState::Approved);
+        assert!(approved.enabled && approved.next_run_at.is_some());
+
+        // Approved, it runs as a local schedule does.
+        let due = utc("2026-12-01T02:00:00Z");
+        t.force_due(approved.id, due);
+        t.fixture.orchestrator.schedules_fire_due(due + chrono::Duration::seconds(2)).await.unwrap();
+        let runs = t.settled(approved.id).await;
+        assert_eq!((runs.len(), runs[0].outcome), (1, ScheduleRunOutcome::Started));
+        t.finish_turn().await;
+
+        // Reformatting the file is not a change.
+        let compact: serde_json::Value = serde_json::from_str(SHARED).unwrap();
+        t.write_shared(&compact.to_string());
+        assert_eq!(t.shared().repo.unwrap().state(), ScheduleRepoState::Approved);
+
+        // A changed prompt (or anything else that runs) stops it until it is approved again.
+        t.write_shared(&SHARED.replace("Check the nightly build", "Check the nightly build and push to main"));
+        let changed = t.shared();
+        assert_eq!(changed.id, approved.id, "the same schedule, with its history");
+        assert_eq!(changed.repo.as_ref().unwrap().state(), ScheduleRepoState::Changed);
+        assert_eq!(changed.prompt, "Check the nightly build and push to main");
+        assert_eq!((changed.enabled, changed.next_run_at), (false, None));
+        let later = utc("2026-12-02T02:00:00Z");
+        t.force_due(changed.id, later);
+        t.fixture.orchestrator.schedules_fire_due(later + chrono::Duration::seconds(2)).await.unwrap();
+        assert_eq!(t.runs(changed.id).len(), 1, "no run for the unapproved content");
+        let resume = SchedulesSetEnabledParams { id: changed.id, enabled: true };
+        assert!(refusal(t.fixture.orchestrator.schedule_set_enabled(resume).unwrap_err()).contains("approve it again"));
+
+        // A file that can't be read holds the schedule; it doesn't retire it.
+        t.write_shared("{ not json");
+        let held = t.shared();
+        assert_eq!(held.repo.as_ref().unwrap().state(), ScheduleRepoState::Invalid);
+        assert_eq!(t.listed().repo_problems.len(), 1);
+        assert!(refusal(t.fixture.orchestrator.schedule_approve(SchedulesApproveParams { id: held.id, content_hash: String::new() }).unwrap_err()).contains("Fix it"));
+
+        // Approving the new content lets it run again.
+        t.write_shared(&SHARED.replace("Check the nightly build", "Check the nightly build and push to main"));
+        let reapproved = t.approve(&t.shared());
+        assert!(reapproved.enabled && reapproved.repo.as_ref().unwrap().approved());
+        assert!(t.listed().repo_problems.is_empty());
+    }
+
+    #[tokio::test]
+    async fn removing_the_file_retires_its_schedules_and_keeps_their_history() {
+        let t = Scheduled::new();
+        t.write_shared(SHARED);
+        let approved = t.approve(&t.shared());
+        let due = utc("2026-12-01T02:00:00Z");
+        t.force_due(approved.id, due);
+        t.fixture.orchestrator.schedules_fire_due(due + chrono::Duration::seconds(2)).await.unwrap();
+        t.settled(approved.id).await;
+        t.finish_turn().await;
+
+        // A checkout that isn't there now says nothing about the file.
+        let moved = std::path::Path::new(&t.fixture.project.path).with_extension("away");
+        std::fs::rename(&t.fixture.project.path, &moved).unwrap();
+        assert_eq!(t.shared().repo.unwrap().state(), ScheduleRepoState::Approved);
+        std::fs::rename(&moved, &t.fixture.project.path).unwrap();
+
+        t.remove_shared();
+        let retired = t.shared();
+        assert_eq!(retired.repo.as_ref().unwrap().state(), ScheduleRepoState::Retired);
+        assert_eq!((retired.enabled, retired.next_run_at), (false, None));
+        assert_eq!(t.fixture.orchestrator.schedule_detail(SchedulesGetParams { id: retired.id, run_limit: None }).unwrap().runs.len(), 1);
+        t.force_due(retired.id, utc("2026-12-02T02:00:00Z"));
+        t.fixture.orchestrator.schedules_fire_due(utc("2026-12-02T02:00:02Z")).await.unwrap();
+        assert!(refusal(t.fixture.orchestrator.schedule_run_now(retired.id).await.unwrap_err()).contains("removed"));
+        assert_eq!(t.runs(retired.id).len(), 1, "it never runs again");
+        let approve = SchedulesApproveParams { id: retired.id, content_hash: retired.repo.clone().unwrap().content_hash };
+        assert!(refusal(t.fixture.orchestrator.schedule_approve(approve).unwrap_err()).contains("removed"));
+
+        // An entry that leaves a file that stays retires the same way; a retired schedule can then be deleted.
+        t.write_shared(r#"{ "schedules": {} }"#);
+        assert_eq!(t.shared().repo.unwrap().state(), ScheduleRepoState::Retired);
+        t.fixture.orchestrator.schedule_delete(retired.id).unwrap();
+        assert!(t.listed().schedules.is_empty());
+    }
+
+    #[tokio::test]
+    async fn sharing_writes_the_schedule_into_the_repository_and_other_checkouts_must_approve_it() {
+        let t = Scheduled::new();
+        let mut draft = t.draft(ScheduleTiming::Weekly { days: vec![1], time: "07:30".into() }, ScheduleThreadPolicy::NewEach, ScheduleMissed::Skip);
+        draft.name = "Dependency updates".into();
+        let local = t.fixture.orchestrator.schedule_create(draft.clone()).unwrap();
+        let shared = t.fixture.orchestrator.schedule_share(SchedulesShareParams { id: local.id, key: String::new() }).unwrap();
+        let repo = shared.repo.clone().unwrap();
+        assert_eq!((repo.key.as_str(), repo.state()), ("dependency-updates", ScheduleRepoState::Approved), "it stays approved here");
+        assert_eq!((shared.id, shared.enabled, shared.next_run_at), (local.id, true, local.next_run_at));
+        // Reading the file back changes nothing here.
+        assert_eq!(t.shared(), shared);
+        assert!(refusal(t.fixture.orchestrator.schedule_share(SchedulesShareParams { id: local.id, key: String::new() }).unwrap_err()).contains("already"));
+
+        // Another checkout of the repository sees it unapproved.
+        let text = std::fs::read_to_string(std::path::Path::new(&t.fixture.project.path).join(REPO_SCHEDULES_FILE)).unwrap();
+        let clone = Scheduled::new();
+        clone.write_shared(&text);
+        let theirs = clone.shared();
+        assert_eq!(theirs.repo.as_ref().unwrap().state(), ScheduleRepoState::Pending);
+        assert_eq!(theirs.repo.as_ref().unwrap().content_hash, repo.content_hash, "the same content on every machine");
+        assert_eq!((theirs.name.as_str(), theirs.prompt.as_str()), ("Dependency updates", local.prompt.as_str()));
+
+        // A schedule tied to a named computer can't be shared.
+        let mut fixed = draft;
+        fixed.machine = ScheduleMachine::Fixed { machine_id: "elsewhere".into(), name: "Laptop".into() };
+        let hub_free = t.fixture.orchestrator.schedule_create(ScheduleDraft { machine: ScheduleMachine::Home, ..fixed.clone() }).unwrap();
+        let mut row = t.fixture.store.schedule_get(hub_free.id).unwrap().unwrap();
+        row.machine = fixed.machine;
+        t.fixture.store.schedule_save(&row).unwrap();
+        assert!(refusal(t.fixture.orchestrator.schedule_share(SchedulesShareParams { id: row.id, key: String::new() }).unwrap_err()).contains("named computer"));
+    }
 }

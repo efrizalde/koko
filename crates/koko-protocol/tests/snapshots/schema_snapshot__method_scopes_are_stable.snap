@@ -616,6 +616,10 @@ expression: scopes
   - "orchestration:operate"
 - - peer.schedules.adopt
   - "machine:delegate"
+- - schedules.approve
+  - "orchestration:operate"
+- - schedules.share
+  - "orchestration:operate"
 - - threads.fork_note
   - "orchestration:read"
 - - threads.fork_to_machine
