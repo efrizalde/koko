@@ -117,6 +117,8 @@ async function seed(data: string, runPort: number): Promise<string> {
   const project = path.join(data, 'project')
   mkdirSync(project, { recursive: true })
   git(project, ['init', '-q'])
+  git(project, ['config', 'user.name', 'Demo'])
+  git(project, ['config', 'user.email', 'demo@example.com'])
   writeFileSync(path.join(project, 'README.md'), '# Demo\n')
   git(project, ['add', '.'])
   git(project, ['commit', '-q', '-m', 'feat(demo): start the demo project'])
@@ -171,7 +173,7 @@ async function scrollTo(f: Fixture, testId: string, targetY = 420) {
 async function run(variant: 'dark' | 'light') {
   const data = path.join(out, `scratch-${variant}`)
   const runPort = port + (variant === 'light' ? 1 : 0)
-  await seed(data, runPort)
+  const thread = await seed(data, runPort)
   const f = await launch(path.join(appRoot, 'src/main.tsx'), {
     KOKO_APPEARANCE: variant,
     KOKO_DATA_DIR: data,
@@ -189,8 +191,9 @@ async function run(variant: 'dark' | 'light') {
     await f.app.getByTestId('rail-settings').click()
     await f.app.getByTestId('settings-tab-general').waitFor({ timeoutMs: 30_000 })
     await f.app.getByTestId('settings-tab-general').click()
-    await waitForPainted(f.app, 'Writing style', 30_000)
+    await Bun.sleep(1000)
     await scrollTo(f, 'settings-writing-style')
+    await waitForPainted(f.app, 'Writing style', 30_000)
     const repositoryText = await painted(f)
     assert.ok(repositoryText.includes('Repository conventions'), 'the default style is repository conventions')
     assert.ok(repositoryText.includes("match each project's recent commit subjects"), 'the hint explains inference')
@@ -212,12 +215,21 @@ async function run(variant: 'dark' | 'light') {
     console.log(`shot writing-style-custom-${variant}`)
 
     // Back to the thread: commit from the dock, generation follows the custom style.
-    await f.app.getByTestId('app-ready').press('escape')
-    await Bun.sleep(600)
-    if (!(await f.app.getByTestId('dock-commit').count().catch(() => 0))) {
+    await f.app.getByTestId('settings-back').click()
+    await Bun.sleep(1000)
+    await f.app.getByTestId(`thread-${thread}`).waitFor({ timeoutMs: 30_000 })
+    await f.app.getByTestId(`thread-${thread}`).click()
+    await Bun.sleep(1000)
+    if (!(await f.app.getByTestId('dock-empty-changes').count().catch(() => 0)) && !(await f.app.getByTestId('dock-tab-changes').count().catch(() => 0))) {
       await f.app.getByTestId('dock-toggle').click()
       await Bun.sleep(800)
     }
+    if (await f.app.getByTestId('dock-empty-changes').count().catch(() => 0)) {
+      await f.app.getByTestId('dock-empty-changes').click()
+    } else {
+      await f.app.getByTestId('dock-tab-changes').click()
+    }
+    await Bun.sleep(1000)
     await f.app.getByTestId('dock-commit').waitFor({ timeoutMs: 30_000 })
     await f.app.getByTestId('dock-commit').click()
     await waitForPainted(f.app, `Committed · ${GENERATED}`, 60_000)
@@ -234,7 +246,7 @@ async function run(variant: 'dark' | 'light') {
     await f.app.getByTestId('rail-settings').click()
     await f.app.getByTestId('settings-tab-general').waitFor({ timeoutMs: 30_000 })
     await f.app.getByTestId('settings-tab-general').click()
-    await waitForPainted(f.app, 'Writing style', 30_000)
+    await Bun.sleep(1000)
     await scrollTo(f, 'settings-writing-style-reset')
     await f.app.getByTestId('settings-writing-style-reset').click()
     const reset = await untilSaved(data, (style) => style?.writing_style === 'repository', 'reset restored repository conventions')
@@ -242,6 +254,8 @@ async function run(variant: 'dark' | 'light') {
     console.log(`reset ok (${variant})`)
     console.log('DIAGNOSTICS TAIL:\n' + f.diagnostics().slice(-1000))
   } catch (error) {
+    await capture(f, path.join(out, `writing-style-debug-${variant}.png`)).catch(() => {})
+    console.error('PAINTED:\n' + (await painted(f).catch(() => '(unavailable)')))
     console.error(f.diagnostics())
     throw error
   } finally {
