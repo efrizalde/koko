@@ -114,6 +114,14 @@ async function run(variant: 'dark' | 'light') {
     await f.app.getByTestId('settings-tab-background').waitFor({ timeoutMs: 30_000 })
     await f.app.getByTestId('settings-tab-background').click()
     await waitForPainted(f.app, 'Keep awake while working', 30_000)
+    // The row sits below the fold; wheel until the switch is on screen (a positive delta scrolls up).
+    await f.app.getByTestId('keep-awake-switch').waitFor({ timeoutMs: 10_000 })
+    for (let i = 0; i < 40; i++) {
+      const b = await f.app.getByTestId('keep-awake-switch').bounds().catch(() => null)
+      if (b && Math.abs(b.y - 640) < 40) break
+      await f.app.mouse.wheel({ x: 900, y: 500 }, 0, !b ? -300 : -Math.max(-300, Math.min(300, b.y - 640)))
+      await Bun.sleep(80)
+    }
     await Bun.sleep(800)
     const offText = await painted(f)
     assert.ok(offText.includes('Uses more battery'), 'the row explains the battery cost')
@@ -124,7 +132,8 @@ async function run(variant: 'dark' | 'light') {
     await f.app.getByTestId('keep-awake-switch').click()
     const on = await untilStatus(data, runPort, ['held', 'unsupported'])
     console.log(`keep_awake while on and running: ${on.keep_awake}`)
-    await Bun.sleep(1200)
+    await waitForPainted(f.app, on.keep_awake === 'held' ? 'Holding it awake now.' : 'Not available on this computer.', 15_000)
+    await Bun.sleep(2500)
     const onText = await painted(f)
     if (on.keep_awake === 'held') assert.ok(onText.includes('Holding it awake now.'), 'the row reports the hold')
     else assert.ok(onText.includes('Not available on this computer.'), 'the row honestly reports no assertion here')
@@ -132,7 +141,7 @@ async function run(variant: 'dark' | 'light') {
     console.log(`shot keep-awake-on-${variant}`)
 
     await f.app.getByTestId('keep-awake-switch').click()
-    const off = await untilStatus(data, runPort, ['released', 'unsupported'])
+    const off = await untilStatus(data, runPort, ['released'])
     console.log(`keep_awake after turning off: ${off.keep_awake}`)
     console.log('DIAGNOSTICS TAIL:\n' + f.diagnostics().slice(-1500))
   } catch (error) {
