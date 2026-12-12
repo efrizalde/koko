@@ -69,7 +69,7 @@ function useUpdateLabel() {
   return { busy, label, errorKind, manual }
 }
 
-function ReleaseArtwork({ compact = false }: { compact?: boolean }) {
+export function ReleaseArtwork({ compact = false }: { compact?: boolean }) {
   const size = useWindowSize({ intervalMs: 250 })
   // `h-36` compact, `h-[clamp(5rem,20vh,11rem)]` in the dialog.
   const height = compact ? 144 : Math.min(176, Math.max(80, size.height * 0.2))
@@ -80,7 +80,7 @@ function ReleaseArtwork({ compact = false }: { compact?: boolean }) {
 }
 
 /** The round dark button over the artwork (`!size-8 !rounded-full !bg-black/35`). */
-function ArtworkClose({ label, onClick, testId }: { label: string; onClick: () => void; testId: string }) {
+export function ArtworkClose({ label, onClick, testId }: { label: string; onClick: () => void; testId: string }) {
   return <IconButton testId={testId} label={label} icon={ICON.x} size="lg" color="#ffffff" onClick={onClick} style={{ position: 'absolute', right: 20, top: 20, borderRadius: 16, backgroundColor: 'rgba(0, 0, 0, 0.35)', hover: { backgroundColor: 'rgba(0, 0, 0, 0.55)' }, active: { backgroundColor: 'rgba(0, 0, 0, 0.65)' } }} />
 }
 
