@@ -1294,6 +1294,7 @@ mod tests {
             port_file: root.join("daemon.port"),
             worktrees: root.join("worktrees"),
             assets: root.join("assets"),
+            exports: root.join("exports"),
             settings: root.join("settings.json"),
             root,
         }

@@ -2437,6 +2437,23 @@ export interface ThreadsFindResult {
   through_seq: EventSeq;
 }
 
+/** Export a thread as a ZIP built on the thread's own machine; fetch it from `GET /exports/{export_id}`. */
+export interface ThreadsExportParams {
+  thread_id: ThreadId;
+}
+export interface ThreadsExportResult {
+  /** Held by the daemon for about an hour, then swept. */
+  export_id: string;
+  /** Suggested archive name, from the thread title. */
+  file_name: string;
+  size_bytes: number;
+  entries: number;
+  attachments_included: number;
+  /** Named in the archive but not included (over the size cap, or missing). */
+  attachments_listed: number;
+  through_seq: EventSeq;
+}
+
 export interface AsyncQuestionRequest { id: string; questions: { title: string; options: string[] }[] }
 export interface ThreadsAnswerParams { thread_id: ThreadId; request_id: string; answers: string[] }
 export interface ThreadsGetResult {
@@ -6014,6 +6031,7 @@ export interface Methods {
   "threads.recover_omp_answer": [ThreadsRecoverOmpAnswerParams, ThreadsRecoverOmpAnswerResult];
   "threads.tool_output": [ThreadsToolOutputParams, ThreadsToolOutputResult];
   "threads.find": [ThreadsFindParams, ThreadsFindResult];
+  "threads.export": [ThreadsExportParams, ThreadsExportResult];
   "threads.update": [ThreadsUpdateParams, Thread];
   "threads.archive": [ThreadsArchiveParams, Empty];
   "threads.unarchive": [ThreadsUnarchiveParams, Thread];

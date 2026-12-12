@@ -78,6 +78,7 @@ mod skills;
 mod state;
 mod storage;
 mod terminal;
+mod thread_export;
 mod thread_image;
 mod thread_projection;
 mod thread_video;
