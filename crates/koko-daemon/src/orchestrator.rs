@@ -59,8 +59,8 @@ mod pick_request;
 mod picker_refusals;
 mod project_map;
 pub(crate) mod provision;
-mod recap;
 mod pull_links;
+mod recap;
 pub(crate) mod remote_delegation;
 mod request_tools;
 mod resend;
@@ -4565,10 +4565,13 @@ impl Orchestrator {
             "Write a title for a coding session that starts with the request below. Reply with the title only, with no label or preface such as \"Title:\": at most 6 words, sentence case, no quotes, no trailing period.\n\nRequest:\n{}",
             first.plain_text().chars().take(1500).collect::<String>()
         );
-        match self.one_shot_title_path(thread, &prompt, |text| {
-            let title = clean_title(text);
-            (!title.is_empty()).then_some(title)
-        }).await {
+        match self
+            .one_shot_title_path(thread, &prompt, |text| {
+                let title = clean_title(text);
+                (!title.is_empty()).then_some(title)
+            })
+            .await
+        {
             Ok(title) => Ok(Some(title)),
             Err(e) => {
                 tracing::debug!(%e, "title generation skipped");

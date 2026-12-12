@@ -72,12 +72,7 @@ impl Orchestrator {
     /// last generation failure.
     pub fn thread_recap_state(&self, thread_id: ThreadId) -> Result<ThreadRecapState> {
         let stored = self.load_stored_recap(thread_id)?;
-        let generating = self
-            .inner
-            .recap_generating
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .contains(&thread_id);
+        let generating = self.inner.recap_generating.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains(&thread_id);
         let recap = match stored.recap {
             Some(body) => {
                 let stale = self.inner.store.thread_has_event_kind_after(thread_id, body.through_seq, RECAP_HISTORY_KINDS)?;
@@ -111,9 +106,7 @@ impl Orchestrator {
             generating.insert(thread_id);
         }
         let snapshot = match self.inner.store.latest_settled_turn(thread_id) {
-            Ok(Some((through_turn_id, through_seq, turn_count))) => {
-                RecapSnapshot { through_turn_id, through_seq, turn_count }
-            }
+            Ok(Some((through_turn_id, through_seq, turn_count))) => RecapSnapshot { through_turn_id, through_seq, turn_count },
             Ok(None) => {
                 self.finish_recap_generation(thread_id, Err(anyhow!("Finish a turn first, then generate a recap.")));
                 return self.thread_recap_state(thread_id);
@@ -126,13 +119,16 @@ impl Orchestrator {
         let this = self.clone();
         tokio::spawn(async move {
             let result = this.generate_thread_recap(&thread, snapshot).await;
-            this.finish_recap_generation(thread_id, result.map(|text| StoredRecapBody {
-                text,
-                generated_at: Utc::now(),
-                through_turn_id: snapshot.through_turn_id,
-                through_seq: snapshot.through_seq,
-                turn_count: snapshot.turn_count,
-            }));
+            this.finish_recap_generation(
+                thread_id,
+                result.map(|text| StoredRecapBody {
+                    text,
+                    generated_at: Utc::now(),
+                    through_turn_id: snapshot.through_turn_id,
+                    through_seq: snapshot.through_seq,
+                    turn_count: snapshot.turn_count,
+                }),
+            );
         });
         self.thread_recap_state(thread_id)
     }
@@ -186,11 +182,7 @@ impl Orchestrator {
         if let Err(error) = self.save_stored_recap(thread_id, &stored) {
             tracing::warn!(%thread_id, %error, "could not store the thread recap");
         }
-        self.inner
-            .recap_generating
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .remove(&thread_id);
+        self.inner.recap_generating.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&thread_id);
     }
 
     fn load_stored_recap(&self, thread_id: ThreadId) -> Result<StoredRecap> {
@@ -221,7 +213,13 @@ fn recap_block(entry: &TranscriptEntry) -> Option<String> {
             (*complete && !text.is_empty()).then(|| format!("Assistant: {}", cap_chars(text, RECAP_ENTRY_CHARS)))
         }
         TranscriptEntry::ToolCall { call, is_error, complete, .. } => {
-            let status = if *is_error { "failed" } else if *complete { "done" } else { "unfinished" };
+            let status = if *is_error {
+                "failed"
+            } else if *complete {
+                "done"
+            } else {
+                "unfinished"
+            };
             Some(format!("Tool ({status}): {}", cap_chars(&koko_drivers::summarize_tool_call(&call.name, &call.input), 200)))
         }
         TranscriptEntry::TurnSummary { stop_reason, error, .. } => Some(match error {
@@ -238,11 +236,9 @@ fn recap_block(entry: &TranscriptEntry) -> Option<String> {
             (matches!(level, NoticeLevel::Warning | NoticeLevel::Error) && !text.is_empty())
                 .then(|| format!("Notice: {}", cap_chars(text, 400)))
         }
-        TranscriptEntry::Reverted { commit, files_restored, .. } => Some(format!(
-            "Workspace reverted to {} (files {}).",
-            cap_chars(commit, 64),
-            if *files_restored { "restored" } else { "kept" }
-        )),
+        TranscriptEntry::Reverted { commit, files_restored, .. } => {
+            Some(format!("Workspace reverted to {} (files {}).", cap_chars(commit, 64), if *files_restored { "restored" } else { "kept" }))
+        }
         TranscriptEntry::Visual { visual, answer, .. } => {
             let mut block = format!("Visual shown: {}", cap_chars(visual.title.trim(), 200));
             if let Some(answer) = answer {
