@@ -17,6 +17,7 @@
 
 import { codeTokens } from "./codeTokens.ts";
 import { splitMath } from "./mathText.ts";
+import { isSvgLanguage, renderSvgFence } from "./svgFence.ts";
 import { splitTables, type ParsedTable } from "./tableCopy.ts";
 
 export interface SharePalette {
@@ -267,6 +268,7 @@ type Block =
   | { kind: "paragraph"; runs: Run[] }
   | { kind: "code"; language: string; code: string }
   | { kind: "diagram"; source: string }
+  | { kind: "svg"; source: string }
   | { kind: "formula"; tex: string; source: string }
   | { kind: "image"; alt: string; target: string }
   | { kind: "table"; table: ParsedTable }
@@ -384,6 +386,7 @@ function parseMarkdownBlocks(text: string): Block[] {
       i++;
       const code = body.join("\n");
       if (language === "mermaid") blocks.push({ kind: "diagram", source: code });
+      else if (isSvgLanguage(language)) blocks.push({ kind: "svg", source: code });
       else blocks.push({ kind: "code", language, code });
       continue;
     }
@@ -733,6 +736,13 @@ function layoutBlock(ctx: Ctx, block: Block, x: number, width: number): LaidOut 
     case "diagram": {
       const figure = ctx.assets.diagrams?.get(block.source) ?? null;
       return layoutFigure(ctx, figure, () => layoutCode(ctx, "mermaid", block.source, x, width), x, width, Math.min(560, pageRoom - 28), true);
+    }
+    case "svg": {
+      // Same whitelist rebuild as the transcript (#338): the sanitized picture embeds as a
+      // figure; anything undrawable stays source code, exactly as in the transcript.
+      const result = renderSvgFence(block.source, ctx.palette.dark, ctx.palette.text);
+      const figure = result.kind === "picture" ? { svg: result.picture.svg, width: result.picture.width, height: result.picture.height } : null;
+      return layoutFigure(ctx, figure, () => layoutCode(ctx, "svg", block.source, x, width), x, width, Math.min(560, pageRoom - 28), true);
     }
     case "formula": {
       const figure = ctx.assets.formulas?.get(block.tex) ?? null;

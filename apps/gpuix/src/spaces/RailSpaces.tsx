@@ -38,18 +38,18 @@ export function useRailSpacesVisible(): boolean {
   return useSpaces((s) => s.supported === true)
 }
 
-type AttentionInputs = [threads: readonly Thread[], projects: readonly Project[], unread: NavState['unread'], dismissals: NavState['attentionDismissals']]
+type AttentionInputs = [threads: readonly Thread[], projects: readonly Project[], unread: NavState['unread'], dismissals: NavState['attentionDismissals'], now: NavState['attentionNow']]
 let attentionMemo: { inputs: AttentionInputs; key: string } | null = null
 /** Each space's attention as `space:kind|…`, recomputed only when its inputs change. */
 function attentionKey(...inputs: AttentionInputs): string {
   if (attentionMemo && inputs.every((value, index) => value === attentionMemo!.inputs[index])) return attentionMemo.key
-  const [threads, projects, unread, attentionDismissals] = inputs
+  const [threads, projects, unread, attentionDismissals, now] = inputs
   const spaceOf = new Map(projects.map((project) => [project.id, project.space_id ?? null]))
   const out: Record<string, AttentionKind> = {}
   for (const thread of threads) {
     const space = spaceOf.get(thread.project_id)
     if (!space) continue
-    const kind = attentionKind(thread, { unread, attentionDismissals })
+    const kind = attentionKind(thread, { unread, attentionDismissals, now })
     if (kind && (out[space] === undefined || ATTENTION_RANK[kind] < ATTENTION_RANK[out[space]!])) out[space] = kind
   }
   attentionMemo = { inputs, key: Object.entries(out).map(([space, kind]) => `${space}:${kind}`).join('|') }
@@ -63,7 +63,8 @@ function attentionKey(...inputs: AttentionInputs): string {
 function useSpaceAttention(): Record<string, AttentionKind> {
   const unread = useNav((s) => s.unread)
   const attentionDismissals = useNav((s) => s.attentionDismissals)
-  const key = useApp((s) => attentionKey(s.threads, s.projects, unread, attentionDismissals))
+  const attentionNow = useNav((s) => s.attentionNow)
+  const key = useApp((s) => attentionKey(s.threads, s.projects, unread, attentionDismissals, attentionNow))
   return useMemo(() => Object.fromEntries(key ? key.split('|').map((entry) => entry.split(':') as [string, AttentionKind]) : []), [key])
 }
 

@@ -83,6 +83,48 @@ flowchart LR
 
 And some text after it.`
 
+export const SVG_PICTURE = `Here is the quarter at a glance:
+
+\`\`\`svg
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 180">
+  <defs>
+    <linearGradient id="bar" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5b8cff"/>
+      <stop offset="1" stop-color="#2b4fd8"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="320" height="180" fill="#f4f6fb"/>
+  <rect x="40" y="90" width="40" height="60" rx="4" fill="url(#bar)"/>
+  <rect x="110" y="60" width="40" height="90" rx="4" fill="url(#bar)"/>
+  <rect x="180" y="35" width="40" height="115" rx="4" fill="url(#bar)"/>
+  <rect x="250" y="70" width="40" height="80" rx="4" fill="#f2a03d"/>
+  <line x1="30" y1="150" x2="300" y2="150" stroke="#8a93a6" stroke-width="2"/>
+  <text x="60" y="168" font-size="11" fill="#39415a" text-anchor="middle">Q1</text>
+  <text x="130" y="168" font-size="11" fill="#39415a" text-anchor="middle">Q2</text>
+  <text x="200" y="168" font-size="11" fill="#39415a" text-anchor="middle">Q3</text>
+  <text x="270" y="168" font-size="11" fill="#39415a" text-anchor="middle">Q4</text>
+</svg>
+\`\`\`
+
+And an icon that follows the theme:
+
+\`\`\`svg
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2">
+  <circle cx="12" cy="12" r="9"/>
+  <path d="M12 7v5l3 3"/>
+</svg>
+\`\`\`
+
+Done.`
+
+export const SVG_INVALID = `This artwork cannot be drawn safely:
+
+\`\`\`svg
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><script>alert(1)</script></svg>
+\`\`\`
+
+So it stays readable as source.`
+
 export const TOKEN_PARTS = [
   { type: 'text', text: 'Please read ' },
   { type: 'mention', name: 'Release checklist 0.9.2', path: 'koko://note/00000000-0000-4000-8000-000000000001', display_name: 'Release checklist 0.9.2' },
@@ -163,7 +205,7 @@ export async function seed(client: KokoClient, ctx: { projects: { id: string }[]
   const db = new Database(path.join(DATA_DIR, 'state.sqlite'))
   db.exec('PRAGMA busy_timeout = 5000')
   const usage = { input_tokens: 4200, output_tokens: 880, cache_read_tokens: 12000, cache_write_tokens: 300 }
-  for (const [title, text] of [['Markdown A', BLOCKS_A], ['Markdown B', BLOCKS_B], ['Markdown C', BLOCKS_C], ['Code languages', fences(0, 3)], ['Code languages 2', fences(3, 6)], ['Code languages 3', fences(6, 9)], ['Mermaid diagram', MERMAID], ['Mermaid invalid', MERMAID_INVALID], ['Share image', SHARE_IMAGE], ['Share image long', SHARE_IMAGE_LONG], ['Tokens in message', 'Done.'], ['Note links', LINKS]] as const) {
+  for (const [title, text] of [['Markdown A', BLOCKS_A], ['Markdown B', BLOCKS_B], ['Markdown C', BLOCKS_C], ['Code languages', fences(0, 3)], ['Code languages 2', fences(3, 6)], ['Code languages 3', fences(6, 9)], ['Mermaid diagram', MERMAID], ['Mermaid invalid', MERMAID_INVALID], ['SVG picture', SVG_PICTURE], ['SVG invalid', SVG_INVALID], ['Share image', SHARE_IMAGE], ['Share image long', SHARE_IMAGE_LONG], ['Tokens in message', 'Done.'], ['Note links', LINKS]] as const) {
     const thread = await client.call('threads.create', { project_id: ctx.projects[0]!.id, provider: { kind: 'claude-code', instance: 'default' }, permission_mode: 'supervised', title })
     const turn = randomUUID(), answer = randomUUID()
     const events = [

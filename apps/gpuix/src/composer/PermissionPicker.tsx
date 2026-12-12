@@ -5,7 +5,8 @@
 // access is orange throughout, and so is its trigger.
 import { Icon } from '../icons.tsx'
 import { Label, useTheme } from '../ui.tsx'
-import type { PermissionMode, ProviderStatus } from '../../../../packages/koko-client/src/types.ts'
+import type { PermissionMode, PickerRefusals, ProviderStatus } from '../../../../packages/koko-client/src/types.ts'
+import { NO_REFUSALS, isRefusedMode, modeOffered } from '../../../../packages/koko-client/src/pickerRefusals.ts'
 import { onlyFullAccess, permissionLockNote } from '../../../../packages/koko-client/src/permissionModes.ts'
 import { G } from './glyphs.ts'
 import { CheckMark, PickerItem, PickerMenu } from './Menu.tsx'
@@ -43,6 +44,8 @@ export function PermissionPicker({
   status,
   legacyCursor = false,
   locked,
+  refusals = NO_REFUSALS,
+  onOpenChange,
   onChange,
 }: {
   mode: PermissionMode
@@ -50,6 +53,9 @@ export function PermissionPicker({
   status: ProviderStatus | undefined
   legacyCursor?: boolean
   locked?: boolean
+  /** Modes this agent definitively refused (#337): hidden, or disabled while current. */
+  refusals?: PickerRefusals
+  onOpenChange?: (open: boolean) => void
   onChange: (mode: PermissionMode) => void
 }) {
   const t = useTheme()
@@ -58,7 +64,9 @@ export function PermissionPicker({
   // reason below it. On ACP its status reports every mode and the menu is free.
   const fullAccessOnly = status ? onlyFullAccess(status) : kind === 'antigravity'
   const note = permissionLockNote(status ?? (kind as ProviderStatus['kind'] | undefined))
-  const modes = fullAccessOnly ? MODES.filter((m) => m.mode === 'full-access') : modesFor(kind, legacyCursor)
+  const modes = (fullAccessOnly ? MODES.filter((m) => m.mode === 'full-access') : modesFor(kind, legacyCursor)).filter((m) =>
+    modeOffered(refusals, m.mode, modeProp),
+  )
   const supported = (m: PermissionMode) => legacyCursor || !status || status.supported_permission_modes.includes(m)
   if (fullAccessOnly) mode = 'full-access'
   const current = modes.find((m) => m.mode === mode && supported(m.mode))
@@ -71,12 +79,14 @@ export function PermissionPicker({
   return (
     <PickerMenu
       testId="mode-picker"
+      label="Permission mode"
       side="top"
       align="start"
       width={416}
       padding={6}
       gap={4}
       disabled={locked}
+      onOpenChange={onOpenChange}
       trigger={(open) => (
         <PickerChip
           bare
@@ -92,13 +102,14 @@ export function PermissionPicker({
     >
       {modes.map((m) => {
         const checked = m.mode === mode
+        const refused = isRefusedMode(refusals, m.mode)
         const tone = m.mode === 'full-access' ? t.fullAccess : m.mode === 'auto' && checked ? t.link : null
         return (
           <PickerItem
             key={m.mode}
             id={m.mode}
             testId={`mode-${m.mode}`}
-            disabled={!supported(m.mode)}
+            disabled={!supported(m.mode) || refused}
             onSelect={() => {
               if (!checked) onChange(m.mode)
             }}
@@ -111,7 +122,7 @@ export function PermissionPicker({
                   {m.label}
                 </Label>
                 <Label color={tone ?? t.textSecondary} size={12} lineHeight={16.5}>
-                  {m.description}
+                  {refused ? 'Not available for this agent' : m.description}
                 </Label>
               </div>
             </div>

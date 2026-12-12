@@ -13,7 +13,8 @@ test("only threads the daemon moved go to Older", () => {
 
 test("a thread that asks for the reader stays in the main list until it is dealt with", () => {
   assert.equal(inOlder(older("a"), { unread: { a: true } }), false, "unread");
-  assert.equal(inOlder(older("a", { status: "failed" })), false, "a failure not yet seen");
+  assert.equal(inOlder(older("a", { status: "failed" }), { now: Date.parse("2026-10-24T11:00:00Z") }), false, "a failure not yet seen");
+  assert.equal(inOlder(older("a", { status: "failed" }), { now: Date.parse("2026-10-24T15:00:00Z") }), true, "a failure whose attention claim expired");
   assert.equal(inOlder(older("a"), { pending: { a: { child: "question" } } }), false, "a delegated agent waits");
   assert.equal(inOlder(older("a", { status: "running" })), false);
   assert.equal(inOlder(older("a", { status: "awaiting-approval" })), false);

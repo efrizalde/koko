@@ -35,6 +35,7 @@ import { followSpaces, loadSpaces } from '../spaces/store.ts'
 import { followWorkspaceProgress } from '../groups/store.ts'
 import { gpuixConfigDir } from '../platform/os.ts'
 import { machineHub } from '../machines/index.ts'
+import { startAttentionClock } from './attentionClock.ts'
 import { followCursorUpdate } from './cursorUpdate.ts'
 import { isWindowVisible, onWindowVisibility } from '../native/visibility.ts'
 import { isWindowFocused } from '../shell/window.ts'
@@ -423,6 +424,7 @@ export function startLive() {
   }))
   stops.push(followSpaces())
   stops.push(followWorkspaceProgress())
+  stops.push(startAttentionClock())
   stops.push(client.onNotification(USAGE_LIMITS_CHANGED_NOTIFICATION, (params) => applyLimits(params as UsageLimitsResult)))
   let disabledProviders: string | undefined
   stops.push(client.onNotification('settings.changed', (params) => {

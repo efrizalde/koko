@@ -120,7 +120,7 @@ impl Orchestrator {
     pub fn unarchive_thread(&self, thread_id: ThreadId) -> Result<Thread> {
         let current = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("Thread not found."))?;
         if current.subagent.is_some() {
-            return Err(anyhow!(subagents::READ_ONLY_ERROR));
+            return Err(subagents::subagent_thread_refused(&self.inner.store, &current));
         }
         if current.inbound.is_some() {
             return Err(inbound::record_thread_refused(&current));

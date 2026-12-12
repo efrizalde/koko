@@ -35,6 +35,17 @@ test("a diagram asset renders as a picture; without one the source shows as code
   assert.match(textOf(without.pages[0].svg), /graph TD/);
 });
 
+test("an svg fence renders as a sanitized picture; undrawable svg stays source", () => {
+  const md = '```svg\n<svg viewBox="0 0 40 20"><script>alert(1)</script><rect width="40" height="20" fill="#c00" onclick="x()"/></svg>\n```';
+  const { pages } = buildShareCard(md, palette);
+  assert.match(pages[0].svg, /<svg x=/);
+  assert.doesNotMatch(pages[0].svg, /<script/);
+  assert.doesNotMatch(pages[0].svg, /onclick/);
+  assert.doesNotMatch(textOf(pages[0].svg), /viewBox/);
+  const broken = buildShareCard("```svg\nnot svg at all\n```", palette);
+  assert.match(textOf(broken.pages[0].svg), /not svg at all/);
+});
+
 test("embedded figures are sanitized and their ids prefixed", () => {
   const md = "```mermaid\ngraph TD\n A-->B\n```";
   const figure = {

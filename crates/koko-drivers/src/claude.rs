@@ -819,7 +819,7 @@ fn parse_usage_limits(text: &str) -> Vec<koko_protocol::UsageLimit> {
             continue;
         };
         let (name, window_minutes) = classify_usage_limit(label.trim());
-        let resets_at = rest.split("resets").nth(1).and_then(parse_reset_local);
+        let resets_at = rest.to_ascii_lowercase().split_once("resets").and_then(|(_, after)| parse_reset_local(after));
         out.push(koko_protocol::UsageLimit { name, used_percent: percent, window_minutes, resets_at });
     }
     out
@@ -846,11 +846,29 @@ fn classify_usage_limit(label: &str) -> (String, Option<u64>) {
 fn parse_reset_local(text: &str) -> Option<i64> {
     use chrono::{Datelike, Local, NaiveDate, TimeZone};
     let cleaned = text.split('(').next().unwrap_or(text).trim().replace(" at ", " ");
-    let mut parts = cleaned.split_whitespace();
-    let month = month_number(parts.next()?)?;
-    let day: u32 = parts.next()?.parse().ok()?;
-    let (hour, minute) = parse_clock(parts.next()?)?;
+    let mut parts = cleaned.split_whitespace().peekable();
     let now = Local::now();
+    // `/usage` omits the date for a window that resets today ("resets 3:20pm") and the minutes on the hour ("resets Dec 11 at 3pm").
+    let date = match parts.peek().copied().and_then(month_number) {
+        Some(month) => {
+            parts.next();
+            Some((month, parts.next()?.parse::<u32>().ok()?))
+        }
+        None => None,
+    };
+    let (hour, minute) = parse_clock(parts.next()?)?;
+    let Some((month, day)) = date else {
+        for offset in 0..=1 {
+            let day = now.date_naive() + chrono::Duration::days(offset);
+            let naive = day.and_hms_opt(hour, minute, 0)?;
+            if let chrono::LocalResult::Single(dt) = Local.from_local_datetime(&naive)
+                && dt.timestamp() >= now.timestamp()
+            {
+                return Some(dt.timestamp());
+            }
+        }
+        return None;
+    };
     for year in [now.year(), now.year() + 1] {
         let naive = NaiveDate::from_ymd_opt(year, month, day)?.and_hms_opt(hour, minute, 0)?;
         if let chrono::LocalResult::Single(dt) = Local.from_local_datetime(&naive)
@@ -884,7 +902,7 @@ fn parse_clock(value: &str) -> Option<(u32, u32)> {
     let lower = value.to_ascii_lowercase();
     let is_pm = lower.ends_with("pm");
     let raw = lower.trim_end_matches(['a', 'p', 'm']);
-    let (hour, minute) = raw.split_once(':')?;
+    let (hour, minute) = raw.split_once(':').unwrap_or((raw, "0"));
     let mut hour: u32 = hour.parse().ok()?;
     let minute: u32 = minute.parse().ok()?;
     if hour > 12 || minute > 59 {
@@ -2652,6 +2670,15 @@ impl AgentSession for SessionHandle {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn usage_output_reset_times_parse_with_or_without_date_and_minutes() {
+        let limits = crate::claude::parse_usage_limits(
+            "Current session: 12% used · resets 3pm (Asia/Jakarta)\nThis week: 13% used · resets Dec 30 at 9:30am (Asia/Jakarta)\nSonnet only: 1% used · resets Dec 30 at 9am",
+        );
+        assert_eq!(limits.len(), 3);
+        assert!(limits.iter().all(|l| l.resets_at.is_some()), "{limits:?}");
+    }
+
     #[test]
     fn resolved_model_id_keeps_the_selector_context_suffix() {
         use super::resolved_model_id;

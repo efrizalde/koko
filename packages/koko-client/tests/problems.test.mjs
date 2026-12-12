@@ -96,6 +96,21 @@ test("a write to a record thread explains it only records calls from another mac
   assert.equal(view.retryable, false);
 });
 
+test("a write to a subagent thread explains it is read-only and names the parent to send to", () => {
+  const refused = rpc(-32602, "\"Explore the parser\" only records a provider subagent's work and is read-only.", {
+    problem: {
+      kind: "invalid_input",
+      subject: "subagent_thread",
+      title: "This thread is read-only",
+      hint: "\"Explore the parser\" only records a provider subagent's work and cannot receive messages. Send to its parent thread \"Fix the build\" instead.",
+    },
+  });
+  const view = describeProblem(refused, { action: "send your message" });
+  assert.equal(view.title, "This thread is read-only");
+  assert.equal(view.body, "\"Explore the parser\" only records a provider subagent's work and cannot receive messages. Send to its parent thread \"Fix the build\" instead.");
+  assert.equal(view.retryable, false);
+});
+
 test("a send naming an upload the chat's machine lacks names the file, and the machine when it is another one", () => {
   const missing = rpc(-32003, "clipboard.png didn't upload to this machine. Attach it again.", { problem: { kind: "not_found", subject: "attachment", title: "clipboard.png didn't upload", hint: "Attach it again." } });
   const here = describeProblem(missing, { action: "send your message" });

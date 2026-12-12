@@ -188,6 +188,22 @@ export interface ProviderInstance {
 export type PermissionMode =
   "supervised" | "accept-edits" | "auto" | "full-access";
 
+/** One effort an agent definitively refused. An absent `effort` means the
+ * model takes no effort at all; an absent `model` means every model. */
+export interface RefusedEffort {
+  model?: string;
+  effort?: string;
+}
+
+/** Picker values an agent definitively refused for one configuration.
+ * Pickers re-read this when they open and stop offering the values;
+ * uncertain failures are never recorded here. */
+export interface PickerRefusals {
+  models?: string[];
+  efforts?: RefusedEffort[];
+  modes?: PermissionMode[];
+}
+
 export interface ProviderAccount {
   name: string;
   directory: string;
@@ -406,6 +422,13 @@ export interface Thread {
    * stay out of ordinary thread lists. See `isSubagentThread`.
    */
   subagent?: SubagentInfo | null;
+  /**
+   * True exactly when `subagent` is set: the thread only records a provider
+   * subagent's work and refuses sends. Listings carry this marker so agents
+   * and clients never treat the thread as sendable; send to
+   * `parent_thread_id` instead.
+   */
+  read_only?: boolean;
   /**
    * Set when another thread delegated this one with `koko_agent_delegate`.
    * Unlike a subagent it is a normal, writable thread; `parent_thread_id` is the
@@ -1543,6 +1566,8 @@ export type EventPayload =
   | { kind: "message_queued"; message: QueuedMessage }
   | { kind: "message_removed"; message_id: MessageId }
   | { kind: "message_queue_updated"; message: QueuedMessage }
+  /** A queued follow-up moved one position, past the neighbor it crossed; the two rows swap places. */
+  | { kind: "message_queue_moved"; message_id: MessageId; anchor_id: MessageId }
   | { kind: "subagent_message_updated"; message: SubagentMessage }
   | { kind: "message_steered"; message_id: MessageId; message: UserMessage }
   | { kind: "thread_notes_updated"; notes: ThreadNotes }
@@ -5858,6 +5883,11 @@ export interface Methods {
     { thread_id: ThreadId; id: MessageId },
     Record<string, never>,
   ];
+  /** Move one queued follow-up one position past the neighbor it names; a stale anchor refuses with a typed problem. */
+  "queue.move": [
+    { thread_id: ThreadId; id: MessageId; anchor_id: MessageId },
+    Record<string, never>,
+  ];
   "daemon.info": [Empty, DaemonInfo];
   "daemon.activity": [Empty, DaemonActivity];
   "storage.stats": [Empty, StorageStats];
@@ -5901,6 +5931,7 @@ export interface Methods {
   /** Without a `provider` the daemon uses its suggested account (`accounts.shared.v1`). */
   "threads.switch_continue": [{ thread_id: ThreadId; provider?: ProviderInstance | null; message_id: MessageId }, ThreadsSendResult];
   "providers.list": [ProvidersListParams, ProvidersListResult];
+  "picker.refusals": [{ provider: ProviderInstance; project_id?: string; session_id?: string }, PickerRefusals];
   "harness_updates.list": [Empty, { updates: HarnessUpdate[] }];
   "harness_updates.run": [{ kind: ProviderKind }, HarnessUpdate];
   "harness_updates.run_all": [HarnessUpdatesRunAllParams, HarnessUpdatesRunAllResult];

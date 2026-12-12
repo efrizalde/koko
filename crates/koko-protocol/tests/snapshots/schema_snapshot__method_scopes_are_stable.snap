@@ -30,6 +30,8 @@ expression: scopes
   - "orchestration:operate"
 - - providers.list
   - "orchestration:read"
+- - picker.refusals
+  - "orchestration:read"
 - - providers.accounts.create
   - "accounts:write"
 - - providers.accounts.sign_in
@@ -235,6 +237,8 @@ expression: scopes
 - - queue.list
   - "orchestration:read"
 - - queue.remove
+  - "orchestration:operate"
+- - queue.move
   - "orchestration:operate"
 - - threads.release
   - "orchestration:operate"

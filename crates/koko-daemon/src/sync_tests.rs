@@ -48,6 +48,7 @@ fn thread_in(host: &Host, project: &Project, title: &str, minutes_ago: i64) -> T
         older_at: None,
         keep_out_of_older: false,
         latest_reply_preview: None,
+        read_only: false,
         subagent: None,
         delegation: None,
         members: Vec::new(),
@@ -487,14 +488,15 @@ async fn thread_rows_carry_a_plain_preview_of_the_latest_reply() {
     let client = host.client().await;
 
     let list = client.call::<ThreadsList>(ThreadsListParams { project_id: Some(project.id), ..Default::default() }).await.unwrap();
-    assert_eq!(preview_of(&list, answered.id), Some("Fixed The login bug in auth.rs is gone."));
+    // The preview quotes the reply's first line, the same rule done notifications use.
+    assert_eq!(preview_of(&list, answered.id), Some("Fixed"));
     assert_eq!(preview_of(&list, silent.id), None);
     let wire = serde_json::to_value(&list).unwrap();
     let silent_row = wire["threads"].as_array().unwrap().iter().find(|row| row["id"] == json!(silent.id)).unwrap();
     assert!(silent_row.get("latest_reply_preview").is_none(), "omitted when unknown");
 
     let got = client.call::<ThreadsGet>(ThreadsGetParams { thread_id: answered.id, ..Default::default() }).await.unwrap();
-    assert_eq!(got.thread.latest_reply_preview.as_deref(), Some("Fixed The login bug in auth.rs is gone."));
+    assert_eq!(got.thread.latest_reply_preview.as_deref(), Some("Fixed"));
 
     // A new reply moves the thread past the cursor, and the cursor list carries the new, cut preview.
     let cursor = list.head_seq.unwrap();

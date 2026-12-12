@@ -65,13 +65,17 @@ export function useLeavingList<T extends { id: string }>(items: readonly T[], le
   if (seen.current !== items) {
     seen.current = items
     const canLeave = PATCHED_NATIVE && isWindowVisible()
-    const next: Entry<T>[] = []
-    for (const entry of entries) {
-      const live = items.find(item => item.id === entry.item.id)
-      if (live) next.push(live === entry.item && !entry.leaving ? entry : { item: live, leaving: false, fresh: entry.fresh })
-      else if (entry.leaving || (canLeave && leaves(entry.item.id))) next.push(entry.leaving ? entry : { ...entry, leaving: true })
-    }
-    for (const item of items) if (!entries.some(entry => entry.item.id === item.id)) next.push({ item, leaving: false, fresh: true })
+    // Live entries follow `items` order (a reorder moves its rows); a leaving
+    // entry holds its old place while its exit plays.
+    const byId = new Map(entries.map(entry => [entry.item.id, entry]))
+    const next: Entry<T>[] = items.map(item => {
+      const entry = byId.get(item.id)
+      return entry ? (entry.item === item && !entry.leaving ? entry : { item, leaving: false, fresh: entry.fresh }) : { item, leaving: false, fresh: true }
+    })
+    entries.forEach((entry, index) => {
+      if (items.some(item => item.id === entry.item.id)) return
+      if (entry.leaving || (canLeave && leaves(entry.item.id))) next.splice(Math.min(index, next.length), 0, entry.leaving ? entry : { ...entry, leaving: true })
+    })
     if (next.length !== entries.length || next.some((entry, i) => entry !== entries[i])) {
       list = next
       setEntries(next)

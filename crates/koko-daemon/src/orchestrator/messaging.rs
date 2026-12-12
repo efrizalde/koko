@@ -154,7 +154,9 @@ impl Orchestrator {
             anyhow!("Thread not found. Use koko_threads_search to find the thread id; a thread id is the uuid in @thread[<id>].")
         })?;
         ensure!(recipient.id != sender.id, "You cannot message your own thread.");
-        ensure!(recipient.subagent.is_none(), super::subagents::READ_ONLY_ERROR);
+        if recipient.subagent.is_some() {
+            return Err(super::subagents::subagent_thread_refused(&self.inner.store, &recipient));
+        }
         if recipient.inbound.is_some() {
             return Err(super::inbound::record_thread_refused(&recipient));
         }
@@ -302,7 +304,9 @@ impl Orchestrator {
     pub(super) async fn deliver_thread_message(&self, record: &ThreadMessageRecord) -> Result<ThreadMessageState> {
         let recipient =
             self.inner.store.thread_get(record.to_thread_id)?.ok_or_else(|| anyhow!("The recipient thread no longer exists."))?;
-        ensure!(recipient.subagent.is_none(), super::subagents::READ_ONLY_ERROR);
+        if recipient.subagent.is_some() {
+            return Err(super::subagents::subagent_thread_refused(&self.inner.store, &recipient));
+        }
         ensure!(recipient.status != ThreadStatus::Archived, "That thread is archived. Ask the user to unarchive it.");
         let from_title = match record.from_thread_id {
             Some(id) => self.inner.store.thread_get(id)?.map_or_else(|| "Unknown thread".to_string(), |thread| thread.title),

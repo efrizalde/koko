@@ -92,6 +92,27 @@ pub(crate) fn typed(error: &anyhow::Error) -> Option<Problem> {
         if let Some(refused) = cause.downcast_ref::<crate::orchestrator::ClearRefused>() {
             return Some(refused.0.clone());
         }
+        if let Some(refused) = cause.downcast_ref::<crate::orchestrator::PickerRefused>() {
+            return Some(refused.0.clone());
+        }
+        if let Some(refused) = cause.downcast_ref::<crate::orchestrator::subagents::SubagentThreadRefused>() {
+            let parent = match (&refused.parent_title, refused.parent_thread_id) {
+                (Some(parent_title), Some(parent_id)) => format!("its parent thread \"{parent_title}\" ({parent_id})"),
+                (None, Some(parent_id)) => format!("its parent thread ({parent_id})"),
+                _ => "its parent thread".to_string(),
+            };
+            return Some(
+                Problem::new(ProblemKind::InvalidInput, detail)
+                    .with_subject(crate::orchestrator::subagents::SUBAGENT_THREAD_SUBJECT)
+                    .with_copy(
+                        "This thread is read-only",
+                        format!(
+                            "\"{}\" only records a provider subagent's work and cannot receive messages. Send to {parent} instead.",
+                            refused.title
+                        ),
+                    ),
+            );
+        }
         if let Some(refused) = cause.downcast_ref::<crate::orchestrator::inbound::RecordThreadRefused>() {
             return Some(
                 Problem::new(ProblemKind::InvalidInput, detail)
@@ -104,6 +125,27 @@ pub(crate) fn typed(error: &anyhow::Error) -> Option<Problem> {
                         ),
                     ),
             );
+        }
+        if let Some(refused) = cause.downcast_ref::<crate::orchestrator::QueueMoveRefused>() {
+            use crate::orchestrator::QueueMoveRefused;
+            let (subject, title, hint) = match refused {
+                QueueMoveRefused::Gone => (
+                    crate::orchestrator::QUEUE_ANCHOR_GONE_SUBJECT,
+                    "That follow-up is no longer queued",
+                    "It already started or was removed. The queue below is current; move from there.",
+                ),
+                QueueMoveRefused::Stale => (
+                    crate::orchestrator::QUEUE_ANCHOR_STALE_SUBJECT,
+                    "The queue changed while moving",
+                    "Another change landed first. The queue below is current; move from there.",
+                ),
+                QueueMoveRefused::Boundary => (
+                    crate::orchestrator::QUEUE_BOUNDARY_SUBJECT,
+                    "The next follow-up is already sending",
+                    "It crossed into its turn before the move landed. The queue below is current; move from there.",
+                ),
+            };
+            return Some(Problem::new(ProblemKind::Conflict, detail).with_subject(subject).with_copy(title, hint));
         }
         if cause.is::<crate::files::WriteConflict>() {
             return Some(Problem::new(ProblemKind::Conflict, detail));
@@ -349,6 +391,28 @@ mod tests {
         assert_eq!(problem_from(&anyhow::Error::new(koko_store::NoteError::Conflict)).kind, ProblemKind::Conflict);
         assert_eq!(problem_from(&anyhow::Error::new(koko_store::TaskError::NotFound("task"))).kind, ProblemKind::NotFound);
         assert_eq!(problem_from(&anyhow::Error::new(koko_store::TaskError::Invalid("title".into()))).kind, ProblemKind::InvalidInput);
+    }
+
+    #[test]
+    fn a_subagent_refusal_names_the_parent_thread() {
+        let parent_id = uuid::Uuid::now_v7();
+        let error = anyhow::Error::new(crate::orchestrator::subagents::SubagentThreadRefused {
+            title: "Explore the parser".into(),
+            parent_thread_id: Some(parent_id),
+            parent_title: Some("Fix the build".into()),
+        });
+        let problem = problem_from(&error);
+        assert_eq!((problem.kind, problem.subject.as_deref()), (ProblemKind::InvalidInput, Some("subagent_thread")));
+        assert_eq!(problem.title.as_deref(), Some("This thread is read-only"));
+        assert!(problem.hint.as_deref().is_some_and(|hint| hint.contains("\"Fix the build\"")), "{problem:?}");
+        assert!(!problem.retryable);
+        // Without a parent title the id still routes the sender.
+        let unnamed = anyhow::Error::new(crate::orchestrator::subagents::SubagentThreadRefused {
+            title: "Explore the parser".into(),
+            parent_thread_id: Some(parent_id),
+            parent_title: None,
+        });
+        assert!(problem_from(&unnamed).hint.as_deref().is_some_and(|hint| hint.contains(&parent_id.to_string())));
     }
 
     #[test]
