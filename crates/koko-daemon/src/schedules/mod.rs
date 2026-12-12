@@ -1,3 +1,5 @@
-//! Schedules (#297): the timing math. The engine is `orchestrator/schedules.rs`.
+//! Schedules (#297): the timing math, and the repository file of shared schedules (#300). The engine is
+//! `orchestrator/schedules.rs`.
 
+pub mod repo;
 pub mod timing;

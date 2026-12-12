@@ -71,6 +71,8 @@ use super::group_transfer::MatchFor;
 use super::remote_delegation::CallFailure;
 use crate::schedules::timing;
 
+mod shared;
+
 /// A run later than this after its due time counts as missed.
 pub(crate) const MISSED_GRACE: chrono::Duration = chrono::Duration::minutes(10);
 /// The loop looks at the clock at least this often.
@@ -88,6 +90,11 @@ pub(super) struct ScheduleState {
     kick: Notify,
     /// Runs being started now, so the loop and a recovery never start one twice at once.
     launching: Mutex<HashSet<ScheduleRunId>>,
+    /// Held while shared schedules (#300) are read from the repositories or approved, so one key never becomes two rows
+    /// and an approval sees the file as it is.
+    repo_sync: Mutex<()>,
+    /// The shared-schedule files the last read could not use.
+    repo_problems: Mutex<Vec<RepoScheduleProblem>>,
 }
 
 impl ScheduleState {
@@ -228,8 +235,12 @@ impl Orchestrator {
     }
 
     pub fn schedules_list(&self, project_id: Option<ProjectId>) -> Result<SchedulesListResult> {
+        // The repositories' files as they are now, so a pull or an edit shows without waiting for the loop.
+        self.schedules_sync_repos();
         let schedules = self.inner.store.schedules_list(project_id)?.into_iter().map(|schedule| self.stamp(schedule)).collect();
-        Ok(SchedulesListResult { schedules, time_zone: timing::local_zone_name() })
+        let repo_problems =
+            self.schedules_repo_problems().into_iter().filter(|problem| project_id.is_none_or(|id| problem.project_id == id)).collect();
+        Ok(SchedulesListResult { schedules, time_zone: timing::local_zone_name(), repo_problems })
     }
 
     pub fn schedule_detail(&self, params: SchedulesGetParams) -> Result<ScheduleDetail> {
@@ -252,6 +263,7 @@ impl Orchestrator {
     /// `schedules.update`: a change of Runs on to a member that keeps its own schedules moves the schedule there.
     pub async fn schedule_update_routed(&self, params: SchedulesUpdateParams) -> Result<Schedule> {
         let schedule = self.inner.store.schedule_get(params.id)?.ok_or(ScheduleError::NotFound)?;
+        Self::refuse_shared_edit(&schedule)?;
         if schedule.machine != params.draft.machine
             && let Some(target) = self.adopting_member(&params.draft.machine)
         {
@@ -276,6 +288,13 @@ impl Orchestrator {
     pub async fn schedule_move(&self, params: SchedulesMoveParams) -> Result<Schedule> {
         let store = &self.inner.store;
         let schedule = store.schedule_get(params.id)?.ok_or(ScheduleError::NotFound)?;
+        if schedule.repo.is_some() {
+            return Err(ScheduleError::Invalid(
+                "This schedule comes from the repository, so it stays with each checkout. Set where it runs in .koko/schedules.json."
+                    .into(),
+            )
+            .into());
+        }
         let hub = self.remote_hub().ok_or_else(|| ScheduleError::Invalid("Turn on the machine network to move this schedule.".into()))?;
         if params.machine_id == hub.self_id() {
             return Err(ScheduleError::Invalid("This schedule is already on this machine.".into()).into());
@@ -436,6 +455,10 @@ impl Orchestrator {
             }
         };
         let mut schedule = params.schedule;
+        // A shared schedule (#300) stays with each checkout and is approved there: it is never handed over, approval and all.
+        if schedule.repo.is_some() {
+            return Err(RpcError::invalid_params("a schedule from a repository is not handed to another machine"));
+        }
         schedule.project_id = project.id;
         schedule.thread_machine_id = if schedule.thread_id.is_some() { here(&schedule.thread_machine_id) } else { String::new() };
         if let Some(moved_thread) = &mut schedule.moved_thread {
@@ -506,6 +529,7 @@ impl Orchestrator {
             home_machine_id: String::new(),
             paused_reason: None,
             moved_thread: None,
+            repo: None,
         };
         Ok(schedule)
     }
@@ -521,6 +545,7 @@ impl Orchestrator {
         let mut draft = params.draft;
         let zone = self.validate_draft(&mut draft)?;
         let mut schedule = self.inner.store.schedule_get(params.id)?.ok_or(ScheduleError::NotFound)?;
+        Self::refuse_shared_edit(&schedule)?;
         let now = Utc::now();
         // Only a change to when it runs (or resuming) moves the next due time; a new prompt keeps it.
         let timing_changed = schedule.timing != draft.timing || schedule.time_zone != draft.time_zone || schedule.enabled != draft.enabled;
@@ -567,6 +592,10 @@ impl Orchestrator {
 
     pub fn schedule_set_enabled(&self, params: SchedulesSetEnabledParams) -> Result<Schedule> {
         let schedule = self.inner.store.schedule_get(params.id)?.ok_or(ScheduleError::NotFound)?;
+        // A shared schedule is checked first: one that says it's on but isn't approved can't be confirmed on.
+        if let Some(repo) = &schedule.repo {
+            return self.shared_set_enabled(schedule.clone(), repo.clone(), params.enabled);
+        }
         if schedule.enabled == params.enabled {
             return Ok(schedule);
         }
@@ -627,6 +656,15 @@ impl Orchestrator {
     }
 
     pub fn schedule_delete(&self, id: ScheduleId) -> Result<()> {
+        if let Some(schedule) = self.inner.store.schedule_get(id)?
+            && schedule.repo.as_ref().is_some_and(|repo| repo.retired_at.is_none())
+        {
+            return Err(ScheduleError::Invalid(
+                "This schedule comes from the repository. Remove it from .koko/schedules.json; its run history stays here until you delete it."
+                    .into(),
+            )
+            .into());
+        }
         if !self.inner.store.schedule_delete(id)? {
             return Err(ScheduleError::NotFound.into());
         }
@@ -652,6 +690,7 @@ impl Orchestrator {
     pub async fn schedules_run(self, shutdown: CancellationToken) {
         self.schedules_recover().await;
         loop {
+            self.schedules_sync_repos();
             let now = Utc::now();
             if let Err(error) = self.schedules_fire_due(now).await {
                 tracing::warn!(error = format!("{error:#}"), "could not run due schedules");
@@ -771,6 +810,15 @@ impl Orchestrator {
     /// Run now: one run outside the timing. Waits until it started (or was skipped) and returns it.
     pub async fn schedule_run_now(&self, id: ScheduleId) -> Result<ScheduleRun> {
         let schedule = self.inner.store.schedule_get(id)?.ok_or(ScheduleError::NotFound)?;
+        if let Some(repo) = &schedule.repo
+            && !repo.approved()
+        {
+            let reason = match repo.state() {
+                ScheduleRepoState::Retired => "This schedule was removed from the repository, so it can’t run again.",
+                _ => "Review and approve this schedule from the repository before it runs.",
+            };
+            return Err(ScheduleError::Invalid(reason.into()).into());
+        }
         let now = Utc::now();
         let run = ScheduleRun {
             id: Uuid::now_v7(),

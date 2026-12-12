@@ -5,6 +5,12 @@
 //! machine lists `schedules.home.v1` (created there, moved there when Runs on changes, `peer.schedules.adopt`);
 //! otherwise, and for "this computer" and "any machine", its home is the machine where it was made. The
 //! methods are in `methods.rs`.
+//!
+//! **Shared schedules** (#300). A repository can carry schedules in [`REPO_SCHEDULES_FILE`]. Each daemon reads that file
+//! in its own checkout and lists every entry as a schedule with a [`ScheduleRepoSource`]. Such a schedule is inert until
+//! a person approves it on this machine (`schedules.approve`); the approval names the entry's content hash, so any change
+//! to the entry stops it again until it is approved again. It is edited through the file only. An entry that leaves the
+//! file (or a file that is removed) retires its schedule: it never runs again and its run history stays.
 
 use chrono::{DateTime, Utc};
 use schemars::JsonSchema;
@@ -14,6 +20,9 @@ use crate::model::{PermissionMode, ProjectId, ProviderInstance, ThreadId};
 use crate::network::{GroupMatch, RepoIdentity};
 
 pub type ScheduleId = uuid::Uuid;
+
+/// Where a repository keeps its shared schedules, relative to the project folder (#300).
+pub const REPO_SCHEDULES_FILE: &str = ".koko/schedules.json";
 pub type ScheduleRunId = uuid::Uuid;
 
 /// Notification sent to every orchestration reader after a schedule or one of its runs changed.
@@ -155,6 +164,66 @@ pub struct Schedule {
     /// schedule at to follow it. Absent when the move's target is not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub moved_thread: Option<MovedThreadTarget>,
+    /// Set when the schedule comes from the repository's [`REPO_SCHEDULES_FILE`] (#300). Its settings then follow the
+    /// file, and it runs only while approved on this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<ScheduleRepoSource>,
+}
+
+/// A shared schedule's entry in [`REPO_SCHEDULES_FILE`], and whether this machine approved it (#300).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ScheduleRepoSource {
+    /// The entry's key in the file.
+    pub key: String,
+    /// SHA-256 (hex) of the entry as this daemon last read it. Empty while the entry can't be read (the file or the
+    /// entry is not valid): nothing can be approved then.
+    pub content_hash: String,
+    /// The content hash a person approved on this machine. The schedule runs only while it equals `content_hash`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_hash: Option<String>,
+    /// When the entry (or the whole file) left the repository. A retired schedule never runs; its history stays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retired_at: Option<DateTime<Utc>>,
+    /// Why the entry can't be read now, worded for a person.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+}
+
+impl ScheduleRepoSource {
+    /// Approved for exactly the content in the file, and still in it: the only state that runs.
+    pub fn approved(&self) -> bool {
+        self.retired_at.is_none() && !self.content_hash.is_empty() && self.approved_hash.as_deref() == Some(self.content_hash.as_str())
+    }
+
+    pub fn state(&self) -> ScheduleRepoState {
+        if self.retired_at.is_some() {
+            ScheduleRepoState::Retired
+        } else if self.approved() {
+            ScheduleRepoState::Approved
+        } else if self.content_hash.is_empty() {
+            ScheduleRepoState::Invalid
+        } else if self.approved_hash.is_some() {
+            ScheduleRepoState::Changed
+        } else {
+            ScheduleRepoState::Pending
+        }
+    }
+}
+
+/// A shared schedule's standing on this machine, as [`ScheduleRepoSource::state`] reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleRepoState {
+    /// Never approved here: inert.
+    Pending,
+    /// Approved for this content: runs as a local schedule does.
+    Approved,
+    /// Approved before, but the entry changed since: inert until approved again.
+    Changed,
+    /// The entry can't be read now: inert.
+    Invalid,
+    /// Gone from the repository: never runs again; its history stays.
+    Retired,
 }
 
 /// The thread a kept thread became on another machine after a move.
@@ -259,6 +328,37 @@ pub struct SchedulesListResult {
     pub schedules: Vec<Schedule>,
     /// The home machine's time zone, for new schedules.
     pub time_zone: String,
+    /// Shared-schedule files (#300) this daemon could not read, one per project.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repo_problems: Vec<RepoScheduleProblem>,
+}
+
+/// A project whose [`REPO_SCHEDULES_FILE`] can't be read as a whole (#300). An entry that can't be read is on its schedule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RepoScheduleProblem {
+    pub project_id: ProjectId,
+    /// The file, relative to the project folder.
+    pub file: String,
+    /// What is wrong, worded for a person.
+    pub message: String,
+}
+
+/// `schedules.approve`: let a shared schedule (#300) run on this machine. `content_hash` is the hash of the content the
+/// person reviewed; the approval fails when the file changed since, so what runs is exactly what they saw.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SchedulesApproveParams {
+    pub id: ScheduleId,
+    pub content_hash: String,
+}
+
+/// `schedules.share`: write a schedule made on this machine into its project's [`REPO_SCHEDULES_FILE`] (#300), so the
+/// repository carries it. It keeps its id and history and stays approved here; other checkouts see it unapproved.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SchedulesShareParams {
+    pub id: ScheduleId,
+    /// The entry's key in the file. Empty: made from the schedule's name.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub key: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
