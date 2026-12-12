@@ -53,11 +53,11 @@ mod note_claims;
 mod note_staleness;
 mod note_tidy;
 mod notes;
-mod pins;
 mod older;
 mod omp_recovery;
 mod pick_request;
 mod picker_refusals;
+mod pins;
 mod project_map;
 pub(crate) mod provision;
 mod pull_links;
@@ -6966,8 +6966,27 @@ mod tests {
         let turn_id = Uuid::now_v7();
         let user_id = Uuid::now_v7();
         let answer_id = Uuid::now_v7();
-        fixture.store.event_append(thread.id, Some(turn_id), EventPayload::TurnStarted { message_id: user_id, message: UserMessage::text("Keep this decision") }).unwrap();
-        fixture.store.event_append(thread.id, Some(turn_id), EventPayload::AssistantMessageCompleted { message_id: answer_id, origin: Default::default(), text: "**Decision:** ship the small version first.".into(), thinking: None }).unwrap();
+        fixture
+            .store
+            .event_append(
+                thread.id,
+                Some(turn_id),
+                EventPayload::TurnStarted { message_id: user_id, message: UserMessage::text("Keep this decision") },
+            )
+            .unwrap();
+        fixture
+            .store
+            .event_append(
+                thread.id,
+                Some(turn_id),
+                EventPayload::AssistantMessageCompleted {
+                    message_id: answer_id,
+                    origin: Default::default(),
+                    text: "**Decision:** ship the small version first.".into(),
+                    thinking: None,
+                },
+            )
+            .unwrap();
 
         // Pinning captures role and preview from the log; order is transcript order.
         let pins = fixture.orchestrator.set_message_pin(thread.id, answer_id, true).unwrap();

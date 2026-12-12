@@ -104,15 +104,7 @@ impl Store {
                 None => {
                     let preview = crate::reply_preview::reply_preview(&text)
                         .unwrap_or_else(|| if role == MessagePinRole::User { "Attachment".into() } else { "Message".into() });
-                    found = Some(MessagePin {
-                        message_id,
-                        turn_id,
-                        seq,
-                        role,
-                        preview,
-                        pinned_at: chrono::Utc::now(),
-                        reverted: false,
-                    });
+                    found = Some(MessagePin { message_id, turn_id, seq, role, preview, pinned_at: chrono::Utc::now(), reverted: false });
                 }
             }
         }
@@ -289,27 +281,19 @@ mod tests {
         let earlier = Uuid::now_v7();
         for pin in [pin(later, turn, 9), pin(earlier, turn, 3)] {
             store
-                .event_append(
-                    thread.id,
-                    None,
-                    EventPayload::MessagePinUpdated { message_id: pin.message_id, pinned: true, pin: Some(pin) },
-                )
+                .event_append(thread.id, None, EventPayload::MessagePinUpdated { message_id: pin.message_id, pinned: true, pin: Some(pin) })
                 .unwrap();
         }
         let pins = store.message_pins(thread.id).unwrap();
         assert_eq!(pins.iter().map(|p| p.message_id).collect::<Vec<_>>(), vec![earlier, later], "transcript order, not pin order");
         assert!(pins.iter().all(|p| !p.reverted));
 
-        store
-            .event_append(thread.id, None, EventPayload::MessagePinUpdated { message_id: earlier, pinned: false, pin: None })
-            .unwrap();
+        store.event_append(thread.id, None, EventPayload::MessagePinUpdated { message_id: earlier, pinned: false, pin: None }).unwrap();
         let pins = store.message_pins(thread.id).unwrap();
         assert_eq!(pins.len(), 1);
         assert_eq!(pins[0].message_id, later);
         // Unpinning again is a no-op, and re-pinning updates in place.
-        store
-            .event_append(thread.id, None, EventPayload::MessagePinUpdated { message_id: earlier, pinned: false, pin: None })
-            .unwrap();
+        store.event_append(thread.id, None, EventPayload::MessagePinUpdated { message_id: earlier, pinned: false, pin: None }).unwrap();
         assert_eq!(store.message_pins(thread.id).unwrap().len(), 1);
     }
 
@@ -327,11 +311,7 @@ mod tests {
         store.event_append(thread.id, Some(rewound_turn), EventPayload::TurnResumed).unwrap();
         for pin in [pin(kept, kept_turn, 1), pin(gone, rewound_turn, 2)] {
             store
-                .event_append(
-                    thread.id,
-                    None,
-                    EventPayload::MessagePinUpdated { message_id: pin.message_id, pinned: true, pin: Some(pin) },
-                )
+                .event_append(thread.id, None, EventPayload::MessagePinUpdated { message_id: pin.message_id, pinned: true, pin: Some(pin) })
                 .unwrap();
         }
         assert!(store.message_pins(thread.id).unwrap().iter().all(|p| !p.reverted));
@@ -360,9 +340,7 @@ mod tests {
         let thread = thread(&store, &project);
         let message = Uuid::now_v7();
         let pin = pin(message, Uuid::now_v7(), 1);
-        store
-            .event_append(thread.id, None, EventPayload::MessagePinUpdated { message_id: message, pinned: true, pin: Some(pin) })
-            .unwrap();
+        store.event_append(thread.id, None, EventPayload::MessagePinUpdated { message_id: message, pinned: true, pin: Some(pin) }).unwrap();
         assert_eq!(store.message_pins(thread.id).unwrap().len(), 1);
         store.with(|c| Ok(c.execute("DELETE FROM threads WHERE id = ?1", [thread.id.to_string()])?)).unwrap();
         assert!(store.message_pins(thread.id).unwrap().is_empty());
