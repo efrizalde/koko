@@ -408,3 +408,43 @@ test('effort bar offers UltraCode boost, inline Fast icon, compact Reset, and up
   expect(events.at(-1)).toBe(`model:${modelBase}:medium`)
   expect(h.find('effort-reset')).toBeUndefined()
 })
+
+test('a favorite row shows its stored effort and selecting it applies the combination', async () => {
+  const { patch, getData } = await import('./store.ts')
+  const h = harness()
+  const models: ProviderModel[] = [
+    { id: 'p/current', display_name: 'Current', efforts: ['low', 'high'], default_effort: 'low' },
+    {
+      id: 'p/favorite', display_name: 'Favorite', efforts: ['low', 'high'], default_effort: 'low',
+      parameters: [{ id: 'fast', label: 'Fast mode', default: 'off', values: [{ value: 'off', label: 'Standard' }, { value: 'on', label: 'Fast' }] }],
+      variants: [
+        { id: 'p/favorite', params: { fast: 'off' }, efforts: ['low', 'high'], default_effort: 'low' },
+        { id: 'p/favorite:fast', params: { fast: 'on' }, efforts: ['low', 'high'], default_effort: 'low' },
+      ],
+    },
+  ]
+  const providers: ProviderStatus[] = [{ kind: 'opencode', display_name: 'OpenCode', available: true, supported_permission_modes: [], supports_fork: false, supports_model_switch: true, models, instances: ['default'] }]
+  const picks: string[] = []
+  patch({ favorites: [{ kind: 'opencode', id: 'p/favorite', effort: 'high', speed: 'on' }] })
+  try {
+    h.render(
+      <ThemeProvider>
+        <ModelPicker provider={{ kind: 'opencode', instance: 'default' }} providers={providers} model="p/current" effort="low" canPickModel canPickProvider={false} canReload={false}
+          loading={false} busy={false} accounts={[]}
+          onModelChange={async (model, effort) => { picks.push(`${model}:${effort ?? ''}`); return true }} onEffortChange={async () => true} onProviderChange={async () => true}
+          onReload={() => {}} label={() => null} />
+      </ThemeProvider>,
+    )
+    h.fire(h.find('model-picker')!, { eventType: 'mouseDown' })
+    h.fire(h.find('model-picker')!, { eventType: 'click' })
+    expect(h.text()).toContain('High · Fast')
+    h.fire(h.find('model-row-p/favorite')!, { eventType: 'click' })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    // Stored speed picks the fast variant; stored effort beats the current low.
+    expect(picks).toEqual(['p/favorite:fast:high'])
+    // Selecting never rewrites the favorite.
+    expect(getData().favorites).toEqual([{ kind: 'opencode', id: 'p/favorite', effort: 'high', speed: 'on' }])
+  } finally {
+    patch({ favorites: [] })
+  }
+})

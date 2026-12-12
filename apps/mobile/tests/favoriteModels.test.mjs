@@ -20,6 +20,20 @@ test("favorites round-trip through the versioned envelope, keeping starred order
   assert.deepEqual(parseFavoriteModels(serializeFavoriteModels(favorites)), favorites);
 });
 
+test("a favorite's stored effort and speed round-trip; legacy favorites load unchanged", () => {
+  const favorites = [
+    { kind: "claude-code", id: "opus", effort: "high", speed: "true" },
+    { kind: "codex", id: "gpt-5.5" },
+  ];
+  assert.deepEqual(parseFavoriteModels(serializeFavoriteModels(favorites)), favorites);
+  // A broken stored effort drops alone, never the favorite.
+  const raw = JSON.stringify({
+    version: 1,
+    favorites: [{ kind: "claude-code", id: "opus", effort: 7, speed: "" }],
+  });
+  assert.deepEqual(parseFavoriteModels(raw), [{ kind: "claude-code", id: "opus" }]);
+});
+
 test("unreadable stored data drops bad entries instead of losing the list", () => {
   assert.deepEqual(parseFavoriteModels(null), []);
   assert.deepEqual(parseFavoriteModels("not json"), []);
