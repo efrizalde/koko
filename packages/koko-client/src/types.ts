@@ -1568,6 +1568,8 @@ export type EventPayload =
   | { kind: "message_queue_updated"; message: QueuedMessage }
   /** A queued follow-up moved one position, past the neighbor it crossed; the two rows swap places. */
   | { kind: "message_queue_moved"; message_id: MessageId; anchor_id: MessageId }
+  /** A message was pinned or unpinned; `pin` carries the full record when pinning. */
+  | { kind: "message_pin_updated"; message_id: MessageId; pinned: boolean; pin?: MessagePin }
   | { kind: "subagent_message_updated"; message: SubagentMessage }
   | { kind: "message_steered"; message_id: MessageId; message: UserMessage }
   | { kind: "thread_notes_updated"; notes: ThreadNotes }
@@ -2441,6 +2443,8 @@ export interface AsyncQuestionRequest { id: string; questions: { title: string; 
 export interface ThreadsAnswerParams { thread_id: ThreadId; request_id: string; answers: string[] }
 export interface ThreadsGetResult {
   notes?: ThreadNotes;
+  /** Pinned messages in transcript order. Empty on transcript-only pages and older daemons. */
+  pins?: MessagePin[];
   pending_questions?: AsyncQuestionRequest[];
   provider_commands?: ProviderCommand[];
   provider_usage?: ProviderUsage;
@@ -2459,6 +2463,18 @@ export interface ThreadsGetResult {
 export interface ThreadNotes {
   text: string;
   revision: number;
+}
+
+/** One message the user pinned in a thread. `preview` is captured at pin time;
+ *  `reverted` marks a pin whose turn was rewound away (kept, never dropped). */
+export interface MessagePin {
+  message_id: MessageId;
+  turn_id: TurnId;
+  seq: EventSeq;
+  role: "user" | "assistant";
+  preview: string;
+  pinned_at: string;
+  reverted?: boolean;
 }
 
 // ---- notes ----
@@ -5887,6 +5903,11 @@ export interface Methods {
   "queue.move": [
     { thread_id: ThreadId; id: MessageId; anchor_id: MessageId },
     Record<string, never>,
+  ];
+  /** Pin or unpin one message; idempotent, returns the thread's pins in transcript order. */
+  "threads.pins.set": [
+    { thread_id: ThreadId; message_id: MessageId; pinned: boolean },
+    MessagePin[],
   ];
   "daemon.info": [Empty, DaemonInfo];
   "daemon.activity": [Empty, DaemonActivity];

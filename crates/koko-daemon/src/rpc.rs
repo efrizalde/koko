@@ -1129,6 +1129,12 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             state.orchestrator.move_queued(p.thread_id, p.id, p.anchor_id).map_err(bad)?;
             ok(Empty {})
         }
+        ThreadsPinsSet::NAME => {
+            let p: ThreadsPinsSetParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            let pins = state.orchestrator.set_message_pin(p.thread_id, p.message_id, p.pinned).map_err(bad)?;
+            ok(pins)
+        }
         ThreadsRelease::NAME => {
             let p: ThreadsInterruptParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
@@ -2994,6 +3000,7 @@ pub(crate) async fn thread_snapshot(state: &AppState, p: ThreadsGetParams) -> Re
     if p.transcript_only.unwrap_or(false) && p.before_seq.is_some() {
         return Ok(ThreadsGetResult {
             notes: Default::default(),
+            pins: Vec::new(),
             thread,
             transcript,
             next_before_seq,
@@ -3009,6 +3016,7 @@ pub(crate) async fn thread_snapshot(state: &AppState, p: ThreadsGetParams) -> Re
     let pending_approvals = state.store.approvals_pending(Some(id)).map_err(internal)?;
     Ok(ThreadsGetResult {
         notes: state.store.thread_notes(thread.id).map_err(internal)?,
+        pins: state.store.message_pins(thread.id).map_err(internal)?,
         thread,
         transcript,
         next_before_seq,

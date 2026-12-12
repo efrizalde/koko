@@ -55,6 +55,7 @@ import { Button } from '../kit/Button.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
 import { CopyAction, messageText, SaveToNoteAction, UserBubble } from './bubble.tsx'
 import { ShareImageAction } from './ShareImageDialog.tsx'
+import { PinAction } from './PinAction.tsx'
 import { T } from './glyphs.ts'
 import { ThreadImage } from './ThreadImage.tsx'
 import { ImageGallery } from './ImageGallery.tsx'
@@ -228,7 +229,7 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
       {subagentThread && group.user?.id === firstUserId && <SubagentDivider thread={subagentThread} />}
       {group.user && (
         <div ref={promptRef} highlight={promptMark.highlight} testId={`turn-user:${group.user.id}`} style={{ paddingBottom: running ? 20 : 16 }}>
-          <UserBubble parts={group.user.message.parts} at={group.user.at} id={group.user.id} clampLines={subagent ? 6 : undefined} edit={!subagent && !send && !preparing ? { threadId, turnId: group.turnId, disabled: threadRunning || running } : undefined} />
+          <UserBubble parts={group.user.message.parts} at={group.user.at} id={group.user.id} clampLines={subagent ? 6 : undefined} edit={!subagent && !send && !preparing ? { threadId, turnId: group.turnId, disabled: threadRunning || running } : undefined} pinThreadId={subagent ? undefined : threadId} />
           {failed && <SendFailed threadId={threadId} id={send.id} error={send.error} parts={group.user.message.parts} />}
           {waiting && !running && <div testId={`send-waiting:${send!.id}`} style={{ display: 'flex', justifyContent: 'flex-end', paddingTop: 6 }}><Label color={muted(t)} size={12} lineHeight={16}>{waiting}</Label></div>}
         </div>
@@ -393,6 +394,7 @@ export const TurnFooter = memo(function TurnFooter({ group, threadId, isLast }: 
               {answerText.trim() && <CopyAction text={answerText} testId="answer-copy" />}
               {answerText.trim() && <ShareImageAction markdown={answerText} threadId={threadId} testId="answer-share-image" />}
               {answerText.trim() && <SaveToNoteAction text={answerText} testId="answer-save-note" />}
+              {answerText.trim() && group.answer && <PinAction threadId={threadId} messageId={group.answer.messageId} testId="answer-pin" />}
               {group.end?.at && (
                 <Label color={muted(t)} size={META.size} lineHeight={META.lineHeight}>
                   {clockTime(group.end.at)}

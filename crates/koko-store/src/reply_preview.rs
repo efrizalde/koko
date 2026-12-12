@@ -43,7 +43,7 @@ impl Store {
 /// whitespace collapsed, cut to [`REPLY_PREVIEW_CHARS`] at a sentence boundary when one falls in the second half,
 /// else on a word with "…". `None` when nothing readable is left. The clients' `notificationQuote` applies the
 /// same extraction for done-notification bodies; keep the two in step.
-fn reply_preview(markdown: &str) -> Option<String> {
+pub(crate) fn reply_preview(markdown: &str) -> Option<String> {
     let mut fence: Option<(char, usize)> = None;
     let mut had_code = false;
     for line in markdown.lines() {

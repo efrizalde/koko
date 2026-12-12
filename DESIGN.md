@@ -653,6 +653,19 @@ highlight, frost classes, readability floors), not a blur filter.
   failed autosave is one problem toast per failure episode with a
   Retry, never a stack of repeats. Leaving the file view or
   closing the window flushes a pending autosave at once.
+- **Pinned messages.** Pinning is a quiet toggle in the message footer
+  (outline pin at rest beside Copy and Save to note, filled pin in the
+  accent tint when pinned; a pinned prompt keeps one small filled pin
+  where its hover footer will appear, so the state reads without
+  hovering and the transcript stays quiet). Pins collect in the
+  environment panel beside Notes — a collapsible "Pinned · N" section
+  that exists only while pins do — in transcript order, each row a
+  two-line preview with role and time, click landing on the exact
+  message a third of the way down the viewport, trailing unpin. A pin
+  whose turn was rewound away stays listed, muted and marked
+  "Reverted", and still jumps to the message as it reads now; pins are
+  never silently dropped. Copy always says "Pin message" / "Unpin
+  message" so it never collides with pinning a thread or a note.
 - **OS badge.** The app icon's badge count is the attention model's
   total (waiting, failed, finished unseen), capped at 99+, clearing as
   threads are viewed or dismissed. It spans spaces and machines, like

@@ -464,7 +464,7 @@ export const WorkRow = memo(function WorkRow({
       return <HistoryRow block={block} />
     case 'user':
       // A message sent mid-turn sits between work rows with a bubble's breathing room.
-      return <MidTurnMessage parts={block.message.parts} at={block.at} />
+      return <MidTurnMessage parts={block.message.parts} at={block.at} id={block.id} pinThreadId={ctx.threadId} />
     default:
       return null
   }

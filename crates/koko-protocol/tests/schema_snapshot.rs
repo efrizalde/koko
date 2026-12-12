@@ -164,6 +164,29 @@ fn notes_wire_shape_is_stable() {
 }
 
 #[test]
+fn pins_wire_shape_is_stable() {
+    insta::assert_json_snapshot!("message_pin_schema", schema_for!(MessagePin));
+    insta::assert_json_snapshot!("threads_pins_set_params", schema_for!(ThreadsPinsSetParams));
+    assert_eq!(scope_for("threads.pins.set"), Some(Some(Scope::OrchestrationOperate)));
+    let pin = MessagePin {
+        message_id: uuid::Uuid::nil(),
+        turn_id: uuid::Uuid::nil(),
+        seq: 42,
+        role: MessagePinRole::Assistant,
+        preview: "Ship it".into(),
+        pinned_at: chrono::DateTime::parse_from_rfc3339("2026-12-12T00:00:00Z").unwrap().into(),
+        reverted: false,
+    };
+    let json = serde_json::to_value(&pin).unwrap();
+    assert_eq!(json["role"], "assistant");
+    assert!(json.get("reverted").is_none(), "a live pin omits the reverted flag");
+    assert_eq!(serde_json::from_value::<MessagePin>(json).unwrap(), pin);
+    let mut rewound = pin.clone();
+    rewound.reverted = true;
+    assert_eq!(serde_json::to_value(&rewound).unwrap()["reverted"], true);
+}
+
+#[test]
 fn schedules_wire_shape_is_stable() {
     insta::assert_json_snapshot!("schedule_schema", schema_for!(Schedule));
     insta::assert_json_snapshot!("schedule_run_schema", schema_for!(ScheduleRun));

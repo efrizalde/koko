@@ -58,6 +58,7 @@ import { findWash, useFindMark, useFindTarget, type FindHighlight } from './find
 import { matchesBefore, nthMatch } from './find/model.ts'
 import type { FindRowInfo } from './find/jump.ts'
 import { useFindJump } from './find/useFindJump.ts'
+import { usePinJumpLanding } from './transcript/usePinJump.ts'
 import { listScrollTop } from './native/listScroll.ts'
 
 export { markdownTheme } from './transcript/kit.tsx'
@@ -451,6 +452,10 @@ export function Transcript() {
   const find = useFindJump({
     pane, threadId, rows, rowKeys, lead, count, list, surface: surfaceNode, renderer, mountWindow, atTail, setAtTail,
     expandCode: (partKey) => setCodeState((value) => ({ ...value, [partKey]: { ...(value[partKey] ?? { expanded: false, wrap: false }), expanded: true } })),
+    rowHeight: (item) => { const row = rows[item - lead]; return row ? mountWindow.height(row.key, row.estimate) : item < lead ? (hasEarlier ? 48 : 16) : 0 },
+  })
+  usePinJumpLanding({
+    pane, threadId, rows, lead, list, renderer, mountWindow, setAtTail, paneHeight,
     rowHeight: (item) => { const row = rows[item - lead]; return row ? mountWindow.height(row.key, row.estimate) : item < lead ? (hasEarlier ? 48 : 16) : 0 },
   })
   const washKey = useFind((session) => (session && session.threadId === threadId ? findWash(session)?.query ?? '' : ''), pane.id)

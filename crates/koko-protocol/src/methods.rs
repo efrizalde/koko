@@ -1902,6 +1902,11 @@ pub struct TranscriptPageBudget {
 pub struct ThreadsGetResult {
     #[serde(default)]
     pub notes: ThreadNotes,
+    /// The thread's pinned messages in transcript order. Omitted when empty,
+    /// on a transcript-only older page, and from older daemons, so a page
+    /// fetch never wipes the pins a client already folded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pins: Vec<MessagePin>,
     #[serde(default)]
     pub pending_questions: Vec<AsyncQuestionRequest>,
     #[serde(default)]
@@ -2108,6 +2113,43 @@ pub struct ThreadNotesSetParams {
 }
 method!(ThreadNotesGet, "threads.notes.get", Some(Scope::OrchestrationRead), ThreadsInterruptParams, ThreadNotes);
 method!(ThreadNotesSet, "threads.notes.set", Some(Scope::OrchestrationOperate), ThreadNotesSetParams, ThreadNotes);
+
+/// Which side of the conversation a pinned message came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MessagePinRole {
+    User,
+    Assistant,
+}
+
+/// One message the user pinned in a thread. The daemon captures `turn_id`,
+/// `seq` and `preview` from the transcript at pin time, so the pin renders
+/// (and orders) without loading the message's history page. `reverted` is
+/// computed when pins are listed: the message's turn was rewound away, and
+/// the pin is marked rather than dropped.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MessagePin {
+    pub message_id: MessageId,
+    pub turn_id: TurnId,
+    /// Event sequence of the message, for transcript order and jump-to.
+    pub seq: EventSeq,
+    pub role: MessagePinRole,
+    /// Plain-text opening of the message, bounded at pin time.
+    pub preview: String,
+    pub pinned_at: chrono::DateTime<chrono::Utc>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reverted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsPinsSetParams {
+    pub thread_id: ThreadId,
+    pub message_id: MessageId,
+    /// Idempotent: pinning a pinned message and unpinning an unpinned one
+    /// both succeed and return the thread's pins in transcript order.
+    pub pinned: bool,
+}
+method!(ThreadsPinsSet, "threads.pins.set", Some(Scope::OrchestrationOperate), ThreadsPinsSetParams, Vec<MessagePin>);
 method!(ThreadsSteer, "threads.steer", Some(Scope::OrchestrationOperate), QueuedMessage, ThreadsSendResult);
 method!(SubagentsSend, "subagents.send", Some(Scope::OrchestrationOperate), QueuedMessage, SubagentMessage);
 method!(SubagentsMessages, "subagents.messages", Some(Scope::OrchestrationRead), ThreadsInterruptParams, Vec<SubagentMessage>);
@@ -6972,6 +7014,7 @@ registry!(
     QueueList,
     QueueRemove,
     QueueMove,
+    ThreadsPinsSet,
     ThreadsRelease,
     ThreadsCompact,
     ThreadsAnswer,

@@ -53,6 +53,7 @@ mod note_claims;
 mod note_staleness;
 mod note_tidy;
 mod notes;
+mod pins;
 mod older;
 mod omp_recovery;
 mod pick_request;
@@ -6955,6 +6956,36 @@ mod tests {
             assert_eq!(bounded, pad, "cluster {cluster:?} must not be split");
         }
         assert_eq!(bounded_app_tool_error("short".to_string()), "short");
+    }
+
+    #[test]
+    fn message_pins_pin_unpin_and_refuse_unknown_messages() {
+        use koko_protocol::methods::MessagePinRole;
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let turn_id = Uuid::now_v7();
+        let user_id = Uuid::now_v7();
+        let answer_id = Uuid::now_v7();
+        fixture.store.event_append(thread.id, Some(turn_id), EventPayload::TurnStarted { message_id: user_id, message: UserMessage::text("Keep this decision") }).unwrap();
+        fixture.store.event_append(thread.id, Some(turn_id), EventPayload::AssistantMessageCompleted { message_id: answer_id, origin: Default::default(), text: "**Decision:** ship the small version first.".into(), thinking: None }).unwrap();
+
+        // Pinning captures role and preview from the log; order is transcript order.
+        let pins = fixture.orchestrator.set_message_pin(thread.id, answer_id, true).unwrap();
+        assert_eq!(pins.len(), 1);
+        assert_eq!(pins[0].role, MessagePinRole::Assistant);
+        assert_eq!(pins[0].preview, "Decision: ship the small version first.");
+        let pins = fixture.orchestrator.set_message_pin(thread.id, user_id, true).unwrap();
+        assert_eq!(pins.iter().map(|pin| pin.message_id).collect::<Vec<_>>(), vec![user_id, answer_id]);
+        assert_eq!(pins[0].preview, "Keep this decision");
+        // Idempotent both ways, and persisted in the store.
+        assert_eq!(fixture.orchestrator.set_message_pin(thread.id, user_id, true).unwrap().len(), 2);
+        assert_eq!(fixture.store.message_pins(thread.id).unwrap().len(), 2);
+        let pins = fixture.orchestrator.set_message_pin(thread.id, user_id, false).unwrap();
+        assert_eq!(pins.len(), 1);
+        assert_eq!(fixture.orchestrator.set_message_pin(thread.id, user_id, false).unwrap().len(), 1);
+        // A message that is not in this thread cannot be pinned.
+        let error = fixture.orchestrator.set_message_pin(thread.id, Uuid::now_v7(), true).unwrap_err().to_string();
+        assert!(error.contains("not in this thread"), "{error}");
     }
 
     #[tokio::test]
