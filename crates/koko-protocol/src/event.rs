@@ -342,6 +342,39 @@ pub enum EventPayload {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cache_ttl_seconds: Option<u64>,
     },
+    /// Labs, "Compact in the background" (issue #386): this turn continues in a
+    /// compacted copy of the thread's provider session that Koko prepared while
+    /// earlier turns ran. The source session is kept: a rewind to a turn before the
+    /// switch resumes it. Exchanges after the copy was made reached the copy as text,
+    /// in front of this turn's message (provider copy only).
+    BackgroundCompactionSwitched {
+        /// The harness account both sessions belong to.
+        provider: ProviderInstance,
+        /// The session the thread had before the switch. Rewinds before the switch go back to it.
+        previous_session_id: String,
+        /// The compacted copy the thread continues in.
+        session_id: String,
+        /// Context size of the source when it was copied.
+        context_tokens_before: u64,
+        /// Context size of the copy after its compaction.
+        context_tokens_after: u64,
+        /// Exchanges after the copy was made, carried into it as text.
+        tail_turns: u32,
+        /// What the copy's compaction cost, when the harness reported it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cost_usd: Option<f64>,
+    },
+    /// Labs, "Compact in the background": a prepared (or half-prepared) copy was
+    /// thrown away and the thread keeps its own session; the harness compacts it
+    /// as it always does. Carries what the copy cost, so the spend stays visible.
+    BackgroundCompactionDiscarded {
+        reason: BackgroundCompactionDiscard,
+        /// Context size of the source when it was copied.
+        context_tokens_before: u64,
+        /// What the copy's compaction cost, when it got that far and the harness reported it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cost_usd: Option<f64>,
+    },
     /// Provider emitted an informational notice (compaction, status, warnings).
     ProviderNotice {
         level: NoticeLevel,
@@ -484,6 +517,8 @@ impl EventPayload {
             Self::AccountWaitEnded { .. } => "account_wait_ended",
             Self::ProviderUsageUpdated { .. } => "provider_usage_updated",
             Self::IdleCompactionStarted { .. } => "idle_compaction_started",
+            Self::BackgroundCompactionSwitched { .. } => "background_compaction_switched",
+            Self::BackgroundCompactionDiscarded { .. } => "background_compaction_discarded",
             Self::ProviderNotice { .. } => "provider_notice",
             Self::CheckpointUpdated { .. } => "checkpoint_updated",
             Self::WorkspaceReverted { .. } => "workspace_reverted",
@@ -624,6 +659,20 @@ mod kind_tests {
                 session_kept: false,
             },
             EventPayload::HandoffEdited { rotation_id: "r1".into(), text: "## Goals".into() },
+            EventPayload::BackgroundCompactionSwitched {
+                provider: ProviderInstance::default_for(ProviderKind::ClaudeCode),
+                previous_session_id: "s1".into(),
+                session_id: "s2".into(),
+                context_tokens_before: 700_000,
+                context_tokens_after: 40_000,
+                tail_turns: 1,
+                cost_usd: Some(0.42),
+            },
+            EventPayload::BackgroundCompactionDiscarded {
+                reason: BackgroundCompactionDiscard::Reverted,
+                context_tokens_before: 700_000,
+                cost_usd: None,
+            },
             EventPayload::SessionCleared {
                 previous_session_id: Some("s1".into()),
                 provider: ProviderInstance::default_for(ProviderKind::ClaudeCode),

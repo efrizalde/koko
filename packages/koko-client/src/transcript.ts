@@ -1,5 +1,6 @@
 import type { ProviderUsage } from "./types.ts"
 import { mediaSource } from "./responseImages.ts"
+import { backgroundCompactionDiscardedText, backgroundCompactionText } from "./compaction.ts"
 import { hookWarningOf, hookWarningTitle, type HookWarning } from "./hookWarnings.ts"
 import { appendAccountNotice, foldAccountNotices } from "./accountNotices.ts"
 // Client-side transcript projection. Seeds from `threads.get`, then folds live
@@ -662,6 +663,34 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
         idleCompactionBlock(turnId, at, ev.seq, ev.context_tokens, ev.cache_expires_at, ev.cache_ttl_seconds ?? null),
       ]
       break
+    case "background_compaction_switched":
+      blocks = appendNotice(
+        blocks,
+        noticeBlock(turnId, at, ev.seq, "info", backgroundCompactionText(ev.context_tokens_before, ev.context_tokens_after), {
+          kind: "background_compaction",
+          context_tokens: ev.context_tokens_before,
+          context_after: ev.context_tokens_after,
+          tail_turns: ev.tail_turns,
+          cost_usd: ev.cost_usd ?? null,
+        }, null),
+      )
+      break
+    case "background_compaction_discarded": {
+      // Recorded between turns: it belongs to the latest one.
+      const owner = turnId || latestTurnId(blocks)
+      if (owner) {
+        blocks = appendNotice(
+          blocks,
+          noticeBlock(owner, at, ev.seq, "info", backgroundCompactionDiscardedText(ev.reason), {
+            kind: "background_compaction_discarded",
+            reason: ev.reason,
+            context_tokens: ev.context_tokens_before,
+            cost_usd: ev.cost_usd ?? null,
+          }, null),
+        )
+      }
+      break
+    }
     case "session_imported":
       blocks = [...blocks, { kind: "notice", id: `notice:${ev.seq}`, turnId, at, seq: ev.seq, level: "info", text: "Session resumed. Earlier messages are shown above." }]
       break

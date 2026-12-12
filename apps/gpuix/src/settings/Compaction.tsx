@@ -1,8 +1,12 @@
 // Settings → Agent providers → Compaction (issue #295): "Compact idle threads" with a count of the accounts that
 // choose for themselves (their detail pane in Settings › Accounts, `AccountIdleCompactionSelect`), and "Auto-compact at", one compact select per agent
-// that has its own limit, like "Default models". Words are shared (`packages/koko-client/src/compaction.ts`).
+// that has its own limit, like "Default models". Labs: "Compact in the background" (issue #386), one switch per agent that can
+// prepare a compacted copy safely, and when it starts. Words are shared (`packages/koko-client/src/compaction.ts`).
 import {
   AUTO_COMPACT_CHOICES,
+  BACKGROUND_COMPACTION_COPY,
+  BACKGROUND_COMPACTION_HARNESSES,
+  DEFAULT_BACKGROUND_START_PERCENT,
   AUTO_COMPACT_HARNESSES,
   IDLE_COMPACTION_HARNESSES,
   IDLE_COMPACTION_OPTIONS,
@@ -10,12 +14,16 @@ import {
   idleCompactionLabel,
 } from '../../../../packages/koko-client/src/compaction.ts'
 import type { CompactionSettings, IdleCompaction, ProviderKind, Settings } from '../../../../packages/koko-client/src/types.ts'
+import { Switch } from '../kit/Switch.tsx'
 import { MenuItem, MenuSeparator, MenuSub } from '../nav/overlay.tsx'
 import { useNav } from '../nav/store.ts'
 import { Row, Section, Select } from './controls.tsx'
 import { latestSettings, updateSettings, useSettings } from './store.ts'
 
 const DEFAULT_COMPACTION: CompactionSettings = { idle: 'when_you_return' }
+
+/** "Start at" choices for a background copy, in percent of the compaction limit. */
+const BACKGROUND_START_CHOICES = [50, 60, 70, 75, 80, 85, 90, 95] as const
 
 function compaction(settings: Settings | null | undefined): CompactionSettings {
   return settings?.compaction ?? DEFAULT_COMPACTION
@@ -55,7 +63,14 @@ export function CompactionSection() {
     else delete thresholds[kind]
     change({ auto_compact_tokens: thresholds })
   }
+  const setBackground = (kind: ProviderKind, on: boolean) => {
+    const others = (compaction(latestSettings()).background ?? []).filter((item) => item !== kind)
+    change({ background: on ? [...others, kind] : others })
+  }
   const agents = providers.filter((provider) => provider.available && AUTO_COMPACT_HARNESSES.includes(provider.kind))
+  const backgroundAgents = providers.filter((provider) => provider.available && BACKGROUND_COMPACTION_HARNESSES.includes(provider.kind))
+  const backgroundOn = (current.background ?? []).length > 0
+  const startPercent = current.background_start_percent ?? DEFAULT_BACKGROUND_START_PERCENT
   return (
     <Section id="compaction" title="Compaction">
       <Row title="Compact idle threads" description={option.description} status={overridesStatus(accountOverrides(s))} shared="compaction">
@@ -78,6 +93,29 @@ export function CompactionSection() {
           </Row>
         )
       })}
+      {backgroundAgents.length > 0 && <Row title={`${BACKGROUND_COMPACTION_COPY.label} (Labs)`} description={BACKGROUND_COMPACTION_COPY.description} />}
+      {backgroundAgents.map((provider) => (
+        <Row key={`background-${provider.kind}`} title={provider.display_name} mark={provider.kind}>
+          <Switch
+            aria-label={`${BACKGROUND_COMPACTION_COPY.label} for ${provider.display_name}`}
+            testId={`settings-background-compaction-${provider.kind}`}
+            checked={(current.background ?? []).includes(provider.kind)}
+            onCheckedChange={(on) => setBackground(provider.kind, on)}
+          />
+        </Row>
+      ))}
+      {backgroundAgents.length > 0 && backgroundOn && (
+        <Row title="Start preparing at" description="How full the context is, against the auto-compact limit, when Koko starts the copy.">
+          <Select
+            label="Start background compaction at"
+            testId="settings-background-compaction-start"
+            compact
+            value={String(startPercent)}
+            options={BACKGROUND_START_CHOICES.map((percent) => ({ value: String(percent), label: `${percent}%` }))}
+            onChange={(value) => change({ background_start_percent: Number(value) })}
+          />
+        </Row>
+      )}
     </Section>
   )
 }

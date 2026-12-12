@@ -403,6 +403,10 @@ async fn serve() -> Result<()> {
     if let Err(error) = state.orchestrator.resume_idle_compactions().await {
         tracing::warn!(%error, "could not plan idle compactions after the restart");
     }
+    // Compacted copies prepared before the daemon stopped are not switched to: each saw a session that may have moved on.
+    if let Err(error) = state.orchestrator.discard_leftover_background_copies() {
+        tracing::warn!(%error, "could not discard the compacted copies left from before the restart");
+    }
 
     let orphans = account_login::orphaned_staging(&state);
     if !orphans.is_empty() {

@@ -1652,6 +1652,19 @@ export type EventPayload =
   | { kind: "provider_usage_updated"; usage: ProviderUsage }
   /** Koko started this turn's compaction because the thread sat idle above 200K tokens and its cache was about to expire. */
   | { kind: "idle_compaction_started"; context_tokens: number; cache_expires_at: DateTime; cache_ttl_seconds?: number | null }
+  /** Labs: the thread moved onto a copy compacted in the background. `tail_turns` exchanges after the copy was made rode along as text. */
+  | {
+      kind: "background_compaction_switched"
+      provider: ProviderInstance
+      previous_session_id: string
+      session_id: string
+      context_tokens_before: number
+      context_tokens_after: number
+      tail_turns: number
+      cost_usd?: number | null
+    }
+  /** Labs: a copy compacted in the background was thrown away; the thread kept its own session. */
+  | { kind: "background_compaction_discarded"; reason: BackgroundCompactionDiscard; context_tokens_before: number; cost_usd?: number | null }
   /** `problem` says what the failure means (signed out, rate limited, offline, ...) when Koko could tell; events from before it existed have none. */
   | { kind: "turn_failed"; error: string; problem?: Problem | null }
   | {
@@ -3206,7 +3219,25 @@ export interface CompactionSettings {
   idle: IdleCompaction;
   /** Context size at which each agent compacts on its own (100 000-1 000 000). An agent absent here keeps its default. */
   auto_compact_tokens?: Partial<Record<ProviderKind, number>>;
+  /** Labs: harnesses whose threads prepare a compacted copy in the background and switch to it between turns. Off when absent. */
+  background?: ProviderKind[];
+  /** When a background copy starts, in percent of the compaction limit (50-95). Absent: 75. */
+  background_start_percent?: number;
 }
+
+/** Why Koko threw a background compaction copy away. */
+export type BackgroundCompactionDiscard =
+  | "stale"
+  | "session_changed"
+  | "reverted"
+  | "cleared"
+  | "attachment"
+  | "tail_too_large"
+  | "validation_failed"
+  | "failed"
+  | "setting_off"
+  | "superseded"
+  | "shutdown"
 
 /** Limits on what the daemon keeps alive after work finishes. Minutes; 0 turns a limit off. */
 export interface BackgroundSettings {
