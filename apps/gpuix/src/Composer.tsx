@@ -166,6 +166,7 @@ import {
   onComposerRestore,
   onComposerInsertChip,
   onComposerInsertQuote,
+  onComposerSendRequest,
   onComposerAttachFile,
   rememberSentDraft,
   getData,
@@ -477,11 +478,15 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
         // Coordinator sends keep switching to their thread.
         const background = !!advance && !extras.task && !coordinator
         const launch = async (thread: Thread, worktree: boolean, create: NewChatCreate, sent: UserMessage = message) => {
+          // The quoted source belongs to this one chat (#290): cleared once the create is accepted,
+          // so a refused create keeps it for the retry and the next new chat starts clean.
+          const clearQuotedFrom = () => { if (draft.quotedFrom) patchDraft({ quotedFrom: null }, pane.id) }
           const draftKey = `${pane.id}:${coordinator ? 'coordinator' : 'project'}:${projectId ?? 'free'}`
           if (background) {
             // Awaited, so a refused create keeps the draft and its error here; a create queued for an away
             // machine is accepted locally and starts when that machine returns.
             const result = await create(sent, crypto.randomUUID())
+            clearQuotedFrom()
             drafts.drop(draftKey)
             if (!live()) return
             backgroundNote.current = isQueuedCreate(result)
@@ -492,6 +497,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
           }
           if (!optimistic) {
             const id = createdThreadId(await create(sent, crypto.randomUUID()))
+            clearQuotedFrom()
             drafts.drop(draftKey)
             if (!id || !live()) return
             extras.onLaunch?.(id, snapshot)
@@ -500,12 +506,13 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             return
           }
           // The prompt now belongs to the thread: drop the saved draft before the page switches, so no composer reloads it.
+          clearQuotedFrom()
           drafts.drop(draftKey)
           extras.onLaunch?.(threadId, snapshot)
           launchNewChat({ paneId: pane.id, threadId, thread, message: sent, worktree, create, ...(target ? { machine: { id: target.machineId, name: target.name } } : {}) })
         }
         const account = draftSendAccount(draft.provider, provider).provider
-        const base = { id: threadId, provider: account, model: choice?.model, effort: choice?.effort, permissionMode: mode, message }
+        const base = { id: threadId, provider: account, model: choice?.model, effort: choice?.effort, permissionMode: mode, message, quotedFrom: draft.quotedFrom ?? undefined }
         const task = extras.task
         if (task && !coordinator) {
           // `RunComposer`'s single-task send: the thread is recorded as the task's next run and the task becomes running.
@@ -587,6 +594,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             use_worktree: useWorktree && !freeChat,
             ...(draft.baseBranch ? { base_branch: draft.baseBranch } : {}),
             ...(project && isGroupProject(project) ? groupCreateParams(project, mappedGroupChoice(draft.group, projectId!, draft.groupPaths?.[groupPathsKey(machine.key, projectId!, target.machineId)]), useWorktree) : {}),
+            ...(draft.quotedFrom ? { quoted_from: draft.quotedFrom } : {}),
             message: first,
             thread_id: threadId,
             message_id: messageId,
@@ -605,6 +613,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             base_branch: draft.baseBranch ?? undefined,
             // A group project: the repositories this chat gets and their branches (`groups/tray.ts`), next to the client ids.
             ...(project && isGroupProject(project) ? groupCreateParams(project, choiceFor(draft.group, project.id), useWorktree) : {}),
+            ...(draft.quotedFrom ? { quoted_from: draft.quotedFrom } : {}),
             message: first,
             ...ids(messageId),
           })
@@ -1388,6 +1397,8 @@ export function ComposerView(input: ComposerViewProps) {
   const insertQuoteLatest = useRef(insertQuote)
   insertQuoteLatest.current = insertQuote
   useEffect(() => onComposerInsertQuote(props.draftKey, (quote) => insertQuoteLatest.current(quote)), [props.draftKey])
+  // A send requested from outside (the new-chat-from-selection dialog, #290) submits through the ordinary path.
+  useEffect(() => onComposerSendRequest(props.draftKey, () => { void submitLatest.current() }), [props.draftKey])
 
   // An element ⌥-clicked in the Preview or a visual lands here as a chip at the caret (`pick/hub.ts`).
   const insertChip = (part: MentionPart) => {
@@ -1743,6 +1754,7 @@ export function ComposerView(input: ComposerViewProps) {
         <DropHighlight over={dragOver || threadDropHover} radius={compact ? 14 : COMPOSER_RADIUS} color={t.v('--color-border-focus')} />
         <div style={{ display: 'flex', flexDirection: 'column', paddingTop: 14, paddingBottom: 8, paddingLeft: 16, paddingRight: 16 }}>
           <QuoteChips
+            onSend={() => { void submitLatest.current() }}
             quotes={quotes}
             paneId={pane.id}
             onComment={(id, comment) => setQuotes((list) => list.map((quote) => (quote.id === id ? { ...quote, comment } : quote)))}

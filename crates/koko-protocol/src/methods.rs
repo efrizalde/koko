@@ -1802,6 +1802,10 @@ pub struct ThreadsCreateParams {
     /// `base_branch` still applies to the primary when this map does not name it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_branches: Option<BTreeMap<String, String>>,
+    /// The selection this chat was started from (#290): recorded on the thread
+    /// as its source linkage. The quoted text itself travels in `message`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quoted_from: Option<QuotedFrom>,
 }
 method!(ThreadsCreate, "threads.create", Some(Scope::OrchestrationOperate), ThreadsCreateParams, Thread);
 

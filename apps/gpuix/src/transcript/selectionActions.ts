@@ -1,0 +1,95 @@
+// What a selection can do (#290): Quote into that chat's composer, Save to
+// note, or Start new chat from it. The toolbar (`QuoteToolbar.tsx`), the
+// right-click message menu, and the bindable commands (`nav/keybindings.ts`)
+// all land here, so every surface behaves the same in any pane.
+//
+// The window key handler is installed once from `main.tsx`. It consumes a
+// key only while a selection toolbar is showing: a bound chord then shadows
+// the built-in it collides with, a printable binding is never swallowed by
+// type-to-focus (the stray-typing guard already stands down for a
+// selection), Escape leaves, and copying collapses the bar so the next drag
+// selects adjacent text instead of hitting it.
+import { makeQuote } from '../composer/quotes.ts'
+import { insertQuoteIntoComposer } from '../composer/store.ts'
+import { focusThreadComposer } from '../composer/focus.ts'
+import { addWindowKeyHandler } from '../nav/keys.ts'
+import { chordMatches, commandChord } from '../nav/keybindings.ts'
+import { openSaveToNote } from '../notes/store.ts'
+import { clearNativeSelection } from '../platform/os.ts'
+import { isPrimaryChord } from '../platform/keys.ts'
+import { focusPane, getPaneState } from '../state.ts'
+import { clearQuoteSelection, getQuoteSelection, type QuoteSelection } from './quoteSelection.ts'
+import { openNewChatFromSelection } from './newChatFromSelection.ts'
+
+/** The selection as a citation chip in its own chat's composer; that composer takes the keyboard. */
+export function quoteSelection(selection: QuoteSelection) {
+  const quote = makeQuote(crypto.randomUUID(), selection.text, selection.threadId, selection.seq, selection.role)
+  clearQuoteSelection()
+  clearNativeSelection()
+  if (!quote) return
+  // Another pane's chat: quoting makes that pane the focused one, so typing
+  // goes to the composer the chip landed in.
+  focusPane(selection.paneId)
+  insertQuoteIntoComposer(`thread:${selection.threadId}`, quote)
+  focusThreadComposer(selection.paneId)
+}
+
+/** The selection into the shared Save to note picker, attributed to its thread. */
+export function saveSelectionToNote(selection: QuoteSelection) {
+  const pane = getPaneState(selection.paneId)
+  const title = pane.open.thread?.id === selection.threadId
+    ? pane.open.thread.title
+    : pane.threads.find((thread) => thread.id === selection.threadId)?.title ?? ''
+  clearQuoteSelection()
+  clearNativeSelection()
+  openSaveToNote({ text: selection.text, threadTitle: title, threadId: selection.threadId })
+}
+
+/** The small new-chat composer with the selection attached as structured context. */
+export function newChatFromSelection(selection: QuoteSelection) {
+  clearQuoteSelection()
+  clearNativeSelection()
+  openNewChatFromSelection(selection)
+}
+
+let installed = false
+
+/** Install the selection commands' window keys once. Returns the uninstaller. */
+export function installSelectionKeys(): () => void {
+  if (installed) return () => {}
+  installed = true
+  const off = addWindowKeyHandler((event) => {
+    const selection = getQuoteSelection()
+    if (!selection) return false
+    const cite = commandChord('cite-selection')
+    if (cite && chordMatches(cite, event)) {
+      quoteSelection(selection)
+      return true
+    }
+    const save = commandChord('save-selection-to-note')
+    if (save && chordMatches(save, event)) {
+      saveSelectionToNote(selection)
+      return true
+    }
+    if (event.key === 'escape' && !event.modifiers?.cmd && !event.modifiers?.ctrl && !event.modifiers?.alt) {
+      clearQuoteSelection()
+      clearNativeSelection()
+      return true
+    }
+    // Copying the selection collapses the bar (and the selection) once the
+    // native copy has read it, so the next drag starts clean.
+    if (event.key === 'c' && isPrimaryChord(event.modifiers)) {
+      setTimeout(() => {
+        if (getQuoteSelection() === selection) {
+          clearQuoteSelection()
+          clearNativeSelection()
+        }
+      }, 0)
+    }
+    return false
+  })
+  return () => {
+    installed = false
+    off()
+  }
+}

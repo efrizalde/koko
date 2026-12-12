@@ -14,7 +14,7 @@ import type { ContentPart } from '../../../../packages/koko-client/src/types.ts'
 import { clockTime } from './clock.ts'
 import { Icon } from '../icons.tsx'
 import { openSaveToNote } from '../notes/store.ts'
-import { useApp } from '../state.ts'
+import { useApp, usePaneId } from '../state.ts'
 import { useTheme } from '../ui.tsx'
 import { Label } from '../ui.tsx'
 import { Button } from '../kit/Button.tsx'
@@ -37,6 +37,7 @@ import { observeElementBounds, type LayoutRect } from '../native/layout.ts'
 import { EditFromHereDialog } from './EditFromHereDialog.tsx'
 import { ShareImageAction } from './ShareImageDialog.tsx'
 import { TokenText, tokenSegments } from './InlineTokens.tsx'
+import { messageMenuHandlers, noteQuoteMouseUp } from './quoteSelection.ts'
 
 /** `MessageActionButton` + `CopyAction`: a 2em square, copy glyph swapping to a
  *  green check for 1.4s through `IconSwap` (here the kit's `Swap`, 250 ms). */
@@ -91,7 +92,8 @@ export function messageText(parts: ContentPart[]): string {
 /** The footer's height: `pt-1` over a 24px action. */
 const FOOTER_HEIGHT = 28
 
-export const UserBubble = memo(function UserBubble({ parts, at, id, pending = false, clampLines, edit }: { parts: ContentPart[]; at: string; /** The message id: an optimistic bubble keeps it when the daemon's copy replaces it. */ id?: string; pending?: boolean; clampLines?: number; /** Edit-from-here (#252): the turn this message started, when rewinding to it is offered. */ edit?: { threadId: string; turnId: string; disabled: boolean } }) {
+export const UserBubble = memo(function UserBubble({ parts, at, id, pending = false, clampLines, edit, source }: { parts: ContentPart[]; at: string; /** The message id: an optimistic bubble keeps it when the daemon's copy replaces it. */ id?: string; pending?: boolean; clampLines?: number; /** Edit-from-here (#252): the turn this message started, when rewinding to it is offered. */ edit?: { threadId: string; turnId: string; disabled: boolean }; /** Selection actions (#290): the settled message a selection here quotes from. Absent while pending. */ source?: { threadId: string; seq: number } }) {
+  const paneId = usePaneId()
   const t = useTheme()
   const g = useGlass()
   const [hover, setHover] = useState(false)
@@ -190,6 +192,10 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
             {text && (
               <div
                 ref={flight ? (node) => { fillNode.current = node } : undefined}
+                {...(source && !pending ? {
+                  onMouseUp: (event: { x?: number; y?: number; button?: number }) => noteQuoteMouseUp(renderer, event, { paneId, threadId: source.threadId, seq: source.seq, role: 'user' }),
+                  ...messageMenuHandlers(renderer, { paneId, threadId: source.threadId, seq: source.seq, role: 'user', sourceText: text }),
+                } : {})}
                 style={{
                   display: 'flex',
                   flexDirection: 'column',

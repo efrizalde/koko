@@ -41,6 +41,7 @@ import type {
   MachineId,
   ThreadId,
   ThreadsCreateParams,
+  QuotedFrom,
   ThreadTargetState,
   UserMessage,
   ContentPart,
@@ -68,6 +69,9 @@ export interface DraftChoices {
   machines?: Record<string, MachineId>
   /** A machine picked by hand for this draft, by logical project: it wins over balancing until the chat is sent. */
   machineManual?: Record<string, MachineId>
+  /** The selection this new chat was started from (#290), recorded on the thread at create. One chat only:
+   *  never saved as a standing choice, cleared once the chat is sent. */
+  quotedFrom?: QuotedFrom | null
 }
 
 /** What the composer reads from another machine: its agents, accounts and settings (the local ones are `ComposerData`'s own). */
@@ -138,8 +142,9 @@ export function patch(next: Partial<ComposerData> | ((d: ComposerData) => Partia
   for (const l of listeners) l()
 }
 
-/** What survives a restart: a group chat's repositories and branches are picked for one chat, never remembered for the next. */
-const savedDraft = ({ group: _group, ...draft }: DraftChoices): DraftChoices => draft
+/** What survives a restart: a group chat's repositories and branches, and a quoted selection's source, are
+ *  picked for one chat, never remembered for the next. */
+const savedDraft = ({ group: _group, quotedFrom: _quotedFrom, ...draft }: DraftChoices): DraftChoices => draft
 
 export function patchDraft(next: Partial<DraftChoices>, paneId = getFocusedPaneId()) {
   const draft = { ...(paneDrafts.get(paneId) ?? data.draft), ...next }
@@ -479,6 +484,9 @@ export function rememberSentDraft(parts: readonly ContentPart[], draft: SentDraf
 const restorers = new Map<string, (draft: SentDraft) => void>()
 export function onComposerRestore(draftKey: string, restore: (draft: SentDraft) => void) {
   restorers.set(draftKey, restore)
+  const bare = draftKey.slice(draftKey.indexOf(':') + 1)
+  const waiting = waitingSeeds.get(bare)
+  if (waiting) { waitingSeeds.delete(bare); for (const seed of waiting) setTimeout(() => restore(seed), 0) }
   return () => { if (restorers.get(draftKey) === restore) restorers.delete(draftKey) }
 }
 /** `draftKey` without its pane prefix (`main:thread:<id>`): the focused pane's composer first, else any showing it. Restores
@@ -490,6 +498,44 @@ export function restoreToComposer(draftKey: string, parts: readonly ContentPart[
   if (!restore) return false
   restore(sentDrafts.get(parts) ?? { text: fallbackText, attachments: [], references: null })
   return true
+}
+
+// A draft seeded from outside the composer (a new chat started from a selection, #290): text and quote
+// chips land in the composer showing `draftKey`, or wait for it to mount. Seeding appends, like a restore:
+// words already drafted for that chat are never overwritten.
+const waitingSeeds = new Map<string, SentDraft[]>()
+export function seedComposerDraft(draftKey: string, seed: { text: string; quotes?: readonly Quote[] }) {
+  const draft: SentDraft = { text: seed.text, attachments: [], references: null, quotes: seed.quotes }
+  const keys = [...restorers.keys()].filter((key) => key === draftKey || key.endsWith(`:${draftKey}`))
+  const focused = `${getFocusedPaneId()}:${draftKey}`
+  const restore = restorers.get(keys.includes(focused) ? focused : keys[0] ?? '')
+  if (!restore) {
+    waitingSeeds.set(draftKey, [...(waitingSeeds.get(draftKey) ?? []).slice(-3), draft])
+    return
+  }
+  restore(draft)
+}
+
+// A send requested from outside the composer (the new-chat-from-selection dialog's Send, #290): the
+// composer showing `draftKey` submits through its ordinary path, or when it mounts. A queued send
+// fires after any queued seed for the same composer, so the seeded words are what sends.
+const senders = new Map<string, () => void>()
+const waitingSends = new Set<string>()
+export function onComposerSendRequest(draftKey: string, send: () => void) {
+  senders.set(draftKey, send)
+  const bare = draftKey.slice(draftKey.indexOf(':') + 1)
+  if (waitingSends.delete(bare)) setTimeout(send, 0)
+  return () => { if (senders.get(draftKey) === send) senders.delete(draftKey) }
+}
+export function requestComposerSend(draftKey: string) {
+  const keys = [...senders.keys()].filter((key) => key === draftKey || key.endsWith(`:${draftKey}`))
+  const focused = `${getFocusedPaneId()}:${draftKey}`
+  const send = senders.get(keys.includes(focused) ? focused : keys[0] ?? '')
+  if (!send) {
+    waitingSends.add(draftKey)
+    return
+  }
+  send()
 }
 
 // A chip made outside the composer (an element ⌥-clicked in the Preview) goes into that thread's composer at its caret.

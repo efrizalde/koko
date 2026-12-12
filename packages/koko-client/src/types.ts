@@ -464,6 +464,20 @@ export interface Thread {
    * the listed value when a row arrives without it.
    */
   latest_reply_preview?: string | null;
+  /**
+   * Set when this thread was started from a quoted selection in another
+   * thread (#290): the source thread and message, for rendering the linkage
+   * and jumping back. Written once at creation.
+   */
+  quoted_from?: QuotedFrom | null;
+}
+
+/** Where a thread started from a quoted selection came from (#290). */
+export interface QuotedFrom {
+  thread_id: ThreadId;
+  /** The source message's event sequence in its thread. */
+  seq: EventSeq;
+  role: "user" | "assistant";
 }
 
 export type DelegationRole = "implementation" | "research" | "review" | "design" | "test" | "general";
@@ -2356,6 +2370,8 @@ export interface ThreadsCreateParams {
   members?: string[];
   /** Group projects: base branch per member path (worktree fork point, or the branch a local checkout switches to). */
   base_branches?: Record<string, string>;
+  /** The selection this chat was started from (#290); the quoted text travels in `message`. */
+  quoted_from?: QuotedFrom;
 }
 
 export interface ThreadsGetParams {

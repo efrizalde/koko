@@ -571,6 +571,24 @@ pub struct WorktreeInfo {
     pub branch: String,
 }
 
+/// Where a thread started from a quoted selection (#290): the source thread,
+/// the message the selection ended in (its event sequence there), and whose
+/// message it was. Written once at creation and never changes, so the quote
+/// in the first message stays traceable to its source.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct QuotedFrom {
+    pub thread_id: ThreadId,
+    pub seq: EventSeq,
+    pub role: QuotedRole,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum QuotedRole {
+    User,
+    Assistant,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Thread {
     pub id: ThreadId,
@@ -656,6 +674,11 @@ pub struct Thread {
     /// inside an event (`thread_created`, `thread_updated`) never carries it. Absent when unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_reply_preview: Option<String>,
+    /// Set when this thread was started from a quoted selection in another
+    /// thread (#290): the source thread and message, so clients can render
+    /// the linkage and jump back. Written once at creation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quoted_from: Option<QuotedFrom>,
 }
 
 /// What the delegating agent asked this child to be.

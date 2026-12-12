@@ -1,7 +1,7 @@
 import { SparseRetention, sparseIndices, useSparseList } from './kit/sparseList.tsx'
 import { noteRegionFocus, registerFocusRegion, useActiveRegion } from './nav/focusRegions.ts'
 import { useNav } from './nav/store.ts'
-import { getFocusedPaneId } from './state.ts'
+import { getFocusedPaneId, selectPaneThread } from './state.ts'
 import { TRANSCRIPT_SCROLL_LAYOUT } from './transcript/scroll-layout.ts'
 import { TranscriptFocusRestoration, TranscriptSlot, TranscriptTail, useTranscriptWindow } from './transcript/Window.tsx'
 import { TranscriptRowStateScope } from './transcript/rowStateScope.ts'
@@ -43,8 +43,8 @@ import { T } from './transcript/glyphs.ts'
 import { alpha, CODE, muted } from './transcript/kit.tsx'
 import { over } from './theme.ts'
 import { AnswerImages, DateSeparator, hasAnswerImages, Turn, TurnFooter, turnTimestamp } from './transcript/Turn.tsx'
-import { QuoteToolbar } from './transcript/QuoteToolbar.tsx'
-import { noteQuoteMouseUp } from './transcript/quoteSelection.ts'
+import { MessageMenu, QuoteToolbar } from './transcript/QuoteToolbar.tsx'
+import { messageMenuHandlers, noteQuoteMouseUp } from './transcript/quoteSelection.ts'
 import { RotationRow } from './transcript/Rotation.tsx'
 import { SessionClearedRow, SettingsChangedRow } from './transcript/SessionMarkers.tsx'
 import { IdleCompactionRow } from './transcript/IdleCompaction.tsx'
@@ -588,9 +588,15 @@ export function Transcript() {
                       <Label color={muted(t)}>{loadingEarlier ? 'Loading earlier messages…' : 'Scroll up for earlier messages'}</Label>
                     )}
                   </div>
+                  <QuotedFromRow />
                 </Row>,
               ]
-            : [<div key="__top" ref={topRef} testId={`transcript-top:${pane.id}`} style={{ height: 16 }} />]),
+            : [
+                <div key="__top" style={{ display: 'flex', flexDirection: 'column' }}>
+                  <div ref={topRef} testId={`transcript-top:${pane.id}`} style={{ height: 16 }} />
+                  <QuotedFromRow />
+                </div>,
+              ]),
           ...(windowIndices ? windowIndices.filter(i => i > 0 && i < count - 1).map(i => i - 1) : rows.map((_,i) => i)).map(index => {
             const row = rows[index]!
             const height = mountWindow.height(row.key, row.estimate)
@@ -619,7 +625,8 @@ export function Transcript() {
       }} />}
       <OverlayScrollButton visible={!atTail} onClick={scrollToBottom} />
       {find.open && !pane.frozen && <FindBar />}
-      {threadId && !pane.frozen && <QuoteToolbar threadId={threadId} />}
+      {threadId && !pane.frozen && <QuoteToolbar paneId={pane.id} threadId={threadId} paneWidth={paneWidth} />}
+      {threadId && !pane.frozen && <MessageMenu paneId={pane.id} threadId={threadId} />}
     </div></SparseRetention.Provider></TranscriptRowStateScope.Provider></TranscriptFocusRestoration.Provider></TranscriptTail.Provider>
   )
 }
@@ -639,12 +646,38 @@ function OverlayScrollButton({ visible, onClick }: { visible: boolean; onClick: 
 }
 
 /** The centred chat column (`ROW`: 736px, no inset of its own). `highlight` and `markRef`: the active find match is in it. */
-function Row({ children, highlight, markRef, onMouseUp }: { children: React.ReactNode; highlight?: FindHighlight; markRef?: (node: PublicInstance | null) => void; onMouseUp?: (event: { x?: number; y?: number; button?: number }) => void }) {
+function Row({ children, highlight, markRef, onMouseUp, onMouseDown, onAuxClick }: { children: React.ReactNode; highlight?: FindHighlight; markRef?: (node: PublicInstance | null) => void; onMouseUp?: (event: { x?: number; y?: number; button?: number }) => void; onMouseDown?: (event: { button?: number; isRightClick?: boolean }) => void; onAuxClick?: (event: { button?: number; isRightClick?: boolean; x?: number; y?: number }) => void }) {
   const gutter = usePaneCompact() ? 20 : GUTTER
   return (
     <div style={{ display: 'flex', justifyContent: 'center', width: '100%', paddingLeft: gutter, paddingRight: gutter }}>
-      <div ref={markRef} highlight={highlight} onMouseUp={onMouseUp} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, width: '100%', minWidth: 0, maxWidth: COLUMN }}>{children}</div>
+      <div ref={markRef} highlight={highlight} onMouseUp={onMouseUp} onMouseDown={onMouseDown} onAuxClick={onAuxClick} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, width: '100%', minWidth: 0, maxWidth: COLUMN }}>{children}</div>
     </div>
+  )
+}
+
+/** The quiet source line on a chat started from a selection (#290): where it came from, and a way back. */
+function QuotedFromRow() {
+  const t = useTheme()
+  const pane = usePaneAccess()
+  const quotedFrom = useApp((s) => s.open.thread?.quoted_from ?? null)
+  const sourceTitle = useApp((s) => (quotedFrom ? s.threads.find((thread) => thread.id === quotedFrom.thread_id)?.title : undefined))
+  if (!quotedFrom) return null
+  return (
+    <Row>
+      <div testId="quoted-from" style={{ display: 'flex', flexDirection: 'row', alignItems: 'center', gap: 6, paddingTop: 10, paddingBottom: 2 }}>
+        <Icon source={T.quote} size={12} color={muted(t)} />
+        <Label color={muted(t)} size={12} truncate style={{ flexShrink: 1 }}>
+          {`Started from a selection in ${sourceTitle ? `“${sourceTitle}”` : 'another chat'}`}
+        </Label>
+        <div
+          testId="quoted-from-open"
+          onClick={() => void selectPaneThread(pane.id, quotedFrom.thread_id)}
+          style={{ paddingLeft: 6, paddingRight: 6, paddingTop: 2, paddingBottom: 2, borderRadius: 6, cursor: 'pointer', hover: { backgroundColor: t.buttonSecondaryHover } }}
+        >
+          <Label color={t.text} size={12} weight={500}>Open</Label>
+        </div>
+      </div>
+    </Row>
   )
 }
 
@@ -658,11 +691,24 @@ function AnswerPiece({ seq, answer, start, text, code = false, children }: { seq
   // In a code piece the match is on its own line, up to a chunk of lines down.
   const dy = inside && code ? lineCount(text.slice(0, at - start)) * CODE.lineHeight : 0
   const mark = useFindMark(inside ? target : null, inside ? matchesBefore(text, query, false, at - start) : null, dy)
-  // A selection ending in this piece can be quoted into the composer.
+  // A selection ending in this piece raises the selection bar; a right-click
+  // opens the message menu with the selection as captured on mouse-down.
   const renderer = useGpuixRequired()
-  const threadId = useApp((s) => s.selectedId)
-  const onMouseUp = threadId ? (event: { x?: number; y?: number; button?: number }) => noteQuoteMouseUp(renderer, event, { threadId, seq }) : undefined
-  return <Row highlight={mark.highlight} markRef={mark.ref} onMouseUp={onMouseUp}>{children}</Row>
+  const pane = usePaneAccess()
+  const source = () => {
+    const threadId = pane.get().selectedId
+    return threadId && !pane.frozen ? { paneId: pane.id, threadId, seq, role: 'assistant' as const } : null
+  }
+  const onMouseUp = (event: { x?: number; y?: number; button?: number }) => {
+    const at = source()
+    if (at) noteQuoteMouseUp(renderer, event, at)
+  }
+  const menu = () => {
+    const at = source()
+    return at ? messageMenuHandlers(renderer, { ...at, sourceText: answer }) : { onMouseDown: undefined, onAuxClick: undefined }
+  }
+  const handlers = menu()
+  return <Row highlight={mark.highlight} markRef={mark.ref} onMouseUp={onMouseUp} onMouseDown={handlers.onMouseDown} onAuxClick={handlers.onAuxClick}>{children}</Row>
 }
 
 const TurnItem = memo(function TurnItem({ turn, threadId, isLast, threadRunning, dateAt, nodes }: { turn: TurnGroup; threadId: string; isLast: boolean; threadRunning: boolean; dateAt: string | null; nodes: TurnNodes }) {
