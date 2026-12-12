@@ -35,6 +35,7 @@ import { SwapOnChange, useFresh } from './motion.tsx'
 import { claimFlight, reportFlightTarget, useFlightHidden } from '../draft/store.ts'
 import { observeElementBounds, type LayoutRect } from '../native/layout.ts'
 import { EditFromHereDialog } from './EditFromHereDialog.tsx'
+import { ShareImageAction } from './ShareImageDialog.tsx'
 import { TokenText, tokenSegments } from './InlineTokens.tsx'
 
 /** `MessageActionButton` + `CopyAction`: a 2em square, copy glyph swapping to a
@@ -256,6 +257,7 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
                 />
               )}
               <CopyAction text={text || plainText} testId="user-copy" />
+              <ShareImageAction markdown={plainText || text} plain testId="user-share-image" />
               <SaveToNoteAction text={text || plainText} testId="user-save-note" />
             </div>
             {edit && editing && <EditFromHereDialog threadId={edit.threadId} turnId={edit.turnId} parts={parts} onClose={() => setEditing(false)} />}

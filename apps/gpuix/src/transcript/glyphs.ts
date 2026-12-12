@@ -36,6 +36,7 @@ import {
   QuoteDownIcon,
   Robot01Icon,
   Search01Icon,
+  Share01Icon,
   SidebarRightIcon,
   TextWrapIcon,
   Tick02Icon,
@@ -72,6 +73,7 @@ export const T = {
   brain: glyph(BrainIcon), // BrainIcon
   check: glyph(Tick02Icon), // CheckIcon
   copy: glyph(Copy01Icon), // CopyIcon
+  share: glyph(Share01Icon), // ShareIcon
   quote: glyph(QuoteDownIcon),
   chevronRight: glyph(ChevronRightIcon), // ChevronRightIcon (DisclosureChevron closed)
   chevronDown: glyph(ChevronDownIcon), // DisclosureChevron open (rotate-90)

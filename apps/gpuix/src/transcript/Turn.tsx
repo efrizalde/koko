@@ -54,6 +54,7 @@ import { clockDuration, Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { Button } from '../kit/Button.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
 import { CopyAction, messageText, SaveToNoteAction, UserBubble } from './bubble.tsx'
+import { ShareImageAction } from './ShareImageDialog.tsx'
 import { T } from './glyphs.ts'
 import { ThreadImage } from './ThreadImage.tsx'
 import { ImageGallery } from './ImageGallery.tsx'
@@ -386,6 +387,7 @@ export const TurnFooter = memo(function TurnFooter({ group, threadId, isLast }: 
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 2, marginLeft: -5 }}>
               {canRegenerate && <RegenerateAction threadId={threadId} />}
               {answerText.trim() && <CopyAction text={answerText} testId="answer-copy" />}
+              {answerText.trim() && <ShareImageAction markdown={answerText} threadId={threadId} testId="answer-share-image" />}
               {answerText.trim() && <SaveToNoteAction text={answerText} testId="answer-save-note" />}
               {group.end?.at && (
                 <Label color={muted(t)} size={META.size} lineHeight={META.lineHeight}>
