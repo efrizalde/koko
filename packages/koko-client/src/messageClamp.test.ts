@@ -22,13 +22,14 @@ test("short and exactly-at-budget messages are whole; one line past clamps", () 
 
 test("fractional rounding at the boundary does not invent a toggle", () => {
   const budget = clampHeight(LINE, USER_MESSAGE_CLAMP_LINES);
-  expect(clampOverflows(budget + 0.5, LINE, USER_MESSAGE_CLAMP_LINES)).toBe(false);
-  expect(clampOverflows(budget + 1, LINE, USER_MESSAGE_CLAMP_LINES)).toBe(false);
-  expect(clampOverflows(budget + 1.5, LINE, USER_MESSAGE_CLAMP_LINES)).toBe(true);
+  // Per-line rounding measured a hair over, twelve times (observed in the real app).
+  expect(clampOverflows(budget + 3, LINE, USER_MESSAGE_CLAMP_LINES)).toBe(false);
+  expect(clampOverflows(budget + LINE / 2, LINE, USER_MESSAGE_CLAMP_LINES)).toBe(false);
+  expect(clampOverflows(budget + LINE / 2 + 0.5, LINE, USER_MESSAGE_CLAMP_LINES)).toBe(true);
 });
 
 test("a larger font reaches the budget sooner: height, not characters, decides", () => {
-  const height = LINE * USER_MESSAGE_CLAMP_LINES + LINE / 2;
+  const height = LINE * USER_MESSAGE_CLAMP_LINES + LINE;
   expect(clampOverflows(height, LINE, USER_MESSAGE_CLAMP_LINES)).toBe(true);
   expect(clampOverflows(height, LINE * 2, USER_MESSAGE_CLAMP_LINES)).toBe(false);
 });

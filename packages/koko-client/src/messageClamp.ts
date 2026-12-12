@@ -19,11 +19,12 @@ export const clampHeight = (lineHeight: number, lines: number): number => lineHe
 /**
  * Whether rendered content of `contentHeight` runs past the line budget.
  * A message that lands exactly on the budget is whole, not clamped: the
- * one-pixel tolerance absorbs fractional line heights and rounding, so the
- * toggle never appears only to expand to the same height.
+ * half-line tolerance absorbs per-line rounding (a fractional line height
+ * measured a hair over, twelve times), so the toggle never appears only to
+ * expand to the same height. One real line past the budget still clamps.
  */
 export function clampOverflows(contentHeight: number, lineHeight: number, lines: number): boolean {
-  return contentHeight > clampHeight(lineHeight, lines) + 1;
+  return contentHeight > clampHeight(lineHeight, lines) + lineHeight / 2;
 }
 
 /** Whether a measured line count runs past the budget (mobile's text layout). */
