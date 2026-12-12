@@ -2011,6 +2011,37 @@ pub struct ThreadsFindResult {
 }
 method!(ThreadsFind, "threads.find", Some(Scope::OrchestrationRead), ThreadsFindParams, ThreadsFindResult);
 
+/// Export a thread as a ZIP the user keeps: a readable Markdown transcript, a
+/// machine-readable thread file, and the attachments that fit the export cap
+/// (the rest are listed by name inside the archive). The daemon builds the
+/// archive on the thread's own machine and holds it briefly; the client
+/// fetches it from `GET /exports/{export_id}` and writes it where the user
+/// chooses. Export never sends anything anywhere else.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsExportParams {
+    pub thread_id: ThreadId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsExportResult {
+    /// Fetch the archive from `GET /exports/{export_id}` on this daemon. It is
+    /// held for about an hour, then swept.
+    pub export_id: String,
+    /// Suggested file name for the archive, from the thread title.
+    pub file_name: String,
+    pub size_bytes: u64,
+    /// Transcript entries written to both transcript files.
+    pub entries: u64,
+    /// Attachments whose bytes are inside the archive.
+    pub attachments_included: u32,
+    /// Attachments named in the archive but not included (over the size cap,
+    /// or no longer on this machine).
+    pub attachments_listed: u32,
+    /// The event sequence the export read through; later turns are not in it.
+    pub through_seq: EventSeq,
+}
+method!(ThreadsExport, "threads.export", Some(Scope::OrchestrationRead), ThreadsExportParams, ThreadsExportResult);
+
 /// Restore exact historical OMP message boundaries from its retained native session.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadsRecoverOmpAnswerParams {
@@ -6933,6 +6964,7 @@ registry!(
     ThreadsGet,
     ThreadsToolOutput,
     ThreadsFind,
+    ThreadsExport,
     ThreadsRecoverOmpAnswer,
     ThreadsUpdate,
     ThreadsArchive,
