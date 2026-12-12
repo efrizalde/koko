@@ -28,7 +28,7 @@ export interface TranscriptCacheRow {
   body: string;
 }
 
-export type TranscriptCacheIndexRow = Pick<TranscriptCacheRow, "machineId" | "threadId" | "bytes" | "usedAt">;
+export type TranscriptCacheIndexRow = Pick<TranscriptCacheRow, "machineId" | "threadId" | "schema" | "bytes" | "usedAt">;
 
 export interface TranscriptCacheStore {
   read(machineId: string, threadId: string): Awaitable<TranscriptCacheRow | null | undefined>;
@@ -174,50 +174,61 @@ export class TranscriptCache<T> {
         if (ttlMs !== undefined && ttlMs >= 0 && now - mem.usedAt > ttlMs) {
           this.hot.delete(key);
         } else {
-          this.rememberHot(key, { lastSeq: mem.lastSeq, data: mem.data, usedAt: now });
-          const idxRow = this.index?.get(key);
-          if (idxRow) idxRow.usedAt = now;
-          // Refresh store `used_at` in the background so LRU eviction preserves hot read recency.
-          void this.serial(async () => {
-            if (!this.enabled) return;
-            const index = await this.loadIndex();
-            const entry = index.get(key);
-            if (entry) entry.usedAt = now;
+          // A hot copy is served only while its record still exists under this
+          // schema: another cache instance over the same store may have wiped
+          // or schema-rejected it, and a wiped record must stay wiped. The
+          // fresh index (keys and clocks, no bodies) is the cheap witness;
+          // the body itself is never re-read or re-parsed on a hot hit.
+          return this.serial(async () => {
+            if (!this.enabled) return undefined;
+            const fresh = new Map<string, TranscriptCacheIndexRow>();
+            for (const row of await this.store.index()) fresh.set(keyOf(row.machineId, row.threadId), row);
+            this.index = fresh;
+            const row = fresh.get(key);
+            if (!row || row.schema !== this.schema) {
+              this.hot.delete(key);
+              return this.loadFromStore(key, machineId, threadId);
+            }
+            this.rememberHot(key, { lastSeq: mem.lastSeq, data: mem.data, usedAt: now });
+            row.usedAt = now;
             await this.store.touch(machineId, threadId, now);
+            return { lastSeq: mem.lastSeq, data: mem.data };
           }, undefined);
-          return Promise.resolve({ lastSeq: mem.lastSeq, data: mem.data });
         }
       }
     }
-    return this.serial(async () => {
-      if (!this.enabled) return undefined;
-      const index = await this.loadIndex();
-      const row = await this.store.read(machineId, threadId);
-      if (!row) {
-        this.hot.delete(key);
-        index.delete(key);
-        return undefined;
-      }
-      const ttlMs = this.limits.ttlMs;
-      const now = this.now();
-      if (ttlMs !== undefined && ttlMs >= 0 && now - row.usedAt > ttlMs) {
-        this.hot.delete(key);
-        index.delete(key);
-        await this.store.remove(machineId, threadId);
-        return undefined;
-      }
-      const data = this.decode(row);
-      if (data === undefined) {
-        this.hot.delete(key);
-        index.delete(key);
-        await this.store.remove(machineId, threadId);
-        return undefined;
-      }
-      index.set(key, { machineId, threadId, bytes: row.bytes, usedAt: now });
-      this.rememberHot(key, { lastSeq: row.lastSeq, data, usedAt: now });
-      await this.store.touch(machineId, threadId, now);
-      return { lastSeq: row.lastSeq, data };
-    }, undefined);
+    return this.serial(() => this.loadFromStore(key, machineId, threadId), undefined);
+  }
+
+  /** The disk path of `load`: read, validate, and remember. Runs inside `serial`. */
+  private async loadFromStore(key: string, machineId: string, threadId: string): Promise<CachedTranscript<T> | undefined> {
+    if (!this.enabled) return undefined;
+    const index = await this.loadIndex();
+    const row = await this.store.read(machineId, threadId);
+    if (!row) {
+      this.hot.delete(key);
+      index.delete(key);
+      return undefined;
+    }
+    const ttlMs = this.limits.ttlMs;
+    const now = this.now();
+    if (ttlMs !== undefined && ttlMs >= 0 && now - row.usedAt > ttlMs) {
+      this.hot.delete(key);
+      index.delete(key);
+      await this.store.remove(machineId, threadId);
+      return undefined;
+    }
+    const data = this.decode(row);
+    if (data === undefined) {
+      this.hot.delete(key);
+      index.delete(key);
+      await this.store.remove(machineId, threadId);
+      return undefined;
+    }
+    index.set(key, { machineId, threadId, schema: row.schema, bytes: row.bytes, usedAt: now });
+    this.rememberHot(key, { lastSeq: row.lastSeq, data, usedAt: now });
+    await this.store.touch(machineId, threadId, now);
+    return { lastSeq: row.lastSeq, data };
   }
 
   /** Whether a record exists, from the index only (no body read). */
@@ -356,7 +367,7 @@ export class TranscriptCache<T> {
         return;
       }
       await this.store.write(row);
-      index.set(key, { machineId, threadId, bytes: row.bytes, usedAt });
+      index.set(key, { machineId, threadId, schema: row.schema, bytes: row.bytes, usedAt });
       this.rememberHot(key, { lastSeq: snapshot.lastSeq, data: snapshot.data, usedAt });
       await this.evict(key);
     }, undefined);
@@ -506,13 +517,14 @@ export function sqliteTranscriptCacheStore(db: SqlDatabase): TranscriptCacheStor
       await db.run("PRAGMA wal_checkpoint(TRUNCATE)", []);
     },
     async index() {
-      const rows = await db.all<Pick<SqlRow, "machine_id" | "thread_id" | "bytes" | "used_at">>(
-        "SELECT machine_id, thread_id, bytes, used_at FROM transcript_cache",
+      const rows = await db.all<Pick<SqlRow, "machine_id" | "thread_id" | "schema" | "bytes" | "used_at">>(
+        "SELECT machine_id, thread_id, schema, bytes, used_at FROM transcript_cache",
         [],
       );
       return rows.map((row) => ({
         machineId: row.machine_id,
         threadId: row.thread_id,
+        schema: Number(row.schema),
         bytes: Number(row.bytes),
         usedAt: Number(row.used_at),
       }));
@@ -536,6 +548,6 @@ export function memoryTranscriptCacheStore(): TranscriptCacheStore & { rows: Map
       for (const [key, row] of rows) if (row.machineId === machineId) rows.delete(key);
     },
     clear: () => rows.clear(),
-    index: () => [...rows.values()].map(({ machineId, threadId, bytes, usedAt }) => ({ machineId, threadId, bytes, usedAt })),
+    index: () => [...rows.values()].map(({ machineId, threadId, schema, bytes, usedAt }) => ({ machineId, threadId, schema, bytes, usedAt })),
   };
 }
