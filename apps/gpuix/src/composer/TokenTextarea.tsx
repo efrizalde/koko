@@ -8,6 +8,7 @@ import { alpha, tinted } from '../transcript/kit.tsx'
 import { RichHistory, textEdit } from '../notes/rich-text.ts'
 import { CHIP_ICON_SIZE, CHIP_PAD, editTokenText, snapToChips, tokenDisplayOffset, tokenSourceOffset, tokenText, type TokenReference, type TokenText } from './token-text.ts'
 import { writeClipboardText, writeClipboardTextSync } from '../platform/os.ts'
+import { chordKeys } from '../native/local-build.ts'
 
 export interface TokenTextareaHandle {
   selection(): InputSelection
@@ -29,8 +30,9 @@ interface Props extends TextareaProps {
 const historyDoc = (text: string) => ({ text, marks: [], lines: [] })
 const EMPTY_DECORATIONS: InputDecoration[] = []
 /** Keys this editor handles before native editing: copy/cut (chip-aware text), undo/redo (its own history), and deletion
- *  (the history records the selection the deletion started from). */
-const EDITOR_KEYS = ['c', 'x', 'z', 'y', 'backspace', 'delete'] as const
+ *  (the history records the selection the deletion started from). Chords where the addon matches them, so a plain c, x, z
+ *  or y types natively instead of waiting on JS (`native/local-build.ts` `chordKeys`). */
+const EDITOR_KEYS = chordKeys(['mod+c', 'mod+x', 'mod+z', 'ctrl+y', 'backspace', 'delete'])
 /** Inline labels are native atomic runs. Offset conversion is confined here;
  * completion queries, clipboard serialization and wire parts use raw tokens. */
 export function TokenTextarea({ references, editorRef, nativeRef, onEditorError, wash, ...props }: Props) {
