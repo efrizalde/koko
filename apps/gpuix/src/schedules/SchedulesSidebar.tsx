@@ -5,6 +5,7 @@ import { useMemo } from 'react'
 import { useApp } from '../state.ts'
 import { N } from '../nav/glyphs.ts'
 import { IconButton } from '../kit/IconButton.tsx'
+import { ProblemRow } from '../kit/Problem.tsx'
 import { Tip } from '../nav/overlay.tsx'
 import { ProjectDot } from '../notes/kit.tsx'
 import { ink, Label, useTheme } from '../ui.tsx'
@@ -14,6 +15,15 @@ import { useMachines } from '../machines/index.ts'
 import { MachineBadge } from '../sidebar/MachineBadge.tsx'
 import { listKey, listedProject, viewMachine } from './homes.ts'
 import { machinesNow, newSchedule, openSchedule, projectCopies, sortedSchedules, useSchedules } from './store.ts'
+import { scheduleRepoState, type ScheduleRepoState } from '../../../../packages/koko-client/src/types.ts'
+
+/** A shared schedule's line (#300) while it can't run here: what it waits on, instead of when it runs. */
+const REPO_LINE: Partial<Record<ScheduleRepoState, { text: string; tone: 'danger' | 'muted' }>> = {
+  pending: { text: 'Shared in the repository · Needs your approval', tone: 'muted' },
+  changed: { text: 'Shared schedule changed · Needs your approval', tone: 'muted' },
+  invalid: { text: 'Shared schedule can’t be read', tone: 'danger' },
+  retired: { text: 'Removed from the repository', tone: 'muted' },
+}
 
 /** The scratch project chats without one belong to: a schedule there names no project. */
 const NO_PROJECT = '00000000-0000-0000-0000-000000000000'
@@ -23,6 +33,7 @@ export function SchedulesSidebar() {
   const map = useSchedules((s) => s.schedules)
   const openId = useSchedules((s) => s.openId)
   const creating = useSchedules((s) => s.creating)
+  const repoProblems = useSchedules((s) => s.repoProblems)
   const projects = useApp((s) => s.projects)
   const schedules = useMemo(() => sortedSchedules(map), [map])
   const machines = useMachines()
@@ -41,6 +52,17 @@ export function SchedulesSidebar() {
           <div style={{ display: 'flex', flexShrink: 0 }}><IconButton testId="schedule-new" icon={N.newThread} label="New schedule" glyph={16} onClick={() => newSchedule()} /></div>
         </Tip>
       </div>
+      {repoProblems.map((unreadable) => (
+        <div key={`${unreadable.project_id}:${unreadable.file}`} style={{ paddingLeft: 8, paddingRight: 8 }}>
+          <ProblemRow
+            flush
+            testId={`schedules-repo-problem-${unreadable.project_id}`}
+            title={`${projects.find((p) => p.id === unreadable.project_id)?.name ?? 'A project'}’s shared schedules can’t be read`}
+            body={`Fix ${unreadable.file} to see them again.`}
+            detail={unreadable.message}
+          />
+        </div>
+      ))}
       <virtual-list style={{ flexGrow: 1, minHeight: 0, width: '100%' }}>
         {creating && (
           <div key="new" style={{ paddingLeft: 8, paddingRight: 8 }}>
@@ -84,7 +106,8 @@ export function SchedulesSidebar() {
                   {(() => {
                     const machine = schedule.machine.kind === 'fixed' ? machines.find((row) => row.machineId === (schedule.machine as { machine_id: string }).machine_id)?.name : undefined
                     const away = listed.unavailable ? holder?.name ?? 'its computer' : undefined
-                    const line = listLine(schedule, { machine, project: project?.name, away }, lineChars - (holder ? 3 : 0))
+                    const repo = listed.repo ? REPO_LINE[scheduleRepoState(listed.repo)] : undefined
+                    const line = repo ?? listLine(schedule, { machine, project: project?.name, away }, lineChars - (holder ? 3 : 0))
                     return <Label color={line.tone === 'danger' ? t.red : t.textTertiary} size={12} lineHeight={16} truncate>{line.text}</Label>
                   })()}
                 </div>
