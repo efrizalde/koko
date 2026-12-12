@@ -250,9 +250,9 @@ export function DiffPane({ thread, onStats, mode = 'list', path }: { thread: Thr
         <div style={{ flexGrow: 1 }} />
         <Menu align="end" minWidth={240} testId="diff-display-menu" trigger={() => <IconButton icon={N.ellipsis} label="Diff display options" />}>
           <MenuLabel>Layout for this thread</MenuLabel>
-          <MenuItem id="layout-default" label={`Default (${settings.layout === 'split' ? 'Side by side' : 'Unified'})`} checked={!thread.diff_layout} onSelect={() => chooseLayout(null)} />
-          <MenuItem id="layout-unified" label="Unified" checked={thread.diff_layout === 'unified'} onSelect={() => chooseLayout('unified')} />
-          <MenuItem id="layout-split" label="Side by side" checked={thread.diff_layout === 'split'} onSelect={() => chooseLayout('split')} />
+          <MenuItem id="layout-default" testId="layout-default" label={`Default (${settings.layout === 'split' ? 'Side by side' : 'Unified'})`} checked={!thread.diff_layout} onSelect={() => chooseLayout(null)} />
+          <MenuItem id="layout-unified" testId="layout-unified" label="Unified" checked={thread.diff_layout === 'unified'} onSelect={() => chooseLayout('unified')} />
+          <MenuItem id="layout-split" testId="layout-split" label="Side by side" checked={thread.diff_layout === 'split'} onSelect={() => chooseLayout('split')} />
           <MenuSeparator />
           <MenuLabel>Palette</MenuLabel>
           <MenuItem id="palette-default" label="Default" checked={settings.palette === 'default'} onSelect={() => setDiffSettings({ palette: 'default' })} />
