@@ -8,6 +8,7 @@ import type { ThreadEvent } from '../../../../packages/koko-client/src/types.ts'
 import { readPref, writePref } from '../platform/prefs.ts'
 import { load, save } from '../shell/persist.ts'
 import { getState } from '../state.ts'
+import { onLiveEvent } from '../nav/live.ts'
 import { openTab } from '../tabs/open.ts'
 import { knownPullTarget } from '../pulls/OpenPullRequest.tsx'
 import { chooseTab, setDock } from './store.ts'
@@ -37,6 +38,14 @@ export function setProactivePanels(next: boolean) {
 }
 
 /** A live event of this machine's threads (`nav/live.ts`). Top-level threads only: a subagent's own events reach its parent. */
+let stopTap: (() => void) | null = null
+
+/** Follow local thread events. Called once by the app shell with the other live feeds (`startAgentToasts`). */
+export function startProactivePanels() {
+  if (stopTap) return
+  stopTap = onLiveEvent(noteProactiveEvent)
+}
+
 export function noteProactiveEvent(event: ThreadEvent) {
   if (event.kind === 'thread_archived') {
     if (records?.toJSON().some(([id]) => id === event.thread_id)) { offers().forget(event.thread_id); persist() }
