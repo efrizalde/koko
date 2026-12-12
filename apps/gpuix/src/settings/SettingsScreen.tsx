@@ -47,7 +47,7 @@ export const TABS = [
   ['computer', 'Computer use', 'Let agents read and use apps on your computer.', N.laptop, 'cuadriver agent-desktop driver screen accessibility recording cursor'],
   ['machines', 'Machines', 'Your network: the machines you code on, and which ones can run agents for you.', N.laptop, 'network tailscale tailnet add code pair remote ssh status version update pause remove glyph'],
   ['devices', 'Paired devices', 'Phones and other devices that reach all your machines.', N.users, 'phone pair qr code ipad iphone android invitation'],
-  ['background', 'Background activity', 'Manage idle agents, terminals, and power use.', S.backgroundTray, 'memory warm shells daemon battery'],
+  ['background', 'Background activity', 'Manage idle agents, terminals, and power use.', S.backgroundTray, 'memory warm shells daemon battery awake sleep power'],
   ['storage', 'Storage', `The space Koko’s threads and files use ${osLabels().onThisComputer}.`, S.storage, 'storage disk space database size vacuum compact images files reclaim'],
   ['about', 'About', 'App version, updates, and connected machine.', N.info, 'protocol host data folder cli path'],
 ] as const
