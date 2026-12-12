@@ -1,6 +1,6 @@
 # Versions and what shipped
 
-### Stable 0.1.11
+### Stable 0.1.11 · 2026-12-12
 
 The Usage page gains tabs over the pooled limits surface, with fill-mode bars kept, and the rail Updates button is readable again. Provider subagent threads are read-only, and sends to them are refused with a typed error naming the parent thread. An OS badge counts threads needing attention from the same attention model as the rail dots, and failed-thread attention now expires after four hours while blocked and finished-unseen attention never expire. Finished-turn notifications quote the reply's first line, with credential shapes scrubbed before anything reaches an OS notification. Files can save automatically after typing pauses, and conflicted buffers are never autosaved over. Agent-refused picker values are remembered and stop being offered, and the model picker gains a richer effort slider while typing and chat loading get noticeably faster. SVG code fences in replies render as pictures, rebuilt from a strict whitelist so no script runs. Queued follow-ups can be reordered with neighbor-anchored moves. A message can be shared as an image, diagrams, formulas, and SVG pictures included, paginated for long messages.
 
@@ -18,7 +18,7 @@ The Usage page gains tabs over the pooled limits surface, with fill-mode bars ke
 - [Model picker effort UX upgrade and faster typing and chat](https://github.com/efrizalde/koko/pull/366)
 - [Published macOS, Windows, Linux, and Android assets](https://github.com/efrizalde/koko/releases/tag/release-v0.1.11)
 
-### Stable 0.1.10
+### Stable 0.1.10 · 2026-12-11
 
 This release stops lending subscription logins between machines and posing as another client. You can edit an earlier prompt and rewind the conversation, choosing whether to keep the files it changed, and regenerate the last reply. The composer gains mentions for pull requests, projects, and models, a Queue or Steer picker, stray typing and paste landing in the composer, and send-and-advance to the next thread or a background start. Usage and subscription limits now pool across machines, limit bars can fill by used or remaining, and new threads balance across machines that are reliably online. Terminals keep far more scrollback, record searchable command history with exit status, and accept a shell override. Inbound record threads stay hidden and inert, attachments ride along with sends queued for an away machine, orphaned uploads are reclaimed, and a stuck file can no longer wedge previews. Transcript tables copy as Markdown, CSV, HTML, or spreadsheet text, shell code blocks run in the thread's terminal, reply images group into a gallery strip, and browser interactions can be recorded from the preview tab. Mobile reads pull requests on the thread's own machine, follows every live machine's events, previews subtitle and transcript attachments as text, and no longer opens the skill panel on prices. New Thread starts in the current scope, Markdown front matter edits as properties, panel animation speed is adjustable, and an unreadable UI state file is preserved instead of overwritten.
 
@@ -65,7 +65,7 @@ This release stops lending subscription logins between machines and posing as an
 - [Copy the active surface's link or path](https://github.com/efrizalde/koko/pull/354)
 - [Published macOS, Windows, Linux, and Android assets](https://github.com/efrizalde/koko/releases/tag/release-v0.1.10)
 
-### Stable 0.1.9
+### Stable 0.1.9 · 2026-12-10
 
 Approval cards now name the concrete file paths and commands a request will touch, with secret-shaped text masked, so approving an agent action never means guessing what it does. Diffs classify generated files (lockfiles, `@generated` output), list them last, and start them collapsed, and files saved in legacy encodings decode into readable diffs instead of replacement characters. Workspace diffs report the branch actually checked out, and archived-thread search snippets tolerate empty text. MCP servers an agent cannot use are named in a once-per-session warning instead of being skipped silently, and a GitHub "not found" answer now says which account it was for, with a private-repo explanation. The terminal sends modified Insert keys to programs and draws underlines in the color the program sets (SGR 58). Reverted turns mark their edited files and open diffs as discarded, .jfif photos are accepted as JPEG images everywhere, and on Windows a background updater no longer flashes a console window.
 
@@ -83,7 +83,7 @@ Approval cards now name the concrete file paths and commands a request will touc
 - [Windows: no console flash from a background updater](https://github.com/efrizalde/koko/pull/153)
 - [Published macOS, Windows, Linux, and Android assets](https://github.com/efrizalde/koko/releases/tag/release-v0.1.9)
 
-### Stable 0.1.8
+### Stable 0.1.8 · 2026-12-09
 
 Display math now typesets in replies and Markdown previews, with inline math kept as styled text behind a currency guard and a setting to turn it off. Settings files that fail validation are named with the rejection reason and a recovery path instead of failing quietly, and schedules pause with a clear reason when their kept thread moves to another machine. GitLab checks no longer fail on jobs that are allowed to fail, worktree cleanup recognizes branches landed by rebase, cherry-pick, or squash, and the inline-visuals check ignores viewport units inside CSS comments and strings. On desktop, the thinking level leaves the chat footer, fast mode becomes a switch in the model dialog, queue and steer collapse into one icon, and Activity task actions become right-aligned icon buttons with tooltips; on Windows the desktop launches the daemon directly instead of through a headless console host. Mobile opens the Agents sheet instantly from cached lists and stops needless redraws across thread rows. Pull requests now follow a template that requires screenshots for UI changes.
 
@@ -101,7 +101,7 @@ Display math now typesets in replies and Markdown previews, with inline math kep
 - [Activity task actions as icon buttons](https://github.com/efrizalde/koko/pull/142)
 - [Published macOS, Windows, Linux, and Android assets](https://github.com/efrizalde/koko/releases/tag/release-v0.1.8)
 
-### Stable 0.1.7
+### Stable 0.1.7 · 2026-12-09
 
 A large catch-up release. The composer gains large-paste attachments with a per-message attachment budget, prompt stash with sent-prompt recall and queued-message editing, quote-to-composer citation chips, and a reasoning-effort bar; remote threads now scope to their owner machine. Transcripts gain density controls, alert callouts with wiki links and repaired tables, reference-style links that survive chunking, grapheme-safe truncation, and accent-insensitive search across the palette, thread search, and mobile. Archived threads are searchable with project, date, and changed-files filters, and diffs gain sources and display options. GitLab merge requests merge reliably with real refusal reasons and auto-merge support, sensitive keys are entered through a safe masked prompt, and new worktrees seed matching dependencies. Mobile shows reply previews and tall images at their own shape, stars favorite models, resolves project labels through the logical project, and no longer calls tasks or notes deleted before a fresh read confirms it. Briefly reconnecting machines stay live, wrapped shell commands are labeled by the command they run, the desktop recovers from a stale saved port, threads can be marked unread with an attention jump, and F6 cycles focus areas with full keyboard thread-list driving.
 
@@ -135,7 +135,7 @@ A large catch-up release. The composer gains large-paste attachments with a per-
 - [Markdown reference definitions across pieces](https://github.com/efrizalde/koko/pull/119)
 - [Published macOS, Windows, Linux, and Android assets](https://github.com/efrizalde/koko/releases/tag/release-v0.1.7)
 
-### Stable 0.1.6
+### Stable 0.1.6 · 2026-12-08
 
 GitLab pipeline and job views now normalize pipeline states, ordered stages, paginated jobs, live traces, and downstream triggers. Desktop appearance controls match the effective readability range with adjustable Windows backdrop tinting, mobile threads resolve project labels across machines, and Windows background usage probes avoid spawning helper consoles. This release also aligns the secret-scanning history baseline after the repository refresh.
 

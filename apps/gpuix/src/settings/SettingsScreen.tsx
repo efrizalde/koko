@@ -49,7 +49,7 @@ export const TABS = [
   ['devices', 'Paired devices', 'Phones and other devices that reach all your machines.', N.users, 'phone pair qr code ipad iphone android invitation'],
   ['background', 'Background activity', 'Manage idle agents, terminals, and power use.', S.backgroundTray, 'memory warm shells daemon battery'],
   ['storage', 'Storage', `The space Koko’s threads and files use ${osLabels().onThisComputer}.`, S.storage, 'storage disk space database size vacuum compact images files reclaim'],
-  ['about', 'About', 'App version, updates, and connected machine.', N.info, 'protocol host data folder cli path'],
+  ['about', 'About', 'App version, updates, and connected machine.', N.info, 'protocol host data folder cli path whats new release history changelog version notes'],
 ] as const
 export type Tab = typeof TABS[number][0]
 let lastTab: Tab = 'general'

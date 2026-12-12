@@ -80,6 +80,7 @@ import { takeStateFileNotice } from './shell/persist.ts'
 import { ZoomPill } from './shell/ZoomPill.tsx'
 import { startStarPrompt } from './shell/starPromptApp.ts'
 import { AppUpdateSurface } from './platform/UpdateSurface.tsx'
+import { WhatsNewSurface } from './platform/WhatsNew.tsx'
 import { HarnessUpdatesFollower } from './harnessUpdates/store.ts'
 import { NetworkIntroSurface } from './machines/NetworkIntro.tsx'
 import { AccountOffersSurface } from './accounts/OfferCard.tsx'
@@ -315,6 +316,7 @@ function Workspace() {
       <Toaster />
       <ZoomPill />
       <AppUpdateSurface />
+      <WhatsNewSurface />
       <HarnessUpdatesFollower />
       <NetworkIntroSurface />
       <AccountOffersSurface />

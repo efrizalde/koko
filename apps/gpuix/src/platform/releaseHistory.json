@@ -1,0 +1,594 @@
+[
+  {
+    "version": "0.1.11",
+    "channel": "Stable",
+    "date": "2026-12-12",
+    "summary": "The Usage page gains tabs over the pooled limits surface, with fill-mode bars kept, and the rail Updates button is readable again. Provider subagent threads are read-only, and sends to them are refused with a typed error naming the parent thread. An OS badge counts threads needing attention from the same attention model as the rail dots, and failed-thread attention now expires after four hours while blocked and finished-unseen attention never expire. Finished-turn notifications quote the reply's first line, with credential shapes scrubbed before anything reaches an OS notification. Files can save automatically after typing pauses, and conflicted buffers are never autosaved over. Agent-refused picker values are remembered and stop being offered, and the model picker gains a richer effort slider while typing and chat loading get noticeably faster. SVG code fences in replies render as pictures, rebuilt from a strict whitelist so no script runs. Queued follow-ups can be reordered with neighbor-anchored moves. A message can be shared as an image, diagrams, formulas, and SVG pictures included, paginated for long messages.",
+    "links": [
+      {
+        "label": "Usage and Limits tabs on the Usage page",
+        "url": "https://github.com/efrizalde/koko/pull/183"
+      },
+      {
+        "label": "Rail Updates Available button readable again",
+        "url": "https://github.com/efrizalde/koko/pull/352"
+      },
+      {
+        "label": "Provider subagent threads read-only with typed send refusals",
+        "url": "https://github.com/efrizalde/koko/pull/355"
+      },
+      {
+        "label": "OS badge count for threads needing attention",
+        "url": "https://github.com/efrizalde/koko/pull/356"
+      },
+      {
+        "label": "Finished-turn notifications quote the reply's first line",
+        "url": "https://github.com/efrizalde/koko/pull/358"
+      },
+      {
+        "label": "Optional editor autosave after typing pauses",
+        "url": "https://github.com/efrizalde/koko/pull/360"
+      },
+      {
+        "label": "Agent-refused picker values remembered",
+        "url": "https://github.com/efrizalde/koko/pull/361"
+      },
+      {
+        "label": "SVG code fences render as pictures, safely",
+        "url": "https://github.com/efrizalde/koko/pull/362"
+      },
+      {
+        "label": "Failed-thread attention expires after four hours",
+        "url": "https://github.com/efrizalde/koko/pull/363"
+      },
+      {
+        "label": "Reorder queued follow-ups with neighbor-anchored moves",
+        "url": "https://github.com/efrizalde/koko/pull/364"
+      },
+      {
+        "label": "Share a message as an image, diagrams included",
+        "url": "https://github.com/efrizalde/koko/pull/365"
+      },
+      {
+        "label": "Model picker effort UX upgrade and faster typing and chat",
+        "url": "https://github.com/efrizalde/koko/pull/366"
+      },
+      {
+        "label": "Published macOS, Windows, Linux, and Android assets",
+        "url": "https://github.com/efrizalde/koko/releases/tag/release-v0.1.11"
+      }
+    ]
+  },
+  {
+    "version": "0.1.10",
+    "channel": "Stable",
+    "date": "2026-12-11",
+    "summary": "This release stops lending subscription logins between machines and posing as another client. You can edit an earlier prompt and rewind the conversation, choosing whether to keep the files it changed, and regenerate the last reply. The composer gains mentions for pull requests, projects, and models, a Queue or Steer picker, stray typing and paste landing in the composer, and send-and-advance to the next thread or a background start. Usage and subscription limits now pool across machines, limit bars can fill by used or remaining, and new threads balance across machines that are reliably online. Terminals keep far more scrollback, record searchable command history with exit status, and accept a shell override. Inbound record threads stay hidden and inert, attachments ride along with sends queued for an away machine, orphaned uploads are reclaimed, and a stuck file can no longer wedge previews. Transcript tables copy as Markdown, CSV, HTML, or spreadsheet text, shell code blocks run in the thread's terminal, reply images group into a gallery strip, and browser interactions can be recorded from the preview tab. Mobile reads pull requests on the thread's own machine, follows every live machine's events, previews subtitle and transcript attachments as text, and no longer opens the skill panel on prices. New Thread starts in the current scope, Markdown front matter edits as properties, panel animation speed is adjustable, and an unreadable UI state file is preserved instead of overwritten.",
+    "links": [
+      {
+        "label": "Stop lending subscription logins",
+        "url": "https://github.com/efrizalde/koko/pull/188"
+      },
+      {
+        "label": "Edit an earlier prompt with a keep-changes choice",
+        "url": "https://github.com/efrizalde/koko/pull/321"
+      },
+      {
+        "label": "Mention pull requests, projects, and models",
+        "url": "https://github.com/efrizalde/koko/pull/346"
+      },
+      {
+        "label": "Queue or Steer picker in the composer",
+        "url": "https://github.com/efrizalde/koko/pull/318"
+      },
+      {
+        "label": "Stray typing and paste land in the composer",
+        "url": "https://github.com/efrizalde/koko/pull/325"
+      },
+      {
+        "label": "Send and advance to the next thread",
+        "url": "https://github.com/efrizalde/koko/pull/326"
+      },
+      {
+        "label": "Usage and limits pooled across machines",
+        "url": "https://github.com/efrizalde/koko/pull/329"
+      },
+      {
+        "label": "Limit bars fill by used or remaining",
+        "url": "https://github.com/efrizalde/koko/pull/182"
+      },
+      {
+        "label": "New threads balanced across machines",
+        "url": "https://github.com/efrizalde/koko/pull/348"
+      },
+      {
+        "label": "More terminal scrollback and a shell override",
+        "url": "https://github.com/efrizalde/koko/pull/327"
+      },
+      {
+        "label": "Searchable terminal command history",
+        "url": "https://github.com/efrizalde/koko/pull/184"
+      },
+      {
+        "label": "Inbound record threads hidden and inert",
+        "url": "https://github.com/efrizalde/koko/pull/315"
+      },
+      {
+        "label": "Inbound threads get a bar instead of a composer",
+        "url": "https://github.com/efrizalde/koko/pull/222"
+      },
+      {
+        "label": "Attachments carried with sends to away machines",
+        "url": "https://github.com/efrizalde/koko/pull/225"
+      },
+      {
+        "label": "Orphaned uploads reclaimed",
+        "url": "https://github.com/efrizalde/koko/pull/317"
+      },
+      {
+        "label": "Bounded workspace file reads",
+        "url": "https://github.com/efrizalde/koko/pull/322"
+      },
+      {
+        "label": "Copy tables as Markdown, CSV, HTML, or spreadsheet text",
+        "url": "https://github.com/efrizalde/koko/pull/323"
+      },
+      {
+        "label": "Run a shell code block in the terminal",
+        "url": "https://github.com/efrizalde/koko/pull/324"
+      },
+      {
+        "label": "Reply images grouped into a gallery strip",
+        "url": "https://github.com/efrizalde/koko/pull/185"
+      },
+      {
+        "label": "Record browser interactions from the preview tab",
+        "url": "https://github.com/efrizalde/koko/pull/350"
+      },
+      {
+        "label": "Mobile: pull requests read on the thread's machine",
+        "url": "https://github.com/efrizalde/koko/pull/319"
+      },
+      {
+        "label": "Mobile: follow every live machine's events",
+        "url": "https://github.com/efrizalde/koko/pull/320"
+      },
+      {
+        "label": "Mobile: subtitle and transcript previews",
+        "url": "https://github.com/efrizalde/koko/pull/353"
+      },
+      {
+        "label": "Mobile: prices no longer open the skill panel",
+        "url": "https://github.com/efrizalde/koko/pull/351"
+      },
+      {
+        "label": "New Thread starts in the current scope",
+        "url": "https://github.com/efrizalde/koko/pull/180"
+      },
+      {
+        "label": "Subagent results previewed as clean text",
+        "url": "https://github.com/efrizalde/koko/pull/181"
+      },
+      {
+        "label": "Open a terminal in the thread's worktree",
+        "url": "https://github.com/efrizalde/koko/pull/186"
+      },
+      {
+        "label": "Edit Markdown front matter as properties",
+        "url": "https://github.com/efrizalde/koko/pull/187"
+      },
+      {
+        "label": "Pairing invitation shown once created",
+        "url": "https://github.com/efrizalde/koko/pull/347"
+      },
+      {
+        "label": "Response images load again",
+        "url": "https://github.com/efrizalde/koko/pull/349"
+      },
+      {
+        "label": "Wait for harness updates instead of refusing sends",
+        "url": "https://github.com/efrizalde/koko/pull/221"
+      },
+      {
+        "label": "Protocol buffer Python outputs classified as generated",
+        "url": "https://github.com/efrizalde/koko/pull/223"
+      },
+      {
+        "label": "On-screen check that a live visual stays on its row",
+        "url": "https://github.com/efrizalde/koko/pull/224"
+      },
+      {
+        "label": "Unreadable UI state file preserved",
+        "url": "https://github.com/efrizalde/koko/pull/229"
+      },
+      {
+        "label": "Error text cut at grapheme boundaries",
+        "url": "https://github.com/efrizalde/koko/pull/230"
+      },
+      {
+        "label": "File links prefer a literal :number name",
+        "url": "https://github.com/efrizalde/koko/pull/231"
+      },
+      {
+        "label": "Footnotes kept out of comment previews",
+        "url": "https://github.com/efrizalde/koko/pull/232"
+      },
+      {
+        "label": "Agent notes and tasks open on the owning machine",
+        "url": "https://github.com/efrizalde/koko/pull/247"
+      },
+      {
+        "label": "Design system documented in DESIGN.md",
+        "url": "https://github.com/efrizalde/koko/pull/316"
+      },
+      {
+        "label": "Panel animation duration setting",
+        "url": "https://github.com/efrizalde/koko/pull/328"
+      },
+      {
+        "label": "Copy the active surface's link or path",
+        "url": "https://github.com/efrizalde/koko/pull/354"
+      },
+      {
+        "label": "Published macOS, Windows, Linux, and Android assets",
+        "url": "https://github.com/efrizalde/koko/releases/tag/release-v0.1.10"
+      }
+    ]
+  },
+  {
+    "version": "0.1.9",
+    "channel": "Stable",
+    "date": "2026-12-10",
+    "summary": "Approval cards now name the concrete file paths and commands a request will touch, with secret-shaped text masked, so approving an agent action never means guessing what it does. Diffs classify generated files (lockfiles, `@generated` output), list them last, and start them collapsed, and files saved in legacy encodings decode into readable diffs instead of replacement characters. Workspace diffs report the branch actually checked out, and archived-thread search snippets tolerate empty text. MCP servers an agent cannot use are named in a once-per-session warning instead of being skipped silently, and a GitHub \"not found\" answer now says which account it was for, with a private-repo explanation. The terminal sends modified Insert keys to programs and draws underlines in the color the program sets (SGR 58). Reverted turns mark their edited files and open diffs as discarded, .jfif photos are accepted as JPEG images everywhere, and on Windows a background updater no longer flashes a console window.",
+    "links": [
+      {
+        "label": "Approval cards name concrete paths and commands",
+        "url": "https://github.com/efrizalde/koko/pull/162"
+      },
+      {
+        "label": "Generated files classified, listed last, collapsed",
+        "url": "https://github.com/efrizalde/koko/pull/156"
+      },
+      {
+        "label": "Legacy-encoded files decoded in diffs",
+        "url": "https://github.com/efrizalde/koko/pull/164"
+      },
+      {
+        "label": "Workspace diffs report the checked-out branch",
+        "url": "https://github.com/efrizalde/koko/pull/154"
+      },
+      {
+        "label": "Archive search tolerates empty-text snippets",
+        "url": "https://github.com/efrizalde/koko/pull/155"
+      },
+      {
+        "label": "MCP servers an agent cannot use are named",
+        "url": "https://github.com/efrizalde/koko/pull/159"
+      },
+      {
+        "label": "GitHub not-found answers name the account",
+        "url": "https://github.com/efrizalde/koko/pull/163"
+      },
+      {
+        "label": "Modified Insert keys reach terminal programs",
+        "url": "https://github.com/efrizalde/koko/pull/158"
+      },
+      {
+        "label": "Terminal underlines in the program's color (SGR 58)",
+        "url": "https://github.com/efrizalde/koko/pull/160"
+      },
+      {
+        "label": "Reverted turns marked discarded",
+        "url": "https://github.com/efrizalde/koko/pull/152"
+      },
+      {
+        "label": ".jfif photos accepted as JPEG",
+        "url": "https://github.com/efrizalde/koko/pull/161"
+      },
+      {
+        "label": "Windows: no console flash from a background updater",
+        "url": "https://github.com/efrizalde/koko/pull/153"
+      },
+      {
+        "label": "Published macOS, Windows, Linux, and Android assets",
+        "url": "https://github.com/efrizalde/koko/releases/tag/release-v0.1.9"
+      }
+    ]
+  },
+  {
+    "version": "0.1.8",
+    "channel": "Stable",
+    "date": "2026-12-09",
+    "summary": "Display math now typesets in replies and Markdown previews, with inline math kept as styled text behind a currency guard and a setting to turn it off. Settings files that fail validation are named with the rejection reason and a recovery path instead of failing quietly, and schedules pause with a clear reason when their kept thread moves to another machine. GitLab checks no longer fail on jobs that are allowed to fail, worktree cleanup recognizes branches landed by rebase, cherry-pick, or squash, and the inline-visuals check ignores viewport units inside CSS comments and strings. On desktop, the thinking level leaves the chat footer, fast mode becomes a switch in the model dialog, queue and steer collapse into one icon, and Activity task actions become right-aligned icon buttons with tooltips; on Windows the desktop launches the daemon directly instead of through a headless console host. Mobile opens the Agents sheet instantly from cached lists and stops needless redraws across thread rows. Pull requests now follow a template that requires screenshots for UI changes.",
+    "links": [
+      {
+        "label": "Display math typesetting",
+        "url": "https://github.com/efrizalde/koko/pull/81"
+      },
+      {
+        "label": "Settings rejection diagnosis",
+        "url": "https://github.com/efrizalde/koko/pull/120"
+      },
+      {
+        "label": "Schedule pause when the kept thread moved",
+        "url": "https://github.com/efrizalde/koko/pull/124"
+      },
+      {
+        "label": "Mobile: instant Agents sheet, fewer redraws",
+        "url": "https://github.com/efrizalde/koko/pull/127"
+      },
+      {
+        "label": "Windows: launch the daemon directly",
+        "url": "https://github.com/efrizalde/koko/pull/131"
+      },
+      {
+        "label": "GitLab checks ignore allowed-to-fail jobs",
+        "url": "https://github.com/efrizalde/koko/pull/136"
+      },
+      {
+        "label": "Pull request template with screenshot rule",
+        "url": "https://github.com/efrizalde/koko/pull/137"
+      },
+      {
+        "label": "Thinking level and fast-mode switch",
+        "url": "https://github.com/efrizalde/koko/pull/138"
+      },
+      {
+        "label": "Worktree cleanup recognizes rebase, cherry-pick, and squash landings",
+        "url": "https://github.com/efrizalde/koko/pull/139"
+      },
+      {
+        "label": "Queue and steer as one icon",
+        "url": "https://github.com/efrizalde/koko/pull/140"
+      },
+      {
+        "label": "Visuals check ignores viewport units in comments and strings",
+        "url": "https://github.com/efrizalde/koko/pull/141"
+      },
+      {
+        "label": "Activity task actions as icon buttons",
+        "url": "https://github.com/efrizalde/koko/pull/142"
+      },
+      {
+        "label": "Published macOS, Windows, Linux, and Android assets",
+        "url": "https://github.com/efrizalde/koko/releases/tag/release-v0.1.8"
+      }
+    ]
+  },
+  {
+    "version": "0.1.7",
+    "channel": "Stable",
+    "date": "2026-12-09",
+    "summary": "A large catch-up release. The composer gains large-paste attachments with a per-message attachment budget, prompt stash with sent-prompt recall and queued-message editing, quote-to-composer citation chips, and a reasoning-effort bar; remote threads now scope to their owner machine. Transcripts gain density controls, alert callouts with wiki links and repaired tables, reference-style links that survive chunking, grapheme-safe truncation, and accent-insensitive search across the palette, thread search, and mobile. Archived threads are searchable with project, date, and changed-files filters, and diffs gain sources and display options. GitLab merge requests merge reliably with real refusal reasons and auto-merge support, sensitive keys are entered through a safe masked prompt, and new worktrees seed matching dependencies. Mobile shows reply previews and tall images at their own shape, stars favorite models, resolves project labels through the logical project, and no longer calls tasks or notes deleted before a fresh read confirms it. Briefly reconnecting machines stay live, wrapped shell commands are labeled by the command they run, the desktop recovers from a stale saved port, threads can be marked unread with an attention jump, and F6 cycles focus areas with full keyboard thread-list driving.",
+    "links": [
+      {
+        "label": "Composer owner-machine scoping",
+        "url": "https://github.com/efrizalde/koko/pull/59"
+      },
+      {
+        "label": "Collapsible request cards",
+        "url": "https://github.com/efrizalde/koko/pull/60"
+      },
+      {
+        "label": "Large pastes attach as a text file",
+        "url": "https://github.com/efrizalde/koko/pull/61"
+      },
+      {
+        "label": "Transcript density setting",
+        "url": "https://github.com/efrizalde/koko/pull/62"
+      },
+      {
+        "label": "Mark unread and attention jump",
+        "url": "https://github.com/efrizalde/koko/pull/63"
+      },
+      {
+        "label": "Attachment thumbnails and per-message budget",
+        "url": "https://github.com/efrizalde/koko/pull/64"
+      },
+      {
+        "label": "Quote reply text as citation chips",
+        "url": "https://github.com/efrizalde/koko/pull/65"
+      },
+      {
+        "label": "Reasoning effort bars",
+        "url": "https://github.com/efrizalde/koko/pull/66"
+      },
+      {
+        "label": "Markdown alerts, wiki links, and table repair",
+        "url": "https://github.com/efrizalde/koko/pull/67"
+      },
+      {
+        "label": "Archived thread search",
+        "url": "https://github.com/efrizalde/koko/pull/68"
+      },
+      {
+        "label": "Prompt stash, recall, and queued-message editing",
+        "url": "https://github.com/efrizalde/koko/pull/69"
+      },
+      {
+        "label": "Worktree dependency seeding",
+        "url": "https://github.com/efrizalde/koko/pull/70"
+      },
+      {
+        "label": "Diff sources and display options",
+        "url": "https://github.com/efrizalde/koko/pull/71"
+      },
+      {
+        "label": "F6 focus cycling and keyboard thread list",
+        "url": "https://github.com/efrizalde/koko/pull/72"
+      },
+      {
+        "label": "Mobile: no false deleted tasks or notes",
+        "url": "https://github.com/efrizalde/koko/pull/77"
+      },
+      {
+        "label": "Mobile: thread-row reply previews",
+        "url": "https://github.com/efrizalde/koko/pull/78"
+      },
+      {
+        "label": "Reconnect grace and away-machine naming",
+        "url": "https://github.com/efrizalde/koko/pull/79"
+      },
+      {
+        "label": "Wrapped shell command labels",
+        "url": "https://github.com/efrizalde/koko/pull/80"
+      },
+      {
+        "label": "Mobile: tall reply images at their own shape",
+        "url": "https://github.com/efrizalde/koko/pull/87"
+      },
+      {
+        "label": "Mobile: favorite models",
+        "url": "https://github.com/efrizalde/koko/pull/88"
+      },
+      {
+        "label": "Mobile: logical project labels",
+        "url": "https://github.com/efrizalde/koko/pull/89"
+      },
+      {
+        "label": "Grapheme-safe truncation",
+        "url": "https://github.com/efrizalde/koko/pull/90"
+      },
+      {
+        "label": "Accent-insensitive search",
+        "url": "https://github.com/efrizalde/koko/pull/91"
+      },
+      {
+        "label": "Shell labels after lookup guards and abbreviated flags",
+        "url": "https://github.com/efrizalde/koko/pull/94"
+      },
+      {
+        "label": "Reliable GitLab merges with real refusal reasons",
+        "url": "https://github.com/efrizalde/koko/pull/95"
+      },
+      {
+        "label": "Safe masked secret prompt",
+        "url": "https://github.com/efrizalde/koko/pull/96"
+      },
+      {
+        "label": "Stale desktop port recovery",
+        "url": "https://github.com/efrizalde/koko/pull/118"
+      },
+      {
+        "label": "Markdown reference definitions across pieces",
+        "url": "https://github.com/efrizalde/koko/pull/119"
+      },
+      {
+        "label": "Published macOS, Windows, Linux, and Android assets",
+        "url": "https://github.com/efrizalde/koko/releases/tag/release-v0.1.7"
+      }
+    ]
+  },
+  {
+    "version": "0.1.6",
+    "channel": "Stable",
+    "date": "2026-12-08",
+    "summary": "GitLab pipeline and job views now normalize pipeline states, ordered stages, paginated jobs, live traces, and downstream triggers. Desktop appearance controls match the effective readability range with adjustable Windows backdrop tinting, mobile threads resolve project labels across machines, and Windows background usage probes avoid spawning helper consoles. This release also aligns the secret-scanning history baseline after the repository refresh.",
+    "links": [
+      {
+        "label": "Appearance opacity and Windows backdrops",
+        "url": "https://github.com/efrizalde/koko/pull/28"
+      },
+      {
+        "label": "GitLab pipeline and job views",
+        "url": "https://github.com/efrizalde/koko/pull/29"
+      },
+      {
+        "label": "Mobile project labels across machines",
+        "url": "https://github.com/efrizalde/koko/pull/30"
+      },
+      {
+        "label": "Refreshed security scan baseline",
+        "url": "https://github.com/efrizalde/koko/pull/31"
+      },
+      {
+        "label": "Windows background usage-probe console suppression",
+        "url": "https://github.com/efrizalde/koko/pull/32"
+      },
+      {
+        "label": "Published macOS, Windows, Linux, and Android assets",
+        "url": "https://github.com/efrizalde/koko/releases/tag/release-v0.1.6"
+      }
+    ]
+  },
+  {
+    "version": "0.1.5",
+    "channel": "Stable",
+    "date": null,
+    "summary": "GitLab merge request reviews now paginate diffs, populate timelines with commits and notes, and reflect pipeline and merge status accurately. Windows hides daemon and helper console windows via `conhost.exe --headless` and `no_window`, and OMP background tasks reconcile cleanly when turns finish. This release also updates `serde_json` to `1.0.157` (`RUSTSEC-2026-0649`), pins the updated GPUIX native fork, refreshes onboarding copy, and rewrites the Koko handbooks.",
+    "links": [
+      {
+        "label": "Onboarding welcome copy",
+        "url": "https://github.com/efrizalde/koko/pull/37"
+      },
+      {
+        "label": "serde_json security update",
+        "url": "https://github.com/efrizalde/koko/pull/38"
+      },
+      {
+        "label": "GitLab merge request review fixes",
+        "url": "https://github.com/efrizalde/koko/pull/39"
+      },
+      {
+        "label": "Windows headless console and OMP task reconciliation",
+        "url": "https://github.com/efrizalde/koko/pull/40"
+      },
+      {
+        "label": "Published macOS, Windows, Linux, and Android assets",
+        "url": "https://github.com/efrizalde/koko/releases/tag/release-v0.1.5"
+      }
+    ]
+  },
+  {
+    "version": "0.1.4",
+    "channel": "Stable",
+    "date": null,
+    "summary": "Review GitLab merge requests and pipelines from the desktop alongside GitHub work. Replies can show previews, machine recovery handles offline hosts, Antigravity reports usage, and WebSocket traffic can use compression. The mobile source moves to Expo SDK 58, with JavaScript dependency advisories enforced in CI.",
+    "links": [
+      {
+        "label": "GitLab integration",
+        "url": "https://github.com/efrizalde/koko/pull/33"
+      },
+      {
+        "label": "Desktop and daemon changes",
+        "url": "https://github.com/efrizalde/koko/pull/35"
+      },
+      {
+        "label": "Dependency checks and mobile upgrade",
+        "url": "https://github.com/efrizalde/koko/pull/24"
+      },
+      {
+        "label": "Published macOS, Windows, Linux, and Android assets",
+        "url": "https://github.com/efrizalde/koko/releases/tag/release-v0.1.4"
+      }
+    ]
+  },
+  {
+    "version": "0.1.3",
+    "channel": "Stable",
+    "date": null,
+    "summary": "The published files and release notes describe this build. Use the 0.1.2 → 0.1.3 comparison to inspect the source changes.",
+    "links": []
+  },
+  {
+    "version": "0.1.2",
+    "channel": "Stable",
+    "date": null,
+    "summary": "Open the 0.1.2 distribution or the diff from 0.1.1.",
+    "links": []
+  },
+  {
+    "version": "0.1.1",
+    "channel": "Stable",
+    "date": null,
+    "summary": "Windows got an x64 setup executable and Android got its companion APK. The daemon and desktop gained provider switches for each machine. On Windows, the launcher now resolves the CLI from `bin/koko.exe`, avoiding a collision with the GUI executable on case-insensitive filesystems.\n\nThis release also corrected migration receipt retention, relay cookie scoping, and login-broker rotation and rebinding. Documentation gained an Indonesian version update, and ordinary CI moved to pull-request checks on Linux.",
+    "links": []
+  },
+  {
+    "version": "0.1.0",
+    "channel": "Initial",
+    "date": null,
+    "summary": "The first Koko build brought out the renamed desktop app, daemon, terminal client, and phone companion with the initial set of security protections.",
+    "links": []
+  }
+]

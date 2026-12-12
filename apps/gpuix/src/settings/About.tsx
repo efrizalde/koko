@@ -6,6 +6,7 @@ import { Label, useTheme } from '../ui.tsx'
 import { toast } from '../shell/toasts.tsx'
 import { canCheckForUpdates, checkForAppUpdate, installAppUpdate, manualUpdateText, updateTrackChanged, useAppUpdate, type UpdateTrack } from '../platform/update.ts'
 import { CopyUpdateCommand } from '../platform/UpdateSurface.tsx'
+import { ReleaseHistorySection } from '../platform/WhatsNew.tsx'
 import { cliStatus, installCli, managedCliCopy, removeOtherCli, uninstallCli, type CliStatus } from '../platform/cli.ts'
 import { Row, Section } from './controls.tsx'
 import { errorMessage } from '../../../../packages/koko-client/src/problem.ts'
@@ -92,6 +93,7 @@ export function About() {
       </>}
     </Section>
     <Section title="Command line"><CommandLineRow /></Section>
+    <ReleaseHistorySection />
   </>
 }
 
