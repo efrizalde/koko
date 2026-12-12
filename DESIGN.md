@@ -551,6 +551,21 @@ removed. Agent artwork is drawn only from a whitelist; fixed-color
 artwork keeps its colors on a light canvas in dark mode, while
 theme-following artwork recolors with the theme.
 
+**Recap.** A thread's recap is a generated summary that lives beside the
+chat (a desktop tab, a mobile inspector pane), never inside the transcript
+and never in place of it. The header carries the freshness: when it was
+generated and through which turn, absolute in detail. When newer turns
+exist past that point, a warning-toned "Stale" chip says so beside the
+label; the old recap stays readable. Generation is explicit (one short
+Generate / Regenerate action), runs quietly in the background, and never
+blocks reading the recap or the chat; the generating state is a busy
+button and one calm line, not a blocking surface. A failure leads with
+plain language and one Retry, inline, and keeps the previous recap. The
+body renders as a document at a readable measure and closes with a quiet
+footnote naming it a summary of the transcript, so it never reads as
+thread state. Short labels on controls; the detail (coverage, staleness,
+the footnote) sits in the header and body, not on the button.
+
 **Menus, sheets, dialogs, toasts.** Menus anchor to their trigger, open
 in 250ms about the trigger corner, highlight nothing until pointer or
 key moves, and return focus to the trigger on close. Desktop sheets

@@ -2461,6 +2461,31 @@ export interface ThreadNotes {
   revision: number;
 }
 
+/** A generated summary of a thread's settled history, cached with the thread. A reading aid only. */
+export interface ThreadRecap {
+  /** Markdown with Objective / Decisions / Current state / Open items sections. */
+  text: string;
+  /** When this recap was generated (RFC 3339). */
+  generated_at: DateTime;
+  /** The last settled turn the recap covers. */
+  through_turn_id: TurnId;
+  /** Event sequence of that turn's settlement; the coverage point. */
+  through_seq: EventSeq;
+  /** Number of turns started at or before `through_seq`. */
+  turn_count: number;
+  /** Newer history-changing events exist past `through_seq`. */
+  stale: boolean;
+}
+
+/** The recap a thread carries, plus generation state. A failure never clears an older recap. */
+export interface ThreadRecapState {
+  recap?: ThreadRecap | null;
+  /** A generation is running on the thread's machine right now. */
+  generating?: boolean;
+  /** Why the last generation failed, in plain language. Cleared by a success. */
+  error?: string | null;
+}
+
 // ---- notes ----
 
 // ---- in-app browser preview ----
@@ -5841,6 +5866,8 @@ export interface Methods {
   "threads.steer": [QueuedMessage, ThreadsSendResult];
   "threads.notes.get": [{ thread_id: ThreadId }, ThreadNotes];
   "threads.notes.set": [{ thread_id: ThreadId; text: string; expected_revision: number }, ThreadNotes];
+  "threads.recap.get": [{ thread_id: ThreadId }, ThreadRecapState];
+  "threads.recap.generate": [{ thread_id: ThreadId }, ThreadRecapState];
   "notes.list": [NotesListParams, NotesListResult];
   "notes.get": [{ id?: NoteId | null; thread_id?: ThreadId | null }, { note?: Note | null }];
   "notes.create": [NotesCreateParams, Note];

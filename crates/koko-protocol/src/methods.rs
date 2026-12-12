@@ -2108,6 +2108,40 @@ pub struct ThreadNotesSetParams {
 }
 method!(ThreadNotesGet, "threads.notes.get", Some(Scope::OrchestrationRead), ThreadsInterruptParams, ThreadNotes);
 method!(ThreadNotesSet, "threads.notes.set", Some(Scope::OrchestrationOperate), ThreadNotesSetParams, ThreadNotes);
+
+/// A generated summary of a thread's settled history, cached with the thread.
+/// It is a reading aid only: it never replaces or alters the transcript.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadRecap {
+    /// Markdown with Objective / Decisions / Current state / Open items sections.
+    pub text: String,
+    /// When this recap was generated.
+    pub generated_at: chrono::DateTime<chrono::Utc>,
+    /// The last settled turn the recap covers.
+    pub through_turn_id: TurnId,
+    /// Event sequence of that turn's settlement; the coverage point.
+    pub through_seq: EventSeq,
+    /// Number of turns started at or before `through_seq`.
+    pub turn_count: u32,
+    /// Newer history-changing events exist past `through_seq`.
+    pub stale: bool,
+}
+
+/// The recap a thread carries, plus whether a generation is running and the
+/// last generation failure, if any. A failure never clears an older recap.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadRecapState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recap: Option<ThreadRecap>,
+    /// A generation is running on the thread's machine right now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub generating: bool,
+    /// Why the last generation failed, in plain language. Cleared by a success.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+method!(ThreadRecapGet, "threads.recap.get", Some(Scope::OrchestrationRead), ThreadsInterruptParams, ThreadRecapState);
+method!(ThreadRecapGenerate, "threads.recap.generate", Some(Scope::OrchestrationOperate), ThreadsInterruptParams, ThreadRecapState);
 method!(ThreadsSteer, "threads.steer", Some(Scope::OrchestrationOperate), QueuedMessage, ThreadsSendResult);
 method!(SubagentsSend, "subagents.send", Some(Scope::OrchestrationOperate), QueuedMessage, SubagentMessage);
 method!(SubagentsMessages, "subagents.messages", Some(Scope::OrchestrationRead), ThreadsInterruptParams, Vec<SubagentMessage>);
@@ -6945,6 +6979,8 @@ registry!(
     SubagentsSendToParent,
     ThreadNotesGet,
     ThreadNotesSet,
+    ThreadRecapGet,
+    ThreadRecapGenerate,
     NotesList,
     NotesGet,
     NotesCreate,

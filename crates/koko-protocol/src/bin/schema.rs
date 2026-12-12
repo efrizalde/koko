@@ -190,6 +190,8 @@ fn main() {
     method::<SubagentsSendToParent>(&mut methods);
     method::<ThreadNotesGet>(&mut methods);
     method::<ThreadNotesSet>(&mut methods);
+    method::<ThreadRecapGet>(&mut methods);
+    method::<ThreadRecapGenerate>(&mut methods);
     method::<NotesList>(&mut methods);
     method::<NotesGet>(&mut methods);
     method::<NotesCreate>(&mut methods);
