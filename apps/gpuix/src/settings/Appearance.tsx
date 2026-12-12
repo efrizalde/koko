@@ -32,6 +32,7 @@ import { setTranscriptDensity, useTranscriptDensity, type TranscriptDensity } fr
 import { osLabels } from '../platform/os.ts'
 import { setMathEnabled, useMathEnabled } from '../transcript/mathSetting.ts'
 import { PANEL_DURATION_DEFAULT_MS, PANEL_DURATION_MAX_MS, previewPanelDurationMs, setPanelDurationMs, usePanelDurationMs } from '../motion/panelDuration.ts'
+import { AUTOSAVE_MAX_MS, AUTOSAVE_MIN_MS, normalizeAutosaveDelay, setAutosaveDelayMs, setAutosaveEnabled, useAutosaveDelayMs, useAutosaveEnabled } from '../dock/autosave.ts'
 import { Sheet, SheetClose, SheetDescription, SheetFooter, SheetHeader, SheetPanel, SheetTitle } from '../kit/Sheet.tsx'
 
 const WINDOW_OPTIONS = [{ value: 'solid', label: 'Solid' }, { value: 'translucent', label: 'Translucent' }] as const
@@ -245,6 +246,24 @@ function MathSection() {
   </Section>
 }
 
+/** File-editor autosave (#336, `dock/autosave.ts`): off by default; on, a file saves after typing pauses for the delay. */
+function EditorSection() {
+  const on = useAutosaveEnabled()
+  const ms = useAutosaveDelayMs()
+  const live = useLiveValue(() => {}, setAutosaveDelayMs)
+  const shown = normalizeAutosaveDelay(live.live ?? ms)
+  const seconds = (value: number) => `${value / 1000}`.replace(/\.0$/, '')
+  return <Section title="Editor">
+    <Row title="Autosave" description="Save a file after you stop typing, on this device. A file that changed on disk is never overwritten.">
+      <Switch aria-label="Autosave" testId="settings-autosave" checked={on} onCheckedChange={setAutosaveEnabled} />
+    </Row>
+    <Row title="Delay" description="How long typing must pause before autosave writes.">
+      <Slider testId="settings-autosave-delay" aria-label="Autosave delay" ariaValueText={`${seconds(shown)} seconds`} value={ms} min={AUTOSAVE_MIN_MS} max={AUTOSAVE_MAX_MS}
+        valueLabel={`${seconds(shown)} s`} disabled={!on} onChange={live.onChange} onCommit={live.onCommit} />
+    </Row>
+  </Section>
+}
+
 export function Appearance() {
   const t = useTheme()
   const c = useControls()
@@ -276,6 +295,7 @@ export function Appearance() {
     <PanelMotionSetting />
     <TranscriptDensitySetting />
     <MathSection />
+    <EditorSection />
     {order.map((variant) => <VariantSection key={variant} variant={variant} active={variant === t.variant} save={run} />)}
     {error && <Label color={t.red}>{error}</Label>}
   </>
