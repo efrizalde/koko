@@ -4451,8 +4451,14 @@ impl Orchestrator {
     /// worktree and delegated worktree removal). Lock order: `workspace_ops`, then the thread's admission gate, then this lock. Nothing that holds
     /// it waits on admission or `workspace_ops`: the "before" snapshot runs in the spawned turn start after admission is
     /// released, and the "after" snapshot in its own task. The turn-end path waits on it while holding no other lock.
+    ///
+    /// Entries no caller holds are dropped here, so the map tracks threads with a snapshot in flight rather than every
+    /// thread the daemon has ever snapshotted. Every clone is taken under the map's lock, so a strong count of one seen
+    /// under it means no task holds or waits on that lock, and a later caller safely gets a fresh one.
     fn checkpoint_lock(&self, thread_id: ThreadId) -> Arc<Mutex<()>> {
-        self.inner.checkpoint_locks.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).entry(thread_id).or_default().clone()
+        let mut locks = self.inner.checkpoint_locks.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        locks.retain(|id, lock| *id == thread_id || Arc::strong_count(lock) > 1);
+        locks.entry(thread_id).or_default().clone()
     }
 
     /// Snapshot the working tree for a turn. Silently skipped for non-git projects.
@@ -9179,6 +9185,23 @@ mod tests {
             assert!(tasks[0].completed_at.is_some());
             assert!(fixture.orchestrator.inner.releasing.lock().await.is_empty());
         }
+    }
+
+    #[tokio::test]
+    async fn checkpoint_locks_drop_idle_threads() {
+        let fixture = Fixture::new();
+        let (first, second) = (fixture.thread(ThreadStatus::Idle), fixture.thread(ThreadStatus::Idle));
+        let held = fixture.orchestrator.checkpoint_lock(first.id).lock_owned().await;
+        drop(fixture.orchestrator.checkpoint_lock(second.id));
+        let count = || fixture.orchestrator.inner.checkpoint_locks.lock().unwrap().len();
+        assert_eq!(count(), 2);
+        // A held lock survives the next caller's pruning, and is the same lock the next caller for its thread gets.
+        let again = fixture.orchestrator.checkpoint_lock(first.id);
+        assert!(again.try_lock().is_err());
+        assert_eq!(count(), 1);
+        drop((held, again));
+        drop(fixture.orchestrator.checkpoint_lock(second.id));
+        assert_eq!(count(), 1);
     }
 
     #[tokio::test]
