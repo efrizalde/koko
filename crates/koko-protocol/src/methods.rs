@@ -2053,6 +2053,11 @@ pub struct ThreadsUpdateParams {
     /// clock starts again. Ignored when the thread is not in Older.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub move_out_of_older: bool,
+    /// The thread's own diff layout. Absent leaves it as it is; `null` resets
+    /// the thread to the client's default; a value remembers that layout for
+    /// this thread only.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_or_null")]
+    pub diff_layout: Option<Option<DiffLayout>>,
 }
 method!(ThreadsUpdate, "threads.update", Some(Scope::OrchestrationOperate), ThreadsUpdateParams, Thread);
 

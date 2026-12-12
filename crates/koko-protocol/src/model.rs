@@ -571,6 +571,34 @@ pub struct WorktreeInfo {
     pub branch: String,
 }
 
+/// How a thread's diffs are laid out when the person chose in that thread:
+/// one column (`unified`) or old and new side by side (`split`). Absent on a
+/// thread means it follows the client's default.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DiffLayout {
+    Unified,
+    Split,
+}
+
+impl DiffLayout {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DiffLayout::Unified => "unified",
+            DiffLayout::Split => "split",
+        }
+    }
+
+    /// A stored value this build does not know reads as no choice, never an error.
+    pub fn from_stored(value: Option<&str>) -> Option<Self> {
+        match value {
+            Some("unified") => Some(DiffLayout::Unified),
+            Some("split") => Some(DiffLayout::Split),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Thread {
     pub id: ThreadId,
@@ -656,6 +684,11 @@ pub struct Thread {
     /// inside an event (`thread_created`, `thread_updated`) never carries it. Absent when unknown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_reply_preview: Option<String>,
+    /// The diff layout the person chose in this thread. Absent means the thread
+    /// follows the client's default layout; only `threads.update` writes it, and
+    /// a thread upsert never touches it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diff_layout: Option<DiffLayout>,
 }
 
 /// What the delegating agent asked this child to be.

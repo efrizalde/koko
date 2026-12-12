@@ -491,6 +491,17 @@ expression: schema_for!(EventsSubscribeResult)
             "string",
             "null"
           ]
+        },
+        "diff_layout": {
+          "description": "The diff layout the person chose in this thread. Absent means the thread\nfollows the client's default layout; only `threads.update` writes it, and\na thread upsert never touches it.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DiffLayout"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -1357,6 +1368,14 @@ expression: schema_for!(EventsSubscribeResult)
         "departing",
         "departed",
         "arrived"
+      ]
+    },
+    "DiffLayout": {
+      "description": "How a thread's diffs are laid out when the person chose in that thread:\none column (`unified`) or old and new side by side (`split`). Absent on a\nthread means it follows the client's default.",
+      "type": "string",
+      "enum": [
+        "unified",
+        "split"
       ]
     },
     "TranscriptEntry": {
