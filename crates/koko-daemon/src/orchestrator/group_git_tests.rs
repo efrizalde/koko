@@ -94,6 +94,7 @@ impl Group {
             message_id: None,
             members: members.map(|m| m.iter().map(|p| p.to_string()).collect()),
             base_branches: None,
+            quoted_from: None,
         }
     }
 

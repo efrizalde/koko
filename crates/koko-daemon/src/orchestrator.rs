@@ -7547,6 +7547,7 @@ mod tests {
                 message_id: None,
                 members: None,
                 base_branches: None,
+                quoted_from: None,
             })
             .await
             .unwrap();
@@ -7574,6 +7575,7 @@ mod tests {
                 message_id: None,
                 members: None,
                 base_branches: None,
+                quoted_from: None,
             })
             .await;
         assert!(rejected.is_err());
@@ -7601,6 +7603,7 @@ mod tests {
             message_id,
             members: None,
             base_branches: None,
+            quoted_from: None,
         }
     }
 
