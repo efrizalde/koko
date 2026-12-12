@@ -3873,6 +3873,11 @@ pub struct BackgroundSettings {
     /// `BATTERY_SESSION_IDLE` instead of `session_idle_minutes` and hold
     /// automatic harness updates until power returns.
     pub save_power_on_battery: bool,
+    /// Keep the host awake while any agent turn is running on it, via the OS
+    /// power assertion APIs. The hold releases when the last turn settles,
+    /// never blocks sleep the user asks for, and never wakes a sleeping
+    /// machine. Off by default: it spends battery to protect unattended work.
+    pub keep_awake_while_working: bool,
 }
 
 impl Default for BackgroundSettings {
@@ -3883,6 +3888,7 @@ impl Default for BackgroundSettings {
             terminal_idle_minutes: 60,
             daemon_idle_exit_minutes: 0,
             save_power_on_battery: false,
+            keep_awake_while_working: false,
         }
     }
 }

@@ -659,6 +659,13 @@ highlight, frost classes, readability floors), not a blur filter.
   the rail's dots; view filters never shrink it. A platform that
   cannot show a count shows nothing rather than a stale number, and
   Settings › Notifications turns it off per device.
+- **Keep awake.** The opt-in hold (Settings › Background, off by
+  default) is one quiet switch row whose description carries the
+  battery cost and, when there is one to report, the current state
+  ("Holding it awake now." / "Not available on this computer."). No
+  badge, toast, or rail indicator: colour and chrome stay reserved
+  for work that needs the user, and a machine that cannot hold says
+  so in the row instead of pretending.
 
 ## Mobile Conventions (Expo)
 

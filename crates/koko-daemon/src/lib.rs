@@ -30,6 +30,7 @@ mod gitlab;
 mod harness_updates;
 mod http;
 mod integrations;
+mod keep_awake;
 mod lead_git;
 mod link_icon;
 mod link_metadata;
@@ -420,6 +421,7 @@ async fn serve() -> Result<()> {
         }
     });
     let maintenance_worker = tokio::spawn(maintenance::run(state.clone(), !args.pair));
+    let keep_awake_worker = tokio::spawn(keep_awake::run(state.clone()));
     let notes_worker = tokio::spawn(purge_expired_notes(state.clone()));
     let storage_worker = tokio::spawn(storage::run(state.clone()));
     let queue_state = state.clone();
@@ -571,6 +573,7 @@ async fn serve() -> Result<()> {
     clipboard_worker.abort();
     login_service_worker.abort();
     let _ = maintenance_worker.await;
+    let _ = keep_awake_worker.await;
     let _ = update_worker.await;
     let _ = self_update_worker.await;
     let _ = app_update_worker.await;

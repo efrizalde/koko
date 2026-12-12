@@ -22,7 +22,7 @@ export function SystemSettings() {
   );
 }
 
-type LimitKey = Exclude<keyof BackgroundSettings, "save_power_on_battery">;
+type LimitKey = Exclude<keyof BackgroundSettings, "save_power_on_battery" | "keep_awake_while_working">;
 /** Each limit's choices; 0 turns it off. The current value joins the list when it isn't one of them. */
 const LIMITS: { key: LimitKey; title: string; choices: number[]; unit: "minutes" | "sessions" }[] = [
   { key: "session_idle_minutes", title: "Release idle agents after", choices: [0, 5, 10, 15, 30, 60, 120], unit: "minutes" },
@@ -83,6 +83,20 @@ function SystemBody() {
           value={settings.background.save_power_on_battery}
           onChange={(value) =>
             void saveSettings({ ...settings, background: { ...settings.background, save_power_on_battery: value } })
+          }
+        />
+        <ToggleRow
+          title="Keep awake while working"
+          subtitle={
+            activity?.keep_awake === "held"
+              ? "Holding the computer awake now. Uses more battery."
+              : activity?.keep_awake === "unsupported"
+                ? "Not available on this computer."
+                : "Stops the computer sleeping while agents run. Uses more battery."
+          }
+          value={settings.background.keep_awake_while_working}
+          onChange={(value) =>
+            void saveSettings({ ...settings, background: { ...settings.background, keep_awake_while_working: value } })
           }
         />
       </Section>
