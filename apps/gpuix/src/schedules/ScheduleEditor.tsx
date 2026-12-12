@@ -44,8 +44,8 @@ import { Segmented } from '../kit/Segmented.tsx'
 import { useControls } from '../kit/controls.ts'
 import { withAlpha } from '../kit/Switch.tsx'
 import { settingsCardStyle, useGlass } from '../platform/glass.ts'
-import { clockLabel, countdown, daysCaption, fullWhen, outcomeLabel, presetOf, summaryParts, type Preset } from './format.ts'
-import { createSchedule, loadRuns, machinesNow, moveSchedule, projectCopies, repointSchedule, runScheduleNow, saveSchedule, scheduleState, setScheduleEnabled, useSchedules, type ListedSchedule } from './store.ts'
+import { clockLabel, countdown, daysCaption, fullWhen, outcomeLabel, presetOf, repoReview, summaryParts, type Preset } from './format.ts'
+import { approveSchedule, createSchedule, loadRuns, machinesNow, moveSchedule, projectCopies, repointSchedule, runScheduleNow, saveSchedule, scheduleState, setScheduleEnabled, useSchedules, type ListedSchedule } from './store.ts'
 import { draftFor, homeFor, holderMachine, listedProject, moveOffer, projectOn, viewMachine } from './homes.ts'
 import { useAlwaysOn } from './alwaysOn.ts'
 
@@ -208,11 +208,15 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
     const fallback = available.find((p) => p.kind === settings?.default_provider) ?? available[0]!
     setDraft((d) => ({ ...d, provider: { kind: fallback.kind, instance: 'default' } }))
   }, [available.length])
+  // A shared schedule (#300) follows its entry in the repository's file: the form shows it, and changes go through the file.
+  const locked = !!schedule?.repo
   const patch = (next: Partial<ScheduleDraft>) => {
+    if (locked) return
     setError('')
     setDraft((d) => ({ ...d, ...next }))
   }
   const choose = (next: Preset) => {
+    if (locked) return
     setPreset(next)
     const timing = timingFor(next, draft.timing)
     patch({ timing, ...(schedule ? {} : { missed: missedDefault(timing.kind) }) })
@@ -311,6 +315,18 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
     }
   }
   const card = { ...settingsCardStyle(t, g), borderRadius: 13 }
+  const review = schedule ? repoReview(schedule, `${PROVIDER_LABEL[draft.provider.kind]}${current?.display_name ? ` (${current.display_name})` : ''}`) : null
+  const [approving, setApproving] = useState(false)
+  // Approves the content this page shows: the hash it was read with. A newer edit to the file is refused by the daemon.
+  const approve = async () => {
+    if (!schedule?.repo || approving) return
+    setApproving(true)
+    try {
+      await approveSchedule(schedule, schedule.repo.content_hash)
+    } finally {
+      setApproving(false)
+    }
+  }
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column' }}>
@@ -328,6 +344,19 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
         style={{ width: '100%', padding: 0, fontSize: 28, lineHeight: 34, fontWeight: 650, color: t.text, backgroundColor: 'transparent' }}
       />
       {schedule && parts && <div style={{ paddingTop: 16 }}><Summary parts={parts} prominent tone={!draft.enabled ? 'paused' : lastFailed ? 'failed' : 'on'} /></div>}
+      {review && (
+        <div style={{ paddingTop: 10 }}>
+          <ProblemRow
+            testId="schedule-shared"
+            tone={review.tone}
+            icon={N.folder}
+            title={review.title}
+            body={review.body}
+            detail={review.detail}
+            primary={review.approve ? { label: 'Approve on this computer', busy: approving, testId: 'schedule-approve', onClick: () => void approve() } : undefined}
+          />
+        </div>
+      )}
       {schedule?.unavailable && (
         <div style={{ paddingTop: 10 }}>
           <ProblemRow testId="schedule-unavailable" tone="neutral" icon="offline" title={`${holderName} is offline`} body={`This schedule is kept on ${holderName}. You can change it when ${holderName} is back.`} />
@@ -439,7 +468,7 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
         </CardRow>
       </div>
 
-      <MoreOptions open={preset === 'cron' || undefined}>
+      <MoreOptions open={preset === 'cron' || review?.approve || undefined}>
         <FormRow label="Each run">
           <MenuChip
             testId="schedule-thread"
@@ -485,7 +514,7 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
       </MoreOptions>
 
       {!schedule && parts && <div testId="schedule-summary" style={{ paddingTop: 18 }}><Summary parts={parts} tone="on" /></div>}
-      {(!schedule || dirty) && (
+      {(!schedule || dirty) && !locked && (
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: schedule ? 'flex-start' : 'flex-end', gap: 10, paddingTop: 14 }}>
           {schedule && <Button testId="schedule-revert" variant="ghost" onClick={() => { setError(''); setDraft(draftOf(schedule)); setPreset(presetOf(schedule.timing)) }}>Discard changes</Button>}
           <Button testId="schedule-save" variant="primary" size="lg" icon={schedule ? undefined : N.clock} busy={saving} disabled={!dirty || !!timingError || !!schedule?.unavailable} onClick={() => void save()}>
