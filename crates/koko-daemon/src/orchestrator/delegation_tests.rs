@@ -383,6 +383,7 @@ async fn update_thread_fields_refuses_unsupported_driver_modes() {
         model: None,
         effort: None,
         keep_out_of_older: None,
+        diff_layout: None,
         move_out_of_older: false,
     };
 

@@ -902,6 +902,13 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX terminal_command_history_project ON terminal_command_history(project_id, id);
     COMMIT;
     ",
+    // The diff layout chosen in one thread ('unified' or 'split'); NULL follows the client's
+    // default. Only `threads.update` writes it; a thread upsert never touches it.
+    "
+    BEGIN;
+    ALTER TABLE threads ADD COLUMN diff_layout TEXT;
+    COMMIT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {

@@ -36,7 +36,7 @@ import { Skills } from '../skills/Skills.tsx'
 
 export const TABS = [
   ['general', 'General', 'Defaults for new threads and workspace behavior.', N.settings, 'default agent permissions worktree titles close notes preview files editor open in wrap lines'],
-  ['appearance', 'Appearance', 'Make Koko feel at home on your desktop.', N.sun, 'theme light dark system translucent glass window solid opacity blur sidebar advanced content surface reset'],
+  ['appearance', 'Appearance', 'Make Koko feel at home on your desktop.', N.sun, 'theme light dark system translucent glass window solid opacity blur sidebar advanced content surface reset diff layout unified split side by side'],
   ['notifications', 'Notifications', 'Choose when Koko gets your attention.', N.bell, 'alerts sound permission finishes fails input'],
   ['agents', 'Agent providers', 'Manage the coding agents on your connected machine.', S.terminal, 'harness install updates claude codex cursor opencode pi omp profiles sdk delegation coordinator autonomy models compaction compact idle cache auto-compact threshold acp registry agent client protocol goose gemini local command api key'],
   ['accounts', 'Accounts', '', N.users, 'login sign in out email plan default project color work personal machines limit switch automatically share'],

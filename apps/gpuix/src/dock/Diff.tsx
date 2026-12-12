@@ -6,7 +6,8 @@ import { Segmented } from '../kit/Segmented.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
 import { findInPatch, hideWhitespaceOnly } from './diffPatch.ts'
-import { setDiffSettings, useDiffSettings } from './diffSettings.ts'
+import { effectiveDiffLayout, setDiffSettings, useDiffSettings, type DiffLayout } from './diffSettings.ts'
+import { updateThread } from '../nav/actions.ts'
 import { SplitDiff } from './SplitDiff.tsx'
 import { Icon } from '../icons.tsx'
 import { ISLAND } from '../MatrixLoader.tsx'
@@ -66,6 +67,10 @@ export function DiffPane({ thread, onStats, mode = 'list', path }: { thread: Thr
   const t = useTheme()
   const project = useApp(s => s.projects.find(p => p.id === thread.project_id))
   const settings = useDiffSettings()
+  const layout = effectiveDiffLayout(thread.diff_layout, settings)
+  const chooseLayout = (choice: DiffLayout | null) => {
+    void updateThread(thread.id, { diff_layout: choice }).catch((e) => toastProblem(e, { action: 'remember the diff layout' }))
+  }
   const [source, setSource] = useState<DiffSource>({ kind: 'thread' })
   const [turns, setTurns] = useState<Checkpoint[]>([])
   const [commits, setCommits] = useState<GitLogEntry[]>([])
@@ -244,9 +249,10 @@ export function DiffPane({ thread, onStats, mode = 'list', path }: { thread: Thr
         ]} />
         <div style={{ flexGrow: 1 }} />
         <Menu align="end" minWidth={240} testId="diff-display-menu" trigger={() => <IconButton icon={N.ellipsis} label="Diff display options" />}>
-          <MenuLabel>Layout</MenuLabel>
-          <MenuItem id="layout-unified" label="Unified" checked={settings.layout === 'unified'} onSelect={() => setDiffSettings({ layout: 'unified' })} />
-          <MenuItem id="layout-split" label="Side by side" checked={settings.layout === 'split'} onSelect={() => setDiffSettings({ layout: 'split' })} />
+          <MenuLabel>Layout for this thread</MenuLabel>
+          <MenuItem id="layout-default" label={`Default (${settings.layout === 'split' ? 'Side by side' : 'Unified'})`} checked={!thread.diff_layout} onSelect={() => chooseLayout(null)} />
+          <MenuItem id="layout-unified" label="Unified" checked={thread.diff_layout === 'unified'} onSelect={() => chooseLayout('unified')} />
+          <MenuItem id="layout-split" label="Side by side" checked={thread.diff_layout === 'split'} onSelect={() => chooseLayout('split')} />
           <MenuSeparator />
           <MenuLabel>Palette</MenuLabel>
           <MenuItem id="palette-default" label="Default" checked={settings.palette === 'default'} onSelect={() => setDiffSettings({ palette: 'default' })} />
@@ -290,16 +296,16 @@ export function DiffPane({ thread, onStats, mode = 'list', path }: { thread: Thr
             ? <div key={`repo:${row.group.repo.path}`}><RepoHeader group={row.group} open={row.open} branch={repoBranch(thread, git, row.group.repo.path)} onToggle={() => toggle(row.group.repo.path)} /></div>
             : mode === 'list'
               ? <ChangeRow key={row.file.path} file={row.file} threadId={thread.id} repo={row.repo} />
-              : <FileDiff key={`${diff?.to}:${generation}:${row.file.path}`} file={row.file} threadId={thread.id} source={source} open={fileOpen(row.file)} onToggle={() => toggleFile(row.file)} patchOverride={findPatches.get(row.file.path)} match={matches.get(row.file.path)} query={searching ? findQuery : ''} />)
+              : <FileDiff key={`${diff?.to}:${generation}:${row.file.path}`} file={row.file} threadId={thread.id} source={source} open={fileOpen(row.file)} onToggle={() => toggleFile(row.file)} layout={layout} patchOverride={findPatches.get(row.file.path)} match={matches.get(row.file.path)} query={searching ? findQuery : ''} />)
           : files.map((file) => mode === 'list'
             ? <ChangeRow key={file.path} file={file} threadId={thread.id} />
-            : <FileDiff key={`${diff?.to}:${generation}:${file.path}`} file={file} threadId={thread.id} source={source} open={fileOpen(file)} onToggle={() => toggleFile(file)} patchOverride={findPatches.get(file.path)} match={matches.get(file.path)} query={searching ? findQuery : ''} />)}
+            : <FileDiff key={`${diff?.to}:${generation}:${file.path}`} file={file} threadId={thread.id} source={source} open={fileOpen(file)} onToggle={() => toggleFile(file)} layout={layout} patchOverride={findPatches.get(file.path)} match={matches.get(file.path)} query={searching ? findQuery : ''} />)}
       </virtual-list>
     </>}
   </>
 }
 
-export const FileDiff = memo(function FileDiff({ file, threadId, source, open, onToggle, patchOverride, match, query }: { file: FileChange; threadId: string; source: DiffSource; open: boolean; onToggle: () => void; patchOverride?: string; match?: ReturnType<typeof findInPatch>; query: string }) {
+export const FileDiff = memo(function FileDiff({ file, threadId, source, open, onToggle, layout, patchOverride, match, query }: { file: FileChange; threadId: string; source: DiffSource; open: boolean; onToggle: () => void; layout: DiffLayout; patchOverride?: string; match?: ReturnType<typeof findInPatch>; query: string }) {
   const t = useTheme()
   const settings = useDiffSettings()
   const [patch, setPatch] = useState<string | null>(null)
@@ -328,7 +334,7 @@ export const FileDiff = memo(function FileDiff({ file, threadId, source, open, o
           <Label color={t.textTertiary} size={11}>{`${match.count} ${match.count === 1 ? 'match' : 'matches'} in this file`}</Label>
           {match.lines.slice(0, 5).map((line, i) => <Label key={i} color={t.textSecondary} size={11} truncate>{`${line.kind === 'add' ? '+' : line.kind === 'del' ? '−' : ' '} ${line.text.trim()}`}</Label>)}
         </div>}
-        {file.binary ? <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>Binary file changed</Label> : shownPatch === null || shownPatch === undefined ? error == null && <LoadingLines lines={4} testId={`dock-diff-loading-${file.path}`} /> : filtered?.whitespaceOnly ? <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>Only whitespace changes in this file.</Label> : shownPatch ? settings.layout === 'split' ? <SplitDiff patch={shownPatch} palette={settings.palette} query={query} /> : <diff testId={`dock-native-diff-${file.path}`} patch={shownPatch} scroll={file.additions + file.deletions > 200} style={{ userSelect: 'text', ...(file.additions + file.deletions > 200 ? { height: 360 } : {}) }} theme={desktopDiffTheme(t, false, 13, { palette: settings.palette })} /> : <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>No text changes</Label>}
+        {file.binary ? <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>Binary file changed</Label> : shownPatch === null || shownPatch === undefined ? error == null && <LoadingLines lines={4} testId={`dock-diff-loading-${file.path}`} /> : filtered?.whitespaceOnly ? <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>Only whitespace changes in this file.</Label> : shownPatch ? layout === 'split' ? <SplitDiff patch={shownPatch} palette={settings.palette} query={query} /> : <diff testId={`dock-native-diff-${file.path}`} patch={shownPatch} scroll={file.additions + file.deletions > 200} style={{ userSelect: 'text', ...(file.additions + file.deletions > 200 ? { height: 360 } : {}) }} theme={desktopDiffTheme(t, false, 13, { palette: settings.palette })} /> : <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>No text changes</Label>}
         {filtered && filtered.hiddenHunks > 0 && !filtered.whitespaceOnly && <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>{`${filtered.hiddenHunks} whitespace-only ${filtered.hiddenHunks === 1 ? 'hunk' : 'hunks'} hidden.`}</Label>}
         {truncated && <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>This diff is too large to show in full. Open the file in your editor to see the remaining changes.</Label>}
       </>}

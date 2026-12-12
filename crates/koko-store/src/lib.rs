@@ -1109,6 +1109,17 @@ impl Store {
         })
     }
 
+    /// Remember this thread's own diff layout, or reset it to the client's default (`None`).
+    pub fn thread_set_diff_layout(&self, id: ThreadId, layout: Option<DiffLayout>) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE threads SET diff_layout = ?2 WHERE id = ?1",
+                params![id.to_string(), layout.map(|layout| layout.as_str())],
+            )?;
+            Ok(())
+        })
+    }
+
     /// Bring an archived thread back as idle, out of Older with its inactivity clock restarted at `now`. Returns
     /// whether it was archived.
     pub fn thread_unarchive(&self, id: ThreadId, now: DateTime<Utc>) -> Result<bool> {
@@ -2434,7 +2445,7 @@ fn stamp_runtime_task_sequence(payload: &mut EventPayload, seq: EventSeq) -> boo
 
 const THREAD_SELECT: &str = "SELECT id, project_id, title, provider_kind, provider_instance, model, effort, permission_mode, status,
     worktree_path, worktree_branch, cwd, provider_session_id, pinned, created_at, updated_at, last_seq,
-    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, moved, older_at, keep_out_of_older FROM threads";
+    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, moved, older_at, keep_out_of_older, diff_layout FROM threads";
 
 const THREAD_MESSAGE_SELECT: &str = "SELECT id, operation_id, from_thread_id, to_thread_id, purpose, reply_to, body, delivery, state,
     held_reason, created_at, updated_at FROM thread_messages";
@@ -2586,6 +2597,7 @@ fn row_to_thread(r: &rusqlite::Row<'_>) -> rusqlite::Result<Thread> {
         older_at: r.get::<_, Option<String>>(25)?.map(parse_time).transpose()?,
         keep_out_of_older: r.get(26)?,
         latest_reply_preview: None,
+        diff_layout: DiffLayout::from_stored(r.get::<_, Option<String>>(27)?.as_deref()),
     })
 }
 
@@ -3134,6 +3146,7 @@ mod tests {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            diff_layout: None,
             latest_reply_preview: None,
             read_only: false,
             subagent: None,
@@ -3208,6 +3221,7 @@ mod tests {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            diff_layout: None,
             latest_reply_preview: None,
             read_only: false,
             subagent: None,
@@ -3340,6 +3354,7 @@ mod tests {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            diff_layout: None,
             latest_reply_preview: None,
             read_only: false,
             subagent: None,
@@ -3451,6 +3466,7 @@ mod tests {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            diff_layout: None,
             latest_reply_preview: None,
             read_only: false,
             subagent: None,
@@ -4212,6 +4228,7 @@ mod orchestration_tests {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            diff_layout: None,
             latest_reply_preview: None,
             read_only: false,
             subagent: None,
@@ -4352,6 +4369,14 @@ mod orchestration_tests {
         assert_eq!(store.older_candidates().unwrap()[0].active_at, moved_at);
         store.thread_set_keep_out_of_older(id, true).unwrap();
         assert!(store.thread_get(id).unwrap().unwrap().keep_out_of_older);
+
+        assert_eq!(store.thread_get(id).unwrap().unwrap().diff_layout, None, "no layout choice yet");
+        store.thread_set_diff_layout(id, Some(DiffLayout::Split)).unwrap();
+        assert_eq!(store.thread_get(id).unwrap().unwrap().diff_layout, Some(DiffLayout::Split));
+        store.thread_upsert(&thread).unwrap();
+        assert_eq!(store.thread_get(id).unwrap().unwrap().diff_layout, Some(DiffLayout::Split), "an upsert of a stale copy keeps the layout");
+        store.thread_set_diff_layout(id, None).unwrap();
+        assert_eq!(store.thread_get(id).unwrap().unwrap().diff_layout, None, "reset to the default");
 
         thread.status = ThreadStatus::Archived;
         store.thread_upsert(&thread).unwrap();
@@ -4822,6 +4847,7 @@ mod coordinator_upgrade_tests {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            diff_layout: None,
             latest_reply_preview: None,
             read_only: false,
             subagent: None,

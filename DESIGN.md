@@ -551,6 +551,14 @@ removed. Agent artwork is drawn only from a whitelist; fixed-color
 artwork keeps its colors on a light canvas in dark mode, while
 theme-following artwork recolors with the theme.
 
+**Diffs.** Layout is a per-review choice: the display menu in a thread
+offers Default (naming the current default), Unified, and Side by side,
+and picking one remembers it for that thread only, on the thread itself
+so it follows across machines. Settings › Appearance holds the default
+for threads without their own choice; changing it never overwrites a
+thread's choice. The menu stays quiet at rest behind the display-options
+button; no badge announces a remembered layout.
+
 **Menus, sheets, dialogs, toasts.** Menus anchor to their trigger, open
 in 250ms about the trigger corner, highlight nothing until pointer or
 key moves, and return focus to the trigger on close. Desktop sheets
