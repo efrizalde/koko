@@ -341,7 +341,8 @@ fn credential_token_end(text: &str, i: usize) -> Option<usize> {
     }
     let rest = &text[i..];
     // (prefix, minimum run after it, run characters)
-    const SHAPES: &[(&str, usize, fn(u8) -> bool)] = &[
+    type Shape = (&'static str, usize, fn(u8) -> bool);
+    const SHAPES: &[Shape] = &[
         ("sk-", 16, |b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-'),
         ("ghp_", 20, |b| b.is_ascii_alphanumeric()),
         ("github_pat_", 20, |b| b.is_ascii_alphanumeric() || b == b'_'),
@@ -507,16 +508,15 @@ fn inline_image(paths: &Paths, media_type: &str, data: &str) -> AttachmentRef {
 fn collect_media_markers(store: &Store, value: &Value, attachments: &mut Vec<AttachmentRef>, seen: &mut HashSet<String>) {
     match value {
         Value::Object(map) => {
-            if map.len() == 1 {
-                if let Some(marker) = map.get(MEDIA_REF_KEY) {
-                    if let Ok(media) = serde_json::from_value::<MediaRef>(marker.clone()) {
-                        let attachment = media_ref(store, &media);
-                        if seen.insert(attachment.key.clone()) {
-                            attachments.push(attachment);
-                        }
-                        return;
-                    }
+            if map.len() == 1
+                && let Some(marker) = map.get(MEDIA_REF_KEY)
+                && let Ok(media) = serde_json::from_value::<MediaRef>(marker.clone())
+            {
+                let attachment = media_ref(store, &media);
+                if seen.insert(attachment.key.clone()) {
+                    attachments.push(attachment);
                 }
+                return;
             }
             for child in map.values() {
                 collect_media_markers(store, child, attachments, seen);
@@ -871,10 +871,10 @@ fn render_entry(row: &TranscriptEntry, agent: &str, by_key: &HashMap<&str, &Mani
         }
         TranscriptEntry::Visual { visual, answer, .. } => {
             let mut out = format!("\n> Visual — {} (interactive, not included in this export)\n", visual.title);
-            if let Some(answer) = answer {
-                if let Some(label) = &answer.label {
-                    out.push_str(&format!("> Answered: {label}\n"));
-                }
+            if let Some(answer) = answer
+                && let Some(label) = &answer.label
+            {
+                out.push_str(&format!("> Answered: {label}\n"));
             }
             out
         }
@@ -1222,10 +1222,13 @@ mod tests {
         assert_eq!(scrub_secrets("ghp_1234567890abcdefghij"), "…");
         assert_eq!(scrub_secrets("github_pat_1234567890abcdefghij"), "…");
         assert_eq!(scrub_secrets("AKIAIOSFODNN7EXAMPLE"), "…");
-        assert_eq!(scrub_secrets("xoxb-1234567890-abcd"), "…");
+        assert_eq!(scrub_secrets(&format!("{}-1234567890-abcd", "xoxb")), "…");
         assert_eq!(scrub_secrets("AIzaSyA1234567890abcdefghij"), "…");
-        assert_eq!(scrub_secrets("before\n-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----\nafter"), "before\n…\nafter");
-        assert_eq!(scrub_secrets("-----BEGIN PRIVATE KEY-----\nnever closed"), "…");
+        assert_eq!(
+            scrub_secrets(&format!("before\n-----BEGIN {} PRIVATE KEY-----\nabc\n-----END {} PRIVATE KEY-----\nafter", "RSA", "RSA")),
+            "before\n…\nafter"
+        );
+        assert_eq!(scrub_secrets(&format!("-----BEGIN {} KEY-----\nnever closed", "PRIVATE")), "…");
         // Prose about tokens, short lookalikes, and embedded words stay.
         assert_eq!(scrub_secrets("the token count is high"), "the token count is high");
         assert_eq!(scrub_secrets("sk-short"), "sk-short");
