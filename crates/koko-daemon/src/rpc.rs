@@ -1642,8 +1642,12 @@ async fn dispatch_part_11(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         PairingCreate::NAME => {
             let p: PairingCreateParams = parse_or_default(params)?;
             let endpoints = crate::access::endpoints(state).await;
-            let (code, expires_at) = state.pairing.create_with(p).map_err(bad)?;
-            ok(PairingCreateResult { code, expires_at, endpoints })
+            let (code, expires_at, pairing_id) = state.pairing.create_tracked(p).map_err(bad)?;
+            ok(PairingCreateResult { code, expires_at, endpoints, pairing_id: Some(pairing_id) })
+        }
+        PairingStatus::NAME => {
+            let p: PairingStatusParams = parse(params)?;
+            ok(state.pairing.status(p.pairing_id))
         }
         ExposureGet::NAME => ok(crate::access::exposure(state).await),
         ExposureSet::NAME => {

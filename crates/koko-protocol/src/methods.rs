@@ -3622,8 +3622,51 @@ pub struct PairingCreateResult {
     pub expires_at: chrono::DateTime<chrono::Utc>,
     /// Endpoints the daemon is reachable at (loopback first, then LAN addresses).
     pub endpoints: Vec<String>,
+    /// Opaque id for following this invitation with `access.pairing.status`. It is not the code
+    /// and cannot be redeemed. Absent from daemons that predate the status method.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pairing_id: Option<uuid::Uuid>,
 }
 method!(PairingCreate, "access.pairing.create", Some(Scope::AccessWrite), PairingCreateParams, PairingCreateResult);
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PairingStatusParams {
+    /// The `pairing_id` that `access.pairing.create` returned.
+    pub pairing_id: uuid::Uuid,
+}
+/// Where one pairing invitation stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PairingState {
+    /// The code has not been used and has not expired.
+    Pending,
+    /// A device used the code and holds the token named in `device`.
+    Joined,
+    /// The code expired unused, or the daemon no longer remembers it (it restarted, or the
+    /// outcome aged out). Either way it can no longer be used.
+    Expired,
+}
+/// The device a code was exchanged with.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PairedDevice {
+    /// The token the device holds; `access.tokens.revoke` with this id removes it.
+    pub token_id: uuid::Uuid,
+    /// The name the device gave, or the invitation's label.
+    pub label: String,
+    pub role: crate::ClientRole,
+    pub joined_at: chrono::DateTime<chrono::Utc>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PairingStatusResult {
+    pub state: PairingState,
+    /// Set while `pending`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Set once `joined`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<PairedDevice>,
+}
+method!(PairingStatus, "access.pairing.status", Some(Scope::AccessRead), PairingStatusParams, PairingStatusResult);
 
 /// Which networks the daemon listens on besides loopback.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -7031,6 +7074,7 @@ registry!(
     UsageResetCreditRedeem,
     PeerUsageSnapshotMethod,
     PairingCreate,
+    PairingStatus,
     ExposureGet,
     ExposureSet,
     TokensList,

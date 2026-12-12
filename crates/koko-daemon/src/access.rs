@@ -7,7 +7,9 @@ use std::sync::Mutex;
 
 use anyhow::{Result, anyhow};
 use chrono::{DateTime, Duration, Utc};
-use koko_protocol::methods::{PairingCreateParams, StepUpConfirmParams, StepUpConfirmResult, StepUpRequestResult};
+use koko_protocol::methods::{
+    PairedDevice, PairingCreateParams, PairingState, PairingStatusResult, StepUpConfirmParams, StepUpConfirmResult, StepUpRequestResult,
+};
 use koko_protocol::{ClientRole, RpcError, Scope};
 use koko_store::Store;
 use rand::RngExt;
@@ -22,6 +24,8 @@ enum Purpose {
 }
 
 struct Pending {
+    /// Opaque handle for `access.pairing.status`; never accepted in place of the code.
+    id: Uuid,
     label: String,
     expires_at: DateTime<Utc>,
     purpose: Purpose,
@@ -55,6 +59,10 @@ const MAX_PAIRING_LABEL_BYTES: usize = 256;
 const MAX_PAIRING_ATTEMPTS_PER_SOURCE: usize = 5;
 const MAX_PAIRING_ATTEMPTS_GLOBAL: usize = 20;
 const MAX_TRACKED_PAIRING_SOURCES: usize = 4096;
+/// How many redeemed invitations `access.pairing.status` can still report, and for how long.
+/// Only the device's token id, label and role are kept, never the code or the token.
+const MAX_REMEMBERED_JOINS: usize = 128;
+const JOIN_MEMORY_MINUTES: i64 = 10;
 
 fn normalize_allow_list(list: Option<Vec<String>>, kind: &str) -> Result<Option<Vec<String>>> {
     let Some(items) = list else {
@@ -84,6 +92,7 @@ struct PairingAttempts {
 pub struct Pairing {
     codes: Mutex<HashMap<String, Pending>>,
     attempts: Mutex<PairingAttempts>,
+    joined: Mutex<HashMap<Uuid, PairedDevice>>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -95,20 +104,28 @@ pub struct PairingRateLimited;
 pub struct ReservedDeviceName;
 
 impl Pairing {
+    #[cfg(test)]
     pub fn create(&self, label: Option<String>) -> Result<(String, DateTime<Utc>)> {
         self.create_with(PairingCreateParams { label, ..Default::default() })
     }
 
+    #[cfg(test)]
     pub fn create_with(&self, params: PairingCreateParams) -> Result<(String, DateTime<Utc>)> {
+        self.create_for(Purpose::Device, params).map(|(code, expires_at, _)| (code, expires_at))
+    }
+
+    /// Like `create_with`, and also returns the id `status` answers for.
+    pub fn create_tracked(&self, params: PairingCreateParams) -> Result<(String, DateTime<Utc>, Uuid)> {
         self.create_for(Purpose::Device, params)
     }
 
     /// A code this machine shows so a member can add it to a network (`network.code.create`).
     pub fn create_machine_code(&self) -> Result<(String, DateTime<Utc>)> {
         self.create_for(Purpose::Machine, PairingCreateParams { label: Some("machine join".into()), ..Default::default() })
+            .map(|(code, expires_at, _)| (code, expires_at))
     }
 
-    fn create_for(&self, purpose: Purpose, params: PairingCreateParams) -> Result<(String, DateTime<Utc>)> {
+    fn create_for(&self, purpose: Purpose, params: PairingCreateParams) -> Result<(String, DateTime<Utc>, Uuid)> {
         if params.label.as_ref().is_some_and(|label| label.len() > MAX_PAIRING_LABEL_BYTES) {
             return Err(anyhow!("Device label is too long"));
         }
@@ -138,9 +155,11 @@ impl Pairing {
             }
         };
         let expires_at = Utc::now() + Duration::minutes(10);
+        let id = Uuid::new_v4();
         codes.insert(
             code.clone(),
             Pending {
+                id,
                 label: params.label.unwrap_or_else(|| "paired device".into()),
                 expires_at,
                 purpose,
@@ -151,7 +170,37 @@ impl Pairing {
                 allowed_projects,
             },
         );
-        Ok((code, expires_at))
+        Ok((code, expires_at, id))
+    }
+
+    /// Where the device invitation `id` stands. Answers only for device codes, and only with
+    /// what the host may already see in `access.tokens.list`: never the code or the token.
+    pub fn status(&self, id: Uuid) -> PairingStatusResult {
+        let now = Utc::now();
+        {
+            let mut joined = self.joined.lock().unwrap_or_else(|p| p.into_inner());
+            joined.retain(|_, device| device.joined_at > now - Duration::minutes(JOIN_MEMORY_MINUTES));
+            if let Some(device) = joined.get(&id) {
+                return PairingStatusResult { state: PairingState::Joined, expires_at: None, device: Some(device.clone()) };
+            }
+        }
+        let mut codes = self.codes.lock().unwrap_or_else(|p| p.into_inner());
+        codes.retain(|_, p| p.expires_at > now);
+        match codes.values().find(|p| p.id == id && p.purpose == Purpose::Device) {
+            Some(pending) => PairingStatusResult { state: PairingState::Pending, expires_at: Some(pending.expires_at), device: None },
+            None => PairingStatusResult { state: PairingState::Expired, expires_at: None, device: None },
+        }
+    }
+
+    fn remember_join(&self, id: Uuid, device: PairedDevice) {
+        let mut joined = self.joined.lock().unwrap_or_else(|p| p.into_inner());
+        let cutoff = Utc::now() - Duration::minutes(JOIN_MEMORY_MINUTES);
+        joined.retain(|_, device| device.joined_at > cutoff);
+        while joined.len() >= MAX_REMEMBERED_JOINS {
+            let Some(oldest) = joined.iter().min_by_key(|(_, device)| device.joined_at).map(|(id, _)| *id) else { break };
+            joined.remove(&oldest);
+        }
+        joined.insert(id, device);
     }
 
     /// Count an attempt against per-source fairness (5/min per source IP) and global ceiling (20/min).
@@ -210,10 +259,11 @@ impl Pairing {
         }
         let pending = self.take(code, Purpose::Device)?;
         let token = crate::auth::generate();
+        let token_id = Uuid::now_v7();
         let label = device_name.unwrap_or(pending.label);
         let expires_at = pending.token_expires_in_secs.map(|secs| Utc::now() + Duration::seconds(secs.min(i64::MAX as u64 / 2) as i64));
         store.token_insert_with(
-            Uuid::now_v7(),
+            token_id,
             &crate::auth::hash(&token),
             &label,
             &pending.scopes,
@@ -222,6 +272,7 @@ impl Pairing {
             pending.allowed_machines.as_deref(),
             pending.allowed_projects.as_deref(),
         )?;
+        self.remember_join(pending.id, PairedDevice { token_id, label, role: pending.role, joined_at: Utc::now() });
         Ok(RedeemedPairing {
             token,
             scopes: pending.scopes,
@@ -542,6 +593,69 @@ mod tests {
             assert!(pairing.redeem(&store, "bad", None).is_err());
         }
         assert!(pairing.redeem(&store, "bad", None).unwrap_err().is::<PairingRateLimited>());
+    }
+
+    #[test]
+    fn pairing_status_follows_a_code_without_revealing_or_redeeming_it() {
+        let store = Store::open_in_memory().unwrap();
+        let pairing = Pairing::default();
+        let (code, expires_at, id) =
+            pairing.create_tracked(PairingCreateParams { label: Some("invite".into()), ..Default::default() }).unwrap();
+        let pending = pairing.status(id);
+        assert_eq!(pending.state, PairingState::Pending);
+        assert_eq!(pending.expires_at, Some(expires_at));
+        assert!(pending.device.is_none());
+        let wire = serde_json::to_string(&pending).unwrap();
+        assert!(!wire.contains(&code), "status never carries the code: {wire}");
+
+        // The id is a lookup handle only: it is not a code, and trying it does not spend the real one.
+        assert!(pairing.redeem(&store, &id.to_string(), None).is_err());
+        assert_eq!(pairing.status(id).state, PairingState::Pending);
+
+        let redeemed = pairing.redeem(&store, &code, Some("Pixel".into())).unwrap();
+        let joined = pairing.status(id);
+        assert_eq!(joined.state, PairingState::Joined);
+        let device = joined.device.unwrap();
+        assert_eq!(device.label, "Pixel");
+        assert_eq!(device.role, ClientRole::Agent);
+        // The id it reports is the token the device actually holds, so revoking it removes that device.
+        let principal = crate::auth::authenticate(&store, &redeemed.token).unwrap().unwrap();
+        assert_eq!(device.token_id, principal.token_id);
+        let wire = serde_json::to_string(&pairing.status(id)).unwrap();
+        assert!(!wire.contains(&redeemed.token) && !wire.contains(&code), "status never carries secrets: {wire}");
+
+        // Still single-use, and reporting a join changes nothing about that.
+        assert!(pairing.redeem(&store, &code, None).is_err());
+        assert_eq!(pairing.status(id).state, PairingState::Joined);
+
+        // Unknown ids, expired codes and machine codes all read as expired.
+        assert_eq!(pairing.status(Uuid::new_v4()).state, PairingState::Expired);
+        let (late, _, late_id) = pairing.create_tracked(PairingCreateParams::default()).unwrap();
+        pairing.codes.lock().unwrap().get_mut(&late).unwrap().expires_at = Utc::now() - Duration::seconds(1);
+        assert_eq!(pairing.status(late_id).state, PairingState::Expired);
+        let (_, _, machine_id) = pairing.create_for(Purpose::Machine, PairingCreateParams::default()).unwrap();
+        assert_eq!(pairing.status(machine_id).state, PairingState::Expired);
+    }
+
+    #[test]
+    fn pairing_status_remembers_a_bounded_number_of_recent_joins() {
+        let pairing = Pairing::default();
+        let device = |minutes_ago: i64| PairedDevice {
+            token_id: Uuid::now_v7(),
+            label: "d".into(),
+            role: ClientRole::Agent,
+            joined_at: Utc::now() - Duration::minutes(minutes_ago),
+        };
+        let stale = Uuid::new_v4();
+        pairing.remember_join(stale, device(JOIN_MEMORY_MINUTES + 1));
+        assert_eq!(pairing.status(stale).state, PairingState::Expired);
+        let first = Uuid::new_v4();
+        pairing.remember_join(first, device(1));
+        for _ in 0..MAX_REMEMBERED_JOINS {
+            pairing.remember_join(Uuid::new_v4(), device(0));
+        }
+        assert_eq!(pairing.joined.lock().unwrap().len(), MAX_REMEMBERED_JOINS);
+        assert_eq!(pairing.status(first).state, PairingState::Expired, "the oldest join is dropped first");
     }
 
     #[test]

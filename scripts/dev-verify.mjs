@@ -261,7 +261,7 @@ function buildRustTestCommand({ hasNextest, crate, modules, profile, workspace }
       bin: 'cargo',
       args,
       cwd: '.',
-      label: `${formatCommandLabel('cargo', args, '.')} (fallback: install cargo-nextest for 13-test security profile)`,
+      label: `${formatCommandLabel('cargo', args, '.')} (fallback: install cargo-nextest for 14-test security profile)`,
     }
   }
 

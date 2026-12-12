@@ -526,9 +526,12 @@ async fn serve() -> Result<()> {
 
     if args.pair {
         let endpoints = crate::access::endpoints(&state).await;
-        let (code, expires_at) = state.pairing.create(None)?;
-        let pairing = koko_protocol::methods::PairingCreateResult { code, expires_at, endpoints };
-        print!("{}", koko_client::pairing::PairingReport::new(&pairing, &state.environment_id)?.render());
+        let (code, expires_at, pairing_id) = state.pairing.create_tracked(Default::default())?;
+        let pairing = koko_protocol::methods::PairingCreateResult { code, expires_at, endpoints, pairing_id: Some(pairing_id) };
+        // A service manager's log is not a terminal: it gets the text invitation without a QR drawing.
+        let qr = std::io::IsTerminal::is_terminal(&std::io::stdout());
+        let report = koko_client::pairing::PairingReport::new(&pairing, &state.environment_id)?;
+        print!("{}", report.render_with(koko_client::pairing::RenderOptions { qr }));
         std::io::stdout().flush()?;
     }
 
