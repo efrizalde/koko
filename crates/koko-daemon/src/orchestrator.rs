@@ -28,6 +28,7 @@ mod accounts;
 mod agent_items;
 mod antigravity_rules;
 mod askpass;
+mod background_compaction;
 mod browser_open;
 mod change_report;
 mod child_questions;
@@ -697,6 +698,8 @@ struct Inner {
     rotation: rotation::RotationState,
     /// Compactions planned for idle threads ("Compact idle threads: Before the cache expires").
     idle_compactions: idle_compaction::IdleCompactions,
+    /// Labs, "Compact in the background": copies being prepared (issue #386).
+    background_compactions: background_compaction::BackgroundCompactions,
     older_sweeps: older::OlderSweeps,
     /// Threads archived since the cleanup sweep last looked (`settle`).
     settled_archives: std::sync::Mutex<Vec<ThreadId>>,
@@ -1279,6 +1282,7 @@ impl Orchestrator {
                 lead_git: Default::default(),
                 rotation: Default::default(),
                 idle_compactions: Default::default(),
+                background_compactions: Default::default(),
                 older_sweeps: Default::default(),
                 settled_archives: Default::default(),
                 resends: Default::default(),
@@ -1650,6 +1654,7 @@ impl Orchestrator {
     }
 
     pub async fn shutdown(&self) {
+        self.shutdown_background_compactions().await;
         let mut sessions: Vec<_> = self.inner.sessions.lock().await.drain().collect();
         sessions.extend(self.inner.retained_sessions.lock().await.drain().map(|((thread_id, _), (_, live))| (thread_id, live)));
         for (_, live) in &sessions {
@@ -2428,6 +2433,7 @@ impl Orchestrator {
             self.emit(thread_id, None, EventPayload::ThreadArchived)?;
             self.subagents_archive_below(thread_id)?;
             self.inner.idle_compactions.cancel(thread_id);
+            self.inner.background_compactions.cancel(thread_id, BackgroundCompactionDiscard::SessionChanged);
             self.settled_archive(thread_id);
         }
         // Machines this thread ran tools on archive their inbound threads for it.
@@ -3437,6 +3443,8 @@ impl Orchestrator {
             self.supersede_resend(thread.id, turn_id);
         }
         let resend_ended = || resend.as_ref().is_some_and(|entry| !entry.is_pending());
+        // Labs: a compacted copy prepared in the background takes over here, before the session starts.
+        let thread = self.switch_to_background_copy(thread, turn_id, &message).await;
         self.prepare_for_computer(&thread, &message).await;
         let (live, session_reused) = match self.ensure_session(&thread).await {
             Ok(live) => live,
@@ -3586,6 +3594,11 @@ impl Orchestrator {
                     };
                     let provider_message = match &seed {
                         Some(seed) => lead::with_brief_update(&provider_message, &seed.text),
+                        None => provider_message,
+                    };
+                    // After a switch to a compacted copy: the exchanges the copy's summary lacks.
+                    let provider_message = match self.background_tail(thread.id, turn_id) {
+                        Some(tail) => lead::with_brief_update(&provider_message, &tail),
                         None => provider_message,
                     };
                     if let Some(seed) = &seed
@@ -4922,6 +4935,7 @@ impl Orchestrator {
             Some(turn_id),
             EventPayload::WorkspaceReverted { to_turn_id: turn_id, commit: commit.clone(), files_restored: restore_files, conversation },
         )?;
+        self.reset_background_compaction(thread_id, None, BackgroundCompactionDiscard::Reverted)?;
         // Drop the checkpoints and events' effect of turns from `turn_id` on: keep the log
         // (history is append-only) but mark the thread so the transcript shows the cut.
         t.status = ThreadStatus::Idle;
@@ -6451,6 +6465,12 @@ impl Orchestrator {
                 t.status = ThreadStatus::Idle;
                 let t = self.update_thread(t)?;
                 self.save_account_binding(&t)?;
+                if stop_reason == StopReason::Completed {
+                    if let Err(error) = self.record_background_anchor(&t, turn_id, &anchors) {
+                        tracing::warn!(%thread_id, %error, "could not record where a background compaction may cut");
+                    }
+                    self.consider_background_compaction(thread_id, None);
+                }
                 self.mcp_context_turn_ended(&t, live, t.provider.kind != ProviderKind::ClaudeCode || stop_reason == StopReason::Completed);
                 if live.session.instructions_delivered().unwrap_or(true)
                     && live.instructions_unconfirmed.swap(false, Ordering::SeqCst)
@@ -6584,6 +6604,7 @@ impl Orchestrator {
             DriverEvent::UsageUpdated(usage) => {
                 if let Some(context) = &usage.context {
                     *live.context_usage.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(context.clone());
+                    self.consider_background_compaction(thread_id, Some(context.clone()));
                 }
                 if let Some(context) = &usage.context
                     && let Some(thread) = self.inner.store.thread_get(thread_id)?
@@ -12310,6 +12331,7 @@ for line in sys.stdin:
     include!("orchestrator/federated_tools_tests.rs");
     include!("orchestrator/child_questions_tests.rs");
     include!("orchestrator/idle_compaction_flow_tests.rs");
+    include!("orchestrator/background_compaction_flow_tests.rs");
     include!("orchestrator/secret_tests.rs");
     include!("orchestrator/pi_sessions_tests.rs");
     include!("orchestrator/request_tests.rs");
