@@ -29,7 +29,7 @@ const transcript = [
 let settings: Record<string, unknown> = {
   default_provider: 'claude-code', default_permission_mode: 'supervised', worktrees_default: false, generate_titles: true, notifications: false,
   auto_update_harnesses: false, check_harness_versions: false, auto_update_daemon: false, providers: {},
-  background: { session_idle_minutes: 10, max_idle_sessions: 4, terminal_idle_minutes: 60, daemon_idle_exit_minutes: 0, save_power_on_battery: false },
+  background: { session_idle_minutes: 10, max_idle_sessions: 4, terminal_idle_minutes: 60, daemon_idle_exit_minutes: 0, save_power_on_battery: false, keep_awake_while_working: false },
   access: { tailscale: false }, computer_use: { enabled: false, foreground: 'ask', show_cursor: false },
 }
 

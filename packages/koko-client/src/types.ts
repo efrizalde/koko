@@ -1918,7 +1918,12 @@ export interface DaemonActivity {
   idle_exit_at?: DateTime | null;
   /** Absent when the daemon cannot tell. */
   on_battery?: boolean | null;
+  /** The keep-awake hold right now. Absent on older daemons. */
+  keep_awake?: KeepAwakeStatus;
 }
+
+/** Whether the daemon is holding the host awake for running agent work. */
+export type KeepAwakeStatus = "released" | "held" | "unsupported";
 
 export interface ProvidersListResult {
   coordinator_mcp_servers?: Partial<Record<ProviderKind, string[]>>;
@@ -3216,6 +3221,8 @@ export interface BackgroundSettings {
   daemon_idle_exit_minutes: number;
   /** On battery, idle agents are released after a minute and automatic harness updates wait. */
   save_power_on_battery: boolean;
+  /** Keep this computer awake while agents run. Spends battery; sleep you ask for still works. */
+  keep_awake_while_working: boolean;
 }
 
 /** How paired devices reach this machine over Tailscale. */

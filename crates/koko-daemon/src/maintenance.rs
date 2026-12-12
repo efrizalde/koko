@@ -50,6 +50,7 @@ pub async fn activity(state: &AppState) -> Result<DaemonActivity> {
             .zip(idle_exit)
             .and_then(|(since, limit)| since.checked_add_signed(chrono::Duration::from_std(limit).ok()?)),
         on_battery,
+        keep_awake: *state.keep_awake.read().unwrap_or_else(|poisoned| poisoned.into_inner()),
     })
 }
 
