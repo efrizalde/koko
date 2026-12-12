@@ -13,7 +13,7 @@ import { Icon, ICONS } from '../icons.tsx'
 import { useControls } from '../kit/controls.ts'
 import { settingsCardStyle, useGlass } from '../platform/glass.ts'
 import { timingShort } from './format.ts'
-import type { ScheduleTiming } from '../../../../packages/koko-client/src/types.ts'
+import { REPO_SCHEDULES_FILE, scheduleRepoState, type ScheduleTiming } from '../../../../packages/koko-client/src/types.ts'
 import { N } from '../nav/glyphs.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { ScheduleEditor } from './ScheduleEditor.tsx'
@@ -28,6 +28,7 @@ import {
   runScheduleNow,
   setScheduleEnabled,
   setSchedules,
+  shareSchedule,
   useSchedules,
   useSchedulesFeed,
 } from './store.ts'
@@ -118,6 +119,8 @@ export function SchedulesBar() {
   const schedule = useSchedules((s) => (s.openId && !s.creating ? s.schedules[s.openId] ?? null : null))
   const creating = useSchedules((s) => s.creating)
   const [running, setRunning] = useState(false)
+  const repoState = schedule?.repo ? scheduleRepoState(schedule.repo) : null
+  const runnable = !repoState || repoState === 'approved'
   return (
     <div style={{ display: 'flex', flexGrow: 1, alignItems: 'center', gap: 8, paddingRight: 8 }}>
       <Label color={t.text} size={13} lineHeight={19.5} weight={500} truncate>{creating ? 'New schedule' : schedule?.name ?? 'Schedules'}</Label>
@@ -125,8 +128,9 @@ export function SchedulesBar() {
       {creating && <Button testId="schedule-cancel" variant="ghost" onClick={() => setSchedules({ creating: null })}>Cancel</Button>}
       {schedule && !schedule.unavailable && (
         <>
-          <Button testId="schedule-toggle" variant="ghost" onClick={() => void setScheduleEnabled(schedule, !schedule.enabled)}>{schedule.enabled ? 'Pause' : 'Resume'}</Button>
-          <Button testId="schedule-run-now" busy={running} onClick={() => { setRunning(true); void runScheduleNow(schedule).finally(() => setRunning(false)) }}>Run now</Button>
+          {/* A shared schedule (#300) pauses, resumes and runs only once this computer approved its current content. */}
+          {runnable && <Button testId="schedule-toggle" variant="ghost" onClick={() => void setScheduleEnabled(schedule, !schedule.enabled)}>{schedule.enabled ? 'Pause' : 'Resume'}</Button>}
+          {runnable && <Button testId="schedule-run-now" busy={running} onClick={() => { setRunning(true); void runScheduleNow(schedule).finally(() => setRunning(false)) }}>Run now</Button>}
           <Menu
             testId="schedule-more"
             align="end"
@@ -135,8 +139,14 @@ export function SchedulesBar() {
             )}
           >
             <MenuItem id="duplicate" testId="schedule-duplicate" icon={ICONS.copy} label="Duplicate" onSelect={() => void duplicateSchedule(schedule, listedProject(schedule.project_id, schedule.holder, projectCopies()))} />
-            <MenuSeparator />
-            <MenuItem id="delete" testId="schedule-delete" icon={N.trash} label="Delete…" destructive onSelect={() => setSchedules({ deleting: listKey(schedule.holder, schedule.id) })} />
+            {!schedule.repo && <MenuItem id="share" testId="schedule-share" icon={N.folder} label={`Share in ${REPO_SCHEDULES_FILE}`} onSelect={() => void shareSchedule(schedule)} />}
+            {/* A shared schedule leaves when its entry leaves the file; once retired, its history can be deleted here. */}
+            {(!schedule.repo || repoState === 'retired') && (
+              <>
+                <MenuSeparator />
+                <MenuItem id="delete" testId="schedule-delete" icon={N.trash} label="Delete…" destructive onSelect={() => setSchedules({ deleting: listKey(schedule.holder, schedule.id) })} />
+              </>
+            )}
           </Menu>
         </>
       )}

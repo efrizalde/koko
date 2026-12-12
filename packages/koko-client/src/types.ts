@@ -2870,6 +2870,43 @@ export interface Schedule extends ScheduleDraft {
   paused_reason?: string | null;
   /** Where the kept thread went, when the schedule is paused because it moved. */
   moved_thread?: MovedThreadTarget | null;
+  /** Set when it comes from the repository's `.koko/schedules.json` (#300): its settings follow the file, and it runs
+   * only while approved on this machine. */
+  repo?: ScheduleRepoSource | null;
+}
+
+/** Where a repository keeps its shared schedules, relative to the project folder (#300). */
+export const REPO_SCHEDULES_FILE = ".koko/schedules.json";
+
+/** A shared schedule's entry in the repository file, and whether this machine approved it (#300). */
+export interface ScheduleRepoSource {
+  /** The entry's key in the file. */
+  key: string;
+  /** SHA-256 of the entry as the daemon last read it; empty while it can't be read. */
+  content_hash: string;
+  /** The content hash approved on this machine. It runs only while this equals `content_hash`. */
+  approved_hash?: string | null;
+  /** When it left the repository: it never runs again, and its history stays. */
+  retired_at?: string | null;
+  /** Why the entry can't be read now. */
+  problem?: string | null;
+}
+
+export type ScheduleRepoState = "pending" | "approved" | "changed" | "invalid" | "retired";
+
+/** A shared schedule's standing on this machine (the daemon's `ScheduleRepoSource::state`). */
+export function scheduleRepoState(repo: ScheduleRepoSource): ScheduleRepoState {
+  if (repo.retired_at) return "retired";
+  if (repo.content_hash && repo.approved_hash === repo.content_hash) return "approved";
+  if (!repo.content_hash) return "invalid";
+  return repo.approved_hash ? "changed" : "pending";
+}
+
+/** A project whose shared-schedule file can't be read as a whole. */
+export interface RepoScheduleProblem {
+  project_id: ProjectId;
+  file: string;
+  message: string;
 }
 
 export interface SchedulesChangedNotification {
@@ -5857,7 +5894,7 @@ export interface Methods {
   "notes.tidy_offer": [{ project_id: ProjectId }, TidyOffer];
   "notes.tidy_snooze": [{ project_id: ProjectId }, TidyOffer];
   "notes.tidy_start": [{ project_id: ProjectId }, { thread_id: ThreadId; notes: number }];
-  "schedules.list": [{ project_id?: ProjectId | null }, { schedules: Schedule[]; time_zone: string }];
+  "schedules.list": [{ project_id?: ProjectId | null }, { schedules: Schedule[]; time_zone: string; repo_problems?: RepoScheduleProblem[] }];
   "schedules.get": [{ id: ScheduleId; run_limit?: number | null }, { schedule: Schedule; runs: ScheduleRun[] }];
   "schedules.create": [ScheduleDraft, Schedule];
   "schedules.update": [{ id: ScheduleId; draft: ScheduleDraft }, Schedule];
@@ -5868,6 +5905,10 @@ export interface Methods {
   "schedules.run": [{ id: ScheduleId }, ScheduleRun];
   /** Hand a schedule, with its run history, to the machine that should keep it; the result is its copy there. */
   "schedules.move": [{ id: ScheduleId; machine_id: string; draft?: ScheduleDraft | null }, Schedule];
+  /** Let a shared schedule (#300) run on this machine, for exactly the content hash the person reviewed. */
+  "schedules.approve": [{ id: ScheduleId; content_hash: string }, Schedule];
+  /** Write a schedule made on this machine into its project's `.koko/schedules.json`; it stays approved here. */
+  "schedules.share": [{ id: ScheduleId; key?: string }, Schedule];
   "schedules.preview": [{ timing: ScheduleTiming; time_zone?: string; count?: number | null }, SchedulesPreviewResult];
   "tasks.items.list": [TaskItemsListParams, { tasks: TaskItem[]; federation?: Federation | null }];
   "tasks.items.get": [{ id?: TaskItemId | null; key?: string | null }, { task?: TaskItem | null }];

@@ -3,7 +3,9 @@
 
 use anyhow::Result;
 use chrono::{DateTime, SecondsFormat, Utc};
-use koko_protocol::{MovedThreadTarget, Schedule, ScheduleDraft, ScheduleId, ScheduleRun, ScheduleRunId, ScheduleRunOutcome, ThreadId};
+use koko_protocol::{
+    MovedThreadTarget, Schedule, ScheduleDraft, ScheduleId, ScheduleRepoSource, ScheduleRun, ScheduleRunId, ScheduleRunOutcome, ThreadId,
+};
 use rusqlite::{Connection, OptionalExtension, params};
 use uuid::Uuid;
 
@@ -35,7 +37,8 @@ pub struct ScheduleClaim {
     pub message_id: Uuid,
 }
 
-const COLUMNS: &str = "id, config, enabled, next_run_at, thread_id, thread_machine_id, created_at, updated_at, paused_reason, moved_thread";
+const COLUMNS: &str =
+    "id, config, enabled, next_run_at, thread_id, thread_machine_id, created_at, updated_at, paused_reason, moved_thread, repo";
 
 fn read_schedule(c: &Connection, r: &rusqlite::Row<'_>) -> rusqlite::Result<Schedule> {
     let id: ScheduleId = parse_uuid(r.get(0)?)?;
@@ -76,6 +79,15 @@ fn read_schedule(c: &Connection, r: &rusqlite::Row<'_>) -> rusqlite::Result<Sche
             .get::<_, Option<String>>(9)?
             .map(|json| serde_json::from_str::<MovedThreadTarget>(&json).map_err(other))
             .transpose()?,
+        repo: r.get::<_, Option<String>>(10)?.map(|json| serde_json::from_str::<ScheduleRepoSource>(&json).map_err(other)).transpose()?,
+    })
+}
+
+/// The `repo`, `repo_key` and `runnable` columns of a schedule (#300).
+fn repo_columns(schedule: &Schedule) -> Result<(Option<String>, Option<String>, i64)> {
+    Ok(match &schedule.repo {
+        Some(repo) => (Some(serde_json::to_string(repo)?), Some(repo.key.clone()), repo.approved() as i64),
+        None => (None, None, 1),
     })
 }
 
@@ -88,10 +100,11 @@ fn config_json(schedule: &Schedule) -> Result<String> {
 
 impl Store {
     pub fn schedule_insert(&self, schedule: &Schedule) -> Result<()> {
+        let (repo, repo_key, runnable) = repo_columns(schedule)?;
         self.with(|c| {
             c.execute(
-                "INSERT INTO schedules(id, project_id, config, enabled, next_run_at, thread_id, thread_machine_id, created_at, updated_at, paused_reason, moved_thread)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                "INSERT INTO schedules(id, project_id, config, enabled, next_run_at, thread_id, thread_machine_id, created_at, updated_at, paused_reason, moved_thread, repo, repo_key, runnable)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                 params![
                     schedule.id.to_string(),
                     schedule.project_id.to_string(),
@@ -104,6 +117,9 @@ impl Store {
                     ts(schedule.updated_at),
                     schedule.paused_reason,
                     schedule.moved_thread.as_ref().map(serde_json::to_string).transpose()?,
+                    repo,
+                    repo_key,
+                    runnable,
                 ],
             )?;
             Ok(())
@@ -112,10 +128,12 @@ impl Store {
 
     /// Write what a person changed: the settings, `enabled`, `next_run_at` and the kept thread.
     pub fn schedule_save(&self, schedule: &Schedule) -> Result<bool> {
+        let (repo, repo_key, runnable) = repo_columns(schedule)?;
         self.with(|c| {
             let changed = c.execute(
                 "UPDATE schedules SET project_id = ?2, config = ?3, enabled = ?4, next_run_at = ?5, thread_id = ?6,
-                        thread_machine_id = ?7, updated_at = ?8, paused_reason = ?9, moved_thread = ?10
+                        thread_machine_id = ?7, updated_at = ?8, paused_reason = ?9, moved_thread = ?10, repo = ?11,
+                        repo_key = ?12, runnable = ?13
                  WHERE id = ?1",
                 params![
                     schedule.id.to_string(),
@@ -128,6 +146,9 @@ impl Store {
                     ts(schedule.updated_at),
                     schedule.paused_reason,
                     schedule.moved_thread.as_ref().map(serde_json::to_string).transpose()?,
+                    repo,
+                    repo_key,
+                    runnable,
                 ],
             )?;
             Ok(changed == 1)
@@ -154,12 +175,13 @@ impl Store {
     /// Store a schedule another machine handed over, with its runs, in one transaction. A copy stored under the same
     /// id before (a repeated hand-over) is replaced, runs included.
     pub fn schedule_adopt(&self, schedule: &Schedule, runs: &[ScheduleRun]) -> Result<()> {
+        let (repo, repo_key, runnable) = repo_columns(schedule)?;
         self.with(|c| {
             let tx = c.unchecked_transaction()?;
             tx.execute("DELETE FROM schedules WHERE id = ?1", [schedule.id.to_string()])?;
             tx.execute(
-                "INSERT INTO schedules(id, project_id, config, enabled, next_run_at, thread_id, thread_machine_id, created_at, updated_at, paused_reason, moved_thread)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                "INSERT INTO schedules(id, project_id, config, enabled, next_run_at, thread_id, thread_machine_id, created_at, updated_at, paused_reason, moved_thread, repo, repo_key, runnable)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                 params![
                     schedule.id.to_string(),
                     schedule.project_id.to_string(),
@@ -172,6 +194,9 @@ impl Store {
                     ts(schedule.updated_at),
                     schedule.paused_reason,
                     schedule.moved_thread.as_ref().map(serde_json::to_string).transpose()?,
+                    repo,
+                    repo_key,
+                    runnable,
                 ],
             )?;
             for run in runs.iter().filter(|run| run.schedule_id == schedule.id) {
@@ -200,17 +225,17 @@ impl Store {
     }
 
     /// Record a run and move the schedule to its next due time, in one transaction. Returns `false`, and
-    /// writes nothing, when the schedule is gone, paused, has moved past `expected_due`, or already has a run
-    /// for that due time.
+    /// writes nothing, when the schedule is gone, paused, has moved past `expected_due`, already has a run
+    /// for that due time, or is a shared schedule not approved for its current content (#300; Run now too).
     pub fn schedule_claim(&self, run: &ScheduleRun, claim: &ScheduleClaim) -> Result<bool> {
         self.with(|c| {
             let tx = c.unchecked_transaction()?;
             let moved = match claim.expected_due {
                 Some(due) => tx.execute(
-                    "UPDATE schedules SET next_run_at = ?3 WHERE id = ?1 AND enabled = 1 AND next_run_at = ?2",
+                    "UPDATE schedules SET next_run_at = ?3 WHERE id = ?1 AND enabled = 1 AND runnable = 1 AND next_run_at = ?2",
                     params![run.schedule_id.to_string(), ts(due), claim.next_run_at.map(ts)],
                 )?,
-                None => tx.execute("UPDATE schedules SET id = id WHERE id = ?1", [run.schedule_id.to_string()])?,
+                None => tx.execute("UPDATE schedules SET id = id WHERE id = ?1 AND runnable = 1", [run.schedule_id.to_string()])?,
             };
             if moved != 1 {
                 return Ok(false);
@@ -399,6 +424,7 @@ mod tests {
             home_machine_id: String::new(),
             paused_reason: None,
             moved_thread: None,
+            repo: None,
         };
         store.schedule_insert(&schedule).unwrap();
         let run = |id| ScheduleRun {
@@ -444,5 +470,91 @@ mod tests {
         assert_eq!(repointed.thread_machine_id, "peer-1");
         assert!(repointed.paused_reason.is_none() && repointed.moved_thread.is_none());
         assert!(!repointed.enabled, "re-pointing alone does not resume");
+    }
+
+    #[test]
+    fn a_shared_schedule_claims_nothing_until_its_content_is_approved() {
+        let store = Store::open_in_memory().unwrap();
+        let project_id = Uuid::now_v7();
+        store
+            .with(|c| {
+                c.execute(
+                    "INSERT INTO projects(id, name, path, is_git, created_at, updated_at) VALUES (?1, 'p', '/scratch-shared', 1, 'a', 'a')",
+                    [project_id.to_string()],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let due = at("2026-12-01T02:00:00Z");
+        let mut schedule = Schedule {
+            id: Uuid::now_v7(),
+            name: "Nightly".into(),
+            prompt: "Run the checks".into(),
+            project_id,
+            provider: ProviderInstance::default_for(ProviderKind::Codex),
+            model: None,
+            effort: None,
+            permission_mode: None,
+            machine: ScheduleMachine::Home,
+            timing: ScheduleTiming::Daily { time: "02:00".into() },
+            time_zone: "UTC".into(),
+            thread_policy: ScheduleThreadPolicy::NewEach,
+            missed: ScheduleMissed::Skip,
+            // Even a row that says enabled with a due time (an older daemon, a bug) can't run unapproved.
+            enabled: true,
+            next_run_at: Some(due),
+            thread_id: None,
+            thread_machine_id: String::new(),
+            last_run: None,
+            created_at: due,
+            updated_at: due,
+            home_machine_id: String::new(),
+            paused_reason: None,
+            moved_thread: None,
+            repo: Some(ScheduleRepoSource {
+                key: "nightly".into(),
+                content_hash: "aa".into(),
+                approved_hash: None,
+                retired_at: None,
+                problem: None,
+            }),
+        };
+        store.schedule_insert(&schedule).unwrap();
+        let run = || ScheduleRun {
+            id: Uuid::now_v7(),
+            schedule_id: schedule.id,
+            due_at: Some(due),
+            occurrences: 1,
+            trigger: ScheduleRunTrigger::Scheduled,
+            started_at: due,
+            machine_id: String::new(),
+            machine_name: String::new(),
+            thread_id: None,
+            outcome: ScheduleRunOutcome::Starting,
+            reason: None,
+            ended_at: None,
+        };
+        let claim = ScheduleClaim { expected_due: Some(due), next_run_at: None, message_id: Uuid::now_v7() };
+        let now_claim = ScheduleClaim { expected_due: None, next_run_at: None, message_id: Uuid::now_v7() };
+        assert!(!store.schedule_claim(&run(), &claim).unwrap(), "never approved");
+        assert!(!store.schedule_claim(&run(), &now_claim).unwrap(), "Run now is held too");
+        // Approved for other content (the entry changed since): still nothing.
+        schedule.repo.as_mut().unwrap().approved_hash = Some("bb".into());
+        store.schedule_save(&schedule).unwrap();
+        assert!(!store.schedule_claim(&run(), &claim).unwrap());
+        // A second row for the same key in the same project is refused.
+        let twin = Schedule { id: Uuid::now_v7(), ..schedule.clone() };
+        assert!(store.schedule_insert(&twin).is_err());
+        // Approved for exactly this content: it runs.
+        schedule.repo.as_mut().unwrap().approved_hash = Some("aa".into());
+        store.schedule_save(&schedule).unwrap();
+        let stored = store.schedule_get(schedule.id).unwrap().unwrap();
+        assert_eq!(stored.repo.as_ref().unwrap().state(), ScheduleRepoState::Approved);
+        assert!(store.schedule_claim(&run(), &claim).unwrap());
+        // Retired: its history stays, and it never runs again.
+        schedule.repo.as_mut().unwrap().retired_at = Some(due);
+        store.schedule_save(&schedule).unwrap();
+        assert!(!store.schedule_claim(&run(), &now_claim).unwrap());
+        assert_eq!(store.schedule_runs(schedule.id, 10).unwrap().len(), 1);
     }
 }
