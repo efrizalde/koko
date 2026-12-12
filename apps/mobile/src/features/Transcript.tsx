@@ -28,6 +28,7 @@ import { displayCommand } from "../../../../packages/koko-client/src/displayComm
 import { commandOf } from "../../../../packages/koko-client/src/signIn";
 import type { LoginRecipe } from "../../../../packages/koko-client/src/loginRecipes";
 import { sendFollowUp } from "../state/followUp";
+import { clearQuestionDraft } from "../state/questionDrafts";
 import { createNote } from "../state/notes";
 import { type ApprovalDecision, type ApprovalRequest } from "../state/protocol";
 import { errorText, getState, problemFor, rpc, threadSupports, useThreadValue } from "../state/runtime";
@@ -315,7 +316,7 @@ function ReplyInChat({ approval, threadId }: { approval: ApprovalRequest; thread
           disabled={!!sent}
           onPress={() => {
             setSent(option.label);
-            void sendFollowUp(threadId, replyInChatMessage(question.title, option.label)).catch((e) => {
+            void sendFollowUp(threadId, replyInChatMessage(question.title, option.label)).then(() => clearQuestionDraft(approval.id)).catch((e) => {
               setSent("");
               failedToast(e, "send your answer", { params: { thread_id: threadId } });
             });

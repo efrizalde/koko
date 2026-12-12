@@ -66,6 +66,7 @@ import { isPrimary, isPrimaryChord, shortcutLabel } from './platform/keys.ts'
 import { addWindowKeyHandler } from './nav/keys.ts'
 import { keyboardAnswer } from './requests/Panel.tsx'
 import { isUserInput, connectorApproval } from '../../../packages/koko-client/src/userInput.ts'
+import { mergeRestoreText } from '../../../packages/koko-client/src/questionDrafts.ts'
 import { ANSWER_COPY } from '../../../packages/koko-client/src/visualAnswer.ts'
 import { isVisualAnswerCard, pendingVisualAnswer, replyToVisual } from './requests/VisualAnswer.tsx'
 import { registerThreadModelPicker, setThreadComposerFocus } from './composer/focus.ts'
@@ -161,6 +162,7 @@ import {
   onComposerEditFromHere,
   type EditFromHereDraft,
   onComposerRestore,
+  onComposerRestoreAnswers,
   onComposerInsertChip,
   onComposerInsertQuote,
   onComposerAttachFile,
@@ -1358,6 +1360,15 @@ export function ComposerView(input: ComposerViewProps) {
     if (draft.references) completion.restore(draft.references)
     focusEditor()
   }), [props.draftKey])
+
+  // Answers restored from expired questions: editable text after whatever is already
+  // drafted, lines already present skipped, then focus so the user can review and send.
+  useEffect(() => onComposerRestoreAnswers(props.draftKey, (lines) => {
+    if (props.readOnly) return false
+    setText((current) => mergeRestoreText(current, lines))
+    focusEditor()
+    return true
+  }), [props.draftKey, props.readOnly])
 
   // A quote from the transcript's selection toolbar lands here as a chip.
   const insertQuote = (quote: Quote) => {

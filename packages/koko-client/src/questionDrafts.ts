@@ -1,0 +1,98 @@
+// Draft answers to pending questions, kept so an expired question can give the
+// user's own words back instead of losing them. A draft is saved only for
+// answers the user actually touched (a card's pre-picked default is not an
+// answer), never for secret questions, and it is cleared when the question is
+// answered, declined, restored, or dismissed. Restoring formats each answer
+// the way "Reply in chat" does and merges it into the composer without
+// duplicating text that is already there. Nothing here sends anything.
+import { replyInChatMessage } from "./requestCards.ts"
+
+export interface QuestionDraftAnswer {
+  /** The question's id within its card. */
+  id: string
+  /** The question text, for the restored line's prefix. */
+  title: string
+  selected: string[]
+  custom: string
+  /** The user picked or typed something for this question. */
+  touched: boolean
+}
+
+export interface QuestionDraft {
+  /** The approval id, or `async:<request id>` for an async question. */
+  key: string
+  threadId: string
+  answers: QuestionDraftAnswer[]
+  updatedAt: number
+}
+
+export type QuestionDrafts = Record<string, QuestionDraft>
+
+/** The answer values one draft answer holds: its picks, plus its typed text. */
+export function draftAnswerValues(answer: QuestionDraftAnswer): string[] {
+  const custom = answer.custom.trim()
+  return [...answer.selected, ...(custom ? [custom] : [])]
+}
+
+/** A draft is worth keeping only when a touched answer actually says something. */
+export function draftWorthSaving(draft: QuestionDraft): boolean {
+  return draft.answers.some((answer) => answer.touched && draftAnswerValues(answer).length > 0)
+}
+
+/** The composer lines a draft restores, in question order; unanswered questions contribute nothing. */
+export function draftRestoreLines(draft: QuestionDraft): string[] {
+  return draft.answers.flatMap((answer) => {
+    const values = answer.touched ? draftAnswerValues(answer) : []
+    return values.length ? [replyInChatMessage(answer.title, values.join(", "))] : []
+  })
+}
+
+/** The lines for several expired drafts, in the order their questions expired. */
+export function expiredRestoreLines(drafts: QuestionDrafts, expiredKeys: readonly string[]): string[] {
+  return expiredKeys.flatMap((key) => {
+    const draft = drafts[key]
+    return draft ? draftRestoreLines(draft) : []
+  })
+}
+
+/** Merge restored lines into composer text: lines already present are skipped, the rest
+ *  append after the existing draft. The existing text is never rewritten. */
+export function mergeRestoreText(existing: string, lines: readonly string[]): string {
+  const fresh = lines.filter((line) => line && !existing.includes(line))
+  if (!fresh.length) return existing
+  const joined = fresh.join("\n\n")
+  return existing.trim() ? `${existing.replace(/\s+$/, "")}\n\n${joined}` : joined
+}
+
+/** Keep at most `cap` drafts, dropping the oldest first. */
+export function pruneQuestionDrafts(drafts: QuestionDrafts, cap = 50): QuestionDrafts {
+  const entries = Object.entries(drafts)
+  if (entries.length <= cap) return drafts
+  const kept = entries.sort((a, b) => b[1].updatedAt - a[1].updatedAt).slice(0, cap)
+  return Object.fromEntries(kept)
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value)
+const strings = (value: unknown): string[] => (Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [])
+
+/** Saved drafts read back defensively: anything malformed is dropped, never thrown on. */
+export function parseQuestionDrafts(raw: unknown): QuestionDrafts {
+  if (!isRecord(raw)) return {}
+  const out: QuestionDrafts = {}
+  for (const [key, value] of Object.entries(raw)) {
+    if (!isRecord(value) || typeof value.threadId !== "string" || !Array.isArray(value.answers)) continue
+    const answers: QuestionDraftAnswer[] = value.answers.flatMap((answer) => {
+      if (!isRecord(answer) || typeof answer.id !== "string" || typeof answer.title !== "string") return []
+      return [{
+        id: answer.id,
+        title: answer.title,
+        selected: strings(answer.selected),
+        custom: typeof answer.custom === "string" ? answer.custom : "",
+        touched: answer.touched === true,
+      }]
+    })
+    const draft: QuestionDraft = { key, threadId: value.threadId, answers, updatedAt: typeof value.updatedAt === "number" ? value.updatedAt : 0 }
+    if (draftWorthSaving(draft)) out[key] = draft
+  }
+  return pruneQuestionDrafts(out)
+}
