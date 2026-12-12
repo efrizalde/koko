@@ -43,6 +43,7 @@ import { reloadComposerCatalogs } from '../composer/store.ts'
 import { RemoteLive, activityMaps, withRemote } from './remoteLive.ts'
 import { remoteChildStore } from './remoteChildren.ts'
 import { RemoteDelegations, remoteDelegationStore } from './remoteDelegations.ts'
+import { noteProactiveEvent } from '../dock/proactive.ts'
 
 const LIMITS_POLL_MS = 60_000
 const ACTIVITY_DEBOUNCE_MS = 600
@@ -372,7 +373,7 @@ export function startLive() {
   setNav({ projectOrder: prefs.projectOrder ?? [], machineFilter: prefs.machineFilter ?? null, filter: prefs.filter ?? DEFAULT_FILTER, unread: prefs.unread ?? {}, attentionDismissals: prefs.attentionDismissals ?? {}, olderOpen: prefs.olderOpen ?? {}, spaceId: prefs.spaceId ?? null, spaceViews: prefs.spaceViews ?? {} })
   stops.push(subscribe(persistPrefs), subscribeNav(persistPrefs))
 
-  const events = client.subscribeEvents({ include_tool_output: false }, (event) => { if (getClient() === client) onEvent(event) })
+  const events = client.subscribeEvents({ include_tool_output: false }, (event) => { if (getClient() === client) { onEvent(event); noteProactiveEvent(event) } })
   stops.push(() => events.unsubscribe())
   remote = new RemoteLive({
     hub: machineHub(),
