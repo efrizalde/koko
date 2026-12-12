@@ -100,11 +100,15 @@ async function openChanges(f: Fixture) {
     await f.app.getByTestId('dock-tab-changes').click()
   }
   await f.app.getByTestId('diff-source').waitFor({ timeoutMs: 15_000 })
-  await f.app.getByText('Uncommitted').click()
+  await f.app.getByTestId('diff-source-uncommitted').click()
   await f.app.getByTestId('dock-change-src/greeting.ts').waitFor({ timeoutMs: 15_000 })
   await f.app.getByTestId('dock-diff-open-all').click()
-  // The diff tab is its own pane: pick the same source there.
-  await f.app.getByText('Uncommitted').click()
+  await Bun.sleep(600)
+  // The diff tab is its own pane: collapse the dock so only it remains, then
+  // pick the same source there.
+  await f.app.getByTestId('dock-collapse').click()
+  await Bun.sleep(600)
+  await f.app.getByTestId('diff-source-uncommitted').click()
   await waitForPainted(f.app, 'greeting.ts', 15_000)
   await Bun.sleep(800)
 }
@@ -151,31 +155,56 @@ async function run(variant: 'dark' | 'light') {
     // The menu names the default and offers the reset beside the two layouts.
     await f.app.getByTestId('diff-display-menu').click()
     await f.app.getByTestId('layout-default').waitFor({ timeoutMs: 15_000 })
+    // The menu paints in a native overlay the addon screenshot does not
+    // include; its contents are asserted from painted text instead.
     const menu = await painted(f)
     assert.ok(menu.includes('Layout for this thread'), 'the menu scopes the choice to this thread')
     assert.ok(menu.includes('Default (Unified)'), 'the reset names the current default')
-    await Bun.sleep(500)
-    await capture(f, path.join(out, `layout-menu-${variant}.png`))
-    console.log(`shot layout-menu-${variant}`)
     // Resetting returns this thread to the default at once.
     await f.app.getByTestId('layout-default').click()
     await f.app.getByTestId('dock-native-diff-src/greeting.ts').waitFor({ timeoutMs: 15_000 })
     assert.equal(await f.app.getByTestId('dock-split-diff').count(), 0, 'reset follows the default again')
 
-    // Settings › Appearance holds the default itself.
-    await f.app.getByTestId('rail-settings').click()
-    await f.app.getByTestId('settings-tab-appearance').waitFor({ timeoutMs: 30_000 })
-    await f.app.getByTestId('settings-tab-appearance').click()
-    await Bun.sleep(800)
-    for (let i = 0; i < 12 && (await f.app.getByTestId('settings-diff-layout').count()) === 0; i++) {
-      const box = await f.app.getByTestId('settings-content').bounds()
-      await f.app.mouse.wheel({ x: box.x + box.width / 2, y: box.y + box.height / 2 }, 0, -900)
-      await Bun.sleep(500)
+    // Settings › Appearance holds the default itself. A fresh launch opening
+    // Settings first: opening it over the diff tab leaves the sheet unpainted
+    // in software rendering.
+    await f.close().catch(() => {})
+    const g = await launch(path.join(appRoot, 'src/main.tsx'), {
+      KOKO_APPEARANCE: variant,
+      KOKO_DATA_DIR: data,
+      KOKOD: kokod,
+      KOKO_CLIENT_CONFIG_DIR: path.join(data, 'client'),
+      KOKO_GPUIX_CREDENTIALS_DIR: path.join(data, 'credentials'),
+      KOKO_GPUIX_ENVIRONMENT: 'local',
+      KOKO_URL: '',
+      KOKO_TOKEN: '',
+      KOKO_HEADLESS: '1',
+      KOKO_REDUCED_MOTION: '1',
+    })
+    try {
+    await g.app.getByTestId('app-ready').waitFor({ timeoutMs: 90_000 })
+    await g.app.getByTestId('rail-settings').click()
+    await g.app.getByTestId('settings-tab-appearance').waitFor({ timeoutMs: 30_000 })
+    await g.app.getByTestId('settings-tab-appearance').click()
+    await Bun.sleep(1200)
+    const inView = async () => {
+      if ((await g.app.getByTestId('settings-diff-layout').count()) === 0) return false
+      const row = await g.app.getByTestId('settings-diff-layout').bounds().catch(() => null)
+      return !!row && row.y > 80 && row.y < 700
     }
-    await f.app.getByTestId('settings-diff-layout').waitFor({ timeoutMs: 15_000 })
-    await Bun.sleep(600)
-    await capture(f, path.join(out, `settings-default-${variant}.png`))
+    for (let i = 0; i < 30 && !(await inView()); i++) {
+      await g.app.mouse.wheel({ x: 800, y: 420 }, 0, -450)
+      await Bun.sleep(450)
+    }
+    assert.ok(await inView(), 'the Diffs section scrolls into view')
+    await waitForPainted(g.app, 'Default layout', 15_000)
+    await g.app.getByTestId('settings-diff-layout').hover()
+    await Bun.sleep(1500)
+    await capture(g, path.join(out, `settings-default-${variant}.png`))
     console.log(`shot settings-default-${variant}`)
+    } finally {
+      await g.close().catch(() => {})
+    }
   } catch (error) {
     console.error('PAINTED AT FAILURE:\n' + (await painted(f).catch(() => '')).slice(0, 3000))
     console.error(f.diagnostics())
