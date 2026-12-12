@@ -1112,10 +1112,7 @@ impl Store {
     /// Remember this thread's own diff layout, or reset it to the client's default (`None`).
     pub fn thread_set_diff_layout(&self, id: ThreadId, layout: Option<DiffLayout>) -> Result<()> {
         self.with(|c| {
-            c.execute(
-                "UPDATE threads SET diff_layout = ?2 WHERE id = ?1",
-                params![id.to_string(), layout.map(|layout| layout.as_str())],
-            )?;
+            c.execute("UPDATE threads SET diff_layout = ?2 WHERE id = ?1", params![id.to_string(), layout.map(|layout| layout.as_str())])?;
             Ok(())
         })
     }
@@ -4374,7 +4371,11 @@ mod orchestration_tests {
         store.thread_set_diff_layout(id, Some(DiffLayout::Split)).unwrap();
         assert_eq!(store.thread_get(id).unwrap().unwrap().diff_layout, Some(DiffLayout::Split));
         store.thread_upsert(&thread).unwrap();
-        assert_eq!(store.thread_get(id).unwrap().unwrap().diff_layout, Some(DiffLayout::Split), "an upsert of a stale copy keeps the layout");
+        assert_eq!(
+            store.thread_get(id).unwrap().unwrap().diff_layout,
+            Some(DiffLayout::Split),
+            "an upsert of a stale copy keeps the layout"
+        );
         store.thread_set_diff_layout(id, None).unwrap();
         assert_eq!(store.thread_get(id).unwrap().unwrap().diff_layout, None, "reset to the default");
 
