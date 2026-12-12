@@ -107,3 +107,28 @@ test("an idle compaction's turn ends without an unread mark or a notification", 
   turns.silent({ kind: "idle_compaction_started", turn_id: "turn-failing" })
   assert.equal(turns.silent({ kind: "turn_failed", turn_id: "turn-failing" }), true)
 })
+
+test("a background compaction shows one notice as it happens", async () => {
+  const { BACKGROUND_COMPACTION_HARNESSES, backgroundCompactionDiscardedText, backgroundCompactionText } = await import("../src/compaction.ts")
+  assert.deepEqual(BACKGROUND_COMPACTION_HARNESSES, ["claude-code"])
+  const live = fold([
+    { kind: "turn_started", message_id: "m1", message: { parts: [{ type: "text", text: "next" }] } },
+    {
+      kind: "background_compaction_switched",
+      provider: { kind: "claude-code", instance: "default" },
+      previous_session_id: "source",
+      session_id: "copy",
+      context_tokens_before: 160_000,
+      context_tokens_after: 18_400,
+      tail_turns: 1,
+      cost_usd: 0.25,
+    },
+  ])
+  const notice = live.blocks.find((b) => b.kind === "notice")
+  assert.equal(notice.text, "Compacted in the background: 160K → 18K tokens")
+  assert.equal(notice.text, backgroundCompactionText(160_000, 18_400))
+
+  const discarded = fold([{ kind: "background_compaction_discarded", reason: "reverted", context_tokens_before: 160_000, cost_usd: 0.25 }], live)
+  assert.equal(discarded.blocks.at(-1).text, "Background compaction not used: the conversation was rewound")
+  assert.equal(backgroundCompactionDiscardedText("shutdown"), "Background compaction not used: Koko stopped before it was used")
+})

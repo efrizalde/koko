@@ -46,23 +46,35 @@ fn last_settings_key(thread_id: ThreadId) -> String {
     format!("last_turn_settings:{thread_id}")
 }
 
-/// The provider session a clear replaced, from its event.
+/// The provider session a clear, or a switch to a background compaction copy (issue #386), replaced.
 struct Clear {
     seq: EventSeq,
     previous_session_id: Option<String>,
     provider: ProviderInstance,
+    /// A switch to a compacted copy: the copy carries the turns before it, as a summary.
+    switch: bool,
 }
 
 fn clears(events: &[ThreadEvent]) -> Vec<Clear> {
-    events
+    let mut clears: Vec<Clear> = events
         .iter()
         .filter_map(|event| match &event.payload {
             EventPayload::SessionCleared { previous_session_id, provider } => {
-                Some(Clear { seq: event.seq, previous_session_id: previous_session_id.clone(), provider: provider.clone() })
+                Some(Clear { seq: event.seq, previous_session_id: previous_session_id.clone(), provider: provider.clone(), switch: false })
             }
+            // A switch is recorded on the first turn that ran in the copy, after that turn started: it
+            // stands where that turn starts.
+            EventPayload::BackgroundCompactionSwitched { previous_session_id, provider, .. } => Some(Clear {
+                seq: event.turn_id.and_then(|turn| turn_started_seq(events, turn)).unwrap_or(event.seq),
+                previous_session_id: Some(previous_session_id.clone()),
+                provider: provider.clone(),
+                switch: true,
+            }),
             _ => None,
         })
-        .collect()
+        .collect();
+    clears.sort_by_key(|clear| clear.seq);
+    clears
 }
 
 fn turn_started_seq(events: &[ThreadEvent], turn_id: TurnId) -> Option<EventSeq> {
@@ -97,11 +109,16 @@ pub(super) fn session_for_rewind(events: &[ThreadEvent], target: TurnId, previou
     let clears = clears(events);
     let previous_seq = previous.and_then(|turn| turn_started_seq(events, turn));
     if let Some(previous_seq) = previous_seq
-        && clears.iter().any(|clear| clear.seq > previous_seq && clear.seq < target_seq)
+        && clears.iter().any(|clear| !clear.switch && clear.seq > previous_seq && clear.seq < target_seq)
     {
         return ClearedRewind::Fresh;
     }
-    match clears.into_iter().find(|clear| clear.seq > target_seq) {
+    // The rewind keeps everything through the end of the turn before the target. A clear after the target
+    // replaced the session holding it; a switch to a compacted copy after that kept turn did too, since the
+    // copy holds a summary, not the turns the fork must cut at. Either way the replaced session comes back.
+    let kept_through = previous_seq.unwrap_or(target_seq);
+    let boundary = clears.into_iter().find(|clear| if clear.switch { clear.seq > kept_through } else { clear.seq > target_seq });
+    match boundary {
         Some(clear) => ClearedRewind::Resume { session_id: clear.previous_session_id, provider: clear.provider },
         None => ClearedRewind::Unaffected,
     }
@@ -113,7 +130,12 @@ fn left_key(thread_id: ThreadId) -> String {
 
 /// Remember that `thread` left `session_id` of `provider`, so "Import all" and the session picker don't offer
 /// it as another thread. The newest few are kept.
-fn remember_left_session(store: &koko_store::Store, thread_id: ThreadId, provider: &ProviderInstance, session_id: &str) -> Result<()> {
+pub(super) fn remember_left_session(
+    store: &koko_store::Store,
+    thread_id: ThreadId,
+    provider: &ProviderInstance,
+    session_id: &str,
+) -> Result<()> {
     const KEEP: usize = 32;
     let mut left: Vec<(ProviderInstance, String)> =
         store.meta_get(&left_key(thread_id))?.and_then(|saved| serde_json::from_str(&saved).ok()).unwrap_or_default();
@@ -203,6 +225,7 @@ impl Orchestrator {
         self.forget_native_bindings(&thread)?;
         self.inner.store.meta_set(&format!("handoff:{thread_id}"), "")?;
         self.emit(thread_id, None, EventPayload::SessionCleared { previous_session_id, provider })?;
+        self.reset_background_compaction(thread_id, None, BackgroundCompactionDiscard::Cleared)?;
         Ok(())
     }
 
@@ -286,5 +309,58 @@ mod tests {
         assert_eq!(cleared_through(&events, 6), 5);
         assert_eq!(cleared_through(&events, 4), 3);
         assert_eq!(cleared_through(&events, 2), 0);
+    }
+
+    fn switched(seq: EventSeq, turn: TurnId, from: &str) -> ThreadEvent {
+        event(
+            seq,
+            Some(turn),
+            EventPayload::BackgroundCompactionSwitched {
+                provider: ProviderInstance::default_for(ProviderKind::ClaudeCode),
+                previous_session_id: from.into(),
+                session_id: format!("{from}-copy"),
+                context_tokens_before: 700_000,
+                context_tokens_after: 40_000,
+                tail_turns: 0,
+                cost_usd: None,
+            },
+        )
+    }
+
+    #[test]
+    fn a_rewind_that_keeps_a_turn_before_a_background_switch_resumes_the_source_session() {
+        let (t1, t2, t3, t4) = (TurnId::now_v7(), TurnId::now_v7(), TurnId::now_v7(), TurnId::now_v7());
+        // t1, t2 in "a"; t3 is the first turn in the compacted copy (its switch is recorded after it started); t4 too.
+        let events = vec![started(1, t1), started(2, t2), started(3, t3), switched(4, t3, "a"), started(5, t4)];
+        // Before the switch: "a" holds the kept turns, the copy only a summary of them.
+        assert!(matches!(session_for_rewind(&events, t2, Some(t1)), ClearedRewind::Resume { session_id: Some(ref id), .. } if id == "a"));
+        // The first turn in the copy: what is kept (t2) is in "a", so it comes back. Unlike a clear, not fresh.
+        assert!(matches!(session_for_rewind(&events, t3, Some(t2)), ClearedRewind::Resume { session_id: Some(ref id), .. } if id == "a"));
+        // Both turns in the copy: the copy holds t3, nothing to change.
+        assert!(matches!(session_for_rewind(&events, t4, Some(t3)), ClearedRewind::Unaffected));
+    }
+
+    #[test]
+    fn a_clear_after_a_background_switch_still_resumes_the_copy_for_turns_in_it() {
+        let (t1, t2, t3, t4, t5) = (TurnId::now_v7(), TurnId::now_v7(), TurnId::now_v7(), TurnId::now_v7(), TurnId::now_v7());
+        // t1 in "a"; t2, t3 in the copy "a-copy"; clear; t4, t5 fresh.
+        let events = vec![
+            started(1, t1),
+            started(2, t2),
+            switched(3, t2, "a"),
+            started(4, t3),
+            cleared(5, "a-copy"),
+            started(6, t4),
+            started(7, t5),
+        ];
+        assert!(
+            matches!(session_for_rewind(&events, t3, Some(t2)), ClearedRewind::Resume { session_id: Some(ref id), .. } if id == "a-copy")
+        );
+        assert!(matches!(session_for_rewind(&events, t2, Some(t1)), ClearedRewind::Resume { session_id: Some(ref id), .. } if id == "a"));
+        assert!(matches!(session_for_rewind(&events, t4, Some(t3)), ClearedRewind::Fresh));
+        assert!(matches!(session_for_rewind(&events, t5, Some(t4)), ClearedRewind::Unaffected));
+        // A clear is still where a portable handoff stops; a switch is not.
+        assert_eq!(cleared_through(&events, 7), 5);
+        assert_eq!(cleared_through(&events, 4), 0);
     }
 }

@@ -2,7 +2,7 @@
 // settings, and the transcript notice an idle compaction leaves. GPUIX and mobile
 // print the same text.
 import type { IdleCompactionBlock } from "./transcript.ts"
-import type { IdleCompaction, ProviderKind } from "./types.ts"
+import type { BackgroundCompactionDiscard, IdleCompaction, ProviderKind } from "./types.ts"
 
 export const IDLE_COMPACTION_OPTIONS: readonly { value: IdleCompaction; label: string; description: string }[] = [
   {
@@ -40,6 +40,42 @@ export const AUTO_COMPACT_HARNESSES: readonly ProviderKind[] = ["claude-code", "
 
 /** Harnesses Koko can compact before their cache expires (the daemon's `supports_idle_compaction`). */
 export const IDLE_COMPACTION_HARNESSES: readonly ProviderKind[] = ["claude-code", "codex", "opencode", "pi", "omp"]
+
+/** Labs: harnesses that can prepare a compacted copy in the background (the daemon's `BACKGROUND_COMPACTION_HARNESSES`). */
+export const BACKGROUND_COMPACTION_HARNESSES: readonly ProviderKind[] = ["claude-code"]
+
+/** When a background copy starts when the setting names none, in percent of the compaction limit. */
+export const DEFAULT_BACKGROUND_START_PERCENT = 75
+
+export const BACKGROUND_COMPACTION_COPY = {
+  label: "Compact in the background",
+  description:
+    "Near the limit, Koko prepares a compacted copy while you keep working and switches to it before your next message, so you don't wait for a compaction. The copy costs extra tokens; if anything changed, Koko throws it away and the agent compacts as usual.",
+} as const
+
+const DISCARD_LABELS: Record<BackgroundCompactionDiscard, string> = {
+  stale: "the agent compacted on its own",
+  session_changed: "the chat moved to another session",
+  reverted: "the conversation was rewound",
+  cleared: "a new session started",
+  attachment: "a later message had an attachment",
+  tail_too_large: "too much happened since it was prepared",
+  validation_failed: "the compacted copy did not check out",
+  failed: "the agent could not prepare it",
+  setting_off: "the setting was turned off",
+  superseded: "you asked to compact",
+  shutdown: "Koko stopped before it was used",
+}
+
+/** The notice for a switch to a background copy (the daemon's `background_compaction_text`). */
+export function backgroundCompactionText(before: number, after: number): string {
+  return `Compacted in the background: ${tokenSize(before)} → ${tokenSize(after)} tokens`
+}
+
+/** The notice for a discarded background copy (the daemon's `background_compaction_discarded_text`). */
+export function backgroundCompactionDiscardedText(reason: BackgroundCompactionDiscard): string {
+  return `Background compaction not used: ${DISCARD_LABELS[reason] ?? "it was no longer safe to use"}`
+}
 
 /** 312 000 → "312K", 1 000 000 → "1M", 750 → "750". */
 export function tokenSize(tokens: number): string {

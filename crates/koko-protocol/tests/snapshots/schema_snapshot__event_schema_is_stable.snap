@@ -1277,6 +1277,95 @@ expression: schema_for!(ThreadEvent)
       ]
     },
     {
+      "description": "Labs, \"Compact in the background\" (issue #386): this turn continues in a\ncompacted copy of the thread's provider session that Koko prepared while\nearlier turns ran. The source session is kept: a rewind to a turn before the\nswitch resumes it. Exchanges after the copy was made reached the copy as text,\nin front of this turn's message (provider copy only).",
+      "type": "object",
+      "properties": {
+        "provider": {
+          "description": "The harness account both sessions belong to.",
+          "$ref": "#/$defs/ProviderInstance"
+        },
+        "previous_session_id": {
+          "description": "The session the thread had before the switch. Rewinds before the switch go back to it.",
+          "type": "string"
+        },
+        "session_id": {
+          "description": "The compacted copy the thread continues in.",
+          "type": "string"
+        },
+        "context_tokens_before": {
+          "description": "Context size of the source when it was copied.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "context_tokens_after": {
+          "description": "Context size of the copy after its compaction.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "tail_turns": {
+          "description": "Exchanges after the copy was made, carried into it as text.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "cost_usd": {
+          "description": "What the copy's compaction cost, when the harness reported it.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "kind": {
+          "type": "string",
+          "const": "background_compaction_switched"
+        }
+      },
+      "required": [
+        "kind",
+        "provider",
+        "previous_session_id",
+        "session_id",
+        "context_tokens_before",
+        "context_tokens_after",
+        "tail_turns"
+      ]
+    },
+    {
+      "description": "Labs, \"Compact in the background\": a prepared (or half-prepared) copy was\nthrown away and the thread keeps its own session; the harness compacts it\nas it always does. Carries what the copy cost, so the spend stays visible.",
+      "type": "object",
+      "properties": {
+        "reason": {
+          "$ref": "#/$defs/BackgroundCompactionDiscard"
+        },
+        "context_tokens_before": {
+          "description": "Context size of the source when it was copied.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "cost_usd": {
+          "description": "What the copy's compaction cost, when it got that far and the harness reported it.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "kind": {
+          "type": "string",
+          "const": "background_compaction_discarded"
+        }
+      },
+      "required": [
+        "kind",
+        "reason",
+        "context_tokens_before"
+      ]
+    },
+    {
       "description": "Provider emitted an informational notice (compaction, status, warnings).",
       "type": "object",
       "properties": {
@@ -4492,6 +4581,66 @@ expression: schema_for!(ThreadEvent)
           "default": false
         }
       }
+    },
+    "BackgroundCompactionDiscard": {
+      "description": "Why a background compaction copy was thrown away (`BackgroundCompactionDiscarded`).",
+      "oneOf": [
+        {
+          "description": "The harness compacted the thread itself after the copy was made.",
+          "type": "string",
+          "const": "stale"
+        },
+        {
+          "description": "The thread left the copied session (another account, harness or session).",
+          "type": "string",
+          "const": "session_changed"
+        },
+        {
+          "description": "The conversation was rewound or a message edited after the copy was made.",
+          "type": "string",
+          "const": "reverted"
+        },
+        {
+          "description": "`/clear` started a fresh session.",
+          "type": "string",
+          "const": "cleared"
+        },
+        {
+          "description": "A later exchange carried an image or file the copy cannot be given as text.",
+          "type": "string",
+          "const": "attachment"
+        },
+        {
+          "description": "Too much happened after the copy was made to carry it over as text.",
+          "type": "string",
+          "const": "tail_too_large"
+        },
+        {
+          "description": "The copy did not come back compacted, or not smaller.",
+          "type": "string",
+          "const": "validation_failed"
+        },
+        {
+          "description": "The copy could not be prepared (the harness failed, timed out or tried to do work).",
+          "type": "string",
+          "const": "failed"
+        },
+        {
+          "description": "The setting was turned off for this harness.",
+          "type": "string",
+          "const": "setting_off"
+        },
+        {
+          "description": "The person asked for `/compact` themselves.",
+          "type": "string",
+          "const": "superseded"
+        },
+        {
+          "description": "The daemon stopped before the copy was used.",
+          "type": "string",
+          "const": "shutdown"
+        }
+      ]
     },
     "NoticeLevel": {
       "type": "string",

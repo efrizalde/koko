@@ -3471,6 +3471,94 @@ pub struct CompactionSettings {
     /// (100 000..=1 000 000 tokens). A harness absent here keeps its default.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub auto_compact_tokens: BTreeMap<ProviderKind, u64>,
+    /// Labs, "Compact in the background" (issue #386), per harness: off unless the
+    /// harness is listed. While a turn runs, Koko prepares a compacted copy of the
+    /// thread's session and switches to it at the next message. Only harnesses in
+    /// [`BACKGROUND_COMPACTION_HARNESSES`] take part; others keep today's behavior.
+    #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub background: std::collections::BTreeSet<ProviderKind>,
+    /// When the background copy is prepared, as a percentage of the known limit (the
+    /// auto-compact threshold, else the context window), 50..=95. Absent: 75.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub background_start_percent: Option<u8>,
+}
+
+/// Harnesses with a safe native path for background compaction: they fork a saved
+/// session at a turn boundary and leave the source untouched (Claude Code's
+/// `--fork-session` with `--resume-session-at`).
+pub const BACKGROUND_COMPACTION_HARNESSES: [ProviderKind; 1] = [ProviderKind::ClaudeCode];
+/// Where the background copy starts when no percentage is set.
+pub const DEFAULT_BACKGROUND_START_PERCENT: u8 = 75;
+/// The range of percentages Koko accepts.
+pub const BACKGROUND_START_PERCENT_RANGE: std::ops::RangeInclusive<u8> = 50..=95;
+
+/// Why a background compaction copy was thrown away (`BackgroundCompactionDiscarded`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum BackgroundCompactionDiscard {
+    /// The harness compacted the thread itself after the copy was made.
+    Stale,
+    /// The thread left the copied session (another account, harness or session).
+    SessionChanged,
+    /// The conversation was rewound or a message edited after the copy was made.
+    Reverted,
+    /// `/clear` started a fresh session.
+    Cleared,
+    /// A later exchange carried an image or file the copy cannot be given as text.
+    Attachment,
+    /// Too much happened after the copy was made to carry it over as text.
+    TailTooLarge,
+    /// The copy did not come back compacted, or not smaller.
+    ValidationFailed,
+    /// The copy could not be prepared (the harness failed, timed out or tried to do work).
+    Failed,
+    /// The setting was turned off for this harness.
+    SettingOff,
+    /// The person asked for `/compact` themselves.
+    Superseded,
+    /// The daemon stopped before the copy was used.
+    Shutdown,
+}
+
+impl BackgroundCompactionDiscard {
+    /// Why, in a few words, for the transcript's notice ("Background compaction not used: …").
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Stale => "the agent compacted on its own",
+            Self::SessionChanged => "the chat moved to another session",
+            Self::Reverted => "the conversation was rewound",
+            Self::Cleared => "a new session started",
+            Self::Attachment => "a later message had an attachment",
+            Self::TailTooLarge => "too much happened since it was prepared",
+            Self::ValidationFailed => "the compacted copy did not check out",
+            Self::Failed => "the agent could not prepare it",
+            Self::SettingOff => "the setting was turned off",
+            Self::Superseded => "you asked to compact",
+            Self::Shutdown => "Koko stopped before it was used",
+        }
+    }
+}
+
+/// 312 000 → "312K", 1 000 000 → "1M", 750 → "750" (the client's `tokenSize`).
+pub fn token_size(tokens: u64) -> String {
+    if tokens >= 1_000_000 {
+        let tenths = (tokens + 50_000) / 100_000;
+        return if tenths.is_multiple_of(10) { format!("{}M", tenths / 10) } else { format!("{}.{}M", tenths / 10, tenths % 10) };
+    }
+    if tokens >= 1000 {
+        return format!("{}K", (tokens + 500) / 1000);
+    }
+    tokens.to_string()
+}
+
+/// The transcript's line for `BackgroundCompactionSwitched`.
+pub fn background_compaction_text(before: u64, after: u64) -> String {
+    format!("Compacted in the background: {} → {} tokens", token_size(before), token_size(after))
+}
+
+/// The transcript's line for `BackgroundCompactionDiscarded`.
+pub fn background_compaction_discarded_text(reason: BackgroundCompactionDiscard) -> String {
+    format!("Background compaction not used: {}", reason.label())
 }
 
 /// The smallest auto-compact threshold Koko accepts.
@@ -3484,7 +3572,20 @@ impl CompactionSettings {
         if self.auto_compact_tokens.values().any(|tokens| !(MIN_AUTO_COMPACT_TOKENS..=MAX_AUTO_COMPACT_TOKENS).contains(tokens)) {
             return Err("Set the auto-compact threshold between 100 000 and 1 000 000 tokens, or choose Default.".into());
         }
+        if self.background_start_percent.is_some_and(|percent| !BACKGROUND_START_PERCENT_RANGE.contains(&percent)) {
+            return Err("Start background compaction between 50% and 95% of the limit.".into());
+        }
         Ok(())
+    }
+
+    /// Whether "Compact in the background" is on for this harness (and the harness can take part).
+    pub fn background_for(&self, kind: ProviderKind) -> bool {
+        BACKGROUND_COMPACTION_HARNESSES.contains(&kind) && self.background.contains(&kind)
+    }
+
+    /// The share of the limit at which the background copy is prepared, in percent.
+    pub fn background_start_percent(&self) -> u8 {
+        self.background_start_percent.unwrap_or(DEFAULT_BACKGROUND_START_PERCENT)
     }
 }
 
@@ -4949,8 +5050,45 @@ mod compaction_settings_tests {
         let json = serde_json::to_value(CompactionSettings {
             idle: IdleCompaction::BeforeCacheExpires,
             auto_compact_tokens: [(ProviderKind::Codex, 300_000)].into_iter().collect(),
+            ..Default::default()
         })
         .unwrap();
         assert_eq!(json, serde_json::json!({ "idle": "before_cache_expires", "auto_compact_tokens": { "codex": 300_000 } }));
+    }
+
+    #[test]
+    fn background_compaction_is_off_by_default_and_only_for_harnesses_with_a_safe_path() {
+        let settings: CompactionSettings = serde_json::from_str("{}").unwrap();
+        assert!(!settings.background_for(ProviderKind::ClaudeCode), "off by default");
+        assert_eq!(settings.background_start_percent(), DEFAULT_BACKGROUND_START_PERCENT);
+        let on =
+            CompactionSettings { background: [ProviderKind::ClaudeCode, ProviderKind::Codex].into_iter().collect(), ..Default::default() };
+        assert!(on.background_for(ProviderKind::ClaudeCode));
+        assert!(!on.background_for(ProviderKind::Codex), "a harness without a safe native path keeps today's behavior");
+        assert_eq!(
+            serde_json::to_value(&on).unwrap(),
+            serde_json::json!({ "idle": "when_you_return", "background": ["claude-code", "codex"] })
+        );
+    }
+
+    #[test]
+    fn background_compaction_notices_read_like_the_client_sizes() {
+        assert_eq!(token_size(312_000), "312K");
+        assert_eq!(token_size(1_000_000), "1M");
+        assert_eq!(token_size(1_250_000), "1.3M");
+        assert_eq!(token_size(750), "750");
+        assert_eq!(background_compaction_text(160_000, 18_400), "Compacted in the background: 160K → 18K tokens");
+        assert_eq!(
+            background_compaction_discarded_text(BackgroundCompactionDiscard::Reverted),
+            "Background compaction not used: the conversation was rewound"
+        );
+    }
+
+    #[test]
+    fn the_background_start_is_between_50_and_95_percent() {
+        let with = |percent| CompactionSettings { background_start_percent: Some(percent), ..Default::default() }.validate();
+        assert!(with(50).is_ok() && with(95).is_ok());
+        assert!(with(49).unwrap_err().contains("between 50% and 95%"));
+        assert!(with(96).is_err());
     }
 }
