@@ -37,6 +37,11 @@ import { observeElementBounds, type LayoutRect } from '../native/layout.ts'
 import { EditFromHereDialog } from './EditFromHereDialog.tsx'
 import { ShareImageAction } from './ShareImageDialog.tsx'
 import { TokenText, tokenSegments } from './InlineTokens.tsx'
+import { USER_MESSAGE_CLAMP_LINES, clampHeight, clampOverflows } from '../../../../packages/koko-client/src/messageClamp.ts'
+import { useFindTarget, useOpenForFind } from '../find/mark.ts'
+import { EDGE_FADE } from '../native/local-build.ts'
+import { clear } from '../notes/kit.tsx'
+import { keyboardAnswer } from '../requests/Panel.tsx'
 
 /** `MessageActionButton` + `CopyAction`: a 2em square, copy glyph swapping to a
  *  green check for 1.4s through `IconSwap` (here the kit's `Swap`, 250 ms). */
@@ -91,7 +96,7 @@ export function messageText(parts: ContentPart[]): string {
 /** The footer's height: `pt-1` over a 24px action. */
 const FOOTER_HEIGHT = 28
 
-export const UserBubble = memo(function UserBubble({ parts, at, id, pending = false, clampLines, edit }: { parts: ContentPart[]; at: string; /** The message id: an optimistic bubble keeps it when the daemon's copy replaces it. */ id?: string; pending?: boolean; clampLines?: number; /** Edit-from-here (#252): the turn this message started, when rewinding to it is offered. */ edit?: { threadId: string; turnId: string; disabled: boolean } }) {
+export const UserBubble = memo(function UserBubble({ parts, at, id, pending = false, clampLines = USER_MESSAGE_CLAMP_LINES, clampLabel = 'Show more', clampTestId = 'user-clamp-toggle', seq, edit }: { parts: ContentPart[]; at: string; /** The message id: an optimistic bubble keeps it when the daemon's copy replaces it. */ id?: string; pending?: boolean; /** Line budget past which the message clamps with a fade and a toggle (#286); a subagent prompt passes its tighter budget. */ clampLines?: number; /** The toggle's collapsed label ("Show full prompt" for a subagent prompt). */ clampLabel?: string; clampTestId?: string; /** The block's seq, so a find jump into the clamped text opens it. */ seq?: number; /** Edit-from-here (#252): the turn this message started, when rewinding to it is offered. */ edit?: { threadId: string; turnId: string; disabled: boolean } }) {
   const t = useTheme()
   const g = useGlass()
   const [hover, setHover] = useState(false)
@@ -127,18 +132,22 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
   const text = useMemo(() => messageText(parts), [parts])
   // Short one-line messages with `code` spans get chips like desktop's inline code.
   const chips = useMemo(() => {
-    if (clampLines || text.length > 70 || text.includes('\n') || !/`[^`]+`/.test(text)) return null
+    if (text.length > 70 || text.includes('\n') || !/`[^`]+`/.test(text)) return null
     return text.split(/(`[^`]+`)/).filter(Boolean).map((seg) => seg.length > 2 && seg.startsWith('`') && seg.endsWith('`') ? { code: true, text: seg.slice(1, -1) } : { code: false, text: seg })
-  }, [text, clampLines])
-  const tokens = useMemo(() => (clampLines ? null : tokenSegments(parts)), [parts, clampLines])
+  }, [text])
+  const tokens = useMemo(() => tokenSegments(parts), [parts])
   const plainText = useMemo(() => parts.map((p) => (p.type === 'text' ? p.text : '')).join(''), [parts])
+  // Find in thread: a jump to a match inside the clamped text opens it, like a folded work row.
+  const findTarget = useFindTarget(seq, 'message')
+  useOpenForFind(findTarget?.generation ?? 0, expanded, setExpanded)
   useEffect(() => {
-    if (!clampLines || expanded) return
-    // One post-layout read, never per-frame measurement or polling.
+    if (expanded) return
+    // One post-layout read of the rendered height, never per-frame measurement or polling: a recycled
+    // row re-measures once on mount, and wrapping or font changes are already in the number.
     const timer = setTimeout(() => {
       if (!body.current) return
       const bounds = renderer.getElementBounds?.(body.current.id)
-      if (bounds) setOverflowing(bounds.height >= TEXT.lineHeight * clampLines - 1)
+      if (bounds) setOverflowing(clampOverflows(bounds.height, TEXT.lineHeight, clampLines))
     }, 30)
     return () => clearTimeout(timer)
   }, [text, clampLines, expanded, renderer])
@@ -148,6 +157,8 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
   if (inbound) return <InboundMessage part={inbound} at={at} />
   if (results) return <DelegatedResults items={results} at={at} />
   const files = parts.filter((p): p is Extract<ContentPart, { type: 'image' | 'media' | 'attachment' }> => p.type === 'image' || p.type === 'media' || p.type === 'attachment')
+  const bubbleFill = raisedFill(g, t.variant === 'dark' ? t.composer : 'rgba(255, 255, 255, 0.743)')
+  const shut = !expanded
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
       {systemRow && (
@@ -201,25 +212,36 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
                   borderWidth: 1,
                   borderColor: 'rgba(0, 0, 0, 0)',
                   // Whole-window glass: the raised tint over the coat, not the composer's near-opaque fill.
-                  backgroundColor: raisedFill(g, t.variant === 'dark' ? t.composer : 'rgba(255, 255, 255, 0.743)'),
+                  backgroundColor: bubbleFill,
                 }}
               >
                 {/* Plain text, not <markdown>: native markdown has no intrinsic width, and the
-                    bubble must hug short messages (`w-max max-w-full`). */}
-                <div style={{ display: 'flex', flexDirection: 'column', ...(clampLines && !expanded ? { maxHeight: TEXT.lineHeight * clampLines, overflow: 'hidden' as const } : {}) }}>
-                  {tokens ? <TokenText segments={tokens} /> : chips ? (
-                    <div style={{ display: 'flex', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center' }}>
-                      {chips.map((seg, i) => seg.code
-                        ? <div key={i} style={{ paddingLeft: 5.6, paddingRight: 5.6, marginLeft: 2, marginRight: 2, borderRadius: 6.4, backgroundColor: t.variant === 'dark' ? 'rgba(252, 252, 252, 0.09)' : 'rgba(13, 13, 13, 0.09)' }}>
-                            <text style={{ color: t.text, fontSize: CODE.size, lineHeight: TEXT.lineHeight, fontFamily: FONT_MONO, userSelect: 'text' }}>{seg.text}</text>
-                          </div>
-                        : <text key={i} style={{ color: t.text, fontSize: TEXT.size, lineHeight: TEXT.lineHeight, fontFamily: FONT_UI, whiteSpace: 'nowrap', userSelect: 'text' }}>{seg.text}</text>)}
+                    bubble must hug short messages (`w-max max-w-full`). Past the line budget the
+                    message clamps (#286): the full text stays in the tree (selection, copy, and
+                    screen readers reach all of it), only the paint stops, under a fade. */}
+                <div style={{ display: 'flex', flexDirection: 'column', position: 'relative' }}>
+                  <div style={{ display: 'flex', flexDirection: 'column', ...(shut ? { maxHeight: clampHeight(TEXT.lineHeight, clampLines), overflow: 'hidden' as const } : {}) }} edgeFade={g.on && EDGE_FADE && shut ? { bottom: 49 } : undefined}>
+                    <div ref={body} style={{ display: 'flex', flexDirection: 'column' }}>
+                      {tokens ? <TokenText segments={tokens} /> : chips ? (
+                        <div style={{ display: 'flex', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center' }}>
+                          {chips.map((seg, i) => seg.code
+                            ? <div key={i} style={{ paddingLeft: 5.6, paddingRight: 5.6, marginLeft: 2, marginRight: 2, borderRadius: 6.4, backgroundColor: t.variant === 'dark' ? 'rgba(252, 252, 252, 0.09)' : 'rgba(13, 13, 13, 0.09)' }}>
+                                <text style={{ color: t.text, fontSize: CODE.size, lineHeight: TEXT.lineHeight, fontFamily: FONT_MONO, userSelect: 'text' }}>{seg.text}</text>
+                              </div>
+                            : <text key={i} style={{ color: t.text, fontSize: TEXT.size, lineHeight: TEXT.lineHeight, fontFamily: FONT_UI, whiteSpace: 'nowrap', userSelect: 'text' }}>{seg.text}</text>)}
+                        </div>
+                      ) : <text style={{ color: t.text, fontSize: TEXT.size, lineHeight: TEXT.lineHeight, fontFamily: FONT_UI, userSelect: 'text' }}>{text}</text>}
                     </div>
-                  ) : <text ref={body} style={{ color: t.text, fontSize: TEXT.size, lineHeight: TEXT.lineHeight, fontFamily: FONT_UI, userSelect: 'text', ...(clampLines && !expanded ? { lineClamp: clampLines } : {}) }}>{text}</text>}
+                  </div>
+                  {shut && overflowing && !g.on && <div style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: 49, pointerEvents: 'none', background: { type: 'linear-gradient', angle: 180, stops: [{ color: clear(bubbleFill), position: 0 }, { color: bubbleFill, position: 1 }] } }} />}
                 </div>
+                {(overflowing || expanded) && (
+                  <div style={g.on && !EDGE_FADE && shut ? { display: 'flex', flexDirection: 'column', marginTop: 6, paddingTop: 6, borderTopWidth: 1, borderColor: g.rim } : { display: 'flex', flexDirection: 'column' }}>
+                    <Button variant="ghost" size="sm" testId={clampTestId} label={expanded ? 'Show less of your message' : `${clampLabel} of your message`} onKeyboard={keyboardAnswer} onClick={() => setExpanded(!expanded)} style={{ alignSelf: 'flex-start', marginLeft: -8 }}>{expanded ? 'Show less' : clampLabel}</Button>
+                  </div>
+                )}
               </div>
             )}
-            {clampLines && (overflowing || expanded) && <Button variant="ghost" size="sm" testId="subagent-prompt-toggle" onClick={() => setExpanded(!expanded)} style={{ alignSelf: 'flex-start' }}>{expanded ? 'Show less' : 'Show full prompt'}</Button>}
 
             {/* Hover footer below the bubble (`absolute top-full right-0 pt-1`). The owner's own bounds
                 reach down over it (`FOOTER_HEIGHT` padding, cancelled by the margin), so the pointer keeps
@@ -294,12 +316,12 @@ function FileChip({ name, assetId, onPreview }: { name: string; assetId?: string
 }
 
 /** An inline bubble for a message sent mid-turn (`WorkRow` case "user"). */
-export function MidTurnMessage({ parts, at }: { parts: ContentPart[]; at: string }) {
+export function MidTurnMessage({ parts, at, seq }: { parts: ContentPart[]; at: string; seq?: number }) {
   // Inside a work group the stem runs past the message (`../tree`).
   const tree = useTreeSlot()
   return (
     <div paintTransform={tree.rise} style={{ position: 'relative', paddingTop: 12, paddingBottom: 16 }}>
-      <UserBubble parts={parts} at={at} />
+      <UserBubble parts={parts} at={at} seq={seq} />
       {tree.lines}
     </div>
   )
