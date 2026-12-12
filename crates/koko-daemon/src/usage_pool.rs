@@ -189,7 +189,7 @@ pub fn pool_limits(sources: Vec<MachineLimits>) -> UsageLimitsResult {
             providers.push(global);
         }
     }
-    UsageLimitsResult { providers, refreshing: Vec::new(), accounts, machines, quota_sources: Vec::new() }
+    UsageLimitsResult { providers, refreshing: Vec::new(), accounts, machines, quota_sources: Vec::new(), forecast: None }
 }
 
 /// A validated quota payload: windows bound to provider instances.
@@ -382,6 +382,7 @@ mod tests {
                 accounts,
                 machines: Vec::new(),
                 quota_sources: Vec::new(),
+                forecast: None,
             },
         }
     }

@@ -2488,7 +2488,7 @@ fn lent_usage(limits: UsageLimitsResult, instance: &ProviderInstance, lender_def
         accounts.push(global);
     }
     let refreshing = limits.refreshing.into_iter().filter(|kind| *kind == instance.kind).collect();
-    UsageLimitsResult { providers: Vec::new(), refreshing, accounts, machines: Vec::new(), quota_sources: Vec::new() }
+    UsageLimitsResult { providers: Vec::new(), refreshing, accounts, machines: Vec::new(), quota_sources: Vec::new(), forecast: None }
 }
 
 /// The lent account's entry in a lender's answer, and nothing else: never another account's limits.
@@ -3024,6 +3024,7 @@ mod tests {
             accounts: vec![entry(Some("other"), 50.0), entry(Some("lent"), 10.0)],
             machines: Vec::new(),
             quota_sources: Vec::new(),
+            forecast: None,
         };
         let instance = |id: &str| ProviderInstance { kind: ProviderKind::ClaudeCode, instance: id.into() };
         let out = lent_usage(all(), &instance("lent"), "default");
