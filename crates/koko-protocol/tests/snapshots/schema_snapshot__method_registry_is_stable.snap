@@ -180,6 +180,7 @@ expression: names
 - usage.reset_credit.redeem
 - peer.usage.snapshot
 - access.pairing.create
+- access.pairing.status
 - access.exposure.get
 - access.exposure.set
 - access.tokens.list

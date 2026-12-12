@@ -39,7 +39,7 @@ The path-based minimums take precedence:
 
 - Changes confined to TypeScript, GPUIX, mobile, or scripts run without Cargo.
 - Every `crates/koko-protocol/**` change reaches at least T2 and checks the protocol crate, TypeScript client tests, and GPUIX typechecking.
-- Changes below the daemon’s `access`, `network`, `previews`, `self_update`, or `app_tools` paths reach T2 and run `cargo nextest run --profile security`. The 13 targeted tests are configured in `.config/nextest.toml`.
+- Changes below the daemon’s `access`, `network`, `previews`, `self_update`, or `app_tools` paths reach T2 and run `cargo nextest run --profile security`. The 14 targeted tests are configured in `.config/nextest.toml`.
 - Store `lib.rs`, `schema.rs`, and migration edits reach T2 and check `koko-store`.
 - Workspace manifests, the Rust toolchain pin, Cargo configuration, and nextest configuration push verification toward T3.
 

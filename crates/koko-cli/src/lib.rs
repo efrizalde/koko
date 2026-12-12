@@ -10,6 +10,7 @@ mod machines;
 mod mcp_bridge;
 mod open_url;
 mod outbox;
+mod pair;
 mod plugin_sync;
 mod render;
 mod requests;
@@ -618,7 +619,8 @@ enum Cmd {
         #[arg(long)]
         limits: bool,
     },
-    /// Pair another device: prints a one-time code and the endpoints to use.
+    /// Pair another device: prints a single-use code, this host's identity and the addresses to use.
+    /// At a terminal it also draws a QR code and waits until a device has used the code.
     Pair {
         #[arg(long)]
         label: Option<String>,
@@ -635,6 +637,15 @@ enum Cmd {
         /// so devices on the tailnet can scan the invitation and connect directly.
         #[arg(long)]
         tailscale: bool,
+        /// Never draw the QR code. It is already left out when output is not a terminal.
+        #[arg(long)]
+        no_qr: bool,
+        /// Wait until a device uses the code, even when output is not a terminal or with --json.
+        #[arg(long, conflicts_with = "no_wait")]
+        wait: bool,
+        /// Print the invitation and return at once.
+        #[arg(long)]
+        no_wait: bool,
     },
     /// List or revoke access tokens.
     Tokens {
@@ -2862,29 +2873,10 @@ pub async fn run() -> Result<()> {
                 if json { println!("{}", serde_json::to_string_pretty(&r)?) } else { render::usage(&r) }
             }
         }
-        Cmd::Pair { label, role, allow_elevated, address, tailscale } => {
-            // Validate before minting a code, so a typo doesn't waste an invitation.
-            let address = address.map(|value| koko_client::address::normalize(&value)).transpose()?;
-            let info = client.call::<DaemonInfoMethod>(Empty {}).await?;
-            if tailscale {
-                let exposure = client.call::<ExposureSet>(ExposureSetParams { tailscale: true, mode: None }).await?;
-                if !json {
-                    eprintln!("Listening on {}", exposure.listeners.join(", "));
-                }
-            }
-            let role =
-                role.parse::<ClientRole>().map_err(|()| anyhow!("unknown pairing role {role:?}; use viewer, agent, operator, or admin"))?;
-            let mut pairing =
-                client.call::<PairingCreate>(PairingCreateParams { label, role: Some(role), allow_elevated, ..Default::default() }).await?;
-            if let Some(address) = address {
-                pairing.endpoints = vec![address];
-            }
-            let report = koko_client::pairing::PairingReport::new(&pairing, &info.environment_id)?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&report)?);
-            } else {
-                print!("{}", report.render());
-            }
+        Cmd::Pair { label, role, allow_elevated, address, tailscale, no_qr, wait, no_wait } => {
+            let args = pair::PairArgs { label, role, allow_elevated, address, tailscale, no_qr, wait, no_wait };
+            let target = pair::Target { url: cli.url.as_deref(), data_dir: cli.data_dir.as_deref(), token_given: cli.token.is_some() };
+            pair::run(&client, args, json, target).await?;
         }
         Cmd::Tokens { cmd } => match cmd.unwrap_or(TokensCmd::List) {
             TokensCmd::List => {

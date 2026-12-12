@@ -295,5 +295,8 @@ mod accounts_write_tests {
         ] {
             assert_eq!(crate::methods::scope_for(method), Some(Some(Scope::AccessWrite)), "{method}");
         }
+        // Following an invitation is inspection: it can neither mint nor reveal a code.
+        assert_eq!(crate::methods::scope_for("access.pairing.status"), Some(Some(Scope::AccessRead)));
+        assert!(!ClientRole::Admin.scopes().contains(&Scope::AccessRead));
     }
 }

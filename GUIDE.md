@@ -255,6 +255,8 @@ A code works once for ten minutes. Generate one per client. Paste the full invit
 
 New pairings use the scoped Agent role. Legacy Operator and Admin require explicit consent and add terminal or management capabilities. An upgrade preserves stored scopes and daemon-side checks apply across transport and clients.
 
+On a host with no screen, `koko pair` prints the code, the host identity, and each address with its invitation. The invitation carries the host identity, and the joining device refuses a host that answers with another. At a terminal it also draws a QR code and waits until a device uses the code, then names the device, its role, and the `koko tokens revoke` command that removes it. Output to a pipe or log gets no QR and returns at once. Use `--no-qr` to leave out the QR code, `--no-wait` to return at once, or `--wait` to wait from a script. Stopping the wait does not cancel the code. Joining needs no approval on the host: whoever presents the code before it expires gets the role chosen here, so keep the code out of shared logs and chat.
+
 ### Use a tunnel or an existing HTTPS proxy
 
 For an SSH tunnel, leave the daemon on the remote host’s loopback interface and forward a local port from your desktop.

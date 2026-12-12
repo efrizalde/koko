@@ -17,8 +17,21 @@ pub struct PairingAddress {
 pub struct PairingReport {
     pub code: String,
     pub expires_at: chrono::DateTime<chrono::Utc>,
+    /// The host identity the invitation carries. A joining desktop or phone compares it with the
+    /// `environment_id` the host answers `POST /pair` with and refuses a mismatch.
     pub environment_id: String,
     pub addresses: Vec<PairingAddress>,
+    /// Follows the invitation with `access.pairing.status`; absent from older daemons.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pairing_id: Option<String>,
+}
+
+/// What `render_with` draws besides the code and addresses.
+#[derive(Debug, Clone, Copy)]
+pub struct RenderOptions {
+    /// Draw the invitation as a terminal QR code. Callers pass `false` when output is not a
+    /// terminal, so logs and pipes get text only.
+    pub qr: bool,
 }
 
 const LOCAL_ONLY: &str = "Local only / SSH tunnel";
@@ -61,7 +74,13 @@ impl PairingReport {
                 .append_pair("environment", environment_id);
             addresses.push(PairingAddress { address, kind, invitation: invitation.into() });
         }
-        Ok(Self { code: pairing.code.clone(), expires_at: pairing.expires_at, environment_id: environment_id.into(), addresses })
+        Ok(Self {
+            code: pairing.code.clone(),
+            expires_at: pairing.expires_at,
+            environment_id: environment_id.into(),
+            addresses,
+            pairing_id: pairing.pairing_id.map(|id| id.to_string()),
+        })
     }
 
     /// The invitation another device should scan: the first address that is
@@ -71,16 +90,25 @@ impl PairingReport {
     }
 
     pub fn render(&self) -> String {
+        self.render_with(RenderOptions { qr: true })
+    }
+
+    pub fn render_with(&self, options: RenderOptions) -> String {
         use std::fmt::Write;
         let mut out = String::new();
         writeln!(out, "\nPair a device\n").unwrap();
         writeln!(out, "Pairing code: {}", self.code).unwrap();
-        writeln!(out, "Use once before {} (10 minutes).\n", self.expires_at.format("%Y-%m-%d %H:%M:%S UTC")).unwrap();
-        if let Some(remote) = self.remote()
-            && let Ok(qr) = qr_text(&remote.invitation)
-        {
-            writeln!(out, "Scan with the Koko mobile app, or open the invitation below on another device.\n").unwrap();
-            writeln!(out, "{qr}").unwrap();
+        writeln!(out, "Use once before {} (10 minutes).", self.expires_at.format("%Y-%m-%d %H:%M:%S UTC")).unwrap();
+        writeln!(out, "Host identity: {}", self.environment_id).unwrap();
+        writeln!(out, "The invitation carries this identity, and the joining device refuses a host that answers with another.\n").unwrap();
+        if let Some(remote) = self.remote() {
+            match qr_text(&remote.invitation) {
+                Ok(qr) if options.qr => {
+                    writeln!(out, "Scan with the Koko mobile app, or open the invitation below on another device.\n").unwrap();
+                    writeln!(out, "{qr}").unwrap();
+                }
+                _ => writeln!(out, "Open the invitation below on another device.\n").unwrap(),
+            }
         }
         writeln!(out, "On your desktop, choose Switch environment → Add environment.").unwrap();
         writeln!(out, "Paste an address and the code, or paste its complete invitation.\n").unwrap();
@@ -153,6 +181,7 @@ mod tests {
             code: "000123".into(),
             expires_at: chrono::Utc::now(),
             endpoints: vec!["wss://vps.example/koko/ws".into(), "ws://[2001:db8::1]:4173/ws".into()],
+            pairing_id: None,
         };
         let report = PairingReport::new(&pairing, "environment-one").unwrap();
         assert_eq!(report.addresses[0].address, "https://vps.example/koko");
@@ -176,6 +205,7 @@ mod tests {
                 "ws://host.tail.ts.net:4173/ws".into(),
                 "ws://100.64.0.1:4173/ws".into(),
             ],
+            pairing_id: None,
         };
         let report = PairingReport::new(&pairing, "env").unwrap();
         assert_eq!(report.addresses[0].kind, "HTTPS");
@@ -184,13 +214,45 @@ mod tests {
     }
     #[test]
     fn local_only_output_explains_next_step_and_never_claims_remote_access() {
-        let pairing =
-            PairingCreateResult { code: "123456".into(), expires_at: chrono::Utc::now(), endpoints: vec!["ws://127.0.0.1:4173/ws".into()] };
+        let pairing = PairingCreateResult {
+            code: "123456".into(),
+            expires_at: chrono::Utc::now(),
+            endpoints: vec!["ws://127.0.0.1:4173/ws".into()],
+            pairing_id: None,
+        };
         let output = PairingReport::new(&pairing, "host").unwrap().render();
         assert!(output.contains("No remote address detected"));
         assert!(output.contains("SSH tunnel"));
         assert!(output.contains("--tailscale"));
         assert!(!output.contains("Scan with"));
         assert!(output.contains("UTC"));
+    }
+    #[test]
+    fn headless_output_shows_the_identity_the_device_checks_and_can_leave_out_the_qr() {
+        let pairing = PairingCreateResult {
+            code: "246810".into(),
+            expires_at: chrono::Utc::now(),
+            endpoints: vec!["ws://100.64.0.9:4173/ws".into()],
+            pairing_id: Some("9a1f2b3c-0000-4000-8000-000000000001".parse().unwrap()),
+        };
+        let report = PairingReport::new(&pairing, "env-headless").unwrap();
+        // The identity printed is the one in the invitation, which the joining device compares with the host's answer.
+        let invitation = Url::parse(&report.addresses[0].invitation).unwrap();
+        let environment = invitation.query_pairs().find(|(key, _)| key == "environment").map(|(_, value)| value.into_owned());
+        assert_eq!(environment.as_deref(), Some("env-headless"));
+        let with_qr = report.render_with(RenderOptions { qr: true });
+        let text_only = report.render_with(RenderOptions { qr: false });
+        for output in [&with_qr, &text_only] {
+            assert!(output.contains("Pairing code: 246810"));
+            assert!(output.contains("Host identity: env-headless"));
+            assert!(output.contains(&report.addresses[0].invitation));
+        }
+        assert!(with_qr.contains("Scan with the Koko mobile app") && with_qr.contains('█'));
+        assert!(!text_only.contains("Scan with") && !text_only.contains('█') && !text_only.contains('▀'));
+        assert!(text_only.contains("Open the invitation below on another device."));
+        assert_eq!(report.render(), with_qr, "callers that do not choose keep the QR");
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["pairing_id"], "9a1f2b3c-0000-4000-8000-000000000001");
+        assert_eq!(json["environment_id"], "env-headless");
     }
 }

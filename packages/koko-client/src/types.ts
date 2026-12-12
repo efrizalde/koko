@@ -4670,6 +4670,20 @@ export interface PairingCreateResult {
   code: string;
   expires_at: DateTime;
   endpoints: string[];
+  /** Follows the invitation with `access.pairing.status`; absent from older daemons. */
+  pairing_id?: string | null;
+}
+export type PairingState = "pending" | "joined" | "expired";
+export interface PairedDevice {
+  token_id: string;
+  label: string;
+  role: ClientRole;
+  joined_at: DateTime;
+}
+export interface PairingStatusResult {
+  state: PairingState;
+  expires_at?: DateTime | null;
+  device?: PairedDevice | null;
 }
 /** Which networks the daemon listens on besides loopback. */
 export interface Exposure {
@@ -5976,6 +5990,7 @@ export interface Methods {
   "projects.list": [{ refresh_git?: boolean }, ProjectsListResult];
   "projects.browse": [{ path?: string }, ProjectsBrowseResult];
   "access.pairing.create": [PairingCreateParams, PairingCreateResult];
+  "access.pairing.status": [{ pairing_id: string }, PairingStatusResult];
   "access.exposure.get": [Empty, Exposure];
   "access.exposure.set": [ExposureSetParams, Exposure];
   "access.tokens.list": [Empty, { tokens: TokenInfo[] }];

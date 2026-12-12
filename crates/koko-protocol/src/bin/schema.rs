@@ -274,6 +274,7 @@ fn main() {
     method::<UsageResetCreditRedeem>(&mut methods);
     method::<PeerUsageSnapshotMethod>(&mut methods);
     method::<PairingCreate>(&mut methods);
+    method::<PairingStatus>(&mut methods);
     method::<ExposureGet>(&mut methods);
     method::<ExposureSet>(&mut methods);
     method::<TokensList>(&mut methods);
