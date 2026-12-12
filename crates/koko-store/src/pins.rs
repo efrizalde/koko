@@ -128,8 +128,8 @@ fn rewound_turn_ids(c: &Connection, thread_id: ThreadId) -> Result<HashSet<TurnI
     let mut reverts: Vec<(TurnId, i64)> = Vec::new();
     for (seq, turn_id, kind) in rows {
         let Ok(turn_id) = turn_id.parse::<TurnId>() else { continue };
-        if !start_seq.contains_key(&turn_id) {
-            start_seq.insert(turn_id, i64::MAX);
+        if let std::collections::hash_map::Entry::Vacant(entry) = start_seq.entry(turn_id) {
+            entry.insert(i64::MAX);
             order.push(turn_id);
         }
         if kind == "workspace_reverted" {
