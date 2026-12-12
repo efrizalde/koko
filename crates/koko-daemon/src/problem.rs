@@ -92,6 +92,9 @@ pub(crate) fn typed(error: &anyhow::Error) -> Option<Problem> {
         if let Some(refused) = cause.downcast_ref::<crate::orchestrator::ClearRefused>() {
             return Some(refused.0.clone());
         }
+        if let Some(refused) = cause.downcast_ref::<crate::orchestrator::PickerRefused>() {
+            return Some(refused.0.clone());
+        }
         if let Some(refused) = cause.downcast_ref::<crate::orchestrator::subagents::SubagentThreadRefused>() {
             let parent = match (&refused.parent_title, refused.parent_thread_id) {
                 (Some(parent_title), Some(parent_id)) => format!("its parent thread \"{parent_title}\" ({parent_id})"),

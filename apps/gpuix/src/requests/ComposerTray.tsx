@@ -14,7 +14,7 @@
 // loader for a check or alert and dims to the finished ink (`Dim`, 150 ms, paint-only); a changed count in the summary swaps
 // in place (`SwapOnChange`). Reduce Motion: fades, or nothing.
 import { useNav } from '../nav/store.ts'
-import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { createContext, memo, useContext, useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { useGpuix, type PublicInstance } from '@gpuix/react'
 import type { QueuedMessage, RuntimeTask, Thread } from '../../../../packages/koko-client/src/types.ts'
 import { commandSummary, queuedPreview, trayDefaultOpen, traySummary, type TrayCounts } from '../../../../packages/koko-client/src/composerTray.ts'
@@ -494,14 +494,7 @@ const QueuedRow = memo(function QueuedRow({ item, threadId, canMoveUp, canMoveDo
     if (e.key === 'up' && canMoveUp) moveByKeyboard('up')
     else if (e.key === 'down' && canMoveDown) moveByKeyboard('down')
   }
-  const focus = useRowFocus()
-  const actions = <>
-    <IconButton ref={upButton} testId={`queued-move-up-${item.id}`} label="Move follow-up up" icon={N.arrowUp} glyph={12} size="sm" disabled={!canMoveUp} onClick={() => move('up')} onKeyboard={() => markKeyboardMove('up')} {...focus} />
-    <IconButton ref={downButton} testId={`queued-move-down-${item.id}`} label="Move follow-up down" icon={N.arrowDown} glyph={12} size="sm" disabled={!canMoveDown} onClick={() => move('down')} onKeyboard={() => markKeyboardMove('down')} {...focus} />
-    <Button testId={`queued-edit-${item.id}`} variant="ghost" size="sm" onClick={edit} {...focus}>Edit</Button>
-    {steerable && <Button testId={`queued-steer-${item.id}`} variant="ghost" size="sm" onClick={steer} {...focus}>Steer now</Button>}
-    <IconButton testId={`queued-remove-${item.id}`} label="Remove queued follow-up" icon={G.x} glyph={12} size="sm" onClick={remove} {...focus} />
-  </>
+  const actions = <QueuedActions item={item} canMoveUp={canMoveUp} canMoveDown={canMoveDown} steerable={steerable} move={move} markKeyboardMove={markKeyboardMove} edit={edit} steer={steer} remove={remove} upButton={upButton} downButton={downButton} />
   return (
     <Row testId={`queued-${item.id}`} hoverable={false} onKeyDown={onKeyDown}
       glyph={thumb && preview.imagesOnly
@@ -515,6 +508,20 @@ const QueuedRow = memo(function QueuedRow({ item, threadId, canMoveUp, canMoveDo
     </Row>
   )
 })
+
+/** The queued row's actions. A child component so `useRowFocus` runs inside the row's
+ *  provider: calling it in QueuedRow's own body reads no provider and keyboard focus
+ *  would never reveal the actions. */
+function QueuedActions({ item, canMoveUp, canMoveDown, steerable, move, markKeyboardMove, edit, steer, remove, upButton, downButton }: { item: QueuedMessage; canMoveUp: boolean; canMoveDown: boolean; steerable: boolean; move: (direction: 'up' | 'down') => void; markKeyboardMove: (direction: 'up' | 'down') => void; edit: () => void; steer: () => void; remove: () => void; upButton: RefObject<PublicInstance | null>; downButton: RefObject<PublicInstance | null> }) {
+  const focus = useRowFocus()
+  return <>
+    <IconButton ref={upButton} testId={`queued-move-up-${item.id}`} label="Move follow-up up" icon={N.arrowUp} glyph={12} size="sm" disabled={!canMoveUp} onClick={() => move('up')} onKeyboard={() => markKeyboardMove('up')} {...focus} />
+    <IconButton ref={downButton} testId={`queued-move-down-${item.id}`} label="Move follow-up down" icon={N.arrowDown} glyph={12} size="sm" disabled={!canMoveDown} onClick={() => move('down')} onKeyboard={() => markKeyboardMove('down')} {...focus} />
+    <Button testId={`queued-edit-${item.id}`} variant="ghost" size="sm" onClick={edit} {...focus}>Edit</Button>
+    {steerable && <Button testId={`queued-steer-${item.id}`} variant="ghost" size="sm" onClick={steer} {...focus}>Steer now</Button>}
+    <IconButton testId={`queued-remove-${item.id}`} label="Remove queued follow-up" icon={G.x} glyph={12} size="sm" onClick={remove} {...focus} />
+  </>
+}
 
 function ImageCount({ count, thumb }: { count: number; thumb?: string }) {
   const t = useTheme()

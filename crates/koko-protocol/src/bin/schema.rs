@@ -112,6 +112,7 @@ fn main() {
     method::<SessionsImportGet>(&mut methods);
     method::<SessionsImportCancel>(&mut methods);
     method::<ProvidersList>(&mut methods);
+    method::<PickerRefusalsGet>(&mut methods);
     method::<AccountsCreate>(&mut methods);
     method::<AccountsSignIn>(&mut methods);
     method::<AccountsUsage>(&mut methods);

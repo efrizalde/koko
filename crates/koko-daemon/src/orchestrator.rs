@@ -56,6 +56,7 @@ mod notes;
 mod older;
 mod omp_recovery;
 mod pick_request;
+mod picker_refusals;
 mod project_map;
 pub(crate) mod provision;
 mod pull_links;
@@ -244,19 +245,26 @@ impl Orchestrator {
                 Some(catalog_model) if !catalog_model.efforts.is_empty() => catalog_model.efforts.as_slice(),
                 Some(_) if !status.supported_efforts.is_empty() => status.supported_efforts.as_slice(),
                 Some(_) => {
-                    return Err(anyhow!(
+                    self.record_effort_refusal(provider, selected_model, None, status);
+                    return Err(picker_refusals::effort_refused(format!(
                         "Model {} on {} has no effort levels. Clear the effort, or pick a model that lists efforts.",
                         selected_model.unwrap_or_default(),
                         provider.kind
-                    ));
+                    )));
                 }
                 None => status.supported_efforts.as_slice(),
             };
             if !supported.is_empty() && !supported.iter().any(|candidate| candidate == effort) {
                 let choices = supported.iter().take(20).cloned().collect::<Vec<_>>().join(", ");
-                return Err(anyhow!("Unknown effort '{}' for {}. Available efforts: {}.", effort, provider.kind, choices));
+                self.record_effort_refusal(provider, selected_model, Some(effort), status);
+                return Err(picker_refusals::effort_refused(format!(
+                    "Unknown effort '{}' for {}. Available efforts: {}.",
+                    effort, provider.kind, choices
+                )));
             }
         }
+        self.clear_effort_refusal(provider, selected_model, effort);
+        self.clear_model_refusal(provider, selected_model);
         Ok(())
     }
 
@@ -1701,12 +1709,7 @@ impl Orchestrator {
             thread.provider.kind,
             thread.permission_mode,
         ) {
-            accounts::validate_driver_permission(
-                &self.inner.drivers,
-                thread.provider.kind,
-                thread.provider_session_id.as_deref(),
-                thread.permission_mode,
-            )?;
+            self.validate_mode(&thread.provider, thread.provider_session_id.as_deref(), thread.permission_mode)?;
         }
         self.write_thread_update(thread, true)
     }
@@ -2004,7 +2007,11 @@ impl Orchestrator {
         } else {
             settings.default_permission_mode
         };
-        accounts::validate_driver_permission(&self.inner.drivers, session.provider, Some(session.id.as_str()), permission_mode)?;
+        self.validate_mode(
+            &ProviderInstance { kind: session.provider, instance: instance.clone() },
+            Some(session.id.as_str()),
+            permission_mode,
+        )?;
         let now = Utc::now();
         let thread = Thread {
             id: Uuid::now_v7(),
@@ -2158,7 +2165,7 @@ impl Orchestrator {
         let permission_mode =
             params.permission_mode.unwrap_or_else(|| default_provider_permission(params.provider.kind, settings.default_permission_mode));
         // Before anything is created: enforce driver permission mode support without silent escalation.
-        accounts::validate_driver_permission(&self.inner.drivers, params.provider.kind, None, permission_mode)?;
+        self.validate_mode(&params.provider, None, permission_mode)?;
         let configured_model = settings.providers.get(&params.provider.kind).and_then(|provider| provider.model.clone());
         let selected_model = params.model.as_deref().or(configured_model.as_deref());
         self.validate_provider_selection(project.id, &params.provider, selected_model, params.effort.as_deref()).await?;
@@ -2740,7 +2747,7 @@ impl Orchestrator {
         let mut receiving = stored.clone();
         receiving.provider_session_id = self.compatible_native_session(&stored, &target.provider)?;
         receiving.provider = target.provider.clone();
-        accounts::validate_permission(&self.inner.drivers, &stored, &receiving, mode)?;
+        self.validate_permission_recorded(&stored, &receiving, mode)?;
         self.inner.store.meta_set_many(&[
             (&format!("queue_target:{}", message.id), &serde_json::to_string(&target)?),
             (&format!("queue_permission:{}", message.id), &serde_json::to_string(&mode)?),
@@ -2904,7 +2911,7 @@ impl Orchestrator {
                     let mut receiving = thread.clone();
                     receiving.provider_session_id = self.compatible_native_session(&thread, &target.provider)?;
                     receiving.provider = target.provider.clone();
-                    accounts::validate_permission(&self.inner.drivers, &thread, &receiving, mode)?;
+                    self.validate_permission_recorded(&thread, &receiving, mode)?;
                     self.inner.store.meta_set_many(&[
                         (&format!("steer_request:{}", params.id), &serde_json::to_string(&params)?),
                         (&format!("steer_target:{}", params.id), &serde_json::to_string(&target)?),
@@ -6879,6 +6886,7 @@ fn sentence_case(title: &str) -> String {
 pub(crate) use askpass::PromptReply;
 pub(crate) use groups::{member_dir, pr_repo_dir, probe_member};
 /// What `koko askpass` gets back for a prompt.
+pub(crate) use picker_refusals::PickerRefused;
 pub(crate) use session_clear::{ClearRefused, cleared_sessions_by_thread};
 
 /// The wait budget of the summoned-card tools (sign-in, question, permission, terminal).
@@ -7012,6 +7020,106 @@ mod tests {
         fixture.orchestrator.inner.provider_catalogs.get_or_refresh(cache_key, true, || async { vec![legacy.clone()] }).await;
         assert!(validate("p/m-without", Some("high")).await.is_ok());
         assert!(validate("p/m-without", Some("low")).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn picker_refusals_remember_definitive_refusals_only() {
+        let fixture = Fixture::new();
+        let thread = fixture.thread_with_provider(ThreadStatus::Idle, ProviderKind::Opencode);
+        let status = ProviderStatus {
+            kind: ProviderKind::Opencode,
+            display_name: "OpenCode".into(),
+            available: true,
+            binary_path: None,
+            version: Some("1.0".into()),
+            unavailable_reason: None,
+            supported_permission_modes: PermissionMode::ALL.to_vec(),
+            supports_fork: true,
+            supports_model_switch: true,
+            supports_effort_switch: true,
+            supported_efforts: vec![],
+            models: vec![ProviderModel {
+                id: "p/m".into(),
+                display_name: "p/m".into(),
+                resolved_id: None,
+                description: None,
+                provider: None,
+                efforts: vec!["low".into(), "high".into()],
+                default_effort: None,
+                is_default: false,
+                parameters: Vec::new(),
+                variants: Vec::new(),
+            }],
+            instances: vec!["default".into()],
+        };
+        let cache_key =
+            serde_json::to_string(&(Some(thread.project_id), Some(&thread.cwd), &fixture.orchestrator.inner.settings.get().providers))
+                .unwrap();
+        fixture.orchestrator.inner.provider_catalogs.get_or_refresh(cache_key, false, || async { vec![status.clone()] }).await;
+        fixture.orchestrator.inner.provider_catalogs.remember(&thread.project_id.to_string(), &[status]);
+        let refusals = || {
+            fixture
+                .orchestrator
+                .picker_refusals(methods::PickerRefusalsParams {
+                    provider: thread.provider.clone(),
+                    project_id: Some(thread.project_id),
+                    session_id: None,
+                })
+                .unwrap()
+        };
+        // A definitive effort refusal is typed and remembered.
+        let error = fixture
+            .orchestrator
+            .validate_provider_selection(thread.project_id, &thread.provider, Some("p/m"), Some("xhigh"))
+            .await
+            .unwrap_err();
+        let problem = crate::problem::problem_from(&error);
+        assert_eq!((problem.kind, problem.subject.as_deref()), (koko_protocol::rpc::ProblemKind::InvalidInput, Some("effort")));
+        assert_eq!(refusals().efforts, vec![methods::RefusedEffort { model: Some("p/m".into()), effort: Some("xhigh".into()) }]);
+        // Another configuration has its own memory.
+        let other = fixture
+            .orchestrator
+            .picker_refusals(methods::PickerRefusalsParams {
+                provider: ProviderInstance { kind: ProviderKind::Opencode, instance: "work".into() },
+                project_id: Some(thread.project_id),
+                session_id: None,
+            })
+            .unwrap();
+        assert!(other.efforts.is_empty());
+        // A mode the agent refuses outright is remembered; applying a mode clears only its own entry.
+        let pi = ProviderInstance::default_for(ProviderKind::Pi);
+        assert!(fixture.orchestrator.validate_mode(&pi, None, PermissionMode::Auto).is_err());
+        let pi_refusals = fixture
+            .orchestrator
+            .picker_refusals(methods::PickerRefusalsParams { provider: pi.clone(), project_id: Some(thread.project_id), session_id: None })
+            .unwrap();
+        assert_eq!(pi_refusals.modes, vec![PermissionMode::Auto]);
+        fixture.orchestrator.validate_mode(&pi, None, PermissionMode::Supervised).unwrap();
+        // An uncertain refusal (the agent could not start) is never remembered.
+        let driver = std::sync::Arc::new(ScriptedAgyDriver::antigravity(vec![]));
+        driver.modes(Some(koko_drivers::antigravity::acp_failed_problem()));
+        let mut drivers = DriverRegistry::default();
+        drivers.register(driver.clone());
+        let agy = Fixture::with_drivers(drivers);
+        let agy_provider = ProviderInstance::default_for(ProviderKind::Antigravity);
+        assert!(agy.orchestrator.validate_mode(&agy_provider, None, PermissionMode::Auto).is_err());
+        let agy_refusals = agy
+            .orchestrator
+            .picker_refusals(methods::PickerRefusalsParams {
+                provider: agy_provider.clone(),
+                project_id: Some(agy.project.id),
+                session_id: None,
+            })
+            .unwrap();
+        assert!(agy_refusals.modes.is_empty(), "an uncertain outcome must not be remembered");
+        // A definitive Antigravity refusal (update needed) is remembered.
+        driver.modes(Some(koko_drivers::antigravity::needs_update_problem()));
+        assert!(agy.orchestrator.validate_mode(&agy_provider, None, PermissionMode::Auto).is_err());
+        let agy_refusals = agy
+            .orchestrator
+            .picker_refusals(methods::PickerRefusalsParams { provider: agy_provider, project_id: Some(agy.project.id), session_id: None })
+            .unwrap();
+        assert_eq!(agy_refusals.modes, vec![PermissionMode::Auto]);
     }
 
     fn status_models_with_global_list() -> ProviderStatus {

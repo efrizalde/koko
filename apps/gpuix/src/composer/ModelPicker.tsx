@@ -33,11 +33,13 @@ import {
 import type {
   AccountSummary,
   ModelParameter,
+  PickerRefusals,
   ProviderInstance,
   ProviderKind,
   ProviderModel,
   ProviderStatus,
 } from '../../../../packages/koko-client/src/types.ts'
+import { NO_REFUSALS, isRefusedModel, modelOffered, offerableEfforts } from '../../../../packages/koko-client/src/pickerRefusals.ts'
 import { Icon } from '../icons.tsx'
 import { MatrixLoader } from '../MatrixLoader.tsx'
 import { useLoopRunning } from '../native/loop-visibility.ts'
@@ -94,9 +96,9 @@ const LIST_FALLBACK = 250
 
 type Row =
   | { kind: 'default'; key: string }
-  | { kind: 'model'; key: string; harness: ProviderKind; model: ProviderModel; showBackend: boolean }
+  | { kind: 'model'; key: string; harness: ProviderKind; model: ProviderModel; showBackend: boolean; disabled?: boolean }
   | { kind: 'more'; key: string; section: string; hidden: number }
-  | { kind: 'custom'; key: string; id: string }
+  | { kind: 'custom'; key: string; id: string; disabled?: boolean }
 
 type Block = { key: string; label: string | null; icon?: ProviderKind; rows: Row[] }
 
@@ -129,6 +131,8 @@ export interface ModelPickerProps {
   accountInstance?: string
   onAccountChange?: (instance: string | null) => Promise<boolean>
   onReload: () => void
+  /** The daemon's refusal memory for a configuration (#337), re-read when the panel opens and after a failed pick. */
+  loadRefusals?: (provider: ProviderInstance) => Promise<PickerRefusals>
   onBrowseCatalog?: (provider: ProviderInstance, force: boolean) => Promise<ProviderStatus>
   /** The trigger's label (`ComposerModelTriggerLabel`). */
   label: (color: string) => ReactNode
@@ -239,6 +243,7 @@ function ModelPickerPanel({
   accountInstance,
   onAccountChange,
   onReload,
+  loadRefusals,
   onBrowseCatalog,
   machineName,
   priority,
@@ -273,6 +278,38 @@ function ModelPickerPanel({
   const results = useMemo(() => (query.trim() && !showFavorites ? searchModels(catalog, query) : []), [catalog, query, showFavorites])
   const instanceOf = (harness: ProviderKind) => (harness === viewed.kind ? viewed.instance : instances?.[harness] ?? 'default')
 
+  // Refusal memory (#337): re-read when the panel opens, when the viewed
+  // agent changes, and after a pick the agent refuses, so a refused value
+  // stops being offered without any visible churn when nothing was refused.
+  const [refusalsByKey, setRefusalsByKey] = useState<Record<string, PickerRefusals>>({})
+  const refusalsSeq = useRef(0)
+  const refusalsFor = useCallback(
+    (harness: ProviderKind): PickerRefusals => refusalsByKey[`${harness}:${instanceOf(harness)}`] ?? NO_REFUSALS,
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [refusalsByKey, viewed.kind, viewed.instance, instances],
+  )
+  const refreshRefusals = useCallback(
+    (targets: ProviderInstance[]) => {
+      if (!loadRefusals || !targets.length) return
+      const seq = ++refusalsSeq.current
+      for (const target of targets) {
+        void loadRefusals(target).then((refusals) => {
+          if (seq !== refusalsSeq.current) return
+          setRefusalsByKey((old) => ({ ...old, [`${target.kind}:${target.instance}`]: refusals }))
+        })
+      }
+    },
+    [loadRefusals],
+  )
+  useEffect(() => {
+    refreshRefusals(showFavorites ? providers.map((item) => ({ kind: item.kind, instance: instanceOf(item.kind) })) : [viewed])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refreshRefusals, viewed.kind, viewed.instance, showFavorites])
+  /** The selected model id for a harness's rows: only the committed agent has one. */
+  const currentIdFor = (harness: ProviderKind) => (harness === provider.kind && !preview ? selectedId : null)
+  const offeredModels = (harness: ProviderKind, items: ProviderModel[]) =>
+    items.filter((item) => modelOffered(refusalsFor(harness), item.id, currentIdFor(harness)))
+
   const blocks = useMemo<Block[]>(() => {
     const modelRow = (section: string, item: ProviderModel, showBackend = false, harness: ProviderKind = viewed.kind): Row => ({
       kind: 'model',
@@ -280,6 +317,8 @@ function ModelPickerPanel({
       harness,
       model: item,
       showBackend,
+      // The current model stays visible when refused, shown disabled.
+      disabled: isRefusedModel(refusalsFor(harness), item.id) && item.id === currentIdFor(harness),
     })
     const search = query.trim()
     if (showFavorites) {
@@ -290,7 +329,7 @@ function ModelPickerPanel({
           .filter((f) => f.kind === item.kind && (f.instance ?? 'default') === instanceOf(item.kind))
           .map((f) => item.models?.find((entry) => favoriteMatches(f, entry)) ?? { id: f.id, display_name: f.id })
           .filter((entry, index, list) => list.findIndex((other) => other.id === entry.id) === index)
-        const shown = search ? searchModels(starred, search) : starred
+        const shown = offeredModels(item.kind, search ? searchModels(starred, search) : starred)
         if (!shown.length) continue
         const backends = catalogBackends(item.models ?? []).length > 1
         out.push({ key: `favorites:${item.kind}`, label: item.display_name, icon: item.kind, rows: shown.map((entry) => modelRow('favorites', entry, backends, item.kind)) })
@@ -298,39 +337,43 @@ function ModelPickerPanel({
       return out
     }
     if (search) {
-      const shown = results.slice(0, SEARCH_RESULT_LIMIT)
+      const shown = offeredModels(viewed.kind, results).slice(0, SEARCH_RESULT_LIMIT)
       const out: Block[] = []
       if ('agent default'.includes(search.toLowerCase())) out.push({ key: 'default', label: null, rows: [{ kind: 'default', key: 'default' }] })
       const sections: ModelSection<ProviderModel>[] = multiBackend ? modelSections(shown) : [{ key: 'results', label: null, models: shown }]
       for (const section of sections) out.push({ key: section.key, label: section.label, rows: section.models.map((item) => modelRow(section.key, item)) })
       const custom = customModelId(search)
-      if (custom && !catalog.some((item) => item.id === custom) && (!results.length || /[/:.@-]/.test(custom)))
-        out.push({ key: 'custom', label: null, rows: [{ kind: 'custom', key: 'custom', id: custom }] })
+      if (custom && !catalog.some((item) => item.id === custom) && (!results.length || /[/:.@-]/.test(custom)) && modelOffered(refusalsFor(viewed.kind), custom, currentIdFor(viewed.kind)))
+        out.push({ key: 'custom', label: null, rows: [{ kind: 'custom', key: 'custom', id: custom, disabled: isRefusedModel(refusalsFor(viewed.kind), custom) }] })
       return out
     }
     const out: Block[] = [{ key: 'default', label: null, rows: [{ kind: 'default', key: 'default' }] }]
-    if (model && !current) out[0]!.rows.push({ kind: 'custom', key: 'current-custom', id: model })
+    if (model && !current) out[0]!.rows.push({ kind: 'custom', key: 'current-custom', id: model, disabled: isRefusedModel(refusalsFor(viewed.kind), model) })
     const sections = modelSections(catalog)
     const grouped = sections.length > 1
     if (grouped) {
-      const starred = catalog.filter((item) => isFavoriteModel(favorites, viewed.kind, item, viewed.instance))
+      const starred = offeredModels(viewed.kind, catalog.filter((item) => isFavoriteModel(favorites, viewed.kind, item, viewed.instance)))
       if (starred.length) out.push({ key: 'starred', label: 'Favorites', rows: starred.map((item) => modelRow('starred', item, multiBackend)) })
-      const recent = (recents[`${viewed.kind}:${viewed.instance}`] ?? [])
-        .map((id) => findModel(catalog, id))
-        .filter((item): item is ProviderModel => !!item && !isFavoriteModel(favorites, viewed.kind, item, viewed.instance))
-        .filter((item, index, list) => list.indexOf(item) === index)
+      const recent = offeredModels(
+        viewed.kind,
+        (recents[`${viewed.kind}:${viewed.instance}`] ?? [])
+          .map((id) => findModel(catalog, id))
+          .filter((item): item is ProviderModel => !!item && !isFavoriteModel(favorites, viewed.kind, item, viewed.instance))
+          .filter((item, index, list) => list.indexOf(item) === index),
+      )
       if (recent.length) out.push({ key: 'recent', label: 'Recent', rows: recent.map((item) => modelRow('recent', item, multiBackend)) })
     }
     for (const section of sections) {
-      const limit = grouped && large ? expanded[section.key] ?? MODEL_SECTION_PREVIEW : section.models.length
-      const rows: Row[] = section.models.slice(0, limit).map((item) => modelRow(section.key, item))
-      const hidden = section.models.length - limit
+      const offered = offeredModels(viewed.kind, section.models)
+      const limit = grouped && large ? expanded[section.key] ?? MODEL_SECTION_PREVIEW : offered.length
+      const rows: Row[] = offered.slice(0, limit).map((item) => modelRow(section.key, item))
+      const hidden = offered.length - limit
       if (hidden > 0) rows.push({ kind: 'more', key: `${section.key}:more`, section: section.key, hidden })
       out.push({ key: section.key, label: section.label, rows })
     }
     return out
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canPickProvider, catalog, current, expanded, favorites, large, model, multiBackend, provider.kind, viewed.kind, viewed.instance, providers, instances, query, recents, results, showFavorites])
+  }, [canPickProvider, catalog, current, expanded, favorites, large, model, multiBackend, provider.kind, viewed.kind, viewed.instance, providers, instances, query, recents, results, showFavorites, refusalsByKey])
 
   // The list fills what the pane leaves it (the footer varies with the model), so it is read back from the layout.
   const [measured, setMeasured] = useState<number | null>(null)
@@ -338,10 +381,11 @@ function ModelPickerPanel({
   const isSelected = (row: Row) =>
     !preview && (row.kind === 'default' ? !selectedId : row.kind === 'model' ? row.harness === provider.kind && row.model.id === selectedId : row.kind === 'custom' && row.id === selectedId)
   const rows = useMemo(() => blocks.flatMap((block) => block.rows), [blocks])
-  const selectedIndex = rows.findIndex(isSelected)
+  // A refused current value stays visible but cannot be navigated to or picked.
+  const navigableRows = useMemo(() => rows.filter((row) => !(row.kind !== 'default' && row.kind !== 'more' && row.disabled)), [rows])
   const [activeKey, setActiveKey] = useState<string | null>(null)
-  const activeRow = rows.find((row) => row.key === activeKey) ?? (query.trim() ? rows[0] : rows[selectedIndex] ?? rows[0])
-  const shortcutRows = useMemo(() => rows.filter((row): row is Extract<Row, { kind: 'model' }> => row.kind === 'model').slice(0, 9), [rows])
+  const activeRow = navigableRows.find((row) => row.key === activeKey) ?? (query.trim() ? navigableRows[0] : navigableRows.find(isSelected) ?? navigableRows[0])
+  const shortcutRows = useMemo(() => rows.filter((row): row is Extract<Row, { kind: 'model' }> => row.kind === 'model' && !row.disabled).slice(0, 9), [rows])
   const shortcutOf = useMemo(() => new Map(shortcutRows.map((row, index) => [row.key, index + 1])), [shortcutRows])
 
   // A large catalog's list already has a fixed height: it is a native virtual list, which lays out and paints only the
@@ -403,6 +447,7 @@ function ModelPickerPanel({
 
   const pick = async (row: Row) => {
     if (busy) return
+    if (row.kind !== 'default' && row.kind !== 'more' && row.disabled) return
     if (row.kind === 'more') {
       setExpanded((value) => ({ ...value, [row.section]: (value[row.section] ?? MODEL_SECTION_PREVIEW) + SECTION_STEP }))
       return
@@ -411,10 +456,18 @@ function ModelPickerPanel({
     const id = row.kind === 'model' ? held?.id ?? row.model.id : row.kind === 'custom' ? row.id : undefined
     const nextEfforts = held?.efforts?.length ? held.efforts : row.kind === 'model' ? row.model.efforts ?? [] : []
     const harness = row.kind === 'model' ? row.harness : viewed.kind
+    // Never carry a refused effort into the next model: fall to its
+    // default, then to the first step still offered, else none.
+    const offeredSteps = offerableEfforts(nextEfforts, refusalsFor(harness), [held?.id, row.kind === 'model' ? row.model.id : undefined, id], null).steps
+    const wantedDefault = held?.default_effort ?? (row.kind === 'model' ? row.model.default_effort ?? undefined : undefined)
     const nextEffort =
-      harness === provider.kind && effortValue && nextEfforts.includes(effortValue)
+      harness === provider.kind && effortValue && offeredSteps.includes(effortValue)
         ? effortValue
-        : held?.default_effort ?? (row.kind === 'model' ? row.model.default_effort ?? undefined : undefined)
+        : wantedDefault && offeredSteps.includes(wantedDefault)
+          ? wantedDefault
+          : nextEfforts.length
+            ? offeredSteps[0]
+            : wantedDefault
     const saved =
       harness === provider.kind
         ? await onModelChange(id ?? '', nextEffort)
@@ -425,6 +478,10 @@ function ModelPickerPanel({
         patch((d) => ({ recents: { ...d.recents, [key]: rememberModel(d.recents[key] ?? [], row.kind === 'model' ? row.model.id : id) } }))
       }
       close()
+    } else {
+      // The agent may just have refused this value; re-read its memory so
+      // the still-open panel stops offering it.
+      refreshRefusals([{ kind: harness, instance: instanceOf(harness) }])
     }
   }
 
@@ -438,11 +495,11 @@ function ModelPickerPanel({
       if (row) void pick(row)
       return
     }
-    if (!rows.length) return
+    if (!navigableRows.length) return
     if (key === 'down' || key === 'up') {
       const step = key === 'down' ? 1 : -1
-      const index = activeRow ? rows.indexOf(activeRow) : -1
-      const next = rows[(index + step + rows.length) % rows.length]!.key
+      const index = activeRow ? navigableRows.indexOf(activeRow) : -1
+      const next = navigableRows[(index + step + navigableRows.length) % navigableRows.length]!.key
       setActiveKey(next)
       reveal(next)
     } else if (key === 'enter' && activeRow) {
@@ -682,6 +739,8 @@ function ModelPickerPanel({
             busy={busy}
             divider={divider}
             tipPriority={tipPriority}
+            refusals={refusalsFor(provider.kind)}
+            onPickFailed={() => refreshRefusals([provider])}
             onModelChange={onModelChange}
             onEffortChange={onEffortChange}
           />}
@@ -740,10 +799,10 @@ function sameRowData(a: Row, b: Row): boolean {
   switch (a.kind) {
     case 'model': {
       const other = b as typeof a
-      return a.model === other.model && a.harness === other.harness && a.showBackend === other.showBackend
+      return a.model === other.model && a.harness === other.harness && a.showBackend === other.showBackend && !!a.disabled === !!other.disabled
     }
     case 'more': return a.hidden === (b as typeof a).hidden && a.section === (b as typeof a).section
-    case 'custom': return a.id === (b as typeof a).id
+    case 'custom': return a.id === (b as typeof a).id && !!a.disabled === !!(b as typeof a).disabled
     case 'default': return true
   }
 }
@@ -783,6 +842,7 @@ const ModelRow = memo(function ModelRow({
 }: ModelRowProps) {
   const t = useTheme()
   const starClicked = useRef(false)
+  const disabled = (row.kind === 'model' || row.kind === 'custom') && !!row.disabled
   const base = {
     display: 'flex',
     alignItems: 'center',
@@ -793,7 +853,8 @@ const ModelRow = memo(function ModelRow({
     paddingRight: 6,
     borderRadius: ROW_RADIUS,
     cursor: 'default' as const,
-    ...(selected ? { backgroundColor: t.buttonSecondary } : active ? { backgroundColor: t.buttonSecondaryHover } : {}),
+    ...(disabled ? { opacity: 0.55 } : {}),
+    ...(selected ? { backgroundColor: t.buttonSecondary } : active && !disabled ? { backgroundColor: t.buttonSecondaryHover } : {}),
   }
   if (row.kind === 'more') {
     return (
@@ -811,11 +872,11 @@ const ModelRow = memo(function ModelRow({
     void agentName
   } else if (row.kind === 'custom') {
     title = row.id
-    detail = selected ? 'Custom ID' : 'Use as model ID'
+    detail = disabled ? 'Not available for this agent' : selected ? 'Custom ID' : 'Use as model ID'
   } else {
     title = row.model.display_name
-    description = row.model.description ?? null
-    detail = row.showBackend && row.model.provider ? backendLabel(row.model.provider) : null
+    description = disabled ? 'Not available for this agent' : row.model.description ?? null
+    detail = disabled ? null : row.showBackend && row.model.provider ? backendLabel(row.model.provider) : null
   }
   return (
     <div
@@ -885,6 +946,8 @@ function ModelFooter({
   busy,
   divider,
   tipPriority,
+  refusals,
+  onPickFailed,
   onModelChange,
   onEffortChange,
   onClose,
@@ -897,14 +960,19 @@ function ModelFooter({
   busy: boolean
   divider: ReactNode
   tipPriority?: number
+  refusals: PickerRefusals
+  onPickFailed: () => void
   onModelChange: (model: string, effort: string | undefined) => Promise<boolean>
   onEffortChange: (effort: string) => Promise<boolean>
 }) {
   const t = useTheme()
   const variant = selectedVariant(current, model)
-  const efforts = useMemo(() => (current ? (variant?.efforts?.length ? variant.efforts : current.efforts ?? []) : fallbackEfforts ?? []), [current, variant?.efforts, fallbackEfforts])
+  const catalogEfforts = useMemo(() => (current ? (variant?.efforts?.length ? variant.efforts : current.efforts ?? []) : fallbackEfforts ?? []), [current, variant?.efforts, fallbackEfforts])
   const defaultEffort = variant?.default_effort ?? current?.default_effort ?? null
   const effortValue = effort ?? selectorEffort(current, model) ?? defaultEffort
+  // Refused steps leave the slider; a refused current effort stays as a
+  // dimmed step that cannot be committed again (#337).
+  const { steps: efforts, refused: refusedSteps } = offerableEfforts(catalogEfforts, refusals, [variant?.id, current?.id, model], effortValue)
   const parameters = current?.parameters ?? []
   const traits = traitValues(current, model)
   const [pending, setPending] = useState<{ id: string; value: string; from: string | undefined } | null>(null)
@@ -915,9 +983,15 @@ function ModelFooter({
     const next = changeTrait(current, model, parameter, value)
     if (!next) return
     const nextEfforts = next.efforts?.length ? next.efforts : current.efforts ?? []
-    const nextEffort = effortValue && nextEfforts.includes(effortValue) ? effortValue : next.default_effort ?? current.default_effort ?? undefined
+    const offeredSteps = offerableEfforts(nextEfforts, refusals, [next.id, current.id, model], null).steps
+    const wantedDefault = next.default_effort ?? current.default_effort ?? undefined
+    const nextEffort =
+      effortValue && offeredSteps.includes(effortValue) ? effortValue : wantedDefault && offeredSteps.includes(wantedDefault) ? wantedDefault : nextEfforts.length ? offeredSteps[0] : wantedDefault
     setPending({ id: parameter, value, from: variant?.id })
-    if (!(await onModelChange(next.id, nextEffort))) setPending(null)
+    if (!(await onModelChange(next.id, nextEffort))) {
+      setPending(null)
+      onPickFailed()
+    }
   }
 
   const fast = parameters.find(isFastParameter)
@@ -940,13 +1014,19 @@ function ModelFooter({
         target = next
       }
     }
-    const nextDefault = (hasEffort ? target?.default_effort ?? current.default_effort : undefined) ?? undefined
+    const wantedDefault = (hasEffort ? target?.default_effort ?? current.default_effort : undefined) ?? undefined
+    const nextDefault = wantedDefault && efforts.includes(wantedDefault) && !refusedSteps.has(wantedDefault) ? wantedDefault : efforts.find((step) => !refusedSteps.has(step))
     if (selector !== model) {
       setPending(null)
-      await onModelChange(selector!, nextDefault)
-    } else if (effortChanged && defaultEffort) {
-      await onEffortChange(defaultEffort)
+      if (!(await onModelChange(selector!, nextDefault))) onPickFailed()
+    } else if (effortChanged && nextDefault) {
+      if (!(await onEffortChange(nextDefault))) onPickFailed()
     }
+  }
+  const commitEffort = async (next: string) => {
+    const saved = await onEffortChange(next)
+    if (!saved) onPickFailed()
+    return saved
   }
   const dark = t.variant === 'dark'
   const fastColors = fastModeStyle(dark)
@@ -987,13 +1067,14 @@ function ModelFooter({
         <EffortSlider
           onEscape={onClose}
           efforts={efforts}
+          refused={refusedSteps}
           value={effortValue}
           defaultEffort={defaultEffort}
           disabled={busy}
           tipPriority={tipPriority}
           fast={fastControl}
           onReset={changed ? () => void reset() : undefined}
-          onChange={onEffortChange}
+          onChange={commitEffort}
         />
       ) : null}
       {rows.length > 0 && (
@@ -1243,6 +1324,7 @@ const ELASTIC_KICK_EASE: [number, number, number, number] = [0.22, 1.22, 0.36, 1
  */
 export function EffortSlider({
   efforts,
+  refused,
   value,
   defaultEffort,
   disabled,
@@ -1256,6 +1338,8 @@ export function EffortSlider({
 }: {
   onEscape: () => void
   efforts: string[]
+  /** Steps the agent refused (#337): dimmed, and committing one is a no-op. */
+  refused?: Set<string>
   value: string | null
   defaultEffort?: string | null
   disabled: boolean
@@ -1340,7 +1424,7 @@ export function EffortSlider({
   const commit = async (next: number) => {
     const clamped = Math.min(max, Math.max(0, next))
     const effort = efforts[clamped]!
-    if (effort === shown) return
+    if (effort === shown || refused?.has(effort)) return
     setPending({ effort, from: value })
     if (!(await onChange(effort))) setPending(null)
   }
@@ -1429,6 +1513,13 @@ export function EffortSlider({
           track.current = el
         }}
         testId="effort-slider"
+        role="slider"
+        aria-label="Effort"
+        aria-valuemin={0}
+        aria-valuemax={max}
+        aria-valuenow={live}
+        aria-valuetext={formatEffort(label)}
+        aria-disabled={disabled || undefined}
         tabIndex={disabled ? -1 : 0}
         onMouseDown={(e) => {
           if (disabled) return
@@ -1525,6 +1616,7 @@ export function EffortSlider({
               height: 4,
               borderRadius: 2,
               backgroundColor: i / max <= at + 0.001 ? 'rgba(255, 255, 255, 0.72)' : ink(t, 0.24),
+              opacity: refused?.has(item) ? 0.35 : 1,
               pointerEvents: 'none',
             }}
           />
@@ -1695,6 +1787,7 @@ function TraitRow({
     <PickerMenu
       side="top"
       align="end"
+      label={parameter.label}
       rootStyle={{ width: '100%' }}
       trigger={(open) => (
         <div

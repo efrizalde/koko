@@ -58,7 +58,7 @@ import { Icon } from './icons.tsx'
 import { MatrixLoader } from './MatrixLoader.tsx'
 import { Spinner } from './kit/Spinner.tsx'
 import { upsert as upsertTask } from './tasks/store.ts'
-import { localClient, requireThreadClient, ownProjectId, machineOfThreadId, threadClientOrNull, cachedThreadBlocks, type StateThread, getState, refreshLists, setThreadOpen, usePaneCompact, focusPane, getFocusedPaneId, usePaneAccess, getPane, selectPaneThread, setPane, set, useApp } from './state.ts'
+import { localClient, requireThreadClient, ownProjectId, machineOfThreadId, threadClientOrNull, projectClientOrNull, cachedThreadBlocks, type StateThread, getState, refreshLists, setThreadOpen, usePaneCompact, focusPane, getFocusedPaneId, usePaneAccess, getPane, selectPaneThread, setPane, set, useApp } from './state.ts'
 import { withOwnerMachine } from './composer/threadMachine.ts'
 import { useCurrentSpaceId } from './spaces/current.ts'
 import { FONT_UI } from './theme.ts'
@@ -173,6 +173,7 @@ import {
   createOnMachine,
   loadCatalog,
   loadMachineLists,
+  loadPickerRefusals,
   loadProviders,
   loadQueue,
   loadTarget,
@@ -323,6 +324,10 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
       onModelChange={coordinator ? running ? undefined : (model, effort) => switchHarness(provider, model, effort) : (model, effort) => setThreadModel(threadId, model, effort, thread.machineId)}
       onProviderChange={coordinator ? running ? undefined : (next, choice) => switchHarness(next, choice?.model, choice?.effort) : (next, choice) => chooseTarget(next, choice?.model, choice?.effort, !choice?.pinAccount)}
       catalogLoading={catalogLoading === catalogKey}
+      loadPickerRefusals={async (target) => {
+        const client = threadClientOrNull(threadId, thread.machineId)
+        return client ? loadPickerRefusals(client, target, ownProjectId(thread), thread.provider_session_id ?? undefined) : {}
+      }}
       onReloadModels={(force) => loadCatalog(threadId, provider, ownProjectId(thread), force, thread.machineId).then(() => {})}
       onBrowseCatalog={async (next, force) => requireThreadClient(threadId, thread.machineId).call('providers.accounts.catalog', {
         provider: next, project_id: ownProjectId(thread), force_refresh: force,
@@ -436,6 +441,10 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
         }, pane.id)
       }}
       catalogLoading={loading}
+      loadPickerRefusals={async (target) => {
+        const client = projectClientOrNull(projectId ?? undefined, machine.machineId) ?? localClient()
+        return client ? loadPickerRefusals(client, target, projectId ?? undefined) : {}
+      }}
       onReloadModels={(force) => machine.machineId ? loadMachineLists(machine.machineId, force, machine.chosen?.projectId) : loadProviders(force, projectId ?? undefined).then(() => {})}
       machinePicker={machine.show ? <MachinePicker target={machine} /> : undefined}
       uploadMachine={machine.remote ? machine.machineId : undefined}
@@ -686,6 +695,8 @@ export interface ComposerViewProps {
   onModelChange?: (model: string | undefined, effort: string | undefined) => Promise<void>
   onProviderChange?: (provider: ProviderInstance, choice?: { model?: string; effort?: string; pinAccount?: boolean }) => Promise<void>
   catalogLoading: boolean
+  /** The daemon's refusal memory for a configuration (#337); pickers re-read it when they open. */
+  loadPickerRefusals?: (provider: ProviderInstance) => Promise<import('../../../packages/koko-client/src/types.ts').PickerRefusals>
   onReloadModels: (force: boolean) => Promise<void>
   onBrowseCatalog?: (provider: ProviderInstance, force: boolean) => Promise<ProviderStatus>
   above?: ReactNode
@@ -784,6 +795,12 @@ export function ComposerView(input: ComposerViewProps) {
   const [deliveryMode, setDeliveryMode] = useState<'queue' | 'steer'>('queue')
   useEffect(() => { setDeliveryMode('queue') }, [props.draftKey])
   const [changingModel, setChangingModel] = useState(false)
+  // Modes this agent definitively refused (#337), re-read each time the mode menu opens.
+  const [modeRefusals, setModeRefusals] = useState<import('../../../packages/koko-client/src/types.ts').PickerRefusals>({})
+  const refreshModeRefusals = useCallback(() => {
+    if (!props.loadPickerRefusals || !props.provider) return
+    void props.loadPickerRefusals(props.provider).then(setModeRefusals)
+  }, [props.loadPickerRefusals, props.provider])
   // Prompt recall (↑/↓ through this thread's sent prompts), the stash, and editing a queued follow-up
   // (`composer/promptDraft.ts`, `composer/stash.ts`).
   const queued = useComposer((d) => (props.currentThreadId ? d.queued[props.currentThreadId] ?? EMPTY_QUEUED : EMPTY_QUEUED))
@@ -1615,6 +1632,8 @@ export function ComposerView(input: ComposerViewProps) {
     sendClipboard: (target) => void sendClipboardTo(target),
     pasteClipboard: (source) => void readClipboardFrom(source).then((clip) => { if (clip !== null && edit(selection.start, selection.end, clip)) setFeedback('Pasted text') }),
     changeMode: (m) => props.onModeChange?.(m),
+    refreshModeRefusals: () => refreshModeRefusals(),
+    loadPickerRefusals: props.loadPickerRefusals,
     registerModelPicker,
     openChange: (open) => {
       // Self-heal a stale catalog without re-probing on every open.
@@ -1933,6 +1952,7 @@ export function ComposerView(input: ComposerViewProps) {
           canSend={canSend}
           disabledReason={disabledReason}
           advanceHint={props.advanceHint}
+          modeRefusals={modeRefusals}
           actionsRef={footerActionsRef}
         />
       </div>
@@ -1950,6 +1970,8 @@ interface ComposerFooterActions {
   sendClipboard: (target: ReturnType<typeof sendTargets>[number]) => void
   pasteClipboard: (source: ReturnType<typeof clipboardSources>[number]) => void
   changeMode: (mode: PermissionMode) => void
+  refreshModeRefusals: () => void
+  loadPickerRefusals?: (provider: ProviderInstance) => Promise<import('../../../packages/koko-client/src/types.ts').PickerRefusals>
   registerModelPicker: (open: () => void) => (() => void) | undefined
   openChange: (open: boolean) => void
   modelChange: (next: string, nextEffort?: string) => Promise<boolean>
@@ -2005,6 +2027,7 @@ const ComposerFooter = memo(function ComposerFooter({
   canSend,
   disabledReason,
   advanceHint,
+  modeRefusals,
   actionsRef,
 }: {
   empty: boolean
@@ -2048,6 +2071,7 @@ const ComposerFooter = memo(function ComposerFooter({
   canSend: boolean
   disabledReason: string | null
   advanceHint?: string
+  modeRefusals: import('../../../packages/koko-client/src/types.ts').PickerRefusals
   actionsRef: { current: ComposerFooterActions }
 }) {
   const t = useTheme()
@@ -2096,7 +2120,7 @@ const ComposerFooter = memo(function ComposerFooter({
           <IconButton testId="stash-toggle" label={stashCount ? `Stashed prompts (${stashCount})` : 'Stashed prompts'} icon={G.note} active={stashOpen} onClick={() => actionsRef.current.toggleStash()} />
           {stashCount > 0 && <Label color={muted(t, 0.6)} size={11} weight={500}>{String(stashCount)}</Label>}
         </div>
-        <PermissionPicker locked={lockMode} mode={mode} kind={provider?.kind} status={status} onChange={(m) => actionsRef.current.changeMode(m)} />
+        <PermissionPicker locked={lockMode} mode={mode} kind={provider?.kind} status={status} refusals={modeRefusals} onOpenChange={(open) => open && actionsRef.current.refreshModeRefusals()} onChange={(m) => actionsRef.current.changeMode(m)} />
       </div>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 4, flexGrow: 1, minWidth: 0 }}>
         {machinePicker}
@@ -2118,6 +2142,7 @@ const ComposerFooter = memo(function ComposerFooter({
             accountFollowsDefaults={accountFollowsDefaults}
             accountKept={accountKept}
             onAccountChange={hasAccountChange ? (instance) => actionsRef.current.accountChange!(instance) : undefined}
+            loadRefusals={actionsRef.current.loadPickerRefusals}
             onRegisterOpen={(open) => actionsRef.current.registerModelPicker(open)}
             onOpenChange={(open) => actionsRef.current.openChange(open)}
             onModelChange={(next, nextEffort) => actionsRef.current.modelChange(next, nextEffort)}
