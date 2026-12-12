@@ -20,13 +20,17 @@
 //!   pool is marked estimated. Measured and estimated units never mix.
 //! - Forecasts assume nothing else is spent. They are levels, never
 //!   spendable totals.
+//! - Each provider's headline is its cycle pool with the most left. When a
+//!   provider reports all-models cycles only those compete, because they
+//!   bound every model. Model-scoped pools show as their own view only when
+//!   their readings differ from the all-models ones.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use koko_protocol::ProviderKind;
 use koko_protocol::methods::{
-    LimitsStale, ProviderLimits, QuotaCapacity, QuotaForecast, QuotaPool, QuotaPoolMember, QuotaUnlock, RecoveryWave, UsageLimitsResult,
-    UseBeforeReset,
+    LimitsStale, ProviderLimits, QuotaCapacity, QuotaForecast, QuotaHeadline, QuotaPool, QuotaPoolMember, QuotaUnlock, RecoveryWave,
+    UsageLimitsResult, UseBeforeReset,
 };
 
 /// Windows this long or shorter are session windows; longer ones are cycles.
@@ -45,6 +49,10 @@ pub const HINT_LIMIT: usize = 3;
 const EXHAUSTED_PERCENT: f64 = 99.5;
 /// Pace projections skip the first part of a window, where one turn swings them.
 const MIN_ELAPSED: f64 = 0.05;
+/// Model-scoped readings this many points or more from the all-models
+/// reading count as different.
+const SPLIT_POINTS: f64 = 1.0;
+const WEEK_MINUTES: u64 = 7 * 24 * 60;
 
 /// Measured capacity per account identity and window key, in any one unit
 /// (tokens). Only compared within a pool, never shown.
@@ -53,6 +61,36 @@ pub type MeasuredCapacity = BTreeMap<(String, String), f64>;
 /// The key that identifies a window across accounts of one provider.
 pub fn window_key(name: &str, window_minutes: u64) -> String {
     format!("{window_minutes}:{}", name.trim().to_lowercase())
+}
+
+/// The model or model group a window covers, from the names each driver
+/// gives: Claude Code's "Opus this week", Antigravity's "Gemini · Weekly",
+/// and Cursor's "Auto + Composer" and "API" meters beside "Overall".
+pub fn model_scope(provider: ProviderKind, name: &str) -> Option<String> {
+    let name = name.trim();
+    let scope = match provider {
+        ProviderKind::ClaudeCode => {
+            const SUFFIX: &str = " this week";
+            let cut = name.len().checked_sub(SUFFIX.len())?;
+            name.get(cut..)
+                .filter(|tail| tail.eq_ignore_ascii_case(SUFFIX))
+                .and_then(|_| name.get(..cut))
+                .map(|model| model.trim().to_string())
+        }
+        ProviderKind::Antigravity => name.split_once(" · ").map(|(family, _)| family.trim().to_string()),
+        ProviderKind::Cursor => matches!(name, "Auto + Composer" | "API").then(|| name.to_string()),
+        _ => None,
+    };
+    scope.filter(|scope| !scope.is_empty())
+}
+
+/// A window's length. Claude Code reports its model-scoped weekly rows
+/// without one (so they don't replace the all-models week in the usage
+/// cache); they are weekly, so they forecast as a week.
+fn window_length(provider: ProviderKind, name: &str, window_minutes: Option<u64>) -> Option<u64> {
+    window_minutes
+        .or_else(|| (provider == ProviderKind::ClaudeCode && model_scope(provider, name).is_some()).then_some(WEEK_MINUTES))
+        .filter(|minutes| *minutes > 0)
 }
 
 /// The identity an account counts under: its account key when known, else
@@ -145,7 +183,7 @@ pub fn forecast(
         let id = identity(entry);
         let estimate = plan_multiple(entry.plan.as_deref());
         for limit in &entry.limits {
-            let Some(minutes) = limit.window_minutes.filter(|minutes| *minutes > 0) else { continue };
+            let Some(minutes) = window_length(entry.provider, &limit.name, limit.window_minutes) else { continue };
             // A reading past its reset describes a window that is over.
             if limit.resets_at.is_some_and(|reset| reset <= now) {
                 continue;
@@ -184,12 +222,69 @@ pub fn forecast(
         .map(|((provider, _), (window, window_minutes, members))| pool(provider, window, window_minutes, members, now))
         .collect();
     add_unlocks(&mut pools);
+    let headlines = headlines(&pools);
+    let split_views = split_views(&pools);
     hints.sort_by(|a, b| (a.resets_at, a.provider.as_str(), &a.window).cmp(&(b.resets_at, b.provider.as_str(), &b.window)));
     hints.truncate(HINT_LIMIT);
     if pools.is_empty() && hints.is_empty() {
         return None;
     }
-    Some(QuotaForecast { pools, use_before_reset: hints })
+    Some(QuotaForecast { pools, use_before_reset: hints, headlines, split_views })
+}
+
+/// Per provider, the cycle pool with the most left. All-models cycles bound
+/// every model, so model-scoped cycles compete only when a provider reports
+/// no all-models cycle.
+fn headlines(pools: &[QuotaPool]) -> Vec<QuotaHeadline> {
+    let mut by_provider: BTreeMap<ProviderKind, Vec<&QuotaPool>> = BTreeMap::new();
+    for pool in pools.iter().filter(|pool| !pool.short) {
+        by_provider.entry(pool.provider).or_default().push(pool);
+    }
+    by_provider
+        .into_iter()
+        .filter_map(|(provider, cycles)| {
+            let all_models: Vec<&QuotaPool> = cycles.iter().copied().filter(|pool| pool.scope.is_none()).collect();
+            let candidates = if all_models.is_empty() { cycles } else { all_models };
+            let best = candidates.iter().copied().max_by(|a, b| {
+                a.remaining_percent
+                    .total_cmp(&b.remaining_percent)
+                    .then(a.members.len().cmp(&b.members.len()))
+                    // On a tie, the name that sorts first wins.
+                    .then_with(|| b.window.cmp(&a.window))
+            })?;
+            Some(QuotaHeadline {
+                provider,
+                window: best.window.clone(),
+                window_minutes: best.window_minutes,
+                scope: best.scope.clone(),
+                remaining_percent: best.remaining_percent,
+                estimated: best.estimated,
+                accounts: best.members.len() as u32,
+                pools_compared: candidates.len() as u32,
+                waves: best.waves.clone(),
+            })
+        })
+        .collect()
+}
+
+/// Providers with both kinds of reading where a model-scoped pool differs
+/// from the all-models pool of the same length (or, with none that long,
+/// from the provider's longest all-models pool).
+fn split_views(pools: &[QuotaPool]) -> Vec<ProviderKind> {
+    let mut out: BTreeSet<ProviderKind> = BTreeSet::new();
+    for scoped in pools.iter().filter(|pool| pool.scope.is_some()) {
+        let all_models: Vec<&QuotaPool> = pools.iter().filter(|pool| pool.provider == scoped.provider && pool.scope.is_none()).collect();
+        let reference = all_models
+            .iter()
+            .find(|pool| pool.window_minutes == scoped.window_minutes)
+            .or_else(|| all_models.iter().max_by_key(|pool| pool.window_minutes));
+        if let Some(reference) = reference
+            && (reference.remaining_percent - scoped.remaining_percent).abs() >= SPLIT_POINTS
+        {
+            out.insert(scoped.provider);
+        }
+    }
+    out.into_iter().collect()
 }
 
 fn pool(provider: ProviderKind, window: String, window_minutes: u64, members: Vec<Member>, now: i64) -> QuotaPool {
@@ -214,6 +309,7 @@ fn pool(provider: ProviderKind, window: String, window_minutes: u64, members: Ve
     let waves = if short && !limited { Vec::new() } else { waves(&members, now) };
     QuotaPool {
         provider,
+        scope: model_scope(provider, &window),
         window,
         window_minutes,
         short,
@@ -578,5 +674,99 @@ mod tests {
     #[test]
     fn nothing_to_forecast_is_absent() {
         assert!(forecast(&UsageLimitsResult::default(), &BTreeSet::new(), &MeasuredCapacity::new(), NOW).is_none());
+    }
+
+    fn unsized_window(name: &str, used: f64, resets_in: i64) -> UsageLimit {
+        UsageLimit { name: name.into(), used_percent: used, window_minutes: None, resets_at: Some(NOW + resets_in) }
+    }
+
+    #[test]
+    fn model_scopes_come_from_each_drivers_window_names() {
+        assert_eq!(model_scope(ProviderKind::ClaudeCode, "Opus this week").as_deref(), Some("Opus"));
+        assert_eq!(model_scope(ProviderKind::ClaudeCode, "Sonnet This Week").as_deref(), Some("Sonnet"));
+        assert_eq!(model_scope(ProviderKind::ClaudeCode, "This week"), None);
+        assert_eq!(model_scope(ProviderKind::ClaudeCode, "Current session"), None);
+        assert_eq!(model_scope(ProviderKind::Antigravity, "Gemini · Weekly").as_deref(), Some("Gemini"));
+        assert_eq!(model_scope(ProviderKind::Cursor, "Auto + Composer").as_deref(), Some("Auto + Composer"));
+        assert_eq!(model_scope(ProviderKind::Cursor, "Overall"), None);
+        assert_eq!(model_scope(ProviderKind::Codex, "Weekly (Spark)"), None);
+    }
+
+    #[test]
+    fn claude_model_weeks_forecast_as_weeks_beside_the_all_models_week() {
+        let out = run(vec![
+            account(
+                ProviderKind::ClaudeCode,
+                "claude-code:a@x.dev",
+                None,
+                vec![window("This week", WEEK_MINUTES, 40.0, 30 * HOUR), unsized_window("Opus this week", 80.0, 30 * HOUR)],
+            ),
+            account(
+                ProviderKind::ClaudeCode,
+                "claude-code:b@x.dev",
+                None,
+                vec![window("This week", WEEK_MINUTES, 20.0, 60 * HOUR), unsized_window("Opus this week", 60.0, 60 * HOUR)],
+            ),
+        ]);
+        let opus = pool(&out, ProviderKind::ClaudeCode, "Opus this week");
+        assert_eq!((opus.window_minutes, opus.scope.as_deref(), opus.remaining_percent), (WEEK_MINUTES, Some("Opus"), 30.0));
+        assert_eq!(pool(&out, ProviderKind::ClaudeCode, "This week").scope, None);
+        // 30% left on Opus against 70% for all models: the views differ.
+        assert_eq!(out.split_views, vec![ProviderKind::ClaudeCode]);
+        // The all-models week bounds Opus, so only it competes for the headline.
+        let headline = &out.headlines[0];
+        assert_eq!((headline.window.as_str(), headline.remaining_percent, headline.pools_compared), ("This week", 70.0, 1));
+    }
+
+    #[test]
+    fn matching_model_readings_fold_into_the_all_models_view() {
+        let out = run(vec![
+            account(
+                ProviderKind::Cursor,
+                "cursor:a@x.dev",
+                None,
+                vec![window("Auto + Composer", 43_200, 30.0, 30 * HOUR), window("Overall", 43_200, 30.4, 30 * HOUR)],
+            ),
+            account(
+                ProviderKind::Cursor,
+                "cursor:b@x.dev",
+                None,
+                vec![window("Auto + Composer", 43_200, 50.0, 60 * HOUR), window("Overall", 43_200, 50.0, 60 * HOUR)],
+            ),
+        ]);
+        assert!(out.split_views.is_empty(), "under a point apart reads the same");
+        assert_eq!(pool(&out, ProviderKind::Cursor, "Auto + Composer").scope.as_deref(), Some("Auto + Composer"));
+    }
+
+    #[test]
+    fn the_headline_is_the_cycle_pool_with_the_most_left() {
+        let out = run(vec![
+            account(
+                ProviderKind::Antigravity,
+                "antigravity:a@x.dev",
+                None,
+                vec![
+                    window("Gemini · 5-hour", 300, 0.0, HOUR),
+                    window("Gemini · Weekly", WEEK_MINUTES, 90.0, 20 * HOUR),
+                    window("Claude · Weekly", WEEK_MINUTES, 30.0, 40 * HOUR),
+                ],
+            ),
+            account(
+                ProviderKind::Antigravity,
+                "antigravity:b@x.dev",
+                None,
+                vec![window("Gemini · Weekly", WEEK_MINUTES, 70.0, 50 * HOUR), window("Claude · Weekly", WEEK_MINUTES, 50.0, 70 * HOUR)],
+            ),
+            account(ProviderKind::Codex, "codex:a@x.dev", None, vec![window("5h", 300, 10.0, HOUR)]),
+        ]);
+        assert_eq!(out.headlines.len(), 1, "a provider with only short windows has no headline");
+        let headline = &out.headlines[0];
+        assert_eq!(headline.provider, ProviderKind::Antigravity);
+        assert_eq!((headline.window.as_str(), headline.scope.as_deref()), ("Claude · Weekly", Some("Claude")));
+        assert_eq!((headline.remaining_percent, headline.accounts, headline.pools_compared), (60.0, 2, 2));
+        assert_eq!(headline.waves, pool(&out, ProviderKind::Antigravity, "Claude · Weekly").waves);
+        assert!(headline.estimated);
+        // Only model-scoped readings: nothing to split against.
+        assert!(out.split_views.is_empty());
     }
 }

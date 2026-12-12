@@ -3771,6 +3771,23 @@ export interface QuotaForecast {
   pools: QuotaPool[];
   /** Long windows resetting within 24h with 10+ points projected unused, soonest first, at most three. */
   use_before_reset?: UseBeforeReset[];
+  /** Per provider with a cycle window: the cycle pool with the most left. */
+  headlines?: QuotaHeadline[];
+  /** Providers whose model-scoped readings differ from their all-models ones. */
+  split_views?: ProviderKind[];
+}
+
+/** A provider's cycle pool with the most left. All-models cycles compete first. */
+export interface QuotaHeadline {
+  provider: ProviderKind;
+  window: string;
+  window_minutes: number;
+  scope?: string;
+  remaining_percent: number;
+  estimated: boolean;
+  accounts: number;
+  pools_compared: number;
+  waves?: RecoveryWave[];
 }
 
 /** How a pool member's capacity weight is known. */
@@ -3780,6 +3797,8 @@ export interface QuotaPool {
   provider: ProviderKind;
   window: string;
   window_minutes: number;
+  /** The model or model group the window covers; absent for all models. */
+  scope?: string;
   /** Six hours or shorter. */
   short: boolean;
   /** Capacity-weighted share left, 0–100. */

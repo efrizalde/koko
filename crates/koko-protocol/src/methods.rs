@@ -3486,6 +3486,34 @@ pub struct QuotaForecast {
     /// most three.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub use_before_reset: Vec<UseBeforeReset>,
+    /// Per provider with a cycle window: the cycle pool with the most left.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headlines: Vec<QuotaHeadline>,
+    /// Providers whose model-scoped readings differ from their all-models
+    /// readings, so clients offer grouped and all-models views. Elsewhere
+    /// the model-scoped pools repeat the all-models numbers and are folded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub split_views: Vec<crate::ProviderKind>,
+}
+
+/// A provider's headline: its cycle pool with the most capacity left. When
+/// the provider reports all-models cycles, only those compete, because they
+/// bound every model; otherwise its model-scoped cycles do.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct QuotaHeadline {
+    pub provider: crate::ProviderKind,
+    pub window: String,
+    pub window_minutes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
+    pub remaining_percent: f64,
+    pub estimated: bool,
+    /// Accounts in the chosen pool.
+    pub accounts: u32,
+    /// Cycle pools that competed for the headline.
+    pub pools_compared: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waves: Vec<RecoveryWave>,
 }
 
 /// Comparable windows of one provider's accounts, weighted by capacity.
@@ -3495,6 +3523,10 @@ pub struct QuotaPool {
     /// The window's name as the provider reports it, shared by every member.
     pub window: String,
     pub window_minutes: u64,
+    /// The model or model group the window covers, such as "Opus" or
+    /// "Gemini". Absent for a window that covers all models.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
     /// Six hours or shorter: a session window rather than a billing cycle.
     pub short: bool,
     /// Capacity-weighted share left across members, 0–100.

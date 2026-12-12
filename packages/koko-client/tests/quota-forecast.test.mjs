@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { exhaustedNote, forecastPools, poolBasisLabel, poolLevelLabel, unlockLabel, useBeforeResetLabel, waveLabel } from "../src/quotaForecast.ts";
+import { exhaustedNote, forecastPools, forecastProviders, headlineLabel, headlineNextLabel, providerPools, poolBasisLabel, poolLevelLabel, unlockLabel, useBeforeResetLabel, waveLabel } from "../src/quotaForecast.ts";
 
 const now = Date.UTC(2026, 11, 12, 8, 0, 0);
 const inHours = (h) => now / 1000 + h * 3600;
@@ -43,4 +43,28 @@ test("the use-before-reset hint names at most three windows", () => {
     "Use it before it resets: a Weekly resets in 2h 0m with about 68% unused; b Weekly resets in 6h 0m with about 68% unused; c Weekly resets in 12h 0m with about 68% unused.",
   );
   assert.equal(useBeforeResetLabel([], () => "", now), null);
+});
+
+test("model views split only where the daemon found the readings differ", () => {
+  const all = pool({ provider: "claude-code", window: "This week" });
+  const opus = pool({ provider: "claude-code", window: "Opus this week", scope: "Opus", remaining_percent: 20 });
+  const cursorAll = pool({ provider: "cursor", window: "Overall", window_minutes: 43200 });
+  const cursorAuto = pool({ provider: "cursor", window: "Auto + Composer", window_minutes: 43200, scope: "Auto + Composer" });
+  const gemini = pool({ provider: "antigravity", window: "Gemini · Weekly", scope: "Gemini" });
+  const claudeFamily = pool({ provider: "antigravity", window: "Claude · Weekly", scope: "Claude" });
+  const [claude, cursor, antigravity] = forecastProviders({ pools: [all, opus, cursorAll, cursorAuto, gemini, claudeFamily], split_views: ["claude-code"] });
+  assert.equal(claude.split, true);
+  assert.deepEqual(providerPools(claude, "all_models"), [all]);
+  assert.deepEqual(providerPools(claude, "by_model"), [opus]);
+  assert.equal(cursor.split, false);
+  assert.deepEqual(providerPools(cursor, "by_model"), [cursorAll], "matching model readings fold away");
+  assert.deepEqual(providerPools(antigravity, "all_models"), [claudeFamily, gemini], "with no all-models reading the model pools show, by model");
+});
+
+test("the headline names the pool with the most left and its next wave", () => {
+  const headline = { provider: "antigravity", window: "Claude · Weekly", window_minutes: 10080, scope: "Claude", remaining_percent: 60, estimated: true, accounts: 2, pools_compared: 2, waves: [{ at: inHours(3), accounts: ["a"], remaining_before: 60, remaining_after: 95 }] };
+  assert.equal(headlineLabel(headline), "Most left: Claude · Weekly, about 60% across 2 accounts");
+  assert.equal(headlineNextLabel(headline, now), "In 3h 0m, 1 account resets: about 60% → about 95%");
+  const [only] = forecastProviders({ pools: [], headlines: [headline, { ...headline, provider: "codex", accounts: 1, pools_compared: 1 }] });
+  assert.equal(only.provider, "antigravity", "one pool on one account needs no headline");
 });

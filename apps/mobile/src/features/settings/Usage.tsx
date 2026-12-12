@@ -20,7 +20,20 @@ import { Section } from "./common";
 import { limitDualLabel, limitLabel, limitScreenReaderText, resetsLabel, staleLabel, usedPercent, type LimitFillMode } from "./labels";
 import { UsageRing } from "./UsageRing";
 import { limitPace } from "../../../../../packages/koko-client/src/limitPace";
-import { exhaustedNote, forecastPools, poolBasisLabel, poolLevelLabel, unlockLabel, useBeforeResetLabel, waveLabel } from "../../../../../packages/koko-client/src/quotaForecast";
+import {
+  exhaustedNote,
+  FORECAST_VIEW_LABELS,
+  forecastProviders,
+  headlineLabel,
+  headlineNextLabel,
+  poolBasisLabel,
+  poolLevelLabel,
+  providerPools,
+  unlockLabel,
+  useBeforeResetLabel,
+  waveLabel,
+  type ForecastView,
+} from "../../../../../packages/koko-client/src/quotaForecast";
 
 type Group = "provider" | "model" | "day";
 
@@ -58,7 +71,8 @@ export function UsageSettings() {
     return [pooled, base].filter(Boolean).join(" · ") || null;
   };
   // The daemon pools comparable windows across accounts; the per-account cards stay below.
-  const pools = forecastPools(limits?.forecast);
+  const forecastTargets = forecastProviders(limits?.forecast);
+  const [forecastViews, setForecastViews] = useState<Partial<Record<string, ForecastView>>>({});
   const hint = useBeforeResetLabel(
     limits?.forecast?.use_before_reset,
     (h) => {
@@ -144,27 +158,56 @@ export function UsageSettings() {
           </Section>
         ))
       )}
-      {pools.length > 0 || hint ? (
-        <Section title="Across accounts" footer={hint ?? "Forecasts assume nothing else is used."}>
-          {pools.map((pool) => (
-            <ListRow
-              key={`${pool.provider}:${pool.window_minutes}:${pool.window}`}
-              title={`${providerDisplayName(pool.provider) ?? pool.provider} · ${pool.window}`}
-              subtitle={[
-                poolLevelLabel(pool),
-                poolBasisLabel(pool),
-                pool.unlock ? unlockLabel(pool.unlock, pool, now) : null,
-                ...(pool.waves ?? []).slice(0, 3).map((wave) => waveLabel(wave, pool, now)),
-                exhaustedNote(pool),
-              ]
-                .filter(Boolean)
-                .join("\n")}
-              subtitleLines={8}
-              leading={<UsageRing percent={100 - pool.remaining_percent} mode={fillMode} />}
-            />
-          ))}
-        </Section>
-      ) : null}
+      {forecastTargets.length === 0 && hint ? <Section title="Across accounts" footer={hint} /> : null}
+      {forecastTargets.map((target, index) => {
+        const agent = providerDisplayName(target.provider) ?? target.provider;
+        const view = forecastViews[target.provider] ?? "all_models";
+        const next = target.headline ? headlineNextLabel(target.headline, now) : null;
+        const last = index === forecastTargets.length - 1;
+        return (
+          <View key={target.provider}>
+            <SectionHeader title={`${agent} across accounts`} inset />
+            {target.split ? (
+              <View style={{ marginBottom: space.md }}>
+                <Segmented
+                  compact
+                  label={`${agent} limits`}
+                  value={view}
+                  onChange={(value: ForecastView) => setForecastViews((current) => ({ ...current, [target.provider]: value }))}
+                  options={(["all_models", "by_model"] as const).map((value) => ({ value, label: FORECAST_VIEW_LABELS[value] }))}
+                />
+              </View>
+            ) : null}
+            <Section first footer={last ? (hint ?? "Forecasts assume nothing else is used.") : null}>
+              {target.headline ? (
+                <ListRow
+                  key="headline"
+                  title={headlineLabel(target.headline)}
+                  subtitle={next ?? undefined}
+                  leading={<UsageRing percent={100 - target.headline.remaining_percent} mode={fillMode} />}
+                />
+              ) : null}
+              {providerPools(target, view).map((pool) => (
+                <ListRow
+                  key={`${pool.provider}:${pool.window_minutes}:${pool.window}`}
+                  title={pool.window}
+                  subtitle={[
+                    poolLevelLabel(pool),
+                    poolBasisLabel(pool),
+                    pool.unlock ? unlockLabel(pool.unlock, pool, now) : null,
+                    ...(pool.waves ?? []).slice(0, 3).map((wave) => waveLabel(wave, pool, now)),
+                    exhaustedNote(pool),
+                  ]
+                    .filter(Boolean)
+                    .join("\n")}
+                  subtitleLines={8}
+                  leading={<UsageRing percent={100 - pool.remaining_percent} mode={fillMode} />}
+                />
+              ))}
+            </Section>
+          </View>
+        );
+      })}
       {(limits?.machines?.length ?? 0) > 1 ? (
         <Section title="Machines" footer="An away machine contributes its last reading, named stale — never counted as zero.">
           {limits!.machines!.map((machine) => (
