@@ -3727,18 +3727,24 @@ export interface SettingsUpdateParams {
   base?: Settings;
 }
 
-export type UsageGroup = "provider" | "model" | "day" | "thread";
+/** `project` groups by project name; `hour` (`00`–`23`) and `day_hour` (`YYYY-MM-DDTHH`) are in the asker's time
+ *  (`utc_offset_minutes`), and turns from machines that kept no hour read `unknown`. */
+export type UsageGroup = "provider" | "model" | "day" | "thread" | "project" | "hour" | "day_hour";
 
 export interface UsageSummaryParams {
   since?: DateTime;
   group_by?: UsageGroup;
   /** Aggregate every reachable machine; unreachable ones contribute their last snapshot, named stale in `machines`. */
   pooled?: boolean;
+  /** Minutes east of UTC for the `hour` and `day_hour` groups. Older daemons ignore it. */
+  utc_offset_minutes?: number;
 }
 
 export interface UsageRow {
   key: string;
   turns: number;
+  /** Turns that reported no tokens and no cost: their usage is unknown, not zero. */
+  unmeasured_turns?: number;
   usage: Usage;
   cost_usd: number;
   /** Some cost came from custom per-model prices: an API-equivalent estimate. */

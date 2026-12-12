@@ -756,3 +756,44 @@ fn rowless_uploads_follow_the_same_rules_and_staged_files_are_left_alone() {
     assert!(assets.join(".staging").join(staged.to_string()).exists(), "staged transfers survive");
     assert!(assets.join(&hash).exists(), "media files belong to the media sweep");
 }
+
+#[test]
+fn usage_detail_keeps_the_hour_and_project_and_counts_turns_without_telemetry() {
+    let store = Store::open_in_memory().unwrap();
+    let thread = fixture(&store);
+    let at = |hour: u32| chrono::NaiveDate::from_ymd_opt(2026, 12, 12).unwrap().and_hms_opt(hour, 30, 0).unwrap().and_utc();
+    let turn = |hour: u32, usage: Usage, cost_usd: Option<f64>| {
+        store
+            .usage_insert(&crate::TurnUsageRow {
+                turn_id: Uuid::now_v7(),
+                thread_id: thread.id,
+                provider: ProviderKind::ClaudeCode,
+                model: None,
+                usage,
+                cost_usd,
+                duration_ms: 1,
+                at: at(hour),
+            })
+            .unwrap();
+    };
+    let some = Usage { input_tokens: 10, output_tokens: 5, cache_read_tokens: 0, cache_write_tokens: 0 };
+    turn(9, some.clone(), Some(0.1));
+    turn(9, Usage::default(), None);
+    turn(21, Usage::default(), None);
+    // A reported cost of zero is a measurement, not missing telemetry.
+    turn(21, Usage::default(), Some(0.0));
+
+    let detail = store.usage_detail(None).unwrap();
+    assert!(detail.iter().all(|row| row.project.as_deref() == Some("demo")));
+    let at_nine: Vec<_> = detail.iter().filter(|row| row.hour == Some(9)).collect();
+    assert_eq!(at_nine.iter().map(|row| row.turns).sum::<u64>(), 2);
+    assert_eq!(at_nine.iter().map(|row| row.unmeasured_turns).sum::<u64>(), 1);
+    let at_night: Vec<_> = detail.iter().filter(|row| row.hour == Some(21)).collect();
+    assert_eq!(at_night.iter().map(|row| (row.turns, row.unmeasured_turns)).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1)), (2, 1));
+
+    let projects = store.usage_summary(None, methods::UsageGroup::Project).unwrap();
+    assert_eq!(projects.len(), 1);
+    assert_eq!((projects[0].key.as_str(), projects[0].turns, projects[0].unmeasured_turns), ("demo", 4, 2));
+    let hours = store.usage_summary(None, methods::UsageGroup::Hour).unwrap();
+    assert_eq!(hours.iter().map(|row| row.key.as_str()).collect::<Vec<_>>(), ["09", "21"]);
+}

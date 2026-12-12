@@ -23,7 +23,7 @@ use serde_json::json;
 use super::Orchestrator;
 use crate::quota_forecast::{MeasuredCapacity, forecast};
 use crate::usage::{StoredQuotaSource, UsageMonitor};
-use crate::usage_pool::{MachineLimits, pool_limits, summarize};
+use crate::usage_pool::{MachineLimits, pool_limits, summarize_in};
 
 /// Longest a pooled answer waits for one peer's snapshot.
 const PEER_WAIT: Duration = Duration::from_secs(5);
@@ -161,7 +161,7 @@ impl Orchestrator {
         let pricing = self.inner.settings.get().usage;
         if !params.pooled {
             let detail = self.inner.store.usage_detail(params.since)?;
-            let (rows, total) = summarize(&detail, &pricing, params.group_by);
+            let (rows, total) = summarize_in(&detail, &pricing, params.group_by, params.utc_offset_minutes.unwrap_or(0));
             return Ok(UsageSummaryResult { rows, total, machines: Vec::new() });
         }
         let snapshots = self.all_snapshots(params.since).await;
@@ -171,7 +171,7 @@ impl Orchestrator {
             detail.extend(snapshot.detailed);
             machines.push(status);
         }
-        let (rows, total) = summarize(&detail, &pricing, params.group_by);
+        let (rows, total) = summarize_in(&detail, &pricing, params.group_by, params.utc_offset_minutes.unwrap_or(0));
         Ok(UsageSummaryResult { rows, total, machines })
     }
 
