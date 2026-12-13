@@ -214,7 +214,10 @@ pub fn check_queued_attachments(paths: &Paths, store: &Store, message: &UserMess
         return Ok(());
     }
     let limit = MAX_QUEUED_ASSET_BYTES / (1024 * 1024);
-    let detail = format!("The attachments of this message total {} MB; a message queued for an away machine can carry up to {limit} MB.", held.div_ceil(1024 * 1024));
+    let detail = format!(
+        "The attachments of this message total {} MB; a message queued for an away machine can carry up to {limit} MB.",
+        held.div_ceil(1024 * 1024)
+    );
     let problem = Problem::new(ProblemKind::InvalidInput, detail.clone()).with_subject("attachments").with_copy(
         "Too many attachments to queue",
         format!("Remove some attachments to stay within {limit} MB, or send this once the machine is back."),
@@ -462,7 +465,15 @@ mod tests {
     fn hold(paths: &Paths, store: &Store, size: u64) -> ContentPart {
         let id = Uuid::now_v7();
         std::fs::File::create(paths.assets.join(id.to_string())).unwrap().set_len(size).unwrap();
-        store.asset_insert(&AssetInfo { id, name: "big.bin".into(), media_type: "application/octet-stream".into(), size, created_at: Utc::now() }).unwrap();
+        store
+            .asset_insert(&AssetInfo {
+                id,
+                name: "big.bin".into(),
+                media_type: "application/octet-stream".into(),
+                size,
+                created_at: Utc::now(),
+            })
+            .unwrap();
         ContentPart::Attachment { asset_id: id, name: "big.bin".into(), media_type: "application/octet-stream".into(), size }
     }
 
@@ -491,11 +502,26 @@ mod tests {
         let mb = 1024 * 1024;
         let held = hold(&paths, &store, 40 * mb);
         // Uploaded straight to the target: no record and no bytes here.
-        let elsewhere = ContentPart::Attachment { asset_id: Uuid::now_v7(), name: "there.bin".into(), media_type: "application/octet-stream".into(), size: 40 * mb };
+        let elsewhere = ContentPart::Attachment {
+            asset_id: Uuid::now_v7(),
+            name: "there.bin".into(),
+            media_type: "application/octet-stream".into(),
+            size: 40 * mb,
+        };
         // A record whose bytes are gone is not pushed, so it is not held either.
         let ContentPart::Attachment { asset_id: gone, .. } = hold(&paths, &store, 40 * mb) else { unreachable!() };
         std::fs::remove_file(paths.assets.join(gone.to_string())).unwrap();
-        let gone = ContentPart::Attachment { asset_id: gone, name: "gone.bin".into(), media_type: "application/octet-stream".into(), size: 40 * mb };
-        check_queued_attachments(&paths, &store, &UserMessage { parts: vec![held, elsewhere, gone, ContentPart::Text { text: "hi".into() }] }).unwrap();
+        let gone = ContentPart::Attachment {
+            asset_id: gone,
+            name: "gone.bin".into(),
+            media_type: "application/octet-stream".into(),
+            size: 40 * mb,
+        };
+        check_queued_attachments(
+            &paths,
+            &store,
+            &UserMessage { parts: vec![held, elsewhere, gone, ContentPart::Text { text: "hi".into() }] },
+        )
+        .unwrap();
     }
 }
