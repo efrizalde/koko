@@ -199,15 +199,16 @@ test('the Windows GPUIX beta is its own job, and its installer is checked before
   assert.doesNotMatch(windows.slice(0, upload), /^ {8}continue-on-error/m)
 })
 
-test('a Linux or Windows bundle failure only drops its latest.json entry: it cannot fail the desktop workflow that host waits for', async () => {
+test('a Linux or Windows bundle failure fails the desktop workflow, so no platform publishes partial', async () => {
   const workflow = readWorkflow('desktop.yml')
   const jobs = Object.fromEntries(workflow.split('\njobs:\n')[1].split(/\n(?=  [\w-]+:\n)/).map(job => [job.match(/^  ([\w-]+):/)[1], job]))
   assert.deepEqual(Object.keys(jobs), ['gpuix', 'gpuix-wpe', 'gpuix-linux', 'gpuix-windows', 'collect'])
   const jobLevel = job => jobs[job].match(/^ {4}continue-on-error: (.*)$/m)?.[1]
   assert.match(releaseJobs().host, /needs:[\s\S]*- custom-desktop/)
-  // A beta failure must not make the desktop workflow fail.
-  for (const job of ['gpuix-linux', 'gpuix-windows']) assert.equal(jobLevel(job), 'true', job)
-  assert.match(jobs['gpuix-wpe'], /uses: \.\/\.github\/workflows\/gpuix-wpe\.yml\n\s+with:\n\s+optional: true\n/)
+  // Every bundle is required (0.1.12 shipped without its Windows installer
+  // when these were optional): a failure fails the workflow host waits for.
+  for (const job of ['gpuix-linux', 'gpuix-windows']) assert.equal(jobLevel(job), undefined, job)
+  assert.match(jobs['gpuix-wpe'], /uses: \.\/\.github\/workflows\/gpuix-wpe\.yml\n\s+with:\n\s+optional: false\n/)
   const wpe = readWorkflow('gpuix-wpe.yml')
   assert.match(wpe, /\n {6}optional:\n(?: {8}.*\n)*? {8}default: false\n/)
   assert.match(wpe, /\n {4}continue-on-error: \$\{\{ inputs\.optional == true \}\}\n/)
@@ -215,7 +216,6 @@ test('a Linux or Windows bundle failure only drops its latest.json entry: it can
   assert.doesNotMatch(readWorkflow('gpuix-platforms.yml'), /optional:/)
   for (const job of ['gpuix', 'collect']) assert.equal(jobLevel(job), undefined, job)
   assert.match(jobs.collect, /needs: \[gpuix, gpuix-linux, gpuix-windows\]\n/)
-  assert.match(jobs.collect, /\n {4}if: \$\{\{ !cancelled\(\) && needs\.gpuix\.result == 'success' \}\}\n/)
   assert.match(jobs.collect, /name: artifacts-desktop[\s\S]*if-no-files-found: error/)
 })
 
@@ -264,7 +264,7 @@ test('publication lock covers baseline selection, signing and creation; only rel
   const jobs = releaseJobs()
   assert.match(jobs.host, /environment: koko-release-publication/)
   assert.match(jobs.host, /concurrency:\n\s+group: koko-publish-\$\{\{ needs\.plan\.outputs\.channel \}\}\n\s+cancel-in-progress: false/)
-  assert.match(jobs.host, /release-tag\.mjs notes[\s\S]*updater-manifest\.mjs[\s\S]*Sign release assets[\s\S]*gh release create/)
+  assert.match(jobs.host, /release-tag\.mjs notes[\s\S]*--dist target\/distrib[\s\S]*updater-manifest\.mjs[\s\S]*Sign release assets[\s\S]*release-assets\.mjs check[\s\S]*gh release create/)
   assert.doesNotMatch(jobs.plan, /release-tag\.mjs notes/)
   const desktop = readWorkflow('desktop.yml')
   assert.doesNotMatch(desktop, /workflow_dispatch|secrets: inherit/)

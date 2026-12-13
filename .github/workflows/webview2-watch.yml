@@ -1,0 +1,42 @@
+# Microsoft replaces the WebView2 bootstrapper behind its permanent link
+# without notice; 0.1.12's Windows bundle failed on release day when the pin
+# stopped matching. This watch downloads it weekly on Windows, checks size and
+# hash against the pin in apps/gpuix/packaging/windows/webview2.ts, and
+# verifies Microsoft's Authenticode signature, so a rotation is a red check
+# with the new pin printed, days before a release. Read-only: it never
+# commits a pin change; a human reviews the new file and updates the pin.
+name: WebView2 bootstrapper watch
+
+on:
+  schedule:
+    - cron: '17 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: pinned bootstrapper still matches Microsoft's download
+    runs-on: windows-2022
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+      - name: Download and check against the pin
+        id: check
+        continue-on-error: true
+        shell: bash
+        run: bun apps/gpuix/packaging/windows/webview2.ts --cache "$RUNNER_TEMP/webview2-watch"
+      - name: Microsoft rotated it; verify the new file and print the pin
+        if: steps.check.outcome == 'failure'
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "::error::The WebView2 bootstrapper no longer matches the pin in apps/gpuix/packaging/windows/webview2.ts."
+          echo "Verifying the new download's Microsoft signature and printing the replacement pin:"
+          bun apps/gpuix/packaging/windows/webview2.ts --accept
+          echo "Update WEBVIEW2_BOOTSTRAPPER in apps/gpuix/packaging/windows/webview2.ts to the line above, in a reviewed PR."
+          exit 1

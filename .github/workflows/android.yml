@@ -268,3 +268,6 @@ jobs:
             sleep 30
           done
           gh release upload "$TAG" "dist/$APK_NAME" "dist/$APK_NAME.koko.sig" --clobber
+          # Final gate: with the APK in, the published set must be complete.
+          gh release view "$TAG" --json assets --jq '.assets[].name' > "$RUNNER_TEMP/release-assets.txt"
+          node scripts/release-assets.mjs check --version "${TAG##*-v}" --channel "${TAG%%-v*}" --names "$RUNNER_TEMP/release-assets.txt" --apk

@@ -4,7 +4,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { notesBody, notesRange, publishedManifest, releaseTag, validateTag } from './release-tag.mjs'
+import { downloadsSection, notesBody, notesRange, publishedManifest, releaseTag, validateTag } from './release-tag.mjs'
 
 function history(t) {
   const cwd = mkdtempSync(join(tmpdir(), 'koko-tags-'))
@@ -122,4 +122,18 @@ test('publication manifest uses the real tag for all download paths and prerelea
     assert.equal(manifest.announcement_github_body, notes)
     assert.equal(manifest.releases[0].hosting.github.artifact_download_path, `/owner/repo/releases/download/${tag}`)
   }
+})
+
+test('download links come from the built assets, never a template', () => {
+  const section = downloadsSection({
+    tag: 'release-v0.1.12', repository: 'owner/repo',
+    assets: ['koko-gpuix_0.1.12_aarch64.dmg', 'koko-x86_64-pc-windows-msvc.zip', 'sha256.sum'],
+  })
+  assert.match(section, /aarch64\.dmg/)
+  assert.doesNotMatch(section, /x64-setup\.exe/)
+  assert.doesNotMatch(section, /Windows \(x64\) \|/)
+  assert.match(section, /koko-x86_64-pc-windows-msvc\.zip/)
+  assert.doesNotMatch(section, /dist-manifest\.json/)
+  // Without an asset list every row shows, as before.
+  assert.match(downloadsSection({ tag: 'release-v0.1.12', repository: 'owner/repo' }), /x64-setup\.exe/)
 })

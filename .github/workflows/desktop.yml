@@ -1,5 +1,6 @@
 # The protected desktop signing jobs bundle cargo-dist's exact tagged binaries.
-# Linux and Windows are optional; the publisher requires both macOS bundles.
+# Every platform bundle is required: a failed bundle fails the release
+# instead of publishing without that platform (0.1.12 Windows).
 name: Desktop
 
 on:
@@ -119,25 +120,21 @@ jobs:
     # The private WPE WebKit the Linux GPUIX packages carry for the embedded web
     # view (WP10), from main's cache or built cold (about 92 minutes, alongside
     # `binaries`); see gpuix-wpe.yml. Only `gpuix-linux` needs it, so it is a
-    # beta too: `optional` gives its job `continue-on-error` (a job that calls a
-    # workflow cannot set that itself).
+    # required too: a failed WPE build fails the Linux bundle and the release.
     uses: ./.github/workflows/gpuix-wpe.yml
     with:
-      optional: true
+      optional: false
 
   gpuix-linux:
-    # Koko for x86_64 Linux (beta): an AppImage (the updater artifact),
+    # Koko for x86_64 Linux: an AppImage (the updater artifact),
     # a .deb and an .rpm (scripts/bundle-gpuix-linux.sh). It builds on
     # ubuntu-22.04 for an older glibc floor and packages the static musl daemon
     # and CLI, with the embedded web view (`gpuix-wpe` and the companion; required). Like
-    # `gpuix-windows`, it is a job of its own with `continue-on-error`, so its
-    # failure neither skips the manifest job nor fails the workflow: the release
-    # then simply has no `linux-x86_64-gpuix` entry (scripts/updater-manifest.mjs
-    # skips a missing AppImage). It runs whatever `gpuix-wpe` did, so a failed
-    # WPE build fails this job instead of skipping it.
+    # `gpuix-windows`, it is a job of its own. Its failure fails the release:
+    # no platform publishes partial. It runs whatever `gpuix-wpe` did, so a
+    # failed WPE build fails this job instead of skipping it.
     needs: gpuix-wpe
     if: github.event_name == 'push' && github.ref_type == 'tag' && (startsWith(github.ref_name, 'release-v') || startsWith(github.ref_name, 'nightly-v'))
-    continue-on-error: true
     name: bundle (gpuix x86_64-unknown-linux-gnu)
     runs-on: ubuntu-22.04
     environment: koko-desktop-release-signing
@@ -239,15 +236,11 @@ jobs:
           if-no-files-found: error
 
   gpuix-windows:
-    # Koko for Windows x64 (beta): a per-user NSIS installer
+    # Koko for Windows x64: a per-user NSIS installer
     # (scripts/bundle-gpuix-windows.sh), built natively on windows-2022. It is a
-    # job of its own, not a leg of `gpuix`, with `continue-on-error`, so that its
-    # failure neither skips the manifest job nor fails the workflow: `manifest`
-    # needs `gpuix` to succeed and takes this job however it ended. When it fails
-    # the release simply has no `windows-x86_64-gpuix` entry, which the updater
-    # and scripts/updater-manifest.mjs treat as "not published yet". Drop the
-    # beta handling once this job has shipped cleanly.
-    continue-on-error: true
+    # job of its own, not a leg of `gpuix`. Its failure fails the release:
+    # 0.1.12 shipped without this installer when the job was optional, and the
+    # notes linked a file that did not exist.
     name: bundle (gpuix x86_64-pc-windows-msvc)
     if: github.event_name == 'push' && github.ref_type == 'tag' && (startsWith(github.ref_name, 'release-v') || startsWith(github.ref_name, 'nightly-v'))
     runs-on: windows-2022
@@ -351,7 +344,6 @@ jobs:
   collect:
     name: desktop release assets
     needs: [gpuix, gpuix-linux, gpuix-windows]
-    if: ${{ !cancelled() && needs.gpuix.result == 'success' }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
