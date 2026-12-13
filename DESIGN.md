@@ -516,7 +516,12 @@ or shown disabled with a plain "Not available for this agent" note while
 it is the current value; uncertain failures never hide a value. Flyout
 option groups carry an accessible name (the control's own label), and
 picker edit motion (slider glide, label swaps, popup arrival) collapses
-to instant or a short fade under Reduce Motion.
+to instant or a short fade under Reduce Motion. A starred model favorite
+remembers its effort (and speed tier where offered): the row shows the
+stored combination quietly beside the name (`High · Fast`), selecting it
+applies model and effort in one motion, and changing effort afterwards
+never rewrites the favorite until it is re-starred, which the star's
+tooltip names as an update rather than a removal.
 
 **Cards, lists, rows.** Desktop cards: radius 13, hairline edge, faint
 fill; toned cards take a 7% tone fill with a 17% edge. Sidebar rows are
