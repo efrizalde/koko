@@ -136,6 +136,7 @@ function AddressForm({ close, chooser, busy, setBusy }: { close: () => void; cho
   const [allowLanCleartext, setAllowLanCleartext] = useState(false)
   const [error, setError] = useState<Error | null>(null)
   const [addressError, setAddressError] = useState('')
+  const [awaitingApproval, setAwaitingApproval] = useState(false)
   const lanCleartext = useMemo(() => {
     try { return isPrivateCleartext(normalizeDaemonUrl(address)) } catch { return false }
   }, [address])
@@ -154,13 +155,13 @@ function AddressForm({ close, chooser, busy, setBusy }: { close: () => void; cho
   const ready = !!name.trim() && !!address.trim() && (code.length === 6 || !!token.trim()) && (!lanCleartext || allowLanCleartext)
   const submit = async () => {
     if (busy || !ready || !validateAddress()) return
-    setBusy(true); setError(null)
+    setBusy(true); setError(null); setAwaitingApproval(false)
     try {
-      const saved = await saveMachine({ name, address, code: code || undefined, token: token || undefined, expectedIdentity, allowLanCleartext: lanCleartext && allowLanCleartext })
+      const saved = await saveMachine({ name, address, code: code || undefined, token: token || undefined, expectedIdentity, allowLanCleartext: lanCleartext && allowLanCleartext, onAwaitingApproval: () => setAwaitingApproval(true) })
       toast.success(`Added ${saved.name}`); close()
     } catch (e) {
       setError(asError(e))
-    } finally { setBusy(false) }
+    } finally { setBusy(false); setAwaitingApproval(false) }
   }
   return <>
     <DialogHeader title="Add a machine" description="It joins your list of machines. Each keeps its own projects and threads, and you see them all together." onClose={close} />
@@ -180,9 +181,10 @@ function AddressForm({ close, chooser, busy, setBusy }: { close: () => void; cho
       <Hint>On the other machine, open Settings → Paired devices and choose Pair a device. For a server or VPS, run koko pair over SSH.</Hint>
       <Disclosure testId="environment-token-toggle" label="Use an existing device token" open={advanced} toggle={() => setAdvanced(!advanced)} />
       {advanced && <Field label="Device token"><TextField size="lg" width="100%" secure testId="environment-token" label="Device token" value={token} onChange={value => { setToken(value); setCode('') }} disabled={busy} placeholder="Device token" onSubmit={() => void submit()} /></Field>}
+      {awaitingApproval && <Hint>Waiting for approval on the other machine. Approve this device there, for example with koko pair approve.</Hint>}
       {!!error && <AddMachineProblem error={error} loopback={isLoopback(address)} retry={() => void submit()} />}
     </DialogBody>
-    <DialogFooter><Button size="lg" variant="primary" testId="environment-save" disabled={!ready} busy={busy} onClick={() => void submit()}>{busy ? 'Connecting' : 'Save and connect'}</Button></DialogFooter>
+    <DialogFooter><Button size="lg" variant="primary" testId="environment-save" disabled={!ready} busy={busy} onClick={() => void submit()}>{awaitingApproval ? 'Waiting for approval' : busy ? 'Connecting' : 'Save and connect'}</Button></DialogFooter>
   </>
 }
 

@@ -187,6 +187,16 @@ fn a_download_installs_only_with_a_valid_signature_for_this_release() {
     assert!(install::check_signed_release(&trusted, &file.replace("0.99.0", "1.0.0"), "1.0.0", "0.21.3").is_err());
     assert!(install::check_signed_release(&trusted, file, "0.99.0", "0.99.0").is_err());
     assert_eq!(install::appimage_name("0.21.4", "x86_64"), "koko-gpuix_0.21.4_x86_64.AppImage");
+
+    // The streamed file check reaches the same verdicts without holding the download in memory.
+    let dir = scratch("verify-file");
+    let downloaded = dir.join("update.bin");
+    std::fs::write(&downloaded, data).unwrap();
+    assert_eq!(install::verify_file(&downloaded, TEST_SIGNATURE, TEST_KEY).unwrap(), trusted);
+    std::fs::write(&downloaded, b"neutral update payloaD").unwrap();
+    assert!(install::verify_file(&downloaded, TEST_SIGNATURE, TEST_KEY).unwrap_err().to_string().contains("does not match"));
+    assert!(install::verify_file(&downloaded, TEST_SIGNATURE, OTHER_KEY).unwrap_err().to_string().contains("different key"));
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -241,9 +251,12 @@ fn an_appimage_is_renamed_over_and_its_daemon_copied_out() {
     let script = "#!/bin/sh\n[ \"$1\" = --appimage-extract ] || exit 2\nmkdir -p squashfs-root/usr/lib/koko-gpuix\nprintf new-daemon > squashfs-root/usr/lib/koko-gpuix/kokod\nprintf new-cli > squashfs-root/usr/lib/koko-gpuix/koko\n";
     std::fs::write(&image, "old image").unwrap();
     std::fs::set_permissions(&image, std::fs::Permissions::from_mode(0o750)).unwrap();
-    install::replace_appimage(&image, script.as_bytes()).unwrap();
+    let downloaded = dir.join("downloaded.AppImage");
+    std::fs::write(&downloaded, script).unwrap();
+    install::replace_appimage(&image, &downloaded).unwrap();
     assert_eq!(std::fs::read_to_string(&image).unwrap(), script);
     assert_eq!(std::fs::metadata(&image).unwrap().permissions().mode() & 0o777, 0o750, "the image keeps its mode");
+    std::fs::remove_file(&downloaded).unwrap();
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "nothing is left beside it");
 
     let bin = dir.join("bin");
@@ -289,26 +302,35 @@ fn tar_gz(app: &Path, out: &Path) -> Vec<u8> {
 fn the_app_bundle_is_swapped_in_place_and_only_for_koko() {
     let root = scratch("bundle");
     let installed = fake_bundle(&root.join("Applications"), "dev.koko.gpuix", "0.21.3");
-    let next = tar_gz(&fake_bundle(&root.join("next"), "dev.koko.gpuix", "0.21.4"), &root.join("next.tar.gz"));
-    let wrong = tar_gz(&fake_bundle(&root.join("wrong"), "dev.koko.desktop", "9.0.0"), &root.join("wrong.tar.gz"));
+    tar_gz(&fake_bundle(&root.join("next"), "dev.koko.gpuix", "0.21.4"), &root.join("next.tar.gz"));
+    tar_gz(&fake_bundle(&root.join("wrong"), "dev.koko.desktop", "9.0.0"), &root.join("wrong.tar.gz"));
 
     let expected = install::BundleCheck { version: "0.21.4", current: "0.21.3", track: UpdateTrack::Stable };
-    assert!(install::replace_bundle(&installed, &wrong, &expected).unwrap_err().to_string().contains("dev.koko.desktop"));
+    assert!(
+        install::replace_bundle(&installed, &root.join("wrong.tar.gz"), &expected).unwrap_err().to_string().contains("dev.koko.desktop")
+    );
     assert_eq!(std::fs::read_to_string(installed.join("Contents/MacOS/kokod")).unwrap(), "0.21.3", "a refused update leaves the app alone");
     // An older signed build, or one that is not the release the feed named, is refused and leaves the app alone.
-    let older = tar_gz(&fake_bundle(&root.join("older"), "dev.koko.gpuix", "0.21.2"), &root.join("older.tar.gz"));
+    tar_gz(&fake_bundle(&root.join("older"), "dev.koko.gpuix", "0.21.2"), &root.join("older.tar.gz"));
     let older_expected = install::BundleCheck { version: "0.21.2", ..expected };
-    assert!(install::replace_bundle(&installed, &older, &older_expected).unwrap_err().to_string().contains("not newer"));
-    assert!(install::replace_bundle(&installed, &older, &expected).unwrap_err().to_string().contains("contains Koko 0.21.2, not 0.21.4"));
+    assert!(
+        install::replace_bundle(&installed, &root.join("older.tar.gz"), &older_expected).unwrap_err().to_string().contains("not newer")
+    );
+    assert!(
+        install::replace_bundle(&installed, &root.join("older.tar.gz"), &expected)
+            .unwrap_err()
+            .to_string()
+            .contains("contains Koko 0.21.2, not 0.21.4")
+    );
     assert_eq!(std::fs::read_to_string(installed.join("Contents/MacOS/kokod")).unwrap(), "0.21.3");
-    install::replace_bundle(&installed, &next, &expected).unwrap();
+    install::replace_bundle(&installed, &root.join("next.tar.gz"), &expected).unwrap();
     assert_eq!(std::fs::read_to_string(installed.join("Contents/MacOS/kokod")).unwrap(), "0.21.4");
     let left: Vec<_> = std::fs::read_dir(root.join("Applications")).unwrap().flatten().map(|entry| entry.file_name()).collect();
     assert_eq!(left, vec![std::ffi::OsString::from("Koko.app")], "the staging folder is gone");
 
     // Something that is not Koko is never replaced.
     let other = fake_bundle(&root.join("Other"), "com.example.other", "1");
-    assert!(install::replace_bundle(&other, &next, &expected).is_err());
+    assert!(install::replace_bundle(&other, &root.join("next.tar.gz"), &expected).is_err());
     std::fs::remove_dir_all(root).unwrap();
 }
 

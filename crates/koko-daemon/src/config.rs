@@ -10,6 +10,8 @@ pub struct Paths {
     pub port_file: PathBuf,
     pub worktrees: PathBuf,
     pub assets: PathBuf,
+    /// Built thread-export archives waiting for their client to fetch them.
+    pub exports: PathBuf,
     pub settings: PathBuf,
 }
 
@@ -31,6 +33,7 @@ impl Paths {
             port_file: root.join("daemon.port"),
             worktrees: root.join("worktrees"),
             assets: root.join("assets"),
+            exports: root.join("exports"),
             settings: root.join("settings.json"),
             root,
         })

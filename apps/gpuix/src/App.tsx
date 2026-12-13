@@ -68,6 +68,7 @@ import { PATCHED_NATIVE } from './native/local-build.ts'
 import { TitleBar, usePanelOpen } from './nav/TitleBar.tsx'
 import { Sidebar } from './Sidebar.tsx'
 import { startAgentToasts } from './shell/agentToasts.ts'
+import { startProactivePanels } from './dock/proactive.ts'
 import { startOsBadge } from './shell/osBadge.ts'
 import { startRequestProgress } from './requests/progress.ts'
 import { ConnectionBanner, useWelcome, Welcome, type WelcomeKind } from './shell/Connection.tsx'
@@ -81,6 +82,7 @@ import { takeStateFileNotice } from './shell/persist.ts'
 import { ZoomPill } from './shell/ZoomPill.tsx'
 import { startStarPrompt } from './shell/starPromptApp.ts'
 import { AppUpdateSurface } from './platform/UpdateSurface.tsx'
+import { WhatsNewSurface } from './platform/WhatsNew.tsx'
 import { HarnessUpdatesFollower } from './harnessUpdates/store.ts'
 import { NetworkIntroSurface } from './machines/NetworkIntro.tsx'
 import { AccountOffersSurface } from './accounts/OfferCard.tsx'
@@ -204,6 +206,7 @@ function Workspace() {
   useEffect(() => {
     startLive()
     startAgentToasts()
+    startProactivePanels()
     startOsBadge()
     startRequestProgress()
     installWindowSurface()
@@ -317,6 +320,7 @@ function Workspace() {
       <Toaster />
       <ZoomPill />
       <AppUpdateSurface />
+      <WhatsNewSurface />
       <HarnessUpdatesFollower />
       <NetworkIntroSurface />
       <AccountOffersSurface />

@@ -173,7 +173,7 @@ impl Orchestrator {
             // A repeat of the call that created it reports the creation again, and delivers the
             // opening message if the first call could not.
             if let Some(message_id) = params.message_id
-                && self.inner.store.turn_started_receipt(message_id)?.is_none()
+                && self.inner.store.turn_started_receipt(thread.id, message_id)?.is_none()
                 && let Some(message) = self.lead_opening(project.id, opening)?
             {
                 self.send_with_id(thread.id, message_id, message, false, true).await?;

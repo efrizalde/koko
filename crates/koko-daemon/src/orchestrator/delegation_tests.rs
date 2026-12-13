@@ -9,6 +9,8 @@ struct ScriptedChild {
     interrupts: Arc<AtomicUsize>,
     closes: Arc<AtomicUsize>,
     cwd: PathBuf,
+    /// How the daemon started it: what it resumes, whether it forks, where it cuts.
+    config: koko_drivers::SessionConfig,
 }
 
 impl ScriptedChild {
@@ -121,6 +123,7 @@ impl koko_drivers::AgentDriver for ScriptedDriver {
             interrupts: Arc::new(AtomicUsize::new(0)),
             closes: Arc::new(AtomicUsize::new(0)),
             cwd: config.cwd.clone(),
+            config: config.clone(),
         };
         let session =
             ScriptedSession { tx, messages: child.messages.clone(), interrupts: child.interrupts.clone(), closes: child.closes.clone() };
@@ -383,6 +386,7 @@ async fn update_thread_fields_refuses_unsupported_driver_modes() {
         model: None,
         effort: None,
         keep_out_of_older: None,
+        diff_layout: None,
         move_out_of_older: false,
     };
 
@@ -752,7 +756,7 @@ async fn a_user_steer_that_switches_model_restarts_the_turn_but_keeps_the_childr
         .steer(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: t.parent.id, message: UserMessage::text("use sonnet now") })
         .await
         .unwrap();
-    assert!(t.fixture.store.turn_started_receipt(steered.message_id).unwrap().is_some(), "the message started a new turn");
+    assert!(t.fixture.store.turn_started_receipt(t.parent.id, steered.message_id).unwrap().is_some(), "the message started a new turn");
     assert_eq!(t.fixture.store.thread_get(t.parent.id).unwrap().unwrap().model.as_deref(), Some("sonnet"));
     assert_eq!(t.delegation(&b["task_id"]).delegation.unwrap().status, DelegationStatus::Running);
     assert_eq!(beta.interrupts.load(Ordering::SeqCst), 0);

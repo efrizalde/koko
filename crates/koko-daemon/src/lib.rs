@@ -30,6 +30,7 @@ mod gitlab;
 mod harness_updates;
 mod http;
 mod integrations;
+mod keep_awake;
 mod lead_git;
 mod link_icon;
 mod link_metadata;
@@ -51,6 +52,7 @@ mod problem;
 mod project_map;
 mod provider_accounts;
 mod provider_assets;
+mod quota_forecast;
 mod read_gate;
 #[cfg(test)]
 mod remote_tests;
@@ -78,10 +80,12 @@ mod skills;
 mod state;
 mod storage;
 mod terminal;
+mod thread_export;
 mod thread_image;
 mod thread_projection;
 mod thread_video;
 mod thumbnail;
+mod update_download;
 mod usage;
 mod usage_pool;
 mod visuals;
@@ -403,6 +407,10 @@ async fn serve() -> Result<()> {
     if let Err(error) = state.orchestrator.resume_idle_compactions().await {
         tracing::warn!(%error, "could not plan idle compactions after the restart");
     }
+    // Compacted copies prepared before the daemon stopped are not switched to: each saw a session that may have moved on.
+    if let Err(error) = state.orchestrator.discard_leftover_background_copies() {
+        tracing::warn!(%error, "could not discard the compacted copies left from before the restart");
+    }
 
     let orphans = account_login::orphaned_staging(&state);
     if !orphans.is_empty() {
@@ -420,6 +428,7 @@ async fn serve() -> Result<()> {
         }
     });
     let maintenance_worker = tokio::spawn(maintenance::run(state.clone(), !args.pair));
+    let keep_awake_worker = tokio::spawn(keep_awake::run(state.clone()));
     let notes_worker = tokio::spawn(purge_expired_notes(state.clone()));
     let storage_worker = tokio::spawn(storage::run(state.clone()));
     let queue_state = state.clone();
@@ -526,9 +535,18 @@ async fn serve() -> Result<()> {
 
     if args.pair {
         let endpoints = crate::access::endpoints(&state).await;
-        let (code, expires_at) = state.pairing.create(None)?;
-        let pairing = koko_protocol::methods::PairingCreateResult { code, expires_at, endpoints };
-        print!("{}", koko_client::pairing::PairingReport::new(&pairing, &state.environment_id)?.render());
+        let (code, expires_at, pairing_id) = state.pairing.create_tracked(Default::default())?;
+        let pairing = koko_protocol::methods::PairingCreateResult {
+            code,
+            expires_at,
+            endpoints,
+            pairing_id: Some(pairing_id),
+            require_approval: false,
+        };
+        // A service manager's log is not a terminal: it gets the text invitation without a QR drawing.
+        let qr = std::io::IsTerminal::is_terminal(&std::io::stdout());
+        let report = koko_client::pairing::PairingReport::new(&pairing, &state.environment_id)?;
+        print!("{}", report.render_with(koko_client::pairing::RenderOptions { qr }));
         std::io::stdout().flush()?;
     }
 
@@ -571,6 +589,7 @@ async fn serve() -> Result<()> {
     clipboard_worker.abort();
     login_service_worker.abort();
     let _ = maintenance_worker.await;
+    let _ = keep_awake_worker.await;
     let _ = update_worker.await;
     let _ = self_update_worker.await;
     let _ = app_update_worker.await;

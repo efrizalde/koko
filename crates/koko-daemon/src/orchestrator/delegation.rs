@@ -1015,12 +1015,14 @@ impl Orchestrator {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            diff_layout: None,
             latest_reply_preview: None,
             quoted_from: None,
             read_only: false,
             subagent: None,
             delegation: Some(info),
             members,
+            forked_from: None,
         };
         let created = {
             let guard = live.turn.lock().await;

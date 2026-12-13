@@ -221,8 +221,13 @@ impl AppTools {
         let repo = Repo::new(&thread.cwd);
         let checkpoint = match args.turn_id {
             Some(turn_id) => {
-                let checkpoint = self.store.checkpoint_get(turn_id)?.ok_or_else(|| anyhow!("no checkpoint for that turn"))?;
-                ensure!(checkpoint.thread_id == thread_id, "checkpoint belongs to another thread");
+                let checkpoint = match self.store.checkpoint_get(thread_id, turn_id)? {
+                    Some(checkpoint) => checkpoint,
+                    None => {
+                        ensure!(self.store.checkpoint_owner(turn_id)?.is_none(), "that checkpoint belongs to another thread");
+                        bail!("no checkpoint for that turn");
+                    }
+                };
                 Some(checkpoint)
             }
             None => None,
@@ -731,12 +736,14 @@ mod tests {
                 moved: None,
                 older_at: None,
                 keep_out_of_older: false,
+                diff_layout: None,
                 latest_reply_preview: None,
                 quoted_from: None,
                 read_only: false,
                 subagent: None,
                 delegation: None,
                 members: Vec::new(),
+                forked_from: None,
             };
             let thread = make_thread(Uuid::now_v7());
             let other_thread = make_thread(Uuid::now_v7());

@@ -209,6 +209,38 @@ expression: schema_for!(ThreadEvent)
       ]
     },
     {
+      "description": "A message was pinned or unpinned. Emitted with no turn id: a pin is\nthe user's organization of the thread, never part of a turn, so a\nrewind never truncates it. `pin` carries the full record when pinning.",
+      "type": "object",
+      "properties": {
+        "message_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "pinned": {
+          "type": "boolean"
+        },
+        "pin": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MessagePin"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "kind": {
+          "type": "string",
+          "const": "message_pin_updated"
+        }
+      },
+      "required": [
+        "kind",
+        "message_id",
+        "pinned"
+      ]
+    },
+    {
       "type": "object",
       "properties": {
         "message": {
@@ -1277,6 +1309,97 @@ expression: schema_for!(ThreadEvent)
       ]
     },
     {
+      "description": "Labs, \"Compact in the background\" (issue #386): this turn continues in a\ncompacted copy of the thread's provider session that Koko prepared while\nearlier turns ran. The source session is kept: a rewind to a turn before the\nswitch resumes it. Exchanges after the copy was made reached the copy as text,\nin front of this turn's message (provider copy only).",
+      "type": "object",
+      "properties": {
+        "provider": {
+          "description": "The harness account both sessions belong to.",
+          "$ref": "#/$defs/ProviderInstance"
+        },
+        "previous_session_id": {
+          "description": "The session the thread had before the switch. Rewinds before the switch go back to it.",
+          "type": "string"
+        },
+        "session_id": {
+          "description": "The compacted copy the thread continues in.",
+          "type": "string"
+        },
+        "context_tokens_before": {
+          "description": "Context size of the source when it was copied.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "context_tokens_after": {
+          "description": "Context size of the copy after its compaction, when the harness reports it\n(Codex, OpenCode, Pi and OMP report it only with their next reply).",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "tail_turns": {
+          "description": "Exchanges after the copy was made, carried into it as text.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "cost_usd": {
+          "description": "What the copy's compaction cost, when the harness reported it.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "kind": {
+          "type": "string",
+          "const": "background_compaction_switched"
+        }
+      },
+      "required": [
+        "kind",
+        "provider",
+        "previous_session_id",
+        "session_id",
+        "context_tokens_before",
+        "tail_turns"
+      ]
+    },
+    {
+      "description": "Labs, \"Compact in the background\": a prepared (or half-prepared) copy was\nthrown away and the thread keeps its own session; the harness compacts it\nas it always does. Carries what the copy cost, so the spend stays visible.",
+      "type": "object",
+      "properties": {
+        "reason": {
+          "$ref": "#/$defs/BackgroundCompactionDiscard"
+        },
+        "context_tokens_before": {
+          "description": "Context size of the source when it was copied.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "cost_usd": {
+          "description": "What the copy's compaction cost, when it got that far and the harness reported it.",
+          "type": [
+            "number",
+            "null"
+          ],
+          "format": "double"
+        },
+        "kind": {
+          "type": "string",
+          "const": "background_compaction_discarded"
+        }
+      },
+      "required": [
+        "kind",
+        "reason",
+        "context_tokens_before"
+      ]
+    },
+    {
       "description": "Provider emitted an informational notice (compaction, status, warnings).",
       "type": "object",
       "properties": {
@@ -1354,6 +1477,42 @@ expression: schema_for!(ThreadEvent)
         "kind",
         "to_turn_id",
         "commit"
+      ]
+    },
+    {
+      "description": "This thread forked from another thread: the copied history ends at\n`source_turn_id`, and this event is the visible boundary. Emitted\nonce, right after the copied events, with the source turn as its\nturn so clients draw the divider after that turn.",
+      "type": "object",
+      "properties": {
+        "source_thread_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "source_turn_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "source_title": {
+          "description": "The source thread's title when the fork was made.",
+          "type": "string"
+        },
+        "conversation": {
+          "$ref": "#/$defs/ForkConversation"
+        },
+        "environment": {
+          "$ref": "#/$defs/ForkEnvironment"
+        },
+        "kind": {
+          "type": "string",
+          "const": "thread_forked"
+        }
+      },
+      "required": [
+        "kind",
+        "source_thread_id",
+        "source_turn_id",
+        "source_title",
+        "conversation",
+        "environment"
       ]
     },
     {
@@ -1695,6 +1854,17 @@ expression: schema_for!(ThreadEvent)
             }
           ]
         },
+        "forked_from": {
+          "description": "Set when this thread was forked from another thread on this machine\n(`threads.fork`): the source thread and turn its history ends at, how\nthe provider conversation carried over, and where the fork runs.\nWritten once at fork time; the conversation field alone may change if\na native fork falls back to reconstruction at the first send.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ForkLineage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "older_at": {
           "description": "Set while the thread sits in its project's Older group: no turn ran for the `older_after` setting's time.\nOnly the daemon moves a thread there (never a pinned, busy, child or opted-out one); a new turn, \"Move out of\nOlder\" and unarchiving take it out. Older threads are listed like any other; clients group them.",
           "type": [
@@ -1719,6 +1889,17 @@ expression: schema_for!(ThreadEvent)
           "anyOf": [
             {
               "$ref": "#/$defs/QuotedFrom"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "diff_layout": {
+          "description": "The diff layout the person chose in this thread. Absent means the thread\nfollows the client's default layout; only `threads.update` writes it, and\na thread upsert never touches it.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DiffLayout"
             },
             {
               "type": "null"
@@ -2592,6 +2773,69 @@ expression: schema_for!(ThreadEvent)
         "arrived"
       ]
     },
+    "ForkLineage": {
+      "description": "The lineage of a thread forked from another thread on this machine.",
+      "type": "object",
+      "properties": {
+        "thread_id": {
+          "description": "The thread this one forked from.",
+          "type": "string",
+          "format": "uuid"
+        },
+        "turn_id": {
+          "description": "The source turn this thread's copied history ends at.",
+          "type": "string",
+          "format": "uuid"
+        },
+        "title": {
+          "description": "The source thread's title when the fork was made, for the boundary\ndivider when the source is renamed or gone.",
+          "type": "string"
+        },
+        "conversation": {
+          "$ref": "#/$defs/ForkConversation"
+        },
+        "environment": {
+          "$ref": "#/$defs/ForkEnvironment"
+        }
+      },
+      "required": [
+        "thread_id",
+        "turn_id",
+        "title",
+        "conversation",
+        "environment"
+      ]
+    },
+    "ForkConversation": {
+      "description": "How a fork's provider conversation carried over from its source, so\nclients can label the boundary honestly.",
+      "oneOf": [
+        {
+          "description": "The provider session itself forks at the boundary turn on the fork's\nfirst send; later source turns never enter its history.",
+          "type": "string",
+          "const": "native"
+        },
+        {
+          "description": "The provider cannot fork its session here, so the fork's first send\nstarts a fresh session seeded with the retained transcript.",
+          "type": "string",
+          "const": "reconstructed"
+        }
+      ]
+    },
+    "ForkEnvironment": {
+      "description": "Where a fork runs, chosen when it is created.",
+      "oneOf": [
+        {
+          "description": "Its own git worktree and branch, starting at the boundary turn's\ncheckpoint.",
+          "type": "string",
+          "const": "worktree"
+        },
+        {
+          "description": "The source thread's current folder: its worktree when it has one,\nelse the project checkout. Two threads can then write one folder.",
+          "type": "string",
+          "const": "local"
+        }
+      ]
+    },
     "QuotedFrom": {
       "description": "Where a thread started from a quoted selection (#290): the source thread,\nthe message the selection ended in (its event sequence there), and whose\nmessage it was. Written once at creation and never changes, so the quote\nin the first message stays traceable to its source.",
       "type": "object",
@@ -2619,6 +2863,14 @@ expression: schema_for!(ThreadEvent)
       "enum": [
         "user",
         "assistant"
+      ]
+    },
+    "DiffLayout": {
+      "description": "How a thread's diffs are laid out when the person chose in that thread:\none column (`unified`) or old and new side by side (`split`). Absent on a\nthread means it follows the client's default.",
+      "type": "string",
+      "enum": [
+        "unified",
+        "split"
       ]
     },
     "QueuedMessage": {
@@ -3158,6 +3410,55 @@ expression: schema_for!(ThreadEvent)
           "type": "string",
           "const": "schedule"
         }
+      ]
+    },
+    "MessagePin": {
+      "description": "One message the user pinned in a thread. The daemon captures `turn_id`,\n`seq` and `preview` from the transcript at pin time, so the pin renders\n(and orders) without loading the message's history page. `reverted` is\ncomputed when pins are listed: the message's turn was rewound away, and\nthe pin is marked rather than dropped.",
+      "type": "object",
+      "properties": {
+        "message_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "turn_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "seq": {
+          "description": "Event sequence of the message, for transcript order and jump-to.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "role": {
+          "$ref": "#/$defs/MessagePinRole"
+        },
+        "preview": {
+          "description": "Plain-text opening of the message, bounded at pin time.",
+          "type": "string"
+        },
+        "pinned_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "reverted": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "message_id",
+        "turn_id",
+        "seq",
+        "role",
+        "preview",
+        "pinned_at"
+      ]
+    },
+    "MessagePinRole": {
+      "description": "Which side of the conversation a pinned message came from.",
+      "type": "string",
+      "enum": [
+        "user",
+        "assistant"
       ]
     },
     "SubagentMessage": {
@@ -4532,6 +4833,66 @@ expression: schema_for!(ThreadEvent)
           "default": false
         }
       }
+    },
+    "BackgroundCompactionDiscard": {
+      "description": "Why a background compaction copy was thrown away (`BackgroundCompactionDiscarded`).",
+      "oneOf": [
+        {
+          "description": "The harness compacted the thread itself after the copy was made.",
+          "type": "string",
+          "const": "stale"
+        },
+        {
+          "description": "The thread left the copied session (another account, harness or session).",
+          "type": "string",
+          "const": "session_changed"
+        },
+        {
+          "description": "The conversation was rewound or a message edited after the copy was made.",
+          "type": "string",
+          "const": "reverted"
+        },
+        {
+          "description": "`/clear` started a fresh session.",
+          "type": "string",
+          "const": "cleared"
+        },
+        {
+          "description": "A later exchange carried an image or file the copy cannot be given as text.",
+          "type": "string",
+          "const": "attachment"
+        },
+        {
+          "description": "Too much happened after the copy was made to carry it over as text.",
+          "type": "string",
+          "const": "tail_too_large"
+        },
+        {
+          "description": "The copy did not come back compacted, or not smaller.",
+          "type": "string",
+          "const": "validation_failed"
+        },
+        {
+          "description": "The copy could not be prepared (the harness failed, timed out or tried to do work).",
+          "type": "string",
+          "const": "failed"
+        },
+        {
+          "description": "The setting was turned off for this harness.",
+          "type": "string",
+          "const": "setting_off"
+        },
+        {
+          "description": "The person asked for `/compact` themselves.",
+          "type": "string",
+          "const": "superseded"
+        },
+        {
+          "description": "The daemon stopped before the copy was used.",
+          "type": "string",
+          "const": "shutdown"
+        }
+      ]
     },
     "NoticeLevel": {
       "type": "string",

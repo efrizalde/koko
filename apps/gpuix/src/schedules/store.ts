@@ -10,13 +10,14 @@ import type {
 } from '../../../../packages/koko-client/src/client.ts'
 import type {
   ProjectId,
+  RepoScheduleProblem,
   Schedule,
   ScheduleDraft,
   ScheduleRun,
   ScheduleTiming,
   SchedulesChangedNotification,
 } from '../../../../packages/koko-client/src/types.ts'
-import { NETWORK_FEATURES } from '../../../../packages/koko-client/src/types.ts'
+import { NETWORK_FEATURES, REPO_SCHEDULES_FILE } from '../../../../packages/koko-client/src/types.ts'
 import { OfflineError } from '../../../../packages/koko-client/src/machineClient.ts'
 import { failure, type Failure } from '../problems/Line.tsx'
 import { toastProblem } from '../problems/toast.ts'
@@ -51,9 +52,11 @@ interface State {
   creating: NewSchedule | null
   /** The schedule whose delete is being confirmed (its list key). */
   deleting: string | null
+  /** This computer's projects whose `.koko/schedules.json` can't be read as a whole (#300). */
+  repoProblems: RepoScheduleProblem[]
 }
 
-let state: State = { schedules: {}, loaded: false, error: null, timeZone: '', openId: null, creating: null, deleting: null }
+let state: State = { schedules: {}, loaded: false, error: null, timeZone: '', openId: null, creating: null, deleting: null, repoProblems: [] }
 const listeners = new Set<() => void>()
 export const scheduleState = () => state
 export function setSchedules(patch: Partial<State>) {
@@ -163,7 +166,7 @@ async function readList(holder: Holder, token: number): Promise<void> {
     const result = await holderClient(holder).call('schedules.list', {})
     if (token !== generation) return
     lists[holder] = { schedules: result.schedules, offline: false }
-    if (!holder) publish({ timeZone: result.time_zone, loaded: true, error: null })
+    if (!holder) publish({ timeZone: result.time_zone, loaded: true, error: null, repoProblems: result.repo_problems ?? [] })
     else {
       saveCache()
       publish()
@@ -316,12 +319,40 @@ export async function runScheduleNow(schedule: ListedSchedule): Promise<Schedule
 
 /** A copy, paused, so it never runs twice by accident. Made on this computer, as a new schedule is. */
 export async function duplicateSchedule(schedule: ListedSchedule, projectId: ProjectId) {
-  const { id: _id, next_run_at: _next, thread_id: _thread, thread_machine_id: _machine, last_run: _last, created_at: _created, updated_at: _updated, home_machine_id: _home, paused_reason: _paused, moved_thread: _moved, holder: _holder, unavailable: _unavailable, ...draft } = schedule
+  const { id: _id, next_run_at: _next, thread_id: _thread, thread_machine_id: _machine, last_run: _last, created_at: _created, updated_at: _updated, home_machine_id: _home, paused_reason: _paused, moved_thread: _moved, holder: _holder, unavailable: _unavailable, repo: _repo, ...draft } = schedule
   try {
     await createSchedule({ ...draft, project_id: projectId, name: `${schedule.name} copy`, enabled: false })
     toast('Copy created, paused')
   } catch (error) {
     toastProblem(error, { action: 'duplicate the schedule' })
+  }
+}
+
+/**
+ * Let a shared schedule (#300) run on this machine. `contentHash` is the content the person reviewed: the daemon re-reads the
+ * repository file first and refuses when it changed since, so a newer edit is never approved unseen.
+ */
+export async function approveSchedule(schedule: ListedSchedule, contentHash: string): Promise<boolean> {
+  try {
+    putIn(schedule.holder, await holderClient(schedule.holder).call('schedules.approve', { id: schedule.id, content_hash: contentHash }))
+    publish()
+    toast(`${schedule.name} approved on this computer`)
+    return true
+  } catch (error) {
+    toastProblem(error, { action: 'approve the schedule' })
+    void refreshSchedules()
+    return false
+  }
+}
+
+/** Write a schedule into its project's `.koko/schedules.json`, so everyone with the repository sees it (#300). */
+export async function shareSchedule(schedule: ListedSchedule) {
+  try {
+    putIn(schedule.holder, await holderClient(schedule.holder).call('schedules.share', { id: schedule.id }))
+    publish()
+    toast(`${schedule.name} added to ${REPO_SCHEDULES_FILE}. Commit it to share it.`)
+  } catch (error) {
+    toastProblem(error, { action: 'share the schedule with the repository' })
   }
 }
 

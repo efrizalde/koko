@@ -470,6 +470,17 @@ export interface Thread {
    * and jumping back. Written once at creation.
    */
   quoted_from?: QuotedFrom | null;
+  /**
+   * The diff layout chosen in this thread. Absent or null means the thread
+   * follows the client's default layout.
+   */
+  diff_layout?: DiffLayout | null;
+  /**
+   * Set when this thread was forked from another thread's settled turn: the
+   * source, the boundary turn, and how the provider conversation carried
+   * over. Only the daemon sets it; the source thread is never changed.
+   */
+  forked_from?: ForkLineage | null;
 }
 
 /** Where a thread started from a quoted selection came from (#290). */
@@ -479,6 +490,23 @@ export interface QuotedFrom {
   seq: EventSeq;
   role: "user" | "assistant";
 }
+
+/** How a fork carried the provider conversation across the boundary. */
+export type ForkConversation = "native" | "reconstructed";
+
+/** Where a fork runs: its own worktree at the boundary, or the source's folder. */
+export type ForkEnvironment = "worktree" | "local";
+
+export interface ForkLineage {
+  thread_id: ThreadId;
+  turn_id: TurnId;
+  title: string;
+  conversation: ForkConversation;
+  environment: ForkEnvironment;
+}
+
+/** How a thread's diffs are laid out: one column, or old and new side by side. */
+export type DiffLayout = "unified" | "split";
 
 export type DelegationRole = "implementation" | "research" | "review" | "design" | "test" | "general";
 export type DelegationWorkspace = "shared" | "worktree";
@@ -1363,6 +1391,18 @@ export type TranscriptEntry =
       at: DateTime;
     }
   | {
+      /** This thread forked from another thread after `source_turn_id`: history above is copied, below is the fork's own. */
+      role: "forked";
+      turn_id: TurnId;
+      seq: EventSeq;
+      source_thread_id: ThreadId;
+      source_turn_id: TurnId;
+      source_title: string;
+      conversation: ForkConversation;
+      environment: ForkEnvironment;
+      at: DateTime;
+    }
+  | {
       /** A pull request this turn created or pushed to. */
       role: "pull_request_linked";
       turn_id: TurnId;
@@ -1582,6 +1622,8 @@ export type EventPayload =
   | { kind: "message_queue_updated"; message: QueuedMessage }
   /** A queued follow-up moved one position, past the neighbor it crossed; the two rows swap places. */
   | { kind: "message_queue_moved"; message_id: MessageId; anchor_id: MessageId }
+  /** A message was pinned or unpinned; `pin` carries the full record when pinning. */
+  | { kind: "message_pin_updated"; message_id: MessageId; pinned: boolean; pin?: MessagePin }
   | { kind: "subagent_message_updated"; message: SubagentMessage }
   | { kind: "message_steered"; message_id: MessageId; message: UserMessage }
   | { kind: "thread_notes_updated"; notes: ThreadNotes }
@@ -1666,6 +1708,19 @@ export type EventPayload =
   | { kind: "provider_usage_updated"; usage: ProviderUsage }
   /** Koko started this turn's compaction because the thread sat idle above 200K tokens and its cache was about to expire. */
   | { kind: "idle_compaction_started"; context_tokens: number; cache_expires_at: DateTime; cache_ttl_seconds?: number | null }
+  /** Labs: the thread moved onto a copy compacted in the background. `tail_turns` exchanges after the copy was made rode along as text. */
+  | {
+      kind: "background_compaction_switched"
+      provider: ProviderInstance
+      previous_session_id: string
+      session_id: string
+      context_tokens_before: number
+      context_tokens_after?: number | null
+      tail_turns: number
+      cost_usd?: number | null
+    }
+  /** Labs: a copy compacted in the background was thrown away; the thread kept its own session. */
+  | { kind: "background_compaction_discarded"; reason: BackgroundCompactionDiscard; context_tokens_before: number; cost_usd?: number | null }
   /** `problem` says what the failure means (signed out, rate limited, offline, ...) when Koko could tell; events from before it existed have none. */
   | { kind: "turn_failed"; error: string; problem?: Problem | null }
   | {
@@ -1677,6 +1732,15 @@ export type EventPayload =
     }
   | { kind: "checkpoint_updated"; checkpoint: Checkpoint }
   | { kind: "workspace_reverted"; to_turn_id: TurnId; commit: string; files_restored?: boolean; conversation?: RewindConversation }
+  /** This thread was forked from another thread after `source_turn_id`; earlier history is copied, later turns are the fork's own. */
+  | {
+      kind: "thread_forked";
+      source_thread_id: ThreadId;
+      source_turn_id: TurnId;
+      source_title: string;
+      conversation: ForkConversation;
+      environment: ForkEnvironment;
+    }
   /** After a turn of a group worktree thread: deselected members' checkouts changed. Never reverted. */
   | { kind: "outside_repo_changed"; repos: OutsideRepoChange[] }
   /** After a turn: it created or pushed to this pull request. Once per pull request per turn. */
@@ -1932,7 +1996,12 @@ export interface DaemonActivity {
   idle_exit_at?: DateTime | null;
   /** Absent when the daemon cannot tell. */
   on_battery?: boolean | null;
+  /** The keep-awake hold right now. Absent on older daemons. */
+  keep_awake?: KeepAwakeStatus;
 }
+
+/** Whether the daemon is holding the host awake for running agent work. */
+export type KeepAwakeStatus = "released" | "held" | "unsupported";
 
 export interface ProvidersListResult {
   coordinator_mcp_servers?: Partial<Record<ProviderKind, string[]>>;
@@ -2453,10 +2522,29 @@ export interface ThreadsFindResult {
   through_seq: EventSeq;
 }
 
+/** Export a thread as a ZIP built on the thread's own machine; fetch it from `GET /exports/{export_id}`. */
+export interface ThreadsExportParams {
+  thread_id: ThreadId;
+}
+export interface ThreadsExportResult {
+  /** Held by the daemon for about an hour, then swept. */
+  export_id: string;
+  /** Suggested archive name, from the thread title. */
+  file_name: string;
+  size_bytes: number;
+  entries: number;
+  attachments_included: number;
+  /** Named in the archive but not included (over the size cap, or missing). */
+  attachments_listed: number;
+  through_seq: EventSeq;
+}
+
 export interface AsyncQuestionRequest { id: string; questions: { title: string; options: string[] }[] }
 export interface ThreadsAnswerParams { thread_id: ThreadId; request_id: string; answers: string[] }
 export interface ThreadsGetResult {
   notes?: ThreadNotes;
+  /** Pinned messages in transcript order. Empty on transcript-only pages and older daemons. */
+  pins?: MessagePin[];
   pending_questions?: AsyncQuestionRequest[];
   provider_commands?: ProviderCommand[];
   provider_usage?: ProviderUsage;
@@ -2475,6 +2563,43 @@ export interface ThreadsGetResult {
 export interface ThreadNotes {
   text: string;
   revision: number;
+}
+
+/** One message the user pinned in a thread. `preview` is captured at pin time;
+ *  `reverted` marks a pin whose turn was rewound away (kept, never dropped). */
+export interface MessagePin {
+  message_id: MessageId;
+  turn_id: TurnId;
+  seq: EventSeq;
+  role: "user" | "assistant";
+  preview: string;
+  pinned_at: string;
+  reverted?: boolean;
+}
+
+/** A generated summary of a thread's settled history, cached with the thread. A reading aid only. */
+export interface ThreadRecap {
+  /** Markdown with Objective / Decisions / Current state / Open items sections. */
+  text: string;
+  /** When this recap was generated (RFC 3339). */
+  generated_at: DateTime;
+  /** The last settled turn the recap covers. */
+  through_turn_id: TurnId;
+  /** Event sequence of that turn's settlement; the coverage point. */
+  through_seq: EventSeq;
+  /** Number of turns started at or before `through_seq`. */
+  turn_count: number;
+  /** Newer history-changing events exist past `through_seq`. */
+  stale: boolean;
+}
+
+/** The recap a thread carries, plus generation state. A failure never clears an older recap. */
+export interface ThreadRecapState {
+  recap?: ThreadRecap | null;
+  /** A generation is running on the thread's machine right now. */
+  generating?: boolean;
+  /** Why the last generation failed, in plain language. Cleared by a success. */
+  error?: string | null;
 }
 
 // ---- notes ----
@@ -2886,6 +3011,43 @@ export interface Schedule extends ScheduleDraft {
   paused_reason?: string | null;
   /** Where the kept thread went, when the schedule is paused because it moved. */
   moved_thread?: MovedThreadTarget | null;
+  /** Set when it comes from the repository's `.koko/schedules.json` (#300): its settings follow the file, and it runs
+   * only while approved on this machine. */
+  repo?: ScheduleRepoSource | null;
+}
+
+/** Where a repository keeps its shared schedules, relative to the project folder (#300). */
+export const REPO_SCHEDULES_FILE = ".koko/schedules.json";
+
+/** A shared schedule's entry in the repository file, and whether this machine approved it (#300). */
+export interface ScheduleRepoSource {
+  /** The entry's key in the file. */
+  key: string;
+  /** SHA-256 of the entry as the daemon last read it; empty while it can't be read. */
+  content_hash: string;
+  /** The content hash approved on this machine. It runs only while this equals `content_hash`. */
+  approved_hash?: string | null;
+  /** When it left the repository: it never runs again, and its history stays. */
+  retired_at?: string | null;
+  /** Why the entry can't be read now. */
+  problem?: string | null;
+}
+
+export type ScheduleRepoState = "pending" | "approved" | "changed" | "invalid" | "retired";
+
+/** A shared schedule's standing on this machine (the daemon's `ScheduleRepoSource::state`). */
+export function scheduleRepoState(repo: ScheduleRepoSource): ScheduleRepoState {
+  if (repo.retired_at) return "retired";
+  if (repo.content_hash && repo.approved_hash === repo.content_hash) return "approved";
+  if (!repo.content_hash) return "invalid";
+  return repo.approved_hash ? "changed" : "pending";
+}
+
+/** A project whose shared-schedule file can't be read as a whole. */
+export interface RepoScheduleProblem {
+  project_id: ProjectId;
+  file: string;
+  message: string;
 }
 
 export interface SchedulesChangedNotification {
@@ -2922,6 +3084,11 @@ export interface ThreadsUpdateParams {
   keep_out_of_older?: boolean;
   /** "Move out of Older": back to the top of its list, with its inactivity clock started again. */
   move_out_of_older?: boolean;
+  /**
+   * The thread's own diff layout. Absent leaves it as it is; null resets the
+   * thread to the client's default; a value remembers it for this thread only.
+   */
+  diff_layout?: DiffLayout | null;
 }
 
 export interface ThreadsArchiveParams {
@@ -3033,6 +3200,22 @@ export interface ThreadsRevertResult {
   files_restored?: boolean;
   /** The rewound turn's original message, for returning it to the composer. */
   message?: UserMessage | null;
+}
+
+export interface ThreadsForkParams {
+  thread_id: ThreadId;
+  /** The settled turn to fork from; absent forks the whole thread through its last settled turn. */
+  turn_id?: TurnId | null;
+  environment: ForkEnvironment;
+  /** Absent names the fork after the source. */
+  title?: string | null;
+  /** Repeating a call with the same id returns the fork it already made. */
+  operation_id?: string | null;
+}
+
+export interface ThreadsForkResult {
+  thread: Thread;
+  conversation: ForkConversation;
 }
 
 export interface ThreadsRegenerateParams {
@@ -3222,7 +3405,25 @@ export interface CompactionSettings {
   idle: IdleCompaction;
   /** Context size at which each agent compacts on its own (100 000-1 000 000). An agent absent here keeps its default. */
   auto_compact_tokens?: Partial<Record<ProviderKind, number>>;
+  /** Labs: harnesses whose threads prepare a compacted copy in the background and switch to it between turns. Off when absent. */
+  background?: ProviderKind[];
+  /** When a background copy starts, in percent of the compaction limit (50-95). Absent: 75. */
+  background_start_percent?: number;
 }
+
+/** Why Koko threw a background compaction copy away. */
+export type BackgroundCompactionDiscard =
+  | "stale"
+  | "session_changed"
+  | "reverted"
+  | "cleared"
+  | "attachment"
+  | "tail_too_large"
+  | "validation_failed"
+  | "failed"
+  | "setting_off"
+  | "superseded"
+  | "shutdown"
 
 /** Limits on what the daemon keeps alive after work finishes. Minutes; 0 turns a limit off. */
 export interface BackgroundSettings {
@@ -3232,6 +3433,8 @@ export interface BackgroundSettings {
   daemon_idle_exit_minutes: number;
   /** On battery, idle agents are released after a minute and automatic harness updates wait. */
   save_power_on_battery: boolean;
+  /** Keep this computer awake while agents run. Spends battery; sleep you ask for still works. */
+  keep_awake_while_working: boolean;
 }
 
 /** How paired devices reach this machine over Tailscale. */
@@ -3373,6 +3576,18 @@ export interface Settings {
   thread_cleanup?: Record<string, ThreadCleanupSettings>;
   /** Per-model prices and model mappings for usage cost totals. Absent: agent-reported costs only. */
   usage?: UsageSettings;
+  /** How generated commit messages and pull request text are written. Absent from an older daemon (repository conventions). */
+  source_control?: SourceControlSettings;
+}
+
+/** Which voice generated source-control text follows. */
+export type WritingStyle = "repository" | "conventional" | "custom";
+
+/** The writing style for generated commit messages and pull request text: wording only, never the format. */
+export interface SourceControlSettings {
+  writing_style: WritingStyle;
+  /** The user's own style instructions for `custom`, kept across style switches. At most 2000 characters reach a prompt. */
+  custom_writing_style?: string;
 }
 
 /** A custom price for one model, USD per million tokens. */
@@ -3675,18 +3890,24 @@ export interface SettingsUpdateParams {
   base?: Settings;
 }
 
-export type UsageGroup = "provider" | "model" | "day" | "thread";
+/** `project` groups by project name; `hour` (`00`–`23`) and `day_hour` (`YYYY-MM-DDTHH`) are in the asker's time
+ *  (`utc_offset_minutes`), and turns from machines that kept no hour read `unknown`. */
+export type UsageGroup = "provider" | "model" | "day" | "thread" | "project" | "hour" | "day_hour";
 
 export interface UsageSummaryParams {
   since?: DateTime;
   group_by?: UsageGroup;
   /** Aggregate every reachable machine; unreachable ones contribute their last snapshot, named stale in `machines`. */
   pooled?: boolean;
+  /** Minutes east of UTC for the `hour` and `day_hour` groups. Older daemons ignore it. */
+  utc_offset_minutes?: number;
 }
 
 export interface UsageRow {
   key: string;
   turns: number;
+  /** Turns that reported no tokens and no cost: their usage is unknown, not zero. */
+  unmeasured_turns?: number;
   usage: Usage;
   cost_usd: number;
   /** Some cost came from custom per-model prices: an API-equivalent estimate. */
@@ -3778,6 +3999,89 @@ export interface UsageLimitsResult {
   accounts?: ProviderLimits[];
   machines?: MachineUsageStatus[];
   quota_sources?: QuotaSourceStatus[];
+  /** Capacity across accounts and when it returns. Absent from older daemons. */
+  forecast?: QuotaForecast;
+}
+
+/** Accounts pooled by comparable window, and when their capacity returns. */
+export interface QuotaForecast {
+  pools: QuotaPool[];
+  /** Long windows resetting within 24h with 10+ points projected unused, soonest first, at most three. */
+  use_before_reset?: UseBeforeReset[];
+  /** Per provider with a cycle window: the cycle pool with the most left. */
+  headlines?: QuotaHeadline[];
+  /** Providers whose model-scoped readings differ from their all-models ones. */
+  split_views?: ProviderKind[];
+}
+
+/** A provider's cycle pool with the most left. All-models cycles compete first. */
+export interface QuotaHeadline {
+  provider: ProviderKind;
+  window: string;
+  window_minutes: number;
+  scope?: string;
+  remaining_percent: number;
+  estimated: boolean;
+  accounts: number;
+  pools_compared: number;
+  waves?: RecoveryWave[];
+}
+
+/** How a pool member's capacity weight is known. */
+export type QuotaCapacity = "measured" | "plan" | "assumed";
+
+export interface QuotaPool {
+  provider: ProviderKind;
+  window: string;
+  window_minutes: number;
+  /** The model or model group the window covers; absent for all models. */
+  scope?: string;
+  /** Six hours or shorter. */
+  short: boolean;
+  /** Capacity-weighted share left, 0–100. */
+  remaining_percent: number;
+  /** Some weight is an estimate: never show the level as exact. */
+  estimated: boolean;
+  members: QuotaPoolMember[];
+  waves?: RecoveryWave[];
+  unlock?: QuotaUnlock;
+}
+
+export interface QuotaPoolMember {
+  instance?: string;
+  account_key?: string;
+  machine_name?: string;
+  used_percent: number;
+  resets_at?: number;
+  /** Share of the pool's capacity, 0–1. */
+  share: number;
+  capacity: QuotaCapacity;
+  /** Spent: it comes back at its reset, not by retrying. */
+  exhausted: boolean;
+}
+
+export interface RecoveryWave {
+  /** Unix seconds. */
+  at: number;
+  accounts: string[];
+  remaining_before: number;
+  remaining_after: number;
+}
+
+export interface QuotaUnlock {
+  at: number;
+  remaining_after: number;
+  cycle_window: string;
+  cycle_remaining: number;
+}
+
+export interface UseBeforeReset {
+  provider: ProviderKind;
+  instance?: string;
+  account_key?: string;
+  window: string;
+  resets_at: number;
+  unused_percent: number;
 }
 
 /** One configured HTTP quota source. The bearer is never returned. */
@@ -4680,12 +4984,61 @@ export interface PairingCreateParams {
   expires_in_secs?: number | null;
   allowed_machines?: string[] | null;
   allowed_projects?: string[] | null;
+  /** Hold a device that uses the code until the host calls `access.pairing.approve`. */
+  require_approval?: boolean;
 }
 
 export interface PairingCreateResult {
   code: string;
   expires_at: DateTime;
   endpoints: string[];
+  /** Follows the invitation with `access.pairing.status`; absent from older daemons. */
+  pairing_id?: string | null;
+  /** Whether a device that uses the code waits for approval; absent from daemons without approval. */
+  require_approval?: boolean;
+}
+export type PairingState =
+  | "pending"
+  | "joined"
+  | "expired"
+  | "awaiting_approval"
+  | "approved"
+  | "rejected"
+  | "cancelled";
+/** A device asking to join. `label` is the device's own claim; `source` is the address the host saw. */
+export interface PairingRequest {
+  label: string;
+  role: ClientRole;
+  source?: string | null;
+  requested_at: DateTime;
+}
+/** `POST /pair` (and `POST /pair/claim` once approved) answers 200 with this. */
+export interface PairResponse {
+  token: string;
+  scopes: Scope[];
+  environment_id: string;
+  role?: ClientRole | null;
+  expires_at?: DateTime | null;
+  allowed_machines?: string[] | null;
+  allowed_projects?: string[] | null;
+}
+/** `POST /pair` answers 202 with this when the host must approve; `claim` is given only there. */
+export interface PairAwaitingApproval {
+  claim?: string | null;
+  environment_id: string;
+  expires_at: DateTime;
+}
+export interface PairedDevice {
+  token_id: string;
+  label: string;
+  role: ClientRole;
+  joined_at: DateTime;
+}
+export interface PairingStatusResult {
+  state: PairingState;
+  expires_at?: DateTime | null;
+  device?: PairedDevice | null;
+  request?: PairingRequest | null;
 }
 /** Which networks the daemon listens on besides loopback. */
 export interface Exposure {
@@ -5857,6 +6210,8 @@ export interface Methods {
   "threads.steer": [QueuedMessage, ThreadsSendResult];
   "threads.notes.get": [{ thread_id: ThreadId }, ThreadNotes];
   "threads.notes.set": [{ thread_id: ThreadId; text: string; expected_revision: number }, ThreadNotes];
+  "threads.recap.get": [{ thread_id: ThreadId }, ThreadRecapState];
+  "threads.recap.generate": [{ thread_id: ThreadId }, ThreadRecapState];
   "notes.list": [NotesListParams, NotesListResult];
   "notes.get": [{ id?: NoteId | null; thread_id?: ThreadId | null }, { note?: Note | null }];
   "notes.create": [NotesCreateParams, Note];
@@ -5873,7 +6228,7 @@ export interface Methods {
   "notes.tidy_offer": [{ project_id: ProjectId }, TidyOffer];
   "notes.tidy_snooze": [{ project_id: ProjectId }, TidyOffer];
   "notes.tidy_start": [{ project_id: ProjectId }, { thread_id: ThreadId; notes: number }];
-  "schedules.list": [{ project_id?: ProjectId | null }, { schedules: Schedule[]; time_zone: string }];
+  "schedules.list": [{ project_id?: ProjectId | null }, { schedules: Schedule[]; time_zone: string; repo_problems?: RepoScheduleProblem[] }];
   "schedules.get": [{ id: ScheduleId; run_limit?: number | null }, { schedule: Schedule; runs: ScheduleRun[] }];
   "schedules.create": [ScheduleDraft, Schedule];
   "schedules.update": [{ id: ScheduleId; draft: ScheduleDraft }, Schedule];
@@ -5884,6 +6239,10 @@ export interface Methods {
   "schedules.run": [{ id: ScheduleId }, ScheduleRun];
   /** Hand a schedule, with its run history, to the machine that should keep it; the result is its copy there. */
   "schedules.move": [{ id: ScheduleId; machine_id: string; draft?: ScheduleDraft | null }, Schedule];
+  /** Let a shared schedule (#300) run on this machine, for exactly the content hash the person reviewed. */
+  "schedules.approve": [{ id: ScheduleId; content_hash: string }, Schedule];
+  /** Write a schedule made on this machine into its project's `.koko/schedules.json`; it stays approved here. */
+  "schedules.share": [{ id: ScheduleId; key?: string }, Schedule];
   "schedules.preview": [{ timing: ScheduleTiming; time_zone?: string; count?: number | null }, SchedulesPreviewResult];
   "tasks.items.list": [TaskItemsListParams, { tasks: TaskItem[]; federation?: Federation | null }];
   "tasks.items.get": [{ id?: TaskItemId | null; key?: string | null }, { task?: TaskItem | null }];
@@ -5903,6 +6262,11 @@ export interface Methods {
   "queue.move": [
     { thread_id: ThreadId; id: MessageId; anchor_id: MessageId },
     Record<string, never>,
+  ];
+  /** Pin or unpin one message; idempotent, returns the thread's pins in transcript order. */
+  "threads.pins.set": [
+    { thread_id: ThreadId; message_id: MessageId; pinned: boolean },
+    MessagePin[],
   ];
   "daemon.info": [Empty, DaemonInfo];
   "daemon.activity": [Empty, DaemonActivity];
@@ -5992,6 +6356,10 @@ export interface Methods {
   "projects.list": [{ refresh_git?: boolean }, ProjectsListResult];
   "projects.browse": [{ path?: string }, ProjectsBrowseResult];
   "access.pairing.create": [PairingCreateParams, PairingCreateResult];
+  "access.pairing.status": [{ pairing_id: string }, PairingStatusResult];
+  "access.pairing.approve": [{ pairing_id: string }, PairingStatusResult];
+  "access.pairing.reject": [{ pairing_id: string }, PairingStatusResult];
+  "access.pairing.cancel": [{ pairing_id: string }, PairingStatusResult];
   "access.exposure.get": [Empty, Exposure];
   "access.exposure.set": [ExposureSetParams, Exposure];
   "access.tokens.list": [Empty, { tokens: TokenInfo[] }];
@@ -6030,6 +6398,7 @@ export interface Methods {
   "threads.recover_omp_answer": [ThreadsRecoverOmpAnswerParams, ThreadsRecoverOmpAnswerResult];
   "threads.tool_output": [ThreadsToolOutputParams, ThreadsToolOutputResult];
   "threads.find": [ThreadsFindParams, ThreadsFindResult];
+  "threads.export": [ThreadsExportParams, ThreadsExportResult];
   "threads.update": [ThreadsUpdateParams, Thread];
   "threads.archive": [ThreadsArchiveParams, Empty];
   "threads.unarchive": [ThreadsUnarchiveParams, Thread];
@@ -6059,6 +6428,7 @@ export interface Methods {
   "threads.checkpoints": [ThreadsCheckpointsParams, ThreadsCheckpointsResult];
   "threads.diff": [ThreadsDiffParams, Diff];
   "threads.revert": [ThreadsRevertParams, ThreadsRevertResult];
+  "threads.fork": [ThreadsForkParams, ThreadsForkResult];
   "threads.regenerate": [ThreadsRegenerateParams, ThreadsRegenerateResult];
   "terminals.create": [TerminalsCreateParams, TerminalInfo];
   "terminals.list": [TerminalsListParams, TerminalsListResult];

@@ -1,0 +1,28 @@
+---
+source: crates/koko-protocol/tests/schema_snapshot.rs
+expression: schema_for!(ThreadsPinsSetParams)
+---
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ThreadsPinsSetParams",
+  "type": "object",
+  "properties": {
+    "thread_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "message_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "pinned": {
+      "description": "Idempotent: pinning a pinned message and unpinning an unpinned one\nboth succeed and return the thread's pins in transcript order.",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "thread_id",
+    "message_id",
+    "pinned"
+  ]
+}

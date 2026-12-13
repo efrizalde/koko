@@ -23,8 +23,35 @@ use koko_protocol::methods::{MachineUsageStatus, ProviderLimits, UsageDetailRow,
 use koko_protocol::{ProviderKind, Usage, UsageLimit, UsageSettings};
 
 /// Price and group recorded turns. Mapping applies to the model first, then
-/// the mapped model's price (when set) prices the tokens.
+/// the mapped model's price (when set) prices the tokens. Hours read in UTC.
+#[cfg(test)]
 pub fn summarize(detail: &[UsageDetailRow], pricing: &UsageSettings, group: UsageGroup) -> (Vec<UsageRow>, UsageRow) {
+    summarize_in(detail, pricing, group, 0)
+}
+
+/// The key a row groups under for `hour` and `day_hour`: its UTC day and hour moved by `offset_minutes`
+/// (minutes east of UTC). Rows from machines that kept no hour read `unknown`.
+fn local_hour_key(row: &UsageDetailRow, offset_minutes: i32, with_day: bool) -> String {
+    let Some(hour) = row.hour else { return UNKNOWN.to_string() };
+    let Ok(day) = chrono::NaiveDate::parse_from_str(&row.day, "%Y-%m-%d") else { return UNKNOWN.to_string() };
+    let Some(utc) = day.and_hms_opt(u32::from(hour), 0, 0) else { return UNKNOWN.to_string() };
+    // Offsets that are not whole hours (India, Nepal) place the turn by the hour its start falls in.
+    let local = utc + chrono::Duration::minutes(i64::from(offset_minutes));
+    if with_day { local.format("%Y-%m-%dT%H").to_string() } else { local.format("%H").to_string() }
+}
+
+/// The key for a turn whose project or hour is not known.
+pub const UNKNOWN: &str = "unknown";
+
+/// [`summarize`], with hours in the asker's time.
+pub fn summarize_in(
+    detail: &[UsageDetailRow],
+    pricing: &UsageSettings,
+    group: UsageGroup,
+    utc_offset_minutes: i32,
+) -> (Vec<UsageRow>, UsageRow) {
+    // Offsets beyond any real time zone are clamped, so a bad parameter cannot move a turn by days.
+    let offset = utc_offset_minutes.clamp(-14 * 60, 14 * 60);
     let mut rows: BTreeMap<String, UsageRow> = BTreeMap::new();
     for row in detail {
         let model_label = row.model.as_deref().unwrap_or("(default)");
@@ -51,26 +78,39 @@ pub fn summarize(detail: &[UsageDetailRow], pricing: &UsageSettings, group: Usag
             UsageGroup::Model => mapped.to_string(),
             UsageGroup::Day => row.day.clone(),
             UsageGroup::Thread => row.thread_id.clone(),
+            UsageGroup::Project => row.project.clone().filter(|name| !name.is_empty()).unwrap_or_else(|| UNKNOWN.to_string()),
+            UsageGroup::Hour => local_hour_key(row, offset, false),
+            UsageGroup::DayHour => local_hour_key(row, offset, true),
         };
         let entry = rows.entry(key.clone()).or_insert_with(|| UsageRow {
             key,
             turns: 0,
+            unmeasured_turns: 0,
             usage: Usage::default(),
             cost_usd: 0.0,
             cost_estimated: false,
             unpriced: false,
         });
         entry.turns += row.turns;
+        entry.unmeasured_turns += row.unmeasured_turns.min(row.turns);
         entry.usage.add(&row.usage);
         entry.cost_usd += cost;
         entry.cost_estimated |= estimated;
         entry.unpriced |= unpriced;
     }
     let rows: Vec<UsageRow> = rows.into_values().collect();
-    let mut total =
-        UsageRow { key: "total".into(), turns: 0, usage: Usage::default(), cost_usd: 0.0, cost_estimated: false, unpriced: false };
+    let mut total = UsageRow {
+        key: "total".into(),
+        turns: 0,
+        unmeasured_turns: 0,
+        usage: Usage::default(),
+        cost_usd: 0.0,
+        cost_estimated: false,
+        unpriced: false,
+    };
     for row in &rows {
         total.turns += row.turns;
+        total.unmeasured_turns += row.unmeasured_turns;
         total.usage.add(&row.usage);
         total.cost_usd += row.cost_usd;
         total.cost_estimated |= row.cost_estimated;
@@ -189,7 +229,7 @@ pub fn pool_limits(sources: Vec<MachineLimits>) -> UsageLimitsResult {
             providers.push(global);
         }
     }
-    UsageLimitsResult { providers, refreshing: Vec::new(), accounts, machines, quota_sources: Vec::new() }
+    UsageLimitsResult { providers, refreshing: Vec::new(), accounts, machines, quota_sources: Vec::new(), forecast: None }
 }
 
 /// A validated quota payload: windows bound to provider instances.
@@ -292,7 +332,10 @@ mod tests {
             provider,
             model: model.map(str::to_string),
             thread_id: thread.into(),
+            hour: None,
+            project: None,
             turns: 1,
+            unmeasured_turns: 0,
             usage: Usage { input_tokens: input, output_tokens: output, cache_read_tokens: 0, cache_write_tokens: 0 },
             reported_cost_usd: cost.unwrap_or(0.0),
             has_reported_cost: cost.is_some(),
@@ -382,6 +425,7 @@ mod tests {
                 accounts,
                 machines: Vec::new(),
                 quota_sources: Vec::new(),
+                forecast: None,
             },
         }
     }
@@ -498,6 +542,58 @@ mod tests {
         let reported_zero = detail("2026-01-01", ProviderKind::Codex, Some("gpt-z"), "t3", 1000, 0, Some(0.0));
         let (_, total) = summarize(&[reported_zero], &UsageSettings::default(), UsageGroup::Model);
         assert!(!total.unpriced && !total.cost_estimated);
+    }
+
+    #[test]
+    fn hours_move_to_the_askers_time_and_unknown_hours_stay_unknown() {
+        let mut late = detail("2026-12-12", ProviderKind::ClaudeCode, None, "t1", 10, 5, Some(0.1));
+        late.hour = Some(20);
+        let mut early = detail("2026-12-13", ProviderKind::Codex, None, "t2", 7, 3, Some(0.1));
+        early.hour = Some(1);
+        let older = detail("2026-12-13", ProviderKind::Codex, None, "t3", 1, 1, Some(0.1));
+        let rows = [late, early, older];
+
+        // UTC+7: 20:00 UTC on the 12th is 03:00 on the 13th, and 01:00 UTC is 08:00.
+        let (cells, total) = summarize_in(&rows, &UsageSettings::default(), UsageGroup::DayHour, 7 * 60);
+        let keys: Vec<&str> = cells.iter().map(|row| row.key.as_str()).collect();
+        assert_eq!(keys, ["2026-12-13T03", "2026-12-13T08", UNKNOWN]);
+        assert_eq!(total.turns, 3);
+        let (hours, _) = summarize_in(&rows, &UsageSettings::default(), UsageGroup::Hour, 7 * 60);
+        assert_eq!(hours.iter().map(|row| row.key.as_str()).collect::<Vec<_>>(), ["03", "08", UNKNOWN]);
+        // West of UTC the day moves back.
+        let (cells, _) = summarize_in(&rows[..1], &UsageSettings::default(), UsageGroup::DayHour, -5 * 60);
+        assert_eq!(cells[0].key, "2026-12-12T15");
+        // A nonsense offset is clamped to a real time zone, never days away.
+        let (cells, _) = summarize_in(&rows[..1], &UsageSettings::default(), UsageGroup::DayHour, i32::MAX);
+        assert_eq!(cells[0].key, "2026-12-13T10");
+    }
+
+    #[test]
+    fn projects_group_by_name_across_machines_and_unknown_is_named() {
+        let mut here = detail("2026-12-12", ProviderKind::ClaudeCode, None, "t1", 10, 5, Some(0.1));
+        here.project = Some("koko".into());
+        let mut there = detail("2026-12-12", ProviderKind::Codex, None, "t2", 4, 4, Some(0.1));
+        there.project = Some("koko".into());
+        let orphan = detail("2026-12-12", ProviderKind::Codex, None, "t3", 1, 1, Some(0.1));
+        let (rows, _) = summarize(&[here, there, orphan], &UsageSettings::default(), UsageGroup::Project);
+        assert_eq!(rows.len(), 2);
+        let koko = rows.iter().find(|row| row.key == "koko").unwrap();
+        assert_eq!((koko.turns, koko.usage.input_tokens), (2, 14));
+        assert!(rows.iter().any(|row| row.key == UNKNOWN && row.turns == 1));
+    }
+
+    #[test]
+    fn turns_without_telemetry_are_counted_as_unmeasured_not_as_zero() {
+        let measured = detail("2026-12-12", ProviderKind::ClaudeCode, None, "t1", 10, 5, Some(0.1));
+        let mut silent = detail("2026-12-12", ProviderKind::Cursor, None, "t2", 0, 0, None);
+        silent.turns = 3;
+        silent.unmeasured_turns = 3;
+        let (rows, total) = summarize(&[measured, silent], &UsageSettings::default(), UsageGroup::Provider);
+        let cursor = rows.iter().find(|row| row.key == "cursor").expect("a provider with real turns is listed");
+        assert_eq!((cursor.turns, cursor.unmeasured_turns), (3, 3));
+        assert!(!cursor.unpriced, "no tokens were reported, so nothing reads as unpriced");
+        assert_eq!((total.turns, total.unmeasured_turns), (4, 3));
+        assert_eq!(total.usage.input_tokens, 10);
     }
 
     #[test]

@@ -29,6 +29,9 @@ use koko_store::Store;
 
 /// The same per-attachment cap the HTTP upload route enforces.
 const MAX_ASSET_BYTES: u64 = 50 * 1024 * 1024;
+/// The most bytes of attachments one queued send may keep on this machine until it is delivered: the upload limit
+/// again, so a send of one file at the limit queues as before, while many files just under it no longer pile up.
+pub(crate) const MAX_QUEUED_ASSET_BYTES: u64 = MAX_ASSET_BYTES;
 
 fn rpc_invalid(message: impl Into<String>) -> RpcError {
     RpcError::invalid_params(message.into())
@@ -177,6 +180,51 @@ fn finish(paths: &Paths, store: &Store, from: &str, params: PeerAssetsFinishPara
 
 // ---- the sending side ----
 
+/// Whether this machine holds `asset_id`: its record and its bytes. Only held attachments are pushed (and counted).
+fn holds(paths: &Paths, store: &Store, asset_id: AssetId) -> bool {
+    store.asset_get(asset_id).ok().flatten().is_some() && paths.assets.join(asset_id.to_string()).is_file()
+}
+
+/// The bytes of `message`'s attachments that this machine holds and would keep until delivery, each counted once.
+/// A record or file that cannot be read is an error, never a zero: the cap must not let a send through unmeasured.
+fn held_bytes(paths: &Paths, store: &Store, message: &UserMessage) -> Result<u64, RpcError> {
+    let mut seen = std::collections::HashSet::new();
+    let mut total = 0u64;
+    for part in &message.parts {
+        let ContentPart::Attachment { asset_id, .. } = part else { continue };
+        if !seen.insert(*asset_id) || store.asset_get(*asset_id).map_err(RpcError::internal)?.is_none() {
+            continue;
+        }
+        match std::fs::metadata(paths.assets.join(asset_id.to_string())) {
+            Ok(meta) if meta.is_file() => total = total.saturating_add(meta.len()),
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(RpcError::internal(format!("could not measure an attachment: {error}"))),
+        }
+    }
+    Ok(total)
+}
+
+/// Refuse to queue a send whose attachments held here exceed `MAX_QUEUED_ASSET_BYTES` (#409), at compose time,
+/// rather than keeping them on disk for days. Attachments uploaded straight to the target are not held here and do
+/// not count.
+pub fn check_queued_attachments(paths: &Paths, store: &Store, message: &UserMessage) -> Result<(), RpcError> {
+    let held = held_bytes(paths, store, message)?;
+    if held <= MAX_QUEUED_ASSET_BYTES {
+        return Ok(());
+    }
+    let limit = MAX_QUEUED_ASSET_BYTES / (1024 * 1024);
+    let detail = format!(
+        "The attachments of this message total {} MB; a message queued for an away machine can carry up to {limit} MB.",
+        held.div_ceil(1024 * 1024)
+    );
+    let problem = Problem::new(ProblemKind::InvalidInput, detail.clone()).with_subject("attachments").with_copy(
+        "Too many attachments to queue",
+        format!("Remove some attachments to stay within {limit} MB, or send this once the machine is back."),
+    );
+    Err(RpcError::invalid_params(detail).with_problem(&problem))
+}
+
 /// Stage every attachment of `message` that this machine holds on `target`, before the send that names them is
 /// delivered. Attachments held elsewhere are skipped (see the module note).
 pub async fn push_message_assets(
@@ -188,8 +236,7 @@ pub async fn push_message_assets(
 ) -> Result<(), Delivery> {
     for part in &message.parts {
         let ContentPart::Attachment { asset_id, name, media_type, size } = part else { continue };
-        let held = store.asset_get(*asset_id).ok().flatten().is_some() && paths.assets.join(asset_id.to_string()).is_file();
-        if !held {
+        if !holds(paths, store, *asset_id) {
             continue;
         }
         push_one(paths, hub, target, *asset_id, name, media_type, *size).await?;
@@ -412,5 +459,69 @@ mod tests {
         assert!(hub.store.asset_get(id).unwrap().is_some());
         // Delivering again is a no-op: the target already holds the asset.
         push_message_assets(&home_paths, &home_store, &hub, "machine-b", &message).await.unwrap();
+    }
+
+    /// An attachment this machine holds, `size` bytes long (a sparse file, so the tests write no real data).
+    fn hold(paths: &Paths, store: &Store, size: u64) -> ContentPart {
+        let id = Uuid::now_v7();
+        std::fs::File::create(paths.assets.join(id.to_string())).unwrap().set_len(size).unwrap();
+        store
+            .asset_insert(&AssetInfo {
+                id,
+                name: "big.bin".into(),
+                media_type: "application/octet-stream".into(),
+                size,
+                created_at: Utc::now(),
+            })
+            .unwrap();
+        ContentPart::Attachment { asset_id: id, name: "big.bin".into(), media_type: "application/octet-stream".into(), size }
+    }
+
+    #[test]
+    fn a_queued_send_may_hold_up_to_the_upload_limit_here_and_no_more() {
+        let (paths, store) = fixture("queued-cap");
+        let mb = 1024 * 1024;
+        // One file at the limit queues as before.
+        let at_limit = UserMessage { parts: vec![hold(&paths, &store, MAX_QUEUED_ASSET_BYTES)] };
+        check_queued_attachments(&paths, &store, &at_limit).unwrap();
+        // Many files each under the limit, together over it, are refused with a problem that names the limit.
+        let over = UserMessage { parts: (0..3).map(|_| hold(&paths, &store, 20 * mb)).collect() };
+        let error = check_queued_attachments(&paths, &store, &over).unwrap_err();
+        assert_eq!(error.code, codes::INVALID_PARAMS);
+        let problem = error.problem().unwrap();
+        assert_eq!(problem.kind, ProblemKind::InvalidInput);
+        assert!(problem.detail.unwrap().contains("50 MB"), "{error:?}");
+        // The same attachment named twice is held once, and counted once.
+        let twice = hold(&paths, &store, 30 * mb);
+        check_queued_attachments(&paths, &store, &UserMessage { parts: vec![twice.clone(), twice] }).unwrap();
+    }
+
+    #[test]
+    fn attachments_not_held_here_do_not_count() {
+        let (paths, store) = fixture("queued-elsewhere");
+        let mb = 1024 * 1024;
+        let held = hold(&paths, &store, 40 * mb);
+        // Uploaded straight to the target: no record and no bytes here.
+        let elsewhere = ContentPart::Attachment {
+            asset_id: Uuid::now_v7(),
+            name: "there.bin".into(),
+            media_type: "application/octet-stream".into(),
+            size: 40 * mb,
+        };
+        // A record whose bytes are gone is not pushed, so it is not held either.
+        let ContentPart::Attachment { asset_id: gone, .. } = hold(&paths, &store, 40 * mb) else { unreachable!() };
+        std::fs::remove_file(paths.assets.join(gone.to_string())).unwrap();
+        let gone = ContentPart::Attachment {
+            asset_id: gone,
+            name: "gone.bin".into(),
+            media_type: "application/octet-stream".into(),
+            size: 40 * mb,
+        };
+        check_queued_attachments(
+            &paths,
+            &store,
+            &UserMessage { parts: vec![held, elsewhere, gone, ContentPart::Text { text: "hi".into() }] },
+        )
+        .unwrap();
     }
 }

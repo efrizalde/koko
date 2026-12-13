@@ -3,6 +3,7 @@ import { View } from "react-native";
 import { useNoteSession } from "../state/useNoteSession";
 import { styles, T } from "../ui/primitives";
 import { ModeToggle, NoteView } from "./NoteView";
+import { PinnedMessages } from "./PinnedMessages";
 
 /**
  * A conversation's note, shared with the Notes list and the desktop. Opens
@@ -27,6 +28,7 @@ export function ThreadNotes({ threadId }: { threadId: string }) {
         />
       </View>
       <NoteView s={s} editing={editing} showTitle={false} maxEditorHeight={440} />
+      <PinnedMessages threadId={threadId} />
     </View>
   );
 }
