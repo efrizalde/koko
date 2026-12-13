@@ -147,7 +147,7 @@ import { useNativeWindowSize } from './native/layout-hooks.ts'
 import { Presence } from './motion/Presence.tsx'
 import { DropHighlight } from './motion/DropHighlight.tsx'
 import { ImageViewer, type MorphSource } from './motion/ImageMorph.tsx'
-import { PATCHED_NATIVE } from './native/local-build.ts'
+import { PATCHED_NATIVE, chordKeys } from './native/local-build.ts'
 import { usePendingSends } from './composer/pending.ts'
 import { observeElementBounds, type LayoutRect } from './native/layout.ts'
 import type { PaintTransformProps } from '@gpuix/native/host'
@@ -651,6 +651,8 @@ const EMPTY_BLOCKS: never[] = []
 /** Text and attachments kept per thread or project while the composer is away (`composer/drafts.ts`). */
 const EMPTY_MODELS: ProviderModel[] = []
 const NO_TOKEN_REFS: TokenReference[] = []
+/** Keys the composer handles before native editing: completion navigation, send, and Cmd/Ctrl+V (image and large-text paste). */
+const COMPOSER_KEYS = chordKeys(['up', 'down', 'left', 'right', 'home', 'end', 'enter', 'tab', 'escape', 'mod+v'])
 const drafts = createDraftStore<Attachment>(() => loadEnvironmentPreference<[string, { text: string; attachments: Attachment[] }][]>('koko.composer.drafts', []), (entries) => saveEnvironmentPreference('koko.composer.drafts', entries), 400)
 
 /** Pasted keys the person chose to keep as text (this session, in memory only): they are not flagged again. */
@@ -1774,7 +1776,7 @@ export function ComposerView(input: ComposerViewProps) {
               nativeRef={(el) => {
                 editor.current = el
               }}
-              interceptKeys={['up', 'down', 'left', 'right', 'home', 'end', 'enter', 'tab', 'escape', 'v']}
+              interceptKeys={COMPOSER_KEYS}
               onKeyUp={(e) => setSteerHeld(isPrimary(e.modifiers))}
               testId="composer"
               autoFocus={!pane.frozen && getFocusedPaneId() === pane.id}
