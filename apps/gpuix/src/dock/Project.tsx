@@ -11,6 +11,7 @@ import {
 import { BRIEF_NOTE_TITLE, PROJECT_SPACE_COPY, projectSpaceNotes } from '../../../../packages/koko-client/src/projectSpace.ts'
 import type { CoordinatorOverrides, Note, NoteSummary, OrchestrationSettings, RoleDefault, Thread } from '../../../../packages/koko-client/src/types.ts'
 import { ModelPicker } from '../composer/ModelPicker.tsx'
+import { useComposer } from '../composer/store.ts'
 import { failure, type Failure } from '../problems/Line.tsx'
 import { N } from '../nav/glyphs.ts'
 import { loadProviders } from '../nav/live.ts'
@@ -32,6 +33,7 @@ export function ProjectPane({ thread }: { thread: Thread }) {
   const projectId = thread.coordinator_project_id!
   const project = useApp((s) => s.projects.find((p) => p.id === projectId))
   const providers = useNav((s) => s.providers)
+  const accounts = useComposer((s) => s.accounts)
   const [notes, setNotes] = useState<NoteSummary[]>([])
   const [global, setGlobal] = useState<OrchestrationSettings | null>(null)
   const [error, setError] = useState<Failure | null>(null)
@@ -104,7 +106,7 @@ export function ProjectPane({ thread }: { thread: Thread }) {
           const change = (next: RoleDefault | null) => write(withRoleOverride(current(), role, next))
           return <div key={role} style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, minHeight: 36, paddingLeft: 10, paddingRight: 8, borderBottomWidth: role === 'test' ? 0 : 1, borderColor: t.borderLight }}>
             <Label color={t.text} size={14} style={{ flexGrow: 1 }}>{label}</Label>
-            <ModelPicker provider={chosen?.provider ?? thread.provider} providers={providers} model={chosen?.model} effort={chosen?.effort} accounts={[]} canPickModel canPickProvider canReload loading={false} busy={busy}
+            <ModelPicker provider={chosen?.provider ?? thread.provider} providers={providers} model={chosen?.model} effort={chosen?.effort} accounts={accounts} canPickModel canPickProvider canReload loading={false} busy={busy}
               onModelChange={(model, effort) => change({ ...value, model, effort })}
               onEffortChange={(effort) => change({ ...value, effort })}
               onProviderChange={(provider, choice) => change({ provider, model: choice?.model, effort: choice?.effort })}

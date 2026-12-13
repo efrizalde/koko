@@ -5,6 +5,7 @@ import { memo, useState } from 'react'
 import { nextTabIndex, type PickerTab } from '@/lib/accountUi'
 import { PROVIDER_LABEL } from '@/lib/format'
 import { Icon } from '../icons.tsx'
+import { Button } from '../kit/Button.tsx'
 import { useControls } from '../kit/controls.ts'
 import { toneColor } from '../kit/tone.ts'
 import { Tip } from '../nav/overlay.tsx'
@@ -25,6 +26,7 @@ export function ModelRail({
   busy,
   onStarred,
   onAccount,
+  onAddProvider,
   bordered = true,
   tipPriority,
 }: {
@@ -32,6 +34,7 @@ export function ModelRail({
   busy: boolean
   onStarred: () => void
   onAccount: (tab: AccountTab) => void
+  onAddProvider: () => void
   /** A hairline on the right edge, where the pane begins. */
   bordered?: boolean
   tipPriority?: number
@@ -52,16 +55,19 @@ export function ModelRail({
   const row = (tab: PickerTab, at: number) => (
     <RailRow key={tab.key} tab={tab} dimmed={tab.type === 'account' && (tab.disabled || tab.notSetUp || (busy && !tab.selected))} focusable={at === Math.max(0, selectedAt)} onSelect={select} onStep={step} at={at} tipPriority={tipPriority} />
   )
+  const divider = <div style={{ height: 1, marginTop: 4, marginBottom: 4, marginLeft: 6, marginRight: 6, flexShrink: 0, backgroundColor: controls.ink(0.07) }} />
   return (
-    <div
-      testId="model-tabs"
-      role="tablist"
-      aria-orientation="vertical"
-      style={{ display: 'flex', flexDirection: 'column', width: RAIL_WIDTH, flexShrink: 0, padding: 6, gap: 2, ...(bordered ? { borderRightWidth: 1, borderColor: controls.ink(0.07) } : {}) }}
-    >
-      {first && row(first, 0)}
-      <div style={{ height: 1, marginTop: 4, marginBottom: 4, marginLeft: 6, marginRight: 6, flexShrink: 0, backgroundColor: controls.ink(0.07) }} />
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 2, flexGrow: 1, minHeight: 0, overflowY: 'scroll' }}>{rest.map((tab, i) => row(tab, i + 1))}</div>
+    <div style={{ display: 'flex', flexDirection: 'column', width: RAIL_WIDTH, minHeight: 0, padding: 6, gap: 2, ...(bordered ? { borderRightWidth: 1, borderColor: controls.ink(0.07) } : {}) }}>
+      <div testId="model-tabs" role="tablist" aria-orientation="vertical" style={{ display: 'flex', flexDirection: 'column', gap: 2, flexGrow: 1, minHeight: 0 }}>
+        {first && row(first, 0)}
+        {divider}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 2, flexGrow: 1, minHeight: 0, overflowY: 'scroll' }}>{rest.map((tab, i) => row(tab, i + 1))}</div>
+      </div>
+      {divider}
+      <Button testId="model-add-provider" variant="ghost" icon="plus" block onClick={onAddProvider}
+        style={{ height: ROW_HEIGHT, justifyContent: 'flex-start', paddingLeft: 8, gap: 8, borderRadius: ROW_RADIUS }}>
+        Add Provider
+      </Button>
     </div>
   )
 }

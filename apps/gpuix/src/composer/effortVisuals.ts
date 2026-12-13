@@ -76,8 +76,8 @@ const DARK_TIERS: Record<EffortTierId, EffortTierStyle> = {
   high: {
     tier: 'high',
     accent: 'oklch(0.83 0.145 78)',
-    fillStart: 'oklch(0.63 0.16 62)',
-    fillEnd: 'oklch(0.75 0.165 84)',
+    fillStart: '#74223e',
+    fillEnd: '#ed7815',
     pillBg: 'rgba(251, 191, 36, 0.16)',
     pillBgEnd: 'rgba(245, 158, 11, 0.26)',
     pillBorder: 'rgba(251, 191, 36, 0.36)',
@@ -87,21 +87,21 @@ const DARK_TIERS: Record<EffortTierId, EffortTierStyle> = {
   },
   xhigh: {
     tier: 'xhigh',
-    accent: 'oklch(0.78 0.16 24)',
-    fillStart: 'oklch(0.56 0.185 16)',
-    fillEnd: 'oklch(0.68 0.185 32)',
-    pillBg: 'rgba(251, 113, 133, 0.16)',
-    pillBgEnd: 'rgba(249, 115, 22, 0.26)',
-    pillBorder: 'rgba(251, 113, 133, 0.38)',
-    glow: 'rgba(251, 113, 133, 0.50)',
-    sparkPrimary: '#FECDD3',
-    sparkSecondary: '#FB7185',
+    accent: '#67deff',
+    fillStart: '#0d163d',
+    fillEnd: '#006ca6',
+    pillBg: 'rgba(56, 189, 248, 0.16)',
+    pillBgEnd: 'rgba(37, 99, 235, 0.26)',
+    pillBorder: 'rgba(56, 189, 248, 0.38)',
+    glow: 'rgba(56, 189, 248, 0.46)',
+    sparkPrimary: '#efffff',
+    sparkSecondary: '#53d9ff',
   },
   ultracode: {
     tier: 'ultracode',
     accent: 'oklch(0.81 0.18 310)',
-    fillStart: 'oklch(0.56 0.21 282)',
-    fillEnd: 'oklch(0.69 0.23 328)',
+    fillStart: '#32186d',
+    fillEnd: '#bb3ac7',
     pillBg: 'rgba(217, 70, 239, 0.18)',
     pillBgEnd: 'rgba(139, 92, 246, 0.26)',
     pillBorder: 'rgba(232, 121, 249, 0.44)',
@@ -151,8 +151,8 @@ const LIGHT_TIERS: Record<EffortTierId, EffortTierStyle> = {
   high: {
     tier: 'high',
     accent: 'oklch(0.49 0.155 68)',
-    fillStart: 'oklch(0.62 0.165 62)',
-    fillEnd: 'oklch(0.71 0.165 82)',
+    fillStart: '#74223e',
+    fillEnd: '#ed7815',
     pillBg: 'rgba(217, 119, 6, 0.12)',
     pillBgEnd: 'rgba(234, 88, 12, 0.20)',
     pillBorder: 'rgba(217, 119, 6, 0.32)',
@@ -162,21 +162,21 @@ const LIGHT_TIERS: Record<EffortTierId, EffortTierStyle> = {
   },
   xhigh: {
     tier: 'xhigh',
-    accent: 'oklch(0.49 0.19 22)',
-    fillStart: 'oklch(0.54 0.20 16)',
-    fillEnd: 'oklch(0.63 0.19 32)',
-    pillBg: 'rgba(225, 29, 72, 0.11)',
-    pillBgEnd: 'rgba(234, 88, 12, 0.20)',
-    pillBorder: 'rgba(225, 29, 72, 0.30)',
-    glow: 'rgba(225, 29, 72, 0.36)',
-    sparkPrimary: '#E11D48',
-    sparkSecondary: '#FB7185',
+    accent: '#006483',
+    fillStart: '#0d163d',
+    fillEnd: '#006ca6',
+    pillBg: 'rgba(2, 132, 199, 0.11)',
+    pillBgEnd: 'rgba(37, 99, 235, 0.20)',
+    pillBorder: 'rgba(2, 132, 199, 0.30)',
+    glow: 'rgba(2, 132, 199, 0.36)',
+    sparkPrimary: '#efffff',
+    sparkSecondary: '#53d9ff',
   },
   ultracode: {
     tier: 'ultracode',
     accent: 'oklch(0.48 0.21 304)',
-    fillStart: 'oklch(0.51 0.22 282)',
-    fillEnd: 'oklch(0.59 0.23 328)',
+    fillStart: '#32186d',
+    fillEnd: '#bb3ac7',
     pillBg: 'rgba(147, 51, 234, 0.12)',
     pillBgEnd: 'rgba(219, 39, 119, 0.20)',
     pillBorder: 'rgba(147, 51, 234, 0.34)',
@@ -225,11 +225,6 @@ export function fastModeStyle(dark: boolean) {
     : { accent: 'oklch(0.50 0.15 76)', bg: 'rgba(217, 119, 6, 0.12)', border: 'rgba(217, 119, 6, 0.32)' }
 }
 
-/** Whether `index` sits at the model's highest reasoning notch. */
-export function isPeakEffort(efforts: readonly string[], index: number): boolean {
-  return efforts.length >= 2 && index === efforts.length - 1
-}
-
 export function tierStepDirection(prevIndex: number, nextIndex: number): 'up' | 'down' | 'same' {
   if (nextIndex > prevIndex) return 'up'
   if (nextIndex < prevIndex) return 'down'
@@ -274,13 +269,9 @@ const EFFORT_DESCRIPTION: Record<EffortTierId, string> = {
   medium: 'Balanced reasoning depth and speed for everyday engineering.',
   high: 'Thorough multi-step reasoning for refactors, debugging, and design.',
   xhigh: 'Extended verification and edge-case exploration for complex work.',
-  ultracode: 'UltraCode peak reasoning budget — maximum depth and rigor.',
+  ultracode: 'Maximum reasoning effort supported by this model.',
 }
 
-export function effortDescription(effort: string, peak = false): string {
-  const tier = resolveEffortTier(effort, peak ? 4 : 2, 5)
-  if (peak && tier !== 'ultracode') {
-    return `${EFFORT_DESCRIPTION[tier]} (UltraCode peak for this model)`
-  }
-  return EFFORT_DESCRIPTION[tier]
+export function effortDescription(effort: string): string {
+  return EFFORT_DESCRIPTION[resolveEffortTier(effort, 2, 5)]
 }

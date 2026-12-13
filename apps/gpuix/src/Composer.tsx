@@ -178,6 +178,7 @@ import {
   loadQueue,
   loadTarget,
   patch,
+  setUltraCode,
   patchDraft,
   removeQueued,
   sendToThread,
@@ -478,10 +479,15 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
         const background = !!advance && !extras.task && !coordinator
         const launch = async (thread: Thread, worktree: boolean, create: NewChatCreate, sent: UserMessage = message) => {
           const draftKey = `${pane.id}:${coordinator ? 'coordinator' : 'project'}:${projectId ?? 'free'}`
+          const boost = getData(pane.id).boosts[draftKey]
+          const carryBoost = (id: string | undefined | null) => {
+            if (id && boost?.kind === provider.kind && boost.effective === (choice?.effort ?? null)) setUltraCode(`thread:${id}`, boost)
+          }
           if (background) {
             // Awaited, so a refused create keeps the draft and its error here; a create queued for an away
             // machine is accepted locally and starts when that machine returns.
             const result = await create(sent, crypto.randomUUID())
+            carryBoost(createdThreadId(result) ?? threadId)
             drafts.drop(draftKey)
             if (!live()) return
             backgroundNote.current = isQueuedCreate(result)
@@ -494,12 +500,14 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             const id = createdThreadId(await create(sent, crypto.randomUUID()))
             drafts.drop(draftKey)
             if (!id || !live()) return
+            carryBoost(id)
             extras.onLaunch?.(id, snapshot)
             await refreshLists()
             if (live()) void selectPaneThread(pane.id, id)
             return
           }
           // The prompt now belongs to the thread: drop the saved draft before the page switches, so no composer reloads it.
+          carryBoost(threadId)
           drafts.drop(draftKey)
           extras.onLaunch?.(threadId, snapshot)
           launchNewChat({ paneId: pane.id, threadId, thread, message: sent, worktree, create, ...(target ? { machine: { id: target.machineId, name: target.name } } : {}) })
@@ -1923,6 +1931,7 @@ export function ComposerView(input: ComposerViewProps) {
           status={status}
           machinePicker={props.machinePicker}
           currentThreadId={props.currentThreadId}
+          boostKey={props.currentThreadId ? `thread:${props.currentThreadId}` : props.draftKey}
           running={!!running}
           starting={!!props.starting}
           agentsOn={props.agentsOn}
@@ -1998,6 +2007,7 @@ const ComposerFooter = memo(function ComposerFooter({
   status,
   machinePicker,
   currentThreadId,
+  boostKey,
   running,
   starting,
   agentsOn,
@@ -2042,6 +2052,7 @@ const ComposerFooter = memo(function ComposerFooter({
   status: ProviderStatus | undefined
   machinePicker?: ReactNode
   currentThreadId?: string
+  boostKey: string
   running: boolean
   starting: boolean
   agentsOn?: string
@@ -2127,6 +2138,7 @@ const ComposerFooter = memo(function ComposerFooter({
         {provider && currentThreadId && <StatusGlyph provider={provider} running={running} />}
         {provider && (
           <ModelPicker
+            boostKey={boostKey}
             provider={provider}
             providers={providers}
             {...(agentsOn ? { machineName: agentsOn } : {})}
@@ -2151,8 +2163,9 @@ const ComposerFooter = memo(function ComposerFooter({
             onBrowseCatalog={hasBrowseCatalog ? (next, force) => actionsRef.current.browseCatalog!(next, force) : undefined}
             onReload={() => actionsRef.current.reload()}
             lead={accountLead(provider.kind, triggerAccount)}
-            label={() => (
+            label={(_, boostedEffort) => (
               <ModelTriggerLabel
+                boostedEffort={boostedEffort}
                 account={triggerAccount}
                 model={modelName}
                 qualifier={qualifier}

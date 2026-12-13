@@ -9,7 +9,7 @@ import type { ProviderModel, ProviderStatus } from '../../../../packages/koko-cl
 import type { ModelPickerProps } from './ModelPicker.tsx'
 
 mock.module('../native/visibility.ts', () => ({ isWindowVisible: () => true, onWindowVisibility: () => () => {} }))
-const { ModelPicker } = await import('./ModelPicker.tsx')
+const { ModelPicker, ModelTriggerLabel } = await import('./ModelPicker.tsx')
 const { TextField } = await import('../kit/Field.tsx')
 const { ThemeProvider } = await import('../ui.tsx')
 const entry = createRequire(import.meta.url).resolve('@gpuix/react')
@@ -287,12 +287,53 @@ test('the arrow keys scroll the active row into view only when it leaves the lis
   expect(h.scrolled.at(-1)?.[1]).toBeLessThanOrEqual(8)
 })
 
+test('Agent default keeps the footer while capabilities load and only offers supported changes', async () => {
+  const h = harness()
+  const changes: string[] = []
+  const panel = (steps: string[], effort?: string) => (
+    <ThemeProvider>
+      <ModelPicker provider={{ kind: 'opencode', instance: 'default' }}
+        providers={[{ kind: 'opencode', display_name: 'OpenCode', available: true, supported_permission_modes: [], supports_fork: false,
+          supports_model_switch: true, supported_efforts: steps, models: [], instances: ['default'] }]}
+        canPickModel canPickProvider={false} canReload={false} loading={!steps.length} busy={false} accounts={[]} effort={effort}
+        onModelChange={async (model, next) => { changes.push(`${model}:${next ?? 'default'}`); return true }}
+        onEffortChange={async next => { changes.push(next); return true }}
+        onProviderChange={async () => true} onReload={() => {}} label={() => null} />
+    </ThemeProvider>
+  )
+  h.render(panel([]))
+  h.fire(h.find('model-picker')!, { eventType: 'click' })
+  for (const id of ['effort-reset', 'fast-toggle', 'effort-ultracode']) {
+    expect(h.find(id)).toBeDefined()
+    h.fire(h.find(id)!, { eventType: 'click' })
+  }
+  const slide = (key: string) => h.fire(h.find('effort-slider')!, { eventType: 'keyDown', key })
+  expect(h.find('effort-slider')).toBeDefined()
+  slide('right')
+  expect(changes).toEqual([])
+  const steps = ['low', 'medium', 'high', 'xhigh', 'max']
+  h.render(panel(steps))
+  for (const step of steps.slice(1)) {
+    slide('right')
+    h.render(panel(steps, step))
+    await Bun.sleep(0)
+    expect(changes.at(-1)).toBe(step)
+    expect(!!h.find('effort-tier-burst')).toBe(step !== 'medium')
+  }
+  h.fire(h.find('effort-reset')!, { eventType: 'click' })
+  expect(changes.at(-1)).toBe(':default')
+  h.render(panel(steps))
+  slide('right')
+  expect(changes.at(-1)).toBe('medium')
+})
+
 test('effort bar offers UltraCode boost, inline Fast icon, compact Reset, and upward-only burst', async () => {
   const h = harness()
   const modelBase = 'claude-opus-4-6'
   const models: ProviderModel[] = [
     {
       id: modelBase,
+      is_default: true,
       display_name: 'Claude Opus 4.6',
       efforts: ['low', 'medium', 'high', 'max'],
       default_effort: 'medium',
@@ -325,7 +366,7 @@ test('effort bar offers UltraCode boost, inline Fast icon, compact Reset, and up
   }]
   const events: string[] = []
   function Host() {
-    const [model, setModel] = useState(modelBase)
+    const [model, setModel] = useState<string>()
     const [effort, setEffort] = useState<string>('medium')
     return (
       <ThemeProvider>
@@ -364,11 +405,11 @@ test('effort bar offers UltraCode boost, inline Fast icon, compact Reset, and up
   const settle = () => new Promise((resolve) => setTimeout(resolve, 15))
   await settle()
 
-  // Inline compact Fast toggle replaces the tall separate switch row on multi-effort models.
-  expect(h.find('fast-row')).toBeUndefined()
+  // Even without an explicit model, the advertised default supports Fast.
   expect(h.find('fast-toggle')).toBeDefined()
   expect(h.find('effort-ultracode')).toBeDefined()
-  expect(h.find('effort-reset')).toBeUndefined()
+  h.fire(h.find('effort-reset')!, { eventType: 'click' })
+  expect(events).toEqual([])
   expect(h.find('effort-tier-burst')).toBeUndefined()
 
   // Stepping UP triggers the tier burst choreography; stepping DOWN stays calm.
@@ -388,7 +429,7 @@ test('effort bar offers UltraCode boost, inline Fast icon, compact Reset, and up
   await settle()
   expect(events.at(-1)).toBe('effort:max')
   expect(h.find('effort-tier-burst')).toBeDefined()
-  expect(h.text()).toContain('Max')
+  expect(h.text()).toContain('UltraCode')
 
   h.fire(h.find('effort-ultracode')!, { eventType: 'click' })
   await settle()
@@ -406,5 +447,60 @@ test('effort bar offers UltraCode boost, inline Fast icon, compact Reset, and up
   h.fire(h.find('effort-reset')!, { eventType: 'click' })
   await settle()
   expect(events.at(-1)).toBe(`model:${modelBase}:medium`)
-  expect(h.find('effort-reset')).toBeUndefined()
+  h.fire(h.find('effort-reset')!, { eventType: 'click' })
+  expect(events.filter(event => event === `model:${modelBase}:medium`)).toHaveLength(1)
+})
+
+test('UltraCode follows model limits, survives closing, and restores the manual step without inventing an effort', async () => {
+  const h = harness()
+  const { getData, patch } = await import('./store.ts')
+  const { boosts, recents } = getData()
+  const key = 'thread:picker-boost-test'
+  const models = ['high', 'xhigh', 'max'].map((id, index) => ({
+    id, display_name: `Model ${index}`, efforts: ['low', 'medium', 'high', 'xhigh', 'max'].slice(0, index + 3), default_effort: 'medium',
+  }))
+  const providers: ProviderStatus[] = [{ kind: 'opencode', display_name: 'OpenCode', available: true, supported_permission_modes: [], supports_fork: false, supports_model_switch: true, models, instances: ['default'] }]
+  const events: string[] = []
+  function Host() {
+    const [model, setModel] = useState('high')
+    const [effort, setEffort] = useState('low')
+    return <ThemeProvider><ModelPicker key={model} boostKey={key} provider={{ kind: 'opencode', instance: 'default' }} providers={providers} model={model} effort={effort}
+      canPickModel canPickProvider canReload={false} loading={false} busy={false} accounts={[]}
+      onEffortChange={async next => { events.push(next); setEffort(next); return true }}
+      onModelChange={async (id, next) => { events.push(`${id}:${next}`); setModel(id); setEffort(next!); return true }}
+      onProviderChange={async () => true} onReload={() => {}}
+      label={(_, boostedEffort) => <ModelTriggerLabel boostedEffort={boostedEffort} model="Agent" effort={effort} qualifier={null} fast={false} traits={[]} />} /></ThemeProvider>
+  }
+  h.render(<Host />)
+  const click = async (id: string) => {
+    if (id === 'model-picker') h.fire(h.find(id)!, { eventType: 'mouseDown' })
+    h.fire(h.find(id)!, { eventType: 'click' })
+    await Bun.sleep(0)
+    h.render(<Host />)
+  }
+  await click('model-picker')
+  await click('effort-ultracode')
+  await click('model-picker')
+  expect(h.text()).toContain('UltraCode')
+  for (const id of ['xhigh', 'max', 'high']) {
+    await click('model-picker')
+    await click(`model-row-${id}`)
+    expect(h.find('model-picker-panel')).toBeUndefined()
+    expect(h.text()).toContain('UltraCode')
+  }
+  await click('model-picker')
+  await click('effort-ultracode')
+  expect(events).toEqual(['high', 'xhigh:xhigh', 'max:max', 'high:high', 'low'])
+  h.fire(h.find('effort-slider')!, { eventType: 'keyDown', key: 'end' })
+  await click('model-picker')
+  expect(h.text()).not.toContain('UltraCode')
+  expect(events.at(-1)).toBe('high')
+  await click('model-picker')
+  await click('effort-ultracode')
+  expect(h.text()).toContain('UltraCode')
+  await click('effort-ultracode')
+  expect(h.text()).not.toContain('UltraCode')
+  expect(events).toHaveLength(6)
+  h.render(null)
+  patch({ boosts, recents })
 })

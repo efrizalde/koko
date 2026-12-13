@@ -19,7 +19,7 @@ const sleep = (ms: number) => new Promise(r => setTimeout(r, ms))
 type Crop = { x: number; y: number; w: number; h: number }
 const crops: Record<string, Crop> = {
   send: { x: 10, y: 8, w: 72, h: 60 }, attachments: { x: 90, y: 16, w: 460, h: 100 }, queued: { x: 560, y: 10, w: 560, h: 150 }, tray: { x: 10, y: 132, w: 120, h: 48 },
-  slider: { x: 240, y: 130, w: 300, h: 70 }, dim: { x: 560, y: 170, w: 260, h: 56 }, scroll: { x: 16, y: 230, w: 300, h: 170 }, image: { x: 340, y: 230, w: 320, h: 180 },
+  slider: { x: 226, y: 130, w: 328, h: 74 }, dim: { x: 560, y: 170, w: 260, h: 56 }, scroll: { x: 16, y: 230, w: 300, h: 170 }, image: { x: 340, y: 230, w: 320, h: 180 },
   panel: { x: 690, y: 240, w: 430, h: 160 }, button: { x: 10, y: 424, w: 176, h: 44 }, disclosure: { x: 200, y: 424, w: 320, h: 120 }, subagent: { x: 16, y: 570, w: 700, h: 56 }, live: { x: 700, y: 430, w: 440, h: 300 },
 }
 for (const theme of themes) for (const reduced of reduceds) {
@@ -78,7 +78,7 @@ for (const theme of themes) for (const reduced of reduceds) {
     await run('queued-add-first', 'queued', () => key('y'), [0, 60, 125, 190, 250, 400])
     // P2.6: effort slider press, drag, release
     const track = await a.getByTestId('effort-slider').bounds()
-    const thumb = { x: track.x + 12 + (track.width - 24) * 0.25, y: track.y + 14 }, to = { x: track.x + 12 + (track.width - 24) * 0.75, y: track.y + 14 }
+    const thumb = { x: track.x + 16 + (track.width - 32) * 0.25, y: track.y + 16 }, to = { x: track.x + 16 + (track.width - 32) * 0.75, y: track.y + 16 }
     await run('slider-press', 'slider', async () => { await a.mouse.move(thumb); await a.mouse.down(thumb) }, [0, 60, 120, 200, 300])
     await run('slider-drag', 'slider', async () => { await a.mouse.move({ x: (thumb.x + to.x) / 2, y: thumb.y }); await a.mouse.move(to) }, [0, 40, 80, 150])
     await run('slider-release', 'slider', () => a.mouse.up(to), [0, 60, 120, 200, 300, 450, 600])
