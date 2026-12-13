@@ -65,11 +65,18 @@ export function useRequestActivity(threadId: string | null) {
     for (const child of Object.values(liveChildren)) if (child.parent_thread_id === threadId) merged.set(child.id, child)
     return [...merged.values()].filter(c => c.status !== 'archived')
   }, [loadedChildren, liveChildren, threadId])
-  const helpers = children.filter(c => !c.subagent && !c.delegation)
+  const helpers = useMemo(() => children.filter(c => !c.subagent && !c.delegation), [children])
   const turnRunning = thread?.status === 'running' || thread?.status === 'awaiting-approval'
-  const turnId = useApp(s => s.open.blocks.reduce<string | null>((id, b) => 'turnId' in b ? b.turnId : id, null))
-  const strip = stripSubagents(children.filter(c => !!c.subagent), { turnRunning, turnId })
-  const active = tasks.filter(isActiveTask).filter(task => !strip || task.kind !== 'agent')
+  const turnId = useApp(s => {
+    if (!turnRunning || !children.length) return null
+    for (let i = s.open.blocks.length - 1; i >= 0; i--) {
+      const block = s.open.blocks[i]
+      if ('turnId' in block) return block.turnId
+    }
+    return null
+  })
+  const strip = useMemo(() => stripSubagents(children, { turnRunning, turnId }), [children, turnRunning, turnId])
+  const active = useMemo(() => tasks.filter(task => isActiveTask(task) && (!strip || task.kind !== 'agent')), [tasks, strip])
   // Between turns, a thread whose account isn't usable on its machine asks what to do; it never switches on its own.
   const accounts = useAccountsView()
   const own = thread && thread.id === threadId && !thread.subagent && !turnRunning && !target?.quota_limited ? thread : null

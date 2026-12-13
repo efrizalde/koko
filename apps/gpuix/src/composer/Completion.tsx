@@ -266,7 +266,7 @@ export function useCompletion({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hashOpen, pullKey, listLive])
   // Pull requests this thread created or pushed to lead the `#` list, as do ones on its branch.
-  const openBlocks = useApp((s) => (currentThreadId && s.open.thread?.id === currentThreadId ? s.open.blocks : undefined))
+  const openBlocks = useApp((s) => (hashOpen && currentThreadId && s.open.thread?.id === currentThreadId ? s.open.blocks : undefined))
   const linkedPulls = useMemo(() => {
     const linked = new Set<string>()
     for (const block of openBlocks ?? []) if (block.kind === 'pull_request') linked.add(`${block.link.owner}/${block.link.repo}#${block.link.number}`)
@@ -288,8 +288,9 @@ export function useCompletion({
     return { any: list.length > 0, hits: rankMentionProjects(list, term) }
   }, [projects, term, listProject, projectId, listMachine])
   // Every model the machine's providers offer, for delegation references.
-  const mentionModels = useMemo(() => {
-    if (term === null) return { any: false, hits: [] as { model: MentionModel; ambiguous: boolean }[] }
+  const mentionsOpen = !!mention
+  const modelCatalog = useMemo(() => {
+    if (!mentionsOpen) return []
     const models: MentionModel[] = []
     for (const status of providers ?? []) {
       if (!status.available) continue
@@ -306,8 +307,12 @@ export function useCompletion({
         })
       }
     }
-    return { any: models.length > 0, hits: rankMentionModels(models, term, provider?.kind) }
-  }, [providers, term, provider?.kind])
+    return models
+  }, [providers, mentionsOpen])
+  const mentionModels = useMemo(() => ({
+    any: modelCatalog.length > 0,
+    hits: term !== null && (filter === 'all' || filter === 'model') ? rankMentionModels(modelCatalog, term, provider?.kind) : [],
+  }), [modelCatalog, term, filter, provider?.kind])
 
   // Searches wait 60ms for typing to settle, as on the desktop.
   useEffect(() => {
@@ -340,7 +345,6 @@ export function useCompletion({
 
   const catalogKey = provider ? `${listMachine ?? ''}:${skillsProject}:${provider.kind}:${provider.instance}` : ''
   const needsSkills = !!skill || !!slash || !!mention
-  const mentionsOpen = !!mention
   useEffect(() => { if (mentionsOpen && localClient()) { void refreshNotes(); void refreshTasks() } }, [mentionsOpen])
   useEffect(() => {
     if (!needsSkills || !provider) return
@@ -407,7 +411,7 @@ export function useCompletion({
     return { any: list.length > 0, hits: rankMentionTasks(list, term, projectId, keyMatchesQuery) }
   }, [taskFeed, projectId, term])
   const anyThread = !!mention && threads.length > (currentThreadId ? 1 : 0)
-  const anyPlugin = skills.some((item) => item.enabled && item.scope === 'plugin')
+  const anyPlugin = mentionsOpen && skills.some((item) => item.enabled && item.scope === 'plugin')
   // Chips for kinds that can have results; none when there is only one kind to show.
   const chips = useMemo<MentionFilter[]>(() => {
     if (!mention) return []
@@ -737,7 +741,7 @@ export function useCompletion({
     />
     ) : null
 
-  const tokens = useMemo(() => {
+  const references = useMemo(() => {
     if (mentionRefs.length === 0 && threadRefs.length === 0 && pullRefs.length === 0 && mentioned.size === 0 && picked.size === 0) return NO_TOKENS
     return [
       ...mentionRefs.map(mentionReference),
@@ -745,8 +749,9 @@ export function useCompletion({
       ...pullRefs.map(pullReference),
       ...[...mentioned].map(fileReference),
       ...[...picked.values()].map(skillReference),
-    ].filter(r => text.includes(r.token))
-  }, [mentionRefs, threadRefs, pullRefs, mentioned, picked, text])
+    ]
+  }, [mentionRefs, threadRefs, pullRefs, mentioned, picked])
+  const tokens = useMemo(() => references.length ? references.filter(r => text.includes(r.token)) : NO_TOKENS, [references, text])
   return { menu, onKey, buildParts, reset, snapshot, restore, addChip, insertThreadChip, tokens, open: open && items.length > 0 }
 }
 

@@ -63,6 +63,12 @@ function harness() {
     /** The nearest ancestor of `id` (itself included) with a paint transform. */
     /** The nearest ancestor of `id` (itself included) whose paint transform animates opacity: a reveal, not a control's own press scale. */
     transformAbove: (id: number) => { for (let at: number | undefined = id; at !== undefined; at = parent.get(at)) { const transform = custom.get(at)?.paintTransform; if (transform?.animate?.opacity !== undefined) return transform } return undefined },
+    slideAbove: (id: number) => {
+      for (let at: number | undefined = id; at !== undefined; at = parent.get(at)) {
+        const transform = custom.get(at)?.paintTransform
+        if (transform?.animate?.translateY === 0 && transform.animate.opacity === undefined) return transform.initial.translateY
+      }
+    },
     props: (id: number) => custom.get(id) ?? {},
     focused,
     fire: (id: number, eventType: string, extra: Record<string, unknown> = {}) => flushSync(() => handleGpuixEvent({ eventType, elementId: id, ...extra }, renderer)),
@@ -148,6 +154,39 @@ async function seedQueue(items: ReturnType<typeof queuedItem>[]) {
   serverQueue = [...items] as never
   patch({ queued: { parent: items } } as never)
 }
+
+test('Steer now follows the queued thread across turn and provider changes in a mixed tray', () => {
+  const h = harness()
+  const data = { threadId: 'parent', subagents: [], tasks: [task('t1')], helpers: [], queued: [queuedItem('a', 'one'), queuedItem('b', 'two')] }
+  const render = (status: string, kind: string) => {
+    const threads = [{ id: 'other', status: 'running', provider: { kind: 'codex' } }, { id: 'parent', status, provider: { kind } }]
+    const snapshot = { ...realState.getState(), threads: threads as never }
+    h.render(<realState.PaneProvider id="main" snapshot={snapshot}><ThemeProvider><ComposerTray data={data} /></ThemeProvider></realState.PaneProvider>)
+    return h.testIds().filter(id => id.startsWith('queued-steer-'))
+  }
+  expect(render('running', 'codex')).toEqual(['queued-steer-a', 'queued-steer-b'])
+  const row = h.find('queued-a')
+  expect(render('awaiting-approval', 'codex')).toEqual([])
+  expect(render('running', 'opencode')).toEqual([])
+  expect(render('running', 'claude-code')).toEqual(['queued-steer-a', 'queued-steer-b'])
+  expect(h.find('queued-a')).toBe(row)
+})
+
+test('only pure reorders slide, and exiting rows do not count toward move boundaries', () => {
+  const h = harness()
+  const a = queuedItem('a', 'first'), b = queuedItem('b', 'second'), c = queuedItem('c', 'third')
+  const render = (queued: unknown[]) => h.render(<ThemeProvider><ComposerTray data={queueData(queued)} /></ThemeProvider>)
+  render([a, b, c])
+  render([b, a, c])
+  expect(h.slideAbove(h.find('queued-b'))).toBe(28)
+  expect(h.slideAbove(h.find('queued-a'))).toBe(-28)
+  expect(h.slideAbove(h.find('queued-c'))).toBeUndefined()
+  render([c, a, queuedItem('d', 'new')])
+  expect(h.slideAbove(h.find('queued-c'))).toBeUndefined()
+  expect(h.props(h.find('queued-move-up-c')).tabIndex).toBe(-1)
+  expect(h.props(h.find('queued-move-down-d')).tabIndex).toBe(-1)
+  expect(h.props(h.find('queued-move-down-a')).tabIndex).not.toBe(-1)
+})
 
 test('queued rows carry move actions, disabled at the ends of the queue', () => {
   const h = harness()

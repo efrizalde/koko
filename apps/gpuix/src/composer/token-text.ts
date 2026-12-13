@@ -12,15 +12,20 @@ export interface TokenText { source: string; text: string; spans: TokenSpan[] }
 export function tokenText(source: string, references: readonly TokenReference[]): TokenText {
   if (references.length === 0) return { source, text: source, spans: [] }
   const result: TokenText = { source, text: '', spans: [] }
-  const refs = [...references].filter(r => r.token && r.label).sort((a, b) => b.token.length - a.token.length)
+  const refs = references.filter(r => r.token && r.label).sort((a, b) => b.token.length - a.token.length)
+  let plainStart = 0
   for (let at = 0; at < source.length;) {
-    const ref = refs.find(r => source.startsWith(r.token, at) && (at === 0 || /\s|[([{]/.test(source[at - 1]!)) && (at + r.token.length === source.length || /\s|[.,!?;:)\]}]/.test(source[at + r.token.length]!)))
-    if (!ref) { result.text += source[at++]; continue }
+    if (at && !/\s|[([{]/.test(source[at - 1]!)) { at++; continue }
+    const ref = refs.find(r => source.startsWith(r.token, at) && (at + r.token.length === source.length || /\s|[.,!?;:)\]}]/.test(source[at + r.token.length]!)))
+    if (!ref) { at++; continue }
+    result.text += source.slice(plainStart, at)
     const start = result.text.length
     result.text += (ref.icon ? ICON_PAD : '') + ref.label
     result.spans.push({ sourceStart: at, sourceEnd: at + ref.token.length, start, end: result.text.length, token: ref.token })
     at += ref.token.length
+    plainStart = at
   }
+  result.text += source.slice(plainStart)
   return result
 }
 export function tokenSourceOffset(doc: TokenText, offset: number, end = false): number {

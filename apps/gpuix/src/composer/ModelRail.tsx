@@ -21,7 +21,7 @@ type AccountTab = Extract<PickerTab, { type: 'account' }>
 /** What a row says: "Favorites", or the agent / account name the tab carries. */
 export const railLabel = (tab: PickerTab): string => (tab.type === 'starred' ? 'Favorites' : tab.rail || PROVIDER_LABEL[tab.kind as keyof typeof PROVIDER_LABEL] || tab.kind)
 
-export function ModelRail({
+export const ModelRail = memo(function ModelRail({
   tabs,
   busy,
   onStarred,
@@ -70,7 +70,7 @@ export function ModelRail({
       </Button>
     </div>
   )
-}
+})
 
 // A row that isn't ready says so before it is clicked (#313): an agent that isn't installed is dimmed, one that needs a sign-in
 // carries a small amber dot on its trailing edge. Clicking either still opens its setup or sign-in, and both stay in the tab order.
