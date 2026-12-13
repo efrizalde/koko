@@ -80,7 +80,7 @@ export function trayCounts({ subagents, tasks, helpers, queued }: Omit<TrayData,
 export const trayVisible = (d: Omit<TrayData, 'threadId'>) => d.subagents.length + d.tasks.length + d.helpers.length + d.queued.length > 0
 
 /** `divided`: a request card follows in the same surface, so the tray ends with a hairline instead of running into the composer. */
-export function ComposerTray({ data, divided = false }: { data: TrayData; divided?: boolean }) {
+export const ComposerTray = memo(function ComposerTray({ data, divided = false }: { data: TrayData; divided?: boolean }) {
   const t = useTheme()
   const { threadId, subagents, tasks, helpers, queued } = data
   const counts = trayCounts(data)
@@ -101,7 +101,8 @@ export function ComposerTray({ data, divided = false }: { data: TrayData; divide
       {keyboard ? (open ? body : null) : <Collapse open={open}>{body}</Collapse>}
     </div>
   )
-}
+}, (a, b) => a.divided === b.divided && a.data.threadId === b.data.threadId && a.data.subagents === b.data.subagents
+  && a.data.tasks === b.data.tasks && a.data.helpers === b.data.helpers && a.data.queued === b.data.queued)
 
 function TrayHeader({ counts, subagents, tasks, open, onToggle }: { counts: TrayCounts; subagents: readonly Thread[]; tasks: readonly RuntimeTask[]; open: boolean; onToggle: (keyboard: boolean) => void }) {
   const t = useTheme()
@@ -181,10 +182,16 @@ function TrayBody({ data, open }: { data: TrayData; open: boolean }) {
   const { threadId, subagents, tasks, helpers, queued } = data
   // Queued rows keep their last frame to leave (removed by hand, or sent when the turn ends); the others just go.
   const [entries, gone] = useLeavingList(queued)
+  const steerable = useApp(s => {
+    if (!entries.length) return false
+    const thread = s.threads.find(x => x.id === threadId)
+    return thread?.status === 'running' && canSteer(thread.provider)
+  })
   // A reorder slides each moved row from its old place to its new one (paint-only, one row height per step).
-  const slide = useQueueSlide(entries)
+  const slide = useQueueSlide(queued)
   const freshSubagents = useFreshIds(subagents)
   const freshTasks = useFreshIds(tasks)
+  let liveIndex = 0
   const all: Section[] = [
     { key: 'subagents', leaving: false, rows: subagents.map((child, i) => ({ key: child.id, node: (
       <Rise key={child.id} kind="row" play={freshSubagents(child.id)}>
@@ -195,10 +202,10 @@ function TrayBody({ data, open }: { data: TrayData; open: boolean }) {
     ) })) },
     { key: 'tasks', leaving: false, rows: tasks.map(task => ({ key: task.id, node: <Rise key={task.id} kind="row" play={freshTasks(task.id)}><TaskRow task={task} threadId={threadId} /></Rise> })) },
     { key: 'helpers', leaving: false, rows: helpers.map(child => ({ key: child.id, node: <HelperRow key={child.id} thread={child} /> })) },
-    { key: 'queued', leaving: entries.length > 0 && entries.every(entry => entry.leaving), rows: entries.map(({ item, leaving, fresh }) => {
-      const at = queued.findIndex(q => q.id === item.id)
-      const row = <QueuedRow item={item} threadId={threadId} canMoveUp={at > 0} canMoveDown={at >= 0 && at < queued.length - 1} />
-      const offset = leaving ? undefined : slide.get(item.id)
+    { key: 'queued', leaving: queued.length === 0, rows: entries.map(({ item, leaving, fresh }) => {
+      const at = leaving ? -1 : liveIndex++
+      const row = <QueuedRow item={item} threadId={threadId} steerable={steerable} canMoveUp={at > 0} canMoveDown={at >= 0 && at < queued.length - 1} />
+      const offset = leaving ? undefined : slide?.(item.id, at)
       // The wrapper is always there: adding it only during a slide would remount the row and drop its focus.
       const slid = <div paintTransform={offset} style={{ display: 'flex', flexDirection: 'column' }}>{row}</div>
       return { key: item.id, node: leaving
@@ -217,8 +224,7 @@ function TrayBody({ data, open }: { data: TrayData; open: boolean }) {
   const budget = MAX_ROWS * ROW + labelHeight(true)
   // Measured without the rows already leaving: the body leaves its scrolling list as the leave starts, so the leave closes up
   // smoothly instead of the list snapping shorter once it ends.
-  const leavingRows = entries.filter(entry => entry.leaving).length
-  const content = sections.filter(section => !section.leaving).reduce((h, section, i) => h + labelHeight(i === 0) + (section.rows.length - (section.key === 'queued' ? leavingRows : 0)) * ROW, 0)
+  const content = sections.filter(section => !section.leaving).reduce((h, section, i) => h + labelHeight(i === 0) + (section.key === 'queued' ? queued.length : section.rows.length) * ROW, 0)
   if (content > budget) {
     // Past the budget: one virtual list of labels and rows (no nested scrollers), no enter/leave motion.
     const items = sections.flatMap((section, i) => [
@@ -278,24 +284,19 @@ function TrayLabel({ section, first }: { section: SectionKey; first: boolean }) 
 /** Paint transforms that slide reordered queued rows from their old place to their new one: one row height per
  *  step crossed, `DURATION.fast` on the smooth-out curve, instant under Reduce Motion. Only a pure reorder
  *  slides (same rows, new order); arrivals rise and removals leave on their own motion. */
-function useQueueSlide(entries: readonly { item: QueuedMessage; leaving: boolean }[]) {
-  const prev = useRef<string[] | null>(null)
+function useQueueSlide(queued: readonly QueuedMessage[]) {
+  const prev = useRef(queued)
   const generation = useRef(0)
-  const live = entries.filter(entry => !entry.leaving).map(entry => entry.item.id)
-  const slides = new Map<string, { initial: { translateY: number }; animate: { translateY: number }; transition: { duration: number; ease: [number, number, number, number] }; generation: number }>()
+  useEffect(() => { prev.current = queued; generation.current++ }, [queued])
   const before = prev.current
-  if (before && before.length === live.length && before.every(id => live.includes(id))) {
-    const moved = live.filter((id, at) => before.indexOf(id) !== at)
-    if (moved.length > 0) {
-      generation.current++
-      for (const id of moved) {
-        const dy = (before.indexOf(id) - live.indexOf(id)) * ROW
-        slides.set(id, { initial: { translateY: dy }, animate: { translateY: 0 }, transition: { duration: REDUCED_MOTION ? 0 : DURATION.fast, ease: [...EASE.smoothOut] as [number, number, number, number] }, generation: generation.current })
-      }
-    }
+  if (before === queued || before.length !== queued.length || before.every((item, i) => item.id === queued[i].id)) return
+  const positions = new Map(before.map((item, i) => [item.id, i]))
+  if (!queued.every(item => positions.has(item.id))) return
+  return (id: string, at: number) => {
+    const dy = (positions.get(id)! - at) * ROW
+    if (!dy) return
+    return { initial: { translateY: dy }, animate: { translateY: 0 }, transition: { duration: REDUCED_MOTION ? 0 : DURATION.fast, ease: [...EASE.smoothOut] as [number, number, number, number] }, generation: generation.current }
   }
-  prev.current = live
-  return slides
 }
 
 /** Ids present at the first render are not fresh: only rows that arrive later rise in (initial loads do not animate). */
@@ -455,15 +456,13 @@ const HelperRow = memo(function HelperRow({ thread }: { thread: Thread }) {
   )
 })
 
-const QueuedRow = memo(function QueuedRow({ item, threadId, canMoveUp, canMoveDown }: { item: QueuedMessage; threadId: string; canMoveUp: boolean; canMoveDown: boolean }) {
+const QueuedRow = memo(function QueuedRow({ item, threadId, steerable, canMoveUp, canMoveDown }: { item: QueuedMessage; threadId: string; steerable: boolean; canMoveUp: boolean; canMoveDown: boolean }) {
   const t = useTheme()
   const { renderer } = useGpuix()
-  const preview = queuedPreview(item.message)
+  const preview = useMemo(() => queuedPreview(item.message), [item.message])
   const thumb = preview.images[0]
   const outline = ink(t, 0.1)
   const remove = () => void removeQueued(threadId, item.id).catch(e => reportError('Unable to remove follow-up', e))
-  // A running turn of an agent that takes steering can get the follow-up now instead of after it ends.
-  const steerable = useApp((s) => { const thread = s.threads.find((x) => x.id === threadId); return !!thread && thread.status === 'running' && canSteer(thread.provider) })
   const steer = () => void steerQueued(threadId, item).catch(e => reportError('Couldn’t steer with this follow-up. If the turn just ended it was already sent; otherwise try again', e))
   // Editing loads the follow-up into the composer; saving keeps its place in the queue (`composer/promptDraft.ts`).
   const edit = () => { if (!requestQueuedEdit(threadId, item)) reportError('Unable to edit follow-up', new Error('The composer is not open for this chat.')) }

@@ -1,5 +1,5 @@
 import { useGpuixRequired, type PublicInstance, type TextareaProps } from '@gpuix/react'
-import { useImperativeHandle, useMemo, useRef, useEffect, type Ref } from 'react'
+import { useImperativeHandle, useMemo, useRef, useEffect, useState, type Ref } from 'react'
 import { DecoratedTextarea } from '../native/decorated-input.tsx'
 import { nativeCapabilities, type InputDecoration, type InputSelection } from '../native/api.ts'
 import { useTheme } from '../ui.tsx'
@@ -45,7 +45,7 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
   const projection = useMemo(() => tokenText(props.value, references), [props.value, references])
   const live = useRef(projection)
   live.current = projection
-  const history = useRef(new RichHistory({ doc: historyDoc(props.value), start: props.value.length, end: props.value.length }))
+  const [history] = useState(() => new RichHistory({ doc: historyDoc(props.value), start: props.value.length, end: props.value.length }))
   const nativeReplacement = useRef<string | null>(null)
   const lastEmitted = useRef(props.value)
   /** Values this editor emitted that the host has not committed back yet. A key handled before the host's render (Ctrl+Z
@@ -92,7 +92,7 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
     if (uncommitted.current.length > 32) uncommitted.current.shift()
     caret.current = { start: at, end: at, reversed: false }
     live.current = doc ?? tokenText(value, refs)
-    if (record) history.current.record({ doc: historyDoc(value), start: at, end: at }, typed)
+    if (record) history.record({ doc: historyDoc(value), start: at, end: at }, typed)
     props.onChange?.({ value, elementId: node.current?.id ?? 0, eventType: 'change' })
   }
   /** The native range for a source selection in `doc`, or null when `doc` cannot address it (a caret inside a surrogate
@@ -129,7 +129,7 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
     if (own >= 0) uncommitted.current.splice(0, own + 1)
     else if (props.value !== lastEmitted.current) {
       lastEmitted.current = props.value
-      history.current.record({ doc: historyDoc(props.value), start: props.value.length, end: props.value.length }, false)
+      history.record({ doc: historyDoc(props.value), start: props.value.length, end: props.value.length }, false)
     }
     if (caret.current != null && node.current) {
       const wanted = caret.current, id = node.current.id, expected = props.value
@@ -152,7 +152,7 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
   }, [props.value, projection.text])
   const rememberSelection = () => {
     const selection = read()
-    history.current.selection(selection.start, selection.end, selection.reversed)
+    history.selection(selection.start, selection.end, selection.reversed)
   }
   const ownKeys = props.interceptKeys?.join('\u0000') ?? ''
   const interceptKeys = useMemo(() => [...new Set([...(props.interceptKeys ?? []), ...EDITOR_KEYS])], [ownKeys])
@@ -173,7 +173,7 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
       const value = event.value ?? ''
       if (nativeReplacement.current === value) { nativeReplacement.current = null; return }
       const previous = live.current, range = node.current ? nativeSelection(node.current.id) : null
-      const next = editTokenText(previous, value)
+      const next = range && !previous.spans.length ? { value, caret: range.start } : editTokenText(previous, value)
       const interim = tokenText(next.value, references)
       const at = range ? tokenSourceOffset(interim, range.start, true) : next.caret
       // Ordinary native typing has already placed the caret; no second write.
@@ -191,7 +191,7 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
       const range = read()
       if (composing.current && !range.composing) {
         composing.current = false
-        history.current.record({ doc: historyDoc(live.current.source), ...range }, false)
+        history.record({ doc: historyDoc(live.current.source), ...range }, false)
       }
       rememberSelection()
       props.onKeyUp?.(event)
@@ -199,8 +199,8 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
     onKeyDown={event => {
       adopt(event)
       const range = read(), mod = event.modifiers?.cmd || event.modifiers?.ctrl
-      const saved = history.current.entries[history.current.index]!
-      if ((event as typeof event & { requestId?: number }).requestId != null && (saved.start !== range.start || saved.end !== range.end || saved.reversed !== range.reversed)) history.current.selection(range.start, range.end, range.reversed)
+      const saved = history.entries[history.index]!
+      if ((event as typeof event & { requestId?: number }).requestId != null && (saved.start !== range.start || saved.end !== range.end || saved.reversed !== range.reversed)) history.selection(range.start, range.end, range.reversed)
       if (!range.composing && mod && !event.modifiers?.alt) {
         if ((event.key === 'c' || event.key === 'x') && range.start !== range.end) {
           event.preventDefault()
@@ -218,7 +218,7 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
         }
         if (!props.readOnly && (event.key === 'z' || (event.key === 'y' && event.modifiers?.ctrl))) {
           event.preventDefault()
-          const entry = history.current.restore(event.key === 'y' || event.modifiers?.shift ? 1 : -1)
+          const entry = history.restore(event.key === 'y' || event.modifiers?.shift ? 1 : -1)
           if (entry) install(entry.doc.text, entry.start, false, { start: entry.start, end: entry.end, reversed: !!entry.reversed })
           return
         }

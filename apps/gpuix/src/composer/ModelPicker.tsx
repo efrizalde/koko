@@ -6,7 +6,7 @@
 // selected model. The panel keeps one size whichever agent is selected. The pure list logic comes from the shared
 // `packages/koko-client/src/models.ts` and the desktop's `lib/accountUi.ts`.
 import { useGpuix, type PublicInstance } from '@gpuix/react'
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { followLine, pickerTabs, type PickerTab } from '@/lib/accountUi'
 import { formatEffort, PROVIDER_LABEL } from '@/lib/format'
 import {
@@ -22,7 +22,6 @@ import {
   favoriteSpeedVariant,
   findModel,
   isFastParameter,
-  isFavoriteModel,
   modelSections,
   parameterSwitch,
   rememberModel,
@@ -32,6 +31,7 @@ import {
   toggleFavoriteModel,
   traitUnavailableReason,
   traitValues,
+  type FavoriteModel,
   type ModelSection,
 } from '../../../../packages/koko-client/src/models.ts'
 import type {
@@ -109,6 +109,41 @@ type Block = { key: string; label: string | null; icon?: ProviderKind; rows: Row
 
 /** One item of the virtual list (#218): a section header or a row. */
 type ListEntry = { kind: 'header'; key: string; block: Block } | { kind: 'row'; key: string; row: Row }
+
+interface RowCursor {
+  readonly key: string | undefined
+  move(key: string | null): void
+  sync(rows: Row[], fallback?: string): void
+  subscribe(key: string, notify: () => void): () => void
+}
+
+function createRowCursor(initial?: string): RowCursor {
+  let requested: string | null = null
+  let active = initial
+  const listeners = new Map<string, () => void>()
+  const highlight = (key?: string) => {
+    if (key === active) return
+    const previous = active
+    active = key
+    if (previous) listeners.get(previous)?.()
+    if (active) listeners.get(active)?.()
+  }
+  return {
+    get key() { return active },
+    move(key: string | null) {
+      requested = key
+      highlight(key ?? initial)
+    },
+    sync(rows: Row[], fallback?: string) {
+      initial = fallback
+      highlight(requested && rows.some((row) => row.key === requested) ? requested : fallback)
+    },
+    subscribe(key: string, notify: () => void) {
+      listeners.set(key, notify)
+      return () => { listeners.delete(key) }
+    },
+  }
+}
 
 export interface ModelPickerProps {
   /** The thread runs on another machine: its tabs list only the agents installed there and mark the signed-out ones. */
@@ -289,7 +324,8 @@ function ModelPickerPanel({
   const large = catalog.length > MODEL_FLAT_LIMIT
   const agentName = status?.display_name ?? PROVIDER_LABEL[viewed.kind]
   const effortValue = effort ?? selectorEffort(current, model) ?? current?.default_effort ?? null
-  const results = useMemo(() => (query.trim() && !showFavorites ? searchModels(catalog, query) : []), [catalog, query, showFavorites])
+  const search = query.trim()
+  const results = useMemo(() => (search && !showFavorites ? searchModels(catalog, search) : []), [catalog, search, showFavorites])
   const instanceOf = (harness: ProviderKind) => (harness === viewed.kind ? viewed.instance : instances?.[harness] ?? 'default')
 
   // Refusal memory (#337): re-read when the panel opens, when the viewed
@@ -309,7 +345,8 @@ function ModelPickerPanel({
       for (const target of targets) {
         void loadRefusals(target).then((refusals) => {
           if (seq !== refusalsSeq.current) return
-          setRefusalsByKey((old) => ({ ...old, [`${target.kind}:${target.instance}`]: refusals }))
+          const key = `${target.kind}:${target.instance}`
+          setRefusalsByKey((old) => !old[key] && !refusals.models?.length && !refusals.efforts?.length ? old : { ...old, [key]: refusals })
         })
       }
     },
@@ -322,8 +359,38 @@ function ModelPickerPanel({
   }, [refreshRefusals, viewed.kind, viewed.instance, showFavorites])
   /** The selected model id for a harness's rows: only the committed agent has one. */
   const currentIdFor = (harness: ProviderKind) => (harness === provider.kind && !preview ? selectedId : null)
-  const offeredModels = (harness: ProviderKind, items: ProviderModel[]) =>
-    items.filter((item) => modelOffered(refusalsFor(harness), item.id, currentIdFor(harness)))
+  const offeredModels = (harness: ProviderKind, items: ProviderModel[]) => {
+    const refusals = refusalsFor(harness)
+    if (!refusals.models?.length) return items
+    const current = currentIdFor(harness)
+    return items.filter((item) => modelOffered(refusals, item.id, current))
+  }
+  const catalogFavorites = useMemo(() => {
+    const matches = new Map<ProviderModel, FavoriteModel>()
+    if (showFavorites || !favorites.length) return matches
+    const own = favorites.filter((f) => f.kind === viewed.kind && (f.instance ?? 'default') === viewed.instance)
+    if (own.length) {
+      for (const item of catalog) {
+        const favorite = own.find((f) => favoriteMatches(f, item))
+        if (favorite) matches.set(item, favorite)
+      }
+    }
+    return matches
+  }, [catalog, favorites, viewed.kind, viewed.instance, showFavorites])
+  const favoriteGroups = useMemo(() => {
+    if (!showFavorites) return []
+    return providers.flatMap((item) => {
+      if (!item.available || (item.kind !== provider.kind && !canPickProvider)) return []
+      const instance = instanceOf(item.kind)
+      const starred = new Map<string, ProviderModel>()
+      for (const f of favorites) {
+        if (f.kind !== item.kind || (f.instance ?? 'default') !== instance) continue
+        const entry = item.models?.find((model) => favoriteMatches(f, model)) ?? { id: f.id, display_name: f.id }
+        if (!starred.has(entry.id)) starred.set(entry.id, entry)
+      }
+      return starred.size ? [{ item, models: [...starred.values()], backends: catalogBackends(item.models ?? []).length > 1 }] : []
+    })
+  }, [showFavorites, providers, provider.kind, canPickProvider, favorites, viewed.kind, viewed.instance, instances])
 
   const blocks = useMemo<Block[]>(() => {
     const modelRow = (section: string, item: ProviderModel, showBackend = false, harness: ProviderKind = viewed.kind): Row => ({
@@ -335,18 +402,11 @@ function ModelPickerPanel({
       // The current model stays visible when refused, shown disabled.
       disabled: isRefusedModel(refusalsFor(harness), item.id) && item.id === currentIdFor(harness),
     })
-    const search = query.trim()
     if (showFavorites) {
       const out: Block[] = []
-      for (const item of providers) {
-        if (!item.available || (item.kind !== provider.kind && !canPickProvider)) continue
-        const starred = favorites
-          .filter((f) => f.kind === item.kind && (f.instance ?? 'default') === instanceOf(item.kind))
-          .map((f) => item.models?.find((entry) => favoriteMatches(f, entry)) ?? { id: f.id, display_name: f.id })
-          .filter((entry, index, list) => list.findIndex((other) => other.id === entry.id) === index)
-        const shown = offeredModels(item.kind, search ? searchModels(starred, search) : starred)
+      for (const { item, models, backends } of favoriteGroups) {
+        const shown = offeredModels(item.kind, search ? searchModels(models, search) : models)
         if (!shown.length) continue
-        const backends = catalogBackends(item.models ?? []).length > 1
         out.push({ key: `favorites:${item.kind}`, label: item.display_name, icon: item.kind, rows: shown.map((entry) => modelRow('favorites', entry, backends, item.kind)) })
       }
       return out
@@ -367,13 +427,13 @@ function ModelPickerPanel({
     const sections = modelSections(catalog)
     const grouped = sections.length > 1
     if (grouped) {
-      const starred = offeredModels(viewed.kind, catalog.filter((item) => isFavoriteModel(favorites, viewed.kind, item, viewed.instance)))
+      const starred = offeredModels(viewed.kind, [...catalogFavorites.keys()])
       if (starred.length) out.push({ key: 'starred', label: 'Favorites', rows: starred.map((item) => modelRow('starred', item, multiBackend)) })
       const recent = offeredModels(
         viewed.kind,
         (recents[`${viewed.kind}:${viewed.instance}`] ?? [])
           .map((id) => findModel(catalog, id))
-          .filter((item): item is ProviderModel => !!item && !isFavoriteModel(favorites, viewed.kind, item, viewed.instance))
+          .filter((item): item is ProviderModel => !!item && !catalogFavorites.has(item))
           .filter((item, index, list) => list.indexOf(item) === index),
       )
       if (recent.length) out.push({ key: 'recent', label: 'Recent', rows: recent.map((item) => modelRow('recent', item, multiBackend)) })
@@ -388,7 +448,7 @@ function ModelPickerPanel({
     }
     return out
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canPickProvider, catalog, current, expanded, favorites, large, model, multiBackend, provider.kind, viewed.kind, viewed.instance, providers, instances, query, recents, results, showFavorites, refusalsByKey])
+  }, [catalog, catalogFavorites, current, expanded, favoriteGroups, large, model, multiBackend, provider.kind, viewed.kind, viewed.instance, search, recents, results, showFavorites, refusalsFor])
 
   // The list fills what the pane leaves it (the footer varies with the model), so it is read back from the layout.
   const [measured, setMeasured] = useState<number | null>(null)
@@ -398,8 +458,9 @@ function ModelPickerPanel({
   const rows = useMemo(() => blocks.flatMap((block) => block.rows), [blocks])
   // A refused current value stays visible but cannot be navigated to or picked.
   const navigableRows = useMemo(() => rows.filter((row) => !(row.kind !== 'default' && row.kind !== 'more' && row.disabled)), [rows])
-  const [activeKey, setActiveKey] = useState<string | null>(null)
-  const activeRow = navigableRows.find((row) => row.key === activeKey) ?? (query.trim() ? navigableRows[0] : navigableRows.find(isSelected) ?? navigableRows[0])
+  const initialKey = (search ? navigableRows[0] : navigableRows.find(isSelected) ?? navigableRows[0])?.key
+  const [cursor] = useState(() => createRowCursor(initialKey))
+  useLayoutEffect(() => cursor.sync(navigableRows, initialKey), [cursor, navigableRows, initialKey])
   const shortcutRows = useMemo(() => rows.filter((row): row is Extract<Row, { kind: 'model' }> => row.kind === 'model' && !row.disabled).slice(0, 9), [rows])
   const shortcutOf = useMemo(() => new Map(shortcutRows.map((row, index) => [row.key, index + 1])), [shortcutRows])
 
@@ -533,12 +594,13 @@ function ModelPickerPanel({
       if (row) void pick(row)
       return
     }
-    if (!navigableRows.length) return
+    if (!navigableRows.length || !(key === 'up' || key === 'down' || key === 'enter' || (cmd && key === 'd'))) return
+    const index = navigableRows.findIndex((row) => row.key === cursor.key)
+    const activeRow = navigableRows[index]
     if (key === 'down' || key === 'up') {
       const step = key === 'down' ? 1 : -1
-      const index = activeRow ? navigableRows.indexOf(activeRow) : -1
       const next = navigableRows[(index + step + navigableRows.length) % navigableRows.length]!.key
-      setActiveKey(next)
+      cursor.move(next)
       reveal(next)
     } else if (key === 'enter' && activeRow) {
       void pick(activeRow)
@@ -550,7 +612,7 @@ function ModelPickerPanel({
   const tabs = useMemo(
     () =>
       pickerTabs({
-        agents: providers.map((item) => ({ kind: item.kind, display_name: item.display_name, available: item.available })),
+        agents: providers,
         accounts,
         current: { kind: viewed.kind, instance: preview?.instance ?? accountInstance ?? provider.instance },
         canPickProvider,
@@ -559,7 +621,10 @@ function ModelPickerPanel({
       }),
     [accountInstance, accounts, canPickProvider, machineName, viewed.kind, preview?.instance, provider.instance, providers, showFavorites],
   )
-  const follow = preview ? null : followLine({ accounts, current: { kind: provider.kind, instance: accountInstance ?? provider.instance }, followsDefaults: accountFollowsDefaults, kept: accountKept })
+  const follow = useMemo(
+    () => preview ? null : followLine({ accounts, current: { kind: provider.kind, instance: accountInstance ?? provider.instance }, followsDefaults: accountFollowsDefaults, kept: accountKept }),
+    [preview, accounts, provider.kind, provider.instance, accountInstance, accountFollowsDefaults, accountKept],
+  )
 
   const focusInput = () => {
     if (inputRef.current) renderer?.focusElement?.(inputRef.current.id)
@@ -567,7 +632,7 @@ function ModelPickerPanel({
   const resetList = () => {
     setQuery('')
     setExpanded({})
-    setActiveKey(null)
+    cursor.move(null)
   }
   const browseCatalog = (next: NonNullable<typeof browse>, force = false) => {
     const request = { ...next, loading: !!onBrowseCatalog }
@@ -617,14 +682,26 @@ function ModelPickerPanel({
   const divider = <div style={{ height: 1, marginLeft: 12, marginRight: 12, flexShrink: 0, backgroundColor: ink(t, 0.07) }} />
 
   // Rows keep their React output while their inputs hold (#218): the handlers are stable and call the latest closures.
-  const latest = useRef({ pick, star })
-  latest.current = { pick, star }
-  const onRowHover = useCallback((key: string) => setActiveKey(key), [])
+  const latest = useRef({ pick, star, selectAccountTab, focusInput, close })
+  latest.current = { pick, star, selectAccountTab, focusInput, close }
+  const onAccount = useCallback((tab: Extract<PickerTab, { type: 'account' }>) => void latest.current.selectAccountTab(tab), [])
+  const onStarred = useCallback(() => {
+    setView('favorites')
+    setBrowse(null)
+    cursor.move(null)
+    latest.current.focusInput()
+  }, [cursor])
+  const onAddProvider = useCallback(() => {
+    latest.current.close()
+    showDialog({ kind: 'account' })
+  }, [])
   const onRowPick = useCallback((row: Row) => void latest.current.pick(row), [])
   const onRowStar = useCallback((row: Row) => latest.current.star(row), [])
   const renderRow = (row: Row) => {
-    const favorite = row.kind === 'model' ? favoriteForModel(favorites, row.harness, row.model, instanceOf(row.harness)) : undefined
-    const rowFast = row.kind === 'model' ? row.model.parameters?.find(isFastParameter) : undefined
+    const favorite = row.kind !== 'model' ? undefined : showFavorites
+      ? favoriteForModel(favorites, row.harness, row.model, instanceOf(row.harness))
+      : catalogFavorites.get(row.model)
+    const rowFast = favorite?.speed && row.kind === 'model' ? row.model.parameters?.find(isFastParameter) : undefined
     const fastOn = !!favorite?.speed && !!rowFast && parameterSwitch(rowFast)?.on === favorite.speed
     const favoriteDetail = favorite
       ? [favorite.effort ? formatEffort(favorite.effort) : null, fastOn ? 'Fast' : null].filter(Boolean).join(' · ') || undefined
@@ -638,15 +715,12 @@ function ModelPickerPanel({
       <ModelRow
         key={row.key}
         row={row}
-        agentName={agentName}
-        active={row.key === activeRow?.key}
+        cursor={cursor}
         shortcut={shortcutOf.get(row.key)}
         selected={isSelected(row)}
         favorite={!!favorite}
         favoriteDetail={favoriteDetail}
         starUpdates={starUpdates}
-        starOnHover={showFavorites}
-        onHover={onRowHover}
         onPick={onRowPick}
         onStar={onRowStar}
         tipPriority={tipPriority}
@@ -690,17 +764,9 @@ function ModelPickerPanel({
       busy={busy}
       bordered={canPickModel}
       tipPriority={tipPriority}
-      onStarred={() => {
-        setView('favorites')
-        setBrowse(null)
-        setActiveKey(null)
-        focusInput()
-      }}
-      onAccount={(tab) => void selectAccountTab(tab)}
-      onAddProvider={() => {
-        close()
-        showDialog({ kind: 'account' })
-      }}
+      onStarred={onStarred}
+      onAccount={onAccount}
+      onAddProvider={onAddProvider}
     />
   )
   if (!canPickModel) return <div style={{ display: 'flex', flexDirection: 'column', maxHeight: PANEL_HEIGHT }}>{rail}</div>
@@ -736,7 +802,7 @@ function ModelPickerPanel({
             value={query}
             onChange={(value) => {
               setQuery(value)
-              setActiveKey(null)
+              cursor.move(null)
             }}
             onKeyDown={(e) => onKeyDown(e.key ?? '', isPrimary(e.modifiers))}
             // The input consumes Enter as its own submit action; it never reaches onKeyDown.
@@ -873,8 +939,7 @@ function sameRowData(a: Row, b: Row): boolean {
 
 interface ModelRowProps {
   row: Row
-  agentName: string
-  active: boolean
+  cursor: RowCursor
   shortcut?: number
   selected: boolean
   favorite: boolean
@@ -882,37 +947,33 @@ interface ModelRowProps {
   favoriteDetail?: string
   /** The star updates the favorite's stored effort rather than removing it. */
   starUpdates?: boolean
-  starOnHover: boolean
   tipPriority?: number
-  onHover: (key: string) => void
   onPick: (row: Row) => void
   onStar: (row: Row) => void
 }
 
 const sameModelRow = (a: ModelRowProps, b: ModelRowProps) =>
-  a.active === b.active && a.shortcut === b.shortcut && a.selected === b.selected && a.favorite === b.favorite &&
+  a.cursor === b.cursor && a.shortcut === b.shortcut && a.selected === b.selected && a.favorite === b.favorite &&
   a.favoriteDetail === b.favoriteDetail && a.starUpdates === b.starUpdates &&
-  a.starOnHover === b.starOnHover && a.agentName === b.agentName && a.tipPriority === b.tipPriority &&
-  a.onHover === b.onHover && a.onPick === b.onPick && a.onStar === b.onStar && sameRowData(a.row, b.row)
+  a.tipPriority === b.tipPriority && a.onPick === b.onPick && a.onStar === b.onStar && sameRowData(a.row, b.row)
 
 /** `PickerRow`: the selected model keeps a soft fill; the trailing edge holds ⌘N and the star. */
 const ModelRow = memo(function ModelRow({
   row,
-  agentName,
-  active,
+  cursor,
   shortcut,
   selected,
   favorite,
   favoriteDetail,
   starUpdates,
-  starOnHover,
   tipPriority,
-  onHover,
   onPick,
   onStar,
 }: ModelRowProps) {
   const t = useTheme()
   const starClicked = useRef(false)
+  const subscribe = useCallback((notify: () => void) => cursor.subscribe(row.key, notify), [cursor, row.key])
+  const active = useSyncExternalStore(subscribe, () => cursor.key === row.key)
   const disabled = (row.kind === 'model' || row.kind === 'custom') && !!row.disabled
   const base = {
     display: 'flex',
@@ -929,7 +990,7 @@ const ModelRow = memo(function ModelRow({
   }
   if (row.kind === 'more') {
     return (
-      <div onMouseMove={() => onHover(row.key)} onClick={() => onPick(row)} style={{ ...base, height: ROW_HEIGHT }}>
+      <div onMouseMove={() => cursor.move(row.key)} onClick={() => onPick(row)} style={{ ...base, height: ROW_HEIGHT }}>
         <Label color={muted(t, 0.6)} truncate>{`Show ${Math.min(row.hidden, SECTION_STEP)} more`}</Label>
       </div>
     )
@@ -940,7 +1001,6 @@ const ModelRow = memo(function ModelRow({
   if (row.kind === 'default') {
     title = 'Agent default'
     description = null
-    void agentName
   } else if (row.kind === 'custom') {
     title = row.id
     detail = disabled ? 'Not available for this agent' : selected ? 'Custom ID' : 'Use as model ID'
@@ -952,7 +1012,7 @@ const ModelRow = memo(function ModelRow({
   return (
     <div
       testId={row.kind === 'model' ? `model-row-${row.model.id}` : `model-row-${row.kind}`}
-      onMouseMove={() => !active && onHover(row.key)}
+      onMouseMove={() => !active && cursor.move(disabled ? null : row.key)}
       onClick={() => {
         if (starClicked.current) {
           starClicked.current = false

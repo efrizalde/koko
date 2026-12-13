@@ -92,6 +92,7 @@ import {
   recallUp,
   storeReferences,
   type AttachmentSeed,
+  type HistoryPrompt,
   type ImageSeed,
   type PromptDraft,
   type RecallState,
@@ -666,9 +667,6 @@ function uncataloguedName(model: string): string {
   return `Claude ${claude[1]![0]!.toUpperCase()}${claude[1]!.slice(1)} ${claude[2]}${claude[3] ? `.${claude[3]}` : ''}`
 }
 
-const EMPTY_QUEUED: QueuedMessage[] = []
-const EMPTY_BLOCKS: never[] = []
-
 /** Text and attachments kept per thread or project while the composer is away (`composer/drafts.ts`). */
 const EMPTY_MODELS: ProviderModel[] = []
 const NO_TOKEN_REFS: TokenReference[] = []
@@ -824,16 +822,8 @@ export function ComposerView(input: ComposerViewProps) {
     if (!props.loadPickerRefusals || !props.provider) return
     void props.loadPickerRefusals(props.provider).then(setModeRefusals)
   }, [props.loadPickerRefusals, props.provider])
-  // Prompt recall (↑/↓ through this thread's sent prompts), the stash, and editing a queued follow-up
-  // (`composer/promptDraft.ts`, `composer/stash.ts`).
-  const queued = useComposer((d) => (props.currentThreadId ? d.queued[props.currentThreadId] ?? EMPTY_QUEUED : EMPTY_QUEUED))
-  const blocks = useApp((s) => (props.currentThreadId && s.open.thread?.id === props.currentThreadId ? s.open.blocks : EMPTY_BLOCKS))
-  const pendingSends = usePendingSends(props.currentThreadId)
-  const history = useMemo(
-    () => recallHistory(blocks, pendingSends.filter((p) => p.state !== 'failed').map((p) => ({ id: p.id, parts: p.message.parts }))),
-    [blocks, pendingSends],
-  )
-  const [recall, setRecall] = useState<RecallState>(idleRecall)
+  const currentQueue = () => props.currentThreadId ? getData(pane.id).queued[props.currentThreadId] : undefined
+  const [recall, setRecall] = useState<RecallState & { history?: HistoryPrompt[] }>(idleRecall)
   const [editingQueued, setEditingQueued] = useState<{ id: string } | null>(null)
   const [stashOpen, setStashOpen] = useState(false)
   const editingQueuedRef = useRef(editingQueued)
@@ -869,6 +859,7 @@ export function ComposerView(input: ComposerViewProps) {
     if (!tokenEditor.current) return
     const next = tokenEditor.current.selection()
     setSelection(old => old.start === next.start && old.end === next.end && old.composing === next.composing && old.reversed === next.reversed ? old : next)
+    return next
   }
   const edit = (start: number, end: number, replacement: string, added?: readonly TokenReference[]) => {
     if (!editor.current || props.readOnly) return false
@@ -1111,10 +1102,19 @@ export function ComposerView(input: ComposerViewProps) {
 
   /** ↑/↓ recall: shows the history entry, or the draft browsing started from. */
   const recallStep = (direction: 'up' | 'down'): boolean => {
-    if (props.readOnly || secretCatchRef.current || editingQueuedRef.current) return false
-    const step = direction === 'up' ? recallUp(recall, history, currentPrompt()) : recallDown(recall, history)
+    const threadId = props.currentThreadId
+    if (!threadId || props.readOnly || secretCatchRef.current || editingQueuedRef.current) return false
+    // Freeze the history for one walk. Streaming blocks and pending sends can change between arrow presses.
+    let history = recall.history
+    if (!history) {
+      if (direction === 'down' || text.trim() || attachments.length) return false
+      const { open } = pane.get()
+      const pending = pendingFor(threadId).filter((p) => p.state !== 'failed').map((p) => ({ id: p.id, parts: p.message.parts }))
+      history = recallHistory(open.thread?.id === threadId ? open.blocks : [], pending)
+    }
+    const step = direction === 'up' ? recallUp(recall, history, recall.saved ?? currentPrompt()) : recallDown(recall, history)
     if (step.kind === 'none') return false
-    setRecall(step.state)
+    setRecall(step.kind === 'show' ? { ...step.state, history } : step.state)
     loadPromptDraft(step.draft, seedAttachments(step.draft.attachments))
     return true
   }
@@ -1149,7 +1149,7 @@ export function ComposerView(input: ComposerViewProps) {
 
   /** ⌘⇧↵: the oldest queued follow-up goes now, steered into the running turn. */
   const sendOldestQueued = () => {
-    const oldest = queued[0]
+    const oldest = currentQueue()?.[0]
     if (!oldest || !props.currentThreadId) { setFeedback('No queued follow-up to send'); return }
     void steerQueued(props.currentThreadId, oldest).catch((e) => setError(problemLine(e, { action: 'send the queued follow-up now' })))
   }
@@ -1488,7 +1488,7 @@ export function ComposerView(input: ComposerViewProps) {
   }
 
   /** A stale attachment's file, picked again: the new upload takes its place under the same label. */
-  const reattach = async (a: Attachment) => {
+  const reattach = useCallback(async (a: Attachment) => {
     const paths = await renderer.promptForPaths?.({ files: true, multiple: false, prompt: 'Re-attach' })
     const path = paths?.[0]
     if (!path) return
@@ -1498,8 +1498,8 @@ export function ComposerView(input: ComposerViewProps) {
       const info = await uploadPath(path, props.currentThreadId, props.uploadMachine)
       setAttachments((list) => list.map((b) => (b.id === a.id ? { ...b, asset: info.id, name: info.name, media_type: info.media_type, size: info.size, path, machine: info.uploadedTo ?? uploadTo, stale: false } : b)))
     } catch (e) { setError(problemLine(e, { action: `attach ${a.name} again` })) }
-    finally { setUploading((n) => n - 1); focusEditor() }
-  }
+    finally { setUploading((n) => n - 1); stableFocusEditor() }
+  }, [renderer, props.currentThreadId, props.uploadMachine, uploadTo, stableFocusEditor])
 
   /** A large paste, attached as a text file like a pasted image. A failed upload puts the text back inline: nothing is lost. */
   const addPastedText = async (paste: LargePaste) => {
@@ -1702,6 +1702,27 @@ export function ComposerView(input: ComposerViewProps) {
     stop: () => props.onStop?.(),
   }
 
+  const quoteChips = useMemo(() => (
+    <QuoteChips
+      onSend={() => { void submitLatest.current() }}
+      quotes={quotes}
+      paneId={pane.id}
+      onComment={(id, comment) => setQuotes((list) => list.map((quote) => (quote.id === id ? { ...quote, comment } : quote)))}
+      onRemove={(id) => setQuotes((list) => list.filter((quote) => quote.id !== id))}
+    />
+  ), [quotes, pane.id])
+  const attachmentTray = useMemo(() => (
+    <Attachments
+      items={attachments}
+      uploading={uploading}
+      moving={moving}
+      onRemove={(a) => setAttachments((list) => list.filter((item) => item.id !== a.id))}
+      onReattach={reattach}
+      onPreviewClose={stableFocusEditor}
+      tileNodes={tileNodes.current}
+    />
+  ), [attachments, uploading, moving, reattach, stableFocusEditor])
+
   return (
     <div ref={measureOverlay} testId="composer-overlay" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '100%', maxWidth: 736 }}>
       {props.above}
@@ -1780,22 +1801,8 @@ export function ComposerView(input: ComposerViewProps) {
         {/* `dragOver && border-[color:var(--color-border-focus)]` with the card's `transition-colors duration-200`. */}
         <DropHighlight over={dragOver || threadDropHover} radius={compact ? 14 : COMPOSER_RADIUS} color={t.v('--color-border-focus')} />
         <div style={{ display: 'flex', flexDirection: 'column', paddingTop: 14, paddingBottom: 8, paddingLeft: 16, paddingRight: 16 }}>
-          <QuoteChips
-            onSend={() => { void submitLatest.current() }}
-            quotes={quotes}
-            paneId={pane.id}
-            onComment={(id, comment) => setQuotes((list) => list.map((quote) => (quote.id === id ? { ...quote, comment } : quote)))}
-            onRemove={(id) => setQuotes((list) => list.filter((quote) => quote.id !== id))}
-          />
-          <Attachments
-            items={attachments}
-            uploading={uploading}
-            moving={moving}
-            onRemove={(a) => setAttachments((list) => list.filter((item) => item.id !== a.id))}
-            onReattach={(a) => void reattach(a)}
-            onPreviewClose={focusEditor}
-            tileNodes={tileNodes.current}
-          />
+          {quoteChips}
+          {attachmentTray}
           <div style={{ position: 'relative', display: 'flex' }}>
             {/* GPUIX paints its own placeholder in a fixed grey; this one is the kit's muted × 40%. */}
             {!text && (
@@ -1824,18 +1831,19 @@ export function ComposerView(input: ComposerViewProps) {
               maxRows={maxRows}
               onClick={readSelection}
               onChange={(e) => {
-                readSelection()
+                const selection = readSelection()
                 setFeedback(pastePending.current ? 'Pasted text' : null)
                 pastePending.current = false
                 if (approvalDigit.current && e.value === approvalDigit.current) setText('')
                 else {
                   const next = e.value ?? ''
                   // Every way text arrives (⌘V, the menu, a drop) comes through here, so the scan reads what was inserted.
-                  const hit = props.readOnly || secretCatchRef.current ? null : scanInsert(textNow.current, next)
+                  const inserted = props.readOnly ? null : insertedRange(textNow.current, next)
+                  const hit = secretCatchRef.current ? null : scanInsert(next, inserted)
                   if (hit && !keptSecrets.has(hit.value)) setSecretCatch({ match: hit, phase: 'detected' })
                   // A very large paste attaches as a text file instead (`composer/largePaste.ts`); the secret catcher wins
                   // when both apply, and IME composition text is never converted.
-                  const large = !hit && !props.readOnly && !tokenEditor.current?.selection().composing ? scanLargePaste(textNow.current, next) : null
+                  const large = !hit && !selection?.composing ? scanLargePaste(next, inserted) : null
                   if (large) {
                     const kept = withoutPaste(next, large)
                     textNow.current = kept
@@ -1844,8 +1852,7 @@ export function ComposerView(input: ComposerViewProps) {
                     void addPastedText(large)
                   } else {
                     // A pasted thread link (or copied reference) becomes a thread chip; typed text never converts.
-                    const inserted = !props.readOnly && !tokenEditor.current?.selection().composing ? insertedRange(textNow.current, next) : null
-                    const links = inserted && inserted.end - inserted.start > 1 ? threadLinksInText(next.slice(inserted.start, inserted.end)) : []
+                    const links = !selection?.composing && inserted && inserted.end - inserted.start > 1 ? threadLinksInText(next.slice(inserted.start, inserted.end)) : []
                     textNow.current = next
                     // Editing a recalled prompt makes it a normal draft (`composer/promptDraft.ts`).
                     setRecall((s) => recallEdited(s, next))
@@ -1890,7 +1897,7 @@ export function ComposerView(input: ComposerViewProps) {
                   if (key === 's') { e.preventDefault(); stashCurrent(); return }
                   if (key === 'e') {
                     e.preventDefault()
-                    const last = queued.at(-1)
+                    const last = currentQueue()?.at(-1)
                     if (last) editQueuedItem(last)
                     else setFeedback('No queued follow-up to edit')
                     return

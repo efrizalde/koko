@@ -141,6 +141,8 @@ const safeDecode = (value: string) => { try { return decodeURIComponent(value) }
  * A replacement counts (selecting text and pasting a key over it, even over longer text); `null` when nothing new is there (a deletion, or no change).
  */
 export function insertedRange(previous: string, next: string): { start: number; end: number } | null {
+  if (next.startsWith(previous)) return next.length === previous.length ? null : { start: previous.length, end: next.length }
+  if (previous.startsWith(next)) return null
   let start = 0
   const max = Math.min(previous.length, next.length)
   while (start < max && previous[start] === next[start]) start++
@@ -150,9 +152,7 @@ export function insertedRange(previous: string, next: string): { start: number; 
   return end > start ? { start, end } : null
 }
 
-/** A secret inserted by the edit from `previous` to `next`, if any. Small edits (typing, short pastes) are never scanned. */
-export function scanInsert(previous: string, next: string): SecretMatch | null {
-  const range = insertedRange(previous, next)
+export function scanInsert(next: string, range: { start: number; end: number } | null): SecretMatch | null {
   if (!range || range.end - range.start < MIN_INSERT) return null
   return findSecret(next, range.start, range.end)
 }
