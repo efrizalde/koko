@@ -5,7 +5,7 @@
 // (sections, favorites, recents, "Show more"), and the effort card of the
 // selected model. The panel keeps one size whichever agent is selected. The pure list logic comes from the shared
 // `packages/koko-client/src/models.ts` and the desktop's `lib/accountUi.ts`.
-import { motion, useGpuix, type PublicInstance } from '@gpuix/react'
+import { useGpuix, type PublicInstance } from '@gpuix/react'
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { followLine, pickerTabs, type PickerTab } from '@/lib/accountUi'
 import { formatEffort, PROVIDER_LABEL } from '@/lib/format'
@@ -283,7 +283,7 @@ function ModelPickerPanel({
   const catalogLoading = preview ? !!preview.loading : loading
   const canReloadCatalog = preview ? !!onBrowseCatalog && status?.supports_model_switch : canReload
   const catalog = useMemo(() => status?.models ?? [], [status?.models])
-  const current = model ? findModel(catalog, model) : catalog.find((item) => item.is_default)
+  const current = useMemo(() => model ? findModel(catalog, model) : catalog.find((item) => item.is_default), [catalog, model])
   const selectedId = model ? current?.id ?? model : ''
   const multiBackend = useMemo(() => catalogBackends(catalog).length > 1, [catalog])
   const large = catalog.length > MODEL_FLAT_LIMIT
@@ -315,6 +315,7 @@ function ModelPickerPanel({
     },
     [loadRefusals],
   )
+  const onPickFailed = useCallback(() => refreshRefusals([provider]), [refreshRefusals, provider])
   useEffect(() => {
     refreshRefusals(showFavorites ? providers.map((item) => ({ kind: item.kind, instance: instanceOf(item.kind) })) : [viewed])
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -788,6 +789,7 @@ function ModelPickerPanel({
           </div>
         )}
         <div style={{ display: 'flex', flexDirection: 'column', flexShrink: 0 }}>
+          {divider}
           <ModelFooter
             key={`${viewed.kind}:${viewed.instance}`}
             current={current}
@@ -800,10 +802,9 @@ function ModelPickerPanel({
             fallbackEfforts={status?.supported_efforts}
             preview={!!preview}
             busy={busy || !!preview}
-            divider={divider}
             tipPriority={tipPriority}
             refusals={refusalsFor(viewed.kind)}
-            onPickFailed={() => refreshRefusals([provider])}
+            onPickFailed={onPickFailed}
             onModelChange={onModelChange}
             onEffortChange={onEffortChange}
           />
@@ -1016,7 +1017,7 @@ function manualEffort(steps: string[], previous: string | null, fallback: string
 }
 
 /** `ModelFooter`: the effort + fast/UltraCode/Reset controls and one row per other trait. */
-function ModelFooter({
+const ModelFooter = memo(function ModelFooter({
   current,
   model,
   effort,
@@ -1026,7 +1027,6 @@ function ModelFooter({
   fallbackEfforts,
   preview,
   busy,
-  divider,
   tipPriority,
   refusals,
   onPickFailed,
@@ -1044,7 +1044,6 @@ function ModelFooter({
   fallbackEfforts?: string[]
   preview: boolean
   busy: boolean
-  divider: ReactNode
   tipPriority?: number
   refusals: PickerRefusals
   onPickFailed: () => void
@@ -1136,7 +1135,6 @@ function ModelFooter({
 
   return (
     <>
-      {divider}
       <EffortSlider
         onEscape={onClose}
         efforts={efforts}
@@ -1167,7 +1165,7 @@ function ModelFooter({
       )}
     </>
   )
-}
+})
 
 interface TierBurstState {
   gen: number
@@ -1216,19 +1214,37 @@ const SkyLayer = memo(function SkyLayer({ layer, pulse, running }: {
 })
 
 const UNIVERSE_SIZE = BAR.height - 2
-const Universe = memo(function Universe() {
+// Native sprite rotation ignores the thumb's translation. Rotate inside the same paint scope instead.
+function Orbit({ source, color, seconds, running }: { source: string; color: string; seconds: number; running: boolean }) {
+  const size = UNIVERSE_SIZE
+  const [turn, setTurn] = useState(1)
+  const style = { position: 'absolute', left: 0, top: 0, width: size, height: size, pointerEvents: 'none' } as const
+  if (!PATCHED_NATIVE) return <SpinIcon source={source} size={size} color={color} periodMs={seconds * 1000} style={style} />
+  return (
+    <div key={turn} style={style} paintTransform={running ? {
+      generation: turn,
+      initial: { rotate: 0 },
+      animate: { rotate: 360 },
+      transition: { duration: seconds, ease: [0, 0, 1, 1] },
+    } : undefined} onMotionComplete={e => { if (running && e.motionGeneration === turn) setTurn(turn + 1) }}>
+      <svg source={source} style={{ width: size, height: size, color }} />
+    </div>
+  )
+}
+
+const Universe = memo(function Universe({ running }: { running: boolean }) {
   const offset = (THUMB - UNIVERSE_SIZE) / 2
   const layer = { position: 'absolute', left: 0, top: 0, width: UNIVERSE_SIZE, height: UNIVERSE_SIZE, pointerEvents: 'none' } as const
   return (
     <div style={{ ...layer, top: offset, left: offset }}>
       {universe.map(({ source, color, periodMs }, i) => periodMs
-        ? <SpinIcon key={i} source={source} size={UNIVERSE_SIZE} color={color} periodMs={periodMs} style={layer} />
+        ? <Orbit key={i} source={source} color={color} seconds={periodMs / 1000} running={running} />
         : <svg key={i} source={source} style={{ ...layer, color }} />)}
     </div>
   )
 })
 
-function Planet({ tier }: { tier: keyof typeof planets }) {
+const Planet = memo(function Planet({ tier, running }: { tier: keyof typeof planets; running: boolean }) {
   const planet = planets[tier]
   const wide = tier === 'xhigh'
   const diameter = wide ? 21 : 23
@@ -1247,11 +1263,12 @@ function Planet({ tier }: { tier: keyof typeof planets }) {
         position: 'absolute', top: (THUMB - detail) / 2, left: (THUMB - detail) / 2,
         width: detail, height: detail, color: planet.ink, opacity: wide ? 1 : 0.55,
       }} />
-      <SpinIcon source={halo} size={30} periodMs={trails[tier][0]!.seconds * 1000} color={planet.ink}
-        style={{ position: 'absolute', left: -2, top: -2, pointerEvents: 'none' }} />
+      <div style={{ position: 'absolute', left: -2, top: -2, width: UNIVERSE_SIZE, height: UNIVERSE_SIZE, pointerEvents: 'none' }}>
+        <Orbit source={halo} seconds={trails[tier][0]!.seconds} color={planet.ink} running={running} />
+      </div>
     </div>
   )
-}
+})
 
 export function EffortSlider({
   efforts,
@@ -1287,8 +1304,8 @@ export function EffortSlider({
   const { renderer } = useGpuix()
   const track = useRef<PublicInstance | null>(null)
   const [drag, setDrag] = useState<number | null>(null)
-  // Mouse down and up can arrive in one tick, before `drag` re-renders.
-  const dragRef = useRef<number | null>(null)
+  // The track stays fixed through a gesture. Read native bounds once, even for a same-tick click.
+  const dragRef = useRef<{ left: number; span: number; at: number } | null>(null)
   const [pending, setPending] = useState<{ effort: string; from: string | null } | null>(null)
   const [burst, setBurst] = useState<TierBurstState | null>(null)
   const burstSeq = useRef(0)
@@ -1353,10 +1370,9 @@ export function EffortSlider({
     return () => clearTimeout(timer)
   }, [burst])
 
-  const ratio = (x: number | undefined) => {
-    const bounds = track.current ? renderer?.getElementBounds?.(track.current.id) : null
-    if (!bounds || x === undefined) return at
-    return Math.min(1, Math.max(0, (x - bounds.x - BAR.borderRadius) / (bounds.width - BAR.height)))
+  const pointerAt = (x?: number) => {
+    const grip = dragRef.current!
+    return x === undefined ? grip.at : Math.min(1, Math.max(0, (x - grip.left) / grip.span))
   }
   const commit = async (next: number, enableBoost = false) => {
     if (disabled || !efforts.length) return
@@ -1368,7 +1384,12 @@ export function EffortSlider({
   }
 
   const ease = [...EASE.out] as [number, number, number, number]
-  const slideTransition = { duration: REDUCED_MOTION ? 0 : drag !== null ? 0.075 : 0.48, ease: GLIDE_EASE }
+  const slide = (translateX: number) => PATCHED_NATIVE ? {
+    initial: false as const,
+    animate: { translateX },
+    transition: { duration: REDUCED_MOTION || drag !== null ? 0 : 0.2, ease: GLIDE_EASE },
+  } : undefined
+  const offset = SPAN * at
   const particles = useMemo(() => (burst ? burstParticles(burst.intensity) : []), [burst])
   const burstCenter = THUMB / 2
   const fastReason = fast ? fast.reason : unavailable
@@ -1423,25 +1444,29 @@ export function EffortSlider({
         aria-disabled={locked || undefined}
         tabIndex={locked ? -1 : 0}
         onMouseDown={(e) => {
-          if (locked) return
-          // A click glides on release; only a real drag should track the pointer immediately.
-          dragRef.current = ratio(e.x)
+          if (locked || !track.current) return
+          const bounds = renderer?.getElementBounds?.(track.current.id)
+          if (!bounds || bounds.width <= BAR.height) return
+          dragRef.current = { left: bounds.x + BAR.borderRadius, span: bounds.width - BAR.height, at }
+          dragRef.current.at = pointerAt(e.x)
         }}
         onMouseMove={(e) => {
           if (dragRef.current === null || e.pressedButton !== 0) return
-          dragRef.current = ratio(e.x)
-          setDrag(dragRef.current)
+          const next = pointerAt(e.x)
+          if (next === dragRef.current.at) return
+          dragRef.current.at = next
+          setDrag(next)
         }}
         onMouseUp={(e) => {
           if (dragRef.current === null) return
-          const next = Math.round(ratio(e.x) * max)
+          const next = Math.round(pointerAt(e.x) * max)
           dragRef.current = null
           setDrag(null)
           void commit(next)
         }}
         onMouseLeave={() => {
           if (dragRef.current === null) return
-          const next = Math.round(dragRef.current * max)
+          const next = Math.round(dragRef.current.at * max)
           dragRef.current = null
           setDrag(null)
           void commit(next)
@@ -1463,10 +1488,12 @@ export function EffortSlider({
         {!adjustable && !boosted ? (
           <div style={{ position: 'absolute', left: INSET, top: INSET, width: THUMB, height: THUMB, borderRadius: THUMB / 2, backgroundColor: ink(t, 0.2), pointerEvents: 'none' }} />
         ) : (
-          <motion.div initial={false} animate={{ width: BAR.height + SPAN * at }} transition={slideTransition}
-            style={{ position: 'absolute', left: 0, top: 0, ...BAR, pointerEvents: 'none' }}>
-            <div style={{
-              position: 'absolute', top: 0, left: 0, right: 0, ...BAR,
+          <>
+          {/* The native clip is rectangular. Keep the rounded start fixed and slide only the fill past it. */}
+          <div style={{ position: 'absolute', left: 0, top: 0, width: BAR.height, ...BAR, backgroundColor: visual.fillStart, pointerEvents: 'none' }} />
+          <div style={{ position: 'absolute', left: BAR.borderRadius, right: 0, top: 0, height: BAR.height, overflow: 'hidden', pointerEvents: 'none' }}>
+            <div paintTransform={slide(offset - SPAN)} style={{
+              position: 'absolute', top: 0, left: -BAR.borderRadius + (PATCHED_NATIVE ? 0 : offset - SPAN), width: TRACK, ...BAR,
               background: {
                 type: 'linear-gradient',
                 angle: 90,
@@ -1483,7 +1510,6 @@ export function EffortSlider({
                   <SkyLayer key={`${visual.tier}:${i}`} layer={layer} pulse={visual.tier === 'xhigh' && i === 0} running={pulse.running} />
                 ))}
               </div>
-              <svg source={horizon} style={{ position: 'absolute', left: 0, top: 0, width: BAR.height, height: BAR.height, color: visual.fillStart, pointerEvents: 'none' }} />
             {/* Energy surge wave sweeping across the fill capsule on tier-up */}
             {burst && PATCHED_NATIVE && Array.from({ length: burst.power }, (_, wave) => (
               <div key={`${burst.gen}:${wave}`}
@@ -1501,7 +1527,9 @@ export function EffortSlider({
                 <div style={{ width: 48, height: BAR.height, background: { type: 'linear-gradient', angle: 90, stops: [{ color: burst.style.sparkPrimary, position: 0 }, { color: 'rgba(255,255,255,0)', position: 1 }] } }} />
               </div>
             ))}
+            </div>
           </div>
+          <svg source={horizon} style={{ position: 'absolute', left: 0, top: 0, width: BAR.height, height: BAR.height, color: visual.fillStart, pointerEvents: 'none' }} />
 
         {/* Notch step dots */}
         {efforts.map((item, i) => (
@@ -1521,7 +1549,7 @@ export function EffortSlider({
           />
         ))}
 
-        <div style={{ position: 'absolute', top: INSET, right: INSET, width: THUMB, height: THUMB, pointerEvents: 'none' }}>
+        <div paintTransform={slide(offset)} style={{ position: 'absolute', top: INSET, left: INSET + (PATCHED_NATIVE ? 0 : offset), width: THUMB, height: THUMB, pointerEvents: 'none' }}>
         {burst && (
           <div key={burst.gen} testId="effort-tier-burst" style={{ position: 'absolute', left: 0, top: 0, width: THUMB, height: THUMB, pointerEvents: 'none' }}>
             {/* Transform blur would filter the whole square behind the ring. */}
@@ -1588,9 +1616,9 @@ export function EffortSlider({
           </div>
         )}
 
-          {visual.tier === 'ultracode' ? <Universe /> : <Planet tier={visual.tier} />}
+          {visual.tier === 'ultracode' ? <Universe running={pulse.running} /> : <Planet tier={visual.tier} running={pulse.running} />}
         </div>
-        </motion.div>
+        </>
         )}
       </div>
     </Dim>
