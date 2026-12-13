@@ -65,8 +65,10 @@ export async function webView2Bootstrapper({ given, verify, cache = defaultCache
     const bytes = new Uint8Array(await response.arrayBuffer())
     const check = pinned(bytes)
     if (!check.ok) {
-      throw Error(`Microsoft's WebView2 bootstrapper changed (SHA-256 ${check.sha256}, ${check.size} bytes; pinned ${WEBVIEW2_BOOTSTRAPPER.sha256}). `
-        + 'Check its signature on Windows with `bun packaging/windows/webview2.ts --accept`, then update WEBVIEW2_BOOTSTRAPPER in packaging/windows/webview2.ts')
+      throw Error(`Microsoft's WebView2 bootstrapper changed: downloaded SHA-256 ${check.sha256}, ${check.size} bytes; `
+        + `pinned SHA-256 ${WEBVIEW2_BOOTSTRAPPER.sha256}, ${WEBVIEW2_BOOTSTRAPPER.size} bytes. `
+        + 'Check its signature on Windows with `bun packaging/windows/webview2.ts --accept`, then update the pin to: '
+        + `WEBVIEW2_BOOTSTRAPPER = { sha256: '${check.sha256}', size: ${check.size} }`)
     }
     mkdirSync(cache, { recursive: true })
     writeFileSync(`${cached}.part`, bytes)

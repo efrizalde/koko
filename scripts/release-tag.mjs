@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process'
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
+import { appendFileSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { workspaceVersion } from './ci-paths.mjs'
@@ -80,35 +80,42 @@ export function notesRange(git, tag, releases = []) {
   return { previous, commits: lines(git('rev-list', '--topo-order', `${base}..${tip}`)) }
 }
 
-export function downloadsSection({ tag, repository }) {
+export function downloadsSection({ tag, repository, assets }) {
   const { version } = releaseTag(tag)
   const dl = file => `https://github.com/${repository}/releases/download/${tag}/${file}`
+  // Links come from the built asset list, never a template: a platform whose
+  // bundle failed gets no row instead of a dead download link. Without an
+  // asset list (tests, previews) every row shows.
+  const present = assets ? new Set(assets) : null
+  const link = ([label, file]) => !present || present.has(file) ? `[${label}](${dl(file)})` : null
+  const rows = [
+    ['**macOS (Apple Silicon)**', [[`Koko ${version} (.dmg)`, `koko-gpuix_${version}_aarch64.dmg`], ['Updater archive (.app.tar.gz)', `koko-gpuix_${version}_aarch64.app.tar.gz`]]],
+    ['**macOS (Intel)**', [[`Koko ${version} (.dmg)`, `koko-gpuix_${version}_x86_64.dmg`], ['Updater archive (.app.tar.gz)', `koko-gpuix_${version}_x86_64.app.tar.gz`]]],
+    ['**Windows (x64)**', [[`Koko Setup ${version} (.exe)`, `koko-gpuix_${version}_x64-setup.exe`]]],
+    ['**Linux (x64)**', [['.deb (Debian/Ubuntu)', `koko-gpuix_${version}_x86_64.deb`], ['.rpm (Fedora/RHEL)', `koko-gpuix_${version}_x86_64.rpm`], ['.AppImage', `koko-gpuix_${version}_x86_64.AppImage`]]],
+    ['**Android**', [[`Koko Mobile ${version} (.apk)`, `koko-mobile_${version}.apk`]]],
+  ].map(([platform, links]) => [platform, links.map(link).filter(Boolean)])
+    .filter(([, links]) => links.length)
+    .map(([platform, links]) => `| ${platform} | ${links.join(' \u00b7 ')} |`)
+  const cli = [
+    ['macOS Apple Silicon', 'koko-aarch64-apple-darwin.tar.xz'],
+    ['macOS Intel', 'koko-x86_64-apple-darwin.tar.xz'],
+    ['Windows x64', 'koko-x86_64-pc-windows-msvc.zip'],
+    ['Linux x64 (musl)', 'koko-x86_64-unknown-linux-musl.tar.xz'],
+    ['Linux ARM64 (musl)', 'koko-aarch64-unknown-linux-musl.tar.xz'],
+  ].map(([label, file]) => { const text = link([file, file]); return text ? `- ${label}: ${text}` : null }).filter(Boolean)
+  const sums = [['sha256.sum', 'sha256.sum'], ['dist-manifest.json', 'dist-manifest.json']].map(link).filter(Boolean)
+  if (sums.length) cli.push(`- Checksums &amp; manifests: ${sums.join(' \u00b7 ')}`)
   return [
-    '## Downloads',
-    '',
-    '| Platform | Installer / Package |',
-    '| --- | --- |',
-    `| **macOS (Apple Silicon)** | [Koko ${version} (.dmg)](${dl(`koko-gpuix_${version}_aarch64.dmg`)}) · [Updater archive (.app.tar.gz)](${dl(`koko-gpuix_${version}_aarch64.app.tar.gz`)}) |`,
-    `| **macOS (Intel)** | [Koko ${version} (.dmg)](${dl(`koko-gpuix_${version}_x86_64.dmg`)}) · [Updater archive (.app.tar.gz)](${dl(`koko-gpuix_${version}_x86_64.app.tar.gz`)}) |`,
-    `| **Windows (x64)** | [Koko Setup ${version} (.exe)](${dl(`koko-gpuix_${version}_x64-setup.exe`)}) |`,
-    `| **Linux (x64)** | [.deb (Debian/Ubuntu)](${dl(`koko-gpuix_${version}_x86_64.deb`)}) · [.rpm (Fedora/RHEL)](${dl(`koko-gpuix_${version}_x86_64.rpm`)}) · [.AppImage](${dl(`koko-gpuix_${version}_x86_64.AppImage`)}) |`,
-    `| **Android** | [Koko Mobile ${version} (.apk)](${dl(`koko-mobile_${version}.apk`)}) |`,
-    '',
-    '<details>',
-    '<summary>CLI &amp; Daemon only (headless / SSH) and checksums</summary>',
-    '',
-    `- macOS Apple Silicon: [koko-aarch64-apple-darwin.tar.xz](${dl('koko-aarch64-apple-darwin.tar.xz')})`,
-    `- macOS Intel: [koko-x86_64-apple-darwin.tar.xz](${dl('koko-x86_64-apple-darwin.tar.xz')})`,
-    `- Windows x64: [koko-x86_64-pc-windows-msvc.zip](${dl('koko-x86_64-pc-windows-msvc.zip')})`,
-    `- Linux x64 (musl): [koko-x86_64-unknown-linux-musl.tar.xz](${dl('koko-x86_64-unknown-linux-musl.tar.xz')})`,
-    `- Linux ARM64 (musl): [koko-aarch64-unknown-linux-musl.tar.xz](${dl('koko-aarch64-unknown-linux-musl.tar.xz')})`,
-    `- Checksums &amp; manifests: [sha256.sum](${dl('sha256.sum')}) · [dist-manifest.json](${dl('dist-manifest.json')})`,
-    '',
-    '</details>',
+    '## Downloads', '',
+    '| Platform | Installer / Package |', '| --- | --- |',
+    ...rows, '',
+    '<details>', '<summary>CLI &amp; Daemon only (headless / SSH) and checksums</summary>', '',
+    ...cli, '', '</details>',
   ].join('\n')
 }
 
-export function notesBody({ tag, previous, commits, pulls, repository }) {
+export function notesBody({ tag, previous, commits, pulls, repository, assets }) {
   const url = `https://github.com/${repository}`
   const order = new Map(commits.map((commit, i) => [commit, i]))
   const prs = new Map()
@@ -124,7 +131,7 @@ export function notesBody({ tag, previous, commits, pulls, repository }) {
       return `- ${title} ([#${pr.number}](${url}/pull/${pr.number})) by @${pr.author.login}`
     })
   const range = previous ? `[${previous}…${tag}](${url}/compare/${previous}...${tag})` : `First ${releaseTag(tag).channel} release; includes main history through [${tag}](${url}/tree/${tag}).`
-  return `${downloadsSection({ tag, repository })}\n\n## Changes\n\n${changes.length ? changes.join('\n') : 'No merged main pull requests in this range.'}\n\n${range}\n`
+  return `${downloadsSection({ tag, repository, assets })}\n\n## Changes\n\n${changes.length ? changes.join('\n') : 'No merged main pull requests in this range.'}\n\n${range}\n`
 }
 
 function associatedPulls(repository, commits) {
@@ -175,7 +182,11 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
       if (!/^[\w.-]+\/[\w.-]+$/.test(repository ?? '')) throw new Error('Invalid repository for release notes.')
       const releases = gh('--paginate', '--slurp', `repos/${repository}/releases?per_page=100`).flat()
       const range = notesRange(git, tag, releases)
-      writeFileSync(file, notesBody({ tag, ...range, repository, pulls: associatedPulls(repository, range.commits) }))
+      const distAt = args.indexOf('--dist')
+      const assets = distAt >= 0
+        ? [...readdirSync(args[distAt + 1]), `koko-mobile_${version}.apk`]
+        : undefined
+      writeFileSync(file, notesBody({ tag, ...range, repository, assets, pulls: associatedPulls(repository, range.commits) }))
     } else if (mode === 'manifest') {
       const manifest = JSON.parse(readFileSync(file, 'utf8'))
       writeFileSync(file, JSON.stringify(publishedManifest(manifest, tag, readFileSync(args[0], 'utf8')), null, 2) + '\n')
