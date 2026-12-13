@@ -251,6 +251,7 @@ impl Orchestrator {
             delegation: None,
             members,
             forked_from: Some(lineage),
+            diff_layout: None,
         };
         self.inner.store.thread_upsert(&thread)?;
         if target.provider.instance != "default" {
