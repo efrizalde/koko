@@ -23,7 +23,7 @@ export async function devices(hub: Hub, signal: AbortSignal) {
   const list = await response.json() as { simulators: Device[]; emulators: Device[]; errors?: { message: string }[] }
   if (!Array.isArray(list.simulators) || !Array.isArray(list.emulators)) throw new Error('This address did not return an Expo Device Hub device list.')
   const rows = [...list.simulators, ...list.emulators].filter(d => d && typeof d.id === 'string' && !!d.id && typeof d.name === 'string' && (d.platform === 'ios' || d.platform === 'android'))
-  return { rows, warnings: list.errors?.map(error => error.message).join('\n') }
+  return { rows, warnings: list.errors?.map(({ message }) => message).join('\n') }
 }
 export async function startDevice(hub: Hub, device: Device, signal: AbortSignal) {
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(120000)])
@@ -86,7 +86,7 @@ export function jpegReader(frame: (data: Buffer) => void) {
   }
 }
 
-export function streamDevice(hub: Hub, device: Device, frame: (jpeg: Buffer) => void, ready: (enabled: boolean) => void, failed: (message: string) => void) {
+export function streamDevice(hub: Hub, device: Device, frame: (jpeg: Buffer) => void, ready: (enabled: boolean) => void, failed: (error: unknown) => void) {
   const ios = device.platform === 'ios', id = encodeURIComponent(device.id), prefix = vendor(device)
   const controller = new AbortController()
   const { signal } = controller
@@ -97,7 +97,7 @@ export function streamDevice(hub: Hub, device: Device, frame: (jpeg: Buffer) => 
   }
   const fail = (error: unknown) => {
     if (signal.aborted) return
-    stop(); failed(error instanceof Error ? error.message : 'Device stream disconnected.')
+    stop(); failed(error)
   }
   const timeout = setTimeout(() => fail(new Error('No video arrived. Check that the device finished starting, then reconnect.')), 30000)
   async function start() {

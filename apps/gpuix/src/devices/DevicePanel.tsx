@@ -13,6 +13,7 @@ import { useElementBounds } from '../native/layout-hooks.ts'
 import { isWindowVisible, onWindowVisibility } from '../native/visibility.ts'
 import { N } from '../nav/glyphs.ts'
 import { readClipboardText } from '../platform/os.ts'
+import { failure, ProblemLine, type Failure } from '../problems/Line.tsx'
 import { activeEnvironment } from '../shell/environment.ts'
 import { threadSyncKey, useApp } from '../state.ts'
 import { parseSize } from '../transcript/images.tsx'
@@ -35,7 +36,7 @@ export function DevicePanel({ threadId }: { threadId: string }) {
   addressRef.current = address
   const [token, setToken] = useState(live?.hub.token ?? '')
   const [list, setList] = useState<Device[] | null>(null)
-  const [error, setError] = useState(''), [busy, setBusy] = useState('')
+  const [error, setError] = useState<string | Failure>(''), [busy, setBusy] = useState('')
   const operation = useRef<AbortController | null>(null)
   useEffect(() => () => operation.current?.abort(), [])
   async function connect(device?: Device) {
@@ -58,9 +59,9 @@ export function DevicePanel({ threadId }: { threadId: string }) {
         setList(null)
         const { rows, warnings } = await devices(hub, next.signal)
         if (next.signal.aborted) return
-        setList(rows); setError(warnings ?? '')
+        setList(rows); setError(warnings ? failure('list all devices', new Error(warnings)) : '')
       }
-    } catch (e) { if (!next.signal.aborted) setError(e instanceof Error ? e.message : 'Could not reach the hub.') }
+    } catch (e) { if (!next.signal.aborted) setError(failure(device ? 'open the device' : 'find devices', e)) }
     finally { if (!next.signal.aborted) setBusy('') }
   }
   if (live) return <DeviceView connection={live} threadId={threadId} disconnect={() => {
@@ -87,7 +88,8 @@ export function DevicePanel({ threadId }: { threadId: string }) {
           : <Button size="sm" testId="device-connect" variant="primary" onClick={() => void connect()}>{list ? 'Refresh' : 'Find devices'}</Button>}
       </div>
       {busy && <Label size={12} color={t.textSecondary}>{busy}</Label>}
-      {error && <Label size={12} color={t.red} lineHeight={18}>{error}</Label>}
+      {typeof error === 'string' ? !!error && <Label size={12} color={t.red} lineHeight={18}>{error}</Label>
+        : <ProblemLine error={error.error} action={error.action} retry={error.action === 'open the device' ? undefined : () => void connect()} />}
       {list?.length === 0 && <Label size={13} color={t.textSecondary}>No devices found on this host.</Label>}
       {list?.map(device => <div key={`${device.platform}:${device.id}`} style={{ ...row, borderTopWidth: 1, borderColor: t.surfaceDivider, paddingTop: 12 }}>
         <div style={column}><Label color={t.text} size={13} weight={500} truncate>{device.name}</Label><Label size={12} color={t.textSecondary} truncate>{`${device.platform === 'ios' ? 'iOS' : 'Android'} · ${device.version} · ${device.physical ? 'Physical device' : device.booted ? 'Running' : 'Off'}`}</Label></div>
@@ -102,7 +104,8 @@ function DeviceView({ connection, threadId, disconnect }: { connection: Connecti
   const t = useTheme(), { renderer } = useGpuix()
   const image = useRef<ImgInstance | null>(null), send = useRef<((input: Input) => void) | null>(null)
   const [visible, setVisible] = useState(isWindowVisible), [epoch, setEpoch] = useState(0)
-  const [enabled, setEnabled] = useState(false), [error, setError] = useState(''), [status, setStatus] = useState('')
+  const [enabled, setEnabled] = useState(false), [error, setError] = useState<unknown>(null), [status, setStatus] = useState('')
+  const [captureError, setCaptureError] = useState<unknown>(null)
   const [aspect, setAspect] = useState(0), bounds = useElementBounds('device-viewport')?.rect
   const capture = useRef<AbortController | null>(null)
   const touch = useRef<{ x: number; y: number } | null>(null)
@@ -110,7 +113,7 @@ function DeviceView({ connection, threadId, disconnect }: { connection: Connecti
   useEffect(() => () => capture.current?.abort(), [])
   useEffect(() => {
     if (!visible || !renderer) return
-    setEnabled(false); setError(''); setAspect(0)
+    setEnabled(false); setError(null); setAspect(0)
     let lastAspect = 0
     const stream = streamDevice(hub, device, jpeg => {
       if (!image.current) return
@@ -119,7 +122,7 @@ function DeviceView({ connection, threadId, disconnect }: { connection: Connecti
       const ratio = size.width / size.height
       if (lastAspect !== ratio) { lastAspect = ratio; setAspect(ratio) }
       renderer.setImage?.(image.current.id, jpeg)
-    }, setEnabled, message => { setEnabled(false); setError(message) })
+    }, setEnabled, cause => { setEnabled(false); setError(cause) })
     send.current = stream.send
     return () => {
       if (touch.current) stream.send({ type: 'end', ...touch.current })
@@ -129,7 +132,7 @@ function DeviceView({ connection, threadId, disconnect }: { connection: Connecti
   async function attach() {
     if (capture.current) return
     const current = new AbortController(); capture.current = current
-    setStatus('Capturing…')
+    setCaptureError(null); setStatus('Capturing…')
     try {
       const { data, ext } = await screenshot(hub, device, current.signal)
       const file = join(tmpdir(), `koko-device-${crypto.randomUUID()}.${ext}`)
@@ -137,7 +140,7 @@ function DeviceView({ connection, threadId, disconnect }: { connection: Connecti
       if (current.signal.aborted) return
       const attached = attachFileToComposer(`thread:${threadId}`, file)
       setStatus(attached ? 'Screenshot attached to draft' : 'Screenshot queued for the draft')
-    } catch (e) { if (!current.signal.aborted) setStatus(e instanceof Error ? e.message : 'Screenshot failed.') }
+    } catch (e) { if (!current.signal.aborted) { setStatus(''); setCaptureError(e) } }
     finally { capture.current = null }
   }
   const width = bounds ? Math.min(bounds.width, bounds.height * aspect) : 0, height = aspect ? width / aspect : 0
@@ -161,7 +164,8 @@ function DeviceView({ connection, threadId, disconnect }: { connection: Connecti
       <img ref={image} alt={device.name} objectFit="contain" style={{ width, height, pointerEvents: 'none' }} />
       {!aspect && !error && <Label color={t.textSecondary}>Connecting…</Label>}
     </div>
-    {error && <div style={row}><Label size={12} color={t.red} style={{ flexShrink: 1 }}>{error}</Label><Button size="sm" onClick={() => setEpoch(n => n + 1)}>Reconnect</Button></div>}
+    {!!error && <ProblemLine error={error} action="connect to the device" retry={() => setEpoch(n => n + 1)} />}
+    {!!captureError && <ProblemLine error={captureError} action="capture a screenshot" retry={() => void attach()} />}
     {!!status && <Label size={12} color={t.textSecondary}>{status}</Label>}
     <div style={{ ...row, justifyContent: 'center' }}>
       {device.platform === 'android' && <Button size="sm" disabled={!enabled} onClick={() => send.current?.('back')}>Back</Button>}
