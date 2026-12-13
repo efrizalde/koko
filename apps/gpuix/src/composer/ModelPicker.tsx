@@ -16,8 +16,12 @@ import {
   catalogBackends,
   changeTrait,
   customModelId,
+  favoriteEffort,
+  favoriteForModel,
   favoriteMatches,
+  favoriteSpeedVariant,
   findModel,
+  isFastParameter,
   isFavoriteModel,
   modelSections,
   parameterSwitch,
@@ -440,9 +444,26 @@ function ModelPickerPanel({
     renderer?.scrollToItem?.(list.id, index, Math.max(0, target))
   }
 
+  // The speed tier of the selected model, for a star to capture beside the effort.
+  const fastParameter = current?.parameters?.find(isFastParameter)
+  const speedValue = fastParameter ? traitValues(current, model)[fastParameter.id] : undefined
   const star = (row: Row) => {
     if (row.kind !== 'model') return
-    patch((d) => ({ favorites: toggleFavoriteModel(d.favorites, row.harness, row.model, instanceOf(row.harness)) }))
+    const instance = instanceOf(row.harness)
+    const existing = favoriteForModel(favorites, row.harness, row.model, instance)
+    // Starring the selected model captures its effort and speed; starring
+    // another captures the current effort when that model offers it.
+    // Re-starring the selected favorite with a changed combination updates
+    // it; any other star on a favorite removes it.
+    const offered = [...(row.model.efforts ?? []), ...(row.model.variants ?? []).flatMap((variant) => variant.efforts ?? [])]
+    const config = preview
+      ? undefined
+      : isSelected(row)
+        ? { effort: effortValue, speed: speedValue }
+        : !existing && effortValue && offered.includes(effortValue)
+          ? { effort: effortValue }
+          : undefined
+    patch((d) => ({ favorites: toggleFavoriteModel(d.favorites, row.harness, row.model, instance, config) }))
   }
 
   const pick = async (row: Row) => {
@@ -453,21 +474,29 @@ function ModelPickerPanel({
       return
     }
     const held = row.kind === 'model' && row.harness === provider.kind && row.model.id === selectedId && model ? selectedVariant(row.model, model) : undefined
-    const id = row.kind === 'model' ? held?.id ?? row.model.id : row.kind === 'custom' ? row.id : undefined
-    const nextEfforts = held?.efforts?.length ? held.efforts : row.kind === 'model' ? row.model.efforts ?? [] : []
+    // A favorite restores its stored combination: speed picks the variant,
+    // effort wins over carrying the current one. A stored value the model
+    // no longer offers, or the agent refused, falls through to the
+    // ordinary choice below instead of being sent.
+    const favorite = row.kind === 'model' ? favoriteForModel(favorites, row.harness, row.model, instanceOf(row.harness)) : undefined
+    const speedVariant = row.kind === 'model' ? favoriteSpeedVariant(row.model, held?.id ?? row.model.id, favorite) : undefined
+    const id = row.kind === 'model' ? speedVariant?.id ?? held?.id ?? row.model.id : row.kind === 'custom' ? row.id : undefined
+    const variantEfforts = speedVariant?.efforts?.length ? speedVariant.efforts : held?.efforts
+    const nextEfforts = variantEfforts?.length ? variantEfforts : row.kind === 'model' ? row.model.efforts ?? [] : []
     const harness = row.kind === 'model' ? row.harness : viewed.kind
     // Never carry a refused effort into the next model: fall to its
     // default, then to the first step still offered, else none.
-    const offeredSteps = offerableEfforts(nextEfforts, refusalsFor(harness), [held?.id, row.kind === 'model' ? row.model.id : undefined, id], null).steps
-    const wantedDefault = held?.default_effort ?? (row.kind === 'model' ? row.model.default_effort ?? undefined : undefined)
+    const offeredSteps = offerableEfforts(nextEfforts, refusalsFor(harness), [speedVariant?.id, held?.id, row.kind === 'model' ? row.model.id : undefined, id], null).steps
+    const wantedDefault = speedVariant?.default_effort ?? held?.default_effort ?? (row.kind === 'model' ? row.model.default_effort ?? undefined : undefined)
     const nextEffort =
-      harness === provider.kind && effortValue && offeredSteps.includes(effortValue)
+      favoriteEffort(favorite, offeredSteps) ??
+      (harness === provider.kind && effortValue && offeredSteps.includes(effortValue)
         ? effortValue
         : wantedDefault && offeredSteps.includes(wantedDefault)
           ? wantedDefault
           : nextEfforts.length
             ? offeredSteps[0]
-            : wantedDefault
+            : wantedDefault)
     const saved =
       harness === provider.kind
         ? await onModelChange(id ?? '', nextEffort)
@@ -584,22 +613,37 @@ function ModelPickerPanel({
   const onRowHover = useCallback((key: string) => setActiveKey(key), [])
   const onRowPick = useCallback((row: Row) => void latest.current.pick(row), [])
   const onRowStar = useCallback((row: Row) => latest.current.star(row), [])
-  const renderRow = (row: Row) => (
-    <ModelRow
-      key={row.key}
-      row={row}
-      agentName={agentName}
-      active={row.key === activeRow?.key}
-      shortcut={shortcutOf.get(row.key)}
-      selected={isSelected(row)}
-      favorite={row.kind === 'model' && isFavoriteModel(favorites, row.harness, row.model, instanceOf(row.harness))}
-      starOnHover={showFavorites}
-      onHover={onRowHover}
-      onPick={onRowPick}
-      onStar={onRowStar}
-      tipPriority={tipPriority}
-    />
-  )
+  const renderRow = (row: Row) => {
+    const favorite = row.kind === 'model' ? favoriteForModel(favorites, row.harness, row.model, instanceOf(row.harness)) : undefined
+    const rowFast = row.kind === 'model' ? row.model.parameters?.find(isFastParameter) : undefined
+    const fastOn = !!favorite?.speed && !!rowFast && parameterSwitch(rowFast)?.on === favorite.speed
+    const favoriteDetail = favorite
+      ? [favorite.effort ? formatEffort(favorite.effort) : null, fastOn ? 'Fast' : null].filter(Boolean).join(' · ') || undefined
+      : undefined
+    // The selected favorite whose combination changed: its star updates
+    // the stored effort instead of removing it.
+    const starUpdates =
+      !!favorite && !preview && isSelected(row) &&
+      ((favorite.effort ?? null) !== (effortValue ?? null) || (favorite.speed ?? null) !== (speedValue ?? null))
+    return (
+      <ModelRow
+        key={row.key}
+        row={row}
+        agentName={agentName}
+        active={row.key === activeRow?.key}
+        shortcut={shortcutOf.get(row.key)}
+        selected={isSelected(row)}
+        favorite={!!favorite}
+        favoriteDetail={favoriteDetail}
+        starUpdates={starUpdates}
+        starOnHover={showFavorites}
+        onHover={onRowHover}
+        onPick={onRowPick}
+        onStar={onRowStar}
+        tipPriority={tipPriority}
+      />
+    )
+  }
   // The empty states and the result cap, after the rows in either list.
   const notes: [string, ReactNode][] = []
   if (showFavorites && !rows.length)
@@ -814,6 +858,10 @@ interface ModelRowProps {
   shortcut?: number
   selected: boolean
   favorite: boolean
+  /** The favorite's stored combination (`High · Fast`), shown quietly beside the name. */
+  favoriteDetail?: string
+  /** The star updates the favorite's stored effort rather than removing it. */
+  starUpdates?: boolean
   starOnHover: boolean
   tipPriority?: number
   onHover: (key: string) => void
@@ -823,6 +871,7 @@ interface ModelRowProps {
 
 const sameModelRow = (a: ModelRowProps, b: ModelRowProps) =>
   a.active === b.active && a.shortcut === b.shortcut && a.selected === b.selected && a.favorite === b.favorite &&
+  a.favoriteDetail === b.favoriteDetail && a.starUpdates === b.starUpdates &&
   a.starOnHover === b.starOnHover && a.agentName === b.agentName && a.tipPriority === b.tipPriority &&
   a.onHover === b.onHover && a.onPick === b.onPick && a.onStar === b.onStar && sameRowData(a.row, b.row)
 
@@ -834,6 +883,8 @@ const ModelRow = memo(function ModelRow({
   shortcut,
   selected,
   favorite,
+  favoriteDetail,
+  starUpdates,
   starOnHover,
   tipPriority,
   onHover,
@@ -876,7 +927,7 @@ const ModelRow = memo(function ModelRow({
   } else {
     title = row.model.display_name
     description = disabled ? 'Not available for this agent' : row.model.description ?? null
-    detail = disabled ? null : row.showBackend && row.model.provider ? backendLabel(row.model.provider) : null
+    detail = disabled ? null : [favoriteDetail, row.showBackend && row.model.provider ? backendLabel(row.model.provider) : null].filter(Boolean).join(' · ') || null
   }
   return (
     <div
@@ -910,7 +961,7 @@ const ModelRow = memo(function ModelRow({
       </div>
       {shortcut && <Kbd keys={['⌘', String(shortcut)]} testId={`model-shortcut-${shortcut}`} />}
       {row.kind === 'model' && (
-        <Tip label={favorite ? 'Remove from favorites' : 'Pin to favorites'} side="left" size={22} priority={tipPriority}>
+        <Tip label={starUpdates ? 'Update favorite effort' : favorite ? 'Remove from favorites' : 'Pin to favorites'} side="left" size={22} priority={tipPriority}>
           <div
             onMouseDown={() => {
               starClicked.current = true
@@ -934,8 +985,6 @@ const ModelRow = memo(function ModelRow({
     </div>
   )
 }, sameModelRow)
-
-const isFastParameter = (parameter: ModelParameter) => !!parameterSwitch(parameter) && /fast|speed/i.test(`${parameter.id} ${parameter.label}`)
 
 /** `ModelFooter`: the effort + fast/UltraCode/Reset controls and one row per other trait. */
 function ModelFooter({

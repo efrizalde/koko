@@ -201,6 +201,52 @@ impl Orchestrator {
         Ok(true)
     }
 
+    /// Before a turn starts a new process that resumes the thread's native session, check that the session's
+    /// transcript is still where the harness keeps it for this account (file names only). When it is gone,
+    /// forget the session as [`Self::forget_missing_conversation`] does, so the same message goes to a fresh
+    /// session with the conversation before `turn_id`, instead of failing after it was queued (#389). A live or
+    /// retained process already holds its conversation, a pending rewind resumes on purpose, and an answer Koko
+    /// can't be sure of (an unreadable folder) leaves the usual resume in control. Returns the thread as it
+    /// stands afterwards.
+    pub(super) async fn check_native_transcript(&self, thread: Thread, turn_id: TurnId) -> Thread {
+        let Some(session_id) = thread.provider_session_id.clone() else { return thread };
+        let Some(driver) = self.inner.drivers.get(thread.provider.kind) else { return thread };
+        if self.inner.sessions.lock().await.contains_key(&thread.id)
+            || self.inner.retained_sessions.lock().await.keys().any(|(id, _)| *id == thread.id)
+            || self.inner.pending_rewinds.lock().await.contains_key(&thread.id)
+        {
+            return thread;
+        }
+        let env = match self.account_environment(&thread) {
+            Ok(env) => env,
+            Err(error) => {
+                tracing::debug!(thread_id = %thread.id, %error, "no account environment to look for the native transcript in");
+                return thread;
+            }
+        };
+        let project_path = self.inner.store.project_get(thread.project_id).ok().flatten().map(|project| project.path);
+        let binary = crate::settings::provider_settings(&self.inner.settings.get(), thread.provider.kind, project_path.as_deref()).binary;
+        let context = koko_drivers::ProbeContext { binary: binary.map(PathBuf::from), cwd: Some(PathBuf::from(&thread.cwd)), env };
+        if driver.native_transcript(&context, &session_id).await != koko_drivers::sessions::NativeTranscript::Missing {
+            return thread;
+        }
+        tracing::info!(thread_id = %thread.id, session = %session_id, "the native session's transcript is gone; starting a fresh session");
+        let through = self.inner.store.events_for_thread(thread.id).ok().and_then(|events| {
+            events
+                .iter()
+                .find(|event| event.turn_id == Some(turn_id) && matches!(event.payload, EventPayload::TurnStarted { .. }))
+                .map(|event| event.seq - 1)
+        });
+        match self.forget_missing_conversation(thread.id, Some(&session_id), through) {
+            Ok(true) => self.inner.store.thread_get(thread.id).ok().flatten().unwrap_or(thread),
+            Ok(false) => thread,
+            Err(error) => {
+                tracing::warn!(thread_id = %thread.id, %error, "could not forget the native session whose transcript is gone");
+                thread
+            }
+        }
+    }
+
     /// A turn failed, or its process exited, because Claude Code could not resume the conversation. Forget
     /// the dead session and, once per turn, plan to send the same message to a fresh one with the conversation
     /// so far. Call while holding `live.turn` (the guard is registered before Stop can see no turn), then

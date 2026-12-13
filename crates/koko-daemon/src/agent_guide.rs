@@ -10,7 +10,7 @@
 use std::collections::BTreeSet;
 
 /// Bumped with every wording change so a changed guide is a deliberate act.
-pub(crate) const GUIDE_VERSION: u32 = 27;
+pub(crate) const GUIDE_VERSION: u32 = 28;
 
 /// Hard ceiling for the rendered guide (about 1.5k tokens at 4 bytes a token).
 #[cfg(test)]
@@ -85,7 +85,7 @@ pub(crate) fn render(tools: &GuideTools) -> String {
          \n\
          ## Images and files\n\
          - To show an image, put `![Caption](path/to/image.png)` on its own line. Relative, absolute, and `~/` paths all render, from any folder, hidden ones like `.screenshots/` too, so no copy-in is needed. PNG, JPEG, GIF, WebP and AVIF are shown; MP4, WebM and MOV videos play.\n\
-         - Link files with paths from your working folder's root, not your shell's folder: `[main.rs](src/main.rs)` or `[main.rs:42](src/main.rs#L42)`; Koko shows them as clickable links that open the file.\n",
+         - Link files with paths from your working folder's root, not your shell's folder, one file per link: `[main.rs](src/main.rs)` or `[main.rs:42](src/main.rs#L42)`; Koko shows them as clickable links.\n",
     );
     if tools.has("koko_html_preview") && tools.has("koko_html_publish") {
         out.push_str(
@@ -243,7 +243,7 @@ mod tests {
             include_str!("agent_guide_full.golden.txt").replace("\r\n", "\n"),
             "guide wording changed: bump GUIDE_VERSION and update the golden file (KOKO_UPDATE_GOLDEN=1)"
         );
-        assert_eq!(GUIDE_VERSION, 27);
+        assert_eq!(GUIDE_VERSION, 28);
     }
 
     #[test]

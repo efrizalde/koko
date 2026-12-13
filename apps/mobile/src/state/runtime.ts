@@ -1,5 +1,6 @@
 import { receiveUpdateStatus, initializeUpdateStorage } from "../machines/updateRun";
 import { EARLIER_HISTORY_ENTRIES, FIRST_PAGE_BUDGET } from "../../../../packages/koko-client/src/historyPaging";
+import { PairingError, pairWithCode } from "../../../../packages/koko-client/src/pairWithCode";
 import { applyThreadList, hasListCursor, moreParams, refreshParams, type ThreadListState } from "../../../../packages/koko-client/src/threadListCursor";
 import { createLinger, createPrefetchQueue, PREFETCH_TOP_ROWS } from "../../../../packages/koko-client/src/threadWarmth";
 import type { TranscriptCache, TranscriptCacheStore } from "../../../../packages/koko-client/src/transcriptCache";
@@ -1003,35 +1004,23 @@ export async function pairEnvironment(
   code: string,
   name: string,
   expectedId?: string,
-  options?: { allowLanCleartext?: boolean },
+  options?: { allowLanCleartext?: boolean; onAwaitingApproval?: () => void; signal?: AbortSignal },
 ) {
   const address = normalizeDaemonUrl(url);
   const allowLanCleartext = Boolean(options?.allowLanCleartext);
   const refusal = routeRefusal({ kind: "direct_advertised", url: address }, { allowLanCleartext });
   if (refusal) throw new Error(refusal);
-  const response = await fetch(`${httpBase(address)}/pair`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ code: code.trim(), device_name: "Koko mobile" }),
-    signal: AbortSignal.timeout(15000),
-    redirect: "error",
+  // The computer may hold this phone until someone there approves it; `onAwaitingApproval` says so.
+  const result = await pairWithCode({
+    base: httpBase(address),
+    code,
+    deviceName: "Koko mobile",
+    expectedEnvironmentId: expectedId,
+    onAwaitingApproval: options?.onAwaitingApproval,
+    signal: options?.signal,
+  }).catch((e: unknown) => {
+    throw new Error(phonePairingProblem(e));
   });
-  if (!response.ok)
-    throw new Error(
-      "Pairing expired or the code is incorrect. Create a new invitation on your computer.",
-    );
-  const result = (await response.json()) as {
-    token: string;
-    environment_id: string;
-  };
-  if (
-    !result.token ||
-    !result.environment_id ||
-    (expectedId && expectedId !== result.environment_id)
-  )
-    throw new Error(
-      "This invitation does not match the computer. Create a new invitation.",
-    );
   const endpoint: Endpoint = {
     url: address,
     token: result.token,
@@ -1056,6 +1045,22 @@ export async function pairEnvironment(
     throw new Error(
       "Pairing was saved, but the live connection could not open. Open Settings → Machines to reconnect without another code.",
     );
+  }
+}
+function phonePairingProblem(e: unknown): string {
+  const reason = e instanceof PairingError ? e.reason : "failed";
+  switch (reason) {
+    case "mismatch":
+    case "incomplete":
+      return "This invitation does not match the computer. Create a new invitation.";
+    case "rejected":
+      return "Your computer rejected this phone. Ask for a new invitation if that was a mistake.";
+    case "lapsed":
+      return "Your computer did not approve this phone in time. Create a new invitation and approve it there.";
+    case "aborted":
+      return "Stopped waiting for approval. Create a new invitation to try again.";
+    default:
+      return "Pairing expired or the code is incorrect. Create a new invitation on your computer.";
   }
 }
 async function forgetMachineTranscripts(machineId: string) {

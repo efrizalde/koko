@@ -1,6 +1,6 @@
 // Words for schedules: when one runs, where, what happens when it can't, and how a run went. The editor's summary card and
 // the list's second line are built here, so both say the same thing in the same words.
-import type { Schedule, ScheduleDraft, ScheduleRun, ScheduleTiming } from '../../../../packages/koko-client/src/types.ts'
+import { REPO_SCHEDULES_FILE, type Schedule, type ScheduleDraft, type ScheduleRun, type ScheduleTiming } from '../../../../packages/koko-client/src/types.ts'
 
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 const WEEKDAYS = '1,2,3,4,5'
@@ -225,4 +225,35 @@ export function summaryParts({ draft, machine, keeper, projectName, next, creati
   // The headline already says the time of day; the detail says only how often and where.
   const often = draft.timing.kind === 'daily' || draft.timing.kind === 'weekly' ? how.replace(` at ${clockLabel(draft.timing.time)}`, '') : how
   return { headline, detail: draft.timing.kind === 'once' ? missed : `${often} ${missed}`, next }
+}
+
+const PERMISSION_WORDS: Record<NonNullable<ScheduleDraft['permission_mode']>, string> = {
+  supervised: 'asks before it edits files or runs commands',
+  'accept-edits': 'edits files without asking, and asks before it runs commands',
+  auto: 'asks only before actions it detects as unsafe',
+  'full-access': 'has full access to the internet and every file on this computer, without asking',
+}
+
+/**
+ * A shared schedule's banner (#300): what it is, whether it may run here, and, while it waits for approval, everything the
+ * approval lets it do. Approving lets a file anyone with push access wrote run an agent on this computer, so the review names
+ * the agent, its permissions and when it runs, and calls out full access.
+ */
+export function repoReview(schedule: Schedule, agent: string): { tone: 'info' | 'warning' | 'danger' | 'neutral'; title: string; body: string; detail?: string; approve: boolean } | null {
+  const repo = schedule.repo
+  if (!repo) return null
+  const file = REPO_SCHEDULES_FILE
+  if (repo.retired_at) return { tone: 'neutral', title: 'Removed from the repository', body: `Its entry left ${file}, so it won’t run again. Its past runs stay below, and you can delete it.`, approve: false }
+  // The daemon's reason can quote the parser, so it goes behind "Show details".
+  if (!repo.content_hash) return { tone: 'danger', title: `Its entry in ${file} can’t be read`, body: 'It won’t run until the file is fixed.', detail: repo.problem ?? undefined, approve: false }
+  if (repo.approved_hash === repo.content_hash) return { tone: 'info', title: `Shared in ${file}`, body: 'Approved on this computer. To change it, edit the file; any change needs your approval again.', approve: false }
+  const permission = PERMISSION_WORDS[schedule.permission_mode ?? 'supervised']
+  const what = `If you approve, ${agent} runs the prompt below in this project ${timingPhrase(schedule.timing)}, and ${permission}.`
+  const changed = repo.approved_hash ? 'Its entry changed since you approved it, so it’s paused. ' : ''
+  return {
+    tone: schedule.permission_mode === 'full-access' ? 'danger' : 'warning',
+    title: repo.approved_hash ? 'A shared schedule changed' : 'A schedule shared in this repository',
+    body: `${changed}${what} Anyone who can change ${file} wrote this, so read it before you approve.`,
+    approve: true,
+  }
 }

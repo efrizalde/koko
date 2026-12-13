@@ -98,3 +98,26 @@ test("thread row disclosure hides branches without losing orphan or selected thr
   assert.deepEqual(nestedThreadRows(threads, { root: false }, "leaf").map(row => row.thread.id), ["root", "orphan"]);
   assert.equal(nestedThreadRows([{id:"a",parent_thread_id:"b"},{id:"b",parent_thread_id:"a"}], {a:true,b:true}).length, 2);
 });
+
+test("a destination packing several file URIs opens the first, with its line anchor (#414)", () => {
+  for (const [input, path, line] of [
+    ["file:///work/a.ts#L3,file:///work/b.ts", "/work/a.ts", 3],
+    ["file:///work/a.ts#L3, file:///work/b.ts#L9", "/work/a.ts", 3],
+    ["file:///work/a.ts;file:///work/b.ts", "/work/a.ts"],
+    ["<file:///work/a.ts:12 file:///work/b.ts>", "/work/a.ts", 12],
+    ["file:///work/a.ts%2Cfile:///work/b.ts", "/work/a.ts"],
+    ["file:///work/a.ts%3Bfile:///work/b.ts", "/work/a.ts"],
+    ["file:///work/a.ts%20file:///work/b.ts", "/work/a.ts"],
+    ["file:///work/a.ts#L1,file:///work/b.ts,file:///work/c.ts", "/work/a.ts", 1],
+    ["file:///C:/work/a.ts#L4,file:///D:/work/b.ts", "C:/work/a.ts", 4],
+    ["src/a.ts#L5,file:///work/b.ts", "src/a.ts", 5],
+  ]) assert.deepEqual(chatLink(input), { kind: "file", path, ...(line ? { line } : {}) }, input);
+});
+
+test("a scheme-like directory with no separator before it, or a web URL, is not cut", () => {
+  assert.deepEqual(chatLink("file:///work/file://cache/a.ts#L2"), { kind: "file", path: "/work/file://cache/a.ts", line: 2 });
+  assert.deepEqual(chatLink("/work/http:/mirror/a.ts"), { kind: "file", path: "/work/http:/mirror/a.ts" });
+  assert.deepEqual(chatLink("file:///work/a,b.ts"), { kind: "file", path: "/work/a,b.ts" });
+  const url = "https://example.com/?files=a.ts,file:///b.ts";
+  assert.deepEqual(chatLink(url), { kind: "external", url });
+});

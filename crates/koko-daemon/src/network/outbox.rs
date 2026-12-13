@@ -462,6 +462,9 @@ pub fn enqueue(state: &AppState, params: OutboxEnqueueParams) -> Result<OutboxIt
         OutboxKind::ThreadCreate => {
             let mut create: ThreadsCreateParams = serde_json::from_value(payload).map_err(RpcError::invalid_params)?;
             create.thread_id.get_or_insert_with(|| derive(operation_id, 0x21));
+            if let Some(message) = &create.message {
+                super::assets_push::check_queued_attachments(&state.paths, &state.store, message)?;
+            }
             if create.message.is_some() {
                 create.message_id.get_or_insert_with(|| derive(operation_id, 0x22));
             }
@@ -469,6 +472,7 @@ pub fn enqueue(state: &AppState, params: OutboxEnqueueParams) -> Result<OutboxIt
         }
         OutboxKind::ThreadSend => {
             let mut send: ThreadsSendParams = serde_json::from_value(payload).map_err(RpcError::invalid_params)?;
+            super::assets_push::check_queued_attachments(&state.paths, &state.store, &send.message)?;
             send.message_id.get_or_insert_with(|| derive(operation_id, 0x23));
             payload = serde_json::to_value(send).map_err(RpcError::internal)?;
         }

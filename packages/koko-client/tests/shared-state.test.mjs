@@ -150,6 +150,13 @@ test("values read in words in the popover", () => {
   assert.equal(describeSharedValue("default_provider", "codex", { codex: "Codex" }), "Codex");
   assert.equal(describeSharedValue("ask_deadlines", { enabled: true, max_seconds: 600 }), "On, up to 10 min");
   assert.equal(describeSharedValue("orchestration", { max_active_children: 4, lead_max_children: 6, max_depth: 2 }), "4 agents per thread, 6 per Coordinator, depth 2");
+  assert.equal(describeSharedValue("source_control", { writing_style: "repository" }), "Repository conventions");
+  assert.equal(describeSharedValue("source_control", { writing_style: "conventional" }), "Conventional Commits");
+  assert.equal(describeSharedValue("source_control", { writing_style: "custom", custom_writing_style: "short" }), "Custom");
+  assert.deepEqual(
+    changedSharedFields(baseSettings(), { ...baseSettings(), source_control: { writing_style: "custom", custom_writing_style: "short" } }),
+    { source_control: { writing_style: "custom", custom_writing_style: "short" } },
+  );
   assert.equal(useOnAllLabel("notifications", true), "Turn on for all machines");
   assert.equal(useOnAllLabel("default_provider", "codex", { codex: "Codex" }), "Use Codex on all machines");
 });
