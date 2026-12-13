@@ -62,6 +62,15 @@ pub enum EventPayload {
         message_id: MessageId,
         anchor_id: MessageId,
     },
+    /// A message was pinned or unpinned. Emitted with no turn id: a pin is
+    /// the user's organization of the thread, never part of a turn, so a
+    /// rewind never truncates it. `pin` carries the full record when pinning.
+    MessagePinUpdated {
+        message_id: MessageId,
+        pinned: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pin: Option<crate::methods::MessagePin>,
+    },
     SubagentMessageUpdated {
         message: SubagentMessage,
     },
@@ -401,6 +410,18 @@ pub enum EventPayload {
         #[serde(default)]
         conversation: RewindConversation,
     },
+    /// This thread forked from another thread: the copied history ends at
+    /// `source_turn_id`, and this event is the visible boundary. Emitted
+    /// once, right after the copied events, with the source turn as its
+    /// turn so clients draw the divider after that turn.
+    ThreadForked {
+        source_thread_id: ThreadId,
+        source_turn_id: TurnId,
+        /// The source thread's title when the fork was made.
+        source_title: String,
+        conversation: crate::ForkConversation,
+        environment: crate::ForkEnvironment,
+    },
     /// After a turn of a group worktree thread: these deselected members' original
     /// checkouts changed (uncommitted files or HEAD) while the turn ran. Never reverted.
     OutsideRepoChanged {
@@ -475,6 +496,7 @@ impl EventPayload {
             Self::MessageRemoved { .. } => "message_removed",
             Self::MessageQueueUpdated { .. } => "message_queue_updated",
             Self::MessageQueueMoved { .. } => "message_queue_moved",
+            Self::MessagePinUpdated { .. } => "message_pin_updated",
             Self::SubagentMessageUpdated { .. } => "subagent_message_updated",
             Self::MessageSteered { .. } => "message_steered",
             Self::ThreadNotesUpdated { .. } => "thread_notes_updated",
@@ -524,6 +546,7 @@ impl EventPayload {
             Self::ProviderNotice { .. } => "provider_notice",
             Self::CheckpointUpdated { .. } => "checkpoint_updated",
             Self::WorkspaceReverted { .. } => "workspace_reverted",
+            Self::ThreadForked { .. } => "thread_forked",
             Self::OutsideRepoChanged { .. } => "outside_repo_changed",
             Self::PullRequestLinked { .. } => "pull_request_linked",
             Self::ContextRotationStarted { .. } => "context_rotation_started",
@@ -590,6 +613,7 @@ mod kind_tests {
             EventPayload::ThreadArchived,
             EventPayload::TurnResumed,
             EventPayload::MessageRemoved { message_id: MessageId::nil() },
+            EventPayload::MessagePinUpdated { message_id: MessageId::nil(), pinned: false, pin: None },
             EventPayload::ToolCallOutputDelta { tool_call_id: "a:b".into(), delta: "😀\n\0".into() },
             EventPayload::ToolCallCompleted {
                 tool_call_id: "a:b".into(),

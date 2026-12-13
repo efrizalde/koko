@@ -65,10 +65,13 @@ import { FONT_UI } from './theme.ts'
 import { ink, Label, REDUCED_MOTION, useTheme } from './ui.tsx'
 import { GlassEdge } from './kit/GlassEdge.tsx'
 import { frostBackdrop, frostFill, raisedFill, useGlass } from './platform/glass.ts'
-import { isPrimary, isPrimaryChord, shortcutLabel } from './platform/keys.ts'
+import { isPrimary, isPrimaryChord, isPrimaryNotAltGr, shortcutLabel } from './platform/keys.ts'
+import { observePrimaryModifier } from './native/primaryModifier.ts'
+import { useChatHidden } from './tabs/hidden.ts'
 import { addWindowKeyHandler } from './nav/keys.ts'
 import { keyboardAnswer } from './requests/Panel.tsx'
 import { isUserInput, connectorApproval } from '../../../packages/koko-client/src/userInput.ts'
+import { mergeRestoreText } from '../../../packages/koko-client/src/questionDrafts.ts'
 import { ANSWER_COPY } from '../../../packages/koko-client/src/visualAnswer.ts'
 import { isVisualAnswerCard, pendingVisualAnswer, replyToVisual } from './requests/VisualAnswer.tsx'
 import { registerThreadModelPicker, setThreadComposerFocus } from './composer/focus.ts'
@@ -147,7 +150,7 @@ import { useNativeWindowSize } from './native/layout-hooks.ts'
 import { Presence } from './motion/Presence.tsx'
 import { DropHighlight } from './motion/DropHighlight.tsx'
 import { ImageViewer, type MorphSource } from './motion/ImageMorph.tsx'
-import { PATCHED_NATIVE } from './native/local-build.ts'
+import { PATCHED_NATIVE, chordKeys } from './native/local-build.ts'
 import { usePendingSends } from './composer/pending.ts'
 import { observeElementBounds, type LayoutRect } from './native/layout.ts'
 import type { PaintTransformProps } from '@gpuix/native/host'
@@ -164,8 +167,10 @@ import {
   onComposerEditFromHere,
   type EditFromHereDraft,
   onComposerRestore,
+  onComposerRestoreAnswers,
   onComposerInsertChip,
   onComposerInsertQuote,
+  onComposerSendRequest,
   onComposerAttachFile,
   rememberSentDraft,
   getData,
@@ -478,6 +483,9 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
         // Coordinator sends keep switching to their thread.
         const background = !!advance && !extras.task && !coordinator
         const launch = async (thread: Thread, worktree: boolean, create: NewChatCreate, sent: UserMessage = message) => {
+          // The quoted source belongs to this one chat (#290): cleared once the create is accepted,
+          // so a refused create keeps it for the retry and the next new chat starts clean.
+          const clearQuotedFrom = () => { if (draft.quotedFrom) patchDraft({ quotedFrom: null }, pane.id) }
           const draftKey = `${pane.id}:${coordinator ? 'coordinator' : 'project'}:${projectId ?? 'free'}`
           const boost = getData(pane.id).boosts[draftKey]
           const carryBoost = (id: string | undefined | null) => {
@@ -488,6 +496,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             // machine is accepted locally and starts when that machine returns.
             const result = await create(sent, crypto.randomUUID())
             carryBoost(createdThreadId(result) ?? threadId)
+            clearQuotedFrom()
             drafts.drop(draftKey)
             if (!live()) return
             backgroundNote.current = isQueuedCreate(result)
@@ -498,6 +507,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
           }
           if (!optimistic) {
             const id = createdThreadId(await create(sent, crypto.randomUUID()))
+            clearQuotedFrom()
             drafts.drop(draftKey)
             if (!id || !live()) return
             carryBoost(id)
@@ -508,12 +518,13 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
           }
           // The prompt now belongs to the thread: drop the saved draft before the page switches, so no composer reloads it.
           carryBoost(threadId)
+          clearQuotedFrom()
           drafts.drop(draftKey)
           extras.onLaunch?.(threadId, snapshot)
           launchNewChat({ paneId: pane.id, threadId, thread, message: sent, worktree, create, ...(target ? { machine: { id: target.machineId, name: target.name } } : {}) })
         }
         const account = draftSendAccount(draft.provider, provider).provider
-        const base = { id: threadId, provider: account, model: choice?.model, effort: choice?.effort, permissionMode: mode, message }
+        const base = { id: threadId, provider: account, model: choice?.model, effort: choice?.effort, permissionMode: mode, message, quotedFrom: draft.quotedFrom ?? undefined }
         const task = extras.task
         if (task && !coordinator) {
           // `RunComposer`'s single-task send: the thread is recorded as the task's next run and the task becomes running.
@@ -595,6 +606,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             use_worktree: useWorktree && !freeChat,
             ...(draft.baseBranch ? { base_branch: draft.baseBranch } : {}),
             ...(project && isGroupProject(project) ? groupCreateParams(project, mappedGroupChoice(draft.group, projectId!, draft.groupPaths?.[groupPathsKey(machine.key, projectId!, target.machineId)]), useWorktree) : {}),
+            ...(draft.quotedFrom ? { quoted_from: draft.quotedFrom } : {}),
             message: first,
             thread_id: threadId,
             message_id: messageId,
@@ -613,6 +625,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             base_branch: draft.baseBranch ?? undefined,
             // A group project: the repositories this chat gets and their branches (`groups/tray.ts`), next to the client ids.
             ...(project && isGroupProject(project) ? groupCreateParams(project, choiceFor(draft.group, project.id), useWorktree) : {}),
+            ...(draft.quotedFrom ? { quoted_from: draft.quotedFrom } : {}),
             message: first,
             ...ids(messageId),
           })
@@ -659,6 +672,8 @@ const EMPTY_BLOCKS: never[] = []
 /** Text and attachments kept per thread or project while the composer is away (`composer/drafts.ts`). */
 const EMPTY_MODELS: ProviderModel[] = []
 const NO_TOKEN_REFS: TokenReference[] = []
+/** Keys the composer handles before native editing: completion navigation, send, and Cmd/Ctrl+V (image and large-text paste). */
+const COMPOSER_KEYS = chordKeys(['up', 'down', 'left', 'right', 'home', 'end', 'enter', 'tab', 'escape', 'mod+v'])
 const drafts = createDraftStore<Attachment>(() => loadEnvironmentPreference<[string, { text: string; attachments: Attachment[] }][]>('koko.composer.drafts', []), (entries) => saveEnvironmentPreference('koko.composer.drafts', entries), 400)
 
 /** Pasted keys the person chose to keep as text (this session, in memory only): they are not flagged again. */
@@ -795,7 +810,7 @@ export function ComposerView(input: ComposerViewProps) {
   const cancelledPastes = useRef(new Set<string>())
   const textNow = useRef(text)
   const submitLatest = useRef<() => Promise<void>>(async () => {})
-  // ⌘ (Ctrl off macOS) held: the follow-up goes as a steer. Tracked from key events, so the icon shows it before the click.
+  const chatHidden = useChatHidden()
   const [steerHeld, setSteerHeld] = useState(false)
   // The delivery mode picked from the composer's Queue/Steer menu (#249): it persists while this composer stays open, so
   // Enter and the button follow it until the person changes it. A held modifier still overrides it for one send. A new
@@ -867,7 +882,11 @@ export function ComposerView(input: ComposerViewProps) {
   const lastModelRefresh = useRef(0)
   const approvalDigit = useRef<string | null>(null)
   const steering = !!running && effectiveSteer(deliveryMode, steerHeld, !!props.canSteer)
-  useEffect(() => addWindowKeyHandler((e) => { setSteerHeld(isPrimary(e.modifiers)); return false }), [])
+  const previewSteer = running && props.canSteer && deliveryMode === 'queue' && !chatHidden && !pane.frozen
+  useEffect(() => {
+    if (!previewSteer) { setSteerHeld(false); return }
+    return observePrimaryModifier(setSteerHeld) ?? addWindowKeyHandler(e => { setSteerHeld(isPrimaryNotAltGr(e.modifiers)) })
+  }, [previewSteer])
 
   useEffect(() => {
     // A caught key is never written to a draft: the text stays out of storage until the person chooses.
@@ -1382,6 +1401,15 @@ export function ComposerView(input: ComposerViewProps) {
     focusEditor()
   }), [props.draftKey])
 
+  // Answers restored from expired questions: editable text after whatever is already
+  // drafted, lines already present skipped, then focus so the user can review and send.
+  useEffect(() => onComposerRestoreAnswers(props.draftKey, (lines) => {
+    if (props.readOnly) return false
+    setText((current) => mergeRestoreText(current, lines))
+    focusEditor()
+    return true
+  }), [props.draftKey, props.readOnly])
+
   // A quote from the transcript's selection toolbar lands here as a chip.
   const insertQuote = (quote: Quote) => {
     if (props.readOnly) return
@@ -1396,6 +1424,8 @@ export function ComposerView(input: ComposerViewProps) {
   const insertQuoteLatest = useRef(insertQuote)
   insertQuoteLatest.current = insertQuote
   useEffect(() => onComposerInsertQuote(props.draftKey, (quote) => insertQuoteLatest.current(quote)), [props.draftKey])
+  // A send requested from outside (the new-chat-from-selection dialog, #290) submits through the ordinary path.
+  useEffect(() => onComposerSendRequest(props.draftKey, () => { void submitLatest.current() }), [props.draftKey])
 
   // An element ⌥-clicked in the Preview or a visual lands here as a chip at the caret (`pick/hub.ts`).
   const insertChip = (part: MentionPart) => {
@@ -1751,6 +1781,7 @@ export function ComposerView(input: ComposerViewProps) {
         <DropHighlight over={dragOver || threadDropHover} radius={compact ? 14 : COMPOSER_RADIUS} color={t.v('--color-border-focus')} />
         <div style={{ display: 'flex', flexDirection: 'column', paddingTop: 14, paddingBottom: 8, paddingLeft: 16, paddingRight: 16 }}>
           <QuoteChips
+            onSend={() => { void submitLatest.current() }}
             quotes={quotes}
             paneId={pane.id}
             onComment={(id, comment) => setQuotes((list) => list.map((quote) => (quote.id === id ? { ...quote, comment } : quote)))}
@@ -1782,8 +1813,8 @@ export function ComposerView(input: ComposerViewProps) {
               nativeRef={(el) => {
                 editor.current = el
               }}
-              interceptKeys={['up', 'down', 'left', 'right', 'home', 'end', 'enter', 'tab', 'escape', 'v']}
-              onKeyUp={(e) => setSteerHeld(isPrimary(e.modifiers))}
+              interceptKeys={COMPOSER_KEYS}
+              onKeyUp={previewSteer && process.platform === 'linux' ? e => setSteerHeld(isPrimaryNotAltGr(e.modifiers)) : undefined}
               testId="composer"
               autoFocus={!pane.frozen && getFocusedPaneId() === pane.id}
               onFocus={() => { if (!pane.frozen) focusPane(pane.id) }}

@@ -516,7 +516,12 @@ or shown disabled with a plain "Not available for this agent" note while
 it is the current value; uncertain failures never hide a value. Flyout
 option groups carry an accessible name (the control's own label), and
 picker edit motion (slider glide, label swaps, popup arrival) collapses
-to instant or a short fade under Reduce Motion.
+to instant or a short fade under Reduce Motion. A starred model favorite
+remembers its effort (and speed tier where offered): the row shows the
+stored combination quietly beside the name (`High · Fast`), selecting it
+applies model and effort in one motion, and changing effort afterwards
+never rewrites the favorite until it is re-starred, which the star's
+tooltip names as an update rather than a removal.
 
 **Cards, lists, rows.** Desktop cards: radius 13, hairline edge, faint
 fill; toned cards take a 7% tone fill with a 17% edge. Sidebar rows are
@@ -538,10 +543,19 @@ on mobile. A reorder slides the moved rows paint-only on the fast
 smooth-out token and is instant under Reduce Motion.
 
 **Transcript.** Assistant prose full width; user bubbles right-aligned
-(max 80% desktop, 94% mobile). Tool work folds into one muted summary
+(max 80% desktop, 94% mobile). A user message past twelve rendered lines
+clamps inside its bubble under a fade into the bubble fill, with a quiet
+Show more / Show less in the bubble; the budget is measured from rendered
+height, short messages are untouched, and the full text stays reachable
+(copy, find, screen readers) without expanding first. A subagent prompt
+clamps tighter, at six lines, as "Show full prompt". Tool work folds into one muted summary
 line ("Edited 2 files · ran 3 commands") that opens into a tree of tool
 rows. Request cards (approvals, questions) stack over the composer and
-are keyboard-answerable on desktop. Density modes can hide successful
+are keyboard-answerable on desktop. Typed question answers are kept
+while the question waits; when a question expires, one quiet notice
+above the composer offers the answers back as editable text (Restore
+answers / Dismiss), never sent automatically and never duplicating
+text already drafted. Density modes can hide successful
 or all tool rows; approvals and errors always show. Rendered fences
 (math, diagrams, SVG pictures) share one anatomy: a code header with a
 Preview/Source switch, expand, and copy; the picture sits at its own
@@ -551,6 +565,43 @@ removed. Agent artwork is drawn only from a whitelist; fixed-color
 artwork keeps its colors on a light canvas in dark mode, while
 theme-following artwork recolors with the theme.
 
+**Selection actions.** Selecting text in any settled message (the
+assistant's or the user's own) raises one quiet floating bar at the
+selection: Quote, Note, New chat, short labels with bound-chord hints.
+It never takes focus, so native selection and copy keep working under
+it; copying or collapsing the selection dismisses it. In a narrow pane
+the hints drop first, then the labels (icon-only, accessible names
+kept), before any action does. Right-clicking a settled message offers
+the same actions plus Copy, which takes the selection as captured on
+mouse-down or the whole message source; streaming replies and images
+get no menu. A quote chip names whose message it came from, and its
+comment editor shows visible Save and Send with their chords. A chat
+started from a selection records its source and shows one quiet source
+line with a way back. On mobile the long-press menu carries Quote and
+New chat for the whole message.
+**Diffs.** Layout is a per-review choice: the display menu in a thread
+offers Default (naming the current default), Unified, and Side by side,
+and picking one remembers it for that thread only, on the thread itself
+so it follows across machines. Settings › Appearance holds the default
+for threads without their own choice; changing it never overwrites a
+thread's choice. The menu stays quiet at rest behind the display-options
+button; no badge announces a remembered layout.
+
+**Recap.** A thread's recap is a generated summary that lives beside the
+chat (a desktop tab, a mobile inspector pane), never inside the transcript
+and never in place of it. The header carries the freshness: when it was
+generated and through which turn, absolute in detail. When newer turns
+exist past that point, a warning-toned "Stale" chip says so beside the
+label; the old recap stays readable. Generation is explicit (one short
+Generate / Regenerate action), runs quietly in the background, and never
+blocks reading the recap or the chat; the generating state is a busy
+button and one calm line, not a blocking surface. A failure leads with
+plain language and one Retry, inline, and keeps the previous recap. The
+body renders as a document at a readable measure and closes with a quiet
+footnote naming it a summary of the transcript, so it never reads as
+thread state. Short labels on controls; the detail (coverage, staleness,
+the footnote) sits in the header and body, not on the button.
+
 **Menus, sheets, dialogs, toasts.** Menus anchor to their trigger, open
 in 250ms about the trigger corner, highlight nothing until pointer or
 key moves, and return focus to the trigger on close. Desktop sheets
@@ -559,6 +610,16 @@ on iOS and a custom equivalent on Android with identical anatomy.
 Toasts stack bottom-right on desktop (max 3, 4s default, pause on
 hover) and above the home indicator on mobile (swipe to dismiss); a
 page-load failure is never a toast.
+
+**What's new and release history.** After an update the desktop shows one
+quiet dialog per version, never on first install and never again after
+dismissal, sharing the update-details anatomy (artwork, eyebrow with
+version and date, scrolling notes, one primary Done) so the pre-update
+announcement and the post-update dialog read as one story. Notes are
+bundled at build time; the dialog never waits on the network and never
+blocks startup work. Settings › About carries the full release history
+offline: one row per version with its date, the running version marked,
+notes on demand.
 
 **Problems.** Three registers: page (`ProblemState`), section
 (`ProblemRow`), background (toast). Tone icon, plain headline, one
@@ -576,6 +637,15 @@ leaves the app. Desktop shows the exact image in a dialog with one
 primary action (Copy image) and Save beside it; mobile hands the
 pages to the platform share sheet. A render failure degrades to a
 plain sentence with Retry, never a broken or partial share.
+
+**Thread export.** Exporting a thread is a quiet menu action, never a
+resting toolbar button. The archive is built on the thread's own
+machine; desktop states what is inside (entries, attachments included
+or listed by name, size) in a dialog with one primary action (Save
+ZIP) before any file is written, and mobile hands the ZIP to the
+platform share sheet. Progress reads plainly ("Preparing export…");
+a failure is a plain sentence with Retry, and a failed save never
+leaves a partial file presented as complete.
 
 ## Do's and Don'ts
 
@@ -653,12 +723,50 @@ highlight, frost classes, readability floors), not a blur filter.
   failed autosave is one problem toast per failure episode with a
   Retry, never a stack of repeats. Leaving the file view or
   closing the window flushes a pending autosave at once.
+- **Pinned messages.** Pinning is a quiet toggle in the message footer
+  (outline pin at rest beside Copy and Save to note, filled pin in the
+  accent tint when pinned; a pinned prompt keeps one small filled pin
+  where its hover footer will appear, so the state reads without
+  hovering and the transcript stays quiet). Pins collect in the
+  environment panel beside Notes — a collapsible "Pinned · N" section
+  that exists only while pins do — in transcript order, each row a
+  two-line preview with role and time, click landing on the exact
+  message a third of the way down the viewport, trailing unpin. A pin
+  whose turn was rewound away stays listed, muted and marked
+  "Reverted", and still jumps to the message as it reads now; pins are
+  never silently dropped. Copy always says "Pin message" / "Unpin
+  message" so it never collides with pinning a thread or a note.
 - **OS badge.** The app icon's badge count is the attention model's
   total (waiting, failed, finished unseen), capped at 99+, clearing as
   threads are viewed or dismissed. It spans spaces and machines, like
   the rail's dots; view filters never shrink it. A platform that
   cannot show a count shows nothing rather than a stale number, and
   Settings › Notifications turns it off per device.
+- **Generated source-control text.** Commit messages and pull request
+  text are generated in the writing style chosen in Settings › General
+  › Source control: repository conventions by default (inferred from
+  that project's own recent subjects and titles, never another's),
+  Conventional Commits, or custom instructions. The choice is one quiet
+  select with a plain-language hint; custom instructions autosave,
+  survive style switches, and reset returns to repository conventions
+  without deleting them. Style steers wording only, the required
+  format always applies, and text typed by hand is never rewritten.
+- **Fork boundary.** A forked thread marks where it branched with the
+  session line's anatomy: a hairline divider naming the source thread,
+  with an Open action back to it. Copied history above the line must
+  never read as the fork's own work, so the boundary is always visible
+  and never folds away. "Fork from here" lives in the settled turn's
+  footer actions (icon only, full label in tooltip and accessible
+  name); the environment choice (new worktree vs same folder) is a
+  radio-tile dialog whose same-folder tile carries the collision
+  warning. Whole-thread fork sits in the thread actions menu.
+- **Keep awake.** The opt-in hold (Settings › Background, off by
+  default) is one quiet switch row whose description carries the
+  battery cost and, when there is one to report, the current state
+  ("Holding it awake now." / "Not available on this computer."). No
+  badge, toast, or rail indicator: colour and chrome stay reserved
+  for work that needs the user, and a machine that cannot hold says
+  so in the row instead of pretending.
 
 ## Mobile Conventions (Expo)
 

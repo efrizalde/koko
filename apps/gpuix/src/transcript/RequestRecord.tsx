@@ -6,6 +6,7 @@ import type { ApprovalDecision, ApprovalRequest } from '../../../../packages/kok
 import { autoAnswer, changeAnswerMessage, expiredQuestion, replyInChatMessage, loginRequestInput, permissionRequestInput, recordText, type RecordGlyph, type RequestRecord } from '../../../../packages/koko-client/src/requestCards.ts'
 import { questionsFor } from '../../../../packages/koko-client/src/userInput.ts'
 import { sendToThread } from '../composer/store.ts'
+import { clearQuestionDraft } from '../requests/questionDrafts.ts'
 import { Button } from '../kit/Button.tsx'
 import { Menu, MenuItem, MenuLabel } from '../nav/overlay.tsx'
 import { RG, paneGlyph, serviceMark } from '../requests/glyphs.ts'
@@ -55,7 +56,9 @@ function ReplyInChat({ approval }: { approval: ApprovalRequest }) {
   const questions = questionsFor(approval).filter((q) => q.options.length && !q.secret)
   if (!questions.length) return null
   const send = (question: string, answer: string) =>
-    void sendToThread(approval.thread_id, { parts: [{ type: 'text', text: replyInChatMessage(question, answer) }] }, 'queue').catch((e) => reportError('Unable to send your reply. Try again', e))
+    void sendToThread(approval.thread_id, { parts: [{ type: 'text', text: replyInChatMessage(question, answer) }] }, 'queue')
+      .then(() => clearQuestionDraft(approval.id))
+      .catch((e) => reportError('Unable to send your reply. Try again', e))
   return (
     <Menu testId="record-reply-menu" align="end" minWidth={220} fit="switch" trigger={() => <Button variant="ghost" size="sm" testId="record-reply-in-chat">Reply in chat</Button>}>
       {questions.map((q) => (

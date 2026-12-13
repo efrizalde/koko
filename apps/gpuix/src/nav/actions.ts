@@ -4,7 +4,7 @@
 import { RpcCallError } from '../../../../packages/koko-client/src/client.ts'
 import { errorMessage } from '../../../../packages/koko-client/src/problem.ts'
 import { seedFromGet } from '../../../../packages/koko-client/src/transcript.ts'
-import { codes, type MachineId, type ProviderInstance, type SavedSession, type Thread, type ThreadId } from '../../../../packages/koko-client/src/types.ts'
+import { codes, type DiffLayout, type MachineId, type ProviderInstance, type SavedSession, type Thread, type ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import { newChats } from '../composer/newChats.ts'
 import { pendingFor, removePending } from '../composer/pending.ts'
 import { machineHub } from '../machines/index.ts'
@@ -28,11 +28,13 @@ export function errorText(error: unknown): string {
 }
 
 function replaceThread(thread: Thread) {
-  set({ threads: getState().threads.map((t) => (t.id === thread.id ? thread : t)) })
+  // Keep what only the listed row knows (its machine, its reply preview); a
+  // reset diff layout arrives absent and must clear the remembered choice.
+  set({ threads: getState().threads.map((t) => (t.id === thread.id ? { ...t, ...thread, diff_layout: thread.diff_layout ?? null, latest_reply_preview: thread.latest_reply_preview ?? t.latest_reply_preview } : t)) })
 }
 
-/** Rename, pin, or move out of Older (`updateThread`). */
-export async function updateThread(threadId: ThreadId, patch: { title?: string; pinned?: boolean; keep_out_of_older?: boolean; move_out_of_older?: boolean }) {
+/** Rename, pin, move out of Older, or remember a diff layout (`updateThread`; `diff_layout: null` resets to the default). */
+export async function updateThread(threadId: ThreadId, patch: { title?: string; pinned?: boolean; keep_out_of_older?: boolean; move_out_of_older?: boolean; diff_layout?: DiffLayout | null }) {
   const thread = await rpc({ thread: threadId }).call('threads.update', { thread_id: threadId, ...patch })
   replaceThread(thread)
   // Pinned threads sort first; keep the list in the desktop's order.

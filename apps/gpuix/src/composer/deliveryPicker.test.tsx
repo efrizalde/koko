@@ -1,7 +1,5 @@
 // Issue #249: the running-turn delivery control. The picked Queue/Steer mode drives the button, a held primary modifier
-// overrides it for one send, the menu marks and changes the mode, and a non-steerable agent gets no menu. The pill
-// rests as the mode icon alone and expands (word + chevron) on hover, keyboard focus, an open menu, a held modifier,
-// or while sending.
+// overrides it for one send, the menu marks and changes the mode, and a non-steerable agent gets no menu.
 import { expect, mock, test } from 'bun:test'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
@@ -10,7 +8,8 @@ import type { ReactNode } from 'react'
 
 mock.module('../native/visibility.ts', () => ({ isWindowVisible: () => true, onWindowVisibility: () => () => {} }))
 import type { DeliveryMode } from './DeliveryPicker.tsx'
-const { deliveryExpanded, deliveryFallbackWidth, deliveryLabel, effectiveSteer, expandTiming, RunningControls } = await import('./DeliveryPicker.tsx')
+// Load the controls after installing the window visibility mock.
+const { deliveryLabel, effectiveSteer, RunningControls } = await import('./DeliveryPicker.tsx')
 const { ThemeProvider } = await import('../ui.tsx')
 const entry = createRequire(import.meta.url).resolve('@gpuix/react')
 const { createRoot, flushSync } = await import(pathToFileURL(path.join(path.dirname(entry), 'reconciler/reconciler.js')).href)
@@ -70,22 +69,11 @@ function control(h: ReturnType<typeof harness>, mode: DeliveryMode, canSteer = t
   return { submits, modes }
 }
 
-/** The expand region's animated width: 0 at rest (icon only), the word + chevron width when expanded. */
-const expandWidth = (h: ReturnType<typeof harness>) => h.props('delivery-expand')?.motion?.animate?.width
-
-test('deliveryLabel: the expanded pill stays short while the menu carries the detail', () => {
+test('deliveryLabel: the pill stays short while the menu carries the detail', () => {
   expect(deliveryLabel(false, false)).toBe('Queue')
   expect(deliveryLabel(false, true)).toBe('Steer')
   expect(deliveryLabel(true, false)).toBe('Sending…')
   expect(deliveryLabel(true, true)).toBe('Sending…')
-})
-
-test('deliveryFallbackWidth: short labels set the reveal width, and a narrow footer reveals only the chevron', () => {
-  expect(deliveryFallbackWidth('Queue', true, true)).toBe(75)
-  expect(deliveryFallbackWidth('Steer', true, true)).toBe(69)
-  expect(deliveryFallbackWidth('Queue', true, false)).toBe(29)
-  expect(deliveryFallbackWidth('Queue', false, true)).toBe(40)
-  expect(deliveryFallbackWidth('Queue', false, false)).toBe(0)
 })
 
 test('effectiveSteer: the mode decides, a held modifier overrides, no steering support never steers', () => {
@@ -106,6 +94,14 @@ test('the button follows the picked mode and a held modifier steers one send', (
   // The override is one send only: the mode is still Queue.
   h.fire(h.find('queue')!, { eventType: 'click' })
   expect(submits).toEqual([false, true, false])
+})
+
+test('Ctrl/Command on a focused send icon steers once without changing the picked mode', () => {
+  const h = harness()
+  const { submits } = control(h, 'queue')
+  h.fire(h.find('queue')!, { eventType: 'keyDown', key: 'enter', modifiers: held })
+  h.fire(h.find('queue')!, { eventType: 'keyDown', key: 'space' })
+  expect(submits).toEqual([true, false])
 })
 
 test('picking Steer now in the menu makes the button steer, and the mode persists across sends', () => {
@@ -140,88 +136,22 @@ test('a non-steerable agent gets no menu and the button only queues', () => {
   expect(submits).toEqual([false])
 })
 
-test('deliveryExpanded: hover, focus, an open menu, a held modifier, or sending each expand; rest does not', () => {
-  const rest = { hover: false, focus: false, menuOpen: false, held: false, sending: false }
-  expect(deliveryExpanded(rest)).toBe(false)
-  expect(deliveryExpanded({ ...rest, hover: true })).toBe(true)
-  expect(deliveryExpanded({ ...rest, focus: true })).toBe(true)
-  expect(deliveryExpanded({ ...rest, menuOpen: true })).toBe(true)
-  expect(deliveryExpanded({ ...rest, held: true })).toBe(true)
-  expect(deliveryExpanded({ ...rest, sending: true })).toBe(true)
-})
-
-test('expandTiming: 250 ms smooth-out in, 150 ms out, instant under Reduce Motion', () => {
-  expect(expandTiming(true, false)).toEqual({ duration: 0.25, ease: [0.22, 1, 0.36, 1] })
-  expect(expandTiming(false, false)).toEqual({ duration: 0.15, ease: [0.23, 1, 0.32, 1] })
-  expect(expandTiming(true, true).duration).toBe(0)
-  expect(expandTiming(false, true).duration).toBe(0)
-})
-
-test('at rest the pill is icon only, and its accessible label names the mode and shortcut', () => {
+test('the mode picker and submit action have distinct accessible labels', () => {
   const h = harness()
   control(h, 'queue')
-  expect(expandWidth(h)).toBe(0)
+  expect(h.props('delivery-menu')?.['aria-label']).toContain('Choose delivery mode: Queue')
   expect(h.props('queue')?.['aria-label']).toContain('Queue follow-up')
   const steer = harness()
   control(steer, 'steer')
-  expect(expandWidth(steer)).toBe(0)
+  expect(steer.props('delivery-menu')?.['aria-label']).toContain('Choose delivery mode: Steer')
   expect(steer.props('queue')?.['aria-label']).toContain('Steer now')
 })
 
-test('hover expands to the word and chevron, leaving collapses', () => {
+test('a held modifier previews Steer but a click after release still queues', () => {
   const h = harness()
-  control(h, 'queue')
-  h.fire(h.find('delivery-pill')!, { eventType: 'mouseEnter' })
-  expect(expandWidth(h)).toBe(75)
-  h.fire(h.find('delivery-pill')!, { eventType: 'mouseLeave' })
-  expect(expandWidth(h)).toBe(0)
-})
-
-test('keyboard focus on either segment expands; blur collapses', () => {
-  const h = harness()
-  control(h, 'queue')
-  h.fire(h.find('queue')!, { eventType: 'focus' })
-  expect(expandWidth(h)).toBeGreaterThan(0)
-  h.fire(h.find('queue')!, { eventType: 'blur' })
-  expect(expandWidth(h)).toBe(0)
-  // Focus reaching the chevron (e.g. shift-tabbing back) also expands, so the menu stays reachable.
-  h.fire(h.find('delivery-menu')!, { eventType: 'focus' })
-  expect(expandWidth(h)).toBeGreaterThan(0)
-  h.fire(h.find('delivery-menu')!, { eventType: 'blur' })
-  expect(expandWidth(h)).toBe(0)
-})
-
-test('an open menu keeps the pill expanded after the pointer leaves', () => {
-  const h = harness()
-  control(h, 'queue')
-  h.fire(h.find('delivery-pill')!, { eventType: 'mouseEnter' })
-  h.fire(h.find('delivery-menu')!, { eventType: 'mouseDown' })
-  h.fire(h.find('delivery-menu')!, { eventType: 'click' })
-  expect(h.find('delivery-steer')).toBeDefined()
-  h.fire(h.find('delivery-pill')!, { eventType: 'mouseLeave' })
-  expect(expandWidth(h)).toBeGreaterThan(0)
-})
-
-test('a held steer modifier expands the pill and shows the steer state', () => {
-  const h = harness()
-  control(h, 'queue', true, true)
-  expect(expandWidth(h)).toBe(69)
+  const { submits } = control(h, 'queue', true, true)
+  expect(h.props('delivery-menu')?.['aria-label']).toContain('Steer')
   expect(h.props('queue')?.['aria-label']).toContain('Steer now')
-})
-
-test('the resting icon still sends with the active mode', () => {
-  const h = harness()
-  const { submits } = control(h, 'steer')
-  expect(expandWidth(h)).toBe(0)
   h.fire(h.find('queue')!, { eventType: 'click' })
-  expect(submits).toEqual([true])
-})
-
-test('a non-steerable agent still expands its word on hover, without a chevron', () => {
-  const h = harness()
-  control(h, 'queue', false)
-  expect(expandWidth(h)).toBe(0)
-  h.fire(h.find('delivery-pill')!, { eventType: 'mouseEnter' })
-  expect(expandWidth(h)).toBe(40)
-  expect(h.find('delivery-menu')).toBeUndefined()
+  expect(submits).toEqual([false])
 })

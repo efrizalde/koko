@@ -126,6 +126,28 @@ test("an invitation identity mismatch is rejected before saving credentials or o
   assert.equal(sockets.length, 0);
 });
 
+test("a computer that holds the phone for approval is waited on, and a rejection saves nothing", async (t) => {
+  saved.clear();
+  sockets.length = 0;
+  mockNativeSocket(t);
+  const paths = [];
+  const expires_at = new Date(Date.now() + 600000).toISOString();
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    paths.push([url.replace("https://100.64.0.2:4173", ""), JSON.parse(init.body)]);
+    if (url.endsWith("/pair")) return new Response(JSON.stringify({ claim: "secret-claim", environment_id: "held-mac", expires_at }), { status: 202 });
+    return new Response(JSON.stringify({}), { status: 403 });
+  });
+  let told = false;
+  const waiting = runtime.pairEnvironment(endpoint, "123456", "", "held-mac", { onAwaitingApproval: () => (told = true) });
+  // The phone polls about every two seconds; let the first poll run.
+  await new Promise((resolve) => setTimeout(resolve, 2100));
+  await assert.rejects(waiting, /rejected this phone/);
+  assert.ok(told, "the screen is told the phone is waiting");
+  assert.deepEqual(paths, [["/pair", { code: "123456", device_name: "Koko mobile" }], ["/pair/claim", { claim: "secret-claim" }]]);
+  assert.equal(saved.size, 0);
+  assert.equal(sockets.length, 0);
+});
+
 test("pairing a second computer adds a machine; the computer the phone is at stays where it is", async (t) => {
   saved.clear();
   sockets.length = 0;

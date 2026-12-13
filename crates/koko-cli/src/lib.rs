@@ -10,6 +10,7 @@ mod machines;
 mod mcp_bridge;
 mod open_url;
 mod outbox;
+mod pair;
 mod plugin_sync;
 mod render;
 mod requests;
@@ -609,7 +610,8 @@ enum Cmd {
     },
     /// Token usage and cost.
     Usage {
-        #[arg(long, value_parser = ["provider", "model", "day", "thread"], default_value = "provider")]
+        /// Group by agent, model, UTC day, thread, project, hour of day, or day and hour (both in local time).
+        #[arg(long, value_parser = ["provider", "model", "day", "thread", "project", "hour", "day_hour"], default_value = "provider")]
         by: String,
         /// Only turns in the last N days.
         #[arg(long)]
@@ -618,8 +620,14 @@ enum Cmd {
         #[arg(long)]
         limits: bool,
     },
-    /// Pair another device: prints a one-time code and the endpoints to use.
+    /// Pair another device: prints a single-use code, this host's identity and the addresses to use.
+    /// At a terminal it also draws a QR code and waits until a device has used the code. A device
+    /// that uses the code only asks to join; approve or reject it at the prompt or with
+    /// `koko pair approve|reject <pairing-id>`.
+    #[command(args_conflicts_with_subcommands = true)]
     Pair {
+        #[command(subcommand)]
+        cmd: Option<pair::PairCmd>,
         #[arg(long)]
         label: Option<String>,
         /// New pairings default to agent; operator/admin require --allow-elevated.
@@ -635,6 +643,18 @@ enum Cmd {
         /// so devices on the tailnet can scan the invitation and connect directly.
         #[arg(long)]
         tailscale: bool,
+        /// Never draw the QR code. It is already left out when output is not a terminal.
+        #[arg(long)]
+        no_qr: bool,
+        /// Wait until a device uses the code, even when output is not a terminal or with --json.
+        #[arg(long, conflicts_with = "no_wait")]
+        wait: bool,
+        /// Print the invitation and return at once.
+        #[arg(long)]
+        no_wait: bool,
+        /// Let whoever uses the code join at once, without asking you first.
+        #[arg(long)]
+        no_approval: bool,
     },
     /// List or revoke access tokens.
     Tokens {
@@ -2341,6 +2361,7 @@ pub async fn run() -> Result<()> {
                     message_id: None,
                     members: None,
                     base_branches: None,
+                    quoted_from: None,
                 })
                 .await?;
             eprintln!("thread {}", thread.id);
@@ -2858,33 +2879,16 @@ pub async fn run() -> Result<()> {
             } else {
                 let group_by = serde_json::from_value(serde_json::Value::String(by))?;
                 let since = days.map(|d| chrono::Utc::now() - chrono::Duration::days(d));
-                let r = client.call::<UsageSummary>(UsageSummaryParams { since, group_by, pooled: true }).await?;
+                let utc_offset_minutes = Some(chrono::Local::now().offset().local_minus_utc() / 60);
+                let r = client.call::<UsageSummary>(UsageSummaryParams { since, group_by, pooled: true, utc_offset_minutes }).await?;
                 if json { println!("{}", serde_json::to_string_pretty(&r)?) } else { render::usage(&r) }
             }
         }
-        Cmd::Pair { label, role, allow_elevated, address, tailscale } => {
-            // Validate before minting a code, so a typo doesn't waste an invitation.
-            let address = address.map(|value| koko_client::address::normalize(&value)).transpose()?;
-            let info = client.call::<DaemonInfoMethod>(Empty {}).await?;
-            if tailscale {
-                let exposure = client.call::<ExposureSet>(ExposureSetParams { tailscale: true, mode: None }).await?;
-                if !json {
-                    eprintln!("Listening on {}", exposure.listeners.join(", "));
-                }
-            }
-            let role =
-                role.parse::<ClientRole>().map_err(|()| anyhow!("unknown pairing role {role:?}; use viewer, agent, operator, or admin"))?;
-            let mut pairing =
-                client.call::<PairingCreate>(PairingCreateParams { label, role: Some(role), allow_elevated, ..Default::default() }).await?;
-            if let Some(address) = address {
-                pairing.endpoints = vec![address];
-            }
-            let report = koko_client::pairing::PairingReport::new(&pairing, &info.environment_id)?;
-            if json {
-                println!("{}", serde_json::to_string_pretty(&report)?);
-            } else {
-                print!("{}", report.render());
-            }
+        Cmd::Pair { cmd: Some(cmd), .. } => pair::run_command(&client, cmd, json).await?,
+        Cmd::Pair { cmd: None, label, role, allow_elevated, address, tailscale, no_qr, wait, no_wait, no_approval } => {
+            let args = pair::PairArgs { label, role, allow_elevated, address, tailscale, no_qr, wait, no_wait, no_approval };
+            let target = pair::Target { url: cli.url.as_deref(), data_dir: cli.data_dir.as_deref(), token_given: cli.token.is_some() };
+            pair::run(&client, args, json, target).await?;
         }
         Cmd::Tokens { cmd } => match cmd.unwrap_or(TokensCmd::List) {
             TokensCmd::List => {

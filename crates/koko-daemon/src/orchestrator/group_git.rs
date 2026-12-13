@@ -179,7 +179,7 @@ pub(crate) async fn group_diff(
     };
     let checkpoints = match turn_id {
         Some(turn) => {
-            let c = store.checkpoint_get(turn)?.ok_or_else(|| anyhow!("no checkpoint for that turn"))?;
+            let c = store.checkpoint_get(thread.id, turn)?.ok_or_else(|| anyhow!("no checkpoint for that turn"))?;
             ensure_thread(&c, thread)?;
             vec![c]
         }
@@ -359,7 +359,7 @@ impl Orchestrator {
                 incomplete: !failed.is_empty(),
             }
         } else {
-            let Ok(Some(mut c)) = self.inner.store.checkpoint_get(turn_id) else { return };
+            let Ok(Some(mut c)) = self.inner.store.checkpoint_get(thread.id, turn_id) else { return };
             // A failed "after" only costs the diff its end point; rewinding needs "before".
             let primary = c.repos.first().map(|r| r.repo.clone());
             for (repo, after) in done {

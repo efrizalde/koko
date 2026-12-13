@@ -91,6 +91,8 @@ pub struct Inner {
     /// Latest host power probe; `None` until the first sweep or on hosts
     /// that cannot report it. Maintained by the maintenance sweep.
     pub on_battery: std::sync::RwLock<Option<bool>>,
+    /// The keep-awake hold right now. Maintained by the keep-awake controller.
+    pub keep_awake: std::sync::RwLock<koko_protocol::methods::KeepAwakeStatus>,
 }
 
 impl std::ops::Deref for AppState {
@@ -245,6 +247,7 @@ impl AppState {
                 connections: std::sync::atomic::AtomicUsize::new(0),
                 idle_since: std::sync::RwLock::new(None),
                 on_battery: std::sync::RwLock::new(None),
+                keep_awake: std::sync::RwLock::new(crate::keep_awake::initial_status()),
             }),
         })
     }
