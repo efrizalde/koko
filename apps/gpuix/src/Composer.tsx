@@ -65,7 +65,9 @@ import { FONT_UI } from './theme.ts'
 import { ink, Label, REDUCED_MOTION, useTheme } from './ui.tsx'
 import { GlassEdge } from './kit/GlassEdge.tsx'
 import { frostBackdrop, frostFill, raisedFill, useGlass } from './platform/glass.ts'
-import { isPrimary, isPrimaryChord, shortcutLabel } from './platform/keys.ts'
+import { isPrimary, isPrimaryChord, isPrimaryNotAltGr, shortcutLabel } from './platform/keys.ts'
+import { observePrimaryModifier } from './native/primaryModifier.ts'
+import { useChatHidden } from './tabs/hidden.ts'
 import { addWindowKeyHandler } from './nav/keys.ts'
 import { keyboardAnswer } from './requests/Panel.tsx'
 import { isUserInput, connectorApproval } from '../../../packages/koko-client/src/userInput.ts'
@@ -787,7 +789,7 @@ export function ComposerView(input: ComposerViewProps) {
   const cancelledPastes = useRef(new Set<string>())
   const textNow = useRef(text)
   const submitLatest = useRef<() => Promise<void>>(async () => {})
-  // ⌘ (Ctrl off macOS) held: the follow-up goes as a steer. Tracked from key events, so the icon shows it before the click.
+  const chatHidden = useChatHidden()
   const [steerHeld, setSteerHeld] = useState(false)
   // The delivery mode picked from the composer's Queue/Steer menu (#249): it persists while this composer stays open, so
   // Enter and the button follow it until the person changes it. A held modifier still overrides it for one send. A new
@@ -859,7 +861,11 @@ export function ComposerView(input: ComposerViewProps) {
   const lastModelRefresh = useRef(0)
   const approvalDigit = useRef<string | null>(null)
   const steering = !!running && effectiveSteer(deliveryMode, steerHeld, !!props.canSteer)
-  useEffect(() => addWindowKeyHandler((e) => { setSteerHeld(isPrimary(e.modifiers)); return false }), [])
+  const previewSteer = running && props.canSteer && deliveryMode === 'queue' && !chatHidden && !pane.frozen
+  useEffect(() => {
+    if (!previewSteer) { setSteerHeld(false); return }
+    return observePrimaryModifier(setSteerHeld) ?? addWindowKeyHandler(e => { setSteerHeld(isPrimaryNotAltGr(e.modifiers)) })
+  }, [previewSteer])
 
   useEffect(() => {
     // A caught key is never written to a draft: the text stays out of storage until the person chooses.
@@ -1775,7 +1781,7 @@ export function ComposerView(input: ComposerViewProps) {
                 editor.current = el
               }}
               interceptKeys={['up', 'down', 'left', 'right', 'home', 'end', 'enter', 'tab', 'escape', 'v']}
-              onKeyUp={(e) => setSteerHeld(isPrimary(e.modifiers))}
+              onKeyUp={previewSteer && process.platform === 'linux' ? e => setSteerHeld(isPrimaryNotAltGr(e.modifiers)) : undefined}
               testId="composer"
               autoFocus={!pane.frozen && getFocusedPaneId() === pane.id}
               onFocus={() => { if (!pane.frozen) focusPane(pane.id) }}

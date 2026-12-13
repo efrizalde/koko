@@ -343,17 +343,17 @@ function Row({ glyph, children, trailing, actions, pinned = false, onOpen, onKey
           onBlur={onOpen ? () => report(false) : undefined}
           onClick={onOpen}
           onKeyDown={onOpen ? e => { if (e.key === 'enter' || e.key === 'space') onOpen() } : undefined}
-          style={{ display: 'flex', alignItems: 'center', gap: 8, flexGrow: 1, minWidth: 0, height: ROW, cursor: onOpen ? 'pointer' : 'default' }}
+          style={{ display: 'flex', alignItems: 'center', gap: 8, flexGrow: 1, flexBasis: 0, minWidth: 0, height: ROW, cursor: onOpen ? 'pointer' : 'default' }}
         >
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 16, height: 16, flexShrink: 0 }}>{glyph}</div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexGrow: 1, minWidth: 0, overflow: 'hidden' }}>{children}</div>
         </div>
         {(trailing || actions) && (
-          <div style={{ position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'flex-end', minWidth: 52, height: ROW, paddingLeft: 4, paddingRight: 2, flexShrink: 0 }}>
-            {/* The value and the actions trade places on hover or focus (`t-reveal`: 150 ms in with a 4 px slide, 100 ms out). */}
-            <div paintTransform={actions ? revealTransform(!reveal, false) : undefined} style={{ display: 'flex', ...(PATCHED_NATIVE || !actions ? {} : { opacity: reveal ? 0 : 1 }), ...(actions ? { pointerEvents: 'none' } : {}) }}>{trailing}</div>
+          <div style={{ position: 'relative', display: 'flex', alignItems: 'center', justifyContent: 'flex-end', minWidth: 52, height: ROW, paddingLeft: 4, paddingRight: 2, flexShrink: 0, overflow: 'hidden' }}>
+            {/* The visible side sizes the column. Keep hidden actions mounted for Tab, clipped during their exit. */}
+            {trailing && <div paintTransform={actions ? revealTransform(!reveal, false) : undefined} style={{ display: 'flex', ...(reveal ? { position: 'absolute', right: 2 } : {}), ...(PATCHED_NATIVE || !actions ? {} : { opacity: reveal ? 0 : 1 }), ...(actions ? { pointerEvents: 'none' } : {}) }}>{trailing}</div>}
             {actions && (
-              <div paintTransform={revealTransform(reveal)} style={{ position: 'absolute', right: 0, top: 3, display: 'flex', gap: 2, ...(PATCHED_NATIVE ? {} : { opacity: reveal ? 1 : 0 }), pointerEvents: reveal ? undefined : 'none' }}>
+              <div paintTransform={revealTransform(reveal)} style={{ display: 'flex', gap: 2, flexShrink: 0, ...(!reveal ? { position: 'absolute', right: 2, top: 2, pointerEvents: 'none' } : {}), ...(PATCHED_NATIVE ? {} : { opacity: reveal ? 1 : 0 }) }}>
                 {actions}
               </div>
             )}
