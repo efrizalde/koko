@@ -17,12 +17,12 @@ describe('editable focus counter', () => {
 
 describe('keyboard owner registry', () => {
   test('a mounted owner is recognized by its native id; unmount forgets it', () => {
-    expect(keyboardOwnerFocused(41)).toBe(false)
-    noteKeyboardOwnerElement(41, true)
-    expect(keyboardOwnerFocused(41)).toBe(true)
-    expect(keyboardOwnerFocused(42)).toBe(false)
-    noteKeyboardOwnerElement(41, false)
-    expect(keyboardOwnerFocused(41)).toBe(false)
+    expect(keyboardOwnerFocused(-41)).toBe(false)
+    noteKeyboardOwnerElement(-41, true)
+    expect(keyboardOwnerFocused(-41)).toBe(true)
+    expect(keyboardOwnerFocused(-42)).toBe(false)
+    noteKeyboardOwnerElement(-41, false)
+    expect(keyboardOwnerFocused(-41)).toBe(false)
   })
 
   test('missing ids never match', () => {
