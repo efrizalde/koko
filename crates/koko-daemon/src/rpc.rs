@@ -754,6 +754,16 @@ async fn dispatch_part_7(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             ok(state.orchestrator.set_notes(p).map_err(note_err)?)
         }
+        ThreadRecapGet::NAME => {
+            let p: ThreadsInterruptParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.orchestrator.thread_recap_state(p.thread_id).map_err(internal)?)
+        }
+        ThreadRecapGenerate::NAME => {
+            let p: ThreadsInterruptParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.orchestrator.start_thread_recap(p.thread_id).map_err(internal)?)
+        }
         NotesList::NAME => {
             let p: NotesListParams = parse_or_default(params)?;
             require_federated_scope(&ctx.principal, p.machine.as_deref())?;

@@ -2,6 +2,7 @@ import { splitFocusedPane, splitPane, closePane, maximizePane, canSplitPane, use
 import { toastProblem } from '../problems/toast.ts'
 import { isLowerLeaf, usePaneNarrower, usePaneRects } from '../split/Workspace.tsx'
 import { GroupStrip, useThreadRecord } from '../tabs/Strip.tsx'
+import { openTab } from '../tabs/open.ts'
 import { useEditableFocusNote, useKeyboardOwnerRef } from '../platform/editableFocus.ts'
 import { useWindowWidth } from '../shell/layout.ts'
 import { TasksBar } from '../tasks/Header.tsx'
@@ -413,6 +414,8 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
           <MenuItem id="split-right" testId={paneId ? `pane-right-${paneId}` : "header-split-right"} disabled={paneId ? !canSplitPane(root, paneId, 'horizontal') : false} icon={N.splitRight} label="Split right" shortcut="⌘\" onSelect={() => split('horizontal')} />
           <MenuItem id="split-down" testId={paneId ? `pane-down-${paneId}` : "header-split-down"} disabled={paneId ? !canSplitPane(root, paneId, 'vertical') : false} icon={N.splitDown} label="Split down" shortcut="⌘⇧\" onSelect={() => split('vertical')} />
           {paneId && <><MenuItem id="expand-pane" label="Expand this pane" onSelect={() => maximizePane(paneId)} /><MenuItem id="close-pane" testId={`pane-close-${paneId}`} label="Close pane" icon={N.x} shortcut="⌘⇧W" onSelect={() => closePane(paneId)} /></>}
+          <MenuSeparator />
+          <MenuItem id="recap" testId={paneId ? `pane-recap-${paneId}` : "header-recap"} icon={N.clock} label="Recap" onSelect={() => openTab(thread.id, { kind: 'recap' }, paneId ? { leaf: paneId } : undefined)} />
           {thread.subagent && (
             <>
               <MenuSeparator />

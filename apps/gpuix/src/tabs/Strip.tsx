@@ -71,6 +71,7 @@ export function useTabItems(threadId: string | null, tabs: Tab[], preview: strin
         return tab.cli ? { ...common, label: tab.title || 'Terminal', mark: tab.cli } : { ...common, label: terminalTabLabel(tab.title), icon: DOCK_ICONS.terminal }
       case 'preview': return { ...common, label: page || 'Browser', icon: ICONS.browser, ...(recording ? { detail: 'Recording', tooltip: 'Browser · recording this tab' } : { tooltip: page ? `Browser · ${page}` : 'Browser' }) }
       case 'review': return { ...common, label: 'Review', icon: N.pullRequest }
+      case 'recap': return { ...common, label: 'Recap', icon: N.clock, tooltip: 'Recap · a generated summary of this thread' }
       case 'pr': return { ...common, label: `#${tab.number}${tab.title ? ` ${tab.title}` : ''}`, icon: N.pullRequest, tooltip: `${tab.repo ? `${tab.repo} · ` : ''}#${tab.number}${tab.title ? ` ${tab.title}` : ''}` }
       case 'note': return { ...common, label: notes.find((n) => n.id === tab.id)?.title || tab.title || 'Note', icon: N.note }
       case 'task': { const task = tasks[tab.id]; return { ...common, label: task ? `${task.key} ${task.title}` : tab.title || 'Task', icon: N.tasks } }
@@ -160,6 +161,7 @@ function AddMenu({ leafId, threadId, size }: { leafId: string; threadId: string;
       <MenuItem id="changes" testId="tabs-add-changes" icon={DOCK_ICONS.changes} label="All changes" onSelect={() => openTab(threadId, { kind: 'diff' }, { leaf: leafId })} />
       <MenuItem id="pull-request" testId="tabs-add-pr" icon={N.pullRequest} label="Open pull request…" onSelect={() => setPullPicker(true)} />
       <MenuItem id="review" testId="tabs-add-review" icon={N.pullRequest} label="Review" onSelect={() => openTab(threadId, { kind: 'review' }, { leaf: leafId })} />
+      <MenuItem id="recap" testId="tabs-add-recap" icon={N.clock} label="Recap" onSelect={() => openTab(threadId, { kind: 'recap' }, { leaf: leafId })} />
     </Menu>
     {pullPicker && <OpenPullRequest onClose={() => setPullPicker(false)} onOpen={target => openTab(threadId, { kind: 'pr', ...target }, { leaf: leafId })} />}
     </>

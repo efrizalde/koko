@@ -1661,6 +1661,47 @@ impl Store {
         })
     }
 
+    /// The thread's last settled turn: its id, the sequence of its settlement
+    /// (`turn_completed` or `turn_failed`), and how many turns started at or
+    /// before that sequence. `None` when no turn has settled yet. A thread
+    /// recap covers history through this point, never a turn still running.
+    pub fn latest_settled_turn(&self, thread_id: ThreadId) -> Result<Option<(TurnId, EventSeq, u32)>> {
+        self.with(|c| {
+            let settled: Option<(Option<String>, EventSeq)> = c
+                .query_row(
+                    "SELECT turn_id, seq FROM events WHERE thread_id=?1 AND kind IN ('turn_completed','turn_failed') AND turn_id IS NOT NULL ORDER BY seq DESC LIMIT 1",
+                    [thread_id.to_string()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let Some((Some(turn), seq)) = settled else { return Ok(None) };
+            let turns: i64 = c.query_row(
+                "SELECT COUNT(*) FROM events WHERE thread_id=?1 AND kind='turn_started' AND seq<=?2",
+                params![thread_id.to_string(), seq],
+                |row| row.get(0),
+            )?;
+            Ok(Some((parse_uuid(turn)?, seq, turns.max(0) as u32)))
+        })
+    }
+
+    /// Whether any event of `kinds` landed on the thread after `after`. Recap
+    /// staleness reads this with the history-changing kinds, so usage updates
+    /// and other bookkeeping never mark a recap stale.
+    pub fn thread_has_event_kind_after(&self, thread_id: ThreadId, after: EventSeq, kinds: &[&str]) -> Result<bool> {
+        if kinds.is_empty() {
+            return Ok(false);
+        }
+        let placeholders = kinds.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+        let sql = format!("SELECT EXISTS(SELECT 1 FROM events WHERE thread_id=? AND seq>? AND kind IN ({placeholders}))");
+        self.with(|c| {
+            let mut statement = c.prepare(&sql)?;
+            let mut values: Vec<rusqlite::types::Value> = vec![thread_id.to_string().into(), after.into()];
+            values.extend(kinds.iter().map(|kind| rusqlite::types::Value::Text(kind.to_string())));
+            let found: bool = statement.query_row(rusqlite::params_from_iter(values), |row| row.get(0))?;
+            Ok(found)
+        })
+    }
+
     pub fn provider_session_before(&self, thread_id: ThreadId, through: EventSeq) -> Result<Option<ThreadEvent>> {
         self.with(|c| {
             c.query_row(
