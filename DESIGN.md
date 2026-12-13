@@ -541,7 +541,11 @@ smooth-out token and is instant under Reduce Motion.
 (max 80% desktop, 94% mobile). Tool work folds into one muted summary
 line ("Edited 2 files · ran 3 commands") that opens into a tree of tool
 rows. Request cards (approvals, questions) stack over the composer and
-are keyboard-answerable on desktop. Density modes can hide successful
+are keyboard-answerable on desktop. Typed question answers are kept
+while the question waits; when a question expires, one quiet notice
+above the composer offers the answers back as editable text (Restore
+answers / Dismiss), never sent automatically and never duplicating
+text already drafted. Density modes can hide successful
 or all tool rows; approvals and errors always show. Rendered fences
 (math, diagrams, SVG pictures) share one anatomy: a code header with a
 Preview/Source switch, expand, and copy; the picture sits at its own
