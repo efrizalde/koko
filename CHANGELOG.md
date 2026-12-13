@@ -1,5 +1,11 @@
 # Versions and what shipped
 
+### Stable 0.1.13 · 2026-12-13
+
+The Windows desktop installer is back. Microsoft replaced the WebView2 bootstrapper behind its permanent link, which broke the pinned download check and left the 0.1.12 release without a Windows installer; the pin now matches the current file, and packaging still requires Microsoft's own signature before anything ships.
+
+- [Update the WebView2 bootstrapper pin](https://github.com/efrizalde/koko/pull/449)
+
 ### Stable 0.1.12 · 2026-12-13
 
 Threads gain a lot of memory and control: fork a thread from a specific turn with a visible source boundary, pin individual messages, generate a cached recap of a long thread in place, export a thread as a ZIP with readable and machine-readable transcripts, and act on any selection by quoting it into the composer or starting a new chat from it. Very long user messages collapse with Show more, expired questions restore their typed answers into the composer, and the diff layout is remembered per thread with a Settings default. The model picker is refreshed, UltraCode adapts to each model, starred favorites remember their effort and speed, and the composer keeps queue actions clear while showing the live steering mode. Generated commit messages and pull request text can follow a chosen writing style. Usage gains a quota recovery forecast across accounts and a patterns view with projects, active hours, and unknown usage shown as unknown. Schedules can be shared through the repository, a device can pair with a headless host from the command line, compaction prepares in the background and switches between turns, and the computer can optionally stay awake while agents work. Update downloads resume instead of restarting, panels open proactively as work finishes and remember dismissal, and a one-time What's new appears after updates with release history in Settings. Typing gets faster with trimmed per-keystroke work and chord-intercepted copy, cut, undo, and paste. Fixes cover checking the native transcript before resuming, opening the first file of a packed file link, capping attachments a queued send keeps for an away machine, and telling git failures apart from plain folders so a skipped checkpoint says why.
