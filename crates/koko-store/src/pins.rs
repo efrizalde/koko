@@ -255,6 +255,7 @@ mod tests {
             delegation: None,
             members: Vec::new(),
             forked_from: None,
+            diff_layout: None,
         };
         store.thread_upsert(&thread).unwrap();
         thread

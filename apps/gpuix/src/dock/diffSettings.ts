@@ -1,11 +1,17 @@
 // Diff display settings: per-device, applied the moment they change, never
 // synced (`platform/prefs.ts`). The source picker is view state, not a
-// setting; these are the reader's standing choices.
+// setting; these are the reader's standing choices. `layout` is only the
+// default: a thread where the reader picked a layout remembers its own on
+// the thread itself (`Thread.diff_layout`, kept by its machine), and that
+// choice wins here until it is reset to the default.
 import { useSyncExternalStore } from 'react'
+import type { DiffLayout } from '../../../../packages/koko-client/src/types.ts'
 import { readPref, writePref } from '../platform/prefs.ts'
 
+export type { DiffLayout }
+
 export interface DiffSettings {
-  layout: 'unified' | 'split'
+  layout: DiffLayout
   palette: 'default' | 'colorblind'
   hideWhitespace: boolean
   defaultOpen: boolean
@@ -34,6 +40,11 @@ export function setDiffSettings(patch: Partial<DiffSettings>) {
   writePref(PREF, next)
   for (const listener of [...listeners]) listener()
 }
+/** The layout a thread's diffs use: its own remembered choice, else the Settings default. */
+export function effectiveDiffLayout(threadLayout: DiffLayout | null | undefined, settings: DiffSettings): DiffLayout {
+  return threadLayout === 'split' || threadLayout === 'unified' ? threadLayout : settings.layout
+}
+
 export function useDiffSettings(): DiffSettings {
   return useSyncExternalStore((listener) => { listeners.add(listener); return () => { listeners.delete(listener) } }, () => current)
 }

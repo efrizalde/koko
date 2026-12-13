@@ -35,6 +35,7 @@ import { setProactivePanels, useProactivePanels } from '../dock/proactive.ts'
 import { PANEL_DURATION_DEFAULT_MS, PANEL_DURATION_MAX_MS, previewPanelDurationMs, setPanelDurationMs, usePanelDurationMs } from '../motion/panelDuration.ts'
 import { AUTOSAVE_MAX_MS, AUTOSAVE_MIN_MS, normalizeAutosaveDelay, setAutosaveDelayMs, setAutosaveEnabled, useAutosaveDelayMs, useAutosaveEnabled } from '../dock/autosave.ts'
 import { Sheet, SheetClose, SheetDescription, SheetFooter, SheetHeader, SheetPanel, SheetTitle } from '../kit/Sheet.tsx'
+import { setDiffSettings, useDiffSettings, type DiffLayout } from '../dock/diffSettings.ts'
 
 const WINDOW_OPTIONS = [{ value: 'solid', label: 'Solid' }, { value: 'translucent', label: 'Translucent' }] as const
 /** Windows 11: the system backdrop instead of a blur radius (Windows sets the strength); Acrylic keeps a numeric blur in the prefs. */
@@ -276,6 +277,16 @@ function EditorSection() {
   </Section>
 }
 
+/** Default diff layout (#287): for threads without their own remembered layout, on this device. */
+function DiffSection() {
+  const settings = useDiffSettings()
+  return <Section title="Diffs">
+    <Row title="Default layout" description="How diffs open in a thread that has no layout of its own. Picking a layout inside a thread remembers it for that thread only.">
+      <Segmented testId="settings-diff-layout" aria-label="Default diff layout" options={[{ value: 'unified', label: 'Unified' }, { value: 'split', label: 'Side by side' }]} value={settings.layout} onChange={(value) => setDiffSettings({ layout: value as DiffLayout })} />
+    </Row>
+  </Section>
+}
+
 export function Appearance() {
   const t = useTheme()
   const c = useControls()
@@ -308,6 +319,7 @@ export function Appearance() {
     <TranscriptDensitySetting />
     <MathSection />
     <EditorSection />
+    <DiffSection />
     <PanelsSection />
     {order.map((variant) => <VariantSection key={variant} variant={variant} active={variant === t.variant} save={run} />)}
     {error && <Label color={t.red}>{error}</Label>}

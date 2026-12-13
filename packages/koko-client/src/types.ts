@@ -465,6 +465,11 @@ export interface Thread {
    */
   latest_reply_preview?: string | null;
   /**
+   * The diff layout chosen in this thread. Absent or null means the thread
+   * follows the client's default layout.
+   */
+  diff_layout?: DiffLayout | null;
+  /**
    * Set when this thread was forked from another thread's settled turn: the
    * source, the boundary turn, and how the provider conversation carried
    * over. Only the daemon sets it; the source thread is never changed.
@@ -485,6 +490,9 @@ export interface ForkLineage {
   conversation: ForkConversation;
   environment: ForkEnvironment;
 }
+
+/** How a thread's diffs are laid out: one column, or old and new side by side. */
+export type DiffLayout = "unified" | "split";
 
 export type DelegationRole = "implementation" | "research" | "review" | "design" | "test" | "general";
 export type DelegationWorkspace = "shared" | "worktree";
@@ -3043,6 +3051,11 @@ export interface ThreadsUpdateParams {
   keep_out_of_older?: boolean;
   /** "Move out of Older": back to the top of its list, with its inactivity clock started again. */
   move_out_of_older?: boolean;
+  /**
+   * The thread's own diff layout. Absent leaves it as it is; null resets the
+   * thread to the client's default; a value remembers it for this thread only.
+   */
+  diff_layout?: DiffLayout | null;
 }
 
 export interface ThreadsArchiveParams {

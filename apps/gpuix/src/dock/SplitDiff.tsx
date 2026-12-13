@@ -40,7 +40,7 @@ export const SplitDiff = memo(function SplitDiff({ patch, palette, query }: { pa
   const totalRows = file.hunks.reduce((n, hunk) => n + splitRows(hunk.lines).length, 0)
   let budget = expanded ? Number.POSITIVE_INFINITY : ROW_CAP
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+    <div testId="dock-split-diff" style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
       {file.hunks.map((hunk, hi) => {
         const rows = splitRows(hunk.lines)
         const shown = rows.slice(0, Math.max(0, budget))

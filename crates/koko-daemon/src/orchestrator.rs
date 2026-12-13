@@ -1747,6 +1747,8 @@ impl Orchestrator {
             // Only the Older code (`older.rs`) moves a thread to or from Older; a stale copy must not undo it.
             thread.older_at = current.older_at;
             thread.keep_out_of_older = current.keep_out_of_older;
+            // Only `threads.update`'s diff-layout choice changes it; a stale copy must not undo it.
+            thread.diff_layout = current.diff_layout;
         }
         thread.updated_at = Utc::now();
         self.inner.store.thread_upsert(&thread)?;
@@ -2049,6 +2051,7 @@ impl Orchestrator {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            diff_layout: None,
             latest_reply_preview: None,
             read_only: false,
             subagent: None,
@@ -2265,6 +2268,7 @@ impl Orchestrator {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            diff_layout: None,
             latest_reply_preview: None,
             read_only: false,
             subagent: None,
@@ -2382,6 +2386,14 @@ impl Orchestrator {
         if t.inbound.is_some() {
             return Err(inbound::record_thread_refused(&t));
         }
+        let only_layout = params.diff_layout.is_some()
+            && params.title.is_none()
+            && params.pinned.is_none()
+            && params.permission_mode.is_none()
+            && params.model.is_none()
+            && params.effort.is_none()
+            && params.keep_out_of_older.is_none()
+            && !params.move_out_of_older;
         if let Some(title) = params.title {
             t.title = title;
         }
@@ -2398,7 +2410,27 @@ impl Orchestrator {
         if let Some(effort) = params.effort {
             t.effort = Some(effort);
         }
+        if let Some(layout) = params.diff_layout {
+            self.inner.store.thread_set_diff_layout(t.id, layout)?;
+            // A layout choice alone is a reading preference, not activity: publish it
+            // without bringing the thread to the top of its list or restarting its
+            // Older clock (the Older sweep's quiet publish, `older.rs`).
+            if only_layout {
+                return self.publish_thread_quietly(t.id);
+            }
+        }
         self.update_thread(t)
+    }
+
+    /// Publish a thread row as stored, keeping its `updated_at`: for changes the
+    /// person made to how the thread reads, not to the thread itself.
+    fn publish_thread_quietly(&self, thread_id: ThreadId) -> Result<Thread> {
+        let _updates = self.inner.thread_updates.lock().map_err(|_| anyhow!("thread update lock poisoned"))?;
+        let mut thread = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread not found"))?;
+        let event = self.emit(thread.id, None, EventPayload::ThreadUpdated { thread: thread.clone() })?;
+        thread.last_seq = event.seq;
+        self.inner.store.thread_upsert(&thread)?;
+        Ok(thread)
     }
 
     /// Archive a thread and, with it, every agent it delegated work to. Running
@@ -7941,6 +7973,7 @@ mod tests {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            diff_layout: None,
             latest_reply_preview: None,
             read_only: false,
             subagent: None,
@@ -8363,6 +8396,7 @@ mod tests {
                 moved: None,
                 older_at: None,
                 keep_out_of_older: false,
+                diff_layout: None,
                 latest_reply_preview: None,
                 read_only: false,
                 subagent: None,
@@ -12306,6 +12340,7 @@ for line in sys.stdin:
                 model: None,
                 effort: None,
                 keep_out_of_older: None,
+                diff_layout: None,
                 move_out_of_older: false,
             })
             .is_err()
@@ -12580,6 +12615,7 @@ for line in sys.stdin:
     include!("orchestrator/schedules_tests.rs");
     include!("orchestrator/schedules_remote_tests.rs");
     include!("orchestrator/older_tests.rs");
+    include!("orchestrator/diff_layout_tests.rs");
     include!("orchestrator/subagent_messaging_tests.rs");
     include!("orchestrator/full_access_tests.rs");
     include!("orchestrator/groups_tests.rs");

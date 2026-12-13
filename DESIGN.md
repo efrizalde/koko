@@ -565,6 +565,14 @@ removed. Agent artwork is drawn only from a whitelist; fixed-color
 artwork keeps its colors on a light canvas in dark mode, while
 theme-following artwork recolors with the theme.
 
+**Diffs.** Layout is a per-review choice: the display menu in a thread
+offers Default (naming the current default), Unified, and Side by side,
+and picking one remembers it for that thread only, on the thread itself
+so it follows across machines. Settings › Appearance holds the default
+for threads without their own choice; changing it never overwrites a
+thread's choice. The menu stays quiet at rest behind the display-options
+button; no badge announces a remembered layout.
+
 **Recap.** A thread's recap is a generated summary that lives beside the
 chat (a desktop tab, a mobile inspector pane), never inside the transcript
 and never in place of it. The header carries the freshness: when it was

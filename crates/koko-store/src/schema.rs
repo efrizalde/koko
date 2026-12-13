@@ -977,6 +977,13 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX thread_message_pins_thread ON thread_message_pins(thread_id, seq);
     COMMIT;
     ",
+    // The diff layout chosen in one thread ('unified' or 'split'); NULL follows the client's
+    // default. Only `threads.update` writes it; a thread upsert never touches it.
+    "
+    BEGIN;
+    ALTER TABLE threads ADD COLUMN diff_layout TEXT;
+    COMMIT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {

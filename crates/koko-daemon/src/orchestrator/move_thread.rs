@@ -1123,6 +1123,7 @@ impl Orchestrator {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            diff_layout: None,
             latest_reply_preview: None,
             read_only: false,
             subagent: None,
