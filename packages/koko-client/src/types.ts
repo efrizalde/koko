@@ -3897,6 +3897,10 @@ export type UsageGroup = "provider" | "model" | "day" | "thread" | "project" | "
 export interface UsageSummaryParams {
   since?: DateTime;
   group_by?: UsageGroup;
+  /** Return one row per (group key, provider). Older daemons ignore this option. */
+  split_by_provider?: boolean;
+  /** Request API-equivalent estimates for usage with no meaningful charge reported. */
+  api_equivalent?: boolean;
   /** Aggregate every reachable machine; unreachable ones contribute their last snapshot, named stale in `machines`. */
   pooled?: boolean;
   /** Minutes east of UTC for the `hour` and `day_hour` groups. Older daemons ignore it. */
@@ -3905,14 +3909,16 @@ export interface UsageSummaryParams {
 
 export interface UsageRow {
   key: string;
+  /** Only on individual rows when split_by_provider is enabled, never on the total. */
+  provider?: ProviderKind;
   turns: number;
   /** Turns that reported no tokens and no cost: their usage is unknown, not zero. */
   unmeasured_turns?: number;
   usage: Usage;
   cost_usd: number;
-  /** Some cost came from custom per-model prices: an API-equivalent estimate. */
+  /** Some cost was estimated from custom or built-in rates rather than reported by an agent. */
   cost_estimated?: boolean;
-  /** Tokens with neither a reported cost nor a custom price: cost understates this row. */
+  /** Tokens with neither a reported cost nor a known rate: cost understates this row. */
   unpriced?: boolean;
 }
 

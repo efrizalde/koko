@@ -17,16 +17,28 @@
 //!   flagged unpriced instead of reading as free. Model mappings apply
 //!   before totals and are reversible by editing settings.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use koko_protocol::methods::{MachineUsageStatus, ProviderLimits, UsageDetailRow, UsageGroup, UsageLimitsResult, UsageRow};
+use chrono::Timelike;
+use koko_protocol::methods::{
+    MachineUsageStatus, ProviderLimits, UsageDetailRow, UsageGroup, UsageLimitsResult, UsageRow, UsageSummaryParams,
+};
 use koko_protocol::{ProviderKind, Usage, UsageLimit, UsageSettings};
 
 /// Price and group recorded turns. Mapping applies to the model first, then
 /// the mapped model's price (when set) prices the tokens. Hours read in UTC.
 #[cfg(test)]
 pub fn summarize(detail: &[UsageDetailRow], pricing: &UsageSettings, group: UsageGroup) -> (Vec<UsageRow>, UsageRow) {
-    summarize_in(detail, pricing, group, 0)
+    summarize_in(detail, pricing, &UsageSummaryParams { group_by: group, ..Default::default() })
+}
+
+/// A kept snapshot may cover a wider window. Drop buckets entirely before `since` in UTC;
+/// the boundary hour (day on older peers) cannot be subdivided without turn timestamps.
+pub fn retain_cached_since(detail: &mut Vec<UsageDetailRow>, since: chrono::DateTime<chrono::Utc>) {
+    let day = since.date_naive().to_string();
+    let hour = since.hour() as u8;
+    detail.retain(|row| row.day > day || (row.day == day && row.hour.is_none_or(|h| h >= hour)));
 }
 
 /// The key a row groups under for `hour` and `day_hour`: its UTC day and hour moved by `offset_minutes`
@@ -43,79 +55,54 @@ fn local_hour_key(row: &UsageDetailRow, offset_minutes: i32, with_day: bool) -> 
 /// The key for a turn whose project or hour is not known.
 pub const UNKNOWN: &str = "unknown";
 
-/// [`summarize`], with hours in the asker's time.
-pub fn summarize_in(
-    detail: &[UsageDetailRow],
-    pricing: &UsageSettings,
-    group: UsageGroup,
-    utc_offset_minutes: i32,
-) -> (Vec<UsageRow>, UsageRow) {
+/// Price and group recorded turns, keeping the provider dimension separate from the display key.
+pub fn summarize_in(detail: &[UsageDetailRow], pricing: &UsageSettings, params: &UsageSummaryParams) -> (Vec<UsageRow>, UsageRow) {
     // Offsets beyond any real time zone are clamped, so a bad parameter cannot move a turn by days.
-    let offset = utc_offset_minutes.clamp(-14 * 60, 14 * 60);
-    let mut rows: BTreeMap<String, UsageRow> = BTreeMap::new();
+    let offset = params.utc_offset_minutes.unwrap_or(0).clamp(-14 * 60, 14 * 60);
+    let mut rows: BTreeMap<(Cow<'_, str>, Option<ProviderKind>), UsageRow> = BTreeMap::new();
+    let mut total = UsageRow { key: "total".into(), ..Default::default() };
     for row in detail {
         let model_label = row.model.as_deref().unwrap_or("(default)");
         let mapped = pricing.mapped_model(model_label);
+        // Pi accumulates a missing /cost/total as zero. For API comparisons only,
+        // use list rates for those tokens, never in place of a custom price.
+        let pi_zero = params.api_equivalent && matches!(row.provider, ProviderKind::Pi | ProviderKind::Omp) && row.reported_cost_usd == 0.0;
         let (cost, estimated, unpriced) = match pricing.price_for(mapped) {
-            Some(price) => (price.cost(&row.usage), true, false),
-            None if row.has_reported_cost => (row.reported_cost_usd, false, false),
-            None => match koko_store::estimate_model_cost(Some(mapped), &row.usage) {
-                Some(cost) => {
-                    let priced_tokens = row.usage.input_tokens + row.usage.output_tokens + row.usage.cache_read_tokens;
-                    // Built-in list rates cover input, output, and cache
-                    // reads. Cache writes remain visibly unpriced.
-                    (cost, priced_tokens > 0, row.usage.cache_write_tokens > 0)
-                }
-                None => (
-                    0.0,
-                    false,
-                    row.usage.input_tokens + row.usage.output_tokens + row.usage.cache_read_tokens + row.usage.cache_write_tokens > 0,
-                ),
-            },
+            Some(price) => (price.cost(&row.usage), row.usage != Usage::default(), false),
+            None if row.has_reported_cost && !pi_zero => (row.reported_cost_usd, false, false),
+            None => {
+                // Antigravity doesn't itemize planner/executor usage. The desktop
+                // names Neon as the reference rate, not the model of every call.
+                let reference = match (params.api_equivalent, row.provider, mapped) {
+                    (true, ProviderKind::Antigravity, "(default)" | "gemini-pro-orchestrator-neon") => "gemini-4-neon",
+                    _ => mapped,
+                };
+                let estimate = koko_store::estimate_model_cost(Some(reference), &row.usage);
+                (estimate.cost_usd.unwrap_or_default(), estimate.cost_usd.is_some(), estimate.unpriced)
+            }
         };
-        let key = match group {
-            UsageGroup::Provider => row.provider.as_str().to_string(),
-            UsageGroup::Model => mapped.to_string(),
-            UsageGroup::Day => row.day.clone(),
-            UsageGroup::Thread => row.thread_id.clone(),
-            UsageGroup::Project => row.project.clone().filter(|name| !name.is_empty()).unwrap_or_else(|| UNKNOWN.to_string()),
-            UsageGroup::Hour => local_hour_key(row, offset, false),
-            UsageGroup::DayHour => local_hour_key(row, offset, true),
+        let key = match params.group_by {
+            UsageGroup::Provider => Cow::Borrowed(row.provider.as_str()),
+            UsageGroup::Model => Cow::Borrowed(mapped),
+            UsageGroup::Day => Cow::Borrowed(row.day.as_str()),
+            UsageGroup::Thread => Cow::Borrowed(row.thread_id.as_str()),
+            UsageGroup::Project => Cow::Borrowed(row.project.as_deref().filter(|name| !name.is_empty()).unwrap_or(UNKNOWN)),
+            UsageGroup::Hour => Cow::Owned(local_hour_key(row, offset, false)),
+            UsageGroup::DayHour => Cow::Owned(local_hour_key(row, offset, true)),
         };
-        let entry = rows.entry(key.clone()).or_insert_with(|| UsageRow {
-            key,
-            turns: 0,
-            unmeasured_turns: 0,
-            usage: Usage::default(),
-            cost_usd: 0.0,
-            cost_estimated: false,
-            unpriced: false,
-        });
-        entry.turns += row.turns;
-        entry.unmeasured_turns += row.unmeasured_turns.min(row.turns);
-        entry.usage.add(&row.usage);
-        entry.cost_usd += cost;
-        entry.cost_estimated |= estimated;
-        entry.unpriced |= unpriced;
+        let provider = params.split_by_provider.then_some(row.provider);
+        let entry = rows.entry((key, provider)).or_default();
+        // Sum the total in detail order so changing the split cannot change floating-point rounding.
+        for bucket in [entry, &mut total] {
+            bucket.turns += row.turns;
+            bucket.unmeasured_turns += row.unmeasured_turns.min(row.turns);
+            bucket.usage.add(&row.usage);
+            bucket.cost_usd += cost;
+            bucket.cost_estimated |= estimated;
+            bucket.unpriced |= unpriced;
+        }
     }
-    let rows: Vec<UsageRow> = rows.into_values().collect();
-    let mut total = UsageRow {
-        key: "total".into(),
-        turns: 0,
-        unmeasured_turns: 0,
-        usage: Usage::default(),
-        cost_usd: 0.0,
-        cost_estimated: false,
-        unpriced: false,
-    };
-    for row in &rows {
-        total.turns += row.turns;
-        total.unmeasured_turns += row.unmeasured_turns;
-        total.usage.add(&row.usage);
-        total.cost_usd += row.cost_usd;
-        total.cost_estimated |= row.cost_estimated;
-        total.unpriced |= row.unpriced;
-    }
+    let rows = rows.into_iter().map(|((key, provider), row)| UsageRow { key: key.into_owned(), provider, ..row }).collect();
     (rows, total)
 }
 
@@ -374,6 +361,27 @@ mod tests {
     }
 
     #[test]
+    fn api_equivalents_preserve_model_labels_and_real_charges() {
+        let rows = [
+            detail("2026-12-10", ProviderKind::Omp, Some("openai-codex/gpt-6.3-astra"), "t1", 1_000_000, 0, Some(0.0)),
+            detail("2026-12-10", ProviderKind::Omp, Some("openai-codex/gpt-6.3-astra"), "t2", 1_000_000, 0, Some(1.5)),
+            detail("2026-12-10", ProviderKind::Antigravity, None, "t3", 1_000_000, 0, None),
+            detail("2026-12-10", ProviderKind::Antigravity, Some("gemini-pro-orchestrator-neon"), "t4", 1_000_000, 0, None),
+        ];
+        let settings = UsageSettings::default();
+        let (_, reported) = summarize(&rows, &settings, UsageGroup::Model);
+        assert_eq!(reported.cost_usd, 1.5);
+        assert!(reported.unpriced);
+        let params = UsageSummaryParams { group_by: UsageGroup::Model, api_equivalent: true, ..Default::default() };
+        let (priced, total) = summarize_in(&rows, &settings, &params);
+        assert!(total.cost_estimated && !total.unpriced);
+        assert_eq!(priced.iter().find(|r| r.key == "openai-codex/gpt-6.3-astra").unwrap().cost_usd, 9.5);
+        let default = priced.iter().find(|r| r.key == "(default)").unwrap();
+        assert!(default.cost_usd > 0.0);
+        assert_eq!(priced.iter().find(|r| r.key == "gemini-pro-orchestrator-neon").unwrap().cost_usd, default.cost_usd);
+    }
+
+    #[test]
     fn known_list_rates_price_unreported_codex_turns() {
         let mut row = detail("2026-12-10", ProviderKind::Codex, Some("gpt-6.2-sol"), "t1", 107_904, 3_702, None);
         row.usage.cache_read_tokens = 726_016;
@@ -554,18 +562,71 @@ mod tests {
         let rows = [late, early, older];
 
         // UTC+7: 20:00 UTC on the 12th is 03:00 on the 13th, and 01:00 UTC is 08:00.
-        let (cells, total) = summarize_in(&rows, &UsageSettings::default(), UsageGroup::DayHour, 7 * 60);
+        let mut params = UsageSummaryParams { group_by: UsageGroup::DayHour, utc_offset_minutes: Some(7 * 60), ..Default::default() };
+        let (cells, total) = summarize_in(&rows, &UsageSettings::default(), &params);
         let keys: Vec<&str> = cells.iter().map(|row| row.key.as_str()).collect();
         assert_eq!(keys, ["2026-12-13T03", "2026-12-13T08", UNKNOWN]);
         assert_eq!(total.turns, 3);
-        let (hours, _) = summarize_in(&rows, &UsageSettings::default(), UsageGroup::Hour, 7 * 60);
+        params.group_by = UsageGroup::Hour;
+        let (hours, _) = summarize_in(&rows, &UsageSettings::default(), &params);
         assert_eq!(hours.iter().map(|row| row.key.as_str()).collect::<Vec<_>>(), ["03", "08", UNKNOWN]);
         // West of UTC the day moves back.
-        let (cells, _) = summarize_in(&rows[..1], &UsageSettings::default(), UsageGroup::DayHour, -5 * 60);
+        params.group_by = UsageGroup::DayHour;
+        params.utc_offset_minutes = Some(-5 * 60);
+        let (cells, _) = summarize_in(&rows[..1], &UsageSettings::default(), &params);
         assert_eq!(cells[0].key, "2026-12-12T15");
         // A nonsense offset is clamped to a real time zone, never days away.
-        let (cells, _) = summarize_in(&rows[..1], &UsageSettings::default(), UsageGroup::DayHour, i32::MAX);
+        params.utc_offset_minutes = Some(i32::MAX);
+        let (cells, _) = summarize_in(&rows[..1], &UsageSettings::default(), &params);
         assert_eq!(cells[0].key, "2026-12-13T10");
+    }
+
+    #[test]
+    fn provider_split_preserves_local_keys_totals_and_legacy_turns() {
+        let mut first = detail("2026-12-12", ProviderKind::Codex, None, "t1", 10, 0, Some(0.5));
+        first.hour = Some(20);
+        let mut second = detail("2026-12-12", ProviderKind::ClaudeCode, None, "t2", 7, 0, Some(0.25));
+        second.hour = first.hour;
+        let mut silent = detail("2026-12-12", ProviderKind::Codex, None, "t3", 0, 0, None);
+        silent.hour = first.hour;
+        silent.unmeasured_turns = 1;
+        let legacy = detail("2026-12-12", ProviderKind::Codex, None, "t4", 3, 0, None);
+        let detail = [first, second, silent, legacy];
+        let mut params: UsageSummaryParams =
+            serde_json::from_value(serde_json::json!({ "group_by": "day_hour", "utc_offset_minutes": 420 })).unwrap();
+        let usage = UsageSettings::default();
+        let (merged, total) = summarize_in(&detail, &usage, &params);
+        assert_eq!(merged.len(), 2);
+        assert_eq!((merged[0].turns, merged[0].usage.input_tokens), (3, 17));
+        assert!(serde_json::to_value(&merged[0]).unwrap().get("provider").is_none());
+
+        params.split_by_provider = true;
+        let (rows, split_total) = summarize_in(&detail, &usage, &params);
+        assert_eq!(rows.len(), 3);
+        let cell = |key: &str, kind| rows.iter().find(|r| r.key == key && r.provider == Some(kind)).unwrap();
+        let codex = cell("2026-12-13T03", ProviderKind::Codex);
+        assert_eq!((codex.turns, codex.unmeasured_turns, codex.usage.input_tokens), (2, 1, 10));
+        assert_eq!(codex.cost_usd, 0.5);
+        assert!(!codex.unpriced);
+        assert_eq!(cell("2026-12-13T03", ProviderKind::ClaudeCode).usage.input_tokens, 7);
+        assert!(cell(UNKNOWN, ProviderKind::Codex).unpriced);
+        assert_eq!(serde_json::to_value(&split_total).unwrap(), serde_json::to_value(&total).unwrap());
+        assert!(split_total.provider.is_none());
+        assert_eq!((split_total.turns, split_total.unmeasured_turns, split_total.usage.input_tokens), (4, 1, 20));
+    }
+
+    #[test]
+    fn stale_snapshots_exclude_older_days_and_hours_but_keep_overlapping_buckets() {
+        let row = |day, hour| UsageDetailRow { hour, ..detail(day, ProviderKind::Codex, None, "t", 1, 0, None) };
+        let mut cached = vec![
+            row("2026-12-11", None),
+            row("2026-12-12", Some(11)),
+            row("2026-12-12", Some(12)),
+            row("2026-12-12", None),
+            row("2026-12-13", Some(0)),
+        ];
+        retain_cached_since(&mut cached, "2026-12-12T12:30:00Z".parse().unwrap());
+        assert_eq!(cached.iter().map(|r| r.hour).collect::<Vec<_>>(), [Some(12), None, Some(0)]);
     }
 
     #[test]

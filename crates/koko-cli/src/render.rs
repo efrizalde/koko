@@ -633,8 +633,15 @@ pub fn usage(r: &UsageSummaryResult) {
             println!("{}: {}", machine.name, if machine.stale { "last reading (stale)" } else { "live" });
         }
     }
+    let split = r.rows.first().is_some_and(|row| row.provider.is_some());
+    if split {
+        print!("{:<12} ", "provider");
+    }
     println!("{:<28} {:>6} {:>10} {:>10} {:>10} {:>9}", "", "turns", "input", "output", "cache", "cost");
     for row in r.rows.iter().chain(std::iter::once(&r.total)) {
+        if split {
+            print!("{:<12} ", row.provider.map_or("", ProviderKind::as_str));
+        }
         // Turns without telemetry are not a measured zero: say how many the figures leave out.
         let unmeasured = match row.unmeasured_turns {
             0 => String::new(),
