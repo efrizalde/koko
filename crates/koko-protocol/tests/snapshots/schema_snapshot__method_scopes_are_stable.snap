@@ -358,6 +358,14 @@ expression: scopes
   - "machine:delegate"
 - - access.pairing.create
   - "access:write"
+- - access.pairing.status
+  - "access:read"
+- - access.pairing.approve
+  - "access:write"
+- - access.pairing.reject
+  - "access:write"
+- - access.pairing.cancel
+  - "access:write"
 - - access.exposure.get
   - "access:read"
 - - access.exposure.set

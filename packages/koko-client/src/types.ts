@@ -4821,12 +4821,61 @@ export interface PairingCreateParams {
   expires_in_secs?: number | null;
   allowed_machines?: string[] | null;
   allowed_projects?: string[] | null;
+  /** Hold a device that uses the code until the host calls `access.pairing.approve`. */
+  require_approval?: boolean;
 }
 
 export interface PairingCreateResult {
   code: string;
   expires_at: DateTime;
   endpoints: string[];
+  /** Follows the invitation with `access.pairing.status`; absent from older daemons. */
+  pairing_id?: string | null;
+  /** Whether a device that uses the code waits for approval; absent from daemons without approval. */
+  require_approval?: boolean;
+}
+export type PairingState =
+  | "pending"
+  | "joined"
+  | "expired"
+  | "awaiting_approval"
+  | "approved"
+  | "rejected"
+  | "cancelled";
+/** A device asking to join. `label` is the device's own claim; `source` is the address the host saw. */
+export interface PairingRequest {
+  label: string;
+  role: ClientRole;
+  source?: string | null;
+  requested_at: DateTime;
+}
+/** `POST /pair` (and `POST /pair/claim` once approved) answers 200 with this. */
+export interface PairResponse {
+  token: string;
+  scopes: Scope[];
+  environment_id: string;
+  role?: ClientRole | null;
+  expires_at?: DateTime | null;
+  allowed_machines?: string[] | null;
+  allowed_projects?: string[] | null;
+}
+/** `POST /pair` answers 202 with this when the host must approve; `claim` is given only there. */
+export interface PairAwaitingApproval {
+  claim?: string | null;
+  environment_id: string;
+  expires_at: DateTime;
+}
+export interface PairedDevice {
+  token_id: string;
+  label: string;
+  role: ClientRole;
+  joined_at: DateTime;
+}
+export interface PairingStatusResult {
+  state: PairingState;
+  expires_at?: DateTime | null;
+  device?: PairedDevice | null;
+  request?: PairingRequest | null;
 }
 /** Which networks the daemon listens on besides loopback. */
 export interface Exposure {
@@ -6137,6 +6186,10 @@ export interface Methods {
   "projects.list": [{ refresh_git?: boolean }, ProjectsListResult];
   "projects.browse": [{ path?: string }, ProjectsBrowseResult];
   "access.pairing.create": [PairingCreateParams, PairingCreateResult];
+  "access.pairing.status": [{ pairing_id: string }, PairingStatusResult];
+  "access.pairing.approve": [{ pairing_id: string }, PairingStatusResult];
+  "access.pairing.reject": [{ pairing_id: string }, PairingStatusResult];
+  "access.pairing.cancel": [{ pairing_id: string }, PairingStatusResult];
   "access.exposure.get": [Empty, Exposure];
   "access.exposure.set": [ExposureSetParams, Exposure];
   "access.tokens.list": [Empty, { tokens: TokenInfo[] }];

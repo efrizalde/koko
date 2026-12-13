@@ -3783,6 +3783,10 @@ pub struct PairingCreateParams {
     /// Optional allow-list of project IDs this token may access.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allowed_projects: Option<Vec<String>>,
+    /// Hold the device for approval: using the code then grants nothing until the host calls
+    /// `access.pairing.approve`. The device waits at `POST /pair/claim` with the claim it was given.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub require_approval: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PairingCreateResult {
@@ -3791,8 +3795,83 @@ pub struct PairingCreateResult {
     pub expires_at: chrono::DateTime<chrono::Utc>,
     /// Endpoints the daemon is reachable at (loopback first, then LAN addresses).
     pub endpoints: Vec<String>,
+    /// Opaque id for following this invitation with `access.pairing.status`. It is not the code
+    /// and cannot be redeemed. Absent from daemons that predate the status method.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pairing_id: Option<uuid::Uuid>,
+    /// Whether a device that uses the code waits for `access.pairing.approve`. A daemon that
+    /// predates approval leaves it out, so a caller that asked for approval can tell it was ignored.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub require_approval: bool,
 }
 method!(PairingCreate, "access.pairing.create", Some(Scope::AccessWrite), PairingCreateParams, PairingCreateResult);
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PairingStatusParams {
+    /// The `pairing_id` that `access.pairing.create` returned.
+    pub pairing_id: uuid::Uuid,
+}
+/// Where one pairing invitation stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PairingState {
+    /// The code has not been used and has not expired.
+    Pending,
+    /// A device used the code and holds the token named in `device`.
+    Joined,
+    /// The code expired unused, or the daemon no longer remembers it (it restarted, or the
+    /// outcome aged out). Either way it can no longer be used.
+    Expired,
+    /// A device used a code that needs approval and is waiting; `request` says who is asking.
+    AwaitingApproval,
+    /// The host approved the request; the device has not collected its token yet.
+    Approved,
+    /// The host rejected the request. The code is spent and nothing was granted.
+    Rejected,
+    /// The host cancelled the invitation before any device joined.
+    Cancelled,
+}
+/// A device asking to join with a code that needs approval. Everything but `source` and
+/// `requested_at` is what the device or the invitation said, so show it, never trust it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PairingRequest {
+    /// The name the device gave, or the invitation's label.
+    pub label: String,
+    /// The role the invitation grants; the device cannot change it.
+    pub role: crate::ClientRole,
+    /// The address the request came from, as the daemon saw it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    pub requested_at: chrono::DateTime<chrono::Utc>,
+}
+/// The device a code was exchanged with.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PairedDevice {
+    /// The token the device holds; `access.tokens.revoke` with this id removes it.
+    pub token_id: uuid::Uuid,
+    /// The name the device gave, or the invitation's label.
+    pub label: String,
+    pub role: crate::ClientRole,
+    pub joined_at: chrono::DateTime<chrono::Utc>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PairingStatusResult {
+    pub state: PairingState,
+    /// Set while `pending`, `awaiting_approval` or `approved`: when the code, or the device's
+    /// request, stops being usable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Set once `joined`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<PairedDevice>,
+    /// Set while `awaiting_approval` or `approved`, and after `rejected`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<PairingRequest>,
+}
+method!(PairingStatus, "access.pairing.status", Some(Scope::AccessRead), PairingStatusParams, PairingStatusResult);
+method!(PairingApprove, "access.pairing.approve", Some(Scope::AccessWrite), PairingStatusParams, PairingStatusResult);
+method!(PairingReject, "access.pairing.reject", Some(Scope::AccessWrite), PairingStatusParams, PairingStatusResult);
+method!(PairingCancel, "access.pairing.cancel", Some(Scope::AccessWrite), PairingStatusParams, PairingStatusResult);
 
 /// Which networks the daemon listens on besides loopback.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -3922,6 +4001,24 @@ pub struct PairRequest {
     pub code: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_name: Option<String>,
+}
+/// `POST /pair` answers `202 Accepted` with this when the code needs the host's approval. The
+/// device then polls `POST /pair/claim` with `claim`, the only thing that can collect the token.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PairAwaitingApproval {
+    /// Secret handle for this request, given once by `POST /pair` and left out of the
+    /// `POST /pair/claim` answers. Keep it private and send it only to this daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claim: Option<String>,
+    pub environment_id: String,
+    /// When the request lapses if the host neither approves nor rejects it.
+    pub expires_at: chrono::DateTime<chrono::Utc>,
+}
+/// Body of `POST /pair/claim`. It answers `202` with `PairAwaitingApproval` while the host decides, `200` with `PairResponse` once approved (exactly once), `403` when
+/// rejected and `401` when the claim is unknown or lapsed.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PairClaimRequest {
+    pub claim: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PairResponse {
@@ -7203,6 +7300,10 @@ registry!(
     UsageResetCreditRedeem,
     PeerUsageSnapshotMethod,
     PairingCreate,
+    PairingStatus,
+    PairingApprove,
+    PairingReject,
+    PairingCancel,
     ExposureGet,
     ExposureSet,
     TokensList,
