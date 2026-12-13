@@ -91,9 +91,9 @@ for (const theme of ['dark', 'light'] as const) {
     await Bun.sleep(700)
     await app.screenshot({ path: `${out}/panel-${theme}.png` })
     const panelText = await app.getByTestId('environment-panel').textContent()
-    assert.ok(panelText.includes('Pinned · 3'), `panel counts pins: ${panelText.slice(0, 200)}`)
+    assert.ok(panelText.includes('Pinned messages') && panelText.includes('3'), `panel counts pins: ${panelText.slice(0, 200)}`)
     assert.ok(panelText.includes('Reverted'), 'rewound pin is marked, not dropped')
-    assert.ok(panelText.includes('Notes'), 'pinned section sits beside notes')
+    assert.equal(await app.getByTestId('environment-note').count(), 0, 'no editor for an empty note')
 
     // Jump to the first pin, then unpin it from the panel.
     const pinRow = (await app.getByTestId(`environment-pin-${ids[0]!.answer}`).all())[0]!
@@ -102,12 +102,13 @@ for (const theme of ['dark', 'light'] as const) {
     await Bun.sleep(900)
     await app.screenshot({ path: `${out}/jump-${theme}.png` })
     await app.getByTestId('environment-toggle').click()
-    await until(async () => (await app.getByTestId(`environment-unpin-${ids[0]!.answer}`).count()) > 0, 'unpin row', 15000)
+    const target = app.getByTestId(`environment-pin-${ids[0]!.answer}`)
+    await target.waitFor()
+    const { bounds } = (await target.all())[0]!
+    await app.mouse.move({ x: bounds!.x + 30, y: bounds!.y + bounds!.height / 2 })
+    await until(async () => (await target.bounds()).width < bounds!.width, 'unpin action visible')
     await app.getByTestId(`environment-unpin-${ids[0]!.answer}`).click()
-    await until(async () => {
-      const pins = await f.client.call('threads.pins.set', { thread_id: thread.id, message_id: ids[0]!.answer, pinned: false })
-      return pins.length === 2
-    }, 'panel unpin landed')
+    await until(async () => (await target.count()) === 0, 'panel unpin landed')
     await Bun.sleep(500)
     await app.screenshot({ path: `${out}/unpinned-${theme}.png` })
     console.log(`PASS ${theme}: pin footers, marker, panel list with reverted mark, jump, unpin`)

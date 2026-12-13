@@ -2,10 +2,11 @@ import { N } from '../nav/glyphs.ts'
 import { ProblemLine } from '../problems/Line.tsx'
 import { resolveAction } from '../problems/actions.ts'
 import { asError } from '../../../../packages/koko-client/src/problem.ts'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { tokens, usd } from '@/lib/format'
 import { PROVIDER_NAMES, limitFillPercent, limitLabel, limitPace, limitPaceTickPercent, limitUsageLabel, limitUsageScreenReaderText, limitUsed, limitTone, resetIn, staleCaption, staleFix, updatedAgo, type LimitFillMode } from '@/lib/providerUsage'
 import { setLimitFillMode, useLimitFillMode } from './fillMode.ts'
+import { takeUsageAnchor } from './accounts.ts'
 import { accountsOfKind, limitsForAccount } from '@/lib/accountUi'
 import type { AccountSummary, MachineUsageStatus, QuotaForecast, QuotaSourceStatus, UsageLimitsResult, UsageGroup, UsageRow, UsageSummaryResult, ProviderLimits } from '../../../../packages/koko-client/src/types.ts'
 import { PooledDialog, PricingDialog, QuotaSourcesDialog, RedeemDialog } from './PooledDialogs.tsx'
@@ -77,6 +78,9 @@ export function UsagePage() {
   })
   const newest = [...limits, ...accountLimits].reduce<string | undefined>((last, entry) => entry.updated_at && (!last || entry.updated_at > last) ? entry.updated_at : last, undefined)
   const [tab, setTab] = useState<Tab>(lastTab)
+  useLayoutEffect(() => {
+    if (takeUsageAnchor()) setTab('limits')
+  }, [])
   const changeTab = (next: Tab) => { lastTab = next; setTab(next); try { savePreference('usage.tab', next) } catch { /* the choice still holds for this run */ } }
   const [period, setPeriod] = useState<Period>('30')
   const [group, setGroup] = useState<UsageGroup>('provider')

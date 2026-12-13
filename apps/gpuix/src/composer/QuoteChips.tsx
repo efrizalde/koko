@@ -53,7 +53,9 @@ function QuoteChip({ quote, paneId, editing, onEdit, onComment, onRemove, onSend
   onSend?: () => void
 }) {
   const t = useTheme()
+  const [expanded, setExpanded] = useState(false)
   const jump = () => {
+    if (quote.side) { setExpanded(value => !value); return }
     openFind(paneId, quote.sourceThreadId)
     setFindQuery(paneId, quoteJumpQuery(quote.text))
   }
@@ -61,7 +63,7 @@ function QuoteChip({ quote, paneId, editing, onEdit, onComment, onRemove, onSend
     <div testId={`quote-chip-${quote.id}`} style={{ display: 'flex', flexDirection: 'column', borderRadius: 9, borderWidth: 1, borderColor: ink(t, 0.09), backgroundColor: ink(t, 0.03), paddingLeft: 10, paddingRight: 6, paddingTop: 6, paddingBottom: 6 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
         <Icon source={T.quote} size={13} color={t.textTertiary} style={{ flexShrink: 0 }} />
-        <div testId={`quote-jump-${quote.id}`} role="button" aria-label="Jump to the quoted passage" tabIndex={0} onClick={jump} onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') jump() }}
+        <div testId={`quote-jump-${quote.id}`} role="button" aria-label={quote.side ? (expanded ? 'Hide side chat excerpt' : 'Show side chat excerpt') : 'Jump to the quoted passage'} tabIndex={0} onClick={jump} onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') jump() }}
           style={{ display: 'flex', alignItems: 'center', gap: 6, flexGrow: 1, flexShrink: 1, minWidth: 0, cursor: 'pointer' }}>
           <Label color={t.text} size={12.5} lineHeight={17} truncate>{quotePreview(quote.text)}</Label>
           <Label color={t.textTertiary} size={11.5} lineHeight={16} style={{ flexShrink: 0 }}>{quoteSourceLabel(quote)}</Label>
@@ -69,6 +71,11 @@ function QuoteChip({ quote, paneId, editing, onEdit, onComment, onRemove, onSend
         <IconButton testId={`quote-comment-${quote.id}`} label={quote.comment ? 'Edit comment' : 'Add comment'} icon={G.pencil} glyph={12} size="sm" active={editing || !!quote.comment} onClick={onEdit} />
         <IconButton testId={`quote-remove-${quote.id}`} label="Remove quote" icon={G.x} glyph={12} size="sm" onClick={onRemove} />
       </div>
+      {quote.side && expanded && (
+        <div style={{ maxHeight: 160, overflowY: 'scroll', paddingLeft: 21, paddingRight: 6 }}>
+          <Label color={t.text} size={13} lineHeight={19}>{quote.text}</Label>
+        </div>
+      )}
       {quote.comment && !editing && <Label color={t.textSecondary} size={12} lineHeight={16} style={{ paddingLeft: 21, paddingTop: 2 }}>{quote.comment}</Label>}
       {editing && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingLeft: 21, paddingTop: 6, paddingBottom: 2 }}>

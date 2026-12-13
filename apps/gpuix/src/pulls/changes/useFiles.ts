@@ -7,7 +7,7 @@ import { isGeneratedFile } from '../../../../../packages/koko-client/src/generat
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { PrFile } from '../../../../../packages/koko-client/src/types.ts'
 import { useApp } from '../../state.ts'
-import { prCall, prClient } from '../client.ts'
+import { prCall, prClient, pullProjectKey, usePullMachine } from '../client.ts'
 import type { FileMeta } from './model.ts'
 
 /** Pages fetched before pausing at a "Load more files" row (1,500 files). GitHub itself stops at 3,000. */
@@ -25,15 +25,16 @@ const lists = new Map<string, List>()
 const pages = new Map<string, PrFile[]>()
 const remember = <V,>(map: Map<string, V>, key: string, value: V, max: number) => { map.delete(key); map.set(key, value); while (map.size > max) map.delete(map.keys().next().value as string) }
 
-async function fetchPage(projectId: string, number: number, repo: string | undefined, page: number) {
-  return prCall(projectId, 'github.pr.page', { project_id: projectId, number, kind: 'files', page, ...(repo ? { repo } : {}) })
+async function fetchPage(projectId: string, number: number, repo: string | undefined, page: number, machine?: string) {
+  return prCall(projectId, 'github.pr.page', { project_id: projectId, number, kind: 'files', page, ...(repo ? { repo } : {}) }, machine)
 }
 
 export function useChangedFiles(projectId: string, number: number, repo: string | undefined, revision: number, head: string | undefined, restoreThroughPage = 1) {
   const restorePage = Math.max(1, Math.min(100, restoreThroughPage))
   const connection = useApp(s => s.status)
-  const client = prClient(projectId)
-  const key = `${projectId}${repo ? `/${repo}` : ''}:${number}:${revision}:${head}`
+  const machine = usePullMachine(projectId)
+  const client = prClient(projectId, machine)
+  const key = `${pullProjectKey(projectId, machine)}${repo ? `/${repo}` : ''}:${number}:${revision}:${head}`
   const [list, setList] = useState<{ key: string; value: List } | null>(null)
   const current = list?.key === key ? list.value : lists.get(key)
   const stop = useRef<() => void>(() => {})
@@ -46,7 +47,7 @@ export function useChangedFiles(projectId: string, number: number, repo: string 
       let files = seed
       for (let page = from; page === from || page <= restorePage || !atBurstEnd(page); page++) {
         let data
-        try { data = await fetchPage(projectId, number, repo, page) } catch (e) {
+        try { data = await fetchPage(projectId, number, repo, page, machine) } catch (e) {
           if (!canceled) { const value = { files, resume: page, error: asError(e) }; remember(lists, key, value, REMEMBERED_LISTS); setList({ key, value }) }
           return
         }
@@ -63,7 +64,7 @@ export function useChangedFiles(projectId: string, number: number, repo: string 
         if (last) return
       }
     })()
-  }, [projectId, number, repo, key, restorePage])
+  }, [projectId, number, repo, key, restorePage, machine])
 
   useEffect(() => {
     if (!head || connection !== 'open') return
@@ -81,8 +82,9 @@ export function useChangedFiles(projectId: string, number: number, repo: string 
 
 /** The patch of the selected file, from the page cache or loaded from its page. It stays once found, whatever the cache evicts. */
 export function usePatch(projectId: string, number: number, repo: string | undefined, revision: number, head: string | undefined, file: FileMeta | undefined): { file: PrFile | undefined; loading: boolean } {
-  const client = prClient(projectId)
-  const key = `${projectId}${repo ? `/${repo}` : ''}:${number}:${revision}:${head}`
+  const machine = usePullMachine(projectId)
+  const client = prClient(projectId, machine)
+  const key = `${pullProjectKey(projectId, machine)}${repo ? `/${repo}` : ''}:${number}:${revision}:${head}`
   const want = file ? `${key}:${file.path}` : ''
   const [found, setFound] = useState<{ want: string; file: PrFile | undefined } | null>(null)
   useEffect(() => {
@@ -90,7 +92,7 @@ export function usePatch(projectId: string, number: number, repo: string | undef
     const hit = pages.get(`${key}:${file.page}`)?.find(f => f.path === file.path)
     if (hit) { setFound({ want, file: hit }); return }
     let canceled = false
-    void fetchPage(projectId, number, repo, file.page).then(data => {
+    void fetchPage(projectId, number, repo, file.page, machine).then(data => {
       if (canceled) return
       const raw = data.files as PrFile[]
       remember(pages, `${key}:${file.page}`, raw, CACHED_PAGES)

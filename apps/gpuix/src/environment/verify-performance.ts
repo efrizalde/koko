@@ -6,7 +6,7 @@ const pid = execFileSync('pgrep', ['-P', String(process.pid)], { encoding: 'utf8
 const sample = () => new Promise<string>((resolve, reject) => { const child = spawn('bun', ['perf/sample.ts', '15', `GPUIX=${pid}`]); let output = ''; child.stdout.on('data', (value) => output += value); child.on('exit', (code) => code ? reject(Error(`Perf sample failed ${code}`)) : resolve(output)) })
 async function toggle() { const target = app.getByTestId('environment-toggle'); await target.waitFor({ timeoutMs: 60000 }); await app.clock.pause(); await app.clock.fastForward(350); await app.clock.resume(); await target.click() }
 try {
-  await toggle(); await app.getByTestId('environment-note').waitFor(); await app.getByTestId('environment-branch').waitFor()
+  await toggle(); await app.getByTestId('environment-branch').waitFor()
   const idle = await sample()
   let done = false
   const sampling = sample().finally(() => { done = true })

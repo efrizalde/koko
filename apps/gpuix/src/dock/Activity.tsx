@@ -1,48 +1,121 @@
 import { Icon } from '../icons.tsx'
-import { asError, errorMessage } from '../../../../packages/koko-client/src/problem.ts'
+import { asError } from '../../../../packages/koko-client/src/problem.ts'
 import { DOCK_ICONS } from './icons.ts'
-import { muted } from '../nav/overlay.tsx'
-import { memo, useEffect, useState } from 'react'
-import type { RuntimeTask, Thread } from '../../../../packages/koko-client/src/types.ts'
+import { muted, Tip } from '../nav/overlay.tsx'
+import { memo, useCallback, useState, useSyncExternalStore } from 'react'
+import type { KokoClient } from '../../../../packages/koko-client/src/client.ts'
+import type { RuntimeTask, Thread, ThreadEvent } from '../../../../packages/koko-client/src/types.ts'
 import { findSubagentFor } from '../../../../packages/koko-client/src/subagents.ts'
 import { FILL_ISLAND } from '../MatrixLoader.tsx'
 import { N } from '../nav/glyphs.ts'
 import { useNav } from '../nav/store.ts'
-import { onOpenEvent, threadClient } from '../state.ts'
+import { onLiveEvent } from '../nav/live.ts'
+import { machineHub } from '../machines/index.ts'
+import { requireThreadClient, threadClientOrNull, useApp, useThreadLive } from '../state.ts'
 import { RuntimeTaskRow } from '../transcript/rows.tsx'
 import { clockDuration, ink, Label, useTheme } from '../ui.tsx'
-import { DockEmpty, ErrorLine, Section } from './parts.tsx'
+import { ErrorLine, Section } from './parts.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
 import { G } from '../composer/glyphs.ts'
-import { Tip } from '../nav/overlay.tsx'
 
 export const isActiveTask = (task: RuntimeTask) => ['pending', 'running', 'waiting', 'stopping'].includes(task.status)
-export function useRuntimeTasks(threadId: string) {
-  const [tasks, setTasks] = useState<RuntimeTask[]>([])
-  const [error, setError] = useState<Error | null>(null)
-  const [loaded, setLoaded] = useState(false)
-  const [reload, setReload] = useState(0)
-  useEffect(() => {
-    // A thread of a machine that is away has no live tasks to read.
-    const client = (() => { try { return threadClient(threadId) } catch { return null } })()
-    if (!client) return
-    let current = true
-    const updates = new Map<string, RuntimeTask>()
-    const unsubscribe = onOpenEvent((event) => {
-      if (event.thread_id !== threadId || (event.kind !== 'runtime_task_started' && event.kind !== 'runtime_task_updated' && event.kind !== 'runtime_task_completed')) return
-      updates.set(event.task.id, event.task)
-      setTasks((previous) => [...previous.filter((task) => task.id !== event.task.id), event.task])
+
+export function createMachineList<T extends Thread | RuntimeTask>(
+  read: (client: KokoClient, id: string) => Promise<T[]>,
+  change: (event: ThreadEvent, id: string) => T | string | undefined,
+  seeded?: (rows: T[], local: boolean) => void,
+) {
+  type Snapshot = { rows: T[]; loaded: boolean; error: Error | null }
+  type Feed = { snapshot: Snapshot; listeners: Set<() => void>; stop: () => void; retry: () => void }
+  const empty: Snapshot = { rows: [], loaded: false, error: null }
+  const feeds = new WeakMap<KokoClient, Map<string, Feed>>()
+  const sequence = (row: T) => 'last_seq' in row ? row.last_seq : row.updated_seq
+
+  function start(client: KokoClient, id: string, machine?: string): Feed {
+    const local = machine === machineHub().localMachineId
+    const listeners = new Set<() => void>()
+    const rows = new Map<string, T>()
+    let pending: (T | string)[] | null = []
+    function apply(update: T | string) {
+      if (typeof update === 'string') return rows.delete(update)
+      const old = rows.get(update.id)
+      if (old && sequence(old) > sequence(update)) return false
+      rows.set(update.id, update)
+      return true
+    }
+    function publish(error: Error | null) {
+      feed.snapshot = { rows: [...rows.values()], loaded: !pending, error }
+      for (const notify of listeners) notify()
+    }
+    function receive(event: ThreadEvent) {
+      const update = change(event, id)
+      if (update === undefined) return
+      pending?.push(update)
+      if (apply(update)) publish(feed.snapshot.error)
+    }
+    const stop = local ? onLiveEvent(receive) : machineHub().onMachineEvent((source, event) => {
+      if (source === machine) receive(event)
     })
-    setError(null)
-    void client.call('tasks.list', { thread_id: threadId, include_completed: true }).then((result) => {
-      if (!current) return
-      const merged = new Map(result.tasks.map((task) => [task.id, task]))
-      for (const [id, task] of updates) merged.set(id, task)
-      setTasks([...merged.values()]); setLoaded(true)
-    }, (e) => { if (current) { setError(asError(e)); setLoaded(true) } })
-    return () => { current = false; unsubscribe() }
-  }, [threadId, reload])
-  return { tasks, error, loaded, retry: () => setReload((n) => n + 1) }
+    async function load() {
+      let result: T[]
+      try { result = await read(client, id) }
+      catch (e) {
+        pending = null
+        if (listeners.size) publish(asError(e))
+        return
+      }
+      if (!listeners.size) return
+      rows.clear()
+      for (const row of result) rows.set(row.id, row)
+      for (const update of pending!) apply(update)
+      pending = null
+      publish(null)
+      seeded?.(feed.snapshot.rows, local)
+    }
+    const feed: Feed = { snapshot: empty, listeners, stop, retry() {
+      if (pending) return
+      pending = []
+      publish(null)
+      void load()
+    } }
+    void load()
+    return feed
+  }
+
+  return function useList(id: string, machine?: string) {
+    const connected = useApp(s => s.status === 'open')
+    const live = useThreadLive(null, machine)
+    const client = id && connected && live ? threadClientOrNull(null, machine) : null
+    const subscribe = useCallback((notify: () => void) => {
+      if (!client) return () => {}
+      let lists = feeds.get(client)
+      if (!lists) feeds.set(client, lists = new Map())
+      let feed = lists.get(id)
+      if (!feed) lists.set(id, feed = start(client, id, machine))
+      feed.listeners.add(notify)
+      return () => {
+        feed.listeners.delete(notify)
+        if (!feed.listeners.size) { feed.stop(); lists.delete(id) }
+      }
+    }, [client, id, machine])
+    const current = () => client ? feeds.get(client)?.get(id) : undefined
+    const snapshot = useSyncExternalStore(subscribe, () => current()?.snapshot ?? empty)
+    return { ...snapshot, client, retry: () => current()?.retry() }
+  }
+}
+
+const useTasksList = createMachineList<RuntimeTask>(
+  async (client, id) => (await client.call('tasks.list', { thread_id: id, include_completed: true })).tasks,
+  (event, id) => {
+    if (event.thread_id === id && (event.kind === 'runtime_task_started' || event.kind === 'runtime_task_updated' || event.kind === 'runtime_task_completed')) return event.task
+  },
+)
+
+export function useRuntimeTasks(threadId: string, ownerMachine?: string) {
+  const selected = useApp(s => s.selectedMachineId)
+  const machine = ownerMachine ?? selected ?? machineHub().localMachineId
+  const { rows: tasks, loaded, error, retry } = useTasksList(threadId, machine)
+  return { tasks, loaded, error, retry }
 }
 
 export function Activity({ tasks, error, loaded, retry }: ReturnType<typeof useRuntimeTasks>) {
@@ -68,6 +141,7 @@ export function Activity({ tasks, error, loaded, retry }: ReturnType<typeof useR
 
 const Task = memo(function Task({ task, thread }: { task: RuntimeTask; thread?: Thread }) {
   const t = useTheme()
+  const machine = useApp(s => s.selectedMachineId) ?? machineHub().localMachineId
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<Error | null>(null)
   const active = isActiveTask(task)
@@ -80,7 +154,7 @@ const Task = memo(function Task({ task, thread }: { task: RuntimeTask; thread?: 
   ].filter(Boolean).join(' · ')
   const run = async (kind: 'stop' | 'background') => {
     setBusy(true); setError(null)
-    try { await threadClient(task.thread_id)!.call(kind === 'stop' ? 'tasks.stop' : 'tasks.background', { thread_id: task.thread_id, task_id: task.id }) }
+    try { await requireThreadClient(task.thread_id, machine).call(kind === 'stop' ? 'tasks.stop' : 'tasks.background', { thread_id: task.thread_id, task_id: task.id }) }
     catch (e) { setError(asError(e)) } finally { setBusy(false) }
   }
   return <div testId={`dock-task-${task.id}`} style={{ display: 'flex', flexDirection: 'column', paddingLeft: task.parent_id ? 22 : 8, paddingRight: 8, paddingBottom: 10 }}>

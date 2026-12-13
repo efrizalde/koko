@@ -45,7 +45,7 @@ import { useControls } from '../kit/controls.ts'
 import { withAlpha } from '../kit/Switch.tsx'
 import { settingsCardStyle, useGlass } from '../platform/glass.ts'
 import { clockLabel, countdown, daysCaption, fullWhen, outcomeLabel, presetOf, repoReview, summaryParts, type Preset } from './format.ts'
-import { approveSchedule, createSchedule, loadRuns, machinesNow, moveSchedule, projectCopies, repointSchedule, runScheduleNow, saveSchedule, scheduleState, setScheduleEnabled, useSchedules, type ListedSchedule } from './store.ts'
+import { approveSchedule, createSchedule, createThreadSchedule, loadRuns, machinesNow, moveSchedule, projectCopies, repointSchedule, runScheduleNow, saveSchedule, scheduleState, setScheduleEnabled, useSchedules, type ListedSchedule } from './store.ts'
 import { draftFor, homeFor, holderMachine, listedProject, moveOffer, projectOn, viewMachine } from './homes.ts'
 import { useAlwaysOn } from './alwaysOn.ts'
 
@@ -148,6 +148,7 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
   const t = useTheme()
   const g = useGlass()
   const creating = useSchedules((s) => s.creating)
+  const target = creating?.target
   const timeZone = useSchedules((s) => s.timeZone)
   const projects = useApp((s) => s.projects).filter((p) => p.id !== '00000000-0000-0000-0000-000000000000')
   const connection = useApp((s) => s.status)
@@ -171,14 +172,14 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
       name: creating?.name ?? '',
       prompt: creating?.prompt ?? '',
       project_id: projectId,
-      provider: { kind: fallback?.kind ?? 'claude-code', instance: 'default' },
-      model: null,
-      effort: null,
-      permission_mode: settings?.default_permission_mode ?? 'supervised',
-      machine: { kind: 'home' },
+      provider: target?.thread.provider ?? { kind: fallback?.kind ?? 'claude-code', instance: 'default' },
+      model: target?.thread.model ?? null,
+      effort: target?.thread.effort ?? null,
+      permission_mode: target?.thread.permission_mode ?? settings?.default_permission_mode ?? 'supervised',
+      machine: target?.holder ? { kind: 'fixed', machine_id: target.holder, name: machineHub().set.displayName(target.holder) } : { kind: 'home' },
       timing,
       time_zone: scheduleState().timeZone,
-      thread_policy: 'new_each',
+      thread_policy: target ? 'continue' : 'new_each',
       missed: missedDefault(timing.kind),
       enabled: true,
     }
@@ -204,7 +205,7 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
   }, [schedule?.updated_at, schedule?.enabled])
   // The first provider list may arrive after a new form opened: take its default agent.
   useEffect(() => {
-    if (schedule || !available.length || available.some((p) => p.kind === draft.provider.kind)) return
+    if (schedule || target || !available.length || available.some((p) => p.kind === draft.provider.kind)) return
     const fallback = available.find((p) => p.kind === settings?.default_provider) ?? available[0]!
     setDraft((d) => ({ ...d, provider: { kind: fallback.kind, instance: 'default' } }))
   }, [available.length])
@@ -254,6 +255,7 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
     try {
       const body = { ...draft, permission_mode: permission }
       if (schedule) await saveTo(schedule, body)
+      else if (target) await createThreadSchedule(draft, target)
       else await createSchedule(body)
     } catch (e) {
       setError(problemLine(e, { action: schedule ? 'save the schedule' : 'create the schedule' }))
@@ -271,7 +273,7 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
   // The machine that will keep the timer once saved, named when it isn't the one that runs it.
   const here = machinesNow()
   const machineChanged = !schedule || JSON.stringify(draft.machine) !== JSON.stringify(draftOf(schedule).machine)
-  const home = schedule && !machineChanged ? schedule.holder : homeFor(draft.machine, schedule?.holder, here)
+  const home = target?.holder ?? (schedule && !machineChanged ? schedule.holder : homeFor(draft.machine, schedule?.holder, here))
   const runsOn = draft.machine.kind === 'home' ? '' : draft.machine.kind === 'fixed' ? (draft.machine.machine_id === here.localId ? '' : draft.machine.machine_id) : null
   const keeper = runsOn === home ? undefined : home ? (machines.find((row) => row.machineId === home)?.name ?? home) : null
   const parts = timingError ? null : summaryParts({ draft, machine: machineName, keeper, projectName, next, creating: !schedule })
@@ -428,6 +430,17 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
       </div>
 
       <div style={{ ...card, display: 'flex', flexDirection: 'column', paddingLeft: 14, paddingRight: 14, paddingTop: 4, paddingBottom: 4, marginTop: 12 }}>
+        {target ? <>
+          <CardRow icon={N.schedules} label="Continue in" testId="schedule-target-thread">
+            <Label color={t.text} size={13} lineHeight={18}>{target.thread.title || 'Untitled thread'}</Label>
+          </CardRow>
+          <CardRow icon={N.laptop} label="Computer" divided>
+            <Label color={t.text} size={13} lineHeight={18}>{machineName}</Label>
+          </CardRow>
+          <CardRow lead={<ProviderMark kind={draft.provider.kind} size={15} />} label="Agent" divided>
+            <Label color={t.text} size={13} lineHeight={18}>{`${draft.model || PROVIDER_LABEL[draft.provider.kind]} · ${draft.permission_mode}`}</Label>
+          </CardRow>
+        </> : <>
         <CardRow icon={N.laptop} label="Computer" testId="schedule-runs-on">
           <MachinePicker value={draft.machine} projectName={projectName} onChange={(machine) => patch({ machine })} />
         </CardRow>
@@ -467,10 +480,11 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
             )}
           />
         </CardRow>
+        </>}
       </div>
 
       <MoreOptions open={preset === 'cron' || review?.approve || undefined}>
-        <FormRow label="Each run">
+        {!target && <FormRow label="Each run">
           <MenuChip
             testId="schedule-thread"
             label="Each run"
@@ -482,7 +496,7 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
               { value: 'fresh_session', label: 'Adds to one thread, new session', detail: 'Every run starts fresh, without the earlier runs’ context.' },
             ]}
           />
-        </FormRow>
+        </FormRow>}
         <FormRow label="If it can’t run">
           <MenuChip
             testId="schedule-missed"
@@ -495,9 +509,9 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
             ]}
           />
         </FormRow>
-        <FormRow label="Permissions">
+        {!target && <FormRow label="Permissions">
           <PermissionPicker mode={permission} kind={draft.provider.kind} status={status} onChange={(mode) => patch({ permission_mode: mode })} />
-        </FormRow>
+        </FormRow>}
         {(draft.time_zone || timeZone) && draft.timing.kind !== 'every_hours' && (
           <FormRow label="Time zone">
             <Label color={t.textSecondary} size={13} lineHeight={18}>{draft.time_zone || timeZone}</Label>

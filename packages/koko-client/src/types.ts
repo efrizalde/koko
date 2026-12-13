@@ -5479,6 +5479,15 @@ export interface DoctorReport {
   generated_at: DateTime;
 }
 
+export interface MachineLoad {
+  cpu_percent: number | null;
+  cpu_count: number;
+  memory_total_bytes: number;
+  memory_available_bytes: number;
+  disk_total_bytes: number | null;
+  disk_free_bytes: number | null;
+}
+
 /** Per-machine data for the Machines page. Each machine serves it about itself. */
 export interface MachineInfo {
   cpu?: { model: string; logical_cores: number } | null;
@@ -6512,6 +6521,7 @@ export interface Methods {
   "network.update_all": [Empty, NetworkUpdateAllResult];
   "network.doctor": [{ machine_id?: MachineId | null }, DoctorReport];
   "machines.info": [Empty, MachineInfo];
+  "machines.load": [{ thread_id: ThreadId }, MachineLoad];
   "network.follow_updates.set": [{ enabled: boolean }, NetworkStatus];
   "network.keep_reachable.set": [{ enabled: boolean }, NetworkStatus];
   "network.relay_page.open": [NetworkRelayPageOpenParams, NetworkRelayPageOpenResult];

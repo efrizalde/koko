@@ -92,7 +92,10 @@ describe('tabReference', () => {
 })
 
 describe('dockReference', () => {
-  test('explorer and changes read their published references; other panels have none', () => {
+  test('a side chat links to the hosted thread on its own machine', () => {
+    expect(dockReference('side:child', 'parent', 'remote')).toEqual({ kind: 'thread-link', text: 'koko://thread/remote/child' })
+  })
+  test('explorer and changes read their published references', () => {
     publishSurfaceReference('explorer:thread-1', { kind: 'folder-path', text: '/repo/src' })
     publishSurfaceReference('diff:thread-1:list', { kind: 'commit', text: 'abc1234' })
     expect(dockReference('explorer', 'thread-1')).toEqual({ kind: 'folder-path', text: '/repo/src' })

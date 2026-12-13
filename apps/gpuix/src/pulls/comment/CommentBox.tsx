@@ -14,7 +14,7 @@ import { describe } from '../../problems/describe.ts'
 import { problemProps } from '../../problems/props.ts'
 import { toastProblem } from '../../problems/toast.ts'
 import { column, row } from '../../usage/controls.tsx'
-import { prCall } from '../client.ts'
+import { prCall, pullProjectKey, usePullMachine } from '../client.ts'
 import type { GithubImageContext } from '../markdown/githubImage.ts'
 import { draftKey, readDraft, saveDraft } from './drafts.ts'
 
@@ -40,7 +40,8 @@ export interface CommentBoxProps {
 }
 
 export function CommentBox({ target, onPending, onPosted, onFailed, testId = 'comment-box' }: CommentBoxProps) {
-  const key = draftKey(target.projectId, target.number, target.repo)
+  const machine = usePullMachine(target.projectId)
+  const key = draftKey(pullProjectKey(target.projectId, machine), target.number, target.repo)
   const [draft, setDraft] = useState(() => ({ key, text: readDraft(key) }))
   const text = draft.key === key ? draft.text : readDraft(key)
   const [blocked, setBlocked] = useState<{ key: string; error: Error } | null>(null)
@@ -57,7 +58,7 @@ export function CommentBox({ target, onPending, onPosted, onFailed, testId = 'co
     const { projectId, number, repo } = target
     change('')
     onPending(pending)
-    void prCall(projectId, 'github.issue.comment', { project_id: projectId, number, body, ...(repo ? { repo } : {}) }).then(
+    void prCall(projectId, 'github.issue.comment', { project_id: projectId, number, body, ...(repo ? { repo } : {}) }, machine).then(
       comment => onPosted(pending.id, comment),
       error => {
         onFailed(pending.id)

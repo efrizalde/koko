@@ -15,7 +15,7 @@ export function CloseDirtyDialog() {
   if (request && request !== shown) setShown(request)
   const current = request ?? shown
   if (!current) return null
-  const close = () => closeTab(current.leafId, current.key)
+  const close = 'close' in current ? current.close : () => closeTab(current.leafId, current.key)
   return (
     <AlertDialog open={!!request} onOpenChange={(open) => { if (!open) set(null) }} width={448} testId="close-dirty">
       <AlertDialogHeader>

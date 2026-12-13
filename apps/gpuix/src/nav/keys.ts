@@ -1,4 +1,4 @@
-import { closeActiveTab, closeFocusedPane, cycleTabs, focusGroupToward, numberTab, reopenTab, splitActive } from '../tabs/open.ts'
+import { closeFocusedPane, cycleTabs, focusGroupToward, numberTab, reopenTab, splitActive } from '../tabs/open.ts'
 import { paneRects } from '../split/Workspace.tsx'
 // Window shortcuts (`App.tsx` `useHotkey` + `state/navigation.ts`): F6 / Shift+F6 cycle the workspace's
 // focus areas (sidebar, conversation, composer, dock; Settings: section list, content), ⌘N new chat,
@@ -32,7 +32,7 @@ import { paneRects } from '../split/Workspace.tsx'
 // their own window shortcuts with `addWindowKeyHandler`; a handler that returns
 // true has consumed the event.
 import type { EventPayload } from '@gpuix/react'
-import { toggleDock } from '../dock/store.ts'
+import { closeFocusedTab, toggleDock } from '../dock/store.ts'
 import { getState, set } from '../state.ts'
 import { goBack, goForward, newThread, openThread } from './history.ts'
 import { goToNextAttention, markThreadUnread } from './attention.ts'
@@ -139,7 +139,7 @@ function shortcut(event: EventPayload): boolean {
   if (key === 'c' && m?.shift && !nav.paletteOpen && !kitOverlayOpen()) { void copyActiveSurface(); return true }
   if (m?.shift) return false
   if (home && !nav.paletteOpen && key && /^[1-9]$/.test(key)) return numberTab(Number(key))
-  if (key === 'w' && home && !nav.paletteOpen) return closeActiveTab()
+  if (key === 'w' && home && !nav.paletteOpen) return closeFocusedTab()
   switch (key) {
     case 'k':
       setNav({ paletteOpen: !nav.paletteOpen })

@@ -280,6 +280,7 @@ expression: names
 - network.update_all
 - network.doctor
 - machines.info
+- machines.load
 - network.follow_updates.set
 - network.keep_reachable.set
 - peer.ops.sync

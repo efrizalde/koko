@@ -22,7 +22,7 @@ import { desktopDiffTheme } from '../native/diff.ts'
 import { NativeDiffHeader } from '../native/DiffView.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import { Button } from '../kit/Button.tsx'
-import { openTab } from '../tabs/open.ts'
+import { openDockFile } from './store.ts'
 import { diffFileIcons } from '../native/diff-file-icons.ts'
 import { getFileIconName } from '../shared/lib/kit/fileIcons.ts'
 import { LoadingLines } from './loading.tsx'
@@ -288,7 +288,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path }: { thread: Thr
         <Label color={t.green} size={11}>{`+${files.reduce((n, f) => n + f.additions, 0)}`}</Label>
         <Label color={t.red} size={11}>{`−${files.reduce((n, f) => n + f.deletions, 0)}`}</Label>
         {group && <Label color={t.textTertiary} size={11} truncate style={{ flexGrow: 1 }}>{`· ${changedReposLabel(changedRepos, included.length)}`}</Label>}
-        {mode === 'list' && <Button size="sm" variant="ghost" testId="dock-diff-open-all" onClick={() => openTab(thread.id, { kind: 'diff' })}>Open all</Button>}
+        {mode === 'list' && <Button size="sm" variant="ghost" testId="dock-diff-open-all" onClick={() => openDockFile(thread.id, 'diff:')}>Open all</Button>}
       </div>
       <virtual-list testId={mode === 'list' ? 'dock-diff-list' : 'diff-tab-list'} style={{ flexGrow: 1, minHeight: 0, width: '100%' }}>
         {rows
@@ -358,8 +358,8 @@ const ChangeRow = memo(function ChangeRow({ file, threadId, repo }: { file: File
   const t = useTheme()
   const { name, folder } = fileParts(file, repo ?? '')
   return <div testId={`dock-change-${file.path}`} role="button" tabIndex={0}
-    onClick={(e) => openTab(threadId, { kind: 'diff', path: file.path }, { preview: (e.clickCount ?? 1) < 2, focus: false })}
-    onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') openTab(threadId, { kind: 'diff', path: file.path }) }}
+    onClick={(e) => openDockFile(threadId, `diff:${file.path}`, (e.clickCount ?? 1) < 2)}
+    onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') openDockFile(threadId, `diff:${file.path}`) }}
     style={{ display: 'flex', alignItems: 'center', gap: 8, height: 30, marginLeft: 6, marginRight: 6, paddingLeft: 8, paddingRight: 8, borderRadius: 6, cursor: 'pointer', hover: { backgroundColor: t.buttonSecondaryHover } }}>
     <Icon source={diffFileIcons[getFileIconName(file.path)] ?? DOCK_ICONS.changes} size={14} color={t.textSecondary} />
     <Label color={t.text} size={13} truncate style={{ flexShrink: 1 }}>{name}</Label>

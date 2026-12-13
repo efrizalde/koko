@@ -90,19 +90,20 @@ export function fileTabBuffer(threadId: string | null, tab: Tab): string | null 
   return thread?.project_id ? bufferKey({ projectId: thread.project_id }, tab.path) : null
 }
 
+export function closeTerminal(threadId: string | null, tab: Extract<Tab, { kind: 'terminal' }>) {
+  const close = tab.machineId
+    ? Promise.resolve().then(() => clientFor(tab.machineId!).call('terminals.close', { terminal_id: tab.id }))
+    : callThread(threadId, 'terminals.close', { terminal_id: tab.id })
+  void close.catch(() => {})
+}
+
 /** Close with the tab's own clean-up: a terminal's shell is closed with its tab, as the dock's terminal tabs did. A file with
  *  unsaved edits asks first (Save / Don't save / Cancel). */
 export function closeTabAction(leafId: string, key: string) {
   const group = getGroup(leafId)
   const tab = group.tabs.find((t) => tabKey(t) === key)
   if (!tab || tab.kind === 'chat') return
-  if (tab.kind === 'terminal') {
-    // A terminal on another machine is closed there: the thread's own daemon does not know it.
-    const close = tab.machineId
-      ? Promise.resolve().then(() => clientFor(tab.machineId!).call('terminals.close', { terminal_id: tab.id }))
-      : callThread(group.threadId, 'terminals.close', { terminal_id: tab.id })
-    void close.catch(() => {})
-  }
+  if (tab.kind === 'terminal') closeTerminal(group.threadId, tab)
   const buffer = fileTabBuffer(group.threadId, tab)
   if (buffer && getBuffer(buffer)?.dirty && tab.kind === 'file') {
     requestCloseDirty({ leafId, key, buffer, name: tab.path.split('/').pop() || tab.path })

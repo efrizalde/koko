@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { reusableTerminal, runInTerminal, runnableCode, type RunDeps, type RunTerminalClient } from './runInTerminal.ts'
+import { reusableTerminal, runInFreshTerminal, runInTerminal, runnableCode, type RunDeps, type RunTerminalClient } from './runInTerminal.ts'
 import type { MarkdownPart } from './markdown.tsx'
 import type { Group, Tab } from '../tabs/model.ts'
 
@@ -85,6 +85,19 @@ function fakeDeps(terminals: { id: string; alive: boolean }[], groups: { leafId:
 const sentText = (calls: Call[]) => Buffer.from(String(calls.find((c) => c.method === 'terminals.input')?.params.data), 'base64').toString()
 
 describe('runInTerminal', () => {
+  test('a project script never sends input to an open shell that could be busy or in another directory', async () => {
+    const { calls, deps, opened } = fakeDeps([{ id: 'busy', alive: true }], [{ leafId: 'a', group: group([termTab('busy')], 'terminal:busy') }])
+    const getClient = deps.client
+    deps.client = (id, machine) => {
+      expect(machine).toBe('remote')
+      return getClient(id)
+    }
+    await runInFreshTerminal('thread-1', 'bun run dev', 'remote', deps)
+    expect(opened).toEqual(['fresh'])
+    expect(calls.find((call) => call.method === 'terminals.input')?.params.terminal_id).toBe('fresh')
+    expect(sentText(calls)).toBe('bun run dev\n')
+  })
+
   test('reuses an open shell terminal and sends the exact text plus a trailing newline', async () => {
     const { calls, opened, deps, prompted } = fakeDeps([{ id: 't1', alive: true }], [{ leafId: 'a', group: group([termTab('t1')], 'terminal:t1') }])
     const id = await runInTerminal('thread-1', 'echo "hi $HOME"\nls', deps)

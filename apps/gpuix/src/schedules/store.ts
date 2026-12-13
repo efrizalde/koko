@@ -16,6 +16,7 @@ import type {
   ScheduleRun,
   ScheduleTiming,
   SchedulesChangedNotification,
+  Thread,
 } from '../../../../packages/koko-client/src/types.ts'
 import { NETWORK_FEATURES, REPO_SCHEDULES_FILE } from '../../../../packages/koko-client/src/types.ts'
 import { OfflineError } from '../../../../packages/koko-client/src/machineClient.ts'
@@ -38,6 +39,7 @@ export interface NewSchedule {
   /** An example's name and timing (the empty page's examples). */
   name?: string
   timing?: ScheduleTiming
+  target?: { thread: Thread; holder: Holder }
 }
 
 interface State {
@@ -45,6 +47,7 @@ interface State {
   schedules: Record<string, ListedSchedule>
   loaded: boolean
   error: Failure | null
+  holderErrors: Record<Holder, Failure | undefined>
   /** The home machine's time zone, for new schedules. */
   timeZone: string
   /** The open schedule's list key. */
@@ -56,7 +59,7 @@ interface State {
   repoProblems: RepoScheduleProblem[]
 }
 
-let state: State = { schedules: {}, loaded: false, error: null, timeZone: '', openId: null, creating: null, deleting: null, repoProblems: [] }
+let state: State = { schedules: {}, loaded: false, error: null, holderErrors: {}, timeZone: '', openId: null, creating: null, deleting: null, repoProblems: [] }
 const listeners = new Set<() => void>()
 export const scheduleState = () => state
 export function setSchedules(patch: Partial<State>) {
@@ -112,8 +115,8 @@ export function openSchedule(key: string | null) {
 }
 
 /** "New schedule", or "Schedule…" on a task with its text as the prompt. */
-export function newSchedule(prompt = '', projectId: ProjectId | null = null, example?: { name: string; timing: ScheduleTiming }) {
-  setSchedules({ openId: null, creating: { prompt, projectId, nonce: Date.now(), ...example } })
+export function newSchedule(prompt = '', projectId: ProjectId | null = null, options?: Pick<NewSchedule, 'name' | 'timing' | 'target'>) {
+  setSchedules({ openId: null, creating: { prompt, projectId, nonce: Date.now(), ...options } })
 }
 
 /** Newest first by creation, as the list shows them. */
@@ -142,12 +145,14 @@ export function projectCopies(): ProjectCopies[] {
   }))
 }
 
-/** The other machines whose schedules the list reads: members of the network that this window reaches. */
-function remoteHolders(): string[] {
+/** Include a directly paired machine while inspecting one of its threads or schedules. */
+function remoteHolders(focused?: Holder): string[] {
   const hub = machineHub()
-  if (hub.machineCount <= 1) return []
+  if (hub.machineCount <= 1 && !focused) return []
   const local = hub.localMachineId
-  return hub.connections().filter((c) => c.record.member && c.record.machineId !== local).map((c) => c.record.machineId)
+  const holders = hub.connections().filter((c) => c.record.member && c.record.machineId !== local).map((c) => c.record.machineId)
+  if (focused && focused !== local && !holders.includes(focused)) holders.push(focused)
+  return holders
 }
 
 /** The client of the machine that keeps a schedule. Throws a readable error when it is away. */
@@ -169,27 +174,26 @@ async function readList(holder: Holder, token: number): Promise<void> {
     if (!holder) publish({ timeZone: result.time_zone, loaded: true, error: null, repoProblems: result.repo_problems ?? [] })
     else {
       saveCache()
-      publish()
+      publish({ holderErrors: { ...state.holderErrors, [holder]: undefined } })
     }
   } catch (error) {
     if (token !== generation) return
     if (!holder) return publish({ loaded: true, error: failure('load the schedules', error) })
     // Away (or a Koko without schedules): its last list stays, marked unavailable.
     if (lists[holder]) lists[holder] = { ...lists[holder]!, offline: true }
-    publish()
+    publish({ holderErrors: { ...state.holderErrors, [holder]: failure('load the schedules', error) } })
   }
 }
 
-export async function refreshSchedules() {
+export async function refreshSchedules(focused?: Holder) {
   const token = ++generation
-  await Promise.all(['', ...remoteHolders()].map((holder) => readList(holder, token)))
+  await Promise.all(['', ...remoteHolders(focused)].map((holder) => readList(holder, token)))
 }
 
-/** Mounted with the Schedules page: every machine's list and every change to it. */
-export function useSchedulesFeed() {
+export function useSchedulesFeed(focused?: Holder) {
   const status = useApp((s) => s.status)
   const machines = useMachines()
-  const reachable = machines.filter((m) => !m.isLocal && m.member && !m.offline).map((m) => m.machineId).sort().join()
+  const reachable = machines.filter((m) => !m.isLocal && (m.member || m.machineId === focused) && !m.offline).map((m) => m.machineId).sort().join()
   useEffect(() => {
     const offs: (() => void)[] = []
     const listen = (holder: Holder, client: KokoClient) =>
@@ -206,26 +210,26 @@ export function useSchedulesFeed() {
       }))
     const local = getClient()
     if (local) listen('', local)
-    for (const holder of remoteHolders()) {
+    const members = new Set(remoteHolders(focused))
+    for (const holder of members) {
       try {
         listen(holder, machineHub().set.handleFor(holder))
       } catch {}
     }
     // A machine that left the network takes its rows with it.
     loadCache()
-    const members = new Set(remoteHolders())
     // Only once the machines are known: at startup the list of members may not have loaded yet.
     if (machineHub().localMachineId) {
       for (const holder of Object.keys(lists)) if (holder && !members.has(holder)) delete lists[holder]
       saveCache()
     }
     for (const holder of members) if (!machines.find((m) => m.machineId === holder && !m.offline) && lists[holder]) lists[holder] = { ...lists[holder]!, offline: true }
-    void refreshSchedules()
+    void refreshSchedules(focused)
     return () => {
       offs.forEach((off) => off())
       generation++
     }
-  }, [status, reachable])
+  }, [status, reachable, focused])
 }
 
 // ---- changes, each sent to the machine that keeps the schedule ----
@@ -243,6 +247,34 @@ export async function createSchedule(draft: ScheduleDraft): Promise<ListedSchedu
   putIn(holder, schedule)
   publish({ openId: listKey(holder, schedule.id), creating: null })
   return { ...schedule, holder }
+}
+
+export async function createThreadSchedule(draft: ScheduleDraft, { thread, holder }: NonNullable<NewSchedule['target']>) {
+  const client = holderClient(holder)
+  // A due timer must not fire between creation and binding, which would start a different thread.
+  const created = await client.call('schedules.create', { ...draft, machine: { kind: 'home' }, thread_policy: 'continue', enabled: false })
+  let linked: Schedule
+  try {
+    linked = await client.call('schedules.keep_thread', { id: created.id, thread_id: thread.id })
+  } catch (error) {
+    try {
+      await client.call('schedules.delete', { id: created.id })
+      dropFrom(holder, created.id)
+      publish()
+    } catch (cleanupError) {
+      toastProblem(cleanupError, { action: 'remove the unlinked, paused schedule' })
+    }
+    throw error
+  }
+  if (draft.enabled) {
+    try {
+      linked = await client.call('schedules.set_enabled', { id: linked.id, enabled: true })
+    } catch (error) {
+      toastProblem(error, { action: 'start the new schedule' })
+    }
+  }
+  putIn(holder, linked)
+  publish(state.creating?.target?.thread === thread ? { openId: listKey(holder, linked.id), creating: null } : {})
 }
 
 /** Save changes where the schedule lives. */

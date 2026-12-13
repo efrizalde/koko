@@ -73,8 +73,9 @@ function checkoutOn(threadId: string, machineId: string): string | undefined {
 }
 
 /** Open a terminal on another machine as a tab of the thread (U4). It is created on that machine's own daemon. */
-export async function openTerminalOn(threadId: string, machine: TerminalMachine, leaf?: string): Promise<void> {
+export async function openTerminalOn(threadId: string, machine: TerminalMachine, leaf?: string, onCreated?: (id: string, machineId: string) => void): Promise<void> {
   const cwd = checkoutOn(threadId, machine.machineId)
   const info = await clientFor(machine.machineId).call('terminals.create', { cols: 100, rows: 24, ...(cwd ? { cwd } : {}) })
+  if (onCreated) return onCreated(info.id, machine.machineId)
   openTab(threadId, { kind: 'terminal', id: info.id, machineId: machine.machineId }, leaf ? { leaf } : undefined)
 }

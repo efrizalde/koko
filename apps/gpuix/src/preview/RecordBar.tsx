@@ -1,3 +1,4 @@
+import { browserOwner } from './identity.ts'
 // Recording controls for the Browser tab: a compact Record button in the
 // chrome (red dot and elapsed time while recording, so the state is
 // unmistakable at rest), its settings in the More menu, and a strip under
@@ -91,7 +92,8 @@ export function RecordStrip({ threadId }: { threadId: string }) {
     const target = saveRecordingCopy(threadId, folder)
     if (target) setSaved(target)
   }
-  const projectId = getState().threads.find(thread => thread.id === threadId)?.project_id ?? ''
+  const owner = browserOwner(threadId)
+  const projectId = getState().threads.find(thread => thread.id === owner)?.project_id ?? ''
   const install = s.needsFfmpeg ? resolveAction({ id: 'install_tool', label: 'Install ffmpeg', params: { tool: 'ffmpeg' } }, { projectId, retry: () => void retryExport(threadId) }, 'preview-record-install') : null
   return <div testId="preview-record-strip" style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 36, flexShrink: 0, paddingLeft: 10, paddingRight: 8, paddingTop: 4, paddingBottom: 4, borderBottomWidth: 1, borderColor: t.surfaceDivider, backgroundColor: t.buttonSecondary }}>
     {s.phase === 'recording' && <>

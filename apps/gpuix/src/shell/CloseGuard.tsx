@@ -9,8 +9,8 @@ import { Dialog } from '../nav/overlay.tsx'
 import { errorText } from '../nav/actions.ts'
 import { callThread, flushTranscriptCache, getState, type StateThread } from '../state.ts'
 import { Label, ProviderMark, useTheme } from '../ui.tsx'
-import { load, save, flush } from './persist.ts'
-import { closeActiveTab } from '../tabs/open.ts'
+import { load, save, flushBeforeClose } from './persist.ts'
+import { closeFocusedTab } from '../dock/store.ts'
 import { closeRequestSource } from '../tabs/closeKey.ts'
 import { dirtyBufferKeys, getBuffer, saveBuffer } from '../dock/fileBuffers.ts'
 import { flushAutosaves } from '../dock/autosave.ts'
@@ -35,12 +35,15 @@ export function CloseGuard() {
     if (!renderer.setCloseGuard || !renderer.resolveCloseRequest) return
     const off = setWindowCloseHandler(renderer, () => {
       // ⌘W closes the active document tab, never the thread; on the chat tab the window closes as before (ADE-54).
-      if (closeRequestSource() !== 'pointer' && closeActiveTab()) return false
+      if (closeRequestSource() !== 'pointer' && closeFocusedTab()) return false
       // Pending autosaves flush first (#336): only buffers that still could not save (conflicted, refused) ask.
-      return flushAutosaves(undefined, false).then(() => {
+      return flushAutosaves(undefined, false).then(async () => {
         const dirty = dirtyBufferKeys()
         // Transcripts written behind are saved first, so the next launch draws them at once.
-        if (!dirty.length && !busyThreads()) return flushTranscriptCache().then(() => true, () => true)
+        if (!dirty.length && !busyThreads()) {
+          await flushBeforeClose()
+          return flushTranscriptCache().then(() => true, () => true)
+        }
         setUnsaved(dirty.length ? dirty : null); setPending(dirty.length ? null : busyThreads()); setAskAgain(true); setError('')
         return new Promise<boolean>((done) => { resolve.current = done })
       })
@@ -57,13 +60,13 @@ export function CloseGuard() {
     return () => { resolve.current?.(false); resolve.current = null; off() }
   }, [renderer])
   const finish = (allow: boolean) => {
-    if (allow) { save('koko.askBeforeClose', askAgain); flush() }
+    if (allow) save('koko.askBeforeClose', askAgain)
     const done = resolve.current
     resolve.current = null
     // An allowed decision removes the native window immediately; do not queue
     // a React commit against a renderer whose window has gone.
     if (!allow) { setPending(null); setUnsaved(null); done?.(false); return }
-    void flushTranscriptCache().catch(() => {}).finally(() => done?.(true))
+    void Promise.allSettled([flushBeforeClose(), flushTranscriptCache()]).then(() => done?.(true))
   }
   // The unsaved files are settled: go on to the working threads, or close.
   const afterFiles = () => {

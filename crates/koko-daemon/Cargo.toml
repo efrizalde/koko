@@ -24,6 +24,8 @@ directories.workspace = true
 ed25519-dalek = "=3.0.0"
 futures.workspace = true
 libc.workspace = true
+fs2 = "=0.4.3"
+sysinfo = { version = "=0.37.2", default-features = false, features = ["system"] }
 # Rasterizes SVG site icons for reply links (`link_icon.rs`): the version GPUI already ships in the desktop addon,
 # without text, fonts or embedded raster images.
 resvg = { version = "=0.46.0", default-features = false }

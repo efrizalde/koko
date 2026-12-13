@@ -2567,6 +2567,11 @@ async fn dispatch_part_16(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             ok(crate::network::doctor::report(state, p.machine_id.as_deref()).await)
         }
         MachinesInfo::NAME => ok(crate::network::machine_info::info(state).await),
+        MachinesLoad::NAME => {
+            let p: MachinesLoadParams = parse(params)?;
+            let thread = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(tokio::task::spawn_blocking(move || crate::machine_load::sample(&thread.cwd)).await.map_err(internal)?)
+        }
         // Daemon-to-daemon methods are answered on a session (`network::peers::dispatch`), never here.
         PeerOpsSync::NAME
         | PeerOpsPush::NAME

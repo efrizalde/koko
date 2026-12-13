@@ -15,7 +15,6 @@ async function click(id: string) {
 try {
   await app.getByTestId('environment-toggle').waitFor({ timeoutMs: 60000 })
   await click('environment-toggle')
-  await app.getByTestId('environment-note').waitFor({ timeoutMs: 15000 })
   await app.getByTestId('environment-branch').waitFor({ timeoutMs: 15000 })
   await app.clock.pause(); await app.clock.fastForward(250)
   await app.screenshot({ path: `${out}/panel-${process.argv[2] ?? 'dark'}.png` })

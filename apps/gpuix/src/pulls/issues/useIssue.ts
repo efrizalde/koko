@@ -3,7 +3,7 @@ import { asError } from '../../../../../packages/koko-client/src/problem.ts'
 import type { IssueDetailResult } from '../../../../../packages/koko-client/src/types.ts'
 import { useMachines } from '../../machines/index.ts'
 import { useApp } from '../../state.ts'
-import { prCall, prClient } from '../client.ts'
+import { prCall, prClient, pullProjectKey, usePullMachine } from '../client.ts'
 
 const details = new Map<string, IssueDetailResult>()
 
@@ -12,8 +12,9 @@ const details = new Map<string, IssueDetailResult>()
 export function useIssue(projectId: string, number: number, repo?: string) {
   const connection = useApp(s => s.status)
   useMachines() // A remote project's reconnect retries its open issue.
-  const client = prClient(projectId)
-  const key = `${projectId}/${repo ?? ''}:${number}`
+  const machine = usePullMachine(projectId)
+  const client = prClient(projectId, machine)
+  const key = `${pullProjectKey(projectId, machine)}/${repo ?? ''}:${number}`
   const [detail, setDetail] = useState<IssueDetailResult | null>(() => details.get(key) ?? null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<Error | null>(null)
@@ -22,7 +23,7 @@ export function useIssue(projectId: string, number: number, repo?: string) {
     if (connection !== 'open') return
     let canceled = false
     setLoading(true)
-    void prCall(projectId, 'github.issue.detail', { project_id: projectId, number, ...(repo ? { repo } : {}) }).then(next => {
+    void prCall(projectId, 'github.issue.detail', { project_id: projectId, number, ...(repo ? { repo } : {}) }, machine).then(next => {
       if (canceled) return
       const known = details.get(key)
       const value = known && JSON.stringify(known) === JSON.stringify(next) ? known : next

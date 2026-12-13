@@ -78,7 +78,7 @@ export function GroupContent({ leafId, children }: { leafId: string; children: R
 /** A document tab's box. It takes keyboard focus when it opens, so typing never lands in the hidden chat's composer. A preview
  *  tab the reader scrolls or types in is kept (single click → italic tab → permanent once used). */
 
-function DocumentHost({ testId, onUsed, children }: { testId: string; onUsed?: () => void; children: ReactNode }) {
+export function DocumentHost({ testId, onUsed, children }: { testId: string; onUsed?: () => void; children: ReactNode }) {
   const renderer = useGpuixRequired()
   const [node, setNode] = useState<PublicInstance | null>(null)
   const keys = useRef<((event: DocumentKey) => boolean) | null>(null)
@@ -121,7 +121,7 @@ function Measured({ children, defer = false }: { defer?: boolean; children: (wid
 }
 
 /** One terminal session. A session that is gone (the daemon restarted) offers a fresh shell in the same tab. */
-function TerminalTab({ leafId, threadId, tab }: { leafId: string; threadId: string; tab: Extract<Tab, { kind: 'terminal' }> }) {
+export function TerminalTab({ leafId, threadId, tab, onReplace, onExit }: { leafId?: string; threadId: string; tab: Extract<Tab, { kind: 'terminal' }>; onReplace?: (id: string) => void; onExit?: () => void }) {
   const open = useApp((s) => s.status === 'open')
   // A terminal on another machine follows that machine's connection (it is listed from, and restarted on, that machine).
   const machineId = tab.machineId
@@ -144,6 +144,7 @@ function TerminalTab({ leafId, threadId, tab }: { leafId: string; threadId: stri
     const created = machineId
       ? await clientFor(machineId).call('terminals.create', { cols: 100, rows: 24 })
       : await requireThreadClient(threadId).call('terminals.create', { thread_id: threadId, cols: 100, rows: 24 })
+    if (!leafId) return onReplace?.(created.id)
     updateGroup(leafId, (g) => ({ ...g, tabs: g.tabs.map((t) => tabKey(t) === key ? { kind: 'terminal', id: created.id, ...(machineId ? { machineId } : {}) } : t), active: `terminal:${created.id}` }))
   }
   if (info === null) return <LoadingLines testId="terminal-tab-loading" />
@@ -159,8 +160,8 @@ function TerminalTab({ leafId, threadId, tab }: { leafId: string; threadId: stri
   )
   return <div testId="terminal-tab" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0, overflow: 'hidden' }}>
     <Screen key={info.id} info={info} threadId={threadId} {...(machineId ? { machineId } : {})} width={800}
-      onTitle={(title) => { if (title !== tab.title && !tab.cli) updateGroup(leafId, (g) => ({ ...g, tabs: g.tabs.map((t) => tabKey(t) === key ? { ...tab, title } : t) })) }}
-      onExit={() => closeTabAction(leafId, key)} />
+      onTitle={(title) => { if (leafId && title !== tab.title && !tab.cli) updateGroup(leafId, (g) => ({ ...g, tabs: g.tabs.map((t) => tabKey(t) === key ? { ...tab, title } : t) })) }}
+      onExit={() => leafId ? closeTabAction(leafId, key) : onExit?.()} />
   </div>
 }
 

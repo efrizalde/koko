@@ -62,6 +62,7 @@ export const SLOW_METHODS: readonly string[] = [
   "projects.scan_repos",
   "projects.map",
   "machines.info",
+  "machines.load",
   "cursor.status",
   "cursor.setup",
   "acp.registry.list",

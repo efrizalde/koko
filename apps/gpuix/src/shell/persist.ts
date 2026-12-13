@@ -178,6 +178,12 @@ export function flush() {
   }
 }
 
+export async function flushBeforeClose() {
+  clearTimeout(timer)
+  await writeQueue
+  flush()
+}
+
 /** Async debounce flush so large draft writes never block keystroke frames. */
 function flushAsync() {
   const job = prepareFlush()

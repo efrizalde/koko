@@ -3,6 +3,7 @@ import { ProblemRow, ProblemState } from '../kit/Problem.tsx'
 import { problemLook } from '../problems/props.ts'
 import { TerminalSheetView } from '../onboarding/TerminalSheet.tsx'
 import { closeGhSheet, GH_INSTALL_URL, ghSheet, ghSheetExited, installGh, signInGh } from './ghSetup.ts'
+import { usePullMachine } from './client.ts'
 import { partialCopy, problemCopy } from './problemCopy.ts'
 import { Skeleton } from '../kit/Skeleton.tsx'
 import { DURATION, EASE } from '../motion/tokens.ts'
@@ -18,8 +19,9 @@ export function copy(text: string) { void writeClipboardText(text).catch(() => {
 export function Problem({ error, refresh, projectId, noun = 'pull requests' }: { error: unknown; refresh: () => void; projectId?: string; noun?: string }) {
   const problem = ghProblem(error)
   const copy = problemCopy(problem, noun)
-  const fix = copy.action === 'install-gh' ? () => projectId ? installGh(projectId, refresh) : openUrl(GH_INSTALL_URL)
-    : copy.action === 'sign-in-gh' && projectId ? () => signInGh(projectId, refresh) : undefined
+  const machine = usePullMachine(projectId)
+  const fix = copy.action === 'install-gh' ? () => projectId ? installGh(projectId, refresh, machine) : openUrl(GH_INSTALL_URL)
+    : copy.action === 'sign-in-gh' && projectId ? () => signInGh(projectId, refresh, machine) : undefined
   return <ProblemState testId="pr-problem" {...problemLook(problem.kind)} title={copy.title} body={copy.body} detail={problem.detail}
     primary={fix && copy.primaryLabel ? { label: copy.primaryLabel, onClick: fix } : undefined}
     secondary={{ label: copy.retryLabel, onClick: refresh }} />

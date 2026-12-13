@@ -63,6 +63,7 @@ export interface TabsProps {
   onSelect: (key: string) => void
   onClose?: (key: string) => void
   onDoubleClick?: (key: string) => void
+  onTabMenu?: (key: string, at: { x: number; y: number }) => void
   /** A press on a tab (drag starts here); `rect` is the tab's window rect. */
   onTabMouseDown?: (key: string, event: EventPayload, rect: LayoutRect | null) => void
   onTabMouseUp?: (key: string, event: EventPayload) => void
@@ -300,6 +301,9 @@ const TabView = memo(function TabView({ item, index, size, active, focused, prop
       aria-selected={active}
       aria-label={item.tooltip ?? item.label}
       tabIndex={active ? 0 : -1}
+      onAuxClick={props.onTabMenu ? event => {
+        if (event.isRightClick || event.button === 2) props.onTabMenu!(item.key, { x: event.x ?? 0, y: event.y ?? 0 })
+      } : undefined}
       onMouseDown={(event) => {
         if ((event.button ?? 0) !== 0) return
         props.onTabMouseDown?.(item.key, event, node.current ? renderer?.getElementBounds?.(node.current.id) ?? null : null)
@@ -313,6 +317,11 @@ const TabView = memo(function TabView({ item, index, size, active, focused, prop
         else props.onSelect(item.key)
       }}
       onKeyDown={(event) => {
+        if (event.key === 'f10' && event.modifiers?.shift && props.onTabMenu && node.current) {
+          const rect = renderer?.getElementBounds?.(node.current.id)
+          if (rect) props.onTabMenu(item.key, { x: rect.x, y: rect.y + rect.height })
+          return
+        }
         if (event.key === 'enter' || event.key === 'space') { if (!item.disabled) props.onSelect(item.key) }
         else if (event.key === 'left' || event.key === 'right') {
           // From the tab's place among the live items (`index` also counts tabs still animating out).

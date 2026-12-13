@@ -2,7 +2,7 @@
 // before any React or native module) can raise it; `CloseDirty.tsx` shows it.
 import { useSyncExternalStore } from 'react'
 
-export interface CloseDirtyRequest { leafId: string; key: string; buffer: string; name: string }
+export type CloseDirtyRequest = { buffer: string; name: string } & ({ leafId: string; key: string } | { close: () => void })
 let pending: CloseDirtyRequest | null = null
 const listeners = new Set<() => void>()
 

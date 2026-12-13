@@ -34,6 +34,7 @@ import { GithubImages, GithubMarkdown } from '../markdown/GithubMarkdown.tsx'
 import type { GithubImageContext } from '../markdown/githubImage.ts'
 import { commentEvents, stateWord, type IssueStateWord } from './model.ts'
 import { startIssueThread } from './startThread.ts'
+import { usePullMachine } from '../client.ts'
 import { useIssue } from './useIssue.ts'
 
 const ICONS = { open: glyph(Target01Icon), done: glyph(CheckmarkCircle02Icon), muted: glyph(CancelCircleIcon), start: glyph(SparklesIcon), merge: glyph(GitMergeIcon), external: glyph(LinkSquare02Icon) }
@@ -125,6 +126,7 @@ function Reading({ detail, compact }: { detail: IssueDetailResult; compact: bool
 
 export function IssueDetail({ project, number, repo, onBack, showBack = true, width }: { project: Project; number: number; /** Group projects: the member repository the issue is in. */ repo?: string; onBack: () => void; showBack?: boolean; width: number }) {
   const t = useTheme()
+  const machine = usePullMachine(project.id)
   const { detail, loading, error, refresh, update } = useIssue(project.id, number, repo)
   const target = useMemo<GithubImageContext>(() => ({ projectId: project.id, number, ...(repo ? { repo } : {}) }), [project.id, number, repo])
   // A comment posted from the box: shown at once, then GitHub's copy; one that failed goes back to the box.
@@ -150,10 +152,10 @@ export function IssueDetail({ project, number, repo, onBack, showBack = true, wi
   const start = useCallback(() => {
     if (!detail || starting) return
     setStarting(true)
-    void startIssueThread(project.id, detail, repo ? `${project.name} / ${repoName}` : undefined)
+    void startIssueThread(project.id, detail, repo ? `${project.name} / ${repoName}` : undefined, machine)
       .catch(e => toastProblem(e, { action: 'start a thread' }))
       .finally(() => setStarting(false))
-  }, [detail, starting, project, repo, repoName])
+  }, [detail, starting, project, repo, repoName, machine])
   const side: ReactNode = detail && <Sidebar detail={detail} project={project} compact={compact} {...(repo ? { repo } : {})} />
   const rows = detail && <>
     {items.map((item, i) => <TimelineRow key={item.id} item={item} last={i === items.length - 1 && unread <= 0} inline={false} selectable={false} selected={[]} onToggle={noop} />)}
@@ -164,9 +166,9 @@ export function IssueDetail({ project, number, repo, onBack, showBack = true, wi
     <div key="end" style={{ height: 48 }} />
   </>
   return <div testId="issue-detail" style={{ ...column, flexGrow: 1, minHeight: 0, minWidth: 0 }}>
-    <div style={{ ...row, gap: 8, minHeight: 46, flexShrink: 0, paddingLeft: 12, paddingRight: 12, paddingTop: 4, paddingBottom: 4, borderBottomWidth: 1, borderColor: t.border }}>
+    <div style={{ ...row, flexWrap: 'wrap', gap: 8, minHeight: 46, flexShrink: 0, paddingLeft: 12, paddingRight: 12, paddingTop: 4, paddingBottom: 4, borderBottomWidth: 1, borderColor: t.border }}>
       {showBack && <IconButton icon={N.arrowLeft} label="Back to issues" testId="issue-back" onClick={onBack} />}
-      <RepoBadge testId="issue-repo" name={repoName} projectId={project.id} {...(repo ? { repo } : {})} maxWidth={240} />
+      <RepoBadge testId="issue-repo" name={repoName} projectId={project.id} {...(repo ? { repo } : {})} maxWidth={width < 600 ? 104 : 240} />
       <Label color={t.textSecondary} size={12.5} lineHeight={18}>{`#${number}`}</Label>
       {issue && <><Label color={t.textTertiary} size={12.5} lineHeight={18}>·</Label><StatePill word={stateWord(issue)} /></>}
       <div style={{ flexGrow: 1 }} />
@@ -176,7 +178,7 @@ export function IssueDetail({ project, number, repo, onBack, showBack = true, wi
         <MenuItem id="copy" testId="issue-copy-link" label="Copy link" disabled={!issue} onSelect={() => issue && copy(issue.url)} />
       </Menu>
       <IconButton icon={ICONS.external} label="Open on GitHub" testId="issue-open-github" disabled={!issue} onClick={() => issue && openUrl(issue.url)} />
-      <Button variant="primary" icon={ICONS.start} testId="issue-start-thread" busy={starting} disabled={!detail || !settings || starting} onClick={start}>Start a thread</Button>
+      <Button variant="primary" icon={ICONS.start} label="Start a thread" testId="issue-start-thread" busy={starting} disabled={!detail || !settings || starting} onClick={start}>{width < 600 ? undefined : 'Start a thread'}</Button>
     </div>
     {error && !detail && <div style={{ padding: 24 }}><Problem error={error} projectId={project.id} noun="this issue" refresh={refresh} /></div>}
     {!detail && !error && <div style={{ padding: 24 }}><PrLoading label="Loading issue…" /></div>}

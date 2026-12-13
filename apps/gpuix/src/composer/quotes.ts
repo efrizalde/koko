@@ -20,6 +20,10 @@ export interface Quote {
   text: string
   /** Whose message the selection came from. Absent on drafts saved before #290: those are assistant quotes. */
   role?: QuoteRole
+  /** A side transcript belongs only to the draft on its parent thread's machine. */
+  side?: { hostId: ThreadId; machineId?: string }
+  /** A selection carried into a fork must not follow a reused thread ID on another machine. */
+  destination?: { threadId: ThreadId; machineId?: string }
   /** The selection ran past `MAX_QUOTE_CHARS` and was cut. */
   truncated: boolean
   sourceThreadId: ThreadId
@@ -41,9 +45,21 @@ export function makeQuote(id: string, selected: string, sourceThreadId: ThreadId
   return { id, text, role, truncated, sourceThreadId, sourceSeq, comment: '' }
 }
 
+export function quoteFitsDraft(quote: Quote, threadId?: string, machineId?: string): boolean {
+  if (quote.destination && (quote.destination.threadId !== threadId || quote.destination.machineId !== machineId)) return false
+  return !quote.side || (quote.side.hostId === threadId && quote.side.machineId === machineId)
+}
+
+export function mergeQuote(list: Quote[], quote: Quote): Quote[] {
+  const held = list.find(item => item.id === quote.id)
+  if (!held) return list.length < MAX_QUOTES ? [...list, quote] : list
+  if (!quote.side || (quote.text === held.text && quote.truncated === held.truncated)) return list
+  return list.map(item => item === held ? { ...quote, comment: held.comment } : item)
+}
+
 /** The chip's source line: whose message, and whether the selection was cut. */
 export function quoteSourceLabel(quote: Quote): string {
-  const whose = quote.role === 'user' ? 'Your message' : 'Assistant reply'
+  const whose = quote.side ? 'Side chat' : quote.role === 'user' ? 'Your message' : 'Assistant reply'
   return quote.truncated ? `${whose} · truncated` : whose
 }
 
@@ -66,7 +82,7 @@ export function quoteJumpQuery(text: string): string {
  */
 export function serializeQuote(quote: Quote): string {
   const lines = quote.text.split('\n').map((line) => `> ${line}`)
-  const whose = quote.role === 'user' ? 'my own earlier message' : "the assistant's earlier reply"
+  const whose = quote.side ? 'the side chat' : quote.role === 'user' ? 'my own earlier message' : "the assistant's earlier reply"
   const head = quote.truncated ? `Quoting part of ${whose} (selection truncated):` : `Quoting ${whose}:`
   const parts = [head, ...lines]
   if (quote.comment.trim()) parts.push('', quote.comment.trim())

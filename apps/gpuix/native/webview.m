@@ -76,6 +76,7 @@ static BOOL releaseFocus(NSWindow *window) {
 @property KokoWebClip *clip;
 @property NSArray<NSArray<NSNumber *> *> *roundedClips;
 @property BOOL placed;
+@property BOOL muted;
 @property NSNumber *generation;
 @property NSArray<NSString *> *allowedOrigins;
 @property NSInteger layer;
@@ -198,7 +199,7 @@ static NSString *leafFingerprint(SecTrustRef trust) {
   if (self.hasVisibility && self.lastVisible == visible) return;
   self.hasVisibility = YES; self.lastVisible = visible;
   emit(@{@"id":self.identifier,@"generation":self.generation,@"type":@"visibility",@"visible":@(visible)});
-  [self.web setAllMediaPlaybackSuspended:!visible completionHandler:^{}];
+  [self.web setAllMediaPlaybackSuspended:(!visible || self.muted) completionHandler:^{}];
   NSString *script = [NSString stringWithFormat:@"window.kokoVisible && window.kokoVisible(%@)", visible ? @"true" : @"false"];
   [self.web evaluateJavaScript:script completionHandler:nil];
 }
@@ -416,6 +417,11 @@ void koko_web_command(const char *json) {
     }
     if (!host) return;
     if ([op isEqual:@"hide"]) { host.placed = NO; [host visibility]; return; }
+    if ([op isEqual:@"mute"]) {
+      host.muted = [cmd[@"muted"] boolValue];
+      [host.web setAllMediaPlaybackSuspended:(!host.lastVisible || host.muted) completionHandler:^{}];
+      return;
+    }
     if ([op isEqual:@"navigate"]) {
       NSURL *url = [NSURL URLWithString:cmd[@"url"]];
       if (![host allowsURL:url]) return;

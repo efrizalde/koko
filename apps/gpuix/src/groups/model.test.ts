@@ -50,6 +50,8 @@ describe('remotes and gating', () => {
     expect(remoteSlug('https://github.com/acme/web')).toBe('acme/web')
     expect(remoteSlug(null)).toBeNull()
     expect(remoteWebUrl('git@github.com:acme/api.git')).toBe('https://github.com/acme/api')
+    expect(remoteWebUrl('https://user:secret@example.org/team/app.git?token=value')).toBe('https://example.org/team/app')
+    expect(remoteWebUrl('ssh://git@example.org/team/app.git')).toBe('https://example.org/team/app')
     expect(remoteWebUrl('/srv/git/api')).toBeNull()
   })
   test('group projects need daemon 0.15.0', () => {

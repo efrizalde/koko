@@ -1,3 +1,4 @@
+import { browserOwner } from './identity.ts'
 // Preview recording sessions: capture the tab viewport as frames streamed to
 // disk, collect the input events the page reports, then export a clip and
 // attach it to the thread's draft. Frames are snapshots of the embedded page
@@ -304,7 +305,7 @@ export async function exportSession(dir: string, manifest: Manifest, notice?: st
   if (poster && posterPath) { try { copyFileSync(path.join(dir, poster.file), posterPath) } catch { /* the clip stands alone */ } }
   const bytes = statSync(outPath).size
   const clipMs = Math.round(output.reduce((sum, frame) => sum + frame.seconds, 0) * 1000)
-  const attached = attachFileToComposer(`thread:${threadId}`, outPath)
+  const attached = attachFileToComposer(`thread:${browserOwner(threadId)}`, outPath)
   patch(threadId, {
     phase: 'ready',
     error: undefined,

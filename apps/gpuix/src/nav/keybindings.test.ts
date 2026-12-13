@@ -1,5 +1,4 @@
-// Bindable commands: chord parsing and matching, built-in collisions, and
-// the shipped defaults (the selection commands ship unbound, #290).
+// Bindable commands: chord parsing and matching, built-in collisions, and shipped defaults.
 import { expect, test } from 'bun:test'
 import { builtinCollision, chordCaps, chordMatches, commandChord, formatChord, parseChord, SELECTION_COMMANDS, setCommandBinding } from './keybindings.ts'
 import { setKeyPlatform } from '../platform/keys.ts'
@@ -51,8 +50,18 @@ test('built-in collisions are named, free chords are not', () => {
   expect(builtinCollision(parseChord('q')!)).toBeNull()
 })
 
-test('the selection commands ship unbound and take a binding', () => {
-  for (const command of SELECTION_COMMANDS) expect(command.defaultChord).toBeNull()
+test('the side chat chord requires Shift and leaves the dock shortcut alone', () => {
+  const restore = setKeyPlatform('win32')
+  try {
+    const side = parseChord(SELECTION_COMMANDS.find(command => command.id === 'start-side-chat-from-selection')?.defaultChord)!
+    expect(chordMatches(side, { key: 'j', modifiers: { ctrl: true, shift: true } })).toBe(true)
+    expect(chordMatches(side, { key: 'j', modifiers: { ctrl: true } })).toBe(false)
+    expect(builtinCollision(side)).toBeNull()
+  } finally { restore() }
+})
+
+test('quote and save ship unbound and take a binding', () => {
+  expect(commandChord('save-selection-to-note')).toBeNull()
   expect(commandChord('cite-selection')).toBeNull()
   setCommandBinding('cite-selection', 'mod+shift+q')
   expect(commandChord('cite-selection')).toEqual({ key: 'q', mod: true, alt: false, shift: true })

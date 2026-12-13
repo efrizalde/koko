@@ -1,0 +1,64 @@
+import { useState, type ReactNode } from 'react'
+import { Icon } from '../icons.tsx'
+import { useControls } from '../kit/controls.ts'
+import { MatrixLoader } from '../MatrixLoader.tsx'
+import { N } from '../nav/glyphs.ts'
+import { Tip } from '../nav/overlay.tsx'
+import { load, save } from '../shell/persist.ts'
+import { Label, useTheme } from '../ui.tsx'
+
+interface RowProps {
+  label: string
+  icon?: string
+  testId?: string
+  onClick?: () => void
+  onHoverChange?: (hover: boolean) => void
+  trailing?: ReactNode
+  detail?: string
+  disabled?: boolean
+  decorative?: boolean
+  spinning?: boolean
+  tooltip?: string
+}
+
+export function DetailRow({ label, icon, testId, onClick, onHoverChange, trailing, detail, disabled, decorative, spinning, tooltip }: RowProps) {
+  const t = useTheme()
+  const c = useControls()
+  const action = !disabled && !decorative ? onClick : undefined
+  const row = <div testId={testId} tabIndex={action ? 0 : -1} role={onClick ? 'button' : undefined} aria-label={onClick ? label : undefined} aria-disabled={disabled || undefined}
+    onMouseEnter={onHoverChange && (() => onHoverChange(true))} onMouseLeave={onHoverChange && (() => onHoverChange(false))}
+    onClick={action} onKeyDown={action ? e => { if (e.key === 'enter' || e.key === 'space') action() } : undefined}
+    style={{ display: 'flex', flexDirection: 'column', minWidth: 0, width: '100%', flexShrink: 0, borderRadius: 6, pointerEvents: decorative ? 'none' : undefined,
+      ...((action || decorative) && { cursor: 'pointer', hover: { backgroundColor: c.ghost.hover }, active: { backgroundColor: c.ghost.press }, focusVisible: { outlineWidth: 2, outlineColor: c.focus } }) }}>
+    <div style={{ display: 'flex', alignItems: 'center', minWidth: 0, minHeight: 28, gap: 8, paddingLeft: 8, paddingRight: 6 }}>
+      {spinning ? <MatrixLoader variant="orbit" /> : icon && <Icon source={icon} size={14} color={disabled ? c.disabled.fg : t.textSecondary} />}
+      <Label color={disabled ? c.disabled.fg : t.text} size={13} lineHeight={18} truncate style={{ flexGrow: 1, minWidth: 0 }}>{label}</Label>
+      {trailing && <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>{trailing}</div>}
+    </div>
+    {detail && <Label color={t.textSecondary} size={12} lineHeight={16} style={{ paddingLeft: icon ? 30 : 8, paddingRight: 6, paddingBottom: 4 }}>{detail}</Label>}
+  </div>
+  return tooltip ? <Tip side="left" size={28} label={tooltip}>{row}</Tip> : row
+}
+
+export function DetailSection({ id, scope, title, summary, actions, defaultOpen = true, children }: {
+  id: string; scope: string; title: string; summary?: string; actions?: ReactNode; defaultOpen?: boolean; children: ReactNode
+}) {
+  const t = useTheme()
+  const c = useControls()
+  const key = `koko.env.${id}.${scope}`
+  const [open, setOpen] = useState(() => load(key, load(`koko.env.${id}`, defaultOpen)))
+  const toggle = () => { setOpen(!open); save(key, !open) }
+  return <div style={{ display: 'flex', flexDirection: 'column', flexShrink: 0, borderTopWidth: 1, borderColor: t.borderLight, marginTop: 3, paddingTop: 3 }}>
+    <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+      <div testId={`environment-${id}-toggle`} role="button" tabIndex={0} aria-expanded={open} aria-label={title} onClick={toggle}
+        onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') toggle() }}
+        style={{ display: 'flex', alignItems: 'center', minWidth: 0, flexGrow: 1, height: 26, gap: 6, paddingLeft: 6, paddingRight: 6, borderRadius: 6, cursor: 'pointer', hover: { backgroundColor: c.ghost.hover }, focusVisible: { outlineWidth: 2, outlineColor: c.focus } }}>
+        <Icon source={open ? N.chevronDown : N.chevronRight} size={12} color={t.textSecondary} />
+        <Label color={t.text} weight={600} size={12} lineHeight={16} truncate style={{ flexGrow: 1 }}>{title}</Label>
+        {summary && <Label color={t.textSecondary} size={12} truncate style={{ maxWidth: '55%' }}>{summary}</Label>}
+      </div>
+      {actions}
+    </div>
+    {open && children}
+  </div>
+}

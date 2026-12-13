@@ -7,7 +7,7 @@ import { clearReviewDraft, reuseReviewDraftText, reviewDraftIsStale } from '@/st
 import { agoPhrase } from '@/views/pullRequests/prFormat'
 import { assessPullRequest, groupChecks, isGitLabMergeRequest, type CheckGroup } from '../../../../packages/koko-client/src/pullRequests.ts'
 import type { Project } from '../../../../packages/koko-client/src/types.ts'
-import { useApp } from '../state.ts'
+import { ownProjectId, useApp } from '../state.ts'
 import { Menu, MenuItem, MenuSeparator, Dialog, DialogHeader } from '../nav/overlay.tsx'
 import { popoverStyle, PopupLayer } from '../composer/Menu.tsx'
 import { getNav } from '../nav/store.ts'
@@ -32,7 +32,7 @@ import { actionFailure, actionKind, agentPrompt, failingNames, type ActionReques
 import { readView, saveView, type PrSection } from './viewState.ts'
 import { useFlash } from './detail/useFlash.ts'
 import { focusActions } from './actions/store.ts'
-import { prCall } from './client.ts'
+import { prCall, usePullMachine } from './client.ts'
 import { completeRun } from './knownPulls.ts'
 import { openRunTarget } from './openRun.ts'
 import { githubPull, resolveActions } from './tabTargets.ts'
@@ -45,6 +45,7 @@ const METHOD_WORDS = { squash: 'Squash merge', merge: 'Merge', rebase: 'Rebase a
 
 export function Detail({ project, number, repo, onBack, width, onChanged, showBack = true, viewKey }: { viewKey?: string; project: Project; number: number; /** Group projects: the member repository the pull request is in. */ repo?: string; onBack: () => void; width: number; onChanged: () => void; showBack?: boolean }) {
   const t = useTheme()
+  const machine = usePullMachine(project.id)
   const review = useReview(project.id, number, repo)
   const memberName = repo ? project.members?.find(m => m.path === repo)?.name ?? repo : undefined
   const { detail, loading, error } = review
@@ -63,7 +64,7 @@ export function Detail({ project, number, repo, onBack, width, onChanged, showBa
   const settings = useComposer(s => s.settings)
   useEffect(() => { ensureLoaded() }, [])
   // Checking a member's pull request out into a conversation isn't supported yet.
-  const linked = repo ? undefined : threads.find(th => th.project_id === project.id && th.worktree?.branch === detail?.pull_request.head && !th.subagent && !th.delegation)
+  const linked = repo ? undefined : threads.find(th => th.machineId === machine && ownProjectId(th) === project.id && th.worktree?.branch === detail?.pull_request.head && !th.subagent && !th.delegation)
   const pr = detail?.pull_request
   const gitlab = isGitLabMergeRequest(pr?.url)
   const forge = gitlab ? 'GitLab' : 'GitHub'
@@ -104,7 +105,7 @@ export function Detail({ project, number, repo, onBack, width, onChanged, showBa
       // Only this pull request's own repository: a check that points elsewhere keeps its browser link.
       const remote = githubPull(pr.url)?.remote
       const target = remote ? resolveActions(url, [{ projectId: project.id, ...(repo ? { repo } : {}), remote }]) : null
-      const run = target && await completeRun(target, prCall)
+      const run = target && await completeRun(target, (id, method, params) => prCall(id, method, params, machine))
       if (run) openRunTarget(run)
       return !!run
     } : undefined}
@@ -118,7 +119,7 @@ export function Detail({ project, number, repo, onBack, width, onChanged, showBa
           items={(['summary', 'changes', 'timeline'] as const).map((key): TabsItem => ({
             key, label: key === 'summary' ? 'Summary' : key === 'changes' ? 'Changes' : 'Timeline', testId: `pr-tab-${key}`,
             ...(key === 'changes' && width >= 736 && pr?.additions != null && pr.deletions != null ? { extra: <div style={{ ...row, gap: 3 }}><Label color={t.green} size={12}>{`+${pr.additions}`}</Label><Label color={t.red} size={12}>{`−${pr.deletions}`}</Label></div> } : {}),
-            ...(key === 'timeline' && timelineTotal != null && (!gitlab || timelineTotal > 0) ? { detail: String(timelineTotal) } : {}),
+            ...(key === 'timeline' && width >= 480 && timelineTotal != null && (!gitlab || timelineTotal > 0) ? { detail: String(timelineTotal) } : {}),
           }))} />
       </div>
       <div style={{ flexGrow: 1 }} />

@@ -72,6 +72,8 @@ export const isGithubRemote = (url: string | null | undefined): boolean => !!url
 /** The web page of a remote (`git@host:owner/name.git` → `https://host/owner/name`), or null for anything else. */
 export function remoteWebUrl(url: string | null | undefined): string | null {
   if (!url) return null
-  const web = url.replace(/^git@([^:]+):/, 'https://$1/').replace(/\.git$/, '')
-  return /^https?:\/\//.test(web) ? web : null
+  const web = url.replace(/^git@([^:]+):/, 'https://$1/').replace(/^ssh:\/\/(?:[^@/]+@)?/, 'https://')
+  if (!/^https?:\/\//.test(web) || !URL.canParse(web)) return null
+  const { origin, pathname } = new URL(web)
+  return origin + pathname.replace(/\.git\/?$/, '')
 }

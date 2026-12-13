@@ -27,10 +27,10 @@ export interface BindableCommand {
   defaultChord: string | null
 }
 
-/** The selection commands (#290): both bindable, neither bound by default. */
 export const SELECTION_COMMANDS: readonly BindableCommand[] = [
   { id: 'cite-selection', label: 'Quote selection', defaultChord: null },
   { id: 'save-selection-to-note', label: 'Save selection to note', defaultChord: null },
+  { id: 'start-side-chat-from-selection', label: 'Start side chat from selection', defaultChord: 'mod+shift+j' },
 ]
 
 const COMMANDS = new Map(SELECTION_COMMANDS.map((command) => [command.id, command]))
