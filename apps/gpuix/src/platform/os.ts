@@ -509,6 +509,8 @@ export interface OsHost {
   captureScreenshot?: (path: string) => void
   /** The window's current native text selection, as the Quote toolbar reads it. */
   getSelectedText?: () => string | null
+  /** Collapse the window's native text selection. */
+  clearSelection?: () => void
 }
 let host: OsHost | null = null
 let displayServer: string | undefined
@@ -591,6 +593,14 @@ export function nativeSelectedText(): string | null {
     return host?.getSelectedText?.() ?? null
   } catch {
     return null
+  }
+}
+/** Collapse the window's native text selection (a selection action consumed it). */
+export function clearNativeSelection() {
+  try {
+    host?.clearSelection?.()
+  } catch {
+    // A host without the call keeps its selection; the toolbar still leaves.
   }
 }
 /** The clipboard's text for a paste; rejects with a sentence when the clipboard cannot be read. */

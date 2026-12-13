@@ -9,7 +9,7 @@ use axum::{
     routing::{any, get, post},
 };
 use chrono::Utc;
-use koko_protocol::methods::{AssetInfo, PairRequest, PairResponse};
+use koko_protocol::methods::{AssetInfo, PairAwaitingApproval, PairClaimRequest, PairRequest, PairResponse};
 use serde::Deserialize;
 use uuid::Uuid;
 
@@ -32,9 +32,11 @@ pub fn routes() -> Router<AppState> {
         .route("/video/{ticket}", get(crate::thread_video::serve_player))
         .route("/video/{ticket}/media", get(crate::thread_video::serve_media))
         .route("/pair", post(pair).options(asset_preflight))
+        .route("/pair/claim", post(pair_claim).options(asset_preflight))
         .route("/session", post(session).options(asset_preflight))
         .route("/assets", post(upload_asset).options(asset_preflight))
         .route("/assets/{id}", get(get_asset).options(asset_preflight))
+        .route("/exports/{id}", get(get_export).options(asset_preflight))
         .route("/assets/{id}/thumb", get(get_asset_thumb).options(asset_preflight))
         .route("/threads/{id}/file", get(get_thread_file).options(asset_preflight))
         .route("/threads/{id}/image", get(get_thread_image).options(asset_preflight))
@@ -54,18 +56,48 @@ async fn pair(
         return (StatusCode::FORBIDDEN, "origin cannot pair").into_response();
     }
     let response = match state.pairing.redeem_from(&state.store, &req.code, req.device_name, peer.map(|p| p.ip())) {
-        Ok(redeemed) => Json(PairResponse {
-            token: redeemed.token,
-            scopes: redeemed.scopes,
-            environment_id: state.environment_id.clone(),
-            role: Some(redeemed.role),
-            expires_at: redeemed.expires_at,
-            allowed_machines: redeemed.allowed_machines,
-            allowed_projects: redeemed.allowed_projects,
-        })
-        .into_response(),
+        Ok(crate::access::PairOutcome::Paired(redeemed)) => paired(&state, redeemed),
+        Ok(crate::access::PairOutcome::AwaitingApproval { claim, expires_at }) => (
+            StatusCode::ACCEPTED,
+            Json(PairAwaitingApproval { claim: Some(claim), environment_id: state.environment_id.clone(), expires_at }),
+        )
+            .into_response(),
         Err(e) if e.is::<crate::access::PairingRateLimited>() => (StatusCode::TOO_MANY_REQUESTS, e.to_string()).into_response(),
         Err(e) if e.is::<crate::access::ReservedDeviceName>() => (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
+        Err(e) => (StatusCode::UNAUTHORIZED, e.to_string()).into_response(),
+    };
+    let mut response = with_asset_cors(response, origin);
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+fn paired(state: &AppState, redeemed: crate::access::RedeemedPairing) -> Response {
+    Json(PairResponse {
+        token: redeemed.token,
+        scopes: redeemed.scopes,
+        environment_id: state.environment_id.clone(),
+        role: Some(redeemed.role),
+        expires_at: redeemed.expires_at,
+        allowed_machines: redeemed.allowed_machines,
+        allowed_projects: redeemed.allowed_projects,
+    })
+    .into_response()
+}
+
+/// `POST /pair/claim`: a device that used a code needing approval asks whether the host has
+/// decided. Only the secret claim from `POST /pair` works here, never the code or the invitation id.
+async fn pair_claim(State(state): State<AppState>, headers: HeaderMap, Json(req): Json<PairClaimRequest>) -> Response {
+    let origin = allowed_asset_origin(&headers);
+    if headers.contains_key(header::ORIGIN) && origin.is_none() {
+        return (StatusCode::FORBIDDEN, "origin cannot pair").into_response();
+    }
+    let response = match state.pairing.collect(&state.store, &req.claim) {
+        Ok(crate::access::ClaimAnswer::Paired(redeemed)) => paired(&state, redeemed),
+        Ok(crate::access::ClaimAnswer::Waiting { expires_at }) => {
+            (StatusCode::ACCEPTED, Json(PairAwaitingApproval { claim: None, environment_id: state.environment_id.clone(), expires_at }))
+                .into_response()
+        }
+        Err(e) if e.is::<crate::access::PairingRejected>() => (StatusCode::FORBIDDEN, e.to_string()).into_response(),
         Err(e) => (StatusCode::UNAUTHORIZED, e.to_string()).into_response(),
     };
     let mut response = with_asset_cors(response, origin);
@@ -355,6 +387,39 @@ fn asset_read_gate(state: &AppState, headers: &HeaderMap) -> Result<(), Box<Resp
         Ok(Some(_)) => Err(Box::new((StatusCode::FORBIDDEN, "token cannot read assets").into_response())),
         _ => Err(Box::new((StatusCode::UNAUTHORIZED, "invalid token").into_response())),
     }
+}
+
+/// A built thread export (`threads.export`), streamed to the client that
+/// asked for it. Same gate as asset reads; the archive is swept about an
+/// hour after it was built.
+async fn get_export(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<String>) -> Response {
+    let origin = allowed_asset_origin(&headers);
+    let mut response = get_export_inner(&state, &headers, &id).await;
+    if let Some(origin) = origin {
+        response.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+    }
+    response.headers_mut().insert(header::VARY, HeaderValue::from_static("Origin"));
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+async fn get_export_inner(state: &AppState, headers: &HeaderMap, id: &str) -> Response {
+    if let Err(response) = asset_read_gate(state, headers) {
+        return *response;
+    }
+    let Some(path) = crate::thread_export::export_file(&state.paths, id) else {
+        return (StatusCode::NOT_FOUND, "no such export; build it again").into_response();
+    };
+    let Ok(file) = tokio::fs::File::open(&path).await else {
+        return (StatusCode::NOT_FOUND, "no such export; build it again").into_response();
+    };
+    let Ok(meta) = file.metadata().await else {
+        return (StatusCode::NOT_FOUND, "no such export; build it again").into_response();
+    };
+    let mut response = axum::body::Body::from_stream(tokio_util::io::ReaderStream::with_capacity(file, 64 * 1024)).into_response();
+    response.headers_mut().insert(header::CONTENT_TYPE, HeaderValue::from_static("application/zip"));
+    response.headers_mut().insert(header::CONTENT_LENGTH, HeaderValue::from(meta.len()));
+    response
 }
 
 /// An upload (`/assets/<uuid>`) or media stored outside the event log

@@ -106,6 +106,24 @@ pub struct DaemonActivity {
     /// Whether the host is running on battery. Absent when the daemon cannot tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_battery: Option<bool>,
+    /// The keep-awake hold (`background.keep_awake_while_working`) right now, so
+    /// Settings can show whether this machine is being kept awake.
+    #[serde(default)]
+    pub keep_awake: KeepAwakeStatus,
+}
+
+/// Whether the daemon is holding the host awake for running agent work.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum KeepAwakeStatus {
+    /// No hold: the setting is off, or no turn is running.
+    #[default]
+    Released,
+    /// The OS power assertion is held because a turn is running.
+    Held,
+    /// This host has no power assertion Koko can use, so the setting cannot
+    /// keep it awake.
+    Unsupported,
 }
 method!(DaemonActivityMethod, "daemon.activity", Some(Scope::OrchestrationRead), Empty, DaemonActivity);
 
@@ -1802,6 +1820,10 @@ pub struct ThreadsCreateParams {
     /// `base_branch` still applies to the primary when this map does not name it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_branches: Option<BTreeMap<String, String>>,
+    /// The selection this chat was started from (#290): recorded on the thread
+    /// as its source linkage. The quoted text itself travels in `message`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quoted_from: Option<QuotedFrom>,
 }
 method!(ThreadsCreate, "threads.create", Some(Scope::OrchestrationOperate), ThreadsCreateParams, Thread);
 
@@ -1902,6 +1924,11 @@ pub struct TranscriptPageBudget {
 pub struct ThreadsGetResult {
     #[serde(default)]
     pub notes: ThreadNotes,
+    /// The thread's pinned messages in transcript order. Omitted when empty,
+    /// on a transcript-only older page, and from older daemons, so a page
+    /// fetch never wipes the pins a client already folded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pins: Vec<MessagePin>,
     #[serde(default)]
     pub pending_questions: Vec<AsyncQuestionRequest>,
     #[serde(default)]
@@ -2011,6 +2038,37 @@ pub struct ThreadsFindResult {
 }
 method!(ThreadsFind, "threads.find", Some(Scope::OrchestrationRead), ThreadsFindParams, ThreadsFindResult);
 
+/// Export a thread as a ZIP the user keeps: a readable Markdown transcript, a
+/// machine-readable thread file, and the attachments that fit the export cap
+/// (the rest are listed by name inside the archive). The daemon builds the
+/// archive on the thread's own machine and holds it briefly; the client
+/// fetches it from `GET /exports/{export_id}` and writes it where the user
+/// chooses. Export never sends anything anywhere else.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsExportParams {
+    pub thread_id: ThreadId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsExportResult {
+    /// Fetch the archive from `GET /exports/{export_id}` on this daemon. It is
+    /// held for about an hour, then swept.
+    pub export_id: String,
+    /// Suggested file name for the archive, from the thread title.
+    pub file_name: String,
+    pub size_bytes: u64,
+    /// Transcript entries written to both transcript files.
+    pub entries: u64,
+    /// Attachments whose bytes are inside the archive.
+    pub attachments_included: u32,
+    /// Attachments named in the archive but not included (over the size cap,
+    /// or no longer on this machine).
+    pub attachments_listed: u32,
+    /// The event sequence the export read through; later turns are not in it.
+    pub through_seq: EventSeq,
+}
+method!(ThreadsExport, "threads.export", Some(Scope::OrchestrationRead), ThreadsExportParams, ThreadsExportResult);
+
 /// Restore exact historical OMP message boundaries from its retained native session.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadsRecoverOmpAnswerParams {
@@ -2053,6 +2111,11 @@ pub struct ThreadsUpdateParams {
     /// clock starts again. Ignored when the thread is not in Older.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub move_out_of_older: bool,
+    /// The thread's own diff layout. Absent leaves it as it is; `null` resets
+    /// the thread to the client's default; a value remembers that layout for
+    /// this thread only.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "present_or_null")]
+    pub diff_layout: Option<Option<DiffLayout>>,
 }
 method!(ThreadsUpdate, "threads.update", Some(Scope::OrchestrationOperate), ThreadsUpdateParams, Thread);
 
@@ -2108,6 +2171,77 @@ pub struct ThreadNotesSetParams {
 }
 method!(ThreadNotesGet, "threads.notes.get", Some(Scope::OrchestrationRead), ThreadsInterruptParams, ThreadNotes);
 method!(ThreadNotesSet, "threads.notes.set", Some(Scope::OrchestrationOperate), ThreadNotesSetParams, ThreadNotes);
+
+/// Which side of the conversation a pinned message came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MessagePinRole {
+    User,
+    Assistant,
+}
+
+/// One message the user pinned in a thread. The daemon captures `turn_id`,
+/// `seq` and `preview` from the transcript at pin time, so the pin renders
+/// (and orders) without loading the message's history page. `reverted` is
+/// computed when pins are listed: the message's turn was rewound away, and
+/// the pin is marked rather than dropped.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct MessagePin {
+    pub message_id: MessageId,
+    pub turn_id: TurnId,
+    /// Event sequence of the message, for transcript order and jump-to.
+    pub seq: EventSeq,
+    pub role: MessagePinRole,
+    /// Plain-text opening of the message, bounded at pin time.
+    pub preview: String,
+    pub pinned_at: chrono::DateTime<chrono::Utc>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reverted: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadsPinsSetParams {
+    pub thread_id: ThreadId,
+    pub message_id: MessageId,
+    /// Idempotent: pinning a pinned message and unpinning an unpinned one
+    /// both succeed and return the thread's pins in transcript order.
+    pub pinned: bool,
+}
+method!(ThreadsPinsSet, "threads.pins.set", Some(Scope::OrchestrationOperate), ThreadsPinsSetParams, Vec<MessagePin>);
+
+/// A generated summary of a thread's settled history, cached with the thread.
+/// It is a reading aid only: it never replaces or alters the transcript.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadRecap {
+    /// Markdown with Objective / Decisions / Current state / Open items sections.
+    pub text: String,
+    /// When this recap was generated.
+    pub generated_at: chrono::DateTime<chrono::Utc>,
+    /// The last settled turn the recap covers.
+    pub through_turn_id: TurnId,
+    /// Event sequence of that turn's settlement; the coverage point.
+    pub through_seq: EventSeq,
+    /// Number of turns started at or before `through_seq`.
+    pub turn_count: u32,
+    /// Newer history-changing events exist past `through_seq`.
+    pub stale: bool,
+}
+
+/// The recap a thread carries, plus whether a generation is running and the
+/// last generation failure, if any. A failure never clears an older recap.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ThreadRecapState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recap: Option<ThreadRecap>,
+    /// A generation is running on the thread's machine right now.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub generating: bool,
+    /// Why the last generation failed, in plain language. Cleared by a success.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+method!(ThreadRecapGet, "threads.recap.get", Some(Scope::OrchestrationRead), ThreadsInterruptParams, ThreadRecapState);
+method!(ThreadRecapGenerate, "threads.recap.generate", Some(Scope::OrchestrationOperate), ThreadsInterruptParams, ThreadRecapState);
 method!(ThreadsSteer, "threads.steer", Some(Scope::OrchestrationOperate), QueuedMessage, ThreadsSendResult);
 method!(SubagentsSend, "subagents.send", Some(Scope::OrchestrationOperate), QueuedMessage, SubagentMessage);
 method!(SubagentsMessages, "subagents.messages", Some(Scope::OrchestrationRead), ThreadsInterruptParams, Vec<SubagentMessage>);
@@ -3287,6 +3421,13 @@ pub enum UsageGroup {
     Model,
     Day,
     Thread,
+    /// The project each turn ran in, by name. Turns whose project is not known read `unknown`.
+    Project,
+    /// Hour of day, `00`–`23`, in the asker's time (`utc_offset_minutes`). Turns recorded before
+    /// hours were kept read `unknown`.
+    Hour,
+    /// Day and hour, `YYYY-MM-DDTHH`, in the asker's time: the cells of an activity heatmap.
+    DayHour,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct UsageSummaryParams {
@@ -3299,11 +3440,18 @@ pub struct UsageSummaryParams {
     /// `machines` as stale; they are never silently dropped or read as zero.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pooled: bool,
+    /// Minutes east of UTC for the `hour` and `day_hour` groups (420 for UTC+7). Other groups stay in UTC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub utc_offset_minutes: Option<i32>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct UsageRow {
     pub key: String,
     pub turns: u64,
+    /// Turns that reported no tokens and no cost: their usage is unknown, so `usage` and `cost_usd`
+    /// cover only the other turns and must not be read as these turns' zero.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub unmeasured_turns: u64,
     pub usage: Usage,
     pub cost_usd: f64,
     /// Some of this cost was priced from the user's per-model prices: an
@@ -3714,7 +3862,16 @@ pub struct UsageDetailRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     pub thread_id: String,
+    /// UTC hour of day, 0–23. Absent from older machines' snapshots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hour: Option<u8>,
+    /// The name of the project the thread belongs to on the machine that ran it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     pub turns: u64,
+    /// Of `turns`, those that reported no tokens and no cost (no telemetry).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub unmeasured_turns: u64,
     pub usage: Usage,
     /// Sum of agent-reported costs; meaningful only with `has_reported_cost`.
     pub reported_cost_usd: f64,
@@ -3760,6 +3917,10 @@ pub struct PairingCreateParams {
     /// Optional allow-list of project IDs this token may access.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub allowed_projects: Option<Vec<String>>,
+    /// Hold the device for approval: using the code then grants nothing until the host calls
+    /// `access.pairing.approve`. The device waits at `POST /pair/claim` with the claim it was given.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub require_approval: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PairingCreateResult {
@@ -3768,8 +3929,83 @@ pub struct PairingCreateResult {
     pub expires_at: chrono::DateTime<chrono::Utc>,
     /// Endpoints the daemon is reachable at (loopback first, then LAN addresses).
     pub endpoints: Vec<String>,
+    /// Opaque id for following this invitation with `access.pairing.status`. It is not the code
+    /// and cannot be redeemed. Absent from daemons that predate the status method.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pairing_id: Option<uuid::Uuid>,
+    /// Whether a device that uses the code waits for `access.pairing.approve`. A daemon that
+    /// predates approval leaves it out, so a caller that asked for approval can tell it was ignored.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub require_approval: bool,
 }
 method!(PairingCreate, "access.pairing.create", Some(Scope::AccessWrite), PairingCreateParams, PairingCreateResult);
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PairingStatusParams {
+    /// The `pairing_id` that `access.pairing.create` returned.
+    pub pairing_id: uuid::Uuid,
+}
+/// Where one pairing invitation stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PairingState {
+    /// The code has not been used and has not expired.
+    Pending,
+    /// A device used the code and holds the token named in `device`.
+    Joined,
+    /// The code expired unused, or the daemon no longer remembers it (it restarted, or the
+    /// outcome aged out). Either way it can no longer be used.
+    Expired,
+    /// A device used a code that needs approval and is waiting; `request` says who is asking.
+    AwaitingApproval,
+    /// The host approved the request; the device has not collected its token yet.
+    Approved,
+    /// The host rejected the request. The code is spent and nothing was granted.
+    Rejected,
+    /// The host cancelled the invitation before any device joined.
+    Cancelled,
+}
+/// A device asking to join with a code that needs approval. Everything but `source` and
+/// `requested_at` is what the device or the invitation said, so show it, never trust it.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PairingRequest {
+    /// The name the device gave, or the invitation's label.
+    pub label: String,
+    /// The role the invitation grants; the device cannot change it.
+    pub role: crate::ClientRole,
+    /// The address the request came from, as the daemon saw it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    pub requested_at: chrono::DateTime<chrono::Utc>,
+}
+/// The device a code was exchanged with.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PairedDevice {
+    /// The token the device holds; `access.tokens.revoke` with this id removes it.
+    pub token_id: uuid::Uuid,
+    /// The name the device gave, or the invitation's label.
+    pub label: String,
+    pub role: crate::ClientRole,
+    pub joined_at: chrono::DateTime<chrono::Utc>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PairingStatusResult {
+    pub state: PairingState,
+    /// Set while `pending`, `awaiting_approval` or `approved`: when the code, or the device's
+    /// request, stops being usable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Set once `joined`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device: Option<PairedDevice>,
+    /// Set while `awaiting_approval` or `approved`, and after `rejected`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<PairingRequest>,
+}
+method!(PairingStatus, "access.pairing.status", Some(Scope::AccessRead), PairingStatusParams, PairingStatusResult);
+method!(PairingApprove, "access.pairing.approve", Some(Scope::AccessWrite), PairingStatusParams, PairingStatusResult);
+method!(PairingReject, "access.pairing.reject", Some(Scope::AccessWrite), PairingStatusParams, PairingStatusResult);
+method!(PairingCancel, "access.pairing.cancel", Some(Scope::AccessWrite), PairingStatusParams, PairingStatusResult);
 
 /// Which networks the daemon listens on besides loopback.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
@@ -3899,6 +4135,24 @@ pub struct PairRequest {
     pub code: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub device_name: Option<String>,
+}
+/// `POST /pair` answers `202 Accepted` with this when the code needs the host's approval. The
+/// device then polls `POST /pair/claim` with `claim`, the only thing that can collect the token.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PairAwaitingApproval {
+    /// Secret handle for this request, given once by `POST /pair` and left out of the
+    /// `POST /pair/claim` answers. Keep it private and send it only to this daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claim: Option<String>,
+    pub environment_id: String,
+    /// When the request lapses if the host neither approves nor rejects it.
+    pub expires_at: chrono::DateTime<chrono::Utc>,
+}
+/// Body of `POST /pair/claim`. It answers `202` with `PairAwaitingApproval` while the host decides, `200` with `PairResponse` once approved (exactly once), `403` when
+/// rejected and `401` when the claim is unknown or lapsed.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PairClaimRequest {
+    pub claim: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PairResponse {
@@ -6902,6 +7156,8 @@ method!(
     ThreadsForkToMachineResult
 );
 method!(PeerFork, "peer.fork", Some(Scope::MachineDelegate), PeerForkParams, PeerForkResult);
+// Fork from a turn on this machine (payloads in fork.rs).
+method!(ThreadsFork, "threads.fork", Some(Scope::OrchestrationOperate), ThreadsForkParams, ThreadsForkResult);
 // Continue on another machine (M3, F2; payloads in move_thread.rs).
 method!(
     ThreadsMoveToMachine,
@@ -7082,6 +7338,7 @@ registry!(
     ThreadsGet,
     ThreadsToolOutput,
     ThreadsFind,
+    ThreadsExport,
     ThreadsRecoverOmpAnswer,
     ThreadsUpdate,
     ThreadsArchive,
@@ -7094,6 +7351,8 @@ registry!(
     SubagentsSendToParent,
     ThreadNotesGet,
     ThreadNotesSet,
+    ThreadRecapGet,
+    ThreadRecapGenerate,
     NotesList,
     NotesGet,
     NotesCreate,
@@ -7121,6 +7380,7 @@ registry!(
     QueueList,
     QueueRemove,
     QueueMove,
+    ThreadsPinsSet,
     ThreadsRelease,
     ThreadsCompact,
     ThreadsAnswer,
@@ -7180,6 +7440,10 @@ registry!(
     UsageResetCreditRedeem,
     PeerUsageSnapshotMethod,
     PairingCreate,
+    PairingStatus,
+    PairingApprove,
+    PairingReject,
+    PairingCancel,
     ExposureGet,
     ExposureSet,
     TokensList,
@@ -7314,6 +7578,7 @@ registry!(
     ThreadsForkNote,
     ThreadsForkToMachine,
     PeerFork,
+    ThreadsFork,
     ThreadsMoveToMachine,
     ThreadsMoveAbandon,
     PeerMovePrepare,

@@ -1,5 +1,5 @@
 import { ProviderMark } from '../ui.tsx'
-import { getState, type StateThread } from '../state.ts'
+import { getState, usePaneId, type StateThread } from '../state.ts'
 import { getNav } from '../nav/store.ts'
 import { PanelPresence, PanelEnter } from '../requests/Panel.tsx'
 import { HarnessMarks } from '../subagents/HarnessMarks.tsx'
@@ -65,7 +65,7 @@ import { narrationVisible, useTranscriptDensity } from './density.ts'
 import { useFind } from '../find/store.ts'
 import { matchesBefore, nthMatch } from '../find/model.ts'
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
-import { noteQuoteMouseUp } from './quoteSelection.ts'
+import { messageMenuHandlers, noteQuoteMouseUp } from './quoteSelection.ts'
 
 export interface RowContext {
   threadId: ThreadId
@@ -464,7 +464,7 @@ export const WorkRow = memo(function WorkRow({
       return <HistoryRow block={block} />
     case 'user':
       // A message sent mid-turn sits between work rows with a bubble's breathing room.
-      return <MidTurnMessage parts={block.message.parts} at={block.at} />
+      return <MidTurnMessage parts={block.message.parts} at={block.at} seq={block.seq} id={block.id} pinThreadId={ctx.threadId} />
     default:
       return null
   }
@@ -706,6 +706,7 @@ function ToolResult({ block, threadId, surface, item, screenshots }: { block: To
 
 const AssistantWorkRow = memo(function AssistantWorkRow({ block, tone, live, thinkingLive, textOnly, threadId }: { block: Extract<Block, { kind: 'assistant' }>; tone: 'bright' | 'muted'; live: boolean; thinkingLive: boolean; textOnly: boolean; threadId: ThreadId }) {
   const renderer = useGpuixRequired()
+  const paneId = usePaneId()
   block = usePacedAssistant(block)
   const t = useTheme()
   const [open, setOpen] = useRowState(`thinking:${block.id}`, false)
@@ -759,7 +760,7 @@ const AssistantWorkRow = memo(function AssistantWorkRow({ block, tone, live, thi
         </div>
       )}
       {showText && (
-        <div ref={proseRef} highlight={textMark.highlight} paintTransform={prose.rise} onMouseUp={(event) => noteQuoteMouseUp(renderer, event, { threadId, seq: block.seq })} style={{ position: 'relative', display: 'flex', flexDirection: 'column', paddingLeft: 2, paddingRight: 2 }}>
+        <div ref={proseRef} highlight={textMark.highlight} paintTransform={prose.rise} onMouseUp={(event) => noteQuoteMouseUp(renderer, event, { paneId, threadId, seq: block.seq, role: 'assistant' })} {...(block.complete ? messageMenuHandlers(renderer, { paneId, threadId, seq: block.seq, role: 'assistant', sourceText: block.text }) : {})} style={{ position: 'relative', display: 'flex', flexDirection: 'column', paddingLeft: 2, paddingRight: 2 }}>
           <BoundedMarkdown text={text} tone={tone} stream={stream} at={block.at} />
           {prose.lines}
         </div>

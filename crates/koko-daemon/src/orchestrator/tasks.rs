@@ -307,6 +307,7 @@ impl Orchestrator {
                         message_id: None,
                         members: None,
                         base_branches: None,
+                        quoted_from: None,
                     },
                     client_thread.unwrap_or_else(Uuid::now_v7),
                 )
@@ -570,6 +571,7 @@ impl Orchestrator {
                     message_id: None,
                     members: None,
                     base_branches: None,
+                    quoted_from: None,
                 },
                 Uuid::now_v7(),
             )
@@ -1592,11 +1594,14 @@ mod tests {
                 moved: None,
                 older_at: None,
                 keep_out_of_older: false,
+                diff_layout: None,
                 latest_reply_preview: None,
+                quoted_from: None,
                 read_only: false,
                 subagent: None,
                 delegation: None,
                 members: Vec::new(),
+                forked_from: None,
             };
             self.store.thread_upsert(&thread).unwrap();
             self.store.task_run_start(task.id, thread.id, &thread.provider, thread.model.as_deref(), &[]).unwrap();
@@ -2929,7 +2934,7 @@ mod tests {
         std::fs::write(workspace.join("a.txt"), "one\nTWO\nthree\nfour\n").unwrap();
         std::fs::write(workspace.join("b.txt"), "new file\n").unwrap();
         let after = repo.snapshot("after").await.unwrap();
-        let mut checkpoint = fixture.store.checkpoint_get(turn_id).unwrap().unwrap();
+        let mut checkpoint = fixture.store.checkpoint_get(thread.id, turn_id).unwrap().unwrap();
         checkpoint.after = Some(after);
         fixture.store.checkpoint_upsert(&checkpoint).unwrap();
         fixture.emit(&thread, EventPayload::CheckpointUpdated { checkpoint });

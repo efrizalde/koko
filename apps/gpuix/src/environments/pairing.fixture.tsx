@@ -33,7 +33,7 @@ const thread = { id: 'fixture-thread', project_id: project.id, title: 'Fix the c
 let settings: Record<string, unknown> = {
   default_provider: 'claude-code', default_permission_mode: 'supervised', worktrees_default: false, generate_titles: true, notifications: false,
   auto_update_harnesses: false, check_harness_versions: false, auto_update_daemon: false, providers: {},
-  background: { session_idle_minutes: 10, max_idle_sessions: 4, terminal_idle_minutes: 60, daemon_idle_exit_minutes: 0, save_power_on_battery: false },
+  background: { session_idle_minutes: 10, max_idle_sessions: 4, terminal_idle_minutes: 60, daemon_idle_exit_minutes: 0, save_power_on_battery: false, keep_awake_while_working: false },
   access: { tailscale: true }, computer_use: { enabled: false, foreground: 'ask', show_cursor: false },
   orchestration: { max_active_children: 4, lead_max_children: 6, max_depth: 2, lead_autonomy: 'propose_large', lead_workspace: 'shared', lead_push_without_asking: false, rotation_budget_tokens: 200000 },
 }

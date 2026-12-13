@@ -10,6 +10,8 @@ import { accountsOfKind, limitsForAccount } from '@/lib/accountUi'
 import type { AccountSummary, MachineUsageStatus, QuotaForecast, QuotaSourceStatus, UsageLimitsResult, UsageGroup, UsageRow, UsageSummaryResult, ProviderLimits } from '../../../../packages/koko-client/src/types.ts'
 import { PooledDialog, PricingDialog, QuotaSourcesDialog, RedeemDialog } from './PooledDialogs.tsx'
 import { ForecastSection } from './Forecast.tsx'
+import { ActiveHours } from './ActiveHours.tsx'
+import { localOffsetMinutes, tokensText } from './activeHours.ts'
 import { forecastProviders } from '../../../../packages/koko-client/src/quotaForecast.ts'
 import { getClient, useApp } from '../state.ts'
 import { askLimits } from '../nav/live.ts'
@@ -34,7 +36,7 @@ const TABS = [['usage', 'Usage'], ['limits', 'Limits']] as const
 type Tab = typeof TABS[number][0]
 const storedTab = load('usage.tab', null)
 let lastTab: Tab = storedTab === 'limits' ? 'limits' : 'usage'
-type Loaded = { scope: string; revision: number; summary: UsageSummaryResult; daily: UsageSummaryResult; end: string }
+type Loaded = { scope: string; revision: number; summary: UsageSummaryResult; daily: UsageSummaryResult; hours: UsageSummaryResult | null; end: string; now: number }
 
 export function UsagePage() {
   const t = useTheme()
@@ -100,8 +102,10 @@ export function UsagePage() {
     const client = getClient()!
     const summary = client.call('usage.summary', { group_by: group, since, pooled: true })
     const daily = group === 'day' ? summary : client.call('usage.summary', { group_by: 'day', since, pooled: true })
-    void Promise.all([summary, daily]).then(([summary, daily]) => {
-      if (!canceled) { setLoaded({ scope, revision, summary, daily, end: now.toISOString().slice(0, 10) }); setFailure(null) }
+    // Active hours are in this machine's time. A daemon too old to group by hour leaves the grid out instead of failing the page.
+    const hours = client.call('usage.summary', { group_by: 'day_hour', since, pooled: true, utc_offset_minutes: localOffsetMinutes(now) }).catch(() => null)
+    void Promise.all([summary, daily, hours]).then(([summary, daily, hours]) => {
+      if (!canceled) { setLoaded({ scope, revision, summary, daily, hours, end: now.toISOString().slice(0, 10), now: now.getTime() }); setFailure(null) }
     }, e => { if (!canceled) setFailure({ scope, error: asError(e) }) })
     return () => { canceled = true }
   }, [scope, period, group, revision, connection])
@@ -110,7 +114,7 @@ export function UsagePage() {
   const loading = (!data || data.revision !== revision) && !error
   // The headline numbers keep the last answer while the next one loads, so they can swap instead of vanishing.
   const stats = data ?? loaded
-  const rows = data ? [...data.summary.rows].sort((a, b) => group === 'day' ? b.key.localeCompare(a.key) : count(b) - count(a)) : []
+  const rows = data ? [...data.summary.rows].sort((a, b) => group === 'day' ? b.key.localeCompare(a.key) : count(b) - count(a) || b.turns - a.turns) : []
   const max = Math.max(1, ...rows.map(count))
   const chart = data ? Array.from({ length: period === '7' ? 7 : 30 }, (_, i) => {
     const date = new Date(`${data.end}T00:00:00Z`)
@@ -143,7 +147,7 @@ export function UsagePage() {
         {PERIODS.map(([value, label]) => <MenuItem key={value} id={value} label={label} checked={period === value} testId={`usage-period-${value}`} onSelect={() => changePeriod(value)} />)}
       </Menu> : <div />}
       {tab === 'usage'
-        ? <Segmented aria-label="Group by" value={group} options={[{ value: 'provider', label: 'Agent' }, { value: 'model', label: 'Model' }, { value: 'day', label: 'Day' }]} onChange={v => changeGroup(v as UsageGroup)} testId="usage-group" />
+        ? <Segmented aria-label="Group by" value={group} options={[{ value: 'provider', label: 'Agent' }, { value: 'model', label: 'Model' }, { value: 'project', label: 'Project' }, { value: 'day', label: 'Day' }]} onChange={v => changeGroup(v as UsageGroup)} testId="usage-group" />
         : <div style={row}><Label color={t.textSecondary} size={12}>Limit bars fill by</Label><Segmented aria-label="Limit bars fill by" value={fillMode} options={[{ value: 'remaining', label: 'Remaining' }, { value: 'used', label: 'Used' }]} onChange={v => setLimitFillMode(v as LimitFillMode)} testId="usage-fill-mode" /></div>}
       <div style={{ ...row, gap: 8 }}>
         {tab === 'usage' && <Button testId="usage-prices" variant="ghost" label="Prices" onClick={() => setDialog({ kind: 'pricing' })}>Prices</Button>}
@@ -172,7 +176,7 @@ export function UsagePage() {
     const total = stats.summary.total
     sections.push({ key: 'stats', content: <div testId="usage-stats" style={{ ...row, width: '100%', alignItems: 'flex-start', gap: 24, paddingTop: 8, paddingBottom: 26, borderBottomWidth: 1, borderColor: t.border }}>
       <Stat salt={statSalt.current} label="Reported cost" value={total.unpriced && total.cost_usd === 0 && !total.cost_estimated ? '—' : usd(total.cost_usd)} note={total.unpriced && total.cost_usd === 0 && !total.cost_estimated ? 'No price known yet — set one under Prices' : total.unpriced ? 'Known amount only; some models have no price yet' : total.cost_estimated ? 'Includes API-equivalent estimates from your prices' : 'Pay-as-you-go equivalent, not your bill'} />
-      <Stat salt={statSalt.current} label="Input + output tokens" value={tokens(count(total))} note={`${tokens(total.usage.input_tokens)} input · ${tokens(total.usage.output_tokens)} output`} />
+      <Stat salt={statSalt.current} label="Input + output tokens" value={tokensText(total, tokens)} note={total.unmeasured_turns ? total.unmeasured_turns >= total.turns ? 'No turn in this period reported its usage' : `${tokens(total.usage.input_tokens)} input · ${tokens(total.usage.output_tokens)} output · ${total.unmeasured_turns.toLocaleString()} ${total.unmeasured_turns === 1 ? 'turn' : 'turns'} without usage left out` : `${tokens(total.usage.input_tokens)} input · ${tokens(total.usage.output_tokens)} output`} />
       <Stat salt={statSalt.current} label="Completed turns" value={total.turns.toLocaleString()} note={`${tokens(total.usage.cache_read_tokens)} cache read · ${tokens(total.usage.cache_write_tokens)} cache write`} />
     </div> })
   }
@@ -192,14 +196,15 @@ export function UsagePage() {
       </div>
       <div style={{ ...row, justifyContent: 'space-between' }}>{[chart[0], chart[Math.floor(chart.length / 2)], chart[chart.length - 1]].map(d => <Label key={d!.key} color={t.textSecondary} size={11}>{dayLabel(d!.key)}</Label>)}</div>
     </div> : <div style={{ ...column, gap: 10, paddingTop:30, paddingBottom:30, alignItems:'flex-start' }}><Label color={t.text}>No usage in this period</Label><Label color={t.textSecondary} size={13} lineHeight={20.8} style={{maxWidth:440}}>Usage appears here after an agent finishes a turn on this machine. Try a longer period to see earlier activity.</Label>{period !== 'all' && <Button onClick={() => changePeriod('all')}>Show all time</Button>}</div> })
-    sections.push({ key: 'breakdown', content: <Rise kind="pane" play={panePlay}><div style={{ ...column, gap: 20, paddingBottom:12 }}><Heading title="Breakdown" />{rows.length>0&&<div style={{ ...row, width: '100%', gap: 0 }}>{[group === 'provider' ? 'Agent' : group === 'model' ? 'Model' : 'Day (UTC)', 'Turns', 'Tokens', 'Cost'].map((s, i) => <Label key={s} color={t.textSecondary} size={11} style={{ width: i === 0 ? '50%' : '16.666%', textAlign: i ? 'right' : 'left' }}>{s}</Label>)}</div>}</div></Rise> })
+    if (rows.length && data.hours) sections.push({ key: 'hours', content: <ActiveHours rows={data.hours.rows} days={period === '7' ? 7 : 30} now={data.now} /> })
+    sections.push({ key: 'breakdown', content: <Rise kind="pane" play={panePlay}><div style={{ ...column, gap: 20, paddingBottom:12 }}><Heading title="Breakdown" />{rows.length>0&&<div style={{ ...row, width: '100%', gap: 0 }}>{[group === 'provider' ? 'Agent' : group === 'model' ? 'Model' : group === 'project' ? 'Project' : 'Day (UTC)', 'Turns', 'Tokens', 'Cost'].map((s, i) => <Label key={s} color={t.textSecondary} size={11} style={{ width: i === 0 ? '50%' : '16.666%', textAlign: i ? 'right' : 'left' }}>{s}</Label>)}</div>}</div></Rise> })
     for (const r of rows) sections.push({ key: `row-${r.key}`, content: <Rise kind="pane" play={panePlay}><div style={{ ...row, width: '100%', gap: 0, paddingTop: 16, paddingBottom: 16, borderTopWidth: 1, borderColor: t.border }}>
-      <div style={{ ...column, width: '50%', gap: 10 }}><div style={row}>{group === 'provider' && <ProviderMark kind={r.key} size={14} />}<Label color={t.text} size={13} truncate>{group === 'provider' ? PROVIDER_NAMES[r.key] ?? r.key : group === 'day' ? dayLabel(r.key, true) : r.key === '(default)' ? 'Default model' : r.key}</Label>{group === 'model' && r.unpriced && <Button testId={`usage-set-price-${r.key}`} variant="ghost" label="Set price" onClick={() => setDialog({ kind: 'pricing', model: r.key })}>Set price</Button>}</div><div style={{ height: 3, maxWidth: 240, backgroundColor: t.buttonSecondary, borderRadius: 2 }}><div style={{ width: `${count(r) / max * 100}%`, height: 3, backgroundColor: ink(t, .5), borderRadius: 2 }} /></div></div>
+      <div style={{ ...column, width: '50%', gap: 10 }}><div style={row}>{group === 'provider' && <ProviderMark kind={r.key} size={14} />}<Label color={t.text} size={13} truncate>{group === 'provider' ? PROVIDER_NAMES[r.key] ?? r.key : group === 'day' ? dayLabel(r.key, true) : group === 'project' && r.key === 'unknown' ? 'Unknown project' : r.key === '(default)' ? 'Default model' : r.key}</Label>{group === 'model' && r.unpriced && <Button testId={`usage-set-price-${r.key}`} variant="ghost" label="Set price" onClick={() => setDialog({ kind: 'pricing', model: r.key })}>Set price</Button>}</div><div style={{ height: 3, maxWidth: 240, backgroundColor: t.buttonSecondary, borderRadius: 2 }}><div style={{ width: `${count(r) / max * 100}%`, height: 3, backgroundColor: ink(t, .5), borderRadius: 2 }} /></div></div>
       <Label color={t.text} size={13} style={{ width: '16.666%', textAlign: 'right' }}>{r.turns.toLocaleString()}</Label>
-      <Label color={t.text} size={13} style={{ width: '16.666%', textAlign: 'right' }}>{tokens(count(r))}</Label>
+      <Label color={(r.unmeasured_turns ?? 0) >= r.turns && r.turns > 0 ? t.textSecondary : t.text} size={13} style={{ width: '16.666%', textAlign: 'right' }}>{tokensText(r, tokens)}</Label>
       <div style={{ ...row, width: '16.666%', justifyContent: 'flex-end', gap: 6 }}>{r.unpriced && r.cost_usd === 0 && !r.cost_estimated ? <Label color={t.warning} size={13}>No price</Label> : <><Label color={t.text} size={13}>{usd(r.cost_usd)}</Label>{r.cost_estimated && <Label color={t.textSecondary} size={11}>est.</Label>}{r.unpriced && <Label color={t.warning} size={11}>unpriced</Label>}</>}</div>
     </div></Rise> })
-    sections.push({ key: 'note', content: <Label color={t.textSecondary} size={12} lineHeight={19}>Turns recorded by your Koko machines, pooled. An away machine contributes its last reading and is named stale above, never counted as zero. Cost is each agent's own figure unless you set a price — on a subscription (Claude, Codex) it's the pay-as-you-go equivalent, not your actual bill. Codex turns that report no cost are priced from the model's list rate when known; agents with neither are marked unpriced. Cache tokens count toward cost but are listed separately.</Label> })
+    sections.push({ key: 'note', content: <Label color={t.textSecondary} size={12} lineHeight={19}>Turns recorded by your Koko machines, pooled. An away machine contributes its last reading and is named stale above, never counted as zero. Cost is each agent's own figure unless you set a price — on a subscription (Claude, Codex) it's the pay-as-you-go equivalent, not your actual bill. Codex turns that report no cost are priced from the model's list rate when known; agents with neither are marked unpriced. Cache tokens count toward cost but are listed separately. Turns whose agent reported no usage are counted as turns and shown as unknown, never as zero tokens.</Label> })
   }
   const lastSection = sections[sections.length - 1]!.key
   const dialogName = dialog && (dialog.kind === 'pooled' || dialog.kind === 'redeem') ? accountFor(dialog.entry)?.name ?? dialog.entry.account_key?.split(':').slice(1).join(':') ?? 'CLI account' : ''

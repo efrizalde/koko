@@ -464,7 +464,49 @@ export interface Thread {
    * the listed value when a row arrives without it.
    */
   latest_reply_preview?: string | null;
+  /**
+   * Set when this thread was started from a quoted selection in another
+   * thread (#290): the source thread and message, for rendering the linkage
+   * and jumping back. Written once at creation.
+   */
+  quoted_from?: QuotedFrom | null;
+  /**
+   * The diff layout chosen in this thread. Absent or null means the thread
+   * follows the client's default layout.
+   */
+  diff_layout?: DiffLayout | null;
+  /**
+   * Set when this thread was forked from another thread's settled turn: the
+   * source, the boundary turn, and how the provider conversation carried
+   * over. Only the daemon sets it; the source thread is never changed.
+   */
+  forked_from?: ForkLineage | null;
 }
+
+/** Where a thread started from a quoted selection came from (#290). */
+export interface QuotedFrom {
+  thread_id: ThreadId;
+  /** The source message's event sequence in its thread. */
+  seq: EventSeq;
+  role: "user" | "assistant";
+}
+
+/** How a fork carried the provider conversation across the boundary. */
+export type ForkConversation = "native" | "reconstructed";
+
+/** Where a fork runs: its own worktree at the boundary, or the source's folder. */
+export type ForkEnvironment = "worktree" | "local";
+
+export interface ForkLineage {
+  thread_id: ThreadId;
+  turn_id: TurnId;
+  title: string;
+  conversation: ForkConversation;
+  environment: ForkEnvironment;
+}
+
+/** How a thread's diffs are laid out: one column, or old and new side by side. */
+export type DiffLayout = "unified" | "split";
 
 export type DelegationRole = "implementation" | "research" | "review" | "design" | "test" | "general";
 export type DelegationWorkspace = "shared" | "worktree";
@@ -1349,6 +1391,18 @@ export type TranscriptEntry =
       at: DateTime;
     }
   | {
+      /** This thread forked from another thread after `source_turn_id`: history above is copied, below is the fork's own. */
+      role: "forked";
+      turn_id: TurnId;
+      seq: EventSeq;
+      source_thread_id: ThreadId;
+      source_turn_id: TurnId;
+      source_title: string;
+      conversation: ForkConversation;
+      environment: ForkEnvironment;
+      at: DateTime;
+    }
+  | {
       /** A pull request this turn created or pushed to. */
       role: "pull_request_linked";
       turn_id: TurnId;
@@ -1568,6 +1622,8 @@ export type EventPayload =
   | { kind: "message_queue_updated"; message: QueuedMessage }
   /** A queued follow-up moved one position, past the neighbor it crossed; the two rows swap places. */
   | { kind: "message_queue_moved"; message_id: MessageId; anchor_id: MessageId }
+  /** A message was pinned or unpinned; `pin` carries the full record when pinning. */
+  | { kind: "message_pin_updated"; message_id: MessageId; pinned: boolean; pin?: MessagePin }
   | { kind: "subagent_message_updated"; message: SubagentMessage }
   | { kind: "message_steered"; message_id: MessageId; message: UserMessage }
   | { kind: "thread_notes_updated"; notes: ThreadNotes }
@@ -1676,6 +1732,15 @@ export type EventPayload =
     }
   | { kind: "checkpoint_updated"; checkpoint: Checkpoint }
   | { kind: "workspace_reverted"; to_turn_id: TurnId; commit: string; files_restored?: boolean; conversation?: RewindConversation }
+  /** This thread was forked from another thread after `source_turn_id`; earlier history is copied, later turns are the fork's own. */
+  | {
+      kind: "thread_forked";
+      source_thread_id: ThreadId;
+      source_turn_id: TurnId;
+      source_title: string;
+      conversation: ForkConversation;
+      environment: ForkEnvironment;
+    }
   /** After a turn of a group worktree thread: deselected members' checkouts changed. Never reverted. */
   | { kind: "outside_repo_changed"; repos: OutsideRepoChange[] }
   /** After a turn: it created or pushed to this pull request. Once per pull request per turn. */
@@ -1931,7 +1996,12 @@ export interface DaemonActivity {
   idle_exit_at?: DateTime | null;
   /** Absent when the daemon cannot tell. */
   on_battery?: boolean | null;
+  /** The keep-awake hold right now. Absent on older daemons. */
+  keep_awake?: KeepAwakeStatus;
 }
+
+/** Whether the daemon is holding the host awake for running agent work. */
+export type KeepAwakeStatus = "released" | "held" | "unsupported";
 
 export interface ProvidersListResult {
   coordinator_mcp_servers?: Partial<Record<ProviderKind, string[]>>;
@@ -2369,6 +2439,8 @@ export interface ThreadsCreateParams {
   members?: string[];
   /** Group projects: base branch per member path (worktree fork point, or the branch a local checkout switches to). */
   base_branches?: Record<string, string>;
+  /** The selection this chat was started from (#290); the quoted text travels in `message`. */
+  quoted_from?: QuotedFrom;
 }
 
 export interface ThreadsGetParams {
@@ -2450,10 +2522,29 @@ export interface ThreadsFindResult {
   through_seq: EventSeq;
 }
 
+/** Export a thread as a ZIP built on the thread's own machine; fetch it from `GET /exports/{export_id}`. */
+export interface ThreadsExportParams {
+  thread_id: ThreadId;
+}
+export interface ThreadsExportResult {
+  /** Held by the daemon for about an hour, then swept. */
+  export_id: string;
+  /** Suggested archive name, from the thread title. */
+  file_name: string;
+  size_bytes: number;
+  entries: number;
+  attachments_included: number;
+  /** Named in the archive but not included (over the size cap, or missing). */
+  attachments_listed: number;
+  through_seq: EventSeq;
+}
+
 export interface AsyncQuestionRequest { id: string; questions: { title: string; options: string[] }[] }
 export interface ThreadsAnswerParams { thread_id: ThreadId; request_id: string; answers: string[] }
 export interface ThreadsGetResult {
   notes?: ThreadNotes;
+  /** Pinned messages in transcript order. Empty on transcript-only pages and older daemons. */
+  pins?: MessagePin[];
   pending_questions?: AsyncQuestionRequest[];
   provider_commands?: ProviderCommand[];
   provider_usage?: ProviderUsage;
@@ -2472,6 +2563,43 @@ export interface ThreadsGetResult {
 export interface ThreadNotes {
   text: string;
   revision: number;
+}
+
+/** One message the user pinned in a thread. `preview` is captured at pin time;
+ *  `reverted` marks a pin whose turn was rewound away (kept, never dropped). */
+export interface MessagePin {
+  message_id: MessageId;
+  turn_id: TurnId;
+  seq: EventSeq;
+  role: "user" | "assistant";
+  preview: string;
+  pinned_at: string;
+  reverted?: boolean;
+}
+
+/** A generated summary of a thread's settled history, cached with the thread. A reading aid only. */
+export interface ThreadRecap {
+  /** Markdown with Objective / Decisions / Current state / Open items sections. */
+  text: string;
+  /** When this recap was generated (RFC 3339). */
+  generated_at: DateTime;
+  /** The last settled turn the recap covers. */
+  through_turn_id: TurnId;
+  /** Event sequence of that turn's settlement; the coverage point. */
+  through_seq: EventSeq;
+  /** Number of turns started at or before `through_seq`. */
+  turn_count: number;
+  /** Newer history-changing events exist past `through_seq`. */
+  stale: boolean;
+}
+
+/** The recap a thread carries, plus generation state. A failure never clears an older recap. */
+export interface ThreadRecapState {
+  recap?: ThreadRecap | null;
+  /** A generation is running on the thread's machine right now. */
+  generating?: boolean;
+  /** Why the last generation failed, in plain language. Cleared by a success. */
+  error?: string | null;
 }
 
 // ---- notes ----
@@ -2956,6 +3084,11 @@ export interface ThreadsUpdateParams {
   keep_out_of_older?: boolean;
   /** "Move out of Older": back to the top of its list, with its inactivity clock started again. */
   move_out_of_older?: boolean;
+  /**
+   * The thread's own diff layout. Absent leaves it as it is; null resets the
+   * thread to the client's default; a value remembers it for this thread only.
+   */
+  diff_layout?: DiffLayout | null;
 }
 
 export interface ThreadsArchiveParams {
@@ -3067,6 +3200,22 @@ export interface ThreadsRevertResult {
   files_restored?: boolean;
   /** The rewound turn's original message, for returning it to the composer. */
   message?: UserMessage | null;
+}
+
+export interface ThreadsForkParams {
+  thread_id: ThreadId;
+  /** The settled turn to fork from; absent forks the whole thread through its last settled turn. */
+  turn_id?: TurnId | null;
+  environment: ForkEnvironment;
+  /** Absent names the fork after the source. */
+  title?: string | null;
+  /** Repeating a call with the same id returns the fork it already made. */
+  operation_id?: string | null;
+}
+
+export interface ThreadsForkResult {
+  thread: Thread;
+  conversation: ForkConversation;
 }
 
 export interface ThreadsRegenerateParams {
@@ -3284,6 +3433,8 @@ export interface BackgroundSettings {
   daemon_idle_exit_minutes: number;
   /** On battery, idle agents are released after a minute and automatic harness updates wait. */
   save_power_on_battery: boolean;
+  /** Keep this computer awake while agents run. Spends battery; sleep you ask for still works. */
+  keep_awake_while_working: boolean;
 }
 
 /** How paired devices reach this machine over Tailscale. */
@@ -3425,6 +3576,18 @@ export interface Settings {
   thread_cleanup?: Record<string, ThreadCleanupSettings>;
   /** Per-model prices and model mappings for usage cost totals. Absent: agent-reported costs only. */
   usage?: UsageSettings;
+  /** How generated commit messages and pull request text are written. Absent from an older daemon (repository conventions). */
+  source_control?: SourceControlSettings;
+}
+
+/** Which voice generated source-control text follows. */
+export type WritingStyle = "repository" | "conventional" | "custom";
+
+/** The writing style for generated commit messages and pull request text: wording only, never the format. */
+export interface SourceControlSettings {
+  writing_style: WritingStyle;
+  /** The user's own style instructions for `custom`, kept across style switches. At most 2000 characters reach a prompt. */
+  custom_writing_style?: string;
 }
 
 /** A custom price for one model, USD per million tokens. */
@@ -3727,18 +3890,24 @@ export interface SettingsUpdateParams {
   base?: Settings;
 }
 
-export type UsageGroup = "provider" | "model" | "day" | "thread";
+/** `project` groups by project name; `hour` (`00`–`23`) and `day_hour` (`YYYY-MM-DDTHH`) are in the asker's time
+ *  (`utc_offset_minutes`), and turns from machines that kept no hour read `unknown`. */
+export type UsageGroup = "provider" | "model" | "day" | "thread" | "project" | "hour" | "day_hour";
 
 export interface UsageSummaryParams {
   since?: DateTime;
   group_by?: UsageGroup;
   /** Aggregate every reachable machine; unreachable ones contribute their last snapshot, named stale in `machines`. */
   pooled?: boolean;
+  /** Minutes east of UTC for the `hour` and `day_hour` groups. Older daemons ignore it. */
+  utc_offset_minutes?: number;
 }
 
 export interface UsageRow {
   key: string;
   turns: number;
+  /** Turns that reported no tokens and no cost: their usage is unknown, not zero. */
+  unmeasured_turns?: number;
   usage: Usage;
   cost_usd: number;
   /** Some cost came from custom per-model prices: an API-equivalent estimate. */
@@ -4815,12 +4984,61 @@ export interface PairingCreateParams {
   expires_in_secs?: number | null;
   allowed_machines?: string[] | null;
   allowed_projects?: string[] | null;
+  /** Hold a device that uses the code until the host calls `access.pairing.approve`. */
+  require_approval?: boolean;
 }
 
 export interface PairingCreateResult {
   code: string;
   expires_at: DateTime;
   endpoints: string[];
+  /** Follows the invitation with `access.pairing.status`; absent from older daemons. */
+  pairing_id?: string | null;
+  /** Whether a device that uses the code waits for approval; absent from daemons without approval. */
+  require_approval?: boolean;
+}
+export type PairingState =
+  | "pending"
+  | "joined"
+  | "expired"
+  | "awaiting_approval"
+  | "approved"
+  | "rejected"
+  | "cancelled";
+/** A device asking to join. `label` is the device's own claim; `source` is the address the host saw. */
+export interface PairingRequest {
+  label: string;
+  role: ClientRole;
+  source?: string | null;
+  requested_at: DateTime;
+}
+/** `POST /pair` (and `POST /pair/claim` once approved) answers 200 with this. */
+export interface PairResponse {
+  token: string;
+  scopes: Scope[];
+  environment_id: string;
+  role?: ClientRole | null;
+  expires_at?: DateTime | null;
+  allowed_machines?: string[] | null;
+  allowed_projects?: string[] | null;
+}
+/** `POST /pair` answers 202 with this when the host must approve; `claim` is given only there. */
+export interface PairAwaitingApproval {
+  claim?: string | null;
+  environment_id: string;
+  expires_at: DateTime;
+}
+export interface PairedDevice {
+  token_id: string;
+  label: string;
+  role: ClientRole;
+  joined_at: DateTime;
+}
+export interface PairingStatusResult {
+  state: PairingState;
+  expires_at?: DateTime | null;
+  device?: PairedDevice | null;
+  request?: PairingRequest | null;
 }
 /** Which networks the daemon listens on besides loopback. */
 export interface Exposure {
@@ -5992,6 +6210,8 @@ export interface Methods {
   "threads.steer": [QueuedMessage, ThreadsSendResult];
   "threads.notes.get": [{ thread_id: ThreadId }, ThreadNotes];
   "threads.notes.set": [{ thread_id: ThreadId; text: string; expected_revision: number }, ThreadNotes];
+  "threads.recap.get": [{ thread_id: ThreadId }, ThreadRecapState];
+  "threads.recap.generate": [{ thread_id: ThreadId }, ThreadRecapState];
   "notes.list": [NotesListParams, NotesListResult];
   "notes.get": [{ id?: NoteId | null; thread_id?: ThreadId | null }, { note?: Note | null }];
   "notes.create": [NotesCreateParams, Note];
@@ -6042,6 +6262,11 @@ export interface Methods {
   "queue.move": [
     { thread_id: ThreadId; id: MessageId; anchor_id: MessageId },
     Record<string, never>,
+  ];
+  /** Pin or unpin one message; idempotent, returns the thread's pins in transcript order. */
+  "threads.pins.set": [
+    { thread_id: ThreadId; message_id: MessageId; pinned: boolean },
+    MessagePin[],
   ];
   "daemon.info": [Empty, DaemonInfo];
   "daemon.activity": [Empty, DaemonActivity];
@@ -6131,6 +6356,10 @@ export interface Methods {
   "projects.list": [{ refresh_git?: boolean }, ProjectsListResult];
   "projects.browse": [{ path?: string }, ProjectsBrowseResult];
   "access.pairing.create": [PairingCreateParams, PairingCreateResult];
+  "access.pairing.status": [{ pairing_id: string }, PairingStatusResult];
+  "access.pairing.approve": [{ pairing_id: string }, PairingStatusResult];
+  "access.pairing.reject": [{ pairing_id: string }, PairingStatusResult];
+  "access.pairing.cancel": [{ pairing_id: string }, PairingStatusResult];
   "access.exposure.get": [Empty, Exposure];
   "access.exposure.set": [ExposureSetParams, Exposure];
   "access.tokens.list": [Empty, { tokens: TokenInfo[] }];
@@ -6169,6 +6398,7 @@ export interface Methods {
   "threads.recover_omp_answer": [ThreadsRecoverOmpAnswerParams, ThreadsRecoverOmpAnswerResult];
   "threads.tool_output": [ThreadsToolOutputParams, ThreadsToolOutputResult];
   "threads.find": [ThreadsFindParams, ThreadsFindResult];
+  "threads.export": [ThreadsExportParams, ThreadsExportResult];
   "threads.update": [ThreadsUpdateParams, Thread];
   "threads.archive": [ThreadsArchiveParams, Empty];
   "threads.unarchive": [ThreadsUnarchiveParams, Thread];
@@ -6198,6 +6428,7 @@ export interface Methods {
   "threads.checkpoints": [ThreadsCheckpointsParams, ThreadsCheckpointsResult];
   "threads.diff": [ThreadsDiffParams, Diff];
   "threads.revert": [ThreadsRevertParams, ThreadsRevertResult];
+  "threads.fork": [ThreadsForkParams, ThreadsForkResult];
   "threads.regenerate": [ThreadsRegenerateParams, ThreadsRegenerateResult];
   "terminals.create": [TerminalsCreateParams, TerminalInfo];
   "terminals.list": [TerminalsListParams, TerminalsListResult];

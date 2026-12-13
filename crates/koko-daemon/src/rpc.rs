@@ -656,6 +656,17 @@ async fn dispatch_part_6(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             ok(thread_find(state, p).await?)
         }
+        ThreadsExport::NAME => {
+            let p: ThreadsExportParams = parse(params)?;
+            let thread = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            let store = state.store.clone();
+            let paths = state.paths.clone();
+            let built = tokio::task::spawn_blocking(move || crate::thread_export::build_export(&store, &paths, &thread))
+                .await
+                .map_err(internal)?
+                .map_err(internal)?;
+            ok(built)
+        }
         ThreadsRecoverOmpAnswer::NAME => {
             let p: ThreadsRecoverOmpAnswerParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
@@ -753,6 +764,16 @@ async fn dispatch_part_7(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             let p: ThreadNotesSetParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             ok(state.orchestrator.set_notes(p).map_err(note_err)?)
+        }
+        ThreadRecapGet::NAME => {
+            let p: ThreadsInterruptParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.orchestrator.thread_recap_state(p.thread_id).map_err(internal)?)
+        }
+        ThreadRecapGenerate::NAME => {
+            let p: ThreadsInterruptParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.orchestrator.start_thread_recap(p.thread_id).map_err(internal)?)
         }
         NotesList::NAME => {
             let p: NotesListParams = parse_or_default(params)?;
@@ -1143,6 +1164,12 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             state.orchestrator.move_queued(p.thread_id, p.id, p.anchor_id).map_err(bad)?;
             ok(Empty {})
         }
+        ThreadsPinsSet::NAME => {
+            let p: ThreadsPinsSetParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            let pins = state.orchestrator.set_message_pin(p.thread_id, p.message_id, p.pinned).map_err(bad)?;
+            ok(pins)
+        }
         ThreadsRelease::NAME => {
             let p: ThreadsInterruptParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
@@ -1328,6 +1355,7 @@ async fn dispatch_part_9(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     model: None,
                     effort: None,
                     keep_out_of_older: None,
+                    diff_layout: None,
                     move_out_of_older: false,
                 })
                 .map_err(bad)?;
@@ -1351,6 +1379,11 @@ async fn dispatch_part_9(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             let p: ThreadsRevertParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             ok(state.orchestrator.revert(p.thread_id, p.turn_id, p.restore_files).await.map_err(bad)?)
+        }
+        ThreadsFork::NAME => {
+            let p: ThreadsForkParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.orchestrator.fork_thread(p).await.map_err(bad)?)
         }
         ThreadsRegenerate::NAME => {
             let p: ThreadsRegenerateParams = parse(params)?;
@@ -1656,8 +1689,25 @@ async fn dispatch_part_11(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         PairingCreate::NAME => {
             let p: PairingCreateParams = parse_or_default(params)?;
             let endpoints = crate::access::endpoints(state).await;
-            let (code, expires_at) = state.pairing.create_with(p).map_err(bad)?;
-            ok(PairingCreateResult { code, expires_at, endpoints })
+            let require_approval = p.require_approval;
+            let (code, expires_at, pairing_id) = state.pairing.create_tracked(p).map_err(bad)?;
+            ok(PairingCreateResult { code, expires_at, endpoints, pairing_id: Some(pairing_id), require_approval })
+        }
+        PairingStatus::NAME => {
+            let p: PairingStatusParams = parse(params)?;
+            ok(state.pairing.status(p.pairing_id))
+        }
+        PairingApprove::NAME => {
+            let p: PairingStatusParams = parse(params)?;
+            ok(state.pairing.approve(p.pairing_id)?)
+        }
+        PairingReject::NAME => {
+            let p: PairingStatusParams = parse(params)?;
+            ok(state.pairing.reject(p.pairing_id)?)
+        }
+        PairingCancel::NAME => {
+            let p: PairingStatusParams = parse(params)?;
+            ok(state.pairing.cancel(p.pairing_id)?)
         }
         ExposureGet::NAME => ok(crate::access::exposure(state).await),
         ExposureSet::NAME => {
@@ -3008,6 +3058,7 @@ pub(crate) async fn thread_snapshot(state: &AppState, p: ThreadsGetParams) -> Re
     if p.transcript_only.unwrap_or(false) && p.before_seq.is_some() {
         return Ok(ThreadsGetResult {
             notes: Default::default(),
+            pins: Vec::new(),
             thread,
             transcript,
             next_before_seq,
@@ -3023,6 +3074,7 @@ pub(crate) async fn thread_snapshot(state: &AppState, p: ThreadsGetParams) -> Re
     let pending_approvals = state.store.approvals_pending(Some(id)).map_err(internal)?;
     Ok(ThreadsGetResult {
         notes: state.store.thread_notes(thread.id).map_err(internal)?,
+        pins: state.store.message_pins(thread.id).map_err(internal)?,
         thread,
         transcript,
         next_before_seq,

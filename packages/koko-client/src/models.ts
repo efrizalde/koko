@@ -425,7 +425,29 @@ export interface FavoriteModel {
   id: string;
   /** Missing on legacy favorites means the regular CLI account. */
   instance?: string;
+  /**
+   * The reasoning effort the favorite restores, stored opaquely (vocabularies
+   * differ per provider). Missing on legacy favorites: selecting one keeps
+   * the picker's ordinary effort choice until it is re-starred.
+   */
+  effort?: string;
+  /** The speed tier (fast-mode trait value) the favorite restores, where the provider exposes one. */
+  speed?: string;
 }
+
+/** The effort and speed a star captures, or a re-star updates to. */
+export interface FavoriteConfig {
+  effort?: string | null;
+  speed?: string | null;
+}
+
+const favoriteConfigFields = (config?: FavoriteConfig): Pick<FavoriteModel, "effort" | "speed"> => ({
+  ...(config?.effort ? { effort: config.effort } : {}),
+  ...(config?.speed ? { speed: config.speed } : {}),
+});
+
+const sameFavoriteConfig = (favorite: FavoriteModel, config: FavoriteConfig): boolean =>
+  (favorite.effort ?? null) === (config.effort || null) && (favorite.speed ?? null) === (config.speed || null);
 
 export function isFavorite(favorites: readonly FavoriteModel[], kind: string, id: string, instance = "default"): boolean {
   return favorites.some((item) => item.kind === kind && item.id === id && (item.instance ?? "default") === instance);
@@ -447,23 +469,85 @@ export function isFavoriteModel(
   return favorites.some((item) => item.kind === kind && (item.instance ?? "default") === instance && favoriteMatches(item, model));
 }
 
-/** Stars the model by its row id; unstarring also drops any older variant ids that resolve to it. */
+/** The favorite naming this row, if any, so a picker can show and apply its stored effort. */
+export function favoriteForModel(
+  favorites: readonly FavoriteModel[],
+  kind: string,
+  model: Pick<ProviderModel, "id" | "resolved_id" | "variants">,
+  instance = "default",
+): FavoriteModel | undefined {
+  return favorites.find((item) => item.kind === kind && (item.instance ?? "default") === instance && favoriteMatches(item, model));
+}
+
+/**
+ * Stars the model by its row id, capturing `config` when given; unstarring
+ * also drops any older variant ids that resolve to it. Re-starring with a
+ * different config updates the stored effort in place (keeping its order)
+ * instead of removing it, so changing effort and starring again is how a
+ * favorite learns the new combination. Without a config, or with the same
+ * one, the star toggles off as before.
+ */
 export function toggleFavoriteModel(
   favorites: readonly FavoriteModel[],
   kind: string,
   model: Pick<ProviderModel, "id" | "resolved_id" | "variants">,
   instance = "default",
+  config?: FavoriteConfig,
 ): FavoriteModel[] {
-  return isFavoriteModel(favorites, kind, model, instance)
-    ? favorites.filter((item) => item.kind !== kind || (item.instance ?? "default") !== instance || !favoriteMatches(item, model))
-    : [...favorites, { kind, id: model.id, ...(instance === "default" ? {} : { instance }) }];
+  const existing = favoriteForModel(favorites, kind, model, instance);
+  if (!existing)
+    return [...favorites, { kind, id: model.id, ...(instance === "default" ? {} : { instance }), ...favoriteConfigFields(config) }];
+  if (config && !sameFavoriteConfig(existing, config))
+    return favorites.map((item) =>
+      item === existing ? { kind, id: model.id, ...(instance === "default" ? {} : { instance }), ...favoriteConfigFields(config) } : item,
+    );
+  return favorites.filter((item) => item.kind !== kind || (item.instance ?? "default") !== instance || !favoriteMatches(item, model));
 }
 
 /** Adds or removes a favorite; new favorites go last so the list keeps the order they were starred in. */
-export function toggleFavorite(favorites: readonly FavoriteModel[], kind: string, id: string, instance = "default"): FavoriteModel[] {
-  return isFavorite(favorites, kind, id, instance)
-    ? favorites.filter((item) => item.kind !== kind || item.id !== id || (item.instance ?? "default") !== instance)
-    : [...favorites, { kind, id, ...(instance === "default" ? {} : { instance }) }];
+export function toggleFavorite(
+  favorites: readonly FavoriteModel[],
+  kind: string,
+  id: string,
+  instance = "default",
+  config?: FavoriteConfig,
+): FavoriteModel[] {
+  const existing = favorites.find((item) => item.kind === kind && item.id === id && (item.instance ?? "default") === instance);
+  if (!existing) return [...favorites, { kind, id, ...(instance === "default" ? {} : { instance }), ...favoriteConfigFields(config) }];
+  if (config && !sameFavoriteConfig(existing, config))
+    return favorites.map((item) =>
+      item === existing ? { kind, id, ...(instance === "default" ? {} : { instance }), ...favoriteConfigFields(config) } : item,
+    );
+  return favorites.filter((item) => item.kind !== kind || item.id !== id || (item.instance ?? "default") !== instance);
+}
+
+/**
+ * The effort a favorite restores, or undefined when it stored none or the
+ * model no longer offers it. A stale effort degrades to the picker's
+ * ordinary choice instead of being sent to the agent.
+ */
+export function favoriteEffort(
+  favorite: Pick<FavoriteModel, "effort"> | undefined,
+  offered: readonly string[],
+): string | undefined {
+  return favorite?.effort && offered.includes(favorite.effort) ? favorite.effort : undefined;
+}
+
+/**
+ * The variant selector carrying a favorite's stored speed tier, or undefined
+ * when it stored none, the model exposes no speed trait, or no variant
+ * offers that value with the other traits as they are.
+ */
+export function favoriteSpeedVariant(
+  model: Pick<ProviderModel, "id" | "variants" | "parameters">,
+  selected: string | null | undefined,
+  favorite: Pick<FavoriteModel, "speed"> | undefined,
+): ModelVariant | undefined {
+  if (!favorite?.speed) return undefined;
+  const parameter = model.parameters?.find(isFastParameter);
+  if (!parameter || !parameter.values.some((item) => item.value === favorite.speed)) return undefined;
+  if (traitValues(model, selected)[parameter.id] === favorite.speed) return selectedVariant(model, selected);
+  return changeTrait(model, selected, parameter.id, favorite.speed);
 }
 
 /** A discovered catalog is a set of suggestions, not an allowlist. */

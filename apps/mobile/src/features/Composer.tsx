@@ -24,8 +24,10 @@ import {
   useWindowDimensions,
 } from "react-native";
 import {
+  clearComposerSeed,
   clearContext,
   setDraft,
+  useComposerSeed,
   useContextParts,
   useDraft,
 } from "../state/draft";
@@ -92,6 +94,7 @@ import {
 import { imageSource } from "./MessagePart";
 import { AttachmentTextPreview } from "./AttachmentTextPreview";
 import { isTextAttachment } from "../../../../packages/koko-client/src/mediaTypes";
+import { mergeRestoreText } from "../../../../packages/koko-client/src/questionDrafts";
 import {
   MorphingMenu,
   type MenuOrigin,
@@ -163,6 +166,8 @@ export const Composer = memo(function Composer({
   prompt,
   promptAttachments,
   onPromptConsumed,
+  restoreLines,
+  onRestoreConsumed,
   placeholder: placeholderOverride,
 }: {
   thread?: Thread | null;
@@ -174,6 +179,9 @@ export const Composer = memo(function Composer({
   /** Attachments that come back with `prompt` (editing a message that was not sent). */
   promptAttachments?: ContentPart[];
   onPromptConsumed?: () => void;
+  /** Answers restored from expired questions: merged after the current text, never replacing it. */
+  restoreLines?: string[];
+  onRestoreConsumed?: () => void;
   /** Replaces the context placeholder (a finished subagent says so). */
   placeholder?: string;
 }) {
@@ -379,6 +387,16 @@ export const Composer = memo(function Composer({
   const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<ErrorValue>("");
   const input = useRef<TextInput>(null);
+  // A quote seeded from a long-pressed message (#290) lands above whatever
+  // is drafted, unsent, and takes the keyboard.
+  const seed = useComposerSeed(thread?.id ?? "new");
+  useEffect(() => {
+    if (!seed) return;
+    clearComposerSeed(thread?.id ?? "new");
+    setText((current) => (current.trim() ? `${seed}\n\n${current}` : `${seed}\n\n`));
+    input.current?.focus();
+  }, [seed, thread?.id]);
+
   const lastPrompt = useRef("");
   useEffect(() => {
     if (prompt && prompt !== lastPrompt.current) {
@@ -387,6 +405,14 @@ export const Composer = memo(function Composer({
       input.current?.focus();
     }
   }, [prompt]);
+  const lastRestore = useRef<string[] | undefined>(undefined);
+  useEffect(() => {
+    if (!restoreLines?.length || restoreLines === lastRestore.current) return;
+    lastRestore.current = restoreLines;
+    setText((current) => mergeRestoreText(current, restoreLines));
+    input.current?.focus();
+    onRestoreConsumed?.();
+  }, [restoreLines]);
   const lastPromptAttachments = useRef<ContentPart[] | undefined>(undefined);
   useEffect(() => {
     if (promptAttachments?.length && promptAttachments !== lastPromptAttachments.current) {

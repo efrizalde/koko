@@ -9,7 +9,7 @@ import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { listScrollTop } from '../native/listScroll.ts'
 
 /** Sections a link may open. Add an id here and on its `<Section>`. */
-export type SettingsSectionId = 'compaction' | 'acp-agents'
+export type SettingsSectionId = 'compaction' | 'acp-agents' | 'release-history'
 
 /** How long the landing tint stays up, its 0.2 s fade-in included; the fade-out adds 0.4 s. */
 export const LANDING_HOLD_MS = 700

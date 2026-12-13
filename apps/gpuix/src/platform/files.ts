@@ -4,7 +4,8 @@
 // native save panel (`promptForNewPath`, native/upstream/packages/native/src/window_platform.rs);
 // callers never pass a path. Each resolves to false when the panel is dismissed.
 import { errorMessage } from '../../../../packages/koko-client/src/problem.ts'
-import { writeFile } from 'node:fs/promises'
+import { createWriteStream } from 'node:fs'
+import { unlink, writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { downloadsDir, savePanelDialog } from './os.ts'
 import { readPref, writePref } from './prefs.ts'
@@ -69,6 +70,37 @@ export async function saveAppFile(host: object | null | undefined, fileName: str
   if (!target) return false
   await writeFile(target, data).catch((error) => { throw Error(`write file: ${errorMessage(error)}`) })
   return true
+}
+
+/** A thread export archive, streamed from the daemon to the chosen file so a
+ *  large export never sits in memory. A failed stream removes the partial
+ *  file instead of leaving it looking complete. */
+export async function saveExportFile(host: object | null | undefined, fileName: string, response: Response): Promise<boolean> {
+  const target = await choose(host, fileName, ['zip'])
+  if (!target) return false
+  try {
+    if (!response.body) {
+      await writeFile(target, new Uint8Array(await response.arrayBuffer()))
+      return true
+    }
+    const sink = createWriteStream(target)
+    const reader = response.body.getReader()
+    try {
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (value && !sink.write(value)) await new Promise<void>((resolve) => sink.once('drain', resolve))
+      }
+      await new Promise<void>((resolve, reject) => sink.end((error?: Error | null) => (error ? reject(error) : resolve())))
+    } catch (error) {
+      sink.destroy()
+      throw error
+    }
+    return true
+  } catch (error) {
+    await unlink(target).catch(() => {})
+    throw Error(`write file: ${errorMessage(error)}`)
+  }
 }
 
 /** Image bytes from a reply (desktop "Download image"). */
