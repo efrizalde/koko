@@ -38,6 +38,7 @@ pub fn routes() -> Router<AppState> {
         .route("/assets/{id}", get(get_asset).options(asset_preflight))
         .route("/exports/{id}", get(get_export).options(asset_preflight))
         .route("/assets/{id}/thumb", get(get_asset_thumb).options(asset_preflight))
+        .route("/projects/{id}/icon", get(get_project_icon).options(asset_preflight))
         .route("/threads/{id}/file", get(get_thread_file).options(asset_preflight))
         .route("/threads/{id}/image", get(get_thread_image).options(asset_preflight))
         .route("/github/image", get(get_github_image).options(asset_preflight))
@@ -377,16 +378,36 @@ async fn get_asset(State(state): State<AppState>, headers: HeaderMap, Path(id): 
 
 /// The asset-read gate shared by the original and its thumbnail: any
 /// authenticated client with `OrchestrationRead`.
-fn asset_read_gate(state: &AppState, headers: &HeaderMap) -> Result<(), Box<Response>> {
+fn asset_read_gate(state: &AppState, headers: &HeaderMap) -> Result<crate::auth::Principal, Box<Response>> {
     let Some(raw) = bearer(headers).or_else(|| headers.get("x-koko-token").and_then(|v| v.to_str().ok())) else {
         return Err(Box::new((StatusCode::UNAUTHORIZED, "missing token").into_response()));
     };
     let scope = koko_protocol::Scope::OrchestrationRead;
     match authenticate(&state.store, raw) {
-        Ok(Some(p)) if p.has(scope) && crate::auth::effective_scopes(state, &p).contains(&scope) => Ok(()),
+        Ok(Some(p)) if p.has(scope) && crate::auth::effective_scopes(state, &p).contains(&scope) => Ok(p),
         Ok(Some(_)) => Err(Box::new((StatusCode::FORBIDDEN, "token cannot read assets").into_response())),
         _ => Err(Box::new((StatusCode::UNAUTHORIZED, "invalid token").into_response())),
     }
+}
+
+async fn get_project_icon(State(state): State<AppState>, headers: HeaderMap, Path(id): Path<Uuid>) -> Response {
+    let origin = allowed_asset_origin(&headers);
+    let response = async {
+        match asset_read_gate(&state, &headers) {
+            Err(response) => return *response,
+            Ok(p) if !p.allows_project(id) => return StatusCode::FORBIDDEN.into_response(),
+            Ok(_) => {}
+        }
+        let Ok(Some(project)) = state.store.project_get(id) else { return StatusCode::NOT_FOUND.into_response() };
+        let key = format!("project-icon:{id}");
+        match crate::read_gate::blocking(&key, &project.name, move || Ok(crate::project_icon::load(project.path.as_ref()))).await {
+            Ok(Some(icon)) => Json(icon.to_json()).into_response(),
+            Ok(None) => StatusCode::NOT_FOUND.into_response(),
+            Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        }
+    }
+    .await;
+    with_asset_cors(response, origin)
 }
 
 /// A built thread export (`threads.export`), streamed to the client that

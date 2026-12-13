@@ -60,7 +60,8 @@ try {
    if(label==='fixed') {
     const thread=(await client.call('threads.list',{})).threads.find(t=>t.project_id===headers[0]!.project.id)!
     for(const [kind,id]of [['thread',`thread-${thread.id}`],['coordinator',`create-coordinator-${headers[0]!.project.id}`]]){
-     const b=await a.getByTestId(id!).bounds(),point={x:b.x+80,y:b.y+b.height/2}
+     if(kind==='coordinator')await a.getByTestId(`project-${headers[0]!.project.id}`).hover()
+     const b=await a.getByTestId(id!).bounds(),point={x:b.x+Math.min(80,b.width/2),y:b.y+b.height/2}
      await a.mouse.move({x:1100,y:700});await Bun.sleep(200)
      const resting=pixels(await shot(`${kind}-resting`)).at((headers[0]!.b.x+28)*2,(b.y+3)*2)
      await a.mouse.move(point);await Bun.sleep(300);const entered=await read()
@@ -79,7 +80,7 @@ try {
    for(let i=0;i<Number(process.env.SIDEBAR_CLICKS??36);i++){
     // Avoid reusing a stale rect after a click toggles the project.
     const b=await a.getByTestId(`project-${clickTarget.project.id}`).bounds()
-    const point={x:b.x+[8,70,b.width/2][i%3]!,y:b.y+[9,14,20][i%3]!}
+    const point=i%3===0?await a.getByTestId(`project-toggle-${clickTarget.project.id}`).center():{x:b.x+(i%3===1?70:b.width/2),y:b.y+(i%3===1?14:20)}
     await a.mouse.move({x:1100,y:700});await Bun.sleep(30);await read({clear:true});await a.mouse.move(point)
     const before=await read();await a.mouse.down(point);await Bun.sleep([0,30,180][i%3]);const held=await read();await a.mouse.up(point);await Bun.sleep(230)
     const result=await read();clicks.push({i,point,held,result})

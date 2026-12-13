@@ -49,6 +49,7 @@ mod policy;
 mod power;
 mod previews;
 mod problem;
+mod project_icon;
 mod project_map;
 mod provider_accounts;
 mod provider_assets;

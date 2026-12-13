@@ -28,19 +28,22 @@ describe('buildRows in a space', () => {
   const threads = [thread('ta', 'a'), thread('tb', 'b'), thread('chat', FREE_CHAT_PROJECT_ID)]
   const input = (spaceId: string | null, projectOrder: string[] = [], count = 2) => ({
     projects, threads, selectedId: null, draft: null, collapsed: {}, showAll: {}, expanded: {}, nav: { ...nav, projectOrder }, now: 0,
-    space: { id: spaceId, name: spaceId && count >= 2 ? `space ${spaceId}` : null, count },
+    space: { id: spaceId, count },
   })
   const kinds = (rows: Row[]) => rows.map((row) => (row.kind === 'project' ? `project:${row.project.id}` : row.kind === 'thread' ? `thread:${row.thread.id}` : row.kind))
 
-  test('holds only its projects and their threads, and keeps Recents', () => {
-    const rows = buildRows(input('s1'))
-    expect(kinds(rows)).toEqual(['label', 'project:a', 'create-coordinator', 'thread:ta', 'project:c', 'create-coordinator', 'no-threads', 'recents', 'thread:chat'])
+  test('Activity combines the current space and free chats without leaking hidden projects or their paging controls', () => {
+    const rows = buildRows({ ...input('s1'), nav: { ...nav, sidebarView: 'activity' }, collapsed: { a: true }, omitted: { a: 3, b: 9 } })
+    expect(rows.map(row => row.key)).toEqual(['activity:active', 'ta', 'chat', 'a:older-more'])
+    expect(rows[1]).toMatchObject({ activityProject: projects[0], settle: 'settle' })
+    expect(rows[2]).toMatchObject({ activityProject: null })
+    expect(rows[3]).toMatchObject({ projectName: 'a', count: 3 })
   })
 
-  test('the label names the space only with two or more', () => {
-    expect(buildRows(input('s1'))[0]).toMatchObject({ kind: 'label', text: 'space s1' })
-    expect(buildRows(input('s1', [], 1))[0]).toEqual({ kind: 'label', key: '__projects' })
-    expect(buildRows(input(null))[0]).toEqual({ kind: 'label', key: '__projects' })
+  test('holds only its projects and their threads, and keeps Recents', () => {
+    const rows = buildRows(input('s1'))
+    expect(kinds(rows)).toEqual(['project:a', 'thread:ta', 'project:c', 'no-threads', 'recents', 'thread:chat'])
+    expect(rows[0]).toMatchObject({ hasCoordinator: false })
   })
 
   test('the reader’s order applies within the space', () => {
@@ -49,10 +52,10 @@ describe('buildRows in a space', () => {
   })
 
   test('a space without projects shows the empty row; with no spaces it keeps the old message', () => {
-    expect(buildRows(input('s3')).map((row) => row.kind)).toEqual(['label', 'empty-space', 'recents', 'thread'])
-    expect(buildRows(input('s3'))[1]).toMatchObject({ kind: 'empty-space', onlySpace: false })
-    expect(buildRows(input('s3', [], 1))[1]).toMatchObject({ kind: 'empty-space', onlySpace: true })
-    expect(buildRows({ ...input(null), projects: [] })[1]).toMatchObject({ kind: 'message' })
+    expect(buildRows(input('s3')).map((row) => row.kind)).toEqual(['empty-space', 'recents', 'thread'])
+    expect(buildRows(input('s3'))[0]).toMatchObject({ kind: 'empty-space', onlySpace: false })
+    expect(buildRows(input('s3', [], 1))[0]).toMatchObject({ kind: 'empty-space', onlySpace: true })
+    expect(buildRows({ ...input(null), projects: [] })[0]).toMatchObject({ kind: 'message' })
   })
 
   test('without a space every project shows', () => {
@@ -89,7 +92,60 @@ describe('the Older group and the Archived row', () => {
   const nav = { children: {}, activity: {}, unread: {} as Record<string, true>, dismissed: {}, filter: DEFAULT_FILTER, attentionFilter: false, projectOrder: [] as string[], composerDrafts: {}, attentionDismissals: {} }
   const input = (threads: Thread[], extra: Partial<Parameters<typeof buildRows>[0]> = {}) =>
     ({ projects: [project], threads, selectedId: null, draft: null, collapsed: {}, showAll: {}, expanded: {}, nav, now: 0, ...extra }) as Parameters<typeof buildRows>[0]
-  const keys = (rows: Row[]) => rows.filter((row) => row.kind !== 'label' && row.kind !== 'project' && row.kind !== 'create-coordinator').map((row) => row.key)
+  const keys = (rows: Row[]) => rows.filter((row) => row.kind !== 'project').map((row) => row.key)
+
+  const activity = { ...nav, sidebarView: 'activity' as const }
+  test('Activity keeps requests visible and groups working parents with their agents even when folded', () => {
+    const threads = [thread('pin', { pinned: true }), thread('ask', { status: 'running' }), thread('parent'), thread('bg'), old('older')]
+    const options = { ...activity, children: { child: delegated('child', 'running') }, activity: { bg: 'monitoring' as const }, pending: { ask: { child: 'question' as const } } }
+    const rows = buildRows(input(threads, { nav: options }))
+    expect(keys(rows)).toEqual(['activity:pinned', 'pin', 'activity:active', 'ask', 'activity:working', 'parent', 'child', 'bg', 'activity:settled'])
+    expect(rows[3]).toMatchObject({ settle: undefined })
+    expect(rows[4]).toMatchObject({ count: 2 })
+    expect(rows[5]).toMatchObject({ settle: undefined, childCount: 1 })
+    expect(rows[6]).toMatchObject({ kind: 'child', depth: 1 })
+    const folded = buildRows(input(threads, { nav: options, expanded: { parent: false } }))
+    expect(keys(folded)).toEqual(keys(rows).filter(key => key !== 'child'))
+    const bell = buildRows(input(threads, { nav: { ...options, attentionFilter: true } }))
+    expect(keys(bell)).toEqual(['activity:active', 'ask'])
+  })
+
+  test('each Activity card ends at its last visible row, including a nested agent', () => {
+    const options = { ...activity, children: { child: delegated('child', 'running') } }
+    const threads = [thread('one'), thread('parent'), old('done')]
+    const rows = buildRows(input(threads, { nav: options }))
+    expect(rows.map(row => [row.key, row.frame])).toEqual([
+      ['activity:active', undefined], ['one', 'only'],
+      ['activity:working', undefined], ['parent', 'first'], ['child', 'last'],
+      ['activity:settled', undefined],
+    ])
+    const folded = buildRows(input(threads, { expanded: { parent: false }, nav: { ...options, activityCollapsed: { settled: false } } }))
+    expect(folded.find(row => row.key === 'parent')?.frame).toBe('only')
+    expect(folded.find(row => row.key === 'done')?.frame).toBe('only')
+  })
+
+  test('manual settlement follows one machine and revision; new work, unread and pins resurface', () => {
+    const mark = { seq: 1, at: Date.parse('2026-11-03T00:00:00Z') }
+    const options = { ...activity, settled: { done: mark, 'remote:local': mark }, activityCollapsed: { settled: false } }
+    const rows = buildRows(input([thread('local'), old('older'), thread('done')], { nav: options }))
+    expect(keys(rows)).toEqual(['activity:active', 'local', 'activity:settled', 'done', 'older'])
+    expect(rows[3]).toMatchObject({ settle: 'reopen' })
+    expect(keys(buildRows(input([thread('done', { last_seq: 2 })], { nav: options })))).toEqual(['activity:active', 'done'])
+    expect(keys(buildRows(input([thread('done')], { nav: { ...options, unread: { done: true } } })))).toEqual(['activity:active', 'done'])
+    expect(keys(buildRows(input([thread('done', { pinned: true })], { nav: options })))).toEqual(['activity:pinned', 'done'])
+    expect(keys(buildRows(input([thread('done', { status: 'running' })], { nav: options })))).toEqual(['activity:working', 'done'])
+    expect(keys(buildRows(input([thread('done')])))).toEqual(['done'])
+  })
+
+  test('the coordinator stays ahead of pins, never duplicates in Older, and suppresses creation even when hidden', () => {
+    const threads = [thread('pin', { pinned: true }), old('lead', { coordinator_project_id: 'p' }), old('other')]
+    const rows = buildRows(input(threads, { nav: { ...nav, olderOpen: { p: true } } }))
+    expect(keys(rows)).toEqual(['lead', 'pin', 'p:older', 'other'])
+    expect(buildRows(input(threads, { collapsed: { p: true } }))[0]).toMatchObject({ hasCoordinator: true, open: false })
+    const pinned = buildRows(input(threads, { nav: { ...nav, filter: { threads: 'pinned', agent: null } } }))
+    expect(keys(pinned)).toEqual(['pin'])
+    expect(pinned[0]).toMatchObject({ hasCoordinator: true })
+  })
 
   test('inactive threads wait in a collapsed Older group below the rest', () => {
     expect(keys(buildRows(input([thread('a'), old('b'), thread('c'), old('d')])))).toEqual(['a', 'c', 'p:older'])
@@ -132,9 +188,9 @@ describe('a copy of a project whose folder is gone on another machine', () => {
   const rows = (collapsed: Record<string, boolean>) =>
     buildRows({ projects: [project], threads: [], selectedId: null, draft: null, collapsed, showAll: {}, expanded: {}, nav, now: 0, goneCopies: (id) => (id === 'p' ? [copy] : []) })
 
-  test('is a line under the open project, before Create coordinator', () => {
+  test('is a line under the open project, before the empty state', () => {
     const kinds = rows({}).map((row) => row.kind)
-    expect(kinds).toEqual(['label', 'project', 'gone-copy', 'create-coordinator', 'no-threads'])
+    expect(kinds).toEqual(['project', 'gone-copy', 'no-threads'])
     expect(rows({}).find((row) => row.kind === 'gone-copy')).toMatchObject({ key: 'p:gone:vps', copy })
   })
 
