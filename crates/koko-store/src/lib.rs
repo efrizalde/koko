@@ -41,7 +41,7 @@ pub use notes::{
     preview as note_preview,
 };
 pub use pins::MESSAGE_PINS_MAX;
-pub use pricing::estimate_cost as estimate_model_cost;
+pub use pricing::{CostEstimate, estimate_cost as estimate_model_cost};
 pub use schedules::ScheduleClaim;
 pub use secrets::{SecretMeta, SecretRow};
 pub use spaces::SpaceError;
@@ -2347,8 +2347,8 @@ impl Store {
             let since = since.map(|s| s.to_rfc3339()).unwrap_or_else(|| "1970-01-01T00:00:00Z".into());
             // Codex counts cached input inside `input_tokens`; normalize it to
             // fresh input here so every pooled total uses the same token basis.
-            // Reported and unreported costs stay in separate detail rows so a
-            // priced fallback can cover only the turns that reported no cost.
+            // Keep missing costs, reported zeroes and charges apart: pooling can price an agent's
+            // zero-cost tokens separately without replacing or double-counting its reported charges.
             // A turn that reported no tokens and no cost had no telemetry: counted apart so its usage reads as
             // unknown, never as a measured zero. The project is named here, by the machine that knows it.
             let mut st = c.prepare(
@@ -2359,8 +2359,8 @@ impl Store {
                         SUM(u.cost_usd IS NULL AND u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens = 0),
                         (SELECT p.name FROM threads t JOIN projects p ON p.id = t.project_id WHERE t.id = u.thread_id)
                  FROM turn_usage u WHERE u.at >= ?1
-                 GROUP BY substr(u.at, 1, 10), substr(u.at, 12, 2), u.provider_kind, u.model, u.thread_id, (u.cost_usd IS NULL)
-                 ORDER BY substr(u.at, 1, 10), substr(u.at, 12, 2), u.provider_kind, u.model, u.thread_id, (u.cost_usd IS NULL)",
+                 GROUP BY substr(u.at, 1, 10), substr(u.at, 12, 2), u.provider_kind, u.model, u.thread_id, (u.cost_usd IS NULL), (u.cost_usd = 0)
+                 ORDER BY substr(u.at, 1, 10), substr(u.at, 12, 2), u.provider_kind, u.model, u.thread_id, (u.cost_usd IS NULL), (u.cost_usd = 0)",
             )?;
             let rows = st.query_map([since], |r| {
                 Ok(methods::UsageDetailRow {
@@ -2419,19 +2419,16 @@ impl Store {
             let parts = st.query_map([since], |r| {
                 let n = |i: usize| r.get::<_, i64>(i).map(|v| v as u64);
                 let unpriced = Usage { input_tokens: n(9)?, output_tokens: n(10)?, cache_read_tokens: n(11)?, cache_write_tokens: n(12)? };
-                let estimate = pricing::estimate_cost(r.get::<_, Option<String>>(2)?.as_deref(), &unpriced);
-                let priced_tokens = unpriced.input_tokens + unpriced.output_tokens + unpriced.cache_read_tokens;
-                let has_unpriced_tokens = priced_tokens + unpriced.cache_write_tokens > 0;
+                let estimate = pricing::estimate_cost(r.get_ref(2)?.as_str_or_null()?, &unpriced);
                 Ok(methods::UsageRow {
                     key: r.get::<_, String>(0)?,
+                    provider: None,
                     turns: n(3)?,
                     unmeasured_turns: n(13)?,
                     usage: Usage { input_tokens: n(4)?, output_tokens: n(5)?, cache_read_tokens: n(6)?, cache_write_tokens: n(7)? },
-                    cost_usd: r.get::<_, f64>(8)? + estimate.unwrap_or(0.0),
-                    cost_estimated: estimate.is_some() && priced_tokens > 0,
-                    // The built-in rates have no cache-write component, so
-                    // cache-write tokens without a reported cost stay unpriced.
-                    unpriced: has_unpriced_tokens && (estimate.is_none() || unpriced.cache_write_tokens > 0),
+                    cost_usd: r.get::<_, f64>(8)? + estimate.cost_usd.unwrap_or_default(),
+                    cost_estimated: estimate.cost_usd.is_some(),
+                    unpriced: estimate.unpriced,
                 })
             })?;
             let mut rows: Vec<methods::UsageRow> = Vec::new();

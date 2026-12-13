@@ -35,7 +35,7 @@ try {
   await app.getByTestId('usage-stats').waitFor({timeoutMs:10000})
   await app.mouse.wheel({x:1100,y:600},0,-300)
   await app.getByTestId('usage-chart').waitFor({timeoutMs:10000})
-  assert.equal((await app.getByType('div').all()).filter(n => n.testId?.startsWith('usage-bar-')).length, 7)
+  assert.equal((await app.getByType('div').all()).filter(n => n.testId?.startsWith('usage-point-')).length, 7)
   await click('rail-pulls')
   await app.getByTestId('pr-row-108').waitFor({ timeoutMs: 10000 })
   await app.getByTestId('pr-search').fill('108')

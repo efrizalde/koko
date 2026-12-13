@@ -4,6 +4,7 @@ import type { UsageRow } from '../../../../packages/koko-client/src/types.ts'
 export type HourCell = {
   /** `YYYY-MM-DDTHH` in the viewer's time, as the daemon keyed it. */
   key: string
+  row?: UsageRow
   hour: number
   turns: number
   /** Input + output tokens of the turns that reported usage. */
@@ -17,6 +18,14 @@ export type HourGrid = { days: HourDay[]; maxTokens: number; busiestHour: number
 /** Minutes east of UTC on this machine now (420 for UTC+7), for `utc_offset_minutes`. */
 export function localOffsetMinutes(now = new Date()): number {
   return -now.getTimezoneOffset()
+}
+
+/** Calendar arithmetic keeps each Monday at local midnight across month, year and DST changes. */
+export function localWeek(now: Date, weeksBack: number) {
+  const monday = now.getDate() - (now.getDay() + 6) % 7 - 7 * weeksBack
+  const start = new Date(now.getFullYear(), now.getMonth(), monday)
+  const end = new Date(now.getFullYear(), now.getMonth(), monday + 6)
+  return { start, end }
 }
 
 /** `YYYY-MM-DD` of a date in the viewer's time. */
@@ -45,7 +54,7 @@ export function hourGrid(rows: readonly UsageRow[], dayCount: number, now = new 
       const tokens = row ? row.usage.input_tokens + row.usage.output_tokens : 0
       maxTokens = Math.max(maxTokens, tokens)
       totals[hour]! += row?.turns ?? 0
-      cells.push({ key, hour, turns: row?.turns ?? 0, tokens, unmeasured })
+      cells.push({ key, hour, row, turns: row?.turns ?? 0, tokens, unmeasured })
     }
     days.push({ day, cells })
   }

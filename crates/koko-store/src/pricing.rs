@@ -1,36 +1,185 @@
-//! List-price estimates for turns whose agent reports tokens but no cost (Codex).
-//!
-//! The rates are the ones Oh My Pi charges the same models with: its reported per-turn costs fit them exactly,
-//! so a model shows the same pay-as-you-go figure whichever agent ran it. A model missing here keeps no cost.
+//! Offline list prices for usage without an agent-reported cost. These are estimates, not invoices.
+//! Usage is pooled across requests, so its token count cannot select a per-request context tier.
+//! Use standard short-context text rates and the shortest cache retention, without discounts.
 
 use koko_protocol::Usage;
 
-/// US dollars per million tokens: fresh input, output, cached input read.
+/// USD per million tokens. An absent cache rate is unknown, not zero or the fresh-input price.
 struct Rate {
     input: f64,
     output: f64,
-    cache_read: f64,
+    cache_read: Option<f64>,
+    cache_write: Option<f64>,
+}
+
+fn base_model(model: &str) -> &str {
+    // Agent catalogs qualify model IDs with a provider. Claude Code also marks the context window.
+    let model = model.rsplit('/').next().unwrap_or(model);
+    let model = if model.starts_with("claude-") { model.strip_suffix("[1m]").unwrap_or(model) } else { model };
+    // Antigravity and Cursor append effort to the model ID. Keep version and product suffixes intact.
+    match model.rsplit_once('-') {
+        Some((base, "low" | "medium" | "high" | "xhigh" | "max" | "thinking"))
+            if base.starts_with("claude-") || base.starts_with("gemini-") || base.starts_with("grok-") || base.starts_with("gpt-") =>
+        {
+            base
+        }
+        _ => model,
+    }
 }
 
 fn rate(model: &str) -> Option<Rate> {
-    // `openai-codex/gpt-6.2-sol` (Oh My Pi's catalog id) prices like `gpt-6.2-sol`.
-    let model = model.rsplit('/').next().unwrap_or(model);
-    Some(match model {
-        "gpt-6.2-sol" => Rate { input: 2.0, output: 10.0, cache_read: 0.1 },
-        "gpt-6.1-terra" => Rate { input: 1.0, output: 5.0, cache_read: 0.05 },
-        "gpt-6-luna" => Rate { input: 0.1, output: 0.5, cache_read: 0.01 },
+    // 2026-12-13 snapshot: fresh input, output, cache read, cache write.
+    let (input, output, cache_read, cache_write) = match base_model(model) {
+        // https://developers.openai.com/api/docs/pricing and /api/docs/models/<id> (30-minute writes).
+        "gpt-6.3-astra" | "gpt-6.2-astra" => (8.0, 40.0, Some(0.4), Some(10.0)),
+        "gpt-6.2-sol" | "gpt-6.1-sol" => (2.0, 10.0, Some(0.1), Some(2.5)),
+        "gpt-6.1-terra" => (1.0, 5.0, Some(0.05), Some(1.25)),
+        "gpt-6-astra" => (10.0, 50.0, Some(1.0), Some(12.5)),
+        "gpt-6-sol" => (2.0, 10.0, Some(0.2), Some(2.5)),
+        "gpt-6-luna" => (0.1, 0.5, Some(0.01), Some(0.125)),
+        "gpt-5.6" | "gpt-5.6-sol" => (5.0, 30.0, Some(0.5), Some(6.25)),
+        "gpt-5.6-terra" => (2.0, 12.0, Some(0.2), Some(2.5)),
+        "gpt-5.6-luna" => (0.2, 1.2, Some(0.02), Some(0.25)),
+        "gpt-5.5" | "gpt-5.5-2026-04-23" => (5.0, 30.0, Some(0.5), None),
+        "gpt-5.5-pro" | "gpt-5.4-pro" => (30.0, 180.0, None, None),
+        "gpt-5.4" | "gpt-5.4-2026-03-05" => (2.5, 15.0, Some(0.25), None),
+        "gpt-5.4-mini" | "gpt-5.4-mini-2026-03-17" => (0.75, 4.5, Some(0.075), None),
+        "gpt-5.4-nano" => (0.2, 1.25, Some(0.02), None),
+        "gpt-5.3-codex" | "gpt-5.2-codex" | "gpt-5.2" | "gpt-5.2-2025-12-11" => (1.75, 14.0, Some(0.175), None),
+        "gpt-5.2-pro" => (21.0, 168.0, None, None),
+        "gpt-5.1" | "gpt-5.1-2025-11-13" | "gpt-5.1-codex" | "gpt-5" | "gpt-5-2025-08-07" | "gpt-5-codex" => {
+            (1.25, 10.0, Some(0.125), None)
+        }
+        "gpt-5-mini" | "gpt-5-mini-2025-08-07" | "gpt-5.1-codex-mini" => (0.25, 2.0, Some(0.025), None),
+        "gpt-5-nano" => (0.05, 0.4, Some(0.005), None),
+        "gpt-4.1" | "gpt-4.1-2025-04-14" | "o3" => (2.0, 8.0, Some(0.5), None),
+        "gpt-4.1-mini" => (0.4, 1.6, Some(0.1), None),
+        "gpt-4.1-nano" => (0.1, 0.4, Some(0.025), None),
+        "gpt-4o" => (2.5, 10.0, Some(1.25), None),
+        "gpt-4o-mini" => (0.15, 0.6, Some(0.075), None),
+        "o4-mini" => (1.1, 4.4, Some(0.275), None),
+
+        // https://platform.claude.com/docs/en/about-claude/pricing (5-minute writes).
+        "claude-fable-5-2" | "claude-fable-5.2" | "claude-mythos-5-2" => (8.0, 40.0, Some(0.2), Some(10.0)),
+        "claude-fable-5-1" | "claude-fable-5.1" | "claude-mythos-5-1" => (10.0, 50.0, Some(0.25), Some(12.5)),
+        "claude-fable-5" | "claude-mythos-5" => (10.0, 50.0, Some(1.0), Some(12.5)),
+        "claude-opus-5-5" | "claude-opus-5.5" => (4.0, 20.0, Some(0.2), Some(5.0)),
+        "claude-opus-5"
+        | "claude-opus-4-8"
+        | "claude-opus-4.8"
+        | "claude-opus-4-7"
+        | "claude-opus-4.7"
+        | "claude-opus-4-6"
+        | "claude-opus-4.6"
+        | "claude-opus-4-5"
+        | "claude-opus-4.5"
+        | "claude-opus-4-5-20251101" => (5.0, 25.0, Some(0.5), Some(6.25)),
+        "claude-opus-4-1" | "claude-opus-4-1-20250805" | "claude-opus-4" | "claude-opus-4-20250514" | "claude-3-opus-20240229" => {
+            (15.0, 75.0, Some(1.5), Some(18.75))
+        }
+        "claude-sonnet-5-5" | "claude-sonnet-5.5" => (2.0, 10.0, Some(0.1), Some(2.5)),
+        "claude-sonnet-5" => (2.0, 10.0, Some(0.2), Some(2.5)),
+        "claude-sonnet-4-6"
+        | "claude-sonnet-4.6"
+        | "claude-sonnet-4-5"
+        | "claude-sonnet-4.5"
+        | "claude-sonnet-4-5-20250929"
+        | "claude-sonnet-4"
+        | "claude-sonnet-4-20250514"
+        | "claude-3-5-sonnet-20241022"
+        | "claude-3-5-sonnet-20240620" => (3.0, 15.0, Some(0.3), Some(3.75)),
+        "claude-haiku-5-5" | "claude-haiku-5.5" => (0.1, 0.5, Some(0.01), Some(0.125)),
+        "claude-haiku-4-5" | "claude-haiku-4.5" | "claude-haiku-4-5-20251001" => (1.0, 5.0, Some(0.1), Some(1.25)),
+        "claude-3-5-haiku" | "claude-3-5-haiku-20241022" => (0.8, 4.0, Some(0.08), Some(1.0)),
+
+        // https://ai.google.dev/pricing and the historical Oh My Pi Google Antigravity catalog.
+        "gemini-4-carbon" | "gemini-4-argon" => (4.0, 20.0, Some(0.2), None),
+        "gemini-4-neon" => (3.0, 15.0, Some(0.15), None),
+        "gemini-4-hydrogen" => (1.5, 7.5, Some(0.075), None),
+        "gemini-3.8-flash" | "gemini-3.7-flash" | "gemini-3.6-flash" => (0.75, 3.75, Some(0.075), None),
+        "gemini-3.5-flash" => (1.5, 9.0, Some(0.15), None),
+        "gemini-3.5-flash-lite" | "gemini-3-5-flash-lite" | "gemini-2.5-flash" => (0.3, 2.5, Some(0.03), None),
+        "gemini-3.1-pro" | "gemini-3.1-pro-preview" | "gemini-3-pro" | "gemini-3-pro-preview" => (2.0, 12.0, Some(0.2), None),
+        "gemini-3.1-flash-lite" => (0.25, 1.5, Some(0.025), None),
+        "gemini-3-flash-preview" => (0.5, 3.0, Some(0.05), None),
+        "gemini-2.5-pro" => (1.25, 10.0, Some(0.125), None),
+        "gemini-2.5-flash-lite" => (0.1, 0.4, Some(0.01), None),
+
+        // https://docs.x.ai/developers/pricing and /migration/may-15-retirement (redirects to Grok 4.3).
+        "grok-4.7" | "grok-4.6" => (2.0, 6.0, Some(0.5), None),
+        "grok-4.5" => (2.0, 6.0, Some(0.3), None),
+        "grok-4.3" | "grok-4.20" | "grok-4-0709" | "grok-code-fast-1" => (1.25, 2.5, Some(0.2), None),
+        // https://api-docs.deepseek.com/quick_start/pricing (undiscounted peak rates).
+        "deepseek-flash" | "deepseek-v4-flash" | "deepseek-v4.1-flash" | "deepseek-v4.1-flash-1017" => (0.3, 1.2, Some(0.006), None),
+        "deepseek-v4-pro" => (1.32, 3.96, Some(0.044), None),
+
+        // https://models.dev/api.json (first-party provider entries, not reseller prices).
+        "kimi-k3.1-pro" => (2.0, 10.0, Some(0.2), Some(2.0)),
+        "kimi-k3.1-pro-highspeed" => (4.0, 20.0, Some(0.2), Some(4.0)),
+        "kimi-k3" => (3.0, 15.0, Some(0.3), Some(3.0)),
+        "kimi-k2.7-code" => (0.95, 4.0, Some(0.19), None),
+        "kimi-k2.7-code-highspeed" => (1.9, 8.0, Some(0.38), None),
+        "kimi-k2.6" => (0.95, 4.0, Some(0.16), None),
+        "glm-5.4" | "glm-5.3" | "glm-5.2" | "glm-5.1" => (1.4, 4.4, Some(0.26), None),
+        "glm-5.3-flash" => (0.15, 0.5, Some(0.03), None),
+        "glm-5.3-flashx" => (0.37, 1.25, Some(0.075), None),
+        "glm-5-turbo" => (1.2, 4.0, Some(0.24), None),
+        "glm-5" => (1.0, 3.2, Some(0.2), None),
+        "glm-4.7" | "glm-4.6" | "glm-4.5" => (0.6, 2.2, Some(0.11), None),
+        "MiniMax-M4" | "minimax-m4" => (0.8, 3.1, Some(0.05), None),
+        "MiniMax-M3.1-Flash" | "minimax-m3.1-flash" => (0.15, 0.6, Some(0.015), None),
+        "MiniMax-M3" | "minimax-m3" => (0.3, 1.2, Some(0.06), None),
+        "MiniMax-M2.7" | "minimax-m2.7" => (0.3, 1.2, Some(0.06), Some(0.375)),
+        "MiniMax-M2.5" | "minimax-m2.5" | "MiniMax-M2.1" | "minimax-m2.1" => (0.3, 1.2, Some(0.03), Some(0.375)),
+        "MiniMax-M2" | "minimax-m2" => (0.3, 1.2, None, None),
+        "qwen4-max" => (1.413, 4.24, Some(0.071), Some(1.767)),
+        "qwen3.8-max" => (2.0, 6.0, Some(0.25), Some(2.5)),
+        "qwen3.8-flash" => (0.113, 0.382, Some(0.014), Some(0.177)),
+        "qwen3.7-flash" => (0.03, 0.13, Some(0.006), Some(0.0375)),
+        "qwen3.6-plus" => (0.5, 3.0, Some(0.05), Some(0.625)),
+        "qwen3-coder-flash" => (0.3, 1.5, Some(0.06), Some(0.375)),
+        "codestral-latest" | "codestral-2508" => (0.3, 0.9, Some(0.03), None),
+        "mistral-large-latest" | "mistral-large-4" => (0.7, 2.1, Some(0.07), None),
+        "mistral-medium-latest" | "mistral-medium-2604" => (1.5, 7.5, Some(0.15), None),
         _ => return None,
-    })
+    };
+    Some(Rate { input, output, cache_read, cache_write })
 }
 
-/// The estimated cost of `usage` on `model`, or `None` when the model has no known rate.
-/// `usage.input_tokens` is the uncached input only; `usage_summary` takes Codex's cached part out first.
-pub fn estimate_cost(model: Option<&str>, usage: &Usage) -> Option<f64> {
-    let rate = rate(model?)?;
-    let dollars = usage.input_tokens as f64 * rate.input
-        + usage.output_tokens as f64 * rate.output
-        + usage.cache_read_tokens as f64 * rate.cache_read;
-    Some(dollars / 1_000_000.0)
+/// An estimate may cover only part of a row, e.g. output with unknown cache-write pricing.
+#[derive(Debug, Default, PartialEq)]
+pub struct CostEstimate {
+    /// The known subtotal, absent if there were no tokens with a known rate.
+    pub cost_usd: Option<f64>,
+    /// At least one recorded token had no rate. Empty telemetry sets neither flag.
+    pub unpriced: bool,
+}
+
+/// Price only unreported usage. `input_tokens` must exclude cached input (normalized by the store).
+pub fn estimate_cost(model: Option<&str>, usage: &Usage) -> CostEstimate {
+    if *usage == Usage::default() {
+        return CostEstimate::default();
+    }
+    let Some(rate) = model.and_then(rate) else {
+        return CostEstimate { cost_usd: None, unpriced: true };
+    };
+    let mut dollars = None;
+    let mut unpriced = false;
+    for (tokens, price) in [
+        (usage.input_tokens, Some(rate.input)),
+        (usage.output_tokens, Some(rate.output)),
+        (usage.cache_read_tokens, rate.cache_read),
+        (usage.cache_write_tokens, rate.cache_write),
+    ] {
+        if tokens == 0 {
+            continue;
+        }
+        match price {
+            Some(price) => *dollars.get_or_insert(0.0) += tokens as f64 * price,
+            None => unpriced = true,
+        }
+    }
+    CostEstimate { cost_usd: dollars.map(|d| d / 1_000_000.0), unpriced }
 }
 
 #[cfg(test)]
@@ -44,14 +193,40 @@ mod tests {
     #[test]
     fn matches_the_cost_oh_my_pi_reports_for_the_same_model() {
         // A recorded Oh My Pi turn on gpt-6.2-sol: reported $0.3254296.
-        let cost = estimate_cost(Some("openai-codex/gpt-6.2-sol"), &usage(107_904, 3_702, 726_016)).unwrap();
+        let cost = estimate_cost(Some("openai-codex/gpt-6.2-sol"), &usage(107_904, 3_702, 726_016)).cost_usd.unwrap();
         assert!((cost - 0.325_429_6).abs() < 1e-9, "{cost}");
     }
 
     #[test]
-    fn unknown_models_stay_unpriced() {
-        assert_eq!(estimate_cost(Some("gpt-9-unknown"), &usage(1, 1, 0)), None);
-        assert_eq!(estimate_cost(None, &usage(1, 1, 0)), None);
+    fn qualified_models_use_their_list_rates_including_cache_writes() {
+        let tokens = Usage { cache_write_tokens: 200_000, ..usage(100_000, 10_000, 500_000) };
+        for (model, expected) in [
+            ("openai-codex/gpt-6.3-astra", 3.4),
+            ("anthropic/claude-opus-5-5[1m]", 1.7),
+            ("claude-sonnet-5-5-medium", 0.85),
+            ("samudra/claude-sonnet-5.5", 0.85),
+            ("claude-haiku-4-5-20251001", 0.45),
+        ] {
+            let estimate = estimate_cost(Some(model), &tokens);
+            assert!(!estimate.unpriced, "{model}");
+            assert!((estimate.cost_usd.unwrap() - expected).abs() < 1e-9, "{model}");
+        }
+    }
+
+    #[test]
+    fn unknown_components_do_not_erase_known_cost_or_look_free() {
+        let tokens = Usage { cache_write_tokens: 1_000_000, ..Usage::default() };
+        let unknown = CostEstimate { cost_usd: None, unpriced: true };
+        assert_eq!(estimate_cost(Some("gpt-5.4"), &tokens), unknown);
+        assert_eq!(estimate_cost(Some("gpt-5.4-pro"), &usage(0, 0, 1)), unknown);
+        assert_eq!(estimate_cost(Some("gpt-6.3-astra-preview"), &tokens), unknown);
+        assert_eq!(estimate_cost(None, &tokens), unknown);
+        assert_eq!(estimate_cost(None, &Usage::default()), CostEstimate::default());
+        let mixed = Usage { input_tokens: 1_000_000, ..tokens };
+        assert_eq!(
+            estimate_cost(Some("google-antigravity/gemini-4-neon-xhigh"), &mixed),
+            CostEstimate { cost_usd: Some(3.0), unpriced: true }
+        );
     }
 }
 
@@ -73,6 +248,50 @@ mod summary_tests {
                 at: chrono::Utc::now(),
             })
             .unwrap();
+    }
+
+    #[test]
+    fn detail_keeps_zero_missing_and_paid_tokens_apart_in_the_same_hour() {
+        let store = Store::open_in_memory().unwrap();
+        let thread_id = ThreadId::new_v4();
+        let at = chrono::Utc::now();
+        for (input_tokens, cost_usd) in [(10, Some(0.0)), (20, None), (30, Some(1.5))] {
+            store
+                .usage_insert(&TurnUsageRow {
+                    turn_id: TurnId::new_v4(),
+                    thread_id,
+                    provider: ProviderKind::Pi,
+                    model: Some("google/gemini-4-neon".into()),
+                    usage: Usage { input_tokens, ..Usage::default() },
+                    cost_usd,
+                    duration_ms: 1,
+                    at,
+                })
+                .unwrap();
+        }
+        let mut rows = store.usage_detail(None).unwrap();
+        rows.sort_by_key(|row| row.usage.input_tokens);
+        let costs: Vec<_> =
+            rows.iter().map(|row| (row.usage.input_tokens, row.has_reported_cost.then_some(row.reported_cost_usd))).collect();
+        assert_eq!(costs, [(10, Some(0.0)), (20, None), (30, Some(1.5))]);
+    }
+
+    #[test]
+    fn cache_only_turns_distinguish_known_partial_reported_and_missing_costs() {
+        let store = Store::open_in_memory().unwrap();
+        let writes = Usage { cache_write_tokens: 1_000_000, ..Usage::default() };
+        turn(&store, ProviderKind::ClaudeCode, "claude-opus-5-5[1m]", writes.clone(), None);
+        turn(&store, ProviderKind::ClaudeCode, "claude-opus-5-5[1m]", writes.clone(), Some(0.0));
+        turn(&store, ProviderKind::Codex, "gpt-5.4", Usage { output_tokens: 100_000, ..writes }, None);
+        turn(&store, ProviderKind::Codex, "gpt-5.4", Usage::default(), None);
+        let rows = store.usage_summary(None, UsageGroup::Model).unwrap();
+        let claude = rows.iter().find(|r| r.key == "claude-opus-5-5[1m]").unwrap();
+        assert_eq!(claude.cost_usd, 5.0, "reported zero is not repriced");
+        assert!(claude.cost_estimated && !claude.unpriced);
+        let codex = rows.iter().find(|r| r.key == "gpt-5.4").unwrap();
+        assert_eq!(codex.cost_usd, 1.5);
+        assert!(codex.cost_estimated && codex.unpriced);
+        assert_eq!(codex.unmeasured_turns, 1);
     }
 
     #[test]
