@@ -5,6 +5,7 @@ import { osLabels } from '../platform/os.ts'
 import { useWorkspaceProgress } from '../groups/store.ts'
 import { editedFilesTitle, groupFilesByRepo, includedMembers, stripRepoPrefix, workspaceProgressLabel } from '../../../../packages/koko-client/src/groups.ts'
 import { isGeneratedFile, orderFilesGeneratedLast } from '../../../../packages/koko-client/src/generatedFiles.ts'
+import { SUBAGENT_PROMPT_CLAMP_LINES } from '../../../../packages/koko-client/src/messageClamp.ts'
 import { OutsideChange } from './OutsideChange.tsx'
 import { PageRow } from './PageRow.tsx'
 import { PrCard } from './PrCard.tsx'
@@ -228,7 +229,7 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
       {subagentThread && group.user?.id === firstUserId && <SubagentDivider thread={subagentThread} />}
       {group.user && (
         <div ref={promptRef} highlight={promptMark.highlight} testId={`turn-user:${group.user.id}`} style={{ paddingBottom: running ? 20 : 16 }}>
-          <UserBubble parts={group.user.message.parts} at={group.user.at} id={group.user.id} clampLines={subagent ? 6 : undefined} edit={!subagent && !send && !preparing ? { threadId, turnId: group.turnId, disabled: threadRunning || running } : undefined} />
+          <UserBubble parts={group.user.message.parts} at={group.user.at} id={group.user.id} seq={group.user.seq} clampLines={subagent ? SUBAGENT_PROMPT_CLAMP_LINES : undefined} clampLabel={subagent ? 'Show full prompt' : undefined} clampTestId={subagent ? 'subagent-prompt-toggle' : undefined} edit={!subagent && !send && !preparing ? { threadId, turnId: group.turnId, disabled: threadRunning || running } : undefined} />
           {failed && <SendFailed threadId={threadId} id={send.id} error={send.error} parts={group.user.message.parts} />}
           {waiting && !running && <div testId={`send-waiting:${send!.id}`} style={{ display: 'flex', justifyContent: 'flex-end', paddingTop: 6 }}><Label color={muted(t)} size={12} lineHeight={16}>{waiting}</Label></div>}
         </div>
