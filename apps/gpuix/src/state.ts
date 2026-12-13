@@ -111,7 +111,7 @@ export const getPane = (id: string) => panes.get(id)
 export const getPaneIds = () => [...panes.keys()]
 export function getPaneState(id: string): AppState {
   const pane = panes.get(id)
-  return pane ? { ...state, ...pane } : { ...state, selectedId: null, open: emptyThreadState(), draft: {} }
+  return pane ? { ...state, ...pane, selectedMachineId: pane.machineId } : { ...state, selectedId: null, selectedMachineId: undefined, open: emptyThreadState(), draft: {} }
 }
 /** Capture the pane at render time; async callbacks never retarget on focus changes. */
 export function usePaneAccess() {
@@ -213,6 +213,8 @@ export function machineOfThreadId(id: ThreadId, hint?: MachineId): MachineId | u
   // A subagent or delegated child is reached from its parent, never listed: `nav.children` knows its machine.
   const child = getNav().children[id] as StateThread | undefined
   if (child) return child.machineId
+  // A new remote fork can open before its machine publishes the updated list.
+  for (const pane of panes.values()) if (pane.selectedId === id) return pane.machineId
   const owner = hub.machineOfThread(id)
   return owner === hub.localMachineId ? undefined : owner
 }

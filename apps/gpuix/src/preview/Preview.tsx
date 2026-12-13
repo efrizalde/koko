@@ -33,7 +33,9 @@ import { PreviewSlot, PreviewSurface, previewCommand } from './Surface.tsx'
 import { previewDockSize } from './Surface.tsx'
 import { useElementBounds } from '../native/layout-hooks.ts'
 import { clampPlayerSize, defaultPlayerSize, type PlayerSize } from '../../../../packages/koko-client/src/previewMiniPlayer.ts'
-import { dockGeometry, useDock } from '../dock/store.ts'
+import { chooseTab, dockGeometry, getDock, setDock, subscribeDock, useDock } from '../dock/store.ts'
+import { getActiveRegion } from '../nav/focusRegions.ts'
+import { browserOwner, browserSession, browserTab } from './identity.ts'
 import { subscribeTabs, threadHasTab, useGroups } from '../split/store.ts'
 import { useSidebarWidth, useWindowWidth } from '../shell/layout.ts'
 import { PreviewResizeCapture } from './resize.tsx'
@@ -75,10 +77,11 @@ export function PreviewPane({ threadId }: { threadId: string }) {
   const [showAll, setShowAll] = useState(false)
   const environment = activeEnvironment()
   const machines = useMachines(), view = useMachineView(), primary = machines.find(m => m.isLocal)
-  const home = machineOfThreadId(threadId) ?? primary?.machineId
-  const thread = getState().threads.find(thread => thread.id === threadId)
+  const owner = browserOwner(threadId)
+  const home = machineOfThreadId(owner) ?? primary?.machineId
+  const thread = getState().threads.find(thread => thread.id === owner)
   const roots = projectRootsOnMachines(view.projects, thread ? ownProjectId(thread) : undefined, home)
-  const targets: ServerMachine[] = machines.map(machine => ({ ...machine, roots: [...(roots.get(machine.machineId) ?? []), ...(machine.machineId === home && thread?.cwd ? [thread.cwd] : [])], ...(machine.machineId === home ? { threadId } : {}) }))
+  const targets: ServerMachine[] = machines.map(machine => ({ ...machine, roots: [...(roots.get(machine.machineId) ?? []), ...(machine.machineId === home && thread?.cwd ? [thread.cwd] : [])], ...(machine.machineId === home ? { threadId: owner } : {}) }))
   // Primitive dependency: unrelated thread streaming and machine-list object identities do not restart scans.
   const targetKey = JSON.stringify(targets.map(({ machineId, name, offline, isLocal, roots, threadId }) => ({ machineId, name, offline, isLocal, roots, threadId })))
   const chosen = machines.find(m => m.machineId === s.serversOn)
@@ -160,6 +163,13 @@ function DeviceToolbar({ threadId }: { threadId: string }) {
   const commit = () => { const w = parseViewportField(width), h = parseViewportField(height); if (w !== null && h !== null && isViewportSizeValid(w, h)) setPreview(threadId, { width: w, height: h, preset: null, error: null }); else { setWidth(String(s.width)); setHeight(String(s.height)); setPreview(threadId, { error: 'Use dimensions from 240–3840.' }) } }
   return <div testId="preview-device-toolbar" style={{ display: 'flex', height: 32, alignItems: 'center', gap: 4, paddingLeft: 8, paddingRight: 8 }}><Menu testId="preview-device-preset" trigger={open => <PickerChip size="sm" open={open}>{VIEWPORT_PRESETS.find(p => p.id === s.preset)?.label ?? 'Responsive'}</PickerChip>}><MenuItem id="responsive" label="Responsive" onSelect={() => setPreview(threadId, { preset: null })} />{VIEWPORT_PRESETS.map(p => <MenuItem key={p.id} id={p.id} label={`${p.label} · ${p.w} × ${p.h}`} onSelect={() => setPreview(threadId, { width: p.w, height: p.h, preset: p.id })} />)}</Menu><TextField testId="preview-width" label="Width" value={width} onChange={setWidth} onSubmit={commit} onBlur={commit} width={60} style={{ fontVariantNumeric: 'tabular-nums' } as never} /><Label color={t.textSecondary} size={11}>×</Label><TextField testId="preview-height" label="Height" value={height} onChange={setHeight} onSubmit={commit} onBlur={commit} width={60} style={{ fontVariantNumeric: 'tabular-nums' } as never} /><Button variant="ghost" size="sm" testId="preview-rotate" onClick={() => setPreview(threadId, { width: s.height, height: s.width })}>Rotate</Button><IconButton icon={N.x} size="sm" label="Hide device toolbar" onClick={() => setPreview(threadId, { device: false })} /></div>
 }
+function revealBrowser(session: string) {
+  const tab = browserTab(session)
+  if (!tab) return showPreview(session)
+  const owner = browserOwner(session)
+  chooseTab(owner, tab)
+  setDock(owner, { open: true })
+}
 /** Agent requests and shortcut live outside the dock; closing it unmounts its UI. */
 export function PreviewIntegration({ insetBottom = 0 }: { insetBottom?: number } = {}) {
   const id = useApp(s => s.selectedId), connected = useApp(s => s.status === 'open')
@@ -167,14 +177,16 @@ export function PreviewIntegration({ insetBottom = 0 }: { insetBottom?: number }
   const floating = useSyncExternalStore(subscribePreviews, floatingPreview)
   const dock = useDock(id), windowWidth = useWindowWidth(), sidebarWidth = useSidebarWidth(), sidebarOpen = useApp(s => s.sidebarOpen)
   const insetEnd = dock.open && page === 'home' && !settings ? dockGeometry(windowWidth, sidebarOpen ? sidebarWidth : 0, dock.width).width : 0
+  const session = id && dock.open ? browserSession(id, dock.tab) : id
   useEffect(() => webHost.subscribe(event => { if (event.type === 'shortcut') onWindowKeyDown({ elementId: 0, eventType: 'keyDown', key: event.key, modifiers: event.modifiers }) }), [])
   // A recording a previous run left mid-capture is finalized or discarded with a notice (`recorder.ts`).
   useEffect(() => { void recoverRecordings() }, [])
   useEffect(() => addWindowKeyHandler(e => {
     if (!id || page !== 'home' || settings || !isPrimary(e.modifiers)) return
-    if (e.key === 'l' && !e.modifiers?.alt) { showPreview(id); setPreview(id, { focusAddress: Date.now() }); return true }
-    if (e.key === 'r' && !e.modifiers?.alt) { previewCommand(id, 'reload', !!e.modifiers?.shift); return true }
-  }), [id, page, settings])
+    const target = session && getActiveRegion() === 'dock' ? session : id
+    if (e.key === 'l' && !e.modifiers?.alt) { revealBrowser(target); setPreview(target, { focusAddress: Date.now() }); return true }
+    if (e.key === 'r' && !e.modifiers?.alt) { previewCommand(target, 'reload', !!e.modifiers?.shift); return true }
+  }), [id, session, page, settings])
   useEffect(() => {
     if (!connected) return
     // Requests come from the machine the user is at and from the selected thread's machine.
@@ -191,20 +203,32 @@ export function PreviewIntegration({ insetBottom = 0 }: { insetBottom?: number }
     const ports = createPortsStore(client as unknown as PortsClient)
     const stop = watchPreviewLifetime({
       threads: previewThreads,
-      open: threadId => threadHasTab(threadId, 'preview') || previewState(threadId).floating,
+      open: key => {
+        const tab = browserTab(key)
+        return (tab ? getDock(browserOwner(key)).tabs.includes(tab) : threadHasTab(key, 'preview')) || previewState(key).floating
+      },
       dispose: disposePreview,
       uses: previewUses,
       forwards: ports.get,
       keep: ids => ports.keep(ids),
-      subscribe: listener => { const offs = [subscribeTabs(listener), subscribePreviews(listener), ports.subscribe(listener)]; return () => { for (const off of offs) off() } },
+      subscribe: listener => { const offs = [subscribeTabs(listener), subscribeDock(listener), subscribePreviews(listener), ports.subscribe(listener)]; return () => { for (const off of offs) off() } },
     })
     return () => { stop(); ports.dispose() }
   }, [connected])
-  useEffect(() => addWindowKeyHandler(e => { if (id && page === 'home' && !settings && isPrimaryChord(e.modifiers, { alt: true, shift: 'any' }) && !(!isMacKeys() && isAltGrText(e)) && e.key === 'p') { if (!webHost.available) { showPreview(id); return true } setNav({ keyboardNav: true }); const s = previewState(id); if (s.entries.length) { setPreview(id, { floating: !s.floating }); if (s.floating) showPreview(id) } else showPreview(id); return true } }), [id, page, settings])
-  // One native document per thread: the threads whose browser tab is active in some group, the selected one, and the floating one.
+  useEffect(() => addWindowKeyHandler(e => {
+    if (!id || page !== 'home' || settings || !isPrimaryChord(e.modifiers, { alt: true, shift: 'any' }) || (!isMacKeys() && isAltGrText(e)) || e.key !== 'p') return
+    const target = session && getActiveRegion() === 'dock' ? session : id
+    if (!webHost.available) { revealBrowser(target); return true }
+    setNav({ keyboardNav: true })
+    const s = previewState(target)
+    if (s.entries.length) setPreview(target, { floating: !s.floating })
+    if (!s.entries.length || s.floating) revealBrowser(target)
+    return true
+  }), [id, session, page, settings])
+  // The dock and main editor can display independent browser documents at the same time.
   const groups = useGroups()
   const shown = Object.values(groups).filter((g) => g.threadId && g.active === 'preview').map((g) => g.threadId)
-  const ids = [...new Set([id, floating, ...shown].filter((value): value is string => !!value))].sort()
+  const ids = [...new Set([id, session, floating, ...shown].filter((value): value is string => !!value))].sort()
   // Without an embedded web view there are no native documents to own or float: the page is in the browser.
   if (!webHost.available) return null
   return <>{ids.map(threadId => <PreviewSurface key={threadId} threadId={threadId} />)}{floating && page === 'home' && !settings ? <MiniPlayer key={floating} insetBottom={insetBottom} insetEnd={insetEnd} threadId={floating} /> : null}<PreviewResizeCapture /></>
@@ -225,7 +249,8 @@ function MiniPlayer({ threadId, insetBottom, insetEnd }: { threadId: string; ins
 const MINI_CARD = (t: ReturnType<typeof useTheme>) => ({ borderWidth: 1, borderColor: t.borderHeavy, boxShadow: { offsetX: 0, offsetY: 12, blurRadius: 32, spreadRadius: -8, color: t.variant === 'dark' ? 'rgba(0, 0, 0, 0.55)' : 'rgba(0, 0, 0, 0.28)' } } as const)
 function MiniBody({ threadId, entry, corner, size, available, setSize }: { threadId: string; entry: NonNullable<ReturnType<typeof usePreview>['entries'][number]>; corner: MiniCorner; size: PlayerSize; available?: PlayerSize; setSize: (size: PlayerSize) => void }) {
   const s = usePreview(threadId)
-  const selectedElsewhere = useApp(state => state.selectedId !== threadId), threadTitle = useApp(state => state.threads.find(th => th.id === threadId)?.title)
+  const owner = browserOwner(threadId)
+  const selectedElsewhere = useApp(state => state.selectedId !== owner), threadTitle = useApp(state => state.threads.find(th => th.id === owner)?.title)
   // The revealed header takes the pointer from the card (it is its own hit target), so the card's enter/leave alone
   // would flap while the pointer rests on the header; the header reports its own hover and the two are joined.
   const [overBody, setOverBody] = useState(false), [overHeader, setOverHeader] = useState(false), [shown, setShown] = useState(false)
@@ -238,7 +263,7 @@ function MiniBody({ threadId, entry, corner, size, available, setSize }: { threa
   }, [hover])
   return <div onMouseEnter={() => setOverBody(true)} onMouseLeave={() => setOverBody(false)} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, position: 'relative' }}>
     {s.load.phase === 'ready' && webHost.available ? <PreviewSlot threadId={threadId} kind="mini" /> : <PreviewStateView threadId={threadId} />}
-    {(hover || shown) && <MiniChrome title={s.pageTitle || entry.title} otherThread={selectedElsewhere ? threadTitle : undefined} revealed={hover} onHover={setOverHeader}><IconButton icon={N.panelRight} size="sm" testId="preview-mini-return" label="Return to tab" onClick={() => { setPreview(threadId, { floating: false }); showPreview(threadId) }} /><IconButton icon={N.x} size="sm" testId="preview-mini-close" label="Close preview" onClick={() => { setPreview(threadId, { floating: false }) }} /></MiniChrome>}
+    {(hover || shown) && <MiniChrome title={s.pageTitle || entry.title} otherThread={selectedElsewhere ? threadTitle : undefined} revealed={hover} onHover={setOverHeader}><IconButton icon={N.panelRight} size="sm" testId="preview-mini-return" label="Return to tab" onClick={() => { setPreview(threadId, { floating: false }); revealBrowser(threadId) }} /><IconButton icon={N.x} size="sm" testId="preview-mini-close" label="Close preview" onClick={() => { setPreview(threadId, { floating: false }) }} /></MiniChrome>}
     <MiniResize corner={corner} size={size} bounds={available} onResize={next => { setSize(next); save('koko.preview.size', next) }} />
   </div>
 }

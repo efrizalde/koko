@@ -109,7 +109,7 @@ typedef struct {
   WebKitWebView *web;
   WPEView *view;
   WPEToplevel *toplevel;
-  gboolean placed, last_visible, has_visibility, child_frame, focused;
+  gboolean placed, last_visible, has_visibility, child_frame, focused, muted;
   int width, height;
   double scale;
   double frame_x, frame_y, frame_width, frame_height;
@@ -497,7 +497,7 @@ static void update_visibility(Host *host) {
   GString *out = event_begin(host, "visibility");
   g_string_append_printf(out, ",\"visible\":%s", visible ? "true" : "false");
   event_end(out);
-  webkit_web_view_set_is_muted(host->web, !visible);
+  webkit_web_view_set_is_muted(host->web, !visible || host->muted);
   evaluate(host, visible ? "window.kokoVisible && window.kokoVisible(true)" : "window.kokoVisible && window.kokoVisible(false)", NULL);
 }
 
@@ -1095,6 +1095,10 @@ static void run_command(char *json) {
   Host *host = id ? g_hash_table_lookup(hosts, id) : NULL;
   if (!host) goto done;
   if (!strcmp(op, "hide")) { host->placed = FALSE; update_visibility(host); }
+  else if (!strcmp(op, "mute")) {
+    host->muted = bool_member(cmd, "muted");
+    webkit_web_view_set_is_muted(host->web, !host->last_visible || host->muted);
+  }
   else if (!strcmp(op, "place")) place_host(host, cmd);
   else if (!strcmp(op, "destroy")) {
     char *keep = g_strdup(host->id);

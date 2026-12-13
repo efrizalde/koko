@@ -376,6 +376,7 @@ fn main() {
     method::<NetworkUpdateAll>(&mut methods);
     method::<NetworkDoctor>(&mut methods);
     method::<MachinesInfo>(&mut methods);
+    method::<MachinesLoad>(&mut methods);
     method::<NetworkFollowUpdatesSet>(&mut methods);
     method::<NetworkKeepReachableSet>(&mut methods);
     method::<PeerOpsSync>(&mut methods);

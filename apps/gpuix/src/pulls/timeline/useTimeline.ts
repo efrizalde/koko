@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { asError } from '../../../../../packages/koko-client/src/problem.ts'
 import type { PrTimelineEvent } from '../../../../../packages/koko-client/src/types.ts'
 import { useApp } from '../../state.ts'
-import { prClient } from '../client.ts'
+import { prClient, pullProjectKey, usePullMachine } from '../client.ts'
 import { mergeTimeline, TIMELINE_LIMIT } from './model.ts'
 
 const remembered = new Map<string, State & { until: number }>()
@@ -21,8 +21,9 @@ interface State { key: string; events: PrTimelineEvent[]; cursor?: string; page:
  */
 export function useTimeline(projectId: string, number: number, repo: string | undefined, revision: number, head: string | undefined, restorePages = 1) {
   const connection = useApp(s => s.status)
-  const client = prClient(projectId)
-  const key = `${projectId}${repo ? `/${repo}` : ''}:${number}:${revision}:${head}:${connection}`
+  const machine = usePullMachine(projectId)
+  const client = prClient(projectId, machine)
+  const key = `${pullProjectKey(projectId, machine)}${repo ? `/${repo}` : ''}:${number}:${revision}:${head}:${connection}`
   const wantedPages = Math.max(1, Math.min(TIMELINE_LIMIT, restorePages))
   const [state, setState] = useState<State>(() => {
     const known = remembered.get(key)

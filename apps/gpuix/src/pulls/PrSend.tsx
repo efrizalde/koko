@@ -1,6 +1,7 @@
 import { useEffect } from 'react'
 import { selectedReviewFindings, reviewDraftIsStale } from '@/state/prReviewModel'
-import { useApp } from '../state.ts'
+import { ownProjectId, useApp } from '../state.ts'
+import { usePullMachine } from './client.ts'
 import { ensureLoaded, useComposer } from '../composer/store.ts'
 import { PopupLayer, popoverStyle } from '../composer/Menu.tsx'
 import { Menu, MenuItem } from '../nav/overlay.tsx'
@@ -16,7 +17,8 @@ export function SendPopover({ projectId, review, close, onTimeline, onChanges }:
   const threads = useApp(s => s.threads)
   const settings = useComposer(s => s.settings)
   useEffect(() => { ensureLoaded() }, [])
-  const choices = threads.filter(th => th.project_id === projectId && th.worktree && !th.subagent && !th.delegation)
+  const machine = usePullMachine(projectId)
+  const choices = threads.filter(th => th.machineId === machine && ownProjectId(th) === projectId && th.worktree && !th.subagent && !th.delegation)
   const { draft, detail } = review
   const linked = draft.threadId === 'new' ? undefined : choices.find(th => th.id === draft.threadId) ?? choices.find(th => th.worktree?.branch === detail?.pull_request.head)
   const selected = selectedReviewFindings(draft)

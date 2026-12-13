@@ -7,6 +7,7 @@ import type { PortForwardOrigin, PreviewOpenResult, PreviewTargetInfo, PreviewPr
 import { getState, localClient, machineOfThreadId, threadClient } from '../state.ts'
 import { launchBrowser } from './browser.ts'
 import { openTab } from '../tabs/open.ts'
+import { browserOwner } from './identity.ts'
 import { openRelay } from './relay.ts'
 import { activeEnvironment } from '../shell/environment.ts'
 import { recordRecent, recentsKeyForThread } from './recents.ts'
@@ -22,6 +23,7 @@ export interface Entry { target?: PreviewTargetInfo; proxy?: boolean; query?: st
   /** Fast mode (ADE-116): whether the page loads over the forward's HTTP/2 listener, and the round trip that decided it. */ fast?: FastMode
   /** The certificate the web view accepts for a Fast page (`https://localhost`): only this one, only for its origin. */ trust?: { sha256: string; pem: string } }
 export interface PreviewState { entries: Entry[]; load: PreviewLoad; loading: boolean; wsFailed?: boolean; wsNoticeDismissed?: boolean; attemptedAddress?: string; attemptedMachine?: RemoteServer; navigatedAway?: boolean; index: number; floating: boolean; busy: boolean; error: string | null; permission?: { address: string; folder: string; grantable: boolean }; opened?: boolean; /** The machine whose servers the empty Browser lists (all machines when unset). */ serversOn?: string; /** The "Forward a port" strip is open. */ forwardOpen?: boolean; forwardMachine?: string; device: boolean; width: number; height: number; preset: string | null; bridge?: { back: number; forward: number }; pageTitle?: string; pagePath?: string; focusAddress?: number
+  muted?: boolean
   /** Fast mode chosen by hand for a server (`fastKey`): true for HTTP/2, false for plain HTTP. Unset follows the round trip. */ fastChoice?: Record<string, boolean> }
 const empty: PreviewState = { entries: [], load: { phase: 'idle' }, loading: false, index: -1, floating: false, opened: false, busy: false, error: null, device: false, width: 390, height: 844, preset: 'iphone-12-pro' }
 const sessions = new Map<string, PreviewState>(), generations = new Map<string, number>()
@@ -43,9 +45,9 @@ export function setPreview(id: string, patch: Partial<PreviewState>) {
   if (!sessions.has(id) && sessions.size >= 40) { const key = sessions.keys().next().value!; sessions.get(key)?.entries.forEach(release); sessions.delete(key); generations.delete(key) }
   sessions.set(id, { ...previewState(id), ...patch }); listeners.forEach(l => l())
 }
-/** The browser of a thread is a tab beside its chat (ADE-54); a thread off screen remembers it for when it is shown. `background`
- *  (an agent's request) adds the tab without switching to it, so the chat and the composer keep the reader's place and focus. */
-export function showPreview(id: string, background = false) { openTab(id, { kind: 'preview' }, background ? { activate: false, focus: false } : {}) }
+export function showPreview(id: string, background = false) {
+  openTab(id, { kind: 'preview' }, background ? { activate: false, focus: false } : {})
+}
 function commitEntry(id: string, entry: Entry, replace: boolean, load: PreviewLoad) {
   const current = previewState(id)
   const replacing = replace && !!current.entries[current.index]
@@ -71,7 +73,7 @@ export interface OpenOptions { proxy?: boolean; retry?: boolean; suffix?: string
  * this machine's network (keep-alive TCP, no relay hop), else `undefined` and the page goes through that machine's ticket. */
 function threadServer(id: string, raw: string, options: OpenOptions): RemoteServer | undefined {
   if (options.machine || options.forwarded || options.ticketRoute || !activeEnvironment().local) return undefined
-  const machineId = machineOfThreadId(id)
+  const machineId = machineOfThreadId(browserOwner(id))
   const row = machineId ? machineRows(machineHub()).find(m => m.machineId === machineId) : undefined
   return row ? localServerOn(raw, { id: row.machineId, name: shortMachineName(row.name) || row.name, offline: row.offline }) : undefined
 }
@@ -81,7 +83,8 @@ export async function openPreview(id: string, raw: string, allowFolder = false, 
   const served = threadServer(id, raw, options)
   if (served) return openForwarded(id, served, launch, replace, { ...options, fallback: raw })
   const via = options.forwarded ? options.machine : undefined
-  const thread = getState().threads.find(t => t.id === id)
+  const owner = browserOwner(id)
+  const thread = getState().threads.find(t => t.id === owner)
   const project = getState().projects.find(p => p.id === thread?.project_id)
   const target = classifyPreviewInput(raw, { projectRoot: thread?.cwd ?? project?.path, projectName: project?.name })
   if (target.kind === 'empty') return
@@ -90,13 +93,13 @@ export async function openPreview(id: string, raw: string, allowFolder = false, 
   const generation = ++nextGeneration; generations.set(id, generation)
   const before = previewState(id), old = before.entries[before.index]
   // A thread on another machine of the network: its servers are proxied by that machine and reached through its connection.
-  const remote = !via && !!machineOfThreadId(id), near = activeEnvironment().local && !remote
+  const remote = !via && !!machineOfThreadId(owner), near = activeEnvironment().local && !remote
   const proxy = !near || (options.proxy ?? (replace && old?.kind === 'server' ? old.proxy : false))
   setPreview(id, { busy: !options.retry, attemptedAddress: address, attemptedMachine: machine, loading: !options.retry, error: null, permission: undefined, load: options.retry && before.load.phase === 'waiting' ? before.load : { phase: 'resolving' } })
   let pendingEntry: Entry | undefined
   try {
     // Forwarded pages load immediately; the web view reports connection and navigation failures.
-    const client = (via ? localClient() : threadClient(id))!
+    const client = (via ? localClient() : threadClient(owner))!
     if (target.kind === 'server' && proxy && new URL(address).protocol === 'https:') {
       throw Object.assign(new Error("HTTPS servers cannot be proxied yet. Use the server's HTTP port, or open its HTTPS address directly on that machine."), { data: { code: 'unsupported_proxy' } })
     }
@@ -115,7 +118,7 @@ export async function openPreview(id: string, raw: string, allowFolder = false, 
     }
     const result: PreviewOpenResult = load.phase === 'ready' || load.phase === 'external'
       ? via ? await client.call('previews.server.open', { url: address, proxy })
-        : await client.call('previews.open', { thread_id: id, target: address, proxy, ...(allowFolder ? { allow_folder: true } : {}) })
+        : await client.call('previews.open', { thread_id: owner, target: address, proxy, ...(allowFolder ? { allow_folder: true } : {}) })
       : { target: { kind: 'server', url: address, port: Number(new URL(address).port) || 80 } }
     if (generations.get(id) !== generation) { if (result.ticket) await client.call('previews.close', { ticket: result.ticket }); return }
     if (result.needs_permission) { setPreview(id, { busy: false, loading: false, load: { phase: 'idle' }, permission: { address, ...result.needs_permission } }); return false }
@@ -213,7 +216,7 @@ export async function launchPreview(id: string) {
   const current = () => previewState(id).entries[previewState(id).index] === entry
   try {
     // A forwarded server is reached from this machine; another machine's own server only through its relay.
-    const local = activeEnvironment().local && (!!entry.machine || !machineOfThreadId(id))
+    const local = activeEnvironment().local && (!!entry.machine || !machineOfThreadId(browserOwner(id)))
     if (entry.kind === 'file' && !local) return
     await launchBrowser(browserAddress(entry, previewState(id).pagePath, local, webHost.available)); if (current()) setPreview(id, { opened: true, error: null }) }
   catch (error) { if (current()) setPreview(id, { error: problemSentence(error, { action: 'open the page in your browser' }) }) }

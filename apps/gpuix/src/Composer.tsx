@@ -58,7 +58,7 @@ import { Icon } from './icons.tsx'
 import { MatrixLoader } from './MatrixLoader.tsx'
 import { Spinner } from './kit/Spinner.tsx'
 import { upsert as upsertTask } from './tasks/store.ts'
-import { localClient, requireThreadClient, ownProjectId, machineOfThreadId, threadClientOrNull, projectClientOrNull, cachedThreadBlocks, type StateThread, getState, refreshLists, setThreadOpen, usePaneCompact, focusPane, getFocusedPaneId, usePaneAccess, getPane, selectPaneThread, setPane, set, useApp } from './state.ts'
+import { localClient, requireThreadClient, ownProjectId, machineOfThreadId, threadClientOrNull, projectClientOrNull, cachedThreadBlocks, type StateThread, getState, refreshLists, setThreadOpen, threadSyncKey, usePaneCompact, focusPane, getFocusedPaneId, usePaneAccess, getPane, selectPaneThread, setPane, set, useApp } from './state.ts'
 import { withOwnerMachine } from './composer/threadMachine.ts'
 import { useCurrentSpaceId } from './spaces/current.ts'
 import { FONT_UI } from './theme.ts'
@@ -106,7 +106,7 @@ import { editorHasFocus } from './dock/editorFocus.ts'
 import { editableHasFocus, keyboardOwnerFocused } from './platform/editableFocus.ts'
 import { fullscreenLayerOpen } from './shell/fullscreenLayer.ts'
 import { getQuoteSelection } from './transcript/quoteSelection.ts'
-import { focusedGroup } from './tabs/open.ts'
+import { focusedGroup, hostLeaf } from './tabs/open.ts'
 import { CHAT } from './tabs/model.ts'
 import { readClipboardText } from './platform/os.ts'
 import { isStrayPaste, strayAllowed, strayChar } from './composer/strayTyping.ts'
@@ -198,7 +198,7 @@ import {
   useComposer,
 } from './composer/store.ts'
 import { alreadyAttachedText, attachmentView, contentHash, newFiles } from './composer/attached.ts'
-import { MAX_QUOTES, quoteParts, type Quote } from './composer/quotes.ts'
+import { MAX_QUOTES, mergeQuote, quoteFitsDraft, quoteParts, type Quote } from './composer/quotes.ts'
 import { QuoteChips } from './composer/QuoteChips.tsx'
 import { isGroupProject } from '../../../packages/koko-client/src/groups.ts'
 import { canSteer } from '../../../packages/koko-client/src/steering.ts'
@@ -218,8 +218,10 @@ export function Composer({ thread, tray, placeholderEnter }: { thread: Thread | 
   // The open copy comes from the owning daemon and names no machine, so scope
   // it first: the composer must read that machine's agents and accounts, not
   // the local machine's.
-  const scoped = useMemo(() => (live ? withOwnerMachine(live, machineOfThreadId(live.id)) : null), [live])
-  return scoped ? <ThreadComposer key={scoped.id} thread={scoped} placeholderEnter={placeholderEnter} /> : <DraftComposer tray={tray} />
+  const pane = usePaneAccess()
+  const owner = useApp(s => s.selectedId === live?.id ? getPane(pane.id)?.machineId : undefined)
+  const scoped = useMemo(() => (live ? withOwnerMachine(live, owner ?? machineOfThreadId(live.id)) : null), [live, owner])
+  return scoped ? <ThreadComposer key={threadSyncKey(scoped.id, owner)} thread={scoped} placeholderEnter={placeholderEnter} /> : <DraftComposer tray={tray} />
 }
 
 // ---- wiring: an open thread ----
@@ -227,6 +229,7 @@ export function Composer({ thread, tray, placeholderEnter }: { thread: Thread | 
 function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; placeholderEnter?: PaintTransformProps }) {
   const pane = usePaneAccess()
   const threadId = thread.id
+  const hosted = hostLeaf(pane.id) !== pane.id
   // A send the daemon has not answered yet already counts as the running turn: the next Enter queues behind it.
   const starting = usePendingSends(threadId).some((p) => p.delivery === 'send' && p.state === 'sending')
   const running = thread.status === 'running' || thread.status === 'awaiting-approval' || starting
@@ -307,12 +310,12 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
         const waiting = pendingVisualAnswer(threadId)
         return (waiting && replyToVisual(waiting, message)) || sendToThread(threadId, message, delivery)
       }}
-      advanceHint={running ? undefined : `Send & next ${advanceChordLabel()}`}
-      onAdvance={async (sendId) => {
+      advanceHint={running || hosted ? undefined : `Send & next ${advanceChordLabel()}`}
+      onAdvance={hosted ? undefined : async (sendId) => {
         // Advance only after the send is accepted locally: a failed bubble keeps the reader here (#256).
         if (typeof sendId === 'string' && (await waitForSendSettlement(threadId, sendId)) === 'failed') return
         // The reader may have moved on while the send settled; never yank them back.
-        if (pane.get().selectedId !== threadId) return
+        if (getFocusedPaneId() !== pane.id || pane.get().selectedId !== threadId) return
         advanceToNextThread(threadId)
       }}
       sendDisabled={waitingChat}
@@ -780,7 +783,10 @@ export function ComposerView(input: ComposerViewProps) {
   const [text, setText] = useState(saved?.text ?? '')
   const [attachments, setAttachments] = useState<Attachment[]>(saved?.attachments ?? [])
   // Citation chips quoted from the transcript (`composer/quotes.ts`); they persist with the draft.
-  const [quotes, setQuotes] = useState<Quote[]>(saved?.quotes ?? [])
+  const fitsDraft = (quote: Quote) => quoteFitsDraft(quote, props.currentThreadId, getPane(pane.id)?.machineId)
+  const [quotes, setQuotes] = useState<Quote[]>(() => saved?.quotes?.filter(fitsDraft) ?? [])
+  const quotesNow = useRef(quotes)
+  quotesNow.current = quotes
   const [uploading, setUploading] = useState(0)
   // What the composer holds or is uploading, read by the add paths so a repeat is skipped even mid-upload.
   const attachmentsNow = useRef(attachments)
@@ -1064,6 +1070,7 @@ export function ComposerView(input: ComposerViewProps) {
   const stashCurrent = (): boolean => {
     if (empty) { setFeedback('Nothing to stash yet'); return false }
     if (uploading > 0) { setFeedback('Wait for attachments to finish uploading, then stash'); return false }
+    if (quotes.some(quote => quote.side)) { setFeedback('Remove the side chat before stashing this prompt.'); return false }
     const entry: StashEntry = {
       id: crypto.randomUUID(),
       at: new Date().toISOString(),
@@ -1278,6 +1285,10 @@ export function ComposerView(input: ComposerViewProps) {
 
   const submit = async (delivery: 'queue' | 'steer' = deliveryMode, advance = false) => {
     if (!canSend || secretCatchRef.current || tokenEditor.current?.selection().composing) return
+    if (quotes.some(quote => quote.side && (!fitsDraft(quote) || machineOfThreadId(quote.side.hostId) !== quote.side.machineId))) {
+      setError('This side chat belongs to another machine. Remove it before sending.')
+      return
+    }
     const status = provider ? providers.find((p) => p.kind === provider.kind) : undefined
     if (status && provider?.kind !== 'cursor' && !status.supported_permission_modes.includes(mode)) {
       setError('Choose a supported permission mode for the selected agent before sending.')
@@ -1295,6 +1306,7 @@ export function ComposerView(input: ComposerViewProps) {
         setText('')
         textNow.current = ''
         setAttachments([])
+        setQuotes([])
         completion.reset()
         drafts.drop(props.draftKey)
         setFeedback('Queued follow-up updated')
@@ -1396,7 +1408,7 @@ export function ComposerView(input: ComposerViewProps) {
     const text = renamed.size ? draft.text.replace(/@([A-Za-z]+\d+)\b/g, (token, label: string) => (renamed.has(label) ? `@${renamed.get(label)}` : token)) : draft.text
     setText((current) => (current.trim() ? `${current}\n\n${text}` : text))
     if (restored.length) setAttachments((list) => [...list, ...restored])
-    if (draft.quotes?.length) setQuotes((list) => [...list, ...draft.quotes!.filter((quote) => !list.some((held) => held.id === quote.id))].slice(0, MAX_QUOTES))
+    if (draft.quotes?.length) setQuotes((list) => [...list, ...draft.quotes!.filter((quote) => fitsDraft(quote) && !list.some((held) => held.id === quote.id))].slice(0, MAX_QUOTES))
     if (draft.references) completion.restore(draft.references)
     focusEditor()
   }), [props.draftKey])
@@ -1410,16 +1422,20 @@ export function ComposerView(input: ComposerViewProps) {
     return true
   }), [props.draftKey, props.readOnly])
 
-  // A quote from the transcript's selection toolbar lands here as a chip.
   const insertQuote = (quote: Quote) => {
-    if (props.readOnly) return
-    setQuotes((list) => {
-      if (list.some((held) => held.id === quote.id)) return list
-      if (list.length >= MAX_QUOTES) { setFeedback(`At most ${MAX_QUOTES} quotes per message. Remove one to add another.`); return list }
-      return [...list, quote]
-    })
-    if (quote.truncated) setFeedback('That selection was long, so the quote was truncated.')
+    if (props.readOnly || !fitsDraft(quote)) return false
+    const current = quotesNow.current
+    const next = mergeQuote(current, quote)
+    if (next === current) {
+      if (current.some(item => item.id === quote.id)) setFeedback('This quote is already in the draft.')
+      else setFeedback(`At most ${MAX_QUOTES} quotes per message. Remove one to add another.`)
+      return false
+    }
+    quotesNow.current = next
+    setQuotes(list => list === current ? next : mergeQuote(list, quote))
+    if (quote.truncated && !quote.side) setFeedback('That selection was long, so the quote was truncated.')
     focusEditor()
+    return true
   }
   const insertQuoteLatest = useRef(insertQuote)
   insertQuoteLatest.current = insertQuote

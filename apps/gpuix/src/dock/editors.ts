@@ -129,6 +129,12 @@ function launch(command: string, args: string[], editor: Editor): Promise<void> 
   })
 }
 
+export function openFolderInEditor(editor: Editor, folder: string) {
+  setDefaultEditor(editor.id)
+  if (!editor.app) return openTarget(folder)
+  return process.platform === 'darwin' ? launch('open', ['-a', editor.app, folder], editor) : launch(editor.app, [folder], editor)
+}
+
 /** Open `file` (absolute) at `line` in `editor`; remembers it as the default. Rejects with a message to show. */
 export function openInEditor(editor: Editor, file: string, line: number): Promise<void> {
   if (process.platform !== 'darwin') {

@@ -36,10 +36,10 @@ import {
 export function SchedulesPage({ width }: { width?: number }) {
   const t = useTheme()
   const c = useControls()
-  useSchedulesFeed()
   const openId = useSchedules((s) => s.openId)
   const creating = useSchedules((s) => s.creating)
   const schedule = useSchedules((s) => (s.openId ? s.schedules[s.openId] ?? null : null))
+  useSchedulesFeed(creating?.target?.holder || schedule?.holder)
   const loaded = useSchedules((s) => s.loaded)
   const error = useSchedules((s) => s.error)
   const hasAny = useSchedules((s) => Object.keys(s.schedules).length > 0)

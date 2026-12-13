@@ -1,6 +1,6 @@
 import { SplitWorkspace, SplitDragLayer, trackThreadDrag, finishSplitDrag, useSplitDragging } from './split/Workspace.tsx'
 import { startSplitView } from './split/store.ts'
-import { useMeasureComposerOverlay } from './composer/height.ts'
+import { ThreadPage } from './ThreadPage.tsx'
 import { CloseGuard } from './shell/CloseGuard.tsx'
 import { CloseDirtyDialog } from './tabs/CloseDirty.tsx'
 import { OutsideFileDialog } from './transcript/OutsideFileDialog.tsx'
@@ -35,10 +35,7 @@ import { SchedulesSidebar } from './schedules/SchedulesSidebar.tsx'
 import { SchedulesPage } from './schedules/SchedulesPage.tsx'
 import { startPreview } from './shell/preview.ts'
 import { useTasksFeed } from './tasks/store.ts'
-import { NativeSubagentComposer } from './subagents/Composer.tsx'
-import { MoveBar } from './fork/MoveBar.tsx'
-import { SubagentBar, SubagentPageMotion } from './subagents/Page.tsx'
-import { Composer } from './Composer.tsx'
+import { SubagentPageMotion } from './subagents/Page.tsx'
 import { PreviewIntegration } from './preview/Preview.tsx'
 import { ComputerLiveView } from './live/ComputerLiveView.tsx'
 import { Dock, DockResizeCapture } from './dock/Dock.tsx'
@@ -55,9 +52,6 @@ import { Palette } from './nav/Palette.tsx'
 import { NewChatFromSelectionOverlay } from './transcript/newChatFromSelection.tsx'
 import { SessionsDialog } from './nav/Sessions.tsx'
 import { ArchivedDialog } from './nav/Archived.tsx'
-import { ArchivedBar } from './archive/ArchivedBar.tsx'
-import { InboundBar } from './machines/InboundBar.tsx'
-import { SettledWork } from './archive/SettledWork.tsx'
 import { getNav, pointerNav, useNav, type Page } from './nav/store.ts'
 import { markUserInput } from './platform/userInput.ts'
 import { EASE, HOVER_FADE_ROOT, Rise } from './motion/kit.tsx'
@@ -86,12 +80,8 @@ import { WhatsNewSurface } from './platform/WhatsNew.tsx'
 import { HarnessUpdatesFollower } from './harnessUpdates/store.ts'
 import { NetworkIntroSurface } from './machines/NetworkIntro.tsx'
 import { AccountOffersSurface } from './accounts/OfferCard.tsx'
-import { TranscriptReleased } from './platform/TranscriptReleased.tsx'
-import { installWindowSurface, useTranscriptReleased } from './platform/surface.ts'
-import { useApp, usePaneAccess, usePaneCompact } from './state.ts'
-import { useLaunch, useLaunchMotion } from './draft/Morph.tsx'
-import { COLUMN, GUTTER, Transcript } from './Transcript.tsx'
-import { ThreadRequests, useBlockingRequest } from './transcript/Requests.tsx'
+import { installWindowSurface } from './platform/surface.ts'
+import { useApp } from './state.ts'
 import { Label, REDUCED_MOTION, useMaterial, useTheme } from './ui.tsx'
 import { RAIL, TITLEBAR } from './nav/TitleBar.tsx'
 import { ResizeEdges } from './nav/WindowControls.tsx'
@@ -420,50 +410,6 @@ function ConversationPage() {
   const selectedId = useApp((s) => s.selectedId)
   if (!selectedId) return <Draft />
   return <ThreadPage selectedId={selectedId} />
-}
-
-/** An open thread: the transcript with the composer floating at the bottom. Mounted from the new chat, it plays the send
- *  transition its launch describes (`draft/Morph.tsx`). */
-function ThreadPage({ selectedId }: { selectedId: string }) {
-  const gutter = usePaneCompact() ? 20 : GUTTER
-  const measureComposerOverlay = useMeasureComposerOverlay(1)
-  const thread = useApp((s) => s.open.thread)
-  const blocking = useBlockingRequest()
-  // A hidden window releases its transcript (`platform/surface.ts`).
-  const released = useTranscriptReleased()
-  const pane = usePaneAccess()
-  // Until the transcript loads, the listed thread already gives the composer its thread (no draft composer flashes in).
-  const listed = useApp((s) => (s.open.thread ? null : s.threads.find((th) => th.id === selectedId && !th.subagent) ?? null))
-  const launch = useLaunch(pane.id, selectedId)
-  const motion = useLaunchMotion(launch)
-  return (
-    <>
-      {released ? <TranscriptReleased /> : (
-        <ErrorBoundary label="the transcript">
-          <Transcript />
-        </ErrorBoundary>
-      )}
-      {motion.under}
-      <div ref={measureComposerOverlay} {...motion.overlay} style={{ position: 'absolute', left: 0, right: 0, bottom: 0, display: 'flex', justifyContent: 'center', paddingLeft: gutter, paddingRight: gutter, paddingBottom: 16 }}>
-        {/* Pending approvals and questions stack on the composer; a blocking one replaces it. */}
-        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', width: '100%', maxWidth: COLUMN, position: 'relative' }}>
-          {motion.trayGhost}
-          {!thread?.subagent && <ThreadRequests />}
-          {!blocking && thread && !thread.subagent && !thread.inbound && (
-            <ErrorBoundary label="what this thread left running" compact>
-              <SettledWork thread={thread} {...((thread as { machineId?: string }).machineId ? { machineId: (thread as { machineId?: string }).machineId! } : {})} />
-            </ErrorBoundary>
-          )}
-          {!blocking && (
-            <ErrorBoundary label="the composer" compact>
-              {thread?.status === 'archived' && !thread.subagent ? <ArchivedBar thread={thread} {...((thread as { machineId?: string }).machineId ? { machineId: (thread as { machineId?: string }).machineId! } : {})} /> : thread?.moved ? <MoveBar thread={thread} {...((thread as { machineId?: string }).machineId ? { machineId: (thread as { machineId?: string }).machineId! } : {})} /> : thread?.inbound ? <InboundBar thread={thread} /> : thread?.subagent ? thread.provider.kind === 'claude-code' ? <NativeSubagentComposer key={thread.id} thread={thread} /> : <SubagentBar thread={thread} /> : <Composer thread={thread ?? listed} placeholderEnter={motion.placeholderEnter} />}
-            </ErrorBoundary>
-          )}
-        </div>
-      </div>
-      {motion.over}
-    </>
-  )
 }
 
 const ELSEWHERE: Record<Exclude<Page, 'home'> | 'settings', { icon: string; title: string }> = {

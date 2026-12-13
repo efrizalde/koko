@@ -3,7 +3,7 @@
 import { describe, expect, test } from 'bun:test'
 import type { Schedule } from '../../../../packages/koko-client/src/types.ts'
 import { listLine } from './format.ts'
-import { homeFor, listedProject, mergeLists, moveOffer, projectOn, viewMachine, type Machines } from './homes.ts'
+import { belongsToThread, homeFor, listedProject, mergeLists, moveOffer, projectOn, viewMachine, type Machines } from './homes.ts'
 
 const schedule = (id: string, patch: Partial<Schedule> = {}) =>
   ({ id, name: id, prompt: 'x', project_id: 'p', provider: { kind: 'claude-code', instance: 'default' }, machine: { kind: 'home' }, timing: { kind: 'daily', time: '08:00' }, time_zone: 'UTC', thread_policy: 'new_each', missed: 'skip', enabled: true, created_at: '', updated_at: '', ...patch }) as Schedule
@@ -12,6 +12,16 @@ const machines: Machines = { localId: 'mac', keeps: (id) => id === 'fedora' }
 const names = (id: string) => ({ mac: 'Mac', fedora: 'fedora', old: 'old box' })[id]
 
 describe('the list', () => {
+  test('a kept thread belongs to the schedule holder unless it names another machine', () => {
+    const kept = { ...schedule('a', { thread_id: 'chat', thread_policy: 'continue' }), holder: 'fedora' }
+    expect(belongsToThread(kept, 'chat', undefined, 'mac')).toBe(false)
+    expect(belongsToThread(kept, 'chat', 'fedora', 'mac')).toBe(true)
+    const elsewhere = { ...kept, thread_machine_id: 'mac' }
+    expect(belongsToThread(elsewhere, 'chat', undefined, 'mac')).toBe(true)
+    expect(belongsToThread(elsewhere, 'chat', 'fedora', 'mac')).toBe(false)
+    expect(belongsToThread(elsewhere, 'other', undefined, 'mac')).toBe(false)
+  })
+
   test('shows every machine’s schedules together and marks the ones on a machine that is away', () => {
     const merged = mergeLists({
       '': { schedules: [schedule('here')], offline: false },

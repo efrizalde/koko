@@ -20,6 +20,12 @@ export interface MachineList {
 /** The list's key: the same id on two machines (a move that got no answer) shows as two rows. */
 export const listKey = (holder: Holder, id: string) => (holder ? `${holder}/${id}` : id)
 
+/** Empty machine ids in a schedule refer to its holder, not necessarily the machine showing this window. */
+export function belongsToThread(schedule: ListedSchedule, threadId: string, machineId: string | undefined, localId: string | undefined): boolean {
+  if (schedule.thread_id !== threadId || schedule.thread_policy !== 'continue') return false
+  return (schedule.thread_machine_id || schedule.holder || localId) === (machineId || localId)
+}
+
 /** Every machine's schedules, keyed by `listKey`. */
 export function mergeLists(lists: Record<Holder, MachineList>): Record<string, ListedSchedule> {
   const out: Record<string, ListedSchedule> = {}

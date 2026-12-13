@@ -1,7 +1,4 @@
-// What a selection can do (#290): Quote into that chat's composer, Save to
-// note, or Start new chat from it. The toolbar (`QuoteToolbar.tsx`), the
-// right-click message menu, and the bindable commands (`nav/keybindings.ts`)
-// all land here, so every surface behaves the same in any pane.
+// The toolbar, message menu and bound keys share the same selection actions.
 //
 // The window key handler is installed once from `main.tsx`. It consumes a
 // key only while a selection toolbar is showing: a bound chord then shadows
@@ -18,7 +15,9 @@ import { openSaveToNote } from '../notes/store.ts'
 import { clearNativeSelection } from '../platform/os.ts'
 import { isPrimaryChord } from '../platform/keys.ts'
 import { focusPane, getPaneState } from '../state.ts'
-import { clearQuoteSelection, getQuoteSelection, type QuoteSelection } from './quoteSelection.ts'
+import { hostLeaf } from '../tabs/open.ts'
+import { clearQuoteSelection, closeMessageMenu, getMessageMenu, getQuoteSelection, menuSelection, type QuoteSelection } from './quoteSelection.ts'
+import { beginSideSelection } from './sideChatSelection.ts'
 import { openNewChatFromSelection } from './newChatFromSelection.tsx'
 
 /** The selection as a citation chip in its own chat's composer; that composer takes the keyboard. */
@@ -52,6 +51,14 @@ export function newChatFromSelection(selection: QuoteSelection) {
   openNewChatFromSelection(selection)
 }
 
+export function sideChatFromSelection(selection: QuoteSelection, instant = false) {
+  if (!beginSideSelection(selection, instant)) return false
+  closeMessageMenu()
+  clearQuoteSelection()
+  clearNativeSelection()
+  return true
+}
+
 let installed = false
 
 /** Install the selection commands' window keys once. Returns the uninstaller. */
@@ -59,8 +66,14 @@ export function installSelectionKeys(): () => void {
   if (installed) return () => {}
   installed = true
   const off = addWindowKeyHandler((event) => {
-    const selection = getQuoteSelection()
+    const menu = getMessageMenu()
+    const selection = menu ? menuSelection(menu) : getQuoteSelection()
     if (!selection) return false
+    const side = commandChord('start-side-chat-from-selection')
+    if (side && chordMatches(side, event) && hostLeaf(selection.paneId) === selection.paneId) {
+      return sideChatFromSelection(selection, true)
+    }
+    if (menu) return false
     const cite = commandChord('cite-selection')
     if (cite && chordMatches(cite, event)) {
       quoteSelection(selection)

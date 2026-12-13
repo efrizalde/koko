@@ -8,18 +8,20 @@ import { getData } from '../composer/store.ts'
 import { openThread } from '../nav/history.ts'
 import { refreshLists, useApp } from '../state.ts'
 import { useMachines } from '../machines/index.ts'
-import { prCall, prClient } from './client.ts'
+import { prCall, prClient, pullProjectKey, usePullMachine } from './client.ts'
 
 const details = new Map<string, PrDetailResult>()
 
 /** `repo`: the member repository of a group project the pull request is in. */
 export function useReview(projectId: string, number: number, repo?: string) {
-  const key = `pulls.draft.${projectId}${repo ? `.${repo}` : ''}.${number}`
+  const machine = usePullMachine(projectId)
+  const projectKey = pullProjectKey(projectId, machine)
+  const key = `pulls.draft.${projectKey}${repo ? `.${repo}` : ''}.${number}`
   const member = repo ? { repo } : {}
   const connection = useApp(s => s.status)
   useMachines() // A remote project's reconnect retries its active review.
-  const client = prClient(projectId)
-  const detailKey = `${projectId}/${repo ?? ''}:${number}`
+  const client = prClient(projectId, machine)
+  const detailKey = `${projectKey}/${repo ?? ''}:${number}`
   const [detail, setDetail] = useState<PrDetailResult | null>(() => details.get(detailKey) ?? null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<Error | null>(null)
@@ -42,7 +44,7 @@ export function useReview(projectId: string, number: number, repo?: string) {
     if (connection !== 'open') return
     let canceled = false
     setLoading(true)
-    void prCall(projectId, 'github.pr.detail', { project_id: projectId, number, ...member }).then(next => {
+    void prCall(projectId, 'github.pr.detail', { project_id: projectId, number, ...member }, machine).then(next => {
       if (!canceled) {
         const known = details.get(detailKey)
         const value = known && JSON.stringify(known) === JSON.stringify(next) ? known : next
@@ -55,14 +57,14 @@ export function useReview(projectId: string, number: number, repo?: string) {
   }, [projectId, number, repo, revision, connection, client, detailKey])
   /** `options`: `merge` and `enable_auto_merge` take a method; `merge` may be an admin merge ("Merge anyway"). */
   const submit = async (action: PrActionKind, confirmedHead?: string, threadId?: string, options: { merge_method?: MergeMethod; admin?: boolean } = {}): Promise<boolean> => {
-    if (!detail || submitting.current || !prClient(projectId)) return false
+    if (!detail || submitting.current || !prClient(projectId, machine)) return false
     const submitted = draftRef.current
     const review = ['comment', 'approve', 'request_changes'].includes(action)
     try {
       if (confirmedHead && confirmedHead !== detail.head_sha) throw new Error('The pull request changed while this confirmation was open. Cancel, review the current changes and open the action again.')
       if (review) assertReviewDraftHead(submitted, detail.head_sha)
       submitting.current = true; setBusy(true); setActionError(null)
-      await prCall(projectId, 'github.pr.action', { project_id: projectId, number, action, head_sha: detail.head_sha, body: submitted.body, inline_comments: review ? submitted.inline : [], ...(threadId ? { thread_id: threadId } : {}), ...options, ...member })
+      await prCall(projectId, 'github.pr.action', { project_id: projectId, number, action, head_sha: detail.head_sha, body: submitted.body, inline_comments: review ? submitted.inline : [], ...(threadId ? { thread_id: threadId } : {}), ...options, ...member }, machine)
       if (review) save(afterReviewSubmission(draftRef.current, submitted))
       if (alive.current) refresh(n => n + 1)
       return true
@@ -73,7 +75,7 @@ export function useReview(projectId: string, number: number, repo?: string) {
   const agentThread = useRef<string | undefined>(undefined)
   const repair = async (linkedId?: string, prompt?: string): Promise<boolean> => {
     const settings = getData().settings
-    const client = prClient(projectId)
+    const client = prClient(projectId, machine)
     if (!detail || !settings || !client || submitting.current) return false
     try {
       // Refused before a thread exists, so a member pull request leaves no orphan chat.
@@ -98,7 +100,7 @@ export function useReview(projectId: string, number: number, repo?: string) {
       await client.call('github.pr.action', { project_id: projectId, number, action: 'checkout', thread_id: target, head_sha: detail.head_sha, for_repair: true, ...member })
       await client.call('threads.send', { thread_id: target, message: { parts: [{ type: 'text', text }] } })
       await refreshLists()
-      openThread(target)
+      openThread(target, machine)
       return true
     } catch (e) { if (alive.current) setActionError(problemLine(e, { action: 'start the repair' })); return false }
     finally { submitting.current = false; if (alive.current) setBusy(false) }

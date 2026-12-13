@@ -1,24 +1,25 @@
 import { useEffect, useState } from 'react'
 import { problemSentence } from '../problems/sentence.ts'
 import type { Note } from '../../../../packages/koko-client/src/types.ts'
-import { requireThreadClient, threadClient, useApp } from '../state.ts'
+import { requireThreadClient, threadClient, threadSyncKey, useApp } from '../state.ts'
 import type { KokoClient } from '../../../../packages/koko-client/src/client.ts'
 import { load, save } from '../shell/persist.ts'
 import { Button } from '../kit/Button.tsx'
 import { TextArea } from '../kit/TextArea.tsx'
 import { Label, useTheme } from '../ui.tsx'
+import { DetailSection } from './detailParts.tsx'
 
 /** Compact Markdown draft. Revision checks keep edits from overwriting another client. */
-export function ThreadNote({ threadId }: { threadId: string }) {
+export function ThreadNote({ threadId, scope, showEmpty }: { threadId: string; scope: string; showEmpty: boolean }) {
   const t = useTheme()
-  const key = `koko.env.note-draft.${threadId}`
+  const machineId = useApp((s) => s.selectedMachineId)
+  const key = `koko.env.note-draft.${machineId ? threadSyncKey(threadId, machineId) : threadId}`
   const [note, setNote] = useState<Note | null>(null)
   const [body, setBody] = useState(() => load<string | null>(key, null) ?? '')
   const [loaded, setLoaded] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [reload, setReload] = useState(0)
-  const machineId = useApp((s) => s.selectedMachineId)
   useEffect(() => {
     let live = true
     let client: KokoClient
@@ -43,10 +44,13 @@ export function ThreadNote({ threadId }: { threadId: string }) {
     } catch (e) { setError(problemSentence(e, { action: 'save the note' })) } finally { setBusy(false) }
   }
   const dirty = body !== (note?.body ?? '')
-  return <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingLeft: 8, paddingRight: 8, paddingBottom: 8 }}>
-    <TextArea testId="environment-note" label="Thread note" value={body} disabled={!loaded || busy} placeholder="Ideas, reminders, to-dos. Type / for formatting" minRows={4} maxRows={10}
-      onChange={(value) => { setBody(value); save(key, value) }} />
-    {error && <><Label color={t.red} size={11}>{error}</Label><Button size="sm" onClick={() => { setError(''); setReload((n) => n + 1) }}>Reload saved revision</Button></>}
-    {dirty && <div style={{ display: 'flex', justifyContent: 'flex-end' }}><Button size="sm" variant="primary" testId="environment-note-save" disabled={!loaded || busy} onClick={() => void commit()}>{busy ? 'Saving…' : 'Save note'}</Button></div>}
-  </div>
+  if (!showEmpty && !body && !dirty && !error) return null
+  return <DetailSection title="Notes" scope={scope} id="notes">
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: 4 }}>
+      <TextArea testId="environment-note" label="Thread note" value={body} disabled={!loaded || busy} placeholder="Add a note…" size="sm" minRows={2} maxRows={8}
+        onChange={(value) => { setBody(value); save(key, value) }} />
+      {error && <><Label color={t.red} size={11}>{error}</Label><Button size="sm" onClick={() => { setError(''); setReload((n) => n + 1) }}>Reload saved revision</Button></>}
+      {dirty && <div style={{ display: 'flex', justifyContent: 'flex-end' }}><Button size="sm" variant="primary" testId="environment-note-save" disabled={!loaded || busy} onClick={() => void commit()}>{busy ? 'Saving…' : 'Save note'}</Button></div>}
+    </div>
+  </DetailSection>
 }

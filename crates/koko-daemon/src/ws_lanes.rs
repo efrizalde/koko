@@ -158,6 +158,7 @@ const SLOW: &[&str] = &[
     "projects.scan_repos",
     "projects.map",
     "machines.info",
+    "machines.load",
     "cursor.status",
     "cursor.setup",
     "acp.registry.list",

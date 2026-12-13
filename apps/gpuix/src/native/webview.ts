@@ -244,6 +244,7 @@ export const webHost = {
       slot: logical.slot ?? '', frameX: rect.x - slot.x, frameY: rect.y - slot.y })
   },
   hide(id: string) { placeLog({ op: 'hide', id }); const last = placements.get(id); if (last) last[4] = false; if (bridge) command({ op: 'hide', id }) },
+  mute(id: string, muted: boolean) { if (bridge) command({ op: 'mute', id, muted }) },
   /** Give the keyboard back to GPUI if a document holds it (`native/webview.m` `releaseFocus`); otherwise nothing. */
   releaseFocus() { if (bridge) command({ op: 'release', id: '' }) },
   /** Test seam: the document layer's presented opacity and scale, as a `probe` event. */

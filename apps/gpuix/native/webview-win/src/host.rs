@@ -455,6 +455,7 @@ struct Doc {
     pending_focus: bool,
     placement: Option<Placement>,
     placed: bool,
+    muted: bool,
     layer: i64,
     mask: Mask,
     mask_scale: f64,
@@ -680,6 +681,11 @@ impl Host {
                 doc.placed = false;
                 doc.visibility();
             }
+            "mute" => {
+                let doc = self.doc(&id).unwrap();
+                doc.muted = command.get("muted").and_then(Value::as_bool).unwrap_or(false);
+                doc.update_audio();
+            }
             "place" => {
                 let doc = self.doc(&id).unwrap();
                 let _ = doc.place(&command, &occlusions, d2d.as_ref(), compositor.as_ref());
@@ -880,6 +886,7 @@ impl Host {
             pending_focus: false,
             placement: None,
             placed: false,
+            muted: false,
             layer: 0,
             mask: Mask::default(),
             mask_scale: 0.0,
@@ -1879,13 +1886,17 @@ impl Doc {
         let mut event = self.event("visibility");
         event.insert("visible".into(), Value::Bool(visible));
         emit(Value::Object(event));
+        self.update_audio();
+        self.run(format!("window.kokoVisible && window.kokoVisible({visible})"));
+    }
+
+    fn update_audio(&self) {
         if let Some(webview) = &self.webview {
             // macOS suspends media; WebView2 mutes it (a hidden page is also throttled by WebView2).
             if let Ok(webview8) = webview.cast::<ICoreWebView2_8>() {
-                let _ = unsafe { webview8.SetIsMuted(!visible) };
+                let _ = unsafe { webview8.SetIsMuted(self.muted || self.last_visible != Some(true)) };
             }
         }
-        self.run(format!("window.kokoVisible && window.kokoVisible({visible})"));
     }
 
     /// N3: fade and scale with the host's `paintTransform` on the compositor's clock (macOS: Core Animation). A keyframe

@@ -36,6 +36,7 @@ mod link_icon;
 mod link_metadata;
 mod login_handoff;
 mod login_service;
+mod machine_load;
 mod maintenance;
 mod mcp_apps;
 mod native_tools_mcp;

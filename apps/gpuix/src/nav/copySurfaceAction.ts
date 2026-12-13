@@ -9,7 +9,8 @@ import { getNav } from './store.ts'
 import { getActiveRegion } from './focusRegions.ts'
 import { focusedGroup } from '../tabs/open.ts'
 import { activeTab } from '../tabs/model.ts'
-import { getDock } from '../dock/store.ts'
+import { dockDocument, getDock } from '../dock/store.ts'
+import { browserSession } from '../preview/identity.ts'
 import { terminalHasFocus } from '../terminal/focus.ts'
 import { previewState } from '../preview/store.ts'
 import { currentAddress } from '../preview/address.ts'
@@ -40,8 +41,8 @@ async function resolvePullRequest(projectId: string, repo: string | undefined, n
 }
 
 /** The browser tab's reference: the page URL (credentials stripped), or the file path a file preview shows. */
-function previewReference(threadId: string): SurfaceReference | null {
-  const state = previewState(threadId)
+function previewReference(threadId: string, session = threadId): SurfaceReference | null {
+  const state = previewState(session)
   const entry = state.entries[state.index]
   if (!entry) return null
   const thread = getState().open.thread?.id === threadId ? getState().open.thread : getState().threads.find((t) => t.id === threadId)
@@ -66,6 +67,9 @@ async function resolveReference(): Promise<SurfaceReference | null> {
   // Surfaces resolve only where they are on screen: the thread page and the pulls page, never behind Settings.
   const home = nav.page === 'home' && !nav.settingsOpen
   let tabRef: SurfaceReference | null = null
+  const dockTab = home && threadId ? getDock(threadId).tab : null
+  const doc = dockDocument(dockTab)
+  let dockRef = home && threadId ? dockReference(dockTab, threadId, getState().selectedMachineId) : null
   if (home && focused && tab && threadId) {
     const preview = tab.kind === 'preview' ? previewReference(threadId) : null
     const ctx: TabContext = {
@@ -80,13 +84,14 @@ async function resolveReference(): Promise<SurfaceReference | null> {
       review: publishedReference(`review:${threadId}`),
     }
     tabRef = tab.kind === 'preview' ? preview : tabReference(tab, ctx)
+    if (doc) dockRef = doc.kind === 'preview' ? previewReference(threadId, browserSession(threadId, dockTab)) : tabReference(doc, ctx)
   }
 
   return decideCopy({
     selection: nativeSelectedText(),
     terminalSelection: terminalHasFocus() ? publishedTerminalSelection() : null,
     dockFocused: home && getActiveRegion() === 'dock',
-    dock: home && threadId ? dockReference(getDock(threadId).tab, threadId) : null,
+    dock: dockRef,
     pullsPage: nav.page === 'pulls' && !nav.settingsOpen,
     pulls: publishedReference('pulls'),
     tab: tabRef,

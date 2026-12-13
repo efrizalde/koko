@@ -1,16 +1,14 @@
 import { FencedMarkdown } from '../transcript/markdown.tsx'
 import { pinChildThread } from '../tabs/Body.tsx'
-import { getState } from '../state.ts'
-// The Agents pane retains completed children (unlike the sidebar's temporary
-// ChildRow). Tree ordering, phases, result clamps and workspace copy are shared.
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { machineHub } from '../machines/index.ts'
+import { memo, useCallback, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import {
-  canRemoveWorktree, canStopDelegation, childState, childStartedAt, childEndedAt,
+  canRemoveWorktree, canStopDelegation, childStartedAt, childEndedAt,
   delegationRoleLabel, diffstatLabel, lineageCounts, lineageRows, lineageSummary,
-  resultNeedsClamp, stoppableDescendants, workspaceLabel, type LineageRow,
+  resultNeedsClamp, workspaceLabel, type LineageRow,
 } from '../../../../packages/koko-client/src/delegations.ts'
 import { graphemePrefix } from '../../../../packages/koko-client/src/text.ts'
-import type { Thread, ThreadEvent } from '../../../../packages/koko-client/src/types.ts'
+import type { RuntimeTask, Thread } from '../../../../packages/koko-client/src/types.ts'
 import { Icon } from '../icons.tsx'
 import { FILL_ISLAND, MatrixLoader } from '../MatrixLoader.tsx'
 import { failure, type Failure } from '../problems/Line.tsx'
@@ -19,11 +17,17 @@ import { N } from '../nav/glyphs.ts'
 import { openThread } from '../nav/history.ts'
 import { Dialog, DialogHeader, muted } from '../nav/overlay.tsx'
 import { getNav, setNav, useNav } from '../nav/store.ts'
-import { useDock } from './store.ts'
+import { Segmented } from '../kit/Segmented.tsx'
+import { agentState } from './workflow.ts'
+import { Workflow } from './workflowView.tsx'
+import { chooseTab, openSideThread, setDock, useDock } from './store.ts'
+import { lineageThreads } from './lineage.ts'
+import { LoadingLines } from './loading.tsx'
 import { Chevron } from '../sidebar/rows.tsx'
 import { Collapse, Rise, SwapOnChange } from '../motion/kit.tsx'
 import { Elapsed } from '../subagents/Elapsed.tsx'
-import { machineOfThreadId, ownProjectId, threadClient, threadClientOrNull, useThreadLive } from '../state.ts'
+import { getState, ownProjectId, requireThreadClient, threadSyncKey } from '../state.ts'
+import { createMachineList } from './Activity.tsx'
 import { cachedMarkdownTheme } from '../transcript/kit.tsx'
 import { ink, Label, modelLabel, ProviderMark, useTheme } from '../ui.tsx'
 import { DockEmpty, ErrorLine, Section } from './parts.tsx'
@@ -32,7 +36,8 @@ import { IconButton } from '../kit/IconButton.tsx'
 import { flatTree, TICK_GAP, TreeLines, type TreeShape } from '../tree/Tree.tsx'
 import { osLabels } from '../platform/os.ts'
 
-const choices = new Map<string, { tree: Record<string, boolean>; detail: Record<string, boolean> }>()
+const views = [{ label: 'Tree', value: 'tree' }, { label: 'Workflow', value: 'workflow' }]
+const choices = new Map<string, { tree: Record<string, boolean>; detail: Record<string, boolean>; workflow?: boolean }>()
 function initialChoices(id: string) {
   if (!choices.has(id)) {
     if (choices.size >= 40) choices.delete(choices.keys().next().value!)
@@ -41,62 +46,71 @@ function initialChoices(id: string) {
   return choices.get(id)!
 }
 
-export function Agents({ thread }: { thread: Thread }) {
-  const [threads, setThreads] = useState<Thread[]>([])
-  const [loaded, setLoaded] = useState(false)
+const viewListeners = new Set<() => void>()
+function subscribeView(notify: () => void) {
+  viewListeners.add(notify)
+  return () => { viewListeners.delete(notify) }
+}
+function setWorkflowView(key: string, workflow: boolean) {
+  initialChoices(key).workflow = workflow
+  for (const notify of viewListeners) notify()
+}
+
+type Owner = { id: string; machineId?: string }
+
+type Runtime = { tasks: readonly RuntimeTask[]; loaded: boolean; error: Error | null; retry: () => void }
+const useProjectThreads = createMachineList<Thread>(
+  async (client, projectId) => (await client.call('threads.list', { project_id: projectId, include_subagents: true })).threads,
+  (event, projectId) => {
+    if (event.kind === 'thread_archived') return event.thread_id
+    if (event.kind !== 'thread_created' && event.kind !== 'thread_updated') return
+    const th = event.thread
+    if (th.project_id === projectId) return th.inbound || th.status === 'archived' ? th.id : th
+  },
+  (threads, local) => {
+    if (!local) return
+    const children = getNav().children
+    let next: typeof children | undefined
+    for (const child of threads) {
+      if (!child.parent_thread_id || child.inbound || child.status === 'archived' || (children[child.id]?.last_seq ?? -1) >= child.last_seq) continue
+      next ??= { ...children }
+      next[child.id] = child
+    }
+    if (next) setNav({ children: next })
+  },
+)
+
+export function useLineage(ownerId: string, projectId: string, machineId?: string) {
+  const { rows, client, loaded, error, retry } = useProjectThreads(projectId, machineId ?? machineHub().localMachineId)
+  const related = useMemo(() => lineageThreads(rows, ownerId), [rows, ownerId])
+  return { ...related, client, loaded, error, retry }
+}
+
+export function openAgentWorkflow(threadId: string, machineId?: string) {
+  const key = threadSyncKey(threadId, machineId ?? machineHub().localMachineId)
+  setWorkflowView(key, true)
+  chooseTab(threadId, 'agents')
+  setDock(threadId, { open: true }, machineId)
+}
+
+export function Agents({ thread, runtime }: { thread: Thread; runtime: Runtime }) {
+  const machineId = getState().selectedMachineId ?? machineHub().localMachineId
+  const owner = useMemo(() => ({ id: thread.id, machineId }), [thread.id, machineId])
+  const key = threadSyncKey(thread.id, machineId)
+  return <Lineage key={key} owner={owner} projectId={ownProjectId(thread)} choiceKey={key} runtime={runtime} />
+}
+
+function Lineage({ owner, projectId, choiceKey, runtime }: { owner: Owner; projectId: string; choiceKey: string; runtime: Runtime }) {
+  const workflow = useSyncExternalStore(subscribeView, () => initialChoices(choiceKey).workflow ?? false)
+  const { ancestors, branches, agents, client, loaded, error: loadError, retry } = useLineage(owner.id, projectId, owner.machineId)
   const [error, setError] = useState<Failure | null>(null)
-  const [reload, setReload] = useState(0)
-  const [tree, setTree] = useState(() => initialChoices(thread.id).tree)
-  const [detail, setDetail] = useState(() => initialChoices(thread.id).detail)
+  const [tree, setTree] = useState(() => initialChoices(choiceKey).tree)
+  const [detail, setDetail] = useState(() => initialChoices(choiceKey).detail)
   const [removing, setRemoving] = useState<Thread | null>(null)
   const [busy, setBusy] = useState(false)
   const dockKeyboard = useNav((s) => s.keyboardNav)
-  const dockInstant = useDock(thread.id).instant || dockKeyboard
-  const live = useThreadLive(thread.id)
-
-  useEffect(() => {
-    const client = threadClientOrNull(thread.id)
-    if (!client) return
-    let current = true
-    let seeded = false
-    const pending: ThreadEvent[] = []
-    const fold = (previous: Thread[], event: ThreadEvent) => {
-      if (event.kind === 'thread_archived') return previous.filter((th) => th.id !== event.thread_id)
-      if (event.kind !== 'thread_created' && event.kind !== 'thread_updated') return previous
-      const th = event.thread
-      // A record thread has no agent: it only audits tool calls another machine made here.
-      if (th.inbound) return previous.filter((item) => item.id !== th.id)
-      if (th.project_id !== ownProjectId(thread)) return previous
-      const old = previous.find((item) => item.id === th.id)
-      if (old && old.last_seq > th.last_seq) return previous
-      if (th.status === 'archived') return previous.filter((item) => item.id !== th.id)
-      return old ? previous.map((item) => item.id === th.id ? th : item) : [...previous, th]
-    }
-    const subscription = client.subscribeEvents({ include_tool_output: false }, (event) => {
-      if (!current || !['thread_created', 'thread_updated', 'thread_archived'].includes(event.kind)) return
-      if (!seeded) pending.push(event)
-      else setThreads((previous) => fold(previous, event))
-    })
-    setError(null)
-    void client.call('threads.list', { project_id: ownProjectId(thread), include_subagents: true }).then((result) => {
-      if (!current) return
-      const merged = pending.reduce(fold, result.threads)
-      setThreads(merged)
-      // Reuse navigation's child cache so Open and breadcrumbs resolve immediately. Another machine's children come with
-      // their machine and listed project from `remoteLive.ts`; these are its own copies.
-      if (machineOfThreadId(thread.id)) { seeded = true; setLoaded(true); return }
-      const children = { ...getNav().children }
-      for (const child of merged) {
-        if (child.parent_thread_id && (!children[child.id] || children[child.id]!.last_seq <= child.last_seq)) children[child.id] = child
-      }
-      setNav({ children })
-      seeded = true
-      setLoaded(true)
-    }, (e) => { if (current) { setError(failure('load the agents', e)); setLoaded(true) } })
-    return () => { current = false; subscription.unsubscribe() }
-  }, [thread.id, ownProjectId(thread), reload, live])
-
-  const rows = useMemo(() => lineageRows(threads, thread.id, { expanded: tree }), [threads, thread.id, tree])
+  const dockInstant = useDock(owner.id).instant || dockKeyboard
+  const rows = useMemo(() => lineageRows(agents, owner.id, { expanded: tree, maxDepth: Infinity }), [agents, owner.id, tree])
   const connectors = useMemo(() => flatTree(rows.map((row) => row.depth)), [rows])
   // `t-row-enter`: a row that appears after the list first showed (a new child, or children revealed by expanding) rises in; the
   // rows of the first load and of a thread switch render plainly. `fresh` keeps a row's flag for its whole life, so it never replays.
@@ -109,40 +123,71 @@ export function Agents({ thread }: { thread: Thread }) {
     if (seeded.current) fresh.current.add(row.thread.id)
   }
   if (loaded) seeded.current = true
-  const counts = useMemo(() => lineageCounts(threads, thread.id), [threads, thread.id])
-  const stoppable = useMemo(() => stoppableDescendants(lineageRows(threads, thread.id, { expanded: Object.fromEntries(threads.map((th) => [th.id, true])) })), [threads, thread.id])
+  const counts = useMemo(() => lineageCounts(agents, owner.id), [agents, owner.id])
+  const stoppable = useMemo(() => agents.filter(canStopDelegation), [agents])
+  const hasWorkflow = agents.some(thread => thread.delegation || thread.subagent) || runtime.tasks.some(task => task.thread_id === owner.id && task.kind === 'agent')
   const toggleTree = useCallback((id: string, open: boolean) => setTree((previous) => {
-    const next = { ...previous, [id]: open }; initialChoices(thread.id).tree = next; return next
-  }), [thread.id])
+    const next = { ...previous, [id]: open }; initialChoices(choiceKey).tree = next; return next
+  }), [choiceKey])
   const toggleDetail = useCallback((id: string) => setDetail((previous) => {
-    const next = { ...previous, [id]: !previous[id] }; initialChoices(thread.id).detail = next; return next
-  }), [thread.id])
+    const next = { ...previous, [id]: !previous[id] }; initialChoices(choiceKey).detail = next; return next
+  }), [choiceKey])
   const run = async (action: string, work: () => Promise<unknown>) => {
     setBusy(true); setError(null)
     try { await work() } catch (e) { setError(failure(action, e)) } finally { setBusy(false) }
   }
 
+  if (!client) return <DockEmpty lineage instant={dockInstant} icon={N.laptop} title="Machine offline" body="Reconnect to see related threads." />
+  if (!loaded) return <LoadingLines testId="dock-lineage-loading" />
+  const empty = !ancestors.length && !branches.length && !rows.length
   return <>
-    {error?.action === 'remove the worktree' ? <div style={{ padding: 8 }}><WorktreeProblem error={error.error} action={error.action} /></div> : <ErrorLine error={error?.error} action={error?.action} retry={() => setReload((n) => n + 1)} projectId={ownProjectId(thread)} />}
-    {!rows.length ? loaded && !error ? <DockEmpty lineage instant={dockInstant} icon={N.users} title="No agents yet" body="Ask the agent to delegate work to another agent; children appear here." /> : null : <>
-      <Section label={lineageSummary(counts) || `${counts.total} ${counts.total === 1 ? 'agent' : 'agents'}`}>
-        {stoppable.length >= 2 && <Button variant="ghost" size="sm" danger disabled={busy} onClick={() => void run('stop the agents', () => Promise.all(stoppable.map((th) => threadClient(thread.id)!.call('threads.interrupt', { thread_id: th.id }))))}>Stop all</Button>}
-      </Section>
+    <ErrorLine error={loadError} action="load related threads" retry={retry} projectId={projectId} />
+    {error?.action === 'remove the worktree' ? <div style={{ padding: 8 }}><WorktreeProblem error={error.error} action={error.action} /></div> : <ErrorLine error={error?.error} action={error?.action} projectId={projectId} />}
+    <ErrorLine error={runtime.error} action="load the agent tasks" retry={runtime.retry} testId="dock-workflow-problem" />
+    {hasWorkflow && !empty && <div style={{ display: 'flex', paddingLeft: 12, paddingTop: 6, paddingBottom: 4 }}>
+      <Segmented options={views} value={workflow ? 'workflow' : 'tree'} size="sm" tone="neutral" aria-label="Lineage view" testId="dock-lineage-view"
+        onChange={value => setWorkflowView(choiceKey, value === 'workflow')} />
+    </div>}
+    {hasWorkflow && (empty || workflow) ? <Workflow owner={owner} agents={agents} tasks={runtime.tasks} />
+      : empty ? !loadError && !error && !runtime.error && (runtime.loaded ? <DockEmpty lineage instant={dockInstant} icon={N.branch} title="No related threads yet" body="Start a side chat, fork this thread or ask the agent to delegate work." /> : <LoadingLines testId="dock-workflow-loading" />) :
       <div {...FILL_ISLAND} style={{ display: 'flex', flexGrow: 1, minHeight: 0 }}>
         <virtual-list testId="dock-agents-list" style={{ width: '100%', height: '100%' }}>
-          {rows.map((row, i) => <AgentRow key={row.thread.id} row={row} fresh={fresh.current.has(row.thread.id)} last={connectors[i]!.last} rails={railBits(connectors[i]!.continues)} detailOpen={!!detail[row.thread.id]} owner={thread.id} onToggleTree={toggleTree} onToggleDetail={toggleDetail} onRemove={setRemoving} />)}
+          {ancestors.map((thread, i) => <RelatedRow key={thread.id} owner={owner} thread={thread} relation={i === 0 ? 'Parent' : 'Ancestor'} />)}
+          {branches.map(thread => <RelatedRow key={thread.id} owner={owner} thread={thread} relation={thread.forked_from ? 'Fork' : 'From a quote'} />)}
+          {rows.length > 0 && <Section label={`Agents · ${lineageSummary(counts) || counts.total}`}>
+            {stoppable.length >= 2 && <Button variant="ghost" size="sm" danger disabled={busy} onClick={() => void run('stop the agents', () => Promise.all(stoppable.map((th) => client.call('threads.interrupt', { thread_id: th.id }))))}>Stop all</Button>}
+          </Section>}
+          {rows.map((row, i) => <AgentRow key={row.thread.id} row={row} fresh={fresh.current.has(row.thread.id)} last={connectors[i]!.last} rails={railBits(connectors[i]!.continues)} detailOpen={!!detail[row.thread.id]} owner={owner} onToggleTree={toggleTree} onToggleDetail={toggleDetail} onRemove={setRemoving} />)}
         </virtual-list>
-      </div>
-    </>}
+      </div>}
     {removing && <Dialog onClose={() => { if (!busy) setRemoving(null) }} width={420} testId="dock-remove-worktree">
       <DialogHeader title="Remove this worktree?" description={`${removing?.title || 'This agent'} left its worktree on disk because it has unmerged changes. Removing it deletes those files from ${osLabels().thisComputerInline}. The branch is deleted only if already merged.`} onClose={() => { if (!busy) setRemoving(null) }} />
       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, padding: 12 }}>
         <Button size="lg" disabled={busy} onClick={() => setRemoving(null)}>Cancel</Button>
-        <Button size="lg" variant="destructive" busy={busy} onClick={() => void run('remove the worktree', async () => { if (removing) await threadClient(thread.id)!.call('delegations.worktree_remove', { thread_id: removing.id, force: true }); setRemoving(null) })}>{busy ? 'Removing…' : 'Remove worktree'}</Button>
+        <Button size="lg" variant="destructive" busy={busy} onClick={() => void run('remove the worktree', async () => { await client.call('delegations.worktree_remove', { thread_id: removing.id, force: true }); setRemoving(null) })}>{busy ? 'Removing…' : 'Remove worktree'}</Button>
       </div>
     </Dialog>}
   </>
 }
+
+function OpenActions({ owner, thread }: { owner: Owner; thread: Thread }) {
+  const title = thread.title || 'Untitled'
+  return <>
+    <Button size="sm" variant="ghost" testId={`dock-lineage-main-${thread.id}`} label={`Open in main: ${title}`} onClick={() => openThread(thread.id, owner.machineId)}>Open in main</Button>
+    <Button size="sm" testId={`dock-lineage-side-${thread.id}`} label={`Open on side: ${title}`} onClick={() => openSideThread(owner.id, thread.id)}>Open on side</Button>
+  </>
+}
+
+const RelatedRow = memo(function RelatedRow({ owner, thread, relation }: { owner: Owner; thread: Thread; relation: string }) {
+  const t = useTheme()
+  return <div testId={`dock-lineage-${thread.id}`} style={{ display: 'flex', alignItems: 'center', gap: 4, paddingLeft: 14, paddingRight: 10, paddingTop: 6, paddingBottom: 6 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
+      <Label color={t.text} size={13} lineHeight={18} truncate>{thread.title || 'Untitled'}</Label>
+      <Label color={t.textSecondary} size={12} lineHeight={16}>{relation}</Label>
+    </div>
+    <OpenActions owner={owner} thread={thread} />
+  </div>
+})
 
 const railBits = (continues: boolean[]) => continues.reduce((bits, on, level) => (on ? bits | (1 << level) : bits), 0)
 /** Tree connectors (`../tree`): a level-L parent's stem runs under its 22px mark (x = 42 + 24·L), ticks stop 3px short of
@@ -160,12 +205,12 @@ function agentTree(depth: number, last: boolean, rails: number, open: boolean, t
 }
 
 const AgentRow = memo(function AgentRow({ row, fresh, last, rails, detailOpen, owner, onToggleTree, onToggleDetail, onRemove }: {
-  row: LineageRow<Thread>; fresh: boolean; last: boolean; rails: number; detailOpen: boolean; owner: string
+  row: LineageRow<Thread>; fresh: boolean; last: boolean; rails: number; detailOpen: boolean; owner: Owner
   onToggleTree: (id: string, open: boolean) => void; onToggleDetail: (id: string) => void; onRemove: (thread: Thread) => void
 }) {
   const t = useTheme()
   const { thread, childCount, depth, open } = row
-  const state = childState(thread, useNav((s) => s.pending[thread.id]?.own))
+  const state = agentState({ thread }, useNav((s) => s.pending[thread.id]?.own))
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<Failure | null>(null)
   const [expanded, setExpanded] = useState(false)
@@ -182,9 +227,9 @@ const AgentRow = memo(function AgentRow({ row, fresh, last, rails, detailOpen, o
   const stop = async () => {
     setBusy(true); setError(null)
     try {
-      // Children live on their parent's machine.
-      if (thread.subagent) await threadClient(owner)!.call('tasks.stop', { thread_id: thread.id })
-      else await threadClient(owner)!.call('threads.interrupt', { thread_id: thread.id })
+      const client = requireThreadClient(owner.id, owner.machineId)
+      if (thread.subagent) await client.call('tasks.stop', { thread_id: thread.id })
+      else await client.call('threads.interrupt', { thread_id: thread.id })
     } catch (e) { setError(failure('stop the agent', e)) } finally { setBusy(false) }
   }
   return <Rise kind="row" play={fresh}><div style={{ position: 'relative', paddingLeft: 6, paddingRight: 6, paddingBottom: 1 }}>
@@ -192,7 +237,9 @@ const AgentRow = memo(function AgentRow({ row, fresh, last, rails, detailOpen, o
       <div style={{ position: 'relative', left: level > 0 ? -2 : 0, width: 22, flexShrink: 0 }}>
         {childCount > 0 && <TreeToggle open={open} onClick={() => onToggleTree(thread.id, !open)} testId={`dock-agent-tree-${thread.id}`} />}
       </div>
-      <div role="button" testId={`dock-agent-${thread.id}`} onClick={() => onToggleDetail(thread.id)} style={{ display: 'flex', alignItems: 'flex-start', gap: 8, flexGrow: 1, minWidth: 0, cursor: 'pointer' }}>
+      <div role="button" testId={`dock-agent-${thread.id}`} tabIndex={0} aria-label={thread.title || 'Untitled agent'} aria-expanded={detailOpen}
+        onClick={() => onToggleDetail(thread.id)} onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') onToggleDetail(thread.id) }}
+        style={{ display: 'flex', alignItems: 'flex-start', gap: 8, flexGrow: 1, minWidth: 0, cursor: 'pointer', borderRadius: 6, focusVisible: { outlineWidth: 2, outlineColor: t.v('--ring') } }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 22, height: 22, flexShrink: 0, borderRadius: 6, backgroundColor: t.buttonSecondary }}><ProviderMark kind={thread.provider.kind} size={12} /></div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 3, flexGrow: 1, minWidth: 0 }}>
           <Label color={ink(t, 0.9)} size={13} lineHeight={20} truncate>{thread.title || 'Untitled'}</Label>
@@ -229,9 +276,9 @@ const AgentRow = memo(function AgentRow({ row, fresh, last, rails, detailOpen, o
       {!!info?.conflicts?.length && <Label color={t.warning} size={11}>{`${info.conflicts.length} ownership conflicts · open the thread for details`}</Label>}
       <ErrorLine error={error?.error} action={error?.action} retry={() => void stop()} />
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-        <Button size="sm" onClick={() => openThread(thread.id, machineOfThreadId(owner))}>Open</Button>
-        <Button size="sm" testId={`dock-agent-pin-${thread.id}`} onClick={() => { const host = getState().selectedId ?? thread.parent_thread_id; if (host) pinChildThread(host, thread) }}>Pin as tab</Button>
-        {(canStopDelegation(thread) || (thread.subagent && state.phase === 'working' && thread.subagent.capabilities?.stop !== false)) && <Button size="sm" danger busy={busy} onClick={() => void stop()}>{busy ? 'Stopping…' : 'Stop'}</Button>}
+        <OpenActions owner={owner} thread={thread} />
+        <Button size="sm" testId={`dock-agent-pin-${thread.id}`} onClick={() => pinChildThread(owner.id, thread)}>Pin as tab</Button>
+        {state.canStop && <Button size="sm" danger busy={busy} onClick={() => void stop()}>{busy ? 'Stopping…' : 'Stop'}</Button>}
         {canRemoveWorktree(info) && <Button size="sm" danger onClick={() => onRemove(thread)}>Remove worktree</Button>}
       </div>
     </div></Collapse>

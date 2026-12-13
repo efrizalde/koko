@@ -579,18 +579,19 @@ export function onComposerInsertChip(draftKey: string, insert: (part: MentionPar
   return () => { if (chipInserters.get(draftKey) === insert) chipInserters.delete(draftKey) }
 }
 // A quote made in the transcript (`transcript/QuoteToolbar.tsx`) lands in that thread's composer as a citation chip.
-const quoteInserters = new Map<string, (quote: Quote) => void>()
+const quoteInserters = new Map<string, (quote: Quote) => boolean>()
 /** Quotes made while no composer showed the thread: they land when its composer is back. */
 const waitingQuotes = new Map<string, Quote[]>()
-export function onComposerInsertQuote(draftKey: string, insert: (quote: Quote) => void) {
+export function onComposerInsertQuote(draftKey: string, insert: (quote: Quote) => boolean) {
   quoteInserters.set(draftKey, insert)
   const bare = draftKey.slice(draftKey.indexOf(':') + 1)
   const waiting = waitingQuotes.get(bare)
   if (waiting) { waitingQuotes.delete(bare); for (const quote of waiting) setTimeout(() => insert(quote), 0) }
   return () => { if (quoteInserters.get(draftKey) === insert) quoteInserters.delete(draftKey) }
 }
-/** Adds `quote` to the composer showing `draftKey` (without its pane prefix): the focused pane's first. False when none shows it yet. */
-export function insertQuoteIntoComposer(draftKey: string, quote: Quote): boolean {
+/** A targeted quote must land in that exact pane now. Only ordinary selections may wait for a composer. */
+export function insertQuoteIntoComposer(draftKey: string, quote: Quote, paneId?: string): boolean {
+  if (paneId !== undefined) return quoteInserters.get(`${paneId}:${draftKey}`)?.(quote) ?? false
   const keys = [...quoteInserters.keys()].filter((key) => key === draftKey || key.endsWith(`:${draftKey}`))
   const focused = `${getFocusedPaneId()}:${draftKey}`
   const insert = quoteInserters.get(keys.includes(focused) ? focused : keys[0] ?? '')
@@ -598,8 +599,7 @@ export function insertQuoteIntoComposer(draftKey: string, quote: Quote): boolean
     waitingQuotes.set(draftKey, [...(waitingQuotes.get(draftKey) ?? []).slice(-7), quote])
     return false
   }
-  insert(quote)
-  return true
+  return insert(quote)
 }
 
 // A file made outside the composer (a preview recording) attaches to that thread's draft like a picked file.

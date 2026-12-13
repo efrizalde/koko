@@ -93,7 +93,9 @@ export function fileParts(file: FileChange, repo: string): { name: string; folde
 }
 
 /** The environment rows a group thread adds to the dock's Changes tab (sheet 6C–E): repositories, then pull requests. */
-export function GroupEnvironmentRows({ thread, diff, git, row, divider, title, onChanged }: {
+export function GroupEnvironmentRows({ thread, diff, git, row, divider, title, onChanged, section, machineId }: {
+  section?: 'repository' | 'pullRequest'
+  machineId?: string
   thread: Thread
   diff: Diff | null
   git: GitStatus | null
@@ -108,17 +110,17 @@ export function GroupEnvironmentRows({ thread, diff, git, row, divider, title, o
   const rows = repoRows(thread.members ?? [], diff, git)
   const plan = prPlan(rows)
   const create = async () => {
-    const client = threadClient(thread.id)
+    const client = threadClient(thread.id, machineId)
     if (!client || busy || !plan) return
     setBusy(true)
     try {
       const result = await client.call('github.pr.create_group', { thread_id: thread.id, repos: plan.repos })
-      if (threadClient(thread.id) !== client) return
+      if (threadClient(thread.id, machineId) !== client) return
       const first = result.pull_requests[0]?.pull_request
       toast(prResultToast(result.pull_requests.length, result.skipped ?? []), first ? { action: { label: GROUP_COPY.outsideChangeOpen, onClick: () => openWeb(first.url) } } : undefined)
       onChanged()
     } catch (e) {
-      if (threadClient(thread.id) === client) toastProblem(e, { action: 'create the pull requests' })
+      if (threadClient(thread.id, machineId) === client) toastProblem(e, { action: 'create the pull requests' })
     } finally { setBusy(false) }
   }
   const prs = rows.filter((r) => r.git?.pull_request)
@@ -126,9 +128,12 @@ export function GroupEnvironmentRows({ thread, diff, git, row, divider, title, o
   if (!rows.some((r) => r.git?.is_git)) return null
   return (
     <>
+      {section !== 'pullRequest' && <>
       {divider}
       {title(GROUP_COPY.repositories)}
       {rows.map((r) => <RemoteRow key={r.member.path} r={r} row={row} />)}
+      </>}
+      {section !== 'repository' && <>
       {divider}
       {title(GROUP_COPY.pullRequests)}
       {prs.map((r) => {
@@ -137,6 +142,7 @@ export function GroupEnvironmentRows({ thread, diff, git, row, divider, title, o
       })}
       {plan && row({ key: 'create', icon: N.pullRequest, label: busy ? 'Creating…' : plan.label, onClick: () => void create(), disabled: busy || !plan.repos.length, busy, testId: 'group-create-prs', detail: plan.caption })}
       {!plan && !prs.length && <Label color={t.textTertiary} size={12} lineHeight={17} style={{ paddingLeft: 8, paddingRight: 8, paddingBottom: 4 }}>{GROUP_COPY.noChanges}</Label>}
+      </>}
     </>
   )
 }
@@ -145,7 +151,7 @@ function RemoteRow({ r, row }: { r: RepoRow; row: Parameters<typeof GroupEnviron
   const t = useTheme()
   const web = remoteWebUrl(r.git?.remote_url)
   // A remote without a web page (a local path, a bare server) is named by the repository, and only a missing one says so.
-  const slug = web ? remoteSlug(r.git?.remote_url) : null
+  const slug = remoteSlug(web)
   const ahead = r.git?.ahead ? `↑${r.git.ahead}` : ''
   return row({
     key: r.member.path,

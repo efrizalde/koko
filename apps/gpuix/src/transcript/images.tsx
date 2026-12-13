@@ -44,7 +44,7 @@ function headerBytes(source: string): Uint8Array | null {
   return null
 }
 
-function parseSize(b: Uint8Array): { width: number; height: number } | null {
+export function parseSize(b: Uint8Array): { width: number; height: number } | null {
   const u16 = (i: number) => (b[i]! << 8) | b[i + 1]!
   const u32 = (i: number) => ((b[i]! << 24) | (b[i + 1]! << 16) | (b[i + 2]! << 8) | b[i + 3]!) >>> 0
   if (b[0] === 0x89 && b[1] === 0x50) return { width: u32(16), height: u32(20) }

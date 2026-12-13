@@ -45,7 +45,7 @@ export interface RunTerminalClient {
 }
 
 export interface RunDeps {
-  client: (threadId: string) => RunTerminalClient
+  client: (threadId: string, machineId?: string) => RunTerminalClient
   groups: (threadId: string) => { leafId: string; group: Group }[]
   focusedLeaf: () => string
   openTab: (threadId: string, terminal: { id: string }) => void
@@ -72,7 +72,7 @@ function awaitPrompt(client: RunTerminalClient, terminalId: string): Promise<voi
 
 const defaultDeps: RunDeps = {
   // A user action keeps the throwing accessor: an away machine's error names the machine, and nothing runs.
-  client: (threadId) => requireThreadClient(threadId) as unknown as RunTerminalClient,
+  client: (threadId, machineId) => requireThreadClient(threadId, machineId) as unknown as RunTerminalClient,
   groups: (threadId) => groupsOfThread(threadId).map((leafId) => ({ leafId, group: getGroup(leafId) })),
   focusedLeaf: () => getFocusedPaneId(),
   openTab: (threadId, terminal) => { openTerminalTab(threadId, terminal) },
@@ -88,16 +88,18 @@ export async function runInTerminal(threadId: string, text: string, deps: RunDep
   const { terminals } = (await client.call('terminals.list', { thread_id: threadId })) as { terminals: TerminalInfo[] }
   const alive = new Set(terminals.filter((t) => t.alive).map((t) => t.id))
   const reuse = reusableTerminal(deps.groups(threadId), deps.focusedLeaf(), alive)
-  let terminalId: string
-  if (reuse) {
-    terminalId = reuse
-    deps.openTab(threadId, { id: terminalId })
-  } else {
-    const created = (await client.call('terminals.create', { thread_id: threadId, cols: 100, rows: 24 })) as TerminalInfo
-    terminalId = created.id
-    deps.openTab(threadId, { id: terminalId })
-    await deps.awaitPrompt(client, terminalId)
-  }
-  await client.call('terminals.input', { terminal_id: terminalId, data: b64(terminalInputText(text)) })
-  return terminalId
+  return sendCommand(threadId, text, client, deps, reuse)
+}
+
+/** A project script must not type into an existing process or a shell whose directory has changed. */
+export async function runInFreshTerminal(threadId: string, text: string, machineId?: string, deps: RunDeps = defaultDeps) {
+  return sendCommand(threadId, text, deps.client(threadId, machineId), deps, null)
+}
+
+async function sendCommand(threadId: string, text: string, client: RunTerminalClient, deps: RunDeps, reuse: string | null) {
+  const id = reuse ?? (await client.call('terminals.create', { thread_id: threadId, cols: 100, rows: 24 }) as TerminalInfo).id
+  deps.openTab(threadId, { id })
+  if (!reuse) await deps.awaitPrompt(client, id)
+  await client.call('terminals.input', { terminal_id: id, data: b64(terminalInputText(text)) })
+  return id
 }

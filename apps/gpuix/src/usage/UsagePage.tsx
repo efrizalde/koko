@@ -2,11 +2,13 @@ import { N } from '../nav/glyphs.ts'
 import { ProblemLine } from '../problems/Line.tsx'
 import { resolveAction } from '../problems/actions.ts'
 import { asError } from '../../../../packages/koko-client/src/problem.ts'
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { tokens, usd } from '@/lib/format'
 import { PROVIDER_NAMES, limitFillPercent, limitLabel, limitPace, limitPaceTickPercent, limitUsageLabel, limitUsageScreenReaderText, limitUsed, limitTone, resetIn, staleCaption, staleFix, updatedAgo, type LimitFillMode } from '@/lib/providerUsage'
 import { setLimitFillMode, useLimitFillMode } from './fillMode.ts'
-import type { AccountSummary, MachineUsageStatus, QuotaForecast, QuotaSourceStatus, UsageGroup, UsageRow, UsageSummaryResult, ProviderLimits } from '../../../../packages/koko-client/src/types.ts'
+import { takeUsageAnchor } from './accounts.ts'
+import { accountsOfKind, limitsForAccount } from '@/lib/accountUi'
+import type { AccountSummary, MachineUsageStatus, QuotaForecast, QuotaSourceStatus, UsageLimitsResult, UsageGroup, UsageRow, UsageSummaryResult, ProviderLimits } from '../../../../packages/koko-client/src/types.ts'
 import { PooledDialog, PricingDialog, QuotaSourcesDialog, RedeemDialog } from './PooledDialogs.tsx'
 import { ForecastSection } from './Forecast.tsx'
 import { ActiveHours } from './ActiveHours.tsx'
@@ -29,6 +31,8 @@ import { TextField } from '../kit/Field.tsx'
 const dayLabel = (key: string, year = false) => new Date(`${key}T12:00:00Z`).toLocaleDateString(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC', ...(year ? { year: 'numeric' } : {}) })
 const TABS = [['usage', 'Usage'], ['limits', 'Limits']] as const
 type Tab = typeof TABS[number][0]
+const storedTab = load('usage.tab', null)
+let lastTab: Tab = storedTab === 'limits' ? 'limits' : 'usage'
 type Loaded = { period: Period; group: UsageGroup; revision: number; summary: UsageSummaryResult; timeline: UsageRow[]; now: number }
 const GROUPS = [{ value: 'provider', label: 'Agent' }, { value: 'model', label: 'Model' }, { value: 'project', label: 'Project' }, { value: 'day', label: 'Day' }]
 const COLUMNS = ['Turns', 'Input', 'Output', 'Cached', 'Tokens', 'Cost']
@@ -54,7 +58,7 @@ function UsageLoading({ limits = false }: { limits?: boolean }) {
 export function UsagePage() {
   const t = useTheme()
   const connection = useApp(s => s.status)
-  const [tab, setTab] = useState<Tab>('usage')
+  const [tab, setTab] = useState<Tab>(lastTab)
   const running = useApp(s => s.threads.filter(t => t.status === 'running').length)
   const limits = useNav(s => s.limits)
   const fillMode = useLimitFillMode()
@@ -92,6 +96,10 @@ export function UsagePage() {
     return cards.length ? [{ kind, cards }] : []
   })
   const newest = [...limits, ...accountLimits].reduce<string | undefined>((last, entry) => entry.updated_at && (!last || entry.updated_at > last) ? entry.updated_at : last, undefined)
+  useLayoutEffect(() => {
+    if (takeUsageAnchor()) setTab('limits')
+  }, [])
+  const changeTab = (next: Tab) => { lastTab = next; setTab(next); try { savePreference('usage.tab', next) } catch { /* the choice still holds for this run */ } }
   const [requestedPeriod, setPeriod] = useState<Period>('7')
   const [metric, setMetric] = useState<Metric>('cost')
   const [selected, setSelected] = useState('')
@@ -154,7 +162,7 @@ export function UsagePage() {
       <div style={{ ...row, gap: 8 }}>
         {tab === 'usage' && <Button testId="usage-prices" variant="ghost" label="Prices" onClick={() => setDialog({ kind: 'pricing' })}>Prices</Button>}
         <Tip label={tab === 'usage' ? 'Refresh usage' : 'Refresh limits'}><Button testId="usage-refresh" variant="ghost" icon={N.refresh} label="Refresh" busy={tab === 'usage' ? loading && !!data : refreshing} disabled={tab === 'usage' && loading} onClick={refreshAll} /></Tip>
-        <Segmented aria-label="Usage view" value={tab} options={TABS.map(([value, label]) => ({ value, label }))} onChange={v => setTab(v as Tab)} testId="usage-tab" />
+        <Segmented aria-label="Usage view" value={tab} options={TABS.map(([value, label]) => ({ value, label }))} onChange={v => changeTab(v as Tab)} testId="usage-tab" />
       </div>
     </div> },
   ]

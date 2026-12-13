@@ -2,8 +2,9 @@ import { REDUCED_MOTION } from '../ui.tsx'
 import { panelDuration, panelDurationMs } from '../motion/panelDuration.ts'
 import { useSyncExternalStore } from 'react'
 import { isWindowVisible, onWindowVisibility } from '../native/visibility.ts'
+import { load, save } from '../shell/persist.ts'
 
-interface Panel { threadId: string; leaving: boolean; keyboard: boolean; generation: number }
+interface Panel { threadId: string; scope: string; leaving: boolean; keyboard: boolean; restored: boolean; generation: number }
 /** The thread content's window rect (the desktop's `inset-y-0 right-0 p-3` container), published by the focused pane. */
 export interface DockRect { x: number; y: number; width: number; height: number }
 let panel: Panel | null = null
@@ -34,14 +35,25 @@ export function setEnvironmentDock(next: DockRect | null) {
 export const DOCKED_INSET = 312
 /** composerPickerStyles.ts: Environment slide and content inset share the drawer curve, scaled by the panel-duration setting. */
 export const environmentMotion = () => ({ duration: panelDuration(0.3), ease: [0.32, 0.72, 0, 1] as [number, number, number, number] })
-export function openEnvironmentPanel(threadId: string, keyboard: boolean) {
+export function restoreEnvironmentPanel(threadId: string | null, scope: string) {
+  if (panel?.scope === scope && panel.threadId === threadId) return
+  clearCloseRecovery()
+  instant = true
+  panel = threadId && load(`koko.env.open.${scope}`, false)
+    ? { threadId, scope, keyboard: true, restored: true, leaving: false, generation: ++generation }
+    : null
+  emit()
+}
+export function openEnvironmentPanel(threadId: string, keyboard: boolean, scope = threadId) {
   clearCloseRecovery()
   instant = REDUCED_MOTION || keyboard || panelDurationMs() === 0
-  panel = { threadId, keyboard, leaving: false, generation: ++generation }
+  panel = { threadId, scope, keyboard, restored: false, leaving: false, generation: ++generation }
+  save(`koko.env.open.${scope}`, true)
   emit()
 }
 export function closeEnvironmentPanel(immediate = false) {
   if (!panel) return
+  save(`koko.env.open.${panel.scope}`, undefined)
   clearCloseRecovery()
   if (immediate || instant) { instant = true; panel = null; emit(); return }
   panel = { ...panel, leaving: true, generation: ++generation }

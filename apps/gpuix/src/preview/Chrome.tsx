@@ -11,6 +11,7 @@ import { portLabel } from '../../../../packages/koko-client/src/machineUtilities
 import { usePorts } from './ports.ts'
 import { forwardOf, routeText } from './slow.ts'
 import { IconButton } from '../kit/IconButton.tsx'
+import { TextField } from '../kit/Field.tsx'
 import { Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { revealTransform, SwapOnChange } from '../motion/kit.tsx'
 import { fadeTo } from '../shell/motion.ts'
@@ -30,6 +31,7 @@ import { canShowFileInExplorer, showFileInExplorer } from '../dock/explorerSelec
 import { currentAddress } from './address.ts'
 import { closePreview, launchPreview, navigatePreview, openPreview, setPreview, setPreviewFast, setPreviewProxy, usePreview } from './store.ts'
 import { previewCommand } from './Surface.tsx'
+import { browserOwner } from './identity.ts'
 import { RecordButton, RecordMenuItems } from './RecordBar.tsx'
 const deviceIcon = glyph(SmartPhone01Icon), floatIcon = glyph(PictureInPictureIcon), externalIcon = glyph(LinkSquare02Icon), warningIcon = glyph(Alert02Icon), fastIcon = glyph(FlashIcon)
 
@@ -38,7 +40,8 @@ export function PreviewChrome({ threadId }: { threadId: string }) {
   const { renderer } = useGpuix(), input = useRef<PublicInstance | null>(null), ports = usePorts(threadId), forwardFrom = useForwardSources()
   const [editing, setEditing] = useState(!entry), [draft, setDraft] = useState(''), [focus, setFocus] = useState(0), [hover, setHover] = useState(false)
   const bounds = useElementBounds('preview-chrome')?.rect, narrow = (bounds?.width ?? 480) < 360
-  const thread = getState().threads.find(th => th.id === threadId), project = getState().projects.find(p => p.id === thread?.project_id)
+  const owner = browserOwner(threadId)
+  const thread = getState().threads.find(th => th.id === owner), project = getState().projects.find(p => p.id === thread?.project_id)
   const address = entry ? currentAddress(entry, s.pagePath, { projectRoot: thread?.cwd ?? project?.path, projectName: project?.name }) : null
   const back = !!(entry?.kind === 'file' && s.bridge?.back) || s.index > 0
   const forward = !!(entry?.kind === 'file' && s.bridge?.forward) || s.index < s.entries.length - 1
@@ -71,7 +74,7 @@ export function PreviewChrome({ threadId }: { threadId: string }) {
   const showExplorer = () => {
     if (entry?.target?.kind !== 'file' || !entry.target.in_project || !thread?.project_id) return
     // Handoff is registered by Explorer without changing preview document ownership.
-    showFileInExplorer(threadId, thread.project_id, explorerPath)
+    showFileInExplorer(owner, thread.project_id, explorerPath)
   }
   // Device sizes and the mini player drive the embedded page; with no web view the page is in the browser.
   const embedded = webHost.available
@@ -88,7 +91,7 @@ export function PreviewChrome({ threadId }: { threadId: string }) {
       {!editing && entry?.machine && <Label color={t.textSecondary} size={10}>{[`on ${entry.machine.name}`, routeText(forwardOf(ports.forwards, entry.machine))].filter(Boolean).join(' ')}</Label>}
       {/* Fast mode (HTTP/2 over Koko's own certificate): on, it says so here and one click goes back to plain HTTP. */}
       {!editing && entry?.fast?.on && <Tip label={`Loading over HTTP/2${entry.fast.rttMs !== undefined ? ` · ${entry.fast.rttMs} ms to ${entry.machine?.name ?? 'the machine'}` : ''}. Click to use plain HTTP.`}><div><Badge testId="preview-fast" variant="info" size="sm" icon={fastIcon} onClick={() => setPreviewFast(threadId, false)}>Fast</Badge></div></Tip>}
-      {editing ? <input ref={input} testId="preview-address" aria-label="Address" value={draft} placeholder="Enter a URL or file path" onChange={e => setDraft(e.value ?? '')} onSubmit={() => void submit()} onBlur={() => { if (!s.busy) cancel() }} onKeyDown={e => { if (e.key === 'escape') cancel() }} style={{ flexGrow: 1, minWidth: 0, height: 26, fontSize: 12, fontFamily: 'JetBrains Mono', color: t.text, backgroundColor: 'transparent' }} />
+      {editing ? <TextField bare mono size="sm" ref={input} testId="preview-address" label="Address" value={draft} placeholder="Enter a URL or file path" onChange={setDraft} onSubmit={() => void submit()} onBlur={() => { if (!s.busy) cancel() }} onKeyDown={e => { if (e.key === 'escape') cancel() }} shell={{ flexGrow: 1, height: 26 }} style={{ fontSize: 12 }} />
       : <div testId="preview-address-rest" role="button" aria-label="Address" tabIndex={0} onClick={start} onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') start() }} style={{ display: 'flex', flexGrow: 1, minWidth: 0, overflow: 'hidden', alignItems: 'center', cursor: 'text' }}>
         {address?.segments.length ? address.segments.map((part, i) => <Label key={i} color={part.emphasis && !s.navigatedAway ? t.text : t.textSecondary} size={12} truncate style={{ flexShrink: part.emphasis ? 0 : 1, pointerEvents: 'none' }}>{part.text}</Label>) : <Label color={t.textSecondary} size={12} truncate>Enter a URL or file path</Label>}
       </div>}
@@ -104,7 +107,7 @@ export function PreviewChrome({ threadId }: { threadId: string }) {
         {embedded && <MenuItem id="fresh" testId="preview-fresh" label="Reload without cache" icon={N.refresh} onSelect={() => previewCommand(threadId, 'reload', true)} />}
         <MenuItem id="copy" label="Copy address" icon={ICONS.copy} shortcut={SHORTCUT.copySurface} onSelect={() => copyText(stripUrlCredentials(address?.full ?? ''))} />
         <MenuItem id="browser" label="Open in browser" icon={externalIcon} disabled={fileRemote} onSelect={() => void launchPreview(threadId)} />
-        {entry.target?.kind === 'file' && entry.target.in_project && <MenuItem id="explorer" testId="preview-explorer" label="Show file in Explorer" icon={N.folder} disabled={!thread?.project_id || !canShowFileInExplorer(threadId, thread.project_id, explorerPath)} onSelect={showExplorer} />}
+        {entry.target?.kind === 'file' && entry.target.in_project && <MenuItem id="explorer" testId="preview-explorer" label="Show file in Explorer" icon={N.folder} disabled={!thread?.project_id || !canShowFileInExplorer(owner, thread.project_id, explorerPath)} onSelect={showExplorer} />}
         <MenuSeparator />
         {entry.kind === 'server' && environment.local && !entry.fast && <MenuItem id="proxy" testId="preview-proxy" checked={!!entry.proxy} label="Preview through Koko" onSelect={() => setPreviewProxy(threadId, !entry.proxy)} />}
         {entry.fast && <MenuItem id="fast" testId="preview-fast-toggle" checked={entry.fast.on} label="Fast loading (HTTP/2)" icon={fastIcon} onSelect={() => setPreviewFast(threadId, !entry.fast!.on)} />}

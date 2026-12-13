@@ -12,8 +12,19 @@
 import { useSyncExternalStore } from 'react'
 import type { ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import type { QuoteRole } from '../composer/quotes.ts'
+import { getPane } from '../state.ts'
 
-export interface QuoteSelection {
+interface SelectionScope {
+  machineId?: string
+  generation?: number
+}
+
+function selectionScope(source: SelectionSource): SelectionScope {
+  const pane = getPane(source.paneId)
+  return pane?.selectedId === source.threadId ? { machineId: pane.machineId, generation: pane.generation } : {}
+}
+
+export interface QuoteSelection extends SelectionScope {
   /** The pane the selection was made in; quoting focuses that pane's composer. */
   paneId: string
   threadId: ThreadId
@@ -68,12 +79,12 @@ export function noteQuoteMouseUp(
   if (event.button !== undefined && event.button !== 0) return
   const text = renderer.getSelectedText?.() ?? null
   if (!text || !text.trim()) return
-  setQuoteSelection({ ...source, text, x: event.x ?? 0, y: event.y ?? 0 })
+  setQuoteSelection({ ...source, ...selectionScope(source), text, x: event.x ?? 0, y: event.y ?? 0 })
 }
 
 // ---- the right-click message menu ----
 
-export interface MessageMenuState {
+export interface MessageMenuState extends SelectionScope {
   paneId: string
   threadId: ThreadId
   seq: number
@@ -84,6 +95,11 @@ export interface MessageMenuState {
   selection: string | null
   x: number
   y: number
+}
+
+export function menuSelection(menu: MessageMenuState): QuoteSelection | null {
+  const { paneId, threadId, machineId, generation, seq, role, selection, x, y } = menu
+  return selection ? { paneId, threadId, machineId, generation, seq, role, text: selection, x, y } : null
 }
 
 let menu: MessageMenuState | null = null
@@ -124,16 +140,22 @@ export function messageMenuHandlers(
   source: SelectionSource & { sourceText: string },
 ) {
   let captured: string | null = null
+  let scope: SelectionScope | undefined
   return {
     onMouseDown: (event: { button?: number; isRightClick?: boolean }) => {
       if (event.isRightClick || event.button === 2) {
         const text = renderer.getSelectedText?.() ?? null
-        captured = text && text.trim() ? text : null
+        const scopeAtPress = selectionScope(source)
+        const samePane = !current || (current.paneId === source.paneId && current.threadId === source.threadId
+          && current.machineId === scopeAtPress.machineId && current.generation === scopeAtPress.generation)
+        captured = samePane && text?.trim() ? text : null
+        scope = captured ? scopeAtPress : undefined
       }
     },
     onAuxClick: (event: { button?: number; isRightClick?: boolean; x?: number; y?: number }) => {
       if (!event.isRightClick && event.button !== 2) return
-      openMessageMenu({ ...source, selection: captured, x: event.x ?? 0, y: event.y ?? 0 })
+      openMessageMenu({ ...source, ...scope, selection: captured, x: event.x ?? 0, y: event.y ?? 0 })
+      scope = undefined
       captured = null
     },
   }

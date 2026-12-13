@@ -10,8 +10,8 @@ import { issuePrompt, threadTitle } from './model.ts'
  * comments, bounded: `issuePrompt`), in the agent and permission mode the user's settings choose. Opens the thread.
  * `repoName` names the repository of a group project in the message.
  */
-export async function startIssueThread(projectId: string, detail: IssueDetailResult, repoName?: string): Promise<string> {
-  const client = prClient(projectId)
+export async function startIssueThread(projectId: string, detail: IssueDetailResult, repoName?: string, machine?: string): Promise<string> {
+  const client = prClient(projectId, machine)
   const settings = getData().settings
   if (!client) throw new Error("This project's machine is offline. Try again when it's back.")
   if (!settings) throw new Error('Settings are still loading. Try again in a moment.')
@@ -23,6 +23,6 @@ export async function startIssueThread(projectId: string, detail: IssueDetailRes
     message: { parts: [{ type: 'text', text: issuePrompt(detail, repoName) }] },
   })
   await refreshLists()
-  openThread(created.id)
+  openThread(created.id, machine)
   return created.id
 }

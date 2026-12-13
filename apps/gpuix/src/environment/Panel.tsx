@@ -1,21 +1,29 @@
 import { activeEnvironment } from '../shell/environment.ts'
 import { useNav } from '../nav/store.ts'
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { motion } from '@gpuix/react'
-import { GitCommitIcon, GithubIcon, Copy01Icon, ArrowUpRight01Icon } from '@hugeicons/core-free-icons'
 import type { Diff, GitStatus, Thread } from '../../../../packages/koko-client/src/types.ts'
 import type { ProblemView } from '../../../../packages/koko-client/src/problems.ts'
-import { Icon, glyph } from '../icons.tsx'
+import { Icon } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
-import { Menu, MenuItem, MenuLabel, MenuSeparator, muted } from '../nav/overlay.tsx'
+import { Menu, MenuItem, MenuLabel, MenuSeparator, Tip, navDialogOpen, navMenuOpen } from '../nav/overlay.tsx'
+import { kitOverlayOpen } from '../kit/AlertDialog.tsx'
+import { Button } from '../kit/Button.tsx'
+import { TextArea } from '../kit/TextArea.tsx'
 import { surfaceShadow } from '../composer/Menu.tsx'
 import { frostBackdrop, frostFill, useGlass } from '../platform/glass.ts'
-import { onOpenEvent, requireThreadClient, threadClient, useApp, useThreadLive } from '../state.ts'
+import { getState, onOpenEvent, requireThreadClient, threadClientOrNull, threadSyncKey, useApp, useThreadLive } from '../state.ts'
 import type { KokoClient } from '../../../../packages/koko-client/src/client.ts'
 import { openTab } from '../tabs/open.ts'
 import { chooseTab, setDock, type DockTab } from '../dock/store.ts'
 import { openWeb } from '../dock/Diff.tsx'
-import { load, save } from '../shell/persist.ts'
+import { installedEditors, openFolderInEditor } from '../dock/editors.ts'
+import { addBrowser, addTerminal } from '../dock/documents.tsx'
+import { forkTargetsOf } from '../fork/targets.ts'
+import { showDialog } from '../dialogs/store.ts'
+import { remoteWebUrl } from '../groups/model.ts'
+import { dockPanels } from '../dock/Dock.tsx'
+import { BranchChoices, Repositories } from './Repositories.tsx'
 import { toast } from '../shell/toasts.tsx'
 import { errorMessage } from '../../../../packages/koko-client/src/problem.ts'
 import { ProblemRow } from '../kit/Problem.tsx'
@@ -23,9 +31,8 @@ import { describe } from '../problems/describe.ts'
 import { problemProps } from '../problems/props.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
-import { MatrixLoader } from '../MatrixLoader.tsx'
 import { copyText } from '../transcript/store.ts'
-import { environmentMotion, useEnvironmentPanel, useEnvironmentDock, openEnvironmentPanel, closeEnvironmentPanel, finishEnvironmentClose } from './store.ts'
+import { environmentMotion, useEnvironmentPanel, useEnvironmentDock, openEnvironmentPanel, closeEnvironmentPanel, finishEnvironmentClose, restoreEnvironmentPanel } from './store.ts'
 import { usePanelDurationMs } from '../motion/panelDuration.ts'
 import { ThreadNote } from './ThreadNote.tsx'
 import { PinnedMessages } from './PinnedMessages.tsx'
@@ -37,20 +44,25 @@ import { DOCK_ICONS } from '../dock/icons.ts'
 import { machineNameOf } from '../problems/describe.ts'
 import { terminalHereState } from './terminalHere.ts'
 
-// Changes is the plain pencil the dock's Changes view uses (`N.pencil`, Edit03): Edit02's underline put its ink 2.25 px below the
-// label's baseline at 15 px tall, larger than every other glyph in the panel (12–13.7 px).
-const G = { commit: glyph(GitCommitIcon), github: glyph(GithubIcon), changes: N.pencil, copy: glyph(Copy01Icon), external: glyph(ArrowUpRight01Icon) }
-const SECTIONS = [['changes', 'Changes'], ['repository', 'Repository'], ['pullRequest', 'Pull request'], ['editor', 'Editor'], ['pinned', 'Pinned'], ['notes', 'Notes']] as const
-type Section = typeof SECTIONS[number][0]
+import { DetailRow } from './detailParts.tsx'
+import { DetailSettings, ReorderSections, useDetailLayout } from './DetailSettings.tsx'
+import type { Section } from './detailLayout.ts'
+import { LineageDetails, SideChatDetails } from './Relations.tsx'
+import { ContextDetails, MachineLoadDetails, UsageDetails } from './Telemetry.tsx'
+import { ScriptsDetails, ServersDetails, AutomationDetails } from './Tools.tsx'
+import { TasksDetails, LinkedDetails } from './Work.tsx'
+
 export function EnvironmentTrigger({ threadId }: { threadId: string }) {
   const keyed = useRef(false)
+  const machine = useApp(s => s.selectedMachineId)
   const panel = useEnvironmentPanel()
   const open = panel?.threadId === threadId && !panel.leaving
   const toggle = (keyboard = false) => {
     if (open) return closeEnvironmentPanel()
-    openEnvironmentPanel(threadId, keyboard)
+    openEnvironmentPanel(threadId, keyboard, threadSyncKey(threadId, machine))
   }
-  return <IconButton testId="environment-toggle" label="Environment" icon={N.window} active={open} onClick={() => { const keyboard = keyed.current; keyed.current = false; toggle(keyboard) }} onKeyboard={() => { keyed.current = true }} />
+  return <Tip label="Thread details" side="bottom"><IconButton testId="environment-toggle" label="Thread details" icon={N.window} active={open}
+    onClick={() => { const keyboard = keyed.current; keyed.current = false; toggle(keyboard) }} onKeyboard={() => { keyed.current = true }} /></Tip>
 }
 
 /** Keep deferred layers out of the title bar's cached island, which cannot replay their hit bounds. */
@@ -62,38 +74,25 @@ export function EnvironmentOverlay() {
   const selected = useApp((s) => s.selectedId)
   const visible = useNav((s) => s.page === 'home' && !s.settingsOpen)
   const panelMs = usePanelDurationMs()
-  useEffect(() => { if (panel && (!visible || selected !== panel.threadId)) closeEnvironmentPanel(true) }, [selected, visible, panel?.threadId])
-  if (!panel || !visible || selected !== panel.threadId || !dock) return null
+  const machine = useApp(s => s.selectedMachineId)
+  const scope = visible && selected ? threadSyncKey(selected, machine) : ''
+  useLayoutEffect(() => restoreEnvironmentPanel(visible ? selected : null, scope), [selected, visible, scope])
+  if (!panel || panel.scope !== scope || !dock) return null
   const { threadId, leaving, keyboard } = panel
+  const width = Math.min(288, Math.max(0, dock.width - 24))
+  const height = Math.max(0, dock.height - 24)
   return <motion.div
     initial={keyboard || REDUCED_MOTION || panelMs === 0 ? false : { opacity: 0, translateX: 288 }}
     animate={{ opacity: leaving ? 0 : 1, translateX: leaving && !REDUCED_MOTION && !keyboard && panelMs !== 0 ? 288 : 0 }}
     transition={REDUCED_MOTION || keyboard || panelMs === 0 ? { duration: 0 } : environmentMotion()}
     onMotionComplete={() => { if (leaving) finishEnvironmentClose(panel.generation) }}
-    style={{ position: 'absolute', left: dock.x + dock.width - 300, top: dock.y + 12, pointerEvents: leaving ? 'none' : 'auto' }}>
-    <div testId="environment-panel" tabIndex={0} autoFocus onKeyDown={(e) => { if (e.key === 'escape') closeEnvironmentPanel() }}
+    style={{ position: 'absolute', left: dock.x + dock.width - width - 12, top: dock.y + 12, pointerEvents: leaving ? 'none' : 'auto' }}>
+    <div testId="environment-panel"
       backdrop={frostBackdrop(g, 'menus', 16)}
-      style={{ display: 'flex', flexDirection: 'column', width: 288, maxHeight: Math.max(120, dock.height - 24), overflow: 'scroll', padding: 6, gap: 2, borderRadius: 16, borderWidth: 1, borderColor: g.on ? g.frostRim : t.borderLight, backgroundColor: frostFill(g, 'menus', t.popover, 'frostMenu'), ...(g.on ? {} : { boxShadow: surfaceShadow(t) }), pointerEvents: leaving ? 'none' : 'auto' }}>
-      <EnvironmentPanel key={threadId} threadId={threadId} />
+      style={{ display: 'flex', flexDirection: 'column', width, maxHeight: height, padding: 6, borderRadius: 12, borderWidth: 1, borderColor: g.on ? g.frostRim : t.borderLight, backgroundColor: frostFill(g, 'menus', t.popover, 'frostMenu'), ...(g.on ? {} : { boxShadow: surfaceShadow(t) }), pointerEvents: leaving ? 'none' : 'auto' }}>
+      <EnvironmentPanel key={scope} threadId={threadId} scope={scope} height={height} autoFocus={!panel.restored} />
     </div>
   </motion.div>
-}
-
-/** `glyph`: a smaller drawing inside the same 16 px slot, for a mark whose ink fills its whole box (GitHub's). `detail` is
- *  a second line under the label, aligned with it: a disabled row uses it to say why. */
-function Row({ icon, label, trailing, onClick, disabled, testId, decorative, spinning, glyph: glyphSize, detail }: { icon: string; label: string; trailing?: ReactNode; onClick?: () => void; disabled?: boolean; testId?: string; decorative?: boolean; spinning?: boolean; glyph?: number; detail?: string }) {
-  const t = useTheme()
-  return <div testId={testId} tabIndex={onClick && !disabled ? 0 : -1} onClick={disabled ? undefined : onClick} onKeyDown={(e) => { if (!disabled && (e.key === 'enter' || e.key === 'space')) onClick?.() }}
-    style={{ display: 'flex', flexDirection: 'column', minWidth: 0, width: '100%', borderRadius: 8, opacity: disabled ? 0.5 : 1, pointerEvents: decorative ? 'none' : 'auto', hover: { backgroundColor: t.buttonSecondaryHover } }}>
-    <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, width: '100%', minHeight: 29, paddingLeft: 8, paddingRight: 8, paddingTop: 4, paddingBottom: 4 }}>
-      {spinning || glyphSize ? <div style={{ width: 16, height: 16, flexShrink: 0, display: 'flex', alignItems: 'center', justifyContent: 'center' }}>{spinning ? <MatrixLoader variant="orbit" /> : <Icon source={icon} size={glyphSize} color={t.text} />}</div> : <Icon source={icon} size={16} color={t.text} />}<Label color={t.text} size={14} lineHeight={21} truncate style={{ flexGrow: 1 }}>{label}</Label><div style={{ display: 'flex', alignItems: 'center', gap: 4, pointerEvents: 'none' }}>{trailing}</div>
-    </div>
-    {detail && <Label color={muted(t, 0.55)} size={12} lineHeight={17} style={{ paddingLeft: 32, paddingRight: 8, paddingBottom: 4 }}>{detail}</Label>}
-  </div>
-}
-function SectionTitle({ children }: { children: string }) {
-  const t = useTheme()
-  return <><div style={{ height: 1, backgroundColor: t.borderLight, marginTop: 4, marginBottom: 4 }} /><Label color={muted(t, 0.4)} size={13} lineHeight={16} style={{ paddingLeft: 8, paddingTop: 4, paddingBottom: 4 }}>{children}</Label></>
 }
 
 /** The words for a failed read of the branch. A "not found" that names nothing is a guess, so it says only what to do; a machine that is away says so. */
@@ -102,108 +101,221 @@ function branchProblem(error: unknown): ProblemView {
   return view.kind === 'not_found' && !view.subject ? { ...view, body: 'Try again. If it keeps failing, show details and report it.', action: { id: 'retry', label: 'Try again' } } : view
 }
 
-function EnvironmentPanel({ threadId }: { threadId: string }) {
+const standalone: Partial<Record<Section, true>> = {
+  workspace: true, editor: true, scripts: true, branch: true, repository: true, changes: true, gitActions: true, pullRequest: true,
+}
+
+function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: string; scope: string; height: number; autoFocus: boolean }) {
   const t = useTheme()
-  const thread = useApp((s) => s.open.thread ?? s.threads.find((th) => th.id === threadId)) as Thread | undefined
-  const project = useApp((s) => s.projects.find((p) => p.id === thread?.project_id))
-  const [hidden, setHidden] = useState(() => load<Partial<Record<Section, boolean>>>('koko.env.hidden', {}))
-  const [notesOpen, setNotesOpen] = useState(() => load('koko.env.notes', true))
+  const machineId = useApp(s => s.selectedMachineId)
+  const thread = useApp(s => s.open.thread?.id === threadId ? s.open.thread : s.threads.find(th => th.id === threadId && th.machineId === machineId))
+  const layout = useDetailLayout(scope)
+  const { hidden } = layout
+  const [showEmpty, setShowEmpty] = useState(false)
+  const workspaceHeader = !!thread && !layout.sorting && layout.order.find(id => !hidden[id]) === 'workspace'
+  const bodyHeight = Math.max(0, height - 46)
+  const live = useThreadLive(threadId, machineId)
+  const needsGit = !hidden.branch || !hidden.changes || !hidden.gitActions || !hidden.repository || !hidden.pullRequest
   const [git, setGit] = useState<GitStatus | null>(null)
   const [diff, setDiff] = useState<Diff | null>(null)
   const [error, setError] = useState<unknown>(null)
-  const [busy, setBusy] = useState(false)
-  const [termBusy, setTermBusy] = useState(false)
+  const [busy, setBusy] = useState<'commit' | 'pr' | 'terminal' | null>(null)
+  const [committing, setCommitting] = useState(false)
+  const [message, setMessage] = useState('')
   const [reload, setReload] = useState(0)
   const refresh = () => setReload((n) => n + 1)
   // The thread may live on another machine than this one: its git status, diff and commits are that machine's.
-  const machineId = useApp((s) => s.selectedMachineId)
+  const [loading, setLoading] = useState(false)
   useEffect(() => {
-    let live = true
+    if (!needsGit) return
+    let cancelled = false
     setError(null)
     let client: KokoClient
-    try { client = requireThreadClient(threadId, machineId) } catch (e) { setGit(null); setDiff(null); setError(e); return }
+    try { client = requireThreadClient(threadId, machineId) } catch (e) { setGit(null); setDiff(null); setLoading(false); setError(e); return }
+    setLoading(true)
     // A new thread has no checkpoint yet. Its diff failure must not hide valid
     // repository information (branch, remotes and working-tree status).
     void Promise.allSettled([client.call('git.status', { thread_id: threadId }), client.call('threads.diff', { thread_id: threadId, include_patch: false })]).then(([status, changes]) => {
-      if (!live) return
+      if (cancelled || threadClientOrNull(threadId, machineId) !== client) return
+      setLoading(false)
       setGit(status.status === 'fulfilled' ? status.value : null)
       setDiff(changes.status === 'fulfilled' ? changes.value : null)
       const failures = [status, changes].filter((result): result is PromiseRejectedResult => result.status === 'rejected' && !(result === changes && errorMessage(result.reason).includes('thread has no checkpoints yet')))
       // One cause usually fails both calls (Git missing, the machine away): the first is the one to explain.
       setError(failures.length ? failures[0].reason ?? new Error('Unknown failure') : null)
     })
-    return () => { live = false }
-  }, [threadId, machineId, reload])
+    return () => { cancelled = true }
+  }, [threadId, machineId, reload, live, needsGit])
   useEffect(() => onOpenEvent((e) => { if (e.thread_id === threadId && (e.kind === 'turn_completed' || e.kind === 'turn_failed')) refresh() }), [threadId])
-  const cwd = thread?.cwd ?? project?.path ?? ''
-  const group = !!thread && isGroupThread(thread)
-  const included = includedMembers(thread?.members)
-  const dirty = group && thread ? groupDirty(thread, diff, git) : { files: 0, repos: 0 }
-  const chevron = <Icon source={N.chevronDown} size={12} color={t.textSecondary} />
-  const external = <Icon source={G.external} size={14} color={t.text} />
-  const local = activeEnvironment().local
-  // "Open terminal here": a shell in this thread's worktree, started by the daemon that runs the thread, which
-  // resolves the folder from its own thread record. Disabled with its reason when there is no worktree to open
-  // in, or when that machine cannot be reached to start a shell.
-  const live = useThreadLive(threadId, machineId)
-  const here = terminalHereState({ worktreePath: thread ? thread.worktree?.path ?? null : undefined, live, machineName: machineNameOf(machineId) })
-  // Set synchronously on activation, before any re-render: a held Enter key repeats keydowns, and the
-  // panel stays mounted through its closing slide, so the row must not open a second shell either way.
-  const termOpening = useRef(false)
-  const openTerminalHere = async () => {
-    if (!here.enabled || termOpening.current) return
-    termOpening.current = true
-    setTermBusy(true)
-    try {
-      const info = await requireThreadClient(threadId, machineId).call('terminals.create', { thread_id: threadId, cols: 100, rows: 24 })
-      // The panel holds keyboard focus while it is open; closing it hands focus to the new terminal tab,
-      // whose screen focuses itself when it attaches. The row stays busy through the closing slide.
-      closeEnvironmentPanel()
-      openTab(threadId, { kind: 'terminal', id: info.id })
-    } catch (e) { termOpening.current = false; setTermBusy(false); toastProblem(e, { action: 'open a terminal', retry: () => void openTerminalHere(), projectId: thread?.project_id }) }
-  }
   const dock = (tab: DockTab) => { chooseTab(threadId, tab); setDock(threadId, { open: true }) }
-  const run = async (kind: 'commit' | 'pr') => {
-    if (busy) return
-    setBusy(true)
-    let client: KokoClient | undefined
-    const stale = () => { try { return threadClient(threadId, machineId) !== client } catch { return false } }
+  const running = useRef(false)
+  const run = async (kind: 'commit' | 'pr' | 'terminal', command?: string[], draft = false) => {
+    if (running.current) return
+    running.current = true
+    setBusy(kind)
     try {
-      client = requireThreadClient(threadId, machineId)
+      const client = requireThreadClient(threadId, machineId)
+      const current = () => threadClientOrNull(threadId, machineId) === client
       if (kind === 'commit') {
-        const result = await client.call('git.commit', { thread_id: threadId })
-        if (stale()) return
+        const result = await client.call('git.commit', { thread_id: threadId, message: message.trim() || undefined })
+        if (!current()) return
+        setCommitting(false)
+        setMessage('')
         toast('Committed', { description: result.message })
-      } else {
-        const result = await client.call('github.pr.create', { thread_id: threadId })
-        if (stale()) return
+      } else if (kind === 'pr') {
+        const result = await client.call('github.pr.create', { thread_id: threadId, draft })
+        if (!current()) return
         toast('Pull request opened', { description: result.title, action: { label: 'Open', onClick: () => openWeb(result.url) } })
+      } else {
+        const info = await client.call('terminals.create', { thread_id: threadId, cols: 100, rows: 24, command })
+        if (!current() || getState().selectedId !== threadId || getState().selectedMachineId !== machineId) return
+        closeEnvironmentPanel()
+        openTab(threadId, { kind: 'terminal', id: info.id, machineId })
+        return
       }
       refresh()
-    } catch (e) { if (client && stale()) return; toastProblem(e, kind === 'commit' ? { action: 'commit', projectId: thread?.project_id } : { action: 'create the pull request', goal: 'create pull requests', projectId: thread?.project_id }) } finally { setBusy(false) }
+    } catch (e) {
+      toastProblem(e, { action: kind === 'commit' ? 'commit' : kind === 'pr' ? 'create the pull request' : 'open a terminal', projectId: thread?.project_id })
+    } finally { running.current = false; setBusy(null) }
   }
-  return <>
-    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingLeft: 8 }}><Label color={muted(t, 0.4)} size={14} lineHeight={21}>Environment</Label>
-      <Menu testId="environment-sections" align="end" width={192} trigger={() => <IconButton label="Sections" icon={N.settings} glyph={14} />}><MenuLabel>Sections</MenuLabel>{SECTIONS.map(([key, label]) => <MenuItem key={key} id={key} testId={`environment-section-${key}`} label={label} checked={!hidden[key]} keepOpen onSelect={() => { const next = { ...hidden, [key]: !hidden[key] }; setHidden(next); save('koko.env.hidden', next) }} />)}</Menu>
+  const escape = () => {
+    if (navMenuOpen() || navDialogOpen() || kitOverlayOpen()) return
+    if (committing) setCommitting(false)
+    else if (layout.sorting) layout.setSorting(false)
+    else closeEnvironmentPanel()
+  }
+  const workspace = (thread: Thread) => {
+    const local = activeEnvironment().local && !machineId
+    const cwd = thread.worktree?.path || thread.cwd
+    const machine = machineNameOf(machineId) ?? (machineId ? 'Remote' : activeEnvironment().name)
+    const here = terminalHereState({ worktreePath: thread.worktree?.path ?? null, live, machineName: machine })
+    const canMove = !thread.subagent && forkTargetsOf({ ...thread, machineId }).length > 0
+    return <div style={{ display: 'flex', alignItems: 'center', minWidth: 0, flexGrow: 1 }}>
+        <Menu testId="environment-running" rootStyle={{ flexGrow: 1, minWidth: 0 }} width={272} trigger={() => <DetailRow decorative icon={thread.worktree ? N.worktree : N.laptop} label={machine} trailing={thread.worktree && <Label size={11} color={t.textSecondary}>Worktree</Label>} />}>
+          <MenuLabel>Running in</MenuLabel>
+          <MenuItem id="cwd" label={cwd} icon={N.copy} description="Copy full path" onSelect={() => copyText(cwd)} />
+          {thread.worktree && <MenuItem id="terminal" testId="environment-terminal-here" label="Open terminal here" description={here.enabled ? undefined : here.reason} icon={DOCK_ICONS.terminal} disabled={!here.enabled || !!busy} onSelect={() => void run('terminal')} />}
+          <MenuSeparator />
+          {!thread.subagent && <MenuItem id="fork" icon={N.worktree} label="Fork thread…" onSelect={() => showDialog({ kind: 'fork-turn', threadId })} />}
+          {canMove && <MenuItem id="fork-machine" icon={N.laptop} label="Fork to another machine…" onSelect={() => showDialog({ kind: 'fork', threadId, machineId })} />}
+          {canMove && !thread.moved && <MenuItem id="move" icon={N.handoff} label="Continue on another machine…" onSelect={() => showDialog({ kind: 'move', threadId, machineId })} />}
+          {thread.worktree && !thread.subagent && <MenuItem id="remove" destructive icon={N.trash} label="Remove worktree…" onSelect={() => showDialog({ kind: 'worktree', threadId, machineId })} />}
+        </Menu>
+        <Menu testId="environment-folder" width={204} align="end" trigger={() => <Tip side="left" size={24} label="Workspace folder"><IconButton label="Workspace folder" size="sm" icon={N.folder} /></Tip>}>
+          {local && <MenuItem id="reveal" icon={N.folder} label={osLabels().reveal} onSelect={() => revealQuietly(cwd)} />}
+          {local && <MenuItem id="open" icon={N.external} label="Open folder" onSelect={() => openQuietly(cwd)} />}
+          <MenuItem id="copy" icon={N.copy} label="Copy path" onSelect={() => copyText(cwd)} />
+        </Menu>
     </div>
-    {error != null && <ProblemRow flush {...problemProps(branchProblem(error), { retry: refresh, projectId: thread?.project_id }, 'environment-problem')} />}
-    {!hidden.changes && <Row testId="environment-changes" icon={G.changes} label="Changes" disabled={!diff?.files.length} onClick={() => dock('changes')} trailing={(diff?.files.length ?? 0) > 0 && <><Label color={t.green} size={12}>{`+${diff?.files.reduce((n, f) => n + f.additions, 0) ?? 0}`}</Label><Label color={t.red} size={12}>{`−${diff?.files.reduce((n, f) => n + f.deletions, 0) ?? 0}`}</Label></>} />}
-    <Menu testId="environment-running" width={260} trigger={() => <Row decorative icon={thread?.worktree ? N.worktree : N.laptop} label={thread?.worktree ? 'Worktree' : local ? 'Local' : 'Remote'} trailing={group ? <><Label color={t.textSecondary} size={12}>{repoBadge(included.length)}</Label>{chevron}</> : chevron} />}><MenuLabel>Running in</MenuLabel><MenuItem id="cwd" label={cwd || 'Local'} checked disabled={!local || !cwd} onSelect={() => revealQuietly(cwd)} /></Menu>
-    <Row testId="environment-terminal-here" icon={DOCK_ICONS.terminal} label="Open terminal here" spinning={termBusy} disabled={!here.enabled || termBusy} detail={!here.enabled ? here.reason : undefined} onClick={() => void openTerminalHere()} />
-    {git?.is_git && <><Menu testId="environment-branch" width={260} trigger={() => <Row decorative icon={N.branch} label={(group ? thread?.worktree?.branch : null) ?? git.branch ?? 'detached'} trailing={group ? <><Label color={t.textSecondary} size={12}>{`in ${repoBadge(included.length)}`}</Label>{chevron}</> : chevron} />}><MenuLabel>Branch</MenuLabel><MenuItem id="branch" label={git.branch ?? 'detached'} detail={`${git.ahead ? `↑${git.ahead}` : ''}${git.behind ? ` ↓${git.behind}` : ''}`} disabled onSelect={() => {}} />{git.upstream && <MenuItem id="upstream" label={`Tracks ${git.upstream}`} disabled onSelect={() => {}} />}<MenuSeparator /><MenuItem id="copy" icon={G.copy} label="Copy branch name" onSelect={() => copyText(git.branch ?? '')} /></Menu>
-      <Row testId="environment-commit" icon={G.commit} spinning={busy} label="Commit and push" disabled={busy || (group ? dirty.files : git.dirty_files) === 0} onClick={() => void run('commit')} trailing={group ? (dirty.files > 0 ? <Label color={t.textSecondary} size={12}>{commitDetail(dirty.files, dirty.repos)}</Label> : chevron) : git.dirty_files > 0 ? <Label color={t.textSecondary} size={12}>{String(git.dirty_files)}</Label> : chevron} />
-    </>}
-    {/* A group: one row per repository and one pull request per changed repository (`dock/GroupDiff.tsx`). */}
-    {group && thread && (!hidden.repository || !hidden.pullRequest) && <GroupEnvironmentRows thread={thread} diff={diff} git={git} onChanged={refresh}
-      divider={<div style={{ height: 1, backgroundColor: t.borderLight, marginTop: 4, marginBottom: 4 }} />}
-      title={(text) => <Label color={muted(t, 0.4)} size={13} lineHeight={16} style={{ paddingLeft: 8, paddingTop: 4, paddingBottom: 4 }}>{text}</Label>}
-      row={({ key, busy, detail, ...props }) => detail
-        ? <div key={key} style={{ display: 'flex', flexDirection: 'column' }}><Row {...props} spinning={busy} /><Label color={muted(t, 0.55)} size={12} lineHeight={17} style={{ paddingLeft: 32, paddingRight: 8, paddingBottom: 4 }}>{detail}</Label></div>
-        : <Row key={key} {...props} spinning={busy} />} />}
-    {!group && !hidden.repository && git?.remote_url && <><SectionTitle>Repository</SectionTitle><Row icon={G.github} glyph={14} label={/[:/]([^/:]+\/[^/]+?)(?:\.git)?$/.exec(git.remote_url)?.[1] ?? git.remote_url} trailing={external} onClick={() => openWeb(git.remote_url!.replace(/^git@([^:]+):/, 'https://$1/').replace(/\.git$/, ''))} /></>}
-    {!group && !hidden.pullRequest && git?.is_git && <><SectionTitle>Pull request</SectionTitle>{git.pull_request ? <Row testId="environment-pr" icon={N.pullRequest} label={`#${git.pull_request.number} ${git.pull_request.title}`} trailing={<>{git.pull_request.is_draft && <div style={{ paddingLeft: 6, paddingRight: 6, paddingTop: 1, paddingBottom: 1, borderRadius: 9999, backgroundColor: t.buttonSecondary }}><Label color={muted(t, 0.6)} size={10}>Draft</Label></div>}{external}</>} onClick={() => openTab(threadId, { kind: 'review' })} /> : <Row icon={N.pullRequest} spinning={busy} label="Create pull request" disabled={busy || !git.remote_url} onClick={() => void run('pr')} />}</>}
-    {!hidden.editor && <><SectionTitle>Editor</SectionTitle><Row testId="environment-editor" icon={N.layoutSidebar} label="Editor view" onClick={() => dock('explorer')} /><Menu testId="environment-folder" width={192} trigger={() => <Row decorative icon={N.folder} label={osLabels().openFolder} trailing={chevron} />}><MenuItem id="reveal" icon={N.folder} label={osLabels().reveal} disabled={!local || !cwd} onSelect={() => revealQuietly(cwd)} /><MenuItem id="open" icon={G.external} label="Open folder" disabled={!local || !cwd} onSelect={() => openQuietly(cwd)} /><MenuItem id="copy" icon={G.copy} label="Copy path" onSelect={() => copyText(cwd)} /></Menu></>}
-    {!hidden.pinned && <PinnedMessages threadId={threadId} />}
-    {!hidden.notes && <><div style={{ height: 1, backgroundColor: t.borderLight, marginTop: 4, marginBottom: 4 }} /><div testId="environment-notes-toggle" tabIndex={0} aria-expanded={notesOpen} onClick={() => { setNotesOpen(!notesOpen); save('koko.env.notes', !notesOpen) }} onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') { setNotesOpen(!notesOpen); save('koko.env.notes', !notesOpen) } }} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, minHeight: 25, paddingLeft: 8, paddingRight: 8, paddingTop: 4, paddingBottom: 4, borderRadius: 8, hover: { backgroundColor: t.buttonSecondaryHover } }}><Label color={muted(t, 0.4)} size={13} lineHeight={16}>Notes</Label><Icon source={notesOpen ? N.chevronDown : N.chevronRight} size={12} color={muted(t, 0.6)} /></div>{notesOpen && <div style={{ display: 'flex', flexDirection: 'column', paddingTop: 2 }}><ThreadNote key={threadId} threadId={threadId} /></div>}</>}
-  </>
+  }
+  const renderBlocks = (thread: Thread) => {
+    const props = { thread, scope, machineId, showEmpty }
+    const cwd = thread.worktree?.path || thread.cwd
+    const local = activeEnvironment().local && !machineId
+    const group = isGroupThread(thread)
+    const count = group ? includedMembers(thread.members).length : 0
+    const dirty = group ? groupDirty(thread, diff, git) : { files: git?.dirty_files ?? 0, repos: 1 }
+    const branch = (group ? thread.worktree?.branch : null) ?? git?.branch
+    const web = remoteWebUrl(git?.remote_url)
+    const pr = git?.pull_request
+    const canWrite = live && !busy && !thread.subagent && !thread.moved && !thread.read_only && thread.status !== 'archived'
+    const runGit = (args: string[]) => void run('terminal', ['git', ...args])
+    const chevron = <Icon source={N.chevronDown} size={12} color={t.textSecondary} />
+    const hint = (text: string) => <Label color={t.textSecondary} size={12} truncate style={{ maxWidth: 128 }}>{text}</Label>
+    const groupRows = (section: 'repository' | 'pullRequest') => <GroupEnvironmentRows section={section} thread={thread} machineId={machineId} diff={diff} git={git} onChanged={refresh}
+      divider={null} title={text => <Label color={t.textSecondary} size={12} weight={600} style={{ padding: 6 }}>{text}</Label>}
+      row={({ key, busy, ...row }) => <DetailRow key={key} {...row} spinning={busy} />} />
+    const changes = diff?.files.length ?? 0
+    const blocks: Record<Section, ReactNode> = {
+      workspace: !workspaceHeader && !hidden.workspace && workspace(thread),
+      editor: <Menu testId="environment-editor" width={228} trigger={() => <DetailRow decorative icon={N.window} label="Open in editor" trailing={chevron} />}>
+        <MenuItem id="explorer" label="Koko Explorer" icon={DOCK_ICONS.explorer} onSelect={() => dock('explorer')} />
+        {local && installedEditors().filter(editor => editor.app && editor.id !== 'textedit').map(editor => <MenuItem key={editor.id} id={editor.id} label={editor.name}
+          onSelect={() => void openFolderInEditor(editor, cwd).catch(e => toastProblem(e, { action: `open the folder in ${editor.name}` }))} />)}
+      </Menu>,
+      branch: git?.is_git && <Menu testId="environment-branch" width={260} panel={{ maxHeight: Math.min(352, height), overflow: 'scroll' }} trigger={() => <DetailRow decorative icon={N.branch} label={branch ?? 'Detached HEAD'}
+        trailing={<>{group ? hint(repoBadge(count)) : (git.ahead > 0 || git.behind > 0) && hint(`↑${git.ahead}  ↓${git.behind}`)}{chevron}</>} />}>
+        <MenuLabel>{git.upstream ? `Tracks ${git.upstream}` : 'Current branch'}</MenuLabel>
+        {branch && <MenuItem id="copy" icon={N.copy} label="Copy branch name" description={branch} onSelect={() => copyText(branch)} />}
+        {web && <MenuItem id="remote" icon={N.external} label="Open repository" onSelect={() => openWeb(web)} />}
+        {!thread.subagent && <MenuItem id="fork" icon={N.worktree} label="Fork to a worktree…" onSelect={() => showDialog({ kind: 'fork-turn', threadId })} />}
+        <MenuItem id="history" icon={N.clock} label="Show commit history" disabled={!!busy || group} onSelect={() => void run('terminal', ['git', 'log', '--oneline', '--decorate', '-50'])} />
+        {!group && !thread.worktree && !thread.subagent && <BranchChoices {...props} runGit={runGit} writable={canWrite && !dirty.files && thread.status === 'idle'} />}
+      </Menu>,
+      repository: group ? groupRows('repository') : <Repositories {...props} web={web} runGit={runGit} writable={canWrite} />,
+      changes: git?.is_git && (changes > 0 || dirty.files > 0 || showEmpty) && <DetailRow testId="environment-changes" icon={DOCK_ICONS.changes} label="Changes" onClick={() => dock('changes')}
+        trailing={changes ? <><Label color={t.green} size={12}>{`+${diff!.files.reduce((n, f) => n + f.additions, 0)}`}</Label><Label color={t.red} size={12}>{`−${diff!.files.reduce((n, f) => n + f.deletions, 0)}`}</Label></> : hint(dirty.files ? `${dirty.files} modified` : 'Clean')} />,
+      gitActions: git?.is_git ? <>
+        <Menu testId="environment-commit" width={235} trigger={() => <DetailRow decorative icon={DOCK_ICONS.commit} spinning={busy === 'commit' || busy === 'pr'} label={group || !git.remote_url ? 'Git actions' : 'Commit, push & PR'} trailing={<>{group && dirty.files > 0 && hint(commitDetail(dirty.files, dirty.repos))}{chevron}</>} />}>
+          <MenuItem id="commit" icon={DOCK_ICONS.commit} label="Commit changes…" disabled={!canWrite || !dirty.files} onSelect={() => setCommitting(true)} />
+          {!group && <>
+            <MenuItem id="interactive" icon={N.file} label="Choose files and commit…" description="Opens Git in the terminal" disabled={!canWrite || !dirty.files} onSelect={() => runGit(['commit', '--interactive'])} />
+            <MenuItem id="push" icon={N.arrowUp} label="Push to origin" disabled={!canWrite || !git.remote_url || !branch || git.behind > 0} onSelect={() => void run('terminal', ['git', 'push', '-u', 'origin', 'HEAD'])} />
+            <MenuItem id="pull" icon={N.arrowDown} label="Pull (fast-forward only)" disabled={!canWrite || !git.upstream} onSelect={() => void run('terminal', ['git', 'pull', '--ff-only'])} />
+            {!git.remote_url && <MenuItem id="publish" icon={N.repo} label="Publish with GitHub CLI…" disabled={!canWrite} onSelect={() => void run('terminal', ['gh', 'repo', 'create'])} />}
+            {git.remote_url && <>
+              <MenuSeparator />
+              <MenuItem id="list" label="Show PRs and issues" icon={N.pullRequest} onSelect={() => dock('links')} />
+              {!pr && <MenuItem id="create" label="Create pull request" disabled={!canWrite} onSelect={() => void run('pr')} />}
+              {!pr && <MenuItem id="draft" label="Create draft pull request" disabled={!canWrite} onSelect={() => void run('pr', undefined, true)} />}
+            </>}
+          </>}
+        </Menu>
+        {committing && <div style={{ display: 'flex', flexDirection: 'column', padding: 6, gap: 6 }}>
+          <TextArea label="Commit message" autoFocus minRows={2} maxRows={5} value={message} onChange={setMessage} placeholder="Leave blank to generate a message" />
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}>
+            <Button size="sm" variant="ghost" onClick={() => setCommitting(false)}>Cancel</Button>
+            <Button size="sm" variant="primary" disabled={!canWrite || !dirty.files} onClick={() => void run('commit')}>Commit all changes</Button>
+          </div>
+        </div>}
+      </> : git && !group && !git.issue && <DetailRow label="Initialize Git" icon={N.repo} disabled={!canWrite} onClick={() => void run('terminal', ['git', 'init'])} />,
+      pullRequest: group ? groupRows('pullRequest') : pr
+        ? <DetailRow testId="environment-pr" icon={N.pullRequest} label={`#${pr.number} ${pr.title}`} tooltip={pr.title} trailing={hint(pr.is_draft ? 'Draft' : pr.state)} onClick={() => openTab(threadId, { kind: 'review' })} />
+        : !group && hidden.gitActions && git?.remote_url && <Menu width={228} trigger={() => <DetailRow decorative icon={N.pullRequest} spinning={busy === 'pr'} label="Pull requests" trailing={chevron} />}>
+          <MenuItem id="list" label="Show PRs and issues" onSelect={() => dock('links')} />
+          <MenuItem id="create" label="Create pull request" disabled={!canWrite} onSelect={() => void run('pr')} />
+          <MenuItem id="draft" label="Create draft pull request" disabled={!canWrite} onSelect={() => void run('pr', undefined, true)} />
+        </Menu>,
+      scripts: <ScriptsDetails {...props} />, servers: <ServersDetails {...props} />, automations: <AutomationDetails {...props} />,
+      links: <LinkedDetails {...props} />, tasks: <TasksDetails {...props} />,
+      lineage: <LineageDetails {...props} />, sideChats: <SideChatDetails {...props} />,
+      usage: <UsageDetails {...props} />, context: <ContextDetails {...props} />, machineLoad: <MachineLoadDetails {...props} />,
+      pinned: <PinnedMessages threadId={threadId} scope={scope} />,
+      notes: <ThreadNote threadId={threadId} scope={scope} showEmpty={showEmpty} />,
+    }
+    return layout.order.map((id, i) => {
+      if (hidden[id] || !blocks[id]) return null
+      const separate = i > 0 && (id === 'branch' || (standalone[id] && !standalone[layout.order[i - 1]!] && id !== 'repository'))
+      return <Fragment key={id}>
+        {separate && <div style={{ height: 1, flexShrink: 0, backgroundColor: t.borderLight, marginTop: 3, marginBottom: 3 }} />}
+        {blocks[id]}
+      </Fragment>
+    })
+  }
+  return <div tabIndex={0} autoFocus={autoFocus} onKeyDown={e => { if (e.key === 'escape') escape() }} style={{ display: 'flex', flexDirection: 'column', maxHeight: Math.max(0, height - 14) }}>
+    <div style={{ display: 'flex', alignItems: 'center', flexShrink: 0, minHeight: 28 }}>
+      {workspaceHeader ? workspace(thread) : <Label size={13} weight={600} color={t.text} style={{ flexGrow: 1, paddingLeft: 6 }}>{layout.sorting ? 'Reorder sections' : 'Thread details'}</Label>}
+      {!layout.sorting && <>
+        <Menu width={228} panel={{ maxHeight: Math.max(80, height - 32), overflow: 'scroll' }} align="end" testId="environment-tools" trigger={() => <Tip label="More thread actions" size={24} side="bottom"><IconButton label="More thread actions" size="sm" icon={N.ellipsis} /></Tip>}>
+          <MenuItem id="empty" testId="environment-empty" label={showEmpty ? 'Hide empty sections' : 'Show empty sections'} onSelect={() => setShowEmpty(!showEmpty)} />
+          {needsGit && <MenuItem id="refresh" testId="environment-refresh" label="Refresh Git status" icon={N.refresh} disabled={loading} onSelect={refresh} />}
+          <MenuSeparator />
+          <MenuLabel>Open in right sidebar</MenuLabel>
+          {dockPanels(!!thread?.coordinator_project_id).map(({ id, label, icon }) =>
+            <MenuItem key={id} id={id} label={label} icon={icon} onSelect={() => dock(id)} />)}
+          <MenuItem id="browser" label="Browser" onSelect={() => { addBrowser(threadId); setDock(threadId, { open: true }) }} />
+          <MenuItem id="terminal" label="Terminal" disabled={!live} onSelect={() => { setDock(threadId, { open: true }); void addTerminal(threadId) }} />
+        </Menu>
+      </>}
+      <DetailSettings layout={layout} height={height - 32} />
+      <Tip label="Close thread details" size={24} side="bottom"><IconButton testId="environment-close" label="Close thread details" icon={N.x} size="sm" onClick={() => closeEnvironmentPanel()} /></Tip>
+    </div>
+    <div testId="environment-body" style={{ display: 'flex', flexDirection: 'column', overflow: 'scroll', scrollbarColor: t.textSecondary, scrollbarWidth: 3, minHeight: 0, maxHeight: layout.sorting || showEmpty ? bodyHeight : Math.min(408, bodyHeight) }}>
+      {layout.sorting ? <ReorderSections layout={layout} /> : <>
+        {needsGit && error != null && <ProblemRow flush {...problemProps(branchProblem(error), { retry: refresh, projectId: thread?.project_id }, 'environment-problem')} />}
+        {thread ? renderBlocks(thread) : <DetailRow spinning label="Loading thread…" />}
+        {layout.order.every(id => hidden[id]) && <DetailRow label="Restore default sections" icon={N.refresh} onClick={layout.reset} />}
+      </>}
+    </div>
+  </div>
 }

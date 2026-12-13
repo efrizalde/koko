@@ -7,6 +7,7 @@
 // current reference here; `copySurfaceAction.ts` reads the stores and does
 // the copying.
 import type { Tab } from '../tabs/model.ts'
+import type { DockTab } from '../dock/store.ts'
 import { githubRepo } from '../pulls/tabTargets.ts'
 
 export type ReferenceKind =
@@ -193,11 +194,11 @@ export function tabReference(tab: Tab, ctx: TabContext): SurfaceReference | null
   }
 }
 
-export type DockSurface = 'agents' | 'activity' | 'changes' | 'explorer' | 'project' | 'map' | 'notes' | 'tasks' | 'artifacts' | 'review' | 'terminal' | 'preview'
+export type DockSurface = DockTab
 
-/** The dock panel's reference: the Explorer's focused row and the Changes panel's diff publish theirs; the rest have none. */
-export function dockReference(tab: DockSurface | null, threadId: string): SurfaceReference | null {
+export function dockReference(tab: DockSurface | null, threadId: string, machineId?: string): SurfaceReference | null {
   if (!tab) return null
+  if (tab.startsWith('side:')) return threadReference(tab.slice(5), machineId)
   if (tab === 'explorer') return publishedReference(`explorer:${threadId}`)
   if (tab === 'changes') return publishedReference(`diff:${threadId}:list`)
   return null

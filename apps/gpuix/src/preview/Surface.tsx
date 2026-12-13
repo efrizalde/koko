@@ -45,6 +45,7 @@ export function PreviewSurface({ threadId }: { threadId: string }) {
   const hiddenTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined), suspended = useRef<Entry | null>(null)
   const visibility = useRef<(visible: boolean) => void>(() => {})
   live.current = s
+  useEffect(() => { if (ready.current) webHost.mute(id, !!s.muted) }, [id, s.muted])
   useEffect(() => {
     visibility.current = visible => {
       if (visible || live.current.floating) { clearTimeout(hiddenTimer.current); hiddenTimer.current = undefined; return }
@@ -83,7 +84,7 @@ export function PreviewSurface({ threadId }: { threadId: string }) {
     let alive = true, generation = 0
     const stop = webHost.subscribe(event => {
       if (event.id !== id || !alive || (event.generation !== undefined && event.generation !== generation)) return
-      if (event.type === 'created') webDocumentEnter(id, webHost.present)
+      if (event.type === 'created') { webHost.mute(id, !!live.current.muted); webDocumentEnter(id, webHost.present) }
       if (event.type === 'created' || event.type === 'loaded') { ready.current = true; placements.get(threadId)?.(); webHost.theme(id, { appearance: t.variant, variables: { '--background': t.surface, '--foreground': t.text } }) }
       if (event.type === 'failed' || event.type === 'terminated') setPreview(threadId, { loading: false, load: { phase: 'error', message: event.message ?? 'The page stopped responding. Reload to try again.' } })
       if (event.type === 'navigation') setPreview(threadId, { loading: false, navigatedAway: entry.kind === 'server' && event.url !== (entry.frameUrl ?? entry.url) })

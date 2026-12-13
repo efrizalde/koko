@@ -37,12 +37,48 @@ describe('dock layout and thread choices', () => {
     expect(b.tabs).toEqual(['changes'])
     expect(b.open).toBe(false)
   })
+  test('preview replacement keeps dirty files, and closing a dirty file waits for confirmation', async () => {
+    const [before, after] = await isolated(`
+      import { openBuffer, setBufferText, bufferKey } from ${JSON.stringify(path.resolve(import.meta.dir, 'fileBuffers.ts'))}
+      const id = 'editing', root = { threadId: id }
+      chooseTab(id, 'explorer')
+      openDockFile(id, 'file:thread:first.ts', true)
+      openDockFile(id, 'file:thread:next.ts', true)
+      openBuffer(root, 'next.ts', { content: 'saved' })
+      setBufferText(bufferKey(root, 'next.ts'), 'unsaved')
+      openDockFile(id, 'diff:another.ts', true)
+      const before = getDock(id)
+      closeTab(id, 'file:thread:next.ts')
+      openDockFile(id, 'diff:another.ts')
+      openDockFile(id, 'file:project:third.ts', true)
+      console.log(JSON.stringify([before, getDock(id)]))
+    `)
+    expect(before.tabs).toEqual(['explorer', 'file:thread:next.ts', 'diff:another.ts'])
+    expect(after.tabs).toEqual([...before.tabs, 'file:project:third.ts'])
+    expect(after.preview).toBe('file:project:third.ts')
+  })
+  test('late side chat creation respects a tab switch, collapse or explicit close', async () => {
+    const [switched, closed, reopened] = await isolated(`
+      chooseTab('a', 'side'); chooseTab('a', 'agents')
+      finishSideChat('a', 'fork', undefined)
+      const switched = getDock('a')
+      chooseTab('a', 'side'); closeTab('a', 'side')
+      finishSideChat('a', 'other', undefined)
+      const closed = getDock('a')
+      openSideThread('a', 'fork'); openSideThread('a', 'a')
+      console.log(JSON.stringify([switched, closed, getDock('a')]))
+    `)
+    expect(switched).toMatchObject({ open: false, tab: 'agents', tabs: ['side:fork', 'agents'] })
+    expect(closed.tabs).toEqual(['side:fork', 'agents'])
+    expect(reopened).toMatchObject({ open: true, tab: 'side:fork', tabs: ['side:fork', 'agents'] })
+  })
 })
 
 test('restoring dock preferences rejects corrupt values and stale tabs', () => {
   expect(restoreDockChoices({ corrupt: true }).size).toBe(0)
   const restored = restoreDockChoices([null, ['thread', { open: true, tabs: ['agents', 'unknown', 'agents'], tab: 'unknown', width: -5, instant: true }]])
   expect(restored.get('thread')).toEqual({ open: true, tabs: ['agents'], tab: 'agents', width: 416, instant: false })
+  expect(restoreDockChoices([['t', { tabs: ['side:', 'side:t', 'side:bad/id', 'side:x', 'side:x'] }]]).get('t')?.tabs).toEqual(['side:x'])
   // Terminal, preview and review open as tabs beside the chat since ADE-54: saved dock choices drop them.
   expect(restoreDockChoices([['t', { open: true, tabs: ['terminal', 'preview', 'review', 'explorer'], tab: 'terminal' }]]).get('t')).toMatchObject({ tabs: ['explorer'], tab: 'explorer' })
 })
@@ -52,7 +88,7 @@ test('restoring dock preferences rejects corrupt values and stale tabs', () => {
 async function isolated(source: string) {
   const dir = mkdtempSync(path.join(tmpdir(), 'gpuix-scratch-dock-test-'))
   try {
-    const child = Bun.spawn(['bun', '-e', `import { setDock, getDock, closeTab, chooseTab } from ${JSON.stringify(path.resolve(import.meta.dir, 'store.ts'))}; ${source}`], { env: { ...process.env, KOKO_DATA_DIR: dir, KOKO_CLIENT_CONFIG_DIR: path.join(dir, 'config'), KOKO_URL: '', KOKO_TOKEN: '' }, stdout: 'pipe', stderr: 'pipe' })
+    const child = Bun.spawn(['bun', '-e', `import { setDock, getDock, closeTab, chooseTab, openDockFile, openSideThread, finishSideChat } from ${JSON.stringify(path.resolve(import.meta.dir, 'store.ts'))}; ${source}`], { env: { ...process.env, KOKO_DATA_DIR: dir, KOKO_CLIENT_CONFIG_DIR: path.join(dir, 'config'), KOKO_URL: '', KOKO_TOKEN: '' }, stdout: 'pipe', stderr: 'pipe' })
     const output = await new Response(child.stdout).text()
     expect(await child.exited).toBe(0)
     return JSON.parse(output)

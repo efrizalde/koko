@@ -4,26 +4,29 @@
 // Motion (P3): the dock opens and closes on a 300 ms critically damped spring (the desktop's 420/42/0.7 spring, see `dockSlide`) while its content
 // fades (250 ms in, 150 ms out; paint-only); a pane switched to by pointer enters as `t-pane` (opacity, 4 px, scale 0.995);
 // the strip is the kit `Tabs` (its own open and close motion). Shortcut toggles and keyboard tab changes are instant.
-// Since ADE-54 the dock holds navigational lists only; what they list opens as a tab beside the chat (`tabs/`).
-import { toastProblem } from '../problems/toast.ts'
+import { SideThread, StartSideChat } from './SideThread.tsx'
+import { T } from '../transcript/glyphs.ts'
+import { LinkedItems } from './LinkedItems.tsx'
+import { DevicePanel, deviceIcon } from '../devices/DevicePanel.tsx'
+import { addBrowser, addTerminal, DockDocument, DockTabMenu, documentLabel, receiveTerminal, type TabMenu } from './documents.tsx'
+import { useDirtyKeys } from './fileBuffers.ts'
 import { popAnimation } from '../kit/Pop.tsx'
 import { motion, useGpuix, type PublicInstance } from '@gpuix/react'
 import { useSidebarWidth, useWindowWidth } from '../shell/layout.ts'
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Thread } from '../../../../packages/koko-client/src/types.ts'
 import { DOCK_ICONS } from './icons.ts'
 import { Icon } from '../icons.tsx'
 import { ISLAND } from '../MatrixLoader.tsx'
 import { N } from '../nav/glyphs.ts'
-import { Menu, MenuItem, MenuLabel, MenuSeparator, Tip } from '../nav/overlay.tsx'
+import { Menu, MenuItem, MenuSeparator, Tip } from '../nav/overlay.tsx'
 import { Tabs, type TabsItem } from '../kit/Tabs.tsx'
-import { openTab } from '../tabs/open.ts'
 import { useNav } from '../nav/store.ts'
 import { noteRegionFocus, registerFocusRegion, useActiveRegion } from '../nav/focusRegions.ts'
 import { IconButton } from '../sidebar/rows.tsx'
 import { IconButton as KitIconButton } from '../kit/IconButton.tsx'
 import { PickerChip } from '../kit/PickerChip.tsx'
-import { threadClient, useApp } from '../state.ts'
+import { threadSyncKey, useApp } from '../state.ts'
 import { EASE_OUT, Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { Activity, isActiveTask, useRuntimeTasks } from './Activity.tsx'
 import { Agents } from './Agents.tsx'
@@ -45,7 +48,7 @@ import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { TerminalOnMenu } from '../machines/TerminalOnMenu.tsx'
 import { leftSource } from '../drag/leave.ts'
 import { beginTabDrag, isDraggingTab, consumeTabDrag, endTabPending, setTabContext, TabSlot, trackTabDrag } from './reorder.tsx'
-import { chooseTab, closeTab, dockGeometry, finishDockDrag, moveDockDrag, setDock, startDockDrag, useDock, useDockDrag, type DockTab } from './store.ts'
+import { chooseTab, closeTab, dirtyDockBuffer, dockGeometry, finishDockDrag, moveDockDrag, setDock, sideThreadId, startDockDrag, useDock, useDockDrag, type DockTab } from './store.ts'
 
 /**
  * The dock's width (`App.tsx`: stiffness 420, damping 42, mass 0.7, an overdamped spring that is visually done in ~300 ms). The width
@@ -57,21 +60,16 @@ import { chooseTab, closeTab, dockGeometry, finishDockDrag, moveDockDrag, setDoc
 const dockSlide = () => ({ type: 'spring' as const, duration: panelDuration(0.3), bounce: 0 })
 /** The spring ends at 300 ms (scaled); the guard that releases the content after a close waits a little longer. */
 const dockExitGuardMs = () => Math.max(420, Math.round(panelDuration(0.3) * 1000) + 120)
-/**
- * The dock keeps navigational lists (ADE-54): what they list opens as a tab beside the chat. The viewers that used to be
- * panels here (terminal, browser, review) are reached from its + menu and the strip's own + menu.
- */
-const VIEWERS: { id: string; label: string; icon: string; open: (threadId: string) => unknown }[] = [
-  { id: 'terminal', label: 'New terminal', icon: DOCK_ICONS.terminal, open: async (threadId) => { const info = await threadClient(threadId)!.call('terminals.create', { thread_id: threadId, cols: 100, rows: 24 }); openTab(threadId, { kind: 'terminal', id: info.id }) } },
-  { id: 'preview', label: 'Browser', icon: DOCK_ICONS.preview, open: (threadId) => openTab(threadId, { kind: 'preview' }) },
-  { id: 'review', label: 'Review', icon: N.pullRequest, open: (threadId) => openTab(threadId, { kind: 'review' }) },
-]
 const PANELS: { id: DockTab; label: string; icon: string; width: number }[] = [
-  { id: 'agents', label: 'Agents', icon: N.users, width: 100 },
+  { id: 'agents', label: 'Lineage', icon: N.worktree, width: 102 },
+  { id: 'side', label: 'New side chat', icon: T.chatBubble, width: 132 },
   { id: 'project', label: 'Project', icon: N.note, width: 104 },
   { id: 'map', label: 'Map', icon: DOCK_ICONS.map, width: 90 },
   { id: 'activity', label: 'Activity', icon: DOCK_ICONS.activity, width: 104 },
   { id: 'changes', label: 'Changes', icon: DOCK_ICONS.changes, width: 104 },
+  { id: 'review', label: 'Review', icon: N.pullRequest, width: 96 },
+  { id: 'links', label: 'PRs & issues', icon: N.pullRequest, width: 128 },
+  { id: 'devices', label: 'Devices', icon: deviceIcon, width: 100 },
   { id: 'artifacts', label: 'Artifacts', icon: DOCK_ICONS.artifacts, width: 110 },
   { id: 'explorer', label: 'Explorer', icon: DOCK_ICONS.explorer, width: 110 },
   { id: 'notes', label: 'Notes', icon: N.note, width: 96 },
@@ -80,17 +78,20 @@ const PANELS: { id: DockTab; label: string; icon: string; width: number }[] = [
 
 /** Panels that exist only on a project's Coordinator thread. */
 const COORDINATOR_ONLY = new Set<DockTab | null>(['project', 'map'])
+const regularPanels = PANELS.filter(panel => !COORDINATOR_ONLY.has(panel.id))
+export const dockPanels = (coordinator: boolean) => coordinator ? PANELS : regularPanels
 
 export function Dock({ sidebarOpen }: { sidebarOpen: boolean }) {
   const t = useTheme()
   const threadId = useApp((s) => s.selectedId)
+  const scope = useApp(s => s.selectedId ? threadSyncKey(s.selectedId, s.selectedMachineId) : 'home')
   const page = useNav((s) => s.page)
   const settings = useNav((s) => s.settingsOpen)
   const dock = useDock(threadId)
   const open = dock.open && page === 'home' && !settings
   const [mounted, setMounted] = useState(open)
-  const [mountedFor, setMountedFor] = useState(threadId)
-  if (mountedFor !== threadId) { setMountedFor(threadId); setMounted(open) }
+  const [mountedFor, setMountedFor] = useState(scope)
+  if (mountedFor !== scope) { setMountedFor(scope); setMounted(open) }
   if (open && !mounted) setMounted(true)
   const drag = useDockDrag()
   const panelMs = usePanelDurationMs()
@@ -104,7 +105,7 @@ export function Dock({ sidebarOpen }: { sidebarOpen: boolean }) {
     return () => clearTimeout(timer)
   }, [open, mounted, still, threadId])
   if (!mounted && !open) return null
-  return <DockShell key={threadId ?? 'home'} threadId={threadId} open={open} mounted={mounted} setMounted={setMounted} sidebarOpen={sidebarOpen} still={still} background={t.content} />
+  return <DockShell key={scope} threadId={threadId} open={open} mounted={mounted} setMounted={setMounted} sidebarOpen={sidebarOpen} still={still} background={t.content} />
 }
 
 function DockShell({ threadId, open, mounted, setMounted, sidebarOpen, still, background }: {
@@ -116,7 +117,7 @@ function DockShell({ threadId, open, mounted, setMounted, sidebarOpen, still, ba
   const sidebarWidth = useSidebarWidth()
   const dock = useDock(threadId)
   const geometry = dockGeometry(windowWidth, sidebarOpen ? sidebarWidth : 0, dock.width)
-  const thread = useApp((s) => s.open.thread?.id === threadId ? s.open.thread : s.threads.find((th) => th.id === threadId))
+  const thread = useApp((s) => s.open.thread?.id === threadId ? s.open.thread : s.threads.find((th) => th.id === threadId && th.machineId === s.selectedMachineId))
   // The content fades with the width: in over 250 ms, out over 150 ms, scaled with the spring (`generation` follows `open`, so a reversal retargets).
   const phase = useRef({ open, generation: nextPresenceGeneration(), mounted: 0 })
   if (phase.current.mounted === 0) phase.current.mounted = phase.current.generation
@@ -164,8 +165,7 @@ function DockContent({ threadId, thread, width }: { threadId: string | null; thr
  * so they stay in step with the menu. A deliberate divergence from the desktop.
  */
 function NoPanels({ threadId, coordinator, instant }: { threadId: string; coordinator: boolean; instant: boolean }) {
-  const t = useTheme()
-  const panels = PANELS.filter((panel) => !COORDINATOR_ONLY.has(panel.id) || coordinator)
+  const panels = dockPanels(coordinator)
   return (
     <Empty testId="dock-empty" style={{ padding: 24 }}>
       <EmptyHeader play={!instant}>
@@ -177,6 +177,8 @@ function NoPanels({ threadId, coordinator, instant }: { threadId: string; coordi
         {panels.map((panel) => (
           <PickerChip key={panel.id} testId={`dock-empty-${panel.id}`} icon={panel.icon} chevron={false} label={`Open ${panel.label} panel`} onClick={() => chooseTab(threadId, panel.id)}>{panel.label}</PickerChip>
         ))}
+        <PickerChip testId="dock-empty-preview" icon={DOCK_ICONS.preview} chevron={false} label="Open browser" onClick={() => addBrowser(threadId)}>Browser</PickerChip>
+        <PickerChip testId="dock-empty-terminal" icon={DOCK_ICONS.terminal} chevron={false} label="New terminal" onClick={() => void addTerminal(threadId)}>Terminal</PickerChip>
       </EmptyContent>
     </Empty>
   )
@@ -189,6 +191,7 @@ function ThreadDock({ thread, width }: { thread: Thread; width: number }) {
   const [stats, setStats] = useState<[number, number]>([0, 0])
   const onStats = useCallback((adds: number, dels: number) => setStats((previous) => previous[0] === adds && previous[1] === dels ? previous : [adds, dels]), [])
   const tab = COORDINATOR_ONLY.has(dock.tab) && !thread.coordinator_project_id ? dock.tabs.find((id) => !COORDINATOR_ONLY.has(id)) ?? null : dock.tab
+  const sideId = sideThreadId(tab)
   const keyboard = useNav((s) => s.keyboardNav)
   // `t-pane`: only a pane switched to after the dock was up, by pointer, enters (the first pane, keyboard and instant changes do not).
   const seen = useRef<DockTab | null | undefined>(undefined)
@@ -201,7 +204,11 @@ function ThreadDock({ thread, width }: { thread: Thread; width: number }) {
     <TabStrip threadId={thread.id} width={width} coordinator={!!thread.coordinator_project_id} activeTasks={tasks.tasks.filter(isActiveTask).length} stats={stats} />
     <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0, overflow: 'hidden', borderBottomRightRadius: 12 }}>
       {tab === null ? <NoPanels threadId={thread.id} coordinator={!!thread.coordinator_project_id} instant={dock.instant || keyboard} /> : <PaneEnter key={tab} tab={tab} play={entering.current === tab}>
-        {tab === 'agents' ? <Agents thread={thread} />
+        {tab === 'agents' ? <Agents thread={thread} runtime={tasks} />
+        : tab === 'links' ? <LinkedItems thread={thread} width={width} />
+        : tab === 'devices' ? <DevicePanel threadId={thread.id} />
+        : tab === 'side' ? <StartSideChat thread={thread} />
+        : sideId ? <SideThread ownerId={thread.id} targetId={sideId} />
         : tab === 'artifacts' ? <ArtifactsPane thread={thread} />
         : tab === 'notes' ? <NotesPane thread={thread} />
         : tab === 'tasks' ? <TasksPane thread={thread} />
@@ -209,7 +216,8 @@ function ThreadDock({ thread, width }: { thread: Thread; width: number }) {
         : tab === 'changes' ? <DiffPane thread={thread} onStats={onStats} />
         : tab === 'explorer' ? <ExplorerPane thread={thread} width={width} />
         : tab === 'project' && thread.coordinator_project_id ? <ProjectPane thread={thread} />
-        : tab === 'map' && thread.coordinator_project_id ? <MapPane thread={thread} /> : null}
+        : tab === 'map' && thread.coordinator_project_id ? <MapPane thread={thread} />
+        : <DockDocument thread={thread} tab={tab} width={width} preview={dock.preview === tab} />}
       </PaneEnter>}
     </div>
   </>
@@ -227,8 +235,8 @@ function ExplorerPane({ thread, width }: { thread: Thread; width: number }) {
  * moves: its page is a native web view that a paint transform cannot carry. The outgoing pane unmounts at once (GPUIX releases it).
  */
 function PaneEnter({ tab, play, children }: { tab: DockTab; play: boolean; children: React.ReactNode }) {
-  const transform = !play || !PATCHED_NATIVE || tab === 'preview' ? undefined
-    : tab === 'terminal' ? { initial: { opacity: 0 }, animate: { opacity: 1 }, transition: { duration: DURATION.quick, ease: [...EASE.out] as [number, number, number, number] } }
+  const transform = !play || !PATCHED_NATIVE || tab.startsWith('browser:') ? undefined
+    : tab.startsWith('terminal:') ? { initial: { opacity: 0 }, animate: { opacity: 1 }, transition: { duration: DURATION.quick, ease: [...EASE.out] as [number, number, number, number] } }
     : enterTransform('pane')
   return <div paintTransform={transform} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0, overflow: 'hidden' }}>{children}</div>
 }
@@ -237,19 +245,38 @@ function PaneEnter({ tab, play, children }: { tab: DockTab; play: boolean; child
 function TabStrip({ threadId, width: _width, coordinator, activeTasks, stats }: { threadId: string | null; width: number; coordinator: boolean; activeTasks: number; stats: [number, number] }) {
   const t = useTheme()
   const dock = useDock(threadId)
+  const [menu, setMenu] = useState<TabMenu | null>(null)
+  useDirtyKeys()
   const keyboard = useNav((s) => s.keyboardNav)
   const { renderer } = useGpuix()
   const nodes = useRef(new Map<string, PublicInstance>())
   const strip = useRef<PublicInstance | null>(null)
-  const panels = PANELS.filter((panel) => !COORDINATOR_ONLY.has(panel.id) || coordinator)
-  const liveTabs = useMemo(() => dock.tabs.flatMap((id) => { const panel = panels.find((p) => p.id === id); return panel ? [panel] : [] }), [dock.tabs, coordinator])
+  const panels = dockPanels(coordinator)
+  const hasSide = dock.tabs.some(sideThreadId)
+  const threads = useApp(s => hasSide ? s.threads : null)
+  const children = useNav(s => hasSide ? s.children : null)
+  const machine = useApp(s => s.selectedMachineId)
+  const liveTabs = useMemo(() => dock.tabs.flatMap((id) => {
+    const side = sideThreadId(id)
+    if (side) {
+      const target = threads?.find(th => th.id === side && th.machineId === machine) ?? children?.[side]
+      return [{ id, label: target?.title || 'Side chat', icon: T.chatBubble, width: 140 }]
+    }
+    const document = documentLabel(id)
+    if (document) return [{ id, ...document, width: 120 }]
+    const panel = panels.find(p => p.id === id)
+    return panel ? [panel] : []
+  }).map(panel => dock.labels?.[panel.id] ? { ...panel, label: dock.labels[panel.id]! } : panel), [dock.tabs, dock.labels, coordinator, threads, children, machine])
   const tab = COORDINATOR_ONLY.has(dock.tab) && !coordinator ? liveTabs[0]?.id ?? null : dock.tab
   const widths = liveTabs.map((panel) => { const node = nodes.current.get(panel.id); return (node && renderer?.getElementBounds?.(node.id)?.width) || panel.width })
   setTabContext({ threadId, ids: liveTabs.map((p) => p.id), widths, icons: liveTabs.map((p) => p.icon), labels: liveTabs.map((p) => p.label), scroll: strip.current, row: strip.current })
-  const select = (id: DockTab, instant = false) => { setDock(threadId, { instant }); chooseTab(threadId, id) }
+  const select = (id: DockTab, instant = false) => chooseTab(threadId, id, instant)
   const items: TabsItem[] = liveTabs.map((panel) => ({
     key: panel.id,
     label: panel.label,
+    preview: panel.id === dock.preview,
+    dirty: !!dirtyDockBuffer(threadId, panel.id),
+    tooltip: panel.id.startsWith('file:') ? panel.id.slice(panel.id.indexOf(':', 5) + 1) : panel.label,
     icon: panel.icon,
     testId: `dock-tab-${panel.id}`,
     closeTestId: `dock-tab-close-${panel.id}`,
@@ -267,6 +294,8 @@ function TabStrip({ threadId, width: _width, coordinator, activeTasks, stats }: 
       underlineGap={8}
       onSelect={(id) => { if (!consumeTabDrag(id as DockTab)) select(id as DockTab) }}
       onClose={(id) => closeTab(threadId, id as DockTab)}
+      onDoubleClick={id => { if (id === dock.preview) setDock(threadId, { preview: undefined }) }}
+      onTabMenu={(id, at) => setMenu({ tab: id as DockTab, at, label: liveTabs.find(t => t.id === id)?.label ?? '' })}
       onTabMouseDown={(id, e, rect) => beginTabDrag(id as DockTab, e, renderer, rect ? { ...rect, height: 28 } : null)}
       onTabMouseMove={(_id, e, left) => { if (!left) { trackTabDrag(e); return } if (!leftSource(e, renderer)) return; if (!isDraggingTab()) trackTabDrag(e, true); endTabPending() }}
       onTabMouseUp={() => endTabPending()}
@@ -278,10 +307,12 @@ function TabStrip({ threadId, width: _width, coordinator, activeTasks, stats }: 
       {panels.map((panel) => <MenuItem key={panel.id} id={panel.id} icon={panel.icon} label={panel.label} shortcut={dock.tabs.includes(panel.id) ? 'Open' : undefined} testId={`dock-add-${panel.id}`} onSelect={() => select(panel.id, keyboard)} />)}
       {threadId && <>
         <MenuSeparator />
-        <MenuLabel>Open beside the chat</MenuLabel>
-        {VIEWERS.map((viewer) => <Fragment key={viewer.id}><MenuItem id={`tab-${viewer.id}`} icon={viewer.icon} label={viewer.label} testId={`dock-open-${viewer.id}`} onSelect={() => void Promise.resolve().then(() => viewer.open(threadId)).catch((error) => toastProblem(error, { action: viewer.id === 'terminal' ? 'open a terminal' : `open ${viewer.label}` }))} />{viewer.id === 'terminal' && <TerminalOnMenu threadId={threadId} />}</Fragment>)}
+        <MenuItem id="preview" label="Browser" icon={DOCK_ICONS.preview} testId="dock-open-preview" onSelect={() => addBrowser(threadId)} />
+        <MenuItem id="terminal" label="New terminal" icon={DOCK_ICONS.terminal} testId="dock-open-terminal" onSelect={() => void addTerminal(threadId)} />
+        <TerminalOnMenu threadId={threadId} onCreated={receiveTerminal(threadId)} />
       </>}
     </Menu>
+    {threadId && menu && <DockTabMenu key={menu.tab} id={threadId} menu={menu} dismiss={() => setMenu(null)} />}
     <Tip label="Collapse panel (⌘J)" side="top" size={28}><KitIconButton icon={N.panelRight} label="Collapse panel" onClick={() => setDock(threadId, { open: false, instant: false })} testId="dock-collapse" /></Tip>
   </div>
 }

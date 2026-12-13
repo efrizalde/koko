@@ -3,7 +3,7 @@
 // and a remote machine's project loads the same way. Any other https image is fetched here. Either way the bytes become a
 // cached file (`storeImageBytes`), so the image's size is known and it paints like a reply's image.
 import { useEffect, useState } from 'react'
-import { prClient } from '../client.ts'
+import { prClient, pullProjectKey, usePullMachine } from '../client.ts'
 import { storeImageBytes } from '../../transcript/imageFiles.ts'
 
 /** Where the image is: which issue or pull request of which project. Without it only non-GitHub images load. */
@@ -105,8 +105,8 @@ async function direct(source: string, signal: AbortSignal) {
   }
 }
 
-async function throughDaemon(context: GithubImageContext, source: string, signal: AbortSignal) {
-  const client = prClient(context.projectId)
+async function throughDaemon(context: GithubImageContext, source: string, signal: AbortSignal, machine?: string) {
+  const client = prClient(context.projectId, machine)
   if (!client) throw imageFailure(0)
   const query = new URLSearchParams({ project_id: context.projectId, url: source, number: String(context.number), ...(context.repo ? { repo: context.repo } : {}) })
   const response = await client.fetch(`/github/image?${query}`, { signal }).catch(() => { throw imageFailure(0) })
@@ -115,9 +115,9 @@ async function throughDaemon(context: GithubImageContext, source: string, signal
   return bytesOf(response)
 }
 
-export async function loadGithubImage(context: GithubImageContext | null, source: string, signal: AbortSignal): Promise<Loaded> {
+export async function loadGithubImage(context: GithubImageContext | null, source: string, signal: AbortSignal, machine?: string): Promise<Loaded> {
   if (!loadable(source)) throw imageFailure(-1)
-  const { media, bytes } = context && onGithub(source) ? await throughDaemon(context, source, signal) : await direct(source, signal)
+  const { media, bytes } = context && onGithub(source) ? await throughDaemon(context, source, signal, machine) : await direct(source, signal)
   return { source: await storeImageBytes(bytes, media) }
 }
 
@@ -130,14 +130,15 @@ function remember(key: string, value: Loaded) {
 
 /** The image as a cached file once loaded, or why it could not load; `retry` loads it again. */
 export function useGithubImage(context: GithubImageContext | null, source: string) {
-  const key = `${context?.projectId ?? ''}/${context?.repo ?? ''}:${context?.number ?? 0}:${source}`
+  const machine = usePullMachine(context?.projectId)
+  const key = `${pullProjectKey(context?.projectId ?? '', machine)}/${context?.repo ?? ''}:${context?.number ?? 0}:${source}`
   const [state, setState] = useState<{ key: string; image?: Loaded; failure?: ImageFailure; attempt: number }>(() => ({ key, image: cache.get(key), attempt: 0 }))
   const current = state.key === key ? state : { key, image: cache.get(key), attempt: 0 }
   useEffect(() => {
     const hit = cache.get(key)
     if (hit) { setState(s => (s.key === key && s.image === hit ? s : { key, image: hit, attempt: 0 })); return }
     const abort = new AbortController(), attempt = current.attempt
-    void loadGithubImage(context, source, abort.signal).then(image => {
+    void loadGithubImage(context, source, abort.signal, machine).then(image => {
       if (abort.signal.aborted) return
       remember(key, image)
       setState({ key, image, attempt })

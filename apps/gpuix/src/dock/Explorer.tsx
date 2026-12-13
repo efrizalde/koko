@@ -35,6 +35,7 @@ import { Rise } from '../motion/kit.tsx'
 import { LoadingLines } from './loading.tsx'
 import { foldsCase, takeExplorerSelection, useExplorerSelection, type ExplorerRootKind } from './explorerSelection.ts'
 import { openTab } from '../tabs/open.ts'
+import { openDockFile } from './store.ts'
 import { DockEmpty, ErrorLine } from './parts.tsx'
 import { MotionFileTreeRows, type TreeRow } from './MotionFileTree.tsx'
 import { TREE_ROW_HEIGHT, TREE_WINDOW_THRESHOLD, treeWindowRange } from './fileTreeMotion.ts'
@@ -177,8 +178,6 @@ export function Explorer({ projectId, thread, rootKind = 'project', width }: { p
     if (index < 0 || !treeList.current) return
     setFocus(index); scrollToRow(index); reveal.current = null
   }, [rows, scrollToRow])
-  // A file opens as a tab of the thread (ADE-54): one click is the italic preview tab the next click replaces; a double click,
-  // or Enter, keeps it.
   const activate = useCallback((row: TreeRow, keep = false) => {
     reveal.current = null
     if (row.kind === 'directory') {
@@ -187,7 +186,7 @@ export function Explorer({ projectId, thread, rootKind = 'project', width }: { p
     } else if (row.kind === 'error') { setError(null); load(row.path, true) }
     else if (row.kind !== 'loading' && row.kind !== 'empty') {
       setSelected(row.path)
-      if (threadId) openTab(threadId, { kind: 'file', path: row.path, root: rootKind }, { preview: !keep, focus: false })
+      if (threadId) openDockFile(threadId, `file:${rootKind}:${row.path}`, !keep)
     }
   }, [load, threadId, rootKind])
   // How the last file was chosen: Enter/Space opens it without the pane entrance (keyboard actions are instant); a click plays it.
@@ -197,7 +196,6 @@ export function Explorer({ projectId, thread, rootKind = 'project', width }: { p
     setFocus(index); activate(row, clicks >= 2)
     if (tree.current) renderer?.focusElement?.(tree.current.id)
   }, [activate, renderer])
-  // The dock keeps the tree only; files open as tabs beside the chat (ADE-54).
   return <div style={{ display: 'flex', flexGrow: 1, minHeight: 0, minWidth: 0 }}>
     <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, position: 'relative' }}>
       {/* Never shrinks: a long tree squeezed this row until the field hung over the first rows (ADE-60). */}
@@ -235,6 +233,7 @@ export function Explorer({ projectId, thread, rootKind = 'project', width }: { p
       </TreeHost>
       </div>
       {menu && <ContextMenu at={menu.at} onClose={() => setMenu(null)} testId="dock-file-menu">
+        {menu.row.kind === 'file' && threadId && <MenuItem id="open-main" label="Open in main" onSelect={() => openTab(threadId, { kind: 'file', root: rootKind, path: menu.row.path })} />}
         {/* `files.send` reads the project's checkout, so a worktree's row would send the main checkout's file of that name. */}
         <SendToMenu thread={rootKind === 'project' ? thread : undefined} path={menu.row.path} />
         <MenuItem id="relative" label="Copy relative path" onSelect={() => copyText(menu.row.path)} />

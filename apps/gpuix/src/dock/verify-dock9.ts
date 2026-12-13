@@ -37,7 +37,7 @@ try {
   await app.getByTestId(`thread-${thread.id}`).click(); await settle(1000)
   if (!await app.getByTestId('dock-tabs').count()) await app.getByTestId('dock-toggle').click()
   await settle(500)
-  const openTab = async (tab: string) => { await app.getByTestId('dock-add').click(); await app.getByTestId(`dock-add-${tab}`).click(); await settle(900) }
+  const openTab = async (tab: string) => { await app.getByTestId('dock-add').click(); await app.getByTestId(tab === 'preview' ? 'dock-open-preview' : `dock-add-${tab}`).click(); await settle(900) }
   if (ran('preview')) {
     console.log('scenario preview')
     await openTab('preview')

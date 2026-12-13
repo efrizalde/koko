@@ -558,6 +558,8 @@ expression: scopes
   - "network:read"
 - - machines.info
   - "network:read"
+- - machines.load
+  - "network:read"
 - - network.follow_updates.set
   - "network:admin"
 - - network.keep_reachable.set

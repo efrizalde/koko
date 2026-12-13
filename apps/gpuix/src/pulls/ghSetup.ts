@@ -33,13 +33,13 @@ const timers = new Set<ReturnType<typeof setTimeout>>()
 const later = (ms: number, fn: () => void) => { const id = setTimeout(() => { timers.delete(id); fn() }, ms); timers.add(id) }
 
 /** The project's machine runs the command; only this computer's own OS and installers are known. */
-export function machineFor(projectId: string) {
-  const client = prClient(projectId)
-  return { client, local: !!client && machineOfProjectId(projectId) === undefined && activeEnvironment().local }
+export function machineFor(projectId: string, machine?: string) {
+  const client = prClient(projectId, machine)
+  return { client, local: !!client && machineOfProjectId(projectId, machine) === undefined && activeEnvironment().local }
 }
 
-async function open(projectId: string, title: string, command: string, done: () => void) {
-  const { client, local } = machineFor(projectId)
+async function open(projectId: string, title: string, command: string, done: () => void, machine?: string) {
+  const { client, local } = machineFor(projectId, machine)
   if (!client) return
   owner = client
   ghSheet.set({ sheet: { title, info: null, exited: false, error: null, done } })
@@ -61,16 +61,16 @@ export function runInSetupSheet(projectId: string, title: string, command: strin
 }
 
 /** "Install GitHub CLI": winget on Windows, Homebrew on a Mac that has it, else the install guide. `done` runs when the sheet closes. */
-export function installGh(projectId: string, done: () => void): void {
-  const { local } = machineFor(projectId)
+export function installGh(projectId: string, done: () => void, machine?: string): void {
+  const { local } = machineFor(projectId, machine)
   const command = local ? ghInstallCommand(process.platform) : null
   if (!command) { openQuietly(GH_INSTALL_URL); return }
-  void open(projectId, 'Install GitHub CLI', command, done)
+  void open(projectId, 'Install GitHub CLI', command, done, machine)
 }
 
 /** "Sign in to GitHub": gh's own browser sign-in in a terminal. */
-export function signInGh(projectId: string, done: () => void): void {
-  void open(projectId, 'Sign in to GitHub', GH_SIGN_IN, done)
+export function signInGh(projectId: string, done: () => void, machine?: string): void {
+  void open(projectId, 'Sign in to GitHub', GH_SIGN_IN, done, machine)
 }
 
 export const ghSheetExited = () => ghSheet.set((s) => ({ sheet: s.sheet ? { ...s.sheet, exited: true } : s.sheet }))

@@ -1,0 +1,166 @@
+import { useEffect, useMemo, useState } from 'react'
+import { asError } from '../../../../packages/koko-client/src/problem.ts'
+import type { PrListRepo, Project, Thread } from '../../../../packages/koko-client/src/types.ts'
+import { Button } from '../kit/Button.tsx'
+import { IconButton } from '../kit/IconButton.tsx'
+import { SearchField } from '../kit/SearchField.tsx'
+import { Segmented } from '../kit/Segmented.tsx'
+import { N } from '../nav/glyphs.ts'
+import { prCall, PullMachine } from '../pulls/client.ts'
+import { IssueDetail } from '../pulls/issues/IssueDetail.tsx'
+import { IssueRow } from '../pulls/issues/IssueRow.tsx'
+import { hasPullRequests, memberName } from '../pulls/list/model.ts'
+import { PrListRow } from '../pulls/list/PrListRow.tsx'
+import { Detail } from '../pulls/PrDetail.tsx'
+import { PrLoading, Problem } from '../pulls/PrStates.tsx'
+import { PR_SCROLL_LAYOUT } from '../pulls/scroll-layout.ts'
+import { load, save } from '../shell/persist.ts'
+import { machineOfThreadId, ownProjectId, threadSyncKey, useApp, useMachineView, useThreadLive, type StateThread } from '../state.ts'
+import { Label, useTheme } from '../ui.tsx'
+import { column, row } from '../usage/controls.tsx'
+import { appendLinkedIssues, linkedItemKey, matchingLinkedItems, restoreLinkedView, type LinkedItem, type LinkedView } from './linkedItemsModel.ts'
+import { DockEmpty } from './parts.tsx'
+import { chooseTab, setDock } from './store.ts'
+
+const KINDS = [{ value: 'pulls', label: 'Pull requests' }, { value: 'issues', label: 'Issues' }]
+const STATES = [{ value: 'open', label: 'Open' }, { value: 'closed', label: 'Closed' }, { value: 'all', label: 'All' }]
+const LIMIT = 100
+
+const viewKey = (scope: string, projectId: string) => `koko.dock.links.${scope}.${projectId}`
+const targets = new Set<(key: string, view: LinkedView) => void>()
+
+export function openLinkedItem(threadId: string, machine: string | undefined, projectId: string, kind: LinkedView['kind'], detail: NonNullable<LinkedView['detail']>) {
+  const key = viewKey(threadSyncKey(threadId, machine), projectId)
+  const view: LinkedView = { kind, detail, state: load<LinkedView | null>(key, null)?.state ?? 'open' }
+  save(key, view)
+  for (const target of targets) target(key, view)
+  chooseTab(threadId, 'links')
+  setDock(threadId, { open: true }, machine)
+}
+
+export function LinkedItems({ thread, width }: { thread: Thread; width: number }) {
+  const machine = useApp(s => s.selectedId === thread.id ? s.selectedMachineId : machineOfThreadId(thread.id, (thread as StateThread).machineId))
+  const projectId = thread.coordinator_project_id ?? ownProjectId(thread)
+  const local = useApp(s => machine ? undefined : s.projects.find(p => p.id === projectId))
+  const ready = useApp(s => s.listsLoaded)
+  const connected = useApp(s => s.status === 'open')
+  const live = useThreadLive(thread.id, machine)
+  const scope = viewKey(threadSyncKey(thread.id, machine), projectId)
+  if (!live || (!machine && !connected)) return <DockEmpty icon={N.pullRequest} title="Machine offline" body="Pull requests and issues will load when this machine reconnects." />
+  if (!ready) return <PrLoading label="Loading project…" kind="list" />
+  return <div {...PR_SCROLL_LAYOUT} testId="dock-links" style={{ ...column, flexGrow: 1, minWidth: 0, minHeight: 0 }}>
+    <PullMachine.Provider value={machine}>
+      {machine ? <RemoteProject key={scope} machine={machine} projectId={projectId} scope={scope} width={width} />
+        : <Items key={scope} project={local} scope={scope} width={width} />}
+    </PullMachine.Provider>
+  </div>
+}
+
+function RemoteProject({ machine, projectId, scope, width }: { machine: string; projectId: string; scope: string; width: number }) {
+  const { projects } = useMachineView()
+  for (const logical of projects) {
+    const match = logical.instances.find(i => i.machineId === machine && i.project.id === projectId)
+    if (match) return <Items project={match.project} scope={scope} width={width} machine={machine} />
+  }
+  return <DockEmpty icon={N.pullRequest} title="Project unavailable" body="This machine no longer lists the thread’s project." />
+}
+
+interface ItemsProps { project: Project | undefined; scope: string; width: number; machine?: string }
+function Items({ project, scope, width, machine }: ItemsProps) {
+  if (!project || !hasPullRequests(project)) return <DockEmpty icon={N.pullRequest} title="No Git repository" body="Open a thread in a Git project to see its pull requests and issues." />
+  return <Browser project={project} scope={scope} width={width} machine={machine} />
+}
+
+interface Page { items: LinkedItem[]; failures: PrListRepo[]; next?: number; error?: Error }
+
+function Browser({ project, scope, width, machine }: ItemsProps & { project: Project }) {
+  const t = useTheme()
+  const [view, setView] = useState(() => restoreLinkedView(project, load<LinkedView | null>(scope, null)))
+  const { kind, state, detail } = view
+  const [query, setQuery] = useState('')
+  const [focus, setFocus] = useState<string | null>(null)
+  const [page, setPage] = useState<Page | null>(null)
+  const [offset, setOffset] = useState<number | null>(detail ? null : 0)
+  const noun = kind === 'pulls' ? 'pull requests' : 'issues'
+  const update = (next: LinkedView) => { save(scope, next); setView(next) }
+  const refresh = () => { setPage(null); setOffset(0); setFocus(null) }
+  useEffect(() => {
+    const openTarget = (key: string, next: LinkedView) => {
+      if (key !== scope) return
+      setView(restoreLinkedView(project, next))
+      setQuery('')
+      setPage(null)
+      setOffset(null)
+      setFocus(null)
+    }
+    targets.add(openTarget)
+    return () => { targets.delete(openTarget) }
+  }, [scope, project])
+  useEffect(() => {
+    if (offset === null) return
+    let canceled = false
+    const params = { project_id: project.id, state, limit: LIMIT }
+    const request = kind === 'pulls' ? prCall(project.id, 'github.pr.list', params, machine)
+      : prCall(project.id, 'github.issue.list', { ...params, offset }, machine)
+    void request.then(result => {
+      if (canceled) return
+      const failures = result.repos?.filter(m => m.error && !m.skipped) ?? []
+      if ('pull_requests' in result) setPage({ items: result.pull_requests, failures })
+      else setPage(previous => ({
+        items: offset && previous ? appendLinkedIssues(previous.items, result.issues) : result.issues,
+        failures, next: result.has_more && result.issues.length ? offset + result.issues.length : undefined,
+      }))
+      setOffset(null)
+    }, error => {
+      if (canceled) return
+      setPage(previous => ({ ...(previous ?? { items: [], failures: [] }), error: asError(error) }))
+      setOffset(null)
+    })
+    return () => { canceled = true }
+  }, [project.id, machine, kind, state, offset])
+  const rows = useMemo(() => page ? matchingLinkedItems(project, page.items, query) : [], [page, project, query])
+  const open = ({ number, repo }: LinkedItem) => update({ ...view, detail: { number, repo } })
+  const back = () => { update({ ...view, detail: null }); if (!page) refresh() }
+  if (detail) {
+    const props = { ...detail, project, width, onBack: back }
+    const key = `${scope}.${detail.repo ?? ''}:${detail.number}`
+    return kind === 'issues' ? <IssueDetail key={key} {...props} /> : <Detail key={key} {...props} viewKey={key} onChanged={() => setPage(null)} />
+  }
+  const move = (at: number, key: string) => {
+    const next = key === 'down' ? at + 1 : key === 'up' ? at - 1 : key === 'home' ? 0 : key === 'end' ? rows.length - 1 : -1
+    if (rows[next]) setFocus(linkedItemKey(rows[next]))
+  }
+  const failure = page?.failures[0]
+  const error = page?.error ?? (failure && { message: failure.error, data: { problem: failure.problem } })
+  return <>
+    <div style={{ ...column, padding: 12, gap: 8, flexShrink: 0 }}>
+      <div style={{ ...row, gap: 8 }}>
+        <Segmented testId="dock-links-kind" size="sm" tone="neutral" aria-label="Project items" options={KINDS} value={kind} onChange={value => { update({ ...view, kind: value as LinkedView['kind'] }); setQuery(''); refresh() }} />
+        <Label color={t.textSecondary} size={12} truncate style={{ flexGrow: 1, minWidth: 0 }}>{project.name}</Label>
+        <IconButton testId="dock-links-refresh" label={`Refresh ${noun}`} icon={N.refresh} disabled={offset !== null} onClick={refresh} />
+      </div>
+      <div style={{ ...row, gap: 8 }}>
+        <Segmented testId="dock-links-state" size="sm" tone="neutral" aria-label="State" options={STATES} value={state} onChange={value => { update({ ...view, state: value as LinkedView['state'] }); refresh() }} />
+        <div style={{ flexGrow: 1, minWidth: 0 }}><SearchField testId="dock-links-search" size="sm" width="100%" label={`Search ${noun}`} placeholder={`Search ${noun}`} value={query} onChange={text => { setQuery(text); setFocus(null) }} onKeyDown={e => { if (e.key === 'down') move(-1, 'down'); if (e.key === 'escape') setQuery('') }} onSubmit={() => { if (rows[0]) open(rows[0]) }} /></div>
+      </div>
+    </div>
+    <virtual-list {...PR_SCROLL_LAYOUT} testId="dock-links-list" estimatedItemHeight={72} style={{ flexGrow: 1, minHeight: 0 }}>
+      {!page && <div key="loading" style={{ padding: 20 }}><PrLoading kind="list" label={`Loading ${noun}…`} /></div>}
+      {error && <div key="error" style={{ ...column, padding: 16, gap: 8 }}>
+        {!!page?.failures.length && <Label color={t.textSecondary} size={13}>{page.failures.map(f => f.name).join(', ')}</Label>}
+        <Problem error={error} projectId={project.id} noun={noun} refresh={refresh} />
+      </div>}
+      {page && !error && !rows.length && <div key="empty" testId="dock-links-empty" style={{ ...column, padding: 20, gap: 8, alignItems: 'flex-start' }}>
+        <Label color={t.text} size={14} weight={500}>{query.trim() ? `No matching ${noun}` : `No ${state === 'all' ? '' : state + ' '}${noun}`}</Label>
+        {query.trim() && <Button size="sm" onClick={() => setQuery('')}>Clear search</Button>}
+      </div>}
+      {rows.map((item, i) => {
+        const id = linkedItemKey(item)
+        const handlers = { selected: false, focused: focus === id, onFocus: () => setFocus(id), onOpen: () => open(item), onKey: (key: string) => move(i, key) }
+        return 'head' in item ? <PrListRow key={id} item={{ project, pr: item }} {...handlers} />
+          : <IssueRow key={id} issue={item} projectId={project.id} repoName={memberName(project, item.repo) ?? project.name} {...handlers} />
+      })}
+      {page?.next !== undefined && <div key="more" style={{ ...row, padding: 12, justifyContent: 'center' }}><Button testId="dock-links-more" size="sm" disabled={offset !== null} busy={offset !== null} onClick={() => setOffset(page.next!)}>Show more issues</Button></div>}
+    </virtual-list>
+  </>
+}

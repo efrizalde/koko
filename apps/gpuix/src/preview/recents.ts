@@ -4,8 +4,12 @@ import { addSourceRecent, parseSourceRecents, recentIdentity, type PreviewRecent
 import { getState } from '../state.ts'
 import { activeEnvironment } from '../shell/environment.ts'
 import { load, save } from '../shell/persist.ts'
+import { browserOwner } from './identity.ts'
 const cache = new Map<string, readonly PreviewRecent[]>(), listeners = new Set<() => void>()
-export function recentsKeyForThread(id: string) { return `koko.preview.recents.${activeEnvironment().id}.${getState().threads.find(t => t.id === id)?.project_id ?? 'free'}` }
+export function recentsKeyForThread(session: string) {
+  const id = browserOwner(session)
+  return `koko.preview.recents.${activeEnvironment().id}.${getState().threads.find(t => t.id === id)?.project_id ?? 'free'}`
+}
 function read(key: string) {
   if (!cache.has(key)) cache.set(key, parseSourceRecents(load<string | null>(key, null)))
   return cache.get(key)!

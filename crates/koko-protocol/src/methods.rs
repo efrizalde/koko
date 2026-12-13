@@ -7071,6 +7071,7 @@ method!(NetworkAllowSet, "network.allow.set", Some(Scope::NetworkAdmin), Network
 method!(NetworkUpdateAll, "network.update_all", Some(Scope::NetworkAdmin), Empty, NetworkUpdateAllResult);
 method!(NetworkDoctor, "network.doctor", Some(Scope::NetworkRead), NetworkDoctorParams, DoctorReport);
 method!(MachinesInfo, "machines.info", Some(Scope::NetworkRead), Empty, MachineInfo);
+method!(MachinesLoad, "machines.load", Some(Scope::NetworkRead), MachinesLoadParams, MachineLoad);
 method!(NetworkFollowUpdatesSet, "network.follow_updates.set", Some(Scope::NetworkAdmin), NetworkFollowUpdatesParams, NetworkStatus);
 method!(NetworkKeepReachableSet, "network.keep_reachable.set", Some(Scope::NetworkAdmin), NetworkKeepReachableParams, NetworkStatus);
 
@@ -7543,6 +7544,7 @@ registry!(
     NetworkUpdateAll,
     NetworkDoctor,
     MachinesInfo,
+    MachinesLoad,
     NetworkFollowUpdatesSet,
     NetworkKeepReachableSet,
     PeerOpsSync,
