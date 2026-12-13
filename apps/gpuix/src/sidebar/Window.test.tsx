@@ -36,9 +36,13 @@ test('sidebar bounds follow jumps with bounded bodies, sparse slots and overlay/
     return <text>{`Body ${index}`}</text>
   }
   let entries: SidebarWindowEntry[] = Array.from({ length: 3000 }, (_, index) => ({ key: String(index), height: index % 16 === 0 ? 40 : 30, render: (first: boolean) => <Body index={index} first={first} /> }))
+  const project = { id: '1000', name: 'Atlas' } as NonNullable<SidebarWindowEntry['project']>
+  entries[1000]!.project = entries[1001]!.project = project
+  const headings: (string | null)[] = []
+  const onProject = (current: SidebarWindowEntry['project'] | null) => { headings.push(current?.name ?? null) }
   function List() {
     const [list, setList] = useState<PublicInstance | null>(null)
-    return <SidebarWindow entries={entries} list={list} box={null} setList={setList} />
+    return <SidebarWindow entries={entries} list={list} box={null} setList={setList} onProject={onProject} />
   }
   const root = createRoot(renderer)
   const settle = async () => { await Bun.sleep(1); flushSync(() => {}); await Bun.sleep(1) }
@@ -64,12 +68,19 @@ test('sidebar bounds follow jumps with bounded bodies, sparse slots and overlay/
     flushSync(() => open.get(0)!(true)); await settle()
     await move(1000, 10)
     expect(mounted.has(1000)).toBe(true); expect(mounted.has(0)).toBe(true)
+    // The header is still in view. Scrolling one row inside the mounted
+    // buffer must pin its name even though the virtual window doesn't move.
+    expect(headings).toEqual([])
+    await move(1001, 11)
+    expect(headings).toEqual(['Atlas'])
     flushSync(() => open.get(0)!(false)); await settle()
     expect(mounted.has(0)).toBe(false)
     // Cached replay can deliver older frame numbers after newer ones.
     await move(1500, 9); expect(mounted.has(1000)).toBe(true); expect(mounted.has(1500)).toBe(false)
-    await move(2000, 11); expect(mounted.has(2000)).toBe(true); expect(mounted.has(1000)).toBe(false)
-    await move(0, 12); expect(mounted.has(0)).toBe(true); expect(firstMounts.get(0)).toBe(false)
+    expect(headings).toEqual(['Atlas'])
+    await move(2000, 12); expect(mounted.has(2000)).toBe(true); expect(mounted.has(1000)).toBe(false)
+    expect(headings).toEqual(['Atlas', null])
+    await move(0, 13); expect(mounted.has(0)).toBe(true); expect(firstMounts.get(0)).toBe(false)
     expect(mounted.size).toBeLessThan(140); expect(observers.size).toBeLessThan(140)
     expect(hosts.size).toBeLessThan(300)
   } finally { root.unmount() }

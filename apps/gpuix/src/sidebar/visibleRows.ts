@@ -46,6 +46,6 @@ export function visibleSidebarRows(): Row[] {
     archivedCounts: state.archivedCounts,
     goneCopies: goneCopiesOf,
     now: Date.now(),
-    space: { id: space?.id ?? null, name: space && spaces.length >= 2 ? space.name : null, count: spaces.length },
+    space: { id: space?.id ?? null, count: spaces.length },
   })
 }

@@ -13,15 +13,14 @@ import { dropIndex, moveProject, orderProjects } from '@/state/sidebarOrganize'
 import { isFreeChatProject } from '../../../../packages/koko-client/src/types.ts'
 import { isWindowVisible } from '../native/visibility.ts'
 import { listScrollTop } from '../native/listScroll.ts'
-import { Icon } from '../icons.tsx'
-import { N } from '../nav/glyphs.ts'
+import { CoordinatorMark, ProjectMark, markSlot, rowIndent } from './marks.tsx'
 import { addWindowKeyHandler } from '../nav/keys.ts'
 import { getNav, setNav } from '../nav/store.ts'
 import { getState, subscribe as subscribeState } from '../state.ts'
 import { currentSpaceId } from '../spaces/current.ts'
 import { getSpaceScroller, hitSpaceTarget, measureSpaceTargets, publishSpaceDrag, spaceTargetCount, spaceTargetRect } from '../spaces/drop.ts'
 import { getSpaces, moveProjectToSpace } from '../spaces/store.ts'
-import { Label, ProviderMark, REDUCED_MOTION, useTheme } from '../ui.tsx'
+import { ink, Label, ProviderMark, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { DragGhost, DropSlot, type Rect, type Settle } from '../drag/Ghost.tsx'
 import { leftCapture } from '../drag/leave.ts'
 import { edgeSpeed, startFrameLoop } from '../drag/edge.ts'
@@ -32,7 +31,7 @@ import { EASE } from '../motion/tokens.ts'
 import { createVelocityTracker } from '../drag/velocity.ts'
 import { bindNativeCarry, createCarryStore } from '../drag/carry.ts'
 import { PaintTranslate } from '../drag/PaintTranslate.tsx'
-import { rowHeight } from './motion.tsx'
+import { rowHeight, threadFrames } from './motion.tsx'
 import type { Row } from './model.ts'
 
 const THRESHOLD = 6
@@ -40,8 +39,7 @@ const THRESHOLD = 6
 const GAP = 12
 const HEADER = 28
 const END = 6
-const BLOCK_KINDS = new Set<Row['kind']>(['project', 'thread', 'child', 'more', 'no-threads', 'create-coordinator', 'older', 'archived'])
-export const inProjectBlock = (row: Row) => BLOCK_KINDS.has(row.kind)
+export const inProjectBlock = (row: Row) => row.kind === 'project' || !!row.frame
 
 export type Block = { id: string; keys: string[]; top: number; height: number }
 type Drag = {
@@ -357,13 +355,20 @@ function scrollStep(dt: number) {
 }
 
 /** Wraps one row of a project: a translation that springs, and a fade-in when the held project lands. */
-export function BlockRow({ id, children }: { id: string; children: ReactNode }) {
+export function BlockRow({ id, frame, children }: { id: string; frame?: Row['frame']; children: ReactNode }) {
+  const t = useTheme()
   const shift = useSyncExternalStore(projectShift.subscribe, () => projectShift.get(id))
   const hide = useSyncExternalStore(subscribe, () => hidden.has(id))
   const snap = projectShift.instant()
   return (
     <PaintTranslate initial={false} animate={{ translateX: 0, translateY: shift }} transition={REDUCED_MOTION || snap ? { duration: 0 } : SPRING.shift} style={{ display: 'flex', flexDirection: 'column', width: '100%' }}>
-      <motion.div initial={false} animate={{ opacity: hide ? 0 : 1 }} transition={{ duration: REDUCED_MOTION || hide ? 0 : 0.14 }} style={{ display: 'flex', flexDirection: 'column', width: '100%' }}>
+      <motion.div initial={false} animate={{ opacity: hide ? 0 : 1 }} transition={{ duration: REDUCED_MOTION || hide ? 0 : 0.14 }} style={{
+        display: 'flex', flexDirection: 'column', alignSelf: 'stretch',
+        ...(frame && {
+          marginLeft: 6, marginRight: 6, borderLeftWidth: 1, borderRightWidth: 1,
+          borderColor: ink(t, 0.12), ...threadFrames[frame],
+        }),
+      }}>
         {children}
       </motion.div>
     </PaintTranslate>
@@ -417,14 +422,15 @@ function ProjectCarryGhost({ drag, onSettled, pacing, children }: { drag: Drag; 
 
 function GhostRow({ row }: { row: Row }) {
   const t = useTheme()
-  const label = row.kind === 'project' ? row.project.name : row.kind === 'thread' || row.kind === 'child' ? row.thread.title || 'Untitled' : row.kind === 'more' ? `Show ${row.count} more` : row.kind === 'create-coordinator' ? 'Create coordinator' : row.kind === 'no-threads' ? 'No threads yet' : ''
+  const thread = row.kind === 'child' ? getNav().children[row.key] ?? row.thread : row.kind === 'thread' ? row.thread : null
   const header = row.kind === 'project'
-  const indent = header ? 8 : 12 + (row.kind === 'thread' || row.kind === 'child' ? 20 + row.depth * 20 : 20)
+  const label = header ? row.project.name : thread ? thread.coordinator_project_id ? 'Coordinator' : thread.title || 'Untitled' : row.kind === 'more' ? `Show ${row.count} more` : row.kind === 'no-threads' ? 'No threads yet' : ''
+  const indent = rowIndent(row.kind === 'thread' || row.kind === 'child' ? row.depth : 0) + (row.frame ? 7 : 0)
   return (
     <div style={{ pointerEvents: 'none', display: 'flex', alignItems: 'center', gap: 8, height: header ? HEADER : (rowHeight(row) ?? 30), flexShrink: 0, paddingLeft: indent, paddingRight: 8 }}>
-      {header && <Icon source={N.folder} size={16} color={t.textSecondary} />}
-      {(row.kind === 'thread' || row.kind === 'child') && <ProviderMark kind={row.thread.provider.kind} size={14} />}
-      <Label color={header ? t.text : t.textSecondary} truncate style={{ pointerEvents: 'none' }}>{label}</Label>
+      {header && <ProjectMark project={row.project} open={row.open} />}
+      {thread && <div style={markSlot}>{thread.coordinator_project_id ? <CoordinatorMark /> : <ProviderMark kind={thread.provider.kind} size={12} />}</div>}
+      <Label color={header ? t.text : t.textSecondary} weight={header ? 600 : undefined} truncate style={{ pointerEvents: 'none' }}>{label}</Label>
     </div>
   )
 }

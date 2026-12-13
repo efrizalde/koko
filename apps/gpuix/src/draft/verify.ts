@@ -142,6 +142,7 @@ for (const look of ['dark', 'light', 'glass'] as Look[]) {
       await shot(f, 'new-chat-dark-attached')
       await f.app.getByTestId('draft-attached-task-remove').click()
       await settle(f)
+      await f.app.getByTestId(`project-${gallery}`).hover()
       await f.app.getByTestId(`create-coordinator-${gallery}`).click()
       await Bun.sleep(400)
       await settle(f)

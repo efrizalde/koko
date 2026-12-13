@@ -36,7 +36,7 @@ watch(process.env.SIDEBAR_INPUT!, () => {
     const visit = (fiber:any) => {
       if (!fiber) return
       const name = fiber.type?.name ?? fiber.type?.type?.name
-      if (['ProjectHeader','ThreadRow','CreateCoordinatorRow'].includes(name)) {
+      if (['ProjectHeader','ThreadRow'].includes(name)) {
         const hooks:unknown[]=[]; let hook=fiber.memoizedState
         while(hook){hooks.push(hook.memoizedState);hook=hook.next}
         rows.push({name,id:fiber.memoizedProps?.project?.id ?? fiber.memoizedProps?.thread?.id,hooks:hooks.filter(h=>typeof h==='boolean')})

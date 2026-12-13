@@ -26,7 +26,7 @@ import type { GoneCopy } from '../machines/merged.ts'
 // Thread panel rows (`views/Sidebar.tsx`, `views/subagents/SubagentSidebarRow.tsx`,
 // `lib/kit/sidebarRowStyles.ts`). Rows are 28px with an 8px radius, 14px text,
 // `--sidebar-accent` on hover and `--sidebar-accent-active` when selected.
-// Hovering a row swaps its resting glyph for its actions: they fade and slide in
+// Hovering a thread swaps its resting glyph for its actions: they fade and slide in
 // like `.t-reveal` (sidebar/motion.tsx), and the glyph fades back afterwards.
 //
 // Each row is memoized and owns its hover state, so moving the pointer re-renders
@@ -48,6 +48,7 @@ import { callThread, getState, prefetchThread, toggleProject as toggleProjectSta
 import { PREFETCH_HOVER_MS } from '../../../../packages/koko-client/src/threadWarmth.ts'
 import { glyphOfMachine, machineHub } from '../machines/index.ts'
 import { MachineBadge } from './MachineBadge.tsx'
+import { CoordinatorMark, ProjectMark, coordinatorIcon, markSlot, rowIndent } from './marks.tsx'
 import { forkTargetsOf } from '../fork/targets.ts'
 import { canProvision } from '../provision/targets.ts'
 import { PROVISION_COPY } from '../../../../packages/koko-client/src/provision.ts'
@@ -85,13 +86,9 @@ function useWasRevealed(reveal: boolean) {
 export const INSET = { paddingLeft: 6, paddingRight: 6 } as const
 /** `pr-[4.75rem]`: room for the revealed actions. */
 const ACTIONS_PAD = 76
-/** The project row's trailing room for the New thread button, 4px clear of the title. */
-const PROJECT_PAD = 24
-/**
- * Where a row's trailing `sm` buttons sit: centred on the row's height (never a fixed `top`, which drifts when the
- * kit's control height changes), with the 15px glyph 8.5px from the edge, the row's own padding. The project row's
- * activity glyph then ends 6px before the New thread glyph (`PROJECT_PAD - 2` from the row padding).
- */
+/** Reserve one square per project action and the gap between them. */
+const PROJECT_ACTION_GAP = 2
+const PROJECT_TINT = 0.04
 const TRAILING = { position: 'absolute', top: 0, bottom: 0, right: 4, display: 'flex', alignItems: 'center' } as const
 
 export const accent = (t: Theme) => t.v('--sidebar-accent')
@@ -235,18 +232,18 @@ function DraftMarker() {
 
 /**
  * Tree connectors for a nested row (`../tree`), in the row box's coordinates (the `INSET` padding included). A parent at
- * level L hangs its children from a stem under its provider mark (x = 44 + 20·L); each child's tick stops 3px short
+ * level L hangs its children from a stem under its provider mark; each child's tick stops 3px short
  * of its own mark, the last child ends the stem in the elbow, and a child with children of its own wears its chevron
  * on the junction. `anchor` is the mark's centre line.
  */
 function rowTree({ depth, last, rails, open, toggle, anchor }: { depth: number; last: boolean; rails: number; open: boolean; toggle: boolean; anchor: number }): TreeShape {
-  const stem = (level: number) => INSET.paddingLeft + 38 + level * 20
+  const stem = (level: number) => INSET.paddingLeft + rowIndent(level) + markSlot.width / 2
   const outer: number[] = []
   for (let level = 0; level < depth - 1; level++) if (rails & (1 << level)) outer.push(stem(level))
   return {
     anchor,
     rails: outer,
-    ...(depth > 0 ? { branch: { x: stem(depth - 1), joint: toggle ? 'toggle' : 'node', last, tickEnd: INSET.paddingLeft + 32 + depth * 20 - TICK_GAP } } : {}),
+    ...(depth > 0 ? { branch: { x: stem(depth - 1), joint: toggle ? 'toggle' : 'node', last, tickEnd: stem(depth) - 6 - TICK_GAP } } : {}),
     // Under the 12px mark, a hairline gap below its glyph.
     ...(open ? { below: { x: stem(depth), from: anchor + 6 + TICK_GAP } } : {}),
   }
@@ -268,8 +265,8 @@ function ChildToggle({ depth, open, onToggle, label, testId }: { depth: number; 
       role="button"
       {...bind}
       onClick={onToggle}
-      // A root row's chevron leads its mark; a nested row's sits on its parent's stem, under the parent's mark.
-      style={{ position: 'absolute', left: depth === 0 ? 5 : 6 + depth * 20, top: 2, width: 24, height: 24, display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: 6, cursor: 'pointer' }}
+      // Roots swap their mark for the disclosure on hover. Nested toggles sit on the parent's stem.
+      style={{ position: 'absolute', left: rowIndent(Math.max(0, depth - 1)) + markSlot.width / 2 - 12, top: 2, width: 24, height: 24, display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: 6, cursor: 'pointer' }}
     >
       <Chevron open={open} color={hover ? t.text : muted(t, 1)} />
     </div>
@@ -309,7 +306,11 @@ function AddProjectButton() {
 
 // ---- section label ("Projects", with filter and add) ----
 
-export const SectionLabel = memo(function SectionLabel({ text = 'Projects' }: { text?: string }) {
+export const SectionLabel = memo(function SectionLabel({ text = 'Projects', project, onReturn }: {
+  text?: string
+  project: Project | null
+  onReturn: (id: string) => void
+}) {
   const t = useTheme()
   const filter = useNav((s) => s.filter)
   const threads = useNav(() => getState().threads)
@@ -320,8 +321,15 @@ export const SectionLabel = memo(function SectionLabel({ text = 'Projects' }: { 
   const agents = useMemo(() => threadAgents(threads, filter), [threads, filter])
   return (
     <div style={{ paddingTop: 10, paddingBottom: 4, ...INSET }}>
-      <div style={{ position: 'relative', display: 'flex', alignItems: 'center', height: 28, paddingLeft: 8, paddingRight: 76, gap: 6 }}>
-        <Label color={muted(t, 0.58)} truncate>{text}</Label>
+      <div style={{ position: 'relative', display: 'flex', alignItems: 'center', height: 28, paddingLeft: 8, paddingRight: 68, gap: 6, borderRadius: 7, backgroundColor: project ? ink(t, PROJECT_TINT) : undefined }}>
+        {project ? (
+          <div testId={`sticky-project-${project.id}`} role="button" aria-label={`Scroll to ${project.name}`}
+            onClick={() => onReturn(project.id)}
+            style={{ display: 'flex', alignItems: 'center', height: 28, gap: 8, minWidth: 0, flexGrow: 1, cursor: 'pointer' }}>
+            <div style={markSlot}><ProjectMark project={project} open sticky /></div>
+            <Label color={t.text} weight={600} truncate>{project.name}</Label>
+          </div>
+        ) : <Label color={muted(t, 0.7)} truncate>{text}</Label>}
         {filtering && (
           <>
             <Label color={muted(t, 0.58)}>·</Label>
@@ -392,14 +400,28 @@ export const MessageRow = memo(function MessageRow({ text, clearFilter }: { text
 
 // ---- project header ----
 
+function CollapsedStatus({ threads }: { threads: readonly Thread[] }) {
+  const signal = useNav(({ activity, pending }) => {
+    let result: ThreadActivityState | undefined
+    for (const thread of threads) {
+      if (thread.status === 'awaiting-approval' || pending[thread.id]?.child) return 'awaiting-approval'
+      if (thread.status === 'running' || activity[thread.id] === 'working') result = 'working'
+      else if (!result) result = activity[thread.id]
+    }
+    return result
+  })
+  if (!signal) return null
+  return signal === 'awaiting-approval' ? <StatusGlyph status={signal} /> : <StatusGlyph status="idle" activity={signal} />
+}
+
 export const ProjectHeader = memo(function ProjectHeader({
   project,
   first,
   open,
   active,
-  status,
-  activity,
+  collapsedThreads,
   hasDraft,
+  hasCoordinator,
   canMoveUp,
   canMoveDown,
   kb,
@@ -409,9 +431,9 @@ export const ProjectHeader = memo(function ProjectHeader({
   first: boolean
   open: boolean
   active: boolean
-  status: 'awaiting-approval' | 'running' | 'idle' | null
-  activity: ThreadActivityState | undefined
+  collapsedThreads?: readonly Thread[]
   hasDraft: boolean
+  hasCoordinator: boolean
   canMoveUp: boolean
   canMoveDown: boolean
   kb?: RowKeyboard
@@ -422,7 +444,6 @@ export const ProjectHeader = memo(function ProjectHeader({
   const menu = useContextMenu()
   const { renderer } = useGpuix()
   const headerRef = useRef<PublicInstance | null>(null)
-  const wasHovered = useWasRevealed(hover)
   const g = useGlass()
   const renaming = useRenamingProject(project.id)
   useSidebarRowLease(renaming)
@@ -432,6 +453,8 @@ export const ProjectHeader = memo(function ProjectHeader({
     menu: () => { const b = headerRef.current ? renderer?.getElementBounds?.(headerRef.current.id) : null; menu.openAt(b?.x ?? 0, (b?.y ?? 0) + (b?.height ?? 0)) },
   }, cursorFocused)
   const group = isGroupProject(project)
+  const actionWidth = (hasCoordinator ? 1 : 2) * (CONTROL.sm.height + PROJECT_ACTION_GAP)
+  const fill = ink(t, active ? 0.09 : hover ? 0.075 : PROJECT_TINT)
   const [name, setName] = useState(project.name)
   // Esc (and Enter) end the edit before the blur they cause: only the first one counts.
   const editableFocus = useEditableFocusNote()
@@ -483,23 +506,19 @@ export const ProjectHeader = memo(function ProjectHeader({
             alignItems: 'center',
             gap: 8,
             height: 28,
-            paddingLeft: 8,
-            paddingRight: 8,
-            borderRadius: 8,
+            paddingLeft: rowIndent(0) - 1,
+            paddingRight: 7 + CONTROL.sm.height + actionWidth,
+            borderColor: ink(t, 0.12),
+            borderLeftWidth: 1, borderRightWidth: 1, borderTopWidth: 1,
+            borderTopLeftRadius: 8, borderTopRightRadius: 8,
+            ...(open ? { paddingBottom: 1 } : { borderBottomWidth: 1, borderBottomLeftRadius: 8, borderBottomRightRadius: 8 }),
             cursor: 'pointer',
-            ...(active ? { backgroundColor: accentActive(t) } : hover ? { backgroundColor: accent(t) } : {}),
+            backgroundColor: fill,
             ...(rowFocus.focused ? { boxShadow: focusRing(t) } : {}),
-            ...pressRow(t, active ? accentActive(t) : accent(t)),
+            ...pressRow(t, fill),
           }}
         >
-          <div style={{ display: 'flex', width: 16, height: 16, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-            {/* The folder fades back in as the disclosure control leaves. */}
-            {!hover && (
-              <FadeBack play={wasHovered}>
-                <Icon source={group ? N.folders : open ? N.folderOpen : N.folder} size={16} color={resting(t)} />
-              </FadeBack>
-            )}
-          </div>
+          <div style={markSlot}><ProjectMark project={project} open={open} /></div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexGrow: 1, minWidth: 0 }}>
             {renaming ? (
               <input
@@ -515,36 +534,25 @@ export const ProjectHeader = memo(function ProjectHeader({
                 style={{ flexGrow: 1, minWidth: 0, height: 20, paddingLeft: 4, paddingRight: 4, borderRadius: 4, borderWidth: 1, borderColor: t.v('--ring'), backgroundColor: raisedFill(g, t.surface), color: t.text, fontSize: 14 }}
               />
             ) : (
-              <Label color={active ? t.text : resting(t)} truncate>
+              <Label color={t.text} weight={600} truncate>
                 {project.name}
               </Label>
             )}
             {group && !renaming && <RepoBadge project={project} emphasized={active || hover} />}
             {hasDraft && !renaming && <DraftMarker />}
-            {/* Room for the always-visible New thread button. */}
-            <PadTween width={PROJECT_PAD} cancelGap={8} />
           </div>
-          {!open && status && !hover && (
-            <div style={{ display: 'flex', minWidth: 26, justifyContent: 'flex-end', alignItems: 'center', flexShrink: 0, marginRight: PROJECT_PAD - 2 }}>
-              <StatusGlyph status={status} activity={activity} />
-            </div>
+          {!renaming && collapsedThreads && <CollapsedStatus threads={collapsedThreads} />}
+        </div>
+        <div style={{ ...TRAILING, gap: PROJECT_ACTION_GAP }}>
+          {!hasCoordinator && (
+            <SidebarIconButton icon={coordinatorIcon.source} size="sm" glyph={coordinatorIcon.size} label="Create coordinator" tooltip="Create coordinator" onClick={() => newThread(project.id, 'coordinator')} testId={`create-coordinator-${project.id}`} />
           )}
-        </div>
-        {/* The folder gives way to the disclosure control on hover; both leave with a fade when the pointer does. */}
-        <div
-          testId={`project-toggle-${project.id}`}
-          role="button"
-          aria-label={open ? 'Collapse' : 'Expand'}
-          onClick={() => toggleProject(project.id)}
-          style={{ position: 'absolute', left: 8, top: 6, width: 16, height: 16, display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: 6, cursor: 'pointer', ...(hover ? {} : { pointerEvents: 'none' }) }}
-        >
-          <Reveal show={hover} slide={false}>
-            <Chevron open={open} color={ink(t, 0.8)} />
-          </Reveal>
-        </div>
-        <div style={{ ...TRAILING, gap: 6 }}>
-          {/* A creation affordance: always on screen, muted until the pointer is on it. */}
           <SidebarIconButton icon={N.newThread} size="sm" glyph={15} label="New thread" tooltip="New thread" onClick={() => newThread(project.id)} testId={`project-new-${project.id}`} />
+          <div testId={`project-toggle-${project.id}`} role="button" aria-label={open ? 'Collapse' : 'Expand'}
+            onClick={() => toggleProject(project.id)}
+            style={{ width: CONTROL.sm.height, height: CONTROL.sm.height, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}>
+            <Chevron open={open} color={ink(t, hover ? 0.9 : 0.55)} />
+          </div>
         </div>
       </div>
       {menu.at && (
@@ -589,7 +597,6 @@ export const ThreadRow = memo(function ThreadRow({
   last = false,
   rails = 0,
   selected,
-  activity,
   unread,
   hasDraft,
   onToggleChildren,
@@ -604,7 +611,6 @@ export const ThreadRow = memo(function ThreadRow({
   last?: boolean
   rails?: number
   selected: boolean
-  activity: ThreadActivityState | undefined
   unread: boolean
   hasDraft: boolean
   onToggleChildren: (id: string, open: boolean) => void
@@ -637,9 +643,12 @@ export const ThreadRow = memo(function ThreadRow({
     rename: () => { setTitle(thread.title); setRenaming(true) },
     menu: () => { const b = rowRef.current ? renderer?.getElementBounds?.(rowRef.current.id) : null; menu.openAt(b?.x ?? 0, (b?.y ?? 0) + (b?.height ?? 0)) },
   }, cursorFocused)
+  const activity = useNav((s) => s.activity[thread.id])
   const badge = pendingBadge(thread.status, useNav((s) => s.pending[thread.id]))
   const hasGlyph = thread.status !== 'idle' || !!activity || unread || !!badge
   const reveal = hover && !renaming
+  const showToggle = childCount > 0 && (depth > 0 || hover)
+  const fill = selected ? accentActive(t) : reveal ? accent(t) : undefined
   const pendingPop = usePopOnChange(!!badge)
   const wasRevealed = useWasRevealed(reveal)
   const tree = useRowTree({ depth, last, rails, open: nested && childrenOpen && childCount > 0, toggle: childCount > 0, anchor: 16 })
@@ -668,19 +677,21 @@ export const ThreadRow = memo(function ThreadRow({
             alignItems: 'center',
             gap: 8,
             height: 28,
-            paddingLeft: nested ? 32 + depth * 20 : 8,
+            paddingLeft: rowIndent(depth),
             borderRadius: 8,
             overflow: 'hidden',
             cursor: 'pointer',
             userSelect: 'none',
-            ...(selected ? { backgroundColor: accentActive(t) } : reveal ? { backgroundColor: accent(t) } : {}),
+            backgroundColor: fill,
             ...(rowFocus.focused ? { boxShadow: focusRing(t) } : {}),
             ...(remote.offline ? { opacity: 0.5 } : {}),
-            ...pressRow(t, selected ? accentActive(t) : accent(t)),
+            ...pressRow(t, fill ?? accent(t)),
           }}
         >
-          <div style={{ display: 'flex', width: 12, height: 12, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-            <ProviderMark kind={thread.provider.kind} size={12} />
+          <div style={markSlot}>
+            {!(showToggle && depth === 0) && (thread.coordinator_project_id
+              ? <CoordinatorMark />
+              : <ProviderMark kind={thread.provider.kind} size={12} />)}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexGrow: 1, minWidth: 0 }}>
             {renaming ? (
@@ -700,9 +711,14 @@ export const ThreadRow = memo(function ThreadRow({
                 ref={ownerRef} testId={`rename-${thread.id}`}
                 style={{ flexGrow: 1, minWidth: 0, height: 20, paddingLeft: 4, paddingRight: 4, borderRadius: 4, borderWidth: 1, borderColor: t.v('--ring'), backgroundColor: raisedFill(g, t.surface), color: t.text, fontSize: 14 }}
               />
+            ) : thread.coordinator_project_id ? (
+              <>
+                <Label color={selected || hover ? t.text : ink(t, 0.8)} truncate>Coordinator</Label>
+                <ProviderMark kind={thread.provider.kind} size={12} />
+              </>
             ) : (
-              <TitleSwap text={thread.coordinator_project_id ? 'Open coordinator' : thread.title || 'Untitled'}>
-                <MarqueeLabel hover={hover} text={thread.coordinator_project_id ? 'Open coordinator' : thread.title || 'Untitled'} color={selected ? t.text : resting(t)} />
+              <TitleSwap text={thread.title || 'Untitled'}>
+                <MarqueeLabel hover={hover} text={thread.title || 'Untitled'} color={selected ? t.text : resting(t)} />
               </TitleSwap>
             )}
             {hasDraft && !renaming && <DraftMarker />}
@@ -718,7 +734,7 @@ export const ThreadRow = memo(function ThreadRow({
           {/* The trailing padding, less the row's 8px gap. */}
           <PadTween width={(reveal ? ACTIONS_PAD : hasGlyph || thread.pinned ? 28 : 8) - 8} />
         </div>
-        {childCount > 0 && (
+        {showToggle && (
           <ChildToggle
             depth={depth}
             open={childrenOpen}
@@ -850,7 +866,7 @@ const MAX_DEPTH = 3
  * then leaves.
  */
 export const ChildRow = memo(function ChildRow({
-  thread,
+  thread: snapshot,
   depth,
   childCount,
   childrenOpen,
@@ -872,6 +888,7 @@ export const ChildRow = memo(function ChildRow({
   kb?: RowKeyboard
   cursorFocused?: boolean
 }) {
+  const thread = useNav((s) => s.children[snapshot.id] ?? snapshot)
   const t = useTheme()
   const { hover, bind } = useHover()
   const menu = useContextMenu()
@@ -928,7 +945,7 @@ export const ChildRow = memo(function ChildRow({
             alignItems: 'center',
             gap: 8,
             height: 28,
-            paddingLeft: 32 + level * 20,
+            paddingLeft: rowIndent(level),
             paddingRight: 28,
             borderRadius: 8,
             overflow: 'hidden',
@@ -938,7 +955,7 @@ export const ChildRow = memo(function ChildRow({
             ...pressRow(t, selected ? accentActive(t) : accent(t)),
           }}
         >
-          <div style={{ display: 'flex', width: 12, height: 12, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+          <div style={markSlot}>
             <ProviderMark kind={thread.provider.kind} size={12} />
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexGrow: 1, minWidth: 0 }}>
@@ -1015,24 +1032,6 @@ function dismissChild(id: string) {
   setNav({ dismissed: { ...getNav().dismissed, [id]: true } })
 }
 
-export const CreateCoordinatorRow = memo(function CreateCoordinatorRow({ project }: { project: Project }) {
-  const t = useTheme()
-  return (
-    <div style={{ paddingTop: 2, ...INSET }}>
-      <div
-        testId={`create-coordinator-${project.id}`}
-        onClick={() => newThread(project.id, 'coordinator')}
-        style={{ display: 'flex', alignItems: 'center', gap: 8, height: 28, paddingLeft: 32, paddingRight: 8, borderRadius: 8, cursor: 'pointer', hover: { backgroundColor: accent(t) }, ...pressRow(t, accent(t)) }}
-      >
-        <Icon source={N.users} size={12} color={resting(t)} />
-        <Label color={resting(t)} truncate>
-          Create coordinator
-        </Label>
-      </div>
-    </div>
-  )
-})
-
 /** A machine's copy of the project whose folder is gone there (every repository deleted): add it again, or remove it. */
 export const GoneCopyRow = memo(function GoneCopyRow({ project, copy }: { project: Project; copy: GoneCopy }) {
   const hub = machineHub()
@@ -1078,9 +1077,9 @@ export const OlderRow = memo(function OlderRow({ projectId, open, onToggle, kb, 
         ref={(el) => kb?.registerRef(`${projectId}:older`, el)}
         {...rowFocus.props}
         onClick={() => onToggle(projectId)}
-        style={{ display: 'flex', alignItems: 'center', gap: 8, height: 28, paddingLeft: 32, paddingRight: 8, borderRadius: 8, cursor: 'pointer', hover: { backgroundColor: accent(t) }, ...(rowFocus.focused ? { boxShadow: focusRing(t) } : {}), ...pressRow(t, accent(t)) }}
+        style={{ display: 'flex', alignItems: 'center', gap: 8, height: 28, paddingLeft: rowIndent(0), paddingRight: 8, borderRadius: 8, cursor: 'pointer', hover: { backgroundColor: accent(t) }, ...(rowFocus.focused ? { boxShadow: focusRing(t) } : {}), ...pressRow(t, accent(t)) }}
       >
-        <div style={{ display: 'flex', width: 12, height: 12, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+        <div style={markSlot}>
           <Chevron open={open} size={12} color={muted(t, 0.65)} />
         </div>
         <Label color={muted(t, 0.58)} truncate>
@@ -1102,9 +1101,9 @@ export const ArchivedRow = memo(function ArchivedRow({ projectId, kb, cursorFocu
         ref={(el) => kb?.registerRef(`${projectId}:archived`, el)}
         {...rowFocus.props}
         onClick={() => setNav({ archived: { projectId } })}
-        style={{ display: 'flex', alignItems: 'center', gap: 8, height: 28, paddingLeft: 32, paddingRight: 8, borderRadius: 8, cursor: 'pointer', hover: { backgroundColor: accent(t) }, ...(rowFocus.focused ? { boxShadow: focusRing(t) } : {}), ...pressRow(t, accent(t)) }}
+        style={{ display: 'flex', alignItems: 'center', gap: 8, height: 28, paddingLeft: rowIndent(0), paddingRight: 8, borderRadius: 8, cursor: 'pointer', hover: { backgroundColor: accent(t) }, ...(rowFocus.focused ? { boxShadow: focusRing(t) } : {}), ...pressRow(t, accent(t)) }}
       >
-        <Icon source={N.archive} size={12} color={muted(t, 0.58)} />
+        <div style={markSlot}><Icon source={N.archive} size={12} color={muted(t, 0.58)} /></div>
         <Label color={muted(t, 0.58)} truncate>
           Archived
         </Label>
@@ -1120,7 +1119,7 @@ export const MoreRow = memo(function MoreRow({ projectId, count, showAll, onTogg
   return (
     <div style={{ paddingTop: 2, ...INSET }}>
       <div ref={(el) => kb?.registerRef(rowKey, el)} {...rowFocus.props} style={{ display: 'flex', borderRadius: 8, ...(rowFocus.focused ? { boxShadow: focusRing(t) } : {}) }}>
-        <Button variant="ghost" size="sm" testId={`${older ? 'older-more' : 'more'}-${projectId}`} onClick={() => onToggle(projectId)} style={{ alignSelf: 'flex-start', marginLeft: 24 }}>
+        <Button variant="ghost" size="sm" testId={`${older ? 'older-more' : 'more'}-${projectId}`} onClick={() => onToggle(projectId)} style={{ alignSelf: 'flex-start' }}>
           {showAll ? 'Show less' : `Show ${count} more`}
         </Button>
       </div>

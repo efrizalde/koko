@@ -19,24 +19,33 @@ import type { Row } from './model.ts'
 
 const tween = (duration: number, ease: readonly [number, number, number, number]) => ({ duration, ease: [...ease] as [number, number, number, number] })
 
+// Include the outline in disclosure motion, sparse layout and project dragging.
+const frameTop = { paddingTop: 2 }
+const frameBottom = { paddingBottom: 3, borderBottomWidth: 1, borderBottomLeftRadius: 12, borderBottomRightRadius: 12 }
+export const threadFrames = {
+  first: frameTop,
+  middle: {},
+  last: frameBottom,
+  only: { ...frameTop, ...frameBottom },
+}
+const topSpace = frameTop.paddingTop
+const bottomSpace = frameBottom.paddingBottom + frameBottom.borderBottomWidth
+const frameSpace = { first: topSpace, middle: 0, last: bottomSpace, only: topSpace + bottomSpace }
+
 /** Each row's height in the list, padding included (rows.tsx). Null: not known. */
 export function rowHeight(row: Row): number | null {
   switch (row.kind) {
     case 'thread':
-    case 'create-coordinator':
     case 'more':
     case 'no-threads':
     case 'older':
     case 'archived':
-      return 30
     case 'child':
-      return 32
+      return (row.kind === 'child' ? 32 : 30) + (row.frame ? frameSpace[row.frame] : 0)
     case 'project':
       return row.first ? 28 : 40
     case 'recents':
       return 40
-    case 'label':
-      return 42
     case 'message':
     case 'empty-space':
     case 'gone-copy':
@@ -310,15 +319,14 @@ function isFresh(row: Row, now: number) {
  * (`t-row-enter`); nothing else animates.
  */
 export function diffRows(prev: readonly Row[], next: readonly Row[]): { groups: Group[]; risen: string[] } {
-  const prevKeys = new Set(prev.map((r) => r.key))
-  const nextKeys = new Set(next.map((r) => r.key))
   const disclosure = takeDisclosure()
-  if (REDUCED_MOTION && disclosure) return { groups: [], risen: [] }
+  if (REDUCED_MOTION || (prev.length === next.length && next.every((row, i) => row.key === prev[i]!.key))) return { groups: [], risen: [] }
+  const prevKeys = new Set(prev.map((r) => r.key))
   if (!disclosure) {
-    if (REDUCED_MOTION) return { groups: [], risen: [] }
     const now = Date.now()
     return { groups: [], risen: next.filter((r) => !prevKeys.has(r.key) && isFresh(r, now)).map((r) => r.key) }
   }
+  const nextKeys = new Set(next.map((r) => r.key))
   const groups: Group[] = []
   const total = (rows: Row[]) => {
     let sum = 0

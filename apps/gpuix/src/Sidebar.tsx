@@ -17,7 +17,7 @@ import { isMacKeys } from './platform/keys.ts'
 import { newThread, openThread } from './nav/history.ts'
 import { ContextMenu, Menu, MenuItem, MenuLabel, MenuSeparator, muted } from './nav/overlay.tsx'
 import { Kbd } from './kit/Kbd.tsx'
-import { getNav, setNav, useNav } from './nav/store.ts'
+import { getNav, setNav, useNav, type NavState } from './nav/store.ts'
 import { filterByMachine, MachineFilter, MachinesFooter } from './sidebar/MachineFilter.tsx'
 import { buildRows, type Row } from './sidebar/model.ts'
 import { cursorHome, focusableRowKeys, stepCursor } from './sidebar/cursor.ts'
@@ -34,7 +34,6 @@ import {
   accent,
   accentActive,
   ChildRow,
-  CreateCoordinatorRow,
   EmptySpaceRow,
   SidebarIconButton,
   MessageRow,
@@ -56,9 +55,32 @@ import { machineHub, useMachines } from './machines/index.ts'
 import { useCurrentSpace, useCurrentSpaceId } from './spaces/current.ts'
 import { inSpace } from '../../../packages/koko-client/src/spaces.ts'
 import { useSpaces } from './spaces/store.ts'
-import { isFreeChatProject } from '../../../packages/koko-client/src/types.ts'
+import { isFreeChatProject, type Project } from '../../../packages/koko-client/src/types.ts'
 import { ink, Label, LOGO_SVG, useTheme } from './ui.tsx'
 import type { Theme } from './theme.ts'
+
+// ChildRow reads live content. Only changes to placement, visibility or the leave timer need a new tree.
+function childLayoutSelector() {
+  let layout = getNav().children
+  let seen = layout
+  return ({ children }: NavState) => {
+    if (children === seen) return layout
+    const ids = Object.keys(children)
+    if (ids.length !== Object.keys(seen).length || ids.some(id => {
+      const before: StateThread | undefined = seen[id]
+      const after: StateThread = children[id]!
+      if (before === after) return false
+      if (!before || before.project_id !== after.project_id || before.parent_thread_id !== after.parent_thread_id ||
+        before.machineId !== after.machineId || before.status !== after.status) return true
+      const a = before.subagent ?? before.delegation
+      const b = after.subagent ?? after.delegation
+      return !!before.subagent !== !!after.subagent || a?.status !== b?.status ||
+        a?.started_at !== b?.started_at || a?.completed_at !== b?.completed_at
+    })) layout = children
+    seen = children
+    return layout
+  }
+}
 
 /** `useState(() => !isLaunching())` (`views/Sidebar.tsx`): the list's first appearance at launch is plain; a surface mounted later, by the rail or ⌘B, enters. */
 const LAUNCH_MS = 3000
@@ -76,8 +98,10 @@ export function Sidebar() {
   const draft = useApp((s) => s.draft)
   const page = useNav((s) => s.page)
   const collapsed = useApp((s) => s.collapsed)
-  const children = useNav((s) => s.children)
-  const activity = useNav((s) => s.activity)
+  const selectChildren = useMemo(childLayoutSelector, [])
+  const children = useNav(selectChildren)
+  // Only the Working filter changes membership on activity updates. Mounted rows own their glyphs.
+  const activity = useNav((s) => s.filter.threads === 'working' ? s.activity : EMPTY_ACTIVITY)
   const unread = useNav((s) => s.unread)
   const dismissed = useNav((s) => s.dismissed)
   const filter = useNav((s) => s.filter)
@@ -111,7 +135,7 @@ export function Sidebar() {
         archivedCounts,
         goneCopies: goneCopiesOf,
         now: Date.now(),
-        space: { id: space?.id ?? null, name: space && spaceCount >= 2 ? space.name : null, count: spaceCount },
+        space: { id: space?.id ?? null, count: spaceCount },
       }),
     [space, spaceCount, projects, threads, selectedId, draft, onHome, collapsed, showAll, omitted, expanded, children, activity, unread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, olderOpen, archivedCounts, attentionNow],
   )
@@ -141,10 +165,11 @@ export function Sidebar() {
   }, [])
   const freeDraftSelected = onHome && !selectedId && !draft.projectId
   // The thread rows on screen get their first page fetched ahead (at most 6, two at a time; `state.ts`).
-  const threadMap = useMemo(
-    () => new Map(rows.flatMap((row) => (row.kind === 'thread' || row.kind === 'child' ? [[row.key, row.thread as StateThread]] : []))),
-    [rows],
-  )
+  const threadMap = useMemo(() => {
+    const map = new Map<string, StateThread>()
+    for (const row of rows) if (row.kind === 'thread' || row.kind === 'child') map.set(row.key, row.thread as StateThread)
+    return map
+  }, [rows])
   const threadRows = useRef(threadMap)
   threadRows.current = threadMap
   const onVisibleRows = useCallback((keys: readonly string[]) => {
@@ -160,16 +185,16 @@ export function Sidebar() {
   if (seen !== rows) {
     setSeen(rows)
     const change = diffRows(seen, rows)
-    const kept = liveGroups(groups, rows)
+    const kept = groups.length ? liveGroups(groups, rows) : groups
     if (change.groups.length || kept.length !== groups.length) setGroups([...kept, ...change.groups])
-    const keys = new Set(rows.map((r) => r.key))
-    const stillRisen = [...risen].filter((k) => keys.has(k))
+    const stillRisen = [...risen].filter((k) => threadMap.has(k))
     if (change.risen.length || stillRisen.length !== risen.size) setRisen(new Set([...stillRisen, ...change.risen]))
   }
   const finish = useCallback((id: number) => setGroups((gs) => gs.filter((g) => g.id !== id)), [])
   const effectiveSelectedId = onHome ? selectedId : null
   const [listNode, setListNode] = useState<PublicInstance | null>(null)
   const [boxNode, setBoxNode] = useState<PublicInstance | null>(null)
+  const [stickyProject, setStickyProject] = useState<Project | null>(null)
   setReorderContext(rows, listNode, boxNode)
   // The keyboard cursor (F6 lands here; ↑/↓ move without opening, Enter opens,
   // ←/→ fold and unfold, F2 and Shift+F10 live on the rows). The focused row
@@ -240,17 +265,19 @@ export function Sidebar() {
     },
     visible: () => getState().sidebarOpen && getNav().page === 'home' && !getNav().settingsOpen,
   }), [focusRow])
-  const ctx: RowContext = { selectedId: effectiveSelectedId, cursorKey, activity, unread, composerDrafts, toggleChildren, toggleMore, toggleOlder, loadOlder, kb }
+  const ctx: RowContext = { selectedId: effectiveSelectedId, cursorKey, unread, composerDrafts, toggleChildren, toggleMore, toggleOlder, loadOlder, kb }
   const entryCache = useRef(new Map<string, CachedRowEntry>())
   const entries = useMemo<SidebarWindowEntry[]>(() => {
     const items = withGroups(rows, groups)
     const keep = new Set<string>()
+    let project: Project | undefined
     const next: SidebarWindowEntry[] = items.map((item) => {
       if (item.kind === 'group') {
         const key = `group:${item.group.id}`
         keep.add(key)
         return {
           key,
+          project,
           height: item.group.height,
           pinned: true,
           render: () => <DisclosureGroup mode={item.group.mode} height={item.group.height} onDone={() => finish(item.group.id)}>
@@ -264,6 +291,8 @@ export function Sidebar() {
         }
       }
       const row = item.row
+      if (row.kind === 'project') project = row.project
+      else if (row.kind === 'recents') project = undefined
       const key = row.key
       keep.add(key)
       const height = rowHeight(row)
@@ -271,18 +300,17 @@ export function Sidebar() {
       const isRisen = risen.has(key)
       const focused = cursorKey === key
       const rowSelected = row.kind === 'thread' || row.kind === 'child' ? effectiveSelectedId === row.thread.id : false
-      const rowActivity = row.kind === 'thread' ? activity[row.thread.id] : row.kind === 'project' ? row.activity : undefined
       const rowUnread = row.kind === 'thread' ? !!unread[row.thread.id] : false
       const rowDraft = row.kind === 'thread' ? !!composerDrafts[`thread:${row.thread.id}`] : row.kind === 'project' ? row.hasDraft : false
       const cached = entryCache.current.get(key)
       if (
         cached &&
+        cached.entry.project === project &&
         cached.height === height &&
         cached.pinned === pinned &&
         cached.isRisen === isRisen &&
         cached.focused === focused &&
         cached.selected === rowSelected &&
-        cached.activity === rowActivity &&
         cached.unread === rowUnread &&
         cached.hasDraft === rowDraft &&
         cached.kb === kb &&
@@ -297,7 +325,6 @@ export function Sidebar() {
       const rowCtx: RowContext = {
         selectedId: rowSelected ? effectiveSelectedId : null,
         cursorKey: focused ? key : null,
-        activity: rowActivity !== undefined && row.kind === 'thread' ? { [row.thread.id]: rowActivity } : activity,
         unread: rowUnread && row.kind === 'thread' ? { [row.thread.id]: true } : EMPTY_UNREAD,
         composerDrafts: rowDraft && row.kind === 'thread' ? { [`thread:${row.thread.id}`]: true } : EMPTY_DRAFTS,
         toggleChildren,
@@ -308,6 +335,7 @@ export function Sidebar() {
       }
       const entry: SidebarWindowEntry = {
         key,
+        project,
         height,
         pinned,
         render: (firstMount) => isRisen
@@ -321,7 +349,6 @@ export function Sidebar() {
         isRisen,
         focused,
         selected: rowSelected,
-        activity: rowActivity,
         unread: rowUnread,
         hasDraft: rowDraft,
         kb,
@@ -336,7 +363,11 @@ export function Sidebar() {
     for (const k of entryCache.current.keys()) if (!keep.has(k)) entryCache.current.delete(k)
     next.push(END_ENTRY)
     return next
-  }, [rows, groups, effectiveSelectedId, cursorKey, activity, unread, composerDrafts, risen, kb, toggleChildren, toggleMore, toggleOlder, loadOlder, finish])
+  }, [rows, groups, effectiveSelectedId, cursorKey, unread, composerDrafts, risen, kb, toggleChildren, toggleMore, toggleOlder, loadOlder, finish])
+  const returnToProject = useCallback((id: string) => {
+    const index = entries.findIndex(entry => entry.key === id)
+    if (listNode && index >= 0) renderer?.scrollToItem?.(listNode.id, index)
+  }, [entries, listNode, renderer])
   const activeRegion = useActiveRegion()
   const keyboardNav = useNav((s) => s.keyboardNav)
   const t = useTheme()
@@ -360,8 +391,9 @@ export function Sidebar() {
         />
         <PrimaryAction icon={N.clock} label="Resume session" onClick={() => openSessions()} testId="resume-session" />
       </div>
+      <SectionLabel text={space && spaceCount >= 2 ? space.name : undefined} project={stickyProject} onReturn={returnToProject} />
       <div testId="sidebar-viewport" ref={setBoxNode} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
-      <SidebarWindow list={listNode} box={boxNode} setList={setListNode} onVisible={onVisibleRows} entries={entries} />
+      <SidebarWindow list={listNode} box={boxNode} setList={setListNode} onVisible={onVisibleRows} onProject={setStickyProject} entries={entries} />
       </div>
       </Rise>
       <MachinesFooter />
@@ -391,9 +423,8 @@ function groupMotion(group: Group, index: number, count: number): TreeMotionStat
 type RowContext = {
   selectedId: string | null
   cursorKey?: string | null
-  activity: ReturnType<typeof getNav>['activity']
-  unread: ReturnType<typeof getNav>['unread']
-  composerDrafts: ReturnType<typeof getNav>['composerDrafts']
+  unread: NavState['unread']
+  composerDrafts: NavState['composerDrafts']
   toggleChildren: (id: string, open: boolean) => void
   toggleMore: (id: string) => void
   toggleOlder: (id: string) => void
@@ -408,7 +439,6 @@ type CachedRowEntry = {
   isRisen: boolean
   focused: boolean
   selected: boolean
-  activity: ReturnType<typeof getNav>['activity'][string] | undefined
   unread: boolean
   hasDraft: boolean
   kb: RowKeyboard
@@ -419,23 +449,24 @@ type CachedRowEntry = {
   entry: SidebarWindowEntry
 }
 
-const EMPTY_UNREAD: ReturnType<typeof getNav>['unread'] = {}
-const EMPTY_DRAFTS: ReturnType<typeof getNav>['composerDrafts'] = {}
+const EMPTY_ACTIVITY: NavState['activity'] = {}
+const EMPTY_UNREAD: NavState['unread'] = {}
+const EMPTY_DRAFTS: NavState['composerDrafts'] = {}
 const END_ENTRY: SidebarWindowEntry = { key: '__end', height: 6, render: () => <div style={{ height: 6 }} /> }
 
 function sameSidebarRow(a: Row, b: Row): boolean {
   if (a === b) return true
-  if (a.kind !== b.kind || a.key !== b.key) return false
+  if (a.kind !== b.kind || a.key !== b.key || a.frame !== b.frame) return false
   switch (a.kind) {
-    case 'label': return a.text === (b as typeof a).text
     case 'message': return a.text === (b as typeof a).text && a.clearFilter === (b as typeof a).clearFilter
     case 'project': {
       const o = b as typeof a
       return a.project === o.project && a.first === o.first && a.open === o.open && a.active === o.active &&
-        a.status === o.status && a.activity === o.activity && a.hasDraft === o.hasDraft &&
+        a.hasDraft === o.hasDraft && a.hasCoordinator === o.hasCoordinator &&
+        a.collapsedThreads?.length === o.collapsedThreads?.length &&
+        !a.collapsedThreads?.some((thread, i) => thread !== o.collapsedThreads?.[i]) &&
         a.canMoveUp === o.canMoveUp && a.canMoveDown === o.canMoveDown
     }
-    case 'create-coordinator': return a.project === (b as typeof a).project
     case 'gone-copy': return a.project === (b as typeof a).project && a.copy === (b as typeof a).copy
     case 'thread': {
       const o = b as typeof a
@@ -460,14 +491,12 @@ function sameSidebarRow(a: Row, b: Row): boolean {
 }
 
 function blockRow(row: Row, ctx: RowContext) {
-  return inProjectBlock(row) ? <BlockRow key={row.key} id={row.key}>{renderRow(row, ctx)}</BlockRow> : renderRow(row, ctx)
+  return inProjectBlock(row) ? <BlockRow key={row.key} id={row.key} frame={row.frame}>{renderRow(row, ctx)}</BlockRow> : renderRow(row, ctx)
 }
 
 function renderRow(row: Row, ctx: RowContext) {
   const focused = ctx.cursorKey === row.key
   switch (row.kind) {
-    case 'label':
-      return <SectionLabel key={row.key} text={row.text} />
     case 'message':
       return <MessageRow key={row.key} text={row.text} clearFilter={row.clearFilter} />
     case 'project':
@@ -478,17 +507,15 @@ function renderRow(row: Row, ctx: RowContext) {
           first={row.first}
           open={row.open}
           active={row.active}
-          status={row.status}
-          activity={row.activity}
+          collapsedThreads={row.collapsedThreads}
           hasDraft={row.hasDraft}
+          hasCoordinator={row.hasCoordinator}
           canMoveUp={row.canMoveUp}
           canMoveDown={row.canMoveDown}
           kb={ctx.kb}
           cursorFocused={focused}
         />
       )
-    case 'create-coordinator':
-      return <CreateCoordinatorRow key={row.key} project={row.project} />
     case 'gone-copy':
       return <GoneCopyRow key={row.key} project={row.project} copy={row.copy} />
     case 'thread':
@@ -503,7 +530,6 @@ function renderRow(row: Row, ctx: RowContext) {
           last={row.last}
           rails={row.rails}
           selected={ctx.selectedId === row.thread.id}
-          activity={ctx.activity[row.thread.id]}
           unread={!!ctx.unread[row.thread.id]}
           hasDraft={!!ctx.composerDrafts[`thread:${row.thread.id}`]}
           onToggleChildren={ctx.toggleChildren}
