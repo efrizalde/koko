@@ -49,6 +49,8 @@ fn main() {
     add::<Settings>(&mut types, "Settings");
     add::<PairRequest>(&mut types, "PairRequest");
     add::<PairResponse>(&mut types, "PairResponse");
+    add::<PairAwaitingApproval>(&mut types, "PairAwaitingApproval");
+    add::<PairClaimRequest>(&mut types, "PairClaimRequest");
     add::<AssetInfo>(&mut types, "AssetInfo");
     add::<SkillInfo>(&mut types, "SkillInfo");
     add::<PullRequest>(&mut types, "PullRequest");
@@ -192,6 +194,8 @@ fn main() {
     method::<ThreadNotesGet>(&mut methods);
     method::<ThreadNotesSet>(&mut methods);
     method::<ThreadsPinsSet>(&mut methods);
+    method::<ThreadRecapGet>(&mut methods);
+    method::<ThreadRecapGenerate>(&mut methods);
     method::<NotesList>(&mut methods);
     method::<NotesGet>(&mut methods);
     method::<NotesCreate>(&mut methods);
@@ -276,6 +280,10 @@ fn main() {
     method::<UsageResetCreditRedeem>(&mut methods);
     method::<PeerUsageSnapshotMethod>(&mut methods);
     method::<PairingCreate>(&mut methods);
+    method::<PairingStatus>(&mut methods);
+    method::<PairingApprove>(&mut methods);
+    method::<PairingReject>(&mut methods);
+    method::<PairingCancel>(&mut methods);
     method::<ExposureGet>(&mut methods);
     method::<ExposureSet>(&mut methods);
     method::<TokensList>(&mut methods);
@@ -404,6 +412,8 @@ fn main() {
     method::<PeerSchedulesReport>(&mut methods);
     method::<SchedulesMove>(&mut methods);
     method::<PeerSchedulesAdopt>(&mut methods);
+    method::<SchedulesApprove>(&mut methods);
+    method::<SchedulesShare>(&mut methods);
     method::<ThreadsForkNote>(&mut methods);
     method::<ThreadsForkToMachine>(&mut methods);
     method::<PeerFork>(&mut methods);

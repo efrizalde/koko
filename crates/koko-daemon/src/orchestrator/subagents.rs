@@ -313,6 +313,7 @@ impl Orchestrator {
                     subagent: Some(info.clone()),
                     delegation: None,
                     members: Vec::new(),
+                    forked_from: None,
                 };
                 self.inner.store.thread_upsert(&thread)?;
                 let event = self.emit(thread.id, None, EventPayload::ThreadCreated { thread: thread.clone() })?;

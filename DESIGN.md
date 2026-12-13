@@ -516,7 +516,12 @@ or shown disabled with a plain "Not available for this agent" note while
 it is the current value; uncertain failures never hide a value. Flyout
 option groups carry an accessible name (the control's own label), and
 picker edit motion (slider glide, label swaps, popup arrival) collapses
-to instant or a short fade under Reduce Motion.
+to instant or a short fade under Reduce Motion. A starred model favorite
+remembers its effort (and speed tier where offered): the row shows the
+stored combination quietly beside the name (`High · Fast`), selecting it
+applies model and effort in one motion, and changing effort afterwards
+never rewrites the favorite until it is re-starred, which the star's
+tooltip names as an update rather than a removal.
 
 **Cards, lists, rows.** Desktop cards: radius 13, hairline edge, faint
 fill; toned cards take a 7% tone fill with a 17% edge. Sidebar rows are
@@ -538,10 +543,19 @@ on mobile. A reorder slides the moved rows paint-only on the fast
 smooth-out token and is instant under Reduce Motion.
 
 **Transcript.** Assistant prose full width; user bubbles right-aligned
-(max 80% desktop, 94% mobile). Tool work folds into one muted summary
+(max 80% desktop, 94% mobile). A user message past twelve rendered lines
+clamps inside its bubble under a fade into the bubble fill, with a quiet
+Show more / Show less in the bubble; the budget is measured from rendered
+height, short messages are untouched, and the full text stays reachable
+(copy, find, screen readers) without expanding first. A subagent prompt
+clamps tighter, at six lines, as "Show full prompt". Tool work folds into one muted summary
 line ("Edited 2 files · ran 3 commands") that opens into a tree of tool
 rows. Request cards (approvals, questions) stack over the composer and
-are keyboard-answerable on desktop. Density modes can hide successful
+are keyboard-answerable on desktop. Typed question answers are kept
+while the question waits; when a question expires, one quiet notice
+above the composer offers the answers back as editable text (Restore
+answers / Dismiss), never sent automatically and never duplicating
+text already drafted. Density modes can hide successful
 or all tool rows; approvals and errors always show. Rendered fences
 (math, diagrams, SVG pictures) share one anatomy: a code header with a
 Preview/Source switch, expand, and copy; the picture sits at its own
@@ -551,6 +565,21 @@ removed. Agent artwork is drawn only from a whitelist; fixed-color
 artwork keeps its colors on a light canvas in dark mode, while
 theme-following artwork recolors with the theme.
 
+**Recap.** A thread's recap is a generated summary that lives beside the
+chat (a desktop tab, a mobile inspector pane), never inside the transcript
+and never in place of it. The header carries the freshness: when it was
+generated and through which turn, absolute in detail. When newer turns
+exist past that point, a warning-toned "Stale" chip says so beside the
+label; the old recap stays readable. Generation is explicit (one short
+Generate / Regenerate action), runs quietly in the background, and never
+blocks reading the recap or the chat; the generating state is a busy
+button and one calm line, not a blocking surface. A failure leads with
+plain language and one Retry, inline, and keeps the previous recap. The
+body renders as a document at a readable measure and closes with a quiet
+footnote naming it a summary of the transcript, so it never reads as
+thread state. Short labels on controls; the detail (coverage, staleness,
+the footnote) sits in the header and body, not on the button.
+
 **Menus, sheets, dialogs, toasts.** Menus anchor to their trigger, open
 in 250ms about the trigger corner, highlight nothing until pointer or
 key moves, and return focus to the trigger on close. Desktop sheets
@@ -559,6 +588,16 @@ on iOS and a custom equivalent on Android with identical anatomy.
 Toasts stack bottom-right on desktop (max 3, 4s default, pause on
 hover) and above the home indicator on mobile (swipe to dismiss); a
 page-load failure is never a toast.
+
+**What's new and release history.** After an update the desktop shows one
+quiet dialog per version, never on first install and never again after
+dismissal, sharing the update-details anatomy (artwork, eyebrow with
+version and date, scrolling notes, one primary Done) so the pre-update
+announcement and the post-update dialog read as one story. Notes are
+bundled at build time; the dialog never waits on the network and never
+blocks startup work. Settings › About carries the full release history
+offline: one row per version with its date, the running version marked,
+notes on demand.
 
 **Problems.** Three registers: page (`ProblemState`), section
 (`ProblemRow`), background (toast). Tone icon, plain headline, one
@@ -672,6 +711,22 @@ highlight, frost classes, readability floors), not a blur filter.
   the rail's dots; view filters never shrink it. A platform that
   cannot show a count shows nothing rather than a stale number, and
   Settings › Notifications turns it off per device.
+- **Fork boundary.** A forked thread marks where it branched with the
+  session line's anatomy: a hairline divider naming the source thread,
+  with an Open action back to it. Copied history above the line must
+  never read as the fork's own work, so the boundary is always visible
+  and never folds away. "Fork from here" lives in the settled turn's
+  footer actions (icon only, full label in tooltip and accessible
+  name); the environment choice (new worktree vs same folder) is a
+  radio-tile dialog whose same-folder tile carries the collision
+  warning. Whole-thread fork sits in the thread actions menu.
+- **Keep awake.** The opt-in hold (Settings › Background, off by
+  default) is one quiet switch row whose description carries the
+  battery cost and, when there is one to report, the current state
+  ("Holding it awake now." / "Not available on this computer."). No
+  badge, toast, or rail indicator: colour and chrome stay reserved
+  for work that needs the user, and a machine that cannot hold says
+  so in the row instead of pretending.
 
 ## Mobile Conventions (Expo)
 

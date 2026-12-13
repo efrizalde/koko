@@ -680,6 +680,12 @@ pub trait AgentDriver: Send + Sync {
     async fn open_session_reader(&self, _context: &ProbeContext) -> Result<Box<dyn sessions::SessionReader>> {
         Err(DriverError::Unsupported("saved sessions are unavailable for this harness".into()))
     }
+    /// Whether the transcript of the saved native session `session_id` is still where the harness keeps it,
+    /// for the account `context` describes. Checked before a session resumes; harnesses that keep no
+    /// transcript files, or that Koko cannot read without starting them, answer `Unknown`.
+    async fn native_transcript(&self, _context: &ProbeContext, _session_id: &str) -> sessions::NativeTranscript {
+        sessions::NativeTranscript::Unknown
+    }
     /// Whether `spawn` with `fork: true` can drop turns from the conversation.
     fn supports_fork(&self) -> bool {
         true

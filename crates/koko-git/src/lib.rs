@@ -39,7 +39,13 @@ const SKIPPED_TRAILER: &str = "Koko-Skipped: ";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RepoState {
     Repo,
+    /// Git's own answer: this folder is not inside a work tree.
     NotRepo,
+    /// The folder does not exist (read from the filesystem's error kind, never from message text).
+    Missing,
+    /// Git ran but could not answer: it timed out, or failed for a reason other than "not a repository". Nothing is
+    /// known about the folder; the reason is git's, for the person to read.
+    Failed(String),
     /// Git refuses the folder because another user owns it; the message tells the person what to run.
     Unsafe(String),
     /// Git could not be started (not installed, not on PATH, not allowed to run), so nothing is known about the folder.
@@ -47,14 +53,34 @@ pub enum RepoState {
     GitUnavailable(std::io::ErrorKind),
 }
 
-/// What `git rev-parse --is-inside-work-tree` said, as a state. A git that did not start is its own state, not "not a repo".
+/// How long a repository probe may take before it counts as a failure rather than an answer.
+const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
+/// The environment that makes git's messages the untranslated ones, so "not a git repository" is recognised the same
+/// way on every install. `LANGUAGE` is cleared too: gettext reads it ahead of `LC_ALL`.
+const PROBE_LOCALE: [(&str, &str); 2] = [("LC_ALL", "C"), ("LANGUAGE", "")];
+
+/// What `git rev-parse --is-inside-work-tree` said, as a state. A git that did not start is its own state, not "not a
+/// repo"; so is any failure other than git's own not-a-repository answer (exit 128 with that message, read under
+/// [`PROBE_LOCALE`]).
 fn probe_state(out: std::io::Result<std::process::Output>, path: &Path) -> RepoState {
     match out {
         Ok(out) if out.status.success() => RepoState::Repo,
-        Ok(out) => match dubious_ownership(&String::from_utf8_lossy(&out.stderr), path) {
-            Some(message) => RepoState::Unsafe(message),
-            None => RepoState::NotRepo,
-        },
+        Ok(out) => {
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            if let Some(message) = dubious_ownership(&stderr, path) {
+                return RepoState::Unsafe(message);
+            }
+            // Git's own line, not the words anywhere: a path in another message may contain them.
+            if out.status.code() == Some(128) && stderr.lines().any(|line| line.trim_start().starts_with("fatal: not a git repository")) {
+                return RepoState::NotRepo;
+            }
+            let reason = stderr.lines().map(str::trim).find(|line| !line.is_empty()).map(str::to_string);
+            RepoState::Failed(reason.unwrap_or_else(|| match out.status.code() {
+                Some(code) => format!("git exited with status {code}"),
+                None => "git was stopped before it answered".to_string(),
+            }))
+        }
         Err(error) => RepoState::GitUnavailable(error.kind()),
     }
 }
@@ -279,9 +305,22 @@ impl Repo {
 
     /// Like [`Repo::is_repo`], but says why git refused a folder it would otherwise open: a daemon
     /// running as another user (a scheduled task on Windows) meets git's ownership check.
+    /// A folder that does not exist is [`RepoState::Missing`], decided from the filesystem's error kind; a git that
+    /// takes longer than 20 s is [`RepoState::Failed`]. Neither is ever reported as "not a repository".
     pub async fn probe(path: &Path) -> RepoState {
-        let out = Command::new("git").no_window().arg("-C").arg(path).args(["rev-parse", "--is-inside-work-tree"]).output().await;
-        probe_state(out, path)
+        match tokio::fs::metadata(path).await {
+            Ok(meta) if !meta.is_dir() => return RepoState::NotRepo,
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return RepoState::Missing,
+            Err(error) => return RepoState::Failed(format!("the folder could not be read ({})", error.kind())),
+        }
+        let mut cmd = Command::new("git").no_window();
+        cmd.arg("-C").arg(path).args(["rev-parse", "--is-inside-work-tree"]).stdin(Stdio::null()).kill_on_drop(true);
+        cmd.envs(PROBE_LOCALE);
+        match tokio::time::timeout(PROBE_TIMEOUT, cmd.output()).await {
+            Ok(out) => probe_state(out, path),
+            Err(_) => RepoState::Failed(format!("git did not answer within {} seconds", PROBE_TIMEOUT.as_secs())),
+        }
     }
 
     /// The typed error for a git that could not start (`RepoState::GitUnavailable`): a [`SpawnError`] for `git`, which the daemon
@@ -291,28 +330,20 @@ impl Repo {
         spawn_error(std::io::Error::new(kind, reason))
     }
 
-    /// Whether `path` is inside a work tree, with a git that cannot start reported as that typed error instead of as "no".
-    /// Use it where the answer reaches a person ("Install Git" beats "not a repository"); [`Repo::is_repo`] is the quiet form.
-    pub async fn check(path: &Path) -> std::result::Result<bool, SpawnError> {
+    /// Whether `path` is inside a work tree, with a git that cannot start reported as that typed error (a [`SpawnError`]
+    /// in the chain) and any other failure as an error carrying git's reason, instead of as "no". Use it where the answer
+    /// reaches a person ("Install Git" beats "not a repository"); [`Repo::is_repo`] is the quiet form.
+    pub async fn check(path: &Path) -> Result<bool> {
         match Self::probe(path).await {
-            RepoState::GitUnavailable(kind) => Err(Self::git_unavailable(kind)),
+            RepoState::GitUnavailable(kind) => Err(Self::git_unavailable(kind).into()),
+            RepoState::Failed(reason) => Err(anyhow!("Git could not read this folder: {reason}")),
             state => Ok(state == RepoState::Repo),
         }
     }
 
-    /// Whether `path` is inside a work tree. A git that cannot start answers `false`; [`Repo::check`] tells the two apart.
+    /// Whether `path` is inside a work tree. Anything but git's yes answers `false`; [`Repo::probe`] tells them apart.
     pub async fn is_repo(path: &Path) -> bool {
-        Command::new("git")
-            .no_window()
-            .arg("-C")
-            .arg(path)
-            .args(["rev-parse", "--is-inside-work-tree"])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .await
-            .map(|s| s.success())
-            .unwrap_or(false)
+        Self::probe(path).await == RepoState::Repo
     }
 
     /// Whether git ignores `path` (relative to the workdir). A tracked file is
@@ -1556,6 +1587,48 @@ mod tests {
         repo.git(&["config", "user.email", "t@t"]).await.unwrap();
         repo.git(&["config", "user.name", "t"]).await.unwrap();
         (dir, repo)
+    }
+
+    /// A finished git with this exit code and stderr.
+    fn exited(code: i32, stderr: &str) -> std::io::Result<std::process::Output> {
+        #[cfg(unix)]
+        let status = std::os::unix::process::ExitStatusExt::from_raw(code << 8);
+        #[cfg(windows)]
+        let status = std::os::windows::process::ExitStatusExt::from_raw(code as u32);
+        Ok(std::process::Output { status, stdout: Vec::new(), stderr: stderr.as_bytes().to_vec() })
+    }
+
+    #[test]
+    fn only_gits_own_answer_reads_as_not_a_repository() {
+        let here = Path::new("/work/plain");
+        let not_repo = "fatal: not a git repository (or any of the parent directories): .git\n";
+        assert_eq!(probe_state(exited(128, not_repo), here), RepoState::NotRepo);
+        // Any other failure carries git's reason, even one whose path holds the same words.
+        let misleading = "fatal: cannot change to '/work/not a git repository/x': Permission denied\n";
+        assert_eq!(
+            probe_state(exited(128, misleading), Path::new("/work/not a git repository/x")),
+            RepoState::Failed("fatal: cannot change to '/work/not a git repository/x': Permission denied".into())
+        );
+        assert_eq!(probe_state(exited(128, &format!("warning: x\n{not_repo}")), here), RepoState::NotRepo);
+        // The right words with another exit code are not git's answer either.
+        assert!(matches!(probe_state(exited(1, not_repo), here), RepoState::Failed(_)));
+        assert_eq!(probe_state(exited(1, ""), here), RepoState::Failed("git exited with status 1".into()));
+        // The ownership refusal keeps its remedy.
+        let unsafe_dir = "fatal: detected dubious ownership in repository at '/work/plain'\n";
+        assert!(matches!(probe_state(exited(128, unsafe_dir), here), RepoState::Unsafe(message) if message.contains("safe.directory")));
+    }
+
+    #[tokio::test]
+    async fn a_plain_folder_a_missing_folder_and_a_repository_are_told_apart() {
+        let plain = tempfile::tempdir().unwrap();
+        // Whatever language the test machine's git speaks, the probe reads it untranslated.
+        assert_eq!(Repo::probe(plain.path()).await, RepoState::NotRepo);
+        assert!(!Repo::check(plain.path()).await.unwrap());
+        let gone = plain.path().join("gone");
+        assert_eq!(Repo::probe(&gone).await, RepoState::Missing);
+        assert!(!Repo::is_repo(&gone).await);
+        let (repo_dir, _repo) = init_repo().await;
+        assert_eq!(Repo::probe(repo_dir.path()).await, RepoState::Repo);
     }
 
     #[test]

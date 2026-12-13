@@ -38,6 +38,7 @@ export default function Connect() {
   const [expected, setExpected] = useState<string>();
   const [error, setError] = useState<ErrorValue>("");
   const [busy, setBusy] = useState(false);
+  const [awaitingApproval, setAwaitingApproval] = useState(false);
   let lanCleartext = false;
   let androidRawIpCleartext = false;
   try {
@@ -66,10 +67,13 @@ export default function Connect() {
       setAllowLanCleartext(false);
       if (__DEV__ && autoconnect === "1" && !isPrivateCleartext(parsed.url)) {
         setBusy(true);
-        pairEnvironment(parsed.url, parsed.code, "", parsed.environmentId)
+        pairEnvironment(parsed.url, parsed.code, "", parsed.environmentId, { onAwaitingApproval: () => setAwaitingApproval(true) })
           .then(() => router.dismissTo("/"))
           .catch((e) => setError(pairingProblem(e)))
-          .finally(() => setBusy(false));
+          .finally(() => {
+            setBusy(false);
+            setAwaitingApproval(false);
+          });
       }
     } else setError("This invitation is incomplete. Create a new one in Koko on your computer.");
   }, [invitation, autoconnect]);
@@ -101,12 +105,13 @@ export default function Connect() {
     try {
       const opt = { allowLanCleartext: lanCleartext && allowLanCleartext };
       if (advanced) await addEnvironment({ url: address, token: token.trim(), ...opt }, name, opt);
-      else await pairEnvironment(address, code, name, expected, opt);
+      else await pairEnvironment(address, code, name, expected, { ...opt, onAwaitingApproval: () => setAwaitingApproval(true) });
       router.dismissTo("/");
     } catch (e) {
       setError(pairingProblem(e));
     } finally {
       setBusy(false);
+      setAwaitingApproval(false);
     }
   }
 
@@ -231,6 +236,11 @@ export default function Connect() {
         <SectionFooter>
           {"Use the address from your pairing invitation. Away from home, keep both devices on the same Tailscale network."}
         </SectionFooter>
+        {awaitingApproval && (
+          <T tone="secondary" style={{ textAlign: "center", paddingTop: space.md }}>
+            {"Waiting for approval on your computer. Approve this phone there, for example with koko pair approve."}
+          </T>
+        )}
         <ErrorBanner error={error} />
         {Platform.OS !== "ios" && (
           <View style={{ paddingTop: space.lg }}>

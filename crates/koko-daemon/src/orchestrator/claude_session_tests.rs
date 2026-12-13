@@ -58,6 +58,10 @@ struct ScriptedClaude {
     panic_close: bool,
     /// A fresh session takes its message only once this has a permit.
     hold_send: Option<Arc<tokio::sync::Semaphore>>,
+    /// What a look for the saved session's transcript finds; `None`: Koko can't tell.
+    transcript: Option<koko_drivers::sessions::NativeTranscript>,
+    /// The session ids Koko looked for before resuming.
+    transcript_checks: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 struct ScriptedClaudeSession {
@@ -196,6 +200,11 @@ impl koko_drivers::AgentDriver for ScriptedClaude {
             models: vec![],
             instances: vec![],
         }
+    }
+
+    async fn native_transcript(&self, _context: &koko_drivers::ProbeContext, session_id: &str) -> koko_drivers::sessions::NativeTranscript {
+        self.transcript_checks.lock().unwrap().push(session_id.to_string());
+        self.transcript.unwrap_or(koko_drivers::sessions::NativeTranscript::Unknown)
     }
 
     async fn spawn(&self, config: koko_drivers::SessionConfig) -> koko_drivers::Result<koko_drivers::SpawnedSession> {
@@ -499,6 +508,83 @@ async fn a_conversation_claude_lost_continues_on_a_fresh_session() {
             "the dead session's exit is no error row"
         );
     }
+}
+
+/// A resumed turn whose saved transcript is gone goes straight to a fresh session with the conversation so
+/// far (#389): Claude Code is never asked to resume it, and the message is sent once.
+#[tokio::test]
+async fn a_missing_transcript_starts_a_fresh_session_before_the_turn_is_sent() {
+    use koko_drivers::sessions::NativeTranscript;
+    // `missing` would fail a resume: the test proves no resume happens.
+    let driver = ScriptedClaude {
+        missing: Some(ScriptedAnswer::MissingConversationResult),
+        transcript: Some(NativeTranscript::Missing),
+        ..Default::default()
+    };
+    let checks = driver.transcript_checks.clone();
+    let (fixture, launches) = scripted_claude_with(driver);
+    let thread = fixture.thread(ThreadStatus::Idle);
+    fixture
+        .orchestrator
+        .emit(
+            thread.id,
+            Some(Uuid::now_v7()),
+            EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("Earlier question about the parser") },
+        )
+        .unwrap();
+    fixture.orchestrator.send(thread.id, UserMessage::text("Next question")).await.unwrap();
+    let after = settled(&fixture, &thread).await;
+
+    assert_eq!(checks.lock().unwrap().as_slice(), ["provider-session"]);
+    assert_eq!(after.status, ThreadStatus::Idle, "the turn runs instead of failing");
+    assert_eq!(after.provider_session_id.as_deref(), Some("fresh-session"));
+    let launches = launches.lock().unwrap();
+    assert_eq!(launches.len(), 1, "one fresh process, no failed resume first");
+    assert_eq!(launches[0].config.resume_session_id, None);
+    let sent = launches[0].messages.try_lock().unwrap()[0].plain_text();
+    assert!(sent.contains("Earlier question about the parser"), "the fresh session gets the conversation so far: {sent}");
+    assert_eq!(sent.matches("Next question").count(), 1, "the message itself is sent once: {sent}");
+    let events = fixture.store.events_for_thread(thread.id).unwrap();
+    assert!(events.iter().any(|event| matches!(event.payload, EventPayload::SessionTransitioned { native_resume: false, .. })));
+    assert!(!events.iter().any(|event| matches!(event.payload, EventPayload::TurnFailed { .. })));
+}
+
+/// A transcript that is there, or one Koko can't be sure about (an unreadable folder), leaves the resume as it was.
+#[tokio::test]
+async fn a_present_or_uncertain_transcript_resumes_as_before() {
+    use koko_drivers::sessions::NativeTranscript;
+    for transcript in [NativeTranscript::Present, NativeTranscript::Unknown] {
+        let driver = ScriptedClaude { transcript: Some(transcript), ..Default::default() };
+        let checks = driver.transcript_checks.clone();
+        let (fixture, launches) = scripted_claude_with(driver);
+        let thread = fixture.thread(ThreadStatus::Idle);
+        fixture.orchestrator.send(thread.id, UserMessage::text("Next question")).await.unwrap();
+        settled(&fixture, &thread).await;
+
+        assert_eq!(checks.lock().unwrap().len(), 1, "{transcript:?}");
+        let launches = launches.lock().unwrap();
+        assert_eq!(launches.len(), 1, "{transcript:?}");
+        assert_eq!(launches[0].config.resume_session_id.as_deref(), Some("provider-session"), "{transcript:?}");
+        let events = fixture.store.events_for_thread(thread.id).unwrap();
+        assert!(!events.iter().any(|event| matches!(event.payload, EventPayload::SessionTransitioned { .. })), "{transcript:?}");
+    }
+}
+
+/// A live process already holds its conversation: the next message doesn't look on disk at all.
+#[tokio::test]
+async fn a_live_session_is_not_checked_again() {
+    use koko_drivers::sessions::NativeTranscript;
+    let driver = ScriptedClaude { transcript: Some(NativeTranscript::Present), ..Default::default() };
+    let checks = driver.transcript_checks.clone();
+    let (fixture, launches) = scripted_claude_with(driver);
+    let thread = fixture.thread(ThreadStatus::Idle);
+    fixture.orchestrator.send(thread.id, UserMessage::text("First")).await.unwrap();
+    settled(&fixture, &thread).await;
+    fixture.orchestrator.send(thread.id, UserMessage::text("Second")).await.unwrap();
+    settled(&fixture, &thread).await;
+
+    assert_eq!(launches.lock().unwrap().len(), 1, "the second message reuses the process");
+    assert_eq!(checks.lock().unwrap().len(), 1, "only the message that started a process looked for the transcript");
 }
 
 /// Retire the scripted session for Full access (a launch flag) while `task` runs in its background.
@@ -843,7 +929,7 @@ async fn a_resent_turn_stop_ended_takes_no_checkpoint() {
     started.unwrap();
     drop(guard);
 
-    assert!(fixture.store.checkpoint_get(turn_id).unwrap().is_none(), "no snapshot for a stopped turn");
+    assert!(fixture.store.checkpoint_get(thread.id, turn_id).unwrap().is_none(), "no snapshot for a stopped turn");
     assert_eq!(interrupted_turns(&fixture, &thread), [Some(turn_id)]);
     assert!(live.turn.lock().await.is_none());
     assert!(launches.lock().unwrap()[0].messages.try_lock().unwrap().is_empty());

@@ -5,6 +5,7 @@ import { osLabels } from '../platform/os.ts'
 import { useWorkspaceProgress } from '../groups/store.ts'
 import { editedFilesTitle, groupFilesByRepo, includedMembers, stripRepoPrefix, workspaceProgressLabel } from '../../../../packages/koko-client/src/groups.ts'
 import { isGeneratedFile, orderFilesGeneratedLast } from '../../../../packages/koko-client/src/generatedFiles.ts'
+import { SUBAGENT_PROMPT_CLAMP_LINES } from '../../../../packages/koko-client/src/messageClamp.ts'
 import { OutsideChange } from './OutsideChange.tsx'
 import { PageRow } from './PageRow.tsx'
 import { PrCard } from './PrCard.tsx'
@@ -71,6 +72,7 @@ import { accountNotice } from '../../../../packages/koko-client/src/accountNotic
 import { GROUP_TREE, HEADER_STEM, WorkRows, type RowContext } from './rows.tsx'
 import { markTreeOpen, TreeGroup, TreeLines } from '../tree/Tree.tsx'
 import { filePatch, hydrateToolOutput, loadFilePatch, regenerateReply, reportError, revertTo, interrupt, useChildThreads, useRowState, useTurnDiff, type ToolBlock } from './store.ts'
+import { ForkFromTurnDialog } from './ForkFromTurnDialog.tsx'
 import { signInRows } from '../../../../packages/koko-client/src/signIn.ts'
 
 const isTaskActive = (task: RuntimeTask) => task.status === 'pending' || task.status === 'running' || task.status === 'waiting' || task.status === 'stopping'
@@ -229,7 +231,7 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
       {subagentThread && group.user?.id === firstUserId && <SubagentDivider thread={subagentThread} />}
       {group.user && (
         <div ref={promptRef} highlight={promptMark.highlight} testId={`turn-user:${group.user.id}`} style={{ paddingBottom: running ? 20 : 16 }}>
-          <UserBubble parts={group.user.message.parts} at={group.user.at} id={group.user.id} clampLines={subagent ? 6 : undefined} edit={!subagent && !send && !preparing ? { threadId, turnId: group.turnId, disabled: threadRunning || running } : undefined} pinThreadId={subagent ? undefined : threadId} />
+          <UserBubble parts={group.user.message.parts} at={group.user.at} id={group.user.id} seq={group.user.seq} clampLines={subagent ? SUBAGENT_PROMPT_CLAMP_LINES : undefined} clampLabel={subagent ? 'Show full prompt' : undefined} clampTestId={subagent ? 'subagent-prompt-toggle' : undefined} edit={!subagent && !send && !preparing ? { threadId, turnId: group.turnId, disabled: threadRunning || running } : undefined} pinThreadId={subagent ? undefined : threadId} />
           {failed && <SendFailed threadId={threadId} id={send.id} error={send.error} parts={group.user.message.parts} />}
           {waiting && !running && <div testId={`send-waiting:${send!.id}`} style={{ display: 'flex', justifyContent: 'flex-end', paddingTop: 6 }}><Label color={muted(t)} size={12} lineHeight={16}>{waiting}</Label></div>}
         </div>
@@ -349,6 +351,18 @@ function RegenerateAction({ threadId }: { threadId: ThreadId }) {
   )
 }
 
+/** Fork from this reply (#277): opens the environment choice; the daemon
+ *  copies the conversation through this turn into a new thread. */
+function ForkAction({ threadId, turnId }: { threadId: ThreadId; turnId: string }) {
+  const [choosing, setChoosing] = useState(false)
+  return (
+    <>
+      <IconButton testId="answer-fork" label="Fork from here" icon={T.fork} glyph={13.5} size="sm" onClick={() => setChoosing(true)} />
+      {choosing && <ForkFromTurnDialog threadId={threadId} turnId={turnId} onClose={() => setChoosing(false)} />}
+    </>
+  )
+}
+
 export const TurnFooter = memo(function TurnFooter({ group, threadId, isLast }: { group: TurnGroup; threadId: ThreadId; isLast: boolean }) {
   const t = useTheme()
   const projectId = useApp(s => s.open.thread?.project_id)
@@ -363,6 +377,8 @@ export const TurnFooter = memo(function TurnFooter({ group, threadId, isLast }: 
   // Regenerate (#252): the last settled turn can be re-asked as-is. A failed
   // turn keeps its own retry (`FailedTurn`); a rewound turn is history.
   const canRegenerate = isLast && !!group.user && !!group.end && !group.end.error && !group.running && !group.rewound && !subagentThread
+  // Fork from here (#277): any settled assistant turn still in the conversation.
+  const canFork = !!group.answer && !!group.end && !group.end.error && !group.running && !group.rewound && !group.discarded && !subagentThread
   return <div style={{ display: 'flex', flexDirection: 'column', paddingBottom: 10 }}>
           {group.end && cards.below.map(card => <AgentItemCard key={card.id} result={card.result} inset={false} threadId={threadId} />)}
           {group.end?.error && (
@@ -390,6 +406,7 @@ export const TurnFooter = memo(function TurnFooter({ group, threadId, isLast }: 
           )}
           {(answerText.trim() || canRegenerate) && (
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 2, marginLeft: -5 }}>
+              {canFork && <ForkAction threadId={threadId} turnId={group.turnId} />}
               {canRegenerate && <RegenerateAction threadId={threadId} />}
               {answerText.trim() && <CopyAction text={answerText} testId="answer-copy" />}
               {answerText.trim() && <ShareImageAction markdown={answerText} threadId={threadId} testId="answer-share-image" />}

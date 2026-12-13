@@ -226,6 +226,30 @@ pub enum NativeOmpBlock {
     ToolCall(String),
 }
 
+/// Whether a saved native session's transcript is still on disk, read from file names alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NativeTranscript {
+    /// A file for the session is there.
+    Present,
+    /// Every place the harness keeps its sessions was read, and none holds the session.
+    Missing,
+    /// The answer is not known (an unreadable folder, no home folder, a harness Koko does not read):
+    /// resume as usual and let the harness answer.
+    Unknown,
+}
+
+/// Look for `id`'s transcript among `kind`'s saved sessions, without opening any file.
+pub async fn native_transcript(kind: ProviderKind, context: &ProbeContext, id: &str) -> NativeTranscript {
+    match kind {
+        ProviderKind::ClaudeCode => {
+            let Ok(root) = claude::root(context) else { return NativeTranscript::Unknown };
+            let id = id.to_string();
+            tokio::task::spawn_blocking(move || claude::transcript_in(&root, &id)).await.unwrap_or(NativeTranscript::Unknown)
+        }
+        _ => NativeTranscript::Unknown,
+    }
+}
+
 fn env(context: &ProbeContext, name: &str) -> Option<String> {
     context.env.get(name).cloned().or_else(|| std::env::var(name).ok()).filter(|s| !s.is_empty())
 }

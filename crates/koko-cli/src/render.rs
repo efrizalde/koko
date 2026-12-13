@@ -414,6 +414,7 @@ pub fn transcript(r: &ThreadsGetResult) {
             TranscriptEntry::Notice { text, .. } => println!("  ! {text}"),
             TranscriptEntry::Reverted { commit, .. } => println!("  ↶ reverted to {commit}"),
             TranscriptEntry::SessionCleared { .. } => println!("  ── new session ──"),
+            TranscriptEntry::Forked { source_title, .. } => println!("  ── forked from \"{source_title}\" ──"),
             TranscriptEntry::SettingsChanged { model, effort, .. } => {
                 println!("  · {} · {}", model.as_deref().unwrap_or("default model"), effort.as_deref().unwrap_or("default effort"))
             }
@@ -634,6 +635,12 @@ pub fn usage(r: &UsageSummaryResult) {
     }
     println!("{:<28} {:>6} {:>10} {:>10} {:>10} {:>9}", "", "turns", "input", "output", "cache", "cost");
     for row in r.rows.iter().chain(std::iter::once(&r.total)) {
+        // Turns without telemetry are not a measured zero: say how many the figures leave out.
+        let unmeasured = match row.unmeasured_turns {
+            0 => String::new(),
+            n if n == row.turns => " (usage unknown)".to_string(),
+            n => format!(" ({n} turns without usage)"),
+        };
         let marker = if row.unpriced {
             " (unpriced)"
         } else if row.cost_estimated {
@@ -645,14 +652,15 @@ pub fn usage(r: &UsageSummaryResult) {
         let cost =
             if row.unpriced && row.cost_usd == 0.0 && !row.cost_estimated { "—".to_string() } else { format!("${:.2}", row.cost_usd) };
         println!(
-            "{:<28} {:>6} {:>10} {:>10} {:>10} {:>9}{}",
+            "{:<28} {:>6} {:>10} {:>10} {:>10} {:>9}{}{}",
             row.key.chars().take(28).collect::<String>(),
             row.turns,
             row.usage.input_tokens,
             row.usage.output_tokens,
             row.usage.cache_read_tokens + row.usage.cache_write_tokens,
             cost,
-            marker
+            marker,
+            unmeasured
         );
     }
 }

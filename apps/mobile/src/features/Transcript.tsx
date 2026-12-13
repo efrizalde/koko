@@ -29,6 +29,7 @@ import { displayCommand } from "../../../../packages/koko-client/src/displayComm
 import { commandOf } from "../../../../packages/koko-client/src/signIn";
 import type { LoginRecipe } from "../../../../packages/koko-client/src/loginRecipes";
 import { sendFollowUp } from "../state/followUp";
+import { clearQuestionDraft } from "../state/questionDrafts";
 import { createNote } from "../state/notes";
 import { isMessagePinned, setMessagePin } from "../state/pins";
 import { type ApprovalDecision, type ApprovalRequest } from "../state/protocol";
@@ -47,7 +48,7 @@ import { useStreamedText } from "../ui/useStreamedText";
 import { radius, space, useTheme } from "../ui/theme";
 import { ApprovalPanel } from "./Approvals";
 import { CoordinatorCardLine, IdleCompactionRow, RotationRow, SystemRowLine } from "./CoordinatorCards";
-import { SessionClearedRow, SettingsChangedRow } from "./SessionMarkers";
+import { ForkedRow, SessionClearedRow, SettingsChangedRow } from "./SessionMarkers";
 import { EditedFilesCard, confirmRewind, regenerateReply } from "./EditedFiles";
 import { Lightbox } from "./Lightbox";
 import { HistoryRow } from "./HistoryRow";
@@ -172,7 +173,7 @@ const threadLive = (threadId: string) =>
 function rowGap(row: Extract<TurnRow, { kind: "block" }>) {
   const kind = row.block.kind;
   if (row.nested) return kind === "tool" || kind === "runtime_task" ? 0 : space.sm;
-  if (kind === "rotation" || kind === "idle_compaction" || kind === "session_cleared") return 0;
+  if (kind === "rotation" || kind === "idle_compaction" || kind === "session_cleared" || kind === "forked") return 0;
   if (kind === "settings_changed") return space.sm;
   if (kind === "user") return row.first ? space["2xl"] : space.md;
   if (kind === "turn_end") return space.xs;
@@ -317,7 +318,7 @@ function ReplyInChat({ approval, threadId }: { approval: ApprovalRequest; thread
           disabled={!!sent}
           onPress={() => {
             setSent(option.label);
-            void sendFollowUp(threadId, replyInChatMessage(question.title, option.label)).catch((e) => {
+            void sendFollowUp(threadId, replyInChatMessage(question.title, option.label)).then(() => clearQuestionDraft(approval.id)).catch((e) => {
               setSent("");
               failedToast(e, "send your answer", { params: { thread_id: threadId } });
             });
@@ -590,6 +591,8 @@ export const TranscriptBlock = memo(function TranscriptBlock({
       return <IdleCompactionRow block={block} />;
     case "session_cleared":
       return <SessionClearedRow />;
+    case "forked":
+      return <ForkedRow block={block} />;
     case "settings_changed":
       return <SettingsChangedRow block={block} threadId={threadId} />;
     case "history":

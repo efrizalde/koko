@@ -754,6 +754,16 @@ async fn dispatch_part_7(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             ok(state.orchestrator.set_notes(p).map_err(note_err)?)
         }
+        ThreadRecapGet::NAME => {
+            let p: ThreadsInterruptParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.orchestrator.thread_recap_state(p.thread_id).map_err(internal)?)
+        }
+        ThreadRecapGenerate::NAME => {
+            let p: ThreadsInterruptParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.orchestrator.start_thread_recap(p.thread_id).map_err(internal)?)
+        }
         NotesList::NAME => {
             let p: NotesListParams = parse_or_default(params)?;
             require_federated_scope(&ctx.principal, p.machine.as_deref())?;
@@ -1082,6 +1092,20 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             ok(state.orchestrator.schedule_run_now(p.id).await.map_err(schedule_err)?)
         }
         SchedulesPreview::NAME => ok(state.orchestrator.schedule_preview(parse(params)?)),
+        SchedulesApprove::NAME => {
+            let p: SchedulesApproveParams = parse(params)?;
+            if let Some(schedule) = state.store.schedule_get(p.id).map_err(internal)? {
+                require_project(&ctx.principal, schedule.project_id)?;
+            }
+            ok(state.orchestrator.schedule_approve(p).map_err(schedule_err)?)
+        }
+        SchedulesShare::NAME => {
+            let p: SchedulesShareParams = parse(params)?;
+            if let Some(schedule) = state.store.schedule_get(p.id).map_err(internal)? {
+                require_project(&ctx.principal, schedule.project_id)?;
+            }
+            ok(state.orchestrator.schedule_share(p).map_err(schedule_err)?)
+        }
         QueueUpdate::NAME => {
             let p: QueuedMessage = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
@@ -1343,6 +1367,11 @@ async fn dispatch_part_9(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             let p: ThreadsRevertParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             ok(state.orchestrator.revert(p.thread_id, p.turn_id, p.restore_files).await.map_err(bad)?)
+        }
+        ThreadsFork::NAME => {
+            let p: ThreadsForkParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.orchestrator.fork_thread(p).await.map_err(bad)?)
         }
         ThreadsRegenerate::NAME => {
             let p: ThreadsRegenerateParams = parse(params)?;
@@ -1648,8 +1677,25 @@ async fn dispatch_part_11(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         PairingCreate::NAME => {
             let p: PairingCreateParams = parse_or_default(params)?;
             let endpoints = crate::access::endpoints(state).await;
-            let (code, expires_at) = state.pairing.create_with(p).map_err(bad)?;
-            ok(PairingCreateResult { code, expires_at, endpoints })
+            let require_approval = p.require_approval;
+            let (code, expires_at, pairing_id) = state.pairing.create_tracked(p).map_err(bad)?;
+            ok(PairingCreateResult { code, expires_at, endpoints, pairing_id: Some(pairing_id), require_approval })
+        }
+        PairingStatus::NAME => {
+            let p: PairingStatusParams = parse(params)?;
+            ok(state.pairing.status(p.pairing_id))
+        }
+        PairingApprove::NAME => {
+            let p: PairingStatusParams = parse(params)?;
+            ok(state.pairing.approve(p.pairing_id)?)
+        }
+        PairingReject::NAME => {
+            let p: PairingStatusParams = parse(params)?;
+            ok(state.pairing.reject(p.pairing_id)?)
+        }
+        PairingCancel::NAME => {
+            let p: PairingStatusParams = parse(params)?;
+            ok(state.pairing.cancel(p.pairing_id)?)
         }
         ExposureGet::NAME => ok(crate::access::exposure(state).await),
         ExposureSet::NAME => {

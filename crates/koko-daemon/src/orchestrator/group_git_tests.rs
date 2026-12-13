@@ -175,7 +175,7 @@ async fn group_checkpoints_diff_by_member_and_rewind_every_member() {
             std::fs::write(cwd.join("web/new.ts"), "new\n").unwrap();
         })
         .await;
-    let checkpoint = group.fixture.store.checkpoint_get(turn).unwrap().unwrap();
+    let checkpoint = group.fixture.store.checkpoint_get(thread.id, turn).unwrap().unwrap();
     assert_eq!(checkpoint.repos.iter().map(|r| r.repo.as_str()).collect::<Vec<_>>(), ["api", "infra", "web"]);
     assert!(checkpoint.repos.iter().all(|r| r.after.is_some()) && !checkpoint.incomplete);
     assert_eq!(checkpoint.before, checkpoint.repos[0].before, "the top-level commits are the primary's");
@@ -241,7 +241,7 @@ async fn a_member_missing_from_a_checkpoint_blocks_rewinding_to_it() {
     std::fs::rename(&web, &parked).unwrap();
     let turn = group.turn(&thread, || std::fs::write(cwd.join("api/lib.rs"), "two\n").unwrap()).await;
     std::fs::rename(&parked, &web).unwrap();
-    let checkpoint = group.fixture.store.checkpoint_get(turn).unwrap().unwrap();
+    let checkpoint = group.fixture.store.checkpoint_get(thread.id, turn).unwrap().unwrap();
     assert!(checkpoint.incomplete);
     let error = group.fixture.orchestrator.revert(thread.id, turn, true).await.unwrap_err().to_string();
     assert_eq!(
