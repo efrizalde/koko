@@ -139,9 +139,12 @@ test("a computer that holds the phone for approval is waited on, and a rejection
   });
   let told = false;
   const waiting = runtime.pairEnvironment(endpoint, "123456", "", "held-mac", { onAwaitingApproval: () => (told = true) });
+  // Attach the rejection expectation before the first poll can reject, so
+  // the rejection is never unhandled while the test waits.
+  const rejected = assert.rejects(waiting, /rejected this phone/);
   // The phone polls about every two seconds; let the first poll run.
   await new Promise((resolve) => setTimeout(resolve, 2100));
-  await assert.rejects(waiting, /rejected this phone/);
+  await rejected;
   assert.ok(told, "the screen is told the phone is waiting");
   assert.deepEqual(paths, [["/pair", { code: "123456", device_name: "Koko mobile" }], ["/pair/claim", { claim: "secret-claim" }]]);
   assert.equal(saved.size, 0);
