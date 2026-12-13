@@ -405,7 +405,8 @@ async fn install_here(state: &AppState, target: &DesktopInstall, pending: &Pendi
     }
     let track = state.settings.get().update_track;
     note(state, Status::Checking, "Checking the release feed…".into());
-    let prepared = match install::prepare_with_progress(target, track, CURRENT_VERSION, |version, percent| {
+    let downloads = state.paths.root.join("update-downloads");
+    let prepared = match install::prepare_with_progress(target, track, CURRENT_VERSION, &downloads, |version, percent| {
         let mut record = state.daemon_updates.get();
         record.target_version = Some(version.into());
         record.latest_version = Some(version.into());
