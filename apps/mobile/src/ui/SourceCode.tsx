@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { ScrollView, Text } from "react-native";
-import { codeTokens } from "./codeTokens";
+import { codeTokens } from "../../../../packages/koko-client/src/codeTokens.ts";
 import { useType, useTheme } from "./theme";
 export function SourceCode({
   text,

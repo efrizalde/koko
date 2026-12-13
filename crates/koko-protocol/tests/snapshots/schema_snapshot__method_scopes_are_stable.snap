@@ -186,6 +186,10 @@ expression: scopes
   - "orchestration:read"
 - - threads.notes.set
   - "orchestration:operate"
+- - threads.recap.get
+  - "orchestration:read"
+- - threads.recap.generate
+  - "orchestration:operate"
 - - notes.list
   - "orchestration:read"
 - - notes.get
@@ -357,6 +361,14 @@ expression: scopes
 - - peer.usage.snapshot
   - "machine:delegate"
 - - access.pairing.create
+  - "access:write"
+- - access.pairing.status
+  - "access:read"
+- - access.pairing.approve
+  - "access:write"
+- - access.pairing.reject
+  - "access:write"
+- - access.pairing.cancel
   - "access:write"
 - - access.exposure.get
   - "access:read"
@@ -616,6 +628,10 @@ expression: scopes
   - "orchestration:operate"
 - - peer.schedules.adopt
   - "machine:delegate"
+- - schedules.approve
+  - "orchestration:operate"
+- - schedules.share
+  - "orchestration:operate"
 - - threads.fork_note
   - "orchestration:read"
 - - threads.fork_to_machine

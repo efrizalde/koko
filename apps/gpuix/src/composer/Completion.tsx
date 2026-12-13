@@ -186,8 +186,10 @@ export function useCompletion({
   attachmentViews?: ReadonlyMap<string, AttachmentView>
   commands: SlashCommand[]
 }) {
-  const threads = useApp((s) => s.threads)
-  const projects = useApp((s) => s.projects)
+  const mention = useMemo(() => mentionAtCaret(text, caret), [text, caret])
+  const ownThread = useApp((s) => (currentThreadId ? s.threads.find((t) => t.id === currentThreadId) : undefined))
+  const threads = useApp((s) => (mention ? s.threads : EMPTY_THREADS))
+  const projects = useApp((s) => (mention ? s.projects : EMPTY_PROJECTS))
   const [mentionRefs, setMentionRefs] = useState<ComposerMentionReference[]>(() => referenceDrafts.get(draftKey)?.mentions ?? [])
   const [mentioned, setMentioned] = useState<Set<string>>(() => referenceDrafts.get(draftKey)?.mentioned ?? new Set())
   const [picked, setPicked] = useState<Map<string, SkillInfo>>(() => referenceDrafts.get(draftKey)?.picked ?? new Map())
@@ -210,7 +212,6 @@ export function useCompletion({
   const insertAfterCopy = useRef<{ name: string; menuKey: string } | null>(null)
 
   // Where the lists come from: the thread's machine, else the machine the new chat runs on, and that machine's project id.
-  const ownThread = currentThreadId ? threads.find((t) => t.id === currentThreadId) : undefined
   const listMachine = currentThreadId ? ownThread?.machineId : machine?.id
   const listProject = currentThreadId ? (ownThread && projectId ? ownProjectId(ownThread) : projectId) : machine?.projectId ?? projectId
   // A free chat has no project, but its machine still lists the agent's user and plugin skills under the free-chat id.
@@ -228,7 +229,6 @@ export function useCompletion({
   // The chip picked for one `@` (keyed by its position); a new `@` starts on All.
   const [chip, setChip] = useState<{ key: string; filter: MentionFilter }>({ key: '', filter: 'all' })
   const [noteHits, setNoteHits] = useState<{ query: string; hits: ReadonlyMap<NoteId, string> }>({ query: '', hits: NO_HITS })
-  const mention = useMemo(() => mentionAtCaret(text, caret), [text, caret])
   // `@note:login` searches notes for "login"; `term` is what every search uses.
   const scope = useMemo(() => (mention ? parseMentionQuery(mention.query) : null), [mention])
   const term = scope ? scope.term : null
@@ -504,6 +504,7 @@ export function useCompletion({
     ...listed.flatMap((item) => { const token = tokenOf(item); return token ? [token] : [] }),
   ])]
   const attachedIds = useMemo(() => {
+    if (listed.length === 0) return EMPTY_IDS
     const standing = standingTokens(text, knownTokens(), trigger)
     return new Set(listed.filter((item) => { const token = tokenOf(item); return !!token && standing.has(token) }).map((item) => item.id))
   },
@@ -680,8 +681,9 @@ export function useCompletion({
    */
   const insertThreadChip = (target: Thread | PastedThreadLink, range?: readonly [number, number]): boolean => {
     const [start, end] = range ?? [caret, caret]
-    const thread = 'provider' in target ? target : threads.find((th) => th.id === target.threadId && (!target.machineId || (th as { machineId?: string }).machineId === target.machineId || !(th as { machineId?: string }).machineId))
-    const project = thread ? projects.find((p) => p.id === thread.project_id) : undefined
+    const state = getState()
+    const thread = 'provider' in target ? target : state.threads.find((th) => th.id === target.threadId && (!target.machineId || (th as { machineId?: string }).machineId === target.machineId || !(th as { machineId?: string }).machineId))
+    const project = thread ? state.projects.find((p) => p.id === thread.project_id) : undefined
     const reference = thread
       ? createComposerThreadReference(thread, threadRefs, project?.name ?? 'Free chat')
       : (() => {
@@ -735,16 +737,23 @@ export function useCompletion({
     />
     ) : null
 
-  const tokens = [
-    ...mentionRefs.map(mentionReference),
-    ...threadRefs.map(threadReference),
-    ...pullRefs.map(pullReference),
-    ...[...mentioned].map(fileReference),
-    ...[...picked.values()].map(skillReference),
-  ].filter(r => text.includes(r.token))
+  const tokens = useMemo(() => {
+    if (mentionRefs.length === 0 && threadRefs.length === 0 && pullRefs.length === 0 && mentioned.size === 0 && picked.size === 0) return NO_TOKENS
+    return [
+      ...mentionRefs.map(mentionReference),
+      ...threadRefs.map(threadReference),
+      ...pullRefs.map(pullReference),
+      ...[...mentioned].map(fileReference),
+      ...[...picked.values()].map(skillReference),
+    ].filter(r => text.includes(r.token))
+  }, [mentionRefs, threadRefs, pullRefs, mentioned, picked, text])
   return { menu, onKey, buildParts, reset, snapshot, restore, addChip, insertThreadChip, tokens, open: open && items.length > 0 }
 }
 
+const EMPTY_THREADS: Thread[] = []
+const EMPTY_PROJECTS: Project[] = []
+const EMPTY_IDS = new Set<string>()
+const NO_TOKENS: TokenReference[] = []
 const NO_NOTES: NoteSummary[] = []
 const NO_TASKS: Record<string, TaskItem> = {}
 const NO_HITS: ReadonlyMap<NoteId, string> = new Map()

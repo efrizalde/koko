@@ -13,11 +13,19 @@ export function DecoratedTextarea({ decorations, ...props }: TextareaProps & { t
   const [node, setNode] = useState<PublicInstance | null>(null)
   const latest = useRef({ value: props.value, decorations })
   latest.current = { value: props.value, decorations }
-  const apply = () => {
+  const lastApplied = useRef<string | null>(null)
+  const needsRetry = useRef(false)
+  const apply = (force = false) => {
     if (mounted.current == null) return
+    const nextDecorations = latest.current.decorations
+    const nextEncoded = nextDecorations.length === 0 ? '[]' : JSON.stringify(nextDecorations)
+    if (!force && !needsRetry.current && nextDecorations.length === 0 && lastApplied.current === '[]') return
     try {
-      decoratedInputCapabilities(renderer).setInputDecorations(mounted.current, latest.current.decorations, latest.current.value)
+      decoratedInputCapabilities(renderer).setInputDecorations(mounted.current, nextDecorations, latest.current.value)
+      needsRetry.current = false
+      lastApplied.current = nextEncoded
     } catch (error) {
+      needsRetry.current = true
       // Native typing can outrun React; composition owns the buffer until commit.
       // onChange/effect and key-up retry with the current value, without polling.
       if (!/Input changed before decorations|Input is secure or composing|Input is not mounted/.test(errorMessage(error))) throw error
@@ -33,8 +41,11 @@ export function DecoratedTextarea({ decorations, ...props }: TextareaProps & { t
     })
     return () => { mounted.current = null; stop() }
   }, [renderer, node])
-  const encoded = JSON.stringify(decorations)
-  useEffect(apply, [renderer, props.value, encoded])
+  const encoded = decorations.length === 0 ? '[]' : JSON.stringify(decorations)
+  useEffect(() => {
+    if (encoded === '[]' && lastApplied.current === '[]' && !needsRetry.current) return
+    apply(true)
+  }, [renderer, props.value, encoded])
   // One stable callback: forwards to the caller's ref and records our own node.
   const outer = useRef<unknown>(null)
   outer.current = (props as { ref?: unknown }).ref
@@ -46,5 +57,5 @@ export function DecoratedTextarea({ decorations, ...props }: TextareaProps & { t
     if (typeof forward === 'function') forward(el)
     else if (forward && typeof forward === 'object') (forward as { current: unknown }).current = el
   }, [])
-  return <textarea {...props} ref={ref} onFocus={event => { editableFocus.onFocus(); props.onFocus?.(event) }} onBlur={event => { editableFocus.onBlur(); props.onBlur?.(event) }} onKeyUp={event => { props.onKeyUp?.(event); apply() }} />
+  return <textarea {...props} ref={ref} onFocus={event => { editableFocus.onFocus(); props.onFocus?.(event) }} onBlur={event => { editableFocus.onBlur(); props.onBlur?.(event) }} onKeyUp={event => { props.onKeyUp?.(event); if (needsRetry.current || latest.current.decorations.length > 0) apply(true) }} />
 }

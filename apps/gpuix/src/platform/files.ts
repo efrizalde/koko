@@ -81,6 +81,20 @@ export async function saveImageFile(host: object | null | undefined, data: Uint8
   return true
 }
 
+/** Several pages of one image (a long message shared as pictures): one panel chooses the
+ *  first page's name, the rest land beside it as `-2`, `-3`, and so on. */
+export async function saveImagePages(host: object | null | undefined, pages: Uint8Array[], fileName = 'koko-message.png'): Promise<boolean> {
+  const target = await choose(host, imageFileName(fileName), ['png'])
+  if (!target) return false
+  const ext = path.extname(target)
+  const stem = target.slice(0, target.length - ext.length)
+  for (let i = 0; i < pages.length; i++) {
+    const file = i === 0 ? target : `${stem}-${i + 1}${ext}`
+    await writeFile(file, pages[i]!).catch((error) => { throw Error(`write image file: ${errorMessage(error)}`) })
+  }
+  return true
+}
+
 /** The image's media type from its leading bytes; null when it is not one the pasteboard takes. */
 export function sniffImage(data: Uint8Array): string | null {
   const b = Buffer.from(data.subarray(0, 16))

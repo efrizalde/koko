@@ -1,7 +1,7 @@
 // The new chat's headline (ADE-62 round 2, variant "Title"): a small line saying what is about to happen ("Let's work in"),
 // and the project as the hero, which is the project picker. Long names step down 34 → 28 → 24 pt by length, then truncate with
 // the full name in a tooltip. Free chat reads "Free chat"; its menu switches to a project.
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import { COORDINATOR_DRAFT_HINT } from '../../../../packages/koko-client/src/coordinator.ts'
 import type { Project } from '../../../../packages/koko-client/src/types.ts'
 import { Icon } from '../icons.tsx'
@@ -17,7 +17,7 @@ import { heroChevron, heroType } from './model.ts'
 /** The hero's height: 46 at every type size, so a project change never moves the composer. */
 export const HERO_HEIGHT = 46
 
-export function Headline({ projects, projectId, name, coordinator, onPick, frozen = false }: {
+export const Headline = memo(function Headline({ projects, projectId, name, coordinator, onPick, frozen = false }: {
   projects: Project[]
   projectId: string | null
   /** The project's name, or null for a free chat. */
@@ -76,7 +76,7 @@ export function Headline({ projects, projectId, name, coordinator, onPick, froze
       )}
     </div>
   )
-}
+})
 
 /** A chevron-down drawn for the hero, cropped to its ink (16 × 9), so the gap and centring are the glyph's own; its stroke
  *  follows the 600-weight stems instead of the 1.5 of the 24 px icon set. `stroke` is in points at `width`. */

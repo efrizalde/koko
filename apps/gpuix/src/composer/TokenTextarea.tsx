@@ -1,13 +1,14 @@
 import { useGpuixRequired, type PublicInstance, type TextareaProps } from '@gpuix/react'
-import { useImperativeHandle, useRef, useEffect, type Ref } from 'react'
+import { useImperativeHandle, useMemo, useRef, useEffect, type Ref } from 'react'
 import { DecoratedTextarea } from '../native/decorated-input.tsx'
-import { nativeCapabilities, type InputSelection } from '../native/api.ts'
+import { nativeCapabilities, type InputDecoration, type InputSelection } from '../native/api.ts'
 import { useTheme } from '../ui.tsx'
 import { FONT_MONO, FONT_UI } from '../theme.ts'
 import { alpha, tinted } from '../transcript/kit.tsx'
 import { RichHistory, textEdit } from '../notes/rich-text.ts'
 import { CHIP_ICON_SIZE, CHIP_PAD, editTokenText, snapToChips, tokenDisplayOffset, tokenSourceOffset, tokenText, type TokenReference, type TokenText } from './token-text.ts'
 import { writeClipboardText, writeClipboardTextSync } from '../platform/os.ts'
+import { chordKeys } from '../native/local-build.ts'
 
 export interface TokenTextareaHandle {
   selection(): InputSelection
@@ -27,6 +28,11 @@ interface Props extends TextareaProps {
   wash?: { start: number; end: number } | null
 }
 const historyDoc = (text: string) => ({ text, marks: [], lines: [] })
+const EMPTY_DECORATIONS: InputDecoration[] = []
+/** Keys this editor handles before native editing: copy/cut (chip-aware text), undo/redo (its own history), and deletion
+ *  (the history records the selection the deletion started from). Chords where the addon matches them, so a plain c, x, z
+ *  or y types natively instead of waiting on JS (`native/local-build.ts` `chordKeys`). */
+const EDITOR_KEYS = chordKeys(['mod+c', 'mod+x', 'mod+z', 'ctrl+y', 'backspace', 'delete'])
 /** Inline labels are native atomic runs. Offset conversion is confined here;
  * completion queries, clipboard serialization and wire parts use raw tokens. */
 export function TokenTextarea({ references, editorRef, nativeRef, onEditorError, wash, ...props }: Props) {
@@ -34,7 +40,9 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
   const accent = t.v('--color-accent-blue')
   const renderer = useGpuixRequired()
   const node = useRef<PublicInstance | null>(null)
-  const projection = tokenText(props.value, references)
+  // Memoized: a new projection object on every render would also rebuild `decorations` below, which the decorated input
+  // then re-serializes. The value and references are unchanged on renders that only touch other composer state.
+  const projection = useMemo(() => tokenText(props.value, references), [props.value, references])
   const live = useRef(projection)
   live.current = projection
   const history = useRef(new RichHistory({ doc: historyDoc(props.value), start: props.value.length, end: props.value.length }))
@@ -79,11 +87,11 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
     const range = nativeSelection(node.current.id), doc = live.current
     return { ...range, start: tokenSourceOffset(doc, range.start), end: tokenSourceOffset(doc, range.end, true) }
   }
-  const emit = (value: string, at: number, typed: boolean, record = true, refs: readonly TokenReference[] = references) => {
+  const emit = (value: string, at: number, typed: boolean, record = true, refs: readonly TokenReference[] = references, doc?: TokenText) => {
     lastEmitted.current = value; uncommitted.current.push(value)
     if (uncommitted.current.length > 32) uncommitted.current.shift()
     caret.current = { start: at, end: at, reversed: false }
-    live.current = tokenText(value, refs)
+    live.current = doc ?? tokenText(value, refs)
     if (record) history.current.record({ doc: historyDoc(value), start: at, end: at }, typed)
     props.onChange?.({ value, elementId: node.current?.id ?? 0, eventType: 'change' })
   }
@@ -104,7 +112,7 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
     eventRange.current = null
     nativeCapabilities(renderer).editInput(id, { ...change, expectedValue: previous.text })
     const wanted = selection ?? { start: at, end: at, reversed: false }
-    emit(value, at, false, record, refs)
+    emit(value, at, false, record, refs, next)
     caret.current = wanted
     // `editInput` is synchronous, so the native buffer is `next.text` right now: place the caret against it here rather
     // than from a timer that can run before or after the host's own value write.
@@ -146,13 +154,20 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
     const selection = read()
     history.current.selection(selection.start, selection.end, selection.reversed)
   }
-  return <DecoratedTextarea {...props} value={projection.text}
-    ref={element => { node.current = element; if (typeof nativeRef === 'function') nativeRef(element); else if (nativeRef) nativeRef.current = element }}
-    decorations={[...projection.spans.map((span, index) => {
+  const ownKeys = props.interceptKeys?.join('\u0000') ?? ''
+  const interceptKeys = useMemo(() => [...new Set([...(props.interceptKeys ?? []), ...EDITOR_KEYS])], [ownKeys])
+  const decorations = useMemo(() => {
+    const washMarks = washDecoration(projection, wash, accent)
+    if (projection.spans.length === 0 && washMarks.length === 0) return EMPTY_DECORATIONS
+    return [...projection.spans.map((span, index) => {
       const icon = references.find(r => r.token === span.token)?.icon
       return { start: span.start, end: span.end, atomic: true, id: `token:${index}:${span.token}`, style: { color: accent, fontWeight: 500 }, ...(icon ? { icon: { svg: tinted(icon, accent), color: '', font: CHIP_PAD.ui ? FONT_UI : FONT_MONO, size: CHIP_ICON_SIZE } } : {}) }
-    }), ...washDecoration(projection, wash, accent)]}
-    interceptKeys={[...new Set([...(props.interceptKeys ?? []), 'c', 'x', 'z', 'y', 'backspace', 'delete'])]}
+    }), ...washMarks]
+  }, [projection, references, wash, accent])
+  return <DecoratedTextarea {...props} value={projection.text}
+    ref={element => { node.current = element; if (typeof nativeRef === 'function') nativeRef(element); else if (nativeRef) nativeRef.current = element }}
+    decorations={decorations}
+    interceptKeys={interceptKeys}
     onChange={event => {
       adopt(event)
       const value = event.value ?? ''
@@ -162,13 +177,17 @@ export function TokenTextarea({ references, editorRef, nativeRef, onEditorError,
       const interim = tokenText(next.value, references)
       const at = range ? tokenSourceOffset(interim, range.start, true) : next.caret
       // Ordinary native typing has already placed the caret; no second write.
-      emit(next.value, at, !composing.current && Math.abs(value.length - previous.text.length) === 1, !range?.composing)
+      emit(next.value, at, !composing.current && Math.abs(value.length - previous.text.length) === 1, !range?.composing, references, interim)
       composing.current = !!range?.composing
       caret.current = null
     }}
     onClick={event => { adopt(event); rememberSelection(); props.onClick?.(event) }}
     onKeyUp={event => {
       adopt(event)
+      if (!composing.current && references.length === 0 && !wash && typeof event.key === 'string' && event.key.length === 1 && !event.modifiers?.cmd && !event.modifiers?.ctrl && !event.modifiers?.alt) {
+        props.onKeyUp?.(event)
+        return
+      }
       const range = read()
       if (composing.current && !range.composing) {
         composing.current = false

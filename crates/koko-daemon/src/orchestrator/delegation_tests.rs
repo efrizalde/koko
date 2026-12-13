@@ -9,6 +9,8 @@ struct ScriptedChild {
     interrupts: Arc<AtomicUsize>,
     closes: Arc<AtomicUsize>,
     cwd: PathBuf,
+    /// How the daemon started it: what it resumes, whether it forks, where it cuts.
+    config: koko_drivers::SessionConfig,
 }
 
 impl ScriptedChild {
@@ -121,6 +123,7 @@ impl koko_drivers::AgentDriver for ScriptedDriver {
             interrupts: Arc::new(AtomicUsize::new(0)),
             closes: Arc::new(AtomicUsize::new(0)),
             cwd: config.cwd.clone(),
+            config: config.clone(),
         };
         let session =
             ScriptedSession { tx, messages: child.messages.clone(), interrupts: child.interrupts.clone(), closes: child.closes.clone() };

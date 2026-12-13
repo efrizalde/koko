@@ -18,6 +18,7 @@ import { activeEnvironment, environmentKey } from './environment.ts'
 // once where it went (`takeStateFileNotice`). If the file cannot be moved
 // aside either, nothing is written over it this session.
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdir, rename, writeFile } from 'node:fs/promises'
 import { createHash } from 'node:crypto'
 import { homedir } from 'node:os'
 import path from 'node:path'
@@ -119,6 +120,7 @@ function read(): Record<string, unknown> {
   if (data) return data
   file = filePath()
   const result = readStateFile(file)
+  serialized.clear()
   data = result.data
   if (result.corrupt) {
     blocked = result.preserved === null
@@ -146,25 +148,50 @@ export function takeStateFileNotice(): { title: string; description: string } | 
   return stateFileNoticeText(preserved)
 }
 
-/** Write pending changes now. The debounce calls this; so does process exit. */
-export function flush() {
+const serialized = new Map<string, string>()
+let writeQueue: Promise<void> = Promise.resolve()
+
+function prepareFlush(): { target: string; body: string } | null {
   clearTimeout(timer)
   timer = undefined
-  if (!dirty || !data || !file) return
-  if (blocked) return
+  if (!dirty || !data || !file) return null
+  if (blocked) return null
   dirty = false
   if (!writeAllowed(file)) {
     if (!warned) { warned = true; console.error(`gpuix persist: automation run, not writing ${file}`) }
-    return
+    return null
   }
+  return { target: file, body: JSON.stringify(data) }
+}
+
+/** Write pending changes now. Process exit calls this synchronously. */
+export function flush() {
+  const job = prepareFlush()
+  if (!job) return
   try {
-    mkdirSync(path.dirname(file), { recursive: true })
-    const tmp = `${file}.${process.pid}.tmp`
-    writeFileSync(tmp, JSON.stringify(data))
-    renameSync(tmp, file)
+    mkdirSync(path.dirname(job.target), { recursive: true })
+    const tmp = `${job.target}.${process.pid}.tmp`
+    writeFileSync(tmp, job.body)
+    renameSync(tmp, job.target)
   } catch {
     // Nothing to do: the next change tries again.
   }
+}
+
+/** Async debounce flush so large draft writes never block keystroke frames. */
+function flushAsync() {
+  const job = prepareFlush()
+  if (!job) return
+  writeQueue = writeQueue.then(async () => {
+    try {
+      await mkdir(path.dirname(job.target), { recursive: true })
+      const tmp = `${job.target}.${process.pid}.tmp`
+      await writeFile(tmp, job.body)
+      await rename(tmp, job.target)
+    } catch {
+      // Nothing to do: the next change tries again.
+    }
+  })
 }
 
 let exitHooked = false
@@ -186,14 +213,18 @@ export function save(key: string, value: unknown) {
   if (value === undefined) {
     if (!(key in store)) return
     delete store[key]
+    serialized.delete(key)
   } else {
-    if (JSON.stringify(store[key]) === JSON.stringify(value)) return
+    const nextJson = JSON.stringify(value)
+    const prevJson = serialized.get(key) ?? (key in store ? JSON.stringify(store[key]) : undefined)
+    if (nextJson === prevJson) return
     store[key] = value
+    if (nextJson !== undefined) serialized.set(key, nextJson)
   }
   dirty = true
   hookExit()
   clearTimeout(timer)
-  timer = setTimeout(flush, WRITE_DELAY_MS)
+  timer = setTimeout(flushAsync, WRITE_DELAY_MS)
 }
 
 /** Whether the store file exists yet (first launch has nothing to restore). */

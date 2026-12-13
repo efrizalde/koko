@@ -1688,6 +1688,47 @@ impl Store {
         })
     }
 
+    /// The thread's last settled turn: its id, the sequence of its settlement
+    /// (`turn_completed` or `turn_failed`), and how many turns started at or
+    /// before that sequence. `None` when no turn has settled yet. A thread
+    /// recap covers history through this point, never a turn still running.
+    pub fn latest_settled_turn(&self, thread_id: ThreadId) -> Result<Option<(TurnId, EventSeq, u32)>> {
+        self.with(|c| {
+            let settled: Option<(Option<String>, EventSeq)> = c
+                .query_row(
+                    "SELECT turn_id, seq FROM events WHERE thread_id=?1 AND kind IN ('turn_completed','turn_failed') AND turn_id IS NOT NULL ORDER BY seq DESC LIMIT 1",
+                    [thread_id.to_string()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let Some((Some(turn), seq)) = settled else { return Ok(None) };
+            let turns: i64 = c.query_row(
+                "SELECT COUNT(*) FROM events WHERE thread_id=?1 AND kind='turn_started' AND seq<=?2",
+                params![thread_id.to_string(), seq],
+                |row| row.get(0),
+            )?;
+            Ok(Some((parse_uuid(turn)?, seq, turns.max(0) as u32)))
+        })
+    }
+
+    /// Whether any event of `kinds` landed on the thread after `after`. Recap
+    /// staleness reads this with the history-changing kinds, so usage updates
+    /// and other bookkeeping never mark a recap stale.
+    pub fn thread_has_event_kind_after(&self, thread_id: ThreadId, after: EventSeq, kinds: &[&str]) -> Result<bool> {
+        if kinds.is_empty() {
+            return Ok(false);
+        }
+        let placeholders = kinds.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+        let sql = format!("SELECT EXISTS(SELECT 1 FROM events WHERE thread_id=? AND seq>? AND kind IN ({placeholders}))");
+        self.with(|c| {
+            let mut statement = c.prepare(&sql)?;
+            let mut values: Vec<rusqlite::types::Value> = vec![thread_id.to_string().into(), after.into()];
+            values.extend(kinds.iter().map(|kind| rusqlite::types::Value::Text(kind.to_string())));
+            let found: bool = statement.query_row(rusqlite::params_from_iter(values), |row| row.get(0))?;
+            Ok(found)
+        })
+    }
+
     pub fn provider_session_before(&self, thread_id: ThreadId, through: EventSeq) -> Result<Option<ThreadEvent>> {
         self.with(|c| {
             c.query_row(
@@ -2284,7 +2325,7 @@ impl Store {
         })
     }
 
-    /// Recorded turns aggregated by day, provider, model, and thread: fine
+    /// Recorded turns aggregated by UTC day and hour, provider, model, and thread: fine
     /// enough for pricing, model mapping, and cross-machine pooling to
     /// regroup them without losing the model split. `has_reported_cost`
     /// separates "the agent reported no cost" from "the cost was zero".
@@ -2295,30 +2336,37 @@ impl Store {
             // fresh input here so every pooled total uses the same token basis.
             // Reported and unreported costs stay in separate detail rows so a
             // priced fallback can cover only the turns that reported no cost.
+            // A turn that reported no tokens and no cost had no telemetry: counted apart so its usage reads as
+            // unknown, never as a measured zero. The project is named here, by the machine that knows it.
             let mut st = c.prepare(
-                "SELECT substr(at, 1, 10), provider_kind, model, thread_id, COUNT(*),
-                        SUM(CASE WHEN provider_kind = 'codex' THEN MAX(input_tokens - cache_read_tokens, 0) ELSE input_tokens END),
-                        SUM(output_tokens), SUM(cache_read_tokens), SUM(cache_write_tokens),
-                        COALESCE(SUM(cost_usd), 0), MAX(cost_usd IS NOT NULL)
-                 FROM turn_usage WHERE at >= ?1
-                 GROUP BY substr(at, 1, 10), provider_kind, model, thread_id, (cost_usd IS NULL)
-                 ORDER BY substr(at, 1, 10), provider_kind, model, thread_id, (cost_usd IS NULL)",
+                "SELECT substr(u.at, 1, 10), CAST(substr(u.at, 12, 2) AS INTEGER), u.provider_kind, u.model, u.thread_id, COUNT(*),
+                        SUM(CASE WHEN u.provider_kind = 'codex' THEN MAX(u.input_tokens - u.cache_read_tokens, 0) ELSE u.input_tokens END),
+                        SUM(u.output_tokens), SUM(u.cache_read_tokens), SUM(u.cache_write_tokens),
+                        COALESCE(SUM(u.cost_usd), 0), MAX(u.cost_usd IS NOT NULL),
+                        SUM(u.cost_usd IS NULL AND u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens = 0),
+                        (SELECT p.name FROM threads t JOIN projects p ON p.id = t.project_id WHERE t.id = u.thread_id)
+                 FROM turn_usage u WHERE u.at >= ?1
+                 GROUP BY substr(u.at, 1, 10), substr(u.at, 12, 2), u.provider_kind, u.model, u.thread_id, (u.cost_usd IS NULL)
+                 ORDER BY substr(u.at, 1, 10), substr(u.at, 12, 2), u.provider_kind, u.model, u.thread_id, (u.cost_usd IS NULL)",
             )?;
             let rows = st.query_map([since], |r| {
                 Ok(methods::UsageDetailRow {
                     day: r.get::<_, String>(0)?,
-                    provider: r.get::<_, String>(1)?.parse().unwrap_or(ProviderKind::ClaudeCode),
-                    model: r.get::<_, Option<String>>(2)?,
-                    thread_id: r.get::<_, String>(3)?,
-                    turns: r.get::<_, i64>(4)? as u64,
+                    hour: r.get::<_, Option<i64>>(1)?.and_then(|hour| u8::try_from(hour).ok()).filter(|hour| *hour < 24),
+                    provider: r.get::<_, String>(2)?.parse().unwrap_or(ProviderKind::ClaudeCode),
+                    model: r.get::<_, Option<String>>(3)?,
+                    thread_id: r.get::<_, String>(4)?,
+                    project: r.get::<_, Option<String>>(13)?,
+                    turns: r.get::<_, i64>(5)? as u64,
+                    unmeasured_turns: r.get::<_, i64>(12)? as u64,
                     usage: Usage {
-                        input_tokens: r.get::<_, i64>(5)? as u64,
-                        output_tokens: r.get::<_, i64>(6)? as u64,
-                        cache_read_tokens: r.get::<_, i64>(7)? as u64,
-                        cache_write_tokens: r.get::<_, i64>(8)? as u64,
+                        input_tokens: r.get::<_, i64>(6)? as u64,
+                        output_tokens: r.get::<_, i64>(7)? as u64,
+                        cache_read_tokens: r.get::<_, i64>(8)? as u64,
+                        cache_write_tokens: r.get::<_, i64>(9)? as u64,
                     },
-                    reported_cost_usd: r.get::<_, f64>(9)?,
-                    has_reported_cost: r.get::<_, i64>(10)? != 0,
+                    reported_cost_usd: r.get::<_, f64>(10)?,
+                    has_reported_cost: r.get::<_, i64>(11)? != 0,
                 })
             })?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -2332,6 +2380,12 @@ impl Store {
                 methods::UsageGroup::Model => "COALESCE(model, '(default)')",
                 methods::UsageGroup::Day => "substr(at, 1, 10)",
                 methods::UsageGroup::Thread => "thread_id",
+                methods::UsageGroup::Project => {
+                    "COALESCE((SELECT p.name FROM threads t JOIN projects p ON p.id = t.project_id WHERE t.id = turn_usage.thread_id), 'unknown')"
+                }
+                // The store answers in UTC; the daemon's pooled summary shifts hours to the asker's time.
+                methods::UsageGroup::Hour => "substr(at, 12, 2)",
+                methods::UsageGroup::DayHour => "substr(at, 1, 13)",
             };
             // Grouped by agent and model too, so turns that reported no cost can be priced from their model's list rate.
             // Codex counts cached input inside `input_tokens` (OpenAI's convention); the other agents count it apart,
@@ -2343,7 +2397,8 @@ impl Store {
                     SUM(CASE WHEN cost_usd IS NULL THEN {INPUT} ELSE 0 END),
                     SUM(CASE WHEN cost_usd IS NULL THEN output_tokens ELSE 0 END),
                     SUM(CASE WHEN cost_usd IS NULL THEN cache_read_tokens ELSE 0 END),
-                    SUM(CASE WHEN cost_usd IS NULL THEN cache_write_tokens ELSE 0 END)
+                    SUM(CASE WHEN cost_usd IS NULL THEN cache_write_tokens ELSE 0 END),
+                    SUM(cost_usd IS NULL AND input_tokens + output_tokens + cache_read_tokens + cache_write_tokens = 0)
                  FROM turn_usage WHERE at >= ?1 GROUP BY k, provider_kind, model ORDER BY k"
             );
             let since = since.map(|s| s.to_rfc3339()).unwrap_or_else(|| "1970-01-01T00:00:00Z".into());
@@ -2357,6 +2412,7 @@ impl Store {
                 Ok(methods::UsageRow {
                     key: r.get::<_, String>(0)?,
                     turns: n(3)?,
+                    unmeasured_turns: n(13)?,
                     usage: Usage { input_tokens: n(4)?, output_tokens: n(5)?, cache_read_tokens: n(6)?, cache_write_tokens: n(7)? },
                     cost_usd: r.get::<_, f64>(8)? + estimate.unwrap_or(0.0),
                     cost_estimated: estimate.is_some() && priced_tokens > 0,
@@ -2371,6 +2427,7 @@ impl Store {
                 match rows.last_mut() {
                     Some(row) if row.key == part.key => {
                         row.turns += part.turns;
+                        row.unmeasured_turns += part.unmeasured_turns;
                         row.usage.input_tokens += part.usage.input_tokens;
                         row.usage.output_tokens += part.usage.output_tokens;
                         row.usage.cache_read_tokens += part.usage.cache_read_tokens;

@@ -43,3 +43,9 @@ test('the preview shows the first lines, clipped', () => {
   expect(pastePreview('one\ntwo\nthree')).toBe('one ⏎ two')
   expect(pastePreview('a'.repeat(100))).toBe(`${'a'.repeat(71)}…`)
 })
+
+test('short edits inside large existing text return null without false negatives near threshold', () => {
+  const large = 'z'.repeat(LARGE_PASTE_BYTES * 2)
+  expect(scanLargePaste(large, `${large}x`)).toBeNull()
+  expect(scanLargePaste(large, `${large}${'y'.repeat(LARGE_PASTE_BYTES)}`)?.bytes).toBe(LARGE_PASTE_BYTES)
+})

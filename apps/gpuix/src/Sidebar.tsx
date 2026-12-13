@@ -141,8 +141,12 @@ export function Sidebar() {
   }, [])
   const freeDraftSelected = onHome && !selectedId && !draft.projectId
   // The thread rows on screen get their first page fetched ahead (at most 6, two at a time; `state.ts`).
-  const threadRows = useRef(new Map<string, StateThread>())
-  threadRows.current = new Map(rows.flatMap((row) => (row.kind === 'thread' || row.kind === 'child' ? [[row.key, row.thread as StateThread]] : [])))
+  const threadMap = useMemo(
+    () => new Map(rows.flatMap((row) => (row.kind === 'thread' || row.kind === 'child' ? [[row.key, row.thread as StateThread]] : []))),
+    [rows],
+  )
+  const threadRows = useRef(threadMap)
+  threadRows.current = threadMap
   const onVisibleRows = useCallback((keys: readonly string[]) => {
     prefetchVisible(keys.flatMap((key) => { const thread = threadRows.current.get(key); return thread ? [thread] : [] }))
   }, [])
@@ -163,10 +167,10 @@ export function Sidebar() {
     if (change.risen.length || stillRisen.length !== risen.size) setRisen(new Set([...stillRisen, ...change.risen]))
   }
   const finish = useCallback((id: number) => setGroups((gs) => gs.filter((g) => g.id !== id)), [])
+  const effectiveSelectedId = onHome ? selectedId : null
   const [listNode, setListNode] = useState<PublicInstance | null>(null)
   const [boxNode, setBoxNode] = useState<PublicInstance | null>(null)
   setReorderContext(rows, listNode, boxNode)
-  const ctx = { selectedId: onHome ? selectedId : null, activity, unread, composerDrafts, toggleChildren, toggleMore, toggleOlder, loadOlder, kb: undefined as RowKeyboard | undefined }
   // The keyboard cursor (F6 lands here; ↑/↓ move without opening, Enter opens,
   // ←/→ fold and unfold, F2 and Shift+F10 live on the rows). The focused row
   // leases itself mounted, so the windowed list never drops it mid-navigation.
@@ -222,11 +226,10 @@ export function Sidebar() {
     }
   }, [moveCursor, toggleChildren, toggleMore, toggleOlder, loadOlder])
   const kb = useMemo<RowKeyboard>(() => ({
-    cursorKey,
     onFocus: (key) => { setCursorKey(key); noteRegionFocus('sidebar') },
     onKey: onCursorKey,
     registerRef: (key, el) => { if (el) rowRefs.current.set(key, el); else rowRefs.current.delete(key) },
-  }), [cursorKey, onCursorKey])
+  }), [onCursorKey])
   useEffect(() => registerFocusRegion('sidebar', {
     focus: () => {
       const live = cursorLive.current
@@ -237,7 +240,103 @@ export function Sidebar() {
     },
     visible: () => getState().sidebarOpen && getNav().page === 'home' && !getNav().settingsOpen,
   }), [focusRow])
-  ctx.kb = kb
+  const ctx: RowContext = { selectedId: effectiveSelectedId, cursorKey, activity, unread, composerDrafts, toggleChildren, toggleMore, toggleOlder, loadOlder, kb }
+  const entryCache = useRef(new Map<string, CachedRowEntry>())
+  const entries = useMemo<SidebarWindowEntry[]>(() => {
+    const items = withGroups(rows, groups)
+    const keep = new Set<string>()
+    const next: SidebarWindowEntry[] = items.map((item) => {
+      if (item.kind === 'group') {
+        const key = `group:${item.group.id}`
+        keep.add(key)
+        return {
+          key,
+          height: item.group.height,
+          pinned: true,
+          render: () => <DisclosureGroup mode={item.group.mode} height={item.group.height} onDone={() => finish(item.group.id)}>
+            {/* The block drifts and fades; inside it each row's connectors draw and the rows fade in turn (`../tree`). */}
+            {item.rows.map((row, i) => (
+              <TreeMotion.Provider key={row.key} value={groupMotion(item.group, i, item.rows.length)}>
+                <TreeRise>{blockRow(row, ctx)}</TreeRise>
+              </TreeMotion.Provider>
+            ))}
+          </DisclosureGroup>,
+        }
+      }
+      const row = item.row
+      const key = row.key
+      keep.add(key)
+      const height = rowHeight(row)
+      const pinned = row.kind === 'child' && effectiveSelectedId !== row.thread.id && rowPhase(row.thread) !== 'working'
+      const isRisen = risen.has(key)
+      const focused = cursorKey === key
+      const rowSelected = row.kind === 'thread' || row.kind === 'child' ? effectiveSelectedId === row.thread.id : false
+      const rowActivity = row.kind === 'thread' ? activity[row.thread.id] : row.kind === 'project' ? row.activity : undefined
+      const rowUnread = row.kind === 'thread' ? !!unread[row.thread.id] : false
+      const rowDraft = row.kind === 'thread' ? !!composerDrafts[`thread:${row.thread.id}`] : row.kind === 'project' ? row.hasDraft : false
+      const cached = entryCache.current.get(key)
+      if (
+        cached &&
+        cached.height === height &&
+        cached.pinned === pinned &&
+        cached.isRisen === isRisen &&
+        cached.focused === focused &&
+        cached.selected === rowSelected &&
+        cached.activity === rowActivity &&
+        cached.unread === rowUnread &&
+        cached.hasDraft === rowDraft &&
+        cached.kb === kb &&
+        cached.toggleChildren === toggleChildren &&
+        cached.toggleMore === toggleMore &&
+        cached.toggleOlder === toggleOlder &&
+        cached.loadOlder === loadOlder &&
+        sameSidebarRow(cached.row, row)
+      ) {
+        return cached.entry
+      }
+      const rowCtx: RowContext = {
+        selectedId: rowSelected ? effectiveSelectedId : null,
+        cursorKey: focused ? key : null,
+        activity: rowActivity !== undefined && row.kind === 'thread' ? { [row.thread.id]: rowActivity } : activity,
+        unread: rowUnread && row.kind === 'thread' ? { [row.thread.id]: true } : EMPTY_UNREAD,
+        composerDrafts: rowDraft && row.kind === 'thread' ? { [`thread:${row.thread.id}`]: true } : EMPTY_DRAFTS,
+        toggleChildren,
+        toggleMore,
+        toggleOlder,
+        loadOlder,
+        kb,
+      }
+      const entry: SidebarWindowEntry = {
+        key,
+        height,
+        pinned,
+        render: (firstMount) => isRisen
+          ? <Rise kind="row" play={firstMount}><TreeMotion.Provider value={firstMount ? ARRIVE : null}>{blockRow(row, rowCtx)}</TreeMotion.Provider></Rise>
+          : blockRow(row, rowCtx),
+      }
+      entryCache.current.set(key, {
+        row,
+        height,
+        pinned,
+        isRisen,
+        focused,
+        selected: rowSelected,
+        activity: rowActivity,
+        unread: rowUnread,
+        hasDraft: rowDraft,
+        kb,
+        toggleChildren,
+        toggleMore,
+        toggleOlder,
+        loadOlder,
+        entry,
+      })
+      return entry
+    })
+    for (const k of entryCache.current.keys()) if (!keep.has(k)) entryCache.current.delete(k)
+    next.push(END_ENTRY)
+    return next
+  }, [rows, groups, effectiveSelectedId, cursorKey, activity, unread, composerDrafts, risen, kb, toggleChildren, toggleMore, toggleOlder, loadOlder, finish])
   const activeRegion = useActiveRegion()
   const keyboardNav = useNav((s) => s.keyboardNav)
   const t = useTheme()
@@ -262,27 +361,7 @@ export function Sidebar() {
         <PrimaryAction icon={N.clock} label="Resume session" onClick={() => openSessions()} testId="resume-session" />
       </div>
       <div testId="sidebar-viewport" ref={setBoxNode} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
-      <SidebarWindow list={listNode} box={boxNode} setList={setListNode} onVisible={onVisibleRows} entries={[
-        ...withGroups(rows, groups).map((item): SidebarWindowEntry => item.kind === 'group' ? {
-          key: `group:${item.group.id}`, height: item.group.height, pinned: true,
-          render: () => <DisclosureGroup mode={item.group.mode} height={item.group.height} onDone={() => finish(item.group.id)}>
-            {/* The block drifts and fades; inside it each row's connectors draw and the rows fade in turn (`../tree`). */}
-            {item.rows.map((row, i) => (
-              <TreeMotion.Provider key={row.key} value={groupMotion(item.group, i, item.rows.length)}>
-                <TreeRise>{blockRow(row, ctx)}</TreeRise>
-              </TreeMotion.Provider>
-            ))}
-          </DisclosureGroup>,
-        } : {
-          key: item.row.key, height: rowHeight(item.row),
-          // Completion owns a hold/leave lifecycle even outside the mount window.
-          pinned: item.row.kind === 'child' && ctx.selectedId !== item.row.thread.id && rowPhase(item.row.thread) !== 'working',
-          render: (firstMount) => risen.has(item.row.key)
-            ? <Rise kind="row" play={firstMount}><TreeMotion.Provider value={firstMount ? ARRIVE : null}>{blockRow(item.row, ctx)}</TreeMotion.Provider></Rise>
-            : blockRow(item.row, ctx),
-        }),
-        { key: '__end', height: 6, render: () => <div style={{ height: 6 }} /> },
-      ]} />
+      <SidebarWindow list={listNode} box={boxNode} setList={setListNode} onVisible={onVisibleRows} entries={entries} />
       </div>
       </Rise>
       <MachinesFooter />
@@ -309,24 +388,83 @@ function groupMotion(group: Group, index: number, count: number): TreeMotionStat
 }
 
 /** Project rows slide as a block while a project is dragged (`sidebar/reorder.tsx`). */
-function blockRow(row: Row, ctx: Parameters<typeof renderRow>[1]) {
+type RowContext = {
+  selectedId: string | null
+  cursorKey?: string | null
+  activity: ReturnType<typeof getNav>['activity']
+  unread: ReturnType<typeof getNav>['unread']
+  composerDrafts: ReturnType<typeof getNav>['composerDrafts']
+  toggleChildren: (id: string, open: boolean) => void
+  toggleMore: (id: string) => void
+  toggleOlder: (id: string) => void
+  loadOlder: (id: string) => void
+  kb?: RowKeyboard
+}
+
+type CachedRowEntry = {
+  row: Row
+  height: number | null
+  pinned: boolean
+  isRisen: boolean
+  focused: boolean
+  selected: boolean
+  activity: ReturnType<typeof getNav>['activity'][string] | undefined
+  unread: boolean
+  hasDraft: boolean
+  kb: RowKeyboard
+  toggleChildren: (id: string, open: boolean) => void
+  toggleMore: (id: string) => void
+  toggleOlder: (id: string) => void
+  loadOlder: (id: string) => void
+  entry: SidebarWindowEntry
+}
+
+const EMPTY_UNREAD: ReturnType<typeof getNav>['unread'] = {}
+const EMPTY_DRAFTS: ReturnType<typeof getNav>['composerDrafts'] = {}
+const END_ENTRY: SidebarWindowEntry = { key: '__end', height: 6, render: () => <div style={{ height: 6 }} /> }
+
+function sameSidebarRow(a: Row, b: Row): boolean {
+  if (a === b) return true
+  if (a.kind !== b.kind || a.key !== b.key) return false
+  switch (a.kind) {
+    case 'label': return a.text === (b as typeof a).text
+    case 'message': return a.text === (b as typeof a).text && a.clearFilter === (b as typeof a).clearFilter
+    case 'project': {
+      const o = b as typeof a
+      return a.project === o.project && a.first === o.first && a.open === o.open && a.active === o.active &&
+        a.status === o.status && a.activity === o.activity && a.hasDraft === o.hasDraft &&
+        a.canMoveUp === o.canMoveUp && a.canMoveDown === o.canMoveDown
+    }
+    case 'create-coordinator': return a.project === (b as typeof a).project
+    case 'gone-copy': return a.project === (b as typeof a).project && a.copy === (b as typeof a).copy
+    case 'thread': {
+      const o = b as typeof a
+      return a.thread === o.thread && a.depth === o.depth && a.childCount === o.childCount &&
+        a.childrenOpen === o.childrenOpen && a.nested === o.nested && a.last === o.last && a.rails === o.rails
+    }
+    case 'child': {
+      const o = b as typeof a
+      return a.thread === o.thread && a.depth === o.depth && a.childCount === o.childCount &&
+        a.childrenOpen === o.childrenOpen && a.last === o.last && a.rails === o.rails
+    }
+    case 'more': {
+      const o = b as typeof a
+      return a.projectId === o.projectId && a.count === o.count && a.showAll === o.showAll && a.older === o.older
+    }
+    case 'older': return a.projectId === (b as typeof a).projectId && a.open === (b as typeof a).open
+    case 'archived': return a.projectId === (b as typeof a).projectId
+    case 'no-threads': return true
+    case 'empty-space': return a.onlySpace === (b as typeof a).onlySpace
+    case 'recents': return a.open === (b as typeof a).open
+  }
+}
+
+function blockRow(row: Row, ctx: RowContext) {
   return inProjectBlock(row) ? <BlockRow key={row.key} id={row.key}>{renderRow(row, ctx)}</BlockRow> : renderRow(row, ctx)
 }
 
-function renderRow(
-  row: Row,
-  ctx: {
-    selectedId: string | null
-    activity: ReturnType<typeof getNav>['activity']
-    unread: ReturnType<typeof getNav>['unread']
-    composerDrafts: ReturnType<typeof getNav>['composerDrafts']
-    toggleChildren: (id: string, open: boolean) => void
-    toggleMore: (id: string) => void
-    toggleOlder: (id: string) => void
-    loadOlder: (id: string) => void
-    kb?: RowKeyboard
-  },
-) {
+function renderRow(row: Row, ctx: RowContext) {
+  const focused = ctx.cursorKey === row.key
   switch (row.kind) {
     case 'label':
       return <SectionLabel key={row.key} text={row.text} />
@@ -346,6 +484,7 @@ function renderRow(
           canMoveUp={row.canMoveUp}
           canMoveDown={row.canMoveDown}
           kb={ctx.kb}
+          cursorFocused={focused}
         />
       )
     case 'create-coordinator':
@@ -369,6 +508,7 @@ function renderRow(
           hasDraft={!!ctx.composerDrafts[`thread:${row.thread.id}`]}
           onToggleChildren={ctx.toggleChildren}
           kb={ctx.kb}
+          cursorFocused={focused}
         />
       )
     case 'child':
@@ -384,14 +524,15 @@ function renderRow(
           selected={ctx.selectedId === row.thread.id}
           onToggleChildren={ctx.toggleChildren}
           kb={ctx.kb}
+          cursorFocused={focused}
         />
       )
     case 'more':
-      return <MoreRow key={row.key} projectId={row.projectId} count={row.count} showAll={row.showAll} older={row.older} onToggle={row.older ? ctx.loadOlder : ctx.toggleMore} kb={ctx.kb} />
+      return <MoreRow key={row.key} projectId={row.projectId} count={row.count} showAll={row.showAll} older={row.older} onToggle={row.older ? ctx.loadOlder : ctx.toggleMore} kb={ctx.kb} cursorFocused={focused} />
     case 'older':
-      return <OlderRow key={row.key} projectId={row.projectId} open={row.open} onToggle={ctx.toggleOlder} kb={ctx.kb} />
+      return <OlderRow key={row.key} projectId={row.projectId} open={row.open} onToggle={ctx.toggleOlder} kb={ctx.kb} cursorFocused={focused} />
     case 'archived':
-      return <ArchivedRow key={row.key} projectId={row.projectId} kb={ctx.kb} />
+      return <ArchivedRow key={row.key} projectId={row.projectId} kb={ctx.kb} cursorFocused={focused} />
     case 'no-threads':
       return <NoThreadsRow key={row.key} />
     case 'empty-space':

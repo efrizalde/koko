@@ -56,10 +56,28 @@ export function keepRowIdentity(previous: ThreadState, next: ThreadState): Threa
   let reused = 0
   const blocks = next.blocks.map(block => {
     const old = byKey.get(rowKey(block))
-    if (old && (old === block || JSON.stringify(old) === JSON.stringify(block))) { reused++; return old }
+    if (old && sameBlock(old, block)) { reused++; return old }
     return block
   })
   return reused ? { ...next, blocks } : next
+}
+
+function sameBlock(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true
+  if (typeof a !== typeof b || a === null || b === null || typeof a !== 'object') return false
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) if (!sameBlock(a[i], b[i])) return false
+    return true
+  }
+  const objA = a as Record<string, unknown>
+  const objB = b as Record<string, unknown>
+  const keysA = Object.keys(objA)
+  if (keysA.length !== Object.keys(objB).length) return false
+  for (const k of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(objB, k) || !sameBlock(objA[k], objB[k])) return false
+  }
+  return true
 }
 
 const seedOver = (current: ThreadState, page: ThreadsGetResult) => keepRowIdentity(current, seedFromGet(page, current))

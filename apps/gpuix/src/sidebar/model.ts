@@ -165,8 +165,14 @@ export function buildRows(input: SidebarInput): Row[] {
   }
 
   const byProject = new Map<string, Thread[]>()
+  const coordinatorByProject = new Map<string, Thread>()
+  const coordinatorShown = shown ? new Set<string>() : null
   const free: Thread[] = []
   for (const thread of input.threads) {
+    if (thread.coordinator_project_id) {
+      if (!coordinatorByProject.has(thread.coordinator_project_id)) coordinatorByProject.set(thread.coordinator_project_id, thread)
+      if (coordinatorShown && shown!.has(thread.id)) coordinatorShown.add(thread.coordinator_project_id)
+    }
     if (isFreeChatProject(thread.project_id)) {
       if (!shown || shown.has(thread.id)) free.push(thread)
       continue
@@ -181,11 +187,18 @@ export function buildRows(input: SidebarInput): Row[] {
     list.push(child)
     childrenByProject.set(child.project_id, list)
   }
+  const draftProjects = new Set<string>()
+  for (const key of Object.keys(nav.composerDrafts)) {
+    if (!key.startsWith('project:')) continue
+    const end = key.indexOf(':', 8)
+    if (end > 8) draftProjects.add(key.slice(8, end))
+  }
+  const dismissed = dismissedChildren(nav, input.selectedId)
 
   const spaceId = input.space?.id ?? null
   const ordered = orderProjects(input.projects.filter((p) => !isFreeChatProject(p.id) && inSpace(p.id, input.projects, spaceId)), nav.projectOrder)
   const visibleProjects = shown
-    ? ordered.filter((p) => (byProject.get(p.id) ?? []).some((t) => shown!.has(t.id)) || input.threads.some((t) => shown!.has(t.id) && t.coordinator_project_id === p.id))
+    ? ordered.filter((p) => (byProject.get(p.id) ?? []).some((t) => shown!.has(t.id)) || coordinatorShown!.has(p.id))
     : ordered
 
   rows.push({ kind: 'label', key: '__projects', ...(input.space?.name ? { text: input.space.name } : {}) })
@@ -199,15 +212,18 @@ export function buildRows(input: SidebarInput): Row[] {
   } else {
     visibleProjects.forEach((project, index) => {
       const threads = byProject.get(project.id) ?? []
-      const coordinator = input.threads.find((t) => t.coordinator_project_id === project.id)
+      const coordinator = coordinatorByProject.get(project.id)
       const open = shown ? true : !input.collapsed[project.id]
-      const running = threads.some((t) => t.status === 'running')
-      const waiting = threads.some((t) => t.status === 'awaiting-approval' || nav.pending?.[t.id]?.child)
-      const activity = threads.some((t) => nav.activity[t.id] === 'working')
-        ? 'working'
-        : threads.some((t) => nav.activity[t.id] === 'monitoring')
-          ? 'monitoring'
-          : undefined
+      let running = false
+      let waiting = false
+      let activity: 'working' | 'monitoring' | undefined
+      for (const t of threads) {
+        if (t.status === 'running') running = true
+        if (t.status === 'awaiting-approval' || nav.pending?.[t.id]?.child) waiting = true
+        const act = nav.activity[t.id]
+        if (act === 'working') activity = 'working'
+        else if (act === 'monitoring' && activity !== 'working') activity = 'monitoring'
+      }
       rows.push({
         kind: 'project',
         key: project.id,
@@ -217,7 +233,7 @@ export function buildRows(input: SidebarInput): Row[] {
         active: !input.selectedId && input.draft?.projectId === project.id,
         status: waiting ? 'awaiting-approval' : running ? 'running' : activity ? 'idle' : null,
         activity,
-        hasDraft: Object.keys(nav.composerDrafts).some((key) => key.startsWith(`project:${project.id}:`)),
+        hasDraft: draftProjects.has(project.id),
         canMoveUp: index > 0,
         canMoveDown: index < visibleProjects.length - 1,
       })
@@ -225,7 +241,7 @@ export function buildRows(input: SidebarInput): Row[] {
 
       const shownChildren = visibleSubagentThreads(childrenByProject.get(project.id) ?? [], {
         selectedId: input.selectedId,
-        dismissed: dismissedChildren(nav, input.selectedId),
+        dismissed,
         now: input.now,
       })
       const withChildren = new Set(shownChildren.map((t) => t.parent_thread_id))
@@ -233,16 +249,18 @@ export function buildRows(input: SidebarInput): Row[] {
       // Inactive threads go to the Older group, below the rest. Filters and the bell list every match together.
       const { recent, older } = shown ? { recent: threads, older: [] as Thread[] } : splitOlder(threads, signals)
       const olderIds = new Set(older.map((t) => t.id))
+      const childById = new Map(shownChildren.map((c) => [c.id, c]))
       const childRoot = (child: Thread) => {
         let id = child.parent_thread_id
         for (let hops = 0; id && hops < 16; hops++) {
           if (olderIds.has(id)) return true
-          id = shownChildren.find((c) => c.id === id)?.parent_thread_id ?? null
+          id = childById.get(id)?.parent_thread_id ?? null
         }
         return false
       }
       const olderChildren = older.length ? shownChildren.filter(childRoot) : []
-      const recentChildren = olderChildren.length ? shownChildren.filter((c) => !olderChildren.includes(c)) : shownChildren
+      const olderChildSet = olderChildren.length ? new Set(olderChildren) : null
+      const recentChildren = olderChildSet ? shownChildren.filter((c) => !olderChildSet.has(c)) : shownChildren
       let nested
       if (shown) {
         const filtered: Thread[] = threads.filter((t) => shown!.has(t.id))

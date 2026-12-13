@@ -67,6 +67,27 @@ test("the snapshot and cursor are read together at write time", async () => {
   assert.deepEqual(await cache.load("mac", "t1"), { lastSeq: 2, data: page(2) });
 });
 
+test("a hot copy stops being served once another instance wipes or schema-rejects its record", async () => {
+  const clock = fakeTimers();
+  const store = memoryTranscriptCacheStore();
+  const cache = new TranscriptCache(store, { schema: 1, now: clock.now, timers: clock.timers });
+  cache.schedule("mac", "t1", () => ({ lastSeq: 7, data: page(1) }));
+  await clock.advance(500);
+  await cache.flush();
+  assert.deepEqual(await cache.load("mac", "t1"), { lastSeq: 7, data: page(1) }, "the hot copy serves while the record stands");
+  // Another instance over the same store rejects the record's schema and deletes it.
+  const upgraded = new TranscriptCache(store, { schema: 2, now: clock.now, timers: clock.timers });
+  assert.equal(await upgraded.load("mac", "t1"), undefined);
+  assert.equal(await cache.load("mac", "t1"), undefined, "the deleted record is not resurrected from the hot copy");
+  // Same for a wipe from another instance.
+  cache.schedule("mac", "t2", () => ({ lastSeq: 3, data: page(2) }));
+  await clock.advance(500);
+  await cache.flush();
+  assert.deepEqual(await cache.load("mac", "t2"), { lastSeq: 3, data: page(2) });
+  await upgraded.wipeMachine("mac");
+  assert.equal(await cache.load("mac", "t2"), undefined, "a wiped record stays wiped");
+});
+
 test("a record of another schema or an unreadable one is deleted and missed", async () => {
   const store = memoryTranscriptCacheStore();
   store.write({ machineId: "mac", threadId: "old", schema: 1, lastSeq: 3, bytes: 2, usedAt: 0, body: "{}" });
@@ -230,4 +251,32 @@ test("privacy controls support disabling writes/reads, TTL expiry across load/ha
   assert.equal(store.rows.has("mac\u0000t4"), false, "disabled cache never writes");
   assert.equal(await cache.has("mac", "t3"), false);
   assert.equal(await cache.load("mac", "t3"), undefined);
+});
+
+test("hot in-memory LRU serves warm reopens without re-reading the store and invalidates cleanly", async () => {
+  const clock = fakeTimers();
+  const store = memoryTranscriptCacheStore();
+  let reads = 0;
+  const origRead = store.read.bind(store);
+  store.read = async (machineId, threadId) => {
+    reads++;
+    return origRead(machineId, threadId);
+  };
+  const cache = new TranscriptCache(store, {
+    schema: 1,
+    now: clock.now,
+    timers: clock.timers,
+    limits: { maxEntries: 4, ttlMs: 1_000 },
+  });
+  cache.schedule("mac", "t1", () => ({ lastSeq: 5, data: page(1) }));
+  await cache.flush();
+  assert.equal(reads, 0);
+  // Write populated hot LRU: repeated reopens skip disk/decode while honoring forget/clear/disable.
+  assert.deepEqual(await cache.load("mac", "t1"), { lastSeq: 5, data: page(1) });
+  assert.deepEqual(await cache.load("mac", "t1"), { lastSeq: 5, data: page(1) });
+  assert.equal(reads, 0);
+
+  await cache.forget("mac", "t1");
+  assert.equal(await cache.load("mac", "t1"), undefined);
+  assert.equal(reads, 1);
 });

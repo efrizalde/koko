@@ -1,4 +1,5 @@
 import * as Clipboard from "expo-clipboard";
+import { LinearGradient } from "expo-linear-gradient";
 import { router } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -19,7 +20,8 @@ import {
   type SendRect,
 } from "../state/sendTransition";
 import type { Block } from "../state/transcript";
-import { useTextScale, useTheme } from "../ui/theme";
+import { useShareMessageAsImage } from "./shareImage";
+import { useTextScale, useTheme, useType } from "../ui/theme";
 import { Button, T, Tap } from "../ui/primitives";
 import { ContextMenu, type MenuItem } from "../ui/ActionMenu";
 import { showToast } from "../ui/Toast";
@@ -33,14 +35,23 @@ import { LongPressArea } from "./LongPressArea";
 import { editPending, retryPending, usePendingSend } from "../state/pendingSends";
 import { machineName } from "../state/outbox";
 import { waitingLabel } from "../../../../packages/koko-client/src/pendingSends";
+import {
+  USER_MESSAGE_CLAMP_LINES,
+  clampLinesOverflow,
+} from "../../../../packages/koko-client/src/messageClamp";
 import { MessagePart, imageSource } from "./MessagePart";
 
 /** The message as text: its words and mentions, in order. */
 const messageText = (parts: Extract<Block, { kind: "user" }>["message"]["parts"]) =>
   inlineTextRuns(parts.filter((part) => part.type !== "image" && part.type !== "attachment")).map((run) => run.text).join("");
 
-/** Long-press on your own message: Edit from here, Copy and Save to note. */
-function bubbleMenu(block: Extract<Block, { kind: "user" }>, threadId: string, editable: boolean): MenuItem[] {
+/** Long-press on your own message: Edit from here, Copy, Share as image and Save to note. */
+function bubbleMenu(
+  block: Extract<Block, { kind: "user" }>,
+  threadId: string,
+  editable: boolean,
+  shareImage?: (markdown: string, threadId?: string, plain?: boolean) => Promise<void>,
+): MenuItem[] {
   const text = messageText(block.message.parts);
   return [
     ...(editable
@@ -48,6 +59,9 @@ function bubbleMenu(block: Extract<Block, { kind: "user" }>, threadId: string, e
       : []),
     ...(text.trim()
       ? [{ title: "Copy", icon: "doc.on.doc" as const, onPress: () => void Clipboard.setStringAsync(text).then(() => showToast("Copied")) }]
+      : []),
+    ...(text.trim() && shareImage
+      ? [{ title: "Share as image", icon: "photo" as const, onPress: () => void shareImage(text, threadId, true) }]
       : []),
     ...(text.trim()
       ? [
@@ -137,9 +151,22 @@ export function UserMessageBubble({
   threadId: string;
 }) {
   const { colors } = useTheme();
+  const shareImage = useShareMessageAsImage();
   const { height, width, fontScale } = useWindowDimensions();
   const { textScale } = useTextScale();
   const [viewing, setViewing] = useState<number | null>(null);
+  // Long messages clamp to a line budget with a fade and Show more (#286). The
+  // choice and the measured line count are keyed by block id, so a recycled
+  // row never inherits another message's expansion.
+  const typography = useType();
+  const [expandedFor, setExpandedFor] = useState<string | null>(null);
+  const expanded = expandedFor === block.id;
+  const [measured, setMeasured] = useState<{ id: string; lines: number } | null>(null);
+  const lineHeight = typography.body.lineHeight;
+  const overflowing =
+    measured?.id === block.id &&
+    clampLinesOverflow(measured.lines, USER_MESSAGE_CLAMP_LINES);
+  const shut = !expanded;
   const textSurface = useRef<View>(null);
   const { flight, outgoing, land } = useSendTransition();
   const failed = usePendingSend(threadId, block.id);
@@ -193,6 +220,25 @@ export function UserMessageBubble({
   const body = block.message.parts
     .map((part, index) => ({ part, index }))
     .filter(({ index }) => !images.some((image) => image.index === index));
+  const groups = groupInlineParts(body);
+  // The clamp covers a pure text-and-mentions message, the pasted wall; a body
+  // with attachment rows keeps its full height rather than folding them away.
+  const clampable = groups.length === 1 && groups[0]!.inline;
+  const runs = clampable
+    ? inlineTextRuns(groups[0]!.entries.map(({ part }) => part))
+    : null;
+  const runNodes = runs?.map((run, index) => (
+    <Text
+      key={index}
+      style={
+        run.highlighted
+          ? { color: colors.accent, backgroundColor: colors.accentSoft }
+          : undefined
+      }
+    >
+      {run.text}
+    </Text>
+  ));
   const tileSize = Math.min(220, (width - 48) * 0.72);
   const register = (index: number, view: View | null) => {
     const part = matching
@@ -221,7 +267,7 @@ export function UserMessageBubble({
       >
         {images.length > 0 && body.length === 0 && !failed && (
           // An image-only message has no text bubble to long-press; the images carry the menu.
-          <ContextMenu items={bubbleMenu(block, threadId, true)} title="Your message" surface="transparent" radius={radius.lg} style={{ alignSelf: "flex-end", maxWidth: "100%" }}>
+          <ContextMenu items={bubbleMenu(block, threadId, true, shareImage)} title="Your message" surface="transparent" radius={radius.lg} style={{ alignSelf: "flex-end", maxWidth: "100%" }}>
             {({ onLongPress }) => (
               <LongPressArea onLongPress={onLongPress} hint="Long-press for Edit">
                 <ImagesRow images={images} tileSize={tileSize} threadId={threadId} localUris={localUris} register={register} onOpen={setViewing} colors={colors} />
@@ -234,7 +280,7 @@ export function UserMessageBubble({
         )}
 
         {body.length > 0 && (
-          <ContextMenu items={bubbleMenu(block, threadId, !failed)} title="Your message" surface="transparent" radius={radius.lg} style={{ alignSelf: "flex-end", maxWidth: "100%" }}>
+          <ContextMenu items={bubbleMenu(block, threadId, !failed, shareImage)} title="Your message" surface="transparent" radius={radius.lg} style={{ alignSelf: "flex-end", maxWidth: "100%" }}>
             {({ onLongPress }) => (
           <LongPressArea onLongPress={onLongPress} hint="Long-press for Edit, Copy and more">
           <View
@@ -252,7 +298,7 @@ export function UserMessageBubble({
               gap: 8,
             }}
           >
-            {groupInlineParts(body).map(({ inline, entries }) => (
+            {groups.map(({ inline, entries }) => (
               <View
                 key={entries[0]!.index}
                 collapsable={false}
@@ -261,25 +307,77 @@ export function UserMessageBubble({
                 }}
               >
                 {inline ? (
-                  <T key={`${fontScale}:${textScale}`} selectable>
-                    {inlineTextRuns(entries.map(({ part }) => part)).map(
-                      (run, index) => (
-                        <Text
-                          key={index}
-                          style={
-                            run.highlighted
-                              ? {
-                                  color: colors.accent,
-                                  backgroundColor: colors.accentSoft,
-                                }
-                              : undefined
-                          }
-                        >
-                          {run.text}
-                        </Text>
-                      ),
-                    )}
-                  </T>
+                  clampable ? (
+                    // Past the line budget the message clamps under a fade (#286).
+                    // A hidden, unclamped copy counts the lines, so Show more
+                    // appears only when text is truly cut; the full text stays
+                    // in the tree for copy and screen readers.
+                    <View style={{ position: "relative" }}>
+                      <T
+                        key={`${fontScale}:${textScale}`}
+                        selectable
+                        numberOfLines={shut ? USER_MESSAGE_CLAMP_LINES : undefined}
+                      >
+                        {runNodes}
+                      </T>
+                      <T
+                        aria-hidden
+                        accessibilityElementsHidden
+                        importantForAccessibility="no-hide-descendants"
+                        pointerEvents="none"
+                        onTextLayout={(event) => {
+                          const lines = event.nativeEvent.lines.length;
+                          setMeasured((current) =>
+                            current?.id === block.id && current.lines === lines
+                              ? current
+                              : { id: block.id, lines },
+                          );
+                        }}
+                        style={{
+                          position: "absolute",
+                          top: 0,
+                          start: 0,
+                          end: 0,
+                          opacity: 0,
+                        }}
+                      >
+                        {runNodes}
+                      </T>
+                      {shut && overflowing && (
+                        <LinearGradient
+                          colors={[`${colors.raised}00`, colors.raised]}
+                          pointerEvents="none"
+                          style={{
+                            position: "absolute",
+                            start: 0,
+                            end: 0,
+                            bottom: 0,
+                            height: lineHeight * 2,
+                          }}
+                        />
+                      )}
+                    </View>
+                  ) : (
+                    <T key={`${fontScale}:${textScale}`} selectable>
+                      {inlineTextRuns(entries.map(({ part }) => part)).map(
+                        (run, index) => (
+                          <Text
+                            key={index}
+                            style={
+                              run.highlighted
+                                ? {
+                                    color: colors.accent,
+                                    backgroundColor: colors.accentSoft,
+                                  }
+                                : undefined
+                            }
+                          >
+                            {run.text}
+                          </Text>
+                        ),
+                      )}
+                    </T>
+                  )
                 ) : (
                   <MessagePart
                     part={entries[0]!.part}
@@ -289,6 +387,19 @@ export function UserMessageBubble({
                 )}
               </View>
             ))}
+            {clampable && (overflowing || expanded) && (
+              <Tap
+                label={expanded ? "Show less of your message" : "Show more of your message"}
+                expanded={expanded}
+                onPress={() => setExpandedFor(expanded ? null : block.id)}
+                hitSlop={{ top: 6, bottom: 6 }}
+                style={{ alignSelf: "flex-start", minHeight: 28 }}
+              >
+                <T variant="footnote" tone="accent" style={{ fontWeight: "500" }}>
+                  {expanded ? "Show less" : "Show more"}
+                </T>
+              </Tap>
+            )}
           </View>
           </LongPressArea>
             )}

@@ -1,6 +1,7 @@
 // Composer glyphs, the same Hugeicons the desktop maps in `lib/kit/icons.tsx`
 // (2.25 stroke unless noted). Pass to `<Icon source={…}>`.
 import {
+  AiSparklesIcon,
   Attachment01Icon,
   Cancel01Icon,
   Clock01Icon,
@@ -93,5 +94,6 @@ export const G = {
   upload: glyph(Upload01Icon),
   /** The stop control's 10px rounded square. */
   background: glyph(SquareArrowDown01Icon),
+  spark: glyph(AiSparklesIcon, 1.75),
   stop: '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10" viewBox="0 0 10 10"><rect width="10" height="10" rx="2" fill="#000"/></svg>',
 } as const

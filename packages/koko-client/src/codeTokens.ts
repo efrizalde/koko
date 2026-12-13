@@ -1,3 +1,7 @@
+// A bounded lexical highlighter for code the clients draw themselves (the mobile source viewer,
+// the share-card renderer). Every byte remains selectable where the surface allows it; the card
+// only borrows the token kinds for color. Shared so both clients color code the same way.
+
 export type CodeToken = {
   text: string;
   kind: "plain" | "string" | "comment" | "keyword" | "number";
@@ -7,7 +11,6 @@ const keywords = new Set(
     " ",
   ),
 );
-// A bounded lexical highlighter for the source viewer. Every byte remains selectable.
 export function codeTokens(text: string, language: string): CodeToken[] {
   const hashComments = /^(py|python|rb|ruby|sh|bash|zsh|yaml|yml|toml)$/.test(
     language,

@@ -94,6 +94,8 @@ expression: names
 - subagents.send_to_parent
 - threads.notes.get
 - threads.notes.set
+- threads.recap.get
+- threads.recap.generate
 - notes.list
 - notes.get
 - notes.create
@@ -180,6 +182,10 @@ expression: names
 - usage.reset_credit.redeem
 - peer.usage.snapshot
 - access.pairing.create
+- access.pairing.status
+- access.pairing.approve
+- access.pairing.reject
+- access.pairing.cancel
 - access.exposure.get
 - access.exposure.set
 - access.tokens.list
@@ -309,6 +315,8 @@ expression: names
 - peer.schedules.report
 - schedules.move
 - peer.schedules.adopt
+- schedules.approve
+- schedules.share
 - threads.fork_note
 - threads.fork_to_machine
 - peer.fork

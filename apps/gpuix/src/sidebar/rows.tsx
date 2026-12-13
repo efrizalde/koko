@@ -10,7 +10,7 @@ import { IconButton, type IconButtonProps } from '../kit/IconButton.tsx'
 import { MoveToSpaceMenu } from '../spaces/MoveToSpace.tsx'
 import { inCurrentSpace } from '../spaces/current.ts'
 import { SPACE_COPY } from '../../../../packages/koko-client/src/spaces.ts'
-import { canOpenInSplit, collectThreadPanes, openThreadInSplit, useFocusedPane, useSplitRoot } from '../split/store.ts'
+import { canOpenInSplit, openThreadInSplit } from '../split/store.ts'
 import { beginThreadDrag, trackThreadDrag, consumeThreadDrag, finishSplitDrag } from '../split/Workspace.tsx'
 import { copyText } from '../transcript/store.ts'
 import { threadCopyReference } from '../../../../packages/koko-client/src/threadReferences.ts'
@@ -131,7 +131,7 @@ function useContextMenu() {
 
 /** The sidebar's keyboard cursor, shared by every actionable row (`Sidebar.tsx` owns the cursor). */
 export interface RowKeyboard {
-  cursorKey: string | null
+  cursorKey?: string | null
   onFocus: (key: string) => void
   onKey: (key: string, event: RowKeyEvent) => void
   registerRef: (key: string, el: PublicInstance | null) => void
@@ -151,14 +151,15 @@ const focusRing = (t: Theme) => [{ offsetX: 0, offsetY: 0, blurRadius: 0, spread
  * context-menu key) opens the row's menu; everything else goes to the list.
  * While the row's rename field is open the field keeps its keys.
  */
-function useRowFocus(kb: RowKeyboard | undefined, rowKey: string, actions: { rename?: () => void; menu?: () => void; active?: boolean }) {
+function useRowFocus(kb: RowKeyboard | undefined, rowKey: string, actions: { rename?: () => void; menu?: () => void; active?: boolean }, focusedProp?: boolean) {
   const [focused, setFocused] = useState(false)
   useSidebarRowLease(focused)
   const active = actions.active ?? true
+  const isCursor = focusedProp ?? (kb ? kb.cursorKey === rowKey : false)
   return {
     focused,
     props: {
-      tabIndex: kb && kb.cursorKey === rowKey ? 0 : -1,
+      tabIndex: kb && isCursor ? 0 : -1,
       onFocus: () => { setFocused(true); kb?.onFocus(rowKey) },
       onBlur: () => setFocused(false),
       onKeyDown: (e: RowKeyEvent) => {
@@ -316,7 +317,7 @@ export const SectionLabel = memo(function SectionLabel({ text = 'Projects' }: { 
   useSidebarRowLease(menuOpen)
   const filtering = isFiltering(filter)
   const summaryPop = usePopOnChange(filtering)
-  const agents = threadAgents(threads, filter)
+  const agents = useMemo(() => threadAgents(threads, filter), [threads, filter])
   return (
     <div style={{ paddingTop: 10, paddingBottom: 4, ...INSET }}>
       <div style={{ position: 'relative', display: 'flex', alignItems: 'center', height: 28, paddingLeft: 8, paddingRight: 76, gap: 6 }}>
@@ -402,6 +403,7 @@ export const ProjectHeader = memo(function ProjectHeader({
   canMoveUp,
   canMoveDown,
   kb,
+  cursorFocused,
 }: {
   project: Project
   first: boolean
@@ -413,6 +415,7 @@ export const ProjectHeader = memo(function ProjectHeader({
   canMoveUp: boolean
   canMoveDown: boolean
   kb?: RowKeyboard
+  cursorFocused?: boolean
 }) {
   const t = useTheme()
   const { hover, bind } = useHover()
@@ -427,7 +430,7 @@ export const ProjectHeader = memo(function ProjectHeader({
     active: !renaming,
     rename: () => startProjectRename(project.id),
     menu: () => { const b = headerRef.current ? renderer?.getElementBounds?.(headerRef.current.id) : null; menu.openAt(b?.x ?? 0, (b?.y ?? 0) + (b?.height ?? 0)) },
-  })
+  }, cursorFocused)
   const group = isGroupProject(project)
   const [name, setName] = useState(project.name)
   // Esc (and Enter) end the edit before the blur they cause: only the first one counts.
@@ -591,6 +594,7 @@ export const ThreadRow = memo(function ThreadRow({
   hasDraft,
   onToggleChildren,
   kb,
+  cursorFocused,
 }: {
   thread: Thread
   depth: number
@@ -605,6 +609,7 @@ export const ThreadRow = memo(function ThreadRow({
   hasDraft: boolean
   onToggleChildren: (id: string, open: boolean) => void
   kb?: RowKeyboard
+  cursorFocused?: boolean
 }) {
   const t = useTheme()
   const g = useGlass()
@@ -625,15 +630,13 @@ export const ThreadRow = memo(function ThreadRow({
   const remote = thread as StateThread
   const machineGlyph = remote.machineId ? glyphOfMachine(remote.machineId) : undefined
   const machineName = remote.machineId ? machineHub().set.displayName(remote.machineId) : undefined
-  const splitRoot = useSplitRoot(), focusedPane = useFocusedPane()
-  const inSplit = collectThreadPanes(splitRoot).some((pane) => pane.threadId === thread.id)
   const { renderer } = useGpuix()
   const rowRef = useRef<PublicInstance | null>(null)
   const rowFocus = useRowFocus(kb, thread.id, {
     active: !renaming,
     rename: () => { setTitle(thread.title); setRenaming(true) },
     menu: () => { const b = rowRef.current ? renderer?.getElementBounds?.(rowRef.current.id) : null; menu.openAt(b?.x ?? 0, (b?.y ?? 0) + (b?.height ?? 0)) },
-  })
+  }, cursorFocused)
   const badge = pendingBadge(thread.status, useNav((s) => s.pending[thread.id]))
   const hasGlyph = thread.status !== 'idle' || !!activity || unread || !!badge
   const reveal = hover && !renaming
@@ -761,52 +764,74 @@ export const ThreadRow = memo(function ThreadRow({
       </div>
       {nested && <TreeLines shape={tree} />}
       {menu.at && (
-        <ContextMenu at={menu.at} onClose={menu.close} testId="thread-menu">
-          <MenuItem
-            id="rename"
-            icon={N.pencil}
-            label="Rename thread"
-            onSelect={() => {
-              setTitle(thread.title)
-              setRenaming(true)
-            }}
-          />
-          <MenuItem
-            id="pin"
-            icon={thread.pinned ? N.pinFilled : N.pin}
-            label={thread.pinned ? 'Unpin' : 'Pin'}
-            onSelect={() => void updateThread(thread.id, { pinned: !thread.pinned })}
-          />
-          <MenuItem
-            id="mark-unread"
-            testId="thread-menu-mark-unread"
-            icon={N.bell}
-            label="Mark unread"
-            disabled={unread}
-            onSelect={() => markThreadUnread(thread.id)}
-          />
-          {thread.older_at && !thread.pinned && (
-            <MenuItem id="move-out-of-older" testId="thread-menu-move-out-of-older" icon={N.arrowUp} label="Move out of Older" onSelect={() => void updateThread(thread.id, { move_out_of_older: true }).catch((e) => toastProblem(e, { action: 'move the thread out of Older', projectId: thread.project_id }))} />
-          )}
-          {!thread.coordinator_project_id && (
-            <MenuItem id="keep-out-of-older" testId="thread-menu-keep-out-of-older" label="Never move to Older" checked={!!thread.keep_out_of_older} onSelect={() => void updateThread(thread.id, { keep_out_of_older: !thread.keep_out_of_older }).catch((e) => toastProblem(e, { action: 'update the thread', projectId: thread.project_id }))} />
-          )}
-          <MenuItem id="copy-reference" testId="thread-menu-copy-reference" icon={N.copy} label="Copy reference" onSelect={() => copyText(threadCopyReference(thread, remote.machineId))} />
-          <MenuItem id="handoff" icon={N.handoff} label="Hand off to another agent" onSelect={() => setNav({ handoff: { threadId: thread.id, target: null } })} />
-          {forkTargetsOf(remote).length > 0 && <MenuItem id="fork-machine" icon={N.laptop} label="Fork to another machine…" onSelect={() => showDialog({ kind: 'fork', threadId: thread.id, ...(remote.machineId ? { machineId: remote.machineId } : {}) })} />}
-          {!thread.moved && forkTargetsOf(remote).length > 0 && <MenuItem id="move-machine" icon={N.laptop} label="Continue on another machine…" onSelect={() => showDialog({ kind: 'move', threadId: thread.id, ...(remote.machineId ? { machineId: remote.machineId } : {}) })} />}
-          <MenuSeparator />
-          <MenuItem id="right" icon={N.splitRight} label="Open to the right" disabled={!canOpenInSplit(thread.id, 'horizontal')} onSelect={() => { openThreadInSplit(thread.id, 'horizontal') }} />
-          <MenuItem id="below" icon={N.splitDown} label="Open below" disabled={!canOpenInSplit(thread.id, 'vertical')} onSelect={() => { openThreadInSplit(thread.id, 'vertical') }} />
-          <MenuSeparator />
-          {thread.worktree && <MenuItem id="cleanup" icon={N.worktree} label="Remove worktree…" onSelect={() => showDialog({ kind: 'worktree', threadId: thread.id, ...(remote.machineId ? { machineId: remote.machineId } : {}) })} />}
-          {thread.worktree && <MenuItem id="branch" icon={N.branch} label={thread.worktree.branch} disabled onSelect={() => {}} />}
-          <MenuItem id="archive" icon={N.archive} label="Archive" destructive onSelect={() => void archiveThread(thread.id)} />
-        </ContextMenu>
+        <ThreadRowContextMenu
+          at={menu.at}
+          thread={thread}
+          remote={remote}
+          unread={unread}
+          onClose={menu.close}
+          onRename={() => {
+            setTitle(thread.title)
+            setRenaming(true)
+          }}
+        />
       )}
     </div>
   )
 })
+
+function ThreadRowContextMenu({
+  at,
+  thread,
+  remote,
+  unread,
+  onClose,
+  onRename,
+}: {
+  at: { x: number; y: number }
+  thread: Thread
+  remote: StateThread
+  unread: boolean
+  onClose: () => void
+  onRename: () => void
+}) {
+  return (
+    <ContextMenu at={at} onClose={onClose} testId="thread-menu">
+      <MenuItem id="rename" icon={N.pencil} label="Rename thread" onSelect={onRename} />
+      <MenuItem
+        id="pin"
+        icon={thread.pinned ? N.pinFilled : N.pin}
+        label={thread.pinned ? 'Unpin' : 'Pin'}
+        onSelect={() => void updateThread(thread.id, { pinned: !thread.pinned })}
+      />
+      <MenuItem
+        id="mark-unread"
+        testId="thread-menu-mark-unread"
+        icon={N.bell}
+        label="Mark unread"
+        disabled={unread}
+        onSelect={() => markThreadUnread(thread.id)}
+      />
+      {thread.older_at && !thread.pinned && (
+        <MenuItem id="move-out-of-older" testId="thread-menu-move-out-of-older" icon={N.arrowUp} label="Move out of Older" onSelect={() => void updateThread(thread.id, { move_out_of_older: true }).catch((e) => toastProblem(e, { action: 'move the thread out of Older', projectId: thread.project_id }))} />
+      )}
+      {!thread.coordinator_project_id && (
+        <MenuItem id="keep-out-of-older" testId="thread-menu-keep-out-of-older" label="Never move to Older" checked={!!thread.keep_out_of_older} onSelect={() => void updateThread(thread.id, { keep_out_of_older: !thread.keep_out_of_older }).catch((e) => toastProblem(e, { action: 'update the thread', projectId: thread.project_id }))} />
+      )}
+      <MenuItem id="copy-reference" testId="thread-menu-copy-reference" icon={N.copy} label="Copy reference" onSelect={() => copyText(threadCopyReference(thread, remote.machineId))} />
+      <MenuItem id="handoff" icon={N.handoff} label="Hand off to another agent" onSelect={() => setNav({ handoff: { threadId: thread.id, target: null } })} />
+      {forkTargetsOf(remote).length > 0 && <MenuItem id="fork-machine" icon={N.laptop} label="Fork to another machine…" onSelect={() => showDialog({ kind: 'fork', threadId: thread.id, ...(remote.machineId ? { machineId: remote.machineId } : {}) })} />}
+      {!thread.moved && forkTargetsOf(remote).length > 0 && <MenuItem id="move-machine" icon={N.laptop} label="Continue on another machine…" onSelect={() => showDialog({ kind: 'move', threadId: thread.id, ...(remote.machineId ? { machineId: remote.machineId } : {}) })} />}
+      <MenuSeparator />
+      <MenuItem id="right" icon={N.splitRight} label="Open to the right" disabled={!canOpenInSplit(thread.id, 'horizontal')} onSelect={() => { openThreadInSplit(thread.id, 'horizontal') }} />
+      <MenuItem id="below" icon={N.splitDown} label="Open below" disabled={!canOpenInSplit(thread.id, 'vertical')} onSelect={() => { openThreadInSplit(thread.id, 'vertical') }} />
+      <MenuSeparator />
+      {thread.worktree && <MenuItem id="cleanup" icon={N.worktree} label="Remove worktree…" onSelect={() => showDialog({ kind: 'worktree', threadId: thread.id, ...(remote.machineId ? { machineId: remote.machineId } : {}) })} />}
+      {thread.worktree && <MenuItem id="branch" icon={N.branch} label={thread.worktree.branch} disabled onSelect={() => {}} />}
+      <MenuItem id="archive" icon={N.archive} label="Archive" destructive onSelect={() => void archiveThread(thread.id)} />
+    </ContextMenu>
+  )
+}
 
 /** Working, done, failed or stopped, for either kind of child (`rowPhase`). */
 export function rowPhase(thread: Thread): SubagentPhase {
@@ -833,6 +858,7 @@ export const ChildRow = memo(function ChildRow({
   selected,
   onToggleChildren,
   kb,
+  cursorFocused,
 }: {
   thread: Thread
   depth: number
@@ -843,6 +869,7 @@ export const ChildRow = memo(function ChildRow({
   selected: boolean
   onToggleChildren: (id: string, open: boolean) => void
   kb?: RowKeyboard
+  cursorFocused?: boolean
 }) {
   const t = useTheme()
   const { hover, bind } = useHover()
@@ -851,7 +878,7 @@ export const ChildRow = memo(function ChildRow({
   const rowRef = useRef<PublicInstance | null>(null)
   const rowFocus = useRowFocus(kb, thread.id, {
     menu: () => { const b = rowRef.current ? renderer?.getElementBounds?.(rowRef.current.id) : null; menu.openAt(b?.x ?? 0, (b?.y ?? 0) + (b?.height ?? 0)) },
-  })
+  }, cursorFocused)
   const info = (thread.subagent ?? thread.delegation)!
   // A child another machine runs wears that machine's glyph, as a top-level thread row does.
   const machineId = (thread as StateThread).machineId
@@ -1040,9 +1067,9 @@ export const GoneCopyRow = memo(function GoneCopyRow({ project, copy }: { projec
 })
 
 /** The Older group's disclosure: the project's inactive threads, collapsed until opened (remembered per project). */
-export const OlderRow = memo(function OlderRow({ projectId, open, onToggle, kb }: { projectId: string; open: boolean; onToggle: (id: string) => void; kb?: RowKeyboard }) {
+export const OlderRow = memo(function OlderRow({ projectId, open, onToggle, kb, cursorFocused }: { projectId: string; open: boolean; onToggle: (id: string) => void; kb?: RowKeyboard; cursorFocused?: boolean }) {
   const t = useTheme()
-  const rowFocus = useRowFocus(kb, `${projectId}:older`, {})
+  const rowFocus = useRowFocus(kb, `${projectId}:older`, {}, cursorFocused)
   return (
     <div style={{ paddingTop: 2, ...INSET }}>
       <div
@@ -1064,9 +1091,9 @@ export const OlderRow = memo(function OlderRow({ projectId, open, onToggle, kb }
 })
 
 /** The last row of a project with archived threads: opens their list. */
-export const ArchivedRow = memo(function ArchivedRow({ projectId, kb }: { projectId: string; kb?: RowKeyboard }) {
+export const ArchivedRow = memo(function ArchivedRow({ projectId, kb, cursorFocused }: { projectId: string; kb?: RowKeyboard; cursorFocused?: boolean }) {
   const t = useTheme()
-  const rowFocus = useRowFocus(kb, `${projectId}:archived`, {})
+  const rowFocus = useRowFocus(kb, `${projectId}:archived`, {}, cursorFocused)
   return (
     <div style={{ paddingTop: 2, ...INSET }}>
       <div
@@ -1085,10 +1112,10 @@ export const ArchivedRow = memo(function ArchivedRow({ projectId, kb }: { projec
   )
 })
 
-export const MoreRow = memo(function MoreRow({ projectId, count, showAll, onToggle, older = false, kb }: { projectId: string; count: number; showAll: boolean; onToggle: (id: string) => void; older?: boolean; kb?: RowKeyboard }) {
+export const MoreRow = memo(function MoreRow({ projectId, count, showAll, onToggle, older = false, kb, cursorFocused }: { projectId: string; count: number; showAll: boolean; onToggle: (id: string) => void; older?: boolean; kb?: RowKeyboard; cursorFocused?: boolean }) {
   const t = useTheme()
   const rowKey = `${projectId}:${older ? 'older-more' : 'more'}`
-  const rowFocus = useRowFocus(kb, rowKey, {})
+  const rowFocus = useRowFocus(kb, rowKey, {}, cursorFocused)
   return (
     <div style={{ paddingTop: 2, ...INSET }}>
       <div ref={(el) => kb?.registerRef(rowKey, el)} {...rowFocus.props} style={{ display: 'flex', borderRadius: 8, ...(rowFocus.focused ? { boxShadow: focusRing(t) } : {}) }}>

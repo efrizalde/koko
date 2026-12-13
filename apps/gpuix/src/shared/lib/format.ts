@@ -158,7 +158,7 @@ export const STATUS_LABEL: Record<ThreadStatus, string> = {
   archived: "Archived",
 }
 
-const EFFORT_LABEL: Record<string, string> = { xhigh: "X-High" }
+const EFFORT_LABEL: Record<string, string> = { xhigh: "X-High", ultracode: "UltraCode", ultrathink: "UltraThink" }
 
 /** Effort ids are lowercase wire values (`xhigh`); show them as words. */
 export function formatEffort(effort: string): string {

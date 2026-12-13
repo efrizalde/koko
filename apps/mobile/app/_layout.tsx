@@ -37,6 +37,7 @@ import { SendTransitionProvider } from "../src/components/liquid/SendTransition"
 import { DialogHost } from "../src/ui/Alert";
 import { sheetOptions } from "../src/ui/Sheet";
 import { ToastHost } from "../src/ui/Toast";
+import { ShareImageHost } from "../src/features/shareImage";
 import { PreviewRequests } from "../src/features/Preview";
 
 // A sheet opened from a deep link still needs a destination to dismiss to.
@@ -364,6 +365,7 @@ function Navigation() {
       </Stack>
       </Shell>
       <PreviewRequests />
+      <ShareImageHost />
       <ToastHost />
       <DialogHost />
     </View>

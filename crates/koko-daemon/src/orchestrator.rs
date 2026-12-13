@@ -13,7 +13,7 @@ use koko_drivers::registry::DriverRegistry;
 use koko_drivers::{
     AgentSession, DriverEvent, DriverRuntimeTask, DriverRuntimeTaskUpdate, RewindPoint, SessionConfig, SpawnedSession, TurnAnchors,
 };
-use koko_git::{Repo, checkpoint_ref};
+use koko_git::{Repo, RepoState, checkpoint_ref};
 use koko_protocol::methods::{DiffSource, GitLogEntry, GitLogResult};
 use koko_protocol::*;
 use koko_store::{Store, TurnUsageRow};
@@ -28,6 +28,7 @@ mod accounts;
 mod agent_items;
 mod antigravity_rules;
 mod askpass;
+mod background_compaction;
 mod browser_open;
 mod change_report;
 mod child_questions;
@@ -61,6 +62,7 @@ mod picker_refusals;
 mod project_map;
 pub(crate) mod provision;
 mod pull_links;
+mod recap;
 pub(crate) mod remote_delegation;
 mod request_tools;
 mod resend;
@@ -634,6 +636,9 @@ struct Inner {
     /// Regenerations in flight, by thread: a second regenerate while one is
     /// running returns it instead of sending another turn.
     regenerating: Mutex<HashMap<ThreadId, (TurnId, MessageId, bool)>>,
+    /// Threads with a recap generation running (`recap`): a second generate
+    /// request reports the running one instead of starting another.
+    recap_generating: std::sync::Mutex<HashSet<ThreadId>>,
     /// Woken whenever a queued follow-up may have become dispatchable, so the
     /// queue worker sleeps instead of polling the store.
     queue_wakeup: Notify,
@@ -698,6 +703,8 @@ struct Inner {
     rotation: rotation::RotationState,
     /// Compactions planned for idle threads ("Compact idle threads: Before the cache expires").
     idle_compactions: idle_compaction::IdleCompactions,
+    /// Labs, "Compact in the background": copies being prepared (issue #386).
+    background_compactions: background_compaction::BackgroundCompactions,
     older_sweeps: older::OlderSweeps,
     /// Threads archived since the cleanup sweep last looked (`settle`).
     settled_archives: std::sync::Mutex<Vec<ThreadId>>,
@@ -1251,6 +1258,7 @@ impl Orchestrator {
                 harness_wait_ms: std::sync::atomic::AtomicU64::new(600_000),
                 pending_rewinds: Mutex::new(HashMap::new()),
                 regenerating: Mutex::new(HashMap::new()),
+                recap_generating: std::sync::Mutex::new(HashSet::new()),
                 queue_wakeup: Notify::new(),
                 queue_claims: std::sync::Mutex::new(HashMap::new()),
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
@@ -1280,6 +1288,7 @@ impl Orchestrator {
                 lead_git: Default::default(),
                 rotation: Default::default(),
                 idle_compactions: Default::default(),
+                background_compactions: Default::default(),
                 older_sweeps: Default::default(),
                 settled_archives: Default::default(),
                 resends: Default::default(),
@@ -1651,6 +1660,7 @@ impl Orchestrator {
     }
 
     pub async fn shutdown(&self) {
+        self.shutdown_background_compactions().await;
         let mut sessions: Vec<_> = self.inner.sessions.lock().await.drain().collect();
         sessions.extend(self.inner.retained_sessions.lock().await.drain().map(|((thread_id, _), (_, live))| (thread_id, live)));
         for (_, live) in &sessions {
@@ -2431,6 +2441,7 @@ impl Orchestrator {
             self.emit(thread_id, None, EventPayload::ThreadArchived)?;
             self.subagents_archive_below(thread_id)?;
             self.inner.idle_compactions.cancel(thread_id);
+            self.inner.background_compactions.cancel(thread_id, BackgroundCompactionDiscard::SessionChanged);
             self.settled_archive(thread_id);
         }
         // Machines this thread ran tools on archive their inbound threads for it.
@@ -3442,6 +3453,10 @@ impl Orchestrator {
             self.supersede_resend(thread.id, turn_id);
         }
         let resend_ended = || resend.as_ref().is_some_and(|entry| !entry.is_pending());
+        // Labs: a compacted copy prepared in the background takes over here, before the session starts.
+        let thread = self.switch_to_background_copy(thread, turn_id, &message).await;
+        // A native session whose transcript is gone can't be resumed: start fresh with the conversation so far.
+        let thread = self.check_native_transcript(thread, turn_id).await;
         self.prepare_for_computer(&thread, &message).await;
         let (live, session_reused) = match self.ensure_session(&thread).await {
             Ok(live) => live,
@@ -3591,6 +3606,11 @@ impl Orchestrator {
                     };
                     let provider_message = match &seed {
                         Some(seed) => lead::with_brief_update(&provider_message, &seed.text),
+                        None => provider_message,
+                    };
+                    // After a switch to a compacted copy: the exchanges the copy's summary lacks.
+                    let provider_message = match self.background_tail(thread.id, turn_id) {
+                        Some(tail) => lead::with_brief_update(&provider_message, &tail),
                         None => provider_message,
                     };
                     if let Some(seed) = &seed
@@ -4456,8 +4476,14 @@ impl Orchestrator {
     /// worktree and delegated worktree removal). Lock order: `workspace_ops`, then the thread's admission gate, then this lock. Nothing that holds
     /// it waits on admission or `workspace_ops`: the "before" snapshot runs in the spawned turn start after admission is
     /// released, and the "after" snapshot in its own task. The turn-end path waits on it while holding no other lock.
+    ///
+    /// Entries no caller holds are dropped here, so the map tracks threads with a snapshot in flight rather than every
+    /// thread the daemon has ever snapshotted. Every clone is taken under the map's lock, so a strong count of one seen
+    /// under it means no task holds or waits on that lock, and a later caller safely gets a fresh one.
     fn checkpoint_lock(&self, thread_id: ThreadId) -> Arc<Mutex<()>> {
-        self.inner.checkpoint_locks.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).entry(thread_id).or_default().clone()
+        let mut locks = self.inner.checkpoint_locks.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        locks.retain(|id, lock| *id == thread_id || Arc::strong_count(lock) > 1);
+        locks.entry(thread_id).or_default().clone()
     }
 
     /// Snapshot the working tree for a turn. Silently skipped for non-git projects.
@@ -4487,13 +4513,43 @@ impl Orchestrator {
         });
     }
 
+    /// A warning in the thread that this turn has no checkpoint, with git's reason. Git's messages are read untranslated
+    /// so absence is recognised on every install, which is why the reason may be in English.
+    fn announce_skipped_checkpoint(&self, thread_id: ThreadId, turn_id: TurnId, state: &RepoState) {
+        let reason = match state {
+            RepoState::Failed(reason) => reason.clone(),
+            RepoState::Unsafe(message) => message.clone(),
+            RepoState::GitUnavailable(kind) => Repo::git_unavailable(*kind).to_string(),
+            RepoState::Repo | RepoState::NotRepo | RepoState::Missing => return,
+        };
+        let text =
+            format!("No checkpoint for this turn, so its changes can't be undone or diffed here. Git could not read the folder: {reason}");
+        if let Err(error) = self.emit(
+            thread_id,
+            Some(turn_id),
+            EventPayload::ProviderNotice { level: NoticeLevel::Warning, text, data: None, problem: None },
+        ) {
+            tracing::warn!(%thread_id, %error, "failed to announce a skipped checkpoint");
+        }
+    }
+
     async fn checkpoint_locked(&self, thread: &Thread, turn_id: TurnId, which: &str) {
         if group_git::is_group(thread) {
             return self.group_checkpoint_locked(thread, turn_id, which).await;
         }
         let repo = Repo::new(&thread.cwd);
-        if !Repo::is_repo(std::path::Path::new(&thread.cwd)).await {
-            return;
+        match Repo::probe(std::path::Path::new(&thread.cwd)).await {
+            RepoState::Repo => {}
+            // Not a repository, by git's own answer, or a folder that is gone: there is nothing to checkpoint.
+            RepoState::NotRepo | RepoState::Missing => return,
+            // Git could not answer (#415): the turn goes on, but say why it has no undo or diff instead of skipping
+            // quietly. Only the baseline is announced; a skipped "after" snapshot follows from it.
+            state => {
+                if which == "before" {
+                    self.announce_skipped_checkpoint(thread.id, turn_id, &state);
+                }
+                return;
+            }
         }
         let commit = match repo.snapshot(&format!("koko checkpoint {which} for turn {turn_id}")).await {
             Ok(c) => c,
@@ -4561,6 +4617,36 @@ impl Orchestrator {
     }
 
     pub async fn generate_title(&self, thread: &Thread, first: &UserMessage) -> Result<Option<String>> {
+        let prompt = format!(
+            "Write a title for a coding session that starts with the request below. Reply with the title only, with no label or preface such as \"Title:\": at most 6 words, sentence case, no quotes, no trailing period.\n\nRequest:\n{}",
+            first.plain_text().chars().take(1500).collect::<String>()
+        );
+        match self
+            .one_shot_title_path(thread, &prompt, |text| {
+                let title = clean_title(text);
+                (!title.is_empty()).then_some(title)
+            })
+            .await
+        {
+            Ok(title) => Ok(Some(title)),
+            Err(e) => {
+                tracing::debug!(%e, "title generation skipped");
+                Ok(None)
+            }
+        }
+    }
+
+    /// Ask a model for a short prompt answer through the title-generation
+    /// path: the configured title provider first, then the thread's own
+    /// provider, then Claude Code and Codex, each under `one_shot_env`'s
+    /// account rules. `clean` judges each answer; an answer it rejects moves
+    /// on to the next provider. Shared by titles and thread recaps.
+    pub(crate) async fn one_shot_title_path(
+        &self,
+        thread: &Thread,
+        prompt: &str,
+        clean: impl Fn(&str) -> Option<String>,
+    ) -> Result<String> {
         let settings = self.inner.settings.get();
         let mut kinds = vec![thread.provider.kind];
         if let Some(k) = settings.title_provider {
@@ -4568,12 +4654,9 @@ impl Orchestrator {
         }
         kinds.push(ProviderKind::ClaudeCode);
         kinds.push(ProviderKind::Codex);
-        let prompt = format!(
-            "Write a title for a coding session that starts with the request below. Reply with the title only, with no label or preface such as \"Title:\": at most 6 words, sentence case, no quotes, no trailing period.\n\nRequest:\n{}",
-            first.plain_text().chars().take(1500).collect::<String>()
-        );
         let cwd = PathBuf::from(&thread.cwd);
         let mut seen = std::collections::HashSet::new();
+        let mut last: Option<anyhow::Error> = None;
         for kind in kinds {
             if !seen.insert(kind) {
                 continue;
@@ -4582,18 +4665,20 @@ impl Orchestrator {
             let Some(env) = self.one_shot_env(thread, kind) else { continue };
             let _harness = self.inner.harness_gates[&kind].read().await;
             let binary = self.binary_for(kind);
-            match driver.one_shot(&cwd, &prompt, binary.as_ref(), &env).await {
+            match driver.one_shot(&cwd, prompt, binary.as_ref(), &env).await {
                 Ok(text) => {
-                    let title = clean_title(&text);
-                    if !title.is_empty() {
-                        return Ok(Some(title));
+                    if let Some(cleaned) = clean(&text) {
+                        return Ok(cleaned);
                     }
                 }
                 Err(koko_drivers::DriverError::Unsupported(_)) => continue,
-                Err(e) => tracing::debug!(%kind, %e, "title provider failed"),
+                Err(e) => {
+                    tracing::debug!(%kind, %e, "title provider failed");
+                    last = Some(e.into());
+                }
             }
         }
-        Ok(None)
+        Err(last.unwrap_or_else(|| anyhow!("no provider can generate text right now")))
     }
 
     /// The environment a one-shot helper call on behalf of `thread` runs with, or `None` when that harness
@@ -4927,6 +5012,7 @@ impl Orchestrator {
             Some(turn_id),
             EventPayload::WorkspaceReverted { to_turn_id: turn_id, commit: commit.clone(), files_restored: restore_files, conversation },
         )?;
+        self.reset_background_compaction(thread_id, None, BackgroundCompactionDiscard::Reverted)?;
         // Drop the checkpoints and events' effect of turns from `turn_id` on: keep the log
         // (history is append-only) but mark the thread so the transcript shows the cut.
         t.status = ThreadStatus::Idle;
@@ -6494,6 +6580,12 @@ impl Orchestrator {
                 t.status = ThreadStatus::Idle;
                 let t = self.update_thread(t)?;
                 self.save_account_binding(&t)?;
+                if stop_reason == StopReason::Completed {
+                    if let Err(error) = self.record_background_anchor(&t, turn_id, &anchors) {
+                        tracing::warn!(%thread_id, %error, "could not record where a background compaction may cut");
+                    }
+                    self.consider_background_compaction(thread_id, None);
+                }
                 self.mcp_context_turn_ended(&t, live, t.provider.kind != ProviderKind::ClaudeCode || stop_reason == StopReason::Completed);
                 if live.session.instructions_delivered().unwrap_or(true)
                     && live.instructions_unconfirmed.swap(false, Ordering::SeqCst)
@@ -6627,6 +6719,7 @@ impl Orchestrator {
             DriverEvent::UsageUpdated(usage) => {
                 if let Some(context) = &usage.context {
                     *live.context_usage.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(context.clone());
+                    self.consider_background_compaction(thread_id, Some(context.clone()));
                 }
                 if let Some(context) = &usage.context
                     && let Some(thread) = self.inner.store.thread_get(thread_id)?
@@ -9227,6 +9320,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn checkpoint_locks_drop_idle_threads() {
+        let fixture = Fixture::new();
+        let (first, second) = (fixture.thread(ThreadStatus::Idle), fixture.thread(ThreadStatus::Idle));
+        let held = fixture.orchestrator.checkpoint_lock(first.id).lock_owned().await;
+        drop(fixture.orchestrator.checkpoint_lock(second.id));
+        let count = || fixture.orchestrator.inner.checkpoint_locks.lock().unwrap().len();
+        assert_eq!(count(), 2);
+        // A held lock survives the next caller's pruning, and is the same lock the next caller for its thread gets.
+        let again = fixture.orchestrator.checkpoint_lock(first.id);
+        assert!(again.try_lock().is_err());
+        assert_eq!(count(), 1);
+        drop((held, again));
+        drop(fixture.orchestrator.checkpoint_lock(second.id));
+        assert_eq!(count(), 1);
+    }
+
+    #[tokio::test]
     async fn interrupt_ack_without_a_result_must_settle_the_turn() {
         let fixture = Fixture::new();
         let thread = fixture.thread(ThreadStatus::Idle);
@@ -9253,6 +9363,37 @@ mod tests {
                 .iter()
                 .any(|event| { matches!(event.payload, EventPayload::TurnCompleted { stop_reason: StopReason::Interrupted, .. }) })
         );
+    }
+
+    #[tokio::test]
+    async fn a_baseline_git_cannot_take_is_announced_with_its_reason_and_a_plain_folder_stays_quiet() {
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let notices = |fixture: &Fixture| {
+            fixture
+                .store
+                .events_for_thread(thread.id)
+                .unwrap()
+                .into_iter()
+                .filter_map(|event| match event.payload {
+                    EventPayload::ProviderNotice { level: NoticeLevel::Warning, text, .. } if text.starts_with("No checkpoint") => {
+                        Some(text)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        // A plain folder is not a repository, by git's own answer: no checkpoint, and nothing to say.
+        fixture.orchestrator.checkpoint_locked(&thread, Uuid::now_v7(), "before").await;
+        assert!(notices(&fixture).is_empty());
+        // A folder git cannot read (#415) is not "not a repository": the skipped baseline is announced with git's reason.
+        std::fs::write(std::path::Path::new(&thread.cwd).join(".git"), "garbage\n").unwrap();
+        fixture.orchestrator.checkpoint_locked(&thread, Uuid::now_v7(), "after").await;
+        assert!(notices(&fixture).is_empty(), "only the baseline is announced");
+        fixture.orchestrator.checkpoint_locked(&thread, Uuid::now_v7(), "before").await;
+        let said = notices(&fixture);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("invalid gitfile format"), "{said:?}");
     }
 
     #[tokio::test]
@@ -12355,6 +12496,7 @@ for line in sys.stdin:
     include!("orchestrator/federated_tools_tests.rs");
     include!("orchestrator/child_questions_tests.rs");
     include!("orchestrator/idle_compaction_flow_tests.rs");
+    include!("orchestrator/background_compaction_flow_tests.rs");
     include!("orchestrator/secret_tests.rs");
     include!("orchestrator/pi_sessions_tests.rs");
     include!("orchestrator/request_tests.rs");
@@ -12385,4 +12527,5 @@ for line in sys.stdin:
     include!("orchestrator/session_clear_tests.rs");
     include!("orchestrator/rewind_tests.rs");
     include!("orchestrator/fork_turn_tests.rs");
+    include!("orchestrator/recap_tests.rs");
 }

@@ -23,7 +23,7 @@ export const PATCHED_NATIVE =
 
 if (PATCHED_NATIVE && !process.env.NAPI_RS_NATIVE_LIBRARY_PATH) process.env.NAPI_RS_NATIVE_LIBRARY_PATH = built
 
-interface Capabilities { edgeFade?: boolean; backdrop?: boolean; windowMaterials?: unknown; desktopMaterial?: { translucent?: boolean; blur?: boolean } }
+interface Capabilities { edgeFade?: boolean; interceptChords?: boolean; backdrop?: boolean; windowMaterials?: unknown; desktopMaterial?: { translucent?: boolean; blur?: boolean } }
 /** `kokoCapabilities()` of the addon this process loads, read once; the stock addon has none. */
 const CAPABILITIES: Capabilities = PATCHED_NATIVE ? (() => {
   try {
@@ -33,6 +33,14 @@ const CAPABILITIES: Capabilities = PATCHED_NATIVE ? (() => {
 })() : {}
 /** Native `edgeFade` (an alpha ramp toward an element's edges, `src/native/backdrop.ts`); patched builds without it report false. */
 export const EDGE_FADE: boolean = CAPABILITIES.edgeFade === true
+/**
+ * `interceptKeys` entries may name a chord (`'mod+c'`): only that chord waits on JS, and the plain letter types natively.
+ * Without it an entry is a bare key name matched with any modifiers, so `chordKeys` falls back to the bare names.
+ */
+export const INTERCEPT_CHORDS: boolean = CAPABILITIES.interceptChords === true
+/** The `interceptKeys` entries for these chords: as written where the addon matches chords, else their bare key names. */
+export const chordKeys = (chords: readonly string[], supported = INTERCEPT_CHORDS): string[] =>
+  supported ? [...chords] : [...new Set(chords.map(chord => chord === '+' || !chord.includes('+') ? chord : chord.endsWith('++') ? '+' : chord.slice(chord.lastIndexOf('+') + 1)))]
 /**
  * The scene `backdrop` filter blurs on this OS's renderer: Metal in every patched macOS build, wgpu (Linux) and Direct3D 11
  * (Windows) in builds that report it (WP9). Without it a `backdrop` prop draws nothing and only the fill above it shows, so

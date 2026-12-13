@@ -13,6 +13,7 @@ import { load, save, flush } from './persist.ts'
 import { closeActiveTab } from '../tabs/open.ts'
 import { closeRequestSource } from '../tabs/closeKey.ts'
 import { dirtyBufferKeys, getBuffer, saveBuffer } from '../dock/fileBuffers.ts'
+import { flushAutosaves } from '../dock/autosave.ts'
 
 /** Threads still working or waiting, when the reader wants to be asked about them before the window closes. */
 function busyThreads(): Thread[] | null {
@@ -35,11 +36,14 @@ export function CloseGuard() {
     const off = setWindowCloseHandler(renderer, () => {
       // ⌘W closes the active document tab, never the thread; on the chat tab the window closes as before (ADE-54).
       if (closeRequestSource() !== 'pointer' && closeActiveTab()) return false
-      const dirty = dirtyBufferKeys()
-      // Transcripts written behind are saved first, so the next launch draws them at once.
-      if (!dirty.length && !busyThreads()) return flushTranscriptCache().then(() => true, () => true)
-      setUnsaved(dirty.length ? dirty : null); setPending(dirty.length ? null : busyThreads()); setAskAgain(true); setError('')
-      return new Promise<boolean>((done) => { resolve.current = done })
+      // Pending autosaves flush first (#336): only buffers that still could not save (conflicted, refused) ask.
+      return flushAutosaves(undefined, false).then(() => {
+        const dirty = dirtyBufferKeys()
+        // Transcripts written behind are saved first, so the next launch draws them at once.
+        if (!dirty.length && !busyThreads()) return flushTranscriptCache().then(() => true, () => true)
+        setUnsaved(dirty.length ? dirty : null); setPending(dirty.length ? null : busyThreads()); setAskAgain(true); setError('')
+        return new Promise<boolean>((done) => { resolve.current = done })
+      })
     })
     // Screenshot fixture (visual/screens/shell.gpuix.ts): raise the guard over the first two seeded threads.
     if (process.env.KOKO_PREVIEW_CLOSE_GUARD) {

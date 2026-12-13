@@ -36,6 +36,14 @@ const listeners = new Set<() => void>()
 let generation = 0
 const emit = () => { generation++; for (const listener of listeners) listener() }
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } }
+/** Hear every buffer state change (dirty, saving, conflict, error, gone); read the buffer with `getBuffer`. Autosave listens here. */
+export const subscribeBuffers = subscribe
+const textListeners = new Set<(key: string) => void>()
+/** Hear every text change, keystrokes included (`setBufferText`); state listeners above still hear only state changes. */
+export function onBufferText(listener: (key: string) => void) {
+  textListeners.add(listener)
+  return () => { textListeners.delete(listener) }
+}
 
 export const getBuffer = (key: string) => buffers.get(key)
 /** Re-renders when any buffer's state changes; read the buffer itself with `getBuffer`. */
@@ -74,13 +82,14 @@ function patch(key: string, next: Partial<FileBuffer>) {
   emit()
 }
 
-/** Typing: records the text; notifies only when the buffer turns dirty or clean. */
+/** Typing: records the text; state listeners hear only dirty/clean turns, text listeners hear every change. */
 export function setBufferText(key: string, text: string) {
   const buffer = buffers.get(key)
   if (!buffer) return
   buffer.text = text
   const dirty = text !== buffer.base
   if (dirty !== buffer.dirty) { buffer.dirty = dirty; emit() }
+  for (const listener of textListeners) listener(key)
 }
 
 /**

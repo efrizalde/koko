@@ -8,27 +8,63 @@ export interface StoredDraft<A> { text: string; attachments: A[]; quotes?: Quote
 
 const LIMIT = 100
 
-export function createDraftStore<A>(load: () => [string, StoredDraft<A>][], save: (entries: [string, StoredDraft<A>][]) => void) {
+export function createDraftStore<A>(
+  load: () => [string, StoredDraft<A>][],
+  save: (entries: [string, StoredDraft<A>][]) => void,
+  debounceMs = 0,
+) {
   const drafts = new Map<string, StoredDraft<A>>(load())
-  const persist = () => save([...drafts].slice(-LIMIT))
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let dirty = false
+  let exitHooked = false
+  const persistNow = () => {
+    if (timer) {
+      clearTimeout(timer)
+      timer = undefined
+    }
+    if (!dirty) return
+    dirty = false
+    save([...drafts].slice(-LIMIT))
+  }
+  const schedule = () => {
+    dirty = true
+    if (debounceMs <= 0) {
+      persistNow()
+      return
+    }
+    if (!exitHooked && typeof process !== 'undefined' && typeof process.on === 'function') {
+      exitHooked = true
+      process.on('exit', persistNow)
+    }
+    if (timer) clearTimeout(timer)
+    timer = setTimeout(persistNow, debounceMs)
+  }
   return {
     get: (key: string) => drafts.get(key),
-    /** Keeps the draft, or forgets the key when every part is empty, and writes the result out. */
+    /** Keeps the draft, or forgets the key when every part is empty, and schedules/writes the result out. */
     keep(key: string, text: string, attachments: A[], quotes: Quote[] = []) {
       if (text || attachments.length || quotes.length) drafts.set(key, { text, attachments, ...(quotes.length ? { quotes } : {}) })
       else drafts.delete(key)
-      persist()
+      schedule()
     },
-    /** Forgets a draft that left (sent); `persist` writes it out when the caller does not do so itself. */
-    drop(key: string, persistNow = false) {
+    /** Forgets a draft that left (sent); `persist` writes it out when requested. */
+    drop(key: string, flushNow = false) {
       drafts.delete(key)
-      if (persistNow) persist()
+      if (flushNow) {
+        dirty = true
+        persistNow()
+      }
     },
     /** Replaces everything with what storage holds (another environment became active). */
     reload() {
+      if (timer) {
+        clearTimeout(timer)
+        timer = undefined
+      }
+      dirty = false
       drafts.clear()
       for (const [key, value] of load()) drafts.set(key, value)
     },
-    persist,
+    persist: persistNow,
   }
 }

@@ -27,6 +27,8 @@ export function scanLargePaste(previous: string, next: string): LargePaste | nul
   while (tail < max - start && previous[previous.length - 1 - tail] === next[next.length - 1 - tail]) tail++
   const end = next.length - tail
   if (end <= start) return null
+  // Each UTF-16 code unit encodes to at most 4 UTF-8 bytes, so short inserts can never hit LARGE_PASTE_BYTES.
+  if ((end - start) * 4 < LARGE_PASTE_BYTES) return null
   const text = next.slice(start, end)
   const bytes = encoder.encode(text).length
   return bytes >= LARGE_PASTE_BYTES ? { start, end, text, bytes } : null

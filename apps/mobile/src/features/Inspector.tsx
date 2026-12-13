@@ -22,6 +22,7 @@ import type { IconName } from "../ui/icons";
 import { radius, space, useTheme } from "../ui/theme";
 import { PreviewPane } from "./Preview";
 import { ThreadNotes } from "./ThreadNotes";
+import { ThreadRecap } from "./ThreadRecap";
 import { useLists } from "../state/useLists";
 import { isFreeChatProject } from "../state/protocol";
 
@@ -32,6 +33,7 @@ const TABS: { key: InspectorTab; label: string; icon: IconName }[] = [
   { key: "preview", label: "Preview", icon: "globe" },
   { key: "tasks", label: "Agents", icon: "person.2" },
   { key: "notes", label: "Notes", icon: "square.and.pencil" },
+  { key: "recap", label: "Recap", icon: "clock.arrow.circlepath" },
 ];
 const threadOf = (snapshot: ThreadState) => snapshot.thread;
 const tasksOf = (snapshot: ThreadState) => snapshot.tasks;
@@ -229,6 +231,14 @@ function Inspector({ threadId }: { threadId: string }) {
                   keyboardDismissMode="interactive"
                 >
                   <ThreadNotes threadId={threadId} />
+                </ScrollView>
+              )}
+              {tab.key === "recap" && (
+                <ScrollView
+                  contentContainerStyle={{ padding: space.lg, paddingBottom: insets.bottom + space.xl }}
+                  keyboardShouldPersistTaps="handled"
+                >
+                  <ThreadRecap threadId={threadId} active={active} />
                 </ScrollView>
               )}
               {tab.key === "files" &&

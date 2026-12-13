@@ -5,6 +5,7 @@ import { osLabels } from '../platform/os.ts'
 import { useWorkspaceProgress } from '../groups/store.ts'
 import { editedFilesTitle, groupFilesByRepo, includedMembers, stripRepoPrefix, workspaceProgressLabel } from '../../../../packages/koko-client/src/groups.ts'
 import { isGeneratedFile, orderFilesGeneratedLast } from '../../../../packages/koko-client/src/generatedFiles.ts'
+import { SUBAGENT_PROMPT_CLAMP_LINES } from '../../../../packages/koko-client/src/messageClamp.ts'
 import { OutsideChange } from './OutsideChange.tsx'
 import { PageRow } from './PageRow.tsx'
 import { PrCard } from './PrCard.tsx'
@@ -54,6 +55,7 @@ import { clockDuration, Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { Button } from '../kit/Button.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
 import { CopyAction, messageText, SaveToNoteAction, UserBubble } from './bubble.tsx'
+import { ShareImageAction } from './ShareImageDialog.tsx'
 import { T } from './glyphs.ts'
 import { ThreadImage } from './ThreadImage.tsx'
 import { ImageGallery } from './ImageGallery.tsx'
@@ -139,7 +141,7 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
   const t = useTheme()
   const subagentThread = useApp(s => s.open.thread?.subagent ? s.open.thread : null)
   const subagent = !!subagentThread
-  const firstUserId = useApp(s => s.open.blocks.find(b => b.kind === 'user')?.id)
+  const firstUserId = useApp(s => (subagent ? s.open.blocks.find(b => b.kind === 'user')?.id : undefined))
   // An optimistic send the daemon rejected (`composer/pending.ts`): its bubble stays, with Retry and Edit, and no turn runs.
   const send = usePendingSend(threadId, group.user?.id)
   const failed = send?.state === 'failed'
@@ -228,7 +230,7 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
       {subagentThread && group.user?.id === firstUserId && <SubagentDivider thread={subagentThread} />}
       {group.user && (
         <div ref={promptRef} highlight={promptMark.highlight} testId={`turn-user:${group.user.id}`} style={{ paddingBottom: running ? 20 : 16 }}>
-          <UserBubble parts={group.user.message.parts} at={group.user.at} id={group.user.id} clampLines={subagent ? 6 : undefined} edit={!subagent && !send && !preparing ? { threadId, turnId: group.turnId, disabled: threadRunning || running } : undefined} />
+          <UserBubble parts={group.user.message.parts} at={group.user.at} id={group.user.id} seq={group.user.seq} clampLines={subagent ? SUBAGENT_PROMPT_CLAMP_LINES : undefined} clampLabel={subagent ? 'Show full prompt' : undefined} clampTestId={subagent ? 'subagent-prompt-toggle' : undefined} edit={!subagent && !send && !preparing ? { threadId, turnId: group.turnId, disabled: threadRunning || running } : undefined} />
           {failed && <SendFailed threadId={threadId} id={send.id} error={send.error} parts={group.user.message.parts} />}
           {waiting && !running && <div testId={`send-waiting:${send!.id}`} style={{ display: 'flex', justifyContent: 'flex-end', paddingTop: 6 }}><Label color={muted(t)} size={12} lineHeight={16}>{waiting}</Label></div>}
         </div>
@@ -299,6 +301,10 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
     </div>
   )
 })
+
+/** Whether `AnswerImages` has any direct images or root image-generation tool blocks to show for `group`. */
+export const hasAnswerImages = (group: TurnGroup) =>
+  group.images.length > 0 || group.work.some((b): b is ToolBlock => b.kind === 'tool' && b.origin.kind === 'root' && isImageGenerationTool(b.call))
 
 export const AnswerImages = memo(function AnswerImages({ group, threadId }: { group: TurnGroup; threadId: ThreadId }) {
   const t = useTheme()
@@ -402,6 +408,7 @@ export const TurnFooter = memo(function TurnFooter({ group, threadId, isLast }: 
               {canFork && <ForkAction threadId={threadId} turnId={group.turnId} />}
               {canRegenerate && <RegenerateAction threadId={threadId} />}
               {answerText.trim() && <CopyAction text={answerText} testId="answer-copy" />}
+              {answerText.trim() && <ShareImageAction markdown={answerText} threadId={threadId} testId="answer-share-image" />}
               {answerText.trim() && <SaveToNoteAction text={answerText} testId="answer-save-note" />}
               {group.end?.at && (
                 <Label color={muted(t)} size={META.size} lineHeight={META.lineHeight}>

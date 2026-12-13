@@ -17,3 +17,9 @@ test('the pad reserves the room the icon needs on this OS', () => {
     expect(ICON_PAD.length * FONTS.uiSpaceAdvance * CHIP_FONT_SIZE).toBeGreaterThanOrEqual(CHIP_ICON_SIZE + CHIP_ICON_GAP)
   } else expect(ICON_PAD).toBe('  ')
 })
+
+test('plain text with no references short-circuits without altering source or creating spans', () => {
+  const plain = 'Plain text with @unattached and $skill-like words'
+  const doc = tokenText(plain, [])
+  expect(doc).toEqual({ source: plain, text: plain, spans: [] })
+})

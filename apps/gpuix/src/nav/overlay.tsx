@@ -842,6 +842,7 @@ export function Tip({
   side = 'top',
   sideOffset = 4,
   size = 28,
+  priority,
   children,
   disabled,
   open: forcedOpen,
@@ -853,6 +854,7 @@ export function Tip({
   /** Show it regardless of hover (a drag target naming where the drop goes). */
   open?: boolean
   size?: number
+  priority?: number
   /** One host element (a `div`) that takes the trigger's handlers. */
   children: ReactElement
   disabled?: boolean
@@ -890,6 +892,7 @@ export function Tip({
           side={side}
           sideOffset={sideOffset}
           alignOffset={alignOffset}
+          {...(priority !== undefined ? { priority } : {})}
           occlude={false}
           style={{
             display: 'flex',

@@ -26,6 +26,7 @@ export function ModelRail({
   onStarred,
   onAccount,
   bordered = true,
+  tipPriority,
 }: {
   tabs: PickerTab[]
   busy: boolean
@@ -33,6 +34,7 @@ export function ModelRail({
   onAccount: (tab: AccountTab) => void
   /** A hairline on the right edge, where the pane begins. */
   bordered?: boolean
+  tipPriority?: number
 }) {
   const controls = useControls()
   const select = (tab: PickerTab) => {
@@ -48,7 +50,7 @@ export function ModelRail({
   }
   const [first, ...rest] = tabs
   const row = (tab: PickerTab, at: number) => (
-    <RailRow key={tab.key} tab={tab} dimmed={tab.type === 'account' && (tab.disabled || tab.notSetUp || (busy && !tab.selected))} focusable={at === Math.max(0, selectedAt)} onSelect={select} onStep={step} at={at} />
+    <RailRow key={tab.key} tab={tab} dimmed={tab.type === 'account' && (tab.disabled || tab.notSetUp || (busy && !tab.selected))} focusable={at === Math.max(0, selectedAt)} onSelect={select} onStep={step} at={at} tipPriority={tipPriority} />
   )
   return (
     <div
@@ -73,6 +75,7 @@ const RailRow = memo(function RailRow({
   focusable,
   onSelect,
   onStep,
+  tipPriority,
 }: {
   tab: PickerTab
   at: number
@@ -80,6 +83,7 @@ const RailRow = memo(function RailRow({
   focusable: boolean
   onSelect: (tab: PickerTab) => void
   onStep: (from: number, by: 1 | -1) => void
+  tipPriority?: number
 }) {
   const t = useTheme()
   const controls = useControls()
@@ -128,7 +132,7 @@ const RailRow = memo(function RailRow({
     </div>
   )
   return hint ? (
-    <Tip label={hint} side="right" size={ROW_HEIGHT}>
+    <Tip label={hint} side="right" size={ROW_HEIGHT} priority={tipPriority}>
       {body}
     </Tip>
   ) : (

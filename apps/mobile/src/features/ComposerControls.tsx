@@ -34,8 +34,11 @@ import {
   backendLabel,
   catalogBackends,
   changeTrait,
+  favoriteEffort,
+  favoriteForModel,
+  favoriteSpeedVariant,
   findModel,
-  isFavoriteModel,
+  isFastParameter,
   modelChoices,
   parameterSwitch,
   selectedVariant,
@@ -368,21 +371,61 @@ export function ComposerOptions({
       }
     });
   }
-  const chooseModel = (id: string, defaultEffort?: string | null, custom?: boolean) =>
-    void update({
-      model: id,
-      ...(!custom && (!thread || provider?.supports_effort_switch) ? { effort: defaultEffort ?? "" } : {}),
+  const chooseModel = (id: string, defaultEffort?: string | null, custom?: boolean) => {
+    // A favorite restores its stored combination: speed picks the variant,
+    // effort wins over the model default. A stored value the model no
+    // longer offers, or the agent refused, falls back to the default.
+    const row = !custom && id ? findModel(provider?.models ?? [], id) : undefined;
+    const favorite = row ? favoriteForModel(favorites, kind, row, instance) : undefined;
+    const speedVariant = row ? favoriteSpeedVariant(row, id, favorite) : undefined;
+    const offered = row
+      ? offerableEfforts(
+          (speedVariant?.efforts?.length ? speedVariant.efforts : row.efforts) ?? [],
+          refusals,
+          [speedVariant?.id, row.id, id],
+          null,
+        ).steps
+      : [];
+    const stored = favoriteEffort(favorite, offered);
+    return void update({
+      model: speedVariant?.id ?? id,
+      ...(!custom && (!thread || provider?.supports_effort_switch)
+        ? { effort: stored ?? speedVariant?.default_effort ?? defaultEffort ?? "" }
+        : {}),
     }).then((saved) => {
       if (saved && custom) {
         setModelQuery("");
         Keyboard.dismiss();
       }
     });
+  };
   const modelRow = (m: ModelChoice) => {
     const row = catalogRow(m);
-    const starred = !!row && isFavoriteModel(favorites, kind, row, instance);
+    const favorite = row ? favoriteForModel(favorites, kind, row, instance) : undefined;
+    const starred = !!favorite;
     const checked = selectedModelId === m.id;
     const refused = !!m.id && isRefusedModel(refusals, m.id);
+    const rowFast = row?.parameters?.find(isFastParameter);
+    const fastOn = !!favorite?.speed && !!rowFast && parameterSwitch(rowFast)?.on === favorite.speed;
+    const favoriteDetail = favorite
+      ? [favorite.effort ? effortWord(favorite.effort) : null, fastOn ? "Fast" : null].filter(Boolean).join(" · ") || null
+      : null;
+    // Starring the selected model captures its effort and speed; starring
+    // another captures the current effort when that model offers it.
+    // Re-starring the selected favorite with a changed combination updates
+    // it; any other star on a favorite removes it.
+    const currentEffort = effort || selectedModel?.default_effort || null;
+    const selectedFast = selectedModel?.parameters?.find(isFastParameter);
+    const currentSpeed = selectedFast ? values[selectedFast.id] : undefined;
+    const offered = row ? [...(row.efforts ?? []), ...(row.variants ?? []).flatMap((variant) => variant.efforts ?? [])] : [];
+    const starConfig = checked
+      ? { effort: currentEffort, speed: currentSpeed }
+      : !starred && currentEffort && offered.includes(currentEffort)
+        ? { effort: currentEffort }
+        : undefined;
+    const starUpdates =
+      starred && checked &&
+      ((favorite?.effort ?? null) !== (currentEffort ?? null) || (favorite?.speed ?? null) !== (currentSpeed ?? null));
     return (
       <ListRow
         key={m.id || "default"}
@@ -390,7 +433,7 @@ export function ComposerOptions({
         subtitle={
           refused
             ? "Not available for this agent"
-            : [multiBackend && m.provider ? backendLabel(m.provider) : null, m.id ? m.description : `${provider?.display_name ?? "The agent"} picks its own default`, m.custom ? "Custom model ID" : null]
+            : [favoriteDetail, multiBackend && m.provider ? backendLabel(m.provider) : null, m.id ? m.description : `${provider?.display_name ?? "The agent"} picks its own default`, m.custom ? "Custom model ID" : null]
                 .filter(Boolean)
                 .join(" · ") || undefined
         }
@@ -402,12 +445,12 @@ export function ComposerOptions({
             <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
               {checked ? <Icon name="checkmark" size={17} color={colors.accent} /> : null}
               <Tap
-                label={starred ? `Unstar ${m.display_name}` : `Star ${m.display_name}`}
+                label={starUpdates ? `Update favorite effort for ${m.display_name}` : starred ? `Unstar ${m.display_name}` : `Star ${m.display_name}`}
                 selected={starred}
                 disabled={busy}
                 feedback="none"
                 hitSlop={8}
-                onPress={() => toggleFavorite(row, kind, instance)}
+                onPress={() => toggleFavorite(row, kind, instance, starConfig)}
                 style={{ width: 36, height: 44, alignItems: "center", justifyContent: "center" }}
               >
                 <Icon name={starred ? "star.fill" : "star"} size={19} color={starred ? colors.warning : colors.muted} />
