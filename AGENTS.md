@@ -73,3 +73,7 @@ debug = 0
 ```
 
 Choose a fast platform linker such as rust-lld on Windows MSVC, or mold/lld on Linux. Install cargo-nextest if you want local process isolation and the same security profile CI uses.
+
+## Git commit convention
+
+Every commit subject follows `[<module>] <type>(<scope>): <subject>`, where the bracket is a global identifier / module name for the area the commit touches, for example `[daemon]`, `[desktop]`, `[mobile]`, `[store]`, or `[release]`. After a blank line, `- ` bullets describe each change, then a blank line and `Net change: +N insertions, -N deletions across N files` with the real numbers from `git diff --stat`. No AI attribution anywhere: no Co-Authored-By lines, no "Generated with" lines, and no session links, in commits, pull request bodies, the changelog, or tags.
