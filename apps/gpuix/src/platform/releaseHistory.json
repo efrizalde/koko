@@ -1,5 +1,17 @@
 [
   {
+    "version": "0.1.13",
+    "channel": "Stable",
+    "date": "2026-12-13",
+    "summary": "The Windows desktop installer is back. Microsoft replaced the WebView2 bootstrapper behind its permanent link, which broke the pinned download check and left the 0.1.12 release without a Windows installer; the pin now matches the current file, and packaging still requires Microsoft's own signature before anything ships.",
+    "links": [
+      {
+        "label": "Update the WebView2 bootstrapper pin",
+        "url": "https://github.com/efrizalde/koko/pull/449"
+      }
+    ]
+  },
+  {
     "version": "0.1.12",
     "channel": "Stable",
     "date": "2026-12-13",
