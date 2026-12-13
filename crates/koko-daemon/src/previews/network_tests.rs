@@ -163,6 +163,7 @@ async fn run_server_preview() {
             message_id: None,
             members: None,
             base_branches: None,
+            quoted_from: None,
             pin_account: false,
         })
         .await

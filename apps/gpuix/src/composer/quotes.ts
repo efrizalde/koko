@@ -1,9 +1,10 @@
-// Citation chips: text quoted from an assistant reply, held in the composer
-// until it is sent. A chip carries the quoted text, where it came from (the
-// thread and the message's sequence), and an optional comment of the user's
-// own. On send each quote becomes a clearly attributed text block ahead of
-// the user's words — quoted lines are blockquoted and named as the
-// assistant's, so quoted content cannot pass as the user's own instruction.
+// Citation chips: text quoted from a message (the assistant's reply or the
+// user's own earlier prompt, #290), held in the composer until it is sent. A
+// chip carries the quoted text, where it came from (the thread, the
+// message's sequence, and whose message it was), and an optional comment of
+// the user's own. On send each quote becomes a clearly attributed text block
+// ahead of the user's words — quoted lines are blockquoted and named as
+// quoted material, so they cannot pass as a fresh instruction.
 
 import type { ContentPart, ThreadId } from '../../../../packages/koko-client/src/types.ts'
 
@@ -12,9 +13,13 @@ export const MAX_QUOTE_CHARS = 4000
 /** Chips one draft may hold; quoting past this replaces nothing and says why. */
 export const MAX_QUOTES = 8
 
+export type QuoteRole = 'user' | 'assistant'
+
 export interface Quote {
   id: string
   text: string
+  /** Whose message the selection came from. Absent on drafts saved before #290: those are assistant quotes. */
+  role?: QuoteRole
   /** The selection ran past `MAX_QUOTE_CHARS` and was cut. */
   truncated: boolean
   sourceThreadId: ThreadId
@@ -30,10 +35,16 @@ export function capQuoteText(text: string): { text: string; truncated: boolean }
   return { text: trimmed.slice(0, MAX_QUOTE_CHARS).trimEnd(), truncated: true }
 }
 
-export function makeQuote(id: string, selected: string, sourceThreadId: ThreadId, sourceSeq: number): Quote | null {
+export function makeQuote(id: string, selected: string, sourceThreadId: ThreadId, sourceSeq: number, role: QuoteRole = 'assistant'): Quote | null {
   const { text, truncated } = capQuoteText(selected)
   if (!text) return null
-  return { id, text, truncated, sourceThreadId, sourceSeq, comment: '' }
+  return { id, text, role, truncated, sourceThreadId, sourceSeq, comment: '' }
+}
+
+/** The chip's source line: whose message, and whether the selection was cut. */
+export function quoteSourceLabel(quote: Quote): string {
+  const whose = quote.role === 'user' ? 'Your message' : 'Assistant reply'
+  return quote.truncated ? `${whose} · truncated` : whose
 }
 
 /** The chip's one-line face: the quote's first line, clipped. */
@@ -55,7 +66,8 @@ export function quoteJumpQuery(text: string): string {
  */
 export function serializeQuote(quote: Quote): string {
   const lines = quote.text.split('\n').map((line) => `> ${line}`)
-  const head = quote.truncated ? "Quoting part of the assistant's earlier reply (selection truncated):" : "Quoting the assistant's earlier reply:"
+  const whose = quote.role === 'user' ? 'my own earlier message' : "the assistant's earlier reply"
+  const head = quote.truncated ? `Quoting part of ${whose} (selection truncated):` : `Quoting ${whose}:`
   const parts = [head, ...lines]
   if (quote.comment.trim()) parts.push('', quote.comment.trim())
   return parts.join('\n')

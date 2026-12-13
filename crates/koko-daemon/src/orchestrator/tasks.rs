@@ -307,6 +307,7 @@ impl Orchestrator {
                         message_id: None,
                         members: None,
                         base_branches: None,
+                        quoted_from: None,
                     },
                     client_thread.unwrap_or_else(Uuid::now_v7),
                 )
@@ -570,6 +571,7 @@ impl Orchestrator {
                     message_id: None,
                     members: None,
                     base_branches: None,
+                    quoted_from: None,
                 },
                 Uuid::now_v7(),
             )
@@ -1594,6 +1596,7 @@ mod tests {
                 keep_out_of_older: false,
                 diff_layout: None,
                 latest_reply_preview: None,
+                quoted_from: None,
                 read_only: false,
                 subagent: None,
                 delegation: None,

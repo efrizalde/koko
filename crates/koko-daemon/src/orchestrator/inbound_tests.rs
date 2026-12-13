@@ -269,6 +269,7 @@ async fn below_full_access_a_call_may_change_only_threads_the_calling_machine_st
             keep_out_of_older: false,
             diff_layout: None,
             latest_reply_preview: None,
+            quoted_from: None,
             read_only: false,
             subagent: None,
             delegation: None,
@@ -633,6 +634,7 @@ async fn idle_inbound_session_is_not_counted_as_busy_and_undeliverable_queued_me
             message_id: None,
             members: None,
             base_branches: None,
+            quoted_from: None,
         })
         .await
         .unwrap();
@@ -826,6 +828,7 @@ async fn restart_closes_open_record_turns_declines_cards_and_archives_listing_on
             keep_out_of_older: false,
             diff_layout: None,
             latest_reply_preview: None,
+            quoted_from: None,
             read_only: false,
             subagent: None,
             delegation: None,

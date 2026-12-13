@@ -2053,6 +2053,7 @@ impl Orchestrator {
             keep_out_of_older: false,
             diff_layout: None,
             latest_reply_preview: None,
+            quoted_from: None,
             read_only: false,
             subagent: None,
             delegation: None,
@@ -2270,6 +2271,7 @@ impl Orchestrator {
             keep_out_of_older: false,
             diff_layout: None,
             latest_reply_preview: None,
+            quoted_from: params.quoted_from.clone(),
             read_only: false,
             subagent: None,
             delegation: None,
@@ -7776,6 +7778,7 @@ mod tests {
                 message_id: None,
                 members: None,
                 base_branches: None,
+                quoted_from: None,
             })
             .await
             .unwrap();
@@ -7803,6 +7806,7 @@ mod tests {
                 message_id: None,
                 members: None,
                 base_branches: None,
+                quoted_from: None,
             })
             .await;
         assert!(rejected.is_err());
@@ -7830,6 +7834,7 @@ mod tests {
             message_id,
             members: None,
             base_branches: None,
+            quoted_from: None,
         }
     }
 
@@ -7975,6 +7980,7 @@ mod tests {
             keep_out_of_older: false,
             diff_layout: None,
             latest_reply_preview: None,
+            quoted_from: None,
             read_only: false,
             subagent: None,
             delegation: None,
@@ -8398,6 +8404,7 @@ mod tests {
                 keep_out_of_older: false,
                 diff_layout: None,
                 latest_reply_preview: None,
+                quoted_from: None,
                 read_only: false,
                 subagent: None,
                 delegation: None,

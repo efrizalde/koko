@@ -1884,6 +1884,17 @@ expression: schema_for!(ThreadEvent)
             "null"
           ]
         },
+        "quoted_from": {
+          "description": "Set when this thread was started from a quoted selection in another\nthread (#290): the source thread and message, so clients can render\nthe linkage and jump back. Written once at creation.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QuotedFrom"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "diff_layout": {
           "description": "The diff layout the person chose in this thread. Absent means the thread\nfollows the client's default layout; only `threads.update` writes it, and\na thread upsert never touches it.",
           "anyOf": [
@@ -2823,6 +2834,35 @@ expression: schema_for!(ThreadEvent)
           "type": "string",
           "const": "local"
         }
+      ]
+    },
+    "QuotedFrom": {
+      "description": "Where a thread started from a quoted selection (#290): the source thread,\nthe message the selection ended in (its event sequence there), and whose\nmessage it was. Written once at creation and never changes, so the quote\nin the first message stays traceable to its source.",
+      "type": "object",
+      "properties": {
+        "thread_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "seq": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "role": {
+          "$ref": "#/$defs/QuotedRole"
+        }
+      },
+      "required": [
+        "thread_id",
+        "seq",
+        "role"
+      ]
+    },
+    "QuotedRole": {
+      "type": "string",
+      "enum": [
+        "user",
+        "assistant"
       ]
     },
     "DiffLayout": {

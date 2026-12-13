@@ -19,6 +19,7 @@ fn antigravity_create(project: &Project, mode: Option<PermissionMode>) -> method
         message_id: None,
         members: None,
         base_branches: None,
+        quoted_from: None,
     }
 }
 

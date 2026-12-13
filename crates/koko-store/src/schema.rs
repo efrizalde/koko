@@ -984,6 +984,13 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE threads ADD COLUMN diff_layout TEXT;
     COMMIT;
     ",
+    // A thread started from a quoted selection (#290) records its source
+    // (`QuotedFrom` as JSON) so the quote stays traceable across restarts.
+    "
+    BEGIN;
+    ALTER TABLE threads ADD COLUMN quoted_from TEXT;
+    COMMIT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {

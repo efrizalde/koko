@@ -2551,7 +2551,7 @@ fn stamp_runtime_task_sequence(payload: &mut EventPayload, seq: EventSeq) -> boo
 
 const THREAD_SELECT: &str = "SELECT id, project_id, title, provider_kind, provider_instance, model, effort, permission_mode, status,
     worktree_path, worktree_branch, cwd, provider_session_id, pinned, created_at, updated_at, last_seq,
-    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, moved, older_at, keep_out_of_older, forked_from, diff_layout FROM threads";
+    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, moved, older_at, keep_out_of_older, forked_from, diff_layout, quoted_from FROM threads";
 
 const THREAD_MESSAGE_SELECT: &str = "SELECT id, operation_id, from_thread_id, to_thread_id, purpose, reply_to, body, delivery, state,
     held_reason, created_at, updated_at FROM thread_messages";
@@ -2705,6 +2705,7 @@ fn row_to_thread(r: &rusqlite::Row<'_>) -> rusqlite::Result<Thread> {
         forked_from: r.get::<_, Option<String>>(27)?.map(|json| serde_json::from_str(&json).map_err(other)).transpose()?,
         latest_reply_preview: None,
         diff_layout: DiffLayout::from_stored(r.get::<_, Option<String>>(28)?.as_deref()),
+        quoted_from: r.get::<_, Option<String>>(29)?.map(|json| serde_json::from_str(&json).map_err(other)).transpose()?,
     })
 }
 
@@ -2901,8 +2902,8 @@ fn write_thread(c: &Connection, t: &Thread) -> Result<()> {
     c.execute(
         "INSERT INTO threads(id, project_id, title, provider_kind, provider_instance, model, effort, permission_mode,
                     status, worktree_path, worktree_branch, cwd, provider_session_id, pinned, created_at, updated_at, last_seq,
-                    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, forked_from)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)
+                    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, forked_from, quoted_from)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
                  ON CONFLICT(id) DO UPDATE SET
                     provider_kind = excluded.provider_kind, provider_instance = excluded.provider_instance,
                     title = excluded.title, model = excluded.model, effort = excluded.effort, permission_mode = excluded.permission_mode,
@@ -2916,7 +2917,8 @@ fn write_thread(c: &Connection, t: &Thread) -> Result<()> {
                     members = COALESCE(excluded.members, threads.members),
                     origin = COALESCE(threads.origin, excluded.origin),
                     inbound = COALESCE(threads.inbound, excluded.inbound),
-                    forked_from = COALESCE(excluded.forked_from, threads.forked_from)",
+                    forked_from = COALESCE(excluded.forked_from, threads.forked_from),
+                    quoted_from = COALESCE(threads.quoted_from, excluded.quoted_from)",
         params![
             t.id.to_string(),
             t.project_id.to_string(),
@@ -2943,6 +2945,7 @@ fn write_thread(c: &Connection, t: &Thread) -> Result<()> {
             t.origin.as_ref().map(serde_json::to_string).transpose()?,
             t.inbound.as_ref().map(serde_json::to_string).transpose()?,
             t.forked_from.as_ref().map(serde_json::to_string).transpose()?,
+            t.quoted_from.as_ref().map(serde_json::to_string).transpose()?,
         ],
     )?;
     Ok(())
@@ -3257,6 +3260,7 @@ mod tests {
             keep_out_of_older: false,
             diff_layout: None,
             latest_reply_preview: None,
+            quoted_from: None,
             read_only: false,
             subagent: None,
             delegation: None,
@@ -3333,6 +3337,7 @@ mod tests {
             keep_out_of_older: false,
             diff_layout: None,
             latest_reply_preview: None,
+            quoted_from: None,
             read_only: false,
             subagent: None,
             delegation: None,
@@ -3467,6 +3472,7 @@ mod tests {
             keep_out_of_older: false,
             diff_layout: None,
             latest_reply_preview: None,
+            quoted_from: None,
             read_only: false,
             subagent: None,
             delegation: None,
@@ -3580,6 +3586,7 @@ mod tests {
             keep_out_of_older: false,
             diff_layout: None,
             latest_reply_preview: None,
+            quoted_from: None,
             read_only: false,
             subagent: None,
             delegation: None,
@@ -4343,6 +4350,7 @@ mod orchestration_tests {
             keep_out_of_older: false,
             diff_layout: None,
             latest_reply_preview: None,
+            quoted_from: None,
             read_only: false,
             subagent: None,
             delegation,
@@ -4967,6 +4975,7 @@ mod coordinator_upgrade_tests {
             keep_out_of_older: false,
             diff_layout: None,
             latest_reply_preview: None,
+            quoted_from: None,
             read_only: false,
             subagent: None,
             delegation: None,
