@@ -31,6 +31,7 @@ import type { LoginRecipe } from "../../../../packages/koko-client/src/loginReci
 import { sendFollowUp } from "../state/followUp";
 import { clearQuestionDraft } from "../state/questionDrafts";
 import { createNote } from "../state/notes";
+import { isMessagePinned, setMessagePin } from "../state/pins";
 import { type ApprovalDecision, type ApprovalRequest } from "../state/protocol";
 import { errorText, getState, problemFor, rpc, threadSupports, useThreadValue } from "../state/runtime";
 import { agentImageSource } from "../state/machineRequests";
@@ -377,15 +378,25 @@ function Reasoning({ text, thinking, expanded, onToggle }: { text: string; think
   );
 }
 
-/** Long-press actions on an answer: Regenerate on the last reply, Copy, Share, Share as image, Save to note and, on a finished turn, Rewind. */
+/** Long-press actions on an answer: Pin, Regenerate on the last reply, Copy, Share, Share as image, Save to note and, on a finished turn, Rewind. */
 function answerMenu(
   text: string,
   threadId: string,
   turnId: string | null,
   regenerable = false,
   shareImage?: (markdown: string, threadId?: string, plain?: boolean) => Promise<void>,
+  pin?: { messageId: string; pinned: boolean },
 ): MenuItem[] {
   return [
+    ...(pin
+      ? [{
+          title: pin.pinned ? "Unpin message" : "Pin message",
+          icon: pin.pinned ? "pin.slash" as const : "pin" as const,
+          onPress: () => void setMessagePin(threadId, pin.messageId, !pin.pinned)
+            .then(() => showToast(pin.pinned ? "Unpinned" : "Pinned"))
+            .catch((e) => failedToast(e, pin.pinned ? "unpin this message" : "pin this message")),
+        }]
+      : []),
     {
       title: "Copy",
       icon: "doc.on.doc",
@@ -473,6 +484,13 @@ export const TranscriptBlock = memo(function TranscriptBlock({
       [block],
     ),
   );
+  const pinned = useThreadValue(
+    threadId,
+    useCallback(
+      (snapshot: ThreadState) => block.kind === "assistant" && isMessagePinned(snapshot.pins ?? [], block.messageId),
+      [block],
+    ),
+  );
   const [expanded, setExpandedValue] = useState(() => expansions?.get(expansionKey) ?? false);
   const setExpanded = (value: boolean) => {
     expansions?.set(expansionKey, value);
@@ -502,7 +520,7 @@ export const TranscriptBlock = memo(function TranscriptBlock({
       );
       if (!block.complete || !block.text) return body;
       return (
-        <ContextMenu items={answerMenu(block.text, threadId, finalAnswer ? block.turnId : null, regenerable, shareImage)} title="Response">
+        <ContextMenu items={answerMenu(block.text, threadId, finalAnswer ? block.turnId : null, regenerable, shareImage, { messageId: block.messageId, pinned })} title="Response">
           {({ onLongPress }) => (
             <LongPressArea onLongPress={onLongPress} hint="Long-press for Copy, Share and more">
               {body}

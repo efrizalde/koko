@@ -981,6 +981,7 @@ fn apply_transcript_event(
             | EventPayload::MessageQueued { .. }
             | EventPayload::MessageQueueUpdated { .. }
             | EventPayload::MessageQueueMoved { .. }
+            | EventPayload::MessagePinUpdated { .. }
             | EventPayload::ThreadNotesUpdated { .. }
             | EventPayload::ThreadMessageHeld { .. }
             | EventPayload::ThreadMessageResolved { .. }

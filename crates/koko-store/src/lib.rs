@@ -12,6 +12,7 @@ mod media;
 mod network;
 mod notes;
 mod outbox;
+mod pins;
 mod pricing;
 mod projection;
 mod reply_preview;
@@ -39,6 +40,7 @@ pub use notes::{
     NOTE_BODY_MAX_BYTES, NOTE_RETENTION_DAYS, NOTE_TITLE_MAX_CHARS, NoteError, NoteTarget, checklist as note_checklist,
     preview as note_preview,
 };
+pub use pins::MESSAGE_PINS_MAX;
 pub use pricing::estimate_cost as estimate_model_cost;
 pub use schedules::ScheduleClaim;
 pub use secrets::{SecretMeta, SecretRow};
@@ -214,6 +216,9 @@ fn append_event_in_transaction(
         }
         EventPayload::ThreadArchived => {
             c.execute("UPDATE queued_messages SET pending = 0 WHERE thread_id = ?1", [thread_id.to_string()])?;
+        }
+        EventPayload::MessagePinUpdated { message_id, pinned, pin } => {
+            pins::apply_pin_event(c, thread_id, *message_id, *pinned, pin.as_ref())?;
         }
         _ => {}
     }

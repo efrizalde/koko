@@ -19,6 +19,7 @@ import { useTheme } from '../ui.tsx'
 import { Label } from '../ui.tsx'
 import { Button } from '../kit/Button.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
+import { useControls } from '../kit/controls.ts'
 import { raisedFill, useGlass } from '../platform/glass.ts'
 import { T } from './glyphs.ts'
 import { ResponseImage } from './images.tsx'
@@ -36,6 +37,9 @@ import { claimFlight, reportFlightTarget, useFlightHidden } from '../draft/store
 import { observeElementBounds, type LayoutRect } from '../native/layout.ts'
 import { EditFromHereDialog } from './EditFromHereDialog.tsx'
 import { ShareImageAction } from './ShareImageDialog.tsx'
+import { PinAction } from './PinAction.tsx'
+import { isMessagePinned } from '../../../../packages/koko-client/src/messagePins.ts'
+import { N } from '../nav/glyphs.ts'
 import { TokenText, tokenSegments } from './InlineTokens.tsx'
 import { USER_MESSAGE_CLAMP_LINES, clampHeight, clampOverflows } from '../../../../packages/koko-client/src/messageClamp.ts'
 import { useFindTarget, useOpenForFind } from '../find/mark.ts'
@@ -96,7 +100,9 @@ export function messageText(parts: ContentPart[]): string {
 /** The footer's height: `pt-1` over a 24px action. */
 const FOOTER_HEIGHT = 28
 
-export const UserBubble = memo(function UserBubble({ parts, at, id, pending = false, clampLines = USER_MESSAGE_CLAMP_LINES, clampLabel = 'Show more', clampTestId = 'user-clamp-toggle', seq, edit }: { parts: ContentPart[]; at: string; /** The message id: an optimistic bubble keeps it when the daemon's copy replaces it. */ id?: string; pending?: boolean; /** Line budget past which the message clamps with a fade and a toggle (#286); a subagent prompt passes its tighter budget. */ clampLines?: number; /** The toggle's collapsed label ("Show full prompt" for a subagent prompt). */ clampLabel?: string; clampTestId?: string; /** The block's seq, so a find jump into the clamped text opens it. */ seq?: number; /** Edit-from-here (#252): the turn this message started, when rewinding to it is offered. */ edit?: { threadId: string; turnId: string; disabled: boolean } }) {
+export const UserBubble = memo(function UserBubble({ parts, at, id, pending = false, clampLines = USER_MESSAGE_CLAMP_LINES, clampLabel = 'Show more', clampTestId = 'user-clamp-toggle', seq, edit, pinThreadId }: { parts: ContentPart[]; at: string; /** The message id: an optimistic bubble keeps it when the daemon's copy replaces it. */ id?: string; pending?: boolean; /** Line budget past which the message clamps with a fade and a toggle (#286); a subagent prompt passes its tighter budget. */ clampLines?: number; /** The toggle's collapsed label ("Show full prompt" for a subagent prompt). */ clampLabel?: string; clampTestId?: string; /** The block's seq, so a find jump into the clamped text opens it. */ seq?: number; /** Edit-from-here (#252): the turn this message started, when rewinding to it is offered. */ edit?: { threadId: string; turnId: string; disabled: boolean }; /** Pin message (#282): the thread this message belongs to, when pinning is offered. */ pinThreadId?: string }) {
+  const pinned = useApp((s) => isMessagePinned(s.open.pins ?? [], id))
+  const controls = useControls()
   const t = useTheme()
   const g = useGlass()
   const [hover, setHover] = useState(false)
@@ -281,7 +287,15 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
               <CopyAction text={text || plainText} testId="user-copy" />
               <ShareImageAction markdown={plainText || text} plain testId="user-share-image" />
               <SaveToNoteAction text={text || plainText} testId="user-save-note" />
+              {pinThreadId && id && !pending && <PinAction threadId={pinThreadId} messageId={id} testId="user-pin" />}
             </div>
+            {/* Pinned at rest: one filled pin where the footer will appear, so the state
+                reads without hovering and the transcript stays quiet. */}
+            {pinned && !hover && !focused && (
+              <div testId="user-pinned-marker" style={{ position: 'absolute', right: 7, bottom: 7, display: 'flex', pointerEvents: 'none' }}>
+                <Icon source={N.pinFilled} size={13.5} color={controls.iconButton.activeFg} />
+              </div>
+            )}
             {edit && editing && <EditFromHereDialog threadId={edit.threadId} turnId={edit.turnId} parts={parts} onClose={() => setEditing(false)} />}
           </div>
         </Rise>
@@ -316,12 +330,12 @@ function FileChip({ name, assetId, onPreview }: { name: string; assetId?: string
 }
 
 /** An inline bubble for a message sent mid-turn (`WorkRow` case "user"). */
-export function MidTurnMessage({ parts, at, seq }: { parts: ContentPart[]; at: string; seq?: number }) {
+export function MidTurnMessage({ parts, at, seq, id, pinThreadId }: { parts: ContentPart[]; at: string; seq?: number; id?: string; pinThreadId?: string }) {
   // Inside a work group the stem runs past the message (`../tree`).
   const tree = useTreeSlot()
   return (
     <div paintTransform={tree.rise} style={{ position: 'relative', paddingTop: 12, paddingBottom: 16 }}>
-      <UserBubble parts={parts} at={at} seq={seq} />
+      <UserBubble parts={parts} at={at} id={id} seq={seq} pinThreadId={pinThreadId} />
       {tree.lines}
     </div>
   )
