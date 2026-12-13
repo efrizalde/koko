@@ -26,6 +26,7 @@ const expect = (name: string, ok: boolean) => { console.log(`${ok ? 'PASS' : 'FA
 try {
   await app.getByTestId('app-ready').waitFor({ timeoutMs: 60_000 })
   await wait(1500)
+  await app.getByTestId(`project-${project}`).hover()
   await app.getByTestId(`project-new-${project}`).click()
   await app.getByTestId('tray-branch').waitFor({ timeoutMs: 15_000 })
   await wait(600)

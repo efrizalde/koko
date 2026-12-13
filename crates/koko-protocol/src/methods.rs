@@ -3435,6 +3435,12 @@ pub struct UsageSummaryParams {
     pub since: Option<chrono::DateTime<chrono::Utc>>,
     #[serde(default)]
     pub group_by: UsageGroup,
+    /// Return one row per (group key, provider) without changing the key or splitting the total.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub split_by_provider: bool,
+    /// Request API-equivalent estimates for usage with no meaningful charge reported.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub api_equivalent: bool,
     /// Aggregate every reachable machine's recorded turns. Machines that
     /// cannot be reached contribute their last snapshot and are named in
     /// `machines` as stale; they are never silently dropped or read as zero.
@@ -3444,9 +3450,12 @@ pub struct UsageSummaryParams {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub utc_offset_minutes: Option<i32>,
 }
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct UsageRow {
     pub key: String,
+    /// Present on individual rows only when `split_by_provider` was requested.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<crate::ProviderKind>,
     pub turns: u64,
     /// Turns that reported no tokens and no cost: their usage is unknown, so `usage` and `cost_usd`
     /// cover only the other turns and must not be read as these turns' zero.
@@ -3454,12 +3463,10 @@ pub struct UsageRow {
     pub unmeasured_turns: u64,
     pub usage: Usage,
     pub cost_usd: f64,
-    /// Some of this cost was priced from the user's per-model prices: an
-    /// API-equivalent estimate, not an agent-reported figure.
+    /// Some cost was estimated from custom or built-in rates rather than reported by an agent.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub cost_estimated: bool,
-    /// Tokens were recorded with neither an agent-reported cost nor a
-    /// custom price, so `cost_usd` understates this row.
+    /// Some recorded tokens have neither a reported cost nor a known rate, so `cost_usd` understates this row.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub unpriced: bool,
 }

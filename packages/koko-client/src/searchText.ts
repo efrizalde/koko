@@ -86,12 +86,15 @@ function foldGrapheme(grapheme: string): string {
   return folded;
 }
 
+const segmenter = typeof Intl !== "undefined" && "Segmenter" in Intl
+  ? new Intl.Segmenter(undefined, { granularity: "grapheme" })
+  : null;
+
 /** Grapheme ranges of `text` as UTF-16 [start, end) pairs. */
 export function graphemeRanges(text: string): SearchMatchRange[] {
-  const segmenter = (Intl as { Segmenter?: typeof Intl.Segmenter }).Segmenter;
   if (segmenter) {
     const ranges: SearchMatchRange[] = [];
-    for (const part of new segmenter(undefined, { granularity: "grapheme" }).segment(text)) {
+    for (const part of segmenter.segment(text)) {
       ranges.push({ start: part.index, end: part.index + part.segment.length });
     }
     return ranges;
@@ -149,11 +152,16 @@ export function prepareSearchText(text: string): PreparedSearchText {
   return { text, folded, starts, ends };
 }
 
+/** Model filtering needs no highlight offsets. ASCII folds to lowercase without segmentation. */
+export function foldSearchText(text: string): string {
+  return /[^\x00-\x7f]/.test(text) ? prepareSearchText(text).folded : text.toLowerCase();
+}
+
 export function prepareSearchQuery(query: string): PreparedSearchQuery {
   const raw = query.trim();
   return {
     raw,
-    folded: prepareSearchText(raw).folded,
+    folded: foldSearchText(raw),
     exact: raw.normalize("NFC").toLowerCase(),
   };
 }

@@ -39,6 +39,8 @@ export interface SidebarFilter {
   agent: ProviderKind | null
 }
 
+export type ActivitySection = 'pinned' | 'active' | 'working' | 'settled'
+
 export interface NavState {
   page: Page
   settingsOpen: boolean
@@ -57,6 +59,9 @@ export interface NavState {
   archived: { projectId: string } | null
   /** Projects whose Older group the reader opened. Kept with the panel's other preferences. */
   olderOpen: Record<string, true>
+  sidebarView: 'projects' | 'activity'
+  activityCollapsed: Partial<Record<ActivitySection, boolean>>
+  settled: Record<string, { seq: number; at: number }>
   /** Projects whose thread list the reader expanded past the bounded rows ("Show more"). Shared so the visible
    *  sidebar order can be rebuilt outside the panel (`sidebar/visibleRows.ts`). */
   sidebarShowAll: Record<string, boolean>
@@ -111,6 +116,9 @@ const initialNav: NavState = {
   sessions: null,
   archived: null,
   olderOpen: {},
+  sidebarView: 'projects',
+  activityCollapsed: {},
+  settled: {},
   sidebarShowAll: {},
   sidebarExpanded: {},
   handoff: null,

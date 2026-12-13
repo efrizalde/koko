@@ -101,24 +101,25 @@ describe('things that are not secrets', () => {
 })
 
 describe('only what was inserted is scanned', () => {
+  const scan = (before: string, next: string) => scanInsert(next, insertedRange(before, next))
   test('a paste into existing text', () => {
     const before = 'please use this: '
-    expect(scanInsert(before, before + anthropic)).toMatchObject({ name: 'ANTHROPIC_API_KEY' })
+    expect(scan(before, before + anthropic)).toMatchObject({ name: 'ANTHROPIC_API_KEY' })
   })
   test('typing and short edits are never scanned', () => {
-    expect(scanInsert('', 'sk-')).toBeNull()
-    expect(scanInsert(anthropic.slice(0, -1), anthropic)).toBeNull()
+    expect(scan('', 'sk-')).toBeNull()
+    expect(scan(anthropic.slice(0, -1), anthropic)).toBeNull()
   })
   test('deleting around a key that was already there does not re-flag it', () => {
-    expect(scanInsert(`${anthropic} extra`, anthropic)).toBeNull()
+    expect(scan(`${anthropic} extra`, anthropic)).toBeNull()
   })
   test('an insert elsewhere in text that already holds a key does not flag the old key', () => {
     const text = `${anthropic} and `
-    expect(scanInsert(text, `${text}some new words typed here`)).toBeNull()
+    expect(scan(text, `${text}some new words typed here`)).toBeNull()
   })
   test('pasting over a longer selection still counts as an insert', () => {
     const before = 'The fix is in 4b825dc642cb6eb9a060e54bf8d69288fbee4904 and in /Users/mymac/projects/ade/apps/gpuix/src/composer/Composer.tsx'
-    expect(scanInsert(before, `Use this: ${anthropic}`)).toMatchObject({ name: 'ANTHROPIC_API_KEY' })
+    expect(scan(before, `Use this: ${anthropic}`)).toMatchObject({ name: 'ANTHROPIC_API_KEY' })
   })
   test('insertedRange keeps common prefix and suffix', () => {
     expect(insertedRange('ab cd', 'ab XYZ cd')).toEqual({ start: 3, end: 7 })

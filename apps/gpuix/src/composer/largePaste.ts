@@ -18,15 +18,9 @@ export interface LargePaste {
 
 const encoder = new TextEncoder()
 
-/** The insert from `previous` to `next` when it is a large paste, else null. Typing and small pastes never convert. */
-export function scanLargePaste(previous: string, next: string): LargePaste | null {
-  let start = 0
-  const max = Math.min(previous.length, next.length)
-  while (start < max && previous[start] === next[start]) start++
-  let tail = 0
-  while (tail < max - start && previous[previous.length - 1 - tail] === next[next.length - 1 - tail]) tail++
-  const end = next.length - tail
-  if (end <= start) return null
+export function scanLargePaste(next: string, range: { start: number; end: number } | null): LargePaste | null {
+  if (!range) return null
+  const { start, end } = range
   // Each UTF-16 code unit encodes to at most 4 UTF-8 bytes, so short inserts can never hit LARGE_PASTE_BYTES.
   if ((end - start) * 4 < LARGE_PASTE_BYTES) return null
   const text = next.slice(start, end)

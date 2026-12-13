@@ -9,6 +9,8 @@ import type { ProviderModel, ProviderStatus } from '../../../../packages/koko-cl
 import type { ModelPickerProps } from './ModelPicker.tsx'
 
 mock.module('../native/visibility.ts', () => ({ isWindowVisible: () => true, onWindowVisibility: () => () => {} }))
+// Load the store and picker only after the native visibility mock is installed.
+const { getData, patch } = await import('./store.ts')
 const { ModelPicker, ModelTriggerLabel } = await import('./ModelPicker.tsx')
 const { TextField } = await import('../kit/Field.tsx')
 const { ThemeProvider } = await import('../ui.tsx')
@@ -203,6 +205,98 @@ test('search results are one item each in the virtual list, and rows that stay l
   h.fire(search, { eventType: 'change', value: 'model 1 ' })
   expect(h.children.get(list)!.length).toBe(items)
   expect(h.created() - before).toBe(0)
+})
+
+test('hover and arrows share the active result without revisiting unrelated models, and search resets it', () => {
+  const h = harness()
+  let reads = 0
+  const models = catalog(180)
+  const id = models[3]!.id
+  models[3] = { ...models[3]!, get id() { reads++; return id } }
+  const picks: string[] = []
+  const providers: ProviderStatus[] = [{ kind: 'opencode', display_name: 'OpenCode', available: true, supported_permission_modes: [], supports_fork: false, supports_model_switch: true, models, instances: ['default'] }]
+  h.render(
+    <ThemeProvider>
+      <ModelPicker provider={{ kind: 'opencode', instance: 'default' }} providers={providers} model={id} canPickModel canPickProvider={false} canReload={false}
+        loading={false} busy={false} accounts={[]} onModelChange={async (model) => { picks.push(model); return false }} onEffortChange={async () => true}
+        onProviderChange={async () => true} onReload={() => {}} label={() => null} />
+    </ThemeProvider>,
+  )
+  h.fire(h.find('model-picker')!, { eventType: 'click' })
+  const search = h.find('model-search')!
+  h.fire(search, { eventType: 'change', value: 'model' })
+  reads = 0
+  h.fire(h.find('model-row-anthropic/model-9')!, { eventType: 'mouseMove' })
+  h.fire(search, { eventType: 'keyDown', key: 'down' })
+  h.fire(search, { eventType: 'keyDown', key: 'enter' })
+  expect(picks).toEqual(['anthropic/model-12'])
+  expect(reads).toBe(0)
+  h.fire(search, { eventType: 'change', value: 'model ' })
+  h.fire(search, { eventType: 'keyDown', key: 'enter' })
+  expect(picks).toEqual(['anthropic/model-12', 'anthropic/model-0'])
+})
+
+test('refreshing a browsed catalog keeps the hovered key but picks the new effort or falls back when removed', () => {
+  const h = harness()
+  const picks: Parameters<ModelPickerProps['onProviderChange']>[] = []
+  const panel = (models: ProviderModel[]) => {
+    const common = { available: true, supported_permission_modes: [], supports_fork: false, supports_model_switch: true, instances: ['default'] }
+    return (
+      <ThemeProvider>
+        <ModelPicker provider={{ kind: 'omp', instance: 'default' }} providers={[
+          { ...common, kind: 'omp', display_name: 'Oh My Pi', models: [] },
+          { ...common, kind: 'opencode', display_name: 'OpenCode', models },
+        ]} canPickModel canPickProvider canReload={false} loading={false} busy={false} accounts={[]}
+          onModelChange={async () => false} onEffortChange={async () => false}
+          onProviderChange={async (...choice) => { picks.push(choice); return false }} onReload={() => {}} label={() => null} />
+      </ThemeProvider>
+    )
+  }
+  const first = { id: 'first', display_name: 'First' }
+  const second = { id: 'second', display_name: 'Second' }
+  h.render(panel([first, second]))
+  h.fire(h.find('model-picker')!, { eventType: 'click' })
+  h.fire(h.find('model-tab-opencode:default')!, { eventType: 'click' })
+  const search = h.find('model-search')!
+  expect(h.focused.at(-1)).toBe(search)
+  h.fire(h.find('model-row-second')!, { eventType: 'mouseMove' })
+  h.render(panel([first, { ...second, efforts: ['high'], default_effort: 'high' }]))
+  h.fire(search, { eventType: 'keyDown', key: 'enter' })
+  h.render(panel([first]))
+  h.fire(search, { eventType: 'keyDown', key: 'enter' })
+  expect(picks).toEqual([
+    [{ kind: 'opencode', instance: 'default' }, { model: 'second', effort: 'high', pinAccount: undefined }],
+    [{ kind: 'opencode', instance: 'default' }, { model: undefined, effort: undefined, pinAccount: undefined }],
+  ])
+})
+
+test('removing a searched variant favorite restores its recent row without touching another account', () => {
+  const { favorites, recents } = getData()
+  const models = catalog(21)
+  const model = models[3]!
+  const variant = `${model.id}:fast`
+  model.variants = [{ id: variant, params: { fast: 'on' } }]
+  const other = { kind: 'opencode', instance: 'work', id: models[4]!.id }
+  const h = harness()
+  try {
+    patch({ favorites: [{ kind: 'opencode', id: variant, effort: 'high' }, other], recents: { 'opencode:default': [model.id] } })
+    const { search } = open(h, models)
+    expect(h.text()).not.toContain('Recent')
+    h.fire(h.find('model-tab-starred')!, { eventType: 'click' })
+    expect(h.find(`model-row-${other.id}`)).toBeUndefined()
+    h.fire(search, { eventType: 'change', value: 'Model 3' })
+    expect(h.find(`model-row-${model.id}`)).toBeDefined()
+    expect(h.text()).toContain('High')
+    h.fire(search, { eventType: 'keyDown', key: 'd', modifiers: process.platform === 'darwin' ? { cmd: true } : { ctrl: true } })
+    expect(getData().favorites).toEqual([other])
+    expect(h.text()).toContain('No favorites match')
+    h.fire(search, { eventType: 'change', value: '' })
+    h.fire(h.find('model-tab-opencode:default')!, { eventType: 'click' })
+    expect(h.text()).toContain('Recent')
+  } finally {
+    h.render(null)
+    patch({ favorites, recents })
+  }
 })
 
 test('a refused model stops being offered; the current one stays, disabled', async () => {
@@ -453,7 +547,6 @@ test('effort bar offers UltraCode boost, inline Fast icon, compact Reset, and up
 
 test('UltraCode follows model limits, survives closing, and restores the manual step without inventing an effort', async () => {
   const h = harness()
-  const { getData, patch } = await import('./store.ts')
   const { boosts, recents } = getData()
   const key = 'thread:picker-boost-test'
   const models = ['high', 'xhigh', 'max'].map((id, index) => ({
@@ -506,7 +599,6 @@ test('UltraCode follows model limits, survives closing, and restores the manual 
 })
 
 test('a favorite row shows its stored effort and selecting it applies the combination', async () => {
-  const { patch, getData } = await import('./store.ts')
   const h = harness()
   const models: ProviderModel[] = [
     { id: 'p/current', display_name: 'Current', efforts: ['low', 'high'], default_effort: 'low' },

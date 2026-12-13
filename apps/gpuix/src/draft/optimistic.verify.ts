@@ -199,6 +199,7 @@ if (!latencyOnly) {
   {
     const f = await launch()
     try {
+      await f.app.getByTestId(`project-${local.id}`).hover()
       await f.app.getByTestId(`create-coordinator-${local.id}`).click()
       await settle(f)
       await f.app.getByTestId('composer').fill('Ship the gallery redesign by Friday.')

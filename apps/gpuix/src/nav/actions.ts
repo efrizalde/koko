@@ -14,6 +14,7 @@ import { toast } from '../shell/toasts.tsx'
 import { toastProblem } from '../problems/toast.ts'
 import { getNav, setNav } from './store.ts'
 import { addProjectToCurrentSpace } from '../spaces/add.ts'
+import { settlementKey } from '../sidebar/activity.ts'
 
 /** The client of the machine that owns a thread (or a project); the machine the user is at when neither is given. */
 function rpc(owner: { thread?: ThreadId; project?: string } = {}) {
@@ -42,6 +43,49 @@ export async function updateThread(threadId: ThreadId, patch: { title?: string; 
 }
 
 const byPinnedThenRecent = (a: Thread, b: Thread) => Number(b.pinned) - Number(a.pinned) || b.updated_at.localeCompare(a.updated_at)
+
+/** A sidebar settlement never archives the conversation or stops its processes. */
+export async function setThreadSettled(thread: StateThread, settle: boolean) {
+  const key = settlementKey(thread)
+  if (!settle) {
+    if (thread.older_at) await updateThread(thread.id, { move_out_of_older: true })
+    const settled = { ...getNav().settled }
+    delete settled[key]
+    setNav({ settled, activityCollapsed: { ...getNav().activityCollapsed, active: false } })
+    return
+  }
+  const before = getState().threads.find(t => settlementKey(t) === key)
+  if (!before || before.last_seq !== thread.last_seq || before.pinned !== thread.pinned || before.status !== thread.status) return
+  if (thread.pinned) await updateThread(thread.id, { pinned: false })
+  const current = getState().threads.find(t => settlementKey(t) === key)
+  if (!current || current.pinned || current.status !== thread.status || current.status === 'running' || current.status === 'awaiting-approval' || getNav().pending[current.id] || getNav().activity[current.id]) return
+  const mark = { seq: current.last_seq, at: Date.now() }
+  const nav = getNav()
+  const unread = { ...nav.unread }
+  delete unread[thread.id]
+  setNav({
+    settled: { ...nav.settled, [key]: mark },
+    unread,
+    ...(current.status === 'failed' ? { attentionDismissals: { ...nav.attentionDismissals, [thread.id]: mark.seq } } : {}),
+  })
+  toast('Thread settled', {
+    id: `settled:${key}`, duration: 5000,
+    action: { label: 'Undo', onClick: () => {
+      const live = getNav()
+      if (live.settled[key] !== mark) return
+      const settled = { ...live.settled }
+      delete settled[key]
+      const attentionDismissals = { ...live.attentionDismissals }
+      if (current.status === 'failed' && attentionDismissals[thread.id] === mark.seq) {
+        const previous = nav.attentionDismissals[thread.id]
+        if (previous === undefined) delete attentionDismissals[thread.id]
+        else attentionDismissals[thread.id] = previous
+      }
+      setNav({ settled, attentionDismissals, ...(nav.unread[thread.id] ? { unread: { ...live.unread, [thread.id]: true } } : {}) })
+      if (thread.pinned) void updateThread(thread.id, { pinned: true }).catch(e => toastProblem(e, { action: 'pin the thread', projectId: thread.project_id }))
+    } },
+  })
+}
 
 /** The sidebar's Archived row counts this machine's archived threads; it moves at once, and the next list read corrects it. */
 function countArchived(projectId: string, by: 1 | -1) {

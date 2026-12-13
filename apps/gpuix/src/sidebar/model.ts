@@ -11,9 +11,8 @@ import { orderProjects, threadMatchesFilter } from '@/state/sidebarOrganize'
 import { nestedThreadRows } from '../../../../packages/koko-client/src/threadRows.ts'
 import { isChildThread, visibleSubagentThreads } from '../../../../packages/koko-client/src/subagents.ts'
 import { isChildWorking } from '../../../../packages/koko-client/src/delegations.ts'
-import { inSpace } from '../../../../packages/koko-client/src/spaces.ts'
 import { attentionItems } from '../../../../packages/koko-client/src/threadAttention.ts'
-import { splitOlder } from '../../../../packages/koko-client/src/older.ts'
+import { inOlder } from '../../../../packages/koko-client/src/older.ts'
 import { flatTree } from '../tree/geometry.ts'
 import {
   FREE_CHAT_PROJECT_ID,
@@ -21,16 +20,16 @@ import {
   type Project,
   type ProviderKind,
   type Thread,
-  type ThreadActivityState,
 } from '../../../../packages/koko-client/src/types.ts'
-import type { NavState, SidebarFilter } from '../nav/store.ts'
+import type { ActivitySection, NavState, SidebarFilter } from '../nav/store.ts'
+import { activityRows } from './activity.ts'
+import { frameRows } from './cards.ts'
 
 export const MAX_PROJECT_THREADS = 8
 
-export type Row =
-  /** `text`: the active space's name when there are two or more; absent says "Projects". */
-  | { kind: 'label'; key: string; text?: string }
+export type Row = { frame?: 'first' | 'middle' | 'last' | 'only' } & (
   | { kind: 'message'; key: string; text: string; clearFilter?: boolean }
+  | { kind: 'section'; key: string; section: ActivitySection; count: number; open: boolean; first: boolean }
   | {
       kind: 'project'
       key: string
@@ -38,13 +37,12 @@ export type Row =
       first: boolean
       open: boolean
       active: boolean
-      status: 'awaiting-approval' | 'running' | 'idle' | null
-      activity: ThreadActivityState | undefined
+      collapsedThreads?: readonly Thread[]
       hasDraft: boolean
+      hasCoordinator: boolean
       canMoveUp: boolean
       canMoveDown: boolean
     }
-  | { kind: 'create-coordinator'; key: string; project: Project }
   /** A machine's copy of the project whose folder is gone there: add it again or remove it. */
   | { kind: 'gone-copy'; key: string; project: Project; copy: GoneCopy }
   | {
@@ -55,12 +53,14 @@ export type Row =
       childCount: number
       childrenOpen: boolean
       nested: boolean
+      activityProject?: Project | null
+      settle?: 'settle' | 'reopen'
       /** Tree connectors (`flatTree`): the last of its siblings, and a bit per outer level whose stem runs on past it. */
       last?: boolean
       rails?: number
     }
-  | { kind: 'child'; key: string; thread: Thread; depth: number; childCount: number; childrenOpen: boolean; last?: boolean; rails?: number }
-  | { kind: 'more'; key: string; projectId: string; count: number; showAll: boolean; older?: boolean }
+  | { kind: 'child'; key: string; thread: Thread; depth: number; childCount: number; childrenOpen: boolean; last?: boolean; rails?: number; settled?: boolean }
+  | { kind: 'more'; key: string; projectId: string; projectName?: string; count: number; showAll: boolean; older?: boolean }
   /** The Older group's disclosure; its threads follow while it is open. */
   | { kind: 'older'; key: string; projectId: string; open: boolean }
   /** Opens the project's archived threads. */
@@ -69,6 +69,7 @@ export type Row =
   /** A space without projects: drag one onto it, or add a folder. `onlySpace` drops the drag hint. */
   | { kind: 'empty-space'; key: string; onlySpace: boolean }
   | { kind: 'recents'; key: string; open: boolean }
+)
 
 /** Rows that finished and left (or were dismissed). A child that works again (a delegated child re-woken by a message)
  *  comes back: a dismissal ends that child's last run, not the child. */
@@ -126,14 +127,14 @@ export interface SidebarInput {
   nav: Pick<
     NavState,
     'children' | 'activity' | 'unread' | 'dismissed' | 'filter' | 'attentionFilter' | 'projectOrder' | 'composerDrafts' | 'attentionDismissals'
-  > & Partial<Pick<NavState, 'pending' | 'olderOpen'>>
+  > & Partial<Pick<NavState, 'pending' | 'olderOpen' | 'sidebarView' | 'settled' | 'activityCollapsed'>>
   /** Archived threads per project; a project with some ends with an Archived row. */
   archivedCounts?: Record<string, number>
   /** Copies of a project whose folder is gone on their machine (`machines/merged.ts`). */
   goneCopies?: (projectId: string) => readonly GoneCopy[]
   now: number
-  /** The active space; null when the daemon has no spaces. `name` is set only with two or more spaces. */
-  space?: { id: string | null; name: string | null; count: number }
+  /** The active space; null when the daemon has no spaces. */
+  space?: { id: string | null; count: number }
 }
 
 /** Agents to filter by: the ones that have threads, plus the chosen one. */
@@ -164,21 +165,24 @@ export function buildRows(input: SidebarInput): Row[] {
     }
   }
 
+  if (nav.sidebarView === 'activity') {
+    const activity = activityRows(input, shown, dismissedChildren(nav, input.selectedId))
+    if (activity.length) return withTree(activity)
+    const text = filtering ? filterEmptyText(nav.filter) : nav.attentionFilter ? "You're all caught up. No threads need attention." : 'No activity yet'
+    return [{ kind: 'message', key: '__activity-empty', text, clearFilter: filtering }]
+  }
+
   const byProject = new Map<string, Thread[]>()
-  const coordinatorByProject = new Map<string, Thread>()
-  const coordinatorShown = shown ? new Set<string>() : null
   const free: Thread[] = []
   for (const thread of input.threads) {
-    if (thread.coordinator_project_id) {
-      if (!coordinatorByProject.has(thread.coordinator_project_id)) coordinatorByProject.set(thread.coordinator_project_id, thread)
-      if (coordinatorShown && shown!.has(thread.id)) coordinatorShown.add(thread.coordinator_project_id)
-    }
     if (isFreeChatProject(thread.project_id)) {
       if (!shown || shown.has(thread.id)) free.push(thread)
       continue
     }
     const list = byProject.get(thread.project_id) ?? []
-    list.push(thread)
+    // Group by the displayed project: a remote checkout can have a different coordinator_project_id.
+    if (thread.coordinator_project_id) list.unshift(thread)
+    else list.push(thread)
     byProject.set(thread.project_id, list)
   }
   const childrenByProject = new Map<string, Thread[]>()
@@ -196,12 +200,11 @@ export function buildRows(input: SidebarInput): Row[] {
   const dismissed = dismissedChildren(nav, input.selectedId)
 
   const spaceId = input.space?.id ?? null
-  const ordered = orderProjects(input.projects.filter((p) => !isFreeChatProject(p.id) && inSpace(p.id, input.projects, spaceId)), nav.projectOrder)
+  const ordered = orderProjects(input.projects.filter((p) => !isFreeChatProject(p.id) && (spaceId === null || p.space_id === spaceId)), nav.projectOrder)
   const visibleProjects = shown
-    ? ordered.filter((p) => (byProject.get(p.id) ?? []).some((t) => shown!.has(t.id)) || coordinatorShown!.has(p.id))
+    ? ordered.filter((p) => byProject.get(p.id)?.some((t) => shown!.has(t.id)))
     : ordered
 
-  rows.push({ kind: 'label', key: '__projects', ...(input.space?.name ? { text: input.space.name } : {}) })
   if (ordered.length === 0) {
     if (spaceId !== null) rows.push({ kind: 'empty-space', key: '__empty-space', onlySpace: (input.space?.count ?? 0) < 2 })
     else rows.push({ kind: 'message', key: '__none', text: 'No projects yet. Add a folder to see its threads here.' })
@@ -212,18 +215,7 @@ export function buildRows(input: SidebarInput): Row[] {
   } else {
     visibleProjects.forEach((project, index) => {
       const threads = byProject.get(project.id) ?? []
-      const coordinator = coordinatorByProject.get(project.id)
       const open = shown ? true : !input.collapsed[project.id]
-      let running = false
-      let waiting = false
-      let activity: 'working' | 'monitoring' | undefined
-      for (const t of threads) {
-        if (t.status === 'running') running = true
-        if (t.status === 'awaiting-approval' || nav.pending?.[t.id]?.child) waiting = true
-        const act = nav.activity[t.id]
-        if (act === 'working') activity = 'working'
-        else if (act === 'monitoring' && activity !== 'working') activity = 'monitoring'
-      }
       rows.push({
         kind: 'project',
         key: project.id,
@@ -231,9 +223,9 @@ export function buildRows(input: SidebarInput): Row[] {
         first: index === 0,
         open,
         active: !input.selectedId && input.draft?.projectId === project.id,
-        status: waiting ? 'awaiting-approval' : running ? 'running' : activity ? 'idle' : null,
-        activity,
+        collapsedThreads: !open && threads.length ? threads : undefined,
         hasDraft: draftProjects.has(project.id),
+        hasCoordinator: !!threads[0]?.coordinator_project_id,
         canMoveUp: index > 0,
         canMoveDown: index < visibleProjects.length - 1,
       })
@@ -247,7 +239,14 @@ export function buildRows(input: SidebarInput): Row[] {
       const withChildren = new Set(shownChildren.map((t) => t.parent_thread_id))
       const defaultOpen = (thread: Thread) => withChildren.has(thread.id)
       // Inactive threads go to the Older group, below the rest. Filters and the bell list every match together.
-      const { recent, older } = shown ? { recent: threads, older: [] as Thread[] } : splitOlder(threads, signals)
+      const recent: Thread[] = []
+      const older: Thread[] = []
+      for (const thread of threads) {
+        if (shown) {
+          if (shown.has(thread.id)) recent.push(thread)
+        } else if (!thread.coordinator_project_id && inOlder(thread, signals)) older.push(thread)
+        else recent.push(thread)
+      }
       const olderIds = new Set(older.map((t) => t.id))
       const childById = new Map(shownChildren.map((c) => [c.id, c]))
       const childRoot = (child: Thread) => {
@@ -263,26 +262,24 @@ export function buildRows(input: SidebarInput): Row[] {
       const recentChildren = olderChildSet ? shownChildren.filter((c) => !olderChildSet.has(c)) : shownChildren
       let nested
       if (shown) {
-        const filtered: Thread[] = threads.filter((t) => shown!.has(t.id))
-        const allowed = new Set(filtered.map((t) => t.id))
+        const allowed = new Set(recent.map((t) => t.id))
         for (let grew = true; grew; ) {
           grew = false
           for (const child of shownChildren) {
             if (!allowed.has(child.id) && child.parent_thread_id && allowed.has(child.parent_thread_id)) {
               allowed.add(child.id)
-              filtered.push(child)
+              recent.push(child)
               grew = true
             }
           }
         }
-        nested = nestedThreadRows(filtered, input.expanded, input.selectedId ?? undefined, defaultOpen)
+        nested = nestedThreadRows(recent, input.expanded, input.selectedId ?? undefined, defaultOpen)
       } else {
-        const list = coordinator ? [coordinator, ...recent.filter((t) => t.id !== coordinator.id)] : recent
-        nested = nestedThreadRows([...list, ...recentChildren], input.expanded, input.selectedId ?? undefined, defaultOpen)
+        nested = nestedThreadRows([...recent, ...recentChildren], input.expanded, input.selectedId ?? undefined, defaultOpen)
       }
 
+      const threadStart = rows.length
       if (!shown) for (const copy of input.goneCopies?.(project.id) ?? []) rows.push({ kind: 'gone-copy', key: `${project.id}:gone:${copy.machineId}`, project, copy })
-      if (!coordinator && !shown) rows.push({ kind: 'create-coordinator', key: `${project.id}:coordinator`, project })
       const topRows = nested.filter((row) => !isChildThread(row.thread)).length
       const showAll = !!input.showAll[project.id] || !!shown
       let counted = 0
@@ -325,6 +322,7 @@ export function buildRows(input: SidebarInput): Row[] {
       }
       if (threads.length === 0) rows.push({ kind: 'no-threads', key: `${project.id}:empty` })
       if (!shown && (input.archivedCounts?.[project.id] ?? 0) > 0) rows.push({ kind: 'archived', key: `${project.id}:archived`, projectId: project.id })
+      frameRows(rows, threadStart)
     })
   }
 

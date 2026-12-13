@@ -5,8 +5,8 @@ import type { Row } from './model.ts'
 const row = (kind: Row['kind'], key: string) => ({ kind, key }) as Row
 
 describe('focusableRowKeys', () => {
-  test('keeps actionable rows in order and passes over labels and empty states', () => {
-    const rows = [row('label', 'l1'), row('project', 'p1'), row('thread', 't1'), row('child', 'c1'), row('more', 'm1'), row('older', 'o1'), row('archived', 'a1'), row('no-threads', 'n1'), row('message', 'x1')]
+  test('keeps actionable rows in order and passes over empty states', () => {
+    const rows = [row('project', 'p1'), row('thread', 't1'), row('child', 'c1'), row('more', 'm1'), row('older', 'o1'), row('archived', 'a1'), row('no-threads', 'n1'), row('message', 'x1')]
     expect(focusableRowKeys(rows)).toEqual(['p1', 't1', 'c1', 'm1', 'o1', 'a1'])
   })
 })

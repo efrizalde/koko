@@ -14,7 +14,7 @@ function Fixture() {
       <div style={{ display: 'flex', flexDirection: 'column', width: 280 }}>
         <div style={{ height: 28, paddingLeft: 14, display: 'flex', alignItems: 'center' }}><Label color={t.text}>Group project</Label></div>
         <GoneCopyRow project={project} copy={{ machineId: 'build-server', projectId: 'p-remote' }} />
-        <div style={{ height: 28, paddingLeft: 38, display: 'flex', alignItems: 'center' }}><Label color={t.textSecondary}>Create coordinator</Label></div>
+        <div style={{ height: 28, paddingLeft: 38, display: 'flex', alignItems: 'center' }}><Label color={t.textSecondary}>No threads yet</Label></div>
       </div>
     </div>
   )

@@ -1,5 +1,5 @@
 import type { ModelParameter, ModelVariant, ProviderModel } from "./types.ts";
-import { prepareSearchQuery, prepareSearchText } from "./searchText.ts";
+import { foldSearchText, prepareSearchQuery } from "./searchText.ts";
 
 export type ModelChoice = Pick<
   ProviderModel,
@@ -398,8 +398,8 @@ export function searchModels<T extends Pick<ProviderModel, "id" | "display_name"
   const words = prepared.folded.split(/\s+/);
   const scored: { model: T; rank: number; index: number }[] = [];
   catalog.forEach((model, index) => {
-    const name = prepareSearchText(model.display_name).folded;
-    const haystack = `${name} ${prepareSearchText(model.id).folded} ${model.provider ? prepareSearchText(backendLabel(model.provider)).folded : ""}`;
+    const name = foldSearchText(model.display_name);
+    const haystack = `${name} ${foldSearchText(model.id)} ${model.provider ? foldSearchText(backendLabel(model.provider)) : ""}`;
     if (!words.every((word) => haystack.includes(word))) return;
     const exactName = model.display_name.normalize("NFC").toLowerCase();
     const rank = exactName.startsWith(prepared.exact)

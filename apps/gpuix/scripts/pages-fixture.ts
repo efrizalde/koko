@@ -5,7 +5,8 @@ import { existsSync, readFileSync, unlinkSync, writeFileSync, mkdtempSync, rmSyn
 import { homedir, tmpdir } from 'node:os'
 import path from 'node:path'
 import { PROTOCOL_VERSION } from '../../../packages/koko-client/src/types.ts'
-import type { PrDetailResult, PrFile, PrReviewEntry, PullRequest, UsageRow } from '../../../packages/koko-client/src/types.ts'
+import type { PrDetailResult, PrFile, PrReviewEntry, PullRequest, UsageRow, ProviderKind } from '../../../packages/koko-client/src/types.ts'
+import { combine } from '../src/usage/activity.ts'
 
 export function pagesFixture() {
   const scratch = mkdtempSync(path.join(tmpdir(), 'gpuix-scratch-pages-'))
@@ -15,7 +16,10 @@ export function pagesFixture() {
   const detail: PrDetailResult = { pull_request: pr, body: '## Summary\n\nPreserve the reader’s position while a turn streams.\n\n- Stable rows keep their identity.\n- A bounded native list keeps old messages reachable.\n- Keyboard navigation remains immediate.\n\n### Verification\n\nChecked selection, wrapping, and follow behavior.', head_sha: '1234567890abcdef', reviewers: ['teammate'], checks: [{ name: 'Typecheck', status: 'COMPLETED', conclusion: 'SUCCESS', url: '' }, { name: 'Tests', status: 'COMPLETED', conclusion: 'SUCCESS', url: '' }, { name: 'Native visual verification', status: 'IN_PROGRESS', conclusion: '', url: '' }], changed_files: 65, merge_state_status: 'CLEAN', reviews: [{ login: 'teammate', state: 'APPROVED' }], comment_count: 45 }
   const files: PrFile[] = Array.from({ length: 30 }, (_, i) => ({ path: `src/components/Transcript${i}.tsx`, old_path: null, status: 'modified', additions: 1200, deletions: 1200, patch_truncated: false, patch: `@@ -1,1200 +1,1200 @@\n${Array.from({ length: 1200 }, (_, j) => `-const row${j} = renderOld(${j});\n+const row${j} = renderStable(${j});`).join('\n')}` }))
   const entries: PrReviewEntry[] = Array.from({ length: 30 }, (_, i) => ({ id: i + 1, author: i % 2 ? 'teammate' : 'reviewer', body: `### Finding ${i + 1}\n\nKeep this row stable while streaming.\n\n\`row.id\` should survive a refresh.\n\n- Preserve focus\n- Preserve selection\n- Recheck wrapping`, state: i % 2 ? 'COMMENTED' : 'APPROVED', path: i % 3 ? null : 'src/components/Transcript.tsx', line: i % 3 ? null : i + 1, side: 'RIGHT', url: '', updated_at: now }))
-  const usage = (key: string, n: number): UsageRow => ({ key, turns: n, usage: { input_tokens: n * 2400, output_tokens: n * 1200, cache_read_tokens: n * 8000, cache_write_tokens: n * 300 }, cost_usd: n * .52 })
+  const agents: [ProviderKind, string, number, number][] = [
+    ['claude-code', 'claude-opus-5-5', .78, 3200], ['codex', 'gpt-6.2-sol', .32, 6700],
+    ['omp', 'openai-codex/gpt-6.3-astra', .54, 4100], ['antigravity', 'claude-sonnet-5-5-high', .21, 2100],
+  ]
   const twoHoursAgo = new Date(Date.now() - 2 * 3600_000).toISOString()
   const resetsSoon = Math.floor(Date.now() / 1000) + 5400
   const resetsWeek = Math.floor(Date.now() / 1000) + 3 * 86_400
@@ -61,10 +65,26 @@ export function pagesFixture() {
           case 'usage.quota_sources.set': result = { sources: (message.params as { sources: { id?: string; name: string; url: string; provider: string; instance?: string }[] }).sources.map((source, i) => ({ id: source.id ?? `q${i + 1}`, name: source.name, url: source.url, provider: source.provider, instance: source.instance })), status: pooledLimits.quota_sources }; break
           case 'usage.reset_credit.redeem': result = { message: 'The provider reset the window. New limits arrive on the next read.' }; break
           case 'usage.summary': {
-            const estimated = { ...usage('claude-opus-5-5', 420), cost_estimated: true }
-            const unpriced = { ...usage('gpt-6', 260), cost_usd: 0, unpriced: true }
-            const rows = message.params.group_by === 'day' ? Array.from({ length: 30 }, (_, i) => { const d = new Date(); d.setUTCDate(d.getUTCDate() - 29 + i); return usage(d.toISOString().slice(0, 10), 5 + (i * 17) % 50) }) : message.params.group_by === 'model' ? [estimated, unpriced] : [{ ...usage('claude-code', 420), cost_estimated: true }, { ...usage('codex', 260), cost_usd: 0, unpriced: true }]
-            result = { rows, total: { ...usage('total', 680), cost_estimated: true, unpriced: true }, machines: pooledLimits.machines }; break
+            const { since, group_by, utc_offset_minutes, split_by_provider } = message.params
+            const start = typeof since === 'string' ? Date.parse(since) : 0
+            const end = Date.parse(now)
+            const rows: UsageRow[] = []
+            for (const [index, [provider, model, price, input]] of agents.entries()) {
+              const parts: UsageRow[] = []
+              for (let i = 0; i < 30 * 24; i++) {
+                const at = end - i * 3600_000
+                if (at < start) break
+                const n = Math.floor((Math.sin(i * 3.7 + index) + 1) * (Math.cos(i / 9 + index * 4) + 1.2) * (4 - index))
+                if (!n) continue
+                const key = group_by === 'day_hour' ? new Date(at + Number(utc_offset_minutes ?? 0) * 60_000).toISOString().slice(0, 13)
+                  : group_by === 'day' ? new Date(at).toISOString().slice(0, 10) : group_by === 'model' ? model
+                  : group_by === 'project' ? index % 2 ? 'Desktop' : 'Workspace' : provider
+                parts.push({ key, provider: split_by_provider ? provider : undefined, turns: n, cost_usd: n * price, cost_estimated: index > 0,
+                  usage: { input_tokens: n * input, output_tokens: n * (1500 - index * 240), cache_read_tokens: n * (8000 + index * 3400), cache_write_tokens: index ? 0 : n * 300 } })
+              }
+              rows.push(...combine(parts, ''))
+            }
+            result = { rows: split_by_provider ? rows : combine(rows, ''), total: combine(rows, '', () => 'total')[0], machines: pooledLimits.machines }; break
           }
           case 'github.pr.list':
             if (problem) error = problem === 'missing' ? 'gh: command not found' : 'authentication required; run gh auth login'

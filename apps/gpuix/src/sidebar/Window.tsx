@@ -1,5 +1,6 @@
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
+import type { Project } from '../../../../packages/koko-client/src/types.ts'
 import { observeElementBounds } from '../native/layout.ts'
 import { listScrollTop, OBSERVED_SCROLL } from '../native/listScroll.ts'
 import { startupMark } from '../perf/startup.ts'
@@ -18,18 +19,20 @@ export interface SidebarWindowEntry {
   key: string
   height: number | null
   pinned?: boolean
+  project?: Project
   render: (firstMount: boolean) => ReactNode
 }
 
 /** Sparse hosts share stable logical metadata with the native height summary.
  * Geometry is observed, never polled; leased owners stay mounted offscreen. */
-export function SidebarWindow({ entries, list, box, setList, onVisible }: {
+export function SidebarWindow({ entries, list, box, setList, onVisible, onProject }: {
   entries: SidebarWindowEntry[]
   list: PublicInstance | null
   box: PublicInstance | null
   setList: (node: PublicInstance | null) => void
   /** The keys of the rows in the viewport, top first (thread prefetch, #248); called when they change. */
   onVisible?: (keys: readonly string[]) => void
+  onProject?: (project: Project | null) => void
 }) {
   const renderer = useGpuixRequired()
   const live = useRef({ entries, list, viewport: 820 })
@@ -40,6 +43,8 @@ export function SidebarWindow({ entries, list, box, setList, onVisible }: {
   const range = useRef({ start: 0, end: 0 })
   const frameSeen = useRef(-1)
   const observedTop = useRef<readonly number[] | null>(null)
+  const atTop = useRef(true)
+  const sticky = useRef<Project | null>(null)
   // Off macOS the list's own observation carries the anchor it painted (a waited read can time out behind a modal OS dialog).
   const sync = useCallback((frame?: number, observed?: readonly number[] | null) => {
     const { list, entries, viewport } = live.current
@@ -48,6 +53,16 @@ export function SidebarWindow({ entries, list, box, setList, onVisible }: {
     if (observed) observedTop.current = observed
     const top = OBSERVED_SCROLL ? (observed ?? observedTop.current) : listScrollTop(renderer, list.id)
     if (!top) return
+    atTop.current = top[0] === 0 && !top[1]
+    // Follow the painted top, not the overscanned window. Keep the toolbar in
+    // place so the sticky title never covers a clickable or focused row.
+    const first = entries[top[0] ?? 0]
+    const project = first?.project && (first.key !== first.project.id || (top[1] ?? 0) > (first.height ?? 28) - 14)
+      ? first.project : null
+    if (project !== sticky.current) {
+      sticky.current = project
+      onProject?.(project)
+    }
     // Include the preceding row: List can normalize a partial boundary after paint.
     const index = Math.max(0, (top[0] ?? 0) - 1), offset = top[1] ?? 0
     const needed = pixelWindowRange(entries.length, i => entries[i]?.height ?? 30, index, offset, viewport, 640)
@@ -55,12 +70,20 @@ export function SidebarWindow({ entries, list, box, setList, onVisible }: {
     if (process.env.KOKO_DEBUG_SIDEBAR === '1') console.error('[sidebar-window]', JSON.stringify({ top, needed, mounted: range.current, frame }))
     const key = entries[index]?.key ?? ''
     setAnchor(old => old.key === key && old.index === index && Math.abs(old.offset - offset) < 0.5 ? old : { key, index, offset })
-  }, [renderer])
+  }, [renderer, onProject])
   useEffect(() => {
     if (!box) return
     return observeElementBounds(renderer, box.id, ({ rect }) => { if (rect) setViewport(rect.height) })
   }, [renderer, box])
-  useEffect(() => { sync() }, [sync, list, entries.length])
+  // Native lists anchor the first visible key. At the very top, a new
+  // leading section (e.g. the first pin) should appear above that key.
+  const leadingKey = entries[0]?.key
+  const previousLeadingKey = useRef(leadingKey)
+  useLayoutEffect(() => {
+    if (list && atTop.current && previousLeadingKey.current !== leadingKey) renderer.scrollToItem?.(list.id, 0)
+    previousLeadingKey.current = leadingKey
+  }, [leadingKey, list, renderer])
+  useEffect(() => { sync() }, [sync, list, entries])
   // A space switch starts its list from the top.
   useEffect(() => onSpaceSwitched(() => { const node = live.current.list; if (node) renderer.scrollToItem?.(node.id, 0) }), [renderer])
   useEffect(() => {

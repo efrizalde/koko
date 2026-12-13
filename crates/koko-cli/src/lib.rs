@@ -613,6 +613,12 @@ enum Cmd {
         /// Group by agent, model, UTC day, thread, project, hour of day, or day and hour (both in local time).
         #[arg(long, value_parser = ["provider", "model", "day", "thread", "project", "hour", "day_hour"], default_value = "provider")]
         by: String,
+        /// Show each provider separately within every group.
+        #[arg(long, conflicts_with = "limits")]
+        split_by_provider: bool,
+        /// Request API-equivalent estimates for usage with no meaningful charge reported.
+        #[arg(long, conflicts_with = "limits")]
+        api_equivalent: bool,
         /// Only turns in the last N days.
         #[arg(long)]
         days: Option<i64>,
@@ -2872,7 +2878,7 @@ pub async fn run() -> Result<()> {
                 }
             );
         }
-        Cmd::Usage { by, days, limits } => {
+        Cmd::Usage { by, split_by_provider, api_equivalent, days, limits } => {
             if limits {
                 let r = client.call::<UsageLimits>(UsageLimitsParams { refresh: true, ..Default::default() }).await?;
                 println!("{}", serde_json::to_string_pretty(&r)?);
@@ -2880,7 +2886,8 @@ pub async fn run() -> Result<()> {
                 let group_by = serde_json::from_value(serde_json::Value::String(by))?;
                 let since = days.map(|d| chrono::Utc::now() - chrono::Duration::days(d));
                 let utc_offset_minutes = Some(chrono::Local::now().offset().local_minus_utc() / 60);
-                let r = client.call::<UsageSummary>(UsageSummaryParams { since, group_by, pooled: true, utc_offset_minutes }).await?;
+                let params = UsageSummaryParams { since, group_by, split_by_provider, api_equivalent, pooled: true, utc_offset_minutes };
+                let r = client.call::<UsageSummary>(params).await?;
                 if json { println!("{}", serde_json::to_string_pretty(&r)?) } else { render::usage(&r) }
             }
         }

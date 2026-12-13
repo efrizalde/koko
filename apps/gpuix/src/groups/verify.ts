@@ -112,6 +112,7 @@ for (const mode of modes) {
       await click(`project-${state.groupProjectId}`, { button: 2 }); await click('project-menu-repositories')
       await wait('repositories-member-web'); await shot('03-repositories')
       await click('repositories-done'); await Bun.sleep(400)
+      await app.getByTestId(`project-${state.groupProjectId}`).hover()
       await click(`project-new-${state.groupProjectId}`)
       await wait('tray-branch'); await click('tray-branch'); await shot('05-branch-menu')
       continue
@@ -142,6 +143,7 @@ for (const mode of modes) {
     await shot('04-badge-card')
 
     // 7 · the instructions offer and 5 · the tray (local mode)
+    await app.getByTestId(`project-${state.groupProjectId}`).hover()
     await click(`project-new-${state.groupProjectId}`)
     await wait('instructions-offer'); await shot('07-offer')
     await click('instructions-preview-toggle'); await Bun.sleep(400); await shot('07-preview')

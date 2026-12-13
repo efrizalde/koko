@@ -5,8 +5,8 @@
 // (sections, favorites, recents, "Show more"), and the effort card of the
 // selected model. The panel keeps one size whichever agent is selected. The pure list logic comes from the shared
 // `packages/koko-client/src/models.ts` and the desktop's `lib/accountUi.ts`.
-import { motion, useGpuix, type PublicInstance } from '@gpuix/react'
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useGpuix, type PublicInstance } from '@gpuix/react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { followLine, pickerTabs, type PickerTab } from '@/lib/accountUi'
 import { formatEffort, PROVIDER_LABEL } from '@/lib/format'
 import {
@@ -22,7 +22,6 @@ import {
   favoriteSpeedVariant,
   findModel,
   isFastParameter,
-  isFavoriteModel,
   modelSections,
   parameterSwitch,
   rememberModel,
@@ -32,6 +31,7 @@ import {
   toggleFavoriteModel,
   traitUnavailableReason,
   traitValues,
+  type FavoriteModel,
   type ModelSection,
 } from '../../../../packages/koko-client/src/models.ts'
 import type {
@@ -109,6 +109,41 @@ type Block = { key: string; label: string | null; icon?: ProviderKind; rows: Row
 
 /** One item of the virtual list (#218): a section header or a row. */
 type ListEntry = { kind: 'header'; key: string; block: Block } | { kind: 'row'; key: string; row: Row }
+
+interface RowCursor {
+  readonly key: string | undefined
+  move(key: string | null): void
+  sync(rows: Row[], fallback?: string): void
+  subscribe(key: string, notify: () => void): () => void
+}
+
+function createRowCursor(initial?: string): RowCursor {
+  let requested: string | null = null
+  let active = initial
+  const listeners = new Map<string, () => void>()
+  const highlight = (key?: string) => {
+    if (key === active) return
+    const previous = active
+    active = key
+    if (previous) listeners.get(previous)?.()
+    if (active) listeners.get(active)?.()
+  }
+  return {
+    get key() { return active },
+    move(key: string | null) {
+      requested = key
+      highlight(key ?? initial)
+    },
+    sync(rows: Row[], fallback?: string) {
+      initial = fallback
+      highlight(requested && rows.some((row) => row.key === requested) ? requested : fallback)
+    },
+    subscribe(key: string, notify: () => void) {
+      listeners.set(key, notify)
+      return () => { listeners.delete(key) }
+    },
+  }
+}
 
 export interface ModelPickerProps {
   /** The thread runs on another machine: its tabs list only the agents installed there and mark the signed-out ones. */
@@ -283,13 +318,14 @@ function ModelPickerPanel({
   const catalogLoading = preview ? !!preview.loading : loading
   const canReloadCatalog = preview ? !!onBrowseCatalog && status?.supports_model_switch : canReload
   const catalog = useMemo(() => status?.models ?? [], [status?.models])
-  const current = model ? findModel(catalog, model) : catalog.find((item) => item.is_default)
+  const current = useMemo(() => model ? findModel(catalog, model) : catalog.find((item) => item.is_default), [catalog, model])
   const selectedId = model ? current?.id ?? model : ''
   const multiBackend = useMemo(() => catalogBackends(catalog).length > 1, [catalog])
   const large = catalog.length > MODEL_FLAT_LIMIT
   const agentName = status?.display_name ?? PROVIDER_LABEL[viewed.kind]
   const effortValue = effort ?? selectorEffort(current, model) ?? current?.default_effort ?? null
-  const results = useMemo(() => (query.trim() && !showFavorites ? searchModels(catalog, query) : []), [catalog, query, showFavorites])
+  const search = query.trim()
+  const results = useMemo(() => (search && !showFavorites ? searchModels(catalog, search) : []), [catalog, search, showFavorites])
   const instanceOf = (harness: ProviderKind) => (harness === viewed.kind ? viewed.instance : instances?.[harness] ?? 'default')
 
   // Refusal memory (#337): re-read when the panel opens, when the viewed
@@ -309,20 +345,52 @@ function ModelPickerPanel({
       for (const target of targets) {
         void loadRefusals(target).then((refusals) => {
           if (seq !== refusalsSeq.current) return
-          setRefusalsByKey((old) => ({ ...old, [`${target.kind}:${target.instance}`]: refusals }))
+          const key = `${target.kind}:${target.instance}`
+          setRefusalsByKey((old) => !old[key] && !refusals.models?.length && !refusals.efforts?.length ? old : { ...old, [key]: refusals })
         })
       }
     },
     [loadRefusals],
   )
+  const onPickFailed = useCallback(() => refreshRefusals([provider]), [refreshRefusals, provider])
   useEffect(() => {
     refreshRefusals(showFavorites ? providers.map((item) => ({ kind: item.kind, instance: instanceOf(item.kind) })) : [viewed])
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshRefusals, viewed.kind, viewed.instance, showFavorites])
   /** The selected model id for a harness's rows: only the committed agent has one. */
   const currentIdFor = (harness: ProviderKind) => (harness === provider.kind && !preview ? selectedId : null)
-  const offeredModels = (harness: ProviderKind, items: ProviderModel[]) =>
-    items.filter((item) => modelOffered(refusalsFor(harness), item.id, currentIdFor(harness)))
+  const offeredModels = (harness: ProviderKind, items: ProviderModel[]) => {
+    const refusals = refusalsFor(harness)
+    if (!refusals.models?.length) return items
+    const current = currentIdFor(harness)
+    return items.filter((item) => modelOffered(refusals, item.id, current))
+  }
+  const catalogFavorites = useMemo(() => {
+    const matches = new Map<ProviderModel, FavoriteModel>()
+    if (showFavorites || !favorites.length) return matches
+    const own = favorites.filter((f) => f.kind === viewed.kind && (f.instance ?? 'default') === viewed.instance)
+    if (own.length) {
+      for (const item of catalog) {
+        const favorite = own.find((f) => favoriteMatches(f, item))
+        if (favorite) matches.set(item, favorite)
+      }
+    }
+    return matches
+  }, [catalog, favorites, viewed.kind, viewed.instance, showFavorites])
+  const favoriteGroups = useMemo(() => {
+    if (!showFavorites) return []
+    return providers.flatMap((item) => {
+      if (!item.available || (item.kind !== provider.kind && !canPickProvider)) return []
+      const instance = instanceOf(item.kind)
+      const starred = new Map<string, ProviderModel>()
+      for (const f of favorites) {
+        if (f.kind !== item.kind || (f.instance ?? 'default') !== instance) continue
+        const entry = item.models?.find((model) => favoriteMatches(f, model)) ?? { id: f.id, display_name: f.id }
+        if (!starred.has(entry.id)) starred.set(entry.id, entry)
+      }
+      return starred.size ? [{ item, models: [...starred.values()], backends: catalogBackends(item.models ?? []).length > 1 }] : []
+    })
+  }, [showFavorites, providers, provider.kind, canPickProvider, favorites, viewed.kind, viewed.instance, instances])
 
   const blocks = useMemo<Block[]>(() => {
     const modelRow = (section: string, item: ProviderModel, showBackend = false, harness: ProviderKind = viewed.kind): Row => ({
@@ -334,18 +402,11 @@ function ModelPickerPanel({
       // The current model stays visible when refused, shown disabled.
       disabled: isRefusedModel(refusalsFor(harness), item.id) && item.id === currentIdFor(harness),
     })
-    const search = query.trim()
     if (showFavorites) {
       const out: Block[] = []
-      for (const item of providers) {
-        if (!item.available || (item.kind !== provider.kind && !canPickProvider)) continue
-        const starred = favorites
-          .filter((f) => f.kind === item.kind && (f.instance ?? 'default') === instanceOf(item.kind))
-          .map((f) => item.models?.find((entry) => favoriteMatches(f, entry)) ?? { id: f.id, display_name: f.id })
-          .filter((entry, index, list) => list.findIndex((other) => other.id === entry.id) === index)
-        const shown = offeredModels(item.kind, search ? searchModels(starred, search) : starred)
+      for (const { item, models, backends } of favoriteGroups) {
+        const shown = offeredModels(item.kind, search ? searchModels(models, search) : models)
         if (!shown.length) continue
-        const backends = catalogBackends(item.models ?? []).length > 1
         out.push({ key: `favorites:${item.kind}`, label: item.display_name, icon: item.kind, rows: shown.map((entry) => modelRow('favorites', entry, backends, item.kind)) })
       }
       return out
@@ -366,13 +427,13 @@ function ModelPickerPanel({
     const sections = modelSections(catalog)
     const grouped = sections.length > 1
     if (grouped) {
-      const starred = offeredModels(viewed.kind, catalog.filter((item) => isFavoriteModel(favorites, viewed.kind, item, viewed.instance)))
+      const starred = offeredModels(viewed.kind, [...catalogFavorites.keys()])
       if (starred.length) out.push({ key: 'starred', label: 'Favorites', rows: starred.map((item) => modelRow('starred', item, multiBackend)) })
       const recent = offeredModels(
         viewed.kind,
         (recents[`${viewed.kind}:${viewed.instance}`] ?? [])
           .map((id) => findModel(catalog, id))
-          .filter((item): item is ProviderModel => !!item && !isFavoriteModel(favorites, viewed.kind, item, viewed.instance))
+          .filter((item): item is ProviderModel => !!item && !catalogFavorites.has(item))
           .filter((item, index, list) => list.indexOf(item) === index),
       )
       if (recent.length) out.push({ key: 'recent', label: 'Recent', rows: recent.map((item) => modelRow('recent', item, multiBackend)) })
@@ -387,7 +448,7 @@ function ModelPickerPanel({
     }
     return out
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [canPickProvider, catalog, current, expanded, favorites, large, model, multiBackend, provider.kind, viewed.kind, viewed.instance, providers, instances, query, recents, results, showFavorites, refusalsByKey])
+  }, [catalog, catalogFavorites, current, expanded, favoriteGroups, large, model, multiBackend, provider.kind, viewed.kind, viewed.instance, search, recents, results, showFavorites, refusalsFor])
 
   // The list fills what the pane leaves it (the footer varies with the model), so it is read back from the layout.
   const [measured, setMeasured] = useState<number | null>(null)
@@ -397,8 +458,9 @@ function ModelPickerPanel({
   const rows = useMemo(() => blocks.flatMap((block) => block.rows), [blocks])
   // A refused current value stays visible but cannot be navigated to or picked.
   const navigableRows = useMemo(() => rows.filter((row) => !(row.kind !== 'default' && row.kind !== 'more' && row.disabled)), [rows])
-  const [activeKey, setActiveKey] = useState<string | null>(null)
-  const activeRow = navigableRows.find((row) => row.key === activeKey) ?? (query.trim() ? navigableRows[0] : navigableRows.find(isSelected) ?? navigableRows[0])
+  const initialKey = (search ? navigableRows[0] : navigableRows.find(isSelected) ?? navigableRows[0])?.key
+  const [cursor] = useState(() => createRowCursor(initialKey))
+  useLayoutEffect(() => cursor.sync(navigableRows, initialKey), [cursor, navigableRows, initialKey])
   const shortcutRows = useMemo(() => rows.filter((row): row is Extract<Row, { kind: 'model' }> => row.kind === 'model' && !row.disabled).slice(0, 9), [rows])
   const shortcutOf = useMemo(() => new Map(shortcutRows.map((row, index) => [row.key, index + 1])), [shortcutRows])
 
@@ -532,12 +594,13 @@ function ModelPickerPanel({
       if (row) void pick(row)
       return
     }
-    if (!navigableRows.length) return
+    if (!navigableRows.length || !(key === 'up' || key === 'down' || key === 'enter' || (cmd && key === 'd'))) return
+    const index = navigableRows.findIndex((row) => row.key === cursor.key)
+    const activeRow = navigableRows[index]
     if (key === 'down' || key === 'up') {
       const step = key === 'down' ? 1 : -1
-      const index = activeRow ? navigableRows.indexOf(activeRow) : -1
       const next = navigableRows[(index + step + navigableRows.length) % navigableRows.length]!.key
-      setActiveKey(next)
+      cursor.move(next)
       reveal(next)
     } else if (key === 'enter' && activeRow) {
       void pick(activeRow)
@@ -549,7 +612,7 @@ function ModelPickerPanel({
   const tabs = useMemo(
     () =>
       pickerTabs({
-        agents: providers.map((item) => ({ kind: item.kind, display_name: item.display_name, available: item.available })),
+        agents: providers,
         accounts,
         current: { kind: viewed.kind, instance: preview?.instance ?? accountInstance ?? provider.instance },
         canPickProvider,
@@ -558,7 +621,10 @@ function ModelPickerPanel({
       }),
     [accountInstance, accounts, canPickProvider, machineName, viewed.kind, preview?.instance, provider.instance, providers, showFavorites],
   )
-  const follow = preview ? null : followLine({ accounts, current: { kind: provider.kind, instance: accountInstance ?? provider.instance }, followsDefaults: accountFollowsDefaults, kept: accountKept })
+  const follow = useMemo(
+    () => preview ? null : followLine({ accounts, current: { kind: provider.kind, instance: accountInstance ?? provider.instance }, followsDefaults: accountFollowsDefaults, kept: accountKept }),
+    [preview, accounts, provider.kind, provider.instance, accountInstance, accountFollowsDefaults, accountKept],
+  )
 
   const focusInput = () => {
     if (inputRef.current) renderer?.focusElement?.(inputRef.current.id)
@@ -566,7 +632,7 @@ function ModelPickerPanel({
   const resetList = () => {
     setQuery('')
     setExpanded({})
-    setActiveKey(null)
+    cursor.move(null)
   }
   const browseCatalog = (next: NonNullable<typeof browse>, force = false) => {
     const request = { ...next, loading: !!onBrowseCatalog }
@@ -616,14 +682,26 @@ function ModelPickerPanel({
   const divider = <div style={{ height: 1, marginLeft: 12, marginRight: 12, flexShrink: 0, backgroundColor: ink(t, 0.07) }} />
 
   // Rows keep their React output while their inputs hold (#218): the handlers are stable and call the latest closures.
-  const latest = useRef({ pick, star })
-  latest.current = { pick, star }
-  const onRowHover = useCallback((key: string) => setActiveKey(key), [])
+  const latest = useRef({ pick, star, selectAccountTab, focusInput, close })
+  latest.current = { pick, star, selectAccountTab, focusInput, close }
+  const onAccount = useCallback((tab: Extract<PickerTab, { type: 'account' }>) => void latest.current.selectAccountTab(tab), [])
+  const onStarred = useCallback(() => {
+    setView('favorites')
+    setBrowse(null)
+    cursor.move(null)
+    latest.current.focusInput()
+  }, [cursor])
+  const onAddProvider = useCallback(() => {
+    latest.current.close()
+    showDialog({ kind: 'account' })
+  }, [])
   const onRowPick = useCallback((row: Row) => void latest.current.pick(row), [])
   const onRowStar = useCallback((row: Row) => latest.current.star(row), [])
   const renderRow = (row: Row) => {
-    const favorite = row.kind === 'model' ? favoriteForModel(favorites, row.harness, row.model, instanceOf(row.harness)) : undefined
-    const rowFast = row.kind === 'model' ? row.model.parameters?.find(isFastParameter) : undefined
+    const favorite = row.kind !== 'model' ? undefined : showFavorites
+      ? favoriteForModel(favorites, row.harness, row.model, instanceOf(row.harness))
+      : catalogFavorites.get(row.model)
+    const rowFast = favorite?.speed && row.kind === 'model' ? row.model.parameters?.find(isFastParameter) : undefined
     const fastOn = !!favorite?.speed && !!rowFast && parameterSwitch(rowFast)?.on === favorite.speed
     const favoriteDetail = favorite
       ? [favorite.effort ? formatEffort(favorite.effort) : null, fastOn ? 'Fast' : null].filter(Boolean).join(' · ') || undefined
@@ -637,15 +715,12 @@ function ModelPickerPanel({
       <ModelRow
         key={row.key}
         row={row}
-        agentName={agentName}
-        active={row.key === activeRow?.key}
+        cursor={cursor}
         shortcut={shortcutOf.get(row.key)}
         selected={isSelected(row)}
         favorite={!!favorite}
         favoriteDetail={favoriteDetail}
         starUpdates={starUpdates}
-        starOnHover={showFavorites}
-        onHover={onRowHover}
         onPick={onRowPick}
         onStar={onRowStar}
         tipPriority={tipPriority}
@@ -689,17 +764,9 @@ function ModelPickerPanel({
       busy={busy}
       bordered={canPickModel}
       tipPriority={tipPriority}
-      onStarred={() => {
-        setView('favorites')
-        setBrowse(null)
-        setActiveKey(null)
-        focusInput()
-      }}
-      onAccount={(tab) => void selectAccountTab(tab)}
-      onAddProvider={() => {
-        close()
-        showDialog({ kind: 'account' })
-      }}
+      onStarred={onStarred}
+      onAccount={onAccount}
+      onAddProvider={onAddProvider}
     />
   )
   if (!canPickModel) return <div style={{ display: 'flex', flexDirection: 'column', maxHeight: PANEL_HEIGHT }}>{rail}</div>
@@ -735,7 +802,7 @@ function ModelPickerPanel({
             value={query}
             onChange={(value) => {
               setQuery(value)
-              setActiveKey(null)
+              cursor.move(null)
             }}
             onKeyDown={(e) => onKeyDown(e.key ?? '', isPrimary(e.modifiers))}
             // The input consumes Enter as its own submit action; it never reaches onKeyDown.
@@ -788,6 +855,7 @@ function ModelPickerPanel({
           </div>
         )}
         <div style={{ display: 'flex', flexDirection: 'column', flexShrink: 0 }}>
+          {divider}
           <ModelFooter
             key={`${viewed.kind}:${viewed.instance}`}
             current={current}
@@ -800,10 +868,9 @@ function ModelPickerPanel({
             fallbackEfforts={status?.supported_efforts}
             preview={!!preview}
             busy={busy || !!preview}
-            divider={divider}
             tipPriority={tipPriority}
             refusals={refusalsFor(viewed.kind)}
-            onPickFailed={() => refreshRefusals([provider])}
+            onPickFailed={onPickFailed}
             onModelChange={onModelChange}
             onEffortChange={onEffortChange}
           />
@@ -872,8 +939,7 @@ function sameRowData(a: Row, b: Row): boolean {
 
 interface ModelRowProps {
   row: Row
-  agentName: string
-  active: boolean
+  cursor: RowCursor
   shortcut?: number
   selected: boolean
   favorite: boolean
@@ -881,37 +947,33 @@ interface ModelRowProps {
   favoriteDetail?: string
   /** The star updates the favorite's stored effort rather than removing it. */
   starUpdates?: boolean
-  starOnHover: boolean
   tipPriority?: number
-  onHover: (key: string) => void
   onPick: (row: Row) => void
   onStar: (row: Row) => void
 }
 
 const sameModelRow = (a: ModelRowProps, b: ModelRowProps) =>
-  a.active === b.active && a.shortcut === b.shortcut && a.selected === b.selected && a.favorite === b.favorite &&
+  a.cursor === b.cursor && a.shortcut === b.shortcut && a.selected === b.selected && a.favorite === b.favorite &&
   a.favoriteDetail === b.favoriteDetail && a.starUpdates === b.starUpdates &&
-  a.starOnHover === b.starOnHover && a.agentName === b.agentName && a.tipPriority === b.tipPriority &&
-  a.onHover === b.onHover && a.onPick === b.onPick && a.onStar === b.onStar && sameRowData(a.row, b.row)
+  a.tipPriority === b.tipPriority && a.onPick === b.onPick && a.onStar === b.onStar && sameRowData(a.row, b.row)
 
 /** `PickerRow`: the selected model keeps a soft fill; the trailing edge holds ⌘N and the star. */
 const ModelRow = memo(function ModelRow({
   row,
-  agentName,
-  active,
+  cursor,
   shortcut,
   selected,
   favorite,
   favoriteDetail,
   starUpdates,
-  starOnHover,
   tipPriority,
-  onHover,
   onPick,
   onStar,
 }: ModelRowProps) {
   const t = useTheme()
   const starClicked = useRef(false)
+  const subscribe = useCallback((notify: () => void) => cursor.subscribe(row.key, notify), [cursor, row.key])
+  const active = useSyncExternalStore(subscribe, () => cursor.key === row.key)
   const disabled = (row.kind === 'model' || row.kind === 'custom') && !!row.disabled
   const base = {
     display: 'flex',
@@ -928,7 +990,7 @@ const ModelRow = memo(function ModelRow({
   }
   if (row.kind === 'more') {
     return (
-      <div onMouseMove={() => onHover(row.key)} onClick={() => onPick(row)} style={{ ...base, height: ROW_HEIGHT }}>
+      <div onMouseMove={() => cursor.move(row.key)} onClick={() => onPick(row)} style={{ ...base, height: ROW_HEIGHT }}>
         <Label color={muted(t, 0.6)} truncate>{`Show ${Math.min(row.hidden, SECTION_STEP)} more`}</Label>
       </div>
     )
@@ -939,7 +1001,6 @@ const ModelRow = memo(function ModelRow({
   if (row.kind === 'default') {
     title = 'Agent default'
     description = null
-    void agentName
   } else if (row.kind === 'custom') {
     title = row.id
     detail = disabled ? 'Not available for this agent' : selected ? 'Custom ID' : 'Use as model ID'
@@ -951,7 +1012,7 @@ const ModelRow = memo(function ModelRow({
   return (
     <div
       testId={row.kind === 'model' ? `model-row-${row.model.id}` : `model-row-${row.kind}`}
-      onMouseMove={() => !active && onHover(row.key)}
+      onMouseMove={() => !active && cursor.move(disabled ? null : row.key)}
       onClick={() => {
         if (starClicked.current) {
           starClicked.current = false
@@ -1016,7 +1077,7 @@ function manualEffort(steps: string[], previous: string | null, fallback: string
 }
 
 /** `ModelFooter`: the effort + fast/UltraCode/Reset controls and one row per other trait. */
-function ModelFooter({
+const ModelFooter = memo(function ModelFooter({
   current,
   model,
   effort,
@@ -1026,7 +1087,6 @@ function ModelFooter({
   fallbackEfforts,
   preview,
   busy,
-  divider,
   tipPriority,
   refusals,
   onPickFailed,
@@ -1044,7 +1104,6 @@ function ModelFooter({
   fallbackEfforts?: string[]
   preview: boolean
   busy: boolean
-  divider: ReactNode
   tipPriority?: number
   refusals: PickerRefusals
   onPickFailed: () => void
@@ -1136,7 +1195,6 @@ function ModelFooter({
 
   return (
     <>
-      {divider}
       <EffortSlider
         onEscape={onClose}
         efforts={efforts}
@@ -1167,7 +1225,7 @@ function ModelFooter({
       )}
     </>
   )
-}
+})
 
 interface TierBurstState {
   gen: number
@@ -1216,19 +1274,37 @@ const SkyLayer = memo(function SkyLayer({ layer, pulse, running }: {
 })
 
 const UNIVERSE_SIZE = BAR.height - 2
-const Universe = memo(function Universe() {
+// Native sprite rotation ignores the thumb's translation. Rotate inside the same paint scope instead.
+function Orbit({ source, color, seconds, running }: { source: string; color: string; seconds: number; running: boolean }) {
+  const size = UNIVERSE_SIZE
+  const [turn, setTurn] = useState(1)
+  const style = { position: 'absolute', left: 0, top: 0, width: size, height: size, pointerEvents: 'none' } as const
+  if (!PATCHED_NATIVE) return <SpinIcon source={source} size={size} color={color} periodMs={seconds * 1000} style={style} />
+  return (
+    <div key={turn} style={style} paintTransform={running ? {
+      generation: turn,
+      initial: { rotate: 0 },
+      animate: { rotate: 360 },
+      transition: { duration: seconds, ease: [0, 0, 1, 1] },
+    } : undefined} onMotionComplete={e => { if (running && e.motionGeneration === turn) setTurn(turn + 1) }}>
+      <svg source={source} style={{ width: size, height: size, color }} />
+    </div>
+  )
+}
+
+const Universe = memo(function Universe({ running }: { running: boolean }) {
   const offset = (THUMB - UNIVERSE_SIZE) / 2
   const layer = { position: 'absolute', left: 0, top: 0, width: UNIVERSE_SIZE, height: UNIVERSE_SIZE, pointerEvents: 'none' } as const
   return (
     <div style={{ ...layer, top: offset, left: offset }}>
       {universe.map(({ source, color, periodMs }, i) => periodMs
-        ? <SpinIcon key={i} source={source} size={UNIVERSE_SIZE} color={color} periodMs={periodMs} style={layer} />
+        ? <Orbit key={i} source={source} color={color} seconds={periodMs / 1000} running={running} />
         : <svg key={i} source={source} style={{ ...layer, color }} />)}
     </div>
   )
 })
 
-function Planet({ tier }: { tier: keyof typeof planets }) {
+const Planet = memo(function Planet({ tier, running }: { tier: keyof typeof planets; running: boolean }) {
   const planet = planets[tier]
   const wide = tier === 'xhigh'
   const diameter = wide ? 21 : 23
@@ -1247,11 +1323,12 @@ function Planet({ tier }: { tier: keyof typeof planets }) {
         position: 'absolute', top: (THUMB - detail) / 2, left: (THUMB - detail) / 2,
         width: detail, height: detail, color: planet.ink, opacity: wide ? 1 : 0.55,
       }} />
-      <SpinIcon source={halo} size={30} periodMs={trails[tier][0]!.seconds * 1000} color={planet.ink}
-        style={{ position: 'absolute', left: -2, top: -2, pointerEvents: 'none' }} />
+      <div style={{ position: 'absolute', left: -2, top: -2, width: UNIVERSE_SIZE, height: UNIVERSE_SIZE, pointerEvents: 'none' }}>
+        <Orbit source={halo} seconds={trails[tier][0]!.seconds} color={planet.ink} running={running} />
+      </div>
     </div>
   )
-}
+})
 
 export function EffortSlider({
   efforts,
@@ -1287,8 +1364,8 @@ export function EffortSlider({
   const { renderer } = useGpuix()
   const track = useRef<PublicInstance | null>(null)
   const [drag, setDrag] = useState<number | null>(null)
-  // Mouse down and up can arrive in one tick, before `drag` re-renders.
-  const dragRef = useRef<number | null>(null)
+  // The track stays fixed through a gesture. Read native bounds once, even for a same-tick click.
+  const dragRef = useRef<{ left: number; span: number; at: number } | null>(null)
   const [pending, setPending] = useState<{ effort: string; from: string | null } | null>(null)
   const [burst, setBurst] = useState<TierBurstState | null>(null)
   const burstSeq = useRef(0)
@@ -1353,10 +1430,9 @@ export function EffortSlider({
     return () => clearTimeout(timer)
   }, [burst])
 
-  const ratio = (x: number | undefined) => {
-    const bounds = track.current ? renderer?.getElementBounds?.(track.current.id) : null
-    if (!bounds || x === undefined) return at
-    return Math.min(1, Math.max(0, (x - bounds.x - BAR.borderRadius) / (bounds.width - BAR.height)))
+  const pointerAt = (x?: number) => {
+    const grip = dragRef.current!
+    return x === undefined ? grip.at : Math.min(1, Math.max(0, (x - grip.left) / grip.span))
   }
   const commit = async (next: number, enableBoost = false) => {
     if (disabled || !efforts.length) return
@@ -1368,7 +1444,12 @@ export function EffortSlider({
   }
 
   const ease = [...EASE.out] as [number, number, number, number]
-  const slideTransition = { duration: REDUCED_MOTION ? 0 : drag !== null ? 0.075 : 0.48, ease: GLIDE_EASE }
+  const slide = (translateX: number) => PATCHED_NATIVE ? {
+    initial: false as const,
+    animate: { translateX },
+    transition: { duration: REDUCED_MOTION || drag !== null ? 0 : 0.2, ease: GLIDE_EASE },
+  } : undefined
+  const offset = SPAN * at
   const particles = useMemo(() => (burst ? burstParticles(burst.intensity) : []), [burst])
   const burstCenter = THUMB / 2
   const fastReason = fast ? fast.reason : unavailable
@@ -1423,25 +1504,29 @@ export function EffortSlider({
         aria-disabled={locked || undefined}
         tabIndex={locked ? -1 : 0}
         onMouseDown={(e) => {
-          if (locked) return
-          // A click glides on release; only a real drag should track the pointer immediately.
-          dragRef.current = ratio(e.x)
+          if (locked || !track.current) return
+          const bounds = renderer?.getElementBounds?.(track.current.id)
+          if (!bounds || bounds.width <= BAR.height) return
+          dragRef.current = { left: bounds.x + BAR.borderRadius, span: bounds.width - BAR.height, at }
+          dragRef.current.at = pointerAt(e.x)
         }}
         onMouseMove={(e) => {
           if (dragRef.current === null || e.pressedButton !== 0) return
-          dragRef.current = ratio(e.x)
-          setDrag(dragRef.current)
+          const next = pointerAt(e.x)
+          if (next === dragRef.current.at) return
+          dragRef.current.at = next
+          setDrag(next)
         }}
         onMouseUp={(e) => {
           if (dragRef.current === null) return
-          const next = Math.round(ratio(e.x) * max)
+          const next = Math.round(pointerAt(e.x) * max)
           dragRef.current = null
           setDrag(null)
           void commit(next)
         }}
         onMouseLeave={() => {
           if (dragRef.current === null) return
-          const next = Math.round(dragRef.current * max)
+          const next = Math.round(dragRef.current.at * max)
           dragRef.current = null
           setDrag(null)
           void commit(next)
@@ -1463,10 +1548,12 @@ export function EffortSlider({
         {!adjustable && !boosted ? (
           <div style={{ position: 'absolute', left: INSET, top: INSET, width: THUMB, height: THUMB, borderRadius: THUMB / 2, backgroundColor: ink(t, 0.2), pointerEvents: 'none' }} />
         ) : (
-          <motion.div initial={false} animate={{ width: BAR.height + SPAN * at }} transition={slideTransition}
-            style={{ position: 'absolute', left: 0, top: 0, ...BAR, pointerEvents: 'none' }}>
-            <div style={{
-              position: 'absolute', top: 0, left: 0, right: 0, ...BAR,
+          <>
+          {/* The native clip is rectangular. Keep the rounded start fixed and slide only the fill past it. */}
+          <div style={{ position: 'absolute', left: 0, top: 0, width: BAR.height, ...BAR, backgroundColor: visual.fillStart, pointerEvents: 'none' }} />
+          <div style={{ position: 'absolute', left: BAR.borderRadius, right: 0, top: 0, height: BAR.height, overflow: 'hidden', pointerEvents: 'none' }}>
+            <div paintTransform={slide(offset - SPAN)} style={{
+              position: 'absolute', top: 0, left: -BAR.borderRadius + (PATCHED_NATIVE ? 0 : offset - SPAN), width: TRACK, ...BAR,
               background: {
                 type: 'linear-gradient',
                 angle: 90,
@@ -1483,7 +1570,6 @@ export function EffortSlider({
                   <SkyLayer key={`${visual.tier}:${i}`} layer={layer} pulse={visual.tier === 'xhigh' && i === 0} running={pulse.running} />
                 ))}
               </div>
-              <svg source={horizon} style={{ position: 'absolute', left: 0, top: 0, width: BAR.height, height: BAR.height, color: visual.fillStart, pointerEvents: 'none' }} />
             {/* Energy surge wave sweeping across the fill capsule on tier-up */}
             {burst && PATCHED_NATIVE && Array.from({ length: burst.power }, (_, wave) => (
               <div key={`${burst.gen}:${wave}`}
@@ -1501,7 +1587,9 @@ export function EffortSlider({
                 <div style={{ width: 48, height: BAR.height, background: { type: 'linear-gradient', angle: 90, stops: [{ color: burst.style.sparkPrimary, position: 0 }, { color: 'rgba(255,255,255,0)', position: 1 }] } }} />
               </div>
             ))}
+            </div>
           </div>
+          <svg source={horizon} style={{ position: 'absolute', left: 0, top: 0, width: BAR.height, height: BAR.height, color: visual.fillStart, pointerEvents: 'none' }} />
 
         {/* Notch step dots */}
         {efforts.map((item, i) => (
@@ -1521,7 +1609,7 @@ export function EffortSlider({
           />
         ))}
 
-        <div style={{ position: 'absolute', top: INSET, right: INSET, width: THUMB, height: THUMB, pointerEvents: 'none' }}>
+        <div paintTransform={slide(offset)} style={{ position: 'absolute', top: INSET, left: INSET + (PATCHED_NATIVE ? 0 : offset), width: THUMB, height: THUMB, pointerEvents: 'none' }}>
         {burst && (
           <div key={burst.gen} testId="effort-tier-burst" style={{ position: 'absolute', left: 0, top: 0, width: THUMB, height: THUMB, pointerEvents: 'none' }}>
             {/* Transform blur would filter the whole square behind the ring. */}
@@ -1588,9 +1676,9 @@ export function EffortSlider({
           </div>
         )}
 
-          {visual.tier === 'ultracode' ? <Universe /> : <Planet tier={visual.tier} />}
+          {visual.tier === 'ultracode' ? <Universe running={pulse.running} /> : <Planet tier={visual.tier} running={pulse.running} />}
         </div>
-        </motion.div>
+        </>
         )}
       </div>
     </Dim>
