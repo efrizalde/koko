@@ -430,6 +430,7 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
           {!thread.subagent && <MenuItem id="fork-turn" testId="header-fork-turn" icon={N.worktree} label="Fork thread…" onSelect={() => showDialog({ kind: 'fork-turn', threadId: thread.id })} />}
           {!thread.subagent && forkTargetsOf(thread as StateThread).length > 0 && <MenuItem id="fork-machine" testId="header-fork-machine" icon={N.laptop} label="Fork to another machine…" onSelect={() => showDialog({ kind: 'fork', threadId: thread.id, ...((thread as StateThread).machineId ? { machineId: (thread as StateThread).machineId! } : {}) })} />}
           {!thread.subagent && !thread.moved && forkTargetsOf(thread as StateThread).length > 0 && <MenuItem id="move-machine" testId="header-move-machine" icon={N.laptop} label="Continue on another machine…" onSelect={() => showDialog({ kind: 'move', threadId: thread.id, ...((thread as StateThread).machineId ? { machineId: (thread as StateThread).machineId! } : {}) })} />}
+          <MenuItem id="export" testId="header-export" icon={N.download} label="Export thread…" onSelect={() => showDialog({ kind: 'export', threadId: thread.id, ...((thread as StateThread).machineId ? { machineId: (thread as StateThread).machineId! } : {}) })} />
           {/* A subagent thread is read-only: it cannot be renamed, pinned or archived. */}
           {!thread.subagent && (
             <>

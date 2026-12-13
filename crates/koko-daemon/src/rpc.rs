@@ -656,6 +656,17 @@ async fn dispatch_part_6(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             ok(thread_find(state, p).await?)
         }
+        ThreadsExport::NAME => {
+            let p: ThreadsExportParams = parse(params)?;
+            let thread = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            let store = state.store.clone();
+            let paths = state.paths.clone();
+            let built = tokio::task::spawn_blocking(move || crate::thread_export::build_export(&store, &paths, &thread))
+                .await
+                .map_err(internal)?
+                .map_err(internal)?;
+            ok(built)
+        }
         ThreadsRecoverOmpAnswer::NAME => {
             let p: ThreadsRecoverOmpAnswerParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;

@@ -82,6 +82,7 @@ expression: names
 - threads.get
 - threads.tool_output
 - threads.find
+- threads.export
 - threads.recover_omp_answer
 - threads.update
 - threads.archive
