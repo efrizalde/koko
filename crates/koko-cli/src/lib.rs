@@ -609,7 +609,8 @@ enum Cmd {
     },
     /// Token usage and cost.
     Usage {
-        #[arg(long, value_parser = ["provider", "model", "day", "thread"], default_value = "provider")]
+        /// Group by agent, model, UTC day, thread, project, hour of day, or day and hour (both in local time).
+        #[arg(long, value_parser = ["provider", "model", "day", "thread", "project", "hour", "day_hour"], default_value = "provider")]
         by: String,
         /// Only turns in the last N days.
         #[arg(long)]
@@ -2858,7 +2859,8 @@ pub async fn run() -> Result<()> {
             } else {
                 let group_by = serde_json::from_value(serde_json::Value::String(by))?;
                 let since = days.map(|d| chrono::Utc::now() - chrono::Duration::days(d));
-                let r = client.call::<UsageSummary>(UsageSummaryParams { since, group_by, pooled: true }).await?;
+                let utc_offset_minutes = Some(chrono::Local::now().offset().local_minus_utc() / 60);
+                let r = client.call::<UsageSummary>(UsageSummaryParams { since, group_by, pooled: true, utc_offset_minutes }).await?;
                 if json { println!("{}", serde_json::to_string_pretty(&r)?) } else { render::usage(&r) }
             }
         }

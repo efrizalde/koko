@@ -3287,6 +3287,13 @@ pub enum UsageGroup {
     Model,
     Day,
     Thread,
+    /// The project each turn ran in, by name. Turns whose project is not known read `unknown`.
+    Project,
+    /// Hour of day, `00`–`23`, in the asker's time (`utc_offset_minutes`). Turns recorded before
+    /// hours were kept read `unknown`.
+    Hour,
+    /// Day and hour, `YYYY-MM-DDTHH`, in the asker's time: the cells of an activity heatmap.
+    DayHour,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct UsageSummaryParams {
@@ -3299,11 +3306,18 @@ pub struct UsageSummaryParams {
     /// `machines` as stale; they are never silently dropped or read as zero.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pooled: bool,
+    /// Minutes east of UTC for the `hour` and `day_hour` groups (420 for UTC+7). Other groups stay in UTC.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub utc_offset_minutes: Option<i32>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct UsageRow {
     pub key: String,
     pub turns: u64,
+    /// Turns that reported no tokens and no cost: their usage is unknown, so `usage` and `cost_usd`
+    /// cover only the other turns and must not be read as these turns' zero.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub unmeasured_turns: u64,
     pub usage: Usage,
     pub cost_usd: f64,
     /// Some of this cost was priced from the user's per-model prices: an
@@ -3714,7 +3728,16 @@ pub struct UsageDetailRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     pub thread_id: String,
+    /// UTC hour of day, 0–23. Absent from older machines' snapshots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hour: Option<u8>,
+    /// The name of the project the thread belongs to on the machine that ran it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
     pub turns: u64,
+    /// Of `turns`, those that reported no tokens and no cost (no telemetry).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub unmeasured_turns: u64,
     pub usage: Usage,
     /// Sum of agent-reported costs; meaningful only with `has_reported_cost`.
     pub reported_cost_usd: f64,
