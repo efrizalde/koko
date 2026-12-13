@@ -13,7 +13,7 @@ use koko_drivers::registry::DriverRegistry;
 use koko_drivers::{
     AgentSession, DriverEvent, DriverRuntimeTask, DriverRuntimeTaskUpdate, RewindPoint, SessionConfig, SpawnedSession, TurnAnchors,
 };
-use koko_git::{Repo, checkpoint_ref};
+use koko_git::{Repo, RepoState, checkpoint_ref};
 use koko_protocol::methods::{DiffSource, GitLogEntry, GitLogResult};
 use koko_protocol::*;
 use koko_store::{Store, TurnUsageRow};
@@ -4495,13 +4495,43 @@ impl Orchestrator {
         });
     }
 
+    /// A warning in the thread that this turn has no checkpoint, with git's reason. Git's messages are read untranslated
+    /// so absence is recognised on every install, which is why the reason may be in English.
+    fn announce_skipped_checkpoint(&self, thread_id: ThreadId, turn_id: TurnId, state: &RepoState) {
+        let reason = match state {
+            RepoState::Failed(reason) => reason.clone(),
+            RepoState::Unsafe(message) => message.clone(),
+            RepoState::GitUnavailable(kind) => Repo::git_unavailable(*kind).to_string(),
+            RepoState::Repo | RepoState::NotRepo | RepoState::Missing => return,
+        };
+        let text =
+            format!("No checkpoint for this turn, so its changes can't be undone or diffed here. Git could not read the folder: {reason}");
+        if let Err(error) = self.emit(
+            thread_id,
+            Some(turn_id),
+            EventPayload::ProviderNotice { level: NoticeLevel::Warning, text, data: None, problem: None },
+        ) {
+            tracing::warn!(%thread_id, %error, "failed to announce a skipped checkpoint");
+        }
+    }
+
     async fn checkpoint_locked(&self, thread: &Thread, turn_id: TurnId, which: &str) {
         if group_git::is_group(thread) {
             return self.group_checkpoint_locked(thread, turn_id, which).await;
         }
         let repo = Repo::new(&thread.cwd);
-        if !Repo::is_repo(std::path::Path::new(&thread.cwd)).await {
-            return;
+        match Repo::probe(std::path::Path::new(&thread.cwd)).await {
+            RepoState::Repo => {}
+            // Not a repository, by git's own answer, or a folder that is gone: there is nothing to checkpoint.
+            RepoState::NotRepo | RepoState::Missing => return,
+            // Git could not answer (#415): the turn goes on, but say why it has no undo or diff instead of skipping
+            // quietly. Only the baseline is announced; a skipped "after" snapshot follows from it.
+            state => {
+                if which == "before" {
+                    self.announce_skipped_checkpoint(thread.id, turn_id, &state);
+                }
+                return;
+            }
         }
         let commit = match repo.snapshot(&format!("koko checkpoint {which} for turn {turn_id}")).await {
             Ok(c) => c,
@@ -9229,6 +9259,37 @@ mod tests {
                 .iter()
                 .any(|event| { matches!(event.payload, EventPayload::TurnCompleted { stop_reason: StopReason::Interrupted, .. }) })
         );
+    }
+
+    #[tokio::test]
+    async fn a_baseline_git_cannot_take_is_announced_with_its_reason_and_a_plain_folder_stays_quiet() {
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let notices = |fixture: &Fixture| {
+            fixture
+                .store
+                .events_for_thread(thread.id)
+                .unwrap()
+                .into_iter()
+                .filter_map(|event| match event.payload {
+                    EventPayload::ProviderNotice { level: NoticeLevel::Warning, text, .. } if text.starts_with("No checkpoint") => {
+                        Some(text)
+                    }
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        // A plain folder is not a repository, by git's own answer: no checkpoint, and nothing to say.
+        fixture.orchestrator.checkpoint_locked(&thread, Uuid::now_v7(), "before").await;
+        assert!(notices(&fixture).is_empty());
+        // A folder git cannot read (#415) is not "not a repository": the skipped baseline is announced with git's reason.
+        std::fs::write(std::path::Path::new(&thread.cwd).join(".git"), "garbage\n").unwrap();
+        fixture.orchestrator.checkpoint_locked(&thread, Uuid::now_v7(), "after").await;
+        assert!(notices(&fixture).is_empty(), "only the baseline is announced");
+        fixture.orchestrator.checkpoint_locked(&thread, Uuid::now_v7(), "before").await;
+        let said = notices(&fixture);
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].contains("invalid gitfile format"), "{said:?}");
     }
 
     #[tokio::test]
