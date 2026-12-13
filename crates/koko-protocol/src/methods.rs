@@ -106,6 +106,24 @@ pub struct DaemonActivity {
     /// Whether the host is running on battery. Absent when the daemon cannot tell.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_battery: Option<bool>,
+    /// The keep-awake hold (`background.keep_awake_while_working`) right now, so
+    /// Settings can show whether this machine is being kept awake.
+    #[serde(default)]
+    pub keep_awake: KeepAwakeStatus,
+}
+
+/// Whether the daemon is holding the host awake for running agent work.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum KeepAwakeStatus {
+    /// No hold: the setting is off, or no turn is running.
+    #[default]
+    Released,
+    /// The OS power assertion is held because a turn is running.
+    Held,
+    /// This host has no power assertion Koko can use, so the setting cannot
+    /// keep it awake.
+    Unsupported,
 }
 method!(DaemonActivityMethod, "daemon.activity", Some(Scope::OrchestrationRead), Empty, DaemonActivity);
 
