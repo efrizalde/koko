@@ -1,5 +1,125 @@
 [
   {
+    "version": "0.1.12",
+    "channel": "Stable",
+    "date": "2026-12-13",
+    "summary": "Threads gain a lot of memory and control: fork a thread from a specific turn with a visible source boundary, pin individual messages, generate a cached recap of a long thread in place, export a thread as a ZIP with readable and machine-readable transcripts, and act on any selection by quoting it into the composer or starting a new chat from it. Very long user messages collapse with Show more, expired questions restore their typed answers into the composer, and the diff layout is remembered per thread with a Settings default. The model picker is refreshed, UltraCode adapts to each model, starred favorites remember their effort and speed, and the composer keeps queue actions clear while showing the live steering mode. Generated commit messages and pull request text can follow a chosen writing style. Usage gains a quota recovery forecast across accounts and a patterns view with projects, active hours, and unknown usage shown as unknown. Schedules can be shared through the repository, a device can pair with a headless host from the command line, compaction prepares in the background and switches between turns, and the computer can optionally stay awake while agents work. Update downloads resume instead of restarting, panels open proactively as work finishes and remember dismissal, and a one-time What's new appears after updates with release history in Settings. Typing gets faster with trimmed per-keystroke work and chord-intercepted copy, cut, undo, and paste. Fixes cover checking the native transcript before resuming, opening the first file of a packed file link, capping attachments a queued send keeps for an away machine, and telling git failures apart from plain folders so a skipped checkpoint says why.",
+    "links": [
+      {
+        "label": "Resume interrupted update downloads",
+        "url": "https://github.com/efrizalde/koko/pull/367"
+      },
+      {
+        "label": "Fork a thread from a specific turn",
+        "url": "https://github.com/efrizalde/koko/pull/368"
+      },
+      {
+        "label": "Expired questions restore their typed answers",
+        "url": "https://github.com/efrizalde/koko/pull/369"
+      },
+      {
+        "label": "Cached recap of a long thread",
+        "url": "https://github.com/efrizalde/koko/pull/372"
+      },
+      {
+        "label": "Pin individual messages in a thread",
+        "url": "https://github.com/efrizalde/koko/pull/373"
+      },
+      {
+        "label": "One-time What's new and release history in Settings",
+        "url": "https://github.com/efrizalde/koko/pull/374"
+      },
+      {
+        "label": "Faster typing with trimmed per-keystroke work",
+        "url": "https://github.com/efrizalde/koko/pull/377"
+      },
+      {
+        "label": "Optionally keep the computer awake while agents work",
+        "url": "https://github.com/efrizalde/koko/pull/378"
+      },
+      {
+        "label": "Copy, cut, undo, and paste intercepted as chords",
+        "url": "https://github.com/efrizalde/koko/pull/379"
+      },
+      {
+        "label": "Starred model favorites remember effort and speed",
+        "url": "https://github.com/efrizalde/koko/pull/380"
+      },
+      {
+        "label": "Very long user messages collapse with Show more",
+        "url": "https://github.com/efrizalde/koko/pull/381"
+      },
+      {
+        "label": "Diff layout remembered per thread",
+        "url": "https://github.com/efrizalde/koko/pull/382"
+      },
+      {
+        "label": "Writing style for generated commit and pull request text",
+        "url": "https://github.com/efrizalde/koko/pull/398"
+      },
+      {
+        "label": "Export a thread as a ZIP",
+        "url": "https://github.com/efrizalde/koko/pull/399"
+      },
+      {
+        "label": "Selection actions: quote, shortcuts, new chat from a selection",
+        "url": "https://github.com/efrizalde/koko/pull/400"
+      },
+      {
+        "label": "Forecast quota recovery across accounts",
+        "url": "https://github.com/efrizalde/koko/pull/401"
+      },
+      {
+        "label": "Share schedules through the repository",
+        "url": "https://github.com/efrizalde/koko/pull/402"
+      },
+      {
+        "label": "Pair a device with a headless host from the command line",
+        "url": "https://github.com/efrizalde/koko/pull/403"
+      },
+      {
+        "label": "Compaction prepared in the background",
+        "url": "https://github.com/efrizalde/koko/pull/404"
+      },
+      {
+        "label": "Check the native transcript exists before resuming",
+        "url": "https://github.com/efrizalde/koko/pull/405"
+      },
+      {
+        "label": "Panels open proactively as work finishes",
+        "url": "https://github.com/efrizalde/koko/pull/406"
+      },
+      {
+        "label": "Usage patterns: projects, active hours, unknown shown as unknown",
+        "url": "https://github.com/efrizalde/koko/pull/407"
+      },
+      {
+        "label": "Open the first file of a link that packs several",
+        "url": "https://github.com/efrizalde/koko/pull/428"
+      },
+      {
+        "label": "Cap attachments a queued send keeps for an away machine",
+        "url": "https://github.com/efrizalde/koko/pull/429"
+      },
+      {
+        "label": "Git failures told apart from plain folders",
+        "url": "https://github.com/efrizalde/koko/pull/430"
+      },
+      {
+        "label": "Queue actions clear, live steering mode shown",
+        "url": "https://github.com/efrizalde/koko/pull/431"
+      },
+      {
+        "label": "Refreshed model picker, UltraCode adapts to each model",
+        "url": "https://github.com/efrizalde/koko/pull/432"
+      },
+      {
+        "label": "Published macOS, Windows, Linux, and Android assets",
+        "url": "https://github.com/efrizalde/koko/releases/tag/release-v0.1.12"
+      }
+    ]
+  },
+  {
     "version": "0.1.11",
     "channel": "Stable",
     "date": "2026-12-12",

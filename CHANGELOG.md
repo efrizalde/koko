@@ -1,5 +1,38 @@
 # Versions and what shipped
 
+### Stable 0.1.12 · 2026-12-13
+
+Threads gain a lot of memory and control: fork a thread from a specific turn with a visible source boundary, pin individual messages, generate a cached recap of a long thread in place, export a thread as a ZIP with readable and machine-readable transcripts, and act on any selection by quoting it into the composer or starting a new chat from it. Very long user messages collapse with Show more, expired questions restore their typed answers into the composer, and the diff layout is remembered per thread with a Settings default. The model picker is refreshed, UltraCode adapts to each model, starred favorites remember their effort and speed, and the composer keeps queue actions clear while showing the live steering mode. Generated commit messages and pull request text can follow a chosen writing style. Usage gains a quota recovery forecast across accounts and a patterns view with projects, active hours, and unknown usage shown as unknown. Schedules can be shared through the repository, a device can pair with a headless host from the command line, compaction prepares in the background and switches between turns, and the computer can optionally stay awake while agents work. Update downloads resume instead of restarting, panels open proactively as work finishes and remember dismissal, and a one-time What's new appears after updates with release history in Settings. Typing gets faster with trimmed per-keystroke work and chord-intercepted copy, cut, undo, and paste. Fixes cover checking the native transcript before resuming, opening the first file of a packed file link, capping attachments a queued send keeps for an away machine, and telling git failures apart from plain folders so a skipped checkpoint says why.
+
+- [Resume interrupted update downloads](https://github.com/efrizalde/koko/pull/367)
+- [Fork a thread from a specific turn](https://github.com/efrizalde/koko/pull/368)
+- [Expired questions restore their typed answers](https://github.com/efrizalde/koko/pull/369)
+- [Cached recap of a long thread](https://github.com/efrizalde/koko/pull/372)
+- [Pin individual messages in a thread](https://github.com/efrizalde/koko/pull/373)
+- [One-time What's new and release history in Settings](https://github.com/efrizalde/koko/pull/374)
+- [Faster typing with trimmed per-keystroke work](https://github.com/efrizalde/koko/pull/377)
+- [Optionally keep the computer awake while agents work](https://github.com/efrizalde/koko/pull/378)
+- [Copy, cut, undo, and paste intercepted as chords](https://github.com/efrizalde/koko/pull/379)
+- [Starred model favorites remember effort and speed](https://github.com/efrizalde/koko/pull/380)
+- [Very long user messages collapse with Show more](https://github.com/efrizalde/koko/pull/381)
+- [Diff layout remembered per thread](https://github.com/efrizalde/koko/pull/382)
+- [Writing style for generated commit and pull request text](https://github.com/efrizalde/koko/pull/398)
+- [Export a thread as a ZIP](https://github.com/efrizalde/koko/pull/399)
+- [Selection actions: quote, shortcuts, new chat from a selection](https://github.com/efrizalde/koko/pull/400)
+- [Forecast quota recovery across accounts](https://github.com/efrizalde/koko/pull/401)
+- [Share schedules through the repository](https://github.com/efrizalde/koko/pull/402)
+- [Pair a device with a headless host from the command line](https://github.com/efrizalde/koko/pull/403)
+- [Compaction prepared in the background](https://github.com/efrizalde/koko/pull/404)
+- [Check the native transcript exists before resuming](https://github.com/efrizalde/koko/pull/405)
+- [Panels open proactively as work finishes](https://github.com/efrizalde/koko/pull/406)
+- [Usage patterns: projects, active hours, unknown shown as unknown](https://github.com/efrizalde/koko/pull/407)
+- [Open the first file of a link that packs several](https://github.com/efrizalde/koko/pull/428)
+- [Cap attachments a queued send keeps for an away machine](https://github.com/efrizalde/koko/pull/429)
+- [Git failures told apart from plain folders](https://github.com/efrizalde/koko/pull/430)
+- [Queue actions clear, live steering mode shown](https://github.com/efrizalde/koko/pull/431)
+- [Refreshed model picker, UltraCode adapts to each model](https://github.com/efrizalde/koko/pull/432)
+- [Published macOS, Windows, Linux, and Android assets](https://github.com/efrizalde/koko/releases/tag/release-v0.1.12)
+
 ### Stable 0.1.11 · 2026-12-12
 
 The Usage page gains tabs over the pooled limits surface, with fill-mode bars kept, and the rail Updates button is readable again. Provider subagent threads are read-only, and sends to them are refused with a typed error naming the parent thread. An OS badge counts threads needing attention from the same attention model as the rail dots, and failed-thread attention now expires after four hours while blocked and finished-unseen attention never expire. Finished-turn notifications quote the reply's first line, with credential shapes scrubbed before anything reaches an OS notification. Files can save automatically after typing pauses, and conflicted buffers are never autosaved over. Agent-refused picker values are remembered and stop being offered, and the model picker gains a richer effort slider while typing and chat loading get noticeably faster. SVG code fences in replies render as pictures, rebuilt from a strict whitelist so no script runs. Queued follow-ups can be reordered with neighbor-anchored moves. A message can be shared as an image, diagrams, formulas, and SVG pictures included, paginated for long messages.
