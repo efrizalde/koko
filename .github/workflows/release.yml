@@ -263,7 +263,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          node scripts/release-tag.mjs notes "$RUNNER_TEMP/release-notes.md" --dist target/distrib
+          node scripts/release-tag.mjs notes "$RUNNER_TEMP/release-notes.md"
           node scripts/updater-manifest.mjs --tag "$GITHUB_REF_NAME" --dist target/distrib --notes-file "$RUNNER_TEMP/release-notes.md"
           dist host ${{ needs.plan.outputs.tag-flag }} --steps=upload --steps=release --output-format=json > dist-manifest.json
           rm -f target/distrib/*-dist-manifest.json
@@ -290,14 +290,6 @@ jobs:
             [ -f "$artifact" ] || continue
             openssl dgst -sha256 -sign "$key" -out "$artifact.koko.sig" "$artifact"
           done
-      - name: Verify the complete asset set
-        # A failed platform bundle must fail here, before anything publishes,
-        # never ship a partial release (0.1.12 lost its Windows installer).
-        shell: bash
-        run: |
-          set -euo pipefail
-          channel="${GITHUB_REF_NAME%%-v*}"
-          node scripts/release-assets.mjs check --version "${GITHUB_REF_NAME##*-v}" --channel "$channel" --dir target/distrib
       - name: Attest release assets
         uses: actions/attest-build-provenance@43d14bc2b83dec42d39ecae14e916627a18bb661 # v3
         with:

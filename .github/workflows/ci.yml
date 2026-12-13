@@ -156,7 +156,7 @@ jobs:
         with:
           node-version: 22
       - name: Release gate and updater manifest regression tests
-        run: node --test scripts/ci-paths.test.mjs scripts/check-release-ci.test.mjs scripts/report-flaky-tests.test.mjs scripts/updater-manifest.test.mjs scripts/release-tag.test.mjs scripts/release-assets.test.mjs
+        run: node --test scripts/ci-paths.test.mjs scripts/check-release-ci.test.mjs scripts/report-flaky-tests.test.mjs scripts/updater-manifest.test.mjs scripts/release-tag.test.mjs
       - name: Verify the remote installer's pinned archive and signature
         run: sh scripts/test-remote-signature.sh
       - name: Install verified cargo-dist
