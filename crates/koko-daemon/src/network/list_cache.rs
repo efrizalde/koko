@@ -49,6 +49,7 @@ fn bounded(mut value: NetworkListSnapshot) -> NetworkListSnapshot {
             // Reviewed: the reply preview is what the title already hints at, and only member machines of the same
             // owner receive or keep it (`keep_network_data`).
             latest_reply_preview: t.latest_reply_preview,
+            forked_from: t.forked_from,
         })
         .collect();
     value.threads.sort_by_key(|t| std::cmp::Reverse(t.updated_at));

@@ -1020,6 +1020,7 @@ impl Orchestrator {
             subagent: None,
             delegation: Some(info),
             members,
+            forked_from: None,
         };
         let created = {
             let guard = live.turn.lock().await;

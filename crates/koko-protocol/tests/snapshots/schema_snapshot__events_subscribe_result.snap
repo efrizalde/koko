@@ -473,6 +473,17 @@ expression: schema_for!(EventsSubscribeResult)
             }
           ]
         },
+        "forked_from": {
+          "description": "Set when this thread was forked from another thread on this machine\n(`threads.fork`): the source thread and turn its history ends at, how\nthe provider conversation carried over, and where the fork runs.\nWritten once at fork time; the conversation field alone may change if\na native fork falls back to reconstruction at the first send.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ForkLineage"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "older_at": {
           "description": "Set while the thread sits in its project's Older group: no turn ran for the `older_after` setting's time.\nOnly the daemon moves a thread there (never a pinned, busy, child or opted-out one); a new turn, \"Move out of\nOlder\" and unarchiving take it out. Older threads are listed like any other; clients group them.",
           "type": [
@@ -1359,6 +1370,69 @@ expression: schema_for!(EventsSubscribeResult)
         "arrived"
       ]
     },
+    "ForkLineage": {
+      "description": "The lineage of a thread forked from another thread on this machine.",
+      "type": "object",
+      "properties": {
+        "thread_id": {
+          "description": "The thread this one forked from.",
+          "type": "string",
+          "format": "uuid"
+        },
+        "turn_id": {
+          "description": "The source turn this thread's copied history ends at.",
+          "type": "string",
+          "format": "uuid"
+        },
+        "title": {
+          "description": "The source thread's title when the fork was made, for the boundary\ndivider when the source is renamed or gone.",
+          "type": "string"
+        },
+        "conversation": {
+          "$ref": "#/$defs/ForkConversation"
+        },
+        "environment": {
+          "$ref": "#/$defs/ForkEnvironment"
+        }
+      },
+      "required": [
+        "thread_id",
+        "turn_id",
+        "title",
+        "conversation",
+        "environment"
+      ]
+    },
+    "ForkConversation": {
+      "description": "How a fork's provider conversation carried over from its source, so\nclients can label the boundary honestly.",
+      "oneOf": [
+        {
+          "description": "The provider session itself forks at the boundary turn on the fork's\nfirst send; later source turns never enter its history.",
+          "type": "string",
+          "const": "native"
+        },
+        {
+          "description": "The provider cannot fork its session here, so the fork's first send\nstarts a fresh session seeded with the retained transcript.",
+          "type": "string",
+          "const": "reconstructed"
+        }
+      ]
+    },
+    "ForkEnvironment": {
+      "description": "Where a fork runs, chosen when it is created.",
+      "oneOf": [
+        {
+          "description": "Its own git worktree and branch, starting at the boundary turn's\ncheckpoint.",
+          "type": "string",
+          "const": "worktree"
+        },
+        {
+          "description": "The source thread's current folder: its worktree when it has one,\nelse the project checkout. Two threads can then write one folder.",
+          "type": "string",
+          "const": "local"
+        }
+      ]
+    },
     "TranscriptEntry": {
       "description": "Rendered transcript entries, projected from events by the daemon.",
       "oneOf": [
@@ -1900,6 +1974,56 @@ expression: schema_for!(EventsSubscribeResult)
             "role",
             "turn_id",
             "commit",
+            "at"
+          ]
+        },
+        {
+          "description": "This thread forked from another thread after `source_turn_id`: the\nhistory above is copied, everything below is the fork's own.",
+          "type": "object",
+          "properties": {
+            "turn_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "seq": {
+              "type": "integer",
+              "format": "int64",
+              "default": 0
+            },
+            "source_thread_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "source_turn_id": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "source_title": {
+              "type": "string"
+            },
+            "conversation": {
+              "$ref": "#/$defs/ForkConversation"
+            },
+            "environment": {
+              "$ref": "#/$defs/ForkEnvironment"
+            },
+            "at": {
+              "type": "string",
+              "format": "date-time"
+            },
+            "role": {
+              "type": "string",
+              "const": "forked"
+            }
+          },
+          "required": [
+            "role",
+            "turn_id",
+            "source_thread_id",
+            "source_turn_id",
+            "source_title",
+            "conversation",
+            "environment",
             "at"
           ]
         },

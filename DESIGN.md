@@ -698,6 +698,15 @@ highlight, frost classes, readability floors), not a blur filter.
   the rail's dots; view filters never shrink it. A platform that
   cannot show a count shows nothing rather than a stale number, and
   Settings › Notifications turns it off per device.
+- **Fork boundary.** A forked thread marks where it branched with the
+  session line's anatomy: a hairline divider naming the source thread,
+  with an Open action back to it. Copied history above the line must
+  never read as the fork's own work, so the boundary is always visible
+  and never folds away. "Fork from here" lives in the settled turn's
+  footer actions (icon only, full label in tooltip and accessible
+  name); the environment choice (new worktree vs same folder) is a
+  radio-tile dialog whose same-folder tile carries the collision
+  warning. Whole-thread fork sits in the thread actions menu.
 - **Keep awake.** The opt-in hold (Settings › Background, off by
   default) is one quiet switch row whose description carries the
   battery cost and, when there is one to report, the current state

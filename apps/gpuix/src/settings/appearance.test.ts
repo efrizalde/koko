@@ -160,7 +160,7 @@ import { mock } from 'bun:test'
 Object.defineProperty(process, 'platform', { value: 'linux' })
 process.env.XDG_CURRENT_DESKTOP = 'GNOME'
 process.env.XDG_SESSION_TYPE = 'wayland'
-mock.module(${JSON.stringify(path.join(import.meta.dir, '../native/local-build.ts'))}, () => ({ PATCHED_NATIVE: false, BACKDROP_BLUR: false, EDGE_FADE: false, WINDOW_MATERIALS: [], LINUX_DESKTOP_MATERIAL: { translucent: true, blur: false } }))
+mock.module(${JSON.stringify(path.join(import.meta.dir, '../native/local-build.ts'))}, () => ({ INTERCEPT_CHORDS: false, chordKeys: chords => [...chords], PATCHED_NATIVE: false, BACKDROP_BLUR: false, EDGE_FADE: false, WINDOW_MATERIALS: [], LINUX_DESKTOP_MATERIAL: { translucent: true, blur: false } }))
 const { appearance, setWindowMaterial } = await import(${JSON.stringify(path.join(import.meta.dir, 'appearance.ts'))})
 const fresh = Object.values(appearance().window).map(m => m.material)
 setWindowMaterial('dark', { material: 'translucent', blur: 64, sidebarOpacity: 15, contentOpacity: 40 })
