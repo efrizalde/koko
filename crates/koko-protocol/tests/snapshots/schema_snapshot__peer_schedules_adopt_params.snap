@@ -189,6 +189,17 @@ expression: schema_for!(PeerSchedulesAdoptParams)
               "type": "null"
             }
           ]
+        },
+        "repo": {
+          "description": "Set when the schedule comes from the repository's [`REPO_SCHEDULES_FILE`] (#300). Its settings then follow the\nfile, and it runs only while approved on this machine.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ScheduleRepoSource"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -593,6 +604,46 @@ expression: schema_for!(PeerSchedulesAdoptParams)
       },
       "required": [
         "thread_id"
+      ]
+    },
+    "ScheduleRepoSource": {
+      "description": "A shared schedule's entry in [`REPO_SCHEDULES_FILE`], and whether this machine approved it (#300).",
+      "type": "object",
+      "properties": {
+        "key": {
+          "description": "The entry's key in the file.",
+          "type": "string"
+        },
+        "content_hash": {
+          "description": "SHA-256 (hex) of the entry as this daemon last read it. Empty while the entry can't be read (the file or the\nentry is not valid): nothing can be approved then.",
+          "type": "string"
+        },
+        "approved_hash": {
+          "description": "The content hash a person approved on this machine. The schedule runs only while it equals `content_hash`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "retired_at": {
+          "description": "When the entry (or the whole file) left the repository. A retired schedule never runs; its history stays.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        },
+        "problem": {
+          "description": "Why the entry can't be read now, worded for a person.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "key",
+        "content_hash"
       ]
     },
     "GroupMatch": {

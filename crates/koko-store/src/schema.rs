@@ -902,6 +902,81 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX terminal_command_history_project ON terminal_command_history(project_id, id);
     COMMIT;
     ",
+    // Shared schedules (#300): a schedule read from the repository's `.koko/schedules.json`. `repo` is its
+    // `ScheduleRepoSource` as JSON and `repo_key` its key there (one row per key and project). `runnable` is 0 while a
+    // shared schedule is not approved for its current content, or retired: claiming a run checks it, so nothing the
+    // repository carries runs without that approval, whatever else reads the row.
+    "
+    BEGIN;
+    ALTER TABLE schedules ADD COLUMN repo TEXT;
+    ALTER TABLE schedules ADD COLUMN repo_key TEXT;
+    ALTER TABLE schedules ADD COLUMN runnable INTEGER NOT NULL DEFAULT 1;
+    CREATE UNIQUE INDEX schedules_repo_key ON schedules(project_id, repo_key) WHERE repo_key IS NOT NULL;
+    COMMIT;
+    ",
+    // Fork lineage (#277): a thread forked from another thread on this
+    // machine records its source thread and turn, how the provider
+    // conversation carried over, and where it runs (`ForkLineage` as JSON).
+    "
+    BEGIN;
+    ALTER TABLE threads ADD COLUMN forked_from TEXT;
+    COMMIT;
+    ",
+    // Checkpoints key by (thread, turn) (#277): a fork copies its source's
+    // kept turns under the same turn ids, so one turn id can hold a
+    // checkpoint in two threads.
+    "
+    BEGIN;
+    CREATE TABLE checkpoints_v2 (
+        turn_id TEXT NOT NULL,
+        thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+        before_commit TEXT NOT NULL,
+        after_commit TEXT,
+        created_at TEXT NOT NULL,
+        provider_turn_id TEXT,
+        provider_turn_end TEXT,
+        repos TEXT,
+        incomplete INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (thread_id, turn_id)
+    );
+    INSERT INTO checkpoints_v2(turn_id, thread_id, before_commit, after_commit, created_at, provider_turn_id, provider_turn_end, repos, incomplete)
+    SELECT turn_id, thread_id, before_commit, after_commit, created_at, provider_turn_id, provider_turn_end, repos, incomplete
+    FROM checkpoints ORDER BY rowid;
+    DROP TABLE checkpoints;
+    ALTER TABLE checkpoints_v2 RENAME TO checkpoints;
+    CREATE INDEX checkpoints_thread ON checkpoints(thread_id, created_at);
+    COMMIT;
+    ",
+    // Send receipts key by (thread, message) (#277): a fork's copied log
+    // carries the source's turn_started message ids, so the retry-safe
+    // receipt index can no longer be global.
+    "
+    BEGIN;
+    DROP INDEX events_turn_started_message_id;
+    CREATE UNIQUE INDEX events_turn_started_message_id
+      ON events(thread_id, json_extract(payload, '$.message_id'))
+      WHERE kind = 'turn_started';
+    COMMIT;
+    ",
+    // Pinned messages (#282): one row per pinned transcript message, current
+    // state beside the `message_pin_updated` events that maintain it. The
+    // preview snapshot keeps a pin readable when its history page is not
+    // loaded, and after its turn is rewound away.
+    "
+    BEGIN;
+    CREATE TABLE thread_message_pins (
+        thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+        message_id TEXT NOT NULL,
+        turn_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        role TEXT NOT NULL,
+        preview TEXT NOT NULL,
+        pinned_at TEXT NOT NULL,
+        PRIMARY KEY (thread_id, message_id)
+    );
+    CREATE INDEX thread_message_pins_thread ON thread_message_pins(thread_id, seq);
+    COMMIT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {

@@ -436,8 +436,11 @@ pub async fn status(cwd: &Path) -> Result<GitStatus> {
     if state != RepoState::Repo {
         return Ok(GitStatus {
             is_git: false,
+            // Only git's own "not a repository" answer stays silent; anything else says why it is not known (#415).
             issue: match state {
                 RepoState::Unsafe(message) => Some(message),
+                RepoState::Failed(reason) => Some(format!("Git could not read this folder: {reason}")),
+                RepoState::Missing => Some("This folder no longer exists.".to_string()),
                 _ => None,
             },
             branch: None,
@@ -1184,5 +1187,20 @@ mod star_tests {
         assert!(star_in("/nonexistent/koko-test/gh", "koko-test/project").await.is_err());
         let (_dir, gh, _) = fake(1, "gh: Forbidden (HTTP 403)");
         assert!(star_in(&gh, "koko-test/project").await.unwrap_err().to_string().contains("403"));
+    }
+
+    #[tokio::test]
+    async fn status_names_why_git_could_not_read_a_folder_instead_of_calling_it_plain() {
+        let root = std::env::temp_dir().join(format!("koko-status-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&root).unwrap();
+        let plain = status(&root).await.unwrap();
+        assert!(!plain.is_git && plain.issue.is_none(), "{plain:?}");
+        std::fs::write(root.join(".git"), "garbage\n").unwrap();
+        let unread = status(&root).await.unwrap();
+        assert!(!unread.is_git);
+        assert!(unread.issue.as_deref().is_some_and(|issue| issue.starts_with("Git could not read this folder:")), "{unread:?}");
+        let gone = status(&root.join("gone")).await.unwrap();
+        assert_eq!(gone.issue.as_deref(), Some("This folder no longer exists."));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

@@ -52,6 +52,7 @@ fn thread_in(host: &Host, project: &Project, title: &str, minutes_ago: i64) -> T
         subagent: None,
         delegation: None,
         members: Vec::new(),
+        forked_from: None,
     };
     host.state.store.thread_upsert(&thread).unwrap();
     thread
