@@ -21,12 +21,15 @@ import {
   type ProviderKind,
   type Thread,
 } from '../../../../packages/koko-client/src/types.ts'
-import type { NavState, SidebarFilter } from '../nav/store.ts'
+import type { ActivitySection, NavState, SidebarFilter } from '../nav/store.ts'
+import { activityRows } from './activity.ts'
+import { frameRows } from './cards.ts'
 
 export const MAX_PROJECT_THREADS = 8
 
 export type Row = { frame?: 'first' | 'middle' | 'last' | 'only' } & (
   | { kind: 'message'; key: string; text: string; clearFilter?: boolean }
+  | { kind: 'section'; key: string; section: ActivitySection; count: number; open: boolean; first: boolean }
   | {
       kind: 'project'
       key: string
@@ -50,12 +53,14 @@ export type Row = { frame?: 'first' | 'middle' | 'last' | 'only' } & (
       childCount: number
       childrenOpen: boolean
       nested: boolean
+      activityProject?: Project | null
+      settle?: 'settle' | 'reopen'
       /** Tree connectors (`flatTree`): the last of its siblings, and a bit per outer level whose stem runs on past it. */
       last?: boolean
       rails?: number
     }
-  | { kind: 'child'; key: string; thread: Thread; depth: number; childCount: number; childrenOpen: boolean; last?: boolean; rails?: number }
-  | { kind: 'more'; key: string; projectId: string; count: number; showAll: boolean; older?: boolean }
+  | { kind: 'child'; key: string; thread: Thread; depth: number; childCount: number; childrenOpen: boolean; last?: boolean; rails?: number; settled?: boolean }
+  | { kind: 'more'; key: string; projectId: string; projectName?: string; count: number; showAll: boolean; older?: boolean }
   /** The Older group's disclosure; its threads follow while it is open. */
   | { kind: 'older'; key: string; projectId: string; open: boolean }
   /** Opens the project's archived threads. */
@@ -122,7 +127,7 @@ export interface SidebarInput {
   nav: Pick<
     NavState,
     'children' | 'activity' | 'unread' | 'dismissed' | 'filter' | 'attentionFilter' | 'projectOrder' | 'composerDrafts' | 'attentionDismissals'
-  > & Partial<Pick<NavState, 'pending' | 'olderOpen'>>
+  > & Partial<Pick<NavState, 'pending' | 'olderOpen' | 'sidebarView' | 'settled' | 'activityCollapsed'>>
   /** Archived threads per project; a project with some ends with an Archived row. */
   archivedCounts?: Record<string, number>
   /** Copies of a project whose folder is gone on their machine (`machines/merged.ts`). */
@@ -158,6 +163,13 @@ export function buildRows(input: SidebarInput): Row[] {
       if (filtering && !threadMatchesFilter(thread, nav.filter, nav.activity[thread.id])) continue
       shown.add(thread.id)
     }
+  }
+
+  if (nav.sidebarView === 'activity') {
+    const activity = activityRows(input, shown, dismissedChildren(nav, input.selectedId))
+    if (activity.length) return withTree(activity)
+    const text = filtering ? filterEmptyText(nav.filter) : nav.attentionFilter ? "You're all caught up. No threads need attention." : 'No activity yet'
+    return [{ kind: 'message', key: '__activity-empty', text, clearFilter: filtering }]
   }
 
   const byProject = new Map<string, Thread[]>()
@@ -310,12 +322,7 @@ export function buildRows(input: SidebarInput): Row[] {
       }
       if (threads.length === 0) rows.push({ kind: 'no-threads', key: `${project.id}:empty` })
       if (!shown && (input.archivedCounts?.[project.id] ?? 0) > 0) rows.push({ kind: 'archived', key: `${project.id}:archived`, projectId: project.id })
-      // Mark the visible ends after filtering, folding children and adding
-      // paging controls. Each virtual row paints its part of the same outline.
-      const end = rows.length - 1
-      for (let i = threadStart; i <= end; i++) {
-        rows[i]!.frame = i === threadStart ? (i === end ? 'only' : 'first') : i === end ? 'last' : 'middle'
-      }
+      frameRows(rows, threadStart)
     })
   }
 

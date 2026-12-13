@@ -18,7 +18,7 @@ import { ThreadContextChips } from '../coordinator/Header.tsx'
 import { latestRotation, refreshContext } from '../coordinator/rotation.ts'
 import { formatTokens, ROTATION_COPY } from '../../../../packages/koko-client/src/rotation.ts'
 // The window title bar (`views/chrome.tsx` + the thread `Header` in
-// `views/Thread.tsx`): the sidebar toggle and back/forward (or New thread while
+// `views/Thread.tsx`): the sidebar toggle, Koko menu and back/forward (or New thread while
 // the panel is closed) after the traffic lights, then the route header over the
 // content column: provider mark, title (double-click renames), Hand off, the ⋯
 // thread menu, and the panel toggles. On Windows and Linux the window's own
@@ -36,9 +36,13 @@ import { subagentPhase, subagentTypeLabel } from '../../../../packages/koko-clie
 import type { Thread } from '../../../../packages/koko-client/src/types.ts'
 import { Icon } from '../icons.tsx'
 import { Button } from '../kit/Button.tsx'
+import { SpinIcon } from '../kit/Spin.tsx'
+import { loadProviders } from './live.ts'
+import { useAddProject } from '../sidebar/rows.tsx'
+import { UI_ZOOM_STEPS, availableSteps, resetZoom, useUiZoom, zoomIn, zoomOut } from '../shell/uiZoom.ts'
 import { IconButton } from '../kit/IconButton.tsx'
 import { callThread, getState, set, useApp, usePaneAccess, focusPane, getFocusedPaneId } from '../state.ts'
-import { ink, Label, ProviderMark, REDUCED_MOTION, useTheme } from '../ui.tsx'
+import { ink, Label, LOGO_SVG, ProviderMark, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { archiveThread, updateThread } from './actions.ts'
 import { N } from './glyphs.ts'
 import { goBack, goForward, newThread, openThread, useNavigationAvailability } from './history.ts'
@@ -49,13 +53,15 @@ import { providerLabel } from '../sidebar/model.ts'
 import { useSidebarDragging, useSidebarWidth } from '../shell/layout.ts'
 import { drawerSlide, fadeTo } from '../shell/motion.ts'
 import { usePanelDurationMs } from '../motion/panelDuration.ts'
-import { SHORTCUT } from '../platform/keys.ts'
+import { isMacKeys, SHORTCUT } from '../platform/keys.ts'
 import { useWindowControlsLayout, WindowControls } from './WindowControls.tsx'
 
 export const TITLEBAR = 46
 export const RAIL = 52
 export const SIDEBAR = 256
-
+const APP_MENU_WIDTH = 88
+const DIVIDER_GAP = 2
+const navActionsWidth = (panelOpen: boolean) => panelOpen ? 56 : 28
 
 /** Notes and Usage have no thread panel. Pull requests allow a temporary peek;
  *  Tasks use their own sidebar. The saved Home preference is unchanged. */
@@ -122,8 +128,11 @@ export function TitleBar({ panelOpen, panelSlideOpen }: { panelOpen: boolean; pa
   const { leading, trailing } = useWindowControlsLayout()
   // The title column rides the panel slide, so it follows the slide's start (a frame after the panel's
   // content mounts on open), not the toggle itself.
-  const titleStart = panelSlideOpen ? RAIL + sidebarWidth : leading + 84
-  const panelless = page === 'notes' || page === 'usage'
+  const showNavigation = !settingsOpen && page !== 'notes' && page !== 'usage'
+  const showDivider = (showNavigation && !panelOpen) || (!settingsOpen && page === 'notes')
+  const menuEnd = leading + APP_MENU_WIDTH + (showDivider ? 1 + 2 * DIVIDER_GAP : 0)
+  const navEnd = menuEnd + (showNavigation ? 28 + navActionsWidth(panelOpen) : 0)
+  const titleStart = panelSlideOpen ? Math.max(RAIL + sidebarWidth, navEnd) : navEnd
   const toggle = () => {
     setNav({ panelInstant: false })
     if (getNav().page === 'pulls') setNav({ pullsPeek: !getNav().pullsPeek })
@@ -132,11 +141,15 @@ export function TitleBar({ panelOpen, panelSlideOpen }: { panelOpen: boolean; pa
   return (
     // A cached island (native/README.md): replays while the rest of the window animates.
     <div {...ISLAND} windowDrag testId="titlebar-drag" style={{ display: 'flex', width: '100%', height: TITLEBAR, flexShrink: 0, position: 'relative' }}>
-      {!panelless && !settingsOpen && (
-        <div style={{ position: 'absolute', left: leading, top: 0, height: TITLEBAR, display: 'flex', alignItems: 'center' }}>
+      <div style={{ position: 'absolute', left: leading, top: 0, height: TITLEBAR, display: 'flex', alignItems: 'center' }}>
+        {showNavigation && (
           <ChromeIcon icon={N.layoutSidebar} label="Toggle thread sidebar" tooltip="Toggle sidebar (⌘B)" onClick={toggle} testId="sidebar-toggle" />
-          {/* `IconSwap`: back/forward give way to New thread while the panel is closed.
-              The incoming state fades up (kit `Swap`); ⌘B swaps at once. */}
+        )}
+        <AppMenu />
+        {showDivider && (
+          <div style={{ width: 1, height: 16, marginLeft: DIVIDER_GAP, marginRight: DIVIDER_GAP, backgroundColor: ink(t, 0.18) }} />
+        )}
+        {showNavigation && (
           <NavSwap panelOpen={panelOpen} instant={REDUCED_MOTION || instant}>
             {panelOpen ? (
               <>
@@ -147,9 +160,9 @@ export function TitleBar({ panelOpen, panelSlideOpen }: { panelOpen: boolean; pa
               <ChromeIcon icon={N.newThread} label="New thread" tooltip="New thread" onClick={() => newThread()} testId="titlebar-new-thread" />
             )}
           </NavSwap>
-        </div>
-      )}
-      {panelOpen && !settingsOpen && (
+        )}
+      </div>
+      {panelOpen && !settingsOpen && RAIL + sidebarWidth > navEnd && (
         // The 1×20 tick at the content column's leading edge.
         <div style={{ position: 'absolute', left: RAIL + sidebarWidth, top: 13, width: 1, height: 20, backgroundColor: t.variant === 'dark' ? 'rgba(255, 255, 255, 0.09)' : 'rgba(0, 0, 0, 0.10)' }} />
       )}
@@ -158,7 +171,7 @@ export function TitleBar({ panelOpen, panelSlideOpen }: { panelOpen: boolean; pa
         // Split (ADE-67): only the toggles, in the room `SplitStrips` leaves them. A drag region painted over the strips
         // takes every press there first (bubble order is topmost first) and moves the window instead.
         <>
-          <SplitStrips panelOpen={panelOpen} />
+          <SplitStrips panelOpen={panelOpen} minLeft={navEnd} />
           <div testId="split-toggles" style={{ position: 'absolute', top: 0, right: 8 + trailing, height: TITLEBAR, display: 'flex', alignItems: 'center', gap: 8, paddingRight: 12 }}>
             <PanelToggles />
           </div>
@@ -167,9 +180,9 @@ export function TitleBar({ panelOpen, panelSlideOpen }: { panelOpen: boolean; pa
         <motion.div
           windowDrag
           initial={false}
-          animate={{ left: panelless ? leading : titleStart }}
+          animate={{ left: titleStart }}
           transition={REDUCED_MOTION || instant || resizing || panelMs === 0 ? { duration: 0 } : drawerSlide(panelSlideOpen)}
-          style={{ position: 'absolute', top: 0, right: 8 + trailing, height: TITLEBAR, display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 20, paddingRight: 12 }}
+          style={{ position: 'absolute', top: 0, right: 8 + trailing, height: TITLEBAR, display: 'flex', alignItems: 'center', gap: 8, paddingLeft: page === 'notes' ? 0 : 20, paddingRight: 12 }}
         >
           {!settingsOpen && page === 'home' && <ThreadHeader />}
           {!settingsOpen && page === 'notes' && <NotesBar />}
@@ -190,7 +203,7 @@ function NotesBar() {
   const exists = useNotes((s) => !!s.selected && s.notes.some((n) => n.id === s.selected))
   if (selected && (!loaded || exists)) return exists ? <NoteEditorBar id={selected} /> : null
   return (
-    <div style={{ display: 'flex', flexGrow: 1, alignItems: 'center', gap: 8, paddingLeft: 12, paddingRight: 8 }}>
+    <div style={{ display: 'flex', flexGrow: 1, alignItems: 'center', gap: 8, paddingLeft: 6, paddingRight: 8 }}>
       <NotesHeaderTitle />
       <div style={{ flexGrow: 1 }} />
       <NotesHeaderActions />
@@ -198,14 +211,88 @@ function NotesBar() {
   )
 }
 
+type AgentCheck = { state: 'idle' } | { state: 'checking' } | { state: 'done'; ready: number }
+
+/** Interface size (#292): Zoom in / Zoom out / Actual size, open while stepping, disabled at either end. */
+function ZoomMenuItems() {
+  const { zoom, display } = useUiZoom()
+  const steps = availableSteps(display)
+  return <>
+    <MenuSeparator />
+    <MenuItem id="zoom-in" icon={N.zoomIn} label="Zoom in" shortcut="⌘+" keepOpen disabled={zoom >= steps[steps.length - 1]} onSelect={zoomIn} />
+    <MenuItem id="zoom-out" icon={N.zoomOut} label="Zoom out" shortcut="⌘−" keepOpen disabled={zoom <= UI_ZOOM_STEPS[0]} onSelect={zoomOut} />
+    <MenuItem id="actual-size" icon={N.actualSize} label="Actual size" shortcut="⌘0" disabled={zoom === 1} onSelect={resetZoom} />
+  </>
+}
+
+function AppMenu() {
+  const t = useTheme()
+  const version = useNav((s) => s.version)
+  const [check, setCheck] = useState<AgentCheck>({ state: 'idle' })
+  const [open, setOpen] = useState(false)
+  const addProject = useAddProject()
+  const reloadAgents = async () => {
+    if (check.state === 'checking') return
+    setCheck({ state: 'checking' })
+    try {
+      const providers = await loadProviders(true)
+      setCheck({ state: 'done', ready: providers.filter((p) => p.available).length })
+    } catch {
+      setCheck({ state: 'idle' })
+    }
+  }
+  return (
+    <Menu
+      open={open}
+      onOpenChange={(next) => {
+        setOpen(next)
+        if (!next && check.state === 'done') setCheck({ state: 'idle' })
+      }}
+      minWidth={224}
+      testId="app-menu"
+      rootStyle={{ width: APP_MENU_WIDTH, flexShrink: 0 }}
+      trigger={() => (
+        <Button variant="ghost" size="md" icon={LOGO_SVG} chevron label="Koko menu" style={{ width: APP_MENU_WIDTH, gap: 4, paddingLeft: 4, paddingRight: 4 }}>
+          <Label color={t.text} size={17} weight={700} style={{ pointerEvents: 'none' }}>
+            Koko
+          </Label>
+        </Button>
+      )}
+    >
+      <MenuItem id="add" icon={N.folderOpen} label="Add project" onSelect={() => void addProject()} />
+      <MenuItem id="settings" icon={N.settings} label="Settings" shortcut="⌘," onSelect={() => setNav({ settingsOpen: true })} />
+      <MenuItem id="commands" icon={N.command} label="Commands and shortcuts" shortcut="⌘K" onSelect={() => setNav({ paletteOpen: true })} />
+      {/* macOS has these in the View menu of the menu bar (`ui_zoom.rs`). */}
+      {!isMacKeys() && <ZoomMenuItems />}
+      <MenuSeparator />
+      <MenuItem
+        id="reload"
+        iconNode={
+          // `IconSwap`: refresh ↔ spinner ↔ check cross-swap in the menu's icon slot.
+          <SwapOnChange kind="icon" active={check.state} style={{ width: 16, height: 16 }}>
+            {check.state === 'checking' ? <SpinIcon source={N.loader} size={16} color={ink(t, 0.8)} /> : <Icon source={check.state === 'idle' ? N.refresh : N.circleCheck} size={16} color={ink(t, 0.8)} />}
+          </SwapOnChange>
+        }
+        label="Reload agents"
+        keepOpen
+        detail={check.state === 'checking' ? 'Checking…' : check.state === 'done' ? (check.ready === 1 ? '1 ready' : `${check.ready} ready`) : undefined}
+        onSelect={() => void reloadAgents()}
+      />
+      <MenuItem id="agent-settings" icon={N.settings} label="Agent settings" onSelect={() => setNav({ settingsOpen: true })} />
+      <MenuSeparator />
+      <MenuItem id="about" icon={N.info} label="About Koko" detail={version ?? undefined} onSelect={() => setNav({ settingsOpen: true })} />
+    </Menu>
+  )
+}
+
 function NavSwap({ panelOpen, instant, children }: { panelOpen: boolean; instant: boolean; children: ReactNode }) {
-  const style = { width: 56, height: 28, justifyContent: panelOpen ? 'flex-start' : 'center' } as const
+  const style = { width: navActionsWidth(panelOpen), height: 28, justifyContent: 'flex-start' } as const
   const active = panelOpen ? 'history' : 'new-thread'
   // The first state shows without motion; each later swap plays unless it came from ⌘B.
   const [shown, setShown] = useState({ active, play: false })
   if (shown.active !== active) setShown({ active, play: !instant })
   return (
-    <div style={{ display: 'flex', width: 56, height: 28 }}>
+    <div style={{ display: 'flex', ...style }}>
       {!shown.play || shown.active !== active ? (
         <div key={active} style={{ display: 'flex', alignItems: 'center', ...style }}>
           {children}
@@ -474,14 +561,13 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
  * window's trailing edge.
  */
 const TOGGLES_ROOM = 92
-function SplitStrips({ panelOpen }: { panelOpen: boolean }) {
+function SplitStrips({ panelOpen, minLeft }: { panelOpen: boolean; minLeft: number }) {
   const t = useTheme()
   const root = useSplitRoot()
   const rects = usePaneRects()
   const windowWidth = useWindowWidth()
   const leaves = collectThreadPanes(root).filter((leaf) => rects.has(leaf.id) && !isLowerLeaf(rects, leaf.id))
-  const { leading, trailing } = useWindowControlsLayout()
-  const minLeft = panelOpen ? 0 : leading + 84
+  const { trailing } = useWindowControlsLayout()
   const maxRight = windowWidth - 8 - trailing - TOGGLES_ROOM
   return <>{leaves.map((leaf, index) => {
     const r = rects.get(leaf.id)!

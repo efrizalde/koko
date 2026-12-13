@@ -13,7 +13,7 @@ import { dropIndex, moveProject, orderProjects } from '@/state/sidebarOrganize'
 import { isFreeChatProject } from '../../../../packages/koko-client/src/types.ts'
 import { isWindowVisible } from '../native/visibility.ts'
 import { listScrollTop } from '../native/listScroll.ts'
-import { CoordinatorMark, ProjectMark, markSlot, rowIndent } from './marks.tsx'
+import { CoordinatorMark, ProjectMark, iconGap, markSlot, rowIndent } from './marks.tsx'
 import { addWindowKeyHandler } from '../nav/keys.ts'
 import { getNav, setNav } from '../nav/store.ts'
 import { getState, subscribe as subscribeState } from '../state.ts'
@@ -427,7 +427,7 @@ function GhostRow({ row }: { row: Row }) {
   const label = header ? row.project.name : thread ? thread.coordinator_project_id ? 'Coordinator' : thread.title || 'Untitled' : row.kind === 'more' ? `Show ${row.count} more` : row.kind === 'no-threads' ? 'No threads yet' : ''
   const indent = rowIndent(row.kind === 'thread' || row.kind === 'child' ? row.depth : 0) + (row.frame ? 7 : 0)
   return (
-    <div style={{ pointerEvents: 'none', display: 'flex', alignItems: 'center', gap: 8, height: header ? HEADER : (rowHeight(row) ?? 30), flexShrink: 0, paddingLeft: indent, paddingRight: 8 }}>
+    <div style={{ pointerEvents: 'none', display: 'flex', alignItems: 'center', gap: iconGap, height: header ? HEADER : (rowHeight(row) ?? 30), flexShrink: 0, paddingLeft: indent, paddingRight: 8 }}>
       {header && <ProjectMark project={row.project} open={row.open} />}
       {thread && <div style={markSlot}>{thread.coordinator_project_id ? <CoordinatorMark /> : <ProviderMark kind={thread.provider.kind} size={12} />}</div>}
       <Label color={header ? t.text : t.textSecondary} weight={header ? 600 : undefined} truncate style={{ pointerEvents: 'none' }}>{label}</Label>

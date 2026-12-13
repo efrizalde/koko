@@ -1,7 +1,6 @@
 // The "All machines" filter on the sidebar's lists.
 import { expect, test } from 'bun:test'
-import { filterByMachine } from './MachineFilter.tsx'
-import { activeMachineFilter } from './MachineFilter.tsx'
+import { activeMachineFilter, connectedRemoteNames, filterByMachine } from './MachineFilter.tsx'
 
 const projects = [{ id: 'both' }, { id: 'only-vps' }, { id: 'only-mac' }, { id: 'free' }]
 const threads = [{ id: 'a' }, { id: 'b', machineId: 'vps' }, { id: 'c', machineId: 'sat' }]
@@ -22,7 +21,18 @@ test('one machine: its threads, the projects it has a checkout of, and free chat
   expect(mac.projects.map((p) => p.id)).toEqual(['both', 'only-mac', 'free'])
 })
 test('a machine that is gone is treated as no filter by the header', () => {
-  const rows = [{ machineId: 'mac' }, { machineId: 'vps' }] as never[]
+  const rows = [{ machineId: 'mac', offline: false }, { machineId: 'vps', offline: false }]
   expect(activeMachineFilter(rows, 'nobody')).toBeNull()
-  expect(activeMachineFilter(rows, 'vps')).toEqual({ machineId: 'vps' } as never)
+  expect(activeMachineFilter(rows, 'vps')).toBe(rows[1])
+})
+
+test('Activity labels only connected remote machines, never the current machine or cached offline copies', () => {
+  const local = { machineId: 'mac', name: 'This computer', isLocal: true, offline: false }
+  const remote = { machineId: 'vps', name: 'Build server', isLocal: false, offline: false }
+  const offline = { machineId: 'sat', name: 'Laptop', isLocal: false, offline: true }
+  expect(connectedRemoteNames([])).toBeNull()
+  expect(connectedRemoteNames([local])).toBeNull()
+  expect(connectedRemoteNames([local, offline])).toBeNull()
+  expect(connectedRemoteNames([local, remote, offline])).toEqual(new Map([['vps', 'Build server']]))
+  expect(connectedRemoteNames([local, { ...remote, offline: true }])).toBeNull()
 })

@@ -35,15 +35,16 @@ const frameSpace = { first: topSpace, middle: 0, last: bottomSpace, only: topSpa
 /** Each row's height in the list, padding included (rows.tsx). Null: not known. */
 export function rowHeight(row: Row): number | null {
   switch (row.kind) {
+    case 'project':
+    case 'section':
+      return row.first ? 28 : 40
     case 'thread':
     case 'more':
     case 'no-threads':
     case 'older':
     case 'archived':
     case 'child':
-      return (row.kind === 'child' ? 32 : 30) + (row.frame ? frameSpace[row.frame] : 0)
-    case 'project':
-      return row.first ? 28 : 40
+      return (row.kind === 'child' ? 32 : row.kind === 'thread' && row.activityProject !== undefined ? 48 : 30) + (row.frame ? frameSpace[row.frame] : 0)
     case 'recents':
       return 40
     case 'message':
@@ -329,6 +330,8 @@ export function diffRows(prev: readonly Row[], next: readonly Row[]): { groups: 
   const nextKeys = new Set(next.map((r) => r.key))
   const groups: Group[] = []
   const total = (rows: Row[]) => {
+    // A disclosure mounts its entire run. Keep large sections virtualized.
+    if (rows.length > 32) return null
     let sum = 0
     for (const row of rows) {
       const h = rowHeight(row)

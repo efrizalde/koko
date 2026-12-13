@@ -4,6 +4,7 @@ import { expect, test } from 'bun:test'
 import type { Thread } from '../../../../packages/koko-client/src/types.ts'
 import { getState, set } from '../state.ts'
 import { upsertThread } from './live.ts'
+import { getNav, setNav } from './store.ts'
 
 const thread = (id: string, extra: Record<string, unknown> = {}): Thread =>
   ({
@@ -34,4 +35,20 @@ test('a live event never lists a record thread, and removes one somehow listed',
   // A normal thread still lists through the same path.
   upsertThread(thread('fresh'))
   expect(getState().threads.map((t) => t.id).sort()).toEqual(['fresh', 'mine'])
+})
+
+test('a newer live revision reopens a settled thread even with identical list metadata', () => {
+  const { threads } = getState()
+  const { settled } = getNav()
+  try {
+    set({ threads: [thread('done')] })
+    setNav({ settled: { done: { seq: 5, at: 100 } } })
+    upsertThread(thread('done', { last_seq: 4 }))
+    expect(getNav().settled.done?.seq).toBe(5)
+    upsertThread(thread('done', { last_seq: 6 }))
+    expect(getNav().settled.done).toBeUndefined()
+  } finally {
+    set({ threads })
+    setNav({ settled })
+  }
 })

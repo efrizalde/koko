@@ -114,6 +114,13 @@ export function upsertThread(thread: Thread) {
   const threads = getState().threads
   const index = threads.findIndex((t) => t.id === thread.id && !t.machineId)
   if (index >= 0 && threads[index]!.last_seq > thread.last_seq) return
+  // A new event can reopen a settled thread even when the list metadata didn't change.
+  const settled = getNav().settled
+  if (settled[thread.id] && (thread.last_seq > settled[thread.id]!.seq || thread.pinned || thread.status === 'running' || thread.status === 'awaiting-approval')) {
+    const next = { ...settled }
+    delete next[thread.id]
+    setNav({ settled: next })
+  }
   // An update that changes nothing the lists show keeps the same array: no commit, no layout.
   if (index >= 0 && threadKey(threads[index]!) === threadKey(thread)) return
   if (thread.status === 'archived') {
@@ -299,6 +306,9 @@ interface Prefs {
   unread?: NavState['unread']
   attentionDismissals?: NavState['attentionDismissals']
   olderOpen?: NavState['olderOpen']
+  sidebarView?: NavState['sidebarView']
+  activityCollapsed?: NavState['activityCollapsed']
+  settled?: NavState['settled']
   spaceId?: string
   spaceViews?: NavState['spaceViews']
 }
@@ -315,6 +325,7 @@ let prefsTimer: ReturnType<typeof setTimeout> | undefined
 let lastPrefs = ''
 let pendingPrefs: (() => void) | undefined
 let stops: (() => void)[] = []
+let previousPrefs: Prefs | undefined
 function persistPrefs() {
   const prefs: Prefs = {
     collapsed: getState().collapsed,
@@ -325,9 +336,15 @@ function persistPrefs() {
     unread: getNav().unread,
     attentionDismissals: getNav().attentionDismissals,
     olderOpen: getNav().olderOpen,
-    ...(getNav().spaceId ? { spaceId: getNav().spaceId! } : {}),
+    sidebarView: getNav().sidebarView,
+    activityCollapsed: getNav().activityCollapsed,
+    settled: getNav().settled,
+    spaceId: getNav().spaceId ?? undefined,
     spaceViews: getNav().spaceViews,
   }
+  // Activity updates and streaming tokens don't change the persisted workspace.
+  if (previousPrefs && (Object.keys(prefs) as (keyof Prefs)[]).every(key => prefs[key] === previousPrefs![key])) return
+  previousPrefs = prefs
   const text = JSON.stringify(prefs)
   if (text === lastPrefs) return
   lastPrefs = text
@@ -369,7 +386,13 @@ export function startLive() {
   const prefs = readPrefs()
   lastPrefs = JSON.stringify(prefs)
   set({ collapsed: prefs.collapsed ?? {}, ...(prefs.sidebarOpen === undefined ? {} : { sidebarOpen: prefs.sidebarOpen }) })
-  setNav({ projectOrder: prefs.projectOrder ?? [], machineFilter: prefs.machineFilter ?? null, filter: prefs.filter ?? DEFAULT_FILTER, unread: prefs.unread ?? {}, attentionDismissals: prefs.attentionDismissals ?? {}, olderOpen: prefs.olderOpen ?? {}, spaceId: prefs.spaceId ?? null, spaceViews: prefs.spaceViews ?? {} })
+  setNav({
+    projectOrder: prefs.projectOrder ?? [], machineFilter: prefs.machineFilter ?? null, filter: prefs.filter ?? DEFAULT_FILTER,
+    unread: prefs.unread ?? {}, attentionDismissals: prefs.attentionDismissals ?? {}, olderOpen: prefs.olderOpen ?? {},
+    sidebarView: prefs.sidebarView === 'activity' ? 'activity' : 'projects',
+    activityCollapsed: prefs.activityCollapsed ?? {}, settled: prefs.settled ?? {},
+    spaceId: prefs.spaceId ?? null, spaceViews: prefs.spaceViews ?? {},
+  })
   stops.push(subscribe(persistPrefs), subscribeNav(persistPrefs))
 
   const events = client.subscribeEvents({ include_tool_output: false }, (event) => { if (getClient() === client) onEvent(event) })
@@ -470,5 +493,6 @@ function stopLive() {
   stops = []
   clearTimeout(prefsTimer); pendingPrefs?.(); pendingPrefs = undefined
   clearTimeout(activityTimer); clearInterval(limitsTimer); limitsTimer = undefined
+  previousPrefs = undefined
   started = false; owner = null; lastPrefs = ''; childLoads.clear(); archived.clear()
 }

@@ -1,24 +1,16 @@
-// The thread panel: the Koko app menu with search and
-// the bell, the environment switcher, New chat and Resume session, then
-// projects with their threads and Recents. Rows are 28px with an 8px radius;
-// hover and selection share `--sidebar-accent`.
-//
 // Native virtualization bounds paint; height-correct slots also bound rich
 // React mounts while keeping logical row identities and scroll anchors.
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useGpuix, type PublicInstance } from '@gpuix/react'
 import { SidebarWindow, type SidebarWindowEntry } from './sidebar/Window.tsx'
+import { iconGap, markSlot, rowIndent } from './sidebar/marks.tsx'
 import { Icon } from './icons.tsx'
-import { SpinIcon } from './kit/Spin.tsx'
-import { loadProviders } from './nav/live.ts'
 import { N } from './nav/glyphs.ts'
-import { UI_ZOOM_STEPS, availableSteps, resetZoom, useUiZoom, zoomIn, zoomOut } from './shell/uiZoom.ts'
-import { isMacKeys } from './platform/keys.ts'
 import { newThread, openThread } from './nav/history.ts'
-import { ContextMenu, Menu, MenuItem, MenuLabel, MenuSeparator, muted } from './nav/overlay.tsx'
+import { ContextMenu, MenuItem, MenuLabel, muted } from './nav/overlay.tsx'
 import { Kbd } from './kit/Kbd.tsx'
 import { getNav, setNav, useNav, type NavState } from './nav/store.ts'
-import { filterByMachine, MachineFilter, MachinesFooter } from './sidebar/MachineFilter.tsx'
+import { activeMachineFilter, connectedRemoteNames, filterByMachine, MachineFilter, MachinesFooter } from './sidebar/MachineFilter.tsx'
 import { buildRows, type Row } from './sidebar/model.ts'
 import { cursorHome, focusableRowKeys, stepCursor } from './sidebar/cursor.ts'
 import { noteRegionFocus, registerFocusRegion, useActiveRegion } from './nav/focusRegions.ts'
@@ -26,12 +18,14 @@ import type { RowKeyEvent, RowKeyboard } from './sidebar/rows.tsx'
 import { attentionItems, type AttentionKind } from '../../../packages/koko-client/src/threadAttention.ts'
 import { BlockRow, inProjectBlock, setReorderContext } from './sidebar/reorder.tsx'
 import { DisclosureGroup, diffRows, liveGroups, markDisclosure, withGroups, rowHeight, type Group } from './sidebar/motion.tsx'
-import { Button } from './kit/Button.tsx'
-import { Rise, SwapOnChange } from './motion/kit.tsx'
+import { Rise } from './motion/kit.tsx'
 import { ARRIVAL_LEAD, TreeMotion, TreeRise, type TreeMotionState } from './tree/Tree.tsx'
 import { pressRow } from './shell/motion.ts'
 import {
   accent,
+  ActivityHeader,
+  SidebarMachines,
+  toggleActivitySection,
   accentActive,
   ChildRow,
   EmptySpaceRow,
@@ -48,7 +42,6 @@ import {
   rowPhase,
   SectionLabel,
   ThreadRow,
-  useAddProject,
 } from './sidebar/rows.tsx'
 import { getState, goneCopiesOf, loadMoreThreads, machinesOfProject, prefetchVisible, toggleProject as toggleProjectState, useApp, type StateThread } from './state.ts'
 import { machineHub, useMachines } from './machines/index.ts'
@@ -56,7 +49,7 @@ import { useCurrentSpace, useCurrentSpaceId } from './spaces/current.ts'
 import { inSpace } from '../../../packages/koko-client/src/spaces.ts'
 import { useSpaces } from './spaces/store.ts'
 import { isFreeChatProject, type Project } from '../../../packages/koko-client/src/types.ts'
-import { ink, Label, LOGO_SVG, useTheme } from './ui.tsx'
+import { Label, useTheme } from './ui.tsx'
 import type { Theme } from './theme.ts'
 
 // ChildRow reads live content. Only changes to placement, visibility or the leave timer need a new tree.
@@ -91,8 +84,8 @@ export function Sidebar() {
   const allThreads = useApp((s) => s.threads)
   const chosen = useNav((s) => s.machineFilter)
   const machines = useMachines()
-  // The "All machines" filter: one machine's threads, and the projects with a checkout there. A machine that is gone counts as all; with no filter these are the app's own arrays.
-  const machineFilter = chosen && machines.some((machine) => machine.machineId === chosen) ? chosen : null
+  const machineFilter = activeMachineFilter(machines, chosen)?.machineId ?? null
+  const machineNames = useMemo(() => connectedRemoteNames(machines), [machines])
   const { projects, threads } = useMemo(() => filterByMachine(allProjects, allThreads, machineFilter, machineHub().localMachineId, machinesOfProject, isFreeChatProject), [allProjects, allThreads, machineFilter])
   const selectedId = useApp((s) => s.selectedId)
   const draft = useApp((s) => s.draft)
@@ -100,8 +93,11 @@ export function Sidebar() {
   const collapsed = useApp((s) => s.collapsed)
   const selectChildren = useMemo(childLayoutSelector, [])
   const children = useNav(selectChildren)
-  // Only the Working filter changes membership on activity updates. Mounted rows own their glyphs.
-  const activity = useNav((s) => s.filter.threads === 'working' ? s.activity : EMPTY_ACTIVITY)
+  const sidebarView = useNav(s => s.sidebarView)
+  const activityCollapsed = useNav(s => s.activityCollapsed)
+  const settled = useNav(s => s.settled)
+  const pending = useNav(s => s.sidebarView === 'activity' || s.attentionFilter ? s.pending : undefined)
+  const activity = useNav(s => s.sidebarView === 'activity' || s.filter.threads === 'working' ? s.activity : EMPTY_ACTIVITY)
   const unread = useNav((s) => s.unread)
   const dismissed = useNav((s) => s.dismissed)
   const filter = useNav((s) => s.filter)
@@ -131,13 +127,13 @@ export function Sidebar() {
         showAll,
         omitted,
         expanded,
-        nav: { children, activity, unread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, olderOpen },
+        nav: { children, activity, unread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, olderOpen, sidebarView, activityCollapsed, settled, pending },
         archivedCounts,
         goneCopies: goneCopiesOf,
         now: Date.now(),
         space: { id: space?.id ?? null, count: spaceCount },
       }),
-    [space, spaceCount, projects, threads, selectedId, draft, onHome, collapsed, showAll, omitted, expanded, children, activity, unread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, olderOpen, archivedCounts, attentionNow],
+    [space, spaceCount, projects, threads, selectedId, draft, onHome, collapsed, showAll, omitted, expanded, children, activity, unread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, olderOpen, archivedCounts, attentionNow, sidebarView, activityCollapsed, settled, pending],
   )
   const toggleChildren = useCallback((id: string, open: boolean) => {
     markDisclosure()
@@ -195,6 +191,7 @@ export function Sidebar() {
   const [listNode, setListNode] = useState<PublicInstance | null>(null)
   const [boxNode, setBoxNode] = useState<PublicInstance | null>(null)
   const [stickyProject, setStickyProject] = useState<Project | null>(null)
+  useEffect(() => { if (sidebarView === 'activity') setStickyProject(null) }, [sidebarView])
   setReorderContext(rows, listNode, boxNode)
   // The keyboard cursor (F6 lands here; ↑/↓ move without opening, Enter opens,
   // ←/→ fold and unfold, F2 and Shift+F10 live on the rows). The focused row
@@ -234,17 +231,20 @@ export function Sidebar() {
       case 'enter':
         if (row.kind === 'thread' || row.kind === 'child') openThread(row.thread.id)
         else if (row.kind === 'project') toggleProjectRow(row.project.id)
+        else if (row.kind === 'section') toggleActivitySection(row)
         else if (row.kind === 'more') (row.older ? loadOlder : toggleMore)(row.projectId)
         else if (row.kind === 'older') toggleOlder(row.projectId)
         else if (row.kind === 'archived') setNav({ archived: { projectId: row.projectId } })
         return
       case 'right':
         if (row.kind === 'project' && !row.open) toggleProjectRow(row.project.id)
+        else if (row.kind === 'section' && !row.open) toggleActivitySection(row)
         else if ((row.kind === 'thread' || row.kind === 'child') && row.childCount > 0 && !row.childrenOpen) toggleChildren(row.thread.id, true)
         else if (row.kind === 'older' && !row.open) toggleOlder(row.projectId)
         return
       case 'left':
         if (row.kind === 'project' && row.open) toggleProjectRow(row.project.id)
+        else if (row.kind === 'section' && row.open) toggleActivitySection(row)
         else if ((row.kind === 'thread' || row.kind === 'child') && row.childrenOpen) toggleChildren(row.thread.id, false)
         else if (row.kind === 'older' && row.open) toggleOlder(row.projectId)
         return
@@ -376,8 +376,20 @@ export function Sidebar() {
 
   return (
     <div onMouseDown={() => noteRegionFocus('sidebar')} style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', ...(activeRegion === 'sidebar' && keyboardNav ? { boxShadow: [{ offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 1, color: t.v('--ring'), inset: true }] } : {}) }}>
-      <BrandRow />
-      <MachineFilter />
+      <div style={{ display: 'flex', alignItems: 'center', paddingTop: 8, paddingBottom: 4, paddingLeft: 6, paddingRight: 8 }}>
+        <MachineFilter />
+        <SidebarIconButton
+          icon={N.search}
+          size="sm"
+          glyph={15}
+          label="Search"
+          tooltip={['Search (⌘K)']}
+          tooltipSide="bottom"
+          onClick={() => setNav({ paletteOpen: true })}
+          testId="sidebar-search"
+        />
+        <NotificationBell />
+      </div>
       <Rise kind="surface" play={enter} style={{ flexGrow: 1, minHeight: 0 }}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 2, paddingLeft: 6, paddingRight: 6, paddingTop: 4, paddingBottom: 6 }}>
         <PrimaryAction
@@ -391,9 +403,11 @@ export function Sidebar() {
         />
         <PrimaryAction icon={N.clock} label="Resume session" onClick={() => openSessions()} testId="resume-session" />
       </div>
-      <SectionLabel text={space && spaceCount >= 2 ? space.name : undefined} project={stickyProject} onReturn={returnToProject} />
+      <SectionLabel text={space && spaceCount >= 2 ? space.name : undefined} project={sidebarView === 'projects' ? stickyProject : null} onReturn={returnToProject} />
       <div testId="sidebar-viewport" ref={setBoxNode} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
-      <SidebarWindow list={listNode} box={boxNode} setList={setListNode} onVisible={onVisibleRows} onProject={setStickyProject} entries={entries} />
+        <SidebarMachines.Provider value={machineNames}>
+          <SidebarWindow key={sidebarView} list={listNode} box={boxNode} setList={setListNode} onVisible={onVisibleRows} onProject={setStickyProject} entries={entries} />
+        </SidebarMachines.Provider>
       </div>
       </Rise>
       <MachinesFooter />
@@ -459,6 +473,10 @@ function sameSidebarRow(a: Row, b: Row): boolean {
   if (a.kind !== b.kind || a.key !== b.key || a.frame !== b.frame) return false
   switch (a.kind) {
     case 'message': return a.text === (b as typeof a).text && a.clearFilter === (b as typeof a).clearFilter
+    case 'section': {
+      const o = b as typeof a
+      return a.open === o.open && a.count === o.count && a.first === o.first
+    }
     case 'project': {
       const o = b as typeof a
       return a.project === o.project && a.first === o.first && a.open === o.open && a.active === o.active &&
@@ -471,16 +489,17 @@ function sameSidebarRow(a: Row, b: Row): boolean {
     case 'thread': {
       const o = b as typeof a
       return a.thread === o.thread && a.depth === o.depth && a.childCount === o.childCount &&
+        a.activityProject === o.activityProject && a.settle === o.settle &&
         a.childrenOpen === o.childrenOpen && a.nested === o.nested && a.last === o.last && a.rails === o.rails
     }
     case 'child': {
       const o = b as typeof a
       return a.thread === o.thread && a.depth === o.depth && a.childCount === o.childCount &&
-        a.childrenOpen === o.childrenOpen && a.last === o.last && a.rails === o.rails
+        a.childrenOpen === o.childrenOpen && a.last === o.last && a.rails === o.rails && a.settled === o.settled
     }
     case 'more': {
       const o = b as typeof a
-      return a.projectId === o.projectId && a.count === o.count && a.showAll === o.showAll && a.older === o.older
+      return a.projectId === o.projectId && a.projectName === o.projectName && a.count === o.count && a.showAll === o.showAll && a.older === o.older
     }
     case 'older': return a.projectId === (b as typeof a).projectId && a.open === (b as typeof a).open
     case 'archived': return a.projectId === (b as typeof a).projectId
@@ -497,6 +516,8 @@ function blockRow(row: Row, ctx: RowContext) {
 function renderRow(row: Row, ctx: RowContext) {
   const focused = ctx.cursorKey === row.key
   switch (row.kind) {
+    case 'section':
+      return <ActivityHeader row={row} kb={ctx.kb} cursorFocused={focused} />
     case 'message':
       return <MessageRow key={row.key} text={row.text} clearFilter={row.clearFilter} />
     case 'project':
@@ -527,6 +548,8 @@ function renderRow(row: Row, ctx: RowContext) {
           childCount={row.childCount}
           childrenOpen={row.childrenOpen}
           nested={row.nested}
+          activityProject={row.activityProject}
+          settle={row.settle}
           last={row.last}
           rails={row.rails}
           selected={ctx.selectedId === row.thread.id}
@@ -545,6 +568,7 @@ function renderRow(row: Row, ctx: RowContext) {
           depth={row.depth}
           childCount={row.childCount}
           childrenOpen={row.childrenOpen}
+          settled={row.settled}
           last={row.last}
           rails={row.rails}
           selected={ctx.selectedId === row.thread.id}
@@ -554,7 +578,7 @@ function renderRow(row: Row, ctx: RowContext) {
         />
       )
     case 'more':
-      return <MoreRow key={row.key} projectId={row.projectId} count={row.count} showAll={row.showAll} older={row.older} onToggle={row.older ? ctx.loadOlder : ctx.toggleMore} kb={ctx.kb} cursorFocused={focused} />
+      return <MoreRow key={row.key} projectId={row.projectId} projectName={row.projectName} count={row.count} showAll={row.showAll} older={row.older} onToggle={row.older ? ctx.loadOlder : ctx.toggleMore} kb={ctx.kb} cursorFocused={focused} />
     case 'older':
       return <OlderRow key={row.key} projectId={row.projectId} open={row.open} onToggle={ctx.toggleOlder} kb={ctx.kb} cursorFocused={focused} />
     case 'archived':
@@ -566,105 +590,6 @@ function renderRow(row: Row, ctx: RowContext) {
     case 'recents':
       return <RecentsHeader key={row.key} open={row.open} />
   }
-}
-
-// App menu, search and notifications.
-
-type AgentCheck = { state: 'idle' } | { state: 'checking' } | { state: 'done'; ready: number }
-
-function BrandRow() {
-  const t = useTheme()
-  return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 4, paddingTop: 8, paddingBottom: 4, paddingRight: 10, paddingLeft: 6 }}>
-      <AppMenu />
-      <div style={{ flexGrow: 1 }} />
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-        <SidebarIconButton
-          icon={N.search}
-          size="sm"
-          glyph={15}
-          label="Search"
-          tooltip={['Search (⌘K)']}
-          tooltipSide="bottom"
-          onClick={() => setNav({ paletteOpen: true })}
-          testId="sidebar-search"
-        />
-        <NotificationBell />
-      </div>
-    </div>
-  )
-}
-
-/** Interface size (#292): Zoom in / Zoom out / Actual size, open while stepping, disabled at either end. */
-function ZoomMenuItems() {
-  const { zoom, display } = useUiZoom()
-  const steps = availableSteps(display)
-  return <>
-    <MenuSeparator />
-    <MenuItem id="zoom-in" icon={N.zoomIn} label="Zoom in" shortcut="⌘+" keepOpen disabled={zoom >= steps[steps.length - 1]} onSelect={zoomIn} />
-    <MenuItem id="zoom-out" icon={N.zoomOut} label="Zoom out" shortcut="⌘−" keepOpen disabled={zoom <= UI_ZOOM_STEPS[0]} onSelect={zoomOut} />
-    <MenuItem id="actual-size" icon={N.actualSize} label="Actual size" shortcut="⌘0" disabled={zoom === 1} onSelect={resetZoom} />
-  </>
-}
-
-function AppMenu() {
-  const t = useTheme()
-  const version = useNav((s) => s.version)
-  const [check, setCheck] = useState<AgentCheck>({ state: 'idle' })
-  const [open, setOpen] = useState(false)
-  const addProject = useAddProject()
-  const reloadAgents = async () => {
-    if (check.state === 'checking') return
-    setCheck({ state: 'checking' })
-    try {
-      const providers = await loadProviders(true)
-      setCheck({ state: 'done', ready: providers.filter((p) => p.available).length })
-    } catch {
-      setCheck({ state: 'idle' })
-    }
-  }
-  return (
-    <Menu
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next)
-        if (!next && check.state === 'done') setCheck({ state: 'idle' })
-      }}
-      minWidth={224}
-      testId="app-menu"
-      rootStyle={{ flexGrow: 0 }}
-      trigger={() => (
-        <Button variant="ghost" size="lg" icon={LOGO_SVG} chevron label="Koko menu" style={{ paddingLeft: 10 }}>
-          <Label color={t.text} size={17} weight={700} style={{ pointerEvents: 'none' }}>
-            Koko
-          </Label>
-        </Button>
-      )}
-    >
-      <MenuItem id="add" icon={N.folderOpen} label="Add project" onSelect={() => void addProject()} />
-      <MenuItem id="settings" icon={N.settings} label="Settings" shortcut="⌘," onSelect={() => setNav({ settingsOpen: true })} />
-      <MenuItem id="commands" icon={N.command} label="Commands and shortcuts" shortcut="⌘K" onSelect={() => setNav({ paletteOpen: true })} />
-      {/* macOS has these in the View menu of the menu bar (`ui_zoom.rs`). */}
-      {!isMacKeys() && <ZoomMenuItems />}
-      <MenuSeparator />
-      <MenuItem
-        id="reload"
-        iconNode={
-          // `IconSwap`: refresh ↔ spinner ↔ check cross-swap in the menu's icon slot.
-          <SwapOnChange kind="icon" active={check.state} style={{ width: 16, height: 16 }}>
-            {check.state === 'checking' ? <SpinIcon source={N.loader} size={16} color={ink(t, 0.8)} /> : <Icon source={check.state === 'idle' ? N.refresh : N.circleCheck} size={16} color={ink(t, 0.8)} />}
-          </SwapOnChange>
-        }
-        label="Reload agents"
-        keepOpen
-        detail={check.state === 'checking' ? 'Checking…' : check.state === 'done' ? (check.ready === 1 ? '1 ready' : `${check.ready} ready`) : undefined}
-        onSelect={() => void reloadAgents()}
-      />
-      <MenuItem id="agent-settings" icon={N.settings} label="Agent settings" onSelect={() => setNav({ settingsOpen: true })} />
-      <MenuSeparator />
-      <MenuItem id="about" icon={N.info} label="About Koko" detail={version ?? undefined} onSelect={() => setNav({ settingsOpen: true })} />
-    </Menu>
-  )
 }
 
 /** yellow = waiting on you, red = failed, blue = finished (`NotificationBell` `KIND_DOT`). */
@@ -757,9 +682,9 @@ function PrimaryAction({
       style={{
         display: 'flex',
         alignItems: 'center',
-        gap: 8,
+        gap: iconGap,
         height: 28,
-        paddingLeft: 8,
+        paddingLeft: rowIndent(0),
         paddingRight: 8,
         borderRadius: 8,
         cursor: 'pointer',
@@ -767,7 +692,7 @@ function PrimaryAction({
         ...pressRow(t, active ? accentActive(t) : accent(t)),
       }}
     >
-      <div style={{ display: 'flex', width: 16, height: 16, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+      <div style={markSlot}>
         <Icon source={icon} size={14} color={active ? t.text : resting(t)} />
       </div>
       <Label color={active ? t.text : resting(t)} truncate style={{ flexGrow: 1 }}>

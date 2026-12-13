@@ -50,6 +50,7 @@ import {
   PlusSignIcon,
   RefreshIcon,
   Search01Icon,
+  ServerStack01Icon,
   Settings01Icon,
   SidebarLeft01Icon,
   SidebarRightIcon,
@@ -79,6 +80,7 @@ export const N = {
   search: glyph(Search01Icon),
   bell: glyph(Notification03Icon),
   laptop: glyph(LaptopIcon),
+  server: glyph(ServerStack01Icon),
   globe: glyph(Globe02Icon),
   /** `NewThreadIcon` = PencilEdit02. */
   newThread: glyph(PencilEdit02Icon),

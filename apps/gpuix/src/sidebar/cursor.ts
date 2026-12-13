@@ -4,7 +4,7 @@
 // are passed over.
 import type { Row } from './model.ts'
 
-const FOCUSABLE = new Set(['project', 'thread', 'child', 'more', 'older', 'archived'])
+const FOCUSABLE = new Set(['project', 'section', 'thread', 'child', 'more', 'older', 'archived'])
 
 /** The cursor stops in render order. */
 export function focusableRowKeys(rows: readonly Row[]): string[] {

@@ -43,6 +43,7 @@ export function SidebarWindow({ entries, list, box, setList, onVisible, onProjec
   const range = useRef({ start: 0, end: 0 })
   const frameSeen = useRef(-1)
   const observedTop = useRef<readonly number[] | null>(null)
+  const atTop = useRef(true)
   const sticky = useRef<Project | null>(null)
   // Off macOS the list's own observation carries the anchor it painted (a waited read can time out behind a modal OS dialog).
   const sync = useCallback((frame?: number, observed?: readonly number[] | null) => {
@@ -52,6 +53,7 @@ export function SidebarWindow({ entries, list, box, setList, onVisible, onProjec
     if (observed) observedTop.current = observed
     const top = OBSERVED_SCROLL ? (observed ?? observedTop.current) : listScrollTop(renderer, list.id)
     if (!top) return
+    atTop.current = top[0] === 0 && !top[1]
     // Follow the painted top, not the overscanned window. Keep the toolbar in
     // place so the sticky title never covers a clickable or focused row.
     const first = entries[top[0] ?? 0]
@@ -73,6 +75,14 @@ export function SidebarWindow({ entries, list, box, setList, onVisible, onProjec
     if (!box) return
     return observeElementBounds(renderer, box.id, ({ rect }) => { if (rect) setViewport(rect.height) })
   }, [renderer, box])
+  // Native lists anchor the first visible key. At the very top, a new
+  // leading section (e.g. the first pin) should appear above that key.
+  const leadingKey = entries[0]?.key
+  const previousLeadingKey = useRef(leadingKey)
+  useLayoutEffect(() => {
+    if (list && atTop.current && previousLeadingKey.current !== leadingKey) renderer.scrollToItem?.(list.id, 0)
+    previousLeadingKey.current = leadingKey
+  }, [leadingKey, list, renderer])
   useEffect(() => { sync() }, [sync, list, entries])
   // A space switch starts its list from the top.
   useEffect(() => onSpaceSwitched(() => { const node = live.current.list; if (node) renderer.scrollToItem?.(node.id, 0) }), [renderer])

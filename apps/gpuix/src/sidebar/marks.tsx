@@ -11,6 +11,7 @@ import { ink, useTheme } from '../ui.tsx'
 
 export const coordinatorIcon = { source: glyph(HierarchySquare03Icon, 2), size: 14 } as const
 export const markSlot = { display: 'flex', width: 16, height: 16, alignItems: 'center', justifyContent: 'center', flexShrink: 0 } as const
+export const iconGap = 4
 export const rowIndent = (level: number) => 8 + level * 20
 
 export function CoordinatorMark() {
