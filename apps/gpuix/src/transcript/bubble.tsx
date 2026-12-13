@@ -101,10 +101,10 @@ export function messageText(parts: ContentPart[]): string {
 /** The footer's height: `pt-1` over a 24px action. */
 const FOOTER_HEIGHT = 28
 
-  const paneId = usePaneId()
 export const UserBubble = memo(function UserBubble({ parts, at, id, pending = false, clampLines = USER_MESSAGE_CLAMP_LINES, clampLabel = 'Show more', clampTestId = 'user-clamp-toggle', seq, edit, pinThreadId, source }: { parts: ContentPart[]; at: string; /** The message id: an optimistic bubble keeps it when the daemon's copy replaces it. */ id?: string; pending?: boolean; /** Line budget past which the message clamps with a fade and a toggle (#286); a subagent prompt passes its tighter budget. */ clampLines?: number; /** The toggle's collapsed label ("Show full prompt" for a subagent prompt). */ clampLabel?: string; clampTestId?: string; /** The block's seq, so a find jump into the clamped text opens it. */ seq?: number; /** Edit-from-here (#252): the turn this message started, when rewinding to it is offered. */ edit?: { threadId: string; turnId: string; disabled: boolean }; /** Pin message (#282): the thread this message belongs to, when pinning is offered. */ pinThreadId?: string; /** Selection actions (#290): the settled message a selection here quotes from. Absent while pending. */ source?: { threadId: string; seq: number } }) {
   const pinned = useApp((s) => isMessagePinned(s.open.pins ?? [], id))
   const controls = useControls()
+  const paneId = usePaneId()
   const t = useTheme()
   const g = useGlass()
   const [hover, setHover] = useState(false)
