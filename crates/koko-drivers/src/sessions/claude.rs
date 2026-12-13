@@ -4,6 +4,47 @@ pub(super) fn root(context: &ProbeContext) -> Result<PathBuf> {
     Ok(env(context, "CLAUDE_CONFIG_DIR").map(PathBuf::from).unwrap_or(home(context)?.join(".claude")).join("projects"))
 }
 
+/// Whether `<root>/<project>/<id>.jsonl` exists in any project folder under `root` (Claude Code's
+/// `projects`). Only names are read. A project folder that is a symlink counts, as Claude Code follows it.
+/// A missing `root` means Claude Code has no saved sessions at all. Any error other than "not found" makes
+/// the answer [`NativeTranscript::Unknown`] unless the file was found elsewhere.
+pub(super) fn transcript_in(root: &Path, id: &str) -> NativeTranscript {
+    // Claude Code names sessions with UUIDs; anything that could leave the folder is not one of them.
+    if id.is_empty() || id.contains(['/', '\\']) || id.starts_with('.') {
+        return NativeTranscript::Unknown;
+    }
+    let file = format!("{id}.jsonl");
+    let entries = match std::fs::read_dir(root) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return NativeTranscript::Missing,
+        Err(_) => return NativeTranscript::Unknown,
+    };
+    let mut inconclusive = false;
+    for entry in entries {
+        let Ok(entry) = entry else {
+            inconclusive = true;
+            continue;
+        };
+        // `metadata` follows a symlinked project folder.
+        let dir = entry.path();
+        match std::fs::metadata(&dir) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(_) => {
+                inconclusive = true;
+                continue;
+            }
+        }
+        match dir.join(&file).try_exists() {
+            Ok(true) => return NativeTranscript::Present,
+            Ok(false) => {}
+            Err(_) => inconclusive = true,
+        }
+    }
+    if inconclusive { NativeTranscript::Unknown } else { NativeTranscript::Missing }
+}
+
 pub(super) fn summary(path: &Path, records: &[Value]) -> Option<SavedSession> {
     let first = records.iter().find(|v| v["cwd"].is_string() && v["sessionId"].is_string() && v["isSidechain"] != true)?;
     // A saved title can be the markup of the command that opened the session; that is no title.
@@ -523,5 +564,81 @@ mod markup_tests {
         let records = super::super::metadata_lines(file.path()).unwrap();
         let listed = summary(file.path(), &records).expect("the session is listed");
         assert_eq!(listed.title, "Plan the parser rewrite");
+    }
+}
+
+#[cfg(test)]
+mod transcript_tests {
+    use super::*;
+
+    const ID: &str = "0b4f6a1e-9c51-4b4e-8f1e-2a7d3c9e5b10";
+
+    #[test]
+    fn a_transcript_in_any_project_folder_is_present() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("-home-me-other")).unwrap();
+        std::fs::create_dir_all(root.path().join("-home-me-app")).unwrap();
+        std::fs::write(root.path().join("-home-me-app").join(format!("{ID}.jsonl")), "").unwrap();
+        assert_eq!(transcript_in(root.path(), ID), NativeTranscript::Present);
+    }
+
+    #[test]
+    fn a_transcript_in_no_project_folder_is_missing() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("-home-me-app")).unwrap();
+        std::fs::write(root.path().join("-home-me-app").join("another-session.jsonl"), "").unwrap();
+        // A file named like the session but outside a project folder is not where Claude Code looks.
+        std::fs::write(root.path().join(format!("{ID}.jsonl")), "").unwrap();
+        assert_eq!(transcript_in(root.path(), ID), NativeTranscript::Missing);
+        assert_eq!(transcript_in(&root.path().join("no-projects-yet"), ID), NativeTranscript::Missing);
+    }
+
+    #[test]
+    fn ids_that_could_leave_the_folder_are_not_checked() {
+        let root = tempfile::tempdir().unwrap();
+        for id in ["", "../escape", "a/b", "a\\b", ".hidden"] {
+            assert_eq!(transcript_in(root.path(), id), NativeTranscript::Unknown, "{id:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_project_folder_is_followed() {
+        let root = tempfile::tempdir().unwrap();
+        let elsewhere = tempfile::tempdir().unwrap();
+        std::fs::write(elsewhere.path().join(format!("{ID}.jsonl")), "").unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), root.path().join("-home-me-linked")).unwrap();
+        assert_eq!(transcript_in(root.path(), ID), NativeTranscript::Present);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_projects_folder_leaves_the_answer_open() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let projects = root.path().join("projects");
+        std::fs::create_dir_all(projects.join("-home-me-app")).unwrap();
+        std::fs::set_permissions(&projects, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Root reads any folder, so the permission alone proves nothing there.
+        let readable = std::fs::read_dir(&projects).is_ok();
+        let answer = transcript_in(&projects, ID);
+        std::fs::set_permissions(&projects, std::fs::Permissions::from_mode(0o755)).unwrap();
+        if !readable {
+            assert_eq!(answer, NativeTranscript::Unknown);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_account_config_dir_decides_where_to_look() {
+        let config = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(config.path().join("projects").join("-home-me-app")).unwrap();
+        std::fs::write(config.path().join("projects").join("-home-me-app").join(format!("{ID}.jsonl")), "").unwrap();
+        let context = ProbeContext {
+            env: [("CLAUDE_CONFIG_DIR".to_string(), config.path().to_string_lossy().into_owned())].into(),
+            ..ProbeContext::default()
+        };
+        assert_eq!(super::super::native_transcript(ProviderKind::ClaudeCode, &context, ID).await, NativeTranscript::Present);
+        assert_eq!(super::super::native_transcript(ProviderKind::ClaudeCode, &context, "gone-session").await, NativeTranscript::Missing);
+        assert_eq!(super::super::native_transcript(ProviderKind::Codex, &context, ID).await, NativeTranscript::Unknown);
     }
 }

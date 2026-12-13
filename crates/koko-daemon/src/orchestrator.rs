@@ -3445,6 +3445,8 @@ impl Orchestrator {
         let resend_ended = || resend.as_ref().is_some_and(|entry| !entry.is_pending());
         // Labs: a compacted copy prepared in the background takes over here, before the session starts.
         let thread = self.switch_to_background_copy(thread, turn_id, &message).await;
+        // A native session whose transcript is gone can't be resumed: start fresh with the conversation so far.
+        let thread = self.check_native_transcript(thread, turn_id).await;
         self.prepare_for_computer(&thread, &message).await;
         let (live, session_reused) = match self.ensure_session(&thread).await {
             Ok(live) => live,
