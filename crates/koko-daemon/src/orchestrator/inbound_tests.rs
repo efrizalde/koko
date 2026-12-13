@@ -267,11 +267,13 @@ async fn below_full_access_a_call_may_change_only_threads_the_calling_machine_st
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            diff_layout: None,
             latest_reply_preview: None,
             read_only: false,
             subagent: None,
             delegation: None,
             members: Vec::new(),
+            forked_from: None,
         }
     };
     let started_by_a = own(
@@ -822,11 +824,13 @@ async fn restart_closes_open_record_turns_declines_cards_and_archives_listing_on
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            diff_layout: None,
             latest_reply_preview: None,
             read_only: false,
             subagent: None,
             delegation: None,
             members: Vec::new(),
+            forked_from: None,
         }
     };
     let orchestrator = &fixture.orchestrator;
@@ -924,6 +928,7 @@ async fn writes_to_a_record_thread_are_refused_with_the_typed_problem() {
             model: None,
             effort: None,
             keep_out_of_older: None,
+            diff_layout: None,
             move_out_of_older: false,
         })
         .unwrap_err();
@@ -937,6 +942,7 @@ async fn writes_to_a_record_thread_are_refused_with_the_typed_problem() {
             model: None,
             effort: None,
             keep_out_of_older: None,
+            diff_layout: None,
             move_out_of_older: false,
         })
         .await

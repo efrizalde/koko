@@ -2,7 +2,7 @@
 // When choice that was picked.
 import { describe, expect, test } from 'bun:test'
 import type { Schedule, ScheduleDraft } from '../../../../packages/koko-client/src/types.ts'
-import { clockLabel, countdown, daysCaption, fitWords, listLine, presetOf, summaryParts, timingPhrase } from './format.ts'
+import { clockLabel, countdown, daysCaption, fitWords, listLine, presetOf, repoReview, summaryParts, timingPhrase } from './format.ts'
 
 // The clock follows the locale the suite runs in ("9:00 AM" or "09:00"), so expected times come from the same formatter.
 const nine = clockLabel('09:00')
@@ -90,5 +90,30 @@ describe('timing words', () => {
     expect(listLine(nightly, { project: 'koko-website-redesign' }, 32 + two.length).text).toBe(`Every day at ${two} · koko… · fedora`)
     expect(listLine(nightly, { project: 'koko-website-redesign' }, 25 + two.length).text).toBe(`Every day at ${two} · koko…`)
     expect(listLine(nightly, { project: 'koko-website-redesign' }, 99).text).toBe(`Every day at ${two} · koko-website-redesign · fedora`)
+  })
+})
+
+describe('repoReview', () => {
+  const shared = (repo: Schedule['repo'], patch: Partial<Schedule> = {}) => ({ ...draft(), name: 'Nightly', prompt: 'p', permission_mode: 'supervised', repo, ...patch }) as Schedule
+  test('a local schedule has no banner', () => {
+    expect(repoReview(shared(null), 'Claude Code')).toBeNull()
+  })
+  test('an unapproved entry asks for approval and says what the approval lets it do', () => {
+    const review = repoReview(shared({ key: 'nightly', content_hash: 'a' }), 'Claude Code')!
+    expect(review.approve).toBe(true)
+    expect(review.tone).toBe('warning')
+    expect(review.body).toContain('Claude Code runs the prompt below in this project every weekday')
+    expect(review.body).toContain('asks before it edits files or runs commands')
+  })
+  test('full access is called out', () => {
+    const review = repoReview(shared({ key: 'nightly', content_hash: 'a' }, { permission_mode: 'full-access' }), 'Codex')!
+    expect(review.tone).toBe('danger')
+    expect(review.body).toContain('full access')
+  })
+  test('a changed entry asks again; an approved, unreadable or removed one has nothing to approve', () => {
+    expect(repoReview(shared({ key: 'k', content_hash: 'b', approved_hash: 'a' }), 'x')).toMatchObject({ approve: true, title: 'A shared schedule changed' })
+    expect(repoReview(shared({ key: 'k', content_hash: 'a', approved_hash: 'a' }), 'x')).toMatchObject({ approve: false, tone: 'info' })
+    expect(repoReview(shared({ key: 'k', content_hash: '', approved_hash: 'a', problem: 'Unknown field `foo`.' }), 'x')).toMatchObject({ approve: false, tone: 'danger' })
+    expect(repoReview(shared({ key: 'k', content_hash: 'a', approved_hash: 'a', retired_at: '2026-12-12T00:00:00Z' }), 'x')).toMatchObject({ approve: false, tone: 'neutral' })
   })
 })

@@ -29,6 +29,7 @@ import { ChildThreadBar } from "../../src/features/ChildThreadBar";
 import { MachineGlyph } from "../../src/features/MachineGlyph";
 import { InboundBanner } from "../../src/features/InboundBanner";
 import { MoveBanner } from "../../src/features/MoveBanner";
+import { ExpiredAnswersBanner } from "../../src/features/ExpiredAnswers";
 import { machineParity } from "../../src/state/machineActions";
 import { threadMachineLine } from "../../src/state/threadMachineModel";
 import { QueuedCapsule } from "../../src/features/QueuedPrompts";
@@ -62,6 +63,7 @@ import {
   createTurnRows,
   type TurnRow,
 } from "../../src/state/turnRows";
+import { clearPinJump, pendingPinJump, pinNeedsExpand, pinRowIndex, subscribePinJump } from "../../src/state/pins";
 import type { ContentPart, Thread, UserMessage } from "../../src/state/protocol";
 import { isInlinePart } from "../../src/state/inlineMessage";
 import { DURATION } from "../../src/components/liquid/motion";
@@ -323,6 +325,42 @@ function ThreadScreenBody() {
       return next;
     });
   }, []);
+  // Jump to a pinned message (#282): page older history in until its row
+  // exists, unfold its turn's work if the message sits inside, then scroll
+  // it a third of the way down. Following stops, like any deliberate scroll.
+  const pinJumpLive = useRef({ rows, snapshot });
+  pinJumpLive.current = { rows, snapshot };
+  useEffect(() => {
+    let cancelled = false;
+    const run = async () => {
+      const request = pendingPinJump();
+      if (!request || request.threadId !== id) return;
+      const { pin, generation } = request;
+      for (let pages = 0; pages < 400 && !cancelled; pages++) {
+        if (pinRowIndex(pinJumpLive.current.rows, pin) >= 0) break;
+        if (pinNeedsExpand(pinJumpLive.current.rows, pin)) {
+          setExpandedTurns((previous) => new Set(previous).add(pin.turn_id));
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          continue;
+        }
+        if (pinJumpLive.current.snapshot.nextBeforeSeq === null) break;
+        const before = pinJumpLive.current.snapshot.blocks.length;
+        await loadEarlier(id).catch(() => undefined);
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        if (pinJumpLive.current.snapshot.blocks.length === before) break;
+      }
+      if (cancelled) return;
+      const index = pinRowIndex(pinJumpLive.current.rows, pin);
+      clearPinJump(generation);
+      if (index < 0) return;
+      userScrolled.current = true;
+      setFollowing(false);
+      requestAnimationFrame(() => list.current?.scrollToIndex({ index, animated: false, viewPosition: 0.33 }));
+    };
+    void run();
+    const unsubscribe = subscribePinJump(() => void run());
+    return () => { cancelled = true; unsubscribe(); };
+  }, [id]);
   const lists = useLists(null);
   const thread = app.threads.find((t) => t.id === id) ?? snapshot.thread ?? lists.ownerOf(id)?.thread;
   // The thread's own machine: its connection drives loading, paging, the banner and the composer (#245).
@@ -335,6 +373,7 @@ function ThreadScreenBody() {
   }, [id, snapshot.loaded, snapshot.blocks.length]);
   const chat = useNewChat(id);
   const [editPrompt, setEditPrompt] = useState("");
+  const [restoreLines, setRestoreLines] = useState<string[] | undefined>(undefined);
   const [editAttachments, setEditAttachments] = useState<ContentPart[] | undefined>(undefined);
   // The daemon made this chat under its own id (an older daemon ignores ours): follow it.
   useEffect(() => {
@@ -692,6 +731,7 @@ function ThreadScreenBody() {
             <View style={{ paddingHorizontal: side, gap: space.sm }}>
               <ChildThreadBar thread={thread} />
               <MoveBanner thread={thread} />
+              <ExpiredAnswersBanner threadId={id} blocks={snapshot.blocks} onRestore={setRestoreLines} />
               <InboundBanner thread={thread} />
               {(capsule || queued.length > 0) && (
                 <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
@@ -738,6 +778,8 @@ function ThreadScreenBody() {
                 prompt={editPrompt}
                 promptAttachments={editAttachments}
                 onPromptConsumed={() => { setEditPrompt(""); setEditAttachments(undefined); }}
+                restoreLines={restoreLines}
+                onRestoreConsumed={() => setRestoreLines(undefined)}
               />
             )}
           </View>

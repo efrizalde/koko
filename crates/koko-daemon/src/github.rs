@@ -436,8 +436,11 @@ pub async fn status(cwd: &Path) -> Result<GitStatus> {
     if state != RepoState::Repo {
         return Ok(GitStatus {
             is_git: false,
+            // Only git's own "not a repository" answer stays silent; anything else says why it is not known (#415).
             issue: match state {
                 RepoState::Unsafe(message) => Some(message),
+                RepoState::Failed(reason) => Some(format!("Git could not read this folder: {reason}")),
+                RepoState::Missing => Some("This folder no longer exists.".to_string()),
                 _ => None,
             },
             branch: None,
@@ -742,6 +745,42 @@ pub async fn pr_view_with(gh: &str, cwd: &Path, number: u64) -> Result<PullReque
     parse_pr_extended(&v).ok_or_else(|| anyhow::anyhow!("GitHub's answer for pull request #{number} could not be read"))
 }
 
+/// How long reading recent pull request titles for writing-style inference
+/// may take before generation proceeds without them.
+const RECENT_PR_TITLES_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The newest pull request titles of the repository at `cwd`, for
+/// writing-style inference. Best-effort: no GitHub CLI, no GitHub remote,
+/// an unreachable connection, or a slow answer all yield an empty list and
+/// generation falls back cleanly.
+pub async fn recent_pr_titles(cwd: &Path, limit: usize) -> Vec<String> {
+    if !gh_available().await || !has_github_remote(cwd).await {
+        return Vec::new();
+    }
+    let limit = limit.to_string();
+    let args = ["pr", "list", "--state", "all", "--limit", &limit, "--json", "title"];
+    let call = run(cwd, "gh", &args);
+    match tokio::time::timeout(RECENT_PR_TITLES_TIMEOUT, call).await {
+        Ok(Ok(json)) => parse_pr_titles(&json),
+        _ => Vec::new(),
+    }
+}
+
+/// Titles from `gh pr list --json title`; anything unreadable is dropped.
+fn parse_pr_titles(json: &str) -> Vec<String> {
+    let Ok(value) = serde_json::from_str::<Value>(json) else { return Vec::new() };
+    value
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.get("title").and_then(Value::as_str).map(str::trim).filter(|title| !title.is_empty()))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 pub async fn pr_list_with(gh: &str, cwd: &Path, state: &str, limit: u32) -> Result<Vec<PullRequest>> {
     let limit = limit.to_string();
     let json = run(
@@ -867,6 +906,16 @@ mod tests {
         for invalid in ["", "project", "koko-test/", "koko-test/..", "koko-test/project/extra", "https://github.com/koko-test/project"] {
             assert!(!valid_koko_repo(invalid), "{invalid}");
         }
+    }
+
+    #[test]
+    fn pr_titles_parse_for_style_inference_and_drop_the_unreadable() {
+        assert_eq!(
+            parse_pr_titles(r#"[{"title":"feat: one"},{"title":"  fix: two  "},{"title":""},{"other":1},7]"#),
+            vec!["feat: one".to_string(), "fix: two".to_string()]
+        );
+        assert!(parse_pr_titles("not json").is_empty());
+        assert!(parse_pr_titles("{}").is_empty());
     }
 
     #[test]
@@ -1138,5 +1187,20 @@ mod star_tests {
         assert!(star_in("/nonexistent/koko-test/gh", "koko-test/project").await.is_err());
         let (_dir, gh, _) = fake(1, "gh: Forbidden (HTTP 403)");
         assert!(star_in(&gh, "koko-test/project").await.unwrap_err().to_string().contains("403"));
+    }
+
+    #[tokio::test]
+    async fn status_names_why_git_could_not_read_a_folder_instead_of_calling_it_plain() {
+        let root = std::env::temp_dir().join(format!("koko-status-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&root).unwrap();
+        let plain = status(&root).await.unwrap();
+        assert!(!plain.is_git && plain.issue.is_none(), "{plain:?}");
+        std::fs::write(root.join(".git"), "garbage\n").unwrap();
+        let unread = status(&root).await.unwrap();
+        assert!(!unread.is_git);
+        assert!(unread.issue.as_deref().is_some_and(|issue| issue.starts_with("Git could not read this folder:")), "{unread:?}");
+        let gone = status(&root.join("gone")).await.unwrap();
+        assert_eq!(gone.issue.as_deref(), Some("This folder no longer exists."));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

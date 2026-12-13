@@ -562,7 +562,7 @@ async fn wait_for_after_checkpoint(fixture: &Fixture, thread_id: ThreadId, turn_
     // so acquiring and dropping the lock waits directly for the background snapshot to finish.
     drop(fixture.orchestrator.checkpoint_lock(thread_id).lock_owned().await);
     assert!(
-        fixture.store.checkpoint_get(turn_id).unwrap().is_some_and(|c| c.after.is_some()),
+        fixture.store.checkpoint_get(thread_id, turn_id).unwrap().is_some_and(|c| c.after.is_some()),
         "checkpoint after snapshot recorded for {turn_id}"
     );
 }

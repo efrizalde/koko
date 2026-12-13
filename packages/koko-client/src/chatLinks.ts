@@ -70,10 +70,28 @@ export function kokoRefsIn(markdown: string | null | undefined): KokoRef[] {
   return [...found.values()];
 }
 
+/**
+ * A second file URI after a separator: a comma, semicolon or whitespace, raw or percent-encoded. The separator is
+ * required, so a path whose directory merely looks like a scheme (`/work/file://cache/a.ts`) is kept whole.
+ */
+const PACKED_FILE = /(?:[,;\s]|%(?:2C|3B|20|09))+file:\/\//i;
+
+/**
+ * The first file of a destination that packs several (`file:///a.ts#L3,file:///b.ts`), with its own line anchor; any
+ * other destination unchanged. Models sometimes write one link for several files, and the packed whole names no file.
+ * Only file URIs and paths are cut: a web URL's query may hold such text and stays as written.
+ */
+function firstPackedFile(value: string): string {
+  if (/^[a-z][a-z0-9+.-]*:/i.test(value) && !/^file:/i.test(value) && !/^[a-z]:[\\/]/i.test(value)) return value;
+  const packed = PACKED_FILE.exec(value);
+  return packed && packed.index > 0 ? value.slice(0, packed.index) : value;
+}
+
 export function chatLink(href: string, basePath?: string): ChatLink {
   let value = href.trim();
   if (value.startsWith("<") && value.endsWith(">")) value = value.slice(1, -1);
   if (!value || /[\u0000-\u001f\u007f]/.test(value)) return { kind: "unsupported" };
+  value = firstPackedFile(value);
   if (/^(https?:\/\/|mailto:)/i.test(value)) return { kind: "external", url: value };
   const reference = kokoRef(value);
   if (reference) return { kind: "koko", ...reference };

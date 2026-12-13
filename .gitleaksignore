@@ -21,3 +21,4 @@ b171fc2cdbed1ac4488232ff046d8b6b8e0f5c46:crates/koko-drivers/src/acp/permission_
 # Synthetic Slack-shaped token in the thread export redaction test; assembled from a prefix and digits, never a real credential.
 78369db41ceada552e4c3e3c980b19b7c6960181:crates/koko-daemon/src/thread_export.rs:slack-access-token:1262
 e686b7389d4be3daf892c5abdf631a404f5ed437:crates/koko-daemon/src/thread_export.rs:slack-access-token:1225
+# The thread export scrubber's test feeds it a fake, bodyless PEM block (feat/thread-export); it is not a key.

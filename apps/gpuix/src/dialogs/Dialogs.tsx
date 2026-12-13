@@ -7,6 +7,7 @@ import { Repositories } from './Repositories.tsx'
 import { WorktreeCleanup } from './WorktreeCleanup.tsx'
 import { ExportThread } from './ExportThread.tsx'
 import { ForkSheet } from '../fork/ForkSheet.tsx'
+import { ForkFromTurnDialog } from '../transcript/ForkFromTurnDialog.tsx'
 import { ProvisionSheet } from '../provision/ProvisionSheet.tsx'
 import { AddSecret } from './AddSecret.tsx'
 
@@ -19,6 +20,7 @@ export function WorkspaceDialogs() {
   if (dialog?.kind === 'worktree') return <WorktreeCleanup key={dialog.threadId} threadId={dialog.threadId} machineId={dialog.machineId} close={close} />
   if (dialog?.kind === 'export') return <ExportThread key={`${dialog.machineId ?? ''}:${dialog.threadId}`} threadId={dialog.threadId} machineId={dialog.machineId} close={close} />
   if (dialog?.kind === 'fork') return <ForkSheet key={`${dialog.machineId ?? ''}:${dialog.threadId}`} threadId={dialog.threadId} {...(dialog.machineId ? { machineId: dialog.machineId } : {})} close={close} />
+  if (dialog?.kind === 'fork-turn') return <ForkFromTurnDialog key={`${dialog.threadId}:${dialog.turnId ?? ''}`} threadId={dialog.threadId} turnId={dialog.turnId ?? null} onClose={close} />
   if (dialog?.kind === 'move') return <ForkSheet key={`move:${dialog.machineId ?? ''}:${dialog.threadId}`} mode="move" threadId={dialog.threadId} {...(dialog.machineId ? { machineId: dialog.machineId } : {})} close={close} />
   if (dialog?.kind === 'provision') return <ProvisionSheet key={`provision:${dialog.machineId ?? ''}:${dialog.projectId}`} projectId={dialog.projectId} {...(dialog.machineId ? { machineId: dialog.machineId } : {})} close={close} />
   if (dialog?.kind === 'report') return <ReportProblem draft={dialog.draft} close={close} />

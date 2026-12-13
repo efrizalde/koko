@@ -12,6 +12,7 @@ mod media;
 mod network;
 mod notes;
 mod outbox;
+mod pins;
 mod pricing;
 mod projection;
 mod reply_preview;
@@ -39,6 +40,7 @@ pub use notes::{
     NOTE_BODY_MAX_BYTES, NOTE_RETENTION_DAYS, NOTE_TITLE_MAX_CHARS, NoteError, NoteTarget, checklist as note_checklist,
     preview as note_preview,
 };
+pub use pins::MESSAGE_PINS_MAX;
 pub use pricing::estimate_cost as estimate_model_cost;
 pub use schedules::ScheduleClaim;
 pub use secrets::{SecretMeta, SecretRow};
@@ -214,6 +216,9 @@ fn append_event_in_transaction(
         }
         EventPayload::ThreadArchived => {
             c.execute("UPDATE queued_messages SET pending = 0 WHERE thread_id = ?1", [thread_id.to_string()])?;
+        }
+        EventPayload::MessagePinUpdated { message_id, pinned, pin } => {
+            pins::apply_pin_event(c, thread_id, *message_id, *pinned, pin.as_ref())?;
         }
         _ => {}
     }
@@ -1109,6 +1114,14 @@ impl Store {
         })
     }
 
+    /// Remember this thread's own diff layout, or reset it to the client's default (`None`).
+    pub fn thread_set_diff_layout(&self, id: ThreadId, layout: Option<DiffLayout>) -> Result<()> {
+        self.with(|c| {
+            c.execute("UPDATE threads SET diff_layout = ?2 WHERE id = ?1", params![id.to_string(), layout.map(|layout| layout.as_str())])?;
+            Ok(())
+        })
+    }
+
     /// Bring an archived thread back as idle, out of Older with its inactivity clock restarted at `now`. Returns
     /// whether it was archived.
     pub fn thread_unarchive(&self, id: ThreadId, now: DateTime<Utc>) -> Result<bool> {
@@ -1355,13 +1368,40 @@ impl Store {
         })
     }
 
-    /// Find the durable acceptance record for a client-supplied message id.
-    pub fn turn_started_receipt(&self, message_id: MessageId) -> Result<Option<(ThreadId, TurnId, UserMessage)>> {
+    /// Find the durable acceptance record for a client-supplied message id
+    /// on one thread. Receipts are per thread: a fork's copied log carries
+    /// the source's message ids, and a retry must resolve on its own thread.
+    pub fn turn_started_receipt(&self, thread_id: ThreadId, message_id: MessageId) -> Result<Option<(ThreadId, TurnId, UserMessage)>> {
         self.with(|c| {
             let event = c
                 .query_row(
                     "SELECT seq, thread_id, turn_id, at, payload FROM events
-                     WHERE kind='turn_started' AND json_extract(payload, '$.message_id')=?1 LIMIT 1",
+                     WHERE kind='turn_started' AND thread_id=?1 AND json_extract(payload, '$.message_id')=?2 LIMIT 1",
+                    params![thread_id.to_string(), message_id.to_string()],
+                    row_to_event,
+                )
+                .optional()?;
+            event
+                .map(|event| match event.payload {
+                    EventPayload::TurnStarted { message_id: stored_id, message } if stored_id == message_id => {
+                        Ok((event.thread_id, event.turn_id.ok_or_else(|| anyhow::anyhow!("turn_started event has no turn id"))?, message))
+                    }
+                    _ => Err(anyhow::anyhow!("turn_started receipt payload is inconsistent")),
+                })
+                .transpose()
+        })
+    }
+
+    /// The earliest thread that accepted a message id, for callers that
+    /// track a delivery without knowing its thread (schedule runs). A fork
+    /// copy carries the same id later, so the earliest record is the
+    /// original delivery.
+    pub fn turn_started_receipt_any(&self, message_id: MessageId) -> Result<Option<(ThreadId, TurnId, UserMessage)>> {
+        self.with(|c| {
+            let event = c
+                .query_row(
+                    "SELECT seq, thread_id, turn_id, at, payload FROM events
+                     WHERE kind='turn_started' AND json_extract(payload, '$.message_id')=?1 ORDER BY seq LIMIT 1",
                     [message_id.to_string()],
                     row_to_event,
                 )
@@ -1658,6 +1698,47 @@ impl Store {
                 )
                 .optional()?;
             Ok(turn.flatten().map(parse_uuid).transpose()?)
+        })
+    }
+
+    /// The thread's last settled turn: its id, the sequence of its settlement
+    /// (`turn_completed` or `turn_failed`), and how many turns started at or
+    /// before that sequence. `None` when no turn has settled yet. A thread
+    /// recap covers history through this point, never a turn still running.
+    pub fn latest_settled_turn(&self, thread_id: ThreadId) -> Result<Option<(TurnId, EventSeq, u32)>> {
+        self.with(|c| {
+            let settled: Option<(Option<String>, EventSeq)> = c
+                .query_row(
+                    "SELECT turn_id, seq FROM events WHERE thread_id=?1 AND kind IN ('turn_completed','turn_failed') AND turn_id IS NOT NULL ORDER BY seq DESC LIMIT 1",
+                    [thread_id.to_string()],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .optional()?;
+            let Some((Some(turn), seq)) = settled else { return Ok(None) };
+            let turns: i64 = c.query_row(
+                "SELECT COUNT(*) FROM events WHERE thread_id=?1 AND kind='turn_started' AND seq<=?2",
+                params![thread_id.to_string(), seq],
+                |row| row.get(0),
+            )?;
+            Ok(Some((parse_uuid(turn)?, seq, turns.max(0) as u32)))
+        })
+    }
+
+    /// Whether any event of `kinds` landed on the thread after `after`. Recap
+    /// staleness reads this with the history-changing kinds, so usage updates
+    /// and other bookkeeping never mark a recap stale.
+    pub fn thread_has_event_kind_after(&self, thread_id: ThreadId, after: EventSeq, kinds: &[&str]) -> Result<bool> {
+        if kinds.is_empty() {
+            return Ok(false);
+        }
+        let placeholders = kinds.iter().map(|_| "?").collect::<Vec<_>>().join(",");
+        let sql = format!("SELECT EXISTS(SELECT 1 FROM events WHERE thread_id=? AND seq>? AND kind IN ({placeholders}))");
+        self.with(|c| {
+            let mut statement = c.prepare(&sql)?;
+            let mut values: Vec<rusqlite::types::Value> = vec![thread_id.to_string().into(), after.into()];
+            values.extend(kinds.iter().map(|kind| rusqlite::types::Value::Text(kind.to_string())));
+            let found: bool = statement.query_row(rusqlite::params_from_iter(values), |row| row.get(0))?;
+            Ok(found)
         })
     }
 
@@ -2153,7 +2234,11 @@ impl Store {
                 None
             } else {
                 let existing: Option<String> = tx
-                    .query_row("SELECT repos FROM checkpoints WHERE turn_id = ?1", [c.turn_id.to_string()], |r| r.get(0))
+                    .query_row(
+                        "SELECT repos FROM checkpoints WHERE thread_id = ?1 AND turn_id = ?2",
+                        params![c.thread_id.to_string(), c.turn_id.to_string()],
+                        |r| r.get(0),
+                    )
                     .optional()?
                     .flatten();
                 let mut merged: Vec<RepoCheckpoint> = existing.map(|json| serde_json::from_str(&json)).transpose()?.unwrap_or_default();
@@ -2168,7 +2253,7 @@ impl Store {
             tx.execute(
                 "INSERT INTO checkpoints(turn_id, thread_id, before_commit, after_commit, created_at, provider_turn_id, provider_turn_end, repos, incomplete)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-                 ON CONFLICT(turn_id) DO UPDATE SET after_commit = excluded.after_commit,
+                 ON CONFLICT(thread_id, turn_id) DO UPDATE SET after_commit = excluded.after_commit,
                     provider_turn_id = COALESCE(excluded.provider_turn_id, checkpoints.provider_turn_id),
                     provider_turn_end = COALESCE(excluded.provider_turn_end, checkpoints.provider_turn_end),
                     repos = COALESCE(excluded.repos, checkpoints.repos),
@@ -2190,15 +2275,31 @@ impl Store {
         })
     }
 
-    pub fn checkpoint_get(&self, turn_id: TurnId) -> Result<Option<Checkpoint>> {
+    pub fn checkpoint_get(&self, thread_id: ThreadId, turn_id: TurnId) -> Result<Option<Checkpoint>> {
         self.with(|conn| {
             Ok(conn
                 .query_row(
-                    "SELECT turn_id, thread_id, before_commit, after_commit, created_at, provider_turn_id, provider_turn_end, repos, incomplete FROM checkpoints WHERE turn_id = ?1",
-                    [turn_id.to_string()],
+                    "SELECT turn_id, thread_id, before_commit, after_commit, created_at, provider_turn_id, provider_turn_end, repos, incomplete FROM checkpoints WHERE thread_id = ?1 AND turn_id = ?2",
+                    params![thread_id.to_string(), turn_id.to_string()],
                     row_to_checkpoint,
                 )
                 .optional()?)
+        })
+    }
+
+    /// The thread that owns a checkpoint for this turn, if any. Turn ids are
+    /// unique per conversation, but a fork copies its source's turn ids, so
+    /// ownership questions ("is this another thread's checkpoint?") need the
+    /// unscoped lookup.
+    pub fn checkpoint_owner(&self, turn_id: TurnId) -> Result<Option<ThreadId>> {
+        self.with(|conn| {
+            Ok(conn
+                .query_row("SELECT thread_id FROM checkpoints WHERE turn_id = ?1 LIMIT 1", [turn_id.to_string()], |row| {
+                    row.get::<_, String>(0)
+                })
+                .optional()?
+                .map(|id| id.parse())
+                .transpose()?)
         })
     }
 
@@ -2237,7 +2338,7 @@ impl Store {
         })
     }
 
-    /// Recorded turns aggregated by day, provider, model, and thread: fine
+    /// Recorded turns aggregated by UTC day and hour, provider, model, and thread: fine
     /// enough for pricing, model mapping, and cross-machine pooling to
     /// regroup them without losing the model split. `has_reported_cost`
     /// separates "the agent reported no cost" from "the cost was zero".
@@ -2248,30 +2349,37 @@ impl Store {
             // fresh input here so every pooled total uses the same token basis.
             // Reported and unreported costs stay in separate detail rows so a
             // priced fallback can cover only the turns that reported no cost.
+            // A turn that reported no tokens and no cost had no telemetry: counted apart so its usage reads as
+            // unknown, never as a measured zero. The project is named here, by the machine that knows it.
             let mut st = c.prepare(
-                "SELECT substr(at, 1, 10), provider_kind, model, thread_id, COUNT(*),
-                        SUM(CASE WHEN provider_kind = 'codex' THEN MAX(input_tokens - cache_read_tokens, 0) ELSE input_tokens END),
-                        SUM(output_tokens), SUM(cache_read_tokens), SUM(cache_write_tokens),
-                        COALESCE(SUM(cost_usd), 0), MAX(cost_usd IS NOT NULL)
-                 FROM turn_usage WHERE at >= ?1
-                 GROUP BY substr(at, 1, 10), provider_kind, model, thread_id, (cost_usd IS NULL)
-                 ORDER BY substr(at, 1, 10), provider_kind, model, thread_id, (cost_usd IS NULL)",
+                "SELECT substr(u.at, 1, 10), CAST(substr(u.at, 12, 2) AS INTEGER), u.provider_kind, u.model, u.thread_id, COUNT(*),
+                        SUM(CASE WHEN u.provider_kind = 'codex' THEN MAX(u.input_tokens - u.cache_read_tokens, 0) ELSE u.input_tokens END),
+                        SUM(u.output_tokens), SUM(u.cache_read_tokens), SUM(u.cache_write_tokens),
+                        COALESCE(SUM(u.cost_usd), 0), MAX(u.cost_usd IS NOT NULL),
+                        SUM(u.cost_usd IS NULL AND u.input_tokens + u.output_tokens + u.cache_read_tokens + u.cache_write_tokens = 0),
+                        (SELECT p.name FROM threads t JOIN projects p ON p.id = t.project_id WHERE t.id = u.thread_id)
+                 FROM turn_usage u WHERE u.at >= ?1
+                 GROUP BY substr(u.at, 1, 10), substr(u.at, 12, 2), u.provider_kind, u.model, u.thread_id, (u.cost_usd IS NULL)
+                 ORDER BY substr(u.at, 1, 10), substr(u.at, 12, 2), u.provider_kind, u.model, u.thread_id, (u.cost_usd IS NULL)",
             )?;
             let rows = st.query_map([since], |r| {
                 Ok(methods::UsageDetailRow {
                     day: r.get::<_, String>(0)?,
-                    provider: r.get::<_, String>(1)?.parse().unwrap_or(ProviderKind::ClaudeCode),
-                    model: r.get::<_, Option<String>>(2)?,
-                    thread_id: r.get::<_, String>(3)?,
-                    turns: r.get::<_, i64>(4)? as u64,
+                    hour: r.get::<_, Option<i64>>(1)?.and_then(|hour| u8::try_from(hour).ok()).filter(|hour| *hour < 24),
+                    provider: r.get::<_, String>(2)?.parse().unwrap_or(ProviderKind::ClaudeCode),
+                    model: r.get::<_, Option<String>>(3)?,
+                    thread_id: r.get::<_, String>(4)?,
+                    project: r.get::<_, Option<String>>(13)?,
+                    turns: r.get::<_, i64>(5)? as u64,
+                    unmeasured_turns: r.get::<_, i64>(12)? as u64,
                     usage: Usage {
-                        input_tokens: r.get::<_, i64>(5)? as u64,
-                        output_tokens: r.get::<_, i64>(6)? as u64,
-                        cache_read_tokens: r.get::<_, i64>(7)? as u64,
-                        cache_write_tokens: r.get::<_, i64>(8)? as u64,
+                        input_tokens: r.get::<_, i64>(6)? as u64,
+                        output_tokens: r.get::<_, i64>(7)? as u64,
+                        cache_read_tokens: r.get::<_, i64>(8)? as u64,
+                        cache_write_tokens: r.get::<_, i64>(9)? as u64,
                     },
-                    reported_cost_usd: r.get::<_, f64>(9)?,
-                    has_reported_cost: r.get::<_, i64>(10)? != 0,
+                    reported_cost_usd: r.get::<_, f64>(10)?,
+                    has_reported_cost: r.get::<_, i64>(11)? != 0,
                 })
             })?;
             Ok(rows.collect::<Result<Vec<_>, _>>()?)
@@ -2285,6 +2393,12 @@ impl Store {
                 methods::UsageGroup::Model => "COALESCE(model, '(default)')",
                 methods::UsageGroup::Day => "substr(at, 1, 10)",
                 methods::UsageGroup::Thread => "thread_id",
+                methods::UsageGroup::Project => {
+                    "COALESCE((SELECT p.name FROM threads t JOIN projects p ON p.id = t.project_id WHERE t.id = turn_usage.thread_id), 'unknown')"
+                }
+                // The store answers in UTC; the daemon's pooled summary shifts hours to the asker's time.
+                methods::UsageGroup::Hour => "substr(at, 12, 2)",
+                methods::UsageGroup::DayHour => "substr(at, 1, 13)",
             };
             // Grouped by agent and model too, so turns that reported no cost can be priced from their model's list rate.
             // Codex counts cached input inside `input_tokens` (OpenAI's convention); the other agents count it apart,
@@ -2296,7 +2410,8 @@ impl Store {
                     SUM(CASE WHEN cost_usd IS NULL THEN {INPUT} ELSE 0 END),
                     SUM(CASE WHEN cost_usd IS NULL THEN output_tokens ELSE 0 END),
                     SUM(CASE WHEN cost_usd IS NULL THEN cache_read_tokens ELSE 0 END),
-                    SUM(CASE WHEN cost_usd IS NULL THEN cache_write_tokens ELSE 0 END)
+                    SUM(CASE WHEN cost_usd IS NULL THEN cache_write_tokens ELSE 0 END),
+                    SUM(cost_usd IS NULL AND input_tokens + output_tokens + cache_read_tokens + cache_write_tokens = 0)
                  FROM turn_usage WHERE at >= ?1 GROUP BY k, provider_kind, model ORDER BY k"
             );
             let since = since.map(|s| s.to_rfc3339()).unwrap_or_else(|| "1970-01-01T00:00:00Z".into());
@@ -2310,6 +2425,7 @@ impl Store {
                 Ok(methods::UsageRow {
                     key: r.get::<_, String>(0)?,
                     turns: n(3)?,
+                    unmeasured_turns: n(13)?,
                     usage: Usage { input_tokens: n(4)?, output_tokens: n(5)?, cache_read_tokens: n(6)?, cache_write_tokens: n(7)? },
                     cost_usd: r.get::<_, f64>(8)? + estimate.unwrap_or(0.0),
                     cost_estimated: estimate.is_some() && priced_tokens > 0,
@@ -2324,6 +2440,7 @@ impl Store {
                 match rows.last_mut() {
                     Some(row) if row.key == part.key => {
                         row.turns += part.turns;
+                        row.unmeasured_turns += part.unmeasured_turns;
                         row.usage.input_tokens += part.usage.input_tokens;
                         row.usage.output_tokens += part.usage.output_tokens;
                         row.usage.cache_read_tokens += part.usage.cache_read_tokens;
@@ -2434,7 +2551,7 @@ fn stamp_runtime_task_sequence(payload: &mut EventPayload, seq: EventSeq) -> boo
 
 const THREAD_SELECT: &str = "SELECT id, project_id, title, provider_kind, provider_instance, model, effort, permission_mode, status,
     worktree_path, worktree_branch, cwd, provider_session_id, pinned, created_at, updated_at, last_seq,
-    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, moved, older_at, keep_out_of_older FROM threads";
+    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, moved, older_at, keep_out_of_older, forked_from, diff_layout FROM threads";
 
 const THREAD_MESSAGE_SELECT: &str = "SELECT id, operation_id, from_thread_id, to_thread_id, purpose, reply_to, body, delivery, state,
     held_reason, created_at, updated_at FROM thread_messages";
@@ -2585,7 +2702,9 @@ fn row_to_thread(r: &rusqlite::Row<'_>) -> rusqlite::Result<Thread> {
         moved: r.get::<_, Option<String>>(24)?.map(|json| serde_json::from_str(&json).map_err(other)).transpose()?,
         older_at: r.get::<_, Option<String>>(25)?.map(parse_time).transpose()?,
         keep_out_of_older: r.get(26)?,
+        forked_from: r.get::<_, Option<String>>(27)?.map(|json| serde_json::from_str(&json).map_err(other)).transpose()?,
         latest_reply_preview: None,
+        diff_layout: DiffLayout::from_stored(r.get::<_, Option<String>>(28)?.as_deref()),
     })
 }
 
@@ -2782,8 +2901,8 @@ fn write_thread(c: &Connection, t: &Thread) -> Result<()> {
     c.execute(
         "INSERT INTO threads(id, project_id, title, provider_kind, provider_instance, model, effort, permission_mode,
                     status, worktree_path, worktree_branch, cwd, provider_session_id, pinned, created_at, updated_at, last_seq,
-                    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)
+                    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, forked_from)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)
                  ON CONFLICT(id) DO UPDATE SET
                     provider_kind = excluded.provider_kind, provider_instance = excluded.provider_instance,
                     title = excluded.title, model = excluded.model, effort = excluded.effort, permission_mode = excluded.permission_mode,
@@ -2796,7 +2915,8 @@ fn write_thread(c: &Connection, t: &Thread) -> Result<()> {
                     delegation = COALESCE(excluded.delegation, threads.delegation),
                     members = COALESCE(excluded.members, threads.members),
                     origin = COALESCE(threads.origin, excluded.origin),
-                    inbound = COALESCE(threads.inbound, excluded.inbound)",
+                    inbound = COALESCE(threads.inbound, excluded.inbound),
+                    forked_from = COALESCE(excluded.forked_from, threads.forked_from)",
         params![
             t.id.to_string(),
             t.project_id.to_string(),
@@ -2822,6 +2942,7 @@ fn write_thread(c: &Connection, t: &Thread) -> Result<()> {
             (!t.members.is_empty()).then(|| serde_json::to_string(&t.members)).transpose()?,
             t.origin.as_ref().map(serde_json::to_string).transpose()?,
             t.inbound.as_ref().map(serde_json::to_string).transpose()?,
+            t.forked_from.as_ref().map(serde_json::to_string).transpose()?,
         ],
     )?;
     Ok(())
@@ -3134,11 +3255,13 @@ mod tests {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            diff_layout: None,
             latest_reply_preview: None,
             read_only: false,
             subagent: None,
             delegation: None,
             members: Vec::new(),
+            forked_from: None,
         };
         store.thread_upsert(&thread).unwrap();
         (store, thread)
@@ -3208,11 +3331,13 @@ mod tests {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            diff_layout: None,
             latest_reply_preview: None,
             read_only: false,
             subagent: None,
             delegation: None,
             members: Vec::new(),
+            forked_from: None,
         };
         let history = vec![ThreadEvent {
             seq: 999,
@@ -3340,11 +3465,13 @@ mod tests {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            diff_layout: None,
             latest_reply_preview: None,
             read_only: false,
             subagent: None,
             delegation: None,
             members: Vec::new(),
+            forked_from: None,
         };
         s.thread_upsert(&t).unwrap();
         let e = s.event_append(t.id, None, EventPayload::ThreadCreated { thread: t.clone() }).unwrap();
@@ -3451,11 +3578,13 @@ mod tests {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            diff_layout: None,
             latest_reply_preview: None,
             read_only: false,
             subagent: None,
             delegation: None,
             members: Vec::new(),
+            forked_from: None,
         };
         store.thread_upsert(&thread).unwrap();
         let turn = Uuid::now_v7();
@@ -4212,11 +4341,13 @@ mod orchestration_tests {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            diff_layout: None,
             latest_reply_preview: None,
             read_only: false,
             subagent: None,
             delegation,
             members: Vec::new(),
+            forked_from: None,
         }
     }
 
@@ -4352,6 +4483,18 @@ mod orchestration_tests {
         assert_eq!(store.older_candidates().unwrap()[0].active_at, moved_at);
         store.thread_set_keep_out_of_older(id, true).unwrap();
         assert!(store.thread_get(id).unwrap().unwrap().keep_out_of_older);
+
+        assert_eq!(store.thread_get(id).unwrap().unwrap().diff_layout, None, "no layout choice yet");
+        store.thread_set_diff_layout(id, Some(DiffLayout::Split)).unwrap();
+        assert_eq!(store.thread_get(id).unwrap().unwrap().diff_layout, Some(DiffLayout::Split));
+        store.thread_upsert(&thread).unwrap();
+        assert_eq!(
+            store.thread_get(id).unwrap().unwrap().diff_layout,
+            Some(DiffLayout::Split),
+            "an upsert of a stale copy keeps the layout"
+        );
+        store.thread_set_diff_layout(id, None).unwrap();
+        assert_eq!(store.thread_get(id).unwrap().unwrap().diff_layout, None, "reset to the default");
 
         thread.status = ThreadStatus::Archived;
         store.thread_upsert(&thread).unwrap();
@@ -4822,11 +4965,13 @@ mod coordinator_upgrade_tests {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            diff_layout: None,
             latest_reply_preview: None,
             read_only: false,
             subagent: None,
             delegation: None,
             members: Vec::new(),
+            forked_from: None,
         };
         store.thread_upsert(&thread).unwrap();
         (store, thread)

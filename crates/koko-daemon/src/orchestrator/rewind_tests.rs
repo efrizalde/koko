@@ -96,7 +96,7 @@ async fn conversation_only_rewind_works_without_a_checkpoint() {
     let thread = fixture.thread(ThreadStatus::Idle);
     let _t1 = settled_turn_without_checkpoint(&fixture, &thread, UserMessage::text("first prompt")).await;
     let t2 = settled_turn_without_checkpoint(&fixture, &thread, UserMessage::text("second prompt")).await;
-    assert!(fixture.store.checkpoint_get(t2).unwrap().is_none());
+    assert!(fixture.store.checkpoint_get(thread.id, t2).unwrap().is_none());
     // Let the turn-end snapshot task finish (it finds no git repo and records
     // nothing) so the rewind is not refused for a checkpoint in flight.
     drop(fixture.orchestrator.checkpoint_lock(thread.id).lock_owned().await);
@@ -121,10 +121,10 @@ async fn a_fork_capable_rewind_is_labeled_forked() {
     let t1 = settled_turn(&fixture, &thread, "first prompt").await;
     let t2 = settled_turn(&fixture, &thread, "second prompt").await;
     // The anchors a real driver records at each turn's end.
-    let mut first = fixture.store.checkpoint_get(t1).unwrap().unwrap();
+    let mut first = fixture.store.checkpoint_get(thread.id, t1).unwrap().unwrap();
     first.provider_turn_end = Some("end-1".into());
     fixture.store.checkpoint_upsert(&first).unwrap();
-    let mut second = fixture.store.checkpoint_get(t2).unwrap().unwrap();
+    let mut second = fixture.store.checkpoint_get(thread.id, t2).unwrap().unwrap();
     second.provider_turn_id = Some("turn-2".into());
     fixture.store.checkpoint_upsert(&second).unwrap();
     let mut bound = fixture.store.thread_get(thread.id).unwrap().unwrap();

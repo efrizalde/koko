@@ -904,6 +904,9 @@ fn render_entry(row: &TranscriptEntry, agent: &str, by_key: &HashMap<&str, &Mani
             out
         }
         TranscriptEntry::SessionCleared { .. } => "\n> New session\n".to_string(),
+        TranscriptEntry::Forked { source_title, .. } => {
+            format!("\n---\n\n_Forked from {source_title}: history above is copied, below is this thread's own._\n")
+        }
         TranscriptEntry::SettingsChanged { model, effort, .. } => {
             let mut parts = Vec::new();
             if let Some(model) = model {
