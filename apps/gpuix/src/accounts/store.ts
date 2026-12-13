@@ -9,6 +9,7 @@ import {
   type AccountOffer, type AccountSummary, type MachineId, type ProviderKind, type ProviderLimits, type ProviderStatus, type Scope, type Settings, type UnfollowedDefault, type UsageLimitsResult,
 } from '../../../../packages/koko-client/src/types.ts'
 import { errorMessage } from '../../../../packages/koko-client/src/problem.ts'
+import { refreshRemoteComposerAccounts } from '../composer/store.ts'
 import { machineHub, useMachines, type MachineRow } from '../machines/index.ts'
 import { useNav } from '../nav/store.ts'
 import { activeEnvironment } from '../shell/environment.ts'
@@ -108,6 +109,7 @@ export function readMachine(machineId: MachineId, { probe = false, refresh = fal
     ])
     if (accounts.status === 'rejected') { patchRemote(machineId, { state: isMethodNotFound(accounts.reason) ? 'legacy' : 'unreachable', features, scopes }); return }
     const list = accounts.value.accounts ?? []
+    if (probe) refreshRemoteComposerAccounts(machineId, list)
     const legacy = features.length > 0 && !supportsShared(features) && !list.some((account) => !!keyOf(account))
     patchRemote(machineId, {
       state: legacy ? 'legacy' : 'ready',

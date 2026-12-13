@@ -4,7 +4,6 @@ import {
   effortDescription,
   effortTierStyle,
   fastModeStyle,
-  isPeakEffort,
   resolveEffortTier,
   tierStepDirection,
   tierUpIntensity,
@@ -48,9 +47,7 @@ describe('effortVisuals', () => {
     expect(burstParticles(0.95).length).toBe(10)
   })
 
-  test('identifies peak effort and formats helpful descriptions', () => {
-    expect(isPeakEffort(['low', 'medium', 'high', 'max'], 3)).toBe(true)
-    expect(isPeakEffort(['low', 'medium', 'high', 'max'], 2)).toBe(false)
-    expect(effortDescription('max', true)).toContain('UltraCode')
+  test('a manually chosen maximum does not imply UltraCode mode', () => {
+    expect(effortDescription('max')).not.toContain('UltraCode')
   })
 })

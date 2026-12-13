@@ -454,8 +454,9 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
             onReload={() => void loadProviders(true, draft.project_id || undefined)}
             side="bottom"
             lead={accountLead(draft.provider.kind, account)}
-            label={() => (
+            label={(_, boostedEffort) => (
               <ModelTriggerLabel
+                boostedEffort={boostedEffort}
                 account={account}
                 model={current?.display_name ?? draft.model ?? PROVIDER_LABEL[draft.provider.kind]}
                 qualifier={modelQualifier(models, current)}

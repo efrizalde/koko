@@ -41,6 +41,7 @@ function Lab() {
   const [busy, setBusy] = useState(false), [scroll, setScroll] = useState(false), [imageN, setImageN] = useState(0)
   const [panel, setPanel] = useState(true), [label, setLabel] = useState(false), [open, setOpen] = useState(false), [phase, setPhase] = useState<'pending' | 'running' | 'completed'>('running')
   const [leaving, setLeaving] = useState(false), [ripples, setRipples] = useState<number[]>([]), [controls, setControls] = useState(false), [effort, setEffort] = useState('medium')
+  const [boost, setBoost] = useState<{ manual: string; effective: string }>()
   const key = (k: string) => {
     if (k === 'e') setSending(v => !v)
     if (k === 'u') setRunning(v => !v)
@@ -68,8 +69,13 @@ function Lab() {
       <div testId="attachments" style={{ ...at(100, 24, 440, 84), flexDirection: 'column' }}><Attachments items={attachments} uploading={0} onRemove={a => setAttachments(list => list.filter(item => item.id !== a.id))} /></div>
       <div testId="queued" style={{ ...at(560, 16, 560, 140), flexDirection: 'column', justifyContent: 'flex-end', alignItems: 'center' }}>{queue.length > 0 && <div style={{ display: 'flex', flexDirection: 'column', width: '93.33%', borderWidth: 1, borderBottomWidth: 0, borderColor: t.border, borderTopLeftRadius: 18.2, borderTopRightRadius: 18.2, backgroundColor: t.popover }}><ComposerTray data={{ threadId: 'lab', subagents: [], tasks: [], helpers: [], queued: queue as never }} /></div>}</div>
       <div testId="tray" style={at(16, 140, 200, 36)}><PickerChip testId="tray-chip" icon={G.clock} onClick={() => {}}>main</PickerChip></div>
-      <div testId="slider" style={{ ...at(240, 130, 300, 70), flexDirection: 'column', borderRadius: 12, backgroundColor: card }}>
-        <EffortSlider efforts={['low', 'medium', 'high', 'xhigh', 'max']} value={effort} disabled={false} onEscape={() => {}} onChange={async next => { setEffort(next); return true }} />
+      <div testId="slider" style={{ ...at(226, 130, 328, 74), flexDirection: 'column', borderRadius: 12, backgroundColor: card }}>
+        <EffortSlider efforts={['low', 'medium', 'high', 'xhigh', 'max']} value={effort} disabled={false} onEscape={() => {}}
+          boost={boost} onDisableBoost={() => setBoost(undefined)} onChange={async (next, enable) => {
+            setBoost(enable ? { manual: effort, effective: next } : undefined)
+            setEffort(next)
+            return true
+          }} />
       </div>
       <div testId="dim" style={{ ...at(560, 170, 260, 56), flexDirection: 'column', borderRadius: 12, backgroundColor: card }}><Dim dimmed={busy} style={{ padding: 12, gap: 4 }}><Label color={t.text} size={13}>Model options</Label><Label color={t.textSecondary} size={12}>Reasoning · Fast mode</Label></Dim></div>
       <div testId="scroll" style={{ ...at(16, 230, 300, 170), flexDirection: 'column', gap: 8, padding: 12, overflow: 'hidden', borderRadius: 12, borderWidth: 1, borderColor: t.border }}>
