@@ -31,6 +31,7 @@ import { UI_ZOOM_STEPS, availableSteps, formatZoom, setUiZoom, useUiZoom } from 
 import { setTranscriptDensity, useTranscriptDensity, type TranscriptDensity } from '../transcript/density.ts'
 import { osLabels } from '../platform/os.ts'
 import { setMathEnabled, useMathEnabled } from '../transcript/mathSetting.ts'
+import { setProactivePanels, useProactivePanels } from '../dock/proactive.ts'
 import { PANEL_DURATION_DEFAULT_MS, PANEL_DURATION_MAX_MS, previewPanelDurationMs, setPanelDurationMs, usePanelDurationMs } from '../motion/panelDuration.ts'
 import { AUTOSAVE_MAX_MS, AUTOSAVE_MIN_MS, normalizeAutosaveDelay, setAutosaveDelayMs, setAutosaveEnabled, useAutosaveDelayMs, useAutosaveEnabled } from '../dock/autosave.ts'
 import { Sheet, SheetClose, SheetDescription, SheetFooter, SheetHeader, SheetPanel, SheetTitle } from '../kit/Sheet.tsx'
@@ -246,6 +247,17 @@ function MathSection() {
   </Section>
 }
 
+/** Proactive panels (#262, `dock/proactive.ts`): off by default; on, a finished turn's diff or pull request and a new subagent's
+ *  Agents panel open by themselves, and a closed one stays closed until something new arrives. */
+function PanelsSection() {
+  const on = useProactivePanels()
+  return <Section title="Panels">
+    <Row title="Open panels as work finishes" description="Adds a turn’s changes or its pull request as a tab beside the chat, and opens Agents when a subagent starts. Close one and it stays closed until something new arrives. The composer keeps focus.">
+      <Switch aria-label="Open panels as work finishes" testId="settings-proactive-panels" checked={on} onCheckedChange={setProactivePanels} />
+    </Row>
+  </Section>
+}
+
 /** File-editor autosave (#336, `dock/autosave.ts`): off by default; on, a file saves after typing pauses for the delay. */
 function EditorSection() {
   const on = useAutosaveEnabled()
@@ -296,6 +308,7 @@ export function Appearance() {
     <TranscriptDensitySetting />
     <MathSection />
     <EditorSection />
+    <PanelsSection />
     {order.map((variant) => <VariantSection key={variant} variant={variant} active={variant === t.variant} save={run} />)}
     {error && <Label color={t.red}>{error}</Label>}
   </>
