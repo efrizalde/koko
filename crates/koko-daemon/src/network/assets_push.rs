@@ -225,23 +225,101 @@ pub fn check_queued_attachments(paths: &Paths, store: &Store, message: &UserMess
     Err(RpcError::invalid_params(detail).with_problem(&problem))
 }
 
+/// One attachment of a queued send that this machine holds but could not stage on the target, because
+/// the target does not take staging. The caller delivers the message without it and names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unstaged {
+    pub asset_id: AssetId,
+    pub name: String,
+}
+
 /// Stage every attachment of `message` that this machine holds on `target`, before the send that names them is
-/// delivered. Attachments held elsewhere are skipped (see the module note).
+/// delivered. Attachments held elsewhere are skipped (see the module note). The attachments that could not
+/// travel because the target does not take staging come back as [`Unstaged`]; transient failures are a
+/// [`Delivery::Retry`], as before.
 pub async fn push_message_assets(
     paths: &Paths,
     store: &Store,
     hub: &dyn RemoteHub,
     target: &str,
     message: &UserMessage,
-) -> Result<(), Delivery> {
+) -> Result<Vec<Unstaged>, Delivery> {
+    let mut held: Vec<Unstaged> = Vec::new();
     for part in &message.parts {
-        let ContentPart::Attachment { asset_id, name, media_type, size } = part else { continue };
-        if !holds(paths, store, *asset_id) {
-            continue;
+        let ContentPart::Attachment { asset_id, name, .. } = part else { continue };
+        if holds(paths, store, *asset_id) && !held.iter().any(|seen| seen.asset_id == *asset_id) {
+            held.push(Unstaged { asset_id: *asset_id, name: name.clone() });
         }
-        push_one(paths, hub, target, *asset_id, name, media_type, *size).await?;
     }
-    Ok(())
+    if held.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Presence decides before any staging call: a target that does not advertise staging gets the
+    // degraded delivery, and one whose presence has not arrived yet is waited for, never guessed at.
+    let target_info = hub.target(target);
+    match target_info.as_ref().and_then(|target| target.features.as_ref()) {
+        Some(listed) if !listed.iter().any(|feature| feature == features::ASSETS_PUSH_V1) => return Ok(held),
+        Some(_) => {}
+        None => {
+            let name = target_info.map_or_else(|| "That machine".to_string(), |target| target.name);
+            return Err(Delivery::Retry(format!("Waiting to hear which version {name} runs before sending its attachments")));
+        }
+    }
+    for (index, unstaged) in held.iter().enumerate() {
+        let Some(ContentPart::Attachment { name, media_type, size, .. }) =
+            message.parts.iter().find(|part| matches!(part, ContentPart::Attachment { asset_id, .. } if *asset_id == unstaged.asset_id))
+        else {
+            continue;
+        };
+        match push_one(paths, hub, target, unstaged.asset_id, name, media_type, *size).await {
+            Ok(()) => {}
+            // Presence said staging, the answer says otherwise (a downgrade, a stale presence): degrade
+            // with everything not yet staged, exactly as if presence had never listed it.
+            Err(PushError::Unsupported) => return Ok(held[index..].to_vec()),
+            Err(PushError::Delivery(delivery)) => return Err(delivery),
+        }
+    }
+    Ok(Vec::new())
+}
+
+/// `message` as it travels to a target that cannot take staging: the un-staged attachments are left out
+/// (the target would refuse the whole send for an upload it does not have) and named in a note, so the
+/// thread itself says what to attach again. The queued payload is not changed; only this delivery is.
+pub fn without_unstaged(message: &UserMessage, unstaged: &[Unstaged]) -> UserMessage {
+    let mut parts: Vec<ContentPart> = message
+        .parts
+        .iter()
+        .filter(|part| !matches!(part, ContentPart::Attachment { asset_id, .. } if unstaged.iter().any(|seen| seen.asset_id == *asset_id)))
+        .cloned()
+        .collect();
+    parts.push(ContentPart::Text { text: unstaged_note(unstaged) });
+    UserMessage { parts }
+}
+
+/// The words that name the attachments that did not travel, in the delivered message and on the outbox item.
+pub fn unstaged_note(unstaged: &[Unstaged]) -> String {
+    let names: Vec<&str> = unstaged.iter().map(|seen| seen.name.as_str()).collect();
+    let (what, verb) = if names.len() == 1 {
+        (format!("The attachment {} ", names[0]), "was")
+    } else {
+        (format!("The attachments {} ", names.join(", ")), "were")
+    };
+    format!(
+        "[{what}{verb} not sent with this message: that machine runs an older Koko that cannot receive queued attachments. Attach {} again once it is updated.]",
+        if names.len() == 1 { "it" } else { "them" }
+    )
+}
+
+/// Why staging one attachment stopped: the target does not take staging at all, or a delivery outcome.
+enum PushError {
+    Unsupported,
+    Delivery(Delivery),
+}
+
+impl From<Delivery> for PushError {
+    fn from(delivery: Delivery) -> Self {
+        PushError::Delivery(delivery)
+    }
 }
 
 async fn push_one(
@@ -252,12 +330,12 @@ async fn push_one(
     name: &str,
     media_type: &str,
     size: u64,
-) -> Result<(), Delivery> {
+) -> Result<(), PushError> {
     let path = paths.assets.join(asset_id.to_string());
     let bytes = std::fs::read(&path)
         .map_err(|error| Delivery::Failed(format!("{name} could not be read on this machine, so it cannot be sent: {error}")))?;
     if bytes.len() as u64 != size {
-        return Err(Delivery::Failed(format!("{name} changed on this machine, so it cannot be sent. Attach it again.")));
+        return Err(Delivery::Failed(format!("{name} changed on this machine, so it cannot be sent. Attach it again.")).into());
     }
     let sha256 = sha256_hex(&bytes);
     let begin = PeerAssetsBeginParams { asset_id, name: name.to_string(), media_type: media_type.to_string(), size, sha256 };
@@ -281,7 +359,7 @@ async fn push_one(
         let result: PeerAssetsChunkResult =
             serde_json::from_value(answer).map_err(|_| Delivery::Failed(format!("the machine answered unreadably about {name}")))?;
         if result.offset == offset {
-            return Err(Delivery::Retry(format!("{name} did not advance on the other machine")));
+            return Err(Delivery::Retry(format!("{name} did not advance on the other machine")).into());
         }
         offset = result.offset;
     }
@@ -290,15 +368,18 @@ async fn push_one(
     Ok(())
 }
 
-async fn call(hub: &dyn RemoteHub, target: &str, method: &str, params: Value, name: &str) -> Result<Value, Delivery> {
+async fn call(hub: &dyn RemoteHub, target: &str, method: &str, params: Value, name: &str) -> Result<Value, PushError> {
     match hub.call(target, method, params).await {
         Ok(value) => Ok(value),
-        Err(CallFailure::Offline(reason)) => Err(Delivery::Retry(reason)),
-        Err(CallFailure::Gone(reason)) => Err(Delivery::Failed(reason)),
+        Err(CallFailure::Offline(reason)) => Err(Delivery::Retry(reason).into()),
+        Err(CallFailure::Gone(reason)) => Err(Delivery::Failed(reason).into()),
+        // An older Koko does not know `peer.assets.*` at all: that is the missing capability, not a failure.
+        Err(CallFailure::Remote(error)) if error.code == codes::METHOD_NOT_FOUND => Err(PushError::Unsupported),
         Err(CallFailure::Remote(error)) => Err(match error.code {
             codes::INTERNAL_ERROR | codes::THREAD_BUSY | codes::NOT_AVAILABLE => Delivery::Retry(error.message),
             _ => Delivery::Failed(format!("{name} could not be sent: {}", error.message)),
-        }),
+        }
+        .into()),
     }
 }
 
@@ -377,9 +458,20 @@ mod tests {
     }
 
     /// A hub whose `peer.assets.*` calls land on the target fixture's staging, the way the session would carry them.
+    /// `features` is what the target's presence lists (`None`: no presence heard yet); `refuse` answers every
+    /// staging call with that error code instead, the way an older or busy machine would.
     struct LoopHub {
         paths: Paths,
         store: Store,
+        features: Option<Vec<String>>,
+        refuse: Option<i32>,
+        calls: std::sync::atomic::AtomicUsize,
+    }
+
+    impl LoopHub {
+        fn capable(paths: Paths, store: Store) -> Self {
+            Self { paths, store, features: Some(vec![features::ASSETS_PUSH_V1.to_string()]), refuse: None, calls: Default::default() }
+        }
     }
 
     #[async_trait::async_trait]
@@ -393,13 +485,23 @@ mod tests {
         fn resolve(&self, _query: &str) -> Result<crate::orchestrator::remote_delegation::RemoteTarget, String> {
             Err("unused".into())
         }
-        fn target(&self, _id: &str) -> Option<crate::orchestrator::remote_delegation::RemoteTarget> {
-            None
+        fn target(&self, id: &str) -> Option<crate::orchestrator::remote_delegation::RemoteTarget> {
+            Some(crate::orchestrator::remote_delegation::RemoteTarget {
+                id: id.to_string(),
+                name: "b".into(),
+                online: true,
+                paused: false,
+                features: self.features.clone(),
+            })
         }
         fn targets(&self) -> Vec<crate::orchestrator::remote_delegation::RemoteTarget> {
             Vec::new()
         }
         async fn call(&self, _target: &str, method: &str, params: Value) -> Result<Value, CallFailure> {
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if let Some(code) = self.refuse {
+                return Err(CallFailure::Remote(RpcError::new(code, "refused")));
+            }
             let answer = match method {
                 PeerAssetsBegin::NAME => begin(&self.paths, &self.store, "machine-a", serde_json::from_value(params).unwrap())
                     .map(|r| serde_json::to_value(r).unwrap()),
@@ -453,12 +555,96 @@ mod tests {
                 ContentPart::Attachment { asset_id: Uuid::now_v7(), name: "elsewhere.png".into(), media_type: "image/png".into(), size: 3 },
             ],
         };
-        let hub = LoopHub { paths: target_paths.clone(), store: target_store };
-        push_message_assets(&home_paths, &home_store, &hub, "machine-b", &message).await.unwrap();
+        let hub = LoopHub::capable(target_paths.clone(), target_store);
+        assert!(push_message_assets(&home_paths, &home_store, &hub, "machine-b", &message).await.unwrap().is_empty());
         assert_eq!(std::fs::read(target_paths.assets.join(id.to_string())).unwrap(), bytes);
         assert!(hub.store.asset_get(id).unwrap().is_some());
         // Delivering again is a no-op: the target already holds the asset.
-        push_message_assets(&home_paths, &home_store, &hub, "machine-b", &message).await.unwrap();
+        assert!(push_message_assets(&home_paths, &home_store, &hub, "machine-b", &message).await.unwrap().is_empty());
+    }
+
+    /// A message holding one attachment here, plus one held nowhere.
+    fn held_message(paths: &Paths, store: &Store) -> (Uuid, UserMessage) {
+        let id = Uuid::now_v7();
+        std::fs::write(paths.assets.join(id.to_string()), b"png bytes").unwrap();
+        store
+            .asset_insert(&AssetInfo { id, name: "shot.png".into(), media_type: "image/png".into(), size: 9, created_at: Utc::now() })
+            .unwrap();
+        let message = UserMessage {
+            parts: vec![
+                ContentPart::Text { text: "look".into() },
+                ContentPart::Attachment { asset_id: id, name: "shot.png".into(), media_type: "image/png".into(), size: 9 },
+                ContentPart::Attachment { asset_id: Uuid::now_v7(), name: "elsewhere.png".into(), media_type: "image/png".into(), size: 3 },
+            ],
+        };
+        (id, message)
+    }
+
+    #[tokio::test]
+    async fn a_target_without_the_capability_is_never_asked_to_stage() {
+        let (home_paths, home_store) = fixture("old-home");
+        let (target_paths, target_store) = fixture("old-target");
+        let (id, message) = held_message(&home_paths, &home_store);
+        // An older presence, and a very old one that lists no features at all, degrade the same way.
+        for listed in [vec![features::NETWORK_V1.to_string()], Vec::new()] {
+            let mut hub = LoopHub::capable(target_paths.clone(), target_store.clone());
+            hub.features = Some(listed);
+            let unstaged = push_message_assets(&home_paths, &home_store, &hub, "machine-b", &message).await.unwrap();
+            assert_eq!(unstaged, vec![Unstaged { asset_id: id, name: "shot.png".into() }], "only the held attachment is named");
+            assert_eq!(hub.calls.load(std::sync::atomic::Ordering::SeqCst), 0, "no staging call is made");
+            assert!(hub.store.asset_get(id).unwrap().is_none());
+        }
+        // The message that travels keeps its text and the attachment held elsewhere, drops the held one,
+        // and names it.
+        let unstaged = vec![Unstaged { asset_id: id, name: "shot.png".into() }];
+        let degraded = without_unstaged(&message, &unstaged);
+        let texts: Vec<&str> = degraded
+            .parts
+            .iter()
+            .filter_map(|part| match part {
+                ContentPart::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts[0], "look");
+        assert!(texts[1].contains("shot.png") && texts[1].contains("older Koko") && texts[1].contains("Attach it again"), "{}", texts[1]);
+        assert!(
+            degraded.parts.iter().any(|part| matches!(part, ContentPart::Attachment { name, .. } if name == "elsewhere.png")),
+            "an attachment the target may already hold stays"
+        );
+        assert!(!degraded.parts.iter().any(|part| matches!(part, ContentPart::Attachment { asset_id, .. } if *asset_id == id)));
+    }
+
+    #[tokio::test]
+    async fn no_presence_yet_waits_and_an_unknown_method_degrades() {
+        let (home_paths, home_store) = fixture("wait-home");
+        let (target_paths, target_store) = fixture("wait-target");
+        let (id, message) = held_message(&home_paths, &home_store);
+
+        // No presence heard yet: wait for it rather than guessing the target cannot stage.
+        let mut hub = LoopHub::capable(target_paths.clone(), target_store.clone());
+        hub.features = None;
+        match push_message_assets(&home_paths, &home_store, &hub, "machine-b", &message).await {
+            Err(Delivery::Retry(reason)) => assert!(reason.contains("Waiting to hear"), "{reason}"),
+            other => panic!("expected a retry, got {other:?}"),
+        }
+        assert_eq!(hub.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+        // Presence listed staging but the call is unknown there: degrade, do not fail.
+        let mut hub = LoopHub::capable(target_paths.clone(), target_store.clone());
+        hub.refuse = Some(codes::METHOD_NOT_FOUND);
+        let unstaged = push_message_assets(&home_paths, &home_store, &hub, "machine-b", &message).await.unwrap();
+        assert_eq!(unstaged, vec![Unstaged { asset_id: id, name: "shot.png".into() }]);
+
+        // A transient refusal still retries; only the missing capability degrades.
+        for code in [codes::NOT_AVAILABLE, codes::THREAD_BUSY, codes::INTERNAL_ERROR] {
+            let mut hub = LoopHub::capable(target_paths.clone(), target_store.clone());
+            hub.refuse = Some(code);
+            match push_message_assets(&home_paths, &home_store, &hub, "machine-b", &message).await {
+                Err(Delivery::Retry(_)) => {}
+                other => panic!("code {code}: expected a retry, got {other:?}"),
+            }
+        }
     }
 
     /// An attachment this machine holds, `size` bytes long (a sparse file, so the tests write no real data).
