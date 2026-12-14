@@ -320,7 +320,8 @@ async fn handle(State(state): State<AppState>, headers: HeaderMap, body: Bytes) 
         Ok(request) => request,
         Err(_) => return rpc_error(None, -32700, "Invalid JSON", StatusCode::BAD_REQUEST),
     };
-    let id = request.get("id").cloned();
+    // A null id is no id: the message cannot be answered either way.
+    let id = request.get("id").filter(|id| !id.is_null()).cloned();
     if request.get("jsonrpc").and_then(Value::as_str) != Some("2.0")
         || !request.is_object()
         || id.as_ref().is_some_and(|id| !(id.is_string() || id.is_i64() || id.is_u64()))
@@ -330,18 +331,21 @@ async fn handle(State(state): State<AppState>, headers: HeaderMap, body: Bytes) 
     let Some(method) = request.get("method").and_then(Value::as_str) else {
         return rpc_error(id, -32600, "A method is required", StatusCode::BAD_REQUEST);
     };
-    let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
-    if !params.is_object() {
-        return rpc_error(id, -32602, "Parameters must be an object", StatusCode::BAD_REQUEST);
-    }
-    // Notifications never execute tools. Cancellation of a request does not
-    // cancel an already accepted durable assignment; that has its own tool.
+    // Any client notification is accepted silently and never executes tools,
+    // whatever its params look like: answering one (even with an error) can
+    // make a harness drop this server before it lists tools. Cancellation of
+    // a request does not cancel an already accepted durable assignment; that
+    // has its own tool. Id-less requests are still refused.
     if id.is_none() {
-        return if matches!(method, "notifications/initialized" | "notifications/cancelled") {
+        return if method.strip_prefix("notifications/").is_some_and(|name| !name.is_empty()) {
             no_store(StatusCode::ACCEPTED.into_response())
         } else {
             rpc_error(None, -32600, "This method requires a request ID", StatusCode::BAD_REQUEST)
         };
+    }
+    let params = request.get("params").cloned().unwrap_or_else(|| json!({}));
+    if !params.is_object() {
+        return rpc_error(id, -32602, "Parameters must be an object", StatusCode::BAD_REQUEST);
     }
     let modern = match request_version(&headers, method, &params) {
         Ok(modern) => modern,
@@ -610,6 +614,75 @@ mod tests {
             assert!(names.contains(&"koko_thread_read"));
             assert_eq!(names.contains(&"koko_computer_act"), allow_spawn);
         }
+        drop(state);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn notifications_are_accepted_silently_and_discovery_still_reaches_tools_list() {
+        let root = std::env::temp_dir().join(format!("koko-mcp-notification-test-{}", Uuid::new_v4()));
+        let paths = crate::config::Paths::resolve(Some(root.clone())).unwrap();
+        let state = AppState::initialize(&paths).unwrap();
+        state.native_tools.set_endpoint("127.0.0.1:4199".parse().unwrap());
+        let tools = vec![NativeToolDefinition {
+            name: "koko_thread_read".into(),
+            description: "read".into(),
+            input_schema: json!({"type":"object"}),
+        }];
+        let bridge = state.native_tools.register(Uuid::new_v4(), Uuid::new_v4(), tools, NativeToolRestrictions::default()).unwrap();
+        let credential = bridge.authorization.as_deref().unwrap().to_string();
+        async fn call(state: &AppState, credential: &str, method: &str, body: Value) -> (StatusCode, Bytes) {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("application/json"));
+            headers.insert(header::AUTHORIZATION, format!("Bearer {credential}").parse().unwrap());
+            headers.insert("mcp-protocol-version", HeaderValue::from_static(CURRENT_VERSION));
+            headers.insert("mcp-method", method.parse().unwrap());
+            let response = handle(State(state.clone()), headers, Bytes::from(body.to_string())).await;
+            let status = response.status();
+            (status, axum::body::to_bytes(response.into_body(), MAX_RESPONSE_BYTES).await.unwrap())
+        }
+        let meta = json!({"_meta": {
+            "io.modelcontextprotocol/protocolVersion": CURRENT_VERSION,
+            "io.modelcontextprotocol/clientCapabilities": {},
+        }});
+        // Discovery, then a roots-changed notification right behind it, then
+        // the tool list: the sequence a harness sends at startup.
+        let (status, body) =
+            call(&state, &credential, "server/discover", json!({"jsonrpc":"2.0", "id":1, "method":"server/discover", "params": meta}))
+                .await;
+        assert_eq!(status, StatusCode::OK);
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["id"], 1);
+        for notification in [
+            json!({"jsonrpc":"2.0", "method":"notifications/roots/list_changed"}),
+            json!({"jsonrpc":"2.0", "method":"notifications/initialized", "params":{}}),
+            json!({"jsonrpc":"2.0", "method":"notifications/cancelled", "params":{"requestId":1}}),
+            // Unknown notifications, odd params, and a null id are all inert.
+            json!({"jsonrpc":"2.0", "method":"notifications/anything/at-all", "params":["not", "an", "object"]}),
+            json!({"jsonrpc":"2.0", "id":null, "method":"notifications/roots/list_changed", "params":{}}),
+        ] {
+            let method = notification["method"].as_str().unwrap().to_string();
+            let (status, body) = call(&state, &credential, &method, notification).await;
+            assert_eq!(status, StatusCode::ACCEPTED, "{method} is accepted");
+            assert!(body.is_empty(), "{method} is never answered");
+        }
+        let (status, body) =
+            call(&state, &credential, "tools/list", json!({"jsonrpc":"2.0", "id":2, "method":"tools/list", "params": meta})).await;
+        assert_eq!(status, StatusCode::OK);
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["result"]["tools"][0]["name"], "koko_thread_read");
+        // Id-less requests are still refused and never execute a tool.
+        let (status, body) = call(
+            &state,
+            &credential,
+            "tools/call",
+            json!({"jsonrpc":"2.0", "method":"tools/call", "params":{"name":"koko_thread_read", "arguments":{}}}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["error"]["code"], -32600);
+        assert!(body.get("id").is_none());
         drop(state);
         let _ = std::fs::remove_dir_all(root);
     }
