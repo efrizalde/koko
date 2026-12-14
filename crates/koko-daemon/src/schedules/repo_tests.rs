@@ -133,6 +133,8 @@ fn sharing_writes_an_entry_that_reads_back_with_the_same_hash() {
         id: uuid::Uuid::now_v7(),
         name: "Weekly deps".into(),
         prompt: "Update dependencies".into(),
+        pre_run_check: None,
+        script: None,
         project_id: uuid::Uuid::now_v7(),
         provider: ProviderInstance::default_for(ProviderKind::Codex),
         model: Some("gpt-5".into()),

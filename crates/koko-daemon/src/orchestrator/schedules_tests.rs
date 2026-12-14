@@ -48,6 +48,8 @@ mod schedule_tests {
             ScheduleDraft {
                 name: String::new(),
                 prompt: "Check the nightly build\nand report".into(),
+                pre_run_check: None,
+                script: None,
                 project_id: self.fixture.project.id,
                 provider: ProviderInstance::default_for(ProviderKind::ClaudeCode),
                 model: None,
@@ -168,6 +170,8 @@ mod schedule_tests {
             outcome: ScheduleRunOutcome::Starting,
             reason: None,
             ended_at: None,
+            check_output: None,
+            output: None,
         };
         // The daemon claimed the run, then stopped before starting it.
         let run = claimed(due);
@@ -191,6 +195,8 @@ mod schedule_tests {
             schedule_id: schedule.id,
             schedule_name: schedule.name.clone(),
             prompt: schedule.prompt.clone(),
+            pre_run_check: None,
+            script: None,
             provider: schedule.provider.clone(),
             model: None,
             effort: None,
@@ -201,7 +207,7 @@ mod schedule_tests {
             fresh_session: false,
             run_id: None,
         };
-        t.fixture.orchestrator.schedule_launch_here(t.fixture.project.id, &launch, true).await.unwrap();
+        t.fixture.orchestrator.schedule_launch_here(&t.fixture.project, &launch, true).await.unwrap();
         t.restarted().schedules_recover().await;
         let latest = t.runs(schedule.id).into_iter().next().unwrap();
         assert_eq!((latest.id, latest.outcome, latest.thread_id), (run.id, ScheduleRunOutcome::Started, run.thread_id));
@@ -554,7 +560,7 @@ mod schedule_tests {
             if !self.online.lock().unwrap().contains(&target) {
                 return Err(CallFailure::Offline("gone".into()));
             }
-            Ok(serde_json::to_value(ScheduleLaunchResult::Started { thread_id: Uuid::now_v7() }).unwrap())
+            Ok(serde_json::to_value(ScheduleLaunchResult::Started { thread_id: Uuid::now_v7(), check_output: None }).unwrap())
         }
         fn changes(&self) -> tokio::sync::broadcast::Receiver<()> {
             tokio::sync::broadcast::channel(1).1
@@ -844,5 +850,68 @@ mod schedule_tests {
         assert!(runs[0].reason.as_deref().is_some_and(|reason| reason.contains("confirmed wake") && reason.contains("unlocked")), "{:?}", runs[0].reason);
         let detail = orchestrator.schedule_detail(SchedulesGetParams { id: schedule.id, run_limit: None }).unwrap();
         assert_eq!(detail.schedule.waiting_reason, None, "the wait is over");
+    }
+
+    #[tokio::test]
+    async fn a_failing_pre_run_check_skips_without_a_thread_and_a_passing_one_runs() {
+        let t = Scheduled::new();
+        let timing = ScheduleTiming::EveryHours { hours: 1, from: Utc::now() };
+        let mut draft = t.draft(timing.clone(), ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce);
+        draft.pre_run_check = Some("echo nothing to do && exit 3".into());
+        let schedule = t.fixture.orchestrator.schedule_create(draft).unwrap();
+        let run = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        assert_eq!(run.outcome, ScheduleRunOutcome::Skipped, "{run:?}");
+        assert!(run.reason.as_deref().unwrap().contains("code 3"), "{run:?}");
+        assert_eq!(run.check_output.as_deref(), Some("nothing to do"));
+        assert_eq!(run.thread_id, None);
+        assert!(t.threads().is_empty(), "a skipped run starts no turn");
+
+        // Exit zero runs the prompt, and the check's output rides on the run.
+        let mut draft = t.draft(timing, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce);
+        draft.pre_run_check = Some("echo changed".into());
+        let schedule = t.fixture.orchestrator.schedule_create(draft).unwrap();
+        let run = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        assert_eq!(run.outcome, ScheduleRunOutcome::Started, "{run:?}");
+        assert_eq!(run.check_output.as_deref(), Some("changed"));
+        assert_eq!(t.threads().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_script_only_schedule_runs_without_a_thread_and_records_its_output() {
+        let t = Scheduled::new();
+        let timing = ScheduleTiming::EveryHours { hours: 1, from: Utc::now() };
+        let mut draft = t.draft(timing.clone(), ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce);
+        draft.prompt = String::new();
+        draft.script = Some("echo backup done".into());
+        let schedule = t.fixture.orchestrator.schedule_create(draft).unwrap();
+        assert_eq!(schedule.name, "echo backup done", "the name falls back to the script's first line");
+        let run = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        assert_eq!(run.outcome, ScheduleRunOutcome::Succeeded, "{run:?}");
+        assert_eq!(run.output.as_deref(), Some("backup done"));
+        assert_eq!(run.thread_id, None);
+        assert!(run.ended_at.is_some(), "duration is ended minus started");
+        assert!(t.threads().is_empty(), "script-only creates no thread");
+
+        // A failing script is a failed run with its output kept; a check can still gate it.
+        let mut draft = t.draft(timing, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce);
+        draft.prompt = String::new();
+        draft.pre_run_check = Some("exit 0".into());
+        draft.script = Some("echo broke && exit 2".into());
+        let schedule = t.fixture.orchestrator.schedule_create(draft).unwrap();
+        let run = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
+        assert_eq!(run.outcome, ScheduleRunOutcome::Failed, "{run:?}");
+        assert!(run.reason.as_deref().unwrap().contains("code 2"), "{run:?}");
+        assert_eq!(run.output.as_deref(), Some("broke"));
+        assert!(t.threads().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_schedule_needs_a_prompt_or_a_script() {
+        let t = Scheduled::new();
+        let mut draft = t.draft(ScheduleTiming::Daily { time: "09:00".into() }, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce);
+        draft.prompt = "  ".into();
+        draft.pre_run_check = Some("exit 0".into());
+        let error = t.fixture.orchestrator.schedule_create(draft).unwrap_err();
+        assert!(format!("{error}").contains("or a script"), "{error}");
     }
 }
