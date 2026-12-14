@@ -188,6 +188,7 @@ import {
   patchDraft,
   removeQueued,
   sendToThread,
+  setQueuedEditing,
   steerQueued,
   updateQueued,
   setThreadMode,
@@ -231,7 +232,10 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
   const threadId = thread.id
   const hosted = hostLeaf(pane.id) !== pane.id
   // A send the daemon has not answered yet already counts as the running turn: the next Enter queues behind it.
-  const starting = usePendingSends(threadId).some((p) => p.delivery === 'send' && (p.state === 'sending' || p.state === 'waiting_update'))
+  // An accepted send counts too: its turn is still connecting and the thread
+  // update may lag, so a follow-up queues in order instead of briefly
+  // rendering as sent ahead of the message already waiting.
+  const starting = usePendingSends(threadId).some((p) => p.delivery === 'send' && (p.state === 'sending' || p.state === 'waiting_update' || p.state === 'accepted'))
   const running = thread.status === 'running' || thread.status === 'awaiting-approval' || starting
   const target = useComposer((d) => (d.target?.threadId === threadId ? d.target.state : null))
   // The agents and accounts of the machine that owns the thread (the machine you are at, unless the thread is another's).
@@ -1133,6 +1137,22 @@ export function ComposerView(input: ComposerViewProps) {
     loadPromptDraft(draft, seedAttachments(draft.attachments))
     setFeedback('Editing queued follow-up — Enter saves it in place, Esc cancels')
   }
+  // The tray holds merges touching the row being edited; removal stays
+  // available, and cancelling (or the row sending or merging away) clears
+  // the edit lock so later queued messages proceed in order.
+  const queuedRows = useComposer((d) => (props.currentThreadId ? d.queued[props.currentThreadId] : undefined))
+  useEffect(() => {
+    if (!props.currentThreadId) return
+    setQueuedEditing(props.currentThreadId, editingQueued?.id ?? null)
+    return () => setQueuedEditing(props.currentThreadId!, null)
+  }, [props.currentThreadId, editingQueued])
+  useEffect(() => {
+    if (!editingQueued || !queuedRows) return
+    if (!queuedRows.some((item) => item.id === editingQueued.id)) {
+      setEditingQueued(null)
+      setFeedback('That follow-up left the queue — your text stays here as a draft')
+    }
+  }, [editingQueued, queuedRows])
   const editQueuedLatest = useRef(editQueuedItem)
   editQueuedLatest.current = editQueuedItem
   useEffect(() => onComposerEditQueued(props.draftKey, (item) => editQueuedLatest.current(item)), [props.draftKey])

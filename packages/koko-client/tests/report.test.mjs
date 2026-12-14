@@ -61,6 +61,8 @@ test("tokens, keys, passwords and credentials in URLs are stripped", () => {
     ["retry with Bearer abcdef123456 now", "retry with Bearer <secret> now"],
     ['{"access_token":"abc123def456","name":"x"}', '{"access_token":"<secret>","name":"x"}'],
     ["password: hunter2", "password: <secret>"],
+    ["Cookie: session=firstvalue; theme=secondvalue", "Cookie: <secret>"],
+    ["Set-Cookie: session=firstvalue; HttpOnly", "Set-Cookie: <secret>"],
     ["cloning https://bagus:s3cret@github.com/efrizalde/koko.git", "cloning https://<secret>@github.com/efrizalde/koko.git"],
     ["open koko://pair?url=http%3A%2F%2F192.168.1.4%3A4173&code=123456&environment=e", "open <pairing link>"],
     ["AKIA" + "IOSFODNN7EXAMPLE in env", "<secret> in env"],
@@ -141,4 +143,11 @@ test("the address opens a new issue with the title and body, and stays short eno
   const long = reportIssueUrl({ title: "t", body: "é".repeat(6000) });
   assert.ok(long.length <= 7000, String(long.length));
   assert.match(new URL(long).searchParams.get("body"), /cut to fit the address/);
+});
+
+test("a named home folder is stripped whole, wherever it appears", () => {
+  assert.equal(
+    redactForReport("read /data/people/bagus/notes.txt and /data/people/bagus", { homes: ["/data/people/bagus"] }),
+    "read <path>/notes.txt and <path>",
+  );
 });

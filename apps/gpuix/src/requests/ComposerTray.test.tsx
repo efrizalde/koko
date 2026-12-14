@@ -7,6 +7,7 @@ import { PATCHED_NATIVE } from '../native/local-build.ts'
 mock.module('../native/visibility.ts', () => ({ isWindowVisible: () => true, onWindowVisibility: () => () => {} }))
 // A fake daemon queue behind the real store: queue.move swaps the named neighbors, queue.list reads it back.
 const moveCalls: { thread_id: string; id: string; anchor_id: string }[] = []
+const mergeCalls: { thread_id: string; id: string; into_id: string }[] = []
 let serverQueue: { id: string; thread_id: string; message: unknown }[] = []
 const client = {
   endpoint: { url: 'ws://127.0.0.1:1/ws', token: 'test' },
@@ -15,6 +16,11 @@ const client = {
       moveCalls.push({ thread_id: params.thread_id, id: params.id, anchor_id: params.anchor_id })
       const at = serverQueue.findIndex(q => q.id === params.id), anchorAt = serverQueue.findIndex(q => q.id === params.anchor_id)
       if (at >= 0 && anchorAt >= 0) [serverQueue[at], serverQueue[anchorAt]] = [serverQueue[anchorAt], serverQueue[at]]
+      return Promise.resolve({})
+    }
+    if (method === 'queue.merge') {
+      mergeCalls.push({ thread_id: params.thread_id, id: params.id, into_id: params.into_id })
+      serverQueue = serverQueue.filter(q => q.id !== params.id)
       return Promise.resolve({})
     }
     if (method === 'queue.list') return Promise.resolve({ messages: serverQueue })
@@ -250,4 +256,36 @@ test('Alt+Arrow moves from the row; a plain arrow does not; focus follows the mo
   expect(h.transformAbove(up)?.animate.opacity).toBe(0)
   h.fire(up, 'focus')
   expect(h.transformAbove(up)?.animate.opacity).toBe(1)
+})
+
+test('Merge folds a follow-up into the previous one; the first row has none', async () => {
+  mergeCalls.length = 0
+  const items = [queuedItem('q1', 'first'), queuedItem('q2', 'second'), queuedItem('q3', 'third')]
+  await seedQueue(items)
+  const h = harness()
+  h.render(<ThemeProvider><ComposerTray data={queueData(items)} /></ThemeProvider>)
+  expect(h.testIds()).not.toContain('queued-merge-q1')
+  h.fire(h.find('queued-merge-q2')!, 'click')
+  await tick()
+  expect(mergeCalls).toEqual([{ thread_id: 'parent', id: 'q2', into_id: 'q1' }])
+})
+
+test('an attachment an edit would move confirms the order before merging', async () => {
+  mergeCalls.length = 0
+  const first = queuedItem('q1', 'first')
+  const second = { id: 'q2', thread_id: 'parent', message: { parts: [
+    { type: 'attachment', asset_id: 'a1', name: 'shot.png', media_type: 'image/png', size: 3 },
+    { type: 'text', text: 'second' },
+  ] } } as never
+  await seedQueue([first, second])
+  const h = harness()
+  h.render(<ThemeProvider><ComposerTray data={queueData([first, second])} /></ThemeProvider>)
+  h.fire(h.find('queued-merge-q2')!, 'click')
+  await tick()
+  // Nothing merged yet: the confirmation names the order first.
+  expect(mergeCalls).toEqual([])
+  expect(h.testIds()).toContain('queued-merge-confirm-q2')
+  h.fire(h.find('queued-merge-confirm-merge-q2')!, 'click')
+  await tick()
+  expect(mergeCalls).toEqual([{ thread_id: 'parent', id: 'q2', into_id: 'q1' }])
 })

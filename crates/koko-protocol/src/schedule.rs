@@ -160,6 +160,10 @@ pub struct Schedule {
     /// for a person. Set only while `enabled` is false for that reason; resuming or re-pointing clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused_reason: Option<String>,
+    /// Why a due run is waiting before it starts (a confirmed wake after sleep, #419), worded for a
+    /// person. Set by the home daemon while the wait lasts; never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting_reason: Option<String>,
     /// Where the kept thread went, when the schedule is paused because it moved: the thread to point the
     /// schedule at to follow it. Absent when the move's target is not known.
     #[serde(default, skip_serializing_if = "Option::is_none")]

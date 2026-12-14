@@ -697,7 +697,11 @@ function ThreadScreenBody() {
       }
       if (
         thread?.status === "running" ||
-        thread?.status === "awaiting-approval"
+        thread?.status === "awaiting-approval" ||
+        // A follow-up is already waiting and the next turn is still
+        // connecting (the thread update lags): queue behind it in order
+        // instead of rendering as sent ahead of it.
+        queued.length > 0
       ) {
         await rpc("queue.add", { thread_id: id, id: randomUUID(), message });
         await refresh(threadMachine(id));
@@ -708,7 +712,7 @@ function ThreadScreenBody() {
       }
       jump();
     },
-    [id, thread?.status, jump, subagent],
+    [id, thread?.status, queued.length, jump, subagent],
   );
   useEffect(
     () =>

@@ -51,7 +51,7 @@ export const ThemeProvider = ({ children }: { children: ReactNode }) => {
   const scope = resolveScope(material, a11y)
   useSyncWindowAppearance(variant)
   useWindowMaterial(variant, material, scope)
-  const theme = themeFor(variant, scope, a11y.increaseContrast, a11y.reduceTransparency)
+  const theme = themeFor(variant, scope, a11y.increaseContrast, a11y.reduceTransparency, material.contrastBoost)
   const glass = materialFor(variant, scope, material.sidebarOpacity, material.contentOpacity, material.surfaceOpacity, DESKTOP_MATERIAL)
   installThemeFade(useGpuix()?.renderer)
   return <ThemeContext.Provider value={theme}><MaterialContext.Provider value={glass}>{children}</MaterialContext.Provider></ThemeContext.Provider>

@@ -8,14 +8,15 @@ import { GitBranchIcon, GitMergeIcon, GitPullRequestClosedIcon, GitPullRequestDr
 import { memo, useEffect, useMemo, useRef, useState } from 'react'
 import { assessPullRequest, checksBrief, checksDotLabel, PR_STATE_WORDS, resolvePrStateKind, type PrStateKind } from '../../../../packages/koko-client/src/pullRequests.ts'
 import { asError } from '../../../../packages/koko-client/src/problem.ts'
-import type { PrChecksSummary, PrDetailResult, PullRequestLink } from '../../../../packages/koko-client/src/types.ts'
+import type { MergeMethod, PrChecksSummary, PrDetailResult, PullRequestLink } from '../../../../packages/koko-client/src/types.ts'
 import { Button } from '../kit/Button.tsx'
+import { SplitButton } from '../kit/SplitButton.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
 import { GlassEdge } from '../kit/GlassEdge.tsx'
 import { glyph, Icon } from '../icons.tsx'
 import { popTransform } from '../kit/Pop.tsx'
 import { Skeleton } from '../kit/Skeleton.tsx'
-import { Dialog, DialogHeader } from '../nav/overlay.tsx'
+import { Dialog, DialogHeader, MenuItem } from '../nav/overlay.tsx'
 import { getNav } from '../nav/store.ts'
 import { raisedRim, useGlass } from '../platform/glass.ts'
 import { onWindowVisibility } from '../native/visibility.ts'
@@ -157,11 +158,16 @@ export const PrCard = memo(function PrCard({ link }: { link: PullRequestLink }) 
   const pane = usePaneAccess()
   const { entry, refresh } = usePull(link)
   const [confirming, setConfirming] = useState(false)
+  const [picked, setPicked] = useState<MergeMethod | null>(null)
   const detail = entry?.detail
   const pr = detail?.pull_request
   const target = entry?.target ?? null
   const assessment = useMemo(() => detail ? assessPullRequest(detail) : null, [detail])
   const canMerge = !!detail && pr?.state === 'OPEN' && assessment?.primary.kind === 'merge' && detail.viewer?.can_merge !== false
+  // Every method is listed; the ones the repository turns off are shown but can't be picked (all are offered when GitHub names none).
+  const allowed = detail?.viewer?.merge_methods ?? []
+  const method: MergeMethod = picked && (allowed.length === 0 || allowed.includes(picked)) ? picked : assessment?.primary.method ?? 'squash'
+  const pick = (m: MergeMethod) => { setPicked(m); setConfirming(true) }
   const kind = pr ? resolvePrStateKind(pr, detail?.merge_state_status ?? pr.merge_state_status) : null
   const border = t.variant === 'dark' ? alpha(t.borderLight, 0.55) : t.borderLight
   const radius = 10.4
@@ -189,21 +195,26 @@ export const PrCard = memo(function PrCard({ link }: { link: PullRequestLink }) 
           {loading && <Skeleton width={180} height={10} radius={5} still style={{ marginTop: 3, marginBottom: 3 }} />}
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-          {canMerge && <Button testId="pr-card-merge" size="sm" variant="primary" onClick={() => setConfirming(true)}>{assessment!.primary.label}</Button>}
+          {canMerge && <SplitButton testId="pr-card-merge" menuTestId="pr-card-merge-menu" menuLabel="Merge options" size="sm" onClick={() => setConfirming(true)} menu={MERGE_METHODS.map(m => {
+            const off = allowed.length > 0 && !allowed.includes(m)
+            return <MenuItem key={m} id={m} testId={`pr-card-merge-${m}`} label={METHOD_LABELS[m]} description={off ? 'Turned off for this repository' : undefined} checked={m === method} disabled={off} onSelect={() => pick(m)} />
+          })}>{METHOD_LABELS[method]}</SplitButton>}
           {target && <Button testId={`pr-card-open-${keyOf(link)}`} size="sm" onClick={() => { if (!openTabFromPane(pane.id, { kind: 'pr', ...target })) openPullTab(target) }}>Open</Button>}
           <IconButton testId="pr-card-github" label="Open on GitHub" icon={EXTERNAL} size="sm" onClick={() => openUrl(link.url)} />
         </div>
       </div>
       {entry?.error && !detail && <div style={{ padding: 8, borderTopWidth: 1, borderColor: raisedRim(g, border) }}><ProblemLine testId="pr-card-problem" error={entry.error} action="load this pull request" retry={refresh} projectId={target?.projectId} /></div>}
-      {confirming && detail && target && <MergeDialog detail={detail} target={target} method={assessment?.primary.method} close={() => setConfirming(false)} onMerged={() => { setConfirming(false); refresh() }} />}
+      {confirming && detail && target && <MergeDialog detail={detail} target={target} method={method} close={() => setConfirming(false)} onMerged={() => { setConfirming(false); refresh() }} />}
     </div>
   )
 })
 
+const MERGE_METHODS: MergeMethod[] = ['merge', 'squash', 'rebase']
+const METHOD_LABELS: Record<MergeMethod, string> = { merge: 'Create merge commit', squash: 'Squash and merge', rebase: 'Rebase and merge' }
 const METHOD_WORDS = { squash: 'Squash merge', merge: 'Merge', rebase: 'Rebase and merge' } as const
 
 /** Merging can't be undone, so the card asks first, with the pull request page's words; the merge is at the head it showed. */
-function MergeDialog({ detail, target, method, close, onMerged }: { detail: PrDetailResult; target: PrTarget; method?: 'squash' | 'merge' | 'rebase'; close: () => void; onMerged: () => void }) {
+function MergeDialog({ detail, target, method, close, onMerged }: { detail: PrDetailResult; target: PrTarget; method?: MergeMethod; close: () => void; onMerged: () => void }) {
   const t = useTheme()
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)

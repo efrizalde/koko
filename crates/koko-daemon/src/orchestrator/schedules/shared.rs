@@ -161,6 +161,7 @@ impl Orchestrator {
                 updated_at: now,
                 home_machine_id: String::new(),
                 paused_reason: None,
+                waiting_reason: None,
                 moved_thread: None,
                 repo: Some(ScheduleRepoSource {
                     key: key.into(),
@@ -273,6 +274,7 @@ impl Orchestrator {
             enabled: true,
             next_run_at: Self::first_due(&draft, &zone, now)?,
             paused_reason: None,
+            waiting_reason: None,
             moved_thread: None,
             repo: Some(source),
             updated_at: now,

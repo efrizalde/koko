@@ -182,8 +182,7 @@ export function contentSlider(value: number): { option: MaterialOption; patch: P
 }
 
 /**
- * "Sidebar 90% · Content 100% · Elements Default · Blur 100%": the closed Adjust row. `elements` is what is applied (held at the
- * readability floor); a value still at its default reads "Default" (Elements) or "Auto" (Blur) instead of a number it does not own.
+ * The closed Adjust row shows Default for unset elements and Auto for native blur.
  */
 export function materialSummary(m: Pick<VariantMaterial, 'sidebarOpacity' | 'contentOpacity' | 'blur'>, elements: number | null, showBlur = true): string {
   const parts = [`Sidebar ${m.sidebarOpacity}%`, `Content ${m.contentOpacity}%`, `Elements ${elements === null ? 'Default' : `${Math.round(elements)}%`}`]

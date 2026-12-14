@@ -99,9 +99,13 @@ const LIST_PAD = 4
 /** The list's height until its layout is read: the pane less the search field, two dividers and a one-slider footer. */
 const LIST_FALLBACK = 250
 
+function sameAccount(a: ProviderInstance, b: ProviderInstance) {
+  return a.kind === b.kind && a.instance === b.instance
+}
+
 type Row =
   | { kind: 'default'; key: string }
-  | { kind: 'model'; key: string; harness: ProviderKind; model: ProviderModel; showBackend: boolean; disabled?: boolean }
+  | { kind: 'model'; key: string; account: ProviderInstance; model: ProviderModel; showBackend: boolean; disabled?: boolean }
   | { kind: 'more'; key: string; section: string; hidden: number }
   | { kind: 'custom'; key: string; id: string; disabled?: boolean }
 
@@ -150,7 +154,6 @@ export interface ModelPickerProps {
   machineName?: string
   provider: ProviderInstance
   providers: ProviderStatus[]
-  instances?: Partial<Record<ProviderKind, string>>
   model?: string | null
   effort?: string | null
   /** Scopes the remembered Favorites tab to this chat. */
@@ -271,7 +274,6 @@ export function ModelPicker(props: ModelPickerProps) {
 function ModelPickerPanel({
   provider,
   providers,
-  instances,
   model: committedModel,
   effort: committedEffort,
   canPickModel,
@@ -329,7 +331,19 @@ function ModelPickerPanel({
   const effortValue = effort ?? selectorEffort(current, model) ?? current?.default_effort ?? null
   const search = query.trim()
   const results = useMemo(() => (search && !showFavorites ? searchModels(catalog, search) : []), [catalog, search, showFavorites])
-  const instanceOf = (harness: ProviderKind) => (harness === viewed.kind ? viewed.instance : instances?.[harness] ?? 'default')
+
+  const tabs = useMemo(
+    () =>
+      pickerTabs({
+        agents: providers,
+        accounts,
+        current: { kind: viewed.kind, instance: preview?.instance ?? accountInstance ?? provider.instance },
+        canPickProvider,
+        starredView: showFavorites,
+        ...(machineName ? { machineName } : {}),
+      }),
+    [accountInstance, accounts, canPickProvider, machineName, viewed.kind, preview?.instance, provider.instance, providers, showFavorites],
+  )
 
   // Refusal memory (#337): re-read when the panel opens, when the viewed
   // agent changes, and after a pick the agent refuses, so a refused value
@@ -337,9 +351,8 @@ function ModelPickerPanel({
   const [refusalsByKey, setRefusalsByKey] = useState<Record<string, PickerRefusals>>({})
   const refusalsSeq = useRef(0)
   const refusalsFor = useCallback(
-    (harness: ProviderKind): PickerRefusals => refusalsByKey[`${harness}:${instanceOf(harness)}`] ?? NO_REFUSALS,
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [refusalsByKey, viewed.kind, viewed.instance, instances],
+    ({ kind, instance }: ProviderInstance): PickerRefusals => refusalsByKey[`${kind}:${instance}`] ?? NO_REFUSALS,
+    [refusalsByKey],
   )
   const refreshRefusals = useCallback(
     (targets: ProviderInstance[]) => {
@@ -356,16 +369,11 @@ function ModelPickerPanel({
     [loadRefusals],
   )
   const onPickFailed = useCallback(() => refreshRefusals([viewed]), [refreshRefusals, viewed])
-  useEffect(() => {
-    refreshRefusals(showFavorites ? providers.map((item) => ({ kind: item.kind, instance: instanceOf(item.kind) })) : [viewed])
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [refreshRefusals, viewed.kind, viewed.instance, showFavorites])
-  /** The selected model id for a harness's rows: only the committed agent has one. */
-  const currentIdFor = (harness: ProviderKind) => (harness === provider.kind && !preview ? selectedId : null)
-  const offeredModels = (harness: ProviderKind, items: ProviderModel[]) => {
-    const refusals = refusalsFor(harness)
+  const currentIdFor = (account: ProviderInstance) => (sameAccount(account, provider) && !preview ? selectedId : null)
+  const offeredModels = (account: ProviderInstance, items: ProviderModel[]) => {
+    const refusals = refusalsFor(account)
     if (!refusals.models?.length) return items
-    const current = currentIdFor(harness)
+    const current = currentIdFor(account)
     return items.filter((item) => modelOffered(refusals, item.id, current))
   }
   const catalogFavorites = useMemo(() => {
@@ -382,58 +390,69 @@ function ModelPickerPanel({
   }, [catalog, favorites, viewed.kind, viewed.instance, showFavorites])
   const favoriteGroups = useMemo(() => {
     if (!showFavorites) return []
-    return providers.flatMap((item) => {
-      if (!item.available || (item.kind !== provider.kind && !canPickProvider)) return []
-      const instance = instanceOf(item.kind)
+    return tabs.flatMap((tab) => {
+      if (tab.type !== 'account' || tab.disabled || tab.notSetUp || tab.needsSignIn) return []
+      const { kind, instance } = tab
+      const account = { kind, instance }
+      if (!canPickProvider && !sameAccount(account, provider)) return []
+      const item = providers.find((item) => item.kind === kind)
+      if (!item) return []
       const starred = new Map<string, ProviderModel>()
       for (const f of favorites) {
         if (f.kind !== item.kind || (f.instance ?? 'default') !== instance) continue
         const entry = item.models?.find((model) => favoriteMatches(f, model)) ?? { id: f.id, display_name: f.id }
         if (!starred.has(entry.id)) starred.set(entry.id, entry)
       }
-      return starred.size ? [{ item, models: [...starred.values()], backends: catalogBackends(item.models ?? []).length > 1 }] : []
+      if (!starred.size) return []
+      const label = tab.multi ? `${item.display_name} · ${tab.name}` : item.display_name
+      return [{ account, label, models: [...starred.values()], backends: catalogBackends(item.models ?? []).length > 1 }]
     })
-  }, [showFavorites, providers, provider.kind, canPickProvider, favorites, viewed.kind, viewed.instance, instances])
+  }, [showFavorites, tabs, providers, provider.kind, provider.instance, canPickProvider, favorites])
+
+  useEffect(() => {
+    refreshRefusals(showFavorites ? favoriteGroups.map((group) => group.account) : [viewed])
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [refreshRefusals, viewed.kind, viewed.instance, showFavorites, favoriteGroups])
 
   const blocks = useMemo<Block[]>(() => {
-    const modelRow = (section: string, item: ProviderModel, showBackend = false, harness: ProviderKind = viewed.kind): Row => ({
+    const modelRow = (section: string, item: ProviderModel, showBackend = false, account: ProviderInstance = viewed): Row => ({
       kind: 'model',
-      key: `${section}:${harness}:${item.id}`,
-      harness,
+      key: `${section}:${account.kind}:${account.instance}:${item.id}`,
+      account,
       model: item,
       showBackend,
       // The current model stays visible when refused, shown disabled.
-      disabled: isRefusedModel(refusalsFor(harness), item.id) && item.id === currentIdFor(harness),
+      disabled: isRefusedModel(refusalsFor(account), item.id) && item.id === currentIdFor(account),
     })
     if (showFavorites) {
       const out: Block[] = []
-      for (const { item, models, backends } of favoriteGroups) {
-        const shown = offeredModels(item.kind, search ? searchModels(models, search) : models)
+      for (const { account, label, models, backends } of favoriteGroups) {
+        const shown = offeredModels(account, search ? searchModels(models, search) : models)
         if (!shown.length) continue
-        out.push({ key: `favorites:${item.kind}`, label: item.display_name, icon: item.kind, rows: shown.map((entry) => modelRow('favorites', entry, backends, item.kind)) })
+        out.push({ key: `favorites:${account.kind}:${account.instance}`, label, icon: account.kind, rows: shown.map((entry) => modelRow('favorites', entry, backends, account)) })
       }
       return out
     }
     if (search) {
-      const shown = offeredModels(viewed.kind, results).slice(0, SEARCH_RESULT_LIMIT)
+      const shown = offeredModels(viewed, results).slice(0, SEARCH_RESULT_LIMIT)
       const out: Block[] = []
       if ('agent default'.includes(search.toLowerCase())) out.push({ key: 'default', label: null, rows: [{ kind: 'default', key: 'default' }] })
       const sections: ModelSection<ProviderModel>[] = multiBackend ? modelSections(shown) : [{ key: 'results', label: null, models: shown }]
       for (const section of sections) out.push({ key: section.key, label: section.label, rows: section.models.map((item) => modelRow(section.key, item)) })
       const custom = customModelId(search)
-      if (custom && !catalog.some((item) => item.id === custom) && (!results.length || /[/:.@-]/.test(custom)) && modelOffered(refusalsFor(viewed.kind), custom, currentIdFor(viewed.kind)))
-        out.push({ key: 'custom', label: null, rows: [{ kind: 'custom', key: 'custom', id: custom, disabled: isRefusedModel(refusalsFor(viewed.kind), custom) }] })
+      if (custom && !catalog.some((item) => item.id === custom) && (!results.length || /[/:.@-]/.test(custom)) && modelOffered(refusalsFor(viewed), custom, currentIdFor(viewed)))
+        out.push({ key: 'custom', label: null, rows: [{ kind: 'custom', key: 'custom', id: custom, disabled: isRefusedModel(refusalsFor(viewed), custom) }] })
       return out
     }
     const out: Block[] = [{ key: 'default', label: null, rows: [{ kind: 'default', key: 'default' }] }]
-    if (model && !current) out[0]!.rows.push({ kind: 'custom', key: 'current-custom', id: model, disabled: isRefusedModel(refusalsFor(viewed.kind), model) })
+    if (model && !current) out[0]!.rows.push({ kind: 'custom', key: 'current-custom', id: model, disabled: isRefusedModel(refusalsFor(viewed), model) })
     const sections = modelSections(catalog)
     const grouped = sections.length > 1
     if (grouped) {
-      const starred = offeredModels(viewed.kind, [...catalogFavorites.keys()])
+      const starred = offeredModels(viewed, [...catalogFavorites.keys()])
       if (starred.length) out.push({ key: 'starred', label: 'Favorites', rows: starred.map((item) => modelRow('starred', item, multiBackend)) })
       const recent = offeredModels(
-        viewed.kind,
+        viewed,
         (recents[`${viewed.kind}:${viewed.instance}`] ?? [])
           .map((id) => findModel(catalog, id))
           .filter((item): item is ProviderModel => !!item && !catalogFavorites.has(item))
@@ -442,7 +461,7 @@ function ModelPickerPanel({
       if (recent.length) out.push({ key: 'recent', label: 'Recent', rows: recent.map((item) => modelRow('recent', item, multiBackend)) })
     }
     for (const section of sections) {
-      const offered = offeredModels(viewed.kind, section.models)
+      const offered = offeredModels(viewed, section.models)
       const limit = grouped && large ? expanded[section.key] ?? MODEL_SECTION_PREVIEW : offered.length
       const rows: Row[] = offered.slice(0, limit).map((item) => modelRow(section.key, item))
       const hidden = offered.length - limit
@@ -451,13 +470,13 @@ function ModelPickerPanel({
     }
     return out
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [catalog, catalogFavorites, current, expanded, favoriteGroups, large, model, multiBackend, provider.kind, viewed.kind, viewed.instance, search, recents, results, showFavorites, refusalsFor])
+  }, [catalog, catalogFavorites, current, expanded, favoriteGroups, large, model, multiBackend, provider.kind, provider.instance, viewed.kind, viewed.instance, search, recents, results, showFavorites, refusalsFor])
 
   // The list fills what the pane leaves it (the footer varies with the model), so it is read back from the layout.
   const [measured, setMeasured] = useState<number | null>(null)
   const listHeight = measured ?? LIST_FALLBACK
   const isSelected = (row: Row) =>
-    !preview && (row.kind === 'default' ? !selectedId : row.kind === 'model' ? row.harness === provider.kind && row.model.id === selectedId : row.kind === 'custom' && row.id === selectedId)
+    !preview && (row.kind === 'default' ? !selectedId : row.kind === 'model' ? sameAccount(row.account, provider) && row.model.id === selectedId : row.kind === 'custom' && row.id === selectedId)
   const rows = useMemo(() => blocks.flatMap((block) => block.rows), [blocks])
   // A refused current value stays visible but cannot be navigated to or picked.
   const navigableRows = useMemo(() => rows.filter((row) => !(row.kind !== 'default' && row.kind !== 'more' && row.disabled)), [rows])
@@ -524,8 +543,8 @@ function ModelPickerPanel({
   const speedValue = fastParameter ? traitValues(current, model)[fastParameter.id] : undefined
   const star = (row: Row) => {
     if (row.kind !== 'model') return
-    const instance = instanceOf(row.harness)
-    const existing = favoriteForModel(favorites, row.harness, row.model, instance)
+    const { kind, instance } = row.account
+    const existing = favoriteForModel(favorites, kind, row.model, instance)
     // Starring the selected model captures its effort and speed; starring
     // another captures the current effort when that model offers it.
     // Re-starring the selected favorite with a changed combination updates
@@ -538,7 +557,7 @@ function ModelPickerPanel({
         : !existing && effortValue && offered.includes(effortValue)
           ? { effort: effortValue }
           : undefined
-    patch((d) => ({ favorites: toggleFavoriteModel(d.favorites, row.harness, row.model, instance, config) }))
+    patch((d) => ({ favorites: toggleFavoriteModel(d.favorites, kind, row.model, instance, config) }))
   }
 
   const pick = async (row: Row) => {
@@ -549,16 +568,18 @@ function ModelPickerPanel({
       return
     }
     const target = row.kind === 'model' ? row.model : row.kind === 'default' ? catalog.find((item) => item.is_default) : undefined
-    const keepVariant = row.kind === 'model' ? row.harness === viewed.kind && row.model.id === selectedId : !!staged?.model
+    const { kind, instance } = row.kind === 'model' ? row.account : viewed
+    const account = { kind, instance }
+    const isCurrentAccount = sameAccount(account, provider)
+    const keepVariant = row.kind === 'model' ? sameAccount(account, viewed) && row.model.id === selectedId : !!staged?.model
     const held = keepVariant && model ? selectedVariant(target, model) : undefined
     // A favorite restores its stored combination: speed picks the variant,
     // effort wins over carrying the current one. A stored value the model
     // no longer offers, or the agent refused, falls through to the
     // ordinary choice below instead of being sent.
-    const favorite = row.kind === 'model' ? favoriteForModel(favorites, row.harness, row.model, instanceOf(row.harness)) : undefined
+    const favorite = row.kind === 'model' ? favoriteForModel(favorites, kind, row.model, instance) : undefined
     const speedVariant = row.kind === 'model' ? favoriteSpeedVariant(row.model, held?.id ?? row.model.id, favorite) : undefined
-    const harness = row.kind === 'model' ? row.harness : viewed.kind
-    const memory = refusalsFor(harness)
+    const memory = refusalsFor(account)
     const baseId = row.kind === 'model' ? row.model.id : row.kind === 'custom' ? row.id : undefined
     let id = speedVariant?.id ?? held?.id ?? baseId
     const ultra = ultraParameter(target)
@@ -572,25 +593,24 @@ function ModelPickerPanel({
     const steps = row.kind === 'default' && !nextEfforts.length ? status?.supported_efforts ?? [] : nextEfforts
     const offeredSteps = offerableEfforts(steps, memory, [variant?.id, target?.id, id], null).steps
     const wantedDefault = variant?.default_effort ?? target?.default_effort ?? undefined
-    const previous = preview ? staged?.effort ?? null : harness === provider.kind ? effortValue : null
+    const previous = preview ? staged?.effort ?? null : isCurrentAccount ? effortValue : null
     const nextEffort = row.kind === 'default' && !staged ? undefined :
       preview && previous && offeredSteps.includes(previous) ? previous :
       favoriteEffort(favorite, offeredSteps) ?? manualEffort(offeredSteps, previous, wantedDefault, steps.length > 0)
-    const saved =
-      harness === provider.kind
-        ? await onModelChange(id ?? '', nextEffort)
-        : await onProviderChange({ kind: harness, instance: instanceOf(harness) }, { model: id, effort: nextEffort, pinAccount: preview?.pinAccount })
+    const saved = isCurrentAccount
+      ? await onModelChange(id ?? '', nextEffort)
+      : await onProviderChange(account, { model: id, effort: nextEffort, pinAccount: showFavorites || preview?.pinAccount })
     if (saved) {
       rememberSource(showFavorites)
       if (id) {
-        const key = `${harness}:${instanceOf(harness)}`
+        const key = `${kind}:${instance}`
         patch((d) => ({ recents: { ...d.recents, [key]: rememberModel(d.recents[key] ?? [], row.kind === 'model' ? row.model.id : id) } }))
       }
       close()
     } else {
       // The agent may just have refused this value; re-read its memory so
       // the still-open panel stops offering it.
-      refreshRefusals([{ kind: harness, instance: instanceOf(harness) }])
+      refreshRefusals([account])
     }
   }
 
@@ -619,18 +639,6 @@ function ModelPickerPanel({
     }
   }
 
-  const tabs = useMemo(
-    () =>
-      pickerTabs({
-        agents: providers,
-        accounts,
-        current: { kind: viewed.kind, instance: preview?.instance ?? accountInstance ?? provider.instance },
-        canPickProvider,
-        starredView: showFavorites,
-        ...(machineName ? { machineName } : {}),
-      }),
-    [accountInstance, accounts, canPickProvider, machineName, viewed.kind, preview?.instance, provider.instance, providers, showFavorites],
-  )
   const follow = useMemo(
     () => preview ? null : followLine({ accounts, current: { kind: provider.kind, instance: accountInstance ?? provider.instance }, followsDefaults: accountFollowsDefaults, kept: accountKept }),
     [preview, accounts, provider.kind, provider.instance, accountInstance, accountFollowsDefaults, accountKept],
@@ -711,7 +719,7 @@ function ModelPickerPanel({
   const onRowStar = useCallback((row: Row) => latest.current.star(row), [])
   const renderRow = (row: Row) => {
     const favorite = row.kind !== 'model' ? undefined : showFavorites
-      ? favoriteForModel(favorites, row.harness, row.model, instanceOf(row.harness))
+      ? favoriteForModel(favorites, row.account.kind, row.model, row.account.instance)
       : catalogFavorites.get(row.model)
     const rowFast = favorite?.speed && row.kind === 'model' ? row.model.parameters?.find(isFastParameter) : undefined
     const fastOn = !!favorite?.speed && !!rowFast && parameterSwitch(rowFast)?.on === favorite.speed
@@ -877,7 +885,7 @@ function ModelPickerPanel({
             fallbackEfforts={status?.supported_efforts}
             busy={busy}
             tipPriority={tipPriority}
-            refusals={refusalsFor(viewed.kind)}
+            refusals={refusalsFor(viewed)}
             onPickFailed={onPickFailed}
             onModelChange={preview ? async (id, next) => { setStaged({ model: id || undefined, effort: next }); return true } : onModelChange}
             onEffortChange={preview ? async next => { setStaged({ model: model ?? undefined, effort: next }); return true } : onEffortChange}
@@ -937,7 +945,7 @@ function sameRowData(a: Row, b: Row): boolean {
   switch (a.kind) {
     case 'model': {
       const other = b as typeof a
-      return a.model === other.model && a.harness === other.harness && a.showBackend === other.showBackend && !!a.disabled === !!other.disabled
+      return a.model === other.model && sameAccount(a.account, other.account) && a.showBackend === other.showBackend && !!a.disabled === !!other.disabled
     }
     case 'more': return a.hidden === (b as typeof a).hidden && a.section === (b as typeof a).section
     case 'custom': return a.id === (b as typeof a).id && !!a.disabled === !!(b as typeof a).disabled
