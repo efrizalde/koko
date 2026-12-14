@@ -7,7 +7,7 @@ const all = { rust: true, release: true, gpuix: true }
 const self = /^(\.github\/(workflows\/ci\.yml|actions\/setup-pnpm-apps\/)|scripts\/ci-paths\.(mjs|test\.mjs)$)/
 const paths = {
   rust: /^(crates\/|fixtures\/|Cargo\.(toml|lock)$|rust(-toolchain|fmt)\.toml$|\.cargo\/|\.config\/nextest\.toml$|scripts\/report-flaky-tests\.mjs$)/,
-  release: /^(scripts\/|\.github\/|dist-workspace\.toml$|Cargo\.toml$|crates\/koko\/dist\.toml$|crates\/koko-drivers\/src\/cursor\/sdk\/)/,
+  release: /^(scripts\/|\.github\/|dist-workspace\.toml$|Cargo\.toml$|crates\/koko\/dist\.toml$|crates\/koko-drivers\/src\/cursor\/sdk\/|(pr-)?screenshots?-\d+\/)/,
   gpuix: /^(apps\/gpuix\/|packages\/|assets\/release-background\.png$|fixtures\/|crates\/koko-daemon\/src\/visuals\/)/,
 }
 
