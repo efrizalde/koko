@@ -2,7 +2,7 @@
 // When choice that was picked.
 import { describe, expect, test } from 'bun:test'
 import type { Schedule, ScheduleDraft } from '../../../../packages/koko-client/src/types.ts'
-import { clockLabel, countdown, daysCaption, fitWords, listLine, presetOf, repoReview, summaryParts, timingPhrase } from './format.ts'
+import { clockLabel, countdown, daysCaption, fitWords, listLine, presetOf, repoReview, summaryParts, timingPhrase, timingShort } from './format.ts'
 
 // The clock follows the locale the suite runs in ("9:00 AM" or "09:00"), so expected times come from the same formatter.
 const nine = clockLabel('09:00')
@@ -69,6 +69,38 @@ describe('timing words', () => {
     expect(presetOf({ kind: 'weekly', days: [1, 3], time: '18:00' })).toBe('days')
     expect(timingPhrase({ kind: 'weekly', days: [5, 1], time: '18:00' })).toBe(`every Monday and Friday at ${six}`)
     expect(timingPhrase({ kind: 'every_hours', hours: 1, from: '' })).toBe('every hour')
+  })
+  test('a day-and-time cron line reads in words, long and short', () => {
+    const halfEight = clockLabel('08:30')
+    const halfSix = clockLabel('18:30')
+    expect(timingPhrase({ kind: 'cron', expr: '30 8 * * 1-5' })).toBe(`every weekday at ${halfEight}`)
+    expect(timingShort({ kind: 'cron', expr: '30 8 * * 1-5' })).toBe(`Weekdays at ${halfEight}`)
+    expect(timingPhrase({ kind: 'cron', expr: '30 18 * * 1,5' })).toBe(`every Monday and Friday at ${halfSix}`)
+    expect(timingShort({ kind: 'cron', expr: '30 18 * * 1,5' })).toBe(`Mon, Fri at ${halfSix}`)
+    expect(timingPhrase({ kind: 'cron', expr: '0 10 * * 0,6' })).toBe(`every weekend at ${clockLabel('10:00')}`)
+    expect(timingShort({ kind: 'cron', expr: '0 10 * * 0,6' })).toBe(`Weekends at ${clockLabel('10:00')}`)
+    expect(timingShort({ kind: 'weekly', days: [6, 0], time: '10:00' })).toBe(`Weekends at ${clockLabel('10:00')}`)
+    expect(timingPhrase({ kind: 'cron', expr: '0 9 * * 1' })).toBe(`every Monday at ${nine}`)
+    expect(timingShort({ kind: 'cron', expr: '0 9 * * 1' })).toBe(`Mondays at ${nine}`)
+    expect(timingPhrase({ kind: 'cron', expr: '15 9 * * *' })).toBe(`every day at ${clockLabel('09:15')}`)
+    expect(timingShort({ kind: 'cron', expr: '15 9 * * *' })).toBe(`Every day at ${clockLabel('09:15')}`)
+  })
+  test('a cron line outside that shape keeps the fallback wording', () => {
+    for (const expr of ['*/10 * * * *', '0 9 1 * *', '0 9 * 1 *', '0 9,17 * * 1-5', '0 9 * * 1-5/2']) {
+      expect(timingPhrase({ kind: 'cron', expr })).toBe(`on the cron line “${expr}”`)
+      expect(timingShort({ kind: 'cron', expr })).toBe('Custom timing')
+    }
+  })
+  test('the summary and the approval banner use the same cron words', () => {
+    const cron = draft({ timing: { kind: 'cron', expr: '30 8 * * 1-5' } })
+    const parts = summaryParts({ draft: cron, machine: 'this computer', keeper: null, next: tomorrowNine, now })
+    expect(parts.detail).toContain('Every weekday on this computer.')
+    expect(parts.detail).toContain(`must be awake at ${clockLabel('08:30')}`)
+    expect(summaryParts({ draft: draft({ timing: { kind: 'cron', expr: '30 8 * * 1-5' }, enabled: false }), machine: 'this computer', next: tomorrowNine, now }).detail).toBe(
+      `Once resumed, it runs every weekday at ${clockLabel('08:30')} on this computer.`,
+    )
+    const shared = { ...cron, name: 'Nightly', prompt: 'p', permission_mode: 'supervised', repo: { key: 'nightly', content_hash: 'a' } } as unknown as Schedule
+    expect(repoReview(shared, 'Claude Code')!.body).toContain(`every weekday at ${clockLabel('08:30')}`)
   })
   test('the list line puts a failed last run and a pause before the timing', () => {
     expect(listLine({ ...base, machine: { kind: 'fixed', machine_id: 'm1', name: 'old name' } }, { machine: 'fedora', project: 'acme-web' }).text).toBe(`Weekdays at ${nine} · acme-web · fedora`)
