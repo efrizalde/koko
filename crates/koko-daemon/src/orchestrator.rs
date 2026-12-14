@@ -12305,7 +12305,7 @@ mod tests {
             let info =
                 methods::AssetInfo { id, name: name.into(), media_type: "image/png".into(), size: 3, created_at: chrono::Utc::now() };
             fixture.store.asset_insert(&info).unwrap();
-            ContentPart::Attachment { asset_id: id, name: name.into(), media_type: "image/png".into(), size: 3 }
+            ContentPart::Attachment { asset_id: id, name: name.into(), media_type: "image/png".into(), size: 3, duration_ms: None }
         };
         let first = methods::QueuedMessage {
             id: Uuid::now_v7(),
