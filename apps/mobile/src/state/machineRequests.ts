@@ -89,25 +89,59 @@ export function threadImageSource(threadId: string, path: string, machineId?: Ma
  */
 export async function uploadAsset(
   body: Blob | { uri: string },
-  meta: { name: string; mimeType?: string; signal?: AbortSignal },
+  meta: {
+    name: string;
+    mimeType?: string;
+    signal?: AbortSignal;
+    /** Client-named id: a retry after backgrounding returns the same asset instead of a duplicate. */
+    uploadId?: string;
+    onProgress?: (fraction: number) => void;
+  },
   owner: RequestOwner = {},
 ): Promise<AssetRef> {
   const hub = machineHub();
   const client = ownerClient(owner) ?? hub.memberClient() ?? currentClient() ?? null;
   if (!client) throw new Error("Connect your computer, then attach the file again.");
   const request = client.request("/assets");
-  const response = await expoFetch(request.url, {
-    method: "POST",
-    headers: {
-      ...request.headers,
-      "content-type": uploadMediaType(meta.name, meta.mimeType),
-      "x-koko-filename": encodeURIComponent(meta.name),
-    },
-    body: body as never,
-    ...(meta.signal ? { signal: meta.signal } : {}),
-  });
-  if (!response.ok) throw new Error("Unable to attach this file. Check your connection and try again.");
-  const result = (await response.json()) as AssetRef;
+  const headers = {
+    ...request.headers,
+    "content-type": uploadMediaType(meta.name, meta.mimeType),
+    "x-koko-filename": encodeURIComponent(meta.name),
+    ...(meta.uploadId ? { "x-koko-upload-id": meta.uploadId } : {}),
+  };
+  // A staged file uploads through the OS background-transfer session (#395),
+  // so locking the phone or backgrounding the app does not fail the send;
+  // the transfer resumes or completes and the reply lands on return.
+  const file = body as { createUploadTask?: unknown };
+  let result: AssetRef;
+  if (typeof file.createUploadTask === "function") {
+    const task = (body as import("expo-file-system").File).createUploadTask(request.url, {
+      httpMethod: "POST",
+      headers,
+      sessionType: "background",
+      ...(meta.signal ? { signal: meta.signal } : {}),
+      ...(meta.onProgress
+        ? {
+            onProgress: ({ bytesSent, totalBytes }: { bytesSent: number; totalBytes: number }) => {
+              if (totalBytes > 0) meta.onProgress!(bytesSent / totalBytes);
+            },
+          }
+        : {}),
+    });
+    const uploaded = await task.uploadAsync();
+    if (uploaded.status < 200 || uploaded.status >= 300)
+      throw new Error("Unable to attach this file. Check your connection and try again.");
+    result = JSON.parse(uploaded.body) as AssetRef;
+  } else {
+    const response = await expoFetch(request.url, {
+      method: "POST",
+      headers,
+      body: body as never,
+      ...(meta.signal ? { signal: meta.signal } : {}),
+    });
+    if (!response.ok) throw new Error("Unable to attach this file. Check your connection and try again.");
+    result = (await response.json()) as AssetRef;
+  }
   const after = ownerClient(owner) ?? hub.memberClient() ?? currentClient() ?? null;
   if (after !== client) throw new Error("The connected computer changed. Attach the file again.");
   return result;
