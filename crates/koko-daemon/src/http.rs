@@ -262,6 +262,13 @@ async fn upload_asset_inner(state: &AppState, headers: &HeaderMap, body: Bytes) 
     if text_attachment_name(&name) {
         media_type = "text/plain; charset=utf-8".into();
     }
+    // Audio is classified by content (#412): platforms report a voice
+    // note as octet-stream or video/webm, and an audio-only WebM must
+    // not be stored as video. A WebM with a video track sniffs as
+    // nothing here and keeps its reported type.
+    if let Some(format) = crate::orchestrator::audio_capability::sniff_audio(&body[..body.len().min(64 * 1024)]) {
+        media_type = format.media_type.into();
+    }
     let id = upload_id.unwrap_or_else(Uuid::now_v7);
     if let Err(e) = std::fs::create_dir_all(&state.paths.assets) {
         return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();

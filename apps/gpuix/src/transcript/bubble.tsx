@@ -26,7 +26,7 @@ import { ResponseImage } from './images.tsx'
 import { mediaSource } from '../../../../packages/koko-client/src/responseImages.ts'
 import { AttachmentImage } from '../composer/AttachmentImage.tsx'
 import { AttachmentTextPreview } from '../composer/AttachmentTextPreview.tsx'
-import { isTextAttachment } from '../../../../packages/koko-client/src/mediaTypes.ts'
+import { formatDurationMs, isAudioAttachment, isTextAttachment } from '../../../../packages/koko-client/src/mediaTypes.ts'
 import { cachedCodeTheme, cachedMarkdownTheme, Chevron, CODE, fg, META, muted, TEXT } from './kit.tsx'
 import { fileQuoteLabel, splitFileQuotes } from '../../../../packages/koko-client/src/quoteText.ts'
 import { openTab } from '../tabs/open.ts'
@@ -247,7 +247,7 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
                   <div key={p.type === 'attachment' ? p.asset_id : i} ref={p.type !== 'attachment' || p.media_type.startsWith('image/') ? (node) => { fileNodes.current[i] = node } : undefined} style={{ display: 'flex' }}>
                     {p.type !== 'attachment' ? <ResponseImage source={partImageSource(p)} label={`Attached image ${i + 1}`} thumbnail at={at} />
                       : p.media_type.startsWith('image/') ? <AttachmentImage assetId={p.asset_id} name={p.name} />
-                      : <FileChip name={p.name} />}
+                      : <FileChip name={p.name} durationMs={p.duration_ms} audio={isAudioAttachment(p.name, p.media_type)} />}
                   </div>
                 ) :
                   p.type !== 'attachment' ? (
@@ -255,7 +255,7 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
                   ) : p.media_type.startsWith('image/') ? (
                     <AttachmentImage key={p.asset_id} assetId={p.asset_id} name={p.name} />
                   ) : (
-                    <FileChip key={i} name={p.name} assetId={p.asset_id} onPreview={isTextAttachment(p.name, p.media_type) ? () => setTextPreview({ assetId: p.asset_id, name: p.name, size: p.size }) : undefined} />
+                    <FileChip key={i} name={p.name} durationMs={p.duration_ms} audio={isAudioAttachment(p.name, p.media_type)} assetId={p.asset_id} onPreview={isTextAttachment(p.name, p.media_type) ? () => setTextPreview({ assetId: p.asset_id, name: p.name, size: p.size }) : undefined} />
                   ),
                 )}
               </div>
@@ -385,7 +385,7 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
 })
 
 /** A non-image attachment above the bubble. A text attachment's chip opens its text preview. */
-function FileChip({ name, assetId, onPreview }: { name: string; assetId?: string; onPreview?: () => void }) {
+function FileChip({ name, assetId, onPreview, durationMs, audio }: { name: string; assetId?: string; onPreview?: () => void; durationMs?: number | null; audio?: boolean }) {
   const t = useTheme()
   const g = useGlass()
   return (
@@ -407,6 +407,11 @@ function FileChip({ name, assetId, onPreview }: { name: string; assetId?: string
       <Label color={t.text} size={13} weight={500} truncate>
         {name}
       </Label>
+      {audio && durationMs != null && (
+        <Label color={muted(t, 0.7)} size={12}>
+          {formatDurationMs(durationMs)}
+        </Label>
+      )}
     </div>
   )
 }

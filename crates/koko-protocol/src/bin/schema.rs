@@ -222,6 +222,8 @@ fn main() {
     method::<QueueUpdate>(&mut methods);
     method::<QueueList>(&mut methods);
     method::<QueueRemove>(&mut methods);
+    method::<QueueMove>(&mut methods);
+    method::<QueueMerge>(&mut methods);
     method::<ThreadsRelease>(&mut methods);
     method::<ThreadsCompact>(&mut methods);
     method::<ThreadsAnswer>(&mut methods);

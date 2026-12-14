@@ -115,6 +115,7 @@ classify!(PROVIDER_FIELDS, every_provider_field_is_classified, ProviderSettings,
     allow_lending => PerMachine,
     // Declared against this machine's catalog and account; another machine's report may differ.
     model_image_input => PerMachine,
+    model_audio_input => PerMachine,
 });
 
 /// The path of a provider's shared default model.
@@ -587,6 +588,7 @@ mod tests {
         provider.idle_compaction.insert("work".into(), IdleCompaction::Never);
         provider.allow_lending = true;
         provider.model_image_input.insert("m".into(), true);
+        provider.model_audio_input.insert("m".into(), true);
         let keys = |value: Value| -> BTreeSet<String> { value.as_object().unwrap().keys().cloned().collect() };
         let table = |table: &[(&str, Sharing)]| -> BTreeSet<String> { table.iter().map(|(name, _)| (*name).to_string()).collect() };
         assert_eq!(keys(serde_json::to_value(&settings).unwrap()), table(SETTINGS_FIELDS));
@@ -636,6 +638,7 @@ mod tests {
             "idle_compaction",
             "allow_lending",
             "model_image_input",
+            "model_audio_input",
         ] {
             assert_eq!(provider(own), Sharing::PerMachine, "{own}");
         }

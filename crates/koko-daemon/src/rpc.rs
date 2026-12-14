@@ -1187,6 +1187,12 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             state.orchestrator.move_queued(p.thread_id, p.id, p.anchor_id).map_err(bad)?;
             ok(Empty {})
         }
+        QueueMerge::NAME => {
+            let p: QueueMergeParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            state.orchestrator.merge_queued(p.thread_id, p.id, p.into_id).map_err(bad)?;
+            ok(Empty {})
+        }
         ThreadsPinsSet::NAME => {
             let p: ThreadsPinsSetParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
