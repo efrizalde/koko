@@ -1157,15 +1157,18 @@ async fn a_failed_borrow_is_tried_again_when_the_lender_is_back_and_before_a_sen
     l.c.set_network_enabled(true);
     eventually("the account reads as borrowing again", WAIT, || state_of() == BrokerLoginState::Borrowing).await;
     eventually("the worker borrowed again", WAIT, || broker.lease_error_for_test(ProviderKind::Codex, &l.local_account).is_none()).await;
-    // The worker can borrow again from the held login before the direct link is back; the refusal below
-    // needs the renewal to reach the lender, so wait for the link itself.
-    eventually("the PC links to the VPS again", WAIT, || l.b.state.network.peers.link(&l.c.id()).is_some()).await;
+    eventually("the PC links to the VPS again", WAIT, || linked(&l.b, &l.c)).await;
 
-    // The VPS turns Logins off: a renewal is refused, and so is a send, after asking the VPS again.
+    // A reconnect can still interrupt renewal. An offline error lets the PC use its held login,
+    // so establish that the VPS actually refused renewal before testing the single send.
     set_login_sharing(&l.c, false, &[&l.b]).await;
-    broker.renew(ProviderKind::Codex, &l.local_account, &l.broker_account).await.unwrap_err();
+    let refusal = "doesn't let other machines use its sign-ins";
+    eventually_async("the VPS refuses renewal", || async {
+        broker.renew(ProviderKind::Codex, &l.local_account, &l.broker_account).await.unwrap_err().contains(refusal)
+    })
+    .await;
     let refused = send_from_client(&l, thread, "while refused").await.unwrap_err().to_string();
-    assert!(refused.contains("doesn't let other machines use its sign-ins"), "{refused}");
+    assert!(refused.contains(refusal), "{refused}");
     // Logins on again: the next send borrows once more instead of refusing on the old answer.
     set_login_sharing(&l.c, true, &[&l.b]).await;
     send_from_client(&l, thread, "allowed again").await.unwrap();
