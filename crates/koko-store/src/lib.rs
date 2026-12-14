@@ -1167,6 +1167,25 @@ impl Store {
         })
     }
 
+    /// Whether the person set this thread's title by hand. An agent renaming
+    /// its own thread checks this before replacing the title.
+    pub fn thread_title_set_by_hand(&self, id: ThreadId) -> Result<bool> {
+        self.with(|c| {
+            Ok(c.query_row("SELECT title_set_by_hand FROM threads WHERE id = ?1", [id.to_string()], |r| r.get::<_, bool>(0))
+                .optional()?
+                .unwrap_or(false))
+        })
+    }
+
+    /// Record who set this thread's title: the person by hand, or anyone
+    /// else (a generated title, an agent rename the person asked for).
+    pub fn thread_set_title_by_hand(&self, id: ThreadId, by_hand: bool) -> Result<()> {
+        self.with(|c| {
+            c.execute("UPDATE threads SET title_set_by_hand = ?2 WHERE id = ?1", params![id.to_string(), by_hand])?;
+            Ok(())
+        })
+    }
+
     /// Bring an archived thread back as idle, out of Older with its inactivity clock restarted at `now`. Returns
     /// whether it was archived.
     pub fn thread_unarchive(&self, id: ThreadId, now: DateTime<Utc>) -> Result<bool> {
@@ -4545,6 +4564,13 @@ mod orchestration_tests {
         );
         store.thread_set_diff_layout(id, None).unwrap();
         assert_eq!(store.thread_get(id).unwrap().unwrap().diff_layout, None, "reset to the default");
+
+        assert!(!store.thread_title_set_by_hand(id).unwrap(), "no hand-set title yet");
+        store.thread_set_title_by_hand(id, true).unwrap();
+        store.thread_upsert(&thread).unwrap();
+        assert!(store.thread_title_set_by_hand(id).unwrap(), "an upsert of a stale copy keeps the hand-set mark");
+        store.thread_set_title_by_hand(id, false).unwrap();
+        assert!(!store.thread_title_set_by_hand(id).unwrap(), "a generated or agent title clears the mark");
 
         thread.status = ThreadStatus::Archived;
         store.thread_upsert(&thread).unwrap();

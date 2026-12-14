@@ -678,7 +678,9 @@ impl Orchestrator {
         if mode_requested == Some(PermissionMode::FullAccess) {
             self.allow_waiting_permissions(thread.id).await;
         }
-        self.update_thread_fields(params)
+        // `threads.update` is the person acting in a client: a title here is
+        // set by hand, and an agent must not silently replace it (#416).
+        self.update_thread_fields_from(params, super::thread_rename::TitleOrigin::ByHand)
     }
 
     /// Allows the permission requests a thread is waiting on once the user
