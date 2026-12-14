@@ -301,7 +301,7 @@ function AddProjectButton() {
   const groups = useGroupsSupported()
   const [open, setOpen] = useState(false)
   useSidebarRowLease(open)
-  if (!groups) return <SidebarIconButton icon={N.plus} size="sm" glyph={15} label="Add project" tooltip="Add project" onClick={() => void addRepository(renderer)} testId="add-project" />
+  if (!groups) return <SidebarIconButton icon={N.folderAdd} size="sm" glyph={15} label="Add project" tooltip="Add project" onClick={() => void addRepository(renderer)} testId="add-project" />
   return (
     <Menu
       open={open}
@@ -309,7 +309,7 @@ function AddProjectButton() {
       align="start"
       width={288}
       testId="add-project"
-      trigger={() => <SidebarIconButton icon={N.plus} size="sm" glyph={15} label="Add project" tooltip={open ? undefined : 'Add project'} active={open} />}
+      trigger={() => <SidebarIconButton icon={N.folderAdd} size="sm" glyph={15} label="Add project" tooltip={open ? undefined : 'Add project'} active={open} />}
     >
       <MenuItem id="repository" testId="add-project-repository" icon={N.folder} label={GROUP_COPY.addMenuRepository} description={GROUP_COPY.addMenuRepositoryDetail} onSelect={() => void addRepository(renderer)} />
       <MenuItem id="group" testId="add-project-group" icon={N.folders} label={GROUP_COPY.addMenuGroup} description={GROUP_COPY.addMenuGroupDetail} onSelect={() => void addGroup(renderer)} />
@@ -357,7 +357,7 @@ export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn 
             </Label>
           </>
         )}
-        {/* Creation affordances stay on screen (muted, brighter under the pointer): Filter and Add project are not hover reveals. */}
+        {/* Creation affordances stay on screen (muted, brighter under the pointer): Filter, Add project and (in Activity) New thread are not hover reveals. */}
         <div style={TRAILING}>
             <Menu
               open={menuOpen}
@@ -395,6 +395,7 @@ export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn 
               )}
             </Menu>
             <AddProjectButton />
+            {view === 'activity' && <SidebarIconButton icon={N.newThread} size="sm" glyph={15} label="New thread" tooltip="New thread" onClick={() => newThread()} testId="activity-new-thread" />}
         </div>
       </div>
       {sticky && (
