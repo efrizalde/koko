@@ -1,14 +1,27 @@
 // A settled ```mermaid fence (`components/koko/MermaidBlock.tsx`): the code header carries a
-// Preview/Source switch with a sliding pill and an expand button; the preview is the rendered
-// diagram as an image (`mermaid.ts`), failures stay readable as source with a note.
-import { useTranscriptRowLease } from './Window.tsx'
+// Preview/Source switch with a sliding pill and a grouped expand / copy-image / copy-source
+// toolbar; the preview is the rendered diagram as an image (`mermaid.ts`), failures stay readable
+// as source with a note. Expanding opens the diagram tab below: the same picture on the shared
+// zoom surface (`motion/ZoomSurface.tsx`), so a large diagram pans (drag, two-finger scroll,
+// arrows), zooms about the pointer (pinch, modifier-scroll, double click, buttons, keys), fits
+// again on reset, and can go full screen, with its source and copies in the same grouped toolbar.
+import { readFileSync } from 'node:fs'
 import { memo, useEffect, useRef, useState } from 'react'
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
+import { ArrowShrink02Icon, FullScreenIcon, Image01Icon, MinusSignIcon, PlusSignIcon, SourceCodeIcon } from '@hugeicons/core-free-icons'
+import { glyph } from '../icons.tsx'
 import { observeElementBounds } from '../native/layout.ts'
-import { Dialog } from '../nav/overlay.tsx'
-import { Label, ink, useTheme } from '../ui.tsx'
+import { ZoomPane, useZoomController } from '../motion/ZoomSurface.tsx'
+import { PopupLayer } from '../composer/Menu.tsx'
+import { Tip } from '../nav/overlay.tsx'
 import { useNativeWindowSize } from '../native/layout-hooks.ts'
+import { copyImage } from '../platform/files.ts'
+import { noteFullscreenLayer } from '../shell/fullscreenLayer.ts'
+import { toast } from '../shell/toasts.tsx'
+import { Label, REDUCED_MOTION, ink, useTheme } from '../ui.tsx'
 import { CopyAction } from './bubble.tsx'
+import { copyText } from './store.ts'
+import { rasterizeSvg } from './shareImage.ts'
 import { IconButton } from '../kit/IconButton.tsx'
 import { Segmented } from '../kit/Segmented.tsx'
 import { CODE, muted } from './kit.tsx'
@@ -21,6 +34,24 @@ import { diagramLabel, diagramNote, type DiagramStatus } from './mermaidFallback
 
 /** `.chat-diagram-canvas`: padding .5rem 1rem 1rem; the image is at most 24rem tall. */
 const CANVAS = { top: 8, side: 16, bottom: 16, maxHeight: 384 }
+const FULL_SCREEN = glyph(FullScreenIcon), EXIT_FULL = glyph(ArrowShrink02Icon)
+const PLUS = glyph(PlusSignIcon), MINUS = glyph(MinusSignIcon)
+const SOURCE = glyph(SourceCodeIcon), IMAGE = glyph(Image01Icon)
+
+/** Copy the diagram as a PNG in the theme it was rendered in: its SVG already carries that theme's
+ * colours, and the raster's background is the same canvas colour the worker painted behind it. */
+function useCopyDiagramImage(image: DiagramImage | null | undefined, dark: boolean) {
+  const renderer = useGpuixRequired()
+  return () => {
+    if (!image) return
+    void (async () => {
+      const svg = readFileSync(image.path, 'utf8')
+      const png = await rasterizeSvg(svg, image.width, image.height, dark ? '#18181b' : '#ffffff')
+      copyImage(renderer, png)
+      toast.success('Image copied')
+    })().catch(() => toast.error('Unable to copy image', { description: 'Copy the source instead, or reopen the diagram and retry.' }))
+  }
+}
 
 export function useDiagram(code: string, dark: boolean, embedded: boolean = mermaidAvailable()): { status: DiagramStatus; image?: DiagramImage } {
   const [result, setResult] = useState<{ code: string; dark: boolean; image: DiagramImage | null } | null>(null)
@@ -45,7 +76,6 @@ export const MermaidBlock = memo(function MermaidBlock({ code, source, onSource 
   const dark = t.variant === 'dark'
   const diagram = useDiagram(code, dark)
   const pane = usePaneAccess()
-  const [expanded, setExpanded] = useState(false)
   const [width, setWidth] = useState(640)
   const widthRef = useRef(640)
   const [mounted, setMounted] = useState<PublicInstance | null>(null)
@@ -59,6 +89,7 @@ export const MermaidBlock = memo(function MermaidBlock({ code, source, onSource 
     })
   }, [renderer, mounted])
   const image = diagram.status === 'ready' ? diagram.image : null
+  const copyDiagramImage = useCopyDiagramImage(image, dark)
   const showImage = !!image && !source
   const inner = Math.max(40, width - 2 * CANVAS.side)
   const imageHeight = image ? Math.min(CANVAS.maxHeight, inner * image.height / image.width) : 0
@@ -69,7 +100,8 @@ export const MermaidBlock = memo(function MermaidBlock({ code, source, onSource 
       <div style={{ display: 'flex', flexGrow: 1, minWidth: 0, alignItems: 'center' }}>
         {image ? <Segment source={source} onChange={onSource} /> : <Label color={muted(t)} style={{ paddingLeft: 4 }}>{diagramLabel(diagram.status)}</Label>}
       </div>
-      {image && <IconButton testId="diagram-expand" label="Open diagram in a tab" icon={T.expand} size="sm" onClick={() => openTabFromPane(pane.id, { kind: 'mermaid', code, title: 'Diagram' })} />}
+      {image && <Tip label="Open diagram in a tab" side="top" size={24}><IconButton testId="diagram-expand" label="Open diagram in a tab" icon={T.expand} size="sm" onClick={() => openTabFromPane(pane.id, { kind: 'mermaid', code, title: 'Diagram' })} /></Tip>}
+      {image && <Tip label="Copy image" side="top" size={24}><IconButton testId="diagram-copy-image" label="Copy image" icon={IMAGE} size="sm" onClick={copyDiagramImage} /></Tip>}
       <CopyAction text={code} testId="code-copy" />
     </div>
     {showImage
@@ -80,44 +112,58 @@ export const MermaidBlock = memo(function MermaidBlock({ code, source, onSource 
     {diagramNote(diagram.status) && <div testId="diagram-note" role="status" style={{ display: 'flex', paddingLeft: 8, paddingRight: 8, paddingTop: 4, paddingBottom: 8 }}>
       <Label color={muted(t)} lineHeight={21} style={{ whiteSpace: 'normal' }}>{diagramNote(diagram.status)}</Label>
     </div>}
-    {expanded && image && <ExpandedDiagram image={image} onClose={() => setExpanded(false)} />}
   </div>
 })
 
-/** The expanded view: a dialog of at most min(90vw, 1200px) with the diagram contained in 75% of the window height. */
-function ExpandedDiagram({ image, onClose }: { image: DiagramImage; onClose: () => void }) {
-  useTranscriptRowLease(true)
+/** A diagram opened as a tab (#391): the rendered picture on the shared zoom surface, or its source
+ * while it renders or fails. One grouped toolbar floats over it: the zoom readout with Fit (the
+ * reset) and 100%, zoom out/in buttons, then source, copy source, copy image and full screen, all
+ * icon-only with short tooltip labels. Drag pans, pinch and modifier-scroll zoom about the pointer,
+ * double click toggles fit/100%, and while the tab holds the keyboard +/-/0 and the arrows work
+ * plain as well as with the primary modifier (`ZoomController.key`); motion follows Reduce Motion
+ * through the controller. Full screen is the same pane edge to edge in the window (Escape leaves),
+ * keeping the zoom it had. */
+export function MermaidTab({ code, keys }: { code: string; keys?: { current: ((event: { key?: string; modifiers?: { cmd?: boolean; ctrl?: boolean; alt?: boolean; shift?: boolean } }) => boolean) | null } | null }) {
   const t = useTheme()
-  const size = useNativeWindowSize()
-  const dialog = Math.min(size.width * 0.9, 1200), inner = dialog - 32
-  const height = Math.min(size.height * 0.75, inner * image.height / image.width)
-  return <Dialog width={dialog} onClose={onClose} testId="diagram-expanded">
-    <div style={{ display: 'flex', flexDirection: 'column', padding: 16 }}>
-      <Label color={t.text} weight={600} style={{ paddingRight: 32 }}>Diagram</Label>
-      <div style={{ paddingTop: 12 }}>
-        <img src={image.path} alt="Mermaid diagram" objectFit="contain" style={{ width: inner, height, borderRadius: 8, borderWidth: 1, borderColor: ink(t, 0.1) }} />
-      </div>
-    </div>
-  </Dialog>
-}
-
-/** A diagram opened as a tab (ADE-54): the rendered image contained in the tab, or its source while it renders or fails. */
-export function MermaidTab({ code }: { code: string }) {
-  const t = useTheme()
-  const renderer = useGpuixRequired()
-  const diagram = useDiagram(code, t.variant === 'dark')
-  const [host, setHost] = useState<PublicInstance | null>(null)
-  const [box, setBox] = useState({ width: 0, height: 0 })
-  useEffect(() => host ? observeElementBounds(renderer, host.id, e => { if (e.rect) setBox(b => b.width === e.rect!.width && b.height === e.rect!.height ? b : { width: e.rect!.width, height: e.rect!.height }) }) : undefined, [renderer, host])
+  const dark = t.variant === 'dark'
+  const diagram = useDiagram(code, dark)
   const image = diagram.status === 'ready' ? diagram.image : null
-  const room = { width: Math.max(40, box.width - 48), height: Math.max(40, box.height - 48) }
-  const scale = image ? Math.min(room.width / image.width, room.height / image.height, 2) : 1
-  return <div ref={setHost} testId="mermaid-tab" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, alignItems: 'center', justifyContent: 'center', position: 'relative' }}>
-    {image ? <img testId="mermaid-tab-image" src={image.path} alt="Mermaid diagram" objectFit="contain" style={{ width: image.width * scale, height: image.height * scale }} />
-      : <div style={{ display: 'flex', flexDirection: 'column', alignSelf: 'stretch', flexGrow: 1, minHeight: 0, padding: 24, gap: 8 }}>
+  const copyDiagramImage = useCopyDiagramImage(image, dark)
+  const [source, setSource] = useState(false)
+  const [full, setFull] = useState(false)
+  const windowSize = useNativeWindowSize()
+  // The owner keeps the controller, so going full screen and back keeps the zoom and pan.
+  const controller = useZoomController({ image: image ? { width: image.width, height: image.height } : null, viewport: { width: 1, height: 1 }, origin: { x: 0, y: 0 }, scaleFactor: windowSize.scaleFactor, reduced: REDUCED_MOTION })
+  useEffect(() => {
+    if (!full) return
+    noteFullscreenLayer(true)
+    return () => noteFullscreenLayer(false)
+  }, [full])
+  const toolbar = () => <>
+    <Tip label="Zoom out" side="bottom" size={24}><IconButton testId="mermaid-zoom-out" label="Zoom out" icon={MINUS} size="sm" onClick={() => controller.step(-1)} /></Tip>
+    <Tip label="Zoom in" side="bottom" size={24}><IconButton testId="mermaid-zoom-in" label="Zoom in" icon={PLUS} size="sm" onClick={() => controller.step(1)} /></Tip>
+    <div style={{ width: 1, height: 16, backgroundColor: t.borderLight, marginLeft: 2, marginRight: 2 }} />
+    <Tip label={source ? 'Preview' : 'Source'} side="bottom" size={24}><IconButton testId="mermaid-tab-source" label={source ? 'Show preview' : 'Show source'} icon={SOURCE} size="sm" active={source} onClick={() => setSource(v => !v)} /></Tip>
+    <Tip label="Copy source" side="bottom" size={24}><IconButton testId="mermaid-tab-copy" label="Copy source" icon={T.copy} size="sm" onClick={() => { copyText(code); toast.success('Source copied') }} /></Tip>
+    <Tip label="Copy image" side="bottom" size={24}><IconButton testId="mermaid-tab-copy-image" label="Copy image" icon={IMAGE} size="sm" onClick={copyDiagramImage} /></Tip>
+    <Tip label={full ? 'Exit full screen' : 'Full screen'} side="bottom" size={24}><IconButton testId="mermaid-tab-fullscreen" label={full ? 'Exit full screen' : 'Full screen'} icon={full ? EXIT_FULL : FULL_SCREEN} size="sm" onClick={() => setFull(v => !v)} /></Tip>
+  </>
+  const pane = image
+    ? <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0, position: 'relative' }}>
+        <ZoomPane src={image.path} label="Mermaid diagram" size={{ width: image.width, height: image.height }} testId="mermaid-tab" controller={controller} keys={full ? null : keys} toolbar={toolbar} />
+        {source && <div testId="mermaid-tab-source-view" style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0, display: 'flex', flexDirection: 'column', padding: 24, paddingTop: 56, overflow: 'hidden', backgroundColor: t.surface }}>
+          {lineChunks(code).slice(0, 1).map((chunk, i) => <CodeChunk key={i} text={chunk} language="mermaid" wrap={false} />)}
+        </div>}
+      </div>
+    : <div style={{ display: 'flex', flexDirection: 'column', alignSelf: 'stretch', flexGrow: 1, minHeight: 0, padding: 24, gap: 8 }}>
         <Label color={muted(t)} style={{ whiteSpace: 'normal' }}>{diagram.status === 'loading' ? diagramLabel('loading') : diagramNote(diagram.status)}</Label>
         {lineChunks(code).slice(0, 1).map((chunk, i) => <CodeChunk key={i} text={chunk} language="mermaid" wrap={false} />)}
-      </div>}
-    <div style={{ position: 'absolute', top: 12, right: 12 }}><CopyAction text={code} testId="mermaid-tab-copy" /></div>
-  </div>
+        <div style={{ position: 'absolute', top: 12, right: 12 }}><CopyAction text={code} testId="mermaid-tab-copy" /></div>
+      </div>
+  if (full && image) return <PopupLayer still material="none" position={{ x: 0, y: 0 }} priority={4} testId="mermaid-fullscreen" tabIndex={0}
+    onKeyDown={(e: { key?: string; modifiers?: { cmd?: boolean; ctrl?: boolean; alt?: boolean; shift?: boolean }; preventDefault?: () => void }) => { if (e.key === 'escape') setFull(false); else if (controller.key(e)) e.preventDefault?.() }}
+    style={{ display: 'flex', flexDirection: 'column', width: windowSize.width, height: windowSize.height, backgroundColor: t.surface }}>
+    {pane}
+  </PopupLayer>
+  return <div testId="mermaid-tab" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0, position: 'relative' }}>{pane}</div>
 }
