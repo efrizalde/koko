@@ -1159,12 +1159,14 @@ async fn a_failed_borrow_is_tried_again_when_the_lender_is_back_and_before_a_sen
     eventually("the worker borrowed again", WAIT, || broker.lease_error_for_test(ProviderKind::Codex, &l.local_account).is_none()).await;
     eventually("the PC links to the VPS again", WAIT, || linked(&l.b, &l.c)).await;
 
-    // A reconnect can still interrupt renewal. An offline error lets the PC use its held login,
-    // so establish that the VPS actually refused renewal before testing the single send.
+    // Disabling sharing also revokes the old loan asynchronously. Its release removes the
+    // lease, so a refusal recorded on that lease can disappear just before the send.
     set_login_sharing(&l.c, false, &[&l.b]).await;
+    eventually("the PC drops the revoked loan", WAIT, || borrowed_from(&l.b, ProviderKind::Codex).is_empty()).await;
     let refusal = "doesn't let other machines use its sign-ins";
-    eventually_async("the VPS refuses renewal", || async {
-        broker.renew(ProviderKind::Codex, &l.local_account, &l.broker_account).await.unwrap_err().contains(refusal)
+    eventually_async("the current lease records the VPS refusal", || async {
+        let error = broker.renew(ProviderKind::Codex, &l.local_account, &l.broker_account).await.unwrap_err();
+        error.contains(refusal) && broker.lease_refused(ProviderKind::Codex, &l.local_account)
     })
     .await;
     let refused = send_from_client(&l, thread, "while refused").await.unwrap_err().to_string();
