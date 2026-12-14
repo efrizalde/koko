@@ -1,7 +1,7 @@
 import { load, save } from '../shell/persist.ts'
 // Resize updates one preference, not every thread's tab list.
 import { useSyncExternalStore } from 'react'
-import { getState, localClient, machineOfThreadId, subscribe as subscribeApp, threadClient, threadSyncKey, useApp } from '../state.ts'
+import { getState, localClient, machineOfThreadId, subscribe as subscribeApp, threadClientOrNull, threadSyncKey, useApp } from '../state.ts'
 import { closeActiveTab, closeTerminal, fileTabBuffer, openTab, tabsInView } from '../tabs/open.ts'
 import { getActiveRegion } from '../nav/focusRegions.ts'
 import { getBuffer } from './fileBuffers.ts'
@@ -78,9 +78,14 @@ if (legacy.length) {
     if (typeof client?.call !== 'function') return
     off()
     save('koko.dock.choices', [...previous])
-    for (const threadId of legacy) void Promise.resolve().then(() => threadClient(threadId)!.call('terminals.list', { thread_id: threadId })).then(({ terminals }) => {
-      for (const info of terminals) if (info.alive) openTab(threadId, { kind: 'terminal', id: info.id }, { activate: false, focus: false })
-    }, () => {})
+    // Background migration, not a user action: a thread whose machine is away simply keeps its saved choice.
+    for (const threadId of legacy) {
+      const owner = threadClientOrNull(threadId)
+      if (!owner) continue
+      void owner.call('terminals.list', { thread_id: threadId }).then(({ terminals }) => {
+        for (const info of terminals) if (info.alive) openTab(threadId, { kind: 'terminal', id: info.id }, { activate: false, focus: false })
+      }, () => {})
+    }
   })
 }
 const listeners = new Set<() => void>()
