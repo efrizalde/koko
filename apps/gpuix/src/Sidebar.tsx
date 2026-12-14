@@ -17,6 +17,8 @@ import { cursorHome, focusableRowKeys, stepCursor } from './sidebar/cursor.ts'
 import { noteRegionFocus, registerFocusRegion, useActiveRegion } from './nav/focusRegions.ts'
 import type { RowKeyEvent, RowKeyboard } from './sidebar/rows.tsx'
 import { attentionItems, type AttentionKind } from '../../../packages/koko-client/src/threadAttention.ts'
+import { orderedMentionReminders } from '../../../packages/koko-client/src/mentionReminders.ts'
+import { dismissGroupMentionReminders, jumpToMention } from './nav/mentions.ts'
 import { BlockRow, inProjectBlock, setReorderContext } from './sidebar/reorder.tsx'
 import { DisclosureGroup, diffRows, liveGroups, markDisclosure, withGroups, rowHeight, type Group } from './sidebar/motion.tsx'
 import { Rise } from './motion/kit.tsx'
@@ -104,6 +106,7 @@ export function Sidebar() {
   const filter = useNav((s) => s.filter)
   const attentionFilter = useNav((s) => s.attentionFilter)
   const attentionDismissals = useNav((s) => s.attentionDismissals)
+  const mentionReminders = useNav((s) => s.mentionReminders)
   const projectOrder = useNav((s) => s.projectOrder)
   const composerDrafts = useNav((s) => s.composerDrafts)
   const olderOpen = useNav((s) => s.olderOpen)
@@ -128,13 +131,13 @@ export function Sidebar() {
         showAll,
         omitted,
         expanded,
-        nav: { children, activity, unread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, olderOpen, sidebarView, activityCollapsed, settled, pending },
+        nav: { children, activity, unread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, sidebarView, activityCollapsed, settled, pending },
         archivedCounts,
         goneCopies: goneCopiesOf,
         now: Date.now(),
         space: { id: space?.id ?? null, count: spaceCount },
       }),
-    [space, spaceCount, projects, threads, selectedId, draft, onHome, collapsed, showAll, omitted, expanded, children, activity, unread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, olderOpen, archivedCounts, attentionNow, sidebarView, activityCollapsed, settled, pending],
+    [space, spaceCount, projects, threads, selectedId, draft, onHome, collapsed, showAll, omitted, expanded, children, activity, unread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, archivedCounts, attentionNow, sidebarView, activityCollapsed, settled, pending],
   )
   const toggleChildren = useCallback((id: string, open: boolean) => {
     markDisclosure()
@@ -606,6 +609,8 @@ function NotificationBell() {
   const pending = useNav((s) => s.pending)
   const attentionNow = useNav((s) => s.attentionNow)
   const active = useNav((s) => s.attentionFilter)
+  const mentionReminders = useNav((s) => s.mentionReminders)
+  const mentions = useMemo(() => orderedMentionReminders(mentionReminders), [mentionReminders])
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null)
   const items = useMemo(() => attentionItems(threads, { unread, attentionDismissals, pending, now: attentionNow }), [threads, unread, attentionDismissals, pending, attentionNow])
   const top = items[0]?.kind
@@ -629,15 +634,40 @@ function NotificationBell() {
         glyph={15}
         active={active}
         label={active ? 'Show all threads' : 'Show threads that need attention'}
-        tooltip={active ? 'Show all threads' : items.length > 0 ? `${items.length} need attention` : 'Threads that need attention'}
+        tooltip={active ? 'Show all threads' : mentions.length > 0 ? `${mentions.length} mention${mentions.length === 1 ? '' : 's'} of you` : items.length > 0 ? `${items.length} need attention` : 'Threads that need attention'}
         tooltipSide="bottom"
         onClick={toggle}
         testId="sidebar-bell"
       />
-        {top && <div style={{ position: 'absolute', top: 2, right: 2, width: 6, height: 6, borderRadius: 3, backgroundColor: KIND_DOT[top](t), pointerEvents: 'none' }} />}
+        {(top || mentions.length > 0) && <div style={{ position: 'absolute', top: 2, right: 2, width: 6, height: 6, borderRadius: 3, backgroundColor: top ? KIND_DOT[top](t) : KIND_DOT.done(t), pointerEvents: 'none' }} />}
       </div>
       {menuAt && (
-        <ContextMenu at={menuAt} onClose={() => setMenuAt(null)} width={224}>
+        <ContextMenu at={menuAt} onClose={() => setMenuAt(null)} width={mentions.length > 0 ? 320 : 224}>
+          {mentions.length > 0 && <MenuLabel>Mentions of you</MenuLabel>}
+          {mentions.map((reminder) => {
+            const thread = threads.find((t) => t.id === reminder.group_id)
+            return (
+              <MenuItem
+                key={reminder.id}
+                id={`mention-${reminder.id}`}
+                icon={N.bell}
+                label={reminder.preview}
+                description={thread?.title || 'Group thread'}
+                testId={`mention-reminder-${reminder.id}`}
+                onSelect={() => jumpToMention(reminder)}
+              />
+            )
+          })}
+          {[...new Set(mentions.map((r) => r.group_id))].map((groupId) => (
+            <MenuItem
+              key={`dismiss-${groupId}`}
+              id={`mention-dismiss-${groupId}`}
+              icon={N.check}
+              label={`Dismiss mentions in ${threads.find((t) => t.id === groupId)?.title || 'this group'}`}
+              keepOpen
+              onSelect={() => dismissGroupMentionReminders(groupId)}
+            />
+          ))}
           <MenuLabel>Notifications</MenuLabel>
           <MenuItem id="toggle" icon={N.bell} label={active ? 'Show all threads' : 'Show notifications'} onSelect={toggle} />
           <MenuItem id="dismiss" icon={N.check} label="Dismiss all" disabled={items.length === 0} onSelect={dismissAll} />
