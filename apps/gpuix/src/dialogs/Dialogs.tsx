@@ -1,5 +1,6 @@
 import { useDialog, showDialog } from './store.ts'
 import { Account } from './Account.tsx'
+import { CrashOffer } from './CrashOffer.tsx'
 import { ReportProblem } from './ReportProblem.tsx'
 import { ProjectPicker } from './ProjectPicker.tsx'
 import { GroupProject } from './GroupProject.tsx'
@@ -24,6 +25,7 @@ export function WorkspaceDialogs() {
   if (dialog?.kind === 'move') return <ForkSheet key={`move:${dialog.machineId ?? ''}:${dialog.threadId}`} mode="move" threadId={dialog.threadId} {...(dialog.machineId ? { machineId: dialog.machineId } : {})} close={close} />
   if (dialog?.kind === 'provision') return <ProvisionSheet key={`provision:${dialog.machineId ?? ''}:${dialog.projectId}`} projectId={dialog.projectId} {...(dialog.machineId ? { machineId: dialog.machineId } : {})} close={close} />
   if (dialog?.kind === 'report') return <ReportProblem draft={dialog.draft} close={close} />
+  if (dialog?.kind === 'crash') return <CrashOffer draft={dialog.draft} close={close} />
   if (dialog?.kind === 'secret') return <AddSecret key={`${dialog.threadId ?? ''}:${dialog.projectId ?? ''}`} threadId={dialog.threadId} projectId={dialog.projectId} close={close} />
   if (dialog?.kind === 'account') return <Account key={`${dialog.provider ?? ''}:${dialog.instance ?? ''}:${dialog.named ? 'named' : ''}:${dialog.items?.map((item) => item.id).join(',') ?? ''}`} close={close} provider={dialog.provider} instance={dialog.instance} named={dialog.named} items={dialog.items} />
   return null

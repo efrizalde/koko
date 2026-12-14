@@ -1,3 +1,4 @@
+import { recordCrash } from './crash.ts'
 import { toast } from './toasts.tsx'
 
 // GPUIX answers every uncaught throw and unhandled rejection by replacing the whole window with its "Uncaught runtime
@@ -27,6 +28,9 @@ function report(kind: 'exception' | 'rejection', thrown: unknown, notify: Notify
     return
   }
   console.error(`[koko] uncaught ${kind} (window kept):`, error.stack ?? error.message)
+  // Recovered, but still recorded: the next start offers a report with this evidence (`shell/crash.ts`). A rejection
+  // the window survived is not recorded; only an escaping exception is.
+  if (kind === 'exception') recordCrash(error)
   const now = Date.now()
   if (now - lastToast < TOAST_INTERVAL_MS) return
   lastToast = now
@@ -51,6 +55,7 @@ const toastNativeError = (error: Error) => {
 export function handleNativeError(thrown: unknown, notify: (error: Error) => void = toastNativeError): true {
   const error = thrown instanceof Error ? thrown : new Error(String(thrown))
   console.error('[koko] uncaught native event error (window kept):', error.stack ?? error.message)
+  recordCrash(error)
   const now = Date.now()
   if (now - lastToast >= TOAST_INTERVAL_MS) {
     lastToast = now

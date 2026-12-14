@@ -1,7 +1,7 @@
 // "Report a problem": the draft GitHub issue for a failure, ready for the review sheet (`dialogs/ReportProblem.tsx`). The text is built and
 // redacted here, before anything is shown (`packages/koko-client/src/report.ts` decides what is removed); nothing leaves the computer until
 // the person has read and confirmed it.
-import { hostname, release, userInfo } from 'node:os'
+import { homedir, hostname, release, userInfo } from 'node:os'
 import type { ProblemView } from '../../../../packages/koko-client/src/problems.ts'
 import { buildProblemReport, type ProblemReport, type ReportEnvironment, type ReportNames } from '../../../../packages/koko-client/src/report.ts'
 
@@ -17,9 +17,10 @@ export interface ReportContext { environment: ReportEnvironment; names: ReportNa
 
 /** Reads each part on its own: a build without a version, or a daemon that is not connected, still reports. */
 export async function reportContext(): Promise<ReportContext> {
-  const names: { users: string[]; machines: string[] } = { users: [], machines: [] }
+  const names: { users: string[]; machines: string[]; homes: string[] } = { users: [], machines: [], homes: [] }
   const environment: ReportEnvironment = { os: osLabel(process.platform, release()), arch: process.arch }
   try { names.users.push(userInfo().username) } catch { /* no account name to remove */ }
+  try { names.homes.push(homedir()) } catch { /* no home folder to remove */ }
   try {
     const host = hostname()
     names.machines.push(host, host.split('.')[0])
