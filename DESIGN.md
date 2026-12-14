@@ -544,7 +544,12 @@ reordering is one position per action, quiet at rest and revealed on
 hover or keyboard focus on desktop (move actions, plus Alt+Arrow on the
 focused row, with focus following the moved row), and a long-press menu
 on mobile. A reorder slides the moved rows paint-only on the fast
-smooth-out token and is instant under Reduce Motion.
+smooth-out token and is instant under Reduce Motion. Merging folds a
+follow-up into the one directly before it from the same revealed actions
+(a short Merge label on desktop, Merge with previous in the mobile
+menu), keeping the first row's place; when an attachment would change
+paragraph, a confirmation names the body, images, and files in the order
+they will send before anything merges.
 
 **Transcript.** Assistant prose full width; user bubbles right-aligned
 (max 80% desktop, 94% mobile). A user message past twelve rendered lines
