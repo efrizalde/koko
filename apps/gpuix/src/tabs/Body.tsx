@@ -6,7 +6,7 @@ import { useContext, useEffect, useRef, useState, type ComponentProps, type Reac
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
 import type { TerminalInfo, Thread } from '../../../../packages/koko-client/src/types.ts'
 import { subagentThreadPhase } from '../../../../packages/koko-client/src/subagents.ts'
-import { closePaneState, createPane, PaneProvider, requireThreadClient, selectPaneThread, threadClient, useApp } from '../state.ts'
+import { closePaneState, createPane, PaneProvider, requireThreadClient, selectPaneThread, threadClientOrNull, useApp } from '../state.ts'
 import { getGroup, updateGroup, useGroup } from '../split/store.ts'
 import { observeElementBounds } from '../native/layout.ts'
 import { ErrorBoundary } from '../shell/ErrorBoundary.tsx'
@@ -136,8 +136,9 @@ export function TerminalTab({ leafId, threadId, tab, onReplace, onExit }: { leaf
     setInfo(null)
     // A machine that cannot be reached right now shows the ended state; the tab comes back when the machine does.
     try {
-      const client = machineId ? clientFor(machineId) : threadClient(threadId)!
-      void client.call('terminals.list', machineId ? {} : { thread_id: threadId }).then((result) => { if (live) setInfo(result.terminals.find((t) => t.id === tab.id) ?? 'missing') }, () => { if (live) setInfo('missing') })
+      const client = machineId ? clientFor(machineId) : threadClientOrNull(threadId)
+      if (!client) setInfo('missing')
+      else void client.call('terminals.list', machineId ? {} : { thread_id: threadId }).then((result) => { if (live) setInfo(result.terminals.find((t) => t.id === tab.id) ?? 'missing') }, () => { if (live) setInfo('missing') })
     } catch { setInfo('missing') }
     return () => { live = false }
   }, [threadId, tab.id, connected, machineId])

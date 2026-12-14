@@ -18,6 +18,7 @@ mod schedules;
 mod settings_check;
 mod skill_sync;
 mod spaces;
+mod status;
 mod utilities;
 
 use std::path::PathBuf;
@@ -259,6 +260,11 @@ enum Cmd {
     },
     /// Show daemon info.
     Info,
+    /// Readiness gate for scripts: verify the recorded daemon's identity, then
+    /// report startup and projection readiness. Never starts or stops anything.
+    /// With `--url`, probe that http(s) origin instead of the recorded one.
+    /// Exit codes: 0 ready, 2 discovery, 3 unreachable, 4 identity, 5 not ready.
+    Status,
     /// Show what the daemon is holding open: clients, agent processes, terminals, queued work.
     Activity,
     /// What Koko's data takes on disk, and compacting the database.
@@ -1884,6 +1890,11 @@ pub async fn run() -> Result<()> {
     if let Cmd::ImagePreview { input, output, width } = &cli.cmd {
         return image_preview::make(input, output, *width);
     }
+    // Local too: the readiness probe must work (and fail distinctly) while the
+    // daemon is down, and never connects as a client.
+    if matches!(cli.cmd, Cmd::Status) {
+        std::process::exit(status::run(cli.url.clone(), cli.token.clone(), cli.data_dir.clone(), cli.json).await);
+    }
     // Local too: the settings diagnosis and recovery must work while the daemon is down.
     if let Cmd::Settings { cmd: Some(SettingsCmd::Check) } = &cli.cmd {
         settings_check::run(false, false, cli.json, cli.data_dir.clone());
@@ -1913,6 +1924,7 @@ pub async fn run() -> Result<()> {
         Cmd::Acp { cmd } => acp::acp(&client, cmd, json).await?,
         Cmd::Coordinator { cmd } => coordinator::coordinator(&client, cmd).await?,
         Cmd::History { cmd } => coordinator::history(&client, cmd).await?,
+        Cmd::Status => unreachable!("readiness probe handled before connecting"),
         Cmd::Info => {
             let info = client.call::<DaemonInfoMethod>(Empty {}).await?;
             if json { println!("{}", serde_json::to_string_pretty(&info)?) } else { render::info(&info) }

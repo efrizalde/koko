@@ -42,6 +42,7 @@ import { haptics } from "../ui/haptics";
 import { showToast } from "../ui/Toast";
 import { Button, Icon, T, Tap } from "../ui/primitives";
 import { radius, space, useTheme } from "../ui/theme";
+import { AttentionDot } from "../ui/TaskGlyphs";
 
 /** The last held list per thread, so the Agents sheet opens on what the thread screen already loaded. */
 const lastHeld = new Map<string, ThreadMessageRecord[]>();
@@ -190,10 +191,9 @@ function useHeldMotion(leaving: Resolution | null) {
   };
 }
 
-/** A blue dot: something here waits for you. */
+/** The amber attention dot: something here waits for you. */
 function WaitingDot() {
-  const { colors } = useTheme();
-  return <View accessible={false} style={{ width: 7, height: 7, borderRadius: radius.full, backgroundColor: colors.accent }} />;
+  return <AttentionDot size={7} />;
 }
 
 /** "● Review sign-in · Question · waiting for you". The sender opens its thread. */

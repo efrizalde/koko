@@ -36,6 +36,7 @@ sequenceDiagram
 Enable the terminal command from **Settings → About**. The Mac symlink goes to an existing on-PATH `~/.local/bin` or, with administrator confirmation, `/usr/local/bin`. On Windows the installer adds the app’s `bin` folder to your user Path, so open a new terminal. On Linux the link lives in `~/.local/bin`, pointing to the package installation or the AppImage-managed CLI copy. The About row detects a competing older `koko` earlier on PATH.
 
 ```sh
+koko status
 koko providers
 koko new -p . --worktree "Trace how the first screen opens."
 koko threads
@@ -44,6 +45,8 @@ koko ls <project-id> src
 koko terminal run <thread-id> "git status"
 koko watch
 ```
+
+`koko status` is the readiness gate for scripts and supervisors. It discovers the origin recorded for the data directory (`--data-dir` chooses another), verifies that the answering process is the daemon recorded there before trusting its health report, and reports whether startup and projection are ready. It never starts or stops anything. `--url http://host:port` probes an explicit origin instead; the URL must be http or https without embedded credentials, and identity is still verified against the token. Add `--json` for the stable machine-readable shape. Exit codes: 0 ready, 2 discovery failed, 3 unreachable, 4 identity mismatch (wrong process or wrong data directory), 5 verified but not ready.
 
 <a id="check-storage"></a>
 

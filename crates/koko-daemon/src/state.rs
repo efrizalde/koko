@@ -60,6 +60,9 @@ pub struct Inner {
     /// This state belongs to a `kokod` process (`run`), not to a test harness: the process may be
     /// ended outright when a graceful shutdown that it asked for hangs.
     pub process_owned: std::sync::atomic::AtomicBool,
+    /// Startup recovery finished and the daemon is serving; the readiness
+    /// probe (`GET /health?challenge=…`) reports it. Set by `run` only.
+    pub startup_ready: std::sync::atomic::AtomicBool,
     /// A newer binary is in place; hand over to it after the graceful shutdown.
     pub restart_pending: std::sync::atomic::AtomicBool,
     /// The binary to start after that shutdown when it is not this process's own path (an updated install moved it).
@@ -240,6 +243,7 @@ impl AppState {
                 previews,
                 desktop_managed: std::sync::atomic::AtomicBool::new(false),
                 process_owned: std::sync::atomic::AtomicBool::new(false),
+                startup_ready: std::sync::atomic::AtomicBool::new(false),
                 restart_pending: std::sync::atomic::AtomicBool::new(false),
                 restart_exe: std::sync::Mutex::new(None),
                 login_service: Default::default(),
