@@ -1,9 +1,81 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 
-import { approvalHeadline, isImageGenerationTool, humanizeToolName, isAgentLaunchTool, runtimeActivityPrompt, runtimeActivityResult, summarizeToolCalls, toolLine, toolLineCounts, toolSummaryPhrases, toolTarget, toolVisualKind } from "../src/toolActivity.ts"
+import { diffRuns } from "../src/diffFence.ts"
+import { toolDiff } from "../src/toolDiff.ts"
+import { approvalHeadline, isImageGenerationTool, humanizeToolName, isAgentLaunchTool, runtimeActivityPrompt, runtimeActivityResult, summarizeToolCalls, toolLine, toolLineCounts, toolOutputDiff, toolSummaryPhrases, toolTarget, toolVisualKind } from "../src/toolActivity.ts"
 
 const call = (name, input) => ({ id: "tool-1", name, input })
+const preview = (name, input, output) => toolDiff(toolLine(call(name, input)).kind, input, output)
+
+test("Claude prefers structured hunks, then falls back to Edit, MultiEdit and Write arguments", () => {
+  const input = { file_path: "a", old_string: "x", new_string: "y" }
+  const hunk = { oldStart: 4, oldLines: 1, newStart: 4, newLines: 1, lines: ["-x", "+y"] }
+  assert.equal(preview("Edit", input, { content: "updated", structured: { structuredPatch: [hunk] } }), "@@ -4,1 +4,1 @@\n-x\n+y")
+  assert.equal(preview("Edit", input, { content: "" }), "-x\n+y")
+  assert.equal(preview("MultiEdit", { edits: [input, { old_string: "z", new_string: "" }] }, null), "-x\n+y\n@@\n-z")
+  assert.equal(preview("Write", { file_path: "a", content: "a\nb\n" }, { content: "created" }), "+a\n+b")
+})
+
+test("Antigravity uses ACP patches first and raw replacements for text-only completions", () => {
+  const input = { file_path: "a", raw: { Target: "x", Replacement: "y" } }
+  const diff = "--- a\n+++ a\n@@ -15,1 +15,1 @@\n-x\n+y\n"
+  assert.equal(preview("Edit", input, { output: "updated", diff }), diff)
+  assert.equal(preview("Edit", input, "updated"), "-x\n+y")
+  const raw = { ReplacementChunks: [{ TargetContent: "old", ReplacementContent: "new" }] }
+  assert.equal(preview("Edit", { file_path: "a", raw }, "updated"), "-old\n+new")
+})
+
+test("OMP and Pi use details.diff, with named per-file patches and snapshots for OMP batches", () => {
+  const diff = "@@ -1 +1 @@\n-old\n+new"
+  const input = { input: "[a]\n1#AB:new" }
+  assert.equal(preview("edit", input, { content: [], details: { path: "a", diff } }), diff)
+  const perFileResults = [{ path: "a", diff }, { path: "b", op: "delete", diff: "", oldText: "gone\n" }]
+  assert.equal(preview("edit", input, { details: { diff, perFileResults } }), "diff a\n" + diff + "\ndiff b\n-gone")
+  assert.equal(preview("edit", { path: "a", oldText: "x", newText: "y" }, null), "-x\n+y")
+})
+
+test("OpenCode and Cursor handle metadata, patch text and before/after snapshots", () => {
+  const patchText = "*** Begin Patch\n*** Update File: a\n@@\n-x\n+y\n*** End Patch"
+  assert.equal(preview("apply_patch", { patchText }, { content: "updated" }), patchText)
+  assert.equal(preview("edit", { filePath: "a", oldString: "x", newString: "y" }, { metadata: { diff: "-a\n+b" } }), "-a\n+b")
+  assert.equal(preview("edit", {}, { diffs: [{ path: "a", old: "ctx\nx\nend", new: "ctx\ny\nend" }] }), "diff a\n-x\n+y")
+  assert.equal(preview("Read", { content: "text" }, { details: { diff: "not an edit" } }), null)
+})
+
+test("completed Codex edits render as named diff runs in the work preview", () => {
+  const path = "C:\\project\\src\\Transcript.tsx"
+  const output = { status: "completed", changes: [
+    { path, kind: { type: "update", move_path: null }, diff: "@@ -1 +1 @@\r\n-old\r\n+new\r\n" },
+    { path: "a.ts", kind: { type: "update", move_path: "b.ts" }, diff: "@@ -1 +1 @@\n-x\n+y" },
+  ] }
+  assert.deepEqual(diffRuns(preview("apply_patch", { changes: output.changes }, output)), [
+    { kind: "hunk", text: "diff " + path + "\n@@ -1 +1 @@" },
+    { kind: "del", text: "-old" },
+    { kind: "add", text: "+new" },
+    { kind: "hunk", text: "diff a.ts → b.ts\n@@ -1 +1 @@" },
+    { kind: "del", text: "-x" },
+    { kind: "add", text: "+y" },
+  ])
+})
+
+test("added and deleted files stay distinct even with empty content", () => {
+  const changes = [
+    { path: "empty", kind: { type: "add" }, diff: "" },
+    { path: "old", kind: { type: "delete" }, diff: "-gone" },
+  ]
+  assert.equal(toolOutputDiff({ status: "completed", changes }), "diff empty (new)\n\ndiff old (deleted)\n-gone")
+})
+
+test("tool previews preserve existing patches and fall back for failed or incomplete results", () => {
+  const diff = "diff --git a/a b/a\n@@ -1 +1 @@\n-x\n+y"
+  const changes = [{ path: "a", diff }]
+  assert.equal(toolOutputDiff({ diff }), diff)
+  assert.equal(toolOutputDiff({ status: "completed", changes }), diff)
+  assert.equal(toolOutputDiff({ status: "failed", changes, error: "conflict" }), null)
+  assert.equal(toolOutputDiff({ status: "completed", changes: [...changes, { path: "b" }] }), null)
+  assert.equal(toolOutputDiff({ status: "completed", changes: [] }), null)
+})
 
 test("a heredoc body never splits or relabels its command", () => {
   const heredoc = call("shell", {

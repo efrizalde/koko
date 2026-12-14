@@ -1945,10 +1945,26 @@ function changedFilePaths(input: JsonValue): string[] {
   return []
 }
 
-/** The unified diff a finished tool's result carries (`output.diff`: an ACP agent's patch), drawn as a diff. */
+/** ACP reports a single patch. Codex fileChange results carry one diff per path, often starting at @@. */
 export function toolOutputDiff(output: JsonValue | null): string | null {
-  const diff = asRecord(output)?.diff
-  return typeof diff === "string" && diff.trim() ? diff : null
+  const result = asRecord(output)
+  if (!result) return null
+  if (typeof result.diff === "string" && result.diff.trim()) return result.diff
+  if (result.status !== "completed" || !Array.isArray(result.changes)) return null
+
+  const patches: string[] = []
+  for (const change of result.changes) {
+    const entry = asRecord(change)
+    // Keep the original result visible if a file would be lost from the preview.
+    if (!entry || typeof entry.path !== "string" || !entry.path.trim() || typeof entry.diff !== "string") return null
+    const kind = asRecord(entry.kind)
+    const move = kind?.move_path ?? kind?.movePath
+    const path = typeof move === "string" && move ? `${entry.path} → ${move}` : entry.path
+    const patch = entry.diff.replace(/\r\n/g, "\n").replace(/\n$/, "")
+    const label = kind?.type === "add" ? " (new)" : kind?.type === "delete" ? " (deleted)" : ""
+    patches.push(patch.startsWith("diff --git ") ? patch : `diff ${path}${label}\n${patch}`)
+  }
+  return patches.join("\n") || null
 }
 
 /**

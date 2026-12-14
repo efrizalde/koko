@@ -29,7 +29,13 @@ import type { LoginRecipe } from '../../../../packages/koko-client/src/loginReci
 // compact subagent and delegation groups. Labels and icons come from the
 // desktop's own helpers.
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { toolLine, toolOutputDiff, toolVisualKind, type ToolVisualKind } from '../../../../packages/koko-client/src/toolActivity.ts'
+import { toolLine, toolVisualKind, type ToolVisualKind } from '../../../../packages/koko-client/src/toolActivity.ts'
+import { toolDiff } from '../../../../packages/koko-client/src/toolDiff.ts'
+import { toolPreview, rawToolOutput } from '../../../../packages/koko-client/src/toolPreview.ts'
+import { numberedSource, previewText, previewTitle } from '../../../../packages/koko-client/src/toolPreviewDisplay.ts'
+import { ToolPreviewBody } from './ToolPreviewBody.tsx'
+import { IconButton } from '../kit/IconButton.tsx'
+import { Button } from '../kit/Button.tsx'
 import { DiffChunk } from './DiffChunk.tsx'
 import { toolSurface, surfaceHasOutputText, surfaceOutputText, type ToolSurface } from '../../../../packages/koko-client/src/toolSurface.ts'
 import { hasOutputText, outputText } from '../shared/lib/format.ts'
@@ -46,7 +52,7 @@ import { launchCounts, launchGroupDefaultOpen, launchGroupTitle, launchState } f
 import type { ApprovalDecision, ApprovalRequest, JsonValue, RequestAnswerer, RuntimeTask, Thread, ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import { TOOL_RESULT_CHAR_LIMIT, TOOL_RESULT_LINE_LIMIT } from '../shared/lib/toolResultText.ts'
 import { BoundedMarkdown, TextDetail } from './markdown.tsx'
-import { Icon } from '../icons.tsx'
+import { Icon, ICONS } from '../icons.tsx'
 import { MatrixLoader } from '../MatrixLoader.tsx'
 import { SuccessCheck } from '../motion/SuccessCheck.tsx'
 import { FONT_UI } from '../theme.ts'
@@ -59,7 +65,7 @@ import { Collapse, Rise } from '../motion/kit.tsx'
 import { markTreeOpen, TICK_GAP, TreeBox, TreeGroup, TreeItem, TreeLines, useTreeSlot, type Joint, type TreeShape } from '../tree/Tree.tsx'
 import { useLoopVisibility } from '../native/loop-visibility.ts'
 import { Shimmer, SwapOnChange, useFresh, useSmoothText, useStreamEffects } from './motion.tsx'
-import { hydrateToolOutput, useRowState, usePacedAssistant, type ToolBlock } from './store.ts'
+import { copyText, hydrateToolOutput, useRowState, usePacedAssistant, type ToolBlock } from './store.ts'
 import { useFindInside, useFindMark, useFindTarget, useOpenForFind, type FindHighlight } from '../find/mark.ts'
 import { narrationVisible, useTranscriptDensity } from './density.ts'
 import { useFind } from '../find/store.ts'
@@ -503,7 +509,9 @@ export function toolView(block: ToolBlock, active: boolean) {
         : surface
           ? surfaceLabel(surface, block.call.input, complete, block.isError)
           : workLabel(activity, block.call.name, complete, block.isError)
-  const hasOutput = hasText || screenshots.length > 0 || !!block.outputOmitted || !!block.streamOmitted
+  const hasOutput = hasText || screenshots.length > 0 || !!block.outputOmitted || !!block.streamOmitted ||
+    (complete && activity.kind === 'command' && block.output != null) ||
+    (complete && !block.isError && !surface && !item && !!toolDiff(activity.kind, block.call.input, block.output))
   return { activity, visual, surface, item, itemResult, screenshots, label, hasOutput }
 }
 
@@ -586,7 +594,7 @@ export function ToolPanel({ block, ctx, view, open, nested }: { block: ToolBlock
                 Result
               </Label>
             )}
-            <ToolResult block={block} threadId={ctx.threadId} surface={view.surface} item={!!view.item} screenshots={view.screenshots} />
+            <ToolResult block={block} threadId={ctx.threadId} view={view} />
           </div>
         )}
       </div>
@@ -621,26 +629,31 @@ function resultWindow(out: string, lines: readonly string[], at: number): { prev
 }
 const lineCountBefore = (text: string, at: number) => { let n = 0; for (let i = text.indexOf('\n'); i >= 0 && i < at; i = text.indexOf('\n', i + 1)) n++; return n }
 
-/** `ToolResult`: screenshots, then the text in a code-surface card. GPUIX has no
- *  nested scroller, so long output shows its first lines and a "Show all" row. */
-function ToolResult({ block, threadId, surface, item, screenshots }: { block: ToolBlock; threadId: ThreadId; surface: ToolSurface | null; item: boolean; screenshots: string[] }) {
+/** Keep the inline preview bounded. Copy and Expand operate on the complete selection. */
+function ToolResult({ block, threadId, view: { surface, item, screenshots, activity, visual, label } }: { block: ToolBlock; threadId: ThreadId; view: ReturnType<typeof toolView> }) {
   const t = useTheme()
   const [all, setAll] = useRowState(`result:${block.id}`, false)
+  const [raw, setRaw] = useState(false)
   useEffect(() => {
     if (block.outputOmitted || block.streamOmitted) void hydrateToolOutput(threadId, block)
   }, [threadId, block])
-  // A patch the agent reported is drawn as a diff (T3 Code's tool diff preview).
-  const diff = useMemo(() => (surface || item ? null : toolOutputDiff(block.output)), [surface, item, block.output])
+  // Wait for the saved result before falling back to the edit arguments.
+  const diff = useMemo(() => surface || item || !block.complete || block.isError || block.outputOmitted
+    ? null : toolDiff(activity.kind, block.call.input, block.output), [surface, item, activity.kind, block])
+  const rich = useMemo(() => diff || surface || item || block.outputOmitted || block.streamOmitted
+    ? null : toolPreview(block.call, block.output, block.stream, block.isError, block.complete), [diff, surface, item, block])
+  const target = useFindTarget(block.seq, 'tool_output')
   const out = useMemo(() => {
+    if (raw) return rawToolOutput(block.output, block.stream) || 'No output'
     if (diff) return diff
     if (surface) return surfaceOutputText(block.output)
+    if (rich && !target) return previewText(rich)
     const text = outputText(block.output, block.stream)
     return item ? agentItemResultText(text) : text
-  }, [diff, surface, item, block.output, block.stream])
+  }, [diff, surface, item, block.output, block.stream, raw, rich, target])
   const lines = useMemo(() => out.replace(/\n+$/, '').split('\n'), [out])
   // Find in thread: the active match in this result. Past the first lines, the card shows the lines around it instead.
-  // A result still loading shows no text, so nothing is marked until the real text is here.
-  const target = useFindTarget(block.seq, 'tool_output')
+  // Use the original text while finding so collapsed branches cannot hide matches.
   const query = useFind((session) => (target ? session?.searched ?? '' : ''))
   const at = target && out.trim() ? nthMatch(out, query, false, target.occurrence) : -1
   const view = useMemo(() => resultWindow(out, lines, at), [out, lines, at])
@@ -648,10 +661,10 @@ function ToolResult({ block, threadId, surface, item, screenshots }: { block: To
   if ((block.outputOmitted || block.streamOmitted) && !out.trim() && screenshots.length === 0)
     return <Para color={muted(t, 0.7)} size={13} lineHeight={19.5}>Loading the saved result.</Para>
   const { preview, hidden } = view
-  const path = (() => {
-    const input = block.call.input as Record<string, unknown> | null
-    return toolLine(block.call).kind === 'read' && input && typeof input === 'object' && typeof input.file_path === 'string' ? input.file_path : undefined
-  })()
+  const path = !raw && rich?.kind === 'read' ? rich.path : undefined
+  const structured = !raw && !target && rich && rich.kind !== 'text' && rich.kind !== 'read' ? rich : null
+  const title = raw ? 'Raw output' : diff ? 'Changes' : previewTitle(rich)
+  const glyph = raw ? T.eye : diff ? T.changes : path ? ICONS.file : structured?.kind === 'list' ? ICONS.folder : structured?.kind === 'tests' ? T.listChecks : workIcon(visual, false)
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
       {screenshots.length > 0 && (
@@ -671,14 +684,26 @@ function ToolResult({ block, threadId, surface, item, screenshots }: { block: To
             flexDirection: 'column',
             borderRadius: 8,
             borderWidth: 1,
-            borderColor: t.variant === 'dark' ? 'rgba(255, 255, 255, 0.08)' : 'rgba(0, 0, 0, 0.06)',
+            borderColor: t.borderLight,
             backgroundColor: t.codeSurface,
             overflow: 'hidden',
             minWidth: 0,
           }}
         >
-          {diff ? <DiffChunk text={preview} wrap /> : <code
-            code={preview}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 12, paddingRight: 6, paddingTop: 5, paddingBottom: 5, borderBottomWidth: 1, borderColor: t.borderLight, backgroundColor: t.surface }}>
+            <Icon source={glyph} size={14} color={muted(t)} />
+            <Label size={12} weight={600} color={fg(t, 0.9)} truncate style={{ flexGrow: 1, minWidth: 0 }}>{title}</Label>
+            <Button size="sm" variant="ghost" onClick={() => setRaw(!raw)}>{raw ? 'Back to preview' : 'View raw'}</Button>
+            <IconButton size="sm" icon={T.copy} label="Copy output" onClick={() => copyText(out)} />
+            <IconButton size="sm" icon={T.expand} label="Expand output" onClick={() => setAll(true)} />
+          </div>
+          {structured ? <div style={{ display: 'flex', flexDirection: 'column', padding: 12, minWidth: 0 }}>
+            <ToolPreviewBody preview={structured} threadId={threadId} commandShown={structured.kind === 'command' && label.includes(structured.command)} />
+          </div> : diff && !raw ? <DiffChunk text={preview} wrap /> : <code
+            showLineNumbers={!!path && !target && rich?.kind === 'read' && rich.startLine === 1}
+            code={path && !target && rich?.kind === 'read' && rich.startLine > 1
+              ? numberedSource(preview, rich.startLine)
+              : preview}
             path={path}
             language={path ? languageFor(path) : 'text'}
             theme={cachedMarkdownTheme(t)}
@@ -710,11 +735,11 @@ function ToolResult({ block, threadId, surface, item, screenshots }: { block: To
                   setAll(!all)
                 }
               }}
-              style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 12, paddingRight: 12, paddingTop: 4, paddingBottom: 8, cursor: 'pointer' }}
+              style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 12, paddingRight: 12, paddingTop: 8, paddingBottom: 10, borderTopWidth: 1, borderColor: t.borderLight, cursor: 'pointer' }}
             >
               <Chevron open={all} color={muted(t, 0.7)} size={12} />
               <Label color={muted(t)} size={12} lineHeight={18} style={{ hover: { color: t.text } }}>
-                Show more
+                Show full output
               </Label>
             </div>
           )}

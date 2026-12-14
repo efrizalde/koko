@@ -5,9 +5,11 @@ import { useType, useTheme } from "./theme";
 export function SourceCode({
   text,
   language,
+  padding = 20,
 }: {
   text: string;
   language: string;
+  padding?: number;
 }) {
   const { colors, dark } = useTheme();
   const typography = useType();
@@ -20,7 +22,7 @@ export function SourceCode({
     number: dark ? "#EBC08C" : "#945018",
   };
   return (
-    <ScrollView horizontal contentContainerStyle={{ padding: 20 }}>
+    <ScrollView horizontal contentContainerStyle={{ padding }}>
       <Text
         selectable
         style={{
