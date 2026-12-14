@@ -508,7 +508,10 @@ labels sit above the field on mobile, inline in inspector rows (76px
 label column) on desktop.
 
 **Chips and pickers.** Pill chips carry a glyph or project dot, a label,
-and an optional chevron; selected state is the accent tint. Token chips
+and an optional chevron; selected state is the accent tint. The mobile
+Notes project filter is a horizontally scrollable chip row (All, Global,
+then projects with live notes, the active chip always kept) beside the
+space chip; Tasks keep the menu capsule. Token chips
 (mentions, attachments) are removable values at 24px. A sent message's
 skill chip keeps its glyph, caps its label, and opens the skill definition
 resolved through the thread's project skill index; a skill that is gone or
@@ -532,7 +535,11 @@ fill; toned cards take a 7% tone fill with a 17% edge. Sidebar rows are
 28px with radius 8; menu rows 26px. Mobile has one list anatomy
 everywhere: inset groups (radius 14) of 44pt-minimum rows, hairline
 starting at the title edge, section headers in sentence case with an
-optional count and one trailing action.
+optional count and one trailing action. The one gallery exception is
+mobile Pinned notes: `accentSoft` cards (radius 14) in two columns,
+collapsing to one when a card would drop under roughly 150pt at the
+reader's text size, row cards sharing the tallest height so footers
+(project, age) align; tap, swipe, and long-press match the rows.
 
 **Composer.** The composer is a card (desktop radius 19.2, mobile
 radius 24 plate) with the editor, a tray above it for queued follow-ups
