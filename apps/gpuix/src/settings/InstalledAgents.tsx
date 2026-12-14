@@ -52,7 +52,7 @@ export function InstalledAgents({ providers, customBinary, cursor }: { providers
     ? <Button testId="agents-update-all-machines" size="sm" busy={allMachines} disabled={allMachines} onClick={() => void updateOnAllMachines(nameOf, machineHub().localMachineId)}>Update on all machines</Button>
     : null
   return (
-    <Section title="Installed agents" accessory={everywhere}>
+    <Section id="installed-agents" title="Installed agents" accessory={everywhere}>
       {providers.map((provider) => {
         const record = records.find((item) => item.kind === provider.kind)
         return <AgentRow key={provider.kind} provider={provider} record={record} cursor={cursor}

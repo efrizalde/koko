@@ -704,7 +704,7 @@ function ThreadScreenBody() {
         )}
         <ChromeBar edge="top" scrollY={scrollY}>
           <ThreadHeader thread={thread} threadId={id} />
-          {!connection.open && (
+          {!connection.open && connection.phase !== "settling" && (
             <View style={{ paddingHorizontal: side, paddingBottom: space.sm }}>
               {connection.status === "connecting" || connection.status === "reconnecting" ? (
                 <ErrorBanner error={`Reconnecting to ${connection.name}…`} />

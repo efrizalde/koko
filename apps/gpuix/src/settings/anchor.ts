@@ -7,9 +7,9 @@ import { createContext, useEffect, useState, useSyncExternalStore, type RefObjec
 import { REDUCED_MOTION } from '../platform/reducedMotion.ts'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { listScrollTop } from '../native/listScroll.ts'
+import type { SettingsSectionId } from './sections.ts'
 
-/** Sections a link may open. Add an id here and on its `<Section>`. */
-export type SettingsSectionId = 'compaction' | 'acp-agents' | 'release-history'
+export type { SettingsSectionId }
 
 /** How long the landing tint stays up, its 0.2 s fade-in included; the fade-out adds 0.4 s. */
 export const LANDING_HOLD_MS = 700
@@ -54,11 +54,17 @@ export function revealHeader(renderer: object, list: RefObject<PublicInstance | 
   attempt()
 }
 
-/** The section's header mounted: scroll to it once, and tint it unless Reduce Motion is on. */
-export function land(section: SettingsSectionId, scroll: () => void) {
+/**
+ * The section's header mounted: scroll to it once, move keyboard focus to the
+ * heading, and tint the card unless Reduce Motion is on (scroll and focus
+ * still happen then). Focus waits a beat so it cannot pull the scroll short
+ * of the top before `revealHeader` settles.
+ */
+export function land(section: SettingsSectionId, scroll: () => void, focus?: () => void) {
   if (target !== section) return
   target = null
   scroll()
+  if (focus) setTimeout(focus, 80)
   if (!REDUCED_MOTION && PATCHED_NATIVE) landed = { section, at: Date.now() }
   notify()
 }

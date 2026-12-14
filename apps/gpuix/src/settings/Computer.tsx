@@ -92,7 +92,7 @@ export function ComputerUse() {
   const update = (patch: Partial<NonNullable<typeof computer>>) => void updateSettings({ computer_use: { enabled, foreground: 'ask', ...latestSettings()?.computer_use, ...patch } })
   const needsInstallMessage = status?.checks.find((check) => !check.ok && INSTALL_CHECKS.includes(check.name))?.message
   return <>
-    <Section title="Access">
+    <Section id="computer-access" title="Access">
       <Row title={`Let agents use apps on ${where}`} description="Agents can read an app’s window and click and type in it. You approve each app the first time a conversation uses it." status={readiness}><Switch testId="computer-enabled" aria-label={`Let agents use apps on ${where}`} checked={enabled} onCheckedChange={(checked) => update({ enabled: checked })} /></Row>
       <Row title="Your cursor and keyboard" description="Agents work in the background and leave your cursor alone. When a step needs the real cursor, or you ask to watch, they can ask to take over for that app."><Select testId="computer-foreground" label="Your cursor and keyboard" value={computer?.foreground ?? 'ask'} onChange={(foreground) => update({ foreground: foreground as 'ask' | 'never' })} options={[{ value: 'ask', label: 'Ask first' }, { value: 'never', label: 'Never' }]} /></Row>
       {driver === 'cua_driver' && <Row title="Show the agent’s cursor" description="Draws a second cursor on screen where agents click. CuaDriver can use over a gigabyte of memory while it’s on. The preview in each chat shows every step either way."><Switch testId="computer-cursor" aria-label="Show the agent’s cursor" checked={computer?.show_cursor ?? false} onCheckedChange={(checked) => update({ show_cursor: checked })} /></Row>}
@@ -102,7 +102,7 @@ export function ComputerUse() {
       </Row>
       <Row title="" description={safetyNote(os)} />
     </Section>
-    <Section title="Setup">
+    <Section id="computer-setup" title="Setup">
       {status && <Row title="Driver" description={driverHint(os, offered.length > 1)}>
         {offered.length > 1
           ? <Select testId="computer-driver" label="Driver" value={driver} onChange={onChooseDriver} options={offered.map((value) => ({ value, label: DRIVER_NAME[value] }))} />
@@ -185,7 +185,7 @@ function AppNotes() {
     }
   }
   if (notes === null) return null
-  return <Section title="App notes">
+  return <Section id="app-notes" title="App notes">
     <Row title="" description="When an app needs a non-obvious approach, agents note what worked. A later conversation sees an app’s notes the first time it uses that app." />
     {notes.length === 0 && <Row title="" description="No notes yet." />}
     {notes.map((note) => editing?.bundleId === noteKey(note)

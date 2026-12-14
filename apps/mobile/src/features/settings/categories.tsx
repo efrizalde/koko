@@ -5,7 +5,7 @@ import { router } from "expo-router";
 import type { ReactNode } from "react";
 import { useAccounts } from "../../state/accounts";
 import { count } from "../../state/format";
-import { machinesSummary } from "../../machines/labels";
+import { displayConnectionStatus, machinesSummary } from "../../machines/labels";
 import { activeEnvironment, useApp, useMachineView } from "../../state/runtime";
 import { useSettings } from "../../state/settings";
 import type { IconName } from "../../ui/primitives";
@@ -71,8 +71,8 @@ export function useCategories(): { phone: Category[]; computer: Category[]; comp
   // The machine Settings shows: the computer the phone is at, or another live one while it is away (#245).
   const choice = useSettingsChoice();
   const live = useSettingsLive();
-  const open = app.status === "open";
-  const connection = !environment ? "Not connected" : open ? "Connected" : app.status === "connecting" ? "Connecting" : "Offline";
+  const shown = displayConnectionStatus(app.status, machines.find((m) => m.isLocal)?.phase);
+  const connection = !environment ? "Not connected" : shown === "open" ? "Connected" : shown === "connecting" ? "Connecting" : shown === "reconnecting" ? "Reconnecting…" : "Offline";
   const phone: Category[] = [
     { id: "appearance", title: TITLES.appearance, icon: "circle.lefthalf.filled", subtitle: textScale === 1 ? APPEARANCE_LABELS[appearance] : `${APPEARANCE_LABELS[appearance]} · Text ${textScaleLabel(textScale)}` },
     {

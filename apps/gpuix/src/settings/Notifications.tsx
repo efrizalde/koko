@@ -34,10 +34,10 @@ export function Notifications() {
       ? 'Dock count of threads waiting, failed, or unseen.'
       : 'Counts threads that need you, where desktops show it.'
   return <>
-    <Section title="Agent activity">
+    <Section id="agent-activity" title="Agent activity">
       <Row title="Show agent notifications" description="When work finishes, fails, or needs your input." shared="notifications"><Switch aria-label="Show agent notifications" testId="settings-notifications" checked={settings?.notifications ?? false} onCheckedChange={(notifications) => void updateSettings({ notifications })} /></Row>
       <Row title="Show badge count" description={badgeDescription}><Switch aria-label="Show badge count" testId="settings-badge" disabled={!osBadge.supported} checked={badge} onCheckedChange={setOsBadgeEnabled} /></Row>
     </Section>
-    <Section title="System notifications"><Row title="Notification access" description={description}><Button testId="settings-notification-access" disabled={busy || permission === 'unsupported'} onClick={() => void test()}>{permission === 'granted' ? 'Send test notification' : 'Enable notifications'}</Button></Row></Section>
+    <Section id="system-notifications" title="System notifications"><Row title="Notification access" description={description}><Button testId="settings-notification-access" disabled={busy || permission === 'unsupported'} onClick={() => void test()}>{permission === 'granted' ? 'Send test notification' : 'Enable notifications'}</Button></Row></Section>
   </>
 }

@@ -358,7 +358,7 @@ void koko_web_command(const char *json) {
         // ⌘= ⌘+ ⌘− ⌘0: the interface zoom (#292), handed back like the window shortcuts.
         if ([key isEqual:@"+"]) key = @"=";
         // ⌘W and ⌘1–9 (tabs), ⌘⌥ arrows (groups): the app's tab and thread switching, never a field's own keys.
-        if (!(alt ? [@[@"p",@"left",@"right",@"up",@"down"] containsObject:key] : [@[@"l",@"r",@"n",@"b",@"k",@"j",@"[",@"]",@"up",@",",@"\\",@"=",@"-",@"0",@"w",@"1",@"2",@"3",@"4",@"5",@"6",@"7",@"8",@"9"] containsObject:key])) return event;
+        if (!(alt ? [@[@"p",@"left",@"right",@"up",@"down"] containsObject:key] : [@[@"l",@"r",@"n",@"b",@"k",@"j",@"f",@"g",@"[",@"]",@"up",@",",@"\\",@"=",@"-",@"0",@"w",@"1",@"2",@"3",@"4",@"5",@"6",@"7",@"8",@"9"] containsObject:key])) return event;
         for (KokoWebHost *h in hosts.allValues) {
           NSResponder *responder = event.window.firstResponder;
           if ([responder isKindOfClass:NSView.class] && [(NSView *)responder isDescendantOf:h.web]) {
@@ -420,6 +420,22 @@ void koko_web_command(const char *json) {
     if ([op isEqual:@"mute"]) {
       host.muted = [cmd[@"muted"] boolValue];
       [host.web setAllMediaPlaybackSuspended:(!host.lastVisible || host.muted) completionHandler:^{}];
+      return;
+    }
+    if ([op isEqual:@"appearance"]) {
+      // Preview appearance override (#439), this document only: System (nil) follows the app again.
+      NSString *appearance = cmd[@"appearance"];
+      host.web.appearance = [appearance isEqual:@"dark"] ? [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua]
+        : [appearance isEqual:@"light"] ? [NSAppearance appearanceNamed:NSAppearanceNameAqua] : nil;
+      return;
+    }
+    if ([op isEqual:@"clearData"]) {
+      // This document's own non-persistent store (#439): cookies sign its sites out, cache forces fresh
+      // assets. No other document and no system browser shares the store.
+      NSSet<NSString *> *types = [cmd[@"kind"] isEqual:@"cookies"]
+        ? [NSSet setWithObject:WKWebsiteDataTypeCookies]
+        : [NSSet setWithObjects:WKWebsiteDataTypeDiskCache, WKWebsiteDataTypeMemoryCache, nil];
+      [host.web.configuration.websiteDataStore removeDataOfTypes:types modifiedSince:NSDate.distantPast completionHandler:^{}];
       return;
     }
     if ([op isEqual:@"navigate"]) {

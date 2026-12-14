@@ -180,9 +180,10 @@ export function threadMachineModel(input: {
 export const offersMachineMoves = (model: ThreadMachineModel | null, machineCount: number): boolean => machineCount >= 2 && !!model && model.targets.length > 0;
 
 /** The sentence under the thread title: "on satyamas" or "on satyamas · offline". Empty with one machine. */
-export function threadMachineLine(machineCount: number, machine: Pick<MachineSummary, "name" | "status"> | undefined): string {
+export function threadMachineLine(machineCount: number, machine: Pick<MachineSummary, "name" | "status" | "phase"> | undefined): string {
   if (machineCount < 2 || !machine) return "";
-  return machineReachable(machine.status) ? `on ${machine.name}` : `on ${machine.name} · offline`;
+  if (machine.phase === "reconnecting") return `on ${machine.name} · reconnecting`;
+  return machineReachable(machine.status) || machine.phase === "settling" ? `on ${machine.name}` : `on ${machine.name} · offline`;
 }
 
 // ---- the fork and continue sheet's words ----
