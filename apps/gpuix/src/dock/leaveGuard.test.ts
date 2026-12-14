@@ -1,7 +1,7 @@
 // The leave decision (#296) for file switch, tab close, and thread switch, and the one-notice wording:
 // a failed save and an external change for the same file never stack.
 import { describe, expect, test } from 'bun:test'
-import { leaveDecision, leaveNotice, registerThreadLeaveGuard, threadLeaveBlocked, type LeaveBufferState } from './leaveGuard.ts'
+import { fileLeaveBlocked, leaveDecision, leaveNotice, registerFileLeaveGuard, registerThreadLeaveGuard, threadLeaveBlocked, type LeaveBufferState } from './leaveGuard.ts'
 
 const buffer = (patch: Partial<LeaveBufferState> = {}): LeaveBufferState =>
   ({ dirty: true, saving: false, conflict: null, error: null, ...patch })
@@ -65,6 +65,19 @@ describe('thread leave guard registry', () => {
     expect(threadLeaveBlocked('t2', () => proceeded++)).toBe(false)
     expect(threadLeaveBlocked('t1', () => proceeded++)).toBe(true)
     expect(seen).toEqual(['t2', 't1'])
+    expect(proceeded).toBe(1)
+  })
+})
+
+describe('file leave guard registry', () => {
+  test('no key, no block; a registered guard decides and owns proceed', () => {
+    expect(fileLeaveBlocked(null, () => {})).toBe(false)
+    const seen: string[] = []
+    registerFileLeaveGuard((key, proceed) => { seen.push(key); if (key === 'k1') { proceed(); return true } return false })
+    let proceeded = 0
+    expect(fileLeaveBlocked('k2', () => proceeded++)).toBe(false)
+    expect(fileLeaveBlocked('k1', () => proceeded++)).toBe(true)
+    expect(seen).toEqual(['k2', 'k1'])
     expect(proceeded).toBe(1)
   })
 })

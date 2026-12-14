@@ -5,7 +5,7 @@ import { getState, localClient, machineOfThreadId, subscribe as subscribeApp, th
 import { closeActiveTab, closeTerminal, fileTabBuffer, openTab, tabsInView } from '../tabs/open.ts'
 import { getActiveRegion } from '../nav/focusRegions.ts'
 import { getBuffer } from './fileBuffers.ts'
-import { guardFileLeave } from './autosave.ts'
+import { fileLeaveBlocked } from './leaveGuard.ts'
 import { requestCloseDirty } from '../tabs/closeDirtyRequest.ts'
 import type { Tab } from '../tabs/model.ts'
 
@@ -129,7 +129,7 @@ export function toggleDock(instant = false) {
 function guardDockSwitch(id: string | null, to: DockTab, proceed: () => void): boolean {
   const current = getDock(id)
   if (!current.tab || current.tab === to) return false
-  return guardFileLeave(dirtyDockBuffer(id, current.tab), () => {
+  return fileLeaveBlocked(dirtyDockBuffer(id, current.tab), () => {
     if (getDock(id).tab === current.tab) proceed()
   })
 }

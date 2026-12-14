@@ -1,5 +1,5 @@
 // Leaving a file draft behind (#296): the decision every navigation away from an editor makes, plus the
-// thread-switch registry `state.ts` consults (a leaf module, so state needs no import of the buffer store).
+// thread- and file-switch registries navigation consults (a leaf module, so navigation needs no import of the buffer store or the toast chain).
 //
 // A draft whose save already failed, or whose file changed on disk under it, blocks leaving: the reader first
 // saves (or overwrites), reloads, or explicitly discards it. A dirty draft with autosave on is flushed first
@@ -64,4 +64,17 @@ let threadGuard: ThreadLeaveGuard | null = null
 export function registerThreadLeaveGuard(guard: ThreadLeaveGuard) { threadGuard = guard }
 export function threadLeaveBlocked(fromThreadId: string | null, proceed: () => void): boolean {
   return !!fromThreadId && !!threadGuard && threadGuard(fromThreadId, proceed)
+}
+
+/**
+ * The file-switch guard, registered by `autosave.ts` (which owns the buffers, the flush, and the dialog).
+ * Navigation modules consult this leaf registry instead of importing autosave, whose toast chain would
+ * otherwise load into every isolated store import. The app always loads autosave (the window close guard
+ * imports it) before any navigation can happen.
+ */
+export type FileLeaveGuard = (key: string, proceed: () => void) => boolean
+let fileGuard: FileLeaveGuard | null = null
+export function registerFileLeaveGuard(guard: FileLeaveGuard) { fileGuard = guard }
+export function fileLeaveBlocked(key: string | null, proceed: () => void): boolean {
+  return !!key && !!fileGuard && fileGuard(key, proceed)
 }

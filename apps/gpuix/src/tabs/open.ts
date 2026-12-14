@@ -3,7 +3,7 @@
 // and a thread with no group on screen just remembers the tab for when it is shown.
 import { callThread, getFocusedPaneId, focusPane, getPaneState, getState, getThreadOpen, selectThread, setPaneAlias } from '../state.ts'
 import { bufferKey, getBuffer } from '../dock/fileBuffers.ts'
-import { guardFileLeave } from '../dock/autosave.ts'
+import { fileLeaveBlocked } from '../dock/leaveGuard.ts'
 import { requestCloseDirty } from './closeDirtyRequest.ts'
 import { closePane, closeTab, collectThreadPanes, getGroup, getGroups, groupsOfThread, moveTabToGroup, reopenClosedTab, splitTab, updateGroup, updateMemory, getSplitRoot, splitFocusedPane, type SplitDirection } from '../split/store.ts'
 import { activateIn, CHAT, cycleIn, hasTab, normalizeTab, numberIn, openIn, permanentIn, reorderIn, tabKey, type Tab } from './model.ts'
@@ -43,7 +43,7 @@ function guardSwitch(leafId: string, toKey: string, proceed: () => void): boolea
   if (!group.threadId || group.active === toKey) return false
   const active = group.tabs.find((t) => tabKey(t) === group.active)
   if (!active || active.kind !== 'file') return false
-  return guardFileLeave(fileTabBuffer(group.threadId, active), () => {
+  return fileLeaveBlocked(fileTabBuffer(group.threadId, active), () => {
     if (getGroup(leafId).active === group.active) proceed()
   })
 }

@@ -16,7 +16,7 @@ import { useSyncExternalStore } from 'react'
 import { readPref, writePref } from '../platform/prefs.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { bufferKeysForThread, dirtyBufferKeys, getBuffer, onBufferText, saveBuffer, subscribeBuffers } from './fileBuffers.ts'
-import { leaveDecision, registerThreadLeaveGuard } from './leaveGuard.ts'
+import { leaveDecision, registerFileLeaveGuard, registerThreadLeaveGuard } from './leaveGuard.ts'
 import { requestCloseDirty } from '../tabs/closeDirtyRequest.ts'
 
 export const AUTOSAVE_DEFAULT_MS = 2000
@@ -225,6 +225,8 @@ export function guardFileLeave(key: string | null, proceed: () => void): boolean
   requestCloseDirty({ buffer: key, name, close: proceed })
   return true
 }
+
+registerFileLeaveGuard(guardFileLeave)
 
 // Thread switch: leaving a thread whose editor holds a failed, conflicted, or (under autosave) pending
 // draft goes through the same guard, one draft at a time.
