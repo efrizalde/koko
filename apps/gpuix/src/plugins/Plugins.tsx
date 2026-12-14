@@ -25,7 +25,7 @@ export function Plugins({ inlineSheet = false }: { inlineSheet?: boolean }) {
   if (!view) return <Section title="Plugins"><Row title="" description={error ? <ErrorText>{error}</ErrorText> : <Hint>{loading ? 'Reading plugins on your machines…' : 'Connect to a machine to see its plugins.'}</Hint>} /></Section>
   const jobs = view.machines.flatMap(m => m.inventory?.jobs ?? []).slice(0, 12)
   return <>
-    <Section title="Machines" accessory={<Button testId="plugins-refresh" size="sm" variant="ghost" onClick={() => void refreshPlugins()}>Refresh</Button>}>
+    <Section id="plugins-machines" title="Machines" accessory={<Button testId="plugins-refresh" size="sm" variant="ghost" onClick={() => void refreshPlugins()}>Refresh</Button>}>
       {view.machines.map(machine => {
         const missing = all.filter(r => !r.different && r.cells.some(c => c.machine.id === machine.id && c.state === 'missing') && r.cells.some(c => c.state === 'same' && !c.plugin?.problem))
         return <div key={machine.id} style={{ display: 'flex', alignItems: 'center', gap: 12, padding: 16 }}>
@@ -38,7 +38,7 @@ export function Plugins({ inlineSheet = false }: { inlineSheet?: boolean }) {
         </div>
       })}
     </Section>
-    <Section title="Plugins and sources" accessory={<Segmented testId="plugins-filter" size="sm" aria-label="Show plugins" value={filter} onChange={v => {setFilter(v as PluginFilter);setLimit(50)}} options={[
+    <Section id="plugins-sources" title="Plugins and sources" accessory={<Segmented testId="plugins-filter" size="sm" aria-label="Show plugins" value={filter} onChange={v => {setFilter(v as PluginFilter);setLimit(50)}} options={[
       {value: 'all', label: 'All', count: all.length}, {value: 'different', label: 'Different', count: all.filter(r => r.different).length}, {value: 'missing', label: 'Missing', count: all.filter(r => r.missing).length},
     ]} />}>
       <div style={{display: 'flex', padding: 12}}><SearchField testId="plugins-search" label="Search plugins" placeholder="Search plugins or agents" value={query} onChange={v => {setQuery(v);setLimit(50)}} width="100%" /></div>
@@ -55,7 +55,7 @@ export function Plugins({ inlineSheet = false }: { inlineSheet?: boolean }) {
       {!rows.length && <Row title="No plugins match" description="Try another filter or refresh after installing a plugin in your agent." />}
       {rows.length > limit && <Row title=""><Button testId="plugins-more" variant="ghost" onClick={() => setLimit(n => n + 50)}>Show more</Button></Row>}
     </Section>
-    {jobs.length > 0 && <Section title="Recent copies">{jobs.map(job => <Row key={job.id} title={`${job.plugin_id} → ${view.machines.find(m => m.id === job.target)?.name ?? job.target}`} description={jobText(job)} />)}</Section>}
+    {jobs.length > 0 && <Section id="plugins-copies" title="Recent copies">{jobs.map(job => <Row key={job.id} title={`${job.plugin_id} → ${view.machines.find(m => m.id === job.target)?.name ?? job.target}`} description={jobText(job)} />)}</Section>}
     {error && <Section title="Could not refresh"><Row title="" description={<ErrorText>{error}</ErrorText>} /></Section>}
     {view.machines.flatMap(m => (m.inventory?.warnings ?? []).map(w => <Section key={`${m.id}:${w}`} title={m.name}><Row title="Inventory incomplete" description={w} /></Section>))}
     {review && <CopyPluginSheet view={review.view} rows={review.rows} targetId={review.target} close={() => {setReview(null);void refreshPlugins()}} inline={inlineSheet} />}

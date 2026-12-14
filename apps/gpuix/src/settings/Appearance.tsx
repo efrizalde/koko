@@ -11,7 +11,7 @@ import { Icon } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
 import { Chevron } from '../motion/Chevron.tsx'
 import { enterTransform } from '../motion/kit.tsx'
-import { PageBlock, Row, Section } from './controls.tsx'
+import { PageBlock, Row, Section, SectionHeading } from './controls.tsx'
 import { Button } from '../kit/Button.tsx'
 import { useControls } from '../kit/controls.ts'
 import { Segmented } from '../kit/Segmented.tsx'
@@ -129,7 +129,7 @@ function VariantSection({ variant, active, save }: { variant: ThemeVariant; acti
   const backdrop = DESKTOP_MATERIAL === 'dwm' ? (m.blur === null ? 'Mica' : 'Acrylic') : `Blur ${m.blur === null ? 'Auto' : m.blur}`
   const summary = `Sidebar ${sidebarValue}% · Content ${contentValue}% · Surface ${surfaceValue}%${DESKTOP_MATERIAL === 'vibrancy' || DESKTOP_MATERIAL === 'dwm' ? ` · ${backdrop}` : ''}`
 
-  return <Section title={`${Name} theme`} accessory={accessory}>
+  return <Section id={variant === 'dark' ? 'dark-theme' : 'light-theme'} title={`${Name} theme`} accessory={accessory}>
     <Row title="Window" description={WINDOW_MATERIAL_DESCRIPTION} status={status}>
       <Segmented testId={`settings-window-${variant}`} aria-label={`${Name} theme window material`} options={WINDOW_OPTIONS} value={m.material} onChange={(material) => { setDisclose(true); patch({ material: material as typeof m.material }) }} />
     </Row>
@@ -171,7 +171,7 @@ function InterfaceSize() {
   const largest = availableSteps(display).length - 1
   const shown = live ?? index
   const tooSmall = largest < UI_ZOOM_STEPS.length - 1
-  return <Section title="Size">
+  return <Section id="size" title="Size">
     <Row title="Interface size" description={`Scales text and controls in every Koko window ${osLabels().onThisComputer}.`} status={tooSmall ? 'Larger sizes don’t fit this display.' : undefined}>
       {zoom !== 1 && <Button variant="ghost" size="sm" testId="settings-ui-zoom-reset" onClick={() => setUiZoom(1)}>Actual size</Button>}
       <Slider testId="settings-ui-zoom" aria-label="Interface size" ariaValueText={`${Math.round(UI_ZOOM_STEPS[shown] * 100)} percent`} value={index} min={0} max={UI_ZOOM_STEPS.length - 1} limit={largest} detents
@@ -193,7 +193,7 @@ function PanelMotionSetting() {
   const live = useLiveValue(previewPanelDurationMs, setPanelDurationMs)
   const shown = live.live ?? ms
   const [previewOpen, setPreviewOpen] = useState(false)
-  return <Section title="Motion">
+  return <Section id="motion" title="Motion">
     <Row title="Panel animation" description="How long the sidebar, dock, and sheets take to open and close on this device. 0 is instant." status={a11y.reduceMotion ? 'Reduce Motion is on in system settings, so panels open instantly regardless.' : undefined}>
       {ms !== PANEL_DURATION_DEFAULT_MS && <Button variant="ghost" size="sm" testId="settings-panel-duration-reset" onClick={() => setPanelDurationMs(PANEL_DURATION_DEFAULT_MS)}>Default</Button>}
       <Button variant="ghost" size="sm" testId="settings-panel-duration-preview" onClick={() => setPreviewOpen(true)}>Preview</Button>
@@ -231,7 +231,7 @@ const DENSITY_DESCRIPTIONS: Record<TranscriptDensity, string> = {
 /** Transcript density (`transcript/density.ts`): how much tool activity a transcript shows, on this device. */
 function TranscriptDensitySetting() {
   const density = useTranscriptDensity()
-  return <Section title="Transcript">
+  return <Section id="transcript" title="Transcript">
     <Row title="Tool calls" description={`${DENSITY_DESCRIPTIONS[density]} Approvals, questions, and errors always show, and Find reveals hidden content.`}>
       <Segmented testId="settings-transcript-density" aria-label="Transcript tool calls" options={DENSITY_OPTIONS} value={density} onChange={(value) => setTranscriptDensity(value as TranscriptDensity)} />
     </Row>
@@ -241,7 +241,7 @@ function TranscriptDensitySetting() {
 /** Math typesetting (#75): display formulas in replies and Markdown previews render as math; off keeps the plain text. */
 function MathSection() {
   const mathOn = useMathEnabled()
-  return <Section title="Reading">
+  return <Section id="reading" title="Reading">
     <Row title="Typeset math" description="Render formulas in replies and Markdown previews as math. Off shows the TeX source as plain text.">
       <Switch aria-label="Typeset math" testId="settings-math" checked={mathOn} onCheckedChange={setMathEnabled} />
     </Row>
@@ -252,7 +252,7 @@ function MathSection() {
  *  Agents panel open by themselves, and a closed one stays closed until something new arrives. */
 function PanelsSection() {
   const on = useProactivePanels()
-  return <Section title="Panels">
+  return <Section id="panels" title="Panels">
     <Row title="Open panels as work finishes" description="Adds a turn’s changes or its pull request as a tab beside the chat, and opens Agents when a subagent starts. Close one and it stays closed until something new arrives. The composer keeps focus.">
       <Switch aria-label="Open panels as work finishes" testId="settings-proactive-panels" checked={on} onCheckedChange={setProactivePanels} />
     </Row>
@@ -266,7 +266,7 @@ function EditorSection() {
   const live = useLiveValue(() => {}, setAutosaveDelayMs)
   const shown = normalizeAutosaveDelay(live.live ?? ms)
   const seconds = (value: number) => `${value / 1000}`.replace(/\.0$/, '')
-  return <Section title="Editor">
+  return <Section id="editor" title="Editor">
     <Row title="Autosave" description="Save a file after you stop typing, on this device. A file that changed on disk is never overwritten.">
       <Switch aria-label="Autosave" testId="settings-autosave" checked={on} onCheckedChange={setAutosaveEnabled} />
     </Row>
@@ -280,7 +280,7 @@ function EditorSection() {
 /** Default diff layout (#287): for threads without their own remembered layout, on this device. */
 function DiffSection() {
   const settings = useDiffSettings()
-  return <Section title="Diffs">
+  return <Section id="diffs" title="Diffs">
     <Row title="Default layout" description="How diffs open in a thread that has no layout of its own. Picking a layout inside a thread remembers it for that thread only.">
       <Segmented testId="settings-diff-layout" aria-label="Default diff layout" options={[{ value: 'unified', label: 'Unified' }, { value: 'split', label: 'Side by side' }]} value={settings.layout} onChange={(value) => setDiffSettings({ layout: value as DiffLayout })} />
     </Row>
@@ -297,7 +297,8 @@ export function Appearance() {
   const save = (patch: Parameters<typeof setAppearance>[0]) => run(() => setAppearance(patch))
   const order: ThemeVariant[] = t.variant === 'dark' ? ['dark', 'light'] : ['light', 'dark']
   return <>
-    <PageBlock><div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingBottom: 30 }}><Label color={t.text} size={14} lineHeight={19.6} weight={600} style={{ paddingLeft: 2 }}>Theme</Label>
+    <SectionHeading id="theme" title="Theme" />
+    <PageBlock><div style={{ display: 'flex', flexDirection: 'column', gap: 12, paddingBottom: 30 }}>
       <div style={{ display: 'flex', gap: 14 }}>{(['light', 'dark', 'system'] as const).map((value) => {
         const preview = { frame: value === 'dark' ? '#202023' : '#f7f7f8', text: value === 'system' ? '#929299' : value === 'dark' ? '#ededf0' : '#27272a' }
         return <div key={value} testId={`settings-theme-${value}`} tabIndex={0} aria-label={`${value} theme`} aria-pressed={prefs.theme === value} onClick={() => save({ theme: value })} onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') save({ theme: value }) }} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, flexBasis: 0, minWidth: 0, cursor: 'pointer' }}>

@@ -8,6 +8,7 @@ import { queueSend, watchOutbox } from './outbox.ts'
 import type { NewChatCreate, QueuedCreate } from '../../../../packages/koko-client/src/newChat.ts'
 import { queuedCreate, type MachineChoice } from '../../../../packages/koko-client/src/machineTarget.ts'
 import { applyQueueMove, queueMoveAnchor, type QueueMoveDirection } from '../../../../packages/koko-client/src/queueMove.ts'
+import { previousQueuedId } from '../../../../packages/koko-client/src/queueMerge.ts'
 import { OfflineError } from '../../../../packages/koko-client/src/machines.ts'
 import { uploadMediaType } from '../../../../packages/koko-client/src/mediaTypes.ts'
 import { TEXT_PREVIEW_BYTES, textPreviewRange } from '../../../../packages/koko-client/src/textPreview.ts'
@@ -96,6 +97,9 @@ export interface ComposerData {
   /** Bumped when every catalog must be read again (Cursor finished updating its SDK). */
   catalogEpoch: number
   queued: Record<ThreadId, QueuedMessage[]>
+  /** The queued follow-up each thread's composer is editing, if any: a merge
+   * touching it would fold under the edit, so merge actions wait for it. */
+  queuedEditing: Record<ThreadId, string>
   /** The branches of a project's checkout; `machineId` is unset for the machine the user is at. `fetching` while the remotes are fetched. */
   branches: { projectId: ProjectId; machineId?: MachineId | undefined; result: GitBranchesResult; fetching?: boolean } | null
   draft: DraftChoices
@@ -114,6 +118,7 @@ const initialData: ComposerData = {
   catalogLoading: null,
   catalogEpoch: 0,
   queued: {},
+  queuedEditing: {},
   branches: null,
   draft: { mode: null, provider: null, models: {}, projectId: undefined, worktree: null, baseBranch: null, group: null },
   favorites: [],
@@ -399,7 +404,9 @@ export async function loadQueue(threadId: ThreadId) {
     if (threadClient(threadId) !== client) return
     // Follow-ups still on their way to `queue.add` keep their place: a reload must not blink them out.
     patch((d) => {
+      const blocked = new Map((r.blocked ?? []).map((b) => [b.message_id, b.reason]))
       const listed = r.messages.filter((m) => m.thread_id === threadId)
+        .map((m) => blocked.has(m.id) ? { ...m, blocked_reason: blocked.get(m.id) } : m)
       const local = (d.queued[threadId] ?? []).filter((m) => queueing.has(m.id) && !listed.some((l) => l.id === m.id))
       return { queued: { ...d.queued, [threadId]: [...listed, ...local] } }
     })
@@ -674,10 +681,39 @@ export async function moveQueued(threadId: ThreadId, id: string, direction: Queu
   if (threadClient(threadId) === client) await loadQueue(threadId)
 }
 
+/** Merges a queued follow-up into the one directly before it. The daemon
+ * resolves it against the current queue and refuses a changed queue (a row
+ * vanished, stopped being adjacent, is already sending, or does not belong
+ * with its neighbor) with a typed problem; the queue re-reads either way so
+ * the tray never shows a merge the daemon would not send. */
+export async function mergeQueued(threadId: ThreadId, id: string) {
+  const intoId = previousQueuedId(data.queued[threadId] ?? [], id)
+  if (!intoId) return
+  const client = rpc(threadId)
+  try {
+    await client.call('queue.merge', { thread_id: threadId, id, into_id: intoId })
+  } catch (e) {
+    if (threadClient(threadId) === client) await loadQueue(threadId)
+    throw e
+  }
+  if (threadClient(threadId) === client) await loadQueue(threadId)
+}
+
+/** Records which queued follow-up a thread's composer is editing (null when
+ * the edit ends, however it ends), so the tray can hold merges that would
+ * fold under the edit while removal stays available. */
+export function setQueuedEditing(threadId: ThreadId, id: string | null) {
+  if ((data.queuedEditing[threadId] ?? null) === id) return
+  const queuedEditing = { ...data.queuedEditing }
+  if (id) queuedEditing[threadId] = id
+  else delete queuedEditing[threadId]
+  patch({ queuedEditing })
+}
+
 // Another client's queue change (or this one's, echoed back) re-reads the
 // queue of any thread whose queue is on screen, so reorders converge live.
 onThreadEvent((threadId, event) => {
-  if (event.kind !== 'message_queued' && event.kind !== 'message_removed' && event.kind !== 'message_queue_updated' && event.kind !== 'message_queue_moved') return
+  if (event.kind !== 'message_queued' && event.kind !== 'message_removed' && event.kind !== 'message_queue_updated' && event.kind !== 'message_queue_moved' && event.kind !== 'message_queue_merged') return
   if (!(threadId in data.queued) && getState().selectedId !== threadId) return
   void loadQueue(threadId)
 })

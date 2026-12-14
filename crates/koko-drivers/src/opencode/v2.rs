@@ -693,6 +693,9 @@ fn prompt(message: &UserMessage) -> Prompt {
             ContentPart::Image { media_type, data } => {
                 files.push(json!({ "uri": format!("data:{media_type};base64,{data}"), "name": "image" }))
             }
+            ContentPart::Audio { media_type, data, name, .. } => {
+                files.push(json!({ "uri": format!("data:{media_type};base64,{data}"), "name": name.as_deref().unwrap_or("audio") }))
+            }
             ContentPart::Attachment { name, .. } => text.push_str(&format!("[attached file: {name}]")),
             ContentPart::Media { .. } => text.push_str("[image]"),
             ContentPart::ThreadMessage { .. } | ContentPart::AgentResults { .. } | ContentPart::SystemRow { .. } => {

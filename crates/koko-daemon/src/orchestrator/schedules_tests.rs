@@ -143,7 +143,7 @@ mod schedule_tests {
             EventPayload::TurnStarted { message, .. } => Some(message),
             _ => None,
         });
-        assert_eq!(message.unwrap().parts[0], ContentPart::SystemRow { kind: SystemRowKind::Schedule, text: "From schedule Check the nightly build".into() });
+        assert_eq!(message.unwrap().parts[0], ContentPart::SystemRow { kind: SystemRowKind::Schedule, text: "From schedule Check the nightly build".into(), schedule_id: Some(schedule.id) });
         let agent = eventually(|| async { t.drivers.lock().unwrap().first().cloned() }).await;
         let sent = eventually(|| async { Some(agent.transcript().await).filter(|sent| sent.contains("nightly build")) }).await;
         assert!(!sent.contains("From schedule"), "{sent}");

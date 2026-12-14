@@ -99,6 +99,7 @@ const LEAD_TOOLS: &[&str] = &[
     "koko_answer_question",
     "koko_thread_send",
     "koko_thread_read",
+    "koko_thread_rename",
     "koko_thread_interrupt",
     "koko_threads_search",
     // Showing things to the user.
@@ -435,7 +436,7 @@ impl Orchestrator {
 /// The Koko-originated kickoff of the setup interview: a "Setup started" row,
 /// then the user's opening words (their first answer) as their own message.
 pub(super) fn setup_message(opening: Option<&str>) -> UserMessage {
-    let mut parts = vec![ContentPart::SystemRow { kind: SystemRowKind::CoordinatorSetup, text: SETUP_STARTED.into() }];
+    let mut parts = vec![ContentPart::SystemRow { kind: SystemRowKind::CoordinatorSetup, text: SETUP_STARTED.into(), schedule_id: None }];
     if let Some(opening) = opening.map(str::trim).filter(|text| !text.is_empty()) {
         parts.push(ContentPart::Text { text: opening.to_owned() });
     }

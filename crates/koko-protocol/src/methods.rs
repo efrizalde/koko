@@ -2486,6 +2486,19 @@ pub struct QueueListParams {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct QueueListResult {
     pub messages: Vec<QueuedMessage>,
+    /// Queued messages held because their model is known not to accept
+    /// image input. Computed when the queue is listed, never stored with
+    /// the message: switching model or declaring image support in settings
+    /// clears the hold on the next dispatch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked: Vec<QueueBlocked>,
+}
+
+/// One queued message the daemon is holding, and why, in words for the row.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct QueueBlocked {
+    pub message_id: MessageId,
+    pub reason: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct QueueRemoveParams {
@@ -2506,11 +2519,28 @@ pub struct QueueMoveParams {
     /// above it to move up, or directly below it to move down.
     pub anchor_id: MessageId,
 }
+/// Merge one queued follow-up into the queued follow-up directly before
+/// it. The daemon resolves the merge against the current queue: `into_id`
+/// must still be the immediate predecessor, neither row may be the head
+/// already sending, and both rows must share a source and dispatch
+/// settings, so two clients merging the same queue converge by refusal (a
+/// typed problem) instead of folding the wrong rows together. The merged
+/// message keeps the first row's id, position, and dispatch settings and
+/// stays editable; its parts are the two messages' parts in order.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct QueueMergeParams {
+    pub thread_id: ThreadId,
+    /// The later follow-up, folded into `into_id` and removed from the queue.
+    pub id: MessageId,
+    /// The follow-up directly before `id`, which keeps its place.
+    pub into_id: MessageId,
+}
 method!(QueueAdd, "queue.add", Some(Scope::OrchestrationOperate), QueuedMessage, Empty);
 method!(QueueUpdate, "queue.update", Some(Scope::OrchestrationOperate), QueuedMessage, Empty);
 method!(QueueList, "queue.list", Some(Scope::OrchestrationRead), QueueListParams, QueueListResult);
 method!(QueueRemove, "queue.remove", Some(Scope::OrchestrationOperate), QueueRemoveParams, Empty);
 method!(QueueMove, "queue.move", Some(Scope::OrchestrationOperate), QueueMoveParams, Empty);
+method!(QueueMerge, "queue.merge", Some(Scope::OrchestrationOperate), QueueMergeParams, Empty);
 
 // ---- provider-owned runtime tasks ----
 
@@ -3145,6 +3175,9 @@ pub struct AcpAgentCapabilities {
     /// `session/fork`.
     pub fork: bool,
     pub images: bool,
+    /// `promptCapabilities.audio`: audio blocks can be sent in a prompt.
+    #[serde(default)]
+    pub audio: bool,
     pub mcp_http: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub auth_methods: Vec<AcpAuthMethod>,
@@ -4350,6 +4383,10 @@ pub struct PullRequest {
     /// Auto-merge is armed on this pull request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_merge: Option<PrAutoMerge>,
+    /// The pull request sits in the base branch's merge queue. Detail reads fill
+    /// it; list reads leave it absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_queue: Option<PrMergeQueue>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<PrLabel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4367,6 +4404,21 @@ pub struct PrAutoMerge {
     pub enabled_by: Option<String>,
     /// squash | merge | rebase
     pub merge_method: String,
+}
+
+/// A merge queue entry: where the pull request waits for the base branch.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PrMergeQueue {
+    /// 1-based position in the queue.
+    pub position: u32,
+    /// QUEUED | AWAITING_CHECKS | MERGEABLE | UNMERGEABLE | LOCKED
+    pub state: String,
+    /// Seconds until it merges, when the host estimates one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_time_to_merge: Option<u32>,
+    /// Who added it to the queue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enqueued_by: Option<String>,
 }
 
 /// A person on a pull request (assignee, or any actor).
@@ -4568,6 +4620,14 @@ pub struct PrDetailResult {
     /// "discussions", "blocked_by_mr", "external_checks", "pipeline", or "provider_status:<raw status>".
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub merge_blockers: Vec<String>,
+    /// The latest-review history stopped at the read cap, so a viewer's approval state
+    /// cannot be read from it reliably. Clients hide the header Approve action then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reviews_truncated: bool,
+    /// The base branch merges through a merge queue: a ready pull request joins
+    /// the queue instead of merging directly, whatever auto-merge allows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub merge_queue_required: bool,
 }
 /// The signed-in GitHub account's abilities on one pull request.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -4583,6 +4643,27 @@ pub struct PrViewer {
     pub can_mark_ready: bool,
     /// Merge methods the repository allows, in the order squash, merge, rebase.
     pub merge_methods: Vec<String>,
+    /// The signed-in account's login, when the host said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<String>,
+    /// The signed-in account authored this pull request.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_author: bool,
+    /// The host supports approving here and the account may submit an approval.
+    /// Absent from older daemons and from hosts without approval: no header action.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_approve: bool,
+    /// An approval from this account counts toward the required review (write access
+    /// or above on GitHub). A personal approval below that never satisfies the rules.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub approval_counts: bool,
+    /// The account's latest review: APPROVED | CHANGES_REQUESTED | COMMENTED | DISMISSED.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_state: Option<String>,
+    /// The head commit that latest review was submitted against. An approval for an
+    /// older commit is stale once the head moves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_commit: Option<String>,
 }
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, JsonSchema)]
 pub struct PrTimelineCounts {
@@ -4599,6 +4680,9 @@ pub struct PrReviewer {
     pub is_bot: bool,
     /// APPROVED | CHANGES_REQUESTED | COMMENTED | DISMISSED | REQUESTED
     pub state: String,
+    /// The head commit the review was submitted against, when the host said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_sha: Option<String>,
 }
 method!(PrDetail, "github.pr.detail", Some(Scope::OrchestrationRead), PrDetailParams, PrDetailResult);
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
@@ -4754,6 +4838,11 @@ pub enum PrActionKind {
     /// Arm GitHub auto-merge with `merge_method` (squash by default).
     EnableAutoMerge,
     DisableAutoMerge,
+    /// Add the pull request to the base branch's merge queue at `head_sha`;
+    /// the host picks the merge strategy.
+    Enqueue,
+    /// Remove the pull request from the merge queue.
+    Dequeue,
     /// Merge the base branch into the head. Needs `head_sha`.
     UpdateBranch,
     /// Take a draft out of draft.
@@ -7388,6 +7477,7 @@ registry!(
     QueueList,
     QueueRemove,
     QueueMove,
+    QueueMerge,
     ThreadsPinsSet,
     ThreadsRelease,
     ThreadsCompact,
@@ -7627,6 +7717,9 @@ registry!(
     PeerFilesChunk,
     PeerFilesFinish,
     PeerFilesAbort,
+    PeerAssetsBegin,
+    PeerAssetsChunk,
+    PeerAssetsFinish,
     PortsForward,
     PortsList,
     PortsStop,

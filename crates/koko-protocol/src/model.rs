@@ -251,6 +251,20 @@ pub struct ProviderModel {
     /// `id` as the model; `id` on this row is the default combination.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variants: Vec<ModelVariant>,
+    /// Whether the model accepts image input, when the harness reports it.
+    /// `None` is unknown and never blocks a send; `Some(false)` stops image
+    /// attachments before they are persisted or sent upstream, unless the
+    /// user overrides it in `ProviderSettings::model_image_input`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_input: Option<bool>,
+    /// Whether the model accepts audio input, when the harness reports it.
+    /// `None` is unknown: audio then travels as a named file reference
+    /// instead of native audio, and never blocks a send. `Some(false)`
+    /// stops audio attachments before they are persisted or sent upstream,
+    /// unless the user overrides it in
+    /// `ProviderSettings::model_audio_input`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio_input: Option<bool>,
 }
 
 /// One trait of a model. A parameter whose values are exactly `true` and
@@ -1183,12 +1197,29 @@ pub enum ContentPart {
     Media {
         media: MediaRef,
     },
+    /// Inline audio. `data` is base64 of the raw bytes in their original
+    /// format. The daemon writes this only into the provider's copy of a
+    /// message whose audio attachment goes natively to a model that
+    /// accepts audio; the stored message keeps the `Attachment`, so the
+    /// transcript names the file and no base64 lands in the event log.
+    Audio {
+        media_type: String,
+        data: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
+    },
     /// Uploaded attachment served by the daemon's HTTP asset route.
     Attachment {
         asset_id: AssetId,
         name: String,
         media_type: String,
         size: u64,
+        /// Playing time of an audio attachment, when the daemon could read
+        /// it from the file's own header. Absent when unknown.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duration_ms: Option<u64>,
     },
     /// `@path` mention resolved relative to the thread cwd.
     FileMention {
@@ -1272,6 +1303,12 @@ pub enum ContentPart {
     SystemRow {
         kind: SystemRowKind,
         text: String,
+        /// The schedule that started this run, when `kind` is
+        /// [`SystemRowKind::Schedule`] and the run recorded it. Absent on
+        /// rows written before it was stored; clients then show the caption
+        /// without a link to the schedule.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        schedule_id: Option<Uuid>,
     },
 }
 
@@ -1553,6 +1590,14 @@ impl UserMessage {
                 ContentPart::AgentResults { items } => out.push_str(&agent_results_text(items)),
                 ContentPart::SystemRow { text, .. } => out.push_str(text),
                 ContentPart::Image { .. } | ContentPart::Media { .. } => out.push_str("[image]"),
+                ContentPart::Audio { name, .. } => {
+                    out.push_str("[audio");
+                    if let Some(name) = name {
+                        out.push(' ');
+                        out.push_str(name);
+                    }
+                    out.push(']');
+                }
                 ContentPart::Attachment { name, .. } => {
                     out.push('[');
                     out.push_str(name);
@@ -3229,6 +3274,17 @@ pub struct ProviderSettings {
     /// Opt in to lending this provider's sign-ins to other machines in the network (`K-05`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_lending: bool,
+    /// The user's declaration of image support per model selector (or the
+    /// concrete id it resolves to), overriding what the harness reports.
+    /// Absent means trust the harness; unknown capability never blocks.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub model_image_input: std::collections::BTreeMap<String, bool>,
+    /// The user's declaration of audio support per model selector (or the
+    /// concrete id it resolves to), overriding what the harness reports.
+    /// Absent means trust the harness; unknown capability falls back to a
+    /// file reference rather than blocking.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub model_audio_input: std::collections::BTreeMap<String, bool>,
 }
 
 /// User settings persisted at `<data_dir>/settings.json`.
@@ -5130,7 +5186,7 @@ mod orchestration_tests {
 
     #[test]
     fn a_system_row_flattens_to_its_text_and_parses_back() {
-        let row = ContentPart::SystemRow { kind: SystemRowKind::CoordinatorSetup, text: "Setup started".into() };
+        let row = ContentPart::SystemRow { kind: SystemRowKind::CoordinatorSetup, text: "Setup started".into(), schedule_id: None };
         assert_eq!(
             serde_json::to_value(&row).unwrap(),
             serde_json::json!({ "type": "system_row", "kind": "coordinator_setup", "text": "Setup started" })

@@ -315,7 +315,10 @@ export function Transcript() {
             partIndex += run - 1
           } else {
             // A Markdown image on its own line (`splitImages`): the image itself, or why it cannot show.
-            result.push({ key: partKey, turn, estimate: 234, node: <Row><ThreadImage threadId={threadId!} source={part.text} alt={part.alt ?? ''} at={turn.answer?.at} /></Row> })
+            // A linked local clip keeps its clickable filename (and file menu) above the player (#417).
+            result.push({ key: partKey, turn, estimate: part.link ? 340 : 234, node: <Row>{part.link
+              ? <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}><Prose text={part.link} definitions={answerDefinitions} linkedVideos={false} /><ThreadImage threadId={threadId!} source={part.text} alt={part.alt ?? ''} at={turn.answer?.at} poster={part.poster} isVideo={part.isVideo} /></div>
+              : <ThreadImage threadId={threadId!} source={part.text} alt={part.alt ?? ''} at={turn.answer?.at} poster={part.poster} isVideo={part.isVideo} />}</Row> })
           }
         } else if (part.kind === 'code' && isMathLanguage(part.language) && mathOn) {
           // One row: the header (Preview/Source, copy) and the formula or its TeX source.

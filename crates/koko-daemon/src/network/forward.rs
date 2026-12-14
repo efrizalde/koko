@@ -7,7 +7,7 @@
 //!
 //! **Narrowing.** The caller's permission mode travels with the call. On the target it maps per class:
 //!
-//! | mode | read | operate (send, interrupt, preview) | note and task writes | terminal commands | computer use |
+//! | mode | read | operate (send, interrupt, rename, preview) | note and task writes | terminal commands | computer use |
 //! | --- | --- | --- | --- | --- | --- |
 //! | supervised | run | ask | ask | ask | ask per app |
 //! | accept-edits | run | ask | ask | ask | ask per app |
@@ -70,7 +70,7 @@ pub enum ToolClass {
     TerminalRun,
     /// Creates or changes a note or task.
     NoteWrite,
-    /// Messages or interrupts a thread, opens a preview.
+    /// Messages, interrupts or renames a thread, opens a preview.
     Operate,
     /// `koko_computer_*`. Per-app consent is always asked on the target.
     Computer,
@@ -115,7 +115,7 @@ pub fn classify(tool: &str) -> ToolClass {
         "koko_list_terminals" | "koko_read_terminal" => ToolClass::TerminalRead,
         "koko_run_in_terminal" => ToolClass::TerminalRun,
         "koko_note_create" | "koko_note_append" | "koko_note_update" | "koko_task_create" | "koko_task_update" => ToolClass::NoteWrite,
-        "koko_thread_send" | "koko_thread_interrupt" | "koko_preview_open" => ToolClass::Operate,
+        "koko_thread_send" | "koko_thread_interrupt" | "koko_thread_rename" | "koko_preview_open" => ToolClass::Operate,
         MACHINES_TOOL => ToolClass::Machines,
         "koko_agent_delegate" | "koko_agent_status" | "koko_agent_cancel" | "koko_agent_wait" => ToolClass::Delegation,
         name if name.starts_with("koko_computer_") => ToolClass::Computer,
@@ -183,7 +183,7 @@ pub fn fenced(cap: PermissionMode) -> bool {
 /// machine's work created.
 pub fn changes_thread(tool: &str, args: &Value) -> Option<ThreadId> {
     match tool {
-        "koko_thread_send" | "koko_thread_interrupt" => args.get("thread_id")?.as_str()?.parse().ok(),
+        "koko_thread_send" | "koko_thread_interrupt" | "koko_thread_rename" => args.get("thread_id")?.as_str()?.parse().ok(),
         _ => None,
     }
 }
@@ -224,6 +224,13 @@ pub fn offer_machine_args(tools: &mut [NativeToolDefinition]) {
             MACHINE_ARG_HELP
         };
         properties.entry(MACHINE_ARG).or_insert_with(|| json!({"type": ["string", "null"], "description": help}));
+        if tool.name == "koko_thread_rename" {
+            // Locally the tool renames the caller's own thread and takes no
+            // identifier; only a forwarded call names its thread (#416).
+            properties.entry("thread_id").or_insert_with(|| {
+                json!({"type": ["string", "null"], "format": "uuid", "description": "With machine only: the thread on that machine to rename. Leave it out to rename your own thread here."})
+            });
+        }
         if project_bound(&tool.name) {
             properties.entry(PROJECT_ARG).or_insert_with(|| json!({"type": ["string", "null"], "description": PROJECT_ARG_HELP}));
         }
@@ -376,10 +383,12 @@ mod tests {
     }
 
     #[test]
-    fn only_the_threads_a_send_or_interrupt_names_are_checked_by_the_fence() {
+    fn only_the_threads_a_send_interrupt_or_rename_names_are_checked_by_the_fence() {
         let id = uuid::Uuid::now_v7();
         assert_eq!(changes_thread("koko_thread_send", &json!({"thread_id": id.to_string(), "body": "x"})), Some(id));
         assert_eq!(changes_thread("koko_thread_interrupt", &json!({"thread_id": id.to_string()})), Some(id));
+        assert_eq!(changes_thread("koko_thread_rename", &json!({"thread_id": id.to_string(), "title": "New"})), Some(id));
+        assert_eq!(classify("koko_thread_rename"), ToolClass::Operate);
         assert_eq!(changes_thread("koko_thread_send", &json!({"thread_id": "not a uuid"})), None);
         assert_eq!(changes_thread("koko_thread_read", &json!({"thread_id": id.to_string()})), None);
         assert!(fenced(Supervised) && fenced(AcceptEdits) && fenced(Auto) && !fenced(FullAccess));
@@ -403,7 +412,7 @@ mod tests {
         let schema =
             || json!({"type": "object", "additionalProperties": false, "properties": {"path": {"type": "string"}}, "required": []});
         let mut tools: Vec<NativeToolDefinition> =
-            ["koko_read_file", "koko_threads_search", "koko_html_publish", "koko_agent_delegate", MACHINES_TOOL]
+            ["koko_read_file", "koko_threads_search", "koko_html_publish", "koko_agent_delegate", MACHINES_TOOL, "koko_thread_rename"]
                 .into_iter()
                 .map(|name| NativeToolDefinition { name: name.into(), description: String::new(), input_schema: schema() })
                 .collect();
@@ -414,5 +423,7 @@ mod tests {
         assert!(!has(&tools[2], MACHINE_ARG), "visuals are not forwarded");
         assert!(!has(&tools[3], MACHINE_ARG), "delegation has its own machine argument");
         assert!(!has(&tools[4], MACHINE_ARG), "listing machines is not about a machine");
+        assert!(has(&tools[5], MACHINE_ARG) && has(&tools[5], "thread_id"), "a forwarded rename names its thread");
+        assert!(!has(&tools[1], "thread_id"), "only the rename gains a thread_id with machine");
     }
 }

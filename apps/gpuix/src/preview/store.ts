@@ -24,6 +24,12 @@ export interface Entry { target?: PreviewTargetInfo; proxy?: boolean; query?: st
   /** The certificate the web view accepts for a Fast page (`https://localhost`): only this one, only for its origin. */ trust?: { sha256: string; pem: string } }
 export interface PreviewState { entries: Entry[]; load: PreviewLoad; loading: boolean; wsFailed?: boolean; wsNoticeDismissed?: boolean; attemptedAddress?: string; attemptedMachine?: RemoteServer; navigatedAway?: boolean; index: number; floating: boolean; busy: boolean; error: string | null; permission?: { address: string; folder: string; grantable: boolean }; opened?: boolean; /** The machine whose servers the empty Browser lists (all machines when unset). */ serversOn?: string; /** The "Forward a port" strip is open. */ forwardOpen?: boolean; forwardMachine?: string; device: boolean; width: number; height: number; preset: string | null; bridge?: { back: number; forward: number }; pageTitle?: string; pagePath?: string; focusAddress?: number
   muted?: boolean
+  /** Page zoom for this preview only, percent (`controls.ts`); unset is 100. */
+  zoom?: number
+  /** Appearance override for the previewed page only; unset follows the system. Never the app theme. */
+  appearance?: 'system' | 'light' | 'dark'
+  /** Find on page (`controls.ts`): the bar, its query and the live match count. */
+  findOpen?: boolean; findQuery?: string; findActive?: number; findTotal?: number; findFocus?: number
   /** Fast mode chosen by hand for a server (`fastKey`): true for HTTP/2, false for plain HTTP. Unset follows the round trip. */ fastChoice?: Record<string, boolean> }
 const empty: PreviewState = { entries: [], load: { phase: 'idle' }, loading: false, index: -1, floating: false, opened: false, busy: false, error: null, device: false, width: 390, height: 844, preset: 'iphone-12-pro' }
 const sessions = new Map<string, PreviewState>(), generations = new Map<string, number>()
@@ -238,7 +244,7 @@ export function navigatePreview(id: string, direction: number) {
 export function closePreview(id: string) {
   generations.set(id, ++nextGeneration)
   previewState(id).entries.forEach(release)
-  setPreview(id, { entries: [], load: { phase: 'idle' }, loading: false, index: -1, floating: false, opened: false, busy: false, error: null, attemptedAddress: undefined, attemptedMachine: undefined, permission: undefined, bridge: undefined, pagePath: undefined, pageTitle: undefined })
+  setPreview(id, { entries: [], load: { phase: 'idle' }, loading: false, index: -1, floating: false, opened: false, busy: false, error: null, attemptedAddress: undefined, attemptedMachine: undefined, permission: undefined, bridge: undefined, pagePath: undefined, pageTitle: undefined, findOpen: false, findActive: 0, findTotal: 0 })
 }
 
 /** The thread's last browser tab closed (ADE-128): its page, history, relays, tickets and choices (Fast, device, servers

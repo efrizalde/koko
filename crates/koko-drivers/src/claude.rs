@@ -423,6 +423,8 @@ impl ClaudeDriver {
                     is_default: false,
                     parameters: Vec::new(),
                     variants: Vec::new(),
+                    image_input: None,
+                    audio_input: None,
                 },
                 ProviderModel {
                     id: "opus".into(),
@@ -435,6 +437,8 @@ impl ClaudeDriver {
                     is_default: false,
                     parameters: Vec::new(),
                     variants: Vec::new(),
+                    image_input: None,
+                    audio_input: None,
                 },
             ],
             instances: vec!["default".into()],
@@ -516,6 +520,8 @@ impl ClaudeDriver {
                     is_default: id == config.model,
                     parameters: Vec::new(),
                     variants: Vec::new(),
+                    image_input: None,
+                    audio_input: None,
                     default_effort: Some(config.effort_for(&id)),
                     efforts: status.supported_efforts.clone(),
                     provider: None,
@@ -579,6 +585,8 @@ fn catalog_models(catalog: &[CatalogModel], config: &ClaudeConfig, fallback_effo
                 is_default: model.value == config.model,
                 parameters: Vec::new(),
                 variants: Vec::new(),
+                image_input: None,
+                audio_input: None,
             }
         })
         .collect()
@@ -609,6 +617,8 @@ fn insert_configured_model(status: &mut ProviderStatus, config: &ClaudeConfig, c
             is_default: true,
             parameters: Vec::new(),
             variants: Vec::new(),
+            image_input: None,
+            audio_input: None,
         },
     );
 }
@@ -2496,6 +2506,9 @@ fn content_blocks(message: &UserMessage) -> Vec<Value> {
             ContentPart::Attachment { name, .. } => {
                 trailing.push_str(&format!("\n[attached file: {name}]"));
             }
+            ContentPart::Audio { name, .. } => {
+                trailing.push_str(&format!("\n[attached audio: {}]", name.as_deref().unwrap_or("recording")));
+            }
             // The daemon inlines stored images before a send; one that reaches a driver is gone.
             ContentPart::Media { .. } => trailing.push_str("\n[image]"),
             ContentPart::Mention { name, .. } => {
@@ -2544,6 +2557,9 @@ fn claude_block(part: &ContentPart) -> Option<Value> {
                 .then(|| json!({ "type": "image", "source": { "type": "base64", "media_type": media_type, "data": data } }))
         }
         ContentPart::Attachment { name, .. } => Some(json!({ "type": "text", "text": format!("[attached file: {name}]") })),
+        ContentPart::Audio { name, .. } => {
+            Some(json!({ "type": "text", "text": format!("[attached audio: {}]", name.as_deref().unwrap_or("recording")) }))
+        }
         ContentPart::Media { .. } => Some(json!({ "type": "text", "text": "[image]" })),
         ContentPart::ThreadMessage { .. } | ContentPart::AgentResults { .. } | ContentPart::SystemRow { .. } => {
             part.orchestration_text().map(|text| json!({ "type": "text", "text": text }))

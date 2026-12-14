@@ -1019,6 +1019,7 @@ async fn the_relay_carries_the_identity_check_and_large_bodies_with_flow_control
         .header(super::relay::RELAY_AUTH_HEADER, format!("Bearer {token_at_a}"))
         .header("authorization", format!("Bearer {operator}"))
         .header("x-koko-filename", "blob.bin")
+        .header("x-koko-upload-id", "01900000-0000-7000-8000-000000000395")
         .header("content-type", "application/octet-stream")
         .body(payload.clone())
         .send()
@@ -1040,6 +1041,21 @@ async fn the_relay_carries_the_identity_check_and_large_bodies_with_flow_control
     assert_eq!(fetched.len(), payload.len(), "every byte came back");
     let first_difference = fetched.iter().zip(&payload).position(|(got, sent)| got != sent);
     assert_eq!(first_difference, None, "the bytes survived both directions");
+    // A retry naming the same upload id gets the same asset, not a duplicate (#395).
+    let retried = client
+        .post(format!("{base}/assets"))
+        .header(super::relay::RELAY_AUTH_HEADER, format!("Bearer {token_at_a}"))
+        .header("authorization", format!("Bearer {operator}"))
+        .header("x-koko-filename", "blob.bin")
+        .header("x-koko-upload-id", "01900000-0000-7000-8000-000000000395")
+        .header("content-type", "application/octet-stream")
+        .body(payload.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(retried.status(), 200);
+    let retried: Value = retried.json().await.unwrap();
+    assert_eq!(retried["id"], info["id"]);
     // It is on b, not on a.
     assert!(a.state.store.asset_get(id.parse().unwrap()).unwrap().is_none());
     assert!(b.state.store.asset_get(id.parse().unwrap()).unwrap().is_some());

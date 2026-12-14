@@ -42,7 +42,7 @@ import {
   USER_MESSAGE_CLAMP_LINES,
   clampLinesOverflow,
 } from "../../../../packages/koko-client/src/messageClamp";
-import { MessagePart, imageSource } from "./MessagePart";
+import { MessagePart, imageSource, thumbnailSource } from "./MessagePart";
 
 /** The message as text: its words and mentions, in order. */
 const messageText = (parts: Extract<Block, { kind: "user" }>["message"]["parts"]) =>
@@ -467,6 +467,7 @@ export function UserMessageBubble({
       {viewing !== null && (
         <Lightbox
           source={imageSource(block.message.parts[viewing]!, localUris.current.get(viewing), { threadId })}
+          thumbnailSource={thumbnailSource(block.message.parts[viewing]!, { threadId })}
           label="Attached image"
           onClose={() => setViewing(null)}
         />

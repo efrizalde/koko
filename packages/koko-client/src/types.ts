@@ -258,6 +258,10 @@ export interface ProviderModel {
   parameters?: ModelParameter[];
   /** Selectable trait combinations. `id` on the row is the default one. */
   variants?: ModelVariant[];
+  /** Whether the model accepts image input, when the harness reports it. Absent is unknown and never blocks. */
+  image_input?: boolean | null;
+  /** Whether the model accepts audio input, when the harness reports it. Absent is unknown: audio travels as a file reference and never blocks. */
+  audio_input?: boolean | null;
 }
 
 export interface ModelParameter {
@@ -797,6 +801,8 @@ export type ContentPart =
   | ThreadMessagePart
   | AgentResultsPart
   | { type: "image"; media_type: string; data: string }
+  /** Inline audio in its original format. The daemon writes this only into the provider's copy; stored messages keep the attachment. */
+  | { type: "audio"; media_type: string; data: string; name?: string | null; duration_ms?: number | null }
   /** A large image stored outside the event log (0.24+). */
   | { type: "media"; media: MediaRef }
   | {
@@ -805,6 +811,8 @@ export type ContentPart =
       name: string;
       media_type: string;
       size: number;
+      /** Playing time of an audio attachment, when the daemon read it from the file header. */
+      duration_ms?: number | null;
     }
   | { type: "file_mention"; path: string }
   | { type: "skill"; name: string; path: string }
@@ -822,6 +830,8 @@ export interface SystemRowPart {
   type: "system_row";
   kind: SystemRowKind;
   text: string;
+  /** The schedule that started this run (`kind: "schedule"`), when the run recorded it. Absent on older rows. */
+  schedule_id?: string;
 }
 
 export interface UserMessage {
@@ -1625,6 +1635,8 @@ export type EventPayload =
   | { kind: "message_queue_updated"; message: QueuedMessage }
   /** A queued follow-up moved one position, past the neighbor it crossed; the two rows swap places. */
   | { kind: "message_queue_moved"; message_id: MessageId; anchor_id: MessageId }
+  /** A queued follow-up merged into the one directly before it; `message` is the merged follow-up at the first row's place. */
+  | { kind: "message_queue_merged"; message: QueuedMessage; merged_id: MessageId }
   /** A message was pinned or unpinned; `pin` carries the full record when pinning. */
   | { kind: "message_pin_updated"; message_id: MessageId; pinned: boolean; pin?: MessagePin }
   | { kind: "subagent_message_updated"; message: SubagentMessage }
@@ -3401,6 +3413,10 @@ export interface ProviderSettings {
   idle_compaction?: Record<string, IdleCompaction>;
   /** Opt in to lending this provider's sign-ins to other machines in the network. */
   allow_lending?: boolean;
+  /** The user's declaration of image support per model selector, overriding the harness report. */
+  model_image_input?: Record<string, boolean>;
+  /** The user's declaration of audio support per model selector, overriding the harness report. */
+  model_audio_input?: Record<string, boolean>;
 }
 
 /** When Koko compacts a long thread left idle. */
@@ -4189,6 +4205,7 @@ export interface AcpAgentCapabilities {
   list_sessions: boolean;
   fork: boolean;
   images: boolean;
+  audio?: boolean;
   mcp_http: boolean;
   auth_methods?: AcpAuthMethod[];
 }
@@ -4356,6 +4373,8 @@ export interface PullRequest {
   merge_state_status?: string;
   /** Set while GitHub auto-merge is armed. */
   auto_merge?: PrAutoMerge;
+  /** Set while the pull request sits in the base branch's merge queue (detail reads). */
+  merge_queue?: PrMergeQueue;
   labels?: PrLabel[];
   checks_summary?: PrChecksSummary;
   /** Group projects: the member repository (path relative to the group folder). Absent for single projects. */
@@ -4363,6 +4382,8 @@ export interface PullRequest {
 }
 /** `merge_method`: squash | merge | rebase. */
 export interface PrAutoMerge { enabled_by?: string; merge_method: string }
+/** A merge queue entry. `state`: QUEUED | AWAITING_CHECKS | MERGEABLE | UNMERGEABLE | LOCKED; `position` is 1-based. */
+export interface PrMergeQueue { position: number; state: string; estimated_time_to_merge?: number; enqueued_by?: string }
 export interface PrPerson { login: string; avatar_url?: string; is_bot?: boolean }
 export interface PrLabel { name: string; color: string }
 export interface PrChecksSummary { total: number; passed: number; failed: number; pending: number; skipped: number }
@@ -4607,6 +4628,10 @@ export interface PrDetailResult { pull_request: PullRequest; body: string; head_
   timeline_counts?: PrTimelineCounts
   /** Provider-named merge blockers the verdict cannot derive from checks or reviews. */
   merge_blockers?: string[]
+  /** Latest-review history hit the read cap: approval state cannot be read reliably. */
+  reviews_truncated?: boolean
+  /** The base branch merges through a merge queue: ready pull requests join it instead of merging directly. */
+  merge_queue_required?: boolean
 }
 export interface PrViewer {
   /** Write access or above. */
@@ -4620,11 +4645,23 @@ export interface PrViewer {
   can_mark_ready: boolean
   /** Allowed merge methods in the order squash, merge, rebase. */
   merge_methods: MergeMethod[]
+  /** The signed-in account's login, when the host said. */
+  login?: string
+  /** The signed-in account authored this pull request. */
+  is_author?: boolean
+  /** The host supports approving here and the account may submit an approval. */
+  can_approve?: boolean
+  /** An approval from this account counts toward the required review. */
+  approval_counts?: boolean
+  /** The account's latest review: APPROVED | CHANGES_REQUESTED | COMMENTED | DISMISSED. */
+  review_state?: string
+  /** The head commit that latest review was submitted against. */
+  review_commit?: string
 }
 export type MergeMethod = "squash" | "merge" | "rebase";
 export interface PrTimelineCounts { comments: number; reviews: number; commits: number }
 /** APPROVED | CHANGES_REQUESTED | COMMENTED | DISMISSED | REQUESTED */
-export interface PrReviewer { login: string; avatar_url?: string; is_bot?: boolean; state: string }
+export interface PrReviewer { login: string; avatar_url?: string; is_bot?: boolean; state: string; commit_sha?: string }
 export type PrPageKind = "files" | "comments" | "reviews" | "review_comments" | "checks" | "timeline";
 /** `cursor`: `timeline` only, the previous page's `next_cursor`; omit for the first page. */
 export interface PrPageParams { project_id: ProjectId; number: number; kind: PrPageKind; page?: number; repo?: string; cursor?: string }
@@ -4688,6 +4725,8 @@ export type PrActionKind =
   | "close"
   | "enable_auto_merge"
   | "disable_auto_merge"
+  | "enqueue"
+  | "dequeue"
   | "update_branch"
   | "mark_ready";
 export interface PrInlineComment { path: string; line: number; side: string; body: string }
@@ -5115,6 +5154,14 @@ export interface QueuedMessage {
   id: MessageId;
   thread_id: ThreadId;
   message: UserMessage;
+  /** Held because its model cannot see images; attached by the client from `queue.list`'s `blocked`, never stored. */
+  blocked_reason?: string;
+}
+
+/** One queued message the daemon is holding, and why. */
+export interface QueueBlocked {
+  message_id: MessageId;
+  reason: string;
 }
 
 // ---- machine network (ADE-86; mirrors crates/koko-protocol/src/network.rs) ----
@@ -5133,6 +5180,8 @@ export const NETWORK_FEATURES = {
   fork: "fork.v1",
   move: "move.v1",
   filesPush: "files.push.v1",
+  /** `peer.assets.*`: stages a queued send's attachments before delivery; without it the message travels alone, naming them. */
+  assetsPush: "assets.push.v1",
   clipboard: "clipboard.v1",
   ports: "ports.v1",
   settingsFanout: "settings.fanout.v1",
@@ -6275,7 +6324,7 @@ export interface Methods {
   "tasks.items.send": [TaskItemsSendParams, { task: TaskItem; thread_id: ThreadId }];
   "tasks.items.send_batch": [TaskItemsSendBatchParams, TaskItemsSendBatchResult];
   "tasks.items.followup": [TaskItemsFollowupParams, { task: TaskItem; sent_to?: ThreadId | null }];
-  "queue.list": [{ thread_id?: ThreadId }, { messages: QueuedMessage[] }];
+  "queue.list": [{ thread_id?: ThreadId }, { messages: QueuedMessage[]; blocked?: QueueBlocked[] }];
   "queue.remove": [
     { thread_id: ThreadId; id: MessageId },
     Record<string, never>,
@@ -6283,6 +6332,11 @@ export interface Methods {
   /** Move one queued follow-up one position past the neighbor it names; a stale anchor refuses with a typed problem. */
   "queue.move": [
     { thread_id: ThreadId; id: MessageId; anchor_id: MessageId },
+    Record<string, never>,
+  ];
+  /** Merge a queued follow-up into the one directly before it; a changed queue refuses with a typed problem. */
+  "queue.merge": [
+    { thread_id: ThreadId; id: MessageId; into_id: MessageId },
     Record<string, never>,
   ];
   /** Pin or unpin one message; idempotent, returns the thread's pins in transcript order. */

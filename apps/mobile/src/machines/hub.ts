@@ -481,9 +481,12 @@ export class MachineHub {
     await Promise.all(ids.map((id) => this.refreshOne(id).catch(() => {})));
   }
 
-  /** The app came back to the foreground: reconnect what dropped and look for better routes. */
+  /**
+   * The app came back to the foreground: restart the grace for machines that are not live, then
+   * reconnect what dropped and look for better routes.
+   */
   async foreground(): Promise<void> {
-    if (!this.disposed) await this.set.networkChanged();
+    if (!this.disposed) await this.set.foreground();
   }
 
   dispose() {

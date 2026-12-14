@@ -1,0 +1,155 @@
+// The settings search index (#444): every named section inside a tab, with the
+// words that should find it. Keep this beside the section definitions in
+// spirit: adding or renaming a `<Section>` means updating its entry here in
+// the same change, and a renamed or moved setting keeps its old words in
+// `keywords` as aliases landing on its new home. The `id` is the stable
+// landing target (`anchor.ts`); it goes on the `<Section id=…>` itself, so a
+// title can change without breaking a link or a search result.
+import { foldSearchText, matchSearchText, prepareSearchQuery, prepareSearchText } from '../../../../packages/koko-client/src/searchText.ts'
+
+export type SettingsTabId =
+  | 'general' | 'appearance' | 'notifications' | 'agents' | 'accounts' | 'integrations'
+  | 'skills' | 'plugins' | 'projects' | 'computer' | 'machines' | 'devices'
+  | 'background' | 'storage' | 'about'
+
+export interface SettingsSectionEntry {
+  id: string
+  tab: SettingsTabId
+  /** The section's heading as shown on the page. */
+  title: string
+  /** Row titles, synonyms, and former names or homes (aliases), space separated. */
+  keywords: string
+}
+
+const section = (id: string, tab: SettingsTabId, title: string, keywords: string): SettingsSectionEntry => ({ id, tab, title, keywords })
+
+export const SETTINGS_SECTIONS = [
+  // General
+  section('general-new-threads', 'general', 'New threads', 'default agent default permissions permission mode use a worktree for new threads branch folder'),
+  section('general-worktrees', 'general', 'Worktrees', 'remove eligible archived worktrees cleanup clean merged archive'),
+  section('general-threads', 'general', 'Threads', 'generate thread titles names older inactive tell agents about koko ask before closing close confirmation quit'),
+  section('source-control', 'general', 'Source control', 'writing style commit message pull request conventional commits custom instructions git'),
+  section('files', 'general', 'Files', 'open files in editor wrap lines file tabs'),
+  section('notes', 'general', 'Notes', 'global notes shared separate environments'),
+  section('preview', 'general', 'Preview', 'allowed folders preview folders pages outside projects'),
+  // Appearance
+  section('theme', 'appearance', 'Theme', 'light dark system appearance color scheme'),
+  section('size', 'appearance', 'Size', 'interface size zoom scale text bigger smaller'),
+  section('motion', 'appearance', 'Motion', 'panel animation duration reduce motion instant'),
+  section('transcript', 'appearance', 'Transcript', 'tool calls density hide successful failed'),
+  section('reading', 'appearance', 'Reading', 'typeset math latex formulas'),
+  section('editor', 'appearance', 'Editor', 'autosave delay save file typing'),
+  section('diffs', 'appearance', 'Diffs', 'default layout unified split side by side diff layout'),
+  section('panels', 'appearance', 'Panels', 'open panels as work finishes proactive dock'),
+  section('light-theme', 'appearance', 'Light theme', 'window translucent glass solid opacity blur sidebar content surface backdrop advanced reset'),
+  section('dark-theme', 'appearance', 'Dark theme', 'window translucent glass solid opacity blur sidebar content surface backdrop advanced reset'),
+  // Notifications
+  section('agent-activity', 'notifications', 'Agent activity', 'show agent notifications badge count finishes fails input alerts sound'),
+  section('system-notifications', 'notifications', 'System notifications', 'notification access permission enable send test'),
+  // Agent providers
+  section('agent-updates', 'agents', 'Updates', 'update harnesses automatically harness new version daemon automatically check for updates'),
+  section('omp-profiles', 'agents', 'OMP profiles', 'default profile project overrides profile name'),
+  section('delegation', 'agents', 'Delegation', 'active agents per thread coordinator delegation depth rotation budget limit'),
+  section('compaction', 'agents', 'Compaction', 'compact auto-compact auto compact idle cache threshold context summarize'),
+  section('questions', 'agents', 'Questions', 'ask deadline let agents answer longest wait default answer'),
+  section('coordinator-defaults', 'agents', 'Coordinator defaults', 'orchestration autonomy workspace push models roles defaults'),
+  section('coordinator-tools', 'agents', 'Tools the Coordinator may use', 'coordinator mcp servers tools allowed'),
+  section('installed-agents', 'agents', 'Installed agents', 'harness install providers sdk binary version update agents claude codex opencode pi'),
+  section('image-support', 'agents', 'Image support', 'image images vision text-only attachments model can see pictures declare support'),
+  section('audio-support', 'agents', 'Audio support', 'audio recording voice note attachments model can hear declare support'),
+  section('acp-agents', 'agents', 'More agents', 'acp registry agent client protocol add agents local command api key goose gemini'),
+  section('cursor-account', 'agents', 'Cursor account', 'cursor sign in login sdk'),
+  section('antigravity', 'agents', 'Antigravity', 'antigravity sign in login account'),
+  // Skills and plugins
+  section('skills-machines', 'skills', 'Machines', 'skills machines copy sync different missing'),
+  section('skills-list', 'skills', 'Skills', 'skill.md copy sync replace missing different'),
+  section('skill-folders', 'skills', 'Skill folders', 'folders agents read skill directories paths claude codex cursor opencode pi omp'),
+  section('plugins-machines', 'plugins', 'Machines', 'plugins machines copy sync missing different'),
+  section('plugins-sources', 'plugins', 'Plugins and sources', 'plugins packages marketplaces extensions sources install'),
+  section('plugins-copies', 'plugins', 'Recent copies', 'copied plugins jobs history'),
+  // Projects
+  section('project-settle', 'projects', 'When a thread settles', 'settle idle archive stop dev server port process clean build output target node_modules folders'),
+  section('project-worktrees', 'projects', 'Worktrees', 'worktree disk space size clean remove'),
+  // Computer use
+  section('computer-access', 'computer', 'Access', 'cursor keyboard agent cursor ask first apps allowed without asking permission'),
+  section('computer-setup', 'computer', 'Setup', 'driver accessibility screen recording display session install cuadriver agent-desktop'),
+  section('app-notes', 'computer', 'App notes', 'notes per app computer use'),
+  // Machines
+  section('your-network', 'machines', 'Your network', 'network tailscale tailnet find each other keep network data check doctor reachable'),
+  section('saved-machines', 'machines', 'Saved machines', 'saved remote machines remove'),
+  section('machines-list', 'machines', 'Machines', 'machines status version pause remove glyph rename'),
+  section('this-machine', 'machines', 'This machine', 'share clipboard automatically clipboard sync'),
+  section('machines-new-threads', 'machines', 'New threads', 'balance across machines load balance new threads'),
+  section('name-your-machines', 'machines', 'Name your machines', 'machine names glyphs rename'),
+  section('connect-machines', 'machines', 'Connect your other machines', 'connect setup discover other machines check again'),
+  section('found-on-tailnet', 'machines', 'Found on your tailnet', 'tailscale found add machines tailnet'),
+  section('add-by-code', 'machines', 'Add by code', 'add machine pair code ssh address show a code join'),
+  section('outbox', 'machines', 'Outbox', 'waiting queued messages sync pending'),
+  section('machine-updates', 'machines', 'Updates', 'update all machines version follow updates'),
+  // Paired devices
+  section('paired-devices', 'devices', 'Paired devices', 'phone pair qr code ipad iphone android invitation devices'),
+  // Background activity
+  section('background', 'background', 'Background', 'idle agents terminals power memory warm shells daemon battery keep awake sleep save power release idle'),
+  // Storage
+  section('storage', 'storage', 'Storage', 'disk space database size vacuum compact images files reclaim'),
+  section('terminal-history', 'storage', 'Terminal command history', 'recorded commands terminal history clear'),
+  // About
+  section('about-app', 'about', 'About', 'app version update track daemon protocol host data folder'),
+  section('command-line', 'about', 'Command line', 'cli path terminal command install koko command'),
+  section('release-history', 'about', 'Release history', 'whats new what\'s new changelog version notes releases history'),
+] as const satisfies readonly SettingsSectionEntry[]
+
+export type SettingsSectionId = typeof SETTINGS_SECTIONS[number]['id']
+
+export interface SettingsTabEntry {
+  id: SettingsTabId
+  label: string
+  description: string
+  keywords: string
+}
+
+export type SettingsSearchResult =
+  | { kind: 'tab'; tab: SettingsTabId; tabLabel: string }
+  | { kind: 'section'; tab: SettingsTabId; tabLabel: string; section: SettingsSectionId; title: string }
+
+/** How many results the sidebar lists; Enter always picks the first. */
+export const SETTINGS_RESULT_LIMIT = 16
+
+/**
+ * Rank tabs and their sections for `query`. An exact tab name wins (typing
+ * "Machines" opens the tab), then an exact section heading, then a heading
+ * the query starts, a heading containing it, a keyword or former-name alias,
+ * and finally a tab description. A heading match puts its tab first (typing
+ * "agent" means Agent providers); a keyword match puts the section first, so
+ * it lands on the section that holds the control, not the whole tab.
+ */
+export function searchSettings(query: string, tabs: readonly SettingsTabEntry[]): SettingsSearchResult[] {
+  const prepared = prepareSearchQuery(query)
+  if (!prepared.folded) return []
+  const tabById = new Map(tabs.map((tab) => [tab.id, tab]))
+  const scored: { result: SettingsSearchResult; score: number; group: number; order: number }[] = []
+  const matches = (text: string) => matchSearchText(prepareSearchText(text), prepared) !== null
+  const tier = (heading: string, keywords: string, description = '') => {
+    const folded = foldSearchText(heading)
+    if (folded === prepared.folded) return 1
+    if (folded.startsWith(prepared.folded)) return 2
+    if (matches(heading)) return 3
+    if (matches(keywords)) return 4
+    if (description && matches(description)) return 5
+    return -1
+  }
+  SETTINGS_SECTIONS.forEach((entry, order) => {
+    const score = tier(entry.title, entry.keywords)
+    const tab = tabById.get(entry.tab)
+    if (score >= 0 && tab) scored.push({ result: { kind: 'section', tab: entry.tab, tabLabel: tab.label, section: entry.id, title: entry.title }, score, group: score <= 3 ? 1 : 0, order })
+  })
+  tabs.forEach((tab, order) => {
+    let score = tier(tab.label, tab.keywords, tab.description)
+    if (foldSearchText(tab.label) === prepared.folded) score = 0
+    if (score >= 0) scored.push({ result: { kind: 'tab', tab: tab.id, tabLabel: tab.label }, score, group: score <= 3 ? 0 : 1, order })
+  })
+  return scored
+    .sort((a, b) => a.score - b.score || a.group - b.group || a.order - b.order)
+    .slice(0, SETTINGS_RESULT_LIMIT)
+    .map((entry) => entry.result)
+}

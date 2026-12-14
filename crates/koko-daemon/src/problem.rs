@@ -89,6 +89,22 @@ pub(crate) fn typed(error: &anyhow::Error) -> Option<Problem> {
         if let Some(missing) = cause.downcast_ref::<crate::orchestrator::MissingAttachment>() {
             return Some(missing_attachment(&missing.name, detail));
         }
+        if let Some(refused) = cause.downcast_ref::<crate::orchestrator::image_capability::ImageInputRefused>() {
+            return Some(
+                Problem::new(ProblemKind::InvalidInput, detail)
+                    .with_subject(crate::orchestrator::image_capability::MODEL_IMAGE_INPUT_SUBJECT)
+                    .with_copy(format!("{} can't see images", refused.model), refused.reason())
+                    .with_action(ProblemAction::retry("Try again")),
+            );
+        }
+        if let Some(refused) = cause.downcast_ref::<crate::orchestrator::audio_capability::AudioInputRefused>() {
+            return Some(
+                Problem::new(ProblemKind::InvalidInput, detail)
+                    .with_subject(crate::orchestrator::audio_capability::MODEL_AUDIO_INPUT_SUBJECT)
+                    .with_copy(format!("{} can't hear audio", refused.model), refused.reason())
+                    .with_action(ProblemAction::retry("Try again")),
+            );
+        }
         if let Some(refused) = cause.downcast_ref::<crate::orchestrator::ClearRefused>() {
             return Some(refused.0.clone());
         }
@@ -151,6 +167,32 @@ pub(crate) fn typed(error: &anyhow::Error) -> Option<Problem> {
                     crate::orchestrator::QUEUE_BOUNDARY_SUBJECT,
                     "The next follow-up is already sending",
                     "It crossed into its turn before the move landed. The queue below is current; move from there.",
+                ),
+            };
+            return Some(Problem::new(ProblemKind::Conflict, detail).with_subject(subject).with_copy(title, hint));
+        }
+        if let Some(refused) = cause.downcast_ref::<crate::orchestrator::QueueMergeRefused>() {
+            use crate::orchestrator::QueueMergeRefused;
+            let (subject, title, hint) = match refused {
+                QueueMergeRefused::Gone => (
+                    crate::orchestrator::QUEUE_MERGE_GONE_SUBJECT,
+                    "That follow-up is no longer queued",
+                    "It already started or was removed. The queue below is current; merge from there.",
+                ),
+                QueueMergeRefused::Stale => (
+                    crate::orchestrator::QUEUE_MERGE_STALE_SUBJECT,
+                    "The queue changed while merging",
+                    "Another change landed first. The queue below is current; merge from there.",
+                ),
+                QueueMergeRefused::Boundary => (
+                    crate::orchestrator::QUEUE_MERGE_BOUNDARY_SUBJECT,
+                    "The next follow-up is already sending",
+                    "It crossed into its turn before the merge landed. The queue below is current; merge from there.",
+                ),
+                QueueMergeRefused::Incompatible => (
+                    crate::orchestrator::QUEUE_MERGE_INCOMPATIBLE_SUBJECT,
+                    "These follow-ups cannot merge",
+                    "They send from different sources or with different settings. Send them as two messages, or edit one into the other.",
                 ),
             };
             return Some(Problem::new(ProblemKind::Conflict, detail).with_subject(subject).with_copy(title, hint));

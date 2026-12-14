@@ -9,6 +9,7 @@ import {
   reuseReviewDraftText,
   reviewDraftIsStale,
 } from "../../../packages/koko-client/src/prReview";
+import { approvalNote } from "../../../packages/koko-client/src/pullRequests";
 import type { PrActionKind } from "../src/state/protocol";
 import { usePullRequest } from "../src/state/pulls";
 import { errorText } from "../src/state/runtime";
@@ -79,6 +80,9 @@ export default function PullReviewSheet() {
             />
           ))}
         </InsetGroup>
+        {approvalNote(pr.detail) && (
+          <T variant="footnote" tone="secondary">{approvalNote(pr.detail)}</T>
+        )}
         <Field
           label={kind === "approve" ? "Comment (optional)" : kind === "comment" ? "Comment" : "What needs to change"}
           value={body}

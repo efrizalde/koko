@@ -579,3 +579,67 @@ test("a required failure still fails the checks alongside allowed-to-fail jobs",
   assert.equal(groups[0].bucket, "failed");
   assert.equal(groups[0].label, "tests");
 });
+
+// ---- merge queue ----
+
+test("a ready pull request on a queue branch joins the queue, auto-merge off or not", () => {
+  for (const can_enable_auto_merge of [true, false]) {
+    const a = assess({ merge_queue_required: true, viewer: viewer({ can_enable_auto_merge }) });
+    assert.equal(a.tone, "ready");
+    assert.equal(a.title, "Ready to queue");
+    assert.match(a.detail, /staging merges through a queue/);
+    assert.deepEqual(a.primary, { kind: "enqueue", label: "Add to queue" });
+    assert.deepEqual(a.menu.map((m) => m.kind), ["close"], "no method to pick: the queue chooses");
+  }
+});
+
+test("a queued pull request shows its position and offers removal, not merge", () => {
+  const a = assess({
+    pr: { merge_queue: { position: 2, state: "AWAITING_CHECKS", estimated_time_to_merge: 600, enqueued_by: "ana" } },
+    merge_queue_required: true,
+    merge_state_status: "BLOCKED",
+    checks: [running("a", { is_required: true }), running("b", { is_required: true })],
+  });
+  assert.equal(a.tone, "waiting");
+  assert.equal(a.title, "In queue · #2");
+  assert.match(a.detail, /Position 2 in the queue for staging\. 2 checks still running\. About 10 min to merge\./);
+  assert.deepEqual(a.primary, { kind: "dequeue", label: "Remove from queue" });
+  assert.deepEqual(a.menu.map((m) => m.kind), ["close"]);
+  assert.deepEqual(
+    rowReason({ ...pull(), merge_queue: { position: 2, state: "QUEUED" }, checks_summary: { total: 2, passed: 0, failed: 0, pending: 2, skipped: 0 } }),
+    { label: "In queue · #2", tone: "info" },
+  );
+});
+
+test("queue branches keep auto-merge for pending required checks, and queue past optional ones", () => {
+  const pending = assess({
+    merge_queue_required: true,
+    merge_state_status: "BLOCKED",
+    checks: [running("a", { is_required: true })],
+  });
+  assert.deepEqual(pending.primary, { kind: "auto_merge", label: "Merge when ready", method: "squash" });
+  assert.match(pending.next, /joins the queue when the check passes/);
+  const noAuto = assess({
+    merge_queue_required: true,
+    merge_state_status: "BLOCKED",
+    checks: [running("a", { is_required: true })],
+    viewer: viewer({ can_enable_auto_merge: false }),
+  });
+  assert.equal(noAuto.primary.kind, "none");
+  assert.match(noAuto.next, /then add it to the queue/);
+  const optional = assess({
+    merge_queue_required: true,
+    merge_state_status: "UNSTABLE",
+    checks: [run(), running("preview", { is_required: false })],
+    viewer: viewer({ can_enable_auto_merge: false }),
+  });
+  assert.deepEqual(optional.primary, { kind: "enqueue", label: "Add to queue" });
+  assert.ok(!optional.menu.some((m) => m.label === "Merge anyway"), "no direct merge past the queue");
+});
+
+test("non-queue branches keep the ordinary merge and auto-merge paths", () => {
+  const ready = assess({});
+  assert.deepEqual(ready.primary, { kind: "merge", label: "Squash and merge", method: "squash" });
+  const waiting = assess({ merge_state_status: "BLOCKED", checks: [running("a", { is_required: true })] });
+  assert.deepEqual(waiting.primary, { kind: "auto_merge", label: "Merge when ready", method: "squash" });
+});

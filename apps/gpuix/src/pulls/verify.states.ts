@@ -1,8 +1,8 @@
 /** Pull request detail states for the in-memory fixture (`actionFixture({ state })`): one per verdict, with the rich data the page shows. */
 import type { PrCheck, PrDetailResult, PrViewer } from '../../../../packages/koko-client/src/types.ts'
 
-export type PrState = 'running' | 'optional' | 'ready' | 'blocked' | 'behind' | 'failing' | 'conflicts' | 'auto' | 'draft' | 'merged'
-export const PR_STATES: PrState[] = ['running', 'optional', 'ready', 'blocked', 'behind', 'failing', 'conflicts', 'auto', 'draft', 'merged']
+export type PrState = 'running' | 'optional' | 'ready' | 'blocked' | 'behind' | 'failing' | 'conflicts' | 'auto' | 'queue' | 'queued' | 'draft' | 'merged'
+export const PR_STATES: PrState[] = ['running', 'optional', 'ready', 'blocked', 'behind', 'failing', 'conflicts', 'auto', 'queue', 'queued', 'draft', 'merged']
 
 const BODY = `### Summary
 
@@ -60,6 +60,9 @@ export function stateDetail(state: PrState, base: PrDetailResult): PrDetailResul
     case 'failing': return make([run('Tests (shard 1/4)', 'CI', true), run('Tests (shard 2/4)', 'CI', true), run('Tests (shard 3/4)', 'CI', true, { conclusion: 'FAILURE' }), run('Tests (shard 4/4)', 'CI', true), run('Lint', 'CI', false), skipped('Deploy web')], { merge_state_status: 'BEHIND', behind_by: 3, reviews: [{ ...people.kevin, state: 'CHANGES_REQUESTED' }], reviewers: [], comment_count: 6 }, { review_decision: 'CHANGES_REQUESTED' })
     case 'conflicts': return make(passedChecks(), { merge_state_status: 'DIRTY', reviews: [{ ...people.kevin, state: 'APPROVED' }], reviewers: [] }, { mergeable: 'CONFLICTING', review_decision: 'APPROVED' })
     case 'auto': return make(runningChecks(), { merge_state_status: 'BLOCKED' }, { auto_merge: { enabled_by: 'efrizalde', merge_method: 'squash' } })
+    // The base branch merges through a queue and auto-merge is off: the verdict offers the queue.
+    case 'queue': return make(passedChecks(), { merge_state_status: 'CLEAN', merge_queue_required: true, viewer: { ...viewer, can_enable_auto_merge: false }, reviews: [{ ...people.kevin, state: 'APPROVED' }], reviewers: [] }, { review_decision: 'APPROVED', mergeable: 'MERGEABLE' })
+    case 'queued': return make(runningChecks(), { merge_state_status: 'BLOCKED', merge_queue_required: true }, { merge_queue: { position: 2, state: 'AWAITING_CHECKS', estimated_time_to_merge: 600, enqueued_by: 'efrizalde' } })
     case 'draft': return make([], { merge_state_status: 'DRAFT', reviews: [], reviewers: [] }, { is_draft: true })
     case 'merged': return make(passedChecks(), { merged_at: ago(3 * MIN), merged_by: 'kevin', merge_state_status: 'UNKNOWN', reviews: [{ ...people.kevin, state: 'APPROVED' }], reviewers: [] }, { state: 'MERGED', review_decision: 'APPROVED' })
   }
