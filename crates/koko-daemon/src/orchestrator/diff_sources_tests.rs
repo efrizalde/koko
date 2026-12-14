@@ -70,7 +70,8 @@ async fn diff_sources_compare_what_their_labels_say() {
     diff_git(&fixture.root, &["clone", "-q", repo.to_str().unwrap(), scratch.to_str().unwrap()]);
     diff_git(&scratch, &["checkout", "-q", "feature"]);
     let patch_file = fixture.root.join("staged.patch");
-    std::fs::write(&patch_file, &staged.patch).unwrap();
+    // As copied: the daemon trims the patch's trailing newline, copy restores it.
+    std::fs::write(&patch_file, format!("{}\n", staged.patch.trim_end())).unwrap();
     diff_git(&scratch, &["apply", patch_file.to_str().unwrap()]);
     assert_eq!(std::fs::read_to_string(scratch.join("a.txt")).unwrap(), "one edited\n");
 
