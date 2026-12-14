@@ -244,6 +244,17 @@ export const PriorityGlyph = memo(function PriorityGlyph({
   );
 });
 
+/** The small amber attention dot that marks "needs you" (approval headers, held messages). */
+export function AttentionDot({ size = 8 }: { size?: number }) {
+  const { dark } = useTheme();
+  return (
+    <View
+      accessible={false}
+      style={{ width: size, height: size, borderRadius: size / 2, backgroundColor: taskColors(dark).review, flexShrink: 0 }}
+    />
+  );
+}
+
 /** A project's dot in its own soft hue; Global is a hollow ring. */
 export function ProjectDot({
   projectId,

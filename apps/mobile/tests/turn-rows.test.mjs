@@ -300,6 +300,33 @@ test("a running turn folds finished processes into its steps and collapses runni
     opened.find((row) => row.kind === "block" && row.block === block).nested));
 });
 
+test("a running foreground command shows one row; its process joins the group once the call settles", () => {
+  const command = { ...tool, id: "bash", seq: 3, call: { id: "bash", name: "Bash", input: { command: "npm test" } }, complete: false };
+  const process = {
+    ...base, kind: "runtime_task", id: "proc", seq: 4,
+    task: { id: "proc", kind: "process", status: "running", title: "npm test", thread_id: "thread", tool_call_id: "bash" },
+  };
+  const monitor = {
+    ...base, kind: "runtime_task", id: "watch", seq: 5,
+    task: { id: "watch", kind: "monitor", status: "running", title: "watch", thread_id: "thread", tool_call_id: "elsewhere" },
+  };
+  const project = createTurnRows("thread");
+  // The tool-call row stands for the foreground command; an unrelated running
+  // monitor (its call is not in this turn) still gets the processes row.
+  const live = project([user, command, process, monitor], new Set());
+  assert.deepEqual(content(live), [user, command]);
+  assert.deepEqual(live.find((row) => row.kind === "processes").tasks, [monitor.task]);
+  // No other running process: no processes row at all beside the command row.
+  assert(!project([user, command, process], new Set()).some((row) => row.kind === "processes"));
+  // The call settles (backgrounded) while the process keeps running: it moves
+  // into the processes row, in a live turn and after the turn ends alike.
+  const settledCall = { ...command, complete: true, output: "running in background" };
+  const backgrounded = project([user, settledCall, process], new Set());
+  assert.deepEqual(backgrounded.find((row) => row.kind === "processes").tasks, [process.task]);
+  const afterTurn = project([user, settledCall, process, answer, end], new Set());
+  assert.deepEqual(afterTurn.find((row) => row.kind === "processes").tasks, [process.task]);
+});
+
 test("a finished turn that edited files gets the edited-files row; read-only turns do not", () => {
   const edit = { ...tool, id: "edit", call: { id: "edit", name: "Edit", input: { file_path: "src/a.ts", old_string: "a", new_string: "b" } } };
   const rows = createTurnRows("thread")([user, edit, answer, end], new Set());

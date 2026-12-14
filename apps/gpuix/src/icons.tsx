@@ -18,7 +18,6 @@ import {
   Folder01Icon,
   FolderOpenIcon,
   HammerIcon,
-  HandIcon,
   Home01Icon,
   LaptopIcon,
   LockIcon,
@@ -108,7 +107,6 @@ export const ICONS = {
   arrowDown: glyph(ArrowDown01Icon),
   send: glyph(ArrowUp01Icon, 2),
   plus: glyph(PlusSignIcon),
-  hand: glyph(HandIcon),
   shield: glyph(ShieldIcon),
   handoff: glyph(ArrowDataTransferHorizontalIcon),
   ellipsis: glyph(MoreHorizontalIcon),
@@ -136,6 +134,20 @@ export const ICONS = {
 } as const
 
 export type IconName = keyof typeof ICONS
+
+/** The amber "waiting on you" dot (sidebar pending rows, tray, activity): amber-500, dark amber-300 at 90%. */
+export const attentionDotColor = (variant: 'dark' | 'light') => (variant === 'dark' ? 'rgba(255, 210, 48, 0.9)' : '#fe9a00')
+
+/**
+ * The small amber attention dot that marks "needs you" in place of a glyph.
+ * Bare, it is the 6px dot itself; `slot` centers it in a square glyph column
+ * so rows keep their alignment when it swaps with a 14px icon.
+ */
+export function AttentionDot({ variant, slot, testId }: { variant: 'dark' | 'light'; slot?: number; testId?: string }) {
+  const dot = <div testId={testId} style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: attentionDotColor(variant), flexShrink: 0 }} />
+  if (!slot) return dot
+  return <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: slot, height: slot, flexShrink: 0 }}>{dot}</div>
+}
 
 /** A kit glyph by name, or any monochrome SVG `source` (see `glyph`). */
 export function Icon({ name, source, size = 16, color, style }: { name?: IconName; source?: string; size?: number; color: string; style?: StyleDesc }) {

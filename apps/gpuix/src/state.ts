@@ -1,4 +1,5 @@
 import { problemSentence } from './problems/sentence.ts'
+import { threadLeaveBlocked } from './dock/leaveGuard.ts'
 import { activeEnvironment, environmentEndpoint } from './shell/environment.ts'
 import { machineHub } from './machines/index.ts'
 import { orNullWhenAway, useMachineLive } from './machines/away.ts'
@@ -842,6 +843,11 @@ export function selectThread(id: ThreadId | null, machineId?: MachineId) { retur
 export async function selectPaneThread(paneId: string, id: ThreadId | null, keepOpen = false, machineId?: MachineId) {
   const pane = panes.get(paneId)
   if (!pane) return
+  // Leaving a thread whose editor draft failed to save (or conflicted) blocks until it is saved or
+  // discarded (#296); the dialog re-runs this switch. Same-thread refresh and rehydration never block.
+  if (id !== pane.selectedId && threadLeaveBlocked(pane.selectedId, () => {
+    if (panes.get(paneId)?.selectedId === pane.selectedId) void selectPaneThread(paneId, id, keepOpen, machineId)
+  })) return
   const generation = pane.generation + 1
   const machine = id ? machineOfThreadId(id, machineId) : undefined
   const key = id ? sessionKey(id, machine) : ''
