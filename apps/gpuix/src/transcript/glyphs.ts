@@ -21,7 +21,6 @@ import {
   Copy01Icon,
   Delete02Icon,
   CubeIcon,
-  Edit02Icon,
   Edit03Icon,
   EyeIcon,
   File01Icon,
@@ -84,7 +83,7 @@ export const T = {
   arrowDown: glyph(ArrowDown01Icon), // ArrowDownIcon
   arrowLeft: glyph(ArrowLeft01Icon),
   arrowRight: glyph(ArrowRight01Icon),
-  changes: glyph(Edit02Icon), // ChangesIcon
+  changes: glyph(Edit03Icon), // ChangesIcon: the plain pencil, matching the Environment panel
   undo: glyph(ArrowTurnBackwardIcon), // Undo2Icon, BackToParentIcon
   question: glyph(HelpCircleIcon), // CircleQuestionIcon
   checkSquare: glyph(CheckmarkSquare04Icon), // CheckmarkSquare04Icon
