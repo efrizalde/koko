@@ -34,23 +34,27 @@ function omitReferences(line: string): string {
   let out = ''
   let i = 0
   while (i < line.length) {
-    const tick = /^`+/.exec(line.slice(i))
-    if (tick) {
-      const close = line.indexOf(tick[0], i + tick[0].length)
-      const end = close === -1 ? line.length : close + tick[0].length
+    if (line[i] === '`') {
+      let tickLen = 0
+      while (line[i + tickLen] === '`') tickLen++
+      const opener = line.slice(i, i + tickLen)
+      const close = line.indexOf(opener, i + tickLen)
+      const end = close === -1 ? line.length : close + tickLen
       out += line.slice(i, end)
       i = end
       continue
     }
-    REFERENCE.lastIndex = i
-    const match = REFERENCE.exec(line)
-    if (!match || match.index !== i || !label(match[1]!) || line[i - 1] === '!' || line[i + match[0].length] === '(') {
-      out += line[i]
-      i++
-      continue
+    if (line[i] === '[' && line[i + 1] === '^' && line[i - 1] !== '!') {
+      REFERENCE.lastIndex = i
+      const match = REFERENCE.exec(line)
+      if (match && match.index === i && label(match[1]!) && line[i + match[0].length] !== '(') {
+        i += match[0].length
+        if (out.endsWith(' ') && /[.,;:!?)\]]/.test(line[i] ?? '')) out = out.slice(0, -1)
+        continue
+      }
     }
-    i += match[0].length
-    if (out.endsWith(' ') && /[.,;:!?)\]]/.test(line[i] ?? '')) out = out.slice(0, -1)
+    out += line[i]
+    i++
   }
   return out
 }

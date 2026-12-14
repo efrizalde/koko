@@ -19,7 +19,10 @@ export interface FooterFit {
   model: boolean
 }
 
-export const fitFor = (width: number | null): FooterFit => (width == null ? { effort: true, labels: true, model: true } : { effort: width >= 620, labels: width >= 480, model: width >= 360 })
+const bucketFor = (width: number | null) => (width == null ? -1 : width >= 620 ? 3 : width >= 480 ? 2 : width >= 360 ? 1 : 0)
+const fitForBucket = (bucket: number): FooterFit =>
+  bucket < 0 ? { effort: true, labels: true, model: true } : { effort: bucket >= 3, labels: bucket >= 2, model: bucket >= 1 }
+export const fitFor = (width: number | null): FooterFit => fitForBucket(bucketFor(width))
 
 const FooterFitContext = createContext<FooterFit>(fitFor(null))
 export const useFooterFit = () => use(FooterFitContext)
@@ -28,13 +31,13 @@ export const useFooterFit = () => use(FooterFitContext)
 export const FooterRow = memo(function FooterRow({ children, style }: { children: ReactNode; style: StyleDesc }) {
   const renderer = useGpuixRequired()
   const ref = useRef<PublicInstance | null>(null)
-  const [width, setWidth] = useState<number | null>(null)
+  const [bucket, setBucket] = useState(-1)
   useEffect(() => {
     const id = ref.current?.id
     if (id == null) return
-    return observeElementBounds(renderer, { id }, (event) => { if (event.rect) setWidth(event.rect.width) })
+    return observeElementBounds(renderer, { id }, (event) => { if (event.rect) setBucket(bucketFor(event.rect.width)) })
   }, [renderer])
-  const fit = useMemo(() => fitFor(width), [width == null ? -1 : width >= 620 ? 3 : width >= 480 ? 2 : width >= 360 ? 1 : 0])
+  const fit = useMemo(() => fitForBucket(bucket), [bucket])
   return (
     <FooterFitContext value={fit}>
       <div ref={(el) => { ref.current = el }} testId="composer-footer" style={style}>{children}</div>

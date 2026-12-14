@@ -1,20 +1,23 @@
 import { describe, expect, test } from 'bun:test'
-import { DISPLAY_TEX_LIMIT, hasMath, isMathLanguage, rewriteInlineMath, splitMath } from './mathText.ts'
+import { DISPLAY_TEX_LIMIT, hasMath, isMathLanguage, rewriteInlineMath, splitMath, texToUnicode } from './mathText.ts'
 
 const kinds = (source: string) => splitMath(source).map(segment => segment.kind === 'math' ? `math:${segment.tex}` : `md:${segment.text}`)
 
 describe('isMathLanguage', () => {
-  test('math in any case, with or without more words on the fence line', () => {
-    for (const tag of ['math', 'MATH', ' math ', 'math title="x"']) expect(isMathLanguage(tag)).toBe(true)
-    for (const tag of ['', undefined, 'maths', 'tex', 'latex']) expect(isMathLanguage(tag)).toBe(false)
+  test('math, latex, tex, and katex in any case, with or without more words on the fence line', () => {
+    for (const tag of ['math', 'MATH', ' math ', 'math title="x"', 'latex', 'TeX', 'katex']) expect(isMathLanguage(tag)).toBe(true)
+    for (const tag of ['', undefined, 'maths']) expect(isMathLanguage(tag)).toBe(false)
   })
 })
 
 describe('hasMath', () => {
-  test('dollars or a math fence, nothing else', () => {
+  test('dollars, LaTeX delimiters, or a math fence, nothing else', () => {
     expect(hasMath('plain prose')).toBe(false)
     expect(hasMath('costs $5')).toBe(true)
+    expect(hasMath('inline \\(x\\)')).toBe(true)
+    expect(hasMath('display \\[x\\]')).toBe(true)
     expect(hasMath('```math\nx\n```')).toBe(true)
+    expect(hasMath('```latex\nx\n```')).toBe(true)
     expect(hasMath('```python\nx\n```')).toBe(false)
   })
 })
@@ -63,6 +66,20 @@ describe('splitMath fences', () => {
   test('an unclosed math fence still carries its body', () => {
     expect(splitMath('```math\nx^2')).toEqual([{ kind: 'math', tex: 'x^2', source: 'x^2', fence: true }])
   })
+  test('latex, tex, and katex fences typeset cleanly', () => {
+    for (const lang of ['latex', 'tex', 'katex']) {
+      expect(splitMath(`\`\`\`${lang}\na + b\n\`\`\``)).toEqual([{ kind: 'math', tex: 'a + b', source: 'a + b', fence: true }])
+    }
+  })
+  test('\\[...\\] display math blocks and CRLF splitting work identically', () => {
+    expect(kinds('Before.\r\n\r\n\\[\r\nE = mc^2\r\n\\]\r\n\r\nAfter.')).toEqual([
+      'md:Before.\n',
+      'math:\nE = mc^2\n',
+      'md:\nAfter.',
+    ])
+    expect(kinds('Result: \\[a + b\\] done.')).toEqual(['md:Result: ', 'math:a + b', 'md: done.'])
+    expect(kinds('Streaming \\[a +')).toEqual(['md:Streaming \\[a +'])
+  })
 })
 
 describe('splitMath footnotes', () => {
@@ -88,10 +105,12 @@ describe('rewriteInlineMath currency guard', () => {
 })
 
 describe('rewriteInlineMath formulas', () => {
-  test('inline formulas become code spans', () => {
-    expect(rewriteInlineMath('so $x^2 + y^2$ holds')).toBe('so `x^2 + y^2` holds')
+  test('inline formulas become Unicode math inside code spans', () => {
+    expect(rewriteInlineMath('so $x^2 + y^2$ holds')).toBe('so `x² + y²` holds')
     expect(rewriteInlineMath('$a$ and $b$')).toBe('`a` and `b`')
     expect(rewriteInlineMath('($x$)')).toBe('(`x`)')
+    expect(rewriteInlineMath('using \\(\\alpha + \\beta\\) and $`\\gamma^n`$')).toBe('using `α + β` and `γⁿ`')
+    expect(rewriteInlineMath('escaped \\\\(x\\\\) stays')).toBe('escaped \\\\(x\\\\) stays')
   })
   test('flanking: a space inside either delimiter means no formula', () => {
     expect(rewriteInlineMath('$ x$')).toBe('$ x$')
@@ -122,5 +141,14 @@ describe('rewriteInlineMath formulas', () => {
   })
   test('a backtick inside a candidate ends it', () => {
     expect(rewriteInlineMath('$x`y$ and $z$')).toBe('$x`y$ and `z`')
+  })
+})
+
+describe('texToUnicode', () => {
+  test('renders Greek letters, sets, relations, fractions, roots, superscripts and subscripts', () => {
+    expect(texToUnicode('\\alpha \\le \\beta \\implies x \\in \\mathbb{R}')).toBe('α ≤ β ⇒ x ∈ ℝ')
+    expect(texToUnicode('\\frac{a+b}{c} + \\sqrt{x^2 + 1}')).toBe('(a+b)/c + √(x² + 1)')
+    expect(texToUnicode('a_i + x_{10}')).toBe('aᵢ + x₁₀')
+    expect(texToUnicode('\\text{loss} = \\sum_{i=1}^n y_i')).toBe('loss = ∑ᵢ₌₁ⁿ yᵢ')
   })
 })

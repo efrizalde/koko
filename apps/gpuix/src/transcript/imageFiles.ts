@@ -14,7 +14,7 @@
 // (made with mkdtemp, removed on exit), so a fetched image still shows.
 import { bundledCommand } from '../shell/daemon.ts'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, unlinkSync, utimesSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readSync, rmSync, statSync, unlinkSync, utimesSync } from 'node:fs'
 import { mkdir, rename, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -27,10 +27,48 @@ const MEMORY_ENTRIES = 512
 /** Conversion processes at a time. */
 const CONVERSIONS = 2
 const ENABLED = process.env.KOKO_IMAGE_FILES !== '0'
-const EXTENSIONS: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'image/avif': 'avif' }
+const EXTENSIONS: Record<string, string> = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp', 'image/avif': 'avif', 'image/svg+xml': 'svg' }
 
 /** The media type a local image file carries, by extension; anything unlisted is written as PNG. */
-export const localImageMediaType = (file: string): string => /\.(?:jpe?g|jfif)$/i.test(file) ? 'image/jpeg' : /\.gif$/i.test(file) ? 'image/gif' : 'image/png'
+export const localImageMediaType = (file: string): string => /\.(?:jpe?g|jfif)$/i.test(file)
+  ? 'image/jpeg'
+  : /\.gif$/i.test(file)
+    ? 'image/gif'
+    : /\.webp$/i.test(file)
+      ? 'image/webp'
+      : /\.avif$/i.test(file)
+        ? 'image/avif'
+        : 'image/png'
+
+/** Returns `true` when leading WebP bytes indicate an animated WebP container (`VP8X` animation flag or `ANIM` chunk). */
+export function isAnimatedWebpBytes(bytes: Uint8Array): boolean {
+  if (bytes.length < 21) return false
+  if (bytes[0] !== 0x52 || bytes[1] !== 0x49 || bytes[2] !== 0x46 || bytes[3] !== 0x46) return false
+  if (bytes[8] !== 0x57 || bytes[9] !== 0x45 || bytes[10] !== 0x42 || bytes[11] !== 0x50) return false
+  // Extended WebP header (`VP8X`) puts the animation bit (0x02) at byte 20.
+  if (bytes[12] === 0x56 && bytes[13] === 0x50 && bytes[14] === 0x38 && bytes[15] === 0x58) {
+    if ((bytes[20]! & 0x02) !== 0) return true
+  }
+  for (let i = 12; i + 4 <= Math.min(bytes.length, 64); i++) {
+    if (bytes[i] === 0x41 && bytes[i + 1] === 0x4e && bytes[i + 2] === 0x49 && bytes[i + 3] === 0x4d) return true
+  }
+  return false
+}
+
+function isAnimatedWebpFile(file: string): boolean {
+  try {
+    const fd = openSync(file, 'r')
+    try {
+      const header = new Uint8Array(64)
+      const n = readSync(fd, header, 0, header.length, 0)
+      return isAnimatedWebpBytes(header.subarray(0, n))
+    } finally {
+      closeSync(fd)
+    }
+  } catch {
+    return false
+  }
+}
 
 let folder: string | null = null
 function cacheFolder() {
@@ -181,11 +219,13 @@ async function prepare(source: string, maxPx: number, width: number | null): Pro
   if (!ENABLED) return null
   const target = imageSource(source)
   if (!target || target.kind === 'remote') return null
-  let full: string, id: string, media: string
+  let full: string, id: string, media: string, animated = false
   if (target.kind === 'inline') {
     const comma = target.value.indexOf(',')
     media = target.value.slice(5, target.value.indexOf(';')).toLowerCase().replace(/^image\/jpg$/, 'image/jpeg')
-    full = await storeImageBytes(Buffer.from(target.value.slice(comma + 1), 'base64'), media)
+    const raw = Buffer.from(target.value.slice(comma + 1), 'base64')
+    animated = media === 'image/gif' || (media === 'image/webp' && isAnimatedWebpBytes(raw))
+    full = await storeImageBytes(raw, media)
     id = path.basename(full).replace(/\.\w+$/, '')
   } else {
     if (!path.isAbsolute(target.value)) return null
@@ -193,9 +233,10 @@ async function prepare(source: string, maxPx: number, width: number | null): Pro
     full = target.value
     id = hex(`${full}:${stat.size}:${stat.mtimeMs}`)
     media = localImageMediaType(full)
+    animated = media === 'image/gif' || (media === 'image/webp' && isAnimatedWebpFile(full))
   }
-  // Small enough already, or animated (a GIF keeps its frames).
-  if (media === 'image/gif' || (width != null && width <= maxPx)) return { inline: full, full }
+  // Small enough already, animated (GIF/animated WebP keep their frames), or AVIF (leave original intact).
+  if (animated || media === 'image/avif' || (width != null && width <= maxPx)) return { inline: full, full }
   const jpeg = process.platform === 'darwin' && media === 'image/jpeg'
   const inline = path.join(cacheFolder(), `${id}-w${maxPx}.${jpeg ? 'jpg' : 'png'}`)
   if (existsSync(inline)) { touch(inline); return { inline, full } }

@@ -111,6 +111,16 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
   const [textPreview, setTextPreview] = useState<{ assetId: string; name: string; size: number } | null>(null)
   // Keyboard focus reveals the footer too: tabbing must not land on invisible actions.
   const [focused, setFocused] = useState(false)
+  const focusTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const handleFocusIn = () => {
+    if (focusTimer.current) { clearTimeout(focusTimer.current); focusTimer.current = null }
+    setFocused(true)
+  }
+  const handleFocusOut = () => {
+    if (focusTimer.current) clearTimeout(focusTimer.current)
+    focusTimer.current = setTimeout(() => { focusTimer.current = null; setFocused(false) }, 0)
+  }
+  useEffect(() => () => { if (focusTimer.current) clearTimeout(focusTimer.current) }, [])
   const [editing, setEditing] = useState(false)
   const renderer = useGpuixRequired()
   const body = useRef<PublicInstance | null>(null)
@@ -260,8 +270,8 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
                 hover while it travels onto Copy; hidden, it takes no pointer so it shows no hand. */}
             <div
               testId="user-footer"
-              onFocus={() => setFocused(true)}
-              onBlur={() => setFocused(false)}
+              onFocus={handleFocusIn}
+              onBlur={handleFocusOut}
               // The actions fade in over 150 ms and out over 100 ms (opacity only: they sit under the text, no slide).
               paintTransform={revealTransform(hover || focused, false)}
               style={{
@@ -323,7 +333,10 @@ function FileChip({ name, assetId, onPreview }: { name: string; assetId?: string
         'aria-label': `Preview ${name}`,
         testId: `attachment-text-chip-${assetId}`,
         onClick: onPreview,
-        onKeyDown: (e: { key?: string }) => { if (e.key === 'enter' || e.key === 'space') onPreview() },
+        onKeyDown: (e: { key?: string; preventDefault?: () => void }) => {
+          const k = e.key?.toLowerCase()
+          if (k === 'enter' || k === 'space' || e.key === ' ') { e.preventDefault?.(); onPreview() }
+        },
       } : {})}
       style={{ display: 'flex', alignItems: 'center', gap: 6, height: 28, maxWidth: 256, paddingLeft: 8, paddingRight: 8, borderRadius: 14, borderWidth: 1, borderColor: t.border, backgroundColor: raisedFill(g, t.composer), cursor: onPreview ? 'pointer' : undefined }}
     >

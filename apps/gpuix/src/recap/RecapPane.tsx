@@ -104,7 +104,7 @@ export function RecapPane({ threadId }: { threadId: string }) {
       {recap ? (
         <div testId="recap-scroll" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', flexGrow: 1, minHeight: 0, overflow: 'scroll' }}>
           <div style={{ display: 'flex', flexDirection: 'column', width: '100%', maxWidth: 720, paddingLeft: 24, paddingRight: 24, paddingTop: 20, paddingBottom: 32 }}>
-            <FencedMarkdown testId="recap-body" document source={recap.text} theme={cachedMarkdownTheme(t)} style={{ color: t.text, userSelect: 'text' }} />
+            <FencedMarkdown testId="recap-body" document threadId={threadId} source={recap.text} theme={cachedMarkdownTheme(t)} style={{ color: t.text, userSelect: 'text' }} />
             <Label color={t.textTertiary} size={12} style={{ marginTop: 24 }}>{RECAP_FOOTNOTE}</Label>
           </div>
         </div>

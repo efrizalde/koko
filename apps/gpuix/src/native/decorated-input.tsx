@@ -19,7 +19,7 @@ export function DecoratedTextarea({ decorations, ...props }: TextareaProps & { t
     if (mounted.current == null) return
     const nextDecorations = latest.current.decorations
     const nextEncoded = nextDecorations.length === 0 ? '[]' : JSON.stringify(nextDecorations)
-    if (!force && !needsRetry.current && nextDecorations.length === 0 && lastApplied.current === '[]') return
+    if (!force && !needsRetry.current && lastApplied.current === nextEncoded) return
     try {
       decoratedInputCapabilities(renderer).setInputDecorations(mounted.current, nextDecorations, latest.current.value)
       needsRetry.current = false

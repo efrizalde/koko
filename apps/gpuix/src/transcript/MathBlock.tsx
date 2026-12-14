@@ -11,15 +11,13 @@ import { CopyAction } from './bubble.tsx'
 import { Segmented } from '../kit/Segmented.tsx'
 import { CODE, TEXT, muted } from './kit.tsx'
 import { CodeChunk, lineChunks } from './markdown.tsx'
-import { formulaColor, renderMath, type FormulaImage } from './math.ts'
-import { webHost } from '../native/webview.ts'
+import { formulaColor, mathAvailable, renderMath, type FormulaImage } from './math.ts'
 import { formulaLabel, formulaNote, type FormulaStatus } from './mathFallback.ts'
 
 /** The formula sits in the code surface's padding; past this height it scales down to fit. */
 const CANVAS = { top: 8, side: 16, bottom: 16, maxHeight: 384 }
-let lastWidth = 640
 
-export function useFormula(tex: string, color: string, embedded: boolean = webHost.available): { status: FormulaStatus; image?: FormulaImage } {
+export function useFormula(tex: string, color: string, embedded: boolean = mathAvailable()): { status: FormulaStatus; image?: FormulaImage } {
   const [result, setResult] = useState<{ tex: string; color: string; image: FormulaImage | null } | null>(null)
   useEffect(() => {
     if (!embedded) return
@@ -41,12 +39,17 @@ export const MathBlock = memo(function MathBlock({ tex, source, showSource, onSo
   const t = useTheme()
   const renderer = useGpuixRequired()
   const formula = useFormula(tex, formulaColor(t.text, t.variant === 'dark'))
-  const [width, setWidth] = useState(lastWidth)
-  const node = useRef<PublicInstance | null>(null)
+  const [width, setWidth] = useState(640)
+  const widthRef = useRef(640)
   const [mounted, setMounted] = useState<PublicInstance | null>(null)
   useEffect(() => {
     if (!mounted) return
-    return observeElementBounds(renderer, mounted.id, event => { if (event.rect && Math.abs(event.rect.width - lastWidth) >= 1) { lastWidth = event.rect.width; setWidth(event.rect.width) } })
+    return observeElementBounds(renderer, mounted.id, event => {
+      if (event.rect && Math.abs(event.rect.width - widthRef.current) >= 1) {
+        widthRef.current = event.rect.width
+        setWidth(event.rect.width)
+      }
+    })
   }, [renderer, mounted])
   const image = formula.status === 'ready' ? formula.image : null
   const showImage = !!image && !showSource
@@ -54,7 +57,7 @@ export const MathBlock = memo(function MathBlock({ tex, source, showSource, onSo
   const scale = image ? Math.min(1, inner / image.width, CANVAS.maxHeight / image.height) : 1
   const chunks = lineChunks(source)
   const alt = `Math formula: ${tex.length > 200 ? `${tex.slice(0, 200)}…` : tex}`
-  return <div ref={el => { node.current = el; setMounted(el) }} testId="math-block" data-state={formula.status} style={{ display: 'flex', flexDirection: 'column', borderRadius: CODE.radius, overflow: 'hidden', backgroundColor: t.codeSurface }}>
+  return <div ref={setMounted} testId="math-block" data-state={formula.status} style={{ display: 'flex', flexDirection: 'column', borderRadius: CODE.radius, overflow: 'hidden', backgroundColor: t.codeSurface }}>
     <div testId="code-header" style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 40, paddingTop: 6, paddingBottom: 6, paddingLeft: 8, paddingRight: 8 }}>
       <div style={{ display: 'flex', flexGrow: 1, minWidth: 0, alignItems: 'center' }}>
         {image ? <Segment source={showSource} onChange={onSource} /> : <Label color={muted(t)} style={{ paddingLeft: 4 }}>{formulaLabel(formula.status)}</Label>}
@@ -62,7 +65,7 @@ export const MathBlock = memo(function MathBlock({ tex, source, showSource, onSo
       <CopyAction text={source} testId="math-copy" />
     </div>
     {showImage
-      ? <div testId="math-canvas" role="region" aria-label={alt} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', paddingTop: CANVAS.top, paddingLeft: CANVAS.side, paddingRight: CANVAS.side, paddingBottom: CANVAS.bottom }}>
+      ? <div testId="math-canvas" role="img" aria-label={alt} style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', paddingTop: CANVAS.top, paddingLeft: CANVAS.side, paddingRight: CANVAS.side, paddingBottom: CANVAS.bottom }}>
         <img testId="math-image" src={image!.path} alt={alt} objectFit="contain" style={{ width: image!.width * scale, height: image!.height * scale }} />
       </div>
       : chunks.slice(0, 1).map((chunk, i) => <CodeChunk key={i} text={chunk} language="tex" wrap={false} />)}

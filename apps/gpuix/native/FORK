@@ -67,9 +67,12 @@ repo=https://github.com/efrizalde/gpuix.git
 # menus and the hover underline only while their hitbox is under the pointer (zed `Hitbox::is_under_pointer`), so a card
 # painted over them keeps its clicks; GPUI's PinchEvent reaches JS as `pinch` (`scale`, `x`, `y`, `touchPhase`) with
 # `simulatePinch` for the checks. No shader change. Fast-forwarded into both forks' `next` and `koko`.
-commit=20968877400047cf9d9bcef7efadc9a17421cb54
+# `chat-perf-rich-markdown`: pre-allocated virtual lists, animated WebP/GIF frame decoding with reduced-motion
+# support, incremental streaming Markdown (`MarkdownStream`) with mid-stream clickable link hitboxes, retained
+# subtree/text paint caching, scroll optimizations, and extended AccessKit attributes across GPUI and gpuix-native.
+commit=10cc0dde658eb8682366fd744591bf5de3c84c3d
 # The zed submodule commit `commit` records; update.sh refuses a checkout that differs.
-zed=7fbbe8a27c24cf960483ce66a6f21b2dc461440a
+zed=ef86db875e3de55858fa2725b0e56fc6aaeb441d
 # The upstream tag `commit` is based on. It must be `@gpuix/native@<VERSION>`.
 upstream=@gpuix/native@0.11.0
 

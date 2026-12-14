@@ -1963,9 +1963,9 @@ export function ComposerView(input: ComposerViewProps) {
               <Button variant="primary" size="sm" testId="queued-edit-save" disabled={!canSend} onClick={() => void submit()}>Save</Button>
             </div>
           )}
-          {feedback && !error && <div testId="composer-feedback"><Label color={muted(t, 0.6)} size={12}>{feedback}</Label></div>}
+          {feedback && !error && <div testId="composer-feedback" role="status" aria-label={feedback}><Label color={muted(t, 0.6)} size={12}>{feedback}</Label></div>}
           {error && (
-            <div style={{ display: 'flex', paddingTop: 6 }}>
+            <div testId="composer-error" role="alert" aria-label={error} style={{ display: 'flex', paddingTop: 6 }}>
               <Label color={t.red} size={12} lineHeight={16}>
                 {error}
               </Label>

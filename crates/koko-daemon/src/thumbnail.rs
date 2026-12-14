@@ -1,7 +1,38 @@
 //! Bounded, static previews. Originals retain their format and animation.
 use anyhow::{Context, Result, ensure};
+use image::AnimationDecoder as _;
+use image::codecs::gif::GifDecoder;
+use image::codecs::webp::WebPDecoder;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 use std::io::Cursor;
+
+/// Maximum animated image size returned inline without static flattening.
+pub const MAX_ANIMATED_PREVIEW_BYTES: usize = 25 * 1024 * 1024;
+
+/// Returns `true` when `bytes` is a multi-frame GIF or animated WebP container.
+pub fn is_animated_image(bytes: &[u8]) -> bool {
+    if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        return GifDecoder::new(Cursor::new(bytes)).ok().is_some_and(|decoder| decoder.into_frames().take(2).count() > 1);
+    }
+    if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return WebPDecoder::new(Cursor::new(bytes)).ok().is_some_and(|decoder| decoder.has_animation());
+    }
+    false
+}
+
+/// Canonical MIME type for animated GIF/WebP payloads.
+pub fn animated_mime(bytes: &[u8]) -> Option<&'static str> {
+    if !is_animated_image(bytes) {
+        return None;
+    }
+    if bytes.starts_with(b"GIF8") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else {
+        None
+    }
+}
 
 pub const WIDTH: u32 = 560;
 pub const HEIGHT: u32 = 352;
@@ -206,5 +237,57 @@ mod tests {
         let bottom = logo.get_pixel(64, 122).0;
         assert!(top[0] > 200 && top[2] < 60, "top should be red, got {top:?}");
         assert!(bottom[2] > 200 && bottom[0] < 60, "bottom should be blue, got {bottom:?}");
+    }
+
+    #[test]
+    fn animated_image_detection_distinguishes_static_and_multiframe() {
+        use image::{Delay, Frame, codecs::gif::GifEncoder};
+
+        let static_png_img = DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(4, 4, image::Rgba([10, 20, 30, 255])));
+        let mut png = Cursor::new(Vec::new());
+        static_png_img.write_to(&mut png, ImageFormat::Png).unwrap();
+        assert!(!is_animated_image(png.get_ref()));
+
+        // Single-frame GIF is not animated.
+        let mut gif1 = Cursor::new(Vec::new());
+        {
+            let mut enc = GifEncoder::new(&mut gif1);
+            let frame = Frame::from_parts(
+                image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255])),
+                0,
+                0,
+                Delay::from_numer_denom_ms(100, 1),
+            );
+            enc.encode_frame(frame).unwrap();
+        }
+        assert!(!is_animated_image(gif1.get_ref()));
+
+        // Two-frame GIF is animated.
+        let mut gif2 = Cursor::new(Vec::new());
+        {
+            let mut enc = GifEncoder::new(&mut gif2);
+            enc.encode_frames([
+                Frame::from_parts(
+                    image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255])),
+                    0,
+                    0,
+                    Delay::from_numer_denom_ms(100, 1),
+                ),
+                Frame::from_parts(
+                    image::RgbaImage::from_pixel(4, 4, image::Rgba([0, 255, 0, 255])),
+                    0,
+                    0,
+                    Delay::from_numer_denom_ms(100, 1),
+                ),
+            ])
+            .unwrap();
+        }
+        assert!(is_animated_image(gif2.get_ref()));
+        assert_eq!(animated_mime(gif2.get_ref()), Some("image/gif"));
+
+        // Static WebP is not animated.
+        let mut webp = Cursor::new(Vec::new());
+        static_png_img.write_to(&mut webp, ImageFormat::WebP).unwrap();
+        assert!(!is_animated_image(webp.get_ref()));
     }
 }

@@ -673,12 +673,26 @@ function PrimaryAction({
 }) {
   const t = useTheme()
   const [hover, setHover] = useState(false)
+  const [focused, setFocused] = useState(false)
   return (
     <div
       testId={testId}
+      role="button"
+      tabIndex={0}
+      aria-label={label}
+      aria-current={active ? 'page' : undefined}
       onMouseEnter={() => setHover(true)}
       onMouseLeave={() => setHover(false)}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
       onClick={onClick}
+      onKeyDown={(e) => {
+        const k = e.key?.toLowerCase()
+        if (k === 'enter' || k === 'space' || e.key === ' ') {
+          e.preventDefault?.()
+          onClick()
+        }
+      }}
       style={{
         display: 'flex',
         alignItems: 'center',
@@ -688,7 +702,7 @@ function PrimaryAction({
         paddingRight: 8,
         borderRadius: 8,
         cursor: 'pointer',
-        ...(active ? { backgroundColor: accentActive(t) } : hover ? { backgroundColor: accent(t) } : {}),
+        ...(active ? { backgroundColor: accentActive(t) } : hover || focused ? { backgroundColor: accent(t) } : {}),
         ...pressRow(t, active ? accentActive(t) : accent(t)),
       }}
     >
@@ -698,8 +712,8 @@ function PrimaryAction({
       <Label color={active ? t.text : resting(t)} truncate style={{ flexGrow: 1 }}>
         {label}
       </Label>
-      {draft && !(shortcut && hover) && <Icon source={N.pencil} size={12} color={muted(t, 0.65)} />}
-      {shortcut && hover && <Kbd keys={shortcut} />}
+      {draft && !(shortcut && (hover || focused)) && <Icon source={N.pencil} size={12} color={muted(t, 0.65)} />}
+      {shortcut && (hover || focused) && <Kbd keys={shortcut} />}
     </div>
   )
 }

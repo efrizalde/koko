@@ -1,4 +1,4 @@
-import { usePaneAccess, useApp } from '../state.ts'
+import { usePaneAccess } from '../state.ts'
 import { useGpuixRequired, type PublicInstance } from "@gpuix/react"
 import { useEffect, useRef, useState, useSyncExternalStore } from "react"
 import { observeElementBounds, type LayoutRect } from "../native/layout.ts"
@@ -32,23 +32,52 @@ const occlude = (layer: number, rect: LayoutRect | null) => {
 }
 /** Cut native pages out of each pane's whole stack (card width, stack height); the card's own rounded cut stays too. */
 function occludeStacks() {
-  const panes = new Set([...stacks.values()].map(value => value.pane))
+  const panes = new Set<string>()
+  for (const value of stacks.values()) panes.add(value.pane)
   for (const [pane, layer] of stackLayers) if (!panes.has(pane)) { occlude(layer, null); stackLayers.delete(pane); stackSent.delete(layer) }
   for (const pane of panes) {
-    const card = [...cards.values()].find(value => value.pane === pane)?.rect
-    const stack = [...stacks.values()].find(value => value.pane === pane)?.rect
+    let card: LayoutRect | undefined
+    for (const value of cards.values()) if (value.pane === pane) { card = value.rect; break }
+    let stack: LayoutRect | undefined
+    for (const value of stacks.values()) if (value.pane === pane) { stack = value.rect; break }
     let layer = stackLayers.get(pane)
     if (layer === undefined) { layer = -1_000_000 - ++nextStackLayer; stackLayers.set(pane, layer) }
-    occlude(layer, card && stack ? composerCardRects().find(rect => rect.x === card.x && rect.width === card.width) ?? null : null)
+    const union = card && stack ? (() => {
+      const y = Math.min(card.y, stack.y), bottom = Math.max(card.y + card.height, stack.y + stack.height)
+      return { ...card, y, height: bottom - y }
+    })() : null
+    occlude(layer, union)
   }
 }
 const listeners = new Set<() => void>()
-let height = 0
+const publishedHeights = new Map<string, number>()
+function paneHeight(paneId: string): number {
+  let priority = -1
+  let max = 0
+  for (const value of measurements.values()) {
+    if (value.pane !== paneId) continue
+    if (value.priority > priority) {
+      priority = value.priority
+      max = value.height
+    } else if (value.priority === priority && value.height > max) {
+      max = value.height
+    }
+  }
+  return max
+}
 function publish() {
   occludeStacks()
-  const priority = Math.max(-1, ...[...measurements.values()].map(value => value.priority))
-  const next = Math.max(0, ...[...measurements.values()].filter(value => value.priority === priority).map(value => value.height))
-  height = next
+  const activePanes = new Set<string>()
+  for (const value of measurements.values()) activePanes.add(value.pane)
+  let changed = false
+  for (const [paneId] of publishedHeights) {
+    if (!activePanes.has(paneId)) { publishedHeights.delete(paneId); changed = true }
+  }
+  for (const paneId of activePanes) {
+    const next = paneHeight(paneId)
+    if (publishedHeights.get(paneId) !== next) { publishedHeights.set(paneId, next); changed = true }
+  }
+  if (!changed) return
   for (const listener of listeners) listener()
 }
 const subscribe = (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener) } }
@@ -56,12 +85,7 @@ const subscribe = (listener: () => void) => { listeners.add(listener); return ()
 /** Zero while unmounted. No polling and safe to consume before an editor exists. */
 export function useComposerOverlayHeight(): number {
   const pane = usePaneAccess()
-  useApp(s => s.selectedId)
-  return useSyncExternalStore(subscribe, () => {
-    const own = [...measurements.values()].filter(value => value.pane === pane.id)
-    const priority = Math.max(-1, ...own.map(value => value.priority))
-    return Math.max(0, ...own.filter(value => value.priority === priority).map(value => value.height))
-  })
+  return useSyncExternalStore(subscribe, () => paneHeight(pane.id))
 }
 
 /** Attach to the card (priority 0) or complete floating stack (priority 1).

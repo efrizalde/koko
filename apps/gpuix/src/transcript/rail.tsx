@@ -70,9 +70,20 @@ export const MessageRail = memo(function MessageRail({ items, active, height, bo
           key={item.id}
           testId={`message-jump-${first + index}`}
           role="button"
+          tabIndex={0}
           aria-label={item.label}
+          aria-current={item.id === active ? 'true' : undefined}
           onMouseEnter={() => setHovered(item.id)}
+          onFocus={() => setHovered(item.id)}
+          onBlur={() => setHovered(h => (h === item.id ? null : h))}
           onClick={() => onJump(item.id)}
+          onKeyDown={e => {
+            const k = e.key?.toLowerCase()
+            if (k === 'enter' || k === 'space' || e.key === ' ') {
+              e.preventDefault?.()
+              onJump(item.id)
+            }
+          }}
           style={{ display: 'flex', alignItems: 'center', flexShrink: 0, width: COLUMN_WIDTH, height: ROW, cursor: 'pointer' }}
         >
           <motion.div

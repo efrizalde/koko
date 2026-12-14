@@ -47,7 +47,7 @@ export function MarkdownPreview({ source, threadId, file, editable = false, onCh
   }
   return <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
     {doc && <FrontMatterProperties doc={doc} editable={editable && !!onChange} onApply={apply} />}
-    {parts.map((part, i) => part.kind === 'text' ? <FencedMarkdown key={i} document source={part.text} definitions={definitionText} theme={cachedMarkdownTheme(t)} /> :
-      <ThreadImage key={i} threadId={threadId ?? null} source={base && imageSource(part.source)?.kind === 'local' && !part.source.startsWith('~/') && !part.source.startsWith('file:') ? p.resolve(p.dirname(base), part.source) : part.source} alt={part.alt} />)}
+    {parts.map((part, i) => part.kind === 'text' ? <FencedMarkdown key={i} document threadId={threadId} source={part.text} definitions={definitionText} theme={cachedMarkdownTheme(t)} /> :
+      <ThreadImage key={i} threadId={threadId ?? null} source={base && imageSource(part.source)?.kind === 'local' && !part.source.startsWith('~/') && !part.source.startsWith('file:') ? p.resolve(p.dirname(base), part.source) : part.source} alt={part.alt} poster={part.poster} isVideo={part.isVideo} />)}
   </div>
 }

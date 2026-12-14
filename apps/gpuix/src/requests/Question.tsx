@@ -4,6 +4,7 @@
 // last row, "Something else…", becomes the answer field in place. The focused option's preview sits beside the rows when the
 // card is at least 640 pt wide, else under the focused row. Attach adds an image, a window capture or a file to the answer (the
 // "Point for me" kinds, `attach.ts`), which the daemon passes to the agent as paths. Spec: `.koko-artifacts/ade-69-71/qcard/`.
+import { FencedMarkdown } from '../transcript/markdown.tsx'
 import { problemSentence } from '../problems/sentence.ts'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import type { ChildProcess } from 'node:child_process'
@@ -148,7 +149,7 @@ function QuestionBody({ text }: { text: string }) {
   const k = useCardTokens()
   return (
     <div testId="question-body" style={{ display: 'flex', flexDirection: 'column', marginLeft: 34, marginTop: 2, maxHeight: 220, overflowY: 'scroll', minWidth: 0 }}>
-      <markdown source={text} theme={questionMarkdown(k.t, k.chipBg, 'body')} style={{ color: k.t.textSecondary, userSelect: 'text' }} />
+      <FencedMarkdown source={text} theme={questionMarkdown(k.t, k.chipBg, 'body')} style={{ color: k.t.textSecondary, userSelect: 'text' }} />
     </div>
   )
 }
@@ -176,7 +177,7 @@ function PreviewWell({ option, own, layout, expanded, onToggle }: { option: Ques
     ? <Label color={k.t.textTertiary} size={11} lineHeight={16} weight={500} style={{ position: 'absolute', top: 7, right: 10 } as never}>{preview.language}</Label>
     : null
   const body = preview && (
-    <markdown source={previewSource(preview, clamped ? preview.lines.slice(0, PREVIEW_LINES) : preview.lines)} theme={questionMarkdown(k.t, k.chipBg, code ? `code:${preview.language}` : 'prose')} style={{ color: k.t.text, userSelect: 'text' }} />
+    <FencedMarkdown source={previewSource(preview, clamped ? preview.lines.slice(0, PREVIEW_LINES) : preview.lines)} theme={questionMarkdown(k.t, k.chipBg, code ? `code:${preview.language}` : 'prose')} style={{ color: k.t.text, userSelect: 'text' }} />
   )
   if (layout === 'pane') {
     return (
