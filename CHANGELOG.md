@@ -1,5 +1,15 @@
 # Versions and what shipped
 
+### Stable 0.2.2 · 2026-12-14
+
+UltraCode is now its own toggle, independent of effort, on supported Claude models: turning it on or off no longer changes your effort level, unsupported models keep it disabled, and the model picker reopens Favorites after a favorite pick and applies another provider's effort only when you pick one of its models. Thread details and Activity are more predictable: the details panel hides its scrollbar while staying scrollable, its visibility checklist matches what is shown, checking Notes opens an empty editor, a detected pull request appears under Linked items, the Open in row remembers your editor, Activity group headers stay sticky with Settled starting collapsed, and side chats created after a delivered steering message no longer break. Behind the scenes, client notifications on the daemon's tool endpoint are accepted silently and never answered, so a notification right after discovery can no longer drop the server before its tools list. And a send held by its agent's update now shows as waiting for that update on desktop and mobile; if the update fails or takes too long, the send fails cleanly with a typed, retryable reason instead of starting a turn, and queued follow-ups stay held by the agent they were aimed at until its update ends.
+
+- [Separate UltraCode from effort and fix model picker switching](https://github.com/efrizalde/koko/pull/490)
+- [Fix thread details, Activity groups, and side-chat creation](https://github.com/efrizalde/koko/pull/500)
+- [Accept client notifications silently, never answer them](https://github.com/efrizalde/koko/pull/491)
+- [Show a send waiting on its agent update, fail it cleanly if the update fails](https://github.com/efrizalde/koko/pull/501)
+- [Published macOS, Windows, Linux, and Android assets](https://github.com/efrizalde/koko/releases/tag/release-v0.2.2)
+
 ### Stable 0.2.1 · 2026-12-14
 
 A hotfix for translucent windows. Your own messages no longer turn grey: on whole-window glass the fade meant for very long, collapsed messages was applied to every message, so a one-line message faded out completely and short ones lost their last lines. It now appears only on messages that are actually collapsed behind Show more. The Queue and Steer control beside the stop button rests as its icon again; hovering slides the mode name and chevron out beside it without moving the icon, and clicking anywhere on it opens the Queue and Steer menu. Enter and Cmd or Ctrl+Enter still send.
