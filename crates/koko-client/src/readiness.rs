@@ -100,7 +100,7 @@ mod tests {
         // Another data directory's token, a replayed challenge, and a proof
         // re-labelled with another pid all fail.
         assert!(!verify("token-b", challenge, &report));
-        assert!(!verify("token-a", "fedcba9876543210fedcba9876543210", &report));
+        assert!(!verify("token-a", &"fedcba9876543210".repeat(2), &report));
         let mut relabelled = report.clone();
         relabelled.pid = 99;
         assert!(!verify("token-a", challenge, &relabelled));
