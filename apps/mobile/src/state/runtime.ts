@@ -1418,7 +1418,7 @@ export async function refresh(machineId?: unknown) {
         // Other machines' waiting approvals stay (`syncRemoteApprovals`): this computer lists only its own.
         approvals: [...approvals.approvals, ...remoteApprovalList()],
         // Other machines' queued prompts stay (`refreshRemoteQueue`): this computer lists only its own.
-        queue: [...queue.messages, ...state.queue.filter((item) => remoteOwner(item.thread_id))],
+        queue: [...withBlocked(queue.messages, queue.blocked), ...state.queue.filter((item) => remoteOwner(item.thread_id))],
         activity: list.activity,
         omitted: list.omitted,
         error: null,
@@ -1753,6 +1753,13 @@ export async function ensureThread(id: string) {
 }
 
 /** Re-read one thread's queue from its machine: after a refused move, the list on screen may be stale. */
+/** Attach each held message's reason from `queue.list`'s `blocked` side list. */
+function withBlocked<T extends { id: string }>(messages: T[], blocked?: { message_id: string; reason: string }[]): T[] {
+  if (!blocked?.length) return messages;
+  const reasons = new Map(blocked.map((b) => [b.message_id, b.reason]));
+  return messages.map((m) => (reasons.has(m.id) ? { ...m, blocked_reason: reasons.get(m.id) } : m));
+}
+
 export function refreshQueue(id: string) {
   refreshRemoteQueue(id);
 }
@@ -1763,7 +1770,7 @@ function refreshRemoteQueue(id: string) {
   void rpc("queue.list", { thread_id: id })
     .then((result) => {
       if (epoch !== generation) return;
-      publish({ queue: [...state.queue.filter((item) => item.thread_id !== id), ...result.messages.filter((item) => item.thread_id === id)] });
+      publish({ queue: [...state.queue.filter((item) => item.thread_id !== id), ...withBlocked(result.messages, result.blocked).filter((item) => item.thread_id === id)] });
     })
     .catch(() => {});
 }

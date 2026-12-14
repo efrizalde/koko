@@ -400,6 +400,7 @@ mod tests {
             is_default: false,
             parameters: Vec::new(),
             variants: Vec::new(),
+            image_input: None,
         }
     }
 

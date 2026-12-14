@@ -83,6 +83,7 @@ fn parse_codex_model(item: &Value) -> Option<ProviderModel> {
         is_default: item.get("isDefault").and_then(Value::as_bool).unwrap_or(false),
         parameters: Vec::new(),
         variants: Vec::new(),
+        image_input: crate::models::image_input_from(item),
     })
 }
 
