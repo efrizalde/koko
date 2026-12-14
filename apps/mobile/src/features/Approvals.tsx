@@ -36,7 +36,7 @@ import { pickRequestInput } from "../../../../packages/koko-client/src/pickReque
 import { answerKind, answerStubTitle, visualAnswerInput, ANSWER_COPY } from "../../../../packages/koko-client/src/visualAnswer";
 import { displayCommand } from "../../../../packages/koko-client/src/displayCommand";
 import { commandOf } from "../../../../packages/koko-client/src/signIn";
-import { toolLine, unwrapShellCommand } from "../../../../packages/koko-client/src/toolActivity";
+import { approvalHeadline, toolLine, unwrapShellCommand } from "../../../../packages/koko-client/src/toolActivity";
 import type { QuestionDeadline } from "../state/protocol";
 import { actOnRequest, useRequestProgress } from "../state/requestProgress";
 import { clearQuestionDraft, questionDraft, saveQuestionDraft, useQuestionDrafts } from "../state/questionDrafts";
@@ -399,12 +399,13 @@ function DecisionPanel({ approval }: { approval: ApprovalRequest }) {
   }
   const activity = toolLine({ id: approval.id, name: approval.tool_name, input: approval.input }, false);
   const command = activity.kind === "command" ? unwrapShellCommand(commandOf(approval.input)) : "";
+  // The headline asks the question ("Edit 3 files?"); the screen-reader label matches it.
+  const headline = userInput
+    ? "Question from agent"
+    : approvalHeadline({ id: approval.id, name: approval.tool_name, input: approval.input }, connector);
   return (
-    <RequestCardShell label={userInput ? "Question from agent" : "Approval needed"}>
-      <RequestHeader
-        icon={userInput ? "text.bubble" : "hand.raised"}
-        title={userInput ? "Question from agent" : "Approval needed"}
-      />
+    <RequestCardShell label={headline}>
+      <RequestHeader icon={userInput ? "text.bubble" : "hand.raised"} title={headline} />
       {(connector || approval.summary !== approval.tool_name) && (
         <T>
           {connector

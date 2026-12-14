@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 
-import { isImageGenerationTool, humanizeToolName, isAgentLaunchTool, runtimeActivityPrompt, runtimeActivityResult, summarizeToolCalls, toolLine, toolLineCounts, toolSummaryPhrases, toolTarget, toolVisualKind } from "../src/toolActivity.ts"
+import { approvalHeadline, isImageGenerationTool, humanizeToolName, isAgentLaunchTool, runtimeActivityPrompt, runtimeActivityResult, summarizeToolCalls, toolLine, toolLineCounts, toolSummaryPhrases, toolTarget, toolVisualKind } from "../src/toolActivity.ts"
 
 const call = (name, input) => ({ id: "tool-1", name, input })
 
@@ -430,4 +430,56 @@ test("locations name the target of a write and the chip target of a delete", () 
   assert.equal(toolLine(write, false).detail, "repo/new.rs")
   assert.deepEqual(toolTarget(call("delete", { locations: [{ path: "/repo/old.rs" }] })), { kind: "files", paths: ["/repo/old.rs"] })
   assert.deepEqual(toolTarget(call("edit", { locations: [{ path: "/repo/a.rs" }] })), { kind: "files", paths: ["/repo/a.rs"] })
+})
+
+test("an approval headline asks the question, by kind and file count", () => {
+  assert.equal(approvalHeadline(call("Bash", { command: "bun test" })), "Run a command?")
+  assert.equal(approvalHeadline(call("Edit", { file_path: "a.ts", old_string: "x", new_string: "y" })), "Edit a file?")
+  assert.equal(
+    approvalHeadline(call("apply_patch", { changes: [{ path: "a.ts" }, { path: "b.ts" }, { path: "c.ts" }] })),
+    "Edit 3 files?",
+  )
+  assert.equal(
+    approvalHeadline(call("apply_patch", { patch: "*** Begin Patch\n*** Update File: a.ts\n*** Add File: b.ts\n*** End Patch" })),
+    "Edit 2 files?",
+  )
+  assert.equal(approvalHeadline(call("MultiEdit", { file_path: "a.ts", edits: [{}, {}] })), "Edit a file?")
+  assert.equal(approvalHeadline(call("Write", { file_path: "new.ts", content: "x" })), "Create a file?")
+  assert.equal(approvalHeadline(call("Read", { file_path: "a.ts" })), "Read a file?")
+  assert.equal(approvalHeadline(call("delete", { locations: [{ path: "a" }, { path: "b" }] })), "Delete 2 files?")
+  assert.equal(approvalHeadline(call("move", { from: "a.ts", to: "b.ts" })), "Move a file?")
+  assert.equal(approvalHeadline(call("Grep", { pattern: "x", path: "src" })), "Search your files?")
+  assert.equal(approvalHeadline(call("WebSearch", { query: "koko" })), "Search the web?")
+  assert.equal(approvalHeadline(call("WebFetch", { url: "https://example.com" })), "Open a web page?")
+  assert.equal(approvalHeadline(call("Task", { description: "look", prompt: "look" })), "Start another agent?")
+  assert.equal(approvalHeadline(call("TodoWrite", { todos: [] })), "Update the plan?")
+  assert.equal(approvalHeadline(call("ExitPlanMode", { plan: "do it" })), "Start implementing this plan?")
+  assert.equal(approvalHeadline(call("image_generation", { prompt: "a cat" })), "Create an image?")
+})
+
+test("an approval headline never understates the action", () => {
+  // A shell call stays a command however benign its first word looks.
+  assert.equal(approvalHeadline(call("Bash", { command: "cat a.ts" })), "Run a command?")
+  assert.equal(approvalHeadline(call("Bash", { command: "grep -r x src" })), "Run a command?")
+  // A grant riding along keeps the generic headline; the body carries it.
+  assert.equal(approvalHeadline(call("apply_patch", { changes: [{ path: "a" }], grant_root: "/elsewhere" })), "Approval needed")
+  assert.equal(approvalHeadline(call("command_execution", { network: { host: "example.com" } })), "Approval needed")
+  // Following up with an agent is not starting one.
+  assert.equal(approvalHeadline(call("send_message_to_agent", { message: "hi" })), "Approval needed")
+  // Unknown kinds keep the generic headline.
+  assert.equal(approvalHeadline(call("some_new_tool", { whatever: true })), "Approval needed")
+  assert.equal(approvalHeadline(call("mcp__server__do_thing", {})), "Approval needed")
+})
+
+test("a permission grant and a connector name what they allow", () => {
+  assert.equal(approvalHeadline(call("permission", { permission: "bash", patterns: ["git *"] })), "Run commands?")
+  assert.equal(approvalHeadline(call("permission", { permission: "edit", patterns: ["src/*"] })), "Edit files?")
+  assert.equal(approvalHeadline(call("permission", { permission: "external_directory", patterns: ["/tmp/*"] })), "Allow access outside the workspace?")
+  assert.equal(approvalHeadline(call("permission", { permission: "mystery" })), "Approval needed")
+  assert.equal(
+    approvalHeadline(call("mcp_elicitation", {}), { connector: "Computer Use", app: "Notes" }),
+    "Allow Computer Use to use Notes?",
+  )
+  assert.equal(approvalHeadline(call("mcp_elicitation", {}), { connector: "Computer Use", app: null }), "Allow Computer Use?")
+  assert.equal(approvalHeadline(call("mcp_elicitation", {}), { connector: "This tool", app: "Notes" }), "Allow this tool to use Notes?")
 })
