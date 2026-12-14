@@ -14,7 +14,7 @@ import {
   GitBranchIcon,
   GitForkIcon,
   GitPullRequestIcon,
-  HandIcon,
+  LockOpenIcon,
   File01Icon,
   CursorPointer01Icon,
   FolderLibraryIcon,
@@ -29,7 +29,6 @@ import {
   RefreshIcon,
   Search01Icon,
   ShieldCheckIcon,
-  ShieldIcon,
   StarIcon,
   SquareArrowDown01Icon,
   Tick02Icon,
@@ -40,14 +39,14 @@ export const G = {
   folder: ICONS.folder,
   /** `DeviceLaptopIcon` (Checkout). */
   laptop: ICONS.laptop,
-  /** `HandRaisedIcon` (Ask for approval). */
-  hand: glyph(HandIcon),
+  /** `LockIcon` (Ask for approval): the closed padlock. */
+  lock: ICONS.lock,
+  /** `LockOpenIcon` (Full access): the open padlock. */
+  lockOpen: glyph(LockOpenIcon),
   /** `PencilIcon` = Edit03 (Approve edits). */
   pencil: glyph(Edit03Icon),
   /** `ShieldCheckIcon` (Approve for me). */
   shieldCheck: glyph(ShieldCheckIcon),
-  /** `ShieldIcon` (Full access). */
-  shield: glyph(ShieldIcon),
   /** `CheckIcon` = Tick02. Menu radio indicators draw it at 12px with a 2 stroke. */
   check: glyph(Tick02Icon, 2),
   checkBold: glyph(Tick02Icon),

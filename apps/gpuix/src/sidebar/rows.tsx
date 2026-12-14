@@ -37,7 +37,7 @@ import { createContext, memo, useContext, useEffect, useMemo, useRef, useState }
 import { childState, canStopDelegation } from '../../../../packages/koko-client/src/delegations.ts'
 import { SUBAGENT_SIDEBAR_HOLD_MS, subagentThreadPhase, type SubagentPhase } from '../../../../packages/koko-client/src/subagents.ts'
 import { FREE_CHAT_PROJECT_ID, type Project, type Thread, type ThreadActivityState } from '../../../../packages/koko-client/src/types.ts'
-import { Icon } from '../icons.tsx'
+import { AttentionDot, Icon } from '../icons.tsx'
 import { MatrixLoader } from '../MatrixLoader.tsx'
 import { archiveThread, removeProject, removeProjectCopy, renameProject, setThreadSettled, updateThread } from '../nav/actions.ts'
 import { relativeTime } from '@/lib/format'
@@ -109,8 +109,6 @@ export const accentActive = (t: Theme) => t.v('--sidebar-accent-active')
 /** `text-foreground/95`: every resting sidebar label and its icon. */
 export const resting = (t: Theme) => ink(t, 0.95)
 
-/** amber-500 / dark:amber-300/90 (`StatusGlyph` pending dot). */
-const amberDot = (t: Theme) => (t.variant === 'dark' ? 'rgba(255, 210, 48, 0.9)' : '#fe9a00')
 /** amber-600 / dark:amber-300/90 (the "Pending" word). */
 const amberText = (t: Theme) => (t.variant === 'dark' ? 'rgba(255, 210, 48, 0.9)' : '#e17100')
 
@@ -219,7 +217,7 @@ export function StatusGlyph({ status, activity, unread, pinned = false }: { stat
   const state: GlyphState = status === 'awaiting-approval' ? 'pending' : status === 'running' || activity === 'working' ? 'working' : status === 'failed' ? 'failed' : activity === 'monitoring' ? 'monitoring' : unread ? 'unread' : pinned ? 'pinned' : 'none'
   const pop = usePopOnChange(state === 'failed' || state === 'unread')
   const glyph =
-    state === 'pending' ? <Dot color={amberDot(t)} />
+    state === 'pending' ? <AttentionDot variant={t.variant} />
     : state === 'working' ? <MatrixLoader cycle={1600} />
     : state === 'failed' ? <Dot color={t.red} pop={pop} />
     : state === 'monitoring' ? <Icon source={N.clock} size={12} color={muted(t, 0.75)} />
