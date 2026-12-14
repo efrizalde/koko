@@ -475,7 +475,7 @@ export const WorkRow = memo(function WorkRow({
       return <HistoryRow block={block} />
     case 'user':
       // A message sent mid-turn sits between work rows with a bubble's breathing room.
-      return <MidTurnMessage parts={block.message.parts} at={block.at} seq={block.seq} id={block.id} pinThreadId={ctx.threadId} />
+      return <MidTurnMessage parts={block.message.parts} at={block.at} seq={block.seq} id={block.id} pinThreadId={ctx.threadId} threadId={ctx.threadId} />
     default:
       return null
   }
@@ -792,7 +792,7 @@ const AssistantWorkRow = memo(function AssistantWorkRow({ block, tone, live, thi
       )}
       {showText && (
         <div ref={proseRef} highlight={textMark.highlight} paintTransform={prose.rise} onMouseUp={(event) => noteQuoteMouseUp(renderer, event, { paneId, threadId, seq: block.seq, role: 'assistant' })} {...(block.complete ? messageMenuHandlers(renderer, { paneId, threadId, seq: block.seq, role: 'assistant', sourceText: block.text }) : {})} style={{ position: 'relative', display: 'flex', flexDirection: 'column', paddingLeft: 2, paddingRight: 2 }}>
-          <BoundedMarkdown text={text} tone={tone} stream={stream} at={block.at} />
+          <BoundedMarkdown text={text} tone={tone} stream={stream} at={block.at} linkedVideos />
           {prose.lines}
         </div>
       )}

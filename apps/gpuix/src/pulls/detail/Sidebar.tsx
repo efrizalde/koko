@@ -125,6 +125,11 @@ function Details({ detail, onTimeline }: { detail: PrDetailResult; onTimeline: (
       {!!p.labels?.length && <InspectorRow label="Labels" testId="pr-labels">{p.labels.map(l => <StatusChip key={l.name} dot={labelColor(l.color) ?? t.textSecondary}>{l.name}</StatusChip>)}</InspectorRow>}
     </InspectorGroup>
     <InspectorGroup>
+      {(p.merge_queue || detail.merge_queue_required) && <InspectorRow label="Queue" testId="pr-queue">
+        {p.merge_queue
+          ? <StatusChip tone="info" icon={G.queued}>{`#${p.merge_queue.position}${p.merge_queue.enqueued_by ? ` · ${p.merge_queue.enqueued_by}` : ''}`}</StatusChip>
+          : <Label color={t.textSecondary} size={13} lineHeight={20}>{`Required for ${p.base}`}</Label>}
+      </InspectorRow>}
       <InspectorRow label="Auto-merge" testId="pr-auto-merge">
         {auto ? <StatusChip tone="info" icon={G.auto}>{`On · ${AUTO_METHOD[auto.merge_method] ?? 'Squash'}${auto.enabled_by ? ` · ${auto.enabled_by}` : ''}`}</StatusChip> : <Label color={t.textSecondary} size={13} lineHeight={20}>Off</Label>}
       </InspectorRow>

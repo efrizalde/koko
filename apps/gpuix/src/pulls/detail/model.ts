@@ -10,6 +10,8 @@ export type ActionRequest =
   | { kind: 'merge'; method?: MergeMethod; admin?: boolean; anyway?: boolean }
   | { kind: 'enable_auto_merge'; method?: MergeMethod }
   | { kind: 'disable_auto_merge' }
+  | { kind: 'enqueue' }
+  | { kind: 'dequeue' }
   | { kind: 'update_branch' }
   | { kind: 'mark_ready' }
   | { kind: 'close' }
@@ -25,6 +27,8 @@ export function requestForPrimary(primary: PrPrimaryAction): ActionRequest | nul
     case 'merge': return { kind: 'merge', method: primary.method }
     case 'auto_merge': return { kind: 'enable_auto_merge', method: primary.method }
     case 'cancel_auto_merge': return { kind: 'disable_auto_merge' }
+    case 'enqueue': return { kind: 'enqueue' }
+    case 'dequeue': return { kind: 'dequeue' }
     case 'update_branch': return { kind: 'update_branch' }
     case 'ready_for_review': return { kind: 'mark_ready' }
     case 'resolve_in_conversation': return { kind: 'agent', topic: 'conflicts' }
@@ -38,6 +42,7 @@ export function requestForMenu(item: PrMenuAction): ActionRequest {
     case 'merge_admin': return { kind: 'merge', method: item.method, admin: true }
     case 'auto_merge': return { kind: 'enable_auto_merge', method: item.method }
     case 'cancel_auto_merge': return { kind: 'disable_auto_merge' }
+    case 'dequeue': return { kind: 'dequeue' }
     case 'update_branch': return { kind: 'update_branch' }
     default: return { kind: 'close' }
   }
@@ -52,6 +57,8 @@ export function busyLabel(request: ActionRequest): string {
     case 'merge': return 'Merging…'
     case 'enable_auto_merge': return 'Turning on…'
     case 'disable_auto_merge': return 'Cancelling…'
+    case 'enqueue': return 'Queueing…'
+    case 'dequeue': return 'Removing…'
     case 'update_branch': return 'Updating…'
     case 'mark_ready': return 'Updating…'
     case 'close': return 'Closing…'

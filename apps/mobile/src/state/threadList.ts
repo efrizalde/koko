@@ -7,7 +7,7 @@ import { matchSearchText, prepareSearchQuery, prepareSearchText } from "../../..
 import { isChildThread, visibleSubagentThreads } from "../../../../packages/koko-client/src/subagents.ts";
 import { inSpace } from "../../../../packages/koko-client/src/spaces.ts";
 import { splitOlder } from "../../../../packages/koko-client/src/older.ts";
-import type { AttentionSignals } from "../../../../packages/koko-client/src/threadAttention.ts";
+import { attentionKind, type AttentionSignals } from "../../../../packages/koko-client/src/threadAttention.ts";
 import {
   isFreeChatProject,
   providerDisplayName,
@@ -15,6 +15,7 @@ import {
   type ProviderKind,
   type SpaceId,
   type Thread,
+  type ThreadActivitySummary,
 } from "../../../../packages/koko-client/src/types.ts";
 
 export type ThreadScope = "all" | "working" | "pinned";
@@ -230,6 +231,142 @@ export function emptyText(filter: ThreadFilter, agentName?: string): { title: st
   if (filter.scope === "pinned") return { title: `No pinned ${agent}threads`, detail: "Pin a thread to keep it at the top." };
   if (agent) return { title: `No ${agent}threads`, detail: "Choose another agent or show all agents." };
   return { title: "No threads yet", detail: "Start a conversation and it shows up here." };
+}
+
+/**
+ * Which triage bucket a thread is in (#436). Pinning never changes the bucket;
+ * it only decides the shelf of an otherwise-recent thread (`threadShelves`).
+ * `approval`/`input` split a blocked thread by what waits: its own request
+ * first, then a delegated agent's; an older daemon without kinds reads as an
+ * approval, matching the row badge's "Pending".
+ */
+export type ThreadBucket = "approval" | "input" | "failed" | "review" | "running" | "recent";
+
+/** Lower is more urgent: approval, input, failed, done-unseen. */
+export const BUCKET_RANK: Record<ThreadBucket, number> = {
+  approval: 0,
+  input: 1,
+  failed: 2,
+  review: 3,
+  running: 4,
+  recent: 5,
+};
+
+/** The status word a bucket carries in rows and accessibility labels; null for a settled thread. */
+export function bucketWord(bucket: ThreadBucket): string | null {
+  switch (bucket) {
+    case "approval":
+      return "Needs approval";
+    case "input":
+      return "Needs input";
+    case "failed":
+      return "Failed";
+    case "review":
+      return "To review";
+    case "running":
+      return "Running";
+    case "recent":
+      return null;
+  }
+}
+
+/**
+ * A top-level live thread's bucket, from the attention signals the phone
+ * really has plus whether it is working. Blocked and failed outrank running:
+ * a thread waiting on the reader is never merely "working", even while its
+ * processes still run.
+ */
+export function threadBucket(
+  thread: Thread,
+  signals: AttentionSignals,
+  isWorking: (thread: Thread) => boolean,
+): ThreadBucket {
+  const kind = attentionKind(thread, signals);
+  if (kind === "blocked") {
+    const pending = signals.pending?.[thread.id];
+    return (pending?.own ?? pending?.child) === "question" ? "input" : "approval";
+  }
+  if (kind === "failed") return "failed";
+  if (kind === "done") return "review";
+  return isWorking(thread) ? "running" : "recent";
+}
+
+export type ThreadShelves = {
+  /** Pinned threads with nothing else claiming them, most recent first. */
+  pinned: Thread[];
+  /** Running threads, most recent first. Never folded or paged away. */
+  running: Thread[];
+  /** Approval, input, failed, then done-unseen; urgency first, then most recent. Never folded. */
+  needsYou: Thread[];
+  /** Everything else, in the caller's order: the project sections page it with "Show more". */
+  recent: Thread[];
+  /** Overview counts, counted from the same buckets so home and the shelves agree. */
+  counts: { running: number; needsYou: number; review: number };
+  /** The most recently updated approval/input/failed thread, for Home to name; null when none waits. */
+  newestNeedsYou: Thread | null;
+};
+
+/**
+ * The inbox shelves shared by the phone list, the tablet sidebar, and Home's
+ * overview. A thread sits on exactly one shelf: needs-you and running claim a
+ * pinned thread before the Pinned shelf does, so no fold or page can hide a
+ * thread that is working or waiting, and every shelf's size is its count.
+ */
+export function threadShelves(
+  threads: readonly Thread[],
+  signals: AttentionSignals,
+  isWorking: (thread: Thread) => boolean,
+): ThreadShelves {
+  const byRecent = (a: Thread, b: Thread) => b.updated_at.localeCompare(a.updated_at);
+  const pinned: Thread[] = [];
+  const running: Thread[] = [];
+  const needs: { thread: Thread; bucket: ThreadBucket }[] = [];
+  const recent: Thread[] = [];
+  for (const thread of threads) {
+    const bucket = threadBucket(thread, signals, isWorking);
+    if (bucket === "running") running.push(thread);
+    else if (bucket === "recent") (thread.pinned ? pinned : recent).push(thread);
+    else needs.push({ thread, bucket });
+  }
+  pinned.sort(byRecent);
+  running.sort(byRecent);
+  needs.sort((a, b) => BUCKET_RANK[a.bucket] - BUCKET_RANK[b.bucket] || byRecent(a.thread, b.thread));
+  const waiting = needs.filter((n) => n.bucket !== "review");
+  return {
+    pinned,
+    running,
+    needsYou: needs.map((n) => n.thread),
+    recent,
+    counts: {
+      running: running.length,
+      needsYou: waiting.length,
+      review: needs.length - waiting.length,
+    },
+    newestNeedsYou: waiting.length ? [...waiting].sort((a, b) => byRecent(a.thread, b.thread))[0]!.thread : null,
+  };
+}
+
+/**
+ * Home's live activity line from the activity summaries the phone holds:
+ * "2 agents · 1 process". A kind with none is omitted, and the whole line is
+ * null when nothing is live, so an unsupported or idle stat never shows a
+ * made-up zero.
+ */
+export function activityLine(activity: readonly ThreadActivitySummary[]): string | null {
+  let agents = 0;
+  let processes = 0;
+  let monitors = 0;
+  for (const summary of activity) {
+    agents += summary.active_agents;
+    processes += summary.active_processes;
+    monitors += summary.active_monitors;
+  }
+  const parts = [
+    agents ? `${agents} ${agents === 1 ? "agent" : "agents"}` : "",
+    processes ? `${processes} ${processes === 1 ? "process" : "processes"}` : "",
+    monitors ? `${monitors} ${monitors === 1 ? "monitor" : "monitors"}` : "",
+  ].filter(Boolean);
+  return parts.length ? parts.join(" · ") : null;
 }
 
 /** "Now", "5m", "3h", "2d", "4w". */

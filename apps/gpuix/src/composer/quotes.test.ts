@@ -67,3 +67,42 @@ test('a quote saved before roles existed still reads as the assistant\'s', () =>
   delete quote.role
   expect(serializeQuote(quote).startsWith("Quoting the assistant's earlier reply:")).toBe(true)
 })
+
+import { makeFileQuote } from './quotes.ts'
+
+test('a file line quote names path and range, fenced in the file language, no note needed', () => {
+  const quote = makeFileQuote('q1', 'thread-1' as never, { path: 'src/a.ts', startLine: 3, endLine: 4, root: 'thread' }, 'const x = 1\n  return x')!
+  expect(quoteSourceLabel(quote)).toBe('src/a.ts:3-4')
+  expect(serializeQuote(quote)).toBe([
+    'Quoting `src/a.ts#L3-L4` (lines 3-4):',
+    '```typescript',
+    'const x = 1',
+    '  return x',
+    '```',
+  ].join('\n'))
+})
+
+test('a single-line file quote with a comment puts the comment after the fence', () => {
+  const quote = makeFileQuote('q1', 'thread-1' as never, { path: 'lib.rs', startLine: 7, endLine: 7, root: 'project' }, 'let y = 2;')!
+  quote.comment = 'why not a const?'
+  expect(quoteSourceLabel(quote)).toBe('lib.rs:7')
+  expect(serializeQuote(quote)).toContain('Quoting `lib.rs#L7` (line 7):\n```rust\nlet y = 2;\n```\n\nwhy not a const?')
+})
+
+test('a large file selection is capped with a visible truncation note', () => {
+  const many = Array.from({ length: 300 }, (_, i) => `line ${i + 1}`).join('\n')
+  const quote = makeFileQuote('q1', 'thread-1' as never, { path: 'big.py', startLine: 1, endLine: 300, root: 'thread' }, many)!
+  expect(quote.truncated).toBe(true)
+  expect(quote.file!.endLine).toBe(200)
+  expect(quoteSourceLabel(quote)).toContain('truncated')
+  expect(serializeQuote(quote)).toContain('(selection truncated)')
+})
+
+test('backticks in the excerpt cannot close the fence early', () => {
+  const quote = makeFileQuote('q1', 'thread-1' as never, { path: 'a.md', startLine: 1, endLine: 3, root: 'thread' }, '```\ncode\n```')!
+  expect(serializeQuote(quote)).toContain('````markdown\n```\ncode\n```\n````')
+})
+
+test('a blank file selection makes no quote', () => {
+  expect(makeFileQuote('q1', 'thread-1' as never, { path: 'a.ts', startLine: 1, endLine: 2, root: 'thread' }, '  \n ')).toBeNull()
+})

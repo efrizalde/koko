@@ -129,6 +129,18 @@ test('the agent opens a forward by its local address, and Fast mode loads its HT
   expect(w.kept).toEqual([['f1']])
 })
 
+test('closing a browser tab that opened child tabs keeps the children open and usable (#439)', () => {
+  const w = world([forward('f1'), forward('f2', { remote_port: 5173, local_port: 5173 })])
+  // The parent tab and a child tab it opened (Duplicate): separate sessions, separate pages.
+  w.open('thread-a~browser:parent'); w.open('thread-a~browser:child', { entries: [{ address: 'http://localhost:5173', url: 'http://localhost:5173', machine: { id: 'instabox', port: 5173 } }] }); w.advance(0)
+  expect(w.kept).toEqual([['f1', 'f2']])
+  w.close('thread-a~browser:parent'); w.advance(FORWARD_KEEP_MS)
+  // Only the closed tab goes away; the child's page and its forward renewal carry on.
+  expect(w.disposed).toEqual(['thread-a~browser:parent'])
+  expect(w.browsers.has('thread-a~browser:child')).toBe(true)
+  expect(w.kept.at(-1)).toEqual(['f2'])
+})
+
 test('stopping the watcher stops the renewals', () => {
   const w = world([forward('f1')])
   w.open('thread-a'); w.advance(0)

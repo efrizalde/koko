@@ -469,6 +469,7 @@ impl Network {
             features::APP_UPDATE_V1.to_string(),
             features::HARNESS_UPDATE_V1.to_string(),
             features::FILES_PUSH_V1.to_string(),
+            features::ASSETS_PUSH_V1.to_string(),
             features::PORTS_V1.to_string(),
             features::PORTS_DIRECT_V1.to_string(),
             features::PORTS_DIRECT_V2.to_string(),

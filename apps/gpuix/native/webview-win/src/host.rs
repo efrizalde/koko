@@ -114,6 +114,9 @@ const SHORTCUT_KEYS: &[(u32, &str)] = &[
     (0xBC, ","),
     (0xDC, "\\"),
     (0x50, "p"),
+    // Find on page (#439): Ctrl+F opens it, Ctrl+G steps.
+    (0x46, "f"),
+    (0x47, "g"),
     // The interface zoom (#292): Ctrl+= (and Ctrl++, Shift held), Ctrl+− and Ctrl+0, on the main row and the keypad.
     (0xBB, "="),
     (0x6B, "="),
@@ -689,6 +692,28 @@ impl Host {
             "place" => {
                 let doc = self.doc(&id).unwrap();
                 let _ = doc.place(&command, &occlusions, d2d.as_ref(), compositor.as_ref());
+            }
+            "appearance" => {
+                // Preview appearance override (#439), this document only: media emulation flips
+                // `prefers-color-scheme` for its page; System clears the emulation.
+                let doc = self.doc(&id).unwrap();
+                if let Some(webview) = &doc.webview {
+                    let params = match text(&command, "appearance") {
+                        "dark" => r#"{"features":[{"name":"prefers-color-scheme","value":"dark"}]}"#,
+                        "light" => r#"{"features":[{"name":"prefers-color-scheme","value":"light"}]}"#,
+                        _ => r#"{"features":[]}"#,
+                    };
+                    cdp(webview, "Emulation.setEmulatedMedia", params, |_| {});
+                }
+            }
+            "clearData" => {
+                // This document's own InPrivate profile (#439): cookies sign its sites out, cache
+                // forces fresh assets. No other document and no system browser shares the profile.
+                let doc = self.doc(&id).unwrap();
+                if let Some(webview) = &doc.webview {
+                    let method = if text(&command, "kind") == "cookies" { "Network.clearBrowserCookies" } else { "Network.clearBrowserCache" };
+                    cdp(webview, method, "{}", |_| {});
+                }
             }
             "present" => {
                 if let (Some(compositor), Some(doc)) = (compositor, self.docs.iter().find(|d| d.id == id)) {

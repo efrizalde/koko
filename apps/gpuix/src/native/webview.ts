@@ -245,6 +245,14 @@ export const webHost = {
   },
   hide(id: string) { placeLog({ op: 'hide', id }); const last = placements.get(id); if (last) last[4] = false; if (bridge) command({ op: 'hide', id }) },
   mute(id: string, muted: boolean) { if (bridge) command({ op: 'mute', id, muted }) },
+  /** Appearance override for one document's page only (#439): macOS sets the web view's `NSAppearance`,
+   *  Windows emulates the media feature; Linux has no host override and the caller's `color-scheme`
+   *  script is what applies there. `system` clears the override. */
+  appearance(id: string, appearance: 'system' | 'light' | 'dark') { if (bridge) command({ op: 'appearance', id, appearance }) },
+  /** Clear one document's own profile data (#439): its cookies (signing its sites out) or its cache
+   *  (fresh assets on next load). Every preview document has its own profile, so no other preview and
+   *  no system browser is touched. */
+  clearData(id: string, kind: 'cookies' | 'cache') { if (bridge) command({ op: 'clearData', id, kind }) },
   /** Give the keyboard back to GPUI if a document holds it (`native/webview.m` `releaseFocus`); otherwise nothing. */
   releaseFocus() { if (bridge) command({ op: 'release', id: '' }) },
   /** Test seam: the document layer's presented opacity and scale, as a `probe` event. */

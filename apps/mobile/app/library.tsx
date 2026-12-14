@@ -24,6 +24,7 @@ import {
   sectionWindow,
   threadAgents,
   threadRows,
+  threadShelves,
   THREAD_SCOPES,
   type ThreadFilter,
   type ThreadRow,
@@ -87,11 +88,11 @@ export default function Library() {
   }, []);
   const [pages, setPages] = useState<Record<string, number>>(() => ({ ...shownPages }));
   const showMore = useCallback((projectId: string, older?: boolean) => {
-    const key = older ? `older:${projectId}` : projectId;
+    const key = older ? `older:${projectId}` : projectId || "flat";
     shownPages[key] = (shownPages[key] ?? 0) + 1;
     setPages((old) => ({ ...old, [key]: shownPages[key] }));
     // Past the threads the computer listed: its next page of older ones (#248).
-    if (omittedThreads(projectId)) void loadMoreThreads(projectId).catch((e) => setError(errorText(e)));
+    if (projectId && omittedThreads(projectId)) void loadMoreThreads(projectId).catch((e) => setError(errorText(e)));
   }, []);
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState("");
@@ -107,9 +108,10 @@ export default function Library() {
     [lists.threads, lists.projects, spaceId, filter, isWorking],
   );
   const children = useMemo(() => Object.values(list.children), [list.children]);
-  // Pinned first, then one foldable section per project in the user's project
-  // order (as the iPad sidebar and the desktop do). A search or filter opens
-  // every section so no match hides behind a fold.
+  // Unfiltered, the list is inbox shelves (#436): Pinned, Running and Needs you
+  // extracted above the project sections (Recent), so a project fold or page
+  // can never hide a working or waiting thread. Search, archive and every
+  // filter stay flat: one paged list, no shelves, no folds.
   const items = useMemo<Item[]>(() => {
     const filtering = isFiltering(filter);
     const signals = attentionSignals(list);
@@ -117,11 +119,26 @@ export default function Library() {
       threadRows(threads, filter.archived ? [] : children, expanded, { now: Date.now() }).map(
         (row) => ({ kind: "row" as const, key: row.thread.id, row }),
       );
-    const pinned = filtering ? [] : top.filter((t) => t.pinned);
-    const out: Item[] = pinned.length ? [{ kind: "header", key: "h:pinned", title: "Pinned" }, ...rowItems(pinned)] : [];
-    const rest = pinned.length ? top.filter((t) => !t.pinned) : top;
-    for (const group of groupByProject(rest, lists.projects, list.projectOrder)) {
-      const open = filtering || !folded[group.projectId];
+    if (filtering) {
+      const { shown, remaining } = sectionWindow(top.length, pages.flat ?? 0, FILTERED_FIRST_PAGE);
+      const out: Item[] = rowItems(top.slice(0, shown));
+      if (remaining > 0) out.push({ kind: "more", key: "m:flat", projectId: "", remaining });
+      return out;
+    }
+    const shelves = threadShelves(top, signals, isWorking);
+    const out: Item[] = [];
+    const shelf = (key: string, title: string, threads: Thread[]) => {
+      if (!threads.length) return;
+      out.push({ kind: "header", key: `h:${key}`, title, count: threads.length });
+      out.push(...rowItems(threads));
+    };
+    shelf("pinned", "Pinned", shelves.pinned);
+    shelf("running", "Running", shelves.running);
+    shelf("needs-you", "Needs you", shelves.needsYou);
+    if (shelves.recent.length)
+      out.push({ kind: "header", key: "h:recent", title: "Recent", count: shelves.recent.length });
+    for (const group of groupByProject(shelves.recent, lists.projects, list.projectOrder)) {
+      const open = !folded[group.projectId];
       out.push({
         kind: "header",
         key: `p:${group.projectId}`,
@@ -131,18 +148,13 @@ export default function Library() {
         open,
       });
       if (open) {
-        // Inactive threads wait in a folded Older group at the bottom; a filter lists them with the rest.
-        const { recent, older } = projectSection(group.threads, filtering, signals);
-        // Ten per section, then pages; a search still reaches every match.
-        const { shown, remaining } = sectionWindow(
-          recent.length,
-          pages[group.projectId] ?? 0,
-          filtering ? FILTERED_FIRST_PAGE : undefined,
-        );
+        // Inactive threads wait in a folded Older group at the bottom of their project.
+        const { recent, older } = projectSection(group.threads, false, signals);
+        const { shown, remaining } = sectionWindow(recent.length, pages[group.projectId] ?? 0);
         out.push(...rowItems(recent.slice(0, shown)));
         // Settled threads the computer has not listed yet count too; "Show more" pages them in, under Older when
         // the project has one (they are its oldest).
-        const omitted = filtering ? 0 : omittedThreads(group.projectId);
+        const omitted = omittedThreads(group.projectId);
         const hidden = remaining + (older.length ? 0 : omitted);
         if (hidden > 0)
           out.push({ kind: "more", key: `m:${group.projectId}`, projectId: group.projectId, remaining: hidden });
@@ -167,7 +179,7 @@ export default function Library() {
     return out;
     // `app.omitted` changes with every page the computer lists.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [top, children, expanded, filter, folded, pages, lists.projects, list, app.omitted]);
+  }, [top, children, expanded, filter, folded, pages, lists.projects, list, app.omitted, isWorking]);
   // The first rows' transcripts load ahead of a tap (#248).
   useEffect(() => {
     prefetchThreads(items.flatMap((item) => (item.kind === "row" ? [item.row.thread] : [])));

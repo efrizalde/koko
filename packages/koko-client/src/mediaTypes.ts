@@ -36,9 +36,42 @@ export function isTextAttachment(name: string, mediaType?: string | null): boole
   return TEXT_ATTACHMENT_EXTENSIONS.includes(fileExtension(name));
 }
 
-/** The content type for uploading `name`: `image/jpeg` for a `.jfif` file, text for a text-like name, else the type the platform reported. */
+/**
+ * Extensions that are unambiguously audio. WebM is absent on purpose: it
+ * is a video container until its tracks say otherwise, and the daemon
+ * sniffs the content at upload, storing `audio/webm` for an audio-only
+ * file. Mirrors the daemon's audio classification.
+ */
+export const AUDIO_ATTACHMENT_EXTENSIONS: readonly string[] = ["wav", "mp3", "m4a", "ogg", "opus"];
+
+const AUDIO_MEDIA_TYPES: Record<string, string> = {
+  wav: "audio/wav",
+  mp3: "audio/mpeg",
+  m4a: "audio/mp4",
+  ogg: "audio/ogg",
+  opus: "audio/ogg",
+};
+
+/** Whether an attachment is audio: an `audio/*` type, or an unambiguously audio name. */
+export function isAudioAttachment(name: string, mediaType?: string | null): boolean {
+  if (baseMediaType(mediaType).startsWith("audio/")) return true;
+  return AUDIO_ATTACHMENT_EXTENSIONS.includes(fileExtension(name));
+}
+
+/** A recording's playing time as `1:05` (or `1:02:03` past an hour). */
+export function formatDurationMs(ms: number): string {
+  const seconds = Math.floor(ms / 1000);
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return seconds >= 3600
+    ? `${Math.floor(seconds / 3600)}:${pad(Math.floor((seconds % 3600) / 60))}:${pad(seconds % 60)}`
+    : `${Math.floor(seconds / 60)}:${pad(seconds % 60)}`;
+}
+
+/** The content type for uploading `name`: `image/jpeg` for a `.jfif` file, text for a text-like name, the audio type for a recording platforms misreport, else the type the platform reported. */
 export function uploadMediaType(name: string, reported?: string | null): string {
   if (/\.jfif$/i.test(name)) return "image/jpeg"
   if (TEXT_ATTACHMENT_EXTENSIONS.includes(fileExtension(name))) return "text/plain; charset=utf-8"
+  const audio = AUDIO_MEDIA_TYPES[fileExtension(name)]
+  if (audio && !baseMediaType(reported).startsWith("audio/")) return audio
   return reported || "application/octet-stream"
 }

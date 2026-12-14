@@ -106,6 +106,41 @@ expression: schema_for!(TaskItemsFollowupParams)
           ]
         },
         {
+          "description": "Inline audio. `data` is base64 of the raw bytes in their original\nformat. The daemon writes this only into the provider's copy of a\nmessage whose audio attachment goes natively to a model that\naccepts audio; the stored message keeps the `Attachment`, so the\ntranscript names the file and no base64 lands in the event log.",
+          "type": "object",
+          "properties": {
+            "media_type": {
+              "type": "string"
+            },
+            "data": {
+              "type": "string"
+            },
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "duration_ms": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            },
+            "type": {
+              "type": "string",
+              "const": "audio"
+            }
+          },
+          "required": [
+            "type",
+            "media_type",
+            "data"
+          ]
+        },
+        {
           "description": "Uploaded attachment served by the daemon's HTTP asset route.",
           "type": "object",
           "properties": {
@@ -121,6 +156,15 @@ expression: schema_for!(TaskItemsFollowupParams)
             },
             "size": {
               "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "duration_ms": {
+              "description": "Playing time of an audio attachment, when the daemon could read\nit from the file's own header. Absent when unknown.",
+              "type": [
+                "integer",
+                "null"
+              ],
               "format": "uint64",
               "minimum": 0
             },
@@ -367,6 +411,14 @@ expression: schema_for!(TaskItemsFollowupParams)
             },
             "text": {
               "type": "string"
+            },
+            "schedule_id": {
+              "description": "The schedule that started this run, when `kind` is\n[`SystemRowKind::Schedule`] and the run recorded it. Absent on\nrows written before it was stored; clients then show the caption\nwithout a link to the schedule.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
             },
             "type": {
               "type": "string",

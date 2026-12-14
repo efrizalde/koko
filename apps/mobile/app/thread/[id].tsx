@@ -10,7 +10,7 @@ import {
 } from "@legendapp/list/react-native";
 import { router, useFocusEffect, useLocalSearchParams } from "expo-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Platform, View, useWindowDimensions } from "react-native";
+import { AppState, Platform, View, useWindowDimensions } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import Animated, { FadeIn, FadeOut, useSharedValue } from "react-native-reanimated";
 import { ApprovalPanel, AsyncQuestions } from "../../src/features/Approvals";
@@ -64,6 +64,8 @@ import {
   type TurnRow,
 } from "../../src/state/turnRows";
 import { clearPinJump, pendingPinJump, pinNeedsExpand, pinRowIndex, subscribePinJump } from "../../src/state/pins";
+import { flushReadingPositions, readReadingPosition, rememberReadingPosition } from "../../src/state/readingPosition";
+import { planRestore, restoreOffset, scrollSample } from "../../src/state/readingPositionModel";
 import type { ContentPart, Thread, UserMessage } from "../../src/state/protocol";
 import { isInlinePart } from "../../src/state/inlineMessage";
 import { DURATION } from "../../src/components/liquid/motion";
@@ -272,9 +274,15 @@ function ThreadScreenBody() {
   const chrome = useChromeInsets();
   const scrollY = useSharedValue(0);
   const [error, setError] = useState<ProblemModel | "">("");
-  const [away, setAway] = useState(false);
+  // A saved reading place (#397) starts the list away from the end, so
+  // follow-to-bottom cannot yank it before the restore decision below.
+  const [away, setAway] = useState(
+    () => !!readReadingPosition(machineHub().machineOfThread(id) ?? "", id),
+  );
   const [focused, setFocused] = useState(true);
-  const [following, setFollowing] = useState(true);
+  const [following, setFollowing] = useState(
+    () => !readReadingPosition(machineHub().machineOfThread(id) ?? "", id),
+  );
   const [historyError, setHistoryError] = useState<ProblemModel | "">("");
   const expansions = useRef(new Map<string, boolean>()).current;
   const [expandedTurns, setExpandedTurns] = useState<ReadonlySet<string>>(
@@ -309,9 +317,11 @@ function ThreadScreenBody() {
   const scrollGeometry = useRef({ distance: Infinity, height: 0 });
   const nearEnd = useRef(true);
   useEffect(() => {
-    setFollowing(true);
-    setAway(false);
+    const saved = readReadingPosition(machineHub().machineOfThread(id) ?? "", id);
+    setFollowing(!saved);
+    setAway(!!saved);
     userScrolled.current = false;
+    nearEnd.current = !saved;
     expansions.clear();
     setExpandedTurns(new Set());
   }, [id, expansions]);
@@ -367,6 +377,192 @@ function ThreadScreenBody() {
   const connection = useThreadConnection(id);
   // Only a thread with no copy on the phone waits on screen, and only a load slower than 400 ms shows it (#248).
   const syncing = useSyncIndicator(!snapshot.loaded && connection.open);
+  // Reading position (#397): remember where the reader left this thread on
+  // this device, scoped to the machine/account that owns it, and restore it
+  // on return only while the tail is unchanged. Capture runs on scroll and
+  // viewability; leaving, backgrounding and unmount flush it to disk.
+  const readingScope = machineHub().machineOfThread(id) ?? "";
+  const reading = useRef({
+    topKey: "",
+    geometry: { offsetY: 0, contentHeight: 0, viewportHeight: 0 },
+    restoredFor: "",
+    restoring: false,
+    lastCapture: 0,
+  });
+  const readingLive = useRef({ rows, snapshot, scope: readingScope, id });
+  readingLive.current = { rows, snapshot, scope: readingScope, id };
+  const captureReading = useCallback((force = false) => {
+    const live = readingLive.current;
+    if (!live.scope || !userScrolled.current || reading.current.restoring) return;
+    // Scroll samples arrive every frame; the resting place is forced on
+    // scroll end, leaving and backgrounding.
+    const now = Date.now();
+    if (!force && now - reading.current.lastCapture < 250) return;
+    reading.current.lastCapture = now;
+    const sample = scrollSample(reading.current.geometry);
+    // A short-list sample (viewport grew, content shrank) says nothing about
+    // where the reader is: keep the saved place and the follow state.
+    if (sample === "unscrollable") return;
+    if (sample === "at-tail") {
+      rememberReadingPosition(live.scope, live.id, null);
+      return;
+    }
+    const index = live.rows.findIndex((row) => row.key === reading.current.topKey);
+    if (index < 0 || !live.rows.length) return;
+    const anchor = live.rows[index]!;
+    const anchorTurnId = anchor.kind === "block" ? anchor.block.turnId : "turnId" in anchor ? anchor.turnId : undefined;
+    const context = anchorTurnId
+      ? live.rows.find((row) => row.kind === "block" && row.block.kind === "user" && row.block.turnId === anchorTurnId)
+      : undefined;
+    let offset = 0;
+    let fraction = 0;
+    try {
+      const state = list.current?.getState();
+      const top = state?.positionByKey(anchor.key);
+      if (state && top !== undefined) {
+        offset = Math.max(0, reading.current.geometry.offsetY - top);
+        const next = live.rows[index + 1];
+        const bottom = next ? state.positionByKey(next.key) : state.contentLength;
+        if (bottom !== undefined && bottom > top) fraction = Math.min(1, offset / (bottom - top));
+      }
+    } catch {
+      // Row granularity still restores to the same message.
+    }
+    rememberReadingPosition(live.scope, live.id, {
+      anchorKey: anchor.key,
+      anchorTurnId,
+      contextKey: context?.key,
+      prevKey: live.rows[index - 1]?.key,
+      nextKey: live.rows[index + 1]?.key,
+      offset,
+      fraction,
+      tailSeq: live.snapshot.lastSeq,
+      tailKey: live.rows[live.rows.length - 1]!.key,
+      savedAt: Date.now(),
+    });
+  }, []);
+  const [restoreDeadline, setRestoreDeadline] = useState(false);
+  const rowsReady = rows.length > 0;
+  const caughtUp = (thread?.last_seq ?? snapshot.thread?.last_seq ?? snapshot.lastSeq) <= snapshot.lastSeq;
+  useEffect(() => { setRestoreDeadline(false); }, [id]);
+  useEffect(() => {
+    const scope = readingScope;
+    if (!scope || !snapshot.loaded || !rows.length) return;
+    const key = `${scope}\u0000${id}`;
+    if (reading.current.restoredFor === key) return;
+    const saved = readReadingPosition(scope, id);
+    if (!saved) {
+      reading.current.restoredFor = key;
+      return;
+    }
+    // Wait for the catch-up so new content that arrived while away is seen
+    // before deciding; offline or after a short deadline, decide as-is.
+    const listedSeq = thread?.last_seq ?? snapshot.thread?.last_seq ?? snapshot.lastSeq;
+    if (connection.open && listedSeq > snapshot.lastSeq && !restoreDeadline) {
+      const timer = setTimeout(() => setRestoreDeadline(true), 3000);
+      return () => clearTimeout(timer);
+    }
+    reading.current.restoredFor = key;
+    let cancelled = false;
+    const run = async () => {
+      for (let pages = 0; pages < 400 && !cancelled; pages++) {
+        const live = readingLive.current;
+        const plan = planRestore(saved, {
+          tailSeq: live.snapshot.lastSeq,
+          tailKey: live.rows.length ? live.rows[live.rows.length - 1]!.key : "",
+          rowKeys: live.rows.map((row) => row.key),
+          hasEarlier: live.snapshot.nextBeforeSeq !== null,
+        });
+        if (plan.kind === "tail") {
+          // Stale place: forget it and land at the tail as before.
+          rememberReadingPosition(scope, id, null);
+          flushReadingPositions();
+          setFollowing(true);
+          setAway(false);
+          nearEnd.current = true;
+          return;
+        }
+        if (plan.kind === "anchor") {
+          const index = live.rows.findIndex((row) => row.key === plan.key);
+          if (index < 0) return;
+          reading.current.restoring = true;
+          reading.current.topKey = plan.key;
+          setFollowing(false);
+          setAway(true);
+          nearEnd.current = false;
+          // No animation: restoring a place is still, reduced-motion or not.
+          await list.current?.scrollToIndex({
+            index,
+            animated: false,
+            viewPosition: 0,
+            viewOffset: -plan.offset,
+          }).catch(() => undefined);
+          // Fine-tune inside the row at its current height, so a larger
+          // font or a reflow still lands on the same message.
+          try {
+            const state = list.current?.getState();
+            const top = state?.positionByKey(plan.key);
+            if (state && top !== undefined && !cancelled) {
+              const next = readingLive.current.rows[index + 1];
+              const bottom = next ? state.positionByKey(next.key) : state.contentLength;
+              const height = bottom !== undefined && bottom > top ? bottom - top : undefined;
+              const desired = top + restoreOffset(plan, height);
+              if (Math.abs(desired - state.scroll) > 2)
+                await list.current?.scrollToOffset({ offset: desired, animated: false }).catch(() => undefined);
+            }
+          } catch {
+            // The row-level restore above already landed on the message.
+          }
+          reading.current.restoring = false;
+          return;
+        }
+        // The anchor is still in unloaded history: page it in, reopening
+        // folded work for its turn first when that is what hides it.
+        setFollowing(false);
+        setAway(true);
+        nearEnd.current = false;
+        const folded = saved.anchorTurnId
+          ? live.rows.find((row) => (row.kind === "work" || row.kind === "agents") && row.turnId === saved.anchorTurnId && !row.expanded)
+          : undefined;
+        if (folded && saved.anchorTurnId) {
+          const turnId = saved.anchorTurnId;
+          setExpandedTurns((previous) => new Set(previous).add(turnId));
+          await new Promise((resolve) => setTimeout(resolve, 60));
+          continue;
+        }
+        if (live.snapshot.nextBeforeSeq === null) return;
+        const before = live.snapshot.blocks.length;
+        await loadEarlier(id).catch(() => undefined);
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        if (readingLive.current.snapshot.blocks.length === before) return;
+      }
+    };
+    void run();
+    return () => {
+      // Only leaving this thread cancels a restore in flight; a re-render
+      // from paging history in must not strand it half-done.
+      if (readingLive.current.id !== id || readingLive.current.scope !== scope) {
+        cancelled = true;
+        reading.current.restoring = false;
+      }
+    };
+    // Rows and seqs are read live inside run(); this decides once per visit.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, readingScope, snapshot.loaded, connection.open, restoreDeadline, rowsReady, caughtUp]);
+  // Leaving the thread or backgrounding the app keeps the latest place.
+  useEffect(() => {
+    const sub = AppState.addEventListener("change", (next) => {
+      if (next === "background" || next === "inactive") {
+        captureReading(true);
+        flushReadingPositions();
+      }
+    });
+    return () => {
+      sub.remove();
+      captureReading(true);
+      flushReadingPositions();
+    };
+  }, [captureReading]);
   // Development builds time a tap on a thread row to the first transcript content (`state/devTiming.ts`).
   useEffect(() => {
     if (snapshot.loaded && snapshot.blocks.length) markThreadContent(id, snapshot.blocks.length);
@@ -394,7 +590,11 @@ function ThreadScreenBody() {
       setFocused(true);
       if (connection.open)
         void ensureThread(id).catch((e) => setError(problemFor(e, "open this conversation", { params: { thread_id: id } })));
-      return () => setFocused(false);
+      return () => {
+        setFocused(false);
+        captureReading(true);
+        flushReadingPositions();
+      };
     }, [id, connection.open]),
   );
   const stop = useCallback(() => {
@@ -497,7 +697,11 @@ function ThreadScreenBody() {
       }
       if (
         thread?.status === "running" ||
-        thread?.status === "awaiting-approval"
+        thread?.status === "awaiting-approval" ||
+        // A follow-up is already waiting and the next turn is still
+        // connecting (the thread update lags): queue behind it in order
+        // instead of rendering as sent ahead of it.
+        queued.length > 0
       ) {
         await rpc("queue.add", { thread_id: id, id: randomUUID(), message });
         await refresh(threadMachine(id));
@@ -508,7 +712,7 @@ function ThreadScreenBody() {
       }
       jump();
     },
-    [id, thread?.status, jump, subagent],
+    [id, thread?.status, queued.length, jump, subagent],
   );
   useEffect(
     () =>
@@ -579,6 +783,15 @@ function ThreadScreenBody() {
             renderItem={renderItem}
             extraData={focused}
             viewabilityConfig={viewabilityConfig}
+            onViewableItemsChanged={({ viewableItems }) => {
+              const top = viewableItems
+                .filter((item) => item.isViewable)
+                .sort((a, b) => a.index - b.index)[0];
+              if (top) {
+                reading.current.topKey = top.key;
+                captureReading();
+              }
+            }}
             initialScrollAtEnd
             estimatedItemSize={170}
             drawDistance={400}
@@ -602,25 +815,35 @@ function ThreadScreenBody() {
               prefetchEarlier();
             }}
             onScrollEndDrag={() => {
+              // nearEnd only moves on scrollable samples, so a short-list
+              // sample cannot re-arm follow-to-bottom here either.
               setFollowing(nearEnd.current);
+              captureReading(true);
             }}
             onMomentumScrollEnd={() => {
               setFollowing(nearEnd.current);
+              captureReading(true);
             }}
             onScroll={(e) => {
               const { contentOffset, contentSize, layoutMeasurement } = e.nativeEvent;
               scrollY.set(contentOffset.y);
               scrollGeometry.current = { distance: contentOffset.y, height: layoutMeasurement.height };
+              reading.current.geometry = {
+                offsetY: contentOffset.y,
+                contentHeight: contentSize.height,
+                viewportHeight: layoutMeasurement.height,
+              };
               if (!userScrolled.current) return;
               prefetchEarlier();
-              const near =
-                contentSize.height -
-                  contentOffset.y -
-                  layoutMeasurement.height <
-                24;
-              nearEnd.current = near;
-              if (!near) setFollowing(false);
-              setAway(!near);
+              const sample = scrollSample(reading.current.geometry);
+              // A late short-list sample (viewport grew, content reflowed or
+              // shrank) must not flip a reader who scrolled up into
+              // follow-to-bottom or hide the jump control.
+              if (sample === "unscrollable") return;
+              nearEnd.current = sample === "at-tail";
+              if (sample === "away") setFollowing(false);
+              setAway(sample === "away");
+              captureReading();
             }}
             scrollEventThrottle={16}
             onLayout={(event) => { scrollGeometry.current.height = event.nativeEvent.layout.height; }}
@@ -704,7 +927,7 @@ function ThreadScreenBody() {
         )}
         <ChromeBar edge="top" scrollY={scrollY}>
           <ThreadHeader thread={thread} threadId={id} />
-          {!connection.open && (
+          {!connection.open && connection.phase !== "settling" && (
             <View style={{ paddingHorizontal: side, paddingBottom: space.sm }}>
               {connection.status === "connecting" || connection.status === "reconnecting" ? (
                 <ErrorBanner error={`Reconnecting to ${connection.name}…`} />

@@ -6,6 +6,8 @@ import { useState } from "react";
 import { View } from "react-native";
 import { promptText, replacePromptText } from "../../../../packages/koko-client/src/prompts";
 import { isQueueMoveRefusal, queueMoveAnchor, type QueueMoveDirection } from "../../../../packages/koko-client/src/queueMove";
+import { canCancelQueued, canMergeQueued, isQueueMergeRefusal, mergeConfirmation, previousQueuedId } from "../../../../packages/koko-client/src/queueMerge";
+import { confirm } from "../ui/Alert";
 import type { QueuedMessage } from "../state/protocol";
 import { orchestrationLabel } from "../state/orchestration";
 import { errorText, refreshQueue, rpc, useThreadLive } from "../state/runtime";
@@ -54,20 +56,26 @@ export function QueuedPrompts({ items }: { items: QueuedMessage[] }) {
           const text = promptText(item.message) || relayed || "Attached context";
           const canUp = queueMoveAnchor(items, item.id, "up") !== null;
           const canDown = queueMoveAnchor(items, item.id, "down") !== null;
+          const previousId = previousQueuedId(items, item.id);
+          // A merge never folds under an edit of either row; removal stays
+          // available even then, and cancelling clears the edit lock.
+          const canMerge = canMergeQueued(items, item.id) && editing !== item.id && editing !== previousId;
           return (
             <ListRow
               key={item.id}
               title={text}
               titleLines={3}
               leading={<T variant="footnote" tone="muted" style={{ fontVariant: ["tabular-nums"] }}>{index + 1}</T>}
-              subtitle={relayed ? "Agent message" : undefined}
+              subtitle={item.blocked_reason ?? (relayed ? "Agent message" : undefined)}
+              subtitleLines={item.blocked_reason ? 3 : undefined}
               onPress={relayed ? undefined : () => setEditing(item.id)}
-              swipe={{ trailing: [{ title: "Remove", icon: "trash", tone: "negative", full: true, onPress: () => void remove(item) }] }}
+              swipe={{ trailing: [{ title: "Remove", icon: "trash", tone: "negative", full: true, onPress: () => void remove(item, () => { if (editing === item.id) setEditing(null); }) }] }}
               menu={[
                 ...(relayed ? [] : [{ title: "Edit", icon: "pencil" as const, onPress: () => setEditing(item.id) }]),
+                ...(previousId ? [{ title: "Merge with previous", icon: "arrow.triangle.merge" as const, disabled: !canMerge, onPress: () => merge(items, item) }] : []),
                 { title: "Move up", icon: "arrow.up" as const, disabled: !canUp, onPress: () => void move(items, item, "up") },
                 { title: "Move down", icon: "arrow.down" as const, disabled: !canDown, onPress: () => void move(items, item, "down") },
-                { title: "Remove from queue", icon: "trash" as const, destructive: true, onPress: () => void remove(item) },
+                { title: "Remove from queue", icon: "trash" as const, destructive: true, disabled: !canCancelQueued({ editLocked: editing === item.id }), onPress: () => void remove(item, () => { if (editing === item.id) setEditing(null); }) },
               ]}
             />
           );
@@ -90,13 +98,42 @@ async function move(items: QueuedMessage[], item: QueuedMessage, direction: Queu
   }
 }
 
-async function remove(item: QueuedMessage) {
+async function remove(item: QueuedMessage, clearEdit?: () => void) {
   try {
     await rpc("queue.remove", { thread_id: item.thread_id, id: item.id });
+    // Cancelling clears the message and any edit lock on it, so later
+    // queued messages proceed in order.
+    clearEdit?.();
     showToast("Removed from the queue");
   } catch (e) {
     showToast(errorText(e, "remove the queued message"));
   }
+}
+
+/** Fold a follow-up into the one before it, keeping that row's place. When
+ * an attachment would change paragraph, the order it will send in is
+ * confirmed first (`queueMerge.ts`); a refusal re-reads the queue. */
+function merge(items: QueuedMessage[], item: QueuedMessage) {
+  const intoId = previousQueuedId(items, item.id);
+  if (!intoId) return;
+  const run = async () => {
+    try {
+      await rpc("queue.merge", { thread_id: item.thread_id, id: item.id, into_id: intoId });
+      showToast("Merged into the previous message");
+    } catch (e) {
+      if (isQueueMergeRefusal(e)) refreshQueue(item.thread_id);
+      showToast(errorText(e, "merge the queued messages"));
+    }
+  };
+  const confirmation = mergeConfirmation(items, item.id);
+  if (!confirmation) return void run();
+  confirm({
+    title: "Merge these follow-ups?",
+    message: `Editing the merged message would move an attachment to another paragraph. It will send in this order:\n\n${confirmation.order.map((line, index) => `${index + 1}. ${line}`).join("\n")}`,
+    confirm: "Merge",
+    destructive: false,
+    onConfirm: () => void run(),
+  });
 }
 
 function QueuedEditor({ item, onDone }: { item: QueuedMessage; onDone: () => void }) {

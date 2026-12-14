@@ -83,6 +83,8 @@ fn parse_codex_model(item: &Value) -> Option<ProviderModel> {
         is_default: item.get("isDefault").and_then(Value::as_bool).unwrap_or(false),
         parameters: Vec::new(),
         variants: Vec::new(),
+        image_input: crate::models::image_input_from(item),
+        audio_input: crate::models::audio_input_from(item),
     })
 }
 
@@ -2593,6 +2595,11 @@ fn input_items(message: &UserMessage) -> Vec<Value> {
             ContentPart::Attachment { name, .. } => {
                 items.push(json!({ "type": "text", "text": format!("[attached file: {name}]"), "text_elements": [] }))
             }
+            ContentPart::Audio { name, .. } => items.push(json!({
+                "type": "text",
+                "text": format!("[attached audio: {}]", name.as_deref().unwrap_or("recording")),
+                "text_elements": []
+            })),
             ContentPart::Media { .. } => items.push(json!({ "type": "text", "text": "[image]", "text_elements": [] })),
             ContentPart::ThreadMessage { .. } | ContentPart::AgentResults { .. } | ContentPart::SystemRow { .. } => {
                 if let Some(text) = part.orchestration_text() {

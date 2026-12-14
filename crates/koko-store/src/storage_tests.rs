@@ -212,6 +212,24 @@ fn queue_move_swaps_positions_and_keeps_payloads() {
 }
 
 #[test]
+fn queue_merge_keeps_the_first_position_and_absorbs_the_second() {
+    let (_dir, store) = on_disk();
+    let thread = fixture(&store);
+    let first = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("first") };
+    let second = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("second") };
+    let third = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("third") };
+    for item in [&first, &second, &third] {
+        store.event_append(thread.id, None, EventPayload::MessageQueued { message: item.clone() }).unwrap();
+    }
+    let merged = methods::QueuedMessage { id: first.id, thread_id: thread.id, message: UserMessage::text("first\n\nsecond") };
+    store.event_append(thread.id, None, EventPayload::MessageQueueMerged { message: merged, merged_id: second.id }).unwrap();
+    let queue = store.queue_list(Some(thread.id)).unwrap();
+    assert_eq!(queue.iter().map(|item| item.id).collect::<Vec<_>>(), vec![first.id, third.id]);
+    assert_eq!(queue[0].message.plain_text(), "first\n\nsecond");
+    assert!(!store.queue_is_pending(second.id).unwrap());
+}
+
+#[test]
 fn history_pages_read_large_results_as_stubs_and_tool_output_reads_them_whole() {
     let (_dir, store) = on_disk();
     let thread = fixture(&store);
@@ -645,7 +663,15 @@ fn age_file(path: &std::path::Path, age: std::time::Duration) {
 }
 
 fn attachment(id: Uuid) -> UserMessage {
-    UserMessage { parts: vec![ContentPart::Attachment { asset_id: id, name: "photo.png".into(), media_type: "image/png".into(), size: 4 }] }
+    UserMessage {
+        parts: vec![ContentPart::Attachment {
+            asset_id: id,
+            name: "photo.png".into(),
+            media_type: "image/png".into(),
+            size: 4,
+            duration_ms: None,
+        }],
+    }
 }
 
 const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);

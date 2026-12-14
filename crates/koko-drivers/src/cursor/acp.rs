@@ -51,6 +51,8 @@ fn parse_cursor_models(output: &[u8]) -> Vec<ProviderModel> {
                 is_default,
                 parameters: Vec::new(),
                 variants: Vec::new(),
+                image_input: None,
+                audio_input: None,
             })
         })
         .collect()

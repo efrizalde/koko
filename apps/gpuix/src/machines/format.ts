@@ -2,7 +2,7 @@
 import { relativeTime } from '../shared/lib/format.ts'
 
 export interface StatusInput {
-  status: 'online' | 'relaying' | 'offline' | 'paused' | 'needs-update' | 'unpaired'
+  status: 'online' | 'relaying' | 'reconnecting' | 'offline' | 'paused' | 'needs-update' | 'unpaired'
   lastSeenAt?: number
   /** Name of the member a relaying machine goes through. */
   via?: string
@@ -40,6 +40,7 @@ export function statusText(machine: StatusInput, now = Date.now()): string {
     case 'online': return 'Online'
     case 'needs-update': return 'Online · needs an update'
     case 'relaying': return machine.via ? `Relaying via ${machine.via}` : 'Relaying'
+    case 'reconnecting': return 'Reconnecting…'
     case 'paused': return 'Paused'
     case 'unpaired': return machine.error ?? 'Not paired with this device'
     case 'offline': return `Offline · ${lastSeen(machine.lastSeenAt, now)}`
@@ -75,7 +76,7 @@ export type Tone = 'good' | 'warn' | 'idle' | 'bad'
 export function statusTone(status: StatusInput['status']): Tone {
   switch (status) {
     case 'online': return 'good'
-    case 'relaying': case 'needs-update': return 'warn'
+    case 'relaying': case 'needs-update': case 'reconnecting': return 'warn'
     case 'unpaired': return 'bad'
     default: return 'idle'
   }

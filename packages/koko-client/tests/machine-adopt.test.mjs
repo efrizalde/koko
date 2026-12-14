@@ -154,10 +154,16 @@ test("an adopted connection that drops is offline, and the set neither dials nor
   const client = appClient(world, "mac");
   await set.adoptConnection(rec("mac"), client, { autoRefresh: false });
   client.setStatus("reconnecting");
-  // Inside the status grace it still reads live; past it, offline.
+  // Settling reads live and shows nothing; past the grace one quiet reconnecting line; offline
+  // only when the window runs out.
   assert.equal(set.connection("mac").status, "online");
-  await clock.advance(3_000);
+  assert.equal(set.connection("mac").phase, "settling");
+  await clock.advance(4_000);
+  assert.equal(set.connection("mac").status, "reconnecting");
+  assert.equal(set.connection("mac").phase, "reconnecting");
+  await clock.advance(11_000);
   assert.equal(set.connection("mac").status, "offline");
+  assert.equal(set.connection("mac").phase, "offline");
   await clock.advance(60_000);
   client.setStatus("failed");
   await clock.advance(10 * 60_000);

@@ -10,7 +10,7 @@ registerHooks({ resolve(specifier, context, next) {
 } });
 const { buildLists, singleMachineLists } = await import("../src/state/machineLists.ts");
 const { filterThreads, groupByProject, DEFAULT_FILTER } = await import("../src/state/threadList.ts");
-const { lastSeenText, machineStatusLine, machinesSummary } = await import("../src/machines/labels.ts");
+const { displayConnectionStatus, lastSeenText, machineStatusLine, machinesSummary } = await import("../src/machines/labels.ts");
 const { MachineSet } = await import("../../../packages/koko-client/src/machines.ts");
 const { MachineCache } = await import("../../../packages/koko-client/src/machineCache.ts");
 const { FakeClient, fakeWorld, manualClock, memoryCredentials, memoryStore, verifyProof } = await import("../../../packages/koko-client/tests/machine-fakes.mjs");
@@ -142,6 +142,17 @@ test("machine sentences", () => {
   assert.equal(machineStatusLine({ status: "offline", error: "This address answered as a different machine" }), "Offline · This address answered as a different machine");
   assert.equal(machineStatusLine({ status: "unpaired", error: "Pair this device with VPS" }), "Pair this device with VPS");
   assert.equal(machineStatusLine({ status: "paused" }), "Disconnected on this phone");
+  // Reconnect grace phases: settling shows nothing new, reconnecting one quiet line, final at once.
+  assert.equal(machineStatusLine({ status: "online", phase: "settling", version: "0.20.0" }), "Online · 0.20.0");
+  assert.equal(machineStatusLine({ status: "reconnecting", phase: "reconnecting" }), "Reconnecting…");
+  assert.equal(machineStatusLine({ status: "reconnecting", phase: "settling" }), "Connecting…", "a resumed grace settles before it reads reconnecting");
+  assert.equal(machineStatusLine({ status: "offline", phase: "reconnecting", lastSeenAt: now - 60_000 }, now), "Reconnecting…");
+  assert.equal(machineStatusLine({ status: "offline", phase: "final", lastSeenAt: now - 60_000 }, now), "Offline · last seen 1 min ago");
+  assert.equal(machinesSummary(["online", "reconnecting", "offline"]), "3 machines · 1 offline");
+  assert.equal(displayConnectionStatus("reconnecting", "settling"), "open", "settling shows nothing new");
+  assert.equal(displayConnectionStatus("closed", "reconnecting"), "reconnecting");
+  assert.equal(displayConnectionStatus("closed", "final"), "closed", "final shows at once");
+  assert.equal(displayConnectionStatus("open", "live"), "open");
   assert.equal(machinesSummary(["online", "online", "offline", "online"]), "4 machines · 1 offline");
   assert.equal(machinesSummary(["online"]), "1 machine");
 });

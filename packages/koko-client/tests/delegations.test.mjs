@@ -294,6 +294,7 @@ test("orchestration tools are recognised under every harness spelling", () => {
   assert.equal(orchestrationTool("mcp__koko__koko_agent_delegate"), "agent_delegate");
   assert.equal(orchestrationTool("koko_thread_send"), "thread_send");
   assert.equal(orchestrationTool("Koko_Thread_Interrupt"), "thread_interrupt");
+  assert.equal(orchestrationTool("mcp__koko__koko_thread_rename"), "thread_rename");
   assert.equal(orchestrationTool("mcp__koko__koko_thread_read"), null);
   assert.equal(orchestrationTool("notkoko_agent_status"), null);
   assert.equal(isDelegateTool("mcp__koko__koko_agent_delegate"), true);
@@ -345,6 +346,9 @@ test("quiet tools get a tense-aware one-line label", () => {
   assert.equal(orchestrationLabel("agent_cancel", true, false), "Stopped a delegated agent");
   assert.equal(orchestrationLabel("agent_status", true, true), "Unable to check delegated agents");
   assert.equal(orchestrationLabel("thread_interrupt", false, false), "Stopping a thread");
+  assert.equal(orchestrationLabel("thread_rename", false, false), "Renaming a thread");
+  assert.equal(orchestrationLabel("thread_rename", true, false), "Renamed a thread");
+  assert.equal(orchestrationLabel("thread_rename", true, true), "Unable to rename a thread");
   assert.equal(orchestrationLabel("agent_capabilities", true, false), "Listed available agents");
 });
 
