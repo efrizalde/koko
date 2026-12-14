@@ -26,6 +26,7 @@ import {
   Edit03Icon,
   FilterIcon,
   Folder01Icon,
+  FolderAddIcon,
   FoldersIcon,
   RepositoryIcon,
   Alert02Icon,
@@ -89,6 +90,8 @@ export const N = {
   clock: glyph(Clock01Icon),
   folder: glyph(Folder01Icon, 2),
   folderOpen: glyph(FolderOpenIcon, 2),
+  /** Add project: a folder with a plus. */
+  folderAdd: glyph(FolderAddIcon, 2),
   /** Group projects (several repositories under one folder): stacked folders. */
   folders: glyph(FoldersIcon, 2),
   /** One git repository of a group. */
