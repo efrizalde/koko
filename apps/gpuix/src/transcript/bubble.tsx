@@ -27,7 +27,9 @@ import { mediaSource } from '../../../../packages/koko-client/src/responseImages
 import { AttachmentImage } from '../composer/AttachmentImage.tsx'
 import { AttachmentTextPreview } from '../composer/AttachmentTextPreview.tsx'
 import { isTextAttachment } from '../../../../packages/koko-client/src/mediaTypes.ts'
-import { cachedMarkdownTheme, Chevron, CODE, fg, META, muted, TEXT } from './kit.tsx'
+import { cachedCodeTheme, cachedMarkdownTheme, Chevron, CODE, fg, META, muted, TEXT } from './kit.tsx'
+import { fileQuoteLabel, splitFileQuotes } from '../../../../packages/koko-client/src/quoteText.ts'
+import { openTab } from '../tabs/open.ts'
 import { FONT_MONO, FONT_UI } from '../theme.ts'
 import { revealTransform, Rise } from '../motion/kit.tsx'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
@@ -160,6 +162,9 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
   }, [text])
   const tokens = useMemo(() => tokenSegments(parts), [parts])
   const plainText = useMemo(() => parts.map((p) => (p.type === 'text' ? p.text : '')).join(''), [parts])
+  // A sent file quote (#411) renders as a highlighted excerpt under its file/range header, not raw fence text.
+  const fileQuotes = useMemo(() => splitFileQuotes(text), [text])
+  const hasFileQuote = fileQuotes.some((segment) => segment.kind === 'file-quote')
   // Find in thread: a jump to a match inside the clamped text opens it, like a folded work row.
   const findTarget = useFindTarget(seq, 'message')
   useOpenForFind(findTarget?.generation ?? 0, expanded, setExpanded)
@@ -283,7 +288,26 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
                 <div style={{ display: 'flex', flexDirection: 'column', position: 'relative' }}>
                   <div style={{ display: 'flex', flexDirection: 'column', ...(shut ? { maxHeight: clampHeight(TEXT.lineHeight, clampLines), overflow: 'hidden' as const } : {}) }} edgeFade={g.on && EDGE_FADE && shut && overflowing ? { bottom: 49 } : undefined}>
                     <div ref={body} style={{ display: 'flex', flexDirection: 'column' }}>
-                      {tokens ? <TokenText segments={tokens} threadId={threadId} /> : chips ? (
+                      {hasFileQuote ? (
+                        <div testId="file-quote-message" style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
+                          {fileQuotes.map((segment, i) => segment.kind === 'text' ? (
+                            <text key={i} style={{ color: t.text, fontSize: TEXT.size, lineHeight: TEXT.lineHeight, fontFamily: FONT_UI, userSelect: 'text' }}>{segment.text}</text>
+                          ) : (
+                            <div key={i} testId="file-quote-block" style={{ display: 'flex', flexDirection: 'column', minWidth: 0, borderRadius: CODE.radius, overflow: 'hidden', backgroundColor: t.codeSurface }}>
+                              <div testId="file-quote-open" role="button" tabIndex={0} aria-label={`Open ${fileQuoteLabel(segment)}`}
+                                onClick={() => { const id = threadId ?? source?.threadId; if (id) openTab(id, { kind: 'file', path: segment.path, root: 'thread', line: segment.startLine }) }}
+                                onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') { const id = threadId ?? source?.threadId; if (id) openTab(id, { kind: 'file', path: segment.path, root: 'thread', line: segment.startLine }) } }}
+                                style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 9.6, paddingRight: 9.6, paddingTop: 5, paddingBottom: 5, cursor: 'pointer' }}>
+                                <Icon source={T.quote} size={12} color={muted(t)} style={{ flexShrink: 0 }} />
+                                <Label color={t.text} size={11.52} lineHeight={16.128} font={FONT_MONO} truncate style={{ flexGrow: 1 }}>{fileQuoteLabel(segment)}{segment.truncated ? ' · truncated' : ''}</Label>
+                              </div>
+                              <div style={{ display: 'flex', flexDirection: 'column', paddingLeft: 9.6, paddingRight: 9.6, paddingBottom: 8, minWidth: 0 }}>
+                                <code softWrap code={segment.code} language={segment.language || undefined} theme={cachedCodeTheme(t, segment.language || undefined)} style={{ minWidth: 0, userSelect: 'text' }} />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : tokens ? <TokenText segments={tokens} threadId={threadId} /> : chips ? (
                         <div style={{ display: 'flex', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center' }}>
                           {chips.map((seg, i) => seg.code
                             ? <div key={i} style={{ paddingLeft: 5.6, paddingRight: 5.6, marginLeft: 2, marginRight: 2, borderRadius: 6.4, backgroundColor: t.variant === 'dark' ? 'rgba(252, 252, 252, 0.09)' : 'rgba(13, 13, 13, 0.09)' }}>

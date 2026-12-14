@@ -10,7 +10,8 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { ChatFileContext } from "../src/state/chatFileContext";
 import type { FilesReadResult } from "../src/state/protocol";
 import { errorText, rawErrorMessage, rpc } from "../src/state/runtime";
-import { addContext } from "../src/state/draft";
+import { addContext, seedComposerText } from "../src/state/draft";
+import { capFileQuoteText, fileQuoteLabel, serializeFileQuote } from "../../../packages/koko-client/src/quoteText";
 import { HeaderActions, type HeaderButton } from "../src/ui/ActionMenu";
 import { Alert, confirm } from "../src/ui/Alert";
 import { Markdown } from "../src/ui/Markdown";
@@ -48,6 +49,10 @@ export default function FileScreen() {
   const fileContext = useMemo(() => threadId ? { threadId, projectId, basePath: path, scope: scope === "thread" ? "thread" as const : "project" as const } : null, [threadId, projectId, path, scope]);
   const [error, setError] = useState("");
   const [retry, setRetry] = useState(0);
+  // Lines picked for quoting (#411): first tap anchors, second extends, third restarts.
+  const [picked, setPicked] = useState<{ start: number; end: number; extending: boolean } | null>(null);
+  const [commenting, setCommenting] = useState(false);
+  const [note, setNote] = useState("");
   const { colors } = useTheme();
   const name = path.split("/").at(-1) ?? "File";
   const language = path.split(".").at(-1)?.toLowerCase() ?? "";
@@ -122,6 +127,26 @@ export default function FileScreen() {
     });
   }
 
+  function tapLine(line: number) {
+    setPicked((current) => {
+      if (!current || !current.extending) return { start: line, end: line, extending: true };
+      return { start: Math.min(current.start, line), end: Math.max(current.start, line), extending: false };
+    });
+  }
+  function quotePicked(comment: string) {
+    if (!file || !picked) return;
+    const lines = file.content.split("\n").slice(picked.start - 1, picked.end).join("\n");
+    if (!lines.trim()) { showToast("Those lines are blank"); return; }
+    const capped = capFileQuoteText(lines, picked.start, picked.end);
+    seedComposerText(threadId ?? "new", serializeFileQuote({
+      path, startLine: picked.start, endLine: capped.endLine, text: capped.text,
+      truncated: capped.truncated, comment,
+    }));
+    showToast(`Quoted ${fileQuoteLabel({ path, startLine: picked.start, endLine: capped.endLine })}${capped.truncated ? " (truncated)" : ""} in the draft`);
+    haptics.success();
+    if (threadId) router.dismissTo({ pathname: "/thread/[id]", params: { id: threadId } });
+    else router.dismissTo("/");
+  }
   const buttons: HeaderButton[] = editing
     ? [
         { title: "Save", prominent: true, disabled: !dirty || saving, onPress: () => void save() },
@@ -253,7 +278,7 @@ export default function FileScreen() {
                     <Markdown text={file.content} />
                   </View>
                 ) : (
-                  <SourceCode text={file.content} language={language} />
+                  <SourceCode text={file.content} language={language} selected={picked} onLinePress={tapLine} />
                 )
               ) : null}
               {file?.truncated && (
@@ -262,18 +287,52 @@ export default function FileScreen() {
                 </T>
               )}
             </ScrollView>
-            <View style={{ paddingHorizontal: gutter(width), paddingTop: space.md, paddingBottom: Math.max(insets.bottom, space.lg) }}>
-              <Button
-                role="tinted"
-                icon="paperclip"
-                onPress={() => {
-                  addContext(threadId ?? "new", { type: "file_mention", path });
-                  if (threadId) router.dismissTo({ pathname: "/thread/[id]", params: { id: threadId } });
-                  else router.dismissTo("/");
-                }}
-              >
-                Add to message
-              </Button>
+            <View style={{ paddingHorizontal: gutter(width), paddingTop: space.md, paddingBottom: Math.max(insets.bottom, space.lg), gap: space.sm }}>
+              {picked && file && !file.binary ? (
+                <>
+                  <T variant="footnote" tone="secondary" numberOfLines={1} ellipsizeMode="middle">
+                    {fileQuoteLabel({ path, startLine: picked.start, endLine: picked.end })}
+                    {picked.extending ? " · tap another line to extend" : ""}
+                  </T>
+                  {commenting && (
+                    <TextInput
+                      value={note}
+                      onChangeText={setNote}
+                      autoFocus
+                      placeholder="Your comment on these lines…"
+                      accessibilityLabel="Comment on these lines"
+                      style={{ ...typography.body, color: colors.ink, backgroundColor: colors.card, borderRadius: 10, paddingHorizontal: 12, paddingVertical: 10 }}
+                    />
+                  )}
+                  <View style={{ flexDirection: "row", gap: space.sm }}>
+                    <View style={{ flex: 1 }}>
+                      <Button role="tinted" icon="quote.bubble" onPress={() => quotePicked("")}>
+                        Quote
+                      </Button>
+                    </View>
+                    <View style={{ flex: 1 }}>
+                      <Button role="tinted" icon="text.bubble" onPress={() => (commenting ? quotePicked(note) : setCommenting(true))}>
+                        {commenting ? "Add" : "Comment"}
+                      </Button>
+                    </View>
+                    <Button role="plain" onPress={() => { setPicked(null); setCommenting(false); setNote(""); }}>
+                      Clear
+                    </Button>
+                  </View>
+                </>
+              ) : (
+                <Button
+                  role="tinted"
+                  icon="paperclip"
+                  onPress={() => {
+                    addContext(threadId ?? "new", { type: "file_mention", path });
+                    if (threadId) router.dismissTo({ pathname: "/thread/[id]", params: { id: threadId } });
+                    else router.dismissTo("/");
+                  }}
+                >
+                  Add to message
+                </Button>
+              )}
             </View>
           </>
         )}

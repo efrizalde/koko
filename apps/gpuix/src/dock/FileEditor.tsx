@@ -18,6 +18,7 @@ import { codeKeyEdit, indentUnit, lineOf } from './codeEditing.ts'
 import { getBuffer, setBufferText } from './fileBuffers.ts'
 import { noteEditorFocus } from './editorFocus.ts'
 import { useKeyboardOwnerRef } from '../platform/editableFocus.ts'
+import { editorLineSelection, type LineSelection } from './fileQuoteSelection.ts'
 
 export interface FileEditorHandle {
   /** Show text that came from disk: one native edit of the changed span, so the caret and scroll stay (and ⌘Z undoes it). */
@@ -34,7 +35,7 @@ export interface FileEditorHandle {
 const INTERCEPT = ['tab', 'enter', 'backspace', '9', '0', '[', ']', "'", '`']
 const MAX_MATCHES = 10_000
 // While a reparse runs, edits wait for it: at most one parse in flight per editor.
-export function FileEditor({ bufferKey, path, wrap, line, handle, onEdit }: { bufferKey: string; path: string; wrap: boolean; line?: number; handle: MutableRefObject<FileEditorHandle | null>; onEdit?: () => void }) {
+export function FileEditor({ bufferKey, path, wrap, line, handle, onEdit, onSelectLines }: { bufferKey: string; path: string; wrap: boolean; line?: number; handle: MutableRefObject<FileEditorHandle | null>; onEdit?: () => void; onSelectLines?: (selection: (LineSelection & { x: number; y: number }) | null) => void }) {
   const renderer = useGpuixRequired()
   const t = useTheme()
   const theme = cachedMarkdownTheme(t)
@@ -147,6 +148,15 @@ export function FileEditor({ bufferKey, path, wrap, line, handle, onEdit }: { bu
   const focus = (gained: boolean) => { if (focused.current !== gained) { focused.current = gained; noteEditorFocus(gained) } }
   useEffect(() => () => focus(false), [])
 
+  // A settled selection offers Quote / Comment (#411); collapsing it takes the offer away.
+  const noteSelection = (event: { x?: number; y?: number; button?: number }) => {
+    if (!onSelectLines || (event.button !== undefined && event.button !== 0) || !node.current) return
+    const selection = caps().getInputSelection(node.current.id)
+    const lines = editorLineSelection(text.current, selection.start, selection.end)
+    if (!lines) { onSelectLines(null); return }
+    const bounds = renderer.getElementBounds?.(node.current.id)
+    onSelectLines({ ...lines, x: event.x ?? (bounds ? bounds.x + bounds.width / 2 : 0), y: event.y ?? (bounds ? bounds.y + 40 : 0) })
+  }
   return <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, minWidth: 0 }}>
     {find && <div testId="file-find-bar" style={{ display: 'flex', alignItems: 'center', gap: 6, height: 40, paddingLeft: 8, paddingRight: 4, flexShrink: 0, borderBottomWidth: 0.6, borderColor: t.borderLight }}>
       <SearchField ref={findField} testId="file-find-field" label="Find in file" placeholder="Find" size="md" width={240} value={find.query}
@@ -175,6 +185,8 @@ export function FileEditor({ bufferKey, path, wrap, line, handle, onEdit }: { bu
       aria-label={`Edit ${path}`}
       onFocus={() => focus(true)}
       onBlur={() => focus(false)}
+      onMouseUp={noteSelection}
+      onKeyUp={(event) => { if (event.key?.startsWith('arrow') || event.key === 'home' || event.key === 'end' || event.key === 'pageup' || event.key === 'pagedown') noteSelection({}) }}
       onChange={(event) => changed(event.value ?? '')}
       onKeyDown={(event) => {
         const m = event.modifiers
