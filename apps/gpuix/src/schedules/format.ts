@@ -125,6 +125,8 @@ export function timingShort(timing: ScheduleTiming): string {
 export function listLine(schedule: Schedule, names: { machine?: string; project?: string; away?: string } = {}, max = Infinity): { text: string; tone: 'normal' | 'muted' | 'danger' } {
   // Kept on a machine that is away: its last known copy, which can't be changed or run now.
   if (names.away) return { text: fitWords(`${names.away} is offline`, max), tone: 'muted' }
+  // Due, but held until the wake after sleep is confirmed: say so instead of the timing it missed.
+  if (schedule.waiting_reason) return { text: fitWords('Waiting for this computer to wake', max), tone: 'muted' }
   if (schedule.last_run?.outcome === 'failed') return { text: schedule.last_run.thread_id ? 'Last run failed' : 'Last run didn’t start', tone: 'danger' }
   if (!schedule.enabled) return { text: schedule.paused_reason ? 'Paused · its thread moved' : 'Paused', tone: 'muted' }
   if (schedule.timing.kind === 'once' && !schedule.next_run_at) return { text: 'Done', tone: 'muted' }

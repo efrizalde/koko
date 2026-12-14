@@ -75,6 +75,7 @@ fn read_schedule(c: &Connection, r: &rusqlite::Row<'_>) -> rusqlite::Result<Sche
         updated_at: parse_time(r.get(7)?)?,
         home_machine_id: String::new(),
         paused_reason: r.get(8)?,
+        waiting_reason: None,
         moved_thread: r
             .get::<_, Option<String>>(9)?
             .map(|json| serde_json::from_str::<MovedThreadTarget>(&json).map_err(other))
@@ -423,6 +424,7 @@ mod tests {
             updated_at: due,
             home_machine_id: String::new(),
             paused_reason: None,
+            waiting_reason: None,
             moved_thread: None,
             repo: None,
         };
@@ -510,6 +512,7 @@ mod tests {
             updated_at: due,
             home_machine_id: String::new(),
             paused_reason: None,
+            waiting_reason: None,
             moved_thread: None,
             repo: Some(ScheduleRepoSource {
                 key: "nightly".into(),
