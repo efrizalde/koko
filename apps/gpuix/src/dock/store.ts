@@ -5,6 +5,7 @@ import { getState, localClient, machineOfThreadId, subscribe as subscribeApp, th
 import { closeActiveTab, closeTerminal, fileTabBuffer, openTab, tabsInView } from '../tabs/open.ts'
 import { getActiveRegion } from '../nav/focusRegions.ts'
 import { getBuffer } from './fileBuffers.ts'
+import { guardFileLeave } from './autosave.ts'
 import { requestCloseDirty } from '../tabs/closeDirtyRequest.ts'
 import type { Tab } from '../tabs/model.ts'
 
@@ -123,7 +124,18 @@ export function toggleDock(instant = false) {
   const id = getState().selectedId
   setDock(id, { open: !getDock(id).open, instant })
 }
+/** Leaving the dock's active file tab for another (#296): a failed/conflicted draft, or a pending autosave
+ *  flush, blocks or defers the switch; `proceed` re-runs it once the draft is settled. */
+function guardDockSwitch(id: string | null, to: DockTab, proceed: () => void): boolean {
+  const current = getDock(id)
+  if (!current.tab || current.tab === to) return false
+  return guardFileLeave(dirtyDockBuffer(id, current.tab), () => {
+    if (getDock(id).tab === current.tab) proceed()
+  })
+}
+
 export function chooseTab(id: string | null, tab: DockTab, instant?: boolean) {
+  if (guardDockSwitch(id, tab, () => chooseTab(id, tab, instant))) return
   const current = getDock(id)
   setDock(id, { instant: instant ?? current.instant, tab, tabs: current.tabs.includes(tab) ? current.tabs : [...current.tabs, tab] })
 }
@@ -147,6 +159,7 @@ export function dirtyDockBuffer(id: string | null, tab: DockTab) {
   return key && getBuffer(key)?.dirty ? key : null
 }
 export function openDockFile(id: string, tab: `file:${'thread' | 'project'}:${string}` | `diff:${string}`, preview = false) {
+  if (guardDockSwitch(id, tab, () => openDockFile(id, tab, preview))) return
   const current = getDock(id)
   if (current.tabs.includes(tab)) {
     setDock(id, { tab, preview: !preview && current.preview === tab ? undefined : current.preview })

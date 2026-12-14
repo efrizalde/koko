@@ -3,6 +3,7 @@
 // and a thread with no group on screen just remembers the tab for when it is shown.
 import { callThread, getFocusedPaneId, focusPane, getPaneState, getState, getThreadOpen, selectThread, setPaneAlias } from '../state.ts'
 import { bufferKey, getBuffer } from '../dock/fileBuffers.ts'
+import { guardFileLeave } from '../dock/autosave.ts'
 import { requestCloseDirty } from './closeDirtyRequest.ts'
 import { closePane, closeTab, collectThreadPanes, getGroup, getGroups, groupsOfThread, moveTabToGroup, reopenClosedTab, splitTab, updateGroup, updateMemory, getSplitRoot, splitFocusedPane, type SplitDirection } from '../split/store.ts'
 import { activateIn, CHAT, cycleIn, hasTab, normalizeTab, numberIn, openIn, permanentIn, reorderIn, tabKey, type Tab } from './model.ts'
@@ -35,6 +36,18 @@ export function leafForThread(threadId: string, prefer?: string): string | null 
   return leaves.includes(focused) ? focused : leaves[0]!
 }
 
+/** Leaving the group's active file tab for `toKey` (#296): true when a failed/conflicted draft, or a
+ *  pending autosave flush, blocks or defers the switch; `proceed` re-runs it once the draft is settled. */
+function guardSwitch(leafId: string, toKey: string, proceed: () => void): boolean {
+  const group = getGroup(leafId)
+  if (!group.threadId || group.active === toKey) return false
+  const active = group.tabs.find((t) => tabKey(t) === group.active)
+  if (!active || active.kind !== 'file') return false
+  return guardFileLeave(fileTabBuffer(group.threadId, active), () => {
+    if (getGroup(leafId).active === group.active) proceed()
+  })
+}
+
 export function openTab(threadId: string, requested: Tab, options: OpenOptions = {}): boolean {
   // One file is one tab however its path was spelled (`normalizeTab`).
   const tab = normalizeTab(requested)
@@ -43,6 +56,7 @@ export function openTab(threadId: string, requested: Tab, options: OpenOptions =
   const holder = leaves.find((id) => hasTab(getGroup(id), key))
   const target = holder ?? leafForThread(threadId, options.leaf)
   const activate = options.activate !== false
+  if (target && activate && guardSwitch(target, key, () => { openTab(threadId, requested, options) })) return true
   if (!target) { updateMemory(threadId, (g) => openIn(g, tab, options.preview, activate)); return false }
   updateGroup(target, (g) => openIn(g, tab, options.preview, activate))
   if (activate && options.focus !== false) focusPane(target)
@@ -78,7 +92,10 @@ export function openTabFromPane(paneId: string, requested: Tab, options: OpenOpt
 
 /** A preview tab the reader worked in (scroll, edit, drag) is kept. */
 export function keepTab(leafId: string, key: string) { updateGroup(leafId, (g) => permanentIn(g, key)) }
-export function selectTab(leafId: string, key: string) { updateGroup(leafId, (g) => activateIn(g, key)); focusPane(leafId) }
+export function selectTab(leafId: string, key: string) {
+  if (guardSwitch(leafId, key, () => selectTab(leafId, key))) return
+  updateGroup(leafId, (g) => activateIn(g, key)); focusPane(leafId)
+}
 export function reorderTab(leafId: string, key: string, to: number) { updateGroup(leafId, (g) => reorderIn(g, key, to)) }
 export { moveTabToGroup, splitTab }
 
@@ -154,12 +171,16 @@ export function reopenTab(): boolean {
 export function cycleTabs(delta: number): boolean {
   const focused = focusedGroup()
   if (!focused || focused.group.tabs.length < 2) return false
+  const target = cycleIn(focused.group, delta).active
+  if (guardSwitch(focused.leaf, target, () => { cycleTabs(delta) })) return true
   updateGroup(focused.leaf, (g) => cycleIn(g, delta))
   return true
 }
 export function numberTab(n: number): boolean {
   const focused = focusedGroup()
   if (!focused) return false
+  const target = numberIn(focused.group, n).active
+  if (guardSwitch(focused.leaf, target, () => { numberTab(n) })) return true
   updateGroup(focused.leaf, (g) => numberIn(g, n))
   return true
 }

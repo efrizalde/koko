@@ -82,7 +82,11 @@ export function CloseGuard() {
       if (!resolve.current) return
       setStopping(false)
       if (saved.every(Boolean) && !dirtyBufferKeys().length) afterFiles()
-      else setError('Unable to save every file. Open its tab to see why, or close without saving.')
+      else {
+        const failed = unsaved.filter((key, i) => !saved[i] || getBuffer(key)?.dirty)
+          .map((key) => getBuffer(key)?.path.split('/').pop()).filter(Boolean)
+        setError(`Failed to save ${failed.join(', ') || 'every file'}. Your edits are kept; save again, or close without saving.`)
+      }
     }
     return <Dialog testId="close-guard-files" width={448} onClose={() => { if (!stopping) finish(false) }}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingLeft: 16, paddingRight: 16, paddingTop: 16, paddingBottom: 8 }}>
