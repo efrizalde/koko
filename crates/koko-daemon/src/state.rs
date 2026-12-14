@@ -172,6 +172,17 @@ impl AppState {
         let daemon_updates = crate::self_update::DaemonUpdates::new(&store)?;
         let terminals = TerminalManager::default();
         terminals.set_history_sink(std::sync::Arc::new(crate::terminal::StoreCommandHistory::new(store.clone())));
+        {
+            // Provider account commands (#295) plan from the live settings
+            // each time a shell terminal opens.
+            let settings = settings.clone();
+            let data_dir = paths.root.clone();
+            terminals.set_account_command_source(std::sync::Arc::new(move || crate::account_commands::Source {
+                settings: settings.get(),
+                data_dir: data_dir.clone(),
+                daemon_exe: std::env::current_exe().unwrap_or_else(|_| std::path::PathBuf::from("kokod")),
+            }));
+        }
         let native_tools = crate::native_tools_mcp::NativeToolsGateway::default();
         let previews = Arc::new(crate::previews::tickets::PreviewTickets::new());
         // The network comes first: remote delegation reaches other machines through it.

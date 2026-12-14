@@ -752,6 +752,9 @@ pub struct TerminalManager {
     create_lock: Arc<Mutex<()>>,
     budget: Arc<ScrollbackBudget>,
     history: Arc<Mutex<Option<Arc<dyn CommandHistorySink>>>>,
+    /// Where provider account commands (#295) are planned from, refreshed at
+    /// every shell terminal so renames and removals land in the next one.
+    account_commands: Arc<Mutex<Option<Arc<dyn Fn() -> crate::account_commands::Source + Send + Sync>>>>,
 }
 
 impl Default for TerminalManager {
@@ -768,6 +771,7 @@ impl TerminalManager {
             create_lock: Arc::new(Mutex::new(())),
             budget: Arc::new(ScrollbackBudget::new(total_max)),
             history: Arc::new(Mutex::new(None)),
+            account_commands: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -782,6 +786,27 @@ impl TerminalManager {
     /// record into it; without one, capture still runs but stores nothing.
     pub fn set_history_sink(&self, sink: Arc<dyn CommandHistorySink>) {
         *self.history.lock().unwrap() = Some(sink);
+    }
+
+    /// Attach the provider account command source (#295). Shell terminals
+    /// created afterwards regenerate the account commands and put their
+    /// folder first on `PATH`; without one, terminals open as before.
+    pub fn set_account_command_source(&self, source: Arc<dyn Fn() -> crate::account_commands::Source + Send + Sync>) {
+        *self.account_commands.lock().unwrap() = Some(source);
+    }
+
+    /// Regenerate the account commands for a shell about to open, returning
+    /// their folder when any command exists. Best-effort: a folder that
+    /// cannot be written is logged and the terminal still opens.
+    fn account_command_dir(&self, path_var: &str) -> Option<std::path::PathBuf> {
+        let source = self.account_commands.lock().unwrap().clone()?;
+        match crate::account_commands::regenerate(&source(), path_var) {
+            Ok(dir) => dir,
+            Err(error) => {
+                tracing::warn!(%error, "provider account commands unavailable in this terminal");
+                None
+            }
+        }
     }
 
     pub fn create(
@@ -853,6 +878,20 @@ impl TerminalManager {
             let mut args = args.clone();
             let mut env_map = terminal_environment(env, thread_id);
             let mut shell_integration = false;
+            if command.is_none() {
+                // Provider account commands (#295): regenerate from the
+                // current settings and put their folder first on PATH, so
+                // `claude-work` works in bash, zsh, fish, and PowerShell
+                // alike without touching shell startup files.
+                let path_var = env_map.get("PATH").cloned().unwrap_or_default();
+                if let Some(dir) = self.account_command_dir(&path_var) {
+                    let entries = std::iter::once(dir.clone()).chain(std::env::split_paths(&path_var).filter(|entry| entry != &dir));
+                    if let Ok(joined) = std::env::join_paths(entries) {
+                        env_map.insert("PATH".into(), joined.to_string_lossy().into_owned());
+                    }
+                    env_map.insert(crate::account_commands::COMMANDS_ENV.into(), dir.to_string_lossy().into_owned());
+                }
+            }
             if command.is_none() {
                 let program_name = program.rsplit(['/', '\\']).next().unwrap_or(program);
                 if program_name.starts_with("fish") {
