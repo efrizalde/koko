@@ -36,6 +36,7 @@ import { openQuietly } from '../platform/os.ts'
 import { publishSurfaceReference } from '../nav/copySurface.ts'
 import { changedFileFor, clearDiffFocus, focusedOpenFiles, useDiffFocusRequest } from './diffFocus.ts'
 import { toast } from '../shell/toasts.tsx'
+import { aheadLabel, gitWriteBlocker, hasRemote } from '../environment/commitActions.ts'
 
 export function openWeb(url: string) {
   // Only web links from daemon records; never hand arbitrary schemes to the system.
@@ -170,19 +171,23 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
   }, [thread.id])
   const discardedTurns = useApp(selectDiscardedTurns)
   const sourceDiscarded = source.kind === 'turn' && !!source.turn_id && discardedTurns.has(source.turn_id)
-  const run = async (kind: 'commit' | 'pr') => {
+  const run = async (kind: 'commit' | 'push' | 'pr') => {
     if (busy) return
     setBusy(kind); setNotice(null)
     try {
       if (kind === 'commit') {
         const result = await callThread(thread.id, 'git.commit', { thread_id: thread.id })
-        setNotice(`Committed · ${result.message}`)
+        const ahead = aheadLabel(result.ahead ?? 0)
+        setNotice(`Committed · ${result.message}${ahead ? ` · ${ahead}` : ''}`)
+      } else if (kind === 'push') {
+        const result = await callThread(thread.id, 'git.push', { thread_id: thread.id })
+        setNotice(`Pushed · ${result.branch} → ${result.remote}`)
       } else {
         const result = await callThread(thread.id, 'github.pr.create', { thread_id: thread.id })
         setNotice(`Pull request opened · #${result.number} ${result.title}`)
       }
       refresh()
-    } catch (e) { toastProblem(e, kind === 'commit' ? { action: 'commit', projectId: thread.project_id } : { action: 'create the pull request', goal: 'create pull requests', projectId: thread.project_id }) } finally { setBusy(null) }
+    } catch (e) { toastProblem(e, kind === 'commit' ? { action: 'commit', projectId: thread.project_id } : kind === 'push' ? { action: 'push', projectId: thread.project_id } : { action: 'create the pull request', goal: 'create pull requests', projectId: thread.project_id }) } finally { setBusy(null) }
   }
   const allFiles = (diff?.files ?? []).filter((file) => !path || file.path === path)
   // Hand-written files first, generated files last (group rows order within each repository).
@@ -198,6 +203,8 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
   const rows = group && !path ? groupDiffRows({ files }, thread.members ?? [], collapsed) : null
   const changedRepos = new Set(allFiles.map((f) => f.repo ?? '')).size
   const dirty = group ? groupDirty(thread, diff, git) : { files: 0, repos: 0 }
+  const blocker = gitWriteBlocker(git, thread.status, group)
+  const remote = hasRemote(git, group)
   const repoNames = useMemo(() => [...new Set(allFiles.map((f) => f.repo ?? '').filter(Boolean))], [allFiles])
   // Find in diff: patches load for the first FIND_FILE_CAP text files; matches unfold their file.
   const searching = mode === 'all' && findQuery.trim().length > 0
@@ -268,7 +275,8 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
       <EnvironmentRow icon={group ? (thread.worktree ? N.worktree : N.folders) : N.laptop} label={project?.name ?? 'Local'} trailing={group ? repoBadge(included.length) : 'Local'} />
       {group && <>
         <EnvironmentRow icon={N.branch} label={thread.worktree?.branch ?? git?.branch ?? 'detached'} trailing={`in ${repoBadge(included.length)}`} />
-        <EnvironmentRow icon={DOCK_ICONS.commit} label={busy === 'commit' ? 'Committing…' : 'Commit and push'} disabled={!!busy || dirty.files === 0} onClick={() => void run('commit')} testId="dock-commit" trailing={dirty.files ? commitDetail(dirty.files, dirty.repos) : undefined} />
+        <EnvironmentRow icon={DOCK_ICONS.commit} label={busy === 'commit' ? 'Committing…' : 'Commit'} disabled={!!busy || dirty.files === 0 || !!blocker} detail={blocker ?? undefined} onClick={() => void run('commit')} testId="dock-commit" trailing={dirty.files ? commitDetail(dirty.files, dirty.repos) : undefined} />
+        {remote && <EnvironmentRow icon={N.arrowUp} label={busy === 'push' ? 'Pushing…' : 'Push'} disabled={!!busy || !!blocker} onClick={() => void run('push')} testId="dock-push" />}
         <GroupEnvironmentRows
           thread={thread}
           diff={diff}
@@ -281,7 +289,8 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
       </>}
       {git?.is_git && !group && <>
         <EnvironmentRow icon={N.branch} label={git.branch ?? 'detached'} trailing={`${git.ahead ? `↑${git.ahead}` : ''}${git.behind ? ` ↓${git.behind}` : ''}`} />
-        <EnvironmentRow icon={DOCK_ICONS.commit} label={busy === 'commit' ? 'Committing…' : 'Commit and push'} disabled={!!busy || git.dirty_files === 0} onClick={() => void run('commit')} testId="dock-commit" trailing={git.dirty_files ? String(git.dirty_files) : undefined} />
+        <EnvironmentRow icon={DOCK_ICONS.commit} label={busy === 'commit' ? 'Committing…' : 'Commit'} disabled={!!busy || git.dirty_files === 0 || !!blocker} detail={blocker ?? undefined} onClick={() => void run('commit')} testId="dock-commit" trailing={git.dirty_files ? String(git.dirty_files) : undefined} />
+        {remote && <EnvironmentRow icon={N.arrowUp} label={busy === 'push' ? 'Pushing…' : 'Push'} disabled={!!busy || !!blocker} detail={git.behind > 0 ? `${git.remote ?? 'origin'}/${git.branch ?? ''} has commits this branch does not` : undefined} onClick={() => void run('push')} testId="dock-push" trailing={git.ahead ? `↑${git.ahead}` : undefined} />}
         {git.remote_url && <>
           <div style={{ height: 1, marginTop: 4, marginBottom: 4, backgroundColor: t.borderLight }} />
           <Label color={t.textSecondary} size={13} lineHeight={19.5} style={{ paddingLeft: 8, paddingTop: 4, paddingBottom: 4, opacity: 0.4 }}>Repository</Label>

@@ -297,6 +297,8 @@ fn main() {
     method::<GitLog>(&mut methods);
     method::<GitBranches>(&mut methods);
     method::<GitCommit>(&mut methods);
+    method::<GitCommitDraft>(&mut methods);
+    method::<GitPush>(&mut methods);
     method::<PrCreate>(&mut methods);
     method::<PrCreateGroup>(&mut methods);
     method::<PrList>(&mut methods);

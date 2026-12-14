@@ -445,6 +445,11 @@ pub async fn status(cwd: &Path) -> Result<GitStatus> {
             },
             branch: None,
             dirty_files: 0,
+            staged_files: 0,
+            unstaged_files: 0,
+            conflicted_files: 0,
+            operation: None,
+            remote: None,
             ahead: 0,
             behind: 0,
             upstream: None,
@@ -455,7 +460,10 @@ pub async fn status(cwd: &Path) -> Result<GitStatus> {
     }
     let repo = Repo::new(cwd);
     let branch = repo.current_branch().await;
-    let dirty_files = run(cwd, "git", &["status", "--porcelain"]).await.map(|s| s.lines().count() as u32).unwrap_or(0);
+    let porcelain = run(cwd, "git", &["status", "--porcelain"]).await.unwrap_or_default();
+    let (dirty_files, staged_files, unstaged_files, conflicted_files) = porcelain_counts(&porcelain);
+    let operation = operation_in_progress(cwd).await;
+    let remote = push_remote(cwd).await;
     let upstream = run(cwd, "git", &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).await.ok();
     let (ahead, behind) = match &upstream {
         Some(_) => run(cwd, "git", &["rev-list", "--left-right", "--count", "@{u}...HEAD"])
@@ -480,7 +488,23 @@ pub async fn status(cwd: &Path) -> Result<GitStatus> {
         }
         _ => None,
     };
-    Ok(GitStatus { is_git: true, issue: None, branch, dirty_files, ahead, behind, upstream, remote_url, pull_request, repos: Vec::new() })
+    Ok(GitStatus {
+        is_git: true,
+        issue: None,
+        branch,
+        dirty_files,
+        staged_files,
+        unstaged_files,
+        conflicted_files,
+        operation,
+        remote,
+        ahead,
+        behind,
+        upstream,
+        remote_url,
+        pull_request,
+        repos: Vec::new(),
+    })
 }
 
 pub(crate) fn parse_pr(v: &Value) -> Option<PullRequest> {
@@ -630,6 +654,139 @@ pub async fn commit_all_excluding(cwd: &Path, message: &str, exclude: &[String])
     run(cwd, "git", &add).await?;
     run(cwd, "git", &["commit", "-q", "-m", message]).await?;
     run(cwd, "git", &["rev-parse", "HEAD"]).await
+}
+
+/// (dirty, staged, unstaged, conflicted) from `git status --porcelain` lines.
+/// Untracked (`??`) counts as unstaged; unmerged pairs count as conflicted.
+pub(crate) fn porcelain_counts(porcelain: &str) -> (u32, u32, u32, u32) {
+    let (mut staged, mut unstaged, mut conflicted) = (0, 0, 0);
+    for line in porcelain.lines() {
+        let mut chars = line.chars();
+        let (x, y) = (chars.next().unwrap_or(' '), chars.next().unwrap_or(' '));
+        if x == 'U' || y == 'U' || (x == 'A' && y == 'A') || (x == 'D' && y == 'D') {
+            conflicted += 1;
+        } else {
+            if x != ' ' && x != '?' {
+                staged += 1;
+            }
+            if y != ' ' {
+                unstaged += 1;
+            }
+        }
+    }
+    (porcelain.lines().count() as u32, staged, unstaged, conflicted)
+}
+
+/// A git operation in progress in this repository, by its marker in the git dir.
+pub async fn operation_in_progress(cwd: &Path) -> Option<String> {
+    let git_dir = run(cwd, "git", &["rev-parse", "--absolute-git-dir"]).await.ok()?;
+    let dir = Path::new(&git_dir);
+    for (marker, name) in [
+        ("MERGE_HEAD", "merge"),
+        ("rebase-merge", "rebase"),
+        ("rebase-apply", "rebase"),
+        ("CHERRY_PICK_HEAD", "cherry-pick"),
+        ("REVERT_HEAD", "revert"),
+        ("BISECT_LOG", "bisect"),
+    ] {
+        if dir.join(marker).exists() {
+            return Some(name.to_string());
+        }
+    }
+    None
+}
+
+/// Why committing or pushing must pause here, named for the person: a detached
+/// HEAD, unresolved conflicts, or a git operation in progress. `None` when clear.
+pub async fn write_blocker(cwd: &Path) -> Option<String> {
+    let status = status(cwd).await.ok()?;
+    if !status.is_git {
+        return Some("This folder is not a git repository.".to_string());
+    }
+    if status.conflicted_files > 0 {
+        return Some(format!(
+            "{} {} merge conflicts. Resolve them before committing or pushing.",
+            status.conflicted_files,
+            if status.conflicted_files == 1 { "file has" } else { "files have" }
+        ));
+    }
+    if let Some(operation) = &status.operation {
+        return Some(format!("A git {operation} is in progress. Finish or abort it before committing or pushing."));
+    }
+    if status.branch.is_none() {
+        return Some("HEAD is detached, so there is no branch to commit to or push. Switch to a branch first.".to_string());
+    }
+    None
+}
+
+/// The remote a push goes to: `origin` when present, else the first remote.
+pub async fn push_remote(cwd: &Path) -> Option<String> {
+    let remotes = run(cwd, "git", &["remote"]).await.ok()?;
+    let names: Vec<&str> = remotes.lines().map(str::trim).filter(|name| !name.is_empty()).collect();
+    names.iter().find(|name| **name == "origin").or_else(|| names.first()).map(|name| name.to_string())
+}
+
+/// Commits on HEAD that no remote branch has yet.
+pub async fn unpushed_count(cwd: &Path) -> u32 {
+    run(cwd, "git", &["rev-list", "--count", "HEAD", "--not", "--remotes"])
+        .await
+        .ok()
+        .and_then(|count| count.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+/// Whether anything is staged (the index differs from HEAD).
+pub async fn has_staged(cwd: &Path) -> bool {
+    run(cwd, "git", &["diff", "--cached", "--name-only"]).await.is_ok_and(|names| !names.trim().is_empty())
+}
+
+/// Commit with the exact `message`: every change when `include_unstaged`, else
+/// the staged changes only (unstaged and untracked files stay in the tree).
+pub async fn commit_changes(cwd: &Path, message: &str, include_unstaged: bool, exclude: &[String]) -> Result<String> {
+    if let Some(blocker) = write_blocker(cwd).await {
+        bail!(blocker);
+    }
+    if include_unstaged {
+        return commit_all_excluding(cwd, message, exclude).await;
+    }
+    if !has_staged(cwd).await {
+        bail!("Nothing is staged. Stage files first, or include unstaged changes.");
+    }
+    run(cwd, "git", &["commit", "-q", "-m", message]).await?;
+    run(cwd, "git", &["rev-parse", "HEAD"]).await
+}
+
+/// Push the current branch as its own action. A force push uses
+/// `--force-with-lease` and only when the confirmation names this exact
+/// branch and remote. A non-fast-forward rejection is explained, not raw.
+pub async fn push_branch(cwd: &Path, force: bool, confirm_branch: Option<&str>, confirm_remote: Option<&str>) -> Result<GitPushResult> {
+    if let Some(blocker) = write_blocker(cwd).await {
+        bail!(blocker);
+    }
+    let branch = run(cwd, "git", &["symbolic-ref", "--short", "HEAD"]).await?;
+    let Some(remote) = push_remote(cwd).await else {
+        bail!("This repository has no remote to push {branch} to. Add one first.");
+    };
+    if force && (confirm_branch != Some(branch.as_str()) || confirm_remote != Some(remote.as_str())) {
+        bail!(
+            "Force push needs an explicit confirmation naming the branch and remote it overwrites: {branch} on {remote}. Nothing was pushed."
+        );
+    }
+    let mut args = vec!["push", "-u"];
+    if force {
+        args.push("--force-with-lease");
+    }
+    args.extend([remote.as_str(), branch.as_str()]);
+    if let Err(error) = run(cwd, "git", &args).await {
+        let text = error.to_string();
+        if text.contains("non-fast-forward") || text.contains("[rejected]") || text.contains("fetch first") {
+            bail!(
+                "Push rejected: {remote}/{branch} has commits this branch does not (non-fast-forward). Pull and integrate them first, or force push to overwrite {branch} on {remote}.\n{text}"
+            );
+        }
+        return Err(error);
+    }
+    Ok(GitPushResult { branch, remote, ahead: unpushed_count(cwd).await, forced: force, repos: Vec::new() })
 }
 
 /// Whether the repository has any remote at all.
@@ -1203,5 +1360,105 @@ mod star_tests {
         let gone = status(&root.join("gone")).await.unwrap();
         assert_eq!(gone.issue.as_deref(), Some("This folder no longer exists."));
         std::fs::remove_dir_all(&root).unwrap();
+    }
+}
+
+// Commit and push as separate actions (#303): staged-only commits, named
+// blockers, explained rejections, and a confirmed force push.
+#[cfg(test)]
+mod commit_push_tests {
+    use super::*;
+
+    fn git(dir: &Path, args: &[&str]) -> String {
+        let out = std::process::Command::new("git").current_dir(dir).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn repo(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("koko-{name}-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q"]);
+        git(&dir, &["symbolic-ref", "HEAD", "refs/heads/main"]);
+        git(&dir, &["config", "user.name", "Test"]);
+        git(&dir, &["config", "user.email", "test@example.com"]);
+        git(&dir, &["config", "commit.gpgsign", "false"]);
+        std::fs::write(dir.join("a.txt"), "one\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-q", "-m", "init"]);
+        dir
+    }
+
+    #[test]
+    fn porcelain_counts_split_staged_unstaged_and_conflicted() {
+        assert_eq!(porcelain_counts("M  a\n M b\n?? c\nMM d\nUU e\n"), (5, 2, 3, 1));
+        assert_eq!(porcelain_counts(""), (0, 0, 0, 0));
+    }
+
+    #[tokio::test]
+    async fn staged_only_commit_uses_the_exact_message_and_leaves_unstaged_behind() {
+        let dir = repo("staged");
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        git(&dir, &["add", "a.txt"]);
+        std::fs::write(dir.join("b.txt"), "untracked\n").unwrap();
+        let status = status(&dir).await.unwrap();
+        assert_eq!((status.staged_files, status.unstaged_files), (1, 1));
+        commit_changes(&dir, "Exact subject\n\nExact body.", false, &[]).await.unwrap();
+        assert_eq!(git(&dir, &["log", "-1", "--format=%B"]), "Exact subject\n\nExact body.");
+        assert_eq!(git(&dir, &["status", "--porcelain"]), "?? b.txt");
+        assert_eq!(unpushed_count(&dir).await, 2, "no remote: every commit is unpushed");
+        // Nothing staged now: named, not silent.
+        let error = commit_changes(&dir, "Nope", false, &[]).await.unwrap_err().to_string();
+        assert!(error.contains("Nothing is staged"), "{error}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn blockers_name_detached_head_conflicts_and_operations() {
+        let dir = repo("blockers");
+        git(&dir, &["checkout", "-q", "--detach"]);
+        assert!(write_blocker(&dir).await.unwrap().contains("detached"));
+        git(&dir, &["checkout", "-q", "main"]);
+        std::fs::write(dir.join(".git/MERGE_HEAD"), git(&dir, &["rev-parse", "HEAD"])).unwrap();
+        assert!(write_blocker(&dir).await.unwrap().contains("merge is in progress"));
+        std::fs::remove_file(dir.join(".git/MERGE_HEAD")).unwrap();
+        assert_eq!(write_blocker(&dir).await, None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn push_is_separate_explains_non_fast_forward_and_force_needs_confirmation() {
+        let bare = std::env::temp_dir().join(format!("koko-bare-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir_all(&bare).unwrap();
+        git(&bare, &["init", "-q", "--bare"]);
+        let dir = repo("push");
+        git(&dir, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        let pushed = push_branch(&dir, false, None, None).await.unwrap();
+        assert_eq!((pushed.branch.as_str(), pushed.remote.as_str(), pushed.ahead), ("main", "origin", 0));
+
+        // Another clone advances the remote; this branch diverges.
+        let other = repo("push-other");
+        git(&other, &["remote", "add", "origin", bare.to_str().unwrap()]);
+        git(&other, &["fetch", "-q", "origin"]);
+        git(&other, &["reset", "-q", "--hard", "origin/main"]);
+        std::fs::write(other.join("c.txt"), "theirs\n").unwrap();
+        git(&other, &["add", "."]);
+        git(&other, &["commit", "-q", "-m", "theirs"]);
+        git(&other, &["push", "-q", "origin", "main"]);
+        std::fs::write(dir.join("d.txt"), "mine\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-q", "-m", "mine"]);
+
+        let error = push_branch(&dir, false, None, None).await.unwrap_err().to_string();
+        assert!(error.contains("non-fast-forward") && error.contains("origin/main"), "{error}");
+        // Force without the exact confirmation names what it would overwrite.
+        let error = push_branch(&dir, true, Some("main"), Some("upstream")).await.unwrap_err().to_string();
+        assert!(error.contains("main on origin") && error.contains("Nothing was pushed"), "{error}");
+        let forced = push_branch(&dir, true, Some("main"), Some("origin")).await.unwrap();
+        assert!(forced.forced && forced.ahead == 0);
+        assert_eq!(git(&bare, &["log", "-1", "--format=%s", "main"]), "mine");
+        std::fs::remove_dir_all(&dir).unwrap();
+        std::fs::remove_dir_all(&other).unwrap();
+        std::fs::remove_dir_all(&bare).unwrap();
     }
 }

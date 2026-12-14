@@ -9,6 +9,8 @@ import { N } from '../nav/glyphs.ts'
 import { Menu, MenuItem, MenuLabel, MenuSeparator, Tip, navDialogOpen, navMenuOpen } from '../nav/overlay.tsx'
 import { kitOverlayOpen } from '../kit/AlertDialog.tsx'
 import { Button } from '../kit/Button.tsx'
+import { Checkbox } from '../kit/Checkbox.tsx'
+import { aheadLabel, gitWriteBlocker, hasRemote, pushRemote, stagedFiles } from './commitActions.ts'
 import { TextArea } from '../kit/TextArea.tsx'
 import { surfaceShadow } from '../composer/Menu.tsx'
 import { frostBackdrop, frostFill, useGlass } from '../platform/glass.ts'
@@ -118,9 +120,14 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
   const [git, setGit] = useState<GitStatus | null>(null)
   const [diff, setDiff] = useState<Diff | null>(null)
   const [error, setError] = useState<unknown>(null)
-  const [busy, setBusy] = useState<'commit' | 'pr' | 'terminal' | null>(null)
+  const [busy, setBusy] = useState<'commit' | 'push' | 'pr' | 'terminal' | null>(null)
   const [committing, setCommitting] = useState(false)
+  const [confirmingForce, setConfirmingForce] = useState(false)
+  const [includeUnstaged, setIncludeUnstaged] = useState(true)
+  const [drafting, setDrafting] = useState(false)
   const [message, setMessage] = useState('')
+  const messageRef = useRef('')
+  const editMessage = (next: string) => { messageRef.current = next; setMessage(next) }
   const [reload, setReload] = useState(0)
   const refresh = () => setReload((n) => n + 1)
   // The thread may live on another machine than this one: its git status, diff and commits are that machine's.
@@ -148,19 +155,39 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
   useEffect(() => onOpenEvent((e) => { if (e.thread_id === threadId && (e.kind === 'turn_completed' || e.kind === 'turn_failed')) refresh() }), [threadId])
   const dock = (tab: DockTab) => { chooseTab(threadId, tab); setDock(threadId, { open: true }) }
   const running = useRef(false)
-  const run = async (kind: 'commit' | 'pr' | 'terminal', command?: string[], draft = false) => {
+  const run = async (kind: 'commit' | 'commitPush' | 'push' | 'forcePush' | 'pr' | 'terminal', command?: string[], draft = false) => {
     if (running.current) return
     running.current = true
-    setBusy(kind)
+    setBusy(kind === 'commitPush' ? 'commit' : kind === 'forcePush' ? 'push' : kind)
     try {
       const client = requireThreadClient(threadId, machineId)
       const current = () => threadClientOrNull(threadId, machineId) === client
-      if (kind === 'commit') {
-        const result = await client.call('git.commit', { thread_id: threadId, message: message.trim() || undefined })
+      if (kind === 'commit' || kind === 'commitPush') {
+        // The edited message is committed exactly; blank generates one.
+        const result = await client.call('git.commit', { thread_id: threadId, message: message.trim() ? message : undefined, include_unstaged: includeUnstaged })
         if (!current()) return
         setCommitting(false)
-        setMessage('')
-        toast('Committed', { description: result.message })
+        editMessage('')
+        if (kind === 'commit') {
+          const ahead = aheadLabel(result.ahead ?? 0)
+          toast('Committed', { description: ahead ? `${result.message} · ${ahead}` : result.message })
+        } else {
+          // A failed push leaves the commit in place, ahead of the remote.
+          try {
+            const pushed = await client.call('git.push', { thread_id: threadId })
+            if (!current()) return
+            toast('Committed and pushed', { description: `${result.message} · ${pushed.branch} → ${pushed.remote}` })
+          } catch (e) {
+            toastProblem(e, { action: 'push the commit', projectId: thread?.project_id })
+          }
+        }
+      } else if (kind === 'push' || kind === 'forcePush') {
+        const result = await client.call('git.push', kind === 'forcePush'
+          ? { thread_id: threadId, force: true, confirm_branch: git?.branch ?? undefined, confirm_remote: pushRemote(git) }
+          : { thread_id: threadId })
+        if (!current()) return
+        setConfirmingForce(false)
+        toast(kind === 'forcePush' ? 'Force pushed' : 'Pushed', { description: `${result.branch} → ${result.remote}` })
       } else if (kind === 'pr') {
         const result = await client.call('github.pr.create', { thread_id: threadId, draft })
         if (!current()) return
@@ -174,12 +201,25 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
       }
       refresh()
     } catch (e) {
-      toastProblem(e, { action: kind === 'commit' ? 'commit' : kind === 'pr' ? 'create the pull request' : 'open a terminal', projectId: thread?.project_id })
+      toastProblem(e, { action: kind === 'commit' || kind === 'commitPush' ? 'commit' : kind === 'push' || kind === 'forcePush' ? 'push' : kind === 'pr' ? 'create the pull request' : 'open a terminal', projectId: thread?.project_id })
     } finally { running.current = false; setBusy(null) }
+  }
+  // Opening the form prefills the generated draft, editable before committing.
+  // A group keeps blank: each member generates its own message.
+  const openCommit = (group: boolean) => {
+    setCommitting(true)
+    setConfirmingForce(false)
+    if (group || messageRef.current.trim() || drafting) return
+    setDrafting(true)
+    void requireThreadClient(threadId, machineId).call('git.commit_draft', { thread_id: threadId })
+      .then(result => { if (result.message && !messageRef.current.trim()) editMessage(result.message) })
+      .catch(() => { /* blank still generates at commit time */ })
+      .finally(() => setDrafting(false))
   }
   const escape = () => {
     if (navMenuOpen() || navDialogOpen() || kitOverlayOpen()) return
-    if (committing) setCommitting(false)
+    if (confirmingForce) setConfirmingForce(false)
+    else if (committing) setCommitting(false)
     else if (layout.sorting) layout.setSorting(false)
     else closeEnvironmentPanel()
   }
@@ -218,6 +258,10 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
     const web = remoteWebUrl(git?.remote_url)
     const pr = git?.pull_request
     const canWrite = live && !busy && !thread.subagent && !thread.moved && !thread.read_only && thread.status !== 'archived'
+    const blocker = gitWriteBlocker(git, thread.status, group)
+    const staged = stagedFiles(git, group)
+    const remote = hasRemote(git, group)
+    const diverged = !group && (git?.behind ?? 0) > 0
     const runGit = (args: string[]) => void run('terminal', ['git', ...args])
     const chevron = <Icon source={N.chevronDown} size={12} color={t.textSecondary} />
     const hint = (text: string) => <Label color={t.textSecondary} size={12} truncate style={{ maxWidth: 128 }}>{text}</Label>
@@ -241,11 +285,12 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
       changes: git?.is_git && (changes > 0 || dirty.files > 0 || hidden.changes === false) && <DetailRow testId="environment-changes" icon={DOCK_ICONS.changes} label="Changes" onClick={() => dock('changes')}
         trailing={changes ? <><Label color={t.green} size={12}>{`+${diff!.files.reduce((n, f) => n + f.additions, 0)}`}</Label><Label color={t.red} size={12}>{`−${diff!.files.reduce((n, f) => n + f.deletions, 0)}`}</Label></> : hint(dirty.files ? `${dirty.files} modified` : 'Clean')} />,
       gitActions: git?.is_git ? <>
-        <Menu testId="environment-commit" width={235} trigger={() => <DetailRow decorative icon={DOCK_ICONS.commit} spinning={busy === 'commit' || busy === 'pr'} label={group || !git.remote_url ? 'Git actions' : 'Commit, push & PR'} trailing={<>{group && dirty.files > 0 && hint(commitDetail(dirty.files, dirty.repos))}{chevron}</>} />}>
-          <MenuItem id="commit" icon={DOCK_ICONS.commit} label="Commit changes…" disabled={!canWrite || !dirty.files} onSelect={() => setCommitting(true)} />
+        <Menu testId="environment-commit" width={235} trigger={() => <DetailRow decorative icon={DOCK_ICONS.commit} spinning={busy === 'commit' || busy === 'push' || busy === 'pr'} label={group || !git.remote_url ? 'Git actions' : 'Commit, push & PR'} trailing={<>{group && dirty.files > 0 && hint(commitDetail(dirty.files, dirty.repos))}{chevron}</>} />}>
+          <MenuItem id="commit" icon={DOCK_ICONS.commit} label="Commit…" description={blocker ?? (dirty.files ? undefined : 'Nothing to commit')} disabled={!canWrite || !dirty.files || !!blocker} onSelect={() => openCommit(group)} />
+          <MenuItem id="push" icon={N.arrowUp} label="Push" description={blocker ?? (!remote ? 'No remote to push to' : diverged ? `${pushRemote(git)}/${branch} has commits this branch does not; pushing will be rejected` : git.ahead > 0 ? `↑${git.ahead} to ${pushRemote(git)}/${branch ?? ''}` : undefined)} disabled={!canWrite || !remote || !!blocker} onSelect={() => void run('push')} />
+          {diverged && branch && <MenuItem id="force-push" icon={N.arrowUp} label="Force push…" description={`Overwrite ${branch} on ${pushRemote(git)}`} disabled={!canWrite || !!blocker} onSelect={() => { setConfirmingForce(true); setCommitting(false) }} />}
           {!group && <>
-            <MenuItem id="interactive" icon={N.file} label="Choose files and commit…" description="Opens Git in the terminal" disabled={!canWrite || !dirty.files} onSelect={() => runGit(['commit', '--interactive'])} />
-            <MenuItem id="push" icon={N.arrowUp} label="Push to origin" disabled={!canWrite || !git.remote_url || !branch || git.behind > 0} onSelect={() => void run('terminal', ['git', 'push', '-u', 'origin', 'HEAD'])} />
+            <MenuItem id="interactive" icon={N.file} label="Choose files and commit…" description="Opens Git in the terminal" disabled={!canWrite || !dirty.files || !!blocker} onSelect={() => runGit(['commit', '--interactive'])} />
             <MenuItem id="pull" icon={N.arrowDown} label="Pull (fast-forward only)" disabled={!canWrite || !git.upstream} onSelect={() => void run('terminal', ['git', 'pull', '--ff-only'])} />
             {!git.remote_url && <MenuItem id="publish" icon={N.repo} label="Publish with GitHub CLI…" disabled={!canWrite} onSelect={() => void run('terminal', ['gh', 'repo', 'create'])} />}
             {git.remote_url && <>
@@ -256,11 +301,26 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
             </>}
           </>}
         </Menu>
+        {confirmingForce && branch && <div style={{ display: 'flex', flexDirection: 'column', padding: 6, gap: 6 }}>
+          <Label size={12} color={t.text}>{`Force push ${branch} to ${pushRemote(git)}?`}</Label>
+          <Label size={12} color={t.textSecondary}>{`This overwrites ${pushRemote(git)}/${branch} with this branch. Commits only on the remote are lost.`}</Label>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}>
+            <Button size="sm" variant="ghost" onClick={() => setConfirmingForce(false)}>Cancel</Button>
+            <Button size="sm" variant="destructive" disabled={!canWrite || !!blocker} onClick={() => void run('forcePush')}>Force push</Button>
+          </div>
+        </div>}
         {committing && <div style={{ display: 'flex', flexDirection: 'column', padding: 6, gap: 6 }}>
-          <TextArea label="Commit message" autoFocus minRows={2} maxRows={5} value={message} onChange={setMessage} placeholder="Leave blank to generate a message" />
+          <TextArea label="Commit message" autoFocus minRows={2} maxRows={5} value={message} onChange={editMessage} placeholder={drafting ? 'Generating a draft…' : group ? 'Leave blank to generate one per repository' : 'Leave blank to generate a message'} />
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+            <Checkbox testId="commit-include-unstaged" aria-label="Include unstaged" checked={staged === 0 ? true : includeUnstaged} disabled={staged === 0} onCheckedChange={setIncludeUnstaged} />
+            <Label size={12} color={t.text}>Include unstaged</Label>
+            <Label size={12} color={t.textSecondary}>{staged === 0 ? 'Nothing staged' : includeUnstaged ? `${dirty.files} files` : `${staged} staged`}</Label>
+          </div>
+          {blocker && <Label size={12} color={t.textSecondary}>{blocker}</Label>}
           <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}>
             <Button size="sm" variant="ghost" onClick={() => setCommitting(false)}>Cancel</Button>
-            <Button size="sm" variant="primary" disabled={!canWrite || !dirty.files} onClick={() => void run('commit')}>Commit all changes</Button>
+            <Button size="sm" disabled={!canWrite || !dirty.files || !!blocker} onClick={() => void run('commit')}>Commit</Button>
+            {remote && <Button size="sm" variant="primary" disabled={!canWrite || !dirty.files || !!blocker} onClick={() => void run('commitPush')}>Commit &amp; push</Button>}
           </div>
         </div>}
       </> : git && !group && !git.issue && <DetailRow label="Initialize Git" icon={N.repo} disabled={!canWrite} onClick={() => void run('terminal', ['git', 'init'])} />,
