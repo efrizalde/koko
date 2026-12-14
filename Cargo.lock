@@ -2101,7 +2101,7 @@ dependencies = [
 
 [[package]]
 name = "koko"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "koko-cli",
@@ -2116,7 +2116,7 @@ dependencies = [
 
 [[package]]
 name = "koko-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -2142,7 +2142,7 @@ dependencies = [
 
 [[package]]
 name = "koko-client"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -2160,7 +2160,7 @@ dependencies = [
 
 [[package]]
 name = "koko-daemon"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -2222,7 +2222,7 @@ dependencies = [
 
 [[package]]
 name = "koko-drivers"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "agent-client-protocol",
  "anyhow",
@@ -2251,7 +2251,7 @@ dependencies = [
 
 [[package]]
 name = "koko-git"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "koko-protocol",
@@ -2264,7 +2264,7 @@ dependencies = [
 
 [[package]]
 name = "koko-protocol"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chrono",
  "insta",
@@ -2278,7 +2278,7 @@ dependencies = [
 
 [[package]]
 name = "koko-store"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
