@@ -29,7 +29,7 @@ function SupportSection({ modality }: { modality: 'image' | 'audio' }) {
       ? { title: 'Image support', incapable: 'unable to see images', noun: 'image attachments', reported: 'Reported text-only', able: 'Declared able to see images', unable: 'Declared text-only', aria: 'can see images' }
       : { title: 'Audio support', incapable: 'unable to hear audio', noun: 'audio attachments', reported: 'Reported unable to hear audio', able: 'Declared able to hear audio', unable: 'Declared unable to hear audio', aria: 'can hear audio' }
   return (
-    <Section id={`${modality}-support`} title={words.title}>
+    <Section id={modality === 'image' ? 'image-support' : 'audio-support'} title={words.title}>
       <Row title="" description={`These models are reported as ${words.incapable}, so ${words.noun} stop before sending. Declare support when the report is wrong; it applies to the next send.`} />
       {rows.map((row) => (
         <Row key={`${row.kind}:${row.modelId}`} title={row.modelName}
