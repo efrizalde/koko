@@ -5,7 +5,7 @@
 //     file on disk holds the edit); a write while the machine is away keeps the draft, shows one
 //     notice with Retry, and the retry saves; Settings › Appearance shows the Editor section switched on.
 //   conflict (5 s delay): an external write while edits are unsaved raises the conflict bar and autosave never
-//     overwrites it; Keep mine re-arms autosave and the kept text lands after the delay.
+//     overwrites it; Overwrite saves the kept text over it.
 //   off: typing never writes (manual behavior exactly), and the Editor section shows the switch off with the
 //     delay disabled.
 //
@@ -177,7 +177,7 @@ async function run(theme: 'dark' | 'light') {
       } finally { await f.close() }
     }
 
-    // Conflict, 5 s delay: the external change wins until Keep mine, which re-arms autosave.
+    // Conflict, 5 s delay: the external change wins until Overwrite saves over it.
     {
       writeFileSync(file, APP_TS)
       const { f, app, shot } = await launch(theme, data, { KOKO_EDITOR_AUTOSAVE: '1', KOKO_EDITOR_AUTOSAVE_MS: '5000' })
@@ -194,8 +194,8 @@ async function run(theme: 'dark' | 'light') {
         assert.equal(await app.getByTestId('file-conflict').count(), 1, 'the conflict bar still waits for the choice')
         await shot(`editor-conflict-${theme}`)
         await app.getByTestId('file-conflict-keep').click()
-        await until(() => onDisk().startsWith('// mine\n') && onDisk().includes('useState(0)'), 'Keep mine re-arms autosave and the kept text lands', 15000)
-        console.log(`PASS ${theme}: a changed file is never autosaved over; Keep mine re-arms and saves`)
+        await until(() => onDisk().startsWith('// mine\n') && onDisk().includes('useState(0)'), 'Overwrite saves the kept text', 15000)
+        console.log(`PASS ${theme}: a changed file is never autosaved over; Overwrite saves`)
       } finally { await f.close() }
     }
 
