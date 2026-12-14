@@ -33,7 +33,7 @@ fn validate_number(number: u64) -> Result<()> {
 /// One query for everything `gh pr view --json` lacks: which checks the rules require, what the
 /// signed-in account may do, the repository's merge methods and the counts. Check contexts page
 /// through `$after`.
-const DETAIL_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!,$after:String){repository(owner:$owner,name:$name){viewerPermission squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed pullRequest(number:$number){isDraft viewerCanUpdate viewerCanUpdateBranch viewerCanMergeAsAdmin viewerCanEnableAutoMerge viewerCanDisableAutoMerge headRepositoryOwner{login} comments{totalCount} reviewThreads{totalCount} tlComments:timelineItems(itemTypes:[ISSUE_COMMENT]){filteredCount} tlReviews:timelineItems(itemTypes:[PULL_REQUEST_REVIEW]){filteredCount} tlCommits:timelineItems(itemTypes:[PULL_REQUEST_COMMIT]){filteredCount} commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100,after:$after){totalCount pageInfo{hasNextPage endCursor} nodes{__typename ... on CheckRun{name status conclusion detailsUrl startedAt completedAt isRequired(pullRequestNumber:$number) checkSuite{workflowRun{workflow{name}}}} ... on StatusContext{context state targetUrl createdAt isRequired(pullRequestNumber:$number)}}}}}}}}}}";
+const DETAIL_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!,$after:String){viewer{login} repository(owner:$owner,name:$name){viewerPermission squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed pullRequest(number:$number){isDraft viewerDidAuthor viewerLatestReview{state commit{oid}} latestReviews(first:100){totalCount} viewerCanUpdate viewerCanUpdateBranch viewerCanMergeAsAdmin viewerCanEnableAutoMerge viewerCanDisableAutoMerge headRepositoryOwner{login} comments{totalCount} reviewThreads{totalCount} tlComments:timelineItems(itemTypes:[ISSUE_COMMENT]){filteredCount} tlReviews:timelineItems(itemTypes:[PULL_REQUEST_REVIEW]){filteredCount} tlCommits:timelineItems(itemTypes:[PULL_REQUEST_COMMIT]){filteredCount} commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100,after:$after){totalCount pageInfo{hasNextPage endCursor} nodes{__typename ... on CheckRun{name status conclusion detailsUrl startedAt completedAt isRequired(pullRequestNumber:$number) checkSuite{workflowRun{workflow{name}}}} ... on StatusContext{context state targetUrl createdAt isRequired(pullRequestNumber:$number)}}}}}}}}}}";
 
 /// Hundreds of checks is a monorepo; stop paging there.
 const MAX_CHECK_PAGES: usize = 5;
@@ -48,6 +48,7 @@ struct DetailPage {
     nodes: Vec<Value>,
     has_next: bool,
     cursor: Option<String>,
+    reviews_truncated: bool,
 }
 
 fn count(v: &Value, pointer: &str) -> Option<u32> {
@@ -64,14 +65,24 @@ fn parse_detail_page(root: &Value) -> Option<DetailPage> {
             merge_methods.push(name.to_owned());
         }
     }
+    let can_merge = matches!(repo.get("viewerPermission").and_then(Value::as_str), Some("WRITE" | "MAINTAIN" | "ADMIN"));
+    let is_author = flag(pr, "viewerDidAuthor");
     let viewer = PrViewer {
-        can_merge: matches!(repo.get("viewerPermission").and_then(Value::as_str), Some("WRITE" | "MAINTAIN" | "ADMIN")),
+        can_merge,
         can_merge_as_admin: flag(pr, "viewerCanMergeAsAdmin"),
         can_update_branch: flag(pr, "viewerCanUpdateBranch"),
         can_enable_auto_merge: flag(pr, "viewerCanEnableAutoMerge"),
         can_disable_auto_merge: flag(pr, "viewerCanDisableAutoMerge"),
         can_mark_ready: flag(pr, "viewerCanUpdate") && flag(pr, "isDraft"),
         merge_methods,
+        login: root.pointer("/data/viewer/login").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned),
+        is_author,
+        // GitHub takes an approval from any signed-in account that can read the pull
+        // request; only write access or above counts toward the required review.
+        can_approve: !is_author,
+        approval_counts: can_merge,
+        review_state: pr.pointer("/viewerLatestReview/state").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned),
+        review_commit: pr.pointer("/viewerLatestReview/commit/oid").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned),
     };
     let comment_count = match (count(pr, "/comments/totalCount"), count(pr, "/reviewThreads/totalCount")) {
         (Some(a), Some(b)) => Some(a + b),
@@ -91,6 +102,7 @@ fn parse_detail_page(root: &Value) -> Option<DetailPage> {
         nodes: contexts.and_then(|c| c.get("nodes")).and_then(Value::as_array).cloned().unwrap_or_default(),
         has_next: contexts.and_then(|c| c.pointer("/pageInfo/hasNextPage")).and_then(Value::as_bool).unwrap_or(false),
         cursor: contexts.and_then(|c| c.pointer("/pageInfo/endCursor")).and_then(Value::as_str).map(str::to_owned),
+        reviews_truncated: count(pr, "/latestReviews/totalCount").is_some_and(|n| n > 100),
     })
 }
 
@@ -189,7 +201,13 @@ fn parse_reviews(value: &Value, pr_url: &str) -> Vec<PrReviewer> {
             continue;
         }
         let is_bot = v.pointer("/author/is_bot").and_then(Value::as_bool).unwrap_or(false);
-        out.push(PrReviewer { login: login.to_owned(), avatar_url: avatar_url(pr_url, login, is_bot), is_bot, state: text(v, "state") });
+        out.push(PrReviewer {
+            login: login.to_owned(),
+            avatar_url: avatar_url(pr_url, login, is_bot),
+            is_bot,
+            state: text(v, "state"),
+            commit_sha: v.pointer("/commit/oid").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned),
+        });
     }
     for v in value["reviewRequests"].as_array().into_iter().flatten() {
         let (login, is_team) = match v.get("login").and_then(Value::as_str) {
@@ -200,7 +218,7 @@ fn parse_reviews(value: &Value, pr_url: &str) -> Vec<PrReviewer> {
             continue;
         }
         let avatar = if is_team { None } else { avatar_url(pr_url, login, false) };
-        out.push(PrReviewer { login: login.to_owned(), avatar_url: avatar, is_bot: false, state: "REQUESTED".into() });
+        out.push(PrReviewer { login: login.to_owned(), avatar_url: avatar, is_bot: false, state: "REQUESTED".into(), commit_sha: None });
     }
     out.truncate(100);
     out
@@ -240,18 +258,18 @@ pub async fn detail(cwd: &Path, number: u64) -> Result<PrDetailResult> {
     let reviews = parse_reviews(&value, &pull_request.url);
     let assignees = parse_people(&value, "assignees", &pull_request.url);
     let merge_state_status = pull_request.merge_state_status.clone();
-    let (checks, checks_truncated, viewer, comment_count, timeline_counts, head_owner) = match graph {
+    let (checks, checks_truncated, viewer, comment_count, timeline_counts, head_owner, reviews_truncated) = match graph {
         Some((page, truncated)) => {
             // GraphQL reads every context with its requiredness; the summary follows it.
             pull_request.checks_summary = Some(crate::github::summarize_checks(&page.nodes));
             let checks = page.nodes.iter().map(parse_check).collect::<Vec<_>>();
-            (checks, truncated, Some(page.viewer), page.comment_count, page.timeline_counts, page.head_owner)
+            (checks, truncated, Some(page.viewer), page.comment_count, page.timeline_counts, page.head_owner, page.reviews_truncated)
         }
         None => {
             let rollup = value["statusCheckRollup"].as_array();
             let truncated = rollup.is_some_and(|a| a.len() > MAX_CHECK_PAGES * 100);
             let checks = rollup.into_iter().flatten().take(MAX_CHECK_PAGES * 100).map(parse_check).collect();
-            (checks, truncated, None, None, None, None)
+            (checks, truncated, None, None, None, None, false)
         }
     };
     let behind_by = match merge_state_status.as_deref() {
@@ -283,6 +301,7 @@ pub async fn detail(cwd: &Path, number: u64) -> Result<PrDetailResult> {
         checks_truncated,
         timeline_counts,
         merge_blockers: Vec::new(),
+        reviews_truncated,
     })
 }
 
@@ -720,21 +739,22 @@ mod tests {
     #[test]
     fn reviews_merge_latest_and_requested_without_duplicates() {
         let value = json!({
-            "latestReviews":[{"author":{"login":"ana"},"state":"APPROVED"},{"author":{"login":"bo"},"state":"CHANGES_REQUESTED"}],
+            "latestReviews":[{"author":{"login":"ana"},"state":"APPROVED","commit":{"oid":"abc123"}},{"author":{"login":"bo"},"state":"CHANGES_REQUESTED"}],
             "reviewRequests":[{"login":"ana"},{"login":"cy"},{"name":"core-team","slug":"core-team"}],
         });
         let r = parse_reviews(&value, "https://github.com/o/r/pull/1");
         let got: Vec<_> = r.iter().map(|r| (r.login.as_str(), r.state.as_str())).collect();
         assert_eq!(got, [("ana", "APPROVED"), ("bo", "CHANGES_REQUESTED"), ("cy", "REQUESTED"), ("core-team", "REQUESTED")]);
         assert!(r[3].avatar_url.is_none());
+        assert_eq!(r[0].commit_sha.as_deref(), Some("abc123"));
     }
 
     /// Shaped like a recorded `DETAIL_QUERY` answer.
     fn detail_fixture(permission: &str, more_pages: bool) -> Value {
-        let raw = r#"{"data":{"repository":{
+        let raw = r#"{"data":{"viewer":{"login":"ana"},"repository":{
             "viewerPermission":"@PERMISSION@","squashMergeAllowed":true,"mergeCommitAllowed":false,"rebaseMergeAllowed":true,
             "pullRequest":{
-                "isDraft":true,"viewerCanUpdate":true,"viewerCanUpdateBranch":true,"viewerCanMergeAsAdmin":true,
+                "isDraft":true,"viewerDidAuthor":false,"viewerLatestReview":{"state":"APPROVED","commit":{"oid":"abc123"}},"latestReviews":{"totalCount":2},"viewerCanUpdate":true,"viewerCanUpdateBranch":true,"viewerCanMergeAsAdmin":true,
                 "viewerCanEnableAutoMerge":true,"viewerCanDisableAutoMerge":false,
                 "headRepositoryOwner":{"login":"koko"},
                 "comments":{"totalCount":3},"reviewThreads":{"totalCount":1},
@@ -761,6 +781,10 @@ mod tests {
         assert!(page.viewer.can_enable_auto_merge && !page.viewer.can_disable_auto_merge);
         assert!(page.viewer.can_mark_ready, "a draft the viewer may edit can be marked ready");
         assert_eq!(page.viewer.merge_methods, ["squash", "rebase"]);
+        assert_eq!(page.viewer.login.as_deref(), Some("ana"));
+        assert!(!page.viewer.is_author && page.viewer.can_approve && page.viewer.approval_counts);
+        assert_eq!((page.viewer.review_state.as_deref(), page.viewer.review_commit.as_deref()), (Some("APPROVED"), Some("abc123")));
+        assert!(!page.reviews_truncated);
         assert_eq!(page.head_owner.as_deref(), Some("koko"));
         assert_eq!(page.comment_count, Some(4));
         let counts = page.timeline_counts.unwrap();
@@ -789,6 +813,7 @@ mod tests {
         fixture["data"]["repository"]["pullRequest"]["isDraft"] = json!(false);
         let page = parse_detail_page(&fixture).unwrap();
         assert!(!page.viewer.can_merge && !page.viewer.can_mark_ready);
+        assert!(page.viewer.can_approve && !page.viewer.approval_counts, "a read-only approval is personal only");
         assert!(page.has_next);
         assert_eq!(page.cursor.as_deref(), Some("Ng"));
         assert!(parse_detail_page(&json!({"data":{"repository":{"pullRequest":null}}})).is_none());

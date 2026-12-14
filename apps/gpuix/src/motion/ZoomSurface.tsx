@@ -7,7 +7,7 @@
 // primary-button drag (pans), a double click (fit ↔ 100% at that point) and ⌘+ ⌘− ⌘0 (`ZoomController.key`, wired by the
 // owner of the focus). A plain mouse wheel never zooms.
 // The source is always the full image (the preview never swaps in a downscaled copy), so zooming shows its own pixels.
-import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
 import type { PaintTransformProps } from '@gpuix/native/host'
 import { Segmented } from '../kit/Segmented.tsx'
@@ -96,29 +96,43 @@ const TAB_PAD = 24
  * An image filling a pane (the image tab): the surface, the HUD floating at its top right, and ⌘+ ⌘− ⌘0 through `keys` (the
  * document host registers the handler it calls for keys while the tab has focus).
  */
-export function ZoomPane({ src, label, keys }: { src: string; label: string; keys?: { current: ((event: { key?: string; modifiers?: { cmd?: boolean; ctrl?: boolean; alt?: boolean; shift?: boolean } }) => boolean) | null } | null }) {
+export function ZoomPane({ src, label, keys, size: known, testId = 'image-tab', controller: owned, toolbar }: {
+  src: string
+  label: string
+  keys?: { current: ((event: { key?: string; modifiers?: { cmd?: boolean; ctrl?: boolean; alt?: boolean; shift?: boolean } }) => boolean) | null } | null
+  /** The picture's size when the owner already knows it (a rendered diagram's SVG, whose header `imageSize` cannot read). */
+  size?: { width: number; height: number } | null
+  testId?: string
+  /** A controller the owner keeps, so the zoom survives the pane moving (a diagram tab going full screen and back). */
+  controller?: ZoomController
+  /** Extra grouped controls after the HUD in its pill (the diagram tab's source, copy and full-screen actions). */
+  toolbar?: (controller: ZoomController) => ReactNode
+}) {
   const t = useTheme()
   const renderer = useGpuixRequired()
   const node = useRef<PublicInstance | null>(null)
   const [box, setBox] = useState({ width: 0, height: 0 })
   // The header is read once per source (a local file is a disk read; a large data URI is not cached by `imageSize`).
-  const size = useMemo(() => imageSize(src), [src])
+  const read = useMemo(() => known === undefined ? imageSize(src) : null, [src, known])
+  const size = known === undefined ? read : known
   const scaleFactor = useNativeWindowSize().scaleFactor
-  const controller = useZoomController({
+  const own = useZoomController({
     image: size, viewport: box, scaleFactor, pad: TAB_PAD, reduced: REDUCED_MOTION,
     origin: () => { const b = node.current ? renderer.getElementBounds?.(node.current.id) : null; return b ? { x: b.x, y: b.y } : { x: 0, y: 0 } },
   })
+  const controller = owned ?? own
+  if (owned) owned.configure({ image: size, viewport: box, scaleFactor, pad: TAB_PAD, reduced: REDUCED_MOTION, origin: () => { const b = node.current ? renderer.getElementBounds?.(node.current.id) : null; return b ? { x: b.x, y: b.y } : { x: 0, y: 0 } } })
   useEffect(() => {
     if (!keys) return
     keys.current = event => controller.key(event)
     return () => { keys.current = null }
   }, [keys, controller])
   const outline = t.variant === 'dark' ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.1)'
-  return <div ref={node} testId="image-tab-pane" onLayout={e => { if (e.width !== undefined && e.height !== undefined) setBox(old => old.width === e.width && old.height === e.height ? old : { width: e.width!, height: e.height! }) }}
+  return <div ref={node} testId={`${testId}-pane`} onLayout={e => { if (e.width !== undefined && e.height !== undefined) setBox(old => old.width === e.width && old.height === e.height ? old : { width: e.width!, height: e.height! }) }}
     style={{ display: 'flex', flexGrow: 1, minHeight: 0, minWidth: 0, position: 'relative', overflow: 'hidden' }}>
-    {box.width > 0 && <ZoomSurface controller={controller} src={src} label={label} radius={8} outline={outline} testId="image-tab-zoom" />}
+    {box.width > 0 && <ZoomSurface controller={controller} src={src} label={label} radius={8} outline={outline} testId={`${testId}-zoom`} />}
     <div style={{ position: 'absolute', top: 12, right: 12, display: 'flex', alignItems: 'center', padding: 4, paddingLeft: 10, borderRadius: 12, borderWidth: 1, borderColor: t.borderLight, backgroundColor: t.popover }}>
-      <ZoomHud controller={controller} testId="image-tab-zoom-hud" />
+      <ZoomHud controller={controller} testId={`${testId}-zoom-hud`} />{toolbar?.(controller)}
     </div>
   </div>
 }

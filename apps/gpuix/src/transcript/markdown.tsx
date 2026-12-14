@@ -8,7 +8,9 @@ import { knownPullTarget } from '../pulls/OpenPullRequest.tsx'
 import { knownRunTarget, openRunTarget } from '../pulls/openRun.ts'
 import { knownIssueTarget, openIssueTarget } from '../pulls/openIssue.ts'
 import { openTabFromPane } from '../tabs/open.ts'
-import { isImageFile, resolveWorkspaceFile } from './fileLinks.ts'
+import { isImageFile, resolveWorkspaceFile, underWorkspace } from './fileLinks.ts'
+import { DOCK_ICONS } from '../dock/icons.ts'
+import { changedFileFor, requestDiffFocus } from '../dock/diffFocus.ts'
 import { allowOutsideFile, useRefusedFileLinks } from './outsideFile.ts'
 import { useTranscriptRowLease } from './Window.tsx'
 // Native GFM keeps prose, tables and syntax highlighting in single bounded
@@ -622,7 +624,9 @@ function useChatLinkHandler() {
   const threadId = pane.get().selectedId
   const [preview, setPreview] = useState<FilePreview | null>(null)
   useTranscriptRowLease(preview !== null)
-  const [fileMenu, setFileMenu] = useState<{ path: string; at: { x: number; y: number } } | null>(null)
+  // `diffPath` is the file's path in the thread diff (#385): undefined while the check runs, null when it has no diff.
+  const [fileMenu, setFileMenu] = useState<{ path: string; at: { x: number; y: number }; diffPath?: string | null; diffThreadId?: string } | null>(null)
+  const fileMenuCheck = useRef(0)
   const [image, setImage] = useState<string | null>(null)
   const open = useCallback((href: string) => {
     const snap = pane.get()
@@ -638,8 +642,30 @@ function useChatLinkHandler() {
   const onLinkContextMenu = useCallback((e: { value?: string; x?: number; y?: number }) => {
     if (!e.value) return
     const target = chatLink(e.value)
-    if (target.kind === 'file') setFileMenu({ path: target.path, at: { x: e.x ?? 0, y: e.y ?? 0 } })
-  }, [])
+    if (target.kind !== 'file') return
+    const snap = pane.get()
+    // A subagent's changes land in its parent thread's diff, and its tabs open there (`openTabFromPane`).
+    const openThread = snap.open.thread?.id === snap.selectedId ? snap.open.thread : null
+    const diffThreadId = (openThread?.subagent ? openThread.parent_thread_id : null) ?? snap.selectedId ?? undefined
+    const check = ++fileMenuCheck.current
+    setFileMenu({ path: target.path, at: { x: e.x ?? 0, y: e.y ?? 0 }, diffThreadId })
+    if (!diffThreadId) { setFileMenu((menu) => menu && fileMenuCheck.current === check ? { ...menu, diffPath: null } : menu); return }
+    // The plain click's resolution first, so a link written from a subfolder still finds its changed file.
+    void (async () => {
+      let diffPath: string | null = null
+      try {
+        const client = threadClient(diffThreadId, snap.selectedMachineId)
+        if (client) {
+          const resolved = await resolveWorkspaceFile(client, diffThreadId, target.path)
+            ?? underWorkspace(target.path, openThread?.cwd)
+            ?? target.path
+          const diff = await client.call('threads.diff', { thread_id: diffThreadId, source: { kind: 'thread' }, include_patch: false })
+          diffPath = changedFileFor(diff.files, resolved)?.path ?? null
+        }
+      } catch { /* no diff entry to offer; the item explains itself below */ }
+      if (fileMenuCheck.current === check) setFileMenu((menu) => menu ? { ...menu, diffPath } : menu)
+    })()
+  }, [pane])
   const linkProps = useMemo(() => ({ onLinkClick, onLinkContextMenu }), [onLinkClick, onLinkContextMenu])
   const previewText = preview?.text
   const previewDefinitions = useMemo(() => (previewText ? referenceDefinitionText(collectReferenceDefinitions(previewText).values()) : ''), [previewText])
@@ -647,7 +673,11 @@ function useChatLinkHandler() {
   const shown = preview && fromLine(preview.text, preview.whole || rendered ? undefined : preview.line)
   const overlays = (
     <>
-      {fileMenu && threadId && <ContextMenu testId="reply-file-menu" at={fileMenu.at} onClose={() => setFileMenu(null)}>
+      {fileMenu && threadId && <ContextMenu testId="reply-file-menu" at={fileMenu.at} onClose={() => { fileMenuCheck.current++; setFileMenu(null) }}>
+        <MenuItem id="open-diff" testId="reply-file-open-diff" label="Open diff" icon={DOCK_ICONS.changes}
+          detail={fileMenu.diffPath === undefined ? '…' : fileMenu.diffPath === null ? 'No changes' : undefined}
+          disabled={!fileMenu.diffPath}
+          onSelect={() => { if (fileMenu.diffPath && fileMenu.diffThreadId) { requestDiffFocus(fileMenu.diffThreadId, fileMenu.diffPath); openTabFromPane(pane.id, { kind: 'diff' }) } }} />
         <MenuItem id="reveal" label={osLabels().reveal} icon={N.folder} onSelect={() => void actOnThreadFile(threadId, fileMenu.path, 'reveal')} />
         <MenuItem id="open" label="Open" icon={N.external} onSelect={() => void actOnThreadFile(threadId, fileMenu.path, 'open')} />
         <ShowInExplorerItem threadId={threadId} file={fileMenu.path} />

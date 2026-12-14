@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  approveHeader,
+  approvalNote,
   PR_STATE_WORDS,
   byUpdated,
   checksOutcome,
@@ -65,4 +67,48 @@ test("selected comments become the repair prompt", () => {
   const prompt = repairReviewPrompt(42, "Fix login redirect", "https://github.com/o/r/pull/42", "abc123", draft);
   assert.match(prompt, /Repair pull request #42/);
   assert.match(prompt, /Review by octo\nHandle the empty state/);
+});
+
+test("header approve follows visibility, draft, stale and counting rules", () => {
+  const empty = { body: "", inline: [], pendingInline: null };
+  const detail = (over = {}, viewer = {}) => ({
+    pull_request: { state: "OPEN", is_draft: false, author: "ana", review_decision: "REVIEW_REQUIRED" },
+    head_sha: "head1",
+    viewer: { can_approve: true, approval_counts: true, login: "bo", ...viewer },
+    ...over,
+  });
+  // Not loaded, truncated, own, draft, closed and unsupported hosts hide it.
+  assert.equal(approveHeader(null, empty).kind, "hidden");
+  assert.equal(approveHeader(detail({ reviews_truncated: true }), empty).kind, "hidden");
+  assert.equal(approveHeader(detail({}, { is_author: true }), empty).kind, "hidden");
+  assert.equal(approveHeader(detail({}, { login: "ana" }), empty).kind, "hidden");
+  assert.equal(approveHeader(detail({ pull_request: { state: "OPEN", is_draft: true, author: "ana" } }), empty).kind, "hidden");
+  assert.equal(approveHeader(detail({ pull_request: { state: "MERGED", is_draft: false, author: "ana" } }), empty).kind, "hidden");
+  assert.equal(approveHeader(detail({}, { can_approve: false }), empty).kind, "hidden");
+  assert.equal(approveHeader(detail({ viewer: undefined }), empty).kind, "hidden");
+  // Plain approve, and re-offered after dismissal or a stale approval.
+  assert.deepEqual(approveHeader(detail(), empty), { kind: "approve" });
+  assert.equal(approveHeader(detail({}, { review_state: "DISMISSED", review_commit: "head1" }), empty).kind, "approve");
+  assert.equal(approveHeader(detail({}, { review_state: "APPROVED", review_commit: "old" }), empty).kind, "approve");
+  assert.equal(approveHeader(detail({}, { review_state: "CHANGES_REQUESTED", review_commit: "head1" }), empty).kind, "approve");
+  // A draft routes to the composer instead.
+  assert.equal(approveHeader(detail(), { body: " started", inline: [], pendingInline: null }).kind, "finish");
+  assert.equal(approveHeader(detail(), { body: "", inline: [{}], pendingInline: null }).kind, "finish");
+  assert.equal(approveHeader(detail(), { body: "", inline: [], pendingInline: {} }).kind, "finish");
+  assert.equal(approveHeader(detail(), { body: "  ", inline: [], pendingInline: null }).kind, "approve");
+  // Approved at the shown head: green only when it satisfies the rules.
+  const approved = { review_state: "APPROVED", review_commit: "head1" };
+  assert.equal(approveHeader(detail({ pull_request: { state: "OPEN", is_draft: false, author: "ana", review_decision: "APPROVED" } }, approved), empty).kind, "approved");
+  assert.equal(approveHeader(detail({ pull_request: { state: "OPEN", is_draft: false, author: "ana" } }, approved), empty).kind, "approved");
+  const more = approveHeader(detail({}, approved), empty);
+  assert.equal(more.kind, "you-approved");
+  assert.match(more.note, /More approval/);
+  const personal = approveHeader(detail({}, { ...approved, approval_counts: false }), empty);
+  assert.equal(personal.kind, "you-approved");
+  assert.match(personal.note, /will not count/);
+  // The same note before approving, and in the review form.
+  assert.match(approveHeader(detail({}, { approval_counts: false }), empty).note, /will not count/);
+  assert.match(approvalNote(detail({}, { approval_counts: false })), /will not count/);
+  assert.equal(approvalNote(detail()), undefined);
+  assert.equal(approvalNote(detail({}, { approval_counts: false, is_author: true })), undefined);
 });

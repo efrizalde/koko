@@ -41,6 +41,68 @@ export function reviewDecisionWord(decision: string | null | undefined): string 
   }
 }
 
+// ---- header approve ----
+
+/** Why a personal approval is not the green state, in one sentence. */
+export const APPROVAL_NOT_COUNTED = "Your approval will not count toward the required review.";
+export const APPROVAL_MORE_REQUIRED = "More approval is still required before this can merge.";
+
+/**
+ * What the pull request header shows for approving: the two-click Approve, Finish review
+ * when a draft would be dropped, the Approved badge, "You approved" when the viewer's
+ * approval does not satisfy the branch rules, or nothing. `detail` null is review
+ * history not loaded yet; truncated history hides it too, so approval state is never
+ * misread. An approval for an older head, or a dismissed one, offers Approve again.
+ */
+export type ApproveHeader =
+  | { kind: "hidden" }
+  | { kind: "finish" }
+  | { kind: "approve"; note?: string }
+  | { kind: "approved" }
+  | { kind: "you-approved"; note: string };
+
+export interface ApproveDraft {
+  body: string;
+  inline: readonly unknown[];
+  pendingInline: unknown;
+}
+
+export function approveHeader(
+  detail: Pick<PrDetailResult, "pull_request" | "head_sha" | "viewer" | "reviews_truncated"> | null | undefined,
+  draft: ApproveDraft,
+): ApproveHeader {
+  const viewer = detail?.viewer;
+  const pr = detail?.pull_request;
+  if (!detail || !pr || !viewer?.can_approve || detail.reviews_truncated) return { kind: "hidden" };
+  if (pr.state.toUpperCase() !== "OPEN" || pr.is_draft) return { kind: "hidden" };
+  if (viewer.is_author || (viewer.login && viewer.login === pr.author)) return { kind: "hidden" };
+  const approvedCurrent =
+    (viewer.review_state ?? "").toUpperCase() === "APPROVED" && !!viewer.review_commit && viewer.review_commit === detail.head_sha;
+  if (approvedCurrent) {
+    if (!viewer.approval_counts) return { kind: "you-approved", note: APPROVAL_NOT_COUNTED };
+    const decision = (pr.review_decision ?? "").toUpperCase();
+    if (decision === "REVIEW_REQUIRED" || decision === "CHANGES_REQUESTED") {
+      return { kind: "you-approved", note: APPROVAL_MORE_REQUIRED };
+    }
+    return { kind: "approved" };
+  }
+  // A started summary or a pending line comment routes to the composer, so the
+  // two-click approval can never drop a draft.
+  if (draft.body.trim() || draft.inline.length > 0 || draft.pendingInline) return { kind: "finish" };
+  return viewer.approval_counts ? { kind: "approve" } : { kind: "approve", note: APPROVAL_NOT_COUNTED };
+}
+
+/** The review form's version of the same note, before any approval is submitted. */
+export function approvalNote(
+  detail: Pick<PrDetailResult, "pull_request" | "viewer"> | null | undefined,
+): string | undefined {
+  const viewer = detail?.viewer;
+  if (!detail || !viewer?.can_approve || viewer.approval_counts) return undefined;
+  if (detail.pull_request.state.toUpperCase() !== "OPEN" || detail.pull_request.is_draft) return undefined;
+  if (viewer.is_author || (viewer.login && viewer.login === detail.pull_request.author)) return undefined;
+  return APPROVAL_NOT_COUNTED;
+}
+
 // ---- checks ----
 
 export type CheckBucket = "passed" | "failed" | "pending" | "skipped";
