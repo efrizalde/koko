@@ -382,7 +382,7 @@ mod schedule_tests {
         assert!(!restarted.schedule.enabled && restarted.schedule.paused_reason.is_some());
 
         // Resuming without re-pointing re-checks the thread: the next run skips and pauses again.
-        t.fixture.orchestrator.schedule_set_enabled(SchedulesSetEnabledParams { id: schedule.id, enabled: true }).unwrap();
+        t.fixture.orchestrator.schedule_set_enabled(SchedulesSetEnabledParams { id: schedule.id, enabled: true }).await.unwrap();
         let resumed = t.fixture.store.schedule_get(schedule.id).unwrap().unwrap();
         assert!(resumed.enabled && resumed.paused_reason.is_none() && resumed.moved_thread.is_none());
         let skipped = fire_at(&t, schedule.id, utc("2026-11-29T10:00:00Z")).await;
@@ -412,7 +412,7 @@ mod schedule_tests {
         let pointed = t.fixture.store.schedule_get(schedule.id).unwrap().unwrap();
         assert_eq!((pointed.thread_id, pointed.paused_reason.clone()), (None, None));
         assert!(!pointed.enabled, "re-pointing alone does not resume");
-        t.fixture.orchestrator.schedule_set_enabled(SchedulesSetEnabledParams { id: schedule.id, enabled: true }).unwrap();
+        t.fixture.orchestrator.schedule_set_enabled(SchedulesSetEnabledParams { id: schedule.id, enabled: true }).await.unwrap();
         let run = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
         assert_eq!(run.outcome, ScheduleRunOutcome::Started);
         assert_ne!(run.thread_id, Some(kept));
@@ -468,7 +468,7 @@ mod schedule_tests {
             .orchestrator
             .schedule_keep_thread(SchedulesKeepThreadParams { id: schedule.id, thread_id: Some(arrived), machine_id: String::new() })
             .unwrap();
-        t.fixture.orchestrator.schedule_set_enabled(SchedulesSetEnabledParams { id: schedule.id, enabled: true }).unwrap();
+        t.fixture.orchestrator.schedule_set_enabled(SchedulesSetEnabledParams { id: schedule.id, enabled: true }).await.unwrap();
         let run = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
         assert_eq!((run.outcome, run.thread_id), (ScheduleRunOutcome::Started, Some(arrived)));
         eventually(|| async { (t.turns_started(arrived) == 2).then_some(()) }).await;
@@ -677,11 +677,11 @@ mod schedule_tests {
         assert!(refusal(t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap_err()).contains("approve"));
         let resume = SchedulesSetEnabledParams { id: schedule.id, enabled: true };
         t.fixture.store.schedule_save(&Schedule { enabled: false, next_run_at: None, ..schedule.clone() }).unwrap();
-        assert!(refusal(t.fixture.orchestrator.schedule_set_enabled(resume).unwrap_err()).contains("approve"));
+        assert!(refusal(t.fixture.orchestrator.schedule_set_enabled(resume).await.unwrap_err()).contains("approve"));
         // Its settings are the file's.
         let edit = SchedulesUpdateParams { id: schedule.id, draft: ScheduleDraft { prompt: "rm -rf".into(), ..schedule.draft() } };
         assert!(refusal(t.fixture.orchestrator.schedule_update_routed(edit).await.unwrap_err()).contains(".koko/schedules.json"));
-        assert!(refusal(t.fixture.orchestrator.schedule_delete(schedule.id).unwrap_err()).contains(".koko/schedules.json"));
+        assert!(refusal(t.fixture.orchestrator.schedule_delete(SchedulesDeleteParams { id: schedule.id, sessions: ScheduleSessionsOnDelete::Keep }).await.unwrap_err()).contains(".koko/schedules.json"));
         assert!(t.threads().is_empty());
     }
 
@@ -722,7 +722,7 @@ mod schedule_tests {
         t.fixture.orchestrator.schedules_fire_due(later + chrono::Duration::seconds(2)).await.unwrap();
         assert_eq!(t.runs(changed.id).len(), 1, "no run for the unapproved content");
         let resume = SchedulesSetEnabledParams { id: changed.id, enabled: true };
-        assert!(refusal(t.fixture.orchestrator.schedule_set_enabled(resume).unwrap_err()).contains("approve it again"));
+        assert!(refusal(t.fixture.orchestrator.schedule_set_enabled(resume).await.unwrap_err()).contains("approve it again"));
 
         // A file that can't be read holds the schedule; it doesn't retire it.
         t.write_shared("{ not json");
@@ -770,7 +770,7 @@ mod schedule_tests {
         // An entry that leaves a file that stays retires the same way; a retired schedule can then be deleted.
         t.write_shared(r#"{ "schedules": {} }"#);
         assert_eq!(t.shared().repo.unwrap().state(), ScheduleRepoState::Retired);
-        t.fixture.orchestrator.schedule_delete(retired.id).unwrap();
+        t.fixture.orchestrator.schedule_delete(SchedulesDeleteParams { id: retired.id, sessions: ScheduleSessionsOnDelete::Keep }).await.unwrap();
         assert!(t.listed().schedules.is_empty());
     }
 
@@ -844,5 +844,90 @@ mod schedule_tests {
         assert!(runs[0].reason.as_deref().is_some_and(|reason| reason.contains("confirmed wake") && reason.contains("unlocked")), "{:?}", runs[0].reason);
         let detail = orchestrator.schedule_detail(SchedulesGetParams { id: schedule.id, run_limit: None }).unwrap();
         assert_eq!(detail.schedule.waiting_reason, None, "the wait is over");
+    }
+
+    #[tokio::test]
+    async fn pausing_stops_the_run_in_progress_and_deleting_can_archive_only_its_sessions() {
+        let t = Scheduled::new();
+        let timing = || ScheduleTiming::EveryHours { hours: 1, from: Utc::now() };
+        let schedule = t.fixture.orchestrator.schedule_create(t.draft(timing(), ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce)).unwrap();
+        let other = t.fixture.orchestrator.schedule_create(t.draft(timing(), ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce)).unwrap();
+        let first = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap().thread_id.unwrap();
+        let second = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap().thread_id.unwrap();
+        let theirs = t.fixture.orchestrator.schedule_run_now(other.id).await.unwrap().thread_id.unwrap();
+        let status = |id| t.fixture.store.thread_get(id).unwrap().unwrap().status;
+        assert_eq!(status(first), ThreadStatus::Running);
+
+        // Pausing stops this schedule's runs in progress; the other schedule's run keeps going.
+        t.fixture.orchestrator.schedule_set_enabled(SchedulesSetEnabledParams { id: schedule.id, enabled: false }).await.unwrap();
+        eventually(|| async { (status(first) == ThreadStatus::Idle && status(second) == ThreadStatus::Idle).then_some(()) }).await;
+        assert_eq!(status(theirs), ThreadStatus::Running, "another schedule's session is untouched");
+
+        // Deleting with archive archives exactly its sessions.
+        let result = t
+            .fixture
+            .orchestrator
+            .schedule_delete(SchedulesDeleteParams { id: schedule.id, sessions: ScheduleSessionsOnDelete::Archive })
+            .await
+            .unwrap();
+        assert_eq!(result.archived, 2);
+        assert!(t.fixture.store.schedule_get(schedule.id).unwrap().is_none());
+        assert_eq!(status(first), ThreadStatus::Archived);
+        assert_eq!(status(second), ThreadStatus::Archived);
+        assert_eq!(status(theirs), ThreadStatus::Running);
+    }
+
+    #[tokio::test]
+    async fn deleting_can_keep_or_delete_its_sessions_and_a_peer_cannot_name_other_threads() {
+        let t = Scheduled::new();
+        let timing = || ScheduleTiming::EveryHours { hours: 1, from: Utc::now() };
+        let schedule = t.fixture.orchestrator.schedule_create(t.draft(timing(), ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce)).unwrap();
+        let other = t.fixture.orchestrator.schedule_create(t.draft(timing(), ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce)).unwrap();
+        let mine = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap().thread_id.unwrap();
+        t.finish_turn().await;
+        let theirs = t.fixture.orchestrator.schedule_run_now(other.id).await.unwrap().thread_id.unwrap();
+        t.finish_turn().await;
+
+        // A peer asking to delete a thread this schedule did not start touches nothing.
+        let refused = t
+            .fixture
+            .orchestrator
+            .peer_schedules_sessions(PeerSchedulesSessionsParams {
+                schedule_id: schedule.id,
+                thread_ids: vec![theirs],
+                action: ScheduleSessionAction::Delete,
+            })
+            .await
+            .unwrap();
+        assert_eq!(refused.touched, 0);
+        assert!(t.fixture.store.thread_get(theirs).unwrap().is_some());
+
+        // Deleting with delete removes its session and its history; the other schedule's stays.
+        let result = t
+            .fixture
+            .orchestrator
+            .schedule_delete(SchedulesDeleteParams { id: schedule.id, sessions: ScheduleSessionsOnDelete::Delete })
+            .await
+            .unwrap();
+        assert_eq!(result.deleted, 1);
+        assert!(t.fixture.store.thread_get(mine).unwrap().is_none());
+        assert!(t.fixture.store.events_for_thread(mine).unwrap().is_empty());
+        assert!(t.fixture.store.thread_get(theirs).unwrap().is_some());
+
+        // Keep is the default: a run in progress is stopped, its thread stays.
+        let again = t.fixture.orchestrator.schedule_run_now(other.id).await.unwrap().thread_id.unwrap();
+        assert_eq!(t.fixture.store.thread_get(again).unwrap().unwrap().status, ThreadStatus::Running);
+        let kept = t
+            .fixture
+            .orchestrator
+            .schedule_delete(SchedulesDeleteParams { id: other.id, sessions: ScheduleSessionsOnDelete::Keep })
+            .await
+            .unwrap();
+        assert_eq!(kept.stopped, 1);
+        eventually(|| async {
+            (t.fixture.store.thread_get(again).unwrap().unwrap().status == ThreadStatus::Idle).then_some(())
+        })
+        .await;
+        assert!(t.fixture.store.thread_get(theirs).unwrap().is_some());
     }
 }

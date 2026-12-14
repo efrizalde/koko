@@ -344,7 +344,7 @@ mod schedule_remote_tests {
             .orchestrator
             .schedule_keep_thread(SchedulesKeepThreadParams { id: schedule.id, thread_id: Some(arrived), machine_id: String::new() })
             .unwrap();
-        home.a.state.orchestrator.schedule_set_enabled(SchedulesSetEnabledParams { id: schedule.id, enabled: true }).unwrap();
+        home.a.state.orchestrator.schedule_set_enabled(SchedulesSetEnabledParams { id: schedule.id, enabled: true }).await.unwrap();
         let run = home.a.state.orchestrator.schedule_run_now(schedule.id).await.unwrap();
         assert_eq!((run.outcome, run.thread_id, run.machine_id.as_str()), (ScheduleRunOutcome::Started, Some(arrived), ""));
     }
@@ -603,7 +603,7 @@ mod schedule_home_tests {
             .orchestrator
             .schedule_keep_thread(SchedulesKeepThreadParams { id: made.id, thread_id: Some(arrived), machine_id: String::new() })
             .unwrap();
-        pair.a.state.orchestrator.schedule_set_enabled(SchedulesSetEnabledParams { id: made.id, enabled: true }).unwrap();
+        pair.a.state.orchestrator.schedule_set_enabled(SchedulesSetEnabledParams { id: made.id, enabled: true }).await.unwrap();
         let run = pair.a.state.orchestrator.schedule_run_now(made.id).await.unwrap();
         assert_eq!((run.outcome, run.thread_id, run.machine_id.as_str()), (ScheduleRunOutcome::Started, Some(arrived), ""));
     }

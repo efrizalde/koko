@@ -81,14 +81,28 @@ pub enum SchedulesCmd {
     Pause { id: ScheduleId },
     /// Resume a paused schedule.
     Resume { id: ScheduleId },
-    /// Delete a schedule and its run history. Its threads stay.
-    Delete { id: ScheduleId },
+    /// Delete a schedule and its run history, stopping a run still in progress.
+    Delete {
+        id: ScheduleId,
+        /// What happens to the threads its runs started: keep (default), archive or delete.
+        #[arg(long, value_parser = parse_sessions, default_value = "keep")]
+        sessions: ScheduleSessionsOnDelete,
+    },
     /// Move a schedule, with its run history, to the machine of the network (id) that should keep and run it.
     Move {
         id: ScheduleId,
         #[arg(long)]
         machine: String,
     },
+}
+
+fn parse_sessions(text: &str) -> Result<ScheduleSessionsOnDelete, String> {
+    match text {
+        "keep" => Ok(ScheduleSessionsOnDelete::Keep),
+        "archive" => Ok(ScheduleSessionsOnDelete::Archive),
+        "delete" => Ok(ScheduleSessionsOnDelete::Delete),
+        _ => Err("use keep, archive or delete".into()),
+    }
 }
 
 fn timing_label(timing: &ScheduleTiming) -> String {
@@ -244,10 +258,21 @@ pub async fn run(client: &Client, cmd: SchedulesCmd, json: bool) -> Result<()> {
             let schedule = client.call::<SchedulesSetEnabled>(SchedulesSetEnabledParams { id, enabled: true }).await?;
             if json { println!("{}", serde_json::to_string_pretty(&schedule)?) } else { render(&schedule) }
         }
-        SchedulesCmd::Delete { id } => {
-            client.call::<SchedulesDelete>(ScheduleRef { id }).await?;
-            if !json {
+        SchedulesCmd::Delete { id, sessions } => {
+            let result = client.call::<SchedulesDelete>(SchedulesDeleteParams { id, sessions }).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
                 println!("deleted");
+                if result.archived > 0 {
+                    println!("archived {} session(s)", result.archived);
+                }
+                if result.deleted > 0 {
+                    println!("deleted {} session(s)", result.deleted);
+                }
+                if !result.unreachable.is_empty() {
+                    println!("could not stop the run on {}", result.unreachable.join(", "));
+                }
             }
         }
         SchedulesCmd::Move { id, machine } => {

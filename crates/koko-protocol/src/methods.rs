@@ -6682,7 +6682,7 @@ method!(SchedulesUpdate, "schedules.update", Some(Scope::OrchestrationOperate), 
 method!(SchedulesSetEnabled, "schedules.set_enabled", Some(Scope::OrchestrationOperate), SchedulesSetEnabledParams, Schedule);
 // Point a schedule that keeps its thread at the thread it became after a move, or at none for a new kept thread.
 method!(SchedulesKeepThread, "schedules.keep_thread", Some(Scope::OrchestrationOperate), SchedulesKeepThreadParams, Schedule);
-method!(SchedulesDelete, "schedules.delete", Some(Scope::OrchestrationOperate), ScheduleRef, Empty);
+method!(SchedulesDelete, "schedules.delete", Some(Scope::OrchestrationOperate), SchedulesDeleteParams, SchedulesDeleteResult);
 // Run now: one run outside the timing, recorded like the others. The next due time does not move.
 method!(SchedulesRun, "schedules.run", Some(Scope::OrchestrationOperate), ScheduleRef, ScheduleRun);
 // The next few times a timing runs, or why it is not valid; for the editor as the person types.
@@ -6693,6 +6693,15 @@ method!(PeerSchedulesReport, "peer.schedules.report", Some(Scope::MachineDelegat
 // Hand a schedule to the machine it runs on (`schedules.home.v1`), with its run history.
 method!(SchedulesMove, "schedules.move", Some(Scope::OrchestrationOperate), SchedulesMoveParams, Schedule);
 method!(PeerSchedulesAdopt, "peer.schedules.adopt", Some(Scope::MachineDelegate), PeerSchedulesAdoptParams, Schedule);
+// The home machine asks the machine a run started on to stop, archive or delete that run's thread (#301;
+// `schedules.sessions.v1`).
+method!(
+    PeerSchedulesSessions,
+    "peer.schedules.sessions",
+    Some(Scope::MachineDelegate),
+    PeerSchedulesSessionsParams,
+    PeerSchedulesSessionsResult
+);
 // Shared schedules (#300): approve a repository's schedule on this machine, or write one made here into the repository.
 method!(SchedulesApprove, "schedules.approve", Some(Scope::OrchestrationOperate), SchedulesApproveParams, Schedule);
 method!(SchedulesShare, "schedules.share", Some(Scope::OrchestrationOperate), SchedulesShareParams, Schedule);
@@ -7672,6 +7681,7 @@ registry!(
     PeerSchedulesReport,
     SchedulesMove,
     PeerSchedulesAdopt,
+    PeerSchedulesSessions,
     SchedulesApprove,
     SchedulesShare,
     ThreadsForkNote,

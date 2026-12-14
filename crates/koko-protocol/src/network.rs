@@ -153,6 +153,10 @@ pub mod features {
     /// so, and the home machine pauses the schedule instead of letting a replacement thread take the runs. A
     /// home machine that doesn't list it gets the older behavior (a replacement thread on the runner).
     pub const SCHEDULES_MOVED_THREAD_V1: &str = "schedules.moved_thread.v1";
+    /// `peer.schedules.sessions`: the home machine can ask this machine to stop, archive or delete the
+    /// threads a schedule's runs started here, when the schedule is paused or deleted (#301). A machine
+    /// without it keeps those threads; deleting with archive or delete then refuses on the home machine.
+    pub const SCHEDULES_SESSIONS_V1: &str = "schedules.sessions.v1";
 
     /// Every feature the network design names, in design order.
     pub const ALL: [&str; 41] = [

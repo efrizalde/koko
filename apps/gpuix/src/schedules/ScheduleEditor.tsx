@@ -48,6 +48,7 @@ import { clockLabel, countdown, daysCaption, fullWhen, outcomeLabel, presetOf, r
 import { approveSchedule, createSchedule, createThreadSchedule, loadRuns, machinesNow, moveSchedule, projectCopies, repointSchedule, runScheduleNow, saveSchedule, scheduleState, setScheduleEnabled, useSchedules, type ListedSchedule } from './store.ts'
 import { draftFor, homeFor, holderMachine, listedProject, moveOffer, projectOn, viewMachine } from './homes.ts'
 import { useAlwaysOn } from './alwaysOn.ts'
+import { agentLabel, modelAfterAgentPick } from './templates.ts'
 
 type Kind = ScheduleTiming['kind']
 const DAYS = ['S', 'M', 'T', 'W', 'T', 'F', 'S']
@@ -244,6 +245,10 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
   const traits = triggerTraits(current, draft.model ?? undefined)
   const effortLabel = draft.effort ?? selectorEffort(current, draft.model ?? undefined) ?? current?.default_effort ?? null
   const account = draft.provider.instance !== 'default' ? accounts.find((a) => a.provider.kind === draft.provider.kind && a.provider.instance === draft.provider.instance) ?? null : null
+  // Agent and model are picked from lists, never typed (#301). A saved value the lists no longer know
+  // (an agent removed, a model renamed) stays visible by its saved name instead of blanking.
+  const agentName = agentLabel(draft.provider.kind, PROVIDER_LABEL[draft.provider.kind], draft.provider.kind)
+  const modelName = agentLabel(draft.model, current?.display_name, agentName)
   const permission: PermissionMode = onlyFullAccess(status ?? draft.provider.kind) ? 'full-access' : draft.permission_mode ?? 'supervised'
 
   const save = async () => {
@@ -317,7 +322,7 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
     }
   }
   const card = { ...settingsCardStyle(t, g), borderRadius: 13 }
-  const review = schedule ? repoReview(schedule, `${PROVIDER_LABEL[draft.provider.kind]}${current?.display_name ? ` (${current.display_name})` : ''}`) : null
+  const review = schedule ? repoReview(schedule, `${agentName}${current?.display_name ? ` (${current.display_name})` : ''}`) : null
   const [approving, setApproving] = useState(false)
   // Approves the content this page shows: the hash it was read with. A newer edit to the file is refused by the daemon.
   const approve = async () => {
@@ -443,7 +448,7 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
             <Label color={t.text} size={13} lineHeight={18}>{machineName}</Label>
           </CardRow>
           <CardRow lead={<ProviderMark kind={draft.provider.kind} size={15} />} label="Agent" divided>
-            <Label color={t.text} size={13} lineHeight={18}>{`${draft.model || PROVIDER_LABEL[draft.provider.kind]} · ${draft.permission_mode}`}</Label>
+            <Label color={t.text} size={13} lineHeight={18}>{`${modelName} · ${draft.permission_mode}`}</Label>
           </CardRow>
         </> : <>
         <CardRow icon={N.laptop} label="Computer" testId="schedule-runs-on">
@@ -468,14 +473,20 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
             onAccountChange={async (instance) => { patch({ provider: { ...draft.provider, instance: instance ?? 'default' } }); return true }}
             onModelChange={async (model, effort) => { patch({ model: model || null, effort: effort ?? null }); return true }}
             onEffortChange={async (effort) => { patch({ effort }); return true }}
-            onProviderChange={async (provider: ProviderInstance, choice) => { patch({ provider, model: choice?.model ?? null, effort: choice?.effort ?? null }); return true }}
+            onProviderChange={async (provider: ProviderInstance, choice) => {
+              // A different agent clears the model (a model picked from its own list is kept): a name
+              // carried over from another agent would be a broken automation.
+              const model = modelAfterAgentPick(draft.provider.kind, provider.kind, draft.model ?? null, choice?.model)
+              patch({ provider, model, effort: model ? (choice?.effort ?? draft.effort) : null })
+              return true
+            }}
             onReload={() => void loadProviders(true, draft.project_id || undefined)}
             side="bottom"
             lead={accountLead(draft.provider.kind, account)}
             label={() => (
               <ModelTriggerLabel
                 account={account}
-                model={current?.display_name ?? draft.model ?? PROVIDER_LABEL[draft.provider.kind]}
+                model={modelName}
                 qualifier={modelQualifier(models, current)}
                 fast={traits.fast}
                 effort={effortLabel ? formatEffort(effortLabel) : null}

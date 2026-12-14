@@ -415,6 +415,7 @@ fn main() {
     method::<PeerSchedulesReport>(&mut methods);
     method::<SchedulesMove>(&mut methods);
     method::<PeerSchedulesAdopt>(&mut methods);
+    method::<PeerSchedulesSessions>(&mut methods);
     method::<SchedulesApprove>(&mut methods);
     method::<SchedulesShare>(&mut methods);
     method::<ThreadsForkNote>(&mut methods);

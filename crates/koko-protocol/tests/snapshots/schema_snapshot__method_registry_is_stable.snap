@@ -319,6 +319,7 @@ expression: names
 - peer.schedules.report
 - schedules.move
 - peer.schedules.adopt
+- peer.schedules.sessions
 - schedules.approve
 - schedules.share
 - threads.fork_note

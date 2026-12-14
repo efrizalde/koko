@@ -396,6 +396,71 @@ pub struct SchedulesSetEnabledParams {
     pub enabled: bool,
 }
 
+/// What deleting a schedule does with the threads its runs started (#301). The default keeps them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleSessionsOnDelete {
+    /// The threads stay as they are; a run still in progress is stopped.
+    #[default]
+    Keep,
+    /// Archive exactly the threads this schedule's runs started (its kept thread included).
+    Archive,
+    /// Delete exactly those threads, history included. Delegated children stay, archived and detached.
+    Delete,
+}
+
+/// `schedules.delete`: remove the schedule and its run history, stopping a run still in progress, and do
+/// `sessions` with the threads its runs started. Archiving or deleting them is all-or-nothing across
+/// machines as far as the home machine can tell: when a machine that holds some cannot be reached (or is
+/// too old to be asked), the schedule is kept and the error says so, so the person can retry or keep them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SchedulesDeleteParams {
+    pub id: ScheduleId,
+    #[serde(default)]
+    pub sessions: ScheduleSessionsOnDelete,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SchedulesDeleteResult {
+    /// In-progress runs stopped (with `keep`, the threads themselves stay).
+    #[serde(default)]
+    pub stopped: u32,
+    #[serde(default)]
+    pub archived: u32,
+    #[serde(default)]
+    pub deleted: u32,
+    /// Machines whose in-progress run could not be stopped (offline, or too old to be asked), by name.
+    /// Only with `keep`: archiving or deleting refuses instead of leaving some behind.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unreachable: Vec<String>,
+}
+
+/// What a home machine asks the machine a run started on to do with that run's thread (#301,
+/// `peer.schedules.sessions`, sent only to a machine listing `schedules.sessions.v1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleSessionAction {
+    /// Stop the turn in progress, if any; the thread stays.
+    Stop,
+    Archive,
+    Delete,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PeerSchedulesSessionsParams {
+    /// The schedule whose runs started these threads. The machine asked checks each thread really carries
+    /// that schedule's row before touching it, so this never becomes a delete-any-thread call.
+    pub schedule_id: ScheduleId,
+    pub thread_ids: Vec<ThreadId>,
+    pub action: ScheduleSessionAction,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PeerSchedulesSessionsResult {
+    /// Threads the action reached. A thread already gone counts as reached for archive and delete.
+    pub touched: u32,
+}
+
 /// `schedules.keep_thread`: point a schedule that keeps its thread at another thread (the one its kept
 /// thread became after a move), or at none so the next run starts a new kept thread. The schedule's home
 /// and Runs on do not change; later runs go to the thread's machine, as they do for any kept thread.
