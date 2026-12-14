@@ -1,11 +1,17 @@
-// Running-turn delivery (#249): keep the picker and submit targets stationary, even during a modifier change.
-import { useState } from 'react'
+// Running-turn delivery (#249): a compact pill that rests as the mode icon alone (clock for Queue, pointer for Steer). Hover,
+// keyboard focus, an open menu, a held steer modifier or an in-flight send slide the mode word and chevron out to its left;
+// the icon stays on the right edge, next to the stop button, so it never moves under the pointer. The whole pill opens the
+// Queue/Steer menu. Sending follows the picked mode from the keyboard: ↵ uses it, ⌘↵ (Ctrl↵) steers one send.
+import { motion, useGpuix, type PublicInstance } from '@gpuix/react'
+import { useEffect, useRef, useState } from 'react'
 import { Icon } from '../icons.tsx'
 import { Chevron } from '../motion/Chevron.tsx'
+import { DURATION, EASE } from '../motion/tokens.ts'
+import { observeElementBounds } from '../native/layout.ts'
 import { Tip } from '../nav/overlay.tsx'
 import { N } from '../nav/glyphs.ts'
-import { isPrimaryNotAltGr, shortcutLabel } from '../platform/keys.ts'
-import { Label, useTheme } from '../ui.tsx'
+import { shortcutLabel } from '../platform/keys.ts'
+import { Label, REDUCED_MOTION, useTheme } from '../ui.tsx'
 import { RADIUS, useControls } from '../kit/controls.ts'
 import { Kbd } from '../kit/Kbd.tsx'
 import { Spinner } from '../kit/Spinner.tsx'
@@ -18,10 +24,28 @@ export type DeliveryMode = 'queue' | 'steer'
 /** Whether a send steers: the picked mode, overridden to steer by a held primary modifier, and never without steering support. */
 export const effectiveSteer = (mode: DeliveryMode, held: boolean, canSteer: boolean): boolean => canSteer && (held || mode === 'steer')
 
-/** The menu rows carry the full names, descriptions, and shortcuts. */
+/** The pill's short word; the menu rows carry the full names, descriptions, and shortcuts. */
 export const deliveryLabel = (sending: boolean, steering: boolean): string => (sending ? 'Sending…' : steering ? 'Steer' : 'Queue')
 
-/** The icon submits. The entire word and chevron pick a persistent mode; holding ⌘/Ctrl only overrides one send. */
+/** Whether the pill shows its word and chevron: hover, focus, an open menu, a held steer modifier, or an in-flight send. */
+export const deliveryExpanded = (state: { hover: boolean; focus: boolean; menuOpen: boolean; held: boolean; sending: boolean }): boolean =>
+  state.hover || state.focus || state.menuOpen || state.held || state.sending
+
+/** Reveal timing (DESIGN.md motion): a 250 ms smooth-out entrance, a faster 150 ms exit, and no travel under Reduce Motion. */
+export const expandTiming = (expanded: boolean, reduced: boolean): { duration: number; ease: [number, number, number, number] } =>
+  reduced
+    ? { duration: 0, ease: [...EASE.out] }
+    : expanded
+      ? { duration: DURATION.fast, ease: [...EASE.smoothOut] }
+      : { duration: DURATION.quick, ease: [...EASE.out] }
+
+/** Label widths at 13px/500 before the layout observer measures the real content (first paint and tests only). */
+const LABEL_FALLBACK: Record<string, number> = { Queue: 40, Steer: 34, 'Sending…': 58 }
+
+/** Reveal width before measurement: left padding, the word (when the footer has room for it) and its gap, then the chevron. */
+export const deliveryFallbackWidth = (text: string, showLabel: boolean): number =>
+  10 + (showLabel ? (LABEL_FALLBACK[text] ?? text.length * 7) + 6 : 0) + 11
+
 export function RunningControls({
   sending,
   steering,
@@ -42,66 +66,33 @@ export function RunningControls({
   const t = useTheme()
   const c = useControls()
   const fit = useFooterFit()
-  const [pickerFocus, setPickerFocus] = useState(false)
+  const { renderer } = useGpuix()
+  const [hover, setHover] = useState(false)
+  const [focus, setFocus] = useState(false)
+  const [menuOpen, setMenuOpen] = useState(false)
+  const [contentW, setContentW] = useState<number | null>(null)
+  const contentRef = useRef<PublicInstance | null>(null)
+  useEffect(() => {
+    const id = contentRef.current?.id
+    if (id == null || !renderer) return
+    return observeElementBounds(renderer, { id }, (event) => { if (event.rect) setContentW(event.rect.width) })
+  }, [renderer, canSteer])
   const text = deliveryLabel(sending, steering)
-  const hint = steering
-    ? shortcutLabel('Steer now: guides the current turn immediately · ⌘↵')
-    : shortcutLabel('Queue follow-up · ↵')
-  const fg = !canSend ? c.disabled.fg : steering ? c.chip.selFg : t.text
-  const submit = (held: boolean) => onSubmit(effectiveSteer(mode, held, canSteer))
-  return (
-    <div
-      testId="delivery-pill"
-      style={{
-        display: 'flex', alignItems: 'center', height: 28, flexShrink: 0, borderRadius: RADIUS.pill,
-        backgroundColor: steering ? c.chip.selBg : c.chip.bg,
-      }}
-    >
-      {canSteer && (
-        <PickerMenu
-          testId="delivery-menu"
-          label={`Choose delivery mode: ${text}`}
-          side="top"
-          align="end"
-          width={316}
-          onTriggerFocus={() => setPickerFocus(true)}
-          onTriggerBlur={() => setPickerFocus(false)}
-          trigger={(open) => (
-            <div style={{
-              display: 'flex', alignItems: 'center', height: 28, flexShrink: 0, cursor: 'pointer',
-              borderTopLeftRadius: RADIUS.pill, borderBottomLeftRadius: RADIUS.pill,
-              backgroundColor: open ? c.chip.open : 'transparent',
-              hover: { backgroundColor: c.chip.hover },
-              ...(pickerFocus ? { outlineWidth: 2, outlineColor: c.focus, outlineOffset: -2 } : {}),
-            }}>
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minWidth: fit.model ? 74 : 28, gap: 6, paddingLeft: 10, paddingRight: 7, pointerEvents: 'none' }}>
-                {fit.model && <Label color={steering ? c.chip.selFg : t.text} size={13} lineHeight={18} weight={500}>{text}</Label>}
-                <Chevron open={open} source={N.chevronDown} turn={180} duration={0.25} size={11} color={steering ? c.chip.selFg : t.iconSecondary} />
-              </div>
-              <div style={{ width: 1, height: 16, backgroundColor: t.border, pointerEvents: 'none' }} />
-            </div>
-          )}
-        >
-          <PickerItem id="queue" testId="delivery-queue" onSelect={() => onModeChange('queue')}>
-            <Icon source={G.clock} size={14} color={t.iconSecondary} style={{ pointerEvents: 'none' }} />
-            <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, paddingTop: 2, paddingBottom: 2 }}>
-              <Label color={t.text} size={13} lineHeight={18} weight={500}>Queue follow-up</Label>
-              <Label color={muted(t, 0.7)} size={12} lineHeight={16}>After the current work finishes</Label>
-            </div>
-            <Kbd keys={['↵']} />
-            <CheckMark color={t.text} visible={mode === 'queue'} />
-          </PickerItem>
-          <PickerItem id="steer" testId="delivery-steer" onSelect={() => onModeChange('steer')}>
-            <Icon source={G.pointer} size={14} color={t.iconSecondary} style={{ pointerEvents: 'none' }} />
-            <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, paddingTop: 2, paddingBottom: 2 }}>
-              <Label color={t.text} size={13} lineHeight={18} weight={500}>Steer now</Label>
-              <Label color={muted(t, 0.7)} size={12} lineHeight={16}>Guide the current turn now</Label>
-            </div>
-            <Kbd keys={['⌘', '↵']} />
-            <CheckMark color={t.text} visible={mode === 'steer'} />
-          </PickerItem>
-        </PickerMenu>
-      )}
+  const fg = steering ? c.chip.selFg : t.text
+  // `steering` already folds in the held modifier, so steering in Queue mode means the modifier is held right now.
+  const expanded = deliveryExpanded({ hover, focus, menuOpen, held: steering && mode === 'queue', sending })
+  const glyph = steering ? c.chip.selFg : expanded ? t.text : t.iconSecondary
+  const icon = (
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 14, height: 14, flexShrink: 0, pointerEvents: 'none' }}>
+      {sending ? <Spinner size={12} color={fg} /> : <Icon source={steering ? G.pointer : G.clock} size={14} color={glyph} style={{ pointerEvents: 'none' }} />}
+    </div>
+  )
+
+  // Without steering support there is nothing to pick: the icon alone queues the follow-up.
+  if (!canSteer) {
+    const hint = shortcutLabel('Queue follow-up · ↵')
+    const fgQueue = canSend ? t.text : c.disabled.fg
+    return (
       <Tip label={hint}>
         <div
           testId="queue"
@@ -109,22 +100,83 @@ export function RunningControls({
           tabIndex={canSend ? 0 : -1}
           aria-label={hint}
           aria-disabled={!canSend || undefined}
-          onClick={canSend ? e => submit(isPrimaryNotAltGr(e.modifiers)) : undefined}
-          onKeyDown={canSend ? e => { if (e.key === 'enter' || e.key === 'space') submit(isPrimaryNotAltGr(e.modifiers)) } : undefined}
+          onClick={canSend ? () => onSubmit(false) : undefined}
+          onKeyDown={canSend ? e => { if (e.key === 'enter' || e.key === 'space') onSubmit(false) } : undefined}
           style={{
-            display: 'flex', alignItems: 'center', height: 28, gap: 6, flexShrink: 0,
-            paddingLeft: 7, paddingRight: 7, borderTopRightRadius: RADIUS.pill, borderBottomRightRadius: RADIUS.pill,
-            ...(!canSteer ? { borderRadius: RADIUS.pill } : {}),
+            display: 'flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, flexShrink: 0, borderRadius: RADIUS.pill,
             cursor: canSend ? 'pointer' : 'default',
             ...(canSend ? { hover: { backgroundColor: c.chip.hover }, focusVisible: { outlineWidth: 2, outlineColor: c.focus, outlineOffset: 0 } } : {}),
           }}
         >
-          {!canSteer && fit.model && <Label color={fg} size={13} lineHeight={18} weight={500} style={{ pointerEvents: 'none' }}>{text}</Label>}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 14, height: 14, flexShrink: 0 }}>
-            {sending ? <Spinner size={12} color={fg} /> : <Icon source={steering ? G.pointer : G.clock} size={14} color={fg} style={{ pointerEvents: 'none' }} />}
-          </div>
+          {sending ? <Spinner size={12} color={fgQueue} /> : <Icon source={G.clock} size={14} color={fgQueue} style={{ pointerEvents: 'none' }} />}
         </div>
       </Tip>
-    </div>
+    )
+  }
+
+  const timing = expandTiming(expanded, REDUCED_MOTION)
+  return (
+    <PickerMenu
+      testId="delivery-menu"
+      label={`Choose delivery mode: ${text}`}
+      side="top"
+      align="end"
+      width={316}
+      onOpenChange={setMenuOpen}
+      onTriggerFocus={() => setFocus(true)}
+      onTriggerBlur={() => setFocus(false)}
+      trigger={(open) => (
+        <div
+          testId="delivery-pill"
+          onMouseEnter={() => setHover(true)}
+          onMouseLeave={() => setHover(false)}
+          style={{
+            display: 'flex', alignItems: 'center', height: 28, flexShrink: 0, borderRadius: RADIUS.pill, cursor: 'pointer',
+            backgroundColor: open ? c.chip.open : steering ? c.chip.selBg : hover ? c.chip.hover : 'rgba(0, 0, 0, 0)',
+            ...(focus ? { outlineWidth: 2, outlineColor: c.focus, outlineOffset: -2 } : {}),
+          }}
+        >
+          {/* The word and chevron slide out to the left of the icon: width and opacity tween together, so the pill grows
+              from its right edge and the icon stays put. */}
+          <motion.div
+            testId="delivery-expand"
+            initial={{ width: 0, opacity: 0 }}
+            animate={{ width: expanded ? (contentW ?? deliveryFallbackWidth(text, fit.model)) : 0, opacity: expanded ? 1 : 0 }}
+            transition={timing}
+            style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', height: 28, overflow: 'hidden', flexShrink: 0, pointerEvents: 'none' }}
+          >
+            <div
+              ref={(el) => { contentRef.current = el }}
+              style={{ display: 'flex', alignItems: 'center', gap: 6, height: 28, flexShrink: 0, paddingLeft: 10 }}
+            >
+              {fit.model && <Label color={fg} size={13} lineHeight={18} weight={500}>{text}</Label>}
+              <Chevron open={open} source={N.chevronDown} turn={180} duration={0.25} size={11} color={steering ? c.chip.selFg : t.iconSecondary} />
+            </div>
+          </motion.div>
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, flexShrink: 0, pointerEvents: 'none' }}>
+            {icon}
+          </div>
+        </div>
+      )}
+    >
+      <PickerItem id="queue" testId="delivery-queue" onSelect={() => onModeChange('queue')}>
+        <Icon source={G.clock} size={14} color={t.iconSecondary} style={{ pointerEvents: 'none' }} />
+        <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, paddingTop: 2, paddingBottom: 2 }}>
+          <Label color={t.text} size={13} lineHeight={18} weight={500}>Queue follow-up</Label>
+          <Label color={muted(t, 0.7)} size={12} lineHeight={16}>After the current work finishes</Label>
+        </div>
+        <Kbd keys={['↵']} />
+        <CheckMark color={t.text} visible={mode === 'queue'} />
+      </PickerItem>
+      <PickerItem id="steer" testId="delivery-steer" onSelect={() => onModeChange('steer')}>
+        <Icon source={G.pointer} size={14} color={t.iconSecondary} style={{ pointerEvents: 'none' }} />
+        <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, paddingTop: 2, paddingBottom: 2 }}>
+          <Label color={t.text} size={13} lineHeight={18} weight={500}>Steer now</Label>
+          <Label color={muted(t, 0.7)} size={12} lineHeight={16}>Guide the current turn now</Label>
+        </div>
+        <Kbd keys={['⌘', '↵']} />
+        <CheckMark color={t.text} visible={mode === 'steer'} />
+      </PickerItem>
+    </PickerMenu>
   )
 }

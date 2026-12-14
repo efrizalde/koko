@@ -9,7 +9,7 @@ import type { ReactNode } from 'react'
 mock.module('../native/visibility.ts', () => ({ isWindowVisible: () => true, onWindowVisibility: () => () => {} }))
 import type { DeliveryMode } from './DeliveryPicker.tsx'
 // Load the controls after installing the window visibility mock.
-const { deliveryLabel, effectiveSteer, RunningControls } = await import('./DeliveryPicker.tsx')
+const { deliveryExpanded, deliveryFallbackWidth, deliveryLabel, effectiveSteer, expandTiming, RunningControls } = await import('./DeliveryPicker.tsx')
 const { ThemeProvider } = await import('../ui.tsx')
 const entry = createRequire(import.meta.url).resolve('@gpuix/react')
 const { createRoot, flushSync } = await import(pathToFileURL(path.join(path.dirname(entry), 'reconciler/reconciler.js')).href)
@@ -84,37 +84,32 @@ test('effectiveSteer: the mode decides, a held modifier overrides, no steering s
   expect(effectiveSteer('queue', true, false)).toBe(false)
 })
 
-test('the button follows the picked mode and a held modifier steers one send', () => {
-  const h = harness()
-  const { submits } = control(h, 'queue')
-  h.fire(h.find('queue')!, { eventType: 'click' })
-  expect(submits).toEqual([false])
-  h.fire(h.find('queue')!, { eventType: 'click', modifiers: held })
-  expect(submits).toEqual([false, true])
-  // The override is one send only: the mode is still Queue.
-  h.fire(h.find('queue')!, { eventType: 'click' })
-  expect(submits).toEqual([false, true, false])
+test('the pill rests as the icon and reveals its word and chevron on hover, focus, an open menu, a held modifier or a send', () => {
+  const rest = { hover: false, focus: false, menuOpen: false, held: false, sending: false }
+  expect(deliveryExpanded(rest)).toBe(false)
+  for (const key of ['hover', 'focus', 'menuOpen', 'held', 'sending'] as const) expect(deliveryExpanded({ ...rest, [key]: true })).toBe(true)
 })
 
-test('Ctrl/Command on a focused send icon steers once without changing the picked mode', () => {
-  const h = harness()
-  const { submits } = control(h, 'queue')
-  h.fire(h.find('queue')!, { eventType: 'keyDown', key: 'enter', modifiers: held })
-  h.fire(h.find('queue')!, { eventType: 'keyDown', key: 'space' })
-  expect(submits).toEqual([true, false])
+test('the reveal tweens in over 250 ms, out over 150 ms, and jumps under Reduce Motion', () => {
+  expect(expandTiming(true, false).duration).toBe(0.25)
+  expect(expandTiming(false, false).duration).toBe(0.15)
+  expect(expandTiming(true, true).duration).toBe(0)
+  // A narrow footer drops the word but keeps the chevron, so the menu stays reachable.
+  expect(deliveryFallbackWidth('Queue', false)).toBeLessThan(deliveryFallbackWidth('Queue', true))
 })
 
-test('picking Steer now in the menu makes the button steer, and the mode persists across sends', () => {
+test('clicking anywhere on the pill opens the menu; it never sends', () => {
   const h = harness()
   const { submits, modes } = control(h, 'queue')
+  // The whole pill is the trigger: there is no separate send target beside it.
+  expect(h.find('queue')).toBeUndefined()
+  expect(h.find('delivery-pill')).toBeDefined()
   h.fire(h.find('delivery-menu')!, { eventType: 'mouseDown' })
   h.fire(h.find('delivery-menu')!, { eventType: 'click' })
   expect(h.find('delivery-steer')).toBeDefined()
   h.fire(h.find('delivery-steer')!, { eventType: 'click' })
   expect(modes).toEqual(['steer'])
-  h.fire(h.find('queue')!, { eventType: 'click' })
-  h.fire(h.find('queue')!, { eventType: 'click' })
-  expect(submits).toEqual([true, true])
+  expect(submits).toEqual([])
 })
 
 test('keyboard only: the menu opens, arrows move, Enter picks', () => {
@@ -136,22 +131,14 @@ test('a non-steerable agent gets no menu and the button only queues', () => {
   expect(submits).toEqual([false])
 })
 
-test('the mode picker and submit action have distinct accessible labels', () => {
+test('the menu trigger names the active mode, and a held modifier previews Steer', () => {
   const h = harness()
   control(h, 'queue')
   expect(h.props('delivery-menu')?.['aria-label']).toContain('Choose delivery mode: Queue')
-  expect(h.props('queue')?.['aria-label']).toContain('Queue follow-up')
   const steer = harness()
   control(steer, 'steer')
   expect(steer.props('delivery-menu')?.['aria-label']).toContain('Choose delivery mode: Steer')
-  expect(steer.props('queue')?.['aria-label']).toContain('Steer now')
-})
-
-test('a held modifier previews Steer but a click after release still queues', () => {
-  const h = harness()
-  const { submits } = control(h, 'queue', true, true)
-  expect(h.props('delivery-menu')?.['aria-label']).toContain('Steer')
-  expect(h.props('queue')?.['aria-label']).toContain('Steer now')
-  h.fire(h.find('queue')!, { eventType: 'click' })
-  expect(submits).toEqual([false])
+  const pressed = harness()
+  control(pressed, 'queue', true, true)
+  expect(pressed.props('delivery-menu')?.['aria-label']).toContain('Steer')
 })
