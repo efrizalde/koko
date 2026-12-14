@@ -170,6 +170,7 @@ export function MachinesSettings() {
           const relayName = connection.relayVia ? connections.find((c) => c.record.machineId === connection.relayVia)?.record.name : undefined;
           const subtitle = machineStatusLine({
             status: connection.status,
+    phase: connection.phase,
             ...(connection.error ? { error: connection.error.message } : {}),
             ...(connection.lastSeenAt !== undefined ? { lastSeenAt: connection.lastSeenAt } : {}),
             ...(relayName ? { relayVia: relayName } : {}),
@@ -198,7 +199,7 @@ export function MachinesSettings() {
               subtitleLines={2}
               leading={summary ? <MachineGlyph glyph={summary.glyph} size={24} /> : "laptopcomputer"}
               trailing={<StatusDot status={connection.status} connecting={connection.connecting} />}
-              dimmed={updates[id]?.phase !== "restarting" && (connection.status === "offline" || paused)}
+              dimmed={updates[id]?.phase !== "restarting" && ((connection.status === "offline" && connection.phase !== "settling") || paused)}
               label={`${connection.record.name}, ${line}`}
               chevron
               onPress={() => router.push({ pathname: "/machine/[id]", params: { id } })}
