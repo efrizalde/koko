@@ -824,6 +824,8 @@ export interface SystemRowPart {
   type: "system_row";
   kind: SystemRowKind;
   text: string;
+  /** The schedule that started this run (`kind: "schedule"`), when the run recorded it. Absent on older rows. */
+  schedule_id?: string;
 }
 
 export interface UserMessage {

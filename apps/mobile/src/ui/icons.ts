@@ -81,6 +81,7 @@ export const androidIcons = {
   "puzzlepiece.extension": "extension",
   shippingbox: "inventory_2",
   "qrcode.viewfinder": "qr_code_scanner",
+  "quote.bubble": "format_quote",
   "sidebar.left": "left_panel_open",
   "sidebar.right": "right_panel_open",
   "slider.horizontal.3": "tune",

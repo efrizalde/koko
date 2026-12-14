@@ -129,10 +129,10 @@ fn first_line(prompt: &str) -> String {
 }
 
 /// What the thread receives: a "From schedule …" row, then the prompt. Providers get only the prompt.
-pub(crate) fn run_message(name: &str, prompt: &str) -> UserMessage {
+pub(crate) fn run_message(schedule_id: ScheduleId, name: &str, prompt: &str) -> UserMessage {
     UserMessage {
         parts: vec![
-            ContentPart::SystemRow { kind: SystemRowKind::Schedule, text: format!("From schedule {name}") },
+            ContentPart::SystemRow { kind: SystemRowKind::Schedule, text: format!("From schedule {name}"), schedule_id: Some(schedule_id) },
             ContentPart::Text { text: prompt.to_string() },
         ],
     }
@@ -1108,7 +1108,7 @@ impl Orchestrator {
         launch: &ScheduleLaunch,
         report_moved: bool,
     ) -> Result<ScheduleLaunchResult> {
-        let message = run_message(&launch.schedule_name, &launch.prompt);
+        let message = run_message(launch.schedule_id, &launch.schedule_name, &launch.prompt);
         if let Some(thread_id) = launch.continue_thread
             && let Some(thread) = self.inner.store.thread_get(thread_id)?
             && thread.status != ThreadStatus::Archived
