@@ -16,7 +16,6 @@ import {
   GitPullRequestIcon,
   HandIcon,
   File01Icon,
-  Edit02Icon,
   CursorPointer01Icon,
   FolderLibraryIcon,
   Image01Icon,
@@ -62,8 +61,8 @@ export const G = {
   file: glyph(File01Icon),
   /** `WorkflowIcon` = WorkflowSquare01 (compact, reconnect, activity). */
   workflow: glyph(WorkflowSquare01Icon),
-  /** `ChangesIcon` = Edit02. */
-  changes: glyph(Edit02Icon),
+  /** `ChangesIcon`: the plain pencil (Edit03), matching the Environment panel. */
+  changes: glyph(Edit03Icon),
   /** `FoldersIcon` = FolderLibrary at the folder stroke. */
   folders: glyph(FolderLibraryIcon, 2),
   star: glyph(StarIcon),
