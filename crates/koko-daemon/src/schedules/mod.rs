@@ -3,3 +3,4 @@
 
 pub mod repo;
 pub mod timing;
+pub mod wake;

@@ -209,6 +209,28 @@ expression: schema_for!(ThreadEvent)
       ]
     },
     {
+      "description": "A queued follow-up merged into the one directly before it: `message`\nis the merged follow-up at the first row's position, and `merged_id`\nis the later row it absorbed, which leaves the queue.",
+      "type": "object",
+      "properties": {
+        "message": {
+          "$ref": "#/$defs/QueuedMessage"
+        },
+        "merged_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "kind": {
+          "type": "string",
+          "const": "message_queue_merged"
+        }
+      },
+      "required": [
+        "kind",
+        "message",
+        "merged_id"
+      ]
+    },
+    {
       "description": "A message was pinned or unpinned. Emitted with no turn id: a pin is\nthe user's organization of the thread, never part of a turn, so a\nrewind never truncates it. `pin` carries the full record when pinning.",
       "type": "object",
       "properties": {

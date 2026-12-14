@@ -9,7 +9,7 @@ import { TextArea } from '../kit/TextArea.tsx'
 import { isWindowVisible, onWindowVisibility } from '../native/visibility.ts'
 import { N } from '../nav/glyphs.ts'
 import { goPage } from '../nav/history.ts'
-import { Dialog, DialogHeader, Menu, MenuItem, MenuSeparator, MenuSub, Tip } from '../nav/overlay.tsx'
+import { Dialog, DialogHeader, Menu, MenuItem, Tip } from '../nav/overlay.tsx'
 import { writeClipboardText } from '../platform/os.ts'
 import { discoveredServers, startServerDiscovery, type MachineServers } from '../preview/discovery.ts'
 import { usePorts } from '../preview/ports.ts'
@@ -29,7 +29,7 @@ import { FONT_MONO } from '../theme.ts'
 import { runInFreshTerminal } from '../transcript/runInTerminal.ts'
 import { Label, useTheme } from '../ui.tsx'
 import { DetailRow, DetailSection, EmptyDetail } from './detailParts.tsx'
-import { readProjectScripts, scriptIssue, type ProjectScript } from './projectScripts.ts'
+import { PROJECT_SCRIPTS_FILE, readProjectScripts, scriptIssue, type ProjectScript } from './projectScripts.ts'
 import { closeEnvironmentPanel } from './store.ts'
 
 interface Props { thread: Thread; machineId?: string; scope: string }
@@ -62,9 +62,12 @@ export function ScriptsDetails(props: Props) {
 }
 
 function ProjectScripts(props: Props & { storage: string }) {
+  const t = useTheme()
   const { storage, thread, machineId } = props
   const [scripts, setScripts] = useState(() => load<ProjectScript[]>(storage, []))
   const [dialog, setDialog] = useState<ScriptDialog>()
+  const [expanded, setExpanded] = useState(false)
+  const [importError, setImportError] = useState<string>()
   const [reading, setReading] = useState(false)
   const online = useOnline(props)
   const runnable = online && !thread.read_only && !thread.moved && thread.status !== 'archived'
@@ -73,41 +76,53 @@ function ProjectScripts(props: Props & { storage: string }) {
   const commit = (next: ProjectScript[]) => {
     save(storage, next)
     setScripts(next)
+    setExpanded(false)
     setDialog(undefined)
   }
   const readScripts = async () => {
+    setImportError(undefined)
     setReading(true)
     try {
-      const file = await requireThreadClient(thread.id, machineId).call('threads.files.read', { thread_id: thread.id, path: 't3.json', max_bytes: 65536 })
+      const file = await requireThreadClient(thread.id, machineId).call('threads.files.read', { thread_id: thread.id, path: PROJECT_SCRIPTS_FILE, max_bytes: 65536 })
       if (file.binary || file.truncated) throw new Error('Expected a text file no larger than 64 KB.')
       setDialog({ kind: 'import', choices: readProjectScripts(file.content) })
     } catch (error) {
-      toastProblem(error, { action: 'read project scripts from t3.json' })
+      setImportError(error instanceof SyntaxError ? `Check the JSON syntax in ${PROJECT_SCRIPTS_FILE}.`
+        : problemLine(error, { action: `read ${PROJECT_SCRIPTS_FILE} from the workspace root` }))
     } finally { setReading(false) }
   }
   const close = () => setDialog(undefined)
   return <>
-    <ToolRow testId="environment-scripts-menu" label="Project scripts" icon={N.chevronDown} row={
-      <DetailRow icon={preferred ? DOCK_ICONS.terminal : N.plus} label={preferred ? `Run ${preferred.name}` : 'Add project script'}
-        testId={preferred ? 'environment-script-run' : 'environment-script-add'} spinning={reading} disabled={reading || (!!preferred && !runnable)}
-        tooltip={preferred ? (runnable ? `${preferred.name}: ${preferred.command}` : 'This thread needs an available terminal') : undefined}
-        onClick={() => preferred ? setDialog({ kind: 'run', script: preferred }) : add()} />
-    }>
-      {scripts.map((script) => <MenuSub key={script.id} id={script.id} label={script.name} icon={DOCK_ICONS.terminal} hint={script === preferred ? 'Preferred' : undefined} testId={`environment-script-${script.id}`}>
-        <MenuItem id="run" label="Run in terminal…" disabled={!runnable} onSelect={() => setDialog({ kind: 'run', script })} />
+    <div style={{ display: 'flex', alignItems: 'center', minWidth: 0 }}>
+      <div style={{ display: 'flex', flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
+        {expanded ? <DetailRow icon={DOCK_ICONS.terminal} label="Project scripts" disabled={reading} onClick={() => setExpanded(false)} />
+          : <DetailRow icon={preferred ? DOCK_ICONS.terminal : N.plus} label={preferred ? `Run ${preferred.name}` : 'Add project script'}
+            testId={preferred ? 'environment-script-run' : 'environment-script-add'} disabled={!!preferred && !runnable}
+            onClick={() => preferred ? setDialog({ kind: 'run', script: preferred }) : add()} />}
+      </div>
+      <IconButton testId="environment-scripts-menu" icon={expanded ? N.chevronDown : N.chevronRight} size="sm"
+        label={expanded ? 'Collapse project scripts' : 'Show project scripts'} disabled={reading}
+        onClick={() => { setImportError(undefined); setExpanded(!expanded) }} />
+    </div>
+    {expanded && <div style={{ display: 'flex', flexDirection: 'column', paddingLeft: 12, flexShrink: 0 }}>
+      {scripts.map((script) => <ToolRow key={script.id} testId={`environment-script-${script.id}`} label={`Manage ${script.name}`} row={
+        <DetailRow label={script.name} icon={DOCK_ICONS.terminal} tooltip={runnable ? script.command : 'This thread needs an available terminal'}
+          trailing={script === preferred && <Label color={t.textSecondary} size={12}>Preferred</Label>}
+          disabled={!runnable || reading} onClick={() => setDialog({ kind: 'run', script })} />
+      }>
         <MenuItem id="prefer" label="Make preferred" disabled={script === preferred} testId={`environment-script-prefer-${script.id}`}
           onSelect={() => commit([script, ...scripts.filter((s) => s !== script)])} />
         <MenuItem id="edit" icon={N.pencil} label="Edit script…" testId={`environment-script-edit-${script.id}`} onSelect={() => setDialog({ kind: 'edit', script })} />
         <MenuItem id="delete" icon={N.trash} label="Delete script…" destructive testId={`environment-script-delete-${script.id}`} onSelect={() => setDialog({ kind: 'delete', script })} />
-      </MenuSub>)}
-      {!!scripts.length && <MenuSeparator />}
-      <MenuItem id="add" icon={N.plus} label="Add project script…" testId="environment-scripts-add" onSelect={() => add()} />
-      <MenuItem id="import" icon={N.download} label="Import from t3.json…" testId="environment-scripts-import" disabled={reading || !online} onSelect={() => void readScripts()} />
-    </ToolRow>
+      </ToolRow>)}
+      <DetailRow icon={N.plus} label="Add project script…" testId="environment-scripts-add" disabled={reading} onClick={() => add()} />
+      <DetailRow icon={N.download} label={`Import from ${PROJECT_SCRIPTS_FILE}…`} testId="environment-scripts-import"
+        detail={online ? importError : 'Reconnect to import scripts.'} spinning={reading} disabled={reading || !online} onClick={() => void readScripts()} />
+    </div>}
     {dialog?.kind === 'import' ? <Dialog width={400} onClose={close} testId="environment-scripts-choices">
       <DialogHeader title="Import a project script" description="Choose a command to review before saving it." onClose={close} />
-      <div style={{ display: 'flex', flexDirection: 'column', padding: 12, maxHeight: 300, overflowY: 'auto' }}>
-        {dialog.choices.map(({ name, command }, i) => <DetailRow key={i} label={name} icon={DOCK_ICONS.terminal} tooltip={name} detail={command}
+      <div style={{ display: 'flex', flexDirection: 'column', padding: 12, maxHeight: 300, overflowY: 'scroll' }}>
+        {dialog.choices.map(({ name, command }, i) => <DetailRow key={i} label={name} icon={DOCK_ICONS.terminal} detail={command}
           testId={`environment-scripts-choice-${i}`} onClick={() => add(name, command)} />)}
       </div>
     </Dialog> : dialog && <ScriptPrompt dialog={dialog} scripts={scripts} commit={commit} thread={thread} machineId={machineId} runnable={runnable} close={close} />}

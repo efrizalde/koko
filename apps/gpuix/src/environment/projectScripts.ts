@@ -1,3 +1,5 @@
+export const PROJECT_SCRIPTS_FILE = 'kk.json'
+
 export interface ProjectScript {
   id: string
   name: string
@@ -13,9 +15,9 @@ export function scriptIssue(name: string, command: string): string | undefined {
 }
 
 export function readProjectScripts(content: string): Omit<ProjectScript, 'id'>[] {
-  const parsed: unknown = JSON.parse(content)
+  const parsed: unknown = JSON.parse(content.replace(/^\uFEFF/, ''))
   if (!parsed || typeof parsed !== 'object' || !('scripts' in parsed) || !Array.isArray(parsed.scripts) || !parsed.scripts.length) {
-    throw new Error('No scripts found in t3.json.')
+    throw new Error(`No scripts found in ${PROJECT_SCRIPTS_FILE}.`)
   }
   return parsed.scripts.map((script, index) => {
     if (typeof script?.name !== 'string' || typeof script?.command !== 'string' || scriptIssue(script.name, script.command)) {

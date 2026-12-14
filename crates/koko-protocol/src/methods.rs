@@ -2519,11 +2519,28 @@ pub struct QueueMoveParams {
     /// above it to move up, or directly below it to move down.
     pub anchor_id: MessageId,
 }
+/// Merge one queued follow-up into the queued follow-up directly before
+/// it. The daemon resolves the merge against the current queue: `into_id`
+/// must still be the immediate predecessor, neither row may be the head
+/// already sending, and both rows must share a source and dispatch
+/// settings, so two clients merging the same queue converge by refusal (a
+/// typed problem) instead of folding the wrong rows together. The merged
+/// message keeps the first row's id, position, and dispatch settings and
+/// stays editable; its parts are the two messages' parts in order.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct QueueMergeParams {
+    pub thread_id: ThreadId,
+    /// The later follow-up, folded into `into_id` and removed from the queue.
+    pub id: MessageId,
+    /// The follow-up directly before `id`, which keeps its place.
+    pub into_id: MessageId,
+}
 method!(QueueAdd, "queue.add", Some(Scope::OrchestrationOperate), QueuedMessage, Empty);
 method!(QueueUpdate, "queue.update", Some(Scope::OrchestrationOperate), QueuedMessage, Empty);
 method!(QueueList, "queue.list", Some(Scope::OrchestrationRead), QueueListParams, QueueListResult);
 method!(QueueRemove, "queue.remove", Some(Scope::OrchestrationOperate), QueueRemoveParams, Empty);
 method!(QueueMove, "queue.move", Some(Scope::OrchestrationOperate), QueueMoveParams, Empty);
+method!(QueueMerge, "queue.merge", Some(Scope::OrchestrationOperate), QueueMergeParams, Empty);
 
 // ---- provider-owned runtime tasks ----
 
@@ -7460,6 +7477,7 @@ registry!(
     QueueList,
     QueueRemove,
     QueueMove,
+    QueueMerge,
     ThreadsPinsSet,
     ThreadsRelease,
     ThreadsCompact,

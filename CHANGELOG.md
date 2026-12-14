@@ -1,5 +1,45 @@
 # Versions and what shipped
 
+### Stable 0.2.3 · 2026-12-14
+
+Settings can now reset Koko to a fresh install, appearance gains per-theme contrast with full opacity ranges and Clear on Windows, and a crash writes a crash file that offers a redacted report on the next start. Scheduled runs wait for a confirmed wake after sleep instead of firing into a brief background wake, and scheduled-run prompts collapse into a quiet source caption. Activity gains a New thread action in its header with a folder icon for Add project, and its Show more controls move into Settled. Working rows show structured tool previews on desktop and mobile, the chat PR card can choose the merge method and approve from its header, merge queues show position and allow removal, and adjacent queued follow-ups merge into one message while queued sends to older machines drop their attachments. The composer shows model favorites from added accounts, audio attachments go to models that accept audio, image attachments stop before a text-only model, and a failed provider start no longer quarantines the thread. Project scripts import kk.json and expand inline, the transcript scrollbar hides when idle, linked local videos play inline, diagrams pan and zoom in the expanded tab, file links open in the thread diff, selected file lines quote into the composer, skill chips open their skill file, and agents can rename their own thread. Settings search lands on the matching section, the palette gains Active, Archived and All status tabs, and personal mention reminders arrive in group threads. On mobile, approvals ask the question in the card headline, brief reconnect drops no longer read as offline, home gains overview counts and inbox shelves, reading position restores when returning to a thread, and attachments pre-upload concurrently, survive backgrounding, and retry per file.
+
+- [Reset Koko to a fresh install from Settings](https://github.com/efrizalde/koko/pull/547)
+- [Per-theme contrast, full opacity ranges and Clear on Windows](https://github.com/efrizalde/koko/pull/543)
+- [Crash file and report offer on the next start](https://github.com/efrizalde/koko/pull/545)
+- [Scheduled runs wait for a confirmed wake after sleep](https://github.com/efrizalde/koko/pull/544)
+- [Collapse scheduled-run prompts into a quiet source caption](https://github.com/efrizalde/koko/pull/522)
+- [New thread in the Activity header, folder icon for Add project](https://github.com/efrizalde/koko/pull/546)
+- [Move Activity Show more controls into Settled](https://github.com/efrizalde/koko/pull/540)
+- [Structured Working previews on desktop and mobile](https://github.com/efrizalde/koko/pull/538)
+- [Choose the merge method from the chat PR card](https://github.com/efrizalde/koko/pull/503)
+- [Approve a pull request from its header in two clicks](https://github.com/efrizalde/koko/pull/515)
+- [Merge queues: enqueue, show position, remove](https://github.com/efrizalde/koko/pull/524)
+- [Merge adjacent queued follow-ups into one message](https://github.com/efrizalde/koko/pull/542)
+- [Deliver queued sends to older machines without attachments](https://github.com/efrizalde/koko/pull/510)
+- [Show model favorites from added accounts](https://github.com/efrizalde/koko/pull/513)
+- [Send audio attachments to models that accept audio](https://github.com/efrizalde/koko/pull/541)
+- [Stop image attachments before a text-only model](https://github.com/efrizalde/koko/pull/519)
+- [A failed provider start must not quarantine the thread](https://github.com/efrizalde/koko/pull/516)
+- [Import kk.json and expand project actions inline](https://github.com/efrizalde/koko/pull/504)
+- [Hide the transcript scrollbar when idle](https://github.com/efrizalde/koko/pull/505)
+- [Play linked local videos inline in assistant replies](https://github.com/efrizalde/koko/pull/537)
+- [Pan and zoom diagrams in the expanded tab](https://github.com/efrizalde/koko/pull/518)
+- [Open a chat file link in the thread diff](https://github.com/efrizalde/koko/pull/517)
+- [Quote selected file lines into the composer](https://github.com/efrizalde/koko/pull/525)
+- [Open the skill file from a sent skill chip](https://github.com/efrizalde/koko/pull/520)
+- [Let an agent rename its own thread](https://github.com/efrizalde/koko/pull/539)
+- [Settings search lands on the matching section](https://github.com/efrizalde/koko/pull/511)
+- [Palette Active, Archived and All status tabs](https://github.com/efrizalde/koko/pull/512)
+- [Personal mention reminders in group threads](https://github.com/efrizalde/koko/pull/514)
+- [Mobile approvals ask the question in the card headline](https://github.com/efrizalde/koko/pull/506)
+- [Mobile reconnect grace so brief drops do not read as offline](https://github.com/efrizalde/koko/pull/507)
+- [Mobile home overview counts and inbox shelves](https://github.com/efrizalde/koko/pull/508)
+- [Preview zoom, appearance, find and clear site data](https://github.com/efrizalde/koko/pull/509)
+- [Mobile reading position restores when returning to a thread](https://github.com/efrizalde/koko/pull/521)
+- [Mobile attachments pre-upload concurrently and retry per file](https://github.com/efrizalde/koko/pull/523)
+- [Published macOS, Windows, Linux, and Android assets](https://github.com/efrizalde/koko/releases/tag/release-v0.2.3)
+
 ### Stable 0.2.2 · 2026-12-14
 
 UltraCode is now its own toggle, independent of effort, on supported Claude models: turning it on or off no longer changes your effort level, unsupported models keep it disabled, and the model picker reopens Favorites after a favorite pick and applies another provider's effort only when you pick one of its models. Thread details and Activity are more predictable: the details panel hides its scrollbar while staying scrollable, its visibility checklist matches what is shown, checking Notes opens an empty editor, a detected pull request appears under Linked items, the Open in row remembers your editor, Activity group headers stay sticky with Settled starting collapsed, and side chats created after a delivered steering message no longer break. Behind the scenes, client notifications on the daemon's tool endpoint are accepted silently and never answered, so a notification right after discovery can no longer drop the server before its tools list. And a send held by its agent's update now shows as waiting for that update on desktop and mobile; if the update fails or takes too long, the send fails cleanly with a typed, retryable reason instead of starting a turn, and queued follow-ups stay held by the agent they were aimed at until its update ends.

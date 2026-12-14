@@ -1635,6 +1635,8 @@ export type EventPayload =
   | { kind: "message_queue_updated"; message: QueuedMessage }
   /** A queued follow-up moved one position, past the neighbor it crossed; the two rows swap places. */
   | { kind: "message_queue_moved"; message_id: MessageId; anchor_id: MessageId }
+  /** A queued follow-up merged into the one directly before it; `message` is the merged follow-up at the first row's place. */
+  | { kind: "message_queue_merged"; message: QueuedMessage; merged_id: MessageId }
   /** A message was pinned or unpinned; `pin` carries the full record when pinning. */
   | { kind: "message_pin_updated"; message_id: MessageId; pinned: boolean; pin?: MessagePin }
   | { kind: "subagent_message_updated"; message: SubagentMessage }
@@ -3026,6 +3028,8 @@ export interface Schedule extends ScheduleDraft {
   home_machine_id?: string;
   /** Why the daemon paused it on its own (the kept thread moved), worded for a person. */
   paused_reason?: string | null;
+  /** Why a due run is waiting before it starts (a confirmed wake after sleep), worded for a person. Set by the home daemon while the wait lasts. */
+  waiting_reason?: string | null;
   /** Where the kept thread went, when the schedule is paused because it moved. */
   moved_thread?: MovedThreadTarget | null;
   /** Set when it comes from the repository's `.koko/schedules.json` (#300): its settings follow the file, and it runs
@@ -6330,6 +6334,11 @@ export interface Methods {
   /** Move one queued follow-up one position past the neighbor it names; a stale anchor refuses with a typed problem. */
   "queue.move": [
     { thread_id: ThreadId; id: MessageId; anchor_id: MessageId },
+    Record<string, never>,
+  ];
+  /** Merge a queued follow-up into the one directly before it; a changed queue refuses with a typed problem. */
+  "queue.merge": [
+    { thread_id: ThreadId; id: MessageId; into_id: MessageId },
     Record<string, never>,
   ];
   /** Pin or unpin one message; idempotent, returns the thread's pins in transcript order. */

@@ -4,12 +4,16 @@
 // the end). Opened, a call shows what it did (the command and its output, the edit as a diff),
 // with the raw input one more tap away. Running processes never list here one by one: they
 // collapse into a single "3 processes running" row that opens the Agents sheet.
+import * as Clipboard from "expo-clipboard";
+import { toolPreview, rawToolOutput } from "../../../../packages/koko-client/src/toolPreview";
+import { ToolPreview } from "./ToolPreview";
+import { previewText, previewTitle } from "../../../../packages/koko-client/src/toolPreviewDisplay";
 import { router } from "expo-router";
 import { memo, useEffect, useState, type ReactNode } from "react";
-import { View } from "react-native";
+import { Modal, View } from "react-native";
 import Animated, { FadeIn } from "react-native-reanimated";
 import { displayCommand } from "../../../../packages/koko-client/src/displayCommand";
-import { commandOf, printedText } from "../../../../packages/koko-client/src/signIn";
+import { commandOf } from "../../../../packages/koko-client/src/signIn";
 import { responseImages } from "../../../../packages/koko-client/src/responseImages";
 import { agentImageSource } from "../state/machineRequests";
 import { AuthedImage } from "../ui/AuthedImage";
@@ -27,9 +31,9 @@ import { useRemoteRecord, useRemoteRecords } from "../state/remoteDelegations";
 import { errorText, getState, rpc, selectThreads, useAppValue, useListedThread } from "../state/runtime";
 import { runtimeStatus } from "../state/status";
 import type { Block } from "../state/transcript";
-import { Code } from "../ui/Markdown";
+import { Code, CodeBody } from "../ui/Markdown";
 import { toolDiff } from "./toolDiff";
-import { Button, Icon, T, Tap } from "../ui/primitives";
+import { Button, Icon, IconButton, T, Tap } from "../ui/primitives";
 import { ProviderMark } from "../ui/ProviderMark";
 import { StatusGlyph } from "../ui/TaskGlyphs";
 import { showToast } from "../ui/Toast";
@@ -41,6 +45,7 @@ type ToolBlock = Extract<Block, { kind: "tool" }>;
 
 /** Lines a body shows before it is cut; commands keep their tail, where the result is. */
 const MAX_LINES = 80;
+const resultAction = { minHeight: 44, minWidth: 44, alignItems: "center", justifyContent: "center", paddingHorizontal: space.xs } as const;
 const tail = (text: string) => {
   const lines = text.replace(/\s+$/, "").split("\n");
   return lines.length > MAX_LINES
@@ -160,6 +165,10 @@ export const ToolWorkRow = memo(function ToolWorkRow({
   const { activity, target, path } = workTarget(block.call, block.complete);
   const counts = block.complete && (activity.kind === "edit" || activity.kind === "write") ? toolLineCounts(block.call) : null;
   const [input, setInput] = useState(false);
+  const [raw, setRaw] = useState(false);
+  const [full, setFull] = useState(false);
+  const [page, setPage] = useState(1);
+  const [imageSource, setImageSource] = useState<string | null>(null);
   const [fetched, setFetched] = useState<{ output: JsonValue; stream: string } | null>(null);
   const [loadError, setLoadError] = useState("");
   const [asked, setAsked] = useState(false);
@@ -178,11 +187,19 @@ export const ToolWorkRow = memo(function ToolWorkRow({
       alive = false;
     };
   }, [expanded, deferred, fetched, threadId, block.call.id]);
-  const output = fetched ? printedText(fetched.output, fetched.stream) : printedText(block.output, block.stream);
-  // Screenshots and images the tool returned: inline in older threads, stored on the thread's machine since 0.24.
-  const images = expanded ? responseImages(fetched ? fetched.output : block.output).slice(0, 4) : [];
-  const command = activity.kind === "command" ? unwrapShellCommand(commandOf(block.call.input)) : "";
-  const diff = toolDiff(activity.kind, block.call.input, fetched ? fetched.output : block.output);
+  const result = fetched ?? block;
+  const ready = expanded && (!deferred || !!fetched);
+  const images = ready ? responseImages(result.output).slice(0, 4) : [];
+  const diff = ready && block.complete && !block.isError
+    ? toolDiff(activity.kind, block.call.input, result.output)
+    : null;
+  const preview = ready && !diff ? toolPreview(block.call, result.output, result.stream, block.isError, block.complete) : null;
+  const command = preview?.kind === "command" ? unwrapShellCommand(preview.command) : activity.kind === "command" ? unwrapShellCommand(commandOf(block.call.input)) : "";
+  const output = preview?.kind === "text" ? preview.text : "";
+  const rawText = ready && raw ? rawToolOutput(result.output, result.stream) : "";
+  const displayed = () => raw ? rawText : diff ?? (preview ? previewText(preview) : output);
+  const detail = full ? displayed() : "";
+  const pageSize = 12000;
   const status = block.isError ? "failed" : block.complete ? "done" : "running";
   return (
     <View>
@@ -228,53 +245,97 @@ export const ToolWorkRow = memo(function ToolWorkRow({
         </View>
       )}
       {expanded && (
-        <Animated.View entering={FadeIn.duration(160)} style={{ paddingStart: 22, gap: space.xs }}>
-          {!!command && <Code text={command} language="Command" />}
+        <Animated.View entering={FadeIn.duration(160)} style={{ paddingStart: 22, paddingTop: space.xs, paddingBottom: space.sm, gap: space.sm }}>
           {images.map((image) => (
-            <AuthedImage
-              key={image.source}
+            <Tap key={image.source} label={`Expand ${image.label}`} onPress={() => setImageSource(image.source)}><AuthedImage
               source={image.source.startsWith("data:") ? { uri: image.source } : agentImageSource(threadId, image.source)}
               accessibilityLabel={image.label}
               style={{ width: "100%", height: 200, borderRadius: radius.md, backgroundColor: colors.card }}
               resizeMode="contain"
-            />
+            /></Tap>
           ))}
-          {diff ? (
-            (() => {
-              const shown = head(diff);
-              return (
-                <>
-                  <Code text={shown.text} diff language={counts ? `Changes +${counts.additions} −${counts.deletions}` : "Changes"} />
-                  <CutNote cut={shown.cut} where="end" />
-                </>
-              );
-            })()
-          ) : output.trim() ? (
-            (() => {
-              const shown = tail(output);
-              return (
-                <>
-                  <CutNote cut={shown.cut} where="start" />
-                  <Code text={shown.text} language={block.isError ? "Error" : "Output"} />
-                </>
-              );
-            })()
-          ) : (
-            <T variant="footnote" tone="muted" style={{ paddingVertical: space.xs }}>
-              {loadError || (deferred && !fetched ? "Loading output…" : block.complete ? "No output" : "Waiting for output…")}
-            </T>
-          )}
-          <Tap
-            label={input ? "Hide input" : "Show input"}
-            onPress={() => setInput(!input)}
-            expanded={input}
-            style={{ alignSelf: "flex-start", justifyContent: "center", minHeight: 36 }}
-          >
-            <T variant="footnote" tone="accent">
-              {input ? "Hide input" : "Show input"}
-            </T>
-          </Tap>
-          {input && <Code text={JSON.stringify(block.call.input, null, 2)} language={block.call.name} />}
+          <Modal visible={!!imageSource} onRequestClose={() => setImageSource(null)} animationType="fade">
+            <View style={{ flex: 1, backgroundColor: colors.card, padding: space.md }}>
+              <Tap label="Close image" onPress={() => setImageSource(null)}><T tone="accent">Close</T></Tap>
+              {!!imageSource && <AuthedImage source={imageSource.startsWith("data:") ? { uri: imageSource } : agentImageSource(threadId, imageSource)} style={{ flex: 1, width: "100%" }} resizeMode="contain" />}
+            </View>
+          </Modal>
+          <View style={{ backgroundColor: colors.card, borderRadius: radius.sm, overflow: "hidden", borderWidth: 0.5, borderColor: colors.line }}>
+            <View style={{ flexDirection: "row", alignItems: "center", minHeight: 44, paddingStart: space.md, borderBottomWidth: 0.5, borderColor: colors.line }}>
+              <T variant="footnote" numberOfLines={1} ellipsizeMode="middle" style={{ flex: 1, fontWeight: "600" }}>
+                {raw ? "Raw output" : diff ? "Changes" : previewTitle(preview)}
+              </T>
+              {ready && (
+                <IconButton
+                  name="doc.on.doc"
+                  size={16}
+                  color={colors.secondary}
+                  label="Copy output"
+                  onPress={() => void Clipboard.setStringAsync(displayed()).then(() => showToast("Copied")).catch(() => showToast("Could not copy output"))}
+                />
+              )}
+            </View>
+            <View style={{ paddingVertical: space.md, paddingHorizontal: diff && !raw ? 0 : space.md, gap: space.sm }}>
+              {!!command && !raw && !full && command !== target && <CodeBody embedded text={command} />}
+              {ready && full ? <>
+                <CodeBody embedded text={detail.slice((page - 1) * pageSize, page * pageSize)} diff={!!diff && !raw} />
+                {page > 1 && <Tap label="Previous detail page" onPress={() => setPage(page - 1)}><T tone="accent">Previous</T></Tap>}
+                {detail.length > page * pageSize && <Tap label="Next detail page" onPress={() => setPage(page + 1)}><T tone="accent">Next</T></Tap>}
+              </> : ready && raw ? <CodeBody embedded text={head(rawText.slice(0, pageSize)).text} /> : diff ? (
+                (() => {
+                  const shown = head(diff.slice(0, 12000));
+                  return (
+                    <>
+                      <CodeBody embedded text={shown.text} diff />
+                      <CutNote cut={shown.cut} where="end" />
+                    </>
+                  );
+                })()
+              ) : preview && preview.kind !== "text" ? <ToolPreview preview={preview} threadId={threadId} /> : output.trim() ? (
+                (() => {
+                  const shown = tail(output.slice(-12000));
+                  return (
+                    <>
+                      <CutNote cut={shown.cut} where="start" />
+                      <CodeBody embedded text={shown.text} />
+                    </>
+                  );
+                })()
+              ) : (
+                <T variant="footnote" tone="muted" style={{ paddingVertical: space.xs }}>
+                  {loadError || (deferred && !fetched ? "Loading output…" : block.complete ? "No output" : "Waiting for output…")}
+                </T>
+              )}
+            </View>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", paddingHorizontal: space.sm, borderTopWidth: 0.5, borderColor: colors.line }}>
+              {ready && <>
+                <Tap
+                  label={raw ? "Back to preview" : "View raw"}
+                  onPress={() => { setRaw(!raw); setPage(1); setFull(false); }}
+                  style={resultAction}
+                >
+                  <T variant="footnote" tone="secondary">{raw ? "Back to preview" : "View raw"}</T>
+                </Tap>
+                <Tap
+                  label={full ? "Show less" : "Expand detail"}
+                  expanded={full}
+                  onPress={() => { setFull(!full); setPage(1); }}
+                  style={resultAction}
+                >
+                  <T variant="footnote" tone="secondary">{full ? "Show less" : "Expand"}</T>
+                </Tap>
+              </>}
+              <Tap
+                label={input ? "Hide input" : "Show input"}
+                onPress={() => setInput(!input)}
+                expanded={input}
+                style={resultAction}
+              >
+                <T variant="footnote" tone="secondary">{input ? "Hide input" : "Show input"}</T>
+              </Tap>
+            </View>
+          </View>
+          {input && <Code text={rawToolOutput(block.call.input, "")} language={block.call.name} />}
         </Animated.View>
       )}
     </View>

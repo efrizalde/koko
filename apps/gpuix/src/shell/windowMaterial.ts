@@ -13,25 +13,23 @@
 //   call is refused the window falls back to the vibrancy material and the Settings button reads
 //   "Unavailable, use Auto". Vibrancy always applies; only a custom blur can be refused.
 // - Windows 11 22H2+ (`platform/desktopMaterial.ts`, WP9): Auto → Mica, a custom blur → Acrylic (DWM; the system sets the
-//   strength, so the radius is not applied), opaque stays opaque. Linux and Windows 10: always opaque; the theme paints the
+//   strength), Clear uses the transparent background with zero blur. Linux and Windows 10: always opaque; the theme paints the
 //   Solid frame colour under the glass (`theme.ts`).
 import { useEffect, useSyncExternalStore } from 'react'
 import { useGpuix } from '@gpuix/react'
 import { applyDesktopMaterial } from '../native/material.ts'
 import { blurCallAvailable, forgetTransparentFlags, setWindowBlurRadius } from '../native/windowBlur.ts'
 import { BLUR_STRENGTH, DESKTOP_MATERIAL, type DesktopMaterial } from '../platform/desktopMaterial.ts'
-import { OPAQUE_COVERAGE, type ThemeVariant, type VariantMaterial, type WindowScope } from '../platform/translucency.ts'
-import { windowCoverage } from '../theme.ts'
+import type { ThemeVariant, VariantMaterial, WindowScope } from '../platform/translucency.ts'
 import { syncWindowAppearance } from './appearance.ts'
 
 export type Backing = { mode: 'opaque' | 'blurred' | 'transparent'; radius: number }
-/**
- * Opaque when nothing can show through: Solid and the accessibility overrides, and any scope whose lightest region covers
- * the desktop (`windowCoverage` ≥ `OPAQUE_COVERAGE`). Blurring the
- * desktop behind an opaque window only costs WindowServer; the colours are unchanged.
- */
-export function backingFor(m: Pick<VariantMaterial, 'blur' | 'sidebarOpacity' | 'contentOpacity'>, scope: WindowScope, variant: ThemeVariant, desktop: DesktopMaterial = DESKTOP_MATERIAL): Backing {
-  if (scope === 'none' || windowCoverage(variant, scope, m.sidebarOpacity, m.contentOpacity, desktop) >= OPAQUE_COVERAGE) return { mode: 'opaque', radius: 0 }
+type WindowSettings = Pick<VariantMaterial, 'blur' | 'sidebarOpacity' | 'contentOpacity'> & { clearBackdrop?: boolean }
+
+// Keep the native backdrop through 99%. Either visible region can reveal it.
+export function backingFor(m: WindowSettings, scope: WindowScope, desktop: DesktopMaterial = DESKTOP_MATERIAL): Backing {
+  if (scope === 'none' || (m.sidebarOpacity >= 100 && (scope === 'sidebar' || m.contentOpacity >= 100))) return { mode: 'opaque', radius: 0 }
+  if (desktop === 'dwm' && m.clearBackdrop) return { mode: 'transparent', radius: 0 }
   return m.blur === null ? { mode: 'blurred', radius: 0 } : { mode: 'transparent', radius: m.blur }
 }
 
@@ -42,7 +40,8 @@ export function nativeBackground(backing: Backing, material: DesktopMaterial = D
   if (material === 'linux-blur') return backing.mode === 'opaque' ? 'opaque' : 'blurred'
   if (material === 'linux-transparent') return backing.mode === 'opaque' ? 'opaque' : 'transparent'
   if (material === 'none' || backing.mode === 'opaque') return 'opaque'
-  return backing.mode === 'blurred' ? 'mica' : 'acrylic'
+  if (backing.mode === 'blurred') return 'mica'
+  return backing.radius === 0 ? 'transparent' : 'acrylic'
 }
 
 // The source's `lastDesktopWindowMaterial`: the last applied `${mode}:${radius}:${variant}`, so an unchanged render does nothing.
@@ -148,10 +147,10 @@ export function installWindowMaterial(backing: Backing, variant: ThemeVariant) {
 }
 
 /** Keep the native window in step with the theme: called from `ThemeProvider`. */
-export function useWindowMaterial(variant: ThemeVariant, m: Pick<VariantMaterial, 'blur' | 'sidebarOpacity' | 'contentOpacity'>, scope: WindowScope) {
+export function useWindowMaterial(variant: ThemeVariant, m: WindowSettings, scope: WindowScope) {
   const renderer = useGpuix()?.renderer as Renderer | undefined
   knownRenderer = renderer
-  const backing = backingFor(m, scope, variant)
+  const backing = backingFor(m, scope)
   const key = `${backing.mode}:${backing.radius}:${variant}`
   useEffect(() => {
     if (key === lastKey) return

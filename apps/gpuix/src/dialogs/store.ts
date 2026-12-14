@@ -24,6 +24,8 @@ type Dialog =
   | { kind: 'account'; provider?: ProviderKind; instance?: string; named?: boolean; items?: import('../accounts/queue.ts').SignInItem[] }
   /** Review the redacted GitHub issue for a failure before it opens in the browser (`problems/report.ts`). */
   | { kind: 'report'; draft: ProblemReport }
+  /** The previous run crashed: offer the report, whose redacted draft is already composed (`shell/crash.ts`). */
+  | { kind: 'crash'; draft: ProblemReport }
   /** Add a workspace secret through the masked prompt (`dialogs/AddSecret.tsx`); the thread's workspace, or the project's. */
   | { kind: 'secret'; threadId?: string; projectId?: string }
 let dialog: Dialog | null = null

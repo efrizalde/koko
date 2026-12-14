@@ -246,6 +246,8 @@ expression: scopes
   - "orchestration:operate"
 - - queue.move
   - "orchestration:operate"
+- - queue.merge
+  - "orchestration:operate"
 - - threads.pins.set
   - "orchestration:operate"
 - - threads.release

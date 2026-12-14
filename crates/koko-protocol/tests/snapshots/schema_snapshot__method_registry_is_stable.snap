@@ -124,6 +124,7 @@ expression: names
 - queue.list
 - queue.remove
 - queue.move
+- queue.merge
 - threads.pins.set
 - threads.release
 - threads.compact
