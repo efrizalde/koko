@@ -7,6 +7,7 @@ import { useMemo, useState } from "react";
 import { Linking, RefreshControl, ScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
+  approveHeader,
   PR_STATE_WORDS,
   checkBucket,
   checkWord,
@@ -59,6 +60,7 @@ export default function PullRequestScreen() {
   const reviews = usePrPage(pr.target, number, "reviews", pr.attempt, head);
   const inline = usePrPage(pr.target, number, "review_comments", pr.attempt, head);
   const [allChecks, setAllChecks] = useState(false);
+  const [approveArmed, setApproveArmed] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
   const entries = useMemo(() => {
@@ -101,6 +103,17 @@ export default function PullRequestScreen() {
       pathname: mode === "review" ? "/pull-review" : "/pull-send",
       params: { projectId, number: String(number), ...(repo ? { repo } : {}), ...(threadId ? { threadId } : {}), ...(mode === "review" ? {} : { mode }) },
     });
+  const approve = approveHeader(detail, pr.draft);
+  const approveArmedNow = approve.kind === "approve" && approveArmed === detail?.head_sha;
+  const clickApprove = () => {
+    if (!detail || pr.busy) return;
+    if (!approveArmedNow) { setApproveArmed(detail.head_sha); return; }
+    setApproveArmed(null);
+    void pr.act("approve").then(
+      () => showToast("Pull request approved"),
+      (e) => showToast(String((e as Error).message ?? e)),
+    );
+  };
   const menu: MenuItem[] = [
     { title: "Send to agent…", icon: "paperplane", disabled: !open || !!repo, onPress: () => openSheet("repair") },
     { title: "Check out…", icon: "arrow.triangle.branch", disabled: !open || !!repo, onPress: () => openSheet("checkout") },
@@ -113,7 +126,10 @@ export default function PullRequestScreen() {
     <View style={{ flex: 1, backgroundColor: colors.grouped }}>
       <Stack.Screen options={{ title: `#${number}`, headerStyle: { backgroundColor: colors.grouped } }} />
       <HeaderActions
-        buttons={open ? [{ title: "Review", onPress: () => openSheet("review"), disabled: !detail }] : []}
+        buttons={open ? [
+          ...(approve.kind === "approve" ? [{ title: pr.busy === "approve" ? "Approving…" : approveArmedNow ? "Confirm approve?" : "Approve", onPress: clickApprove, disabled: !!pr.busy }] : []),
+          ...(approve.kind === "finish" ? [{ title: "Finish review", onPress: () => openSheet("review") }] : [{ title: "Review", onPress: () => openSheet("review"), disabled: !detail }]),
+        ] : []}
         menu={{ label: "Pull request actions", title: p ? `#${number} ${p.title}` : undefined, items: menu }}
       />
       <ScrollView
@@ -165,7 +181,19 @@ export default function PullRequestScreen() {
                     {`· ${reviewDecisionWord(p!.review_decision)}`}
                   </T>
                 )}
+                {approve.kind === "approved" && (
+                  <T variant="subhead" style={{ color: colors.positive, fontWeight: "600" }}>· Approved</T>
+                )}
+                {approve.kind === "you-approved" && (
+                  <T variant="subhead" tone="secondary">· You approved</T>
+                )}
               </View>
+              {approve.kind === "you-approved" && (
+                <T variant="footnote" tone="secondary">{approve.note}</T>
+              )}
+              {approve.kind === "approve" && approve.note && (
+                <T variant="footnote" tone="secondary">{approve.note}</T>
+              )}
               <T variant="title" selectable>
                 {p!.title}
               </T>
