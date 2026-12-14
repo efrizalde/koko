@@ -27,7 +27,7 @@ import { mediaSource } from '../../../../packages/koko-client/src/responseImages
 import { AttachmentImage } from '../composer/AttachmentImage.tsx'
 import { AttachmentTextPreview } from '../composer/AttachmentTextPreview.tsx'
 import { isTextAttachment } from '../../../../packages/koko-client/src/mediaTypes.ts'
-import { cachedMarkdownTheme, CODE, fg, META, muted, TEXT } from './kit.tsx'
+import { cachedMarkdownTheme, Chevron, CODE, fg, META, muted, TEXT } from './kit.tsx'
 import { FONT_MONO, FONT_UI } from '../theme.ts'
 import { revealTransform, Rise } from '../motion/kit.tsx'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
@@ -43,6 +43,8 @@ import { N } from '../nav/glyphs.ts'
 import { TokenText, tokenSegments } from './InlineTokens.tsx'
 import { messageMenuHandlers, noteQuoteMouseUp } from './quoteSelection.ts'
 import { USER_MESSAGE_CLAMP_LINES, clampHeight, clampOverflows } from '../../../../packages/koko-client/src/messageClamp.ts'
+import { scheduleCaptionLabel, scheduleRow } from '../../../../packages/koko-client/src/scheduledPrompt.ts'
+import { goPage } from '../nav/history.ts'
 import { useFindTarget, useOpenForFind } from '../find/mark.ts'
 import { EDGE_FADE } from '../native/local-build.ts'
 import { clear } from '../notes/kit.tsx'
@@ -125,6 +127,9 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
   const renderer = useGpuixRequired()
   const body = useRef<PublicInstance | null>(null)
   const [expanded, setExpanded] = useRowState(`prompt:${at}`, false)
+  // A scheduled run's prompt folds into its caption (#393); the fold is row state, so recycling keeps it.
+  const schedule = scheduleRow(parts)
+  const [scheduleOpen, setScheduleOpen] = useRowState(`schedule-prompt:${id ?? at}`, false)
   const [overflowing, setOverflowing] = useState(false)
   // Decided once on mount: only a bubble sent just now plays the send animation.
   const fresh = useFresh(at)
@@ -158,6 +163,7 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
   // Find in thread: a jump to a match inside the clamped text opens it, like a folded work row.
   const findTarget = useFindTarget(seq, 'message')
   useOpenForFind(findTarget?.generation ?? 0, expanded, setExpanded)
+  useOpenForFind(findTarget?.generation ?? 0, scheduleOpen, setScheduleOpen)
   useEffect(() => {
     if (expanded) return
     // One post-layout read of the rendered height, never per-frame measurement or polling: a recycled
@@ -177,9 +183,42 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
   const files = parts.filter((p): p is Extract<ContentPart, { type: 'image' | 'media' | 'attachment' }> => p.type === 'image' || p.type === 'media' || p.type === 'attachment')
   const bubbleFill = raisedFill(g, t.variant === 'dark' ? t.composer : 'rgba(255, 255, 255, 0.743)')
   const shut = !expanded
+  const openSchedule = () => {
+    if (!schedule?.schedule_id) return
+    const wanted = schedule.schedule_id
+    void import('../schedules/store.ts').then(async (store) => {
+      await store.refreshSchedules()
+      const listed = Object.values(store.scheduleState().schedules).find((s) => s.id === wanted)
+      const { listKey } = await import('../schedules/homes.ts')
+      store.openSchedule(listed ? listKey(listed.holder, listed.id) : wanted)
+      goPage('schedules')
+    })
+  }
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-      {systemRow && (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: schedule ? 8 : 20 }}>
+      {schedule ? (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4, alignSelf: 'flex-start', maxWidth: '100%' }}>
+          <div
+            testId="schedule-caption"
+            role="button"
+            tabIndex={0}
+            aria-label={scheduleCaptionLabel(schedule, scheduleOpen)}
+            aria-expanded={scheduleOpen}
+            onClick={() => setScheduleOpen(!scheduleOpen)}
+            onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') { e.preventDefault?.(); setScheduleOpen(!scheduleOpen) } }}
+            style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 6, paddingRight: 6, paddingTop: 3, paddingBottom: 3, marginLeft: -6, borderRadius: 7, minWidth: 0, cursor: 'pointer', hover: { backgroundColor: t.hover } }}
+          >
+            <Icon source={N.schedules} size={13} color={muted(t, 0.7)} style={{ pointerEvents: 'none' }} />
+            <Label color={muted(t, 0.85)} size={12} truncate>{schedule.text}</Label>
+            <Label color={muted(t, 0.55)} size={12}>{scheduleOpen ? 'Hide' : 'Prompt'}</Label>
+            <Chevron open={scheduleOpen} size={12} color={muted(t, 0.7)} />
+          </div>
+          {schedule.schedule_id && (
+            <Button variant="ghost" size="sm" testId="schedule-open" label={`Open ${schedule.text.replace(/^From schedule /, '')}`} onClick={openSchedule}>Open</Button>
+          )}
+          {!scheduleOpen && <CopyAction text={text || plainText} testId="schedule-copy" />}
+        </div>
+      ) : systemRow && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
           <div style={{ height: 1, flexGrow: 1, backgroundColor: t.border }} />
           <Label color={muted(t, 0.7)} size={12}>
@@ -188,7 +227,7 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
           <div style={{ height: 1, flexGrow: 1, backgroundColor: t.border }} />
         </div>
       )}
-      {(text || files.length > 0) && (
+      {(!schedule || scheduleOpen) && (text || files.length > 0) && (
         <Rise kind="send" play={fresh && !flight} paint={flight ? { initial: false, animate: { opacity: flightHidden ? 0 : 1 }, transition: { duration: 0 }, retain: true } : undefined} style={{ alignItems: 'flex-end', width: '100%' }}>
           <div
             testId="user-bubble"

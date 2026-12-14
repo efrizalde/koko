@@ -1272,6 +1272,12 @@ pub enum ContentPart {
     SystemRow {
         kind: SystemRowKind,
         text: String,
+        /// The schedule that started this run, when `kind` is
+        /// [`SystemRowKind::Schedule`] and the run recorded it. Absent on
+        /// rows written before it was stored; clients then show the caption
+        /// without a link to the schedule.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        schedule_id: Option<Uuid>,
     },
 }
 
@@ -5130,7 +5136,7 @@ mod orchestration_tests {
 
     #[test]
     fn a_system_row_flattens_to_its_text_and_parses_back() {
-        let row = ContentPart::SystemRow { kind: SystemRowKind::CoordinatorSetup, text: "Setup started".into() };
+        let row = ContentPart::SystemRow { kind: SystemRowKind::CoordinatorSetup, text: "Setup started".into(), schedule_id: None };
         assert_eq!(
             serde_json::to_value(&row).unwrap(),
             serde_json::json!({ "type": "system_row", "kind": "coordinator_setup", "text": "Setup started" })
