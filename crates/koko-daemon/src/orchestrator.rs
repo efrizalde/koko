@@ -4998,11 +4998,9 @@ impl Orchestrator {
                     // The person may have renamed the thread while the model
                     // answered: a hand-set title is never overwritten.
                     let hand_set = this.inner.store.thread_title_set_by_hand(thread.id).unwrap_or(true);
-                    if !hand_set {
-                        if let Ok(Some(mut t)) = this.inner.store.thread_get(thread.id) {
-                            t.title = title;
-                            let _ = this.update_thread(t);
-                        }
+                    if !hand_set && let Ok(Some(mut t)) = this.inner.store.thread_get(thread.id) {
+                        t.title = title;
+                        let _ = this.update_thread(t);
                     }
                 }
                 Ok(None) => {}
