@@ -2,7 +2,7 @@
 //! server, and the generic names for tools and commands.
 
 use agent_client_protocol::schema::v1::{
-    AvailableCommandsUpdate, ContentBlock, EnvVariable, HttpHeader, ImageContent, McpServer, McpServerHttp, McpServerStdio,
+    AudioContent, AvailableCommandsUpdate, ContentBlock, EnvVariable, HttpHeader, ImageContent, McpServer, McpServerHttp, McpServerStdio,
     PermissionOption, TextContent, ToolKind,
 };
 use koko_protocol::{ContentPart, ProviderCommand, UserMessage, pull_request_reference_text, thread_reference_text};
@@ -34,6 +34,9 @@ pub(crate) fn prompt_blocks(message: &UserMessage) -> Vec<ContentBlock> {
             ContentPart::Skill { name, .. } => out.push(text(format!("/{name}"))),
             ContentPart::Mention { name, .. } => out.push(text(format!("@{name}"))),
             ContentPart::Image { media_type, data } => out.push(ContentBlock::Image(ImageContent::new(data.clone(), media_type.clone()))),
+            ContentPart::Audio { media_type, data, .. } => {
+                out.push(ContentBlock::Audio(AudioContent::new(data.clone(), media_type.clone())))
+            }
             ContentPart::Attachment { name, .. } => out.push(text(format!("[attached file: {name}]"))),
             ContentPart::Media { .. } => out.push(text("[image]".to_string())),
             ContentPart::ThreadMessage { .. } | ContentPart::AgentResults { .. } | ContentPart::SystemRow { .. } => {
@@ -267,6 +270,25 @@ mod tests {
         let merged = merge_text_blocks(per_part);
         let [ContentBlock::Text(text), ContentBlock::Image(_)] = merged.as_slice() else { panic!("{merged:?}") };
         assert_eq!(text.text, "a/s");
+    }
+
+    #[test]
+    fn audio_goes_as_an_audio_block_in_its_original_format() {
+        let message = UserMessage {
+            parts: vec![
+                ContentPart::Text { text: "listen".into() },
+                ContentPart::Audio {
+                    media_type: "audio/webm".into(),
+                    data: "AAAA".into(),
+                    name: Some("voice.webm".into()),
+                    duration_ms: Some(1500),
+                },
+            ],
+        };
+        let blocks = prompt_blocks(&message);
+        let [ContentBlock::Text(_), ContentBlock::Audio(audio)] = blocks.as_slice() else { panic!("{blocks:?}") };
+        assert_eq!(audio.mime_type, "audio/webm");
+        assert_eq!(audio.data, "AAAA");
     }
 
     #[test]

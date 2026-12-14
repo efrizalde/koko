@@ -3,7 +3,7 @@
 import { router } from "expo-router";
 import { useEffect, useState } from "react";
 import type { HarnessUpdate } from "../../state/protocol";
-import { imageSupportRows, withImageSupport } from "../../../../../packages/koko-client/src/imageSupport";
+import { audioSupportRows, imageSupportRows, withAudioSupport, withImageSupport } from "../../../../../packages/koko-client/src/imageSupport";
 import { errorText } from "../../state/runtime";
 import { settingsRpc, useSettingsChoice, useSettingsLive } from "../../state/machineChoice";
 import { useSettingsProviders } from "../../state/machineProviders";
@@ -80,6 +80,7 @@ function AgentsBody() {
         </Section>
       ) : null}
       <ImageSupportSection />
+      <AudioSupportSection />
       <Section
         title="Updates"
         footer="Checks daily and installs when an agent's turns and background work are finished. Custom executables stay under your control."
@@ -116,6 +117,35 @@ function ImageSupportSection() {
             const provider = settings.providers[row.kind] ?? { env: {} };
             const model_image_input = withImageSupport(provider.model_image_input, row.modelId, row.reported, value);
             void saveSettings({ ...settings, providers: { ...settings.providers, [row.kind]: { ...provider, model_image_input } } });
+          }}
+        />
+      ))}
+    </Section>
+  );
+}
+
+/** Models reported unable to hear audio: audio attachments stop before sending until support is declared here. */
+function AudioSupportSection() {
+  const providers = useSettingsProviders();
+  const { settings } = useSettings();
+  if (!settings) return null;
+  const rows = audioSupportRows(providers, settings.providers);
+  if (!rows.length) return null;
+  return (
+    <Section
+      title="Audio support"
+      footer="These models are reported as unable to hear audio, so audio attachments stop before sending. Declare support when the report is wrong; it applies to the next send."
+    >
+      {rows.map((row) => (
+        <ToggleRow
+          key={`${row.kind}:${row.modelId}`}
+          title={row.modelName}
+          subtitle={`${row.providerName} · ${row.override === null ? "Reported unable to hear audio" : row.effective ? "Declared able to hear audio" : "Declared unable to hear audio"}`}
+          value={row.effective}
+          onChange={(value) => {
+            const provider = settings.providers[row.kind] ?? { env: {} };
+            const model_audio_input = withAudioSupport(provider.model_audio_input, row.modelId, row.reported, value);
+            void saveSettings({ ...settings, providers: { ...settings.providers, [row.kind]: { ...provider, model_audio_input } } });
           }}
         />
       ))}

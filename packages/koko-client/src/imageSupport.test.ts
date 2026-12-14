@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { imageSupportRows, withImageSupport } from "./imageSupport.ts";
+import { audioSupportRows, imageSupportRows, withAudioSupport, withImageSupport } from "./imageSupport.ts";
 import type { ProviderStatus } from "./types.ts";
 
 const provider = (models: ProviderStatus["models"]): ProviderStatus => ({
@@ -30,4 +30,17 @@ test("declaring what the harness reports clears the override", () => {
   expect(withImageSupport({ "p/texty": true }, "p/texty", false, false)).toEqual({});
   expect(withImageSupport(undefined, "p/texty", false, true)).toEqual({ "p/texty": true });
   expect(withImageSupport({ "p/other": true }, "p/texty", false, true)).toEqual({ "p/other": true, "p/texty": true });
+});
+
+test("only models reported unable to hear audio, or declared, need an audio row", () => {
+  const rows = audioSupportRows(
+    [provider([
+      { id: "p/deaf", display_name: "Deaf", audio_input: false },
+      { id: "p/hearing", display_name: "Hearing", audio_input: true },
+      { id: "p/mystery", display_name: "Mystery" },
+    ])],
+    { opencode: { env: {}, model_audio_input: { "p/mystery": true } } },
+  );
+  expect(rows.map((r) => [r.modelId, r.effective])).toEqual([["p/deaf", false], ["p/mystery", true]]);
+  expect(withAudioSupport({ "p/deaf": true }, "p/deaf", false, false)).toEqual({});
 });

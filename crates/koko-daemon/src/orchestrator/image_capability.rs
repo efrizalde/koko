@@ -94,6 +94,18 @@ pub(crate) fn resolve_image_input(
     model: Option<&str>,
     configured_model: Option<&str>,
 ) -> (Option<bool>, String) {
+    resolve_modality_input(overrides, status, model, configured_model, |row| row.image_input)
+}
+
+/// [`resolve_image_input`] for any modality a catalog row reports
+/// (audio shares it, #412).
+pub(crate) fn resolve_modality_input(
+    overrides: &BTreeMap<String, bool>,
+    status: Option<&ProviderStatus>,
+    model: Option<&str>,
+    configured_model: Option<&str>,
+    reported: impl Fn(&ProviderModel) -> Option<bool>,
+) -> (Option<bool>, String) {
     let default_row = status.and_then(|status| status.models.iter().find(|row| row.is_default));
     let selected = model
         .filter(|model| !model.trim().is_empty())
@@ -118,7 +130,7 @@ pub(crate) fn resolve_image_input(
     {
         return (Some(*declared), label);
     }
-    (row.and_then(|row| row.image_input), label)
+    (row.and_then(reported), label)
 }
 
 impl Orchestrator {
@@ -161,12 +173,12 @@ impl Orchestrator {
 
     /// Why each queued message is held, for `queue.list`. A message is held
     /// only when neither its queued target nor the thread's current target
-    /// can take its images: dispatch retries against the current target, so
-    /// a model switch releases it.
+    /// can take its images or its audio: dispatch retries against the
+    /// current target, so a model switch releases it.
     pub(crate) async fn queue_blocked(&self, messages: &[methods::QueuedMessage]) -> Vec<methods::QueueBlocked> {
         let mut blocked = Vec::new();
         for queued in messages {
-            if image_parts(&queued.message).0 == 0 {
+            if image_parts(&queued.message).0 == 0 && super::audio_capability::audio_parts(&queued.message).0 == 0 {
                 continue;
             }
             let Some(thread) = self.inner.store.thread_get(queued.thread_id).ok().flatten() else { continue };
@@ -181,13 +193,17 @@ impl Orchestrator {
             let mut refusal = None;
             let mut released = false;
             for target in [queued_target, current_target].into_iter().flatten() {
-                match self.image_refusal(thread.project_id, &target, &queued.message).await {
+                let held = match self.image_refusal(thread.project_id, &target, &queued.message).await {
+                    Some(found) => Some(found.reason()),
+                    None => self.audio_refusal(thread.project_id, &target, &queued.message).await.map(|found| found.reason()),
+                };
+                match held {
                     Some(found) => refusal = Some(found),
                     None => released = true,
                 }
             }
-            if !released && let Some(refusal) = refusal {
-                blocked.push(methods::QueueBlocked { message_id: queued.id, reason: refusal.reason() });
+            if !released && let Some(reason) = refusal {
+                blocked.push(methods::QueueBlocked { message_id: queued.id, reason });
             }
         }
         blocked
@@ -211,6 +227,7 @@ mod tests {
             parameters: Vec::new(),
             variants: Vec::new(),
             image_input,
+            audio_input: None,
         }
     }
 
@@ -257,12 +274,19 @@ mod tests {
         let message = UserMessage {
             parts: vec![
                 ContentPart::Text { text: "look".into() },
-                ContentPart::Attachment { asset_id: Uuid::now_v7(), name: "shot.png".into(), media_type: "image/png".into(), size: 3 },
+                ContentPart::Attachment {
+                    asset_id: Uuid::now_v7(),
+                    name: "shot.png".into(),
+                    media_type: "image/png".into(),
+                    size: 3,
+                    duration_ms: None,
+                },
                 ContentPart::Attachment {
                     asset_id: Uuid::now_v7(),
                     name: "notes.pdf".into(),
                     media_type: "application/pdf".into(),
                     size: 3,
+                    duration_ms: None,
                 },
                 ContentPart::Image { media_type: "image/jpeg".into(), data: "AA==".into() },
             ],

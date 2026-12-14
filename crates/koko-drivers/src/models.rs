@@ -60,29 +60,49 @@ fn prettify_word(word: &str) -> String {
     }
 }
 
-/// Whether a harness's model record says the model accepts image input.
-/// Harnesses spell it differently (`input: ["text", "image"]`,
-/// `inputModalities`, `modalities.input`, `capabilities.input.image`); a
-/// record that says nothing is `None`, and unknown never blocks a send.
-pub fn image_input_from(model: &serde_json::Value) -> Option<bool> {
+/// Whether a harness's model record says the model accepts one input
+/// modality (`"image"`, `"audio"`). Harnesses spell it differently
+/// (`input: ["text", "image"]`, `inputModalities`, `modalities.input`,
+/// `capabilities.input.image`); a record that says nothing is `None`, and
+/// unknown never blocks a send.
+pub fn modality_input_from(model: &serde_json::Value, modality: &str) -> Option<bool> {
     let listed = |value: Option<&serde_json::Value>| -> Option<bool> {
         let items = value?.as_array()?;
-        Some(items.iter().any(|item| item.as_str() == Some("image")))
+        Some(items.iter().any(|item| item.as_str() == Some(modality)))
+    };
+    let (camel, snake) = match modality {
+        "image" => ("supportsImageInput", "supports_image_input"),
+        "audio" => ("supportsAudioInput", "supports_audio_input"),
+        _ => ("", ""),
     };
     listed(model.get("input"))
         .or_else(|| listed(model.get("inputModalities")))
         .or_else(|| listed(model.get("input_modalities")))
         .or_else(|| listed(model.get("modalities").and_then(|m| m.get("input"))))
         .or_else(|| {
-            model.get("capabilities").and_then(|c| c.get("input")).and_then(|input| input.get("image")).and_then(serde_json::Value::as_bool)
+            model
+                .get("capabilities")
+                .and_then(|c| c.get("input"))
+                .and_then(|input| input.get(modality))
+                .and_then(serde_json::Value::as_bool)
         })
-        .or_else(|| model.get("supportsImageInput").and_then(serde_json::Value::as_bool))
-        .or_else(|| model.get("supports_image_input").and_then(serde_json::Value::as_bool))
+        .or_else(|| model.get(camel).and_then(serde_json::Value::as_bool))
+        .or_else(|| model.get(snake).and_then(serde_json::Value::as_bool))
+}
+
+/// Whether a harness's model record says the model accepts image input.
+pub fn image_input_from(model: &serde_json::Value) -> Option<bool> {
+    modality_input_from(model, "image")
+}
+
+/// Whether a harness's model record says the model accepts audio input.
+pub fn audio_input_from(model: &serde_json::Value) -> Option<bool> {
+    modality_input_from(model, "audio")
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{image_input_from, prettify_model_id};
+    use super::{audio_input_from, image_input_from, prettify_model_id};
 
     #[test]
     fn image_input_reads_each_harness_spelling_and_stays_unknown_otherwise() {
@@ -94,6 +114,18 @@ mod tests {
         assert_eq!(image_input_from(&json!({ "capabilities": { "input": { "text": true, "image": false } } })), Some(false));
         assert_eq!(image_input_from(&json!({ "id": "m" })), None);
         assert_eq!(image_input_from(&json!({ "input": "image" })), None);
+    }
+
+    #[test]
+    fn audio_input_reads_the_same_spellings_and_stays_unknown_otherwise() {
+        use serde_json::json;
+        assert_eq!(audio_input_from(&json!({ "input": ["text", "audio"] })), Some(true));
+        assert_eq!(audio_input_from(&json!({ "input": ["text", "image"] })), Some(false));
+        assert_eq!(audio_input_from(&json!({ "inputModalities": ["text", "audio"] })), Some(true));
+        assert_eq!(audio_input_from(&json!({ "modalities": { "input": ["text"], "output": ["audio"] } })), Some(false));
+        assert_eq!(audio_input_from(&json!({ "capabilities": { "input": { "audio": true } } })), Some(true));
+        assert_eq!(audio_input_from(&json!({ "supportsAudioInput": true })), Some(true));
+        assert_eq!(audio_input_from(&json!({ "id": "m" })), None);
     }
 
     #[test]

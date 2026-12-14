@@ -169,6 +169,7 @@ fn parse_models(text: &str) -> Vec<ProviderModel> {
                 parameters: vec![],
                 variants: Vec::new(),
                 image_input: None,
+                audio_input: None,
             })
         })
         .collect()

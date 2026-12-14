@@ -60,6 +60,9 @@ export const QUEUE_BOUNDARY_SUBJECT = "queue_boundary"
 /** `Problem.subject` of a send stopped before persisting because its model is known not to accept image input. The draft survives; switching model or declaring image support in settings lets the same message send. */
 export const MODEL_IMAGE_INPUT_SUBJECT = "model_image_input"
 
+/** `Problem.subject` of a send stopped before persisting because its model is known not to accept audio input. The draft survives; switching model or declaring audio support in settings lets the same message send. */
+export const MODEL_AUDIO_INPUT_SUBJECT = "model_audio_input"
+
 /** `Problem.subject`s of a send refused by its agent's update, and of an update request refused because one is already running or the agent is off. The daemon names the agent in its title and hint; the send stays retryable under the same message id. */
 export const AGENT_UPDATE_FAILED_SUBJECT = "agent_update_failed"
 export const AGENT_UPDATE_TIMED_OUT_SUBJECT = "agent_update_timed_out"
