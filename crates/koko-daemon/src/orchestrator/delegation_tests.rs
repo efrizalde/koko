@@ -1662,3 +1662,80 @@ async fn a_child_out_of_limit_waits_for_its_own_reset_and_says_so() {
     let wait = eventually(|| async { t.fixture.orchestrator.pending_wait(child.id).unwrap() }).await;
     assert_eq!(wait.account, default, "never another account");
 }
+
+/// A driver whose first `failures` starts die before a session exists, or
+/// fail deterministically when `deterministic` is set.
+struct FlakyStartDriver {
+    failures: Arc<AtomicUsize>,
+    attempts: Arc<AtomicUsize>,
+    deterministic: bool,
+    spawned: Arc<std::sync::Mutex<Vec<ScriptedChild>>>,
+}
+
+#[async_trait::async_trait]
+impl koko_drivers::AgentDriver for FlakyStartDriver {
+    fn kind(&self) -> ProviderKind {
+        ProviderKind::ClaudeCode
+    }
+
+    async fn probe(&self, _binary: Option<&PathBuf>) -> ProviderStatus {
+        ScriptedDriver { kind: ProviderKind::ClaudeCode, spawned: self.spawned.clone() }.probe(None).await
+    }
+
+    async fn spawn(&self, config: koko_drivers::SessionConfig) -> koko_drivers::Result<koko_drivers::SpawnedSession> {
+        self.attempts.fetch_add(1, Ordering::SeqCst);
+        if self.failures.load(Ordering::SeqCst) > 0 {
+            self.failures.fetch_sub(1, Ordering::SeqCst);
+            return Err(if self.deterministic {
+                koko_drivers::DriverError::BinaryNotFound("agent".into())
+            } else {
+                koko_drivers::DriverError::ProcessExited("died at startup".into())
+            });
+        }
+        ScriptedDriver { kind: ProviderKind::ClaudeCode, spawned: self.spawned.clone() }.spawn(config).await
+    }
+}
+
+#[tokio::test]
+async fn a_provider_that_fails_to_start_retries_and_the_next_send_is_clean() {
+    let spawned = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let mut drivers = DriverRegistry::default();
+    drivers.register(Arc::new(FlakyStartDriver {
+        failures: Arc::new(AtomicUsize::new(2)),
+        attempts: attempts.clone(),
+        deterministic: false,
+        spawned: spawned.clone(),
+    }));
+    let fixture = Fixture::with_drivers(drivers);
+    std::fs::create_dir_all(&fixture.root).unwrap();
+    let thread = fixture.thread(ThreadStatus::Idle);
+    // Two transient start failures back off and retry; the third start lands
+    // and the thread is not quarantined behind the failures.
+    let (live, reused) = fixture.orchestrator.ensure_session(&thread).await.unwrap();
+    assert!(!reused);
+    assert_eq!(attempts.load(Ordering::SeqCst), 3);
+    assert_eq!(spawned.lock().unwrap().len(), 1);
+    assert!(fixture.has_session(&thread).await);
+    drop(live);
+}
+
+#[tokio::test]
+async fn a_deterministic_start_failure_surfaces_without_retrying() {
+    let spawned = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let attempts = Arc::new(AtomicUsize::new(0));
+    let mut drivers = DriverRegistry::default();
+    drivers.register(Arc::new(FlakyStartDriver {
+        failures: Arc::new(AtomicUsize::new(5)),
+        attempts: attempts.clone(),
+        deterministic: true,
+        spawned,
+    }));
+    let fixture = Fixture::with_drivers(drivers);
+    std::fs::create_dir_all(&fixture.root).unwrap();
+    let thread = fixture.thread(ThreadStatus::Idle);
+    let error = fixture.orchestrator.ensure_session(&thread).await.err().unwrap();
+    assert!(error.to_string().contains("isn’t installed"), "{error}");
+    assert_eq!(attempts.load(Ordering::SeqCst), 1, "a missing binary is not retried");
+    assert!(!fixture.has_session(&thread).await);
+}
