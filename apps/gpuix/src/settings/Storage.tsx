@@ -13,6 +13,8 @@ import { getClient } from '../state.ts'
 import { Label, REDUCED_MOTION, ink, useTheme } from '../ui.tsx'
 import { Button } from '../kit/Button.tsx'
 import { Row, Section } from './controls.tsx'
+import { FactoryReset } from './FactoryReset.tsx'
+import { canFactoryReset } from '../shell/factoryResetRun.ts'
 import { useResource } from './resource.ts'
 
 /** Below this the daemon reports nothing to reclaim (`NOTHING_TO_RECLAIM_BYTES`). */
@@ -153,7 +155,7 @@ export function Storage() {
       () => setStats((current) => current && { ...current, reclaim: { state: 'failed', message: '' } }),
     ).finally(() => { setStarting(false); refresh() })
   }
-  return <><StorageView stats={stats} error={!!error} starting={starting} onReclaim={start} /><CommandHistory /></>
+  return <><StorageView stats={stats} error={!!error} starting={starting} onReclaim={start} /><CommandHistory />{canFactoryReset() && <FactoryReset />}</>
 }
 
 /** The page for given numbers; `storage.fixture.tsx` renders each state with it. */

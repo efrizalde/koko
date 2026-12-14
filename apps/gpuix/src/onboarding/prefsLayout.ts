@@ -1,8 +1,7 @@
 // The Preferences scene's pure rules (SPEC §5): how wide each column and card is, where the one sliding ring and the one
 // sliding highlight sit, how the sliders glide to an option's values, which patch a Content drag writes and where the diagonal
 // of the "Match system" miniature falls inside a smaller box. No GPUIX, no daemon: `prefs.test.ts` checks them.
-import { BLUR_MAX, type VariantMaterial } from '../platform/translucency.ts'
-import { contentSlider, materialPatch } from './model.ts'
+import { BLUR_MAX } from '../platform/translucency.ts'
 
 // ─── Columns and cards ────────────────────────────────────────────────────
 
@@ -85,13 +84,6 @@ export function glideSteps(from: SliderValues, to: SliderValues, steps = 10): Sl
     if (!last || SLIDER_KEYS.some((key) => last[key] !== frame[key])) out.push(frame)
   }
   return out
-}
-
-/** What a Content drag writes: below 100 is Full translucency (Acrylic on Windows, so a number for blur), 100 is Translucent sidebar (Mica there). */
-export function contentPatch(value: number, platform: string = process.platform): Partial<VariantMaterial> {
-  const { option, patch } = contentSlider(value)
-  if (platform !== 'win32') return patch
-  return { ...patch, blur: materialPatch(option, platform).blur ?? null }
 }
 
 export const NO_BLUR = BLUR_MAX

@@ -9,6 +9,7 @@ import { errorMessage } from '../../../../packages/koko-client/src/problem.ts'
 import { ProblemRow } from '../kit/Problem.tsx'
 import { Component, Fragment, type ErrorInfo, type ReactNode } from 'react'
 import { logBoundaryError } from '../platform/boundaryLog.ts'
+import { recordCrash } from './crash.ts'
 import { onMachineLive } from '../machines/away.ts'
 import { describe } from '../problems/describe.ts'
 
@@ -60,7 +61,7 @@ export class ErrorBoundary extends Component<{ children: ReactNode; label?: stri
     // Defer the remount beyond this commit. A permanently broken child gets two retries,
     // then the ordinary reload card; no synchronous render loop or idle retry timer.
     if (retried) this.retry = setTimeout(() => this.setState(s => ({ error: null, retrying: false, attempt: s.attempt + 1 })), 0)
-    else this.setState({ retrying: false })
+    else { this.setState({ retrying: false }); recordCrash(error) }
   }
 
   /** The machine is away: remount when it is live again. Not logged as a crash, and not counted against the two retries. */

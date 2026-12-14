@@ -376,6 +376,11 @@ export function ScheduleEditor({ schedule }: { schedule: ListedSchedule | null }
           />
         </div>
       )}
+      {schedule?.waiting_reason && !schedule.unavailable && (
+        <div style={{ paddingTop: 10 }}>
+          <ProblemRow testId="schedule-waiting-wake" tone="info" icon={N.clock} title="Waiting for this computer to wake" body={schedule.waiting_reason} />
+        </div>
+      )}
       {schedule?.paused_reason && !schedule.unavailable && (
         <div style={{ paddingTop: 10 }}>
           <ProblemRow

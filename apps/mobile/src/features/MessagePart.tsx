@@ -160,7 +160,9 @@ export function MessagePart({
             ? part.name
           : part.type === "file_mention"
             ? part.path
-            : (part.display_name ?? part.name)}
+            : part.type === "mention"
+              ? (part.display_name ?? part.name)
+              : part.name}
       </T>
     </View>
   );

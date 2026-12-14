@@ -171,6 +171,8 @@ describe('window material', () => {
     expect(full.surfaceOpacity).toBe(60)
   })
   test('the content slider switches sidebar and full', () => {
+    expect(contentSlider(0).patch).toEqual({ material: 'translucent', contentOpacity: 0 })
+    expect(contentSlider(100).patch).toEqual({ material: 'translucent', contentOpacity: 100 })
     expect(contentSlider(99).option).toBe('full')
     expect(contentSlider(60).option).toBe('full')
     expect(contentSlider(100).option).toBe('sidebar')

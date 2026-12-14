@@ -296,7 +296,7 @@ export function Sidebar() {
       }
       const row = item.row
       if (row.kind === 'project' || row.kind === 'section') headerKey = row.open ? row.key : undefined
-      else if (row.kind === 'recents' || (row.kind === 'more' && row.projectName !== undefined)) headerKey = undefined
+      else if (row.kind === 'recents') headerKey = undefined
       const key = row.key
       keep.add(key)
       const height = rowHeight(row)

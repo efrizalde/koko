@@ -72,6 +72,7 @@ import { SidebarDragLayer, SidebarResizeHandle } from './shell/ResizeHandle.tsx'
 import { ResizeCaptureLayer } from './kit/Resize.tsx'
 import { ThemeFade } from './motion/themeFade.tsx'
 import { toast, Toaster } from './shell/toasts.tsx'
+import { offerCrashReport } from './shell/crash.ts'
 import { takeStateFileNotice } from './shell/persist.ts'
 import { ZoomPill } from './shell/ZoomPill.tsx'
 import { startStarPrompt } from './shell/starPromptApp.ts'
@@ -92,22 +93,23 @@ const INSET = 8
 const CARD_RADIUS = 12
 
 /**
- * `KOKO_TRANSLUCENCY_SINGLE_FILL=1` (perf A/B, `platform/translucency.ts`): in Sidebar only and Solid the frame colour is
- * painted only where the frame shows: the title bar, the rail, the right and bottom gutters, and the four corner squares the
- * card's rounded corners leave open. Nothing is painted under the workspace card, so each pixel gets one fill. The strips
- * partition the window outside the card, so a translucent frame is never blended twice.
+ * Paint only the exposed strips of the frame. On whole-window glass the root already has the
+ * lighter coat. Add the sidebar's remaining tint here too, keeping the rail independent of Content.
+ * The single-fill benchmark also needs to cover the corners behind the opaque workspace.
  */
-function FrameFill({ color }: { color: string }) {
+function FrameFill({ color, corners = false }: { color: string; corners?: boolean }) {
   const at = (style: object) => <div style={{ position: 'absolute', pointerEvents: 'none', backgroundColor: color, ...style }} />
   return <>
     {at({ left: 0, right: 0, top: 0, height: TITLEBAR })}
     {at({ left: 0, top: TITLEBAR, bottom: 0, width: RAIL })}
     {at({ right: 0, top: TITLEBAR, bottom: 0, width: INSET })}
     {at({ left: RAIL, right: INSET, bottom: 0, height: INSET })}
-    {at({ left: RAIL, top: TITLEBAR, width: CARD_RADIUS, height: CARD_RADIUS })}
-    {at({ right: INSET, top: TITLEBAR, width: CARD_RADIUS, height: CARD_RADIUS })}
-    {at({ left: RAIL, bottom: INSET, width: CARD_RADIUS, height: CARD_RADIUS })}
-    {at({ right: INSET, bottom: INSET, width: CARD_RADIUS, height: CARD_RADIUS })}
+    {corners && <>
+      {at({ left: RAIL, top: TITLEBAR, width: CARD_RADIUS, height: CARD_RADIUS })}
+      {at({ right: INSET, top: TITLEBAR, width: CARD_RADIUS, height: CARD_RADIUS })}
+      {at({ left: RAIL, bottom: INSET, width: CARD_RADIUS, height: CARD_RADIUS })}
+      {at({ right: INSET, bottom: INSET, width: CARD_RADIUS, height: CARD_RADIUS })}
+    </>}
   </>
 }
 
@@ -187,6 +189,8 @@ function Workspace() {
     startSpaces()
     startPreview()
     startStarPrompt()
+    // A crash from the previous run is consumed once and offered for reporting (`shell/crash.ts`).
+    void offerCrashReport().catch(() => {})
     const stateNotice = takeStateFileNotice()
     if (stateNotice) toast.warning(stateNotice.title, { description: stateNotice.description, duration: 10_000 })
     installFindKeys()
@@ -213,7 +217,8 @@ function Workspace() {
       onMouseUp={splitDragging || tabsDragging ? (event) => { if (splitDragging) finishSplitDrag(event); if (tabsDragging) finishTabsDrag(event) } : undefined}
       style={{ userSelect: 'none', display: 'flex', flexDirection: 'column', width: '100%', height: '100%', backgroundColor: singleFill ? undefined : fills.frame, position: 'relative' }}
     >
-      {singleFill && <FrameFill color={fills.frame} />}
+      {singleFill && <FrameFill color={fills.frame} corners />}
+      {t.scope === 'window' && fills.sidebar !== 'rgba(0, 0, 0, 0)' && <FrameFill color={fills.sidebar} />}
       {shell && <>
       <TitleBar panelOpen={panelOpen} panelSlideOpen={panelOpen && (still || slideArmed)} />
       <div style={{ display: 'flex', position: 'absolute', left: 0, right: 0, bottom: 0, top: TITLEBAR, paddingRight: INSET, paddingBottom: INSET }}>
@@ -268,7 +273,8 @@ function Workspace() {
               flexGrow: 1,
               minWidth: 0,
               overflow: 'hidden',
-              backgroundColor: fills.content,
+              // Settings paints its sidebar and content side by side over the root coat.
+              backgroundColor: settingsOpen ? undefined : fills.content,
               borderWidth: 0.6,
               borderColor: edge,
               borderTopRightRadius: CARD_RADIUS,

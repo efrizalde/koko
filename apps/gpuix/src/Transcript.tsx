@@ -91,9 +91,30 @@ type CodeState = { expanded: boolean; wrap: boolean; source?: boolean }
 type SavedAnchor = { key: string; offset: number; tail: boolean; code: Record<string, CodeState> }
 const scrollAnchors = new Map<string, SavedAnchor>()
 
+function useTranscriptScrollbar(dark: boolean) {
+  const [scrolling, setScrolling] = useState(false)
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  useEffect(() => () => clearTimeout(timer.current), [])
+  const showScrollbar = useCallback(() => {
+    if (timer.current === undefined) setScrolling(true)
+    clearTimeout(timer.current)
+    timer.current = setTimeout(() => {
+      timer.current = undefined
+      setScrolling(false)
+    }, 300)
+  }, [])
+  // GPUIX raises the thumb's alpha on track hover and drag. Keep its hitbox
+  // and theme color even at zero alpha so both work while idle.
+  const scrollbarColor = dark
+    ? `rgba(255, 255, 255, ${scrolling ? 0.22 : 0})`
+    : `rgba(0, 0, 0, ${scrolling ? 0.24 : 0})`
+  return { scrollbarColor, showScrollbar }
+}
+
 export function Transcript() {
   const pane = usePaneAccess()
   const t = useTheme()
+  const { scrollbarColor, showScrollbar } = useTranscriptScrollbar(t.variant === 'dark')
   const renderer = useGpuixRequired()
   const threadId = useApp((s) => s.selectedId)
   const thread = useApp(s => s.open.thread)
@@ -150,6 +171,8 @@ export function Transcript() {
     const at = anchor?.[0] ?? 0
     const last = Math.max(0, surfaceLive.current.count - 1)
     const step = key === 'down' ? 1 : key === 'up' ? -1 : key === 'pagedown' ? 8 : key === 'pageup' ? -8 : 0
+    if (!step && key !== 'home' && key !== 'end') return
+    showScrollbar()
     const target = key === 'home' ? 0 : key === 'end' ? last : Math.max(0, Math.min(last, at + step))
     renderer.scrollToItem?.(node.id, target)
   }
@@ -572,11 +595,12 @@ export function Transcript() {
   const scrollToBottom = useCallback(() => {
     if (!list.current) return
     mountWindow.reveal(readRows.current.length)
+    showScrollbar()
     renderer.scrollToItem?.(list.current.id, surfaceLive.current.count)
     // A programmatic jump reports no new visible range, so update both states here.
     setAtTail(true)
     setActiveId(turns.at(-1)?.user?.id ?? null)
-  }, [mountWindow, renderer, setActiveId, turns])
+  }, [mountWindow, renderer, setActiveId, showScrollbar, turns])
   const onJumpRail = useCallback((id: string) => {
     const index = readRows.current.findIndex(row => row.turn.user?.id === id)
     if (index < 0 || !list.current) return
@@ -587,12 +611,21 @@ export function Transcript() {
     jumpStop.current?.()
     const target = list.current.id
     mountWindow.reveal(index)
+    showScrollbar()
     renderer.scrollToItem?.(target, index + lead, 0)
     setJump(old => ({ id, index, generation: (old?.generation ?? 0) + 1 }))
-  }, [mountWindow, renderer, setActiveId])
+  }, [mountWindow, renderer, setActiveId, showScrollbar])
 
   return (
-    <TranscriptTail.Provider value={tailRef}><TranscriptFocusRestoration.Provider value={restoreFocus}><TranscriptRowStateScope.Provider value={rowStateScope}><SparseRetention.Provider value={nativeWindow.context}><div ref={surfaceRef} testId="transcript-surface" tabIndex={0} highlight={surfaceWash} onMouseDown={() => noteRegionFocus('conversation')} onFocus={() => noteRegionFocus('conversation')} onKeyDown={(event: { key?: string }) => { if (event.key) scrollByKey(event.key) }} onScroll={(event: { deltaY?: number }) => { if (event.deltaY) find.noteScroll(); wheelAtTop(event) }} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, position: 'relative', ...(activeRegion === 'conversation' && keyboardNav ? { boxShadow: [{ offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 1, color: t.v('--ring'), inset: true }] } : {}) }}>
+    <TranscriptTail.Provider value={tailRef}><TranscriptFocusRestoration.Provider value={restoreFocus}><TranscriptRowStateScope.Provider value={rowStateScope}><SparseRetention.Provider value={nativeWindow.context}><div ref={surfaceRef} testId="transcript-surface" tabIndex={0} highlight={surfaceWash} onMouseDown={() => noteRegionFocus('conversation')} onFocus={() => noteRegionFocus('conversation')} onKeyDown={(event: { key?: string }) => { if (event.key) scrollByKey(event.key) }}
+      onScroll={(event: { deltaY?: number }) => {
+        if (event.deltaY) {
+          showScrollbar()
+          find.noteScroll()
+        }
+        wheelAtTop(event)
+      }}
+      style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, position: 'relative', ...(activeRegion === 'conversation' && keyboardNav ? { boxShadow: [{ offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 1, color: t.v('--ring'), inset: true }] } : {}) }}>
       <virtual-list
         {...TRANSCRIPT_SCROLL_LAYOUT}
         {...(sparse ? { estimatedItemHeight: 160, itemCount: count, windowStart: windowIndices?.[0] ?? 0, windowIndices, ...nativeWindow.props } : { estimatedItemHeight: 160 })}
@@ -604,7 +637,7 @@ export function Transcript() {
         style={{
           flexGrow: 1,
           minHeight: 0,
-          scrollbarColor: t.variant === 'dark' ? 'rgba(255, 255, 255, 0.22)' : 'rgba(0, 0, 0, 0.24)',
+          scrollbarColor,
           scrollbarWidth: 6,
         }}
         onVisibleRange={(event) => {

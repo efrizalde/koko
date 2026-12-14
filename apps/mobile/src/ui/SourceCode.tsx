@@ -5,11 +5,13 @@ import { useType, useTheme } from "./theme";
 export function SourceCode({
   text,
   language,
+  padding = 20,
   selected,
   onLinePress,
 }: {
   text: string;
   language: string;
+  padding?: number;
   /** 1-based inclusive line range to wash, for quoting (#411). */
   selected?: { start: number; end: number } | null;
   /** Tapping a line picks it for quoting; absent keeps plain selectable text. */
@@ -39,7 +41,7 @@ export function SourceCode({
   }, [tokens]);
   if (!onLinePress) {
     return (
-      <ScrollView horizontal contentContainerStyle={{ padding: 20 }}>
+      <ScrollView horizontal contentContainerStyle={{ padding }}>
         <Text
           selectable
           style={{

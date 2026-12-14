@@ -34,11 +34,16 @@ describe('buildRows in a space', () => {
   const kinds = (rows: Row[]) => rows.map((row) => (row.kind === 'project' ? `project:${row.project.id}` : row.kind === 'thread' ? `thread:${row.thread.id}` : row.kind))
 
   test('Activity combines the current space and free chats without leaking hidden projects or their paging controls', () => {
-    const rows = buildRows({ ...input('s1'), nav: { ...nav, sidebarView: 'activity' }, collapsed: { a: true }, omitted: { a: 3, b: 9 } })
-    expect(rows.map(row => row.key)).toEqual(['activity:active', 'ta', 'chat', 'a:older-more'])
-    expect(rows[1]).toMatchObject({ activityProject: projects[0], settle: 'settle' })
-    expect(rows[2]).toMatchObject({ activityProject: null })
-    expect(rows[3]).toMatchObject({ projectName: 'a', count: 3 })
+    const base = { ...input('s1'), nav: { ...nav, sidebarView: 'activity' as const }, collapsed: { a: true }, omitted: { a: 3, b: 9 } }
+    const folded = buildRows(base)
+    expect(folded.map(row => row.key)).toEqual(['activity:active', 'ta', 'chat', 'activity:settled'])
+    expect(folded[1]).toMatchObject({ activityProject: projects[0], settle: 'settle' })
+    expect(folded[2]).toMatchObject({ activityProject: null })
+    expect(folded[3]).toMatchObject({ kind: 'section', section: 'settled', count: 3, open: false })
+
+    const open = buildRows({ ...base, nav: { ...base.nav, activityCollapsed: { settled: false } } })
+    expect(open.map(row => row.key)).toEqual(['activity:active', 'ta', 'chat', 'activity:settled', 'a:older-more'])
+    expect(open[4]).toMatchObject({ projectName: 'a', count: 3, frame: 'only' })
   })
 
   test('holds only its projects and their threads, and keeps Recents', () => {
@@ -123,6 +128,18 @@ describe('the Older group and the Archived row', () => {
     const folded = buildRows(input(threads, { expanded: { parent: false }, nav: { ...options, activityCollapsed: { settled: false } } }))
     expect(folded.find(row => row.key === 'parent')?.frame).toBe('only')
     expect(folded.find(row => row.key === 'done')?.frame).toBe('only')
+  })
+
+  test('Activity folds omitted paging controls into Settled and frames them at its end when opened', () => {
+    const threads = [thread('recent'), old('done')]
+    const folded = buildRows(input(threads, { omitted: { p: 6 }, nav: activity }))
+    expect(keys(folded)).toEqual(['activity:active', 'recent', 'activity:settled'])
+    expect(folded.find(row => row.key === 'activity:settled')).toMatchObject({ count: 7, open: false })
+
+    const opened = buildRows(input(threads, { omitted: { p: 6 }, nav: { ...activity, activityCollapsed: { settled: false } } }))
+    expect(keys(opened)).toEqual(['activity:active', 'recent', 'activity:settled', 'done', 'p:older-more'])
+    expect(opened.find(row => row.key === 'done')?.frame).toBe('first')
+    expect(opened.find(row => row.key === 'p:older-more')).toMatchObject({ projectName: 'p', count: 6, frame: 'last' })
   })
 
   test('Settled stays folded under an agent filter even for the selected thread, until explicitly opened', () => {

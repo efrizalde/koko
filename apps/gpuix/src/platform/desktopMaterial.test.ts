@@ -28,12 +28,24 @@ test('maps the backing to the window background each OS takes', () => {
   expect([opaque, auto, custom].map(b => nativeBackground(b, 'none'))).toEqual(['opaque', 'opaque', 'opaque'])
 })
 
+test('Clear bypasses Windows tint while respecting solid and accessibility overrides', () => {
+  for (const blur of [null, 30]) {
+    const clear = { blur, clearBackdrop: true, sidebarOpacity: 0, contentOpacity: 0 }
+    expect(nativeBackground(backingFor(clear, 'window', 'dwm'), 'dwm')).toBe('transparent')
+    expect(nativeBackground(backingFor(clear, 'sidebar', 'dwm'), 'dwm')).toBe('transparent')
+    expect(nativeBackground(backingFor(clear, 'none', 'dwm'), 'dwm')).toBe('opaque')
+    expect(backingFor({ ...clear, sidebarOpacity: 100 }, 'sidebar', 'dwm').mode).toBe('opaque')
+    expect(backingFor(clear, 'window', 'vibrancy').radius).toBe(blur ?? 0)
+    expect(nativeBackground(backingFor({ ...clear, clearBackdrop: false }, 'window', 'dwm'), 'dwm')).toBe(blur === null ? 'mica' : 'acrylic')
+  }
+})
+
 test('Windows Sidebar only shows the backdrop through a single coat and keeps the content solid', () => {
   for (const variant of ['dark', 'light'] as const) {
     const prefs = { blur: null, sidebarOpacity: 90, contentOpacity: 100 }
-    expect(nativeBackground(backingFor(prefs, 'sidebar', variant, 'dwm'), 'dwm')).toBe('mica')
-    expect(nativeBackground(backingFor({ ...prefs, blur: 30 }, 'sidebar', variant, 'dwm'), 'dwm')).toBe('acrylic')
-    expect(backingFor({ ...prefs, sidebarOpacity: 100 }, 'sidebar', variant, 'dwm').mode).toBe('opaque')
+    expect(nativeBackground(backingFor(prefs, 'sidebar'), 'dwm')).toBe('mica')
+    expect(nativeBackground(backingFor({ ...prefs, blur: 30 }, 'sidebar'), 'dwm')).toBe('acrylic')
+    expect(backingFor({ ...prefs, sidebarOpacity: 100 }, 'sidebar').mode).toBe('opaque')
     const original = materialFor(variant, 'sidebar', 90)
     const windows = materialFor(variant, 'sidebar', 90, 100, null, 'dwm')
     expect(windows.frame).toMatch(/, 0\.9\)$/)
@@ -48,9 +60,7 @@ test('an opaque window puts the frame coat on the Solid frame colour; the other 
   for (const variant of ['dark', 'light'] as const) for (const scope of ['sidebar', 'window'] as const) {
     const glass = materialFor(variant, scope, 90, scope === 'window' ? 90 : 100, null)
     const solid = materialFor(variant, scope, 90, scope === 'window' ? 90 : 100, null, 'none')
-    // Light Sidebar only already paints an opaque frame coat.
-    if (/, 1\)$/.test(glass.frame)) expect(solid.frame).toBe(glass.frame)
-    else expect(solid.frame).toMatch(/^rgba\(\d+, \d+, \d+, 1\)$/)
+    expect(solid.frame).toMatch(/^rgba\(\d+, \d+, \d+, 1\)$/)
     expect(solid.sidebar).toBe(glass.sidebar)
     expect(solid.content).toBe(glass.content)
   }
