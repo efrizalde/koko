@@ -1,7 +1,4 @@
-// Per-tier color palettes, copy, and deterministic kinetic burst physics for the
-// model picker's effort slider and UltraCode boost control.
-
-export type EffortTierId = 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'ultracode'
+export type EffortTierId = 'none' | 'low' | 'medium' | 'high' | 'xhigh' | 'ultracode' | 'ultra' | 'persistent'
 
 export interface EffortTierStyle {
   tier: EffortTierId
@@ -36,7 +33,20 @@ export interface BurstParticle {
   secondary: boolean
 }
 
+const ultra: EffortTierStyle = {
+  tier: 'ultra', accent: '#ff9caf', fillStart: '#500c48', fillEnd: '#e54636',
+  pillBg: '#f252721f', pillBgEnd: '#ff865a30', pillBorder: '#ff799477', glow: '#ff597580',
+  sparkPrimary: '#fff2b3', sparkSecondary: '#ff82cf',
+}
+const persistent: EffortTierStyle = {
+  tier: 'persistent', accent: '#5ce9cc', fillStart: '#09295b', fillEnd: '#008b81',
+  pillBg: '#14b89b1f', pillBgEnd: '#48f6ab30', pillBorder: '#35ebbd77', glow: '#33edc080',
+  sparkPrimary: '#deffed', sparkSecondary: '#3bfce1',
+}
+
 const DARK_TIERS: Record<EffortTierId, EffortTierStyle> = {
+  ultra,
+  persistent,
   none: {
     tier: 'none',
     accent: 'oklch(0.77 0.03 240)',
@@ -112,6 +122,8 @@ const DARK_TIERS: Record<EffortTierId, EffortTierStyle> = {
 }
 
 const LIGHT_TIERS: Record<EffortTierId, EffortTierStyle> = {
+  ultra: { ...ultra, accent: '#ad2151' },
+  persistent: { ...persistent, accent: '#006358' },
   none: {
     tier: 'none',
     accent: 'oklch(0.45 0.04 240)',
@@ -197,6 +209,8 @@ const SLUG_TIER: Record<string, EffortTierId> = {
   high: 'high',
   xhigh: 'xhigh',
   max: 'ultracode',
+  ultra: 'ultra',
+  persistent: 'persistent',
   ultracode: 'ultracode',
   ultrathink: 'ultracode',
   peak: 'ultracode',
@@ -269,7 +283,9 @@ const EFFORT_DESCRIPTION: Record<EffortTierId, string> = {
   medium: 'Balanced reasoning depth and speed for everyday engineering.',
   high: 'Thorough multi-step reasoning for refactors, debugging, and design.',
   xhigh: 'Extended verification and edge-case exploration for complex work.',
-  ultracode: 'Maximum reasoning effort supported by this model.',
+  ultracode: 'Maximum reasoning effort.',
+  ultra: 'More reasoning time for difficult tasks.',
+  persistent: 'Keep working through longer tasks and setbacks.',
 }
 
 export function effortDescription(effort: string): string {

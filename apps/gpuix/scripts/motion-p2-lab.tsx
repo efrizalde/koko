@@ -41,7 +41,7 @@ function Lab() {
   const [busy, setBusy] = useState(false), [scroll, setScroll] = useState(false), [imageN, setImageN] = useState(0)
   const [panel, setPanel] = useState(true), [label, setLabel] = useState(false), [open, setOpen] = useState(false), [phase, setPhase] = useState<'pending' | 'running' | 'completed'>('running')
   const [leaving, setLeaving] = useState(false), [ripples, setRipples] = useState<number[]>([]), [controls, setControls] = useState(false), [effort, setEffort] = useState('medium')
-  const [boost, setBoost] = useState<{ manual: string; effective: string }>()
+  const [ultra, setUltra] = useState(false)
   const key = (k: string) => {
     if (k === 'e') setSending(v => !v)
     if (k === 'u') setRunning(v => !v)
@@ -71,8 +71,7 @@ function Lab() {
       <div testId="tray" style={at(16, 140, 200, 36)}><PickerChip testId="tray-chip" icon={G.clock} onClick={() => {}}>main</PickerChip></div>
       <div testId="slider" style={{ ...at(226, 130, 328, 74), flexDirection: 'column', borderRadius: 12, backgroundColor: card }}>
         <EffortSlider efforts={['low', 'medium', 'high', 'xhigh', 'max']} value={effort} disabled={false} onEscape={() => {}}
-          boost={boost} onDisableBoost={() => setBoost(undefined)} onChange={async (next, enable) => {
-            setBoost(enable ? { manual: effort, effective: next } : undefined)
+          ultra={ultra} onToggleUltra={() => setUltra(value => !value)} onChange={async next => {
             setEffort(next)
             return true
           }} />

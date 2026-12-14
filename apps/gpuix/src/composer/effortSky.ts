@@ -15,7 +15,7 @@ export const planets = {
   medium: { light: '#a6edff', shadow: '#163293', detail: clouds, ink: '#ecfbff' },
   high: { light: '#fff7a6', shadow: '#ff5912', detail: sun, ink: '#fff8cc' },
   xhigh: { light: '#0b1032', shadow: '#01000c', detail: eclipse, ink: '#cfffff' },
-} satisfies Record<Exclude<EffortTierId, 'ultracode'>, { light: string; shadow: string; detail: string; ink: string }>
+} satisfies Record<Exclude<EffortTierId, 'ultracode' | 'ultra' | 'persistent'>, { light: string; shadow: string; detail: string; ink: string }>
 
 // The two arms rotate together. The outer star clusters drift more slowly than the core.
 const arm = '<path d="M25 25C19 19 9 27 15 36C22 47 44 41 47 21C49 42 23 53 12 38C4 26 18 14 25 25Z"/><path d="M22 22C5 20 8 44 27 45C4 46 3 18 22 22" opacity=".65"/>'
@@ -31,9 +31,6 @@ export const universe = [
 ]
 
 export const halo = svg(30, 30, '<path d="M2 15A13 13 0 0 1 13 2M28 15A13 13 0 0 1 17 28" stroke="#000" stroke-width="1" opacity=".65" fill="none"/><circle cx="21" cy="3.5" r="1.6"/><circle cx="8" cy="26" r="1"/>')
-
-// Native overflow clips to a rectangle. Feather the moving sky into the rounded start cap.
-export const horizon = svg(32, 32, '<defs><linearGradient id="fade"><stop offset="0.2" stop-color="#000"/><stop offset="0.7" stop-color="#000" stop-opacity="0"/></linearGradient></defs><circle cx="16" cy="16" r="16" fill="url(#fade)"/>')
 
 // Extra tile beyond the viewport keeps the last frame identical to the first.
 const strip = (tile: string) => svg(480, 32, [0, 96, 192, 288, 384].map(x => `<g transform="translate(${x} 0)">${tile}</g>`).join(''))
@@ -51,12 +48,34 @@ export interface SkyLayerStyle {
   opacity: number
 }
 
+const aurora = strip('<path d="M0 16C19 16 24 4 42 5S69 16 96 16C72 16 65 10 43 12S19 21 0 16Z" opacity=".6"/><path d="M0 16C18 16 31 27 55 26S78 16 96 16C72 16 61 22 47 21S18 13 0 16Z" opacity=".35"/><path d="M0 16C28 16 21 7 48 8S67 16 96 16" stroke="#000" stroke-width="1" fill="none"/>')
+// UltraCode's aura sits behind the effort fill, so the planet and its trail stay readable.
+// It is slow and starless: the fill already carries the stars, and the rim carries the mode.
+export const ultraSky: SkyLayerStyle[] = [
+  { source: aurora, color: '#74faff', seconds: 5.2, x: 96, opacity: 0.84 },
+  { source: nebula, color: '#ff89f4', seconds: 4.1, x: -96, opacity: 0.95 },
+]
+/** Resting opacity of the aura after its activation surge settles. */
+export const ULTRA_AURA_REST = 0.24
+/** Static frame of the aura that flares on activation, then fades away. */
+export const ultraSurge = { source: aurora, color: '#c9fbff' }
+
 const drift = [
   { source: dust, color: '#ccefff', seconds: 5, x: 96, opacity: 0.5 },
   { source: stars, color: '#ffffff', seconds: 3.4, x: -96, opacity: 0.9 },
 ]
 export const trails = {
   none: drift, low: drift, medium: drift,
+  ultra: [
+    { source: aurora, color: '#ffb37a', seconds: 1.45, x: 96, opacity: 0.85 },
+    { source: meteors, color: '#fff3ab', seconds: 1.1, x: 96, opacity: 1 },
+    { source: stars, color: '#ffe5fa', seconds: 1.9, x: -96, opacity: 1 },
+  ],
+  persistent: [
+    { source: aurora, color: '#a5fdf0', seconds: 2.4, x: 96, opacity: 0.9 },
+    { source: lens, color: '#a2ff87', seconds: 1.9, x: -96, opacity: 0.9 },
+    { source: stars, color: '#efffff', seconds: 1.3, x: 96, opacity: 1 },
+  ],
   high: [drift[1]!, { source: meteors, color: '#fff3b5', seconds: 1.45, x: 96, opacity: 0.9 }],
   xhigh: [
     { source: lens, color: '#56dfff', seconds: 2.5, x: 96, opacity: 0.8 },
