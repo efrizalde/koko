@@ -210,6 +210,37 @@ function DiffLines({ text }: { text: string }) {
     </View>
   );
 }
+/** A tool result supplies its own header and copy action. */
+export function CodeBody({ text, diff = false, embedded = false }: { text: string; diff?: boolean; embedded?: boolean }) {
+  const { colors } = useTheme();
+  const { textScale } = useTextScale();
+  const codeStyle = {
+    fontFamily: MONO,
+    fontSize: scaleFont(13, textScale),
+    lineHeight: scaleLine(21, textScale),
+    color: colors.ink,
+  };
+  return (
+    <ScrollView
+      horizontal
+      contentContainerStyle={{
+        paddingBottom: embedded ? 0 : 18,
+        ...(diff ? { flexGrow: 1 } : { paddingHorizontal: embedded ? 0 : 16 }),
+      }}
+    >
+      <ScrollContent style={diff ? { flexGrow: 1 } : undefined}>
+        {diff ? (
+          <DiffLines text={text} />
+        ) : (
+          <Text selectable style={codeStyle}>
+            {text}
+          </Text>
+        )}
+      </ScrollContent>
+    </ScrollView>
+  );
+}
+
 export const Code = memo(function Code({
   text,
   language = "",
@@ -223,7 +254,6 @@ export const Code = memo(function Code({
   runText?: string;
 }) {
   const { colors } = useTheme();
-  const { textScale } = useTextScale();
   const chatFile = useContext(ChatFileContext);
   const threadId = chatFile?.threadId;
   const [running, setRunning] = useState(false);
@@ -245,12 +275,6 @@ export const Code = memo(function Code({
         onConfirm: start,
       });
     } else start();
-  };
-  const codeStyle = {
-    fontFamily: MONO,
-    fontSize: scaleFont(13, textScale),
-    lineHeight: scaleLine(21, textScale),
-    color: colors.ink,
   };
   return (
     <View
@@ -279,23 +303,7 @@ export const Code = memo(function Code({
           onPress={() => void Clipboard.setStringAsync(text)}
         />
       </View>
-      <ScrollView
-        horizontal
-        contentContainerStyle={{
-          paddingBottom: 18,
-          ...(diff ? { flexGrow: 1 } : { paddingHorizontal: 16 }),
-        }}
-      >
-        <ScrollContent style={diff ? { flexGrow: 1 } : undefined}>
-          {diff ? (
-            <DiffLines text={text} />
-          ) : (
-            <Text selectable style={codeStyle}>
-              {text}
-            </Text>
-          )}
-        </ScrollContent>
-      </ScrollView>
+      <CodeBody text={text} diff={diff} />
     </View>
   );
 });
