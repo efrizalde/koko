@@ -89,6 +89,14 @@ pub(crate) fn typed(error: &anyhow::Error) -> Option<Problem> {
         if let Some(missing) = cause.downcast_ref::<crate::orchestrator::MissingAttachment>() {
             return Some(missing_attachment(&missing.name, detail));
         }
+        if let Some(refused) = cause.downcast_ref::<crate::orchestrator::image_capability::ImageInputRefused>() {
+            return Some(
+                Problem::new(ProblemKind::InvalidInput, detail)
+                    .with_subject(crate::orchestrator::image_capability::MODEL_IMAGE_INPUT_SUBJECT)
+                    .with_copy(format!("{} can't see images", refused.model), refused.reason())
+                    .with_action(ProblemAction::retry("Try again")),
+            );
+        }
         if let Some(refused) = cause.downcast_ref::<crate::orchestrator::ClearRefused>() {
             return Some(refused.0.clone());
         }

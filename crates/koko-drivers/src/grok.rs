@@ -167,7 +167,8 @@ fn parse_models(text: &str) -> Vec<ProviderModel> {
                 default_effort: None,
                 is_default: marked_default || id.contains("grok-build"),
                 parameters: vec![],
-                variants: vec![],
+                variants: Vec::new(),
+                image_input: None,
             })
         })
         .collect()

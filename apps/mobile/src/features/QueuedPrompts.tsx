@@ -60,7 +60,8 @@ export function QueuedPrompts({ items }: { items: QueuedMessage[] }) {
               title={text}
               titleLines={3}
               leading={<T variant="footnote" tone="muted" style={{ fontVariant: ["tabular-nums"] }}>{index + 1}</T>}
-              subtitle={relayed ? "Agent message" : undefined}
+              subtitle={item.blocked_reason ?? (relayed ? "Agent message" : undefined)}
+              subtitleLines={item.blocked_reason ? 3 : undefined}
               onPress={relayed ? undefined : () => setEditing(item.id)}
               swipe={{ trailing: [{ title: "Remove", icon: "trash", tone: "negative", full: true, onPress: () => void remove(item) }] }}
               menu={[

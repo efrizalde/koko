@@ -258,6 +258,8 @@ export interface ProviderModel {
   parameters?: ModelParameter[];
   /** Selectable trait combinations. `id` on the row is the default one. */
   variants?: ModelVariant[];
+  /** Whether the model accepts image input, when the harness reports it. Absent is unknown and never blocks. */
+  image_input?: boolean | null;
 }
 
 export interface ModelParameter {
@@ -3401,6 +3403,8 @@ export interface ProviderSettings {
   idle_compaction?: Record<string, IdleCompaction>;
   /** Opt in to lending this provider's sign-ins to other machines in the network. */
   allow_lending?: boolean;
+  /** The user's declaration of image support per model selector, overriding the harness report. */
+  model_image_input?: Record<string, boolean>;
 }
 
 /** When Koko compacts a long thread left idle. */
@@ -5129,6 +5133,14 @@ export interface QueuedMessage {
   id: MessageId;
   thread_id: ThreadId;
   message: UserMessage;
+  /** Held because its model cannot see images; attached by the client from `queue.list`'s `blocked`, never stored. */
+  blocked_reason?: string;
+}
+
+/** One queued message the daemon is holding, and why. */
+export interface QueueBlocked {
+  message_id: MessageId;
+  reason: string;
 }
 
 // ---- machine network (ADE-86; mirrors crates/koko-protocol/src/network.rs) ----
@@ -6291,7 +6303,7 @@ export interface Methods {
   "tasks.items.send": [TaskItemsSendParams, { task: TaskItem; thread_id: ThreadId }];
   "tasks.items.send_batch": [TaskItemsSendBatchParams, TaskItemsSendBatchResult];
   "tasks.items.followup": [TaskItemsFollowupParams, { task: TaskItem; sent_to?: ThreadId | null }];
-  "queue.list": [{ thread_id?: ThreadId }, { messages: QueuedMessage[] }];
+  "queue.list": [{ thread_id?: ThreadId }, { messages: QueuedMessage[]; blocked?: QueueBlocked[] }];
   "queue.remove": [
     { thread_id: ThreadId; id: MessageId },
     Record<string, never>,

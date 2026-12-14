@@ -503,7 +503,9 @@ const QueuedRow = memo(function QueuedRow({ item, threadId, steerable, canMoveUp
       actions={actions}
     >
       <Title testId="queued-preview">{preview.text}</Title>
-      {preview.detail && <Meta shrink>{preview.detail}</Meta>}
+      {item.blocked_reason
+        ? <Meta shrink color={t.warning}>{item.blocked_reason}</Meta>
+        : preview.detail && <Meta shrink>{preview.detail}</Meta>}
     </Row>
   )
 })

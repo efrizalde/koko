@@ -85,6 +85,7 @@ async fn opencode_models(bin: &std::path::Path, api: Option<Api>, context: &Prob
                 is_default: false,
                 parameters: Vec::new(),
                 variants: Vec::new(),
+                image_input: None,
             })
         })
         .collect();
@@ -110,16 +111,18 @@ const VARIANT_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(60
 const VARIANT_CACHE_MISS_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 
 type VariantCacheKey = (PathBuf, BTreeMap<String, String>);
-type VariantCache = HashMap<VariantCacheKey, (std::time::Instant, HashMap<String, Vec<Value>>)>;
+/// One `/api/model` row: its variants and whether it accepts image input, when reported.
+type CatalogEntry = (Vec<Value>, Option<bool>);
+type VariantCache = HashMap<VariantCacheKey, (std::time::Instant, HashMap<String, CatalogEntry>)>;
 
-fn cached_variants(cache: &VariantCache, key: &VariantCacheKey, now: std::time::Instant) -> Option<HashMap<String, Vec<Value>>> {
+fn cached_variants(cache: &VariantCache, key: &VariantCacheKey, now: std::time::Instant) -> Option<HashMap<String, CatalogEntry>> {
     cache.get(key).and_then(|(at, catalog)| {
         let ttl = if catalog.is_empty() { VARIANT_CACHE_MISS_TTL } else { VARIANT_CACHE_TTL };
         (now.duration_since(*at) < ttl).then(|| catalog.clone())
     })
 }
 
-async fn variant_catalog(bin: &Path, context: &ProbeContext) -> HashMap<String, Vec<Value>> {
+async fn variant_catalog(bin: &Path, context: &ProbeContext) -> HashMap<String, CatalogEntry> {
     static CACHE: std::sync::Mutex<Option<VariantCache>> = std::sync::Mutex::new(None);
     static PROBE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let key = (bin.to_path_buf(), context.env.clone());
@@ -136,7 +139,7 @@ async fn variant_catalog(bin: &Path, context: &ProbeContext) -> HashMap<String, 
 }
 
 /// Parse `/api/model` variants into a catalog keyed by `providerID/id`.
-fn parse_model_catalog(models: &[Value]) -> HashMap<String, Vec<Value>> {
+fn parse_model_catalog(models: &[Value]) -> HashMap<String, CatalogEntry> {
     let mut catalog = HashMap::new();
     for model in models {
         let Some(id) = model["id"].as_str() else { continue };
@@ -144,8 +147,11 @@ fn parse_model_catalog(models: &[Value]) -> HashMap<String, Vec<Value>> {
             Some(provider) if !provider.is_empty() => format!("{provider}/{id}"),
             _ => id.to_string(),
         };
+        let image_input = crate::models::image_input_from(model);
         if let Some(variants) = model["variants"].as_array() {
-            catalog.insert(key, variants.clone());
+            catalog.insert(key, (variants.clone(), image_input));
+        } else if image_input.is_some() {
+            catalog.insert(key, (Vec::new(), image_input));
         }
     }
     catalog
@@ -166,7 +172,7 @@ fn probe_folder(env: &BTreeMap<String, String>) -> PathBuf {
     base.join("koko").join("opencode-probe")
 }
 
-async fn read_variant_catalog(bin: &Path, env: &BTreeMap<String, String>) -> Option<HashMap<String, Vec<Value>>> {
+async fn read_variant_catalog(bin: &Path, env: &BTreeMap<String, String>) -> Option<HashMap<String, CatalogEntry>> {
     let folder = probe_folder(env);
     tokio::fs::create_dir_all(&folder).await.ok()?;
     let models = tokio::time::timeout(MODEL_DISCOVERY_TIMEOUT, async {
@@ -182,12 +188,16 @@ async fn read_variant_catalog(bin: &Path, env: &BTreeMap<String, String>) -> Opt
 
 /// Merge v2 variant efforts into the CLI model catalog. Rows join on the
 /// full `provider/model` id; v1 and failed probes keep the plain catalog.
-fn merge_efforts(models: &mut [ProviderModel], catalog: &HashMap<String, Vec<Value>>) {
+fn merge_efforts(models: &mut [ProviderModel], catalog: &HashMap<String, CatalogEntry>) {
     for model in models {
+        let Some((variants, image_input)) = catalog.get(&model.id) else { continue };
+        if model.image_input.is_none() {
+            model.image_input = *image_input;
+        }
         if !model.efforts.is_empty() {
             continue;
         }
-        let efforts = catalog.get(&model.id).map(|variants| variant_efforts(variants)).unwrap_or_default();
+        let efforts = variant_efforts(variants);
         if !efforts.is_empty() {
             model.efforts = efforts;
         }
@@ -3113,15 +3123,15 @@ mod orchestration_part_tests {
     #[test]
     fn parse_model_catalog_joins_variants_on_provider_and_id() {
         let models = vec![
-            json!({"id": "m1", "providerID": "prov", "variants": [{"id": "high"}]}),
+            json!({"id": "m1", "providerID": "prov", "variants": [{"id": "high"}], "capabilities": {"input": {"text": true, "image": false}}}),
             json!({"id": "m2", "providerID": "", "variants": []}),
             json!({"id": "m3", "providerID": "prov"}),
             json!({"providerID": "prov", "variants": [{"id": "x"}]}),
             json!({"id": "m5", "providerID": "prov", "variants": "not-an-array"}),
         ];
         let catalog = parse_model_catalog(&models);
-        assert_eq!(catalog.get("prov/m1").unwrap(), &[json!({"id": "high"})]);
-        assert_eq!(catalog.get("m2").unwrap(), &Vec::<Value>::new());
+        assert_eq!(catalog.get("prov/m1").unwrap(), &(vec![json!({"id": "high"})], Some(false)));
+        assert_eq!(catalog.get("m2").unwrap(), &(Vec::<Value>::new(), None));
         assert!(!catalog.contains_key("prov/m3"));
         assert!(!catalog.contains_key("prov/m5"));
         assert_eq!(catalog.len(), 2);
@@ -3132,7 +3142,7 @@ mod orchestration_part_tests {
         let key: VariantCacheKey = ("/bin/opencode".into(), BTreeMap::new());
         let now = std::time::Instant::now();
         let mut cache: VariantCache = HashMap::new();
-        cache.insert(key.clone(), (now, HashMap::from([("prov/m".to_string(), vec![json!({"id": "high"})])])));
+        cache.insert(key.clone(), (now, HashMap::from([("prov/m".to_string(), (vec![json!({"id": "high"})], None))])));
         assert!(cached_variants(&cache, &key, now).is_some());
         assert!(cached_variants(&cache, &key, now + VARIANT_CACHE_TTL).is_none());
         cache.insert(key.clone(), (now, HashMap::new()));
@@ -3160,8 +3170,8 @@ mod orchestration_part_tests {
     #[test]
     fn merge_efforts_joins_on_the_full_catalog_id_and_keeps_plain_rows() {
         let catalog = HashMap::from([
-            ("prov/m1".to_string(), vec![json!({"id": "high", "settings": {"reasoningEffort": "high"}})]),
-            ("prov/bare".to_string(), vec![]),
+            ("prov/m1".to_string(), (vec![json!({"id": "high", "settings": {"reasoningEffort": "high"}})], Some(false))),
+            ("prov/bare".to_string(), (vec![], None)),
         ]);
         let row = |id: &str, provider: &str| ProviderModel {
             id: id.into(),
@@ -3174,10 +3184,13 @@ mod orchestration_part_tests {
             is_default: false,
             parameters: Vec::new(),
             variants: Vec::new(),
+            image_input: None,
         };
         let mut models = vec![row("prov/m1", "prov"), row("prov/bare", "prov"), row("other/m2", "other")];
         merge_efforts(&mut models, &catalog);
         assert_eq!(models[0].efforts, ["high"]);
+        assert_eq!(models[0].image_input, Some(false));
+        assert_eq!(models[1].image_input, None);
         assert!(models[1].efforts.is_empty());
         assert!(models[2].efforts.is_empty());
     }

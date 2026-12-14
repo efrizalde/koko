@@ -42,6 +42,7 @@ mod group_pr;
 mod group_transfer;
 mod groups;
 mod idle_compaction;
+pub(crate) mod image_capability;
 pub(crate) mod inbound;
 mod lead;
 mod lead_git;
@@ -2448,6 +2449,19 @@ impl Orchestrator {
         let configured_model = settings.providers.get(&params.provider.kind).and_then(|provider| provider.model.clone());
         let selected_model = params.model.as_deref().or(configured_model.as_deref());
         self.validate_provider_selection(project.id, &params.provider, selected_model, params.effort.as_deref()).await?;
+        // A first message with images for a text-only model stops before
+        // the thread (or its worktree) exists, so the draft can switch
+        // model and retry as the same new chat.
+        if let Some(message) = &params.message {
+            let target = SessionTarget {
+                provider: params.provider.clone(),
+                model: selected_model.map(str::to_string),
+                effort: params.effort.clone(),
+            };
+            if let Some(refusal) = self.image_refusal(project.id, &target, message).await {
+                return Err(refusal.into());
+            }
+        }
         if free_chat && (params.use_worktree == Some(true) || params.base_branch.is_some()) {
             return Err(anyhow!("free chats cannot use a worktree or branch"));
         }
@@ -2796,7 +2810,7 @@ impl Orchestrator {
         let harness_deadline = tokio::time::Instant::now()
             + std::time::Duration::from_millis(self.inner.harness_wait_ms.load(std::sync::atomic::Ordering::Relaxed));
         let mut wait_announcer = AgentUpdateWaitAnnouncer { orchestrator: self.clone(), thread_id, message_id, waiting: None };
-        let (_admission, current, selected_target, selected_mode, _harness) = loop {
+        let (_admission, current, mut selected_target, selected_mode, _harness) = loop {
             let admission = self.session_admission(thread_id).await.lock_owned().await;
             let current = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("Thread not found."))?;
             let current = self.migrate_cursor_model(current)?;
@@ -2888,6 +2902,26 @@ impl Orchestrator {
                 }
             }
         };
+        // Image capability of the selected target, resolved before the
+        // command gate: the catalog read is async, the gate is not. A queued
+        // message held by a text-only queued target retries against the
+        // thread's current target (same agent, so the harness gate above
+        // still covers it), so switching model releases it in place.
+        let (mut image_capability, mut image_model_label) = self.image_capability(current.project_id, &selected_target).await;
+        if queued
+            && image_capability == Some(false)
+            && image_capability::image_parts(&message).0 > 0
+            && let Ok(state) = self.thread_target(thread_id)
+            && state.target.provider.kind == selected_target.provider.kind
+            && state.target != selected_target
+        {
+            let (capability, label) = self.image_capability(current.project_id, &state.target).await;
+            if capability != Some(false) {
+                selected_target = state.target;
+                image_capability = capability;
+                image_model_label = label;
+            }
+        }
         self.restore_worktree_if_cleaned(&current).await?;
         if selected_target.provider == current.provider
             && !matches!(current.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval)
@@ -2910,6 +2944,9 @@ impl Orchestrator {
                 .ok_or_else(|| anyhow!("queued message was removed"))?
                 .message;
         }
+        // Names for a possible image refusal, before resolving turns named
+        // attachments into anonymous inline images.
+        let message_images = image_capability::image_parts(&message);
         self.resolve_attachments(&mut message);
         if retryable
             && let Some((stored_thread_id, turn_id, stored_message)) = self.inner.store.turn_started_receipt(thread_id, message_id)?
@@ -2957,6 +2994,16 @@ impl Orchestrator {
         }
         if thread.delegation.as_ref().is_some_and(|info| info.worktree_state == Some(WorktreeState::Removed)) {
             return Err(delegation::worktree_removed_error());
+        }
+        // A model known to be text-only stops image attachments here, before
+        // the message is persisted or sent upstream: the draft (or the
+        // queued follow-up at the head of its queue) survives a model
+        // switch, and one retry sends it. Unknown capability never blocks.
+        if image_capability == Some(false) {
+            let (image_count, images, mixed) = message_images.clone();
+            if image_count > 0 {
+                return Err(image_capability::ImageInputRefused { model: image_model_label.clone(), images, image_count, mixed }.into());
+            }
         }
 
         if is_compact_message(&message) {
@@ -3235,6 +3282,11 @@ impl Orchestrator {
                 target
             }
         };
+        // Images for a text-only model stop before the turn is interrupted
+        // or anything is delivered; the message stays where it was.
+        if let Some(refusal) = self.image_refusal(thread.project_id, &target, &params.message).await {
+            return Err(refusal.into());
+        }
         if self.target_differs(&thread, &target)? {
             if matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
                 tracing::info!(
@@ -3730,7 +3782,14 @@ impl Orchestrator {
             };
             self.schedule_before_queued_send(thread.id, claimed).await;
             if let Err(error) = self.send_with_id(thread.id, claimed, queued.message, true, false).await {
-                tracing::debug!(%error, "queue changed before dispatch");
+                // Held at the head because its model cannot see its images:
+                // keep checking back so a model switch or a settings
+                // declaration releases it without a resend.
+                if error.downcast_ref::<image_capability::ImageInputRefused>().is_some() {
+                    waiting = true;
+                } else {
+                    tracing::debug!(%error, "queue changed before dispatch");
+                }
             }
             self.release_queue_claim(thread.id, claimed);
         }
@@ -7584,6 +7643,7 @@ mod tests {
             is_default: false,
             parameters: Vec::new(),
             variants: Vec::new(),
+            image_input: None,
         };
         let status = ProviderStatus {
             kind: ProviderKind::Opencode,
@@ -7620,6 +7680,120 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn image_attachments_stop_before_a_text_only_model_and_release_on_switch() {
+        let fixture = Fixture::new();
+        let mut thread = fixture.thread_with_provider(ThreadStatus::Idle, ProviderKind::Opencode);
+        thread.model = Some("p/texty".into());
+        fixture.store.thread_upsert(&thread).unwrap();
+        let model = |id: &str, image_input: Option<bool>| ProviderModel {
+            id: id.into(),
+            display_name: id.into(),
+            resolved_id: None,
+            description: None,
+            provider: None,
+            efforts: Vec::new(),
+            default_effort: None,
+            is_default: false,
+            parameters: Vec::new(),
+            variants: Vec::new(),
+            image_input,
+        };
+        let status = ProviderStatus {
+            kind: ProviderKind::Opencode,
+            display_name: "OpenCode".into(),
+            available: true,
+            binary_path: None,
+            version: None,
+            unavailable_reason: None,
+            supported_permission_modes: PermissionMode::ALL.to_vec(),
+            supports_fork: true,
+            supports_model_switch: true,
+            supports_effort_switch: true,
+            supported_efforts: vec![],
+            models: vec![model("p/texty", Some(false)), model("p/vision", Some(true)), model("p/mystery", None)],
+            instances: vec!["default".into()],
+        };
+        let cache_key =
+            serde_json::to_string(&(Some(thread.project_id), Some(&thread.cwd), &fixture.orchestrator.inner.settings.get().providers))
+                .unwrap();
+        fixture.orchestrator.inner.provider_catalogs.get_or_refresh(cache_key, false, || async { vec![status] }).await;
+        let image_message = || UserMessage {
+            parts: vec![
+                ContentPart::Text { text: "look at this".into() },
+                ContentPart::Image { media_type: "image/png".into(), data: "AA==".into() },
+            ],
+        };
+        let turns_started = |fixture: &Fixture| {
+            fixture
+                .store
+                .events_for_thread(thread.id)
+                .unwrap()
+                .iter()
+                .filter(|event| matches!(event.payload, EventPayload::TurnStarted { .. }))
+                .count()
+        };
+
+        // Direct send: refused before anything is persisted.
+        let message_id = Uuid::now_v7();
+        let error = fixture
+            .orchestrator
+            .send_client_message(methods::ThreadsSendParams {
+                thread_id: thread.id,
+                message: image_message(),
+                message_id: Some(message_id),
+            })
+            .await
+            .unwrap_err();
+        assert!(error.downcast_ref::<super::image_capability::ImageInputRefused>().is_some(), "{error:#}");
+        let problem = crate::problem::problem_from(&error);
+        assert_eq!(problem.subject.as_deref(), Some(super::image_capability::MODEL_IMAGE_INPUT_SUBJECT));
+        assert_eq!(turns_started(&fixture), 0);
+        assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().status, ThreadStatus::Idle);
+
+        // Queued: held at the head with a reason, then released by a model switch.
+        let queued_id = Uuid::now_v7();
+        fixture.orchestrator.enqueue(methods::QueuedMessage { id: queued_id, thread_id: thread.id, message: image_message() }).unwrap();
+        assert!(fixture.orchestrator.drain_queues().await.unwrap(), "held head reports waiting");
+        let queued = fixture.store.queue_list(Some(thread.id)).unwrap();
+        assert_eq!(queued.len(), 1);
+        let blocked = fixture.orchestrator.queue_blocked(&queued).await;
+        assert_eq!(blocked.len(), 1);
+        assert!(blocked[0].reason.contains("can't see images"), "{}", blocked[0].reason);
+        thread.model = Some("p/vision".into());
+        fixture.store.thread_upsert(&thread).unwrap();
+        fixture.orchestrator.drain_queues().await.unwrap();
+        assert!(fixture.store.queue_list(Some(thread.id)).unwrap().is_empty(), "switch released the queued image");
+        assert_eq!(turns_started(&fixture), 1);
+
+        // Declaring support in settings lets the same direct message send,
+        // and a retry under its id does not duplicate it.
+        let mut settings = fixture.orchestrator.inner.settings.get();
+        settings.providers.entry(ProviderKind::Opencode).or_default().model_image_input.insert("p/texty".into(), true);
+        fixture.orchestrator.inner.settings.set(settings).unwrap();
+        // The released turn has no driver behind it and settles on its own;
+        // wait for that before sending again.
+        for _ in 0..100 {
+            if fixture.store.thread_get(thread.id).unwrap().unwrap().status != ThreadStatus::Running {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        thread.model = Some("p/texty".into());
+        thread.status = ThreadStatus::Idle;
+        fixture.store.thread_upsert(&thread).unwrap();
+        let send = || {
+            fixture.orchestrator.send_client_message(methods::ThreadsSendParams {
+                thread_id: thread.id,
+                message: image_message(),
+                message_id: Some(message_id),
+            })
+        };
+        send().await.unwrap();
+        send().await.unwrap();
+        assert_eq!(turns_started(&fixture), 2, "one turn for the released message, none for its retry");
+    }
+
+    #[tokio::test]
     async fn picker_refusals_remember_definitive_refusals_only() {
         let fixture = Fixture::new();
         let thread = fixture.thread_with_provider(ThreadStatus::Idle, ProviderKind::Opencode);
@@ -7646,6 +7820,7 @@ mod tests {
                 is_default: false,
                 parameters: Vec::new(),
                 variants: Vec::new(),
+                image_input: None,
             }],
             instances: vec!["default".into()],
         };
@@ -7743,6 +7918,7 @@ mod tests {
                 is_default: false,
                 parameters: Vec::new(),
                 variants: Vec::new(),
+                image_input: None,
             }],
             instances: vec!["default".into()],
         }
