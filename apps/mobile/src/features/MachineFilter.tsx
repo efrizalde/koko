@@ -107,6 +107,7 @@ export function MachineTitle() {
       {chevron ? <Icon name="chevron.down" size={10} color={colors.muted} /> : null}
     </View>
   );
+  const shownStatus = displayConnectionStatus(app.status, view.machines.find((m) => m.isLocal)?.phase);
   if (!items.length)
     return (
       <Tap
@@ -119,7 +120,6 @@ export function MachineTitle() {
       </Tap>
     );
   const picked = chosen && view.machines.find((m) => m.machineId === chosen);
-  const shownStatus = displayConnectionStatus(app.status, view.machines.find((m) => m.isLocal)?.phase);
   const name = picked ? picked.name : "All machines";
   return (
     <MenuButton items={items} label={`${name}. Filter threads by machine`} radius={radius.full} style={{ flexShrink: 1 }}>
