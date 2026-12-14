@@ -106,3 +106,26 @@ fn missed_due_times_coalesce_into_one_run_and_the_next_time_is_after_now() {
     let (missed, next) = catch_up(&cron("* * * * *"), &tz("UTC"), utc("2026-10-01T00:00:00Z"), utc("2026-11-29T10:35:30Z"), 50).unwrap();
     assert_eq!((missed, next), (50, Some(utc("2026-11-29T10:36:00Z"))));
 }
+
+#[test]
+fn weekly_keeps_its_weekday_across_spring_forward() {
+    // Sunday 02:30 in New York: 8 March 2026 springs forward over 02:30, so it runs that Sunday at
+    // 03:30 EDT (07:30 UTC), even asked late on Saturday evening, and again the next Sunday at 02:30.
+    let sunday = ScheduleTiming::Weekly { days: vec![0], time: "02:30".into() };
+    let first = next(&sunday, "America/New_York", "2026-03-08T04:00:00Z").unwrap();
+    assert_eq!(first, utc("2026-03-08T07:30:00Z"), "Saturday 23:00 EST, the night before the gap");
+    assert_eq!(next_after(&sunday, &tz("America/New_York"), first).unwrap(), Some(utc("2026-03-15T06:30:00Z")));
+    // Saturday 23:30 asked on Friday evening: the gap is between asking and running, the weekday stays.
+    let saturday = ScheduleTiming::Weekly { days: vec![6], time: "23:30".into() };
+    assert_eq!(next(&saturday, "America/New_York", "2026-03-07T04:00:00Z"), Some(utc("2026-03-08T04:30:00Z")));
+    assert_eq!(next(&saturday, "America/New_York", "2026-03-08T04:30:00Z"), Some(utc("2026-03-15T03:30:00Z")));
+    // A zone that springs forward at midnight: Sunday 00:30 in Santiago on 6 September 2026 does not
+    // exist and runs that Sunday at 01:30, not on Saturday or Monday.
+    let midnight_gap = ScheduleTiming::Weekly { days: vec![0], time: "00:30".into() };
+    assert_eq!(next(&midnight_gap, "America/Santiago", "2026-09-06T02:00:00Z"), Some(utc("2026-09-06T04:30:00Z")));
+    // The repeated fall-back hour keeps its existing behavior for weekly too: first occurrence only.
+    let repeated = ScheduleTiming::Weekly { days: vec![0], time: "01:30".into() };
+    let first = next(&repeated, "America/New_York", "2026-11-01T03:00:00Z").unwrap();
+    assert_eq!(first, utc("2026-11-01T05:30:00Z"));
+    assert_eq!(next_after(&repeated, &tz("America/New_York"), first).unwrap(), Some(utc("2026-11-08T06:30:00Z")));
+}

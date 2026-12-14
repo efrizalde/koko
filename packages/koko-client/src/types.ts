@@ -3020,6 +3020,8 @@ export interface Schedule extends ScheduleDraft {
   home_machine_id?: string;
   /** Why the daemon paused it on its own (the kept thread moved), worded for a person. */
   paused_reason?: string | null;
+  /** Why a due run is waiting before it starts (a confirmed wake after sleep), worded for a person. Set by the home daemon while the wait lasts. */
+  waiting_reason?: string | null;
   /** Where the kept thread went, when the schedule is paused because it moved. */
   moved_thread?: MovedThreadTarget | null;
   /** Set when it comes from the repository's `.koko/schedules.json` (#300): its settings follow the file, and it runs
