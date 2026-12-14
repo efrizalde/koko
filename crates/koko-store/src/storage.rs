@@ -917,7 +917,9 @@ fn rewrite_side_tables(c: &Connection, event: &EventPayload, dir: &crate::MediaD
                 params![message_id.to_string(), serde_json::to_string(message)?],
             )?;
         }
-        EventPayload::MessageQueued { message } | EventPayload::MessageQueueUpdated { message } => {
+        EventPayload::MessageQueued { message }
+        | EventPayload::MessageQueueUpdated { message }
+        | EventPayload::MessageQueueMerged { message, .. } => {
             let stored: Option<String> =
                 c.query_row("SELECT payload FROM queued_messages WHERE id = ?1", [message.id.to_string()], |r| r.get(0)).optional()?;
             if let Some(stored) = stored

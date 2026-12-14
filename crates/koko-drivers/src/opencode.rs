@@ -86,6 +86,7 @@ async fn opencode_models(bin: &std::path::Path, api: Option<Api>, context: &Prob
                 parameters: Vec::new(),
                 variants: Vec::new(),
                 image_input: None,
+                audio_input: None,
             })
         })
         .collect();
@@ -112,7 +113,7 @@ const VARIANT_CACHE_MISS_TTL: std::time::Duration = std::time::Duration::from_se
 
 type VariantCacheKey = (PathBuf, BTreeMap<String, String>);
 /// One `/api/model` row: its variants and whether it accepts image input, when reported.
-type CatalogEntry = (Vec<Value>, Option<bool>);
+type CatalogEntry = (Vec<Value>, Option<bool>, Option<bool>);
 type VariantCache = HashMap<VariantCacheKey, (std::time::Instant, HashMap<String, CatalogEntry>)>;
 
 fn cached_variants(cache: &VariantCache, key: &VariantCacheKey, now: std::time::Instant) -> Option<HashMap<String, CatalogEntry>> {
@@ -148,10 +149,11 @@ fn parse_model_catalog(models: &[Value]) -> HashMap<String, CatalogEntry> {
             _ => id.to_string(),
         };
         let image_input = crate::models::image_input_from(model);
+        let audio_input = crate::models::audio_input_from(model);
         if let Some(variants) = model["variants"].as_array() {
-            catalog.insert(key, (variants.clone(), image_input));
-        } else if image_input.is_some() {
-            catalog.insert(key, (Vec::new(), image_input));
+            catalog.insert(key, (variants.clone(), image_input, audio_input));
+        } else if image_input.is_some() || audio_input.is_some() {
+            catalog.insert(key, (Vec::new(), image_input, audio_input));
         }
     }
     catalog
@@ -190,9 +192,12 @@ async fn read_variant_catalog(bin: &Path, env: &BTreeMap<String, String>) -> Opt
 /// full `provider/model` id; v1 and failed probes keep the plain catalog.
 fn merge_efforts(models: &mut [ProviderModel], catalog: &HashMap<String, CatalogEntry>) {
     for model in models {
-        let Some((variants, image_input)) = catalog.get(&model.id) else { continue };
+        let Some((variants, image_input, audio_input)) = catalog.get(&model.id) else { continue };
         if model.image_input.is_none() {
             model.image_input = *image_input;
+        }
+        if model.audio_input.is_none() {
+            model.audio_input = *audio_input;
         }
         if !model.efforts.is_empty() {
             continue;
@@ -2267,6 +2272,12 @@ fn parts(message: &UserMessage) -> Vec<Value> {
             ContentPart::Image { media_type, data } => out.push(
                 json!({ "type": "file", "mime": media_type, "url": format!("data:{media_type};base64,{data}"), "filename": "image" }),
             ),
+            ContentPart::Audio { media_type, data, name, .. } => out.push(json!({
+                "type": "file",
+                "mime": media_type,
+                "url": format!("data:{media_type};base64,{data}"),
+                "filename": name.as_deref().unwrap_or("audio"),
+            })),
             ContentPart::Attachment { name, .. } => out.push(json!({ "type": "text", "text": format!("[attached file: {name}]") })),
             ContentPart::Media { .. } => out.push(json!({ "type": "text", "text": "[image]" })),
             ContentPart::ThreadMessage { .. } | ContentPart::AgentResults { .. } | ContentPart::SystemRow { .. } => {
@@ -2322,6 +2333,12 @@ fn skill_command(message: &UserMessage) -> Option<SkillCommand> {
             ContentPart::Image { media_type, data } => files.push(
                 json!({ "type": "file", "mime": media_type, "url": format!("data:{media_type};base64,{data}"), "filename": "image" }),
             ),
+            ContentPart::Audio { media_type, data, name, .. } => files.push(json!({
+                "type": "file",
+                "mime": media_type,
+                "url": format!("data:{media_type};base64,{data}"),
+                "filename": name.as_deref().unwrap_or("audio"),
+            })),
             ContentPart::Attachment { name, .. } => arguments.push_str(&format!("[attached file: {name}]")),
             ContentPart::Media { .. } => arguments.push_str("[image]"),
             ContentPart::ThreadMessage { .. } | ContentPart::AgentResults { .. } | ContentPart::SystemRow { .. } => {
@@ -3104,6 +3121,23 @@ mod orchestration_part_tests {
     }
 
     #[test]
+    fn audio_goes_as_a_file_part_in_its_original_format() {
+        let message = UserMessage {
+            parts: vec![ContentPart::Audio {
+                media_type: "audio/mp4".into(),
+                data: "AAAA".into(),
+                name: Some("note.m4a".into()),
+                duration_ms: None,
+            }],
+        };
+        let out = parts(&message);
+        assert_eq!(out[0]["type"], "file");
+        assert_eq!(out[0]["mime"], "audio/mp4");
+        assert_eq!(out[0]["url"], "data:audio/mp4;base64,AAAA");
+        assert_eq!(out[0]["filename"], "note.m4a");
+    }
+
+    #[test]
     fn they_also_flatten_into_skill_command_arguments() {
         let mut message = orchestration_message();
         message.parts.insert(0, ContentPart::Skill { name: "review".into(), path: "/s/SKILL.md".into() });
@@ -3123,15 +3157,15 @@ mod orchestration_part_tests {
     #[test]
     fn parse_model_catalog_joins_variants_on_provider_and_id() {
         let models = vec![
-            json!({"id": "m1", "providerID": "prov", "variants": [{"id": "high"}], "capabilities": {"input": {"text": true, "image": false}}}),
+            json!({"id": "m1", "providerID": "prov", "variants": [{"id": "high"}], "capabilities": {"input": {"text": true, "image": false, "audio": true}}}),
             json!({"id": "m2", "providerID": "", "variants": []}),
             json!({"id": "m3", "providerID": "prov"}),
             json!({"providerID": "prov", "variants": [{"id": "x"}]}),
             json!({"id": "m5", "providerID": "prov", "variants": "not-an-array"}),
         ];
         let catalog = parse_model_catalog(&models);
-        assert_eq!(catalog.get("prov/m1").unwrap(), &(vec![json!({"id": "high"})], Some(false)));
-        assert_eq!(catalog.get("m2").unwrap(), &(Vec::<Value>::new(), None));
+        assert_eq!(catalog.get("prov/m1").unwrap(), &(vec![json!({"id": "high"})], Some(false), Some(true)));
+        assert_eq!(catalog.get("m2").unwrap(), &(Vec::<Value>::new(), None, None));
         assert!(!catalog.contains_key("prov/m3"));
         assert!(!catalog.contains_key("prov/m5"));
         assert_eq!(catalog.len(), 2);
@@ -3142,7 +3176,7 @@ mod orchestration_part_tests {
         let key: VariantCacheKey = ("/bin/opencode".into(), BTreeMap::new());
         let now = std::time::Instant::now();
         let mut cache: VariantCache = HashMap::new();
-        cache.insert(key.clone(), (now, HashMap::from([("prov/m".to_string(), (vec![json!({"id": "high"})], None))])));
+        cache.insert(key.clone(), (now, HashMap::from([("prov/m".to_string(), (vec![json!({"id": "high"})], None, None))])));
         assert!(cached_variants(&cache, &key, now).is_some());
         assert!(cached_variants(&cache, &key, now + VARIANT_CACHE_TTL).is_none());
         cache.insert(key.clone(), (now, HashMap::new()));
@@ -3170,8 +3204,8 @@ mod orchestration_part_tests {
     #[test]
     fn merge_efforts_joins_on_the_full_catalog_id_and_keeps_plain_rows() {
         let catalog = HashMap::from([
-            ("prov/m1".to_string(), (vec![json!({"id": "high", "settings": {"reasoningEffort": "high"}})], Some(false))),
-            ("prov/bare".to_string(), (vec![], None)),
+            ("prov/m1".to_string(), (vec![json!({"id": "high", "settings": {"reasoningEffort": "high"}})], Some(false), Some(true))),
+            ("prov/bare".to_string(), (vec![], None, None)),
         ]);
         let row = |id: &str, provider: &str| ProviderModel {
             id: id.into(),
@@ -3185,11 +3219,13 @@ mod orchestration_part_tests {
             parameters: Vec::new(),
             variants: Vec::new(),
             image_input: None,
+            audio_input: None,
         };
         let mut models = vec![row("prov/m1", "prov"), row("prov/bare", "prov"), row("other/m2", "other")];
         merge_efforts(&mut models, &catalog);
         assert_eq!(models[0].efforts, ["high"]);
         assert_eq!(models[0].image_input, Some(false));
+        assert_eq!(models[0].audio_input, Some(true));
         assert_eq!(models[1].image_input, None);
         assert!(models[1].efforts.is_empty());
         assert!(models[2].efforts.is_empty());

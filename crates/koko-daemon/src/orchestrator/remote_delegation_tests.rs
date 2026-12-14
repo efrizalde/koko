@@ -861,7 +861,7 @@ async fn a_queued_send_with_attachments_stages_them_and_degrades_for_an_older_ma
                 created_at: chrono::Utc::now(),
             })
             .unwrap();
-        ContentPart::Attachment { asset_id: id, name: name.into(), media_type: media_type.into(), size: bytes.len() as u64 }
+        ContentPart::Attachment { asset_id: id, name: name.into(), media_type: media_type.into(), size: bytes.len() as u64, duration_ms: None }
     };
     let image: Vec<u8> = (0..2048u32).map(|i| (i % 251) as u8).collect();
     // Over one 4 MiB staging chunk, so delivery resumes across chunks and the hash settles it.
