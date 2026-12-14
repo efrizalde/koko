@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import { Edit02Icon, LockIcon, LockOpenIcon } from '@hugeicons/core-free-icons'
+import { Edit02Icon, LockKeyholeIcon, LockOpenIcon } from '@hugeicons/core-free-icons'
 import { attentionDotColor, glyph, ICONS } from '../icons.tsx'
 import { T } from '../transcript/glyphs.ts'
 import { G } from './glyphs.ts'
@@ -16,7 +16,7 @@ describe('Changes glyph', () => {
 
 describe('attention language', () => {
   test('permission modes pair the closed padlock with the open one', () => {
-    expect(G.lock).toBe(glyph(LockIcon))
+    expect(G.lock).toBe(glyph(LockKeyholeIcon))
     expect(G.lockOpen).toBe(glyph(LockOpenIcon))
     expect(G.lock).not.toBe(G.lockOpen)
   })

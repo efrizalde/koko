@@ -14,6 +14,7 @@ import {
   GitBranchIcon,
   GitForkIcon,
   GitPullRequestIcon,
+  LockKeyholeIcon,
   LockOpenIcon,
   File01Icon,
   CursorPointer01Icon,
@@ -39,8 +40,8 @@ export const G = {
   folder: ICONS.folder,
   /** `DeviceLaptopIcon` (Checkout). */
   laptop: ICONS.laptop,
-  /** `LockIcon` (Ask for approval): the closed padlock. */
-  lock: ICONS.lock,
+  /** `LockKeyholeIcon` (Ask for approval): the closed padlock, same body as the open one. */
+  lock: glyph(LockKeyholeIcon),
   /** `LockOpenIcon` (Full access): the open padlock. */
   lockOpen: glyph(LockOpenIcon),
   /** `PencilIcon` = Edit03 (Approve edits). */
