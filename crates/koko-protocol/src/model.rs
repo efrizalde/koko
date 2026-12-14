@@ -251,6 +251,12 @@ pub struct ProviderModel {
     /// `id` as the model; `id` on this row is the default combination.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variants: Vec<ModelVariant>,
+    /// Whether the model accepts image input, when the harness reports it.
+    /// `None` is unknown and never blocks a send; `Some(false)` stops image
+    /// attachments before they are persisted or sent upstream, unless the
+    /// user overrides it in `ProviderSettings::model_image_input`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_input: Option<bool>,
 }
 
 /// One trait of a model. A parameter whose values are exactly `true` and
@@ -1272,6 +1278,12 @@ pub enum ContentPart {
     SystemRow {
         kind: SystemRowKind,
         text: String,
+        /// The schedule that started this run, when `kind` is
+        /// [`SystemRowKind::Schedule`] and the run recorded it. Absent on
+        /// rows written before it was stored; clients then show the caption
+        /// without a link to the schedule.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        schedule_id: Option<Uuid>,
     },
 }
 
@@ -3229,6 +3241,11 @@ pub struct ProviderSettings {
     /// Opt in to lending this provider's sign-ins to other machines in the network (`K-05`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_lending: bool,
+    /// The user's declaration of image support per model selector (or the
+    /// concrete id it resolves to), overriding what the harness reports.
+    /// Absent means trust the harness; unknown capability never blocks.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub model_image_input: std::collections::BTreeMap<String, bool>,
 }
 
 /// User settings persisted at `<data_dir>/settings.json`.
@@ -5130,7 +5147,7 @@ mod orchestration_tests {
 
     #[test]
     fn a_system_row_flattens_to_its_text_and_parses_back() {
-        let row = ContentPart::SystemRow { kind: SystemRowKind::CoordinatorSetup, text: "Setup started".into() };
+        let row = ContentPart::SystemRow { kind: SystemRowKind::CoordinatorSetup, text: "Setup started".into(), schedule_id: None };
         assert_eq!(
             serde_json::to_value(&row).unwrap(),
             serde_json::json!({ "type": "system_row", "kind": "coordinator_setup", "text": "Setup started" })

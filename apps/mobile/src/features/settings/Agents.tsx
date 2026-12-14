@@ -3,6 +3,7 @@
 import { router } from "expo-router";
 import { useEffect, useState } from "react";
 import type { HarnessUpdate } from "../../state/protocol";
+import { imageSupportRows, withImageSupport } from "../../../../../packages/koko-client/src/imageSupport";
 import { errorText } from "../../state/runtime";
 import { settingsRpc, useSettingsChoice, useSettingsLive } from "../../state/machineChoice";
 import { useSettingsProviders } from "../../state/machineProviders";
@@ -78,6 +79,7 @@ function AgentsBody() {
           {missing.map(row)}
         </Section>
       ) : null}
+      <ImageSupportSection />
       <Section
         title="Updates"
         footer="Checks daily and installs when an agent's turns and background work are finished. Custom executables stay under your control."
@@ -89,5 +91,34 @@ function AgentsBody() {
         />
       </Section>
     </>
+  );
+}
+
+/** Models reported text-only: image attachments stop before sending until support is declared here. */
+function ImageSupportSection() {
+  const providers = useSettingsProviders();
+  const { settings } = useSettings();
+  if (!settings) return null;
+  const rows = imageSupportRows(providers, settings.providers);
+  if (!rows.length) return null;
+  return (
+    <Section
+      title="Image support"
+      footer="These models are reported as unable to see images, so image attachments stop before sending. Declare support when the report is wrong; it applies to the next send."
+    >
+      {rows.map((row) => (
+        <ToggleRow
+          key={`${row.kind}:${row.modelId}`}
+          title={row.modelName}
+          subtitle={`${row.providerName} · ${row.override === null ? "Reported text-only" : row.effective ? "Declared able to see images" : "Declared text-only"}`}
+          value={row.effective}
+          onChange={(value) => {
+            const provider = settings.providers[row.kind] ?? { env: {} };
+            const model_image_input = withImageSupport(provider.model_image_input, row.modelId, row.reported, value);
+            void saveSettings({ ...settings, providers: { ...settings.providers, [row.kind]: { ...provider, model_image_input } } });
+          }}
+        />
+      ))}
+    </Section>
   );
 }

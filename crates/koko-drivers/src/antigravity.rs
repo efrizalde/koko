@@ -441,7 +441,8 @@ pub fn parse_models(text: &str) -> Vec<ProviderModel> {
             default_effort,
             is_default: models.is_empty(),
             parameters: vec![],
-            variants: vec![],
+            variants: Vec::new(),
+            image_input: None,
         });
     }
     models

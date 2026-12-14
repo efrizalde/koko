@@ -80,9 +80,12 @@ function RequestStack({ threadId }: { threadId: string }) {
   const questions = useApp((s) => s.open.pendingQuestions ?? EMPTY)
   const running = useApp((s) => s.open.thread?.status === 'running' || s.open.thread?.status === 'awaiting-approval')
   const queued = useComposer((d) => d.queued[threadId] ?? EMPTY)
+  // A model switch can hold or release a queued image message; re-read the
+  // queue (and its blocked reasons) when the thread's model changes.
+  const model = useApp((s) => s.open.thread?.id === threadId ? `${s.open.thread.provider.kind}:${s.open.thread.model ?? ''}` : '')
   useEffect(() => {
     if (!pane.frozen) void loadQueue(threadId)
-  }, [threadId, running, pane.frozen])
+  }, [threadId, running, pane.frozen, model])
   const first = pending[0] ?? null
   // A waiting visual is answered under its figure; it takes this slot only while the figure is out of view.
   const stub = useVisualAnswerStub(first)

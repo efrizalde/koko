@@ -509,7 +509,11 @@ label column) on desktop.
 
 **Chips and pickers.** Pill chips carry a glyph or project dot, a label,
 and an optional chevron; selected state is the accent tint. Token chips
-(mentions, attachments) are removable values at 24px. Keyboard hints
+(mentions, attachments) are removable values at 24px. A sent message's
+skill chip keeps its glyph, caps its label, and opens the skill definition
+resolved through the thread's project skill index; a skill that is gone or
+agent-provided stays inert, with the reason in its tooltip and accessible
+name, which always name the skill whole. Keyboard hints
 render as small `Kbd` chips, right-aligned in menus. A picker value an
 agent definitively refused stops being offered: hidden from the picker,
 or shown disabled with a plain "Not available for this agent" note while
@@ -563,7 +567,19 @@ size until it outgrows the column; a fence that cannot be drawn stays
 source with a plain note, and a simplified picture names what was
 removed. Agent artwork is drawn only from a whitelist; fixed-color
 artwork keeps its colors on a light canvas in dark mode, while
-theme-following artwork recolors with the theme.
+theme-following artwork recolors with the theme. A diagram opened in a
+tab is the expanded view: the picture sits on the shared zoom surface
+(drag and two-finger scroll pan, pinch and modifier-scroll zoom about
+the pointer, double click toggles fit/100%, plain and primary-modified
++/-/0 and arrows while the tab holds the keyboard, all instant under
+Reduce Motion), with one grouped icon-only toolbar floating over it:
+the zoom readout with Fit (the reset) and 100%, zoom out/in, then
+source, copy source, copy image (in the theme it was rendered in) and
+full screen, short labels in tooltips and accessible names. Decision
+nodes read apart from steps by the interaction accent's soft tint and
+edge as well as their diamond shape, in both themes; branch labels sit
+on a canvas-coloured halo plate off their line; database nodes are
+cards the same height as step nodes.
 
 **Selection actions.** Selecting text in any settled message (the
 assistant's or the user's own) raises one quiet floating bar at the

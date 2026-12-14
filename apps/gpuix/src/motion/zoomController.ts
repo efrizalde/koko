@@ -145,6 +145,12 @@ export class ZoomController {
     if (now) this.zoomTo(toggleZoom(now.view, now.lim), at, true)
   }
 
+  /** Pan by a step (the arrow keys): positive moves the picture right/down, revealing its left/top. */
+  pan(dx: number, dy: number) {
+    const now = this.current()
+    if (now) this.set(panBy(now.view, dx, dy, this.cfg.image!, this.cfg.viewport, now.lim), true)
+  }
+
   fit() {
     if (this.state) { this.state = null; this.duration = EASED; this.changed() }
   }
@@ -223,14 +229,24 @@ export class ZoomController {
     return 'image'
   }
 
-  /** ⌘+ ⌘= ⌘− ⌘0 (Ctrl off macOS). True when handled. */
+  /**
+   * ⌘+ ⌘= ⌘− ⌘0 (Ctrl off macOS), and the same keys plain while the surface's owner holds the keyboard
+   * (a diagram or image tab, the lightbox): +/− step, 0 fits (the reset), arrows pan a step (Shift: a
+   * larger one), revealing the side the arrow names. True when handled.
+   */
   key(event: KeyInput): boolean {
     const m = event.modifiers
-    if (!isPrimary(m) || isOtherCommand(m) || m?.alt || !this.current()) return false
+    if (isOtherCommand(m) || m?.alt || !this.current()) return false
+    if (!isPrimary(m) && (m?.cmd || m?.ctrl)) return false
+    const step = m?.shift ? 160 : 48
     switch (event.key) {
       case '=': case '+': this.step(1); return true
       case '-': case '_': this.step(-1); return true
       case '0': this.fit(); return true
+      case 'left': this.pan(step, 0); return true
+      case 'right': this.pan(-step, 0); return true
+      case 'up': this.pan(0, step); return true
+      case 'down': this.pan(0, -step); return true
     }
     return false
   }

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { View } from "react-native";
 import { router } from "expo-router";
 import type { ContentPart } from "../state/protocol";
-import { assetSource, type RequestOwner } from "../state/machineRequests";
+import { assetSource, machineSource, type RequestOwner } from "../state/machineRequests";
 import { Icon, T, Tap, styles } from "../ui/primitives";
 import { radius } from "../ui/theme";
 import { AgentResultsList, ThreadMessageCard } from "./OrchestrationParts";
@@ -23,6 +23,15 @@ export function imageSource(part: ContentPart, localUri?: string, owner?: Reques
     const source = assetSource(part.asset_id, owner);
     if (source) return source;
   }
+  return undefined;
+}
+
+/** The daemon's thumbnail of an attachment image: shown while the original loads in the preview (#395). */
+export function thumbnailSource(part: ContentPart, owner?: RequestOwner) {
+  if (part.type === "attachment" && part.media_type.startsWith("image/"))
+    return machineSource(`/assets/${encodeURIComponent(part.asset_id)}/thumb`, owner);
+  if (part.type === "media" && part.media.mime.startsWith("image/"))
+    return machineSource(`/assets/${encodeURIComponent(part.media.hash)}/thumb`, owner);
   return undefined;
 }
 

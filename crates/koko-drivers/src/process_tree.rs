@@ -74,6 +74,70 @@ impl ProcessTree {
         }
     }
 
+    /// Whether anything in the tree still runs. Only meaningful once the
+    /// root has been reaped: a zombie root still answers for its group.
+    pub(crate) fn alive(&self) -> bool {
+        Reaper {
+            pid: self.pid,
+            #[cfg(windows)]
+            job: None,
+        }
+        .alive()
+            || self.job_alive()
+    }
+
+    #[cfg(windows)]
+    fn job_alive(&self) -> bool {
+        self.job.as_ref().is_some_and(|job| job.has_processes())
+    }
+
+    #[cfg(not(windows))]
+    fn job_alive(&self) -> bool {
+        false
+    }
+
+    /// After the root has exited and been reaped, wait until its descendants
+    /// are gone too, killing what outlives `grace`. Returns whether the whole
+    /// tree is proven stopped; `false` means descendants may still run, and
+    /// callers must not report a full stop. On Windows without a job there is
+    /// no way to find a dead root's descendants, so that also returns `false`
+    /// unless the root itself is somehow still the only process.
+    pub(crate) async fn wait_descendants_stopped(mut self, grace: Duration) -> bool {
+        #[cfg(windows)]
+        if self.job.is_none() {
+            // Nothing links a dead root to its descendants here. The drop
+            // reaper still tries `taskkill /T` while the root lives; once it
+            // is gone a full stop cannot be proven.
+            std::mem::forget(self);
+            return false;
+        }
+        let deadline = tokio::time::Instant::now() + grace;
+        loop {
+            if !self.alive() {
+                std::mem::forget(self);
+                return true;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        // Descendants outlived the grace: kill the group/job and prove it.
+        let reaper = self.take_reaper();
+        reaper.force_kill();
+        std::mem::forget(self);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            if !reaper.alive() {
+                return true;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
     /// Kill the group now, for a process that ignored `terminate`.
     pub(crate) fn kill_now(mut self) {
         self.take_reaper().force_kill();
@@ -423,6 +487,34 @@ mod tests {
         })
         .await
         .expect("the cancelled command was killed before it could save");
+    }
+
+    #[tokio::test]
+    async fn descendants_are_proven_stopped_after_the_root_exits() {
+        let root = tempfile::tempdir().unwrap();
+        let mut command = Command::new("sh");
+        // The descendant ignores SIGTERM and outlives the root, which exits
+        // at once: reporting "stopped" on the root's exit would overclaim.
+        command
+            .current_dir(root.path())
+            .args(["-c", "trap '' TERM; sleep 30 & echo $! > pid"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+        let mut child = command.spawn().unwrap();
+        let tree = ProcessTree::new(child.id().unwrap());
+        child.wait().await.unwrap();
+        let pid_file = root.path().join("pid");
+        while std::fs::read_to_string(&pid_file).map_or(true, |text| text.trim().is_empty()) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let pid = std::fs::read_to_string(&pid_file).unwrap().trim().to_string();
+        let alive = || std::process::Command::new("/bin/kill").args(["-0", &pid]).stderr(Stdio::null()).status().unwrap().success();
+        assert!(alive(), "descendant should still run after the root exits");
+        tree.terminate();
+        assert!(tree.wait_descendants_stopped(Duration::from_millis(200)).await, "the whole tree is proven stopped");
+        assert!(!alive(), "descendant {pid} survived the proven stop");
     }
 
     #[tokio::test]

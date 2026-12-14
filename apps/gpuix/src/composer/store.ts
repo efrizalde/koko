@@ -399,7 +399,9 @@ export async function loadQueue(threadId: ThreadId) {
     if (threadClient(threadId) !== client) return
     // Follow-ups still on their way to `queue.add` keep their place: a reload must not blink them out.
     patch((d) => {
+      const blocked = new Map((r.blocked ?? []).map((b) => [b.message_id, b.reason]))
       const listed = r.messages.filter((m) => m.thread_id === threadId)
+        .map((m) => blocked.has(m.id) ? { ...m, blocked_reason: blocked.get(m.id) } : m)
       const local = (d.queued[threadId] ?? []).filter((m) => queueing.has(m.id) && !listed.some((l) => l.id === m.id))
       return { queued: { ...d.queued, [threadId]: [...listed, ...local] } }
     })

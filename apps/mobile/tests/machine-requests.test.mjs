@@ -82,12 +82,13 @@ test("requests go to the machine that owns the thing, with that machine's own to
 
   // Uploads: to the owner, with its headers.
   globalThis.__fetches = [];
-  const asset = await requests.uploadAsset({ uri: "file:///a.png" }, { name: "a b.png", mimeType: "image/png" }, { threadId: "t-other" });
+  const asset = await requests.uploadAsset({ uri: "file:///a.png" }, { name: "a b.png", mimeType: "image/png", uploadId: "upload-395" }, { threadId: "t-other" });
   assert.equal(asset.id, "a1");
   assert.equal(globalThis.__fetches[0].url, "https://other.example/assets");
   assert.equal(globalThis.__fetches[0].init.headers.authorization, "Bearer other-token");
   assert.equal(globalThis.__fetches[0].init.headers["x-koko-filename"], "a%20b.png");
   assert.equal(globalThis.__fetches[0].init.headers["content-type"], "image/png");
+  assert.equal(globalThis.__fetches[0].init.headers["x-koko-upload-id"], "upload-395", "a retry names the same upload so the daemon cannot double-register it");
 
   // A .jfif photo uploads as the JPEG it is, even when the picker reported no type for it.
   globalThis.__fetches = [];

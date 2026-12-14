@@ -108,6 +108,19 @@ pub enum DriverError {
 }
 
 impl DriverError {
+    /// Whether a failed start is worth retrying after a short backoff: the
+    /// process died or the handshake broke before a session existed, so a
+    /// fresh attempt can succeed. A missing or too-old binary, an unsupported
+    /// request and a failure already explained to the person will fail the
+    /// same way every time, so those surface at once.
+    pub fn is_transient_start(&self) -> bool {
+        match self {
+            DriverError::ProcessExited(_) | DriverError::Protocol(_) => true,
+            DriverError::Io(error) => !matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied),
+            _ => false,
+        }
+    }
+
     /// A failure with its own `problem`; the error's text is the problem's detail.
     pub fn problem(problem: koko_protocol::rpc::Problem) -> Self {
         Self::Problem { detail: problem.detail.clone().unwrap_or_default(), problem: Box::new(problem) }

@@ -1,5 +1,6 @@
 import { DOCK_ICONS } from './icons.ts'
-import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useGpuix, type PublicInstance } from '@gpuix/react'
 import type { Checkpoint, Diff as ThreadDiff, DiffSource, FileChange, GitLogEntry, GitStatus, Thread } from '../../../../packages/koko-client/src/types.ts'
 import { Menu, MenuCheckboxItem, MenuItem, MenuLabel, MenuSeparator } from '../nav/overlay.tsx'
 import { Segmented } from '../kit/Segmented.tsx'
@@ -33,6 +34,8 @@ import { discardedTurnIds, type Block } from '../../../../packages/koko-client/s
 import { fileParts, groupDiffRows, GroupEnvironmentRows, groupDirty, RepoHeader, repoBranch, useCollapsedRepos } from './GroupDiff.tsx'
 import { openQuietly } from '../platform/os.ts'
 import { publishSurfaceReference } from '../nav/copySurface.ts'
+import { changedFileFor, clearDiffFocus, focusedOpenFiles, useDiffFocusRequest } from './diffFocus.ts'
+import { toast } from '../shell/toasts.tsx'
 
 export function openWeb(url: string) {
   // Only web links from daemon records; never hand arbitrary schemes to the system.
@@ -63,7 +66,7 @@ function sourceLabel(source: DiffSource, diff: ThreadDiff | null, turns: Checkpo
   }
 }
 
-export function DiffPane({ thread, onStats, mode = 'list', path }: { thread: Thread; onStats?: (adds: number, dels: number) => void; mode?: 'list' | 'all'; path?: string }) {
+export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus = false }: { thread: Thread; onStats?: (adds: number, dels: number) => void; mode?: 'list' | 'all'; path?: string; /** The main Changes tab takes "Open diff" focus requests (#385); the dock's copy must not steal them. */ acceptDiffFocus?: boolean }) {
   const t = useTheme()
   const project = useApp(s => s.projects.find(p => p.id === thread.project_id))
   const settings = useDiffSettings()
@@ -80,6 +83,8 @@ export function DiffPane({ thread, onStats, mode = 'list', path }: { thread: Thr
   const [findTruncated, setFindTruncated] = useState(false)
   const [openFiles, setOpenFiles] = useState<Map<string, boolean>>(new Map())
   const [diff, setDiff] = useState<ThreadDiff | null>(null)
+  // Which source `diff` was read for, so a focus request never applies to a stale source's file list.
+  const [diffSource, setDiffSource] = useState<DiffSource | null>(null)
   const [git, setGit] = useState<GitStatus | null>(null)
   const [error, setError] = useState<unknown>(null)
   const [busy, setBusy] = useState<string | null>(null)
@@ -128,7 +133,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path }: { thread: Thr
     if ((source.kind === 'commit' && !source.commit) || (source.kind === 'turn' && !source.turn_id)) return () => { current = false }
     void client.call('threads.diff', { thread_id: thread.id, source, include_patch: false }).then(changes => {
       if (!current) return
-      setDiff(changes); setLoaded(true)
+      setDiff(changes); setDiffSource(source); setLoaded(true)
       if (source.kind === 'thread') onStats?.(changes.files.reduce((n, f) => n + f.additions, 0), changes.files.reduce((n, f) => n + f.deletions, 0))
     }, e => {
       if (!current) return
@@ -184,7 +189,12 @@ export function DiffPane({ thread, onStats, mode = 'list', path }: { thread: Thr
   const files = orderFilesGeneratedLast(repoFilter ? allFiles.filter((file) => (file.repo ?? '') === repoFilter) : allFiles)
   // A group thread groups its files under one header per repository (`GroupDiff.tsx`).
   const included = includedMembers(thread.members)
-  const { collapsed, toggle } = useCollapsedRepos()
+  const { collapsed, toggle, expand } = useCollapsedRepos()
+  const focusRequest = useDiffFocusRequest()
+  const { renderer } = useGpuix()
+  const listRef = useRef<PublicInstance | null>(null)
+  const focusSeeded = useRef(0)
+  const focusRefreshed = useRef<{ nonce: number; diff: ThreadDiff | null } | null>(null)
   const rows = group && !path ? groupDiffRows({ files }, thread.members ?? [], collapsed) : null
   const changedRepos = new Set(allFiles.map((f) => f.repo ?? '')).size
   const dirty = group ? groupDirty(thread, diff, git) : { files: 0, repos: 0 }
@@ -224,6 +234,33 @@ export function DiffPane({ thread, onStats, mode = 'list', path }: { thread: Thr
     else if (kind === 'commit') setSource({ kind: 'commit', commit: commits[0]?.hash ?? '' })
     else setSource({ kind } as DiffSource)
   }
+  // "Open diff" from a chat file link (#385): show the thread source (the one the menu checked), fold
+  // every other file, expand the named one and scroll it into view. Each step returns so the next
+  // render carries it before the scroll measures row heights.
+  useEffect(() => {
+    if (!acceptDiffFocus || mode !== 'all' || path || !focusRequest || focusRequest.threadId !== thread.id) return
+    if (source.kind !== 'thread') { setSource({ kind: 'thread' }); return }
+    if (!loaded || !diff || diffSource?.kind !== 'thread') return
+    const file = changedFileFor(diff.files, focusRequest.path)
+    if (!file) {
+      // This pane may hold a stale list; reload once before giving up on the request.
+      if (focusRefreshed.current?.nonce !== focusRequest.nonce) { focusRefreshed.current = { nonce: focusRequest.nonce, diff }; refresh() }
+      else if (focusRefreshed.current.diff !== diff) { clearDiffFocus(focusRequest); toast('That file has no diff in this thread anymore.') }
+      return
+    }
+    if (repoFilter && (file.repo ?? '') !== repoFilter) { setRepoFilter(null); return }
+    if (findQuery) { setFindQuery(''); return }
+    if (group && file.repo && collapsed.has(file.repo)) { expand(file.repo); return }
+    if (focusSeeded.current !== focusRequest.nonce) {
+      focusSeeded.current = focusRequest.nonce
+      setOpenFiles(focusedOpenFiles(diff.files, file.path))
+      return
+    }
+    const index = rows ? rows.findIndex((row) => row.kind === 'file' && row.file.path === file.path) : files.findIndex((candidate) => candidate.path === file.path)
+    if (index < 0 || !listRef.current) return
+    renderer?.scrollToItem?.(listRef.current.id, index)
+    clearDiffFocus(focusRequest)
+  }, [acceptDiffFocus, mode, path, focusRequest, thread.id, source.kind, loaded, diff, diffSource, repoFilter, findQuery, group, collapsed, expand, rows, files, renderer, refresh])
   return <>
     {mode === 'list' && <>
     <div {...ISLAND} style={{ display: 'flex', flexDirection: 'column', width: '100%', gap: 2, padding: 6, flexShrink: 0 }}>
@@ -309,7 +346,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path }: { thread: Thr
         {group && <Label color={t.textTertiary} size={11} truncate style={{ flexGrow: 1 }}>{`· ${changedReposLabel(changedRepos, included.length)}`}</Label>}
         {mode === 'list' && <Button size="sm" variant="ghost" testId="dock-diff-open-all" onClick={() => openDockFile(thread.id, 'diff:')}>Open all</Button>}
       </div>
-      <virtual-list testId={mode === 'list' ? 'dock-diff-list' : 'diff-tab-list'} style={{ flexGrow: 1, minHeight: 0, width: '100%' }}>
+      <virtual-list ref={listRef} testId={mode === 'list' ? 'dock-diff-list' : 'diff-tab-list'} style={{ flexGrow: 1, minHeight: 0, width: '100%' }}>
         {rows
           ? rows.map((row) => row.kind === 'repo'
             ? <div key={`repo:${row.group.repo.path}`}><RepoHeader group={row.group} open={row.open} branch={repoBranch(thread, git, row.group.repo.path)} onToggle={() => toggle(row.group.repo.path)} /></div>

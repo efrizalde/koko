@@ -3284,6 +3284,14 @@ expression: schema_for!(ThreadEvent)
             "text": {
               "type": "string"
             },
+            "schedule_id": {
+              "description": "The schedule that started this run, when `kind` is\n[`SystemRowKind::Schedule`] and the run recorded it. Absent on\nrows written before it was stored; clients then show the caption\nwithout a link to the schedule.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            },
             "type": {
               "type": "string",
               "const": "system_row"

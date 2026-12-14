@@ -223,6 +223,7 @@ pub(crate) fn omp_models_from_json(output: &[u8]) -> Option<Vec<ProviderModel>> 
                 is_default: id.ends_with("/default"),
                 parameters: Vec::new(),
                 variants: Vec::new(),
+                image_input: crate::models::image_input_from(item),
                 id,
                 display_name,
                 resolved_id: None,

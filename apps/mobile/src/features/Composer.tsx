@@ -9,7 +9,6 @@ import { threadReferenceLabel } from "../../../../packages/koko-client/src/threa
 import * as DocumentPicker from "expo-document-picker";
 import * as ImagePicker from "expo-image-picker";
 import { ComposerCamera } from "./ComposerCamera";
-import { File } from "expo-file-system";
 import * as Haptics from "expo-haptics";
 import { router } from "expo-router";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -54,7 +53,16 @@ import {
   useThreadValue,
 } from "../state/runtime";
 import type { ErrorValue } from "../ui/Problem";
-import { uploadAsset, type RequestOwner } from "../state/machineRequests";
+import type { RequestOwner } from "../state/machineRequests";
+import {
+  attachmentQueue,
+  stageAttachment,
+  sweepStagedAttachments,
+  useAttachmentUploads,
+  type AttachmentUpload,
+} from "../state/attachmentUploads";
+import { UploadFailedError } from "../state/attachmentUploadsModel";
+import { Busy } from "../ui/Busy";
 import { useMachineTarget } from "../state/machineTarget";
 import {
   ErrorBanner,
@@ -157,6 +165,158 @@ function convertPastedThreadLinks(
   return { text, parts, caret };
 }
 
+/**
+ * One picked file while it pre-uploads (#395): the chip is there from the
+ * pick, quiet at rest, with its state on the chip itself. Uploading shows a
+ * spinner and a progress hairline; a failure turns the chip into its own
+ * retry (the staged copy is kept, completed files are untouched); the
+ * corner x cancels the transfer and cleans the staged copy up.
+ */
+function UploadChip({
+  entry,
+  hidden,
+  busy,
+  reduced,
+  windowWidth,
+  registerView,
+  onRetry,
+  onCancel,
+  onPreview,
+}: {
+  entry: AttachmentUpload;
+  hidden: boolean;
+  busy: boolean;
+  reduced: boolean;
+  windowWidth: number;
+  registerView: (view: View | null) => void;
+  onRetry: () => void;
+  onCancel: () => void;
+  onPreview: () => void;
+}) {
+  const { colors } = useTheme();
+  const isImage =
+    (entry.meta.mimeType ?? entry.result?.media_type ?? "").startsWith("image/") ||
+    /\.(png|jpe?g|gif|webp|heic|heif|jfif|bmp|tiff?)$/i.test(entry.meta.name);
+  const isText =
+    entry.state === "done" &&
+    !!entry.result &&
+    isTextAttachment(entry.result.name, entry.result.media_type);
+  const label =
+    entry.state === "failed"
+      ? `${entry.meta.name} couldn't attach. Tap to try again`
+      : entry.state === "done"
+        ? isText
+          ? `Preview ${entry.meta.name}`
+          : `Remove ${entry.meta.name}`
+        : `Attaching ${entry.meta.name}`;
+  return (
+    <Animated.View
+      style={{ opacity: hidden ? 0 : 1 }}
+      layout={reduced || hidden || busy ? undefined : COMPOSER_REFLOW}
+      entering={hidden ? undefined : ATTACH_ENTER}
+      exiting={busy ? undefined : ATTACH_EXIT}
+    >
+      <View
+        collapsable={false}
+        ref={registerView}
+        style={{
+          borderRadius: 16,
+          backgroundColor: colors.raised,
+          overflow: "hidden",
+          ...(isImage
+            ? { width: 72, height: 72 }
+            : { maxWidth: Math.min(300, windowWidth - 72) }),
+        }}
+      >
+        <Tap
+          label={label}
+          disabled={busy || entry.state === "queued" || entry.state === "uploading"}
+          onPress={() => {
+            if (entry.state === "failed") onRetry();
+            else if (isText) onPreview();
+            else if (entry.state === "done") onCancel();
+          }}
+          style={isImage ? { width: 72, height: 72 } : { paddingLeft: 12, paddingRight: 28, paddingVertical: 8 }}
+        >
+          {isImage ? (
+            <Image
+              // The staged copy is deleted once the upload lands; the chip
+              // then shows the asset itself.
+              source={entry.state === "done" && entry.result ? imageSource(entry.result, undefined, entry.meta.owner) : { uri: entry.meta.uri }}
+              accessibilityLabel={entry.meta.name}
+              style={{ width: 72, height: 72, borderRadius: 16, opacity: entry.state === "failed" ? 0.55 : 1 }}
+              resizeMode="cover"
+            />
+          ) : (
+            <View style={styles.line}>
+              <Icon
+                name={entry.state === "failed" ? "arrow.clockwise" : isText ? "doc.text" : "paperclip"}
+                size={14}
+                color={entry.state === "failed" ? colors.negative : undefined}
+              />
+              <T variant="footnote" numberOfLines={1} tone={entry.state === "failed" ? "negative" : undefined} style={{ flexShrink: 1 }}>
+                {entry.meta.name}
+              </T>
+            </View>
+          )}
+          {(entry.state === "queued" || entry.state === "uploading") && (
+            <View
+              pointerEvents="none"
+              style={{
+                position: "absolute",
+                top: 0, right: 0, bottom: 0, left: 0,
+                alignItems: "center",
+                justifyContent: "center",
+                backgroundColor: `${colors.surface}66`,
+              }}
+            >
+              <Busy size="small" accessibilityLabel={`Attaching ${entry.meta.name}`} />
+            </View>
+          )}
+          {entry.state === "failed" && isImage && (
+            <View
+              pointerEvents="none"
+              style={{
+                position: "absolute",
+                top: 0, right: 0, bottom: 0, left: 0,
+                alignItems: "center",
+                justifyContent: "center",
+                gap: 2,
+              }}
+            >
+              <Icon name="arrow.clockwise" size={16} color={colors.negative} />
+            </View>
+          )}
+          {entry.state === "uploading" && entry.progress !== undefined && (
+            <View
+              pointerEvents="none"
+              style={{ position: "absolute", left: 0, right: 0, bottom: 0, height: 3, backgroundColor: colors.line }}
+            >
+              <View style={{ height: 3, width: `${Math.round(entry.progress * 100)}%`, backgroundColor: colors.accent }} />
+            </View>
+          )}
+        </Tap>
+        <Tap
+          label={`Cancel ${entry.meta.name}`}
+          disabled={busy}
+          onPress={onCancel}
+          hitSlop={10}
+          style={{
+            position: "absolute",
+            right: 3,
+            top: 3,
+            borderRadius: 12,
+            padding: 5,
+            backgroundColor: isImage ? colors.surface : "transparent",
+          }}
+        >
+          <Icon name="xmark" size={11} />
+        </Tap>
+      </View>
+    </Animated.View>
+  );
+}
+
 export const Composer = memo(function Composer({
   thread,
   onSend,
@@ -230,26 +390,27 @@ export const Composer = memo(function Composer({
     if (rect) setCameraOrigin(rect);
   }
   async function landPhoto(uri: string): Promise<SendRect | null> {
-    const part = await uploadAttachment({
-      uri,
-      name: `Photo-${Date.now()}.jpg`,
-      mimeType: "image/jpeg",
-    });
-    attachmentUris.current.set(part.asset_id, uri);
-    setLandingAsset(part.asset_id);
+    const entry = await stageAttachment(
+      queueKey,
+      { uri, name: `Photo-${Date.now()}.jpg`, mimeType: "image/jpeg" },
+      uploadOwner,
+    );
+    setLandingAsset(entry.id);
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         pendingLanding.current = null;
         resolve(null);
       }, 1000);
       pendingLanding.current = {
-        key: sendPartKey(part, 0),
+        key: `upload:${entry.id}`,
         resolve: (rect) => {
           clearTimeout(timer);
           resolve(rect);
         },
       };
-      setAttachments((previous) => [...previous, part]);
+      // The chip appears from the queue; nudge the scroll so it can be measured.
+      attachmentScroll.current?.scrollToEnd({ animated: false });
+      requestAnimationFrame(() => requestAnimationFrame(measureLanding));
     });
   }
   function measureLanding() {
@@ -289,6 +450,13 @@ export const Composer = memo(function Composer({
     : machineTarget.chosen
       ? { machineId: machineTarget.chosen.machineId }
       : {};
+  // Picked files pre-upload while composing (#395); the queue outlives this
+  // view and its manifest survives the app being killed.
+  const queueKey = thread ? `thread:${thread.id}` : "new";
+  const uploads = useAttachmentUploads(queueKey);
+  useEffect(() => {
+    sweepStagedAttachments();
+  }, []);
   const [text, setText] = useState("");
   const [selection, setSelection] = useState({ start: 0, end: 0 });
   const [requestedSelection, setRequestedSelection] = useState<{
@@ -309,6 +477,7 @@ export const Composer = memo(function Composer({
   const [adding, setAdding] = useState(false);
   const [attachments, setAttachments] = useState<ContentPart[]>([]);
   const [previewingAttachment, setPreviewingAttachment] = useState<number | null>(null);
+  const [previewingUpload, setPreviewingUpload] = useState<string | null>(null);
   const [selectedParts, setSelectedParts] = useState<ContentPart[]>([]);
   const [skillCatalog, setSkillCatalog] = useState<SkillInfo[]>([]);
   const tokenSources = useMemo(
@@ -384,7 +553,6 @@ export const Composer = memo(function Composer({
   }, [contextParts, thread?.id, text, selection, moveCaret]);
   const [busy, setBusy] = useState(false);
   const [promptMode, setPromptMode] = useState<"queue" | "steer">("queue");
-  const [uploading, setUploading] = useState(false);
   const [error, setError] = useState<ErrorValue>("");
   const input = useRef<TextInput>(null);
   // A quote seeded from a long-pressed message (#290) lands above whatever
@@ -433,8 +601,7 @@ export const Composer = memo(function Composer({
       sendLock.current ||
       disabled ||
       busy ||
-      uploading ||
-      (!text.trim() && !attachments.length)
+      (!text.trim() && !attachments.length && !uploads.length)
     )
       return;
     sendLock.current = true;
@@ -443,7 +610,27 @@ export const Composer = memo(function Composer({
     setError("");
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     const sentText = text;
-    const sentAttachments = attachments;
+    const baseAttachments = attachments;
+    const sentUploadIds = uploads.map((entry) => entry.id);
+    // Send adopts the in-flight pre-uploads instead of restarting them; a
+    // failed file keeps the message here and retries alone from its chip.
+    let adoptedParts: ContentPart[];
+    try {
+      adoptedParts = await attachmentQueue(queueKey).adopt(sentUploadIds);
+    } catch (e) {
+      sendLock.current = false;
+      setBusy(false);
+      if (e instanceof UploadFailedError) {
+        const name = uploads.find((entry) => entry.id === e.entryId)?.meta.name;
+        setError(
+          name
+            ? `${name} couldn't attach. Tap it to try again, then send.`
+            : "A file couldn't attach. Tap it to try again, then send.",
+        );
+      }
+      return;
+    }
+    const sentAttachments = [...baseAttachments, ...adoptedParts];
     const visualMessage: UserMessage = {
       parts: [
         ...sentAttachments,
@@ -485,8 +672,15 @@ export const Composer = memo(function Composer({
           ...visualMessage.parts.map(async (part, index) => {
             if (part.type === "text") return;
             const key = sendPartKey(part, index);
+            // A pre-uploaded file's chip is registered by its upload id.
+            const upload =
+              part.type === "attachment"
+                ? uploads.find((entry) => entry.result?.asset_id === part.asset_id)
+                : undefined;
             const rect = await measureSendView(
-              attachmentViews.current.get(key) ?? null,
+              attachmentViews.current.get(key) ??
+                (upload ? attachmentViews.current.get(`upload:${upload.id}`) : undefined) ??
+                null,
             );
             if (rect)
               sources[key] = {
@@ -557,6 +751,7 @@ export const Composer = memo(function Composer({
         setAttachments([]);
       }
       setSelectedParts([]);
+      attachmentQueue(queueKey).forgetDone(sentUploadIds);
       attachmentUris.current.clear();
       lastPrompt.current = "";
       onPromptConsumed?.();
@@ -564,7 +759,7 @@ export const Composer = memo(function Composer({
       if (outgoingId !== undefined) {
         sendTransition.cancel(outgoingId);
         setText(sentText);
-        setAttachments(sentAttachments);
+        setAttachments(baseAttachments);
         moveCaret(sentText.length);
       }
       setError(problemFor(e, { action: "send your message", note: "Your message is still here." }, { params: thread ? { thread_id: thread.id } : { project_id: draft.projectId } }));
@@ -572,40 +767,6 @@ export const Composer = memo(function Composer({
       sendLock.current = false;
       setDeparted(false);
       setBusy(false);
-    }
-  }
-  async function uploadAttachment(asset: {
-    uri: string;
-    name: string;
-    mimeType?: string;
-    size?: number;
-  }): Promise<Extract<ContentPart, { type: "attachment" }>> {
-    const file = new File(asset.uri);
-    if ((asset.size ?? file.size ?? 0) > 25 * 1024 * 1024)
-      throw new Error("Choose a file smaller than 25 MB.");
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 30000);
-    try {
-      const result = await uploadAsset(
-        file,
-        { name: asset.name, mimeType: asset.mimeType, signal: controller.signal },
-        uploadOwner,
-      );
-      return {
-        type: "attachment",
-        asset_id: result.id,
-        name: result.name,
-        media_type: result.media_type,
-        size: result.size,
-      };
-    } catch (e) {
-      if (controller.signal.aborted)
-        throw new Error(
-          "Upload timed out. Check your connection and try again.",
-        );
-      throw e;
-    } finally {
-      clearTimeout(timeout);
     }
   }
   async function attach(photos = false) {
@@ -621,30 +782,36 @@ export const Composer = memo(function Composer({
             copyToCacheDirectory: true,
           });
       if (picked.canceled) return;
-      setUploading(true);
       setError("");
+      // Each file stages and pre-uploads on its own (bounded in the queue);
+      // one bad file does not stop the rest, and a failed upload retries
+      // alone from its chip.
       for (const asset of picked.assets) {
-        const part = await uploadAttachment({
-          uri: asset.uri,
-          name:
-            "name" in asset
-              ? asset.name
-              : (asset.fileName ?? `Photo-${Date.now()}.jpg`),
-          mimeType: asset.mimeType,
-          size:
-            "size" in asset
-              ? asset.size
-              : "fileSize" in asset
-                ? asset.fileSize
-                : undefined,
-        });
-        attachmentUris.current.set(part.asset_id, asset.uri);
-        setAttachments((previous) => [...previous, part]);
+        try {
+          await stageAttachment(
+            queueKey,
+            {
+              uri: asset.uri,
+              name:
+                "name" in asset
+                  ? asset.name
+                  : (asset.fileName ?? `Photo-${Date.now()}.jpg`),
+              mimeType: asset.mimeType,
+              size:
+                "size" in asset
+                  ? asset.size
+                  : "fileSize" in asset
+                    ? asset.fileSize
+                    : undefined,
+            },
+            uploadOwner,
+          );
+        } catch (e) {
+          setError(problemFor(e, "attach that file", { params: thread ? { thread_id: thread.id } : { project_id: draft.projectId } }));
+        }
       }
     } catch (e) {
       setError(problemFor(e, "attach that file", { params: thread ? { thread_id: thread.id } : { project_id: draft.projectId } }));
-    } finally {
-      setUploading(false);
     }
   }
   function openCapabilities(category = "Skills", fromTrigger = false) {
@@ -823,7 +990,7 @@ export const Composer = memo(function Composer({
     },
     ...(onStop ? [{ title: "Stop agent", icon: "stop.fill" as const, destructive: true, onPress: onStop }] : []),
   ];
-  const empty = !text.trim() && !attachments.length;
+  const empty = !text.trim() && !attachments.length && !uploads.length;
   return (
     <View
       style={{
@@ -927,7 +1094,7 @@ export const Composer = memo(function Composer({
           },
         ]}
       >
-        {attachments.length > 0 && (
+        {!departed && (attachments.length > 0 || uploads.length > 0) && (
           <View>
             <ScrollView
               ref={attachmentScroll}
@@ -1080,9 +1247,43 @@ export const Composer = memo(function Composer({
                   </Animated.View>
                 );
               })}
+              {uploads.map((entry) => (
+                <UploadChip
+                  key={`upload:${entry.id}`}
+                  entry={entry}
+                  hidden={entry.id === landingAsset}
+                  busy={busy}
+                  reduced={reduced}
+                  windowWidth={windowWidth}
+                  registerView={(view) => {
+                    const key = `upload:${entry.id}`;
+                    if (view) attachmentViews.current.set(key, view);
+                    else attachmentViews.current.delete(key);
+                  }}
+                  onRetry={() => attachmentQueue(queueKey).retry(entry.id)}
+                  onCancel={() => attachmentQueue(queueKey).cancel(entry.id)}
+                  onPreview={() => setPreviewingUpload(entry.id)}
+                />
+              ))}
             </ScrollView>
           </View>
         )}
+
+        {previewingUpload !== null &&
+          (() => {
+            const entry = uploads.find((e) => e.id === previewingUpload);
+            if (!entry?.result) return null;
+            return (
+              <AttachmentTextPreview
+                assetId={entry.result.asset_id}
+                name={entry.result.name}
+                size={entry.result.size}
+                owner={{ threadId: thread?.id }}
+                onRemove={() => attachmentQueue(queueKey).cancel(entry.id)}
+                onClose={() => setPreviewingUpload(null)}
+              />
+            );
+          })()}
 
         {previewingAttachment !== null &&
           attachments[previewingAttachment]?.type === "attachment" && (
@@ -1211,7 +1412,7 @@ export const Composer = memo(function Composer({
                     setAdding(true);
                   });
                 }}
-                disabled={disabled || uploading || busy}
+                disabled={disabled || busy}
               />
             </Animated.View>
           }
@@ -1256,21 +1457,23 @@ export const Composer = memo(function Composer({
                   if (running && onStop && empty) onStop();
                   else void send();
                 }}
-                disabled={disabled || busy || uploading || (empty && !(running && onStop))}
+                disabled={disabled || busy || (empty && !(running && onStop))}
               />
             </View>
           }
         />
       </Animated.View>
-      {(uploading || (busy && running)) && (
+      {(busy || uploads.some((entry) => entry.state === "queued" || entry.state === "uploading")) && (
         <T variant="footnote" tone="secondary">
-          {uploading
-            ? "Attaching files…"
-            : steering
+          {busy && running
+            ? steering
               ? "Steering…"
-              : running
-                ? "Queueing follow-up…"
-                : "Sending…"}
+              : "Queueing follow-up…"
+            : busy
+              ? uploads.some((entry) => entry.state !== "done")
+                ? "Attaching files…"
+                : "Sending…"
+              : "Attaching files…"}
         </T>
       )}
     </View>

@@ -1155,7 +1155,9 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             let p: QueueListParams = parse(params)?;
             if let Some(tid) = p.thread_id {
                 require_thread_project(state, &ctx.principal, tid)?;
-                ok(QueueListResult { messages: state.store.queue_list(Some(tid)).map_err(internal)? })
+                let messages = state.store.queue_list(Some(tid)).map_err(internal)?;
+                let blocked = state.orchestrator.queue_blocked(&messages).await;
+                ok(QueueListResult { messages, blocked })
             } else {
                 let mut messages = state.store.queue_list(None).map_err(internal)?;
                 if ctx.principal.allowed_projects.is_some() {
@@ -1169,7 +1171,8 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     }
                     messages = filtered;
                 }
-                ok(QueueListResult { messages })
+                let blocked = state.orchestrator.queue_blocked(&messages).await;
+                ok(QueueListResult { messages, blocked })
             }
         }
         QueueRemove::NAME => {
