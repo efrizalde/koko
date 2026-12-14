@@ -232,6 +232,17 @@ async fn upload_asset_inner(state: &AppState, headers: &HeaderMap, body: Bytes) 
     if body.len() > MAX_ASSET_BYTES {
         return (StatusCode::PAYLOAD_TOO_LARGE, "attachments are limited to 50 MB").into_response();
     }
+    // A client-named upload id makes a retry idempotent (#395): a phone whose
+    // first attempt landed but whose reply was lost to backgrounding or a
+    // killed app re-sends with the same id and gets the same asset back
+    // instead of registering a duplicate.
+    let upload_id = headers.get("x-koko-upload-id").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<Uuid>().ok());
+    if let Some(id) = upload_id
+        && let Ok(Some(info)) = state.store.asset_get(id)
+        && tokio::fs::metadata(state.paths.assets.join(id.to_string())).await.is_ok()
+    {
+        return Json(info).into_response();
+    }
     let mut name = headers.get("x-koko-filename").and_then(|v| v.to_str().ok()).unwrap_or("attachment").to_string();
     let mut media_type = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("application/octet-stream").to_string();
     // TIFF (what macOS puts on the clipboard for an image copied from most apps)
@@ -258,7 +269,7 @@ async fn upload_asset_inner(state: &AppState, headers: &HeaderMap, body: Bytes) 
     if let Some(format) = crate::orchestrator::audio_capability::sniff_audio(&body[..body.len().min(64 * 1024)]) {
         media_type = format.media_type.into();
     }
-    let id = Uuid::now_v7();
+    let id = upload_id.unwrap_or_else(Uuid::now_v7);
     if let Err(e) = std::fs::create_dir_all(&state.paths.assets) {
         return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
     }
@@ -267,6 +278,12 @@ async fn upload_asset_inner(state: &AppState, headers: &HeaderMap, body: Bytes) 
     }
     let info = AssetInfo { id, name, media_type, size: body.len() as u64, created_at: Utc::now() };
     if let Err(e) = state.store.asset_insert(&info) {
+        // Two retries of one upload racing: the winner's record is the answer.
+        if upload_id.is_some()
+            && let Ok(Some(existing)) = state.store.asset_get(id)
+        {
+            return Json(existing).into_response();
+        }
         return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
     }
     Json(info).into_response()
@@ -348,9 +365,10 @@ async fn asset_preflight(headers: HeaderMap) -> Response {
     let response = StatusCode::NO_CONTENT.into_response();
     let mut response = with_asset_cors(response, origin);
     response.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET, POST, OPTIONS"));
-    response
-        .headers_mut()
-        .insert(header::ACCESS_CONTROL_ALLOW_HEADERS, HeaderValue::from_static("authorization, content-type, x-koko-filename"));
+    response.headers_mut().insert(
+        header::ACCESS_CONTROL_ALLOW_HEADERS,
+        HeaderValue::from_static("authorization, content-type, x-koko-filename, x-koko-upload-id"),
+    );
     response.headers_mut().insert(header::ACCESS_CONTROL_MAX_AGE, HeaderValue::from_static("86400"));
     response
 }
@@ -694,7 +712,10 @@ mod tests {
         assert_eq!(response.status(), StatusCode::NO_CONTENT);
         assert_eq!(response.headers().get(header::ACCESS_CONTROL_ALLOW_ORIGIN).unwrap(), "tauri://localhost");
         assert_eq!(response.headers().get(header::ACCESS_CONTROL_ALLOW_METHODS).unwrap(), "GET, POST, OPTIONS");
-        assert_eq!(response.headers().get(header::ACCESS_CONTROL_ALLOW_HEADERS).unwrap(), "authorization, content-type, x-koko-filename");
+        assert_eq!(
+            response.headers().get(header::ACCESS_CONTROL_ALLOW_HEADERS).unwrap(),
+            "authorization, content-type, x-koko-filename, x-koko-upload-id"
+        );
     }
 }
 

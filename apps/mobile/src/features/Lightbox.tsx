@@ -2,6 +2,7 @@
 // drag when zoomed, double-tap to toggle 2.5×, flick down to close at 1×. Release carries the
 // finger's velocity; scale past the limits rubber-bands and recoils (liquid-gooey weight).
 import { Modal, View, useWindowDimensions, type ImageSourcePropType } from "react-native";
+import { useState } from "react";
 import { Gesture, GestureDetector, GestureHandlerRootView } from "react-native-gesture-handler";
 import Animated, {
   useAnimatedStyle,
@@ -12,7 +13,8 @@ import Animated, {
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { scheduleOnRN } from "react-native-worklets";
 import { DURATION, RECOIL, SHEET, withMomentum } from "../components/liquid/motion";
-import { IconButton } from "../ui/primitives";
+import { Button, IconButton, T } from "../ui/primitives";
+import { Busy } from "../ui/Busy";
 import { useTheme } from "../ui/theme";
 import { AuthedImage } from "../ui/AuthedImage";
 
@@ -20,13 +22,29 @@ const MAX_SCALE = 5;
 
 export function Lightbox({
   source,
+  thumbnailSource,
   label,
   onClose,
 }: {
   source: ImageSourcePropType | undefined;
+  /** The thumbnail already shown behind the preview; it stays visible (and the preview stays openable from it) while the original loads or fails. */
+  thumbnailSource?: ImageSourcePropType | undefined;
   label: string;
   onClose: () => void;
 }) {
+  // The original's fetch state (#395): first load keeps its fetching state;
+  // a failure with a thumbnail already shown offers retry in place, busy
+  // against double-taps, instead of a blank preview.
+  const [attempt, setAttempt] = useState(0);
+  const [loaded, setLoaded] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const retrying = attempt > 0 && !loaded && !failed;
+  const retry = () => {
+    if (retrying) return;
+    setFailed(false);
+    setLoaded(false);
+    setAttempt((n) => n + 1);
+  };
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const { width, height } = useWindowDimensions();
@@ -93,7 +111,33 @@ export function Lightbox({
         <View style={{ flex: 1 }} accessibilityViewIsModal>
           <GestureDetector gesture={gestures}>
             <Animated.View style={[{ flex: 1 }, imageStyle]}>
-              <AuthedImage source={source} accessibilityLabel={label} resizeMode="contain" fadeDuration={0} style={{ flex: 1, width: "100%" }} />
+              {thumbnailSource && !loaded && (
+                <AuthedImage source={thumbnailSource} accessibilityLabel={label} resizeMode="contain" fadeDuration={0} style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0 }} />
+              )}
+              <AuthedImage
+                key={attempt}
+                source={source}
+                accessibilityLabel={label}
+                resizeMode="contain"
+                fadeDuration={0}
+                style={{ flex: 1, width: "100%", opacity: loaded ? 1 : 0 }}
+                onLoad={() => setLoaded(true)}
+                onError={() => setFailed(true)}
+              />
+              {!loaded && !failed && !thumbnailSource && (
+                <View pointerEvents="none" style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, alignItems: "center", justifyContent: "center", gap: 8 }}>
+                  <Busy accessibilityLabel="Loading image" />
+                  <T variant="footnote" tone="secondary">Loading image…</T>
+                </View>
+              )}
+              {(failed || retrying) && (
+                <View style={{ position: "absolute", left: 0, right: 0, bottom: insets.bottom + 32, alignItems: "center", gap: 8 }}>
+                  <T variant="footnote" tone="secondary">{retrying ? "Loading the full image…" : "The full image couldn't load."}</T>
+                  <Button size="medium" busy={retrying} disabled={retrying} onPress={retry}>
+                    Try again
+                  </Button>
+                </View>
+              )}
             </Animated.View>
           </GestureDetector>
           <View style={{ position: "absolute", top: insets.top + 8, right: 16 }}>

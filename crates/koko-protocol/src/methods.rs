@@ -4366,6 +4366,10 @@ pub struct PullRequest {
     /// Auto-merge is armed on this pull request.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_merge: Option<PrAutoMerge>,
+    /// The pull request sits in the base branch's merge queue. Detail reads fill
+    /// it; list reads leave it absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_queue: Option<PrMergeQueue>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub labels: Vec<PrLabel>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4383,6 +4387,21 @@ pub struct PrAutoMerge {
     pub enabled_by: Option<String>,
     /// squash | merge | rebase
     pub merge_method: String,
+}
+
+/// A merge queue entry: where the pull request waits for the base branch.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct PrMergeQueue {
+    /// 1-based position in the queue.
+    pub position: u32,
+    /// QUEUED | AWAITING_CHECKS | MERGEABLE | UNMERGEABLE | LOCKED
+    pub state: String,
+    /// Seconds until it merges, when the host estimates one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub estimated_time_to_merge: Option<u32>,
+    /// Who added it to the queue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub enqueued_by: Option<String>,
 }
 
 /// A person on a pull request (assignee, or any actor).
@@ -4588,6 +4607,10 @@ pub struct PrDetailResult {
     /// cannot be read from it reliably. Clients hide the header Approve action then.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reviews_truncated: bool,
+    /// The base branch merges through a merge queue: a ready pull request joins
+    /// the queue instead of merging directly, whatever auto-merge allows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub merge_queue_required: bool,
 }
 /// The signed-in GitHub account's abilities on one pull request.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -4798,6 +4821,11 @@ pub enum PrActionKind {
     /// Arm GitHub auto-merge with `merge_method` (squash by default).
     EnableAutoMerge,
     DisableAutoMerge,
+    /// Add the pull request to the base branch's merge queue at `head_sha`;
+    /// the host picks the merge strategy.
+    Enqueue,
+    /// Remove the pull request from the merge queue.
+    Dequeue,
     /// Merge the base branch into the head. Needs `head_sha`.
     UpdateBranch,
     /// Take a draft out of draft.

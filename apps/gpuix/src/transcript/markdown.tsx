@@ -18,7 +18,7 @@ import { useTranscriptRowLease } from './Window.tsx'
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useGpuix, type MarkdownProps, type PublicInstance } from '@gpuix/react'
 import { chatLink } from '../../../../packages/koko-client/src/chatLinks.ts'
-import { fileRefCandidates, linkifyFileRefs } from '../../../../packages/koko-client/src/fileRefs.ts'
+import { fileRefCandidate, fileRefCandidates, linkifyFileRefs } from '../../../../packages/koko-client/src/fileRefs.ts'
 import { absoluteFileLinks, unlinkFileLinks } from '../../../../packages/koko-client/src/outsideLinks.ts'
 import { TOOL_RESULT_CHAR_LIMIT, TOOL_RESULT_LINE_LIMIT } from '../shared/lib/toolResultText.ts'
 import { getFocusedPaneId, threadClient, threadClientOrNull, usePaneAccess } from '../state.ts'
@@ -63,7 +63,7 @@ import { openTarget } from '../platform/os.ts'
 /** `image`: a Markdown image on a line of its own (`text` is its source as written, `alt` its caption).
  *  `closed` on a code part: the closing fence was seen, so `text` is the whole fence body; an unclosed
  *  fence (a reply cut off mid-block) is partial and must not be treated as a complete command. */
-export type MarkdownPart = { kind: 'prose' | 'code' | 'image'; text: string; language?: string; alt?: string; closed?: boolean; key: string; isVideo?: boolean; poster?: string }
+export type MarkdownPart = { kind: 'prose' | 'code' | 'image'; text: string; language?: string; alt?: string; closed?: boolean; key: string; isVideo?: boolean; poster?: string; link?: string }
 
 // Bare destinations may hold spaces: agents write `![x](/path/Booking form.png)` without the `<…>` CommonMark wants.
 const IMAGE = /!\[([^\]\n]*)\]\((?:<([^>\n]+)>|([^()\s](?:[^()\n]*?(?:\([^()\n]*\))?)*?))(?:\s+"[^"\n]*")?\s*\)/g
@@ -254,7 +254,7 @@ export function withReferenceDefinitions(piece: string, definitions: string): st
   if (!definitions || !piece.trim() || piece.startsWith(definitions)) return piece
   return `${definitions}\n\n${piece}`
 }
-export type TextSegment = { kind: 'text'; text: string } | { kind: 'image'; source: string; alt: string; isVideo?: boolean; poster?: string }
+export type TextSegment = { kind: 'text'; text: string } | { kind: 'image'; source: string; alt: string; isVideo?: boolean; poster?: string; link?: string }
 const VIDEO_EXT_HINT = /\.(?:mp4|webm|mov|m4v)\b/i
 /** Split images (and HTML/standalone videos) that stand on their own lines out of Markdown text (outside fences), so they render as images: native
  *  Markdown paints them as links. Inline images inside a sentence stay where they are. Reference-style images
@@ -274,9 +274,12 @@ export function splitImages(text: string, definitions?: Map<string, ReferenceDef
     const linkVideo = VIDEO_LINK_LINE.exec(line)
     if (linkVideo) {
       const dest = (linkVideo[2] ?? linkVideo[3] ?? '').trim()
-      if (videoReference(dest)) {
+      const reference = videoReference(dest)
+      if (reference) {
         flush()
-        out.push({ kind: 'image', source: dest, alt: linkVideo[1]!.trim() || 'Video', isVideo: true })
+        // A local clip linked (not embedded) keeps its link line: an assistant reply draws the clickable
+        // filename and its file menu above the player (#417); other surfaces ignore `link` as before.
+        out.push({ kind: 'image', source: dest, alt: linkVideo[1]!.trim() || 'Video', isVideo: true, ...(reference.kind === 'local' ? { link: line.trim() } : {}) })
         continue
       }
     }
@@ -306,6 +309,66 @@ export function splitImages(text: string, definitions?: Map<string, ReferenceDef
   }
   flush()
   return out.length ? out : [{ kind: 'text', text }]
+}
+
+
+/** A local video an assistant reply links to, for the player drawn below the link (#417). */
+export type LinkedVideo = { source: string; alt: string }
+const LINK_TOKEN = /(?<!!)\[([^\]\n]*)\]\((?:<([^>\n]+)>|([^()\s]+(?:\([^()\n]*\))?[^()\s]*))(?:\s+(?:"[^"\n]*"|'[^'\n]*'))?\s*\)/g
+const REFERENCE_LINK_TOKEN = /(?<!!)\[([^\]\n]+)\]\[([^\]\n]*)\]/g
+const SHORTCUT_LINK_TOKEN = /(?<!!)\[([^\]\n]+)\](?![([:])/g
+const CODE_SPAN_TOKEN = /(`+)([^`\n]+?)\1(?!`)/g
+const IMAGE_TOKEN_STRIP = /!\[[^\]\n]*\](?:\([^)\n]*\)|\[[^\]\n]*\])?/g
+const videoBaseName = (value: string) => value.split(/[\\/]/).pop() || value
+const linkLabel = (text: string) => text.replace(/[`*_~]/g, '').trim()
+
+/**
+ * The supported local videos a reply's prose links to: ordinary and reference-style Markdown links anywhere in
+ * the text (a sentence, a list item, a quote), plus inline code references the daemon resolved to a video file
+ * (`resolvedFile`). External URLs, embeds, code spans and fences, and unsupported files stay as they are; the
+ * same clip linked twice in one piece gets one player. Playback itself is the existing card's, on click only.
+ */
+export function linkedVideos(text: string, definitions?: Map<string, ReferenceDefinition>, resolvedFile?: (path: string) => string | null | undefined): LinkedVideo[] {
+  if (!VIDEO_EXT_HINT.test(text)) return []
+  const out: LinkedVideo[] = [], seen = new Set<string>()
+  const add = (source: string, label: string) => {
+    const reference = videoReference(source)
+    if (reference?.kind !== 'local' || seen.has(reference.value) || out.length >= 8) return
+    seen.add(reference.value)
+    out.push({ source, alt: linkLabel(label) || videoBaseName(reference.value) })
+  }
+  let fence = ''
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine
+    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)
+    if (fence) { if (marker && marker[1]![0] === fence[0] && marker[1]!.length >= fence.length) fence = ''; continue }
+    if (marker) { fence = marker[1]!; continue }
+    // A definition line names where a reference points; only a use of it is a link in the reply.
+    if (/^ {0,3}\[[^\]\n]+\]:/.test(line)) continue
+    if (resolvedFile && line.includes('`')) {
+      for (const span of line.matchAll(CODE_SPAN_TOKEN)) {
+        const candidate = fileRefCandidate(span[2]!)
+        if (!candidate) continue
+        const exact = candidate.text !== candidate.path ? resolvedFile(candidate.text) : null
+        const resolved = exact ?? resolvedFile(candidate.path)
+        if (resolved) add(resolved, videoBaseName(resolved))
+      }
+    }
+    const prose = line.replace(CODE_SPAN_TOKEN, ' ').replace(IMAGE_TOKEN_STRIP, ' ')
+    for (const m of prose.matchAll(LINK_TOKEN)) add((m[2] ?? m[3] ?? '').trim(), m[1]!)
+    if (!definitions?.size) continue
+    const rest = prose.replace(LINK_TOKEN, ' ')
+    for (const m of rest.matchAll(REFERENCE_LINK_TOKEN)) {
+      const definition = definitions.get(normalizeReferenceLabel(m[2]!.trim() ? m[2]! : m[1]!))
+      if (definition) add(definition.destination, m[1]!)
+    }
+    for (const m of rest.replace(REFERENCE_LINK_TOKEN, ' ').matchAll(SHORTCUT_LINK_TOKEN)) {
+      if (m[1]!.trim().startsWith('^')) continue
+      const definition = definitions.get(normalizeReferenceLabel(m[1]!))
+      if (definition) add(definition.destination, m[1]!)
+    }
+  }
+  return out
 }
 
 /** The images of a line holding nothing else, or null when the line is prose (including an unresolved reference image). */
@@ -339,8 +402,8 @@ export function markdownParts(source: string): MarkdownPart[] {
   const parts: MarkdownPart[] = []
   const lines = source.split('\n')
   let prose: string[] = [], code: string[] = [], fence = '', language = ''
-  const push = (kind: MarkdownPart['kind'], text: string, lang?: string, alt?: string, closed?: boolean, extra?: { isVideo?: boolean; poster?: string }) => {
-    if (text) parts.push({ kind, text, language: lang, ...(alt !== undefined ? { alt } : {}), ...(closed !== undefined ? { closed } : {}), ...(extra?.isVideo ? { isVideo: true } : {}), ...(extra?.poster ? { poster: extra.poster } : {}), key: String(parts.length) })
+  const push = (kind: MarkdownPart['kind'], text: string, lang?: string, alt?: string, closed?: boolean, extra?: { isVideo?: boolean; poster?: string; link?: string }) => {
+    if (text) parts.push({ kind, text, language: lang, ...(alt !== undefined ? { alt } : {}), ...(closed !== undefined ? { closed } : {}), ...(extra?.isVideo ? { isVideo: true } : {}), ...(extra?.poster ? { poster: extra.poster } : {}), ...(extra?.link ? { link: extra.link } : {}), key: String(parts.length) })
   }
   // Reference images resolve against the whole document's definitions, including ones after a fence.
   const definitions = collectReferenceDefinitions(source)
@@ -699,7 +762,7 @@ function useChatLinkHandler() {
   return { threadId, pane, linkProps, overlays }
 }
 
-export const Prose = memo(function Prose({ text, definitions }: { text: string; definitions?: string }) {
+export const Prose = memo(function Prose({ text, definitions, linkedVideos: showLinkedVideos = true }: { text: string; definitions?: string; linkedVideos?: boolean }) {
   const t = useTheme()
   const { threadId, pane, linkProps, overlays } = useChatLinkHandler()
   const refs = text.includes('koko://')
@@ -743,6 +806,11 @@ export const Prose = memo(function Prose({ text, definitions }: { text: string; 
         : <FencedMarkdown key={i} source={withReferenceDefinitions(transform(segment.text), definitions ?? '')} theme={theme} skipRepair skipAlerts {...linkProps} style={{ color: t.text, userSelect: 'text' }} />)}
     </div>
   }
+  // A linked local clip plays below its link (#417); the link and its file menu stay as written. The
+  // standalone-link row passes `linkedVideos={false}` because it draws the player beside this link itself.
+  const players = useMemo(() => showLinkedVideos
+    ? linkedVideos(text, collectReferenceDefinitions(`${definitions ?? ''}\n${text}`), fileOf)
+    : [], [showLinkedVideos, text, definitions, fileOf])
   return <>
     {mathSegments?.some(segment => segment.kind === 'math')
       ? <div testId="reply-prose" style={{ display: 'flex', flexDirection: 'column', gap: BLOCK_MARGIN }}>
@@ -751,6 +819,7 @@ export const Prose = memo(function Prose({ text, definitions }: { text: string; 
           : <div key={i} style={{ display: 'flex', flexDirection: 'column' }}>{alertNode(segment.text)}</div>)}
       </div>
       : alertNode(text)}
+    {players.map(video => <ThreadImage key={video.source} threadId={threadId} source={video.source} alt={video.alt} isVideo />)}
     {overlays}
   </>
 })
@@ -778,7 +847,7 @@ const REPLY_CULL = PATCHED_NATIVE && process.env.KOKO_REPLY_CULL !== '0'
 /** Pieces stay mounted this far above and below the visible part of a reply, so a scroll finds them painted. */
 const OVERSCAN = Number(process.env.KOKO_REPLY_OVERSCAN ?? 600)
 
-type Piece = { kind: 'text'; text: string } | { kind: 'image'; source: string; alt: string; isVideo?: boolean; poster?: string } | { kind: 'alert'; alert: import('./mdDialects.ts').AlertKind; body: string }
+type Piece = { kind: 'text'; text: string } | { kind: 'image'; source: string; alt: string; isVideo?: boolean; poster?: string; link?: string } | { kind: 'alert'; alert: import('./mdDialects.ts').AlertKind; body: string }
 type Measured = { piece: Piece; width: number; height: number }
 
 /**
@@ -1083,7 +1152,7 @@ function splitBoxStyle(style: MarkdownProps['style']): [Record<string, unknown>,
  *  just follows the tail) re-lays out all of it; pieces well outside the visible part are therefore spacers of their
  *  measured height, and a frame lays out what is on screen. Clamping is the caller's choice (`ClampedMarkdown` for
  *  agent-to-agent messages), never a cut here. */
-export const BoundedMarkdown = memo(function BoundedMarkdown({ text, tone = 'bright', stream, at }: { text: string; tone?: 'bright' | 'muted'; stream?: MarkdownStream; at?: string }) {
+export const BoundedMarkdown = memo(function BoundedMarkdown({ text, tone = 'bright', stream, at, linkedVideos: showLinkedVideos = false }: { text: string; tone?: 'bright' | 'muted'; stream?: MarkdownStream; at?: string; linkedVideos?: boolean }) {
   const t = useTheme()
   const { threadId, linkProps: linkHandlers, overlays } = useChatLinkHandler()
   // The reply's reference definitions, carried into every piece so a definition resolves uses in earlier pieces
@@ -1091,10 +1160,15 @@ export const BoundedMarkdown = memo(function BoundedMarkdown({ text, tone = 'bri
   const definitions = useMemo(() => collectReferenceDefinitions(text), [text])
   const definitionText = useMemo(() => referenceDefinitionText(definitions.values()), [definitions])
   const wikiResolve = useWikiResolver(text, threadId, !stream)
+  // Assistant replies only (#417): inline code naming a workspace file resolves like settled prose, so a
+  // resolved clip reference gets its player. Streaming text never asks the daemon.
+  const fileCandidates = useMemo(() => showLinkedVideos && !stream ? fileRefCandidates(text) : [], [showLinkedVideos, stream, text])
+  const fileOf = useFileRefs(threadId, fileCandidates)
   const transform = useCallback((segment: string) => {
     const repaired = repairTables(segment)
-    return wikiResolve ? resolveWikiLinks(repaired, wikiResolve) : repaired
-  }, [wikiResolve])
+    const wiki = wikiResolve ? resolveWikiLinks(repaired, wikiResolve) : repaired
+    return showLinkedVideos && !stream && wiki.includes('`') ? linkifyFileRefs(wiki, fileOf) : wiki
+  }, [wikiResolve, showLinkedVideos, stream, fileOf])
   // Text pieces, the images that stand on their own lines between them, and alert callouts, in order.
   const pieces = useMemo(() => splitImages(text, definitions).flatMap((segment): Piece[] =>
     segment.kind === 'image' ? [segment] : splitAlerts(segment.text).flatMap((part): Piece[] =>
@@ -1161,11 +1235,22 @@ export const BoundedMarkdown = memo(function BoundedMarkdown({ text, tone = 'bri
             {split.tail ? <StreamMarkdown source={withReferenceDefinitions(split.tail, definitionText)} {...(MARKDOWN_STREAM ? { theme, stream } : { theme: withStream(theme, stream) })} {...linkHandlers} style={style} /> : null}
           </div>
         }
+        const players = showLinkedVideos && piece.kind !== 'image'
+          ? linkedVideos(piece.kind === 'alert' ? piece.body : piece.text, definitions, fileOf)
+          : []
+        const withPlayers = (node: ReactNode) => players.length
+          ? <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>{node}{players.map(video => <ThreadImage key={video.source} threadId={threadId} source={video.source} alt={video.alt} at={at} isVideo />)}</div>
+          : node
         const body = piece.kind === 'image'
-          ? <ThreadImage threadId={threadId} source={piece.source} alt={piece.alt} at={at} poster={piece.poster} isVideo={piece.isVideo} />
+          ? (showLinkedVideos && piece.link
+            ? <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
+                <FencedMarkdown source={piece.link} definitions={definitionText} skipRepair skipAlerts threadId={threadId} theme={theme} {...linkHandlers} style={style} />
+                <ThreadImage threadId={threadId} source={piece.source} alt={piece.alt} at={at} poster={piece.poster} isVideo={piece.isVideo} />
+              </div>
+            : <ThreadImage threadId={threadId} source={piece.source} alt={piece.alt} at={at} poster={piece.poster} isVideo={piece.isVideo} />)
           : piece.kind === 'alert'
-          ? <AlertCallout kind={piece.alert}>{stream && last ? renderStreamingOrSettled(piece.body) : <FencedMarkdown source={piece.body} definitions={definitionText} skipRepair skipAlerts threadId={threadId} theme={last && !MARKDOWN_STREAM ? withStream(theme, stream) : theme} {...(last && MARKDOWN_STREAM && stream ? { stream } : {})} {...linkHandlers} style={style} />}</AlertCallout>
-          : (stream && last ? renderStreamingOrSettled(piece.text) : <FencedMarkdown source={piece.text} definitions={definitionText} skipRepair skipAlerts threadId={threadId} theme={last && !MARKDOWN_STREAM ? withStream(theme, stream) : theme} {...(last && MARKDOWN_STREAM && stream ? { stream } : {})} {...linkHandlers} style={style} />)
+          ? withPlayers(<AlertCallout kind={piece.alert}>{stream && last ? renderStreamingOrSettled(piece.body) : <FencedMarkdown source={piece.body} definitions={definitionText} skipRepair skipAlerts threadId={threadId} theme={last && !MARKDOWN_STREAM ? withStream(theme, stream) : theme} {...(last && MARKDOWN_STREAM && stream ? { stream } : {})} {...linkHandlers} style={style} />}</AlertCallout>)
+          : withPlayers(stream && last ? renderStreamingOrSettled(piece.text) : <FencedMarkdown source={piece.text} definitions={definitionText} skipRepair skipAlerts threadId={threadId} theme={last && !MARKDOWN_STREAM ? withStream(theme, stream) : theme} {...(last && MARKDOWN_STREAM && stream ? { stream } : {})} {...linkHandlers} style={style} />)
         const flex = piece.kind === 'image' ? { display: 'flex' as const } : { display: 'flex' as const, flexDirection: 'column' as const }
         if (!cull || last) return <div key={i} style={{ ...flex, ...(gap ? { marginTop: gap } : {}) }}>{body}</div>
         return <MeasuredPiece key={i} index={i} piece={piece} gap={gap} flex={flex} onMeasure={measure}>{body}</MeasuredPiece>
@@ -1175,7 +1260,7 @@ export const BoundedMarkdown = memo(function BoundedMarkdown({ text, tone = 'bri
   </>
 })
 
-const samePiece = (a: Piece, b: Piece) => a.kind === 'text' ? b.kind === 'text' && a.text === b.text : a.kind === 'alert' ? b.kind === 'alert' && a.alert === b.alert && a.body === b.body : b.kind === 'image' && a.source === b.source && a.alt === b.alt && a.isVideo === b.isVideo && a.poster === b.poster
+const samePiece = (a: Piece, b: Piece) => a.kind === 'text' ? b.kind === 'text' && a.text === b.text : a.kind === 'alert' ? b.kind === 'alert' && a.alert === b.alert && a.body === b.body : b.kind === 'image' && a.source === b.source && a.alt === b.alt && a.isVideo === b.isVideo && a.poster === b.poster && a.link === b.link
 
 /** A mounted piece that reports its painted height whenever it changes (a first paint can still be short). */
 function MeasuredPiece({ index, piece, gap, flex, onMeasure, children }: { index: number; piece: Piece; gap: number; flex: { display: 'flex'; flexDirection?: 'column' }; onMeasure: (index: number, piece: Piece, width: number, height: number) => void; children: ReactNode }) {
