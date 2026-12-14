@@ -42,6 +42,8 @@ import { PreviewResizeCapture } from './resize.tsx'
 import { MiniResize, type MiniCorner } from './MiniResize.tsx'
 import { MiniChrome } from './MiniChrome.tsx'
 import { PreviewChrome } from './Chrome.tsx'
+import { PreviewFindBar } from './FindBar.tsx'
+import { closePreviewFind, openPreviewFind, stepPreviewFind } from './controls.ts'
 import { PortForwardBar } from './PortForwardBar.tsx'
 import { SlowLoadStrip } from './SlowLoad.tsx'
 import { RecordStrip } from './RecordBar.tsx'
@@ -103,6 +105,7 @@ export function PreviewPane({ threadId }: { threadId: string }) {
   const openServer = (server: DiscoveredServer) => void openRemoteServer(threadId, { id: server.machine.machineId, name: shortMachineName(server.machine.name), port: server.port, path: addressPath(server.url), scheme: new URL(server.url).protocol === 'https:' ? 'https' : 'http' })
   return <div testId="dock-preview" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
     <PreviewChrome threadId={threadId} />
+    <PreviewFindBar threadId={threadId} />
     <RecordStrip threadId={threadId} />
     {entry && s.device && <DeviceToolbar threadId={threadId} />}
     {s.error && <div testId="preview-error" style={{ padding: 12 }}><Label color={t.red} size={12}>{s.error}</Label></div>}
@@ -186,6 +189,12 @@ export function PreviewIntegration({ insetBottom = 0 }: { insetBottom?: number }
     const target = session && getActiveRegion() === 'dock' ? session : id
     if (e.key === 'l' && !e.modifiers?.alt) { revealBrowser(target); setPreview(target, { focusAddress: Date.now() }); return true }
     if (e.key === 'r' && !e.modifiers?.alt) { previewCommand(target, 'reload', !!e.modifiers?.shift); return true }
+    // Find on page (#439): the dock region's ⌘F is the preview's, not the thread's; ⌘G steps while it is open.
+    if (getActiveRegion() !== 'dock' || !webHost.available) return
+    const state = previewState(target), current = state.entries[state.index]
+    if (!current || current.kind === 'external') return
+    if (e.key === 'f' && !e.modifiers?.alt && !e.modifiers?.shift) { openPreviewFind(target); return true }
+    if (e.key === 'g' && !e.modifiers?.alt && state.findOpen) { stepPreviewFind(target, e.modifiers?.shift ? -1 : 1); return true }
   }), [id, session, page, settings])
   useEffect(() => {
     if (!connected) return

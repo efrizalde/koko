@@ -5,7 +5,7 @@ import { useGpuix, motion, type PublicInstance } from '@gpuix/react'
 import { Alert02Icon, FlashIcon, LinkSquare02Icon, SmartPhone01Icon, PictureInPictureIcon } from '@hugeicons/core-free-icons'
 import { glyph, Icon, ICONS } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
-import { Menu, MenuItem, MenuLabel, MenuSeparator, Tip } from '../nav/overlay.tsx'
+import { Menu, MenuItem, MenuLabel, MenuSeparator, MenuSub, Tip } from '../nav/overlay.tsx'
 import { Badge } from '../kit/Badge.tsx'
 import { portLabel } from '../../../../packages/koko-client/src/machineUtilities.ts'
 import { usePorts } from './ports.ts'
@@ -30,9 +30,10 @@ import { stripUrlCredentials } from '../nav/copySurface.ts'
 import { canShowFileInExplorer, showFileInExplorer } from '../dock/explorerSelection.ts'
 import { currentAddress } from './address.ts'
 import { closePreview, launchPreview, navigatePreview, openPreview, setPreview, setPreviewFast, setPreviewProxy, usePreview } from './store.ts'
-import { previewCommand } from './Surface.tsx'
 import { browserOwner } from './identity.ts'
 import { RecordButton, RecordMenuItems } from './RecordBar.tsx'
+import { APPEARANCES, DEFAULT_ZOOM, openPreviewFind, setPreviewAppearance, setPreviewZoom, stepZoom, zoomLabel } from './controls.ts'
+import { previewCommand, previewDocumentId } from './Surface.tsx'
 const deviceIcon = glyph(SmartPhone01Icon), floatIcon = glyph(PictureInPictureIcon), externalIcon = glyph(LinkSquare02Icon), warningIcon = glyph(Alert02Icon), fastIcon = glyph(FlashIcon)
 
 export function PreviewChrome({ threadId }: { threadId: string }) {
@@ -78,6 +79,13 @@ export function PreviewChrome({ threadId }: { threadId: string }) {
   }
   // Device sizes and the mini player drive the embedded page; with no web view the page is in the browser.
   const embedded = webHost.available
+  const pageControls = embedded && !!entry && entry.kind !== 'external'
+  const zoom = s.zoom ?? DEFAULT_ZOOM
+  const clearData = (kind: 'cookies' | 'cache') => {
+    webHost.clearData(previewDocumentId(threadId), kind)
+    // Reload so the signed-out / fresh-assets state is what the preview shows, not the page it replaced.
+    previewCommand(threadId, 'reload', kind === 'cache')
+  }
   const deviceLabel = s.device ? 'Hide device toolbar' : 'Show device toolbar', floatLabel = s.floating ? 'Return to tab' : 'Float over chat'
   return <div testId="preview-chrome" style={{ display: 'flex', alignItems: 'center', height: 36, flexShrink: 0, gap: 4, paddingLeft: 8, paddingRight: 6, position: 'relative', borderBottomWidth: 1, borderColor: t.surfaceDivider }}>
     <div role="group" aria-label="Navigation" style={{ display: 'flex', gap: 2 }}>
@@ -98,29 +106,45 @@ export function PreviewChrome({ threadId }: { threadId: string }) {
       {/* Shown while the bar is hovered: `t-reveal` (150 ms in with a 4 px slide, 100 ms out), inert while hidden. */}
       {entry && !editing && <div paintTransform={revealTransform(hover)} style={{ ...(hover ? {} : { pointerEvents: 'none' }), ...(PATCHED_NATIVE ? {} : { opacity: hover ? 1 : 0 }) }}><div style={{ opacity: fileRemote ? 0.4 : 1 }}><IconButton testId="preview-browser" icon={externalIcon} size="sm" glyph={13} label={fileRemote ? `This file is on ${environment.name}` : 'Open in browser'} onClick={() => !fileRemote && void launchPreview(threadId)} /></div></div>}
     </div>
-    {entry && <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
-      {embedded && entry.kind !== 'external' && <RecordButton threadId={threadId} />}
-      {!narrow && embedded && <><IconButton testId="preview-device" icon={deviceIcon} size="md" label={deviceLabel} active={s.device} onClick={() => setPreview(threadId, { device: !s.device })} /><IconButton testId="preview-float" icon={floatIcon} size="md" label={floatLabel} active={s.floating} onClick={() => entry.kind !== 'external' && setPreview(threadId, { floating: !s.floating })} /></>}
+    <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+      {entry && embedded && entry.kind !== 'external' && <RecordButton threadId={threadId} />}
+      {entry && !narrow && embedded && <><IconButton testId="preview-device" icon={deviceIcon} size="md" label={deviceLabel} active={s.device} onClick={() => setPreview(threadId, { device: !s.device })} /><IconButton testId="preview-float" icon={floatIcon} size="md" label={floatLabel} active={s.floating} onClick={() => entry.kind !== 'external' && setPreview(threadId, { floating: !s.floating })} /></>}
       <Menu align="end" testId="preview-more" minWidth={224} trigger={() => <IconButton icon={N.ellipsis} label="More" size="md" />}>
-        {narrow && embedded && <><MenuItem id="device" testId="preview-device" label={deviceLabel} icon={deviceIcon} onSelect={() => setPreview(threadId, { device: !s.device })} /><MenuItem id="float" testId="preview-float" label={floatLabel} icon={floatIcon} disabled={entry.kind === 'external'} onSelect={() => setPreview(threadId, { floating: !s.floating })} /></>}
-        {embedded && entry.kind !== 'external' && <RecordMenuItems threadId={threadId} />}
-        {embedded && <MenuItem id="fresh" testId="preview-fresh" label="Reload without cache" icon={N.refresh} onSelect={() => previewCommand(threadId, 'reload', true)} />}
-        <MenuItem id="copy" label="Copy address" icon={ICONS.copy} shortcut={SHORTCUT.copySurface} onSelect={() => copyText(stripUrlCredentials(address?.full ?? ''))} />
-        <MenuItem id="browser" label="Open in browser" icon={externalIcon} disabled={fileRemote} onSelect={() => void launchPreview(threadId)} />
-        {entry.target?.kind === 'file' && entry.target.in_project && <MenuItem id="explorer" testId="preview-explorer" label="Show file in Explorer" icon={N.folder} disabled={!thread?.project_id || !canShowFileInExplorer(owner, thread.project_id, explorerPath)} onSelect={showExplorer} />}
+        {entry && narrow && embedded && <><MenuItem id="device" testId="preview-device" label={deviceLabel} icon={deviceIcon} onSelect={() => setPreview(threadId, { device: !s.device })} /><MenuItem id="float" testId="preview-float" label={floatLabel} icon={floatIcon} disabled={entry.kind === 'external'} onSelect={() => setPreview(threadId, { floating: !s.floating })} /></>}
+        {entry && embedded && entry.kind !== 'external' && <RecordMenuItems threadId={threadId} />}
+        {/* Page controls (#439): disabled, menu still readable, when no page is open or it lives in the browser. */}
+        <MenuItem id="find" testId="preview-find" label="Find on page" icon={N.search} shortcut="⌘F" disabled={!pageControls} onSelect={() => openPreviewFind(threadId)} />
+        <MenuSub id="appearance" testId="preview-appearance" label="Appearance" icon={s.appearance === 'dark' ? N.moon : N.sun} hint={APPEARANCES.find(a => a.id === (s.appearance ?? 'system'))?.label} disabled={!pageControls}>
+          {APPEARANCES.map(a => <MenuItem key={a.id} id={`appearance-${a.id}`} testId={`preview-appearance-${a.id}`} label={a.label} checked={(s.appearance ?? 'system') === a.id} onSelect={() => setPreviewAppearance(threadId, a.id)} />)}
+        </MenuSub>
+        <div testId="preview-zoom" role="group" aria-label="Zoom" onMouseDown={() => {}} style={{ display: 'flex', alignItems: 'center', gap: 2, minHeight: 26, paddingLeft: 8, paddingRight: 4, opacity: pageControls ? 1 : 0.64 }}>
+          <Label color={t.text} style={{ flexGrow: 1 }}>Zoom</Label>
+          <IconButton testId="preview-zoom-out" icon={N.zoomOut} size="sm" label="Zoom out" disabled={!pageControls || zoom <= 25} onClick={() => setPreviewZoom(threadId, stepZoom(zoom, -1))} />
+          <div style={{ display: 'flex', minWidth: 44, justifyContent: 'center' }}><Label color={t.textSecondary} size={12} weight={500}>{zoomLabel(zoom)}</Label></div>
+          <IconButton testId="preview-zoom-in" icon={N.zoomIn} size="sm" label="Zoom in" disabled={!pageControls || zoom >= 500} onClick={() => setPreviewZoom(threadId, stepZoom(zoom, 1))} />
+          <IconButton testId="preview-zoom-reset" icon={N.actualSize} size="sm" label="Reset zoom" disabled={!pageControls || zoom === DEFAULT_ZOOM} onClick={() => setPreviewZoom(threadId, DEFAULT_ZOOM)} />
+        </div>
         <MenuSeparator />
-        {entry.kind === 'server' && environment.local && !entry.fast && <MenuItem id="proxy" testId="preview-proxy" checked={!!entry.proxy} label="Preview through Koko" onSelect={() => setPreviewProxy(threadId, !entry.proxy)} />}
-        {entry.fast && <MenuItem id="fast" testId="preview-fast-toggle" checked={entry.fast.on} label="Fast loading (HTTP/2)" icon={fastIcon} onSelect={() => setPreviewFast(threadId, !entry.fast!.on)} />}
-        {environment.local && forwardFrom.length > 0 && <MenuItem id="forward" testId="preview-forward-open" label="Forward a port from…" icon={N.globe} onSelect={() => setPreview(threadId, { forwardOpen: true, forwardMachine: entry.machine?.id })} />}
+        {embedded && <MenuItem id="fresh" testId="preview-fresh" label="Reload without cache" icon={N.refresh} disabled={!entry} onSelect={() => previewCommand(threadId, 'reload', true)} />}
+        <MenuItem id="copy" label="Copy address" icon={ICONS.copy} shortcut={SHORTCUT.copySurface} disabled={!entry} onSelect={() => copyText(stripUrlCredentials(address?.full ?? ''))} />
+        <MenuItem id="browser" label="Open in browser" icon={externalIcon} disabled={!entry || fileRemote} onSelect={() => void launchPreview(threadId)} />
+        {entry?.target?.kind === 'file' && entry.target.in_project && <MenuItem id="explorer" testId="preview-explorer" label="Show file in Explorer" icon={N.folder} disabled={!thread?.project_id || !canShowFileInExplorer(owner, thread.project_id, explorerPath)} onSelect={showExplorer} />}
+        <MenuSeparator />
+        {entry?.kind === 'server' && environment.local && !entry.fast && <MenuItem id="proxy" testId="preview-proxy" checked={!!entry.proxy} label="Preview through Koko" onSelect={() => setPreviewProxy(threadId, !entry.proxy)} />}
+        {entry?.fast && <MenuItem id="fast" testId="preview-fast-toggle" checked={entry.fast.on} label="Fast loading (HTTP/2)" icon={fastIcon} onSelect={() => setPreviewFast(threadId, !entry.fast!.on)} />}
+        {environment.local && forwardFrom.length > 0 && <MenuItem id="forward" testId="preview-forward-open" label="Forward a port from…" icon={N.globe} onSelect={() => setPreview(threadId, { forwardOpen: true, forwardMachine: entry?.machine?.id })} />}
         {ports.forwards.length > 0 && <>
           <MenuLabel>Forwarded ports</MenuLabel>
           {/* A manual forward stays until it is stopped; a preview's closes by itself once no browser shows it (#350). */}
           {ports.forwards.map(f => <MenuItem key={f.id} id={`port-${f.id}`} testId={`preview-port-${f.local_port}`} label={portLabel(f)} icon={N.x} trailing={f.origin === 'preview' ? undefined : <Tip label="Stays open until you stop it" size={14}><div testId={`preview-port-pinned-${f.local_port}`} style={{ display: 'flex', flexShrink: 0 }}><Icon source={ICONS.pin} size={14} color={t.textSecondary} /></div></Tip>} onSelect={() => void ports.stop(f.id).catch(e => toastProblem(e, { action: 'stop the forward' }))} />)}
           <MenuSeparator />
         </>}
-        <MenuItem id="close" testId="preview-close" label="Close page" icon={N.x} onSelect={() => closePreview(threadId)} />
+        <MenuSeparator />
+        <MenuItem id="clear-cookies" testId="preview-clear-cookies" label="Clear cookies" description="Signs this preview out. Other previews and your browser keep theirs." disabled={!pageControls} onSelect={() => clearData('cookies')} />
+        <MenuItem id="clear-cache" testId="preview-clear-cache" label="Clear cache" description="Forces fresh assets on the next load of this preview." disabled={!pageControls} onSelect={() => clearData('cache')} />
+        <MenuItem id="close" testId="preview-close" label="Close page" icon={N.x} disabled={!entry} onSelect={() => closePreview(threadId)} />
       </Menu>
-    </div>}
+    </div>
     {s.loading && <motion.div testId="preview-loading" initial={{ width: (bounds?.width ?? 360) * (REDUCED_MOTION ? 0.9 : 0.04) }} animate={{ width: (bounds?.width ?? 360) * 0.9 }} transition={{ duration: REDUCED_MOTION ? 0 : 5.3, ease: [0.1, 0.5, 0.2, 1] }} style={{ position: 'absolute', left: 0, bottom: 0, height: 2, backgroundColor: t.link, borderTopRightRadius: 9999, borderBottomRightRadius: 9999, pointerEvents: 'none' }} />}
   </div>
 }
