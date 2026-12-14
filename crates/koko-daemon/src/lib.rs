@@ -1,4 +1,5 @@
 mod access;
+mod account_commands;
 mod account_identity;
 mod account_login;
 mod acp_agents;
@@ -266,6 +267,19 @@ fn login_service_log(login_service: bool, root: &std::path::Path) -> Option<std:
 }
 
 pub fn run() -> Result<()> {
+    // A provider account's terminal command re-enters this binary to resolve
+    // its secrets at run time (#295); that is not a daemon start.
+    let mut args = std::env::args_os();
+    let _program = args.next();
+    if args.next().is_some_and(|arg| arg == "account-exec") {
+        let rest: Vec<std::ffi::OsString> = args.collect();
+        widen_path();
+        if let Err(error) = account_commands::exec_from_args(&rest) {
+            eprintln!("{error:#}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     runtime()?.block_on(serve())
 }
 
@@ -577,6 +591,8 @@ async fn serve() -> Result<()> {
     let listener = listener.tap_io(|socket| {
         let _ = socket.set_nodelay(true);
     });
+    // Recovery and the workers are up: the readiness probe may say so.
+    state.startup_ready.store(true, std::sync::atomic::Ordering::SeqCst);
     axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).with_graceful_shutdown(shutdown).await?;
     queue_worker.abort();
     notes_worker.abort();

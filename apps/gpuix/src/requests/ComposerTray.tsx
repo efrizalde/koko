@@ -19,7 +19,7 @@ import { useGpuix, type PublicInstance } from '@gpuix/react'
 import type { QueuedMessage, RuntimeTask, Thread } from '../../../../packages/koko-client/src/types.ts'
 import { commandSummary, queuedPreview, trayDefaultOpen, traySummary, type TrayCounts } from '../../../../packages/koko-client/src/composerTray.ts'
 import { stoppableSubagents, subagentCounts, subagentDetail, subagentSpan, subagentThreadPhase, subagentTypeLabel, type SubagentPhase } from '../../../../packages/koko-client/src/subagents.ts'
-import { Icon } from '../icons.tsx'
+import { AttentionDot, Icon } from '../icons.tsx'
 import { G } from '../composer/glyphs.ts'
 import { Dim, Leave, useLeavingList } from '../composer/motion.tsx'
 import { SECTION_LABEL, SectionLabel } from '../composer/Menu.tsx'
@@ -455,7 +455,7 @@ const HelperRow = memo(function HelperRow({ thread }: { thread: Thread }) {
   const amber = t.variant === 'dark' ? '#fcd34d' : '#d97706'
   return (
     <Row testId={`helper-${thread.id}`} onOpen={() => openThread(thread.id, (thread as StateThread).machineId)}
-      glyph={thread.status === 'running' ? <ProviderMark kind={thread.provider.kind} size={14} /> : approval ? <Icon source={G.hand} size={14} color={amber} /> : thread.status === 'failed' ? <Icon source={T.alert} size={14} color={t.red} /> : <Icon source={T.check} size={14} color={ink(t, 0.45)} />}>
+      glyph={thread.status === 'running' ? <ProviderMark kind={thread.provider.kind} size={14} /> : approval ? <AttentionDot variant={t.variant} testId={`helper-attention-${thread.id}`} /> : thread.status === 'failed' ? <Icon source={T.alert} size={14} color={t.red} /> : <Icon source={T.check} size={14} color={ink(t, 0.45)} />}>
       <Title>{thread.title || 'Untitled'}</Title>
       <Meta color={approval ? amber : thread.status === 'failed' ? t.red : undefined}>{thread.status === 'running' ? 'Helper' : approval ? waiting : thread.status === 'failed' ? 'Failed' : 'Helper · idle'}</Meta>
     </Row>

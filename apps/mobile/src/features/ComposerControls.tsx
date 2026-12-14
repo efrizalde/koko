@@ -135,7 +135,7 @@ export function ComposerControls({
         style={{ width: 44, alignItems: "center" }}
       >
         <Icon
-          name="lock.shield"
+          name={mode === "supervised" ? "lock" : mode === "full-access" ? "lock.open" : "lock.shield"}
           size={19}
           color={mode === "full-access" ? colors.warning : colors.secondary}
         />
@@ -489,7 +489,7 @@ export function ComposerOptions({
                 key={m.value}
                 title={m.label}
                 subtitle={isRefusedMode(refusals, m.value) ? "Not available for this agent" : m.detail}
-                leading={m.value === "full-access" ? <Icon name="lock.open" size={20} color={colors.warning} /> : "lock.shield"}
+                leading={m.value === "full-access" ? <Icon name="lock.open" size={20} color={colors.warning} /> : m.value === "supervised" ? "lock" : "lock.shield"}
                 checked={mode === m.value}
                 disabled={busy || locked || isRefusedMode(refusals, m.value)}
                 onPress={() => void update({ permission_mode: m.value }).then((saved) => saved && router.back())}

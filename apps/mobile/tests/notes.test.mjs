@@ -350,3 +350,80 @@ test("the project filter keeps Global notes, or every note of one project", () =
   assert.equal(model.saveStatusText("saved", true), "Waiting for machine");
   assert.equal(model.saveStatusText("saved", false), "Saved");
 });
+
+test("project chips list All, Global, then projects with live notes by name", () => {
+  const projects = [
+    { id: "p2", name: "beta" },
+    { id: "p1", name: "Alpha" },
+    { id: "p3", name: "Gamma" },
+    { id: "free", name: "Chats" },
+    { id: "away", name: "Elsewhere" },
+  ];
+  const notes = [
+    summary("g"),
+    summary("a", { scope: "project", project_id: "p1" }),
+    summary("b", { scope: "thread", project_id: "p2", thread_id: "t", pinned: true }),
+    summary("gone", { scope: "project", project_id: "p3", deleted_at: "2026-10-04T00:00:00Z" }),
+    summary("chat", { scope: "thread", project_id: "free", thread_id: "c" }),
+    summary("other-space", { scope: "project", project_id: "away" }),
+  ];
+  const inSpace = (id) => !id || id !== "away";
+  const isFreeChat = (id) => id === "free";
+  assert.deepEqual(
+    model.noteProjectChips(notes, projects, "all", inSpace, isFreeChat),
+    [
+      { id: "all", label: "All" },
+      { id: "global", label: "Global" },
+      { id: "p1", label: "Alpha" },
+      { id: "p2", label: "beta" },
+    ],
+    "deleted-only, free-chat, and other-space projects get no chip",
+  );
+  // The active filter keeps its chip when its project empties or is elsewhere.
+  assert.deepEqual(
+    model.noteProjectChips(notes, projects, "p3", inSpace, isFreeChat).map((c) => c.id),
+    ["all", "global", "p1", "p2", "p3"],
+  );
+  assert.deepEqual(
+    model.noteProjectChips([], projects, "away", inSpace, isFreeChat),
+    [
+      { id: "all", label: "All" },
+      { id: "global", label: "Global" },
+      { id: "away", label: "Elsewhere" },
+    ],
+  );
+  assert.deepEqual(
+    model.noteProjectChips([], projects, "global", inSpace, isFreeChat).map((c) => c.id),
+    ["all", "global"],
+    "All and Global always show, even with no notes",
+  );
+});
+
+test("pinned gallery is two columns until text size squeezes a card", () => {
+  assert.equal(model.pinnedGalleryColumns(390), 2, "phone width at default text");
+  assert.equal(model.pinnedGalleryColumns(390, 1.3), 1, "large text collapses to one");
+  assert.equal(model.pinnedGalleryColumns(320), 1, "narrow phone is one column");
+  assert.equal(model.pinnedGalleryColumns(760, 1.6), 2, "wide content stays two, never more");
+  assert.equal(model.pinnedGalleryColumns(344), 2, "exactly 150 pt per card still pairs");
+  assert.equal(model.pinnedGalleryColumns(343), 1);
+  assert.deepEqual(model.pinnedGalleryRows([1, 2, 3], 2), [[1, 2], [3]]);
+  assert.deepEqual(model.pinnedGalleryRows([1, 2, 3], 1), [[1], [2], [3]]);
+  assert.deepEqual(model.pinnedGalleryRows([], 2), []);
+});
+
+test("pinned card preview does not repeat an untitled note's first line", () => {
+  assert.equal(
+    model.notePreviewText({ title: "Plan", preview: "ship it\nsoon" }),
+    "ship it soon",
+  );
+  assert.equal(
+    model.notePreviewText({ title: "", preview: "Buy milk\nand eggs for the week" }),
+    "and eggs for the week",
+  );
+  assert.equal(model.notePreviewText({ title: "", preview: "Buy milk" }), "");
+  assert.equal(
+    model.notePreviewText({ title: "", preview: "Buy milk" }, "…milk…"),
+    "…milk…",
+    "a search snippet shows as found",
+  );
+});

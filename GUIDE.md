@@ -36,6 +36,7 @@ sequenceDiagram
 Enable the terminal command from **Settings → About**. The Mac symlink goes to an existing on-PATH `~/.local/bin` or, with administrator confirmation, `/usr/local/bin`. On Windows the installer adds the app’s `bin` folder to your user Path, so open a new terminal. On Linux the link lives in `~/.local/bin`, pointing to the package installation or the AppImage-managed CLI copy. The About row detects a competing older `koko` earlier on PATH.
 
 ```sh
+koko status
 koko providers
 koko new -p . --worktree "Trace how the first screen opens."
 koko threads
@@ -44,6 +45,8 @@ koko ls <project-id> src
 koko terminal run <thread-id> "git status"
 koko watch
 ```
+
+`koko status` is the readiness gate for scripts and supervisors. It discovers the origin recorded for the data directory (`--data-dir` chooses another), verifies that the answering process is the daemon recorded there before trusting its health report, and reports whether startup and projection are ready. It never starts or stops anything. `--url http://host:port` probes an explicit origin instead; the URL must be http or https without embedded credentials, and identity is still verified against the token. Add `--json` for the stable machine-readable shape. Exit codes: 0 ready, 2 discovery failed, 3 unreachable, 4 identity mismatch (wrong process or wrong data directory), 5 verified but not ready.
 
 <a id="check-storage"></a>
 
@@ -193,6 +196,8 @@ When an MCP server's form asks for a password, token, or API key, that field is 
 ## Choose an account and understand what keeps running
 
 Named provider accounts keep native session and sign-in directories. Set a harness default, then override it per project or conversation when needed. Existing turns, admitted queued work, and background services retain their original account. Following defaults chooses the account on the next message, while favorites and recent choices stay with each account.
+
+Each named account also gets a stable command in Koko terminals: an account named Work on Claude Code runs as `claude-work`, with that account's directory and environment, while plain `claude` still means your terminal login. Commands appear in new terminals, follow renames, and vanish when the account is removed or its provider is disabled. Koko keeps them in its own folder (`$KOKO_ACCOUNT_COMMANDS`, with a `README.txt` listing them) and never edits your shell startup files. A command name that already runs a program on your machine is skipped and reported there instead of shadowing it. Secret values are never written into the command files; an account that needs one resolves it through Koko's secret store when the command runs. Cursor accounts sign in through Koko's own runtime and have no terminal command.
 
 Moving to another account or harness keeps the Koko thread, draft, files, and tasks. A compatible native session can catch up. When it cannot, Koko starts a new provider session with bounded attributed context. The move does not bring underlying processes, tool state, or hidden reasoning. **Switch and continue** offers a choice after a confirmed quota interruption. Account rotation remains explicit.
 

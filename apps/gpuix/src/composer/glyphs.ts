@@ -14,9 +14,9 @@ import {
   GitBranchIcon,
   GitForkIcon,
   GitPullRequestIcon,
-  HandIcon,
+  LockKeyholeIcon,
+  LockOpenIcon,
   File01Icon,
-  Edit02Icon,
   CursorPointer01Icon,
   FolderLibraryIcon,
   Image01Icon,
@@ -30,7 +30,6 @@ import {
   RefreshIcon,
   Search01Icon,
   ShieldCheckIcon,
-  ShieldIcon,
   StarIcon,
   SquareArrowDown01Icon,
   Tick02Icon,
@@ -41,14 +40,14 @@ export const G = {
   folder: ICONS.folder,
   /** `DeviceLaptopIcon` (Checkout). */
   laptop: ICONS.laptop,
-  /** `HandRaisedIcon` (Ask for approval). */
-  hand: glyph(HandIcon),
+  /** `LockKeyholeIcon` (Ask for approval): the closed padlock, same body as the open one. */
+  lock: glyph(LockKeyholeIcon),
+  /** `LockOpenIcon` (Full access): the open padlock. */
+  lockOpen: glyph(LockOpenIcon),
   /** `PencilIcon` = Edit03 (Approve edits). */
   pencil: glyph(Edit03Icon),
   /** `ShieldCheckIcon` (Approve for me). */
   shieldCheck: glyph(ShieldCheckIcon),
-  /** `ShieldIcon` (Full access). */
-  shield: glyph(ShieldIcon),
   /** `CheckIcon` = Tick02. Menu radio indicators draw it at 12px with a 2 stroke. */
   check: glyph(Tick02Icon, 2),
   checkBold: glyph(Tick02Icon),
@@ -62,8 +61,8 @@ export const G = {
   file: glyph(File01Icon),
   /** `WorkflowIcon` = WorkflowSquare01 (compact, reconnect, activity). */
   workflow: glyph(WorkflowSquare01Icon),
-  /** `ChangesIcon` = Edit02. */
-  changes: glyph(Edit02Icon),
+  /** `ChangesIcon`: the plain pencil (Edit03), matching the Environment panel. */
+  changes: glyph(Edit03Icon),
   /** `FoldersIcon` = FolderLibrary at the folder stroke. */
   folders: glyph(FolderLibraryIcon, 2),
   star: glyph(StarIcon),

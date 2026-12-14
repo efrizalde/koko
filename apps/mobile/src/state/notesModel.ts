@@ -98,6 +98,86 @@ export function scopeNotes(
   return notes.filter((n) => n.scope !== "global" && n.project_id === scope);
 }
 
+export interface NoteProjectChip {
+  /** "all", "global", or a project id: the scope tapping the chip applies. */
+  id: string;
+  label: string;
+}
+
+/**
+ * The Notes filter chips: All, Global, then each project with live (not
+ * deleted) notes in the current space, ordered by name. The active scope
+ * always keeps its chip, even when its project has emptied or sits in
+ * another space, so the current filter never disappears from under the
+ * reader. Free-chat notes keep their own Chats section, never a chip.
+ */
+export function noteProjectChips(
+  notes: NoteSummary[],
+  projects: Pick<Project, "id" | "name">[],
+  scope: string,
+  inSpace: (projectId: string | null | undefined) => boolean,
+  isFreeChat: (projectId: string) => boolean,
+): NoteProjectChip[] {
+  const ids = new Set<string>();
+  for (const note of notes) {
+    if (note.deleted_at || note.scope === "global" || !note.project_id) continue;
+    if (isFreeChat(note.project_id) || !inSpace(note.project_id)) continue;
+    ids.add(note.project_id);
+  }
+  if (scope !== "all" && scope !== "global") ids.add(scope);
+  const chips = [...ids]
+    .map((id) => ({ id, label: projects.find((p) => p.id === id)?.name ?? "Project" }))
+    .sort(
+      (a, b) =>
+        a.label.localeCompare(b.label, undefined, { sensitivity: "base" }) ||
+        a.id.localeCompare(b.id),
+    );
+  return [{ id: "all", label: "All" }, { id: "global", label: "Global" }, ...chips];
+}
+
+/** A pinned card narrower than this (at the reader's text size) reads cramped. */
+export const PINNED_CARD_MIN_WIDTH = 150;
+/** The gallery's page inset and column gap, matching `space.lg` / `space.md`. */
+export const PINNED_GALLERY_INSET = 16;
+export const PINNED_GALLERY_GAP = 12;
+
+/**
+ * Pinned gallery columns for a content width: two, collapsing to one when
+ * the width per card at the reader's text scale drops under the minimum
+ * (large text on a narrow phone). Never more than two: pinned is a shortlist.
+ */
+export function pinnedGalleryColumns(contentWidth: number, textScale = 1): 1 | 2 {
+  const scale = textScale > 0 ? textScale : 1;
+  const card =
+    (contentWidth - PINNED_GALLERY_INSET * 2 - PINNED_GALLERY_GAP) / 2;
+  return card / scale >= PINNED_CARD_MIN_WIDTH ? 2 : 1;
+}
+
+/** Gallery rows of `columns` cards; a row's cards share the tallest height. */
+export function pinnedGalleryRows<T>(items: readonly T[], columns: 1 | 2): T[][] {
+  const rows: T[][] = [];
+  for (let i = 0; i < items.length; i += columns)
+    rows.push(items.slice(i, i + columns));
+  return rows;
+}
+
+/**
+ * What a pinned card shows under its title: the search snippet, else the
+ * preview on one flowing line. An untitled note borrows its first line as
+ * the title, so that line is not repeated at the preview's head.
+ */
+export function notePreviewText(
+  note: Pick<NoteSummary, "title" | "preview">,
+  snippet?: string,
+) {
+  const preview = (snippet ?? note.preview).replace(/\s+/g, " ").trim();
+  if (snippet || note.title.trim()) return preview;
+  const title = noteTitle(note);
+  return preview.startsWith(title)
+    ? preview.slice(title.length).replace(/^[\s·:;,-]+/, "")
+    : preview;
+}
+
 export interface ProjectNotes {
   projectId: string;
   name: string;

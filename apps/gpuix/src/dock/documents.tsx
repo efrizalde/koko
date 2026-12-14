@@ -9,7 +9,7 @@ import { PreviewPane } from '../preview/Preview.tsx'
 import { browserSession } from '../preview/identity.ts'
 import { openPreview, previewLink, previewState, setPreview } from '../preview/store.ts'
 import { toastProblem } from '../problems/toast.ts'
-import { getState, threadClient } from '../state.ts'
+import { getState, requireThreadClient } from '../state.ts'
 import { DocumentHost, TerminalTab } from '../tabs/Body.tsx'
 import { closeTerminal, openTab } from '../tabs/open.ts'
 import { DiffPane } from './Diff.tsx'
@@ -54,7 +54,7 @@ export function receiveTerminal(id: string, replace?: DockTab) {
 export async function addTerminal(id: string) {
   const receive = receiveTerminal(id)
   try {
-    const terminal = await threadClient(id)!.call('terminals.create', { thread_id: id, cols: 100, rows: 24 })
+    const terminal = await requireThreadClient(id).call('terminals.create', { thread_id: id, cols: 100, rows: 24 })
     receive(terminal.id)
   } catch (error) { toastProblem(error, { action: 'open a terminal' }) }
 }

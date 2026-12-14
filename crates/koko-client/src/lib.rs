@@ -20,6 +20,7 @@ use tokio_tungstenite::tungstenite::http::header::AUTHORIZATION;
 
 pub mod address;
 pub mod pairing;
+pub mod readiness;
 
 pub struct Client {
     tasks: [tokio::task::JoinHandle<()>; 2],
