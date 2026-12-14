@@ -11,7 +11,7 @@ import { toastProblem } from '../problems/toast.ts'
 import { load, save } from '../shell/persist.ts'
 import { callThread, ownProjectId } from '../state.ts'
 import { useTheme } from '../ui.tsx'
-import { DetailRow } from './detailParts.tsx'
+import { DetailRow, EmptyDetail } from './detailParts.tsx'
 
 interface Props { thread: Thread; machineId?: string; runGit: (argv: string[]) => void; writable: boolean }
 
@@ -44,7 +44,7 @@ export function Repositories({ thread, machineId, scope, web, runGit, writable, 
   const [open, setOpen] = useState(false)
   const [scan, setScan] = useState<ProjectsScanReposResult>()
   const [busy, setBusy] = useState(false)
-  if (!paths.length && !showEmpty && !open) return null
+  if (!paths.length && !showEmpty && !open) return <EmptyDetail id="repository" />
   const discover = async () => {
     setBusy(true)
     try { setScan(await callThread(thread.id, 'projects.scan_repos', { path: thread.cwd, depth: 4 }, machineId)) }

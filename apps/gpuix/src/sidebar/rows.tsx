@@ -1,4 +1,5 @@
 import { useSidebarRowLease } from './Window.tsx'
+import { rememberedActivitySections } from './activity.ts'
 import { markThreadUnread } from '../nav/attention.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { startProjectRename, stopProjectRename, useRenamingProject } from './renameProject.ts'
@@ -318,10 +319,10 @@ function AddProjectButton() {
 
 // ---- section label ("Projects", with filter and add) ----
 
-export const SectionLabel = memo(function SectionLabel({ text, project, onReturn }: {
+export const SectionLabel = memo(function SectionLabel({ text, sticky, onReturn }: {
   text?: string
-  project: Project | null
-  onReturn: (id: string) => void
+  sticky: Extract<Row, { kind: 'project' | 'section' }> | null
+  onReturn: (key: string) => void
 }) {
   const t = useTheme()
   const view = useNav(s => s.sidebarView)
@@ -332,6 +333,7 @@ export const SectionLabel = memo(function SectionLabel({ text, project, onReturn
   const filtering = isFiltering(filter)
   const summaryPop = usePopOnChange(filtering)
   const agents = useMemo(() => threadAgents(threads, filter), [threads, filter])
+  const title = sticky?.kind === 'section' ? sectionNames[sticky.section] : sticky?.project.name
   return (
     <div style={{ display: 'flex', flexDirection: 'column', paddingTop: 10, paddingBottom: 4, gap: 4, ...INSET }}>
       <div style={{ position: 'relative', display: 'flex', alignItems: 'center', height: 28, paddingLeft: rowIndent(0), paddingRight: actionInset(2), gap: iconGap }}>
@@ -342,7 +344,8 @@ export const SectionLabel = memo(function SectionLabel({ text, project, onReturn
               <Icon source={N.chevronDown} size={12} color={ink(t, 0.65)} />
             </div>
           )}>
-          <MenuItem id="projects" testId="view-projects" icon={N.folders} label="Projects" checked={view === 'projects'} onSelect={() => setNav({ sidebarView: 'projects' })} />
+          <MenuItem id="projects" testId="view-projects" icon={N.folders} label="Projects" checked={view === 'projects'}
+            onSelect={() => setNav(s => ({ sidebarView: 'projects', activityCollapsed: rememberedActivitySections(s.activityCollapsed) }))} />
           <MenuItem id="activity" testId="view-activity" icon={N.clock} label="Activity" checked={view === 'activity'} onSelect={() => setNav({ sidebarView: 'activity' })} />
         </Menu>
         {text && !filtering && <Label color={t.textSecondary} size={12} truncate>{text}</Label>}
@@ -394,13 +397,16 @@ export const SectionLabel = memo(function SectionLabel({ text, project, onReturn
             <AddProjectButton />
         </div>
       </div>
-      {project && (
-        <div testId={`sticky-project-${project.id}`} role="button" tabIndex={0} aria-label={`Scroll to ${project.name}`}
-          onClick={() => onReturn(project.id)}
-          onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') onReturn(project.id) }}
-          style={{ ...cardHeader(t, false), display: 'flex', alignItems: 'center', gap: iconGap, paddingLeft: 7, paddingRight: 7, minWidth: 0, cursor: 'pointer', backgroundColor: ink(t, PROJECT_TINT), hover: { backgroundColor: accent(t) } }}>
-          <div style={markSlot}><ProjectMark project={project} open sticky /></div>
-          <Label color={t.text} weight={600} truncate>{project.name}</Label>
+      {sticky && (
+        <div testId={sticky.kind === 'project' ? `sticky-project-${sticky.key}` : `sticky-activity-${sticky.section}`}
+          role="button" tabIndex={0} aria-label={`Scroll to ${title}`}
+          onClick={() => onReturn(sticky.key)}
+          onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') onReturn(sticky.key) }}
+          style={{ ...cardHeader(t, false), display: 'flex', alignItems: 'center', gap: iconGap, paddingLeft: 7, paddingRight: 10, minWidth: 0, cursor: 'pointer',
+            backgroundColor: ink(t, PROJECT_TINT), hover: { backgroundColor: ink(t, 0.075) }, focusVisible: { boxShadow: focusRing(t) }, ...pressRow(t, ink(t, 0.075)) }}>
+          <div style={markSlot}>{sticky.kind === 'project' ? <ProjectMark project={sticky.project} open sticky /> : <Icon source={N.arrowUp} size={14} color={t.textSecondary} />}</div>
+          <Label color={t.text} weight={600} truncate style={{ flexGrow: 1, minWidth: 0 }}>{title}</Label>
+          {sticky.kind === 'section' && <Label size={12} color={t.textSecondary}>{String(sticky.count)}</Label>}
         </div>
       )}
     </div>

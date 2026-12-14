@@ -93,7 +93,7 @@ for (const theme of ['dark', 'light'] as const) {
     const panelText = await app.getByTestId('environment-panel').textContent()
     assert.ok(panelText.includes('Pinned messages') && panelText.includes('3'), `panel counts pins: ${panelText.slice(0, 200)}`)
     assert.ok(panelText.includes('Reverted'), 'rewound pin is marked, not dropped')
-    assert.equal(await app.getByTestId('environment-note').count(), 0, 'no editor for an empty note')
+    assert.equal(await app.getByTestId('environment-note').count(), 1, 'an empty note can be edited beside pins')
 
     // Jump to the first pin, then unpin it from the panel.
     const pinRow = (await app.getByTestId(`environment-pin-${ids[0]!.answer}`).all())[0]!

@@ -90,15 +90,27 @@ export function detectEditors(platform: NodeJS.Platform, env: Record<string, str
 
 let found: Editor[] | null = null
 let loginRefreshed = false
+const editorListeners = new Set<() => void>()
+export function subscribeEditors(listener: () => void) {
+  editorListeners.add(listener)
+  return () => { editorListeners.delete(listener) }
+}
+function editorsChanged() {
+  for (const listener of editorListeners) listener()
+}
+
 /** The editors installed here, in a fixed order. */
 export function installedEditors(): Editor[] {
   if (found) return found
   if (process.platform !== 'darwin') {
     found = detectEditors(process.platform, process.env, linuxDirs([]))
-    // The login shell's PATH arrives later; the next call (the menu opens) lists whatever it adds.
+    // An already-open thread panel needs the editors added by the login shell's PATH.
     if (process.platform === 'linux' && !loginRefreshed) {
       loginRefreshed = true
-      void loginShellPath().then((dirs) => { found = detectEditors('linux', process.env, linuxDirs(dirs)) }).catch(() => {})
+      void loginShellPath().then((dirs) => {
+        found = detectEditors('linux', process.env, linuxDirs(dirs))
+        editorsChanged()
+      }).catch(() => {})
     }
     return found
   }
@@ -118,7 +130,17 @@ export function defaultEditor(): Editor | null {
   const saved = load<string | null>(PREF, null)
   return editors.find((editor) => editor.id === saved) ?? editors.find((editor) => editor.id !== 'textedit' && editor.id !== DEFAULT_APP.id) ?? editors[0] ?? null
 }
-export function setDefaultEditor(id: string) { save(PREF, id) }
+export function setDefaultEditor(id: string) {
+  if (load<string | null>(PREF, null) === id) return
+  save(PREF, id)
+  editorsChanged()
+}
+
+export function folderEditorOptions(editors: Editor[], preferred: Editor | null, explorer: boolean) {
+  const choices = editors.filter(editor => editor.app && editor.id !== 'textedit')
+  const selected = explorer ? null : choices.find(editor => editor.id === preferred?.id) ?? choices[0] ?? null
+  return { choices, selected }
+}
 
 /** Start a program and resolve once it has spawned; never through a shell. */
 function launch(command: string, args: string[], editor: Editor): Promise<void> {

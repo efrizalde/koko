@@ -35,6 +35,7 @@ import { DEFAULT_FILTER, getNav, setNav, subscribeNav, type NavState } from './s
 import { followSpaces, loadSpaces } from '../spaces/store.ts'
 import { followWorkspaceProgress } from '../groups/store.ts'
 import { gpuixConfigDir } from '../platform/os.ts'
+import { rememberedActivitySections } from '../sidebar/activity.ts'
 import { machineHub } from '../machines/index.ts'
 import { startAttentionClock } from './attentionClock.ts'
 import { followCursorUpdate } from './cursorUpdate.ts'
@@ -347,7 +348,7 @@ function persistPrefs() {
   // Activity updates and streaming tokens don't change the persisted workspace.
   if (previousPrefs && (Object.keys(prefs) as (keyof Prefs)[]).every(key => prefs[key] === previousPrefs![key])) return
   previousPrefs = prefs
-  const text = JSON.stringify(prefs)
+  const text = JSON.stringify({ ...prefs, activityCollapsed: rememberedActivitySections(prefs.activityCollapsed!) })
   if (text === lastPrefs) return
   lastPrefs = text
   clearTimeout(prefsTimer)
@@ -392,7 +393,7 @@ export function startLive() {
     projectOrder: prefs.projectOrder ?? [], machineFilter: prefs.machineFilter ?? null, filter: prefs.filter ?? DEFAULT_FILTER,
     unread: prefs.unread ?? {}, attentionDismissals: prefs.attentionDismissals ?? {}, olderOpen: prefs.olderOpen ?? {},
     sidebarView: prefs.sidebarView === 'activity' ? 'activity' : 'projects',
-    activityCollapsed: prefs.activityCollapsed ?? {}, settled: prefs.settled ?? {},
+    activityCollapsed: rememberedActivitySections(prefs.activityCollapsed ?? {}), settled: prefs.settled ?? {},
     spaceId: prefs.spaceId ?? null, spaceViews: prefs.spaceViews ?? {},
   })
   stops.push(subscribe(persistPrefs), subscribeNav(persistPrefs))

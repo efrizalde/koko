@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useCallback, useState } from 'react'
 import { IconButton } from '../kit/IconButton.tsx'
 import { N } from '../nav/glyphs.ts'
 import { Menu, MenuItem, MenuLabel, MenuSeparator, Tip } from '../nav/overlay.tsx'
@@ -9,6 +9,8 @@ import { defaults, defaultOrder, sectionOrder, sections, type Section, type Hidd
 interface Layout {
   order: Section[]
   hidden: Hidden
+  empty: Hidden
+  reportEmpty(id: Section, value: boolean): void
   sorting: boolean
   setSorting(value: boolean): void
   toggle(id: Section): void
@@ -22,8 +24,12 @@ export function useDetailLayout(scope: string): Layout {
   const [order, setOrder] = useState(() => sectionOrder(load(orderKey, null)))
   const [hidden, setHidden] = useState<Hidden>(() => ({ ...defaults, ...load(hiddenKey, load<Hidden>('koko.env.hidden', {})) }))
   const [sorting, setSorting] = useState(false)
+  const [empty, setEmpty] = useState<Hidden>({})
+  const reportEmpty = useCallback((id: Section, value: boolean) => {
+    setEmpty(previous => ({ ...previous, [id]: value }))
+  }, [])
   const toggle = (id: Section) => {
-    const next = { ...hidden, [id]: !hidden[id] }
+    const next = { ...hidden, [id]: !hidden[id] && !empty[id] }
     setHidden(next)
     save(hiddenKey, next)
   }
@@ -39,7 +45,7 @@ export function useDetailLayout(scope: string): Layout {
     save(hiddenKey, defaults)
     save(orderKey, undefined)
   }
-  return { order, hidden, sorting, setSorting, toggle, move, reset }
+  return { order, hidden, empty, reportEmpty, sorting, setSorting, toggle, move, reset }
 }
 
 export function DetailSettings({ layout, height }: { layout: Layout; height: number }) {
@@ -50,7 +56,7 @@ export function DetailSettings({ layout, height }: { layout: Layout; height: num
     <MenuItem id="reset" label="Restore defaults" icon={N.refresh} onSelect={layout.reset} />
     <MenuSeparator />
     <MenuLabel>Show in this thread</MenuLabel>
-    {layout.order.map(id => <MenuItem key={id} id={id} testId={`environment-section-${id}`} label={sections[id]} checked={!layout.hidden[id]} keepOpen onSelect={() => layout.toggle(id)} />)}
+    {layout.order.map(id => <MenuItem key={id} id={id} testId={`environment-section-${id}`} label={sections[id]} checked={!layout.hidden[id] && !layout.empty[id]} keepOpen onSelect={() => layout.toggle(id)} />)}
   </Menu>
 }
 

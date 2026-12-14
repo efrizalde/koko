@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import { FREE_CHAT_PROJECT_ID, type Project, type Thread } from '../../../../packages/koko-client/src/types.ts'
 import { DEFAULT_FILTER } from '../nav/store.ts'
+import { rememberedActivitySections } from './activity.ts'
 import { buildRows, dismissedChildren, type Row } from './model.ts'
 
 const delegated = (id: string, status: 'running' | 'completed'): Thread => ({
@@ -122,6 +123,18 @@ describe('the Older group and the Archived row', () => {
     const folded = buildRows(input(threads, { expanded: { parent: false }, nav: { ...options, activityCollapsed: { settled: false } } }))
     expect(folded.find(row => row.key === 'parent')?.frame).toBe('only')
     expect(folded.find(row => row.key === 'done')?.frame).toBe('only')
+  })
+
+  test('Settled stays folded under an agent filter even for the selected thread, until explicitly opened', () => {
+    const threads = [old('done'), thread('recent')]
+    const filtered = { ...activity, filter: { threads: 'all' as const, agent: 'claude-code' as const } }
+    const selected = { selectedId: 'done', nav: filtered }
+    expect(keys(buildRows(input(threads, selected)))).toEqual(['activity:active', 'recent', 'activity:settled'])
+    const activityCollapsed = { active: true, settled: false }
+    expect(keys(buildRows(input(threads, { ...selected, nav: { ...filtered, activityCollapsed } })))).toEqual(['activity:active', 'activity:settled', 'done'])
+    const restored = { ...filtered, activityCollapsed: rememberedActivitySections(activityCollapsed) }
+    expect(keys(buildRows(input(threads, { ...selected, nav: restored })))).toEqual(['activity:active', 'activity:settled'])
+    expect(activityCollapsed.settled).toBe(false)
   })
 
   test('manual settlement follows one machine and revision; new work, unread and pins resurface', () => {

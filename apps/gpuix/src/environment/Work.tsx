@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { splitTaskBody, STATUS_LABEL } from '@/state/tasksModel'
 import { PR_STATE_WORDS, resolvePrStateKind } from '../../../../packages/koko-client/src/pullRequests.ts'
 import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
-import type { Project, TaskItem, Thread } from '../../../../packages/koko-client/src/types.ts'
+import type { GitStatus, Project, TaskItem, Thread } from '../../../../packages/koko-client/src/types.ts'
 import { useRuntimeTasks } from '../dock/Activity.tsx'
 import { openLinkedItem } from '../dock/LinkedItems.tsx'
 import { chooseTab, setDock } from '../dock/store.ts'
@@ -25,7 +25,7 @@ import { statusGlyphSource } from '../tasks/Glyphs.tsx'
 import { openTask, refreshTasks, upsert, useTasks } from '../tasks/store.ts'
 import { clockDuration, Label, useTheme } from '../ui.tsx'
 import { column, row } from '../usage/controls.tsx'
-import { DetailRow, DetailSection } from './detailParts.tsx'
+import { DetailRow, DetailSection, EmptyDetail } from './detailParts.tsx'
 import { closeEnvironmentPanel } from './store.ts'
 
 interface Props { thread: Thread; machineId?: string; scope: string }
@@ -75,7 +75,8 @@ function RuntimeSteps(props: Props) {
     text: task.title, status: task.status === 'completed' ? 'Done' : task.status[0]!.toUpperCase() + task.status.slice(1),
     duration: task.stats.duration_ms ?? undefined, onClick: activity,
   }))} />
-  if (!live || (!machineId && !connected) || (!loaded && !error)) return null
+  if (!live || (!machineId && !connected)) return <EmptyDetail id="tasks" message="Reconnect to see tasks" />
+  if (!loaded && !error) return <EmptyDetail id="tasks" message="Loading tasks…" />
   if (error) return <Steps scope={scope} steps={[]} message={problemLine(error, { action: 'load tasks' })} retry={retry} />
   return machineId ? <RemoteTasks {...props} machineId={machineId} /> : <LocalTasks {...props} />
 }
@@ -90,7 +91,7 @@ function LocalTasks({ thread, scope }: Props) {
   const error = useTasks(s => s.error)
   const related = useMemo(() => Object.values(tasks).filter(task => relevant(task, thread.id) && !foreignOwner('tasks', task.id)), [tasks, thread.id])
   if (error) return <Steps scope={scope} steps={[]} message={problemLine(error.error, { action: 'load tasks' })} retry={refreshTasks} />
-  if (!loaded) return null
+  if (!loaded) return <EmptyDetail id="tasks" message="Loading tasks…" />
   return <ProjectSteps scope={scope} tasks={related} />
 }
 
@@ -111,12 +112,12 @@ function RemoteTasks({ thread, scope, machineId }: Props & { machineId: string }
     return () => { active = false; off() }
   }, [thread.id, machineId, generation])
   if (error) return <Steps scope={scope} steps={[]} message={error} retry={refresh} />
-  if (!tasks) return null
+  if (!tasks) return <EmptyDetail id="tasks" message="Loading tasks…" />
   return <ProjectSteps scope={scope} tasks={tasks} machineId={machineId} />
 }
 
 function ProjectSteps({ tasks, scope, machineId }: Pick<Props, 'scope' | 'machineId'> & { tasks: TaskItem[] }) {
-  if (!tasks.length) return null
+  if (!tasks.length) return <EmptyDetail id="tasks" message="No tasks for this thread" />
   const steps: Step[] = []
   for (const task of tasks) {
     const onClick = () => {
@@ -193,7 +194,7 @@ async function lookup(project: Project, machine: string | undefined, link: Link)
   return { repo, title: item.title, meta: [status, item.author, comments, link.remote].filter(Boolean).join(' · ') }
 }
 
-export function LinkedDetails(props: Props & { showEmpty: boolean }) {
+export function LinkedDetails(props: Props & { showEmpty: boolean; git: GitStatus | null }) {
   const projectId = props.thread.coordinator_project_id ?? ownProjectId(props.thread)
   const local = useApp(s => props.machineId ? undefined : s.projects.find(p => p.id === projectId))
   const { projects } = useMachineView()
@@ -226,9 +227,18 @@ export function LinkedDetails(props: Props & { showEmpty: boolean }) {
   const [all, setAll] = useState(false)
   const [revision, setRevision] = useState(0)
   const [latest, setLatest] = useState<{ url: string; detail: Detail }>()
-  const urls = [...new Set([...prefs.added, ...detected])].filter(url => !prefs.hidden.includes(url))
+  const links = new Set(prefs.added)
+  const addPull = (url?: string) => {
+    const link = url && parseLink(url)
+    if (link) links.add(link.url)
+  }
+  if (props.git?.repos?.length) {
+    for (const repo of props.git.repos) if (repo.included) addPull(repo.pull_request?.url)
+  } else addPull(props.git?.pull_request?.url)
+  for (const url of detected) links.add(url)
+  const urls = [...links].filter(url => !prefs.hidden.includes(url))
   const canLink = !!project && hasPullRequests(project) && live && (!!props.machineId || connected)
-  if (!urls.length && (!canLink || (!props.showEmpty && !editing))) return null
+  if (!urls.length && (!canLink || (!props.showEmpty && !editing))) return <EmptyDetail id="links" message="No linked issues or pull requests" />
   const update = (url: string, detail?: Detail) => {
     const current = load<LinkPrefs>(key, { added: [], hidden: [] })
     const next = { added: current.added.filter(item => item !== url), hidden: current.hidden.filter(item => item !== url) }

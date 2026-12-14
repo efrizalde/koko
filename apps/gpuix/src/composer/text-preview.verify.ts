@@ -211,7 +211,11 @@ async function run(theme: 'dark' | 'light') {
     // The file pane: the workspace subtitle opens as text.
     await app.getByTestId('environment-toggle').click()
     await app.getByTestId('environment-editor').waitFor({ timeoutMs: 20000 })
-    await app.getByTestId('environment-editor').click()
+    if (await app.getByTestId('environment-editor-picker').count()) {
+      await app.getByTestId('environment-editor-picker').click()
+      await app.getByTestId('environment-editor-explorer').waitFor()
+      await app.getByTestId('environment-editor-explorer').click()
+    } else await app.getByTestId('environment-editor').click()
     await until(async () => (await app.getByTestId('right-dock').count()) > 0, 'dock opens')
     await app.getByTestId('dock-file-subs.srt').waitFor({ timeoutMs: 20000 })
     await app.getByTestId('dock-file-subs.srt').click()
