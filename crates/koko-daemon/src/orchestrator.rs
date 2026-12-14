@@ -12044,8 +12044,17 @@ mod tests {
     async fn queue_merge_folds_adjacent_followups_keeping_order_and_attachments() {
         let fixture = Fixture::new();
         let thread = fixture.thread(ThreadStatus::Running);
-        let attachment =
-            |name: &str| ContentPart::Attachment { asset_id: Uuid::now_v7(), name: name.into(), media_type: "image/png".into(), size: 3 };
+        // Attachments queue only once their upload reached this machine.
+        let assets = &fixture.orchestrator.inner.paths.assets;
+        std::fs::create_dir_all(assets).unwrap();
+        let attachment = |name: &str| {
+            let id = Uuid::now_v7();
+            std::fs::write(assets.join(id.to_string()), "png").unwrap();
+            let info =
+                methods::AssetInfo { id, name: name.into(), media_type: "image/png".into(), size: 3, created_at: chrono::Utc::now() };
+            fixture.store.asset_insert(&info).unwrap();
+            ContentPart::Attachment { asset_id: id, name: name.into(), media_type: "image/png".into(), size: 3 }
+        };
         let first = methods::QueuedMessage {
             id: Uuid::now_v7(),
             thread_id: thread.id,
