@@ -3,14 +3,14 @@
 // once that machine is live. User actions keep the throwing accessors, so their error names the machine.
 import { useCallback, useSyncExternalStore } from 'react'
 import { errorMessage } from '../../../../packages/koko-client/src/problem.ts'
-import type { MachineConnectionStatus } from '../../../../packages/koko-client/src/machines.ts'
+import type { MachineConnectionStatus, ReconnectPhase } from '../../../../packages/koko-client/src/machines.ts'
 import { machineHub } from './index.ts'
 
 const LIVE: ReadonlySet<MachineConnectionStatus> = new Set(['online', 'relaying', 'needs-update'])
 
 /** The part of the hub these helpers read; tests pass their own. */
 export interface LivenessSource {
-  set: { connection(machineId: string): { status: MachineConnectionStatus } | undefined }
+  set: { connection(machineId: string): { status: MachineConnectionStatus; phase?: ReconnectPhase } | undefined }
   onMachinesChanged(listener: () => void): () => void
 }
 
@@ -56,7 +56,7 @@ export function awaySentence(error: unknown, name?: string): string | null {
 export function machineLive(machineId: string | undefined, source: LivenessSource = machineHub()): boolean {
   if (!machineId) return true
   const connection = source.set.connection(machineId)
-  return !!connection && LIVE.has(connection.status)
+  return !!connection && LIVE.has(connection.status) && (connection.phase === undefined || connection.phase === 'live')
 }
 
 /**

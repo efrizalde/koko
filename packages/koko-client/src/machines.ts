@@ -21,6 +21,7 @@ import {
   type MergedThreads,
 } from "./machineMerge.ts";
 import { friendlyMachineName } from "./forkMachine.ts";
+import { listsStayLive, nextPhaseChange, reconnectPhase, resumedDrop, type ReconnectPhase } from "./reconnectPhase.ts";
 import {
   IDENTITY_MISMATCH_MESSAGE,
   MAX_ROUTES_PER_MACHINE,
@@ -50,6 +51,7 @@ import {
 
 export { OfflineError } from "./machineClient.ts";
 export type { MachineClient } from "./machineClient.ts";
+export type { ReconnectPhase } from "./reconnectPhase.ts";
 
 // ---- records, stores, transport ----
 
@@ -254,7 +256,7 @@ export function kokoClientFactory(createSocket?: SocketFactory, base: ClientOpti
 
 // ---- connection view ----
 
-export type MachineConnectionStatus = "online" | "relaying" | "offline" | "paused" | "needs-update" | "unpaired";
+export type MachineConnectionStatus = "online" | "relaying" | "reconnecting" | "offline" | "paused" | "needs-update" | "unpaired";
 
 export type MachineErrorCode =
   /** An address answered as a different machine. The route is blocked until the user clears it. */
@@ -281,6 +283,8 @@ export interface MachineConnection {
   /** One per machine, for the life of the set; its route changes underneath. Calls reject with `OfflineError` while offline. */
   client: KokoClient;
   status: MachineConnectionStatus;
+  /** How the drop reads right now (`reconnectPhase.ts`): settling shows nothing, reconnecting one quiet line. */
+  phase: ReconnectPhase;
   info?: DaemonInfo;
   features: Set<string>;
   /** The route in use, while connected. */
@@ -335,6 +339,8 @@ export interface MachineSummary {
   machineId: MachineId;
   name: string;
   status: MachineConnectionStatus;
+  /** How the drop reads right now (`reconnectPhase.ts`). */
+  phase: ReconnectPhase;
   /** The machine's lists are cached copies. */
   offline: boolean;
   /** Learned often-offline by a member daemon: online less than about 22 hours on most recent days. */
@@ -368,11 +374,13 @@ export interface MachineSetOptions {
   /** How long a connection may sit reconnecting before the set tries the other routes (default 8 s). */
   reconnectGraceMs?: number;
   /**
-   * How long a live machine may sit reconnecting before it is reported offline (default 3 s). Status only:
-   * calls still fail at once, but a brief drop (a Wi-Fi roam, a tunnel rekey) does not flap every surface
-   * that shows the machine as reachable.
+   * How long a dropped machine settles before it reads "Reconnecting…" (default 4 s). Status only:
+   * calls still fail at once, but a brief drop (a Wi-Fi roam, a tunnel rekey, returning from the
+   * camera) shows nothing and the last lists stay.
    */
   statusGraceMs?: number;
+  /** How long from the drop before a machine reads offline (default 15 s). */
+  reconnectWindowMs?: number;
   /** How long one route may take to open (default 15 s). */
   connectTimeoutMs?: number;
   /** Better routes are probed this often (default 5 min). */
@@ -455,8 +463,12 @@ interface Slot {
   /** Its status in the last member list the daemon reported (`syncMembers`); `undefined` before the first. */
   daemonSaw?: MachineCard["status"];
   graceTimer?: unknown;
-  /** Fires when a live machine has sat reconnecting past `statusGraceMs` and is reported offline. */
-  statusGraceTimer?: unknown;
+  /** Fires at the next phase change: settling to reconnecting, reconnecting to offline. */
+  phaseTimer?: unknown;
+  /** When the current drop began (clock ms); the phase model judges from here. */
+  droppedAt?: number;
+  /** It cannot return on its own (revoked, a refused version): the problem shows at once, no grace. */
+  final?: boolean;
   lists?: { projects: Project[]; threads: MachineThread[]; activity?: ThreadActivitySummary[] };
   view?: MachineConnection;
   /** The set closes `inner` when it lets go of it. False for a connection the app owns. */
@@ -890,7 +902,7 @@ export class MachineSet {
     if (paused) this.goOffline(slot, "paused");
     else if (slot.external) {
       // Only the app can reopen its own connection: it adopts a new client when it has one.
-      this.clearStatusGrace(slot);
+      this.clearPhase(slot);
       slot.status = "offline";
       this.touch(slot, "status");
     } else await this.connectSlot(slot);
@@ -906,6 +918,24 @@ export class MachineSet {
     await this.connectSlot(slot);
   }
 
+  /**
+   * The app returned to the foreground: restart the grace for every machine that is not live (the
+   * suspended stretch does not count against it), then reconnect what dropped. A final state
+   * (revoked, paused, unpaired) shows at once however often the app resumes.
+   */
+  async foreground(): Promise<void> {
+    const now = this.clock.now();
+    for (const slot of this.slots.values()) {
+      const before = this.phaseOf(slot);
+      const droppedAt = resumedDrop({ live: before === "live", final: before === "final", droppedAt: slot.droppedAt, now });
+      if (droppedAt === slot.droppedAt) continue;
+      slot.droppedAt = droppedAt;
+      this.armPhaseTimer(slot);
+      if (this.phaseOf(slot) !== before) this.touch(slot, "status");
+    }
+    await this.networkChanged();
+  }
+
   /** The OS reported a network change: retry offline machines now and look for better routes. */
   async networkChanged(): Promise<void> {
     for (const slot of this.slots.values()) {
@@ -913,7 +943,7 @@ export class MachineSet {
       this.cancelRetry(slot);
     }
     await Promise.all(
-      [...this.slots.values()].map((slot) => (LIVE.has(slot.status) ? this.probeBetter(slot) : this.connectSlot(slot))),
+      [...this.slots.values()].map((slot) => (this.phaseOf(slot) === "live" ? this.probeBetter(slot) : this.connectSlot(slot))),
     );
   }
 
@@ -926,7 +956,7 @@ export class MachineSet {
     await this.load();
     const slot = this.slots.get(machineId);
     if (!slot) throw new UnknownMachineError(machineId);
-    const live = () => !!slot.inner && LIVE.has(slot.status) && this.slots.get(slot.record.machineId) === slot;
+    const live = () => !!slot.inner && LIVE.has(slot.status) && slot.droppedAt === undefined && this.slots.get(slot.record.machineId) === slot;
     if (live()) return true;
     if (slot.external || slot.record.paused || this.disposed) return false;
     let timer: unknown;
@@ -1235,7 +1265,9 @@ export class MachineSet {
     const threads = new Map<MachineId, readonly MachineThread[]>();
     for (const slot of slots) {
       const id = slot.record.machineId;
-      if (!LIVE.has(slot.status)) {
+      // While a drop settles or reconnects, the last lists stay as they were: not greyed as cached
+      // copies until the reconnect window runs out (or the state is final).
+      if (!listsStayLive(this.phaseOf(slot))) {
         offline.add(id);
         const seen = slot.lastSeenAt ?? this.cache.get(id)?.savedAt;
         if (seen !== undefined) lastSeenAt.set(id, seen);
@@ -1272,6 +1304,7 @@ export class MachineSet {
           // The name people use: a host name loses `.local` and its tailnet suffix ("Treshnandas-Macbook.local").
           name: friendlyMachineName(slot.record.name, slot.record.tsName) || slot.record.name,
           status: slot.status,
+          phase: this.phaseOf(slot),
           offline: offline.has(machineId),
           ...(slot.record.oftenOffline ? { oftenOffline: true } : {}),
           lastSeenAt: lastSeenAt.get(machineId),
@@ -1376,7 +1409,7 @@ export class MachineSet {
     slot.gen++;
     this.cancelRetry(slot);
     this.clock.clearTimeout(slot.graceTimer);
-    this.clearStatusGrace(slot);
+    this.clearPhase(slot);
     slot.offInner?.();
     slot.offInner = undefined;
     slot.proxy.attach(undefined);
@@ -1418,6 +1451,50 @@ export class MachineSet {
     return this.owners;
   }
 
+  /** How this machine's drop reads right now (`reconnectPhase.ts`). */
+  private phaseOf(slot: Slot): ReconnectPhase {
+    return reconnectPhase({
+      live: LIVE.has(slot.status) && slot.droppedAt === undefined,
+      final: slot.final === true || slot.status === "paused" || slot.status === "unpaired",
+      droppedAt: slot.droppedAt,
+      now: this.clock.now(),
+      settlingMs: this.options.statusGraceMs,
+      windowMs: this.options.reconnectWindowMs,
+    });
+  }
+
+  /** Arm the one timer for the next phase change; the transition updates the reported status. */
+  private armPhaseTimer(slot: Slot) {
+    this.clock.clearTimeout(slot.phaseTimer);
+    slot.phaseTimer = undefined;
+    const at = nextPhaseChange({
+      live: LIVE.has(slot.status) && slot.droppedAt === undefined,
+      final: slot.final === true || slot.status === "paused" || slot.status === "unpaired",
+      droppedAt: slot.droppedAt,
+      now: this.clock.now(),
+      settlingMs: this.options.statusGraceMs,
+      windowMs: this.options.reconnectWindowMs,
+    });
+    if (at === undefined) return;
+    slot.phaseTimer = this.clock.setTimeout(() => {
+      slot.phaseTimer = undefined;
+      if (this.disposed || this.slots.get(slot.record.machineId) !== slot) return;
+      const phase = this.phaseOf(slot);
+      if (phase === "reconnecting" && LIVE.has(slot.status)) slot.status = "reconnecting";
+      else if (phase === "offline" && (LIVE.has(slot.status) || slot.status === "reconnecting")) slot.status = "offline";
+      else if (phase !== "reconnecting" && phase !== "offline") return;
+      this.touch(slot, "status");
+      this.armPhaseTimer(slot);
+    }, Math.max(0, at - this.clock.now()));
+  }
+
+  private clearPhase(slot: Slot) {
+    this.clock.clearTimeout(slot.phaseTimer);
+    slot.phaseTimer = undefined;
+    slot.droppedAt = undefined;
+    slot.final = undefined;
+  }
+
   private touch(slot: Slot | undefined, type: MachineSetEvent["type"]) {
     if (slot) slot.view = undefined;
     this._version++;
@@ -1432,6 +1509,7 @@ export class MachineSet {
       record: slot.record,
       client: slot.proxy,
       status: slot.status,
+      phase: this.phaseOf(slot),
       features: new Set(info?.features ?? []),
       connecting: slot.attempt !== undefined,
       hasCache: this.hasCache(slot),
@@ -1712,7 +1790,7 @@ export class MachineSet {
     const live = opened.owned !== false || opened.inner.status === "open";
     slot.offInner?.();
     this.clock.clearTimeout(slot.graceTimer);
-    this.clearStatusGrace(slot);
+    this.clearPhase(slot);
     this.cancelRetry(slot);
     slot.inner = opened.inner;
     slot.route = opened.route;
@@ -1741,7 +1819,7 @@ export class MachineSet {
     if (slot.inner !== inner || this.disposed) return;
     if (status === "open") {
       this.clock.clearTimeout(slot.graceTimer);
-      this.clearStatusGrace(slot);
+      this.clearPhase(slot);
       slot.lastSeenAt = this.clock.now();
       slot.error = undefined;
       slot.status = this.liveStatus(slot);
@@ -1749,19 +1827,15 @@ export class MachineSet {
       if (slot.autoRefresh) this.refreshQuietly(slot.record.machineId);
       if (slot.record.member || inner.info?.features?.includes(NETWORK_FEATURES.network)) this.scheduleSync();
     } else if (status === "reconnecting" || status === "connecting") {
-      if (LIVE.has(slot.status) && slot.statusGraceTimer === undefined) {
-        // The socket dropped, but the machine keeps reading live for the status grace: a brief drop
-        // should not flap every panel to its waiting state and back. Calls still fail at once (the
-        // proxy rejects them while the socket is down); only the reported status waits. The timer is
-        // armed once per drop, so repeated reconnecting/connecting reports cannot stretch it.
+      if (LIVE.has(slot.status) && slot.droppedAt === undefined) {
+        // The socket dropped: settling first (nothing shown, last lists stay), then one quiet
+        // "Reconnecting…" line, then offline only when the window runs out. Calls still fail at
+        // once (the proxy rejects them while the socket is down); only the reported status waits.
+        // The drop is stamped once, so repeated reports cannot stretch the grace.
         slot.lastSeenAt = this.clock.now();
-        slot.statusGraceTimer = this.clock.setTimeout(() => {
-          slot.statusGraceTimer = undefined;
-          if (slot.inner !== inner || this.disposed || !LIVE.has(slot.status)) return;
-          if (inner.status !== "reconnecting" && inner.status !== "connecting") return;
-          slot.status = "offline";
-          this.touch(slot, "status");
-        }, this.options.statusGraceMs ?? 3_000);
+        slot.droppedAt = this.clock.now();
+        this.armPhaseTimer(slot);
+        this.touch(slot, "status");
       }
       this.clock.clearTimeout(slot.graceTimer);
       if (slot.external) return;
@@ -1770,20 +1844,17 @@ export class MachineSet {
         if (slot.inner === inner && slot.status !== "paused") void this.failover(slot);
       }, this.options.reconnectGraceMs ?? 8_000);
     } else if (status === "failed" || status === "closed") {
-      // A failed or closed connection is not a brief drop: offline at once, no status grace.
-      this.clearStatusGrace(slot);
+      // It cannot return on its own (revoked, a refused version, closed by the app): the offline
+      // problem shows at once, with no grace.
+      this.clearPhase(slot);
+      slot.final = true;
       slot.lastSeenAt = this.clock.now();
-      if (LIVE.has(slot.status)) {
+      if (LIVE.has(slot.status) || slot.status === "reconnecting") {
         slot.status = "offline";
-        this.touch(slot, "status");
       }
+      this.touch(slot, "status");
       if (!slot.external) void this.failover(slot);
     }
-  }
-
-  private clearStatusGrace(slot: Slot) {
-    this.clock.clearTimeout(slot.statusGraceTimer);
-    slot.statusGraceTimer = undefined;
   }
 
   private async failover(slot: Slot): Promise<void> {
@@ -1795,8 +1866,12 @@ export class MachineSet {
   private goOffline(slot: Slot, status: "offline" | "unpaired" | "paused", error?: MachineError) {
     if (status === "paused") slot.gen++;
     this.clock.clearTimeout(slot.graceTimer);
-    this.clearStatusGrace(slot);
     this.cancelRetry(slot);
+    // A failed attempt inside the reconnect window does not end the grace early: the phase keeps
+    // reading settling/reconnecting until the window runs out. Paused and unpaired are final.
+    const phase = this.phaseOf(slot);
+    const inWindow = status === "offline" && (phase === "settling" || phase === "reconnecting");
+    if (!inWindow) this.clearPhase(slot);
     const inner = slot.inner;
     if (inner) slot.lastSeenAt ??= this.clock.now();
     slot.offInner?.();
@@ -1805,9 +1880,11 @@ export class MachineSet {
     slot.route = undefined;
     slot.proxy.attach(undefined);
     if (slot.owned) inner?.close("Machine unreachable");
-    slot.status = slot.record.paused ? "paused" : status;
+    slot.status = slot.record.paused ? "paused" : inWindow && phase === "reconnecting" ? "reconnecting" : inWindow ? slot.status : status;
+    if (inWindow && !LIVE.has(slot.status) && slot.status !== "reconnecting") slot.status = "offline";
     slot.error = slot.record.paused ? undefined : error;
-    if (status === "offline") void this.readOfflineLists(slot);
+    if (inWindow) this.armPhaseTimer(slot);
+    if (status === "offline" && !inWindow) void this.readOfflineLists(slot);
     this.touch(slot, "status");
     if (slot.record.paused || slot.external || this.disposed) return;
     let delay = FAILURE_DELAYS_MS[Math.min(slot.failures++, FAILURE_DELAYS_MS.length - 1)]!;

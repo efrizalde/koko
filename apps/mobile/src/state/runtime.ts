@@ -42,6 +42,7 @@ import { ItemCache } from "../../../../packages/koko-client/src/itemCache";
 import { defaultTranscriptStore as itemStore } from "./transcriptDisk";
 import { MachineCache } from "../../../../packages/koko-client/src/machineCache";
 import { MachineHub } from "../machines/hub";
+import type { ReconnectPhase } from "../../../../packages/koko-client/src/machines";
 import { machineCacheFile } from "../machines/cacheFile";
 import { computerOfRecord, routeUrl } from "../machines/records";
 import {
@@ -666,6 +667,8 @@ export interface MachineConnectionState {
   machineId?: MachineId;
   name: string;
   status: ConnectionStatus;
+  /** How a drop reads: settling shows nothing, reconnecting one quiet line, offline/final the problem. */
+  phase: ReconnectPhase;
   /** Requests reach it now. */
   open: boolean;
   /** It is not the computer the phone is at. */
@@ -677,18 +680,22 @@ export function machineConnection(machineId?: MachineId): MachineConnectionState
   const primaryId = hub?.primaryMachineId;
   if (!machineId || !hub || machineId === primaryId) {
     const name = (primaryId && hub ? hub.set.displayName(primaryId) : undefined) || activeEnvironment()?.name || "your computer";
-    return { ...(primaryId ? { machineId: primaryId } : {}), name, status: state.status, open: state.status === "open", remote: false };
+    // The set owns the phase model for the primary too: its raw socket status stays the truth for
+    // actions, while the phase decides what a drop shows.
+    const phase: ReconnectPhase = (primaryId ? hub.set.connection(primaryId)?.phase : undefined)
+      ?? (state.status === "open" ? "live" : state.status === "failed" || state.status === "closed" ? "final" : "offline");
+    return { ...(primaryId ? { machineId: primaryId } : {}), name, status: state.status, phase, open: state.status === "open", remote: false };
   }
   const connection = hub.set.connection(machineId);
-  const live = !!connection && LIVE_MACHINE.has(connection.status);
+  const live = !!connection && LIVE_MACHINE.has(connection.status) && connection.phase === "live";
   const status: ConnectionStatus = live
     ? "open"
-    : connection?.status === "unpaired"
+    : connection?.status === "unpaired" || connection?.phase === "final"
       ? "failed"
-      : connection?.connecting
+      : connection?.phase === "reconnecting" || connection?.phase === "settling" || connection?.connecting
         ? "reconnecting"
         : "closed";
-  return { machineId, name: hub.set.displayName(machineId), status, open: live, remote: true };
+  return { machineId, name: hub.set.displayName(machineId), status, phase: connection?.phase ?? "offline", open: live, remote: true };
 }
 
 /** The connection of the machine a thread lives on. */
@@ -706,7 +713,7 @@ function subscribeConnections(fn: () => void) {
 }
 const connectionMemo = new Map<string, MachineConnectionState>();
 function memoConnection(value: MachineConnectionState): MachineConnectionState {
-  const key = [value.machineId ?? "", value.name, value.status].join("\u0001");
+  const key = [value.machineId ?? "", value.name, value.status, value.phase].join("\u0001");
   const old = connectionMemo.get(key);
   if (old) return old;
   if (connectionMemo.size > 64) connectionMemo.clear();

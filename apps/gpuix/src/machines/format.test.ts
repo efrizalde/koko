@@ -21,9 +21,10 @@ test('relaying names the member, paused and unpaired say so', () => {
   expect(statusText({ status: 'paused' })).toBe('Paused')
   expect(statusText({ status: 'unpaired', error: 'Pair this device with satyamas' })).toBe('Pair this device with satyamas')
   expect(statusText({ status: 'online' })).toBe('Online')
+  expect(statusText({ status: 'reconnecting' })).toBe('Reconnecting…')
 })
 test('tones', () => {
-  expect(['online', 'relaying', 'offline', 'paused', 'unpaired'].map((s) => statusTone(s as never))).toEqual(['good', 'warn', 'idle', 'idle', 'bad'])
+  expect(['online', 'relaying', 'reconnecting', 'offline', 'paused', 'unpaired'].map((s) => statusTone(s as never))).toEqual(['good', 'warn', 'warn', 'idle', 'idle', 'bad'])
 })
 
 // ADE-121: the daemon the user is at sees the machine online; the app's own connection is still coming back.

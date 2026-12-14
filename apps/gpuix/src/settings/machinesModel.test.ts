@@ -4,7 +4,7 @@ import type { MachineRow } from '../machines/index.ts'
 import { footerText } from '../machines/format.ts'
 import { buildCards, doctorRows, doctorSummary, isBehind, osName, outboxRows, reachableRow, unnamedMachines, updateResultRows, updateSummary } from './machinesModel.ts'
 
-const row = (over: Partial<MachineRow> & { machineId: string; name: string }): MachineRow => ({ status: 'online', offline: false, isLocal: false, glyph: { letter: over.name[0]!, hue: 10 }, showGlyph: true, member: true, paused: false, ...over })
+const row = (over: Partial<MachineRow> & { machineId: string; name: string }): MachineRow => ({ status: 'online', phase: 'live', offline: false, isLocal: false, glyph: { letter: over.name[0]!, hue: 10 }, showGlyph: true, member: true, paused: false, ...over })
 const member = (over: Partial<MachineCard> & { machine_id: string; name: string }): MachineCard => ({ os: 'linux', status: 'online', ...over })
 
 test('versions compare by number, never by text', () => {
