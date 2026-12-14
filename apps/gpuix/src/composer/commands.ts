@@ -4,12 +4,13 @@
 import { openTab } from '../tabs/open.ts'
 import { useMemo } from 'react'
 import { threadCommandSpecs, type ThreadCommandId } from '@/lib/threadCommands'
-import { isFreeChatProject, type Thread } from '../../../../packages/koko-client/src/types.ts'
+import { isFreeChatProject } from '../../../../packages/koko-client/src/types.ts'
 import { chooseTab, setDock, type DockTab } from '../dock/store.ts'
 import { N } from '../nav/glyphs.ts'
 import { goPage, newThread } from '../nav/history.ts'
 import { archiveThread } from '../nav/actions.ts'
 import { setNav } from '../nav/store.ts'
+import { openSessionScope } from '../nav/sessionSource.ts'
 import { launchBrowser } from '../preview/browser.ts'
 import { toast } from '../shell/toasts.tsx'
 import { callThread, threadClientOrNull, useApp, type StateThread } from '../state.ts'
@@ -30,7 +31,7 @@ export function useThreadCommands(thread: StateThread | null, attach: () => void
   return useMemo<SlashCommand[]>(() => {
     if (!thread) return []
     const panel = (tab: DockTab) => () => { setDock(thread.id, { open: true }); chooseTab(thread.id, tab) }
-    const sessions = () => setNav({ sessions: { projectId: freeChat ? null : thread.project_id } })
+    const sessions = () => openSessionScope(thread.project_id, thread.machineId)
     const call = <M extends MethodName>(method: M, params: ParamsOf<M>) => callThread(thread.id, method, params, thread.machineId)
     const handlers: Record<ThreadCommandId, { icon: string; run: () => void }> = {
       resume: { icon: G.clock, run: sessions },
@@ -67,5 +68,5 @@ export function useThreadCommands(thread: StateThread | null, attach: () => void
       spec.kind === 'native'
         ? { name: spec.name, label: spec.label, invocation: spec.invocation, hint: spec.hint, icon: G.terminal, insert: true, run: () => {} }
         : { name: spec.name, hint: spec.hint, ...handlers[spec.id] })
-  }, [thread?.id, thread?.project_id, thread?.provider.kind, freeChat, canCompact, canClear, nativeCommands, attach])
+  }, [thread?.id, thread?.project_id, thread?.machineId, thread?.provider.kind, freeChat, canCompact, canClear, nativeCommands, attach])
 }

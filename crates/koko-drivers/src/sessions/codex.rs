@@ -1,9 +1,13 @@
 use super::*;
 
 pub(super) async fn connect(context: &ProbeContext) -> Result<ReadRpc> {
-    let mut cmd = command(ProviderKind::Codex, context)?;
+    let cmd = command(ProviderKind::Codex, context)?;
+    start(cmd).await
+}
+
+pub(super) async fn start(mut cmd: Command) -> Result<ReadRpc> {
     cmd.arg("app-server");
-    let mut rpc = ReadRpc::spawn(cmd)?;
+    let mut rpc = ReadRpc::with_child(NdjsonChild::spawn_quiet(cmd)?);
     rpc.call(
         "initialize",
         json!({"clientInfo":{"name":"koko","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}),
@@ -35,10 +39,11 @@ pub(super) async fn list(context: &ProbeContext, cursor: Option<&str>, query: &s
     list_with(&mut rpc, context, cursor, query).await
 }
 
-async fn list_with(rpc: &mut ReadRpc, context: &ProbeContext, cursor: Option<&str>, query: &str) -> Result<SessionsListResult> {
+pub(super) async fn list_with(rpc: &mut ReadRpc, context: &ProbeContext, cursor: Option<&str>, query: &str) -> Result<SessionsListResult> {
     let mut cursor = cursor.map(str::to_string);
     let mut sessions = Vec::new();
     let mut seen = HashSet::new();
+    seen.insert(cursor.clone());
     loop {
         let mut params =
             json!({"limit":PAGE_SIZE,"cursor":cursor,"sortKey":"updated_at","sourceKinds":["cli","vscode","exec","appServer","unknown"]});
@@ -48,11 +53,11 @@ async fn list_with(rpc: &mut ReadRpc, context: &ProbeContext, cursor: Option<&st
         let (value, _) = rpc.call("thread/list", params).await?;
         sessions.extend(value["data"].as_array().into_iter().flatten().filter_map(summary).filter(|s| matches_query(s, query)));
         cursor = value["nextCursor"].as_str().map(str::to_string);
+        if cursor.is_some() && !seen.insert(cursor.clone()) {
+            return Err(DriverError::Protocol("Codex repeated a session page. Refresh and try again.".into()));
+        }
         if sessions.len() >= PAGE_SIZE || cursor.is_none() {
             break;
-        }
-        if !seen.insert(cursor.clone()) {
-            return Err(DriverError::Protocol("Codex repeated a session page. Refresh and try again.".into()));
         }
     }
     Ok(SessionsListResult { sessions, next_cursor: cursor })

@@ -18,6 +18,7 @@ import { pendingFor, removePending } from './composer/pending.ts'
 import { advanceChordLabel, advanceToNextThread, isAdvanceKey, waitForSendSettlement } from './composer/sendAdvance.ts'
 import { goPage, openThread } from './nav/history.ts'
 import { setNav } from './nav/store.ts'
+import { openSessionScope, registerDraftSessionScope } from './nav/sessionSource.ts'
 import { N } from './nav/glyphs.ts'
 import { activeEnvironment } from './shell/environment.ts'
 import { Tip } from './nav/overlay.tsx'
@@ -31,7 +32,7 @@ import { load as loadEnvironmentPreference, save as saveEnvironmentPreference } 
 // `ThreadComposer` and `DraftComposer` wire it the way `views/Thread.tsx` and
 // `views/Draft.tsx` do; the pickers and data live in `src/composer/`.
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
-import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { keepsAccount } from '@/lib/accountUi'
 import { formatEffort, PROVIDER_LABEL } from '@/lib/format'
 import { createComposerMentionReference, nextAttachmentLabel, type AttachmentReference } from '../../../packages/koko-client/src/composerTokens.ts'
@@ -417,6 +418,9 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
   // The chip's machine, local or not: a merged project row otherwise resolves to the row's owner, whatever the chip says.
   const chosenMachine = machine.chosen?.machineId, chosenProject = machine.chosen?.projectId
   const listsOn = useMemo(() => (chosenMachine ? { id: chosenMachine, ...(chosenProject ? { projectId: chosenProject } : {}) } : undefined), [chosenMachine, chosenProject])
+  useLayoutEffect(() => {
+    if (!pane.frozen && chosenMachine) return registerDraftSessionScope(pane.id, projectId, chosenMachine)
+  }, [pane.frozen, pane.id, projectId, chosenMachine])
 
   return (
     <ComposerView
@@ -686,7 +690,7 @@ export interface ComposerViewProps {
   projectId?: ProjectId
   currentThreadId?: string
   /** The open thread: its slash commands (`composer/commands.ts`) replace the home screen's. */
-  thread?: Thread
+  thread?: StateThread
   placeholder?: string
   running?: boolean
   /** `running` only because a send has not been answered yet: Enter still queues behind it, but the button shows that send
@@ -979,15 +983,16 @@ export function ComposerView(input: ComposerViewProps) {
   const addFilesProxy = useRef<() => void>(() => {})
   const runAddFiles = useCallback(() => addFilesProxy.current(), [])
   const threadCommands = useThreadCommands(props.thread ?? null, runAddFiles)
+  const openDraftSessions = useCallback(() => openSessionScope(props.projectId, props.listsOn?.id), [props.projectId, props.listsOn?.id])
   const commands = useMemo(
     () => props.thread ? threadCommands : [
-      { name: 'resume', hint: 'Continue a saved session', icon: G.clock, run: () => setNav({ sessions: { projectId: props.projectId ?? null } }) },
-      { name: 'sessions', hint: 'Browse saved sessions', icon: G.clock, run: () => setNav({ sessions: { projectId: props.projectId ?? null } }) },
+      { name: 'resume', hint: 'Continue a saved session', icon: G.clock, run: openDraftSessions },
+      { name: 'sessions', hint: 'Browse saved sessions', icon: G.clock, run: openDraftSessions },
       { name: 'attach', hint: 'Attach files or images', icon: G.paperclip, run: runAddFiles },
       { name: 'settings', hint: 'Open settings', icon: N.settings, run: () => setNav({ settingsOpen: true }) },
       { name: 'usage', hint: 'Review token usage and cost', icon: N.usage, run: () => goPage('usage') },
     ],
-    [props.thread, threadCommands, props.projectId, runAddFiles],
+    [props.thread, threadCommands, openDraftSessions, runAddFiles],
   )
   const completion = useCompletion({
     draftKey: props.draftKey,

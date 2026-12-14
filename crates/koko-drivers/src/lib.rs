@@ -671,6 +671,9 @@ pub trait AgentDriver: Send + Sync {
     ) -> Result<koko_protocol::methods::SessionsListResult> {
         Err(DriverError::Unsupported("saved sessions are unavailable for this harness".into()))
     }
+    fn uses_session_picker_cache(&self) -> bool {
+        false
+    }
     /// Read the native conversation before importing it into Koko.
     async fn read_session(&self, _context: &ProbeContext, _id: &str) -> Result<sessions::SessionHistory> {
         Err(DriverError::Unsupported("session history is unavailable for this harness".into()))

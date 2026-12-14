@@ -1,23 +1,23 @@
 // Thread and project writes from the panel, title bar and dialogs, with the
 // desktop's RPCs (`state/rpc.ts`). Each updates the lists at once; the events
 // subscription confirms them.
-import { RpcCallError } from '../../../../packages/koko-client/src/client.ts'
+import { RpcCallError, type KokoClient } from '../../../../packages/koko-client/src/client.ts'
 import { errorMessage } from '../../../../packages/koko-client/src/problem.ts'
 import { seedFromGet } from '../../../../packages/koko-client/src/transcript.ts'
 import { codes, type DiffLayout, type MachineId, type ProviderInstance, type SavedSession, type Thread, type ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import { newChats } from '../composer/newChats.ts'
 import { pendingFor, removePending } from '../composer/pending.ts'
 import { machineHub } from '../machines/index.ts'
-import { getPane, getPaneIds, getState, projectClient, refreshLists, selectDraft, selectPaneThread, selectThread, set, threadClient, type StateThread } from '../state.ts'
+import { getPane, getPaneIds, getState, localClient, projectClient, refreshLists, selectDraft, selectPaneThread, selectThread, set, threadClient, type StateThread } from '../state.ts'
 import { markArchived, markUnarchived } from './live.ts'
 import { toast } from '../shell/toasts.tsx'
 import { toastProblem } from '../problems/toast.ts'
-import { getNav, setNav } from './store.ts'
+import { getNav, setNav, type NavState } from './store.ts'
 import { addProjectToCurrentSpace } from '../spaces/add.ts'
 import { settlementKey } from '../sidebar/activity.ts'
+import { sessionClient, sessionProjectId } from './sessionSource.ts'
 
-/** The client of the machine that owns a thread (or a project); the machine the user is at when neither is given. */
-function rpc(owner: { thread?: ThreadId; project?: string } = {}) {
+function rpc(owner: { thread?: ThreadId; project?: string }) {
   const client = owner.project ? projectClient(owner.project) : threadClient(owner.thread)
   if (!client) throw new Error('Not connected to kokod')
   return client
@@ -205,13 +205,30 @@ export async function handOff(threadId: ThreadId, provider: ProviderInstance, mo
 }
 
 /** Resume a saved provider session as a Koko thread, then open it (`SessionsDialog` `resume`). */
-export async function resumeSession(session: SavedSession, projectId: string | null) {
-  const client = rpc()
-  const thread = await client.call('sessions.resume', { provider: session.provider, session_id: session.id, project_id: projectId })
-  await refreshLists()
-  if (!getNav().sessions) return
+export async function resumeSession(
+  session: SavedSession,
+  projectId: string | null,
+  scope: NonNullable<NavState['sessions']>,
+  client: KokoClient,
+  machineId: MachineId | undefined,
+) {
+  const connection = client.info
+  const sameSource = () => sessionClient(machineId) === client && client.info === connection
+  const current = () => getNav().sessions === scope && sameSource()
+  if (!current()) return
+  let thread: Thread
+  try {
+    thread = await client.call('sessions.resume', { provider: session.provider, session_id: session.id, project_id: sessionProjectId(projectId, machineId) })
+  } catch (error) {
+    if (current()) throw error
+    return
+  }
+  if (!sameSource()) return
+  if (client === localClient()) await refreshLists()
+  else if (machineId) await machineHub().refreshMachineLists(machineId)
+  if (!current()) return
   setNav({ page: 'home', sessions: null })
-  void selectThread(thread.id)
+  void selectThread(thread.id, machineId)
 }
 
 /** Add a project folder (`addProject`) and open its draft. */

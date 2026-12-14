@@ -131,9 +131,21 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             let settings = crate::settings::provider_settings(&snapshot, p.provider, cwd.as_deref().and_then(|p| p.to_str()));
             let context = koko_drivers::ProbeContext { binary: settings.binary.map(std::path::PathBuf::from), cwd, env: settings.env };
             let driver = state.drivers.get(p.provider).ok_or_else(|| RpcError::not_found("harness"))?;
-            let mut result =
-                driver.list_sessions(&context, p.cursor.as_deref(), p.query.as_deref().unwrap_or("")).await.map_err(|e| bad(e.into()))?;
-            crate::pi_sessions::mark_imported(&state.store, &instance, &mut result.sessions).map_err(internal)?;
+            let mut result = state
+                .session_picker
+                .list(driver.as_ref(), &context, (p.project_id, &instance), p.cursor.as_deref(), p.query.as_deref().unwrap_or(""))
+                .await
+                .map_err(|e| bad(e.into()))?;
+            if !result.sessions.is_empty() {
+                let store = state.store.clone();
+                result.sessions = tokio::task::spawn_blocking(move || {
+                    crate::pi_sessions::mark_imported(&store, p.provider, &instance, &mut result.sessions)?;
+                    Ok::<_, anyhow::Error>(result.sessions)
+                })
+                .await
+                .map_err(internal)?
+                .map_err(internal)?;
+            }
             ok(result)
         }
         SessionsResume::NAME => {
