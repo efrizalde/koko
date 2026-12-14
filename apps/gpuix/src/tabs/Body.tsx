@@ -105,7 +105,7 @@ function TabBody({ leafId, threadId, tab, children }: { leafId: string; threadId
     case 'task': return <TaskTab id={tab.id} onClose={() => closeTabAction(leafId, tabKey(tab))} />
     case 'visual': return <VisualTab threadId={threadId} visualId={tab.id} />
     case 'artifact': return <ArtifactTab threadId={threadId} path={tab.path} url={tab.url} />
-    case 'mermaid': return <MermaidTab code={tab.code} />
+    case 'mermaid': return <MermaidTabWithKeys code={tab.code} />
     case 'svg': return <SvgTab code={tab.code} />
     case 'image': return <ImageTab threadId={threadId} source={tab.source} label={tab.label} />
     case 'thread': return <ChildThreadTab leafId={leafId} childId={tab.id}>{children}</ChildThreadTab>
@@ -178,6 +178,11 @@ function TaskTab({ id, onClose }: { id: string; onClose: () => void }) {
   const loaded = useTasks((s) => s.loaded)
   if (!task) return loaded ? <Empty testId="task-tab-missing"><EmptyHeader play={false}><EmptyMedia variant="icon" icon={N.tasks} /><EmptyTitle>This task is gone</EmptyTitle><EmptyDescription>It was deleted or moved to another workspace.</EmptyDescription></EmptyHeader><EmptyContent><Button size="sm" testId="task-tab-close" onClick={onClose}>Close tab</Button></EmptyContent></Empty> : <LoadingLines />
   return <Measured>{(width) => <TaskDetail task={task} sequence={[task.id]} width={width} />}</Measured>
+}
+
+function MermaidTabWithKeys({ code }: { code: string }) {
+  const keys = useContext(DocumentKeys)
+  return <MermaidTab code={code} keys={keys} />
 }
 
 function ImageTab({ threadId, source, label }: { threadId: string; source: string; label?: string }) {

@@ -207,7 +207,8 @@ function pump() {
   webHost.post(ID, `window.kokoRaster(${JSON.stringify({ id: job.id, svg: job.svg, width: job.width, height: job.height, scale: SCALE, background: job.background })})`)
 }
 
-function rasterize(svg: string, width: number, height: number, background: string): Promise<Uint8Array> {
+/** Rasterize one SVG page to PNG bytes on `background` (the share card's pages, a diagram copied as an image). */
+export function rasterizeSvg(svg: string, width: number, height: number, background: string): Promise<Uint8Array> {
   if (!webHost.available) return Promise.reject(Error('Sharing as an image needs the embedded web view, which this build does not have. Copy the message instead.'))
   return new Promise((resolve, reject) => {
     queue.push({ id: nextId++, svg, width, height, background, parts: new Map(), resolve, reject })
@@ -253,7 +254,7 @@ export async function renderShareImage(
   ])
   const card = buildShareCard(markdown, palette, assets, { plain: options.plain })
   const pages: ShareImagePage[] = []
-  for (const page of card.pages) pages.push({ png: await rasterize(page.svg, page.width, page.height, palette.background), width: page.width, height: page.height })
+  for (const page of card.pages) pages.push({ png: await rasterizeSvg(page.svg, page.width, page.height, palette.background), width: page.width, height: page.height })
   const result = { pages, paginated: card.paginated }
   cache.delete(key)
   cache.set(key, result)
