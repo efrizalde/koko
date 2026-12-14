@@ -4,6 +4,12 @@
 // shared through `threadAttention.ts`, `subagents.ts` and `threadRows.ts`.
 import { nextFailedAttentionExpiry, pendingOf, type AttentionSignals, type ThreadPending } from "../../../../packages/koko-client/src/threadAttention";
 import { isChildThread } from "../../../../packages/koko-client/src/subagents";
+import {
+  addMentionReminder,
+  dismissGroupMentions,
+  mentionReminderFromEvent,
+  settleMentionReminder,
+} from "../../../../packages/koko-client/src/mentionReminders";
 import { IdleCompactionTurns } from "../../../../packages/koko-client/src/compaction";
 import { useSyncExternalStore } from "react";
 import { AppState } from "react-native";
@@ -35,12 +41,13 @@ const listeners = new Set<() => void>();
 function publish(patch: Partial<ListState>) {
   state = { ...state, ...patch };
   listeners.forEach((fn) => fn());
-  if (environmentId && ("unread" in patch || "attentionDismissals" in patch || "projectOrder" in patch || "olderOpen" in patch))
+  if (environmentId && ("unread" in patch || "attentionDismissals" in patch || "projectOrder" in patch || "olderOpen" in patch || "mentionReminders" in patch))
     writePrefs(environmentId, {
       unread: state.unread,
       attentionDismissals: state.attentionDismissals,
       projectOrder: state.projectOrder,
       olderOpen: state.olderOpen,
+      mentionReminders: state.mentionReminders,
     });
 }
 function subscribe(fn: () => void) {
@@ -82,6 +89,17 @@ const idleCompactions = new IdleCompactionTurns();
 onThreadEvent((event) => {
   if (idleCompactions.silent(event)) return;
   switch (event.kind) {
+    case "assistant_message_completed":
+    case "turn_started": {
+      // A personal mention in a group thread reminds on its own (#443), apart from unread.
+      if (isThreadOpen(event.thread_id)) return;
+      const thread = getState().threads.find((t) => t.id === event.thread_id);
+      const reminder = mentionReminderFromEvent(event, thread);
+      if (!reminder) return;
+      const next = addMentionReminder(state.mentionReminders, reminder);
+      if (next !== state.mentionReminders) publish({ mentionReminders: next });
+      return;
+    }
     case "turn_completed": {
       if (event.stop_reason !== "completed" || isThreadOpen(event.thread_id)) return;
       const thread = getState().threads.find((t) => t.id === event.thread_id);
@@ -243,4 +261,16 @@ export function setOlderOpen(projectId: string, open: boolean) {
   if (open) olderOpen[projectId] = true;
   else delete olderOpen[projectId];
   publish({ olderOpen });
+}
+
+/** Settle one mention reminder (viewed by jumping to it, or dismissed). Exactly once. */
+export function settleMention(id: string) {
+  const next = settleMentionReminder(state.mentionReminders, id);
+  if (next !== state.mentionReminders) publish({ mentionReminders: next });
+}
+
+/** Dismiss every mention reminder of one group thread; other groups keep theirs. */
+export function dismissGroupMentionReminders(groupId: string) {
+  const next = dismissGroupMentions(state.mentionReminders, groupId);
+  if (next !== state.mentionReminders) publish({ mentionReminders: next });
 }

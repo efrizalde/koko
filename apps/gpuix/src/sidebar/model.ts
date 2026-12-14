@@ -127,7 +127,7 @@ export interface SidebarInput {
   nav: Pick<
     NavState,
     'children' | 'activity' | 'unread' | 'dismissed' | 'filter' | 'attentionFilter' | 'projectOrder' | 'composerDrafts' | 'attentionDismissals'
-  > & Partial<Pick<NavState, 'pending' | 'olderOpen' | 'sidebarView' | 'settled' | 'activityCollapsed'>>
+  > & Partial<Pick<NavState, 'pending' | 'olderOpen' | 'sidebarView' | 'settled' | 'activityCollapsed' | 'mentionReminders'>>
   /** Archived threads per project; a project with some ends with an Archived row. */
   archivedCounts?: Record<string, number>
   /** Copies of a project whose folder is gone on their machine (`machines/merged.ts`). */
@@ -156,7 +156,7 @@ export function buildRows(input: SidebarInput): Row[] {
   // Threads the bell and the filter both allow; null when neither is on.
   let shown: Set<string> | null = null
   if (nav.attentionFilter || filtering) {
-    const attention = nav.attentionFilter ? new Set(attentionItems(input.threads, signals).map((i) => i.thread.id)) : null
+    const attention = nav.attentionFilter ? new Set([...attentionItems(input.threads, signals).map((i) => i.thread.id), ...(nav.mentionReminders ?? []).map((r) => r.group_id)]) : null
     shown = new Set()
     for (const thread of input.threads) {
       if (attention && !attention.has(thread.id)) continue
