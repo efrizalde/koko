@@ -19,6 +19,7 @@ const KNOWN_SCRIPT_TESTS = [
   'scripts/updater-manifest.test.mjs',
   'scripts/release-tag.test.mjs',
   'scripts/dev-verify.test.mjs',
+  'scripts/check-repo-layout.test.mjs',
 ]
 
 const AREA_PATTERNS = {
