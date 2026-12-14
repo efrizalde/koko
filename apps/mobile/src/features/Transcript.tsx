@@ -15,6 +15,7 @@ import { useShareMessageAsImage } from "./shareImage";
 import { coordinatorCardLine } from "../../../../packages/koko-client/src/coordinatorCards";
 import { secretRequestInput } from "../../../../packages/koko-client/src/secretRequest";
 import { agentResultItems, threadMessagePart } from "../../../../packages/koko-client/src/delegations";
+import { scheduleCaptionLabel, scheduleRow } from "../../../../packages/koko-client/src/scheduledPrompt";
 import {
   chosenAnswers,
   expiredQuestion,
@@ -159,10 +160,44 @@ function PageRow({ block, threadId }: { block: Extract<Block, { kind: "browser_o
 function SystemRowMessage({ block, threadId }: { block: Extract<Block, { kind: "user" }>; threadId: string }) {
   const rows = block.message.parts.flatMap((part) => (part.type === "system_row" ? [part] : []));
   const own = useMemo(() => ({ ...block, message: { ...block.message, parts: block.message.parts.filter((part) => part.type !== "system_row") } }), [block]);
+  const schedule = scheduleRow(block.message.parts);
+  if (schedule) return <ScheduleCaption block={own} threadId={threadId} row={schedule} />;
   return (
     <View>
       {rows.map((row, index) => <SystemRowLine key={index} text={row.text} />)}
       {own.message.parts.length > 0 && <UserMessageBubble block={own} threadId={threadId} />}
+    </View>
+  );
+}
+
+/**
+ * A scheduled run's prompt (#393): one quiet, left-aligned caption naming the
+ * schedule, folded by default. Expanding shows the usual bubble in place, so
+ * long-press Copy, Quote, Share and Edit from here act on the full prompt.
+ * There is no schedules page on mobile, so no schedule link is offered.
+ */
+function ScheduleCaption({ block, threadId, row }: { block: Extract<Block, { kind: "user" }>; threadId: string; row: NonNullable<ReturnType<typeof scheduleRow>> }) {
+  const { colors } = useTheme();
+  const [expandedFor, setExpandedFor] = useState<string | null>(null);
+  const expanded = expandedFor === block.id;
+  return (
+    <View style={{ gap: space.sm }}>
+      <Tap
+        label={scheduleCaptionLabel(row, expanded)}
+        hint={expanded ? "Hides the prompt" : "Shows the prompt"}
+        expanded={expanded}
+        onPress={() => setExpandedFor(expanded ? null : block.id)}
+        hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
+        style={{ alignSelf: "flex-start", maxWidth: "100%" }}
+      >
+        <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+          <Icon name="clock" size={13} color={colors.muted} />
+          <T variant="footnote" tone="secondary" numberOfLines={1} style={{ flexShrink: 1 }}>{row.text}</T>
+          <T variant="footnote" tone="muted">{expanded ? "Hide" : "Prompt"}</T>
+          <Icon name={expanded ? "chevron.up" : "chevron.down"} size={12} color={colors.muted} />
+        </View>
+      </Tap>
+      {expanded && block.message.parts.length > 0 && <UserMessageBubble block={block} threadId={threadId} />}
     </View>
   );
 }

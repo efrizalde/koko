@@ -40,3 +40,24 @@ test("settled assistant-only continuations do not create prompt strips", () => {
     },
   ])
 })
+test("a scheduled run's folded prompt stays out of question navigation", () => {
+  const build = createTranscriptNavigation()
+  const scheduled = {
+    turnId: "sched",
+    user: {
+      id: "user-sched",
+      message: {
+        parts: [
+          { type: "system_row", kind: "schedule", text: "From schedule Nightly triage" },
+          { type: "text", text: "Check the build" },
+        ],
+      },
+    },
+    answer: { text: "All green" },
+    running: false,
+  }
+  const entries = build([turn("a", "First question", "Answer"), scheduled, turn("b", "Second question", "Answer")])
+  assert.deepEqual(entries.map((e) => e.id), ["user-a", "user-b"])
+  assert.equal(entries[1].ariaLabel, "Go to user prompt 2 of 2")
+  assert.equal(entries[1].turnIndex, 2)
+})

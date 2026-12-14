@@ -5,6 +5,8 @@ import { acquireSyntax, cachedRead, peekSyntax, rememberRead } from './fileCache
 import { adoptRead, bufferKey, EDITABLE_BYTES, getBuffer, keepMine, openBuffer, readFile, releaseBuffer, reloadBuffer, saveBuffer, setBufferText, useBufferState, type FileRoot } from './fileBuffers.ts'
 import { flushAutosaves, setFileViewVisible } from './autosave.ts'
 import { FileEditor, type FileEditorHandle } from './FileEditor.tsx'
+import { FileQuoteBar, type FileLineSelection } from './FileQuoteBar.tsx'
+import { previewLineSelection, type LineSelection } from './fileQuoteSelection.ts'
 import { defaultEditor, installedEditors, openInEditor, type Editor } from './editors.ts'
 import { setWrapLines, useWrapLines } from './filePrefs.ts'
 import { DocumentKeys, type DocumentKey } from '../tabs/hidden.ts'
@@ -270,6 +272,12 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
   const buffer = useBufferState(editable ? key : null)
   const editor = useRef<FileEditorHandle | null>(null)
   const wrap = useWrapLines()
+  // A line selection in the editor or read-only preview offers Quote / Comment (#411).
+  const [lineSelection, setLineSelection] = useState<FileLineSelection | null>(null)
+  const noteLineSelection = useCallback((selection: (LineSelection & { x: number; y: number }) | null) => {
+    setLineSelection(selection ? { ...selection, path, root: projectId ? 'project' : 'thread' } : null)
+  }, [path, projectId])
+  useEffect(() => { setLineSelection(null) }, [path])
   useEffect(() => {
     if (!root || !key) return
     let current = true
@@ -373,9 +381,10 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
       {!editable && <ReadOnlyNote size={file.size} outside={file.read_only} />}
       {showPreview ? <virtual-list testId="dock-file-content" {...EXPLORER_SCROLL_LAYOUT} overdraw={0} style={{ flexGrow: 1, minHeight: 0, overflowX: 'scroll' }}>
         <div style={{ padding: 12 }}><MarkdownPreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} threadId={threadId} file={path} editable={editable && !!key} onChange={key ? (next) => setBufferText(key, next) : undefined} /></div>
-      </virtual-list> : editable && key && buffer ? <FileEditor key={key} bufferKey={key} path={path} wrap={wrap} line={line} handle={editor} />
-        : <FileCode content={file.content} path={path} line={line} wrap={wrap} />}
+      </virtual-list> : editable && key && buffer ? <FileEditor key={key} bufferKey={key} path={path} wrap={wrap} line={line} handle={editor} onSelectLines={threadId ? noteLineSelection : undefined} />
+        : <FileCode content={file.content} path={path} line={line} wrap={wrap} onSelectLines={threadId ? noteLineSelection : undefined} />}
     </>}</Rise> : !error && <LoadingLines testId="dock-file-loading" />}
+    {lineSelection && threadId && <FileQuoteBar key={`${lineSelection.startLine}-${lineSelection.endLine}-${lineSelection.x}-${lineSelection.y}`} selection={lineSelection} threadId={threadId} onClose={() => setLineSelection(null)} />}
   </>
 })
 
@@ -402,7 +411,7 @@ function ReadOnlyNote({ size, outside }: { size: number; outside?: boolean }) {
 }
 
 // Share one whole-document parse across the bounded native rows.
-export function FileCode({ content, path, line, wrap = false }: { content: string; path: string; line?: number; wrap?: boolean }) {
+export function FileCode({ content, path, line, wrap = false, onSelectLines }: { content: string; path: string; line?: number; wrap?: boolean; onSelectLines?: (selection: (LineSelection & { x: number; y: number }) | null) => void }) {
   const renderer = useGpuixRequired()
   // A document parsed for this text before (`fileCache.ts`) draws on the first render; otherwise it parses once and is kept.
   const [ready, setReady] = useState<{ content: string; path: string; document: SyntaxDocument } | null>(() => {
@@ -447,19 +456,36 @@ export function FileCode({ content, path, line, wrap = false }: { content: strin
   // Wrapped, a chunk is as tall as its wrapped rows (the list measures it) and the native gutter keeps each number on its line.
   return <div testId="dock-file-horizontal" style={{ display: 'flex', flexGrow: 1, minHeight: 0, minWidth: 0, overflowX: wrap ? 'hidden' : 'scroll' }}><virtual-list key={wrap ? 'wrap' : 'scroll'} ref={list} testId="dock-file-content" {...EXPLORER_SCROLL_LAYOUT} estimatedItemHeight={1280} overdraw={0} style={{ flexGrow: 1, flexShrink: wrap ? 1 : 0, minHeight: 0, minWidth: 0, height: '100%', width: wrap ? '100%' : sourceWidth }}>
     {chunks.map(chunk => wrap
-      ? <WrappedChunk key={chunk.start} document={document} start={chunk.start} end={chunk.end} />
-      : <CodeChunk key={chunk.start} document={document} start={chunk.start} end={chunk.end} mark={line && line > chunk.start && line <= chunk.end ? line : undefined} />)}
+      ? <WrappedChunk key={chunk.start} document={document} start={chunk.start} end={chunk.end} content={content} onSelectLines={onSelectLines} />
+      : <CodeChunk key={chunk.start} document={document} start={chunk.start} end={chunk.end} content={content} onSelectLines={onSelectLines} mark={line && line > chunk.start && line <= chunk.end ? line : undefined} />)}
   </virtual-list></div>
 }
-const WrappedChunk = memo(function WrappedChunk({ document, start, end }: { document: SyntaxDocument; start: number; end: number }) {
+type ChunkSelect = { content: string; onSelectLines?: (selection: (LineSelection & { x: number; y: number }) | null) => void }
+/** A mouse-up ending a read-only selection: the selected text matched to its lines in this chunk (#411). */
+function chunkMouseUp(renderer: { getSelectedText?: () => string | null; getElementBounds?: (id: number) => { x: number; y: number; width: number; height: number } | null }, node: { current: PublicInstance | null }, start: number, end: number, props: ChunkSelect) {
+  return (event: { x?: number; y?: number; button?: number }) => {
+    if (!props.onSelectLines || (event.button !== undefined && event.button !== 0)) return
+    const selected = renderer.getSelectedText?.() ?? null
+    if (!selected?.trim()) { props.onSelectLines(null); return }
+    const bounds = node.current ? renderer.getElementBounds?.(node.current.id) : null
+    const hint = bounds && event.y !== undefined ? start + Math.floor((event.y - bounds.y) / 20) + 1 : end
+    const lines = previewLineSelection(props.content, selected, start, end, hint)
+    props.onSelectLines(lines ? { ...lines, x: event.x ?? 0, y: event.y ?? 0 } : null)
+  }
+}
+const WrappedChunk = memo(function WrappedChunk({ document, start, end, content, onSelectLines }: { document: SyntaxDocument; start: number; end: number } & ChunkSelect) {
   const t = useTheme()
-  return <div testId={`dock-code-chunk-${start}`} style={{ display: 'flex', width: '100%', minWidth: 0 }}>
+  const renderer = useGpuixRequired()
+  const node = useRef<PublicInstance | null>(null)
+  return <div ref={node} testId={`dock-code-chunk-${start}`} onMouseUp={chunkMouseUp(renderer, node, start, end, { content, onSelectLines })} style={{ display: 'flex', width: '100%', minWidth: 0 }}>
     <VirtualCode document={document.id} revision={document.revision} startLine={start} endLine={end} showLineNumbers softWrap theme={cachedMarkdownTheme(t)} style={{ userSelect: 'text', flexGrow: 1, minWidth: 0, fontFamily: FONT_MONO, fontSize: 12, lineHeight: 20 }} />
   </div>
 })
-const CodeChunk = memo(function CodeChunk({ document, start, end, mark }: { document: SyntaxDocument; start: number; end: number; mark?: number }) {
+const CodeChunk = memo(function CodeChunk({ document, start, end, mark, content, onSelectLines }: { document: SyntaxDocument; start: number; end: number; mark?: number } & ChunkSelect) {
   const t = useTheme()
-  return <div testId={`dock-code-chunk-${start}`} style={{ display: 'flex', height: (end - start) * 20, width: '100%', minWidth: 0, position: 'relative' }}>
+  const renderer = useGpuixRequired()
+  const node = useRef<PublicInstance | null>(null)
+  return <div ref={node} testId={`dock-code-chunk-${start}`} onMouseUp={chunkMouseUp(renderer, node, start, end, { content, onSelectLines })} style={{ display: 'flex', height: (end - start) * 20, width: '100%', minWidth: 0, position: 'relative' }}>
     {mark !== undefined && <div testId="dock-code-line-mark" style={{ position: 'absolute', left: 0, right: 0, top: (mark - 1 - start) * 20, height: 20, backgroundColor: t.variant === 'dark' ? 'rgba(51, 134, 214, 0.14)' : 'rgba(1, 105, 204, 0.08)', pointerEvents: 'none' }} />}
     <text style={{ width: 44, flexShrink: 0, paddingRight: 10, fontFamily: FONT_MONO, fontSize: 12, lineHeight: 20, color: t.textTertiary, textAlign: 'right', userSelect: 'none' }}>{Array.from({ length: end - start }, (_, i) => String(start + i + 1)).join('\n')}</text>
     <VirtualCode document={document.id} revision={document.revision} startLine={start} endLine={end} theme={cachedMarkdownTheme(t)} style={{ userSelect: 'text', flexGrow: 1, minWidth: 0, fontFamily: FONT_MONO, fontSize: 12, lineHeight: 20 }} />
