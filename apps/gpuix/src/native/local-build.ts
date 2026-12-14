@@ -23,7 +23,15 @@ export const PATCHED_NATIVE =
 
 if (PATCHED_NATIVE && !process.env.NAPI_RS_NATIVE_LIBRARY_PATH) process.env.NAPI_RS_NATIVE_LIBRARY_PATH = built
 
-interface Capabilities { edgeFade?: boolean; interceptChords?: boolean; backdrop?: boolean; windowMaterials?: unknown; desktopMaterial?: { translucent?: boolean; blur?: boolean } }
+interface Capabilities {
+  edgeFade?: boolean
+  interceptChords?: boolean
+  backdrop?: boolean
+  markdownStream?: boolean
+  extendedAria?: boolean
+  windowMaterials?: unknown
+  desktopMaterial?: { translucent?: boolean; blur?: boolean }
+}
 /** `kokoCapabilities()` of the addon this process loads, read once; the stock addon has none. */
 const CAPABILITIES: Capabilities = PATCHED_NATIVE ? (() => {
   try {
@@ -33,6 +41,10 @@ const CAPABILITIES: Capabilities = PATCHED_NATIVE ? (() => {
 })() : {}
 /** Native `edgeFade` (an alpha ramp toward an element's edges, `src/native/backdrop.ts`); patched builds without it report false. */
 export const EDGE_FADE: boolean = CAPABILITIES.edgeFade === true
+/** Native `<markdown stream>` prop + blink timer support (separates stream animation from `theme`). */
+export const MARKDOWN_STREAM: boolean = CAPABILITIES.markdownStream === true
+/** Extended `aria-*` forwarding on built-in `div`/`text` elements. */
+export const EXTENDED_ARIA: boolean = CAPABILITIES.extendedAria === true
 /**
  * `interceptKeys` entries may name a chord (`'mod+c'`): only that chord waits on JS, and the plain letter types natively.
  * Without it an entry is a bare key name matched with any modifiers, so `chordKeys` falls back to the bare names.
@@ -51,5 +63,25 @@ export const BACKDROP_BLUR: boolean = PATCHED_NATIVE && (process.platform === 'd
 export const WINDOW_MATERIALS: readonly string[] = Array.isArray(CAPABILITIES.windowMaterials) ? CAPABILITIES.windowMaterials.filter((m): m is string => typeof m === 'string') : []
 // The reconciler forwards only listed props from built-in elements; the pinned JS patch predates `edgeFade`.
 if (EDGE_FADE) (UNIVERSAL_PROPS as Set<string>).add('edgeFade')
+if (EXTENDED_ARIA) {
+  for (const prop of [
+    'aria-checked',
+    'aria-disabled',
+    'aria-valuemin',
+    'aria-valuemax',
+    'aria-valuenow',
+    'aria-keyshortcuts',
+    'aria-orientation',
+    'aria-posinset',
+    'aria-setsize',
+    'aria-rowindex',
+    'aria-colindex',
+    'aria-rowcount',
+    'aria-colcount',
+    'aria-placeholder',
+  ]) {
+    (UNIVERSAL_PROPS as Set<string>).add(prop)
+  }
+}
 
 export const LINUX_DESKTOP_MATERIAL = { translucent: CAPABILITIES.desktopMaterial?.translucent === true, blur: CAPABILITIES.desktopMaterial?.blur === true }

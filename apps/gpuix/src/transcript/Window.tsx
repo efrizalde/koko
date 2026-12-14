@@ -4,6 +4,7 @@ import { observeElementBounds } from '../native/layout.ts'
 import { SparseRetention } from '../kit/sparseList.tsx'
 import { transcriptWindowRange, transcriptWindowRangeBy } from './windowRange.ts'
 import { listScrollTop } from '../native/listScroll.ts'
+import { hasWindowSelection } from './quoteSelection.ts'
 
 /** Off macOS, take the list anchor from the observation (WP1: no UI-thread round trip per scrolled frame). */
 const OBSERVED_ANCHOR = process.platform !== 'darwin'
@@ -80,7 +81,8 @@ export function useTranscriptWindow(keys: readonly string[], list: React.RefObje
     onReadPosition?.(middle)
     // Retain selection owners until native selection clears. Subsequent windows
     // join that lease during cross-turn dragging; idle adds no timer.
-    if (renderer.getSelectedText?.()) {
+    const mayHaveSelection = hasWindowSelection() !== false
+    if (mayHaveSelection && renderer.getSelectedText?.()) {
       for(let i=rangeRef.current.start;i<rangeRef.current.end;i++) if(live.current.keys[i]) selected.current.add(live.current.keys[i]!)
     } else {
       const hadSelection = selected.current.size > 0
@@ -154,7 +156,11 @@ export function useTranscriptWindow(keys: readonly string[], list: React.RefObje
     range.end = Math.max(range.end, rangeHint.end)
   }
   rangeRef.current = range
-  return { range, onRange, sync, measure, reveal: (index: number) => { setRangeHint(null); setAnchor({key:keys[index] ?? '',index,offset:0}) }, height: (key: string, estimate = 160) => heights.current.get(key) ?? estimate, selected: selected.current }
+  const currentAnchor = useCallback(
+    () => (OBSERVED_ANCHOR ? observedAnchor.current : null) ?? (list.current ? listScrollTop(renderer, list.current.id) : null),
+    [list, renderer],
+  )
+  return { range, onRange, sync, measure, reveal: (index: number) => { setRangeHint(null); setAnchor({key:keys[index] ?? '',index,offset:0}) }, height: (key: string, estimate = 160) => heights.current.get(key) ?? estimate, selected: selected.current, currentAnchor }
 }
 
 /** Mounted bodies own bounds subscriptions and active row leases. Native

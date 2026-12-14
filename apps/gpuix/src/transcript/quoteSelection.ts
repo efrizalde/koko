@@ -160,3 +160,8 @@ export function messageMenuHandlers(
     },
   }
 }
+
+let windowSelectionActive: boolean | null = null
+/** Whether the window currently has an active text selection (`null` before any native selection event). */
+export const hasWindowSelection = (): boolean | null => windowSelectionActive
+export const noteWindowSelectionChange = (active: boolean | null) => { windowSelectionActive = active }

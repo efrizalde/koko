@@ -1,6 +1,10 @@
-import { describe, expect, test } from 'bun:test'
-import { collectReferenceDefinitions, lineChunks, markdownParts, referenceDefinitionText, splitImages, textChunks, withReferenceDefinitions } from './markdown.tsx'
+import { afterAll, describe, expect, test } from 'bun:test'
+import { collectReferenceDefinitions, lineChunks, markdownParts, referenceDefinitionText, resolveCrossBlockFootnotes, splitImages, textChunks, withReferenceDefinitions } from './markdown.tsx'
 import { videoReference } from '../../../../packages/koko-client/src/responseImages.ts'
+import { splitSpecialBlocks, splitStreamingSettledTail } from '../../../../packages/koko-client/src/specialFences.ts'
+import { releaseMermaid, renderMermaid } from './mermaid.ts'
+import { renderMermaidSvg } from './mermaidWorker.ts'
+import { releaseMath, renderMath, formulaColor } from './math.ts'
 
 describe('bounded transcript Markdown', () => {
   test('expanded code chunks preserve the entire source and bound each native node', () => {
@@ -258,5 +262,108 @@ describe('bounded transcript Markdown', () => {
     expect(splitImages('```md\n![shot][img]\n```\n\n[img]: a.png')).toEqual([{ kind: 'text', text: '```md\n![shot][img]\n```\n\n[img]: a.png' }])
     // An inline reference image inside a sentence stays in the prose, where the carried definitions resolve it.
     expect(splitImages('See ![shot][img] here.\n\n[img]: a.png')).toEqual([{ kind: 'text', text: 'See ![shot][img] here.\n\n[img]: a.png' }])
+  })
+  test('handles CRLF line endings consistently for definitions, fences, and own-line images', () => {
+    const doc = 'Before.\r\n\r\n![Shot](a.png)\r\n\r\n```ts\r\nconst x = 1\r\n```\r\n\r\n[ref]: https://example.com\r\n[clip](out/clip.mp4)\r\n'
+    expect(referenceDefinitionText(collectReferenceDefinitions(doc).values())).toBe('[ref]: https://example.com')
+    const imgs = splitImages('Intro\r\n\r\n![Shot](a.png)\r\n\r\n[clip](out/clip.mp4)\r\n')
+    expect(imgs.filter(s => s.kind === 'image')).toEqual([
+      { kind: 'image', alt: 'Shot', source: 'a.png' },
+      { kind: 'image', alt: 'clip', source: 'out/clip.mp4', isVideo: true },
+    ])
+    const parts = markdownParts(doc)
+    expect(parts.filter(p => p.kind === 'code')[0]?.closed).toBe(true)
+    expect(parts.filter(p => p.kind === 'image').length).toBe(2)
+  })
+})
+
+describe('specialFences & worker diagrams/math', () => {
+  afterAll(() => {
+    releaseMermaid()
+    releaseMath()
+  })
+  test('splitSpecialBlocks lifts closed mermaid, svg, suggestion, diff, and details blocks cleanly', () => {
+    const md = [
+      'Intro',
+      '',
+      '```mermaid',
+      'graph TD; A-->B;',
+      '```',
+      '',
+      '```svg',
+      '<svg viewBox="0 0 10 10"><rect width="10" height="10"/></svg>',
+      '```',
+      '',
+      '```suggestion:-1+2',
+      'const safe = true',
+      '```',
+      '',
+      '<details open>',
+      '<summary><b>Extra</b> info</summary>',
+      '',
+      '```mermaid',
+      'graph LR; X-->Y;',
+      '```',
+      '',
+      '```md',
+      '</details>',
+      '```',
+      '</details>',
+      '',
+      '```mermaid',
+      'graph TD; Unclosed',
+    ].join('\n')
+    const blocks = splitSpecialBlocks(md)
+    expect(blocks?.map(b => b.kind)).toEqual([
+      'markdown',
+      'mermaid',
+      'svg',
+      'suggestion',
+      'details',
+      'markdown',
+    ])
+    const sug = blocks?.find(b => b.kind === 'suggestion')
+    expect(sug).toEqual({ kind: 'suggestion', code: 'const safe = true', range: '-1+2' })
+    const det = blocks?.find(b => b.kind === 'details')
+    expect(det && det.kind === 'details' ? { summary: det.summary, open: det.open } : null).toEqual({ summary: 'Extra info', open: true })
+    expect(det && det.kind === 'details' ? det.body : '').toContain('```mermaid')
+    // Unclosed tail stays markdown
+    expect(blocks?.at(-1)).toMatchObject({ kind: 'markdown' })
+  })
+  test('splitStreamingSettledTail splits only past the last already-closed special block', () => {
+    expect(splitStreamingSettledTail('Plain prose streaming')).toBeNull()
+    expect(splitStreamingSettledTail('```mermaid\ngraph TD\nA-->B')).toBeNull()
+    const streaming = '```mermaid\ngraph TD\nA-->B\n```\n\nNow typing ```ts\nconst x'
+    expect(splitStreamingSettledTail(streaming)).toEqual({
+      settled: '```mermaid\ngraph TD\nA-->B\n```',
+      tail: '\nNow typing ```ts\nconst x',
+    })
+  })
+  test('renderMermaid (pele) and renderMath (mathjax) produce valid SVG files with concrete dimensions', async () => {
+    const flowSvg = renderMermaidSvg('flowchart LR\n  A[Start] --> B[End]', true)
+    expect(flowSvg.ok).toBe(true)
+    if (flowSvg.ok) {
+      expect(flowSvg.svg).toStartWith('<svg ')
+      expect(flowSvg.svg).toEndWith('</svg>')
+      expect(flowSvg.svg).not.toMatch(/\s\/\s+[a-z-]+=/i)
+      expect(flowSvg.svg).toContain('rx="6"/>')
+    }
+    const seqSvg = renderMermaidSvg('sequenceDiagram\n  User->>App: open\n  App-->>User: ok', true)
+    expect(seqSvg.ok).toBe(true)
+    if (seqSvg.ok) {
+      expect(seqSvg.svg).not.toMatch(/\s\/\s+[a-z-]+=/i)
+    }
+    const diagram = await renderMermaid('graph TD\n  A[Start] --> B[End]', true)
+    expect(diagram).not.toBeNull()
+    expect(diagram!.width).toBeGreaterThan(0)
+    expect(diagram!.height).toBeGreaterThan(0)
+    const formula = await renderMath('\\frac{a+b}{c}', formulaColor('#27272a', false), 18)
+    expect(formula).not.toBeNull()
+    expect(formula!.width).toBeGreaterThan(0)
+    expect(formula!.height).toBeGreaterThan(0)
+  })
+  test('resolveCrossBlockFootnotes rewrites defined citations across split blocks without touching code', () => {
+    const defs = new Set(['1'])
+    expect(resolveCrossBlockFootnotes('See claim[^1] and `[^1]` and [^missing].', defs)).toBe('See claim[1] and `[^1]` and [^missing].')
   })
 })

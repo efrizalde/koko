@@ -5,17 +5,19 @@
 import { useEffect, useState } from 'react'
 import { prClient, pullProjectKey, usePullMachine } from '../client.ts'
 import { storeImageBytes } from '../../transcript/imageFiles.ts'
+import { renderSvgFence } from '../../../../../packages/koko-client/src/svgFence.ts'
 
 /** Where the image is: which issue or pull request of which project. Without it only non-GitHub images load. */
-export interface GithubImageContext { projectId: string; number: number; repo?: string }
+export interface GithubImageContext { projectId: string; number: number; repo?: string; url?: string }
 
 export type ImageFailure = { status: number; reason: string }
 type Loaded = { source: string }
 
 const MAX_BYTES = 50 * 1024 * 1024
+const MAX_SVG_BYTES = 512 * 1024
 const DIRECT_TIMEOUT_MS = 20_000
 const CACHE_ENTRIES = 256
-const MEDIA = /^image\/(png|jpeg|gif|webp|avif)$/i
+const MEDIA = /^image\/(png|jpeg|gif|webp|avif|svg\+xml)$/i
 
 /** GitHub's own image hosts, which the daemon fetches (`github_images.rs`, `classify`). */
 export function onGithub(source: string): boolean {
@@ -49,18 +51,26 @@ export function sniff(b: Uint8Array): string | null {
   const text = (from: number, to: number) => String.fromCharCode(...b.subarray(from, to))
   if (b.length >= 12 && text(0, 4) === 'RIFF' && text(8, 12) === 'WEBP') return 'image/webp'
   if (b.length >= 12 && text(4, 8) === 'ftyp' && /^avi[fs]$/.test(text(8, 12))) return 'image/avif'
+  const head = text(0, Math.min(b.length, 256)).trimStart().toLowerCase()
+  if (head.startsWith('<svg') || (head.startsWith('<?xml') && head.includes('<svg'))) return 'image/svg+xml'
   return null
 }
 
 async function bytesOf(response: Response): Promise<{ media: string; bytes: Uint8Array }> {
   if (!response.ok) throw imageFailure(response.status)
   if (Number(response.headers.get('content-length') ?? 0) > MAX_BYTES) throw imageFailure(413)
-  const bytes = new Uint8Array(await response.arrayBuffer())
-  if (bytes.length > MAX_BYTES) throw imageFailure(413)
+  const rawBytes = new Uint8Array(await response.arrayBuffer())
+  if (rawBytes.length > MAX_BYTES) throw imageFailure(413)
   const declared = response.headers.get('content-type')?.split(';')[0]?.trim() ?? ''
-  const media = sniff(bytes) ?? (MEDIA.test(declared) ? declared : null)
+  const media = sniff(rawBytes) ?? (MEDIA.test(declared) ? declared.toLowerCase() : null)
   if (!media) throw imageFailure(415)
-  return { media, bytes }
+  if (media === 'image/svg+xml') {
+    if (rawBytes.length > MAX_SVG_BYTES) throw imageFailure(413)
+    const sanitized = renderSvgFence(new TextDecoder().decode(rawBytes), false, '#18181b')
+    if (sanitized.kind !== 'picture') throw imageFailure(415)
+    return { media, bytes: new TextEncoder().encode(sanitized.picture.svg) }
+  }
+  return { media, bytes: rawBytes }
 }
 
 /**

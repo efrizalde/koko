@@ -29,7 +29,7 @@ export function Summary({ detail, projectId, repo, repoName, width, side, viewKe
   const compact = width < SIDEBAR_BREAKPOINT
   const theme = useMemo(() => { const base = markdownTheme(t); return { ...base, markdown: { ...base.markdown, codeWrap: true } } }, [t])
   const body = detail.body.trim()
-  const images = useMemo(() => ({ projectId, number: detail.pull_request.number, ...(repo ? { repo } : {}) }), [projectId, detail.pull_request.number, repo])
+  const images = useMemo(() => ({ projectId, number: detail.pull_request.number, url: detail.pull_request.url, ...(repo ? { repo } : {}) }), [projectId, detail.pull_request.number, detail.pull_request.url, repo])
   const description = <div testId="pr-body" style={{ ...column, maxWidth: READING_WIDTH, marginTop: 24, paddingTop: 22, borderTopWidth: 1, borderColor: t.surfaceDivider }}>
     <GithubImages value={images}><GithubMarkdown document ref={viewKey ? bodyMounted : undefined} source={body || 'No description provided.'} theme={theme} style={{ color: t.text, fontSize: 14, userSelect: 'text' }} onLinkClick={e => e.value && openUrl(e.value)} /></GithubImages>
   </div>

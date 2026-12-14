@@ -3,6 +3,7 @@ import { toastProblem } from '../problems/toast.ts'
 import { isLowerLeaf, usePaneNarrower, usePaneRects } from '../split/Workspace.tsx'
 import { GroupStrip, useThreadRecord } from '../tabs/Strip.tsx'
 import { openTab } from '../tabs/open.ts'
+import { openFind } from '../find/store.ts'
 import { useEditableFocusNote, useKeyboardOwnerRef } from '../platform/editableFocus.ts'
 import { useWindowWidth } from '../shell/layout.ts'
 import { TasksBar } from '../tasks/Header.tsx'
@@ -503,6 +504,7 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
           {paneId && <><MenuItem id="expand-pane" label="Expand this pane" onSelect={() => maximizePane(paneId)} /><MenuItem id="close-pane" testId={`pane-close-${paneId}`} label="Close pane" icon={N.x} shortcut="⌘⇧W" onSelect={() => closePane(paneId)} /></>}
           <MenuSeparator />
           <MenuItem id="recap" testId={paneId ? `pane-recap-${paneId}` : "header-recap"} icon={N.clock} label="Recap" onSelect={() => openTab(thread.id, { kind: 'recap' }, paneId ? { leaf: paneId } : undefined)} />
+          <MenuItem id="find" testId={paneId ? `pane-find-${paneId}` : "header-find"} icon={N.search} label="Find in thread" shortcut={isMacKeys() ? '⌘F' : 'Ctrl+F'} onSelect={() => openFind(paneId ?? getFocusedPaneId() ?? 'main', thread.id)} />
           {thread.subagent && (
             <>
               <MenuSeparator />

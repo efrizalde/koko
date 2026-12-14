@@ -161,21 +161,21 @@ function HandoffCard({ block, threadId, latest, onSave }: { block: RotationBlock
         ) : sections.length === 0 ? (
           <Para color={t.textTertiary} size={BODY.size} lineHeight={BODY.lineHeight}>None</Para>
         ) : (
-          sections.map((section, i) => <Section key={`${i}:${section.heading}`} section={section} />)
+          sections.map((section, i) => <Section key={`${i}:${section.heading}`} section={section} threadId={threadId} />)
         )}
       </div>
     </div>
   )
 }
 
-function Section({ section }: { section: HandoffSection }) {
+function Section({ section, threadId }: { section: HandoffSection; threadId: string }) {
   const t = useTheme()
   return (
     <div testId="rotation-section" style={{ display: 'flex', flexDirection: 'column' }}>
       {section.label && <Label color={muted(t)} size={11.5} lineHeight={16} weight={600} style={{ marginTop: 10, marginBottom: 2 }}>{section.label}</Label>}
       {section.none
         ? <Para color={t.textTertiary} size={BODY.size} lineHeight={BODY.lineHeight}>None</Para>
-        : <FencedMarkdown source={section.body} theme={bodyTheme(t)} style={{ color: t.text, userSelect: 'text' }} />}
+        : <FencedMarkdown threadId={threadId} source={section.body} theme={bodyTheme(t)} style={{ color: t.text, userSelect: 'text' }} />}
     </div>
   )
 }

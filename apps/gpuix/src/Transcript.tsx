@@ -12,7 +12,7 @@ import { observeElementBounds, type LayoutRect } from './native/layout.ts'
 // day starts, a virtual list that follows the tail, earlier pages loaded when
 // the top comes into view (reading position kept), and the 32px "Scroll to
 // bottom" button while away from the tail. Rows live in `transcript/`.
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ComponentProps, type ReactNode } from 'react'
 import { motion, useGpuixRequired, type PublicInstance } from '@gpuix/react'
 import { createTurnGrouper, type TurnGroup } from '../../../packages/koko-client/src/transcript.ts'
 import { calendarDateKey } from './shared/lib/format.ts'
@@ -24,7 +24,7 @@ import { Label, REDUCED_MOTION, useTheme } from './ui.tsx'
 import { BLUR, DISTANCE, DURATION, EASE } from './motion/kit.tsx'
 import { Presence } from './motion/Presence.tsx'
 import { PATCHED_NATIVE } from './native/local-build.ts'
-import { chunkGap, CodeChunk, CodeHeader, collectReferenceDefinitions, lineChunks, markdownParts, partGap, Prose, referenceDefinitionText, textChunks } from './transcript/markdown.tsx'
+import { chunkGap, CodeChunk, CodeHeader, collectReferenceDefinitions, lineChunks, markdownParts, partGap, Prose, referenceDefinitionText, SuggestionBlock, textChunks } from './transcript/markdown.tsx'
 import { runnableCode } from './transcript/runInTerminal.ts'
 import { ThreadImage } from './transcript/ThreadImage.tsx'
 import { ImageGallery } from './transcript/ImageGallery.tsx'
@@ -34,6 +34,7 @@ import { accountNotice } from '../../../packages/koko-client/src/accountNotices.
 import { MermaidBlock } from './transcript/MermaidBlock.tsx'
 import { SvgBlock } from './transcript/SvgBlock.tsx'
 import { isSvgLanguage } from '../../../packages/koko-client/src/svgFence.ts'
+import { isMermaidLanguage, isSuggestionLanguage, parseSuggestionTag } from '../../../packages/koko-client/src/specialFences.ts'
 import { MathBlock } from './transcript/MathBlock.tsx'
 import { isMathLanguage } from './transcript/mathText.ts'
 import { useMathEnabled } from './transcript/mathSetting.ts'
@@ -107,9 +108,10 @@ export function Transcript() {
   const turns = useMemo(() => groupTurns(blocks), [blocks, groupTurns])
   const rowStateScope = useMemo(() => new Map<string, unknown>(), [threadId])
   const list = useRef<PublicInstance>(null)
+  const currentAnchorRef = useRef<() => readonly number[] | null>(() => (list.current ? listScrollTop(renderer, list.current.id) : null))
   const restoreFocus = useCallback((elementId: number) => {
     const node = list.current
-    const anchor = node && listScrollTop(renderer, node.id)
+    const anchor = currentAnchorRef.current()
     // GPUIX focusElement scrolls a row that is not fully visible to the nearest
     // edge. Restore the existing logical offset in the same update, before native
     // painting, so a partly hidden row (a tall image) never moves the reading
@@ -144,7 +146,7 @@ export function Transcript() {
   const scrollByKey = (key: string) => {
     const node = list.current
     if (!node || !surfaceNode || renderer.getFocusedElementId?.() !== surfaceNode.id) return
-    const anchor = listScrollTop(renderer, node.id)
+    const anchor = currentAnchorRef.current()
     const at = anchor?.[0] ?? 0
     const last = Math.max(0, surfaceLive.current.count - 1)
     const step = key === 'down' ? 1 : key === 'up' ? -1 : key === 'pagedown' ? 8 : key === 'pageup' ? -8 : 0
@@ -159,8 +161,9 @@ export function Transcript() {
   const [paneWidth, setPaneWidth] = useState(0)
   const jumpStop = useRef<(() => void) | null>(null)
   useEffect(() => () => jumpStop.current?.(), [threadId])
+  const hasTurns = turns.length > 0
   useEffect(() => {
-    if (!loaded || !turns.length || !surfaceNode) { setOverflow(false); return }
+    if (!loaded || !hasTurns || !surfaceNode) { setOverflow(false); return }
     const rects: Record<string, LayoutRect | null> = {}
     // A frozen outgoing page can share its pane id with the incoming transcript.
     // Observe these instances, never globally resolved test ids. Endpoint refs
@@ -177,14 +180,27 @@ export function Transcript() {
       else setOverflow(true)
     })] : [])
     return () => stops.forEach(stop => stop())
-  }, [renderer, surfaceNode, topNode, bottomNode, threadId, loaded, turns.length, hasEarlier])
+  }, [renderer, surfaceNode, topNode, bottomNode, threadId, loaded, hasTurns, hasEarlier])
   // One rail mark per user prompt, with the desktop's preview text (`lib/transcriptNavigation.ts`).
   const buildNavigation = useMemo(() => createTranscriptNavigation(), [threadId])
   const navigationItems = useMemo(() => buildNavigation(turns as never), [buildNavigation, turns])
   const railItems = useMemo<RailItem[]>(() => navigationItems.map(item => ({ id: item.id, label: item.label, description: item.description })), [navigationItems])
   const [codeState, setCodeState] = useState<Record<string, CodeState>>({})
   const mathOn = useMathEnabled()
-  const [activeId, setActiveId] = useState<string | null>(null)
+  const activeIdRef = useRef<string | null>(null)
+  const activeListeners = useRef(new Set<() => void>())
+  const setActiveId = useCallback((id: string | null) => {
+    if (activeIdRef.current === id) return
+    activeIdRef.current = id
+    for (const listener of activeListeners.current) listener()
+  }, [])
+  const activeStore = useMemo(() => ({
+    subscribe: (listener: () => void) => {
+      activeListeners.current.add(listener)
+      return () => { activeListeners.current.delete(listener) }
+    },
+    get: () => activeIdRef.current,
+  }), [])
   const nearTop = useRef(false)
   // Reaching the top asks for one page. A page from inside a long turn adds
   // nothing to the screen, so it does not use up that intent while the reader
@@ -293,13 +309,16 @@ export function Transcript() {
           codeSlice.push([partKey, entry])
           const state = entry ?? { expanded: false, wrap: false }
           result.push({ key: partKey, turn, node: <Row><SvgBlock code={part.text} source={!!state.source} onSource={source => setCodeState(value => ({ ...value, [partKey]: { ...state, source } }))} /></Row> })
-        } else if (part.kind === 'code' && part.language === 'mermaid') {
-          // One row: the header (Preview/Source, expand, copy) and the diagram or its source.
+        } else if (part.kind === 'code' && isMermaidLanguage(part.language) && part.closed) {
+          // One row: the header (Preview/Source, expand, copy) and the diagram or its source. A fence still streaming stays raw until closed.
           const entry = codeState[partKey]
           if (codeSlice === EMPTY_CODE_SLICE) codeSlice = []
           codeSlice.push([partKey, entry])
           const state = entry ?? { expanded: false, wrap: false }
           result.push({ key: partKey, turn, node: <Row><MermaidBlock code={part.text} source={!!state.source} onSource={source => setCodeState(value => ({ ...value, [partKey]: { ...state, source } }))} /></Row> })
+        } else if (part.kind === 'code' && isSuggestionLanguage(part.language) && part.closed) {
+          const sug = parseSuggestionTag(part.language)
+          result.push({ key: partKey, turn, node: <Row><SuggestionBlock code={part.text} {...(sug?.range ? { range: sug.range } : {})} /></Row> })
         } else if (part.kind === 'code') {
           // Desktop code starts unwrapped; horizontal scrolling preserves long lines.
           const entry = codeState[partKey]
@@ -357,6 +376,7 @@ export function Transcript() {
   const estimates = useMemo(() => rows.map(row => row.estimate ?? 160), [rows])
   const readIndex = useRef(0)
   const mountWindow = useTranscriptWindow(rowKeys, list, paneHeight, threadId, paneWidth, estimates, index => { readIndex.current = index; setActiveId(rows[index]?.turn.user?.id ?? null) })
+  currentAnchorRef.current = mountWindow.currentAnchor
   // Find in thread (#297): the first jump goes forward from the row the reader is on.
   const readRows = useRef(rows)
   readRows.current = rows
@@ -403,7 +423,7 @@ export function Transcript() {
   useEffect(() => subscribe(() => {
     const old = snapshot.current
     if (!old.threadId || pane.get().selectedId === old.threadId || !list.current) return
-    const anchor = listScrollTop(renderer, list.current.id)
+    const anchor = currentAnchorRef.current()
     if (!anchor || !old.rowKeys.length) return
     scrollAnchors.delete(`${pane.id}:${old.threadId}`)
     scrollAnchors.set(`${pane.id}:${old.threadId}`, { key: old.rowKeys[Math.max(0, anchor[0]! - 1)] ?? old.rowKeys[0]!, offset: anchor[1]!, tail: old.atTail, code: old.codeState })
@@ -415,7 +435,7 @@ export function Transcript() {
     return () => {
       const current = snapshot.current
       if (pane.frozen || !node || !current.threadId || !current.rowKeys.length) return
-      const anchor = listScrollTop(renderer, node.id)
+      const anchor = currentAnchorRef.current()
       if (anchor) scrollAnchors.set(`${pane.id}:${current.threadId}`, { key: current.rowKeys[Math.max(0, anchor[0]! - 1)] ?? current.rowKeys[0]!, offset: anchor[1]!, tail: current.atTail, code: current.codeState })
     }
   }, [renderer, pane, loaded])
@@ -440,7 +460,7 @@ export function Transcript() {
   const pendingAnchor = useRef<{ index: number; offset: number } | null>(null)
   if (previous.current?.threadId === threadId && previous.current.firstKey && previous.current.firstKey !== firstKey && list.current) {
     const shift = rowKeys.indexOf(previous.current!.firstKey)
-    const anchor = listScrollTop(renderer, list.current.id)
+    const anchor = currentAnchorRef.current()
     if (shift > 0 && anchor) pendingAnchor.current = { index: anchor[0]! - previous.current.lead + lead + shift, offset: anchor[1]! }
   }
   previous.current = { threadId, firstKey, keys: rowKeys, lead }
@@ -452,7 +472,7 @@ export function Transcript() {
   }, [firstKey, renderer])
 
   const find = useFindJump({
-    pane, threadId, rows, rowKeys, lead, count, list, surface: surfaceNode, renderer, mountWindow, atTail, setAtTail,
+    pane, threadId, rows, rowKeys, lead, count, list, surface: surfaceNode, renderer, mountWindow, currentAnchor: mountWindow.currentAnchor, atTail, setAtTail,
     expandCode: (partKey) => setCodeState((value) => ({ ...value, [partKey]: { ...(value[partKey] ?? { expanded: false, wrap: false }), expanded: true } })),
     rowHeight: (item) => { const row = rows[item - lead]; return row ? mountWindow.height(row.key, row.estimate) : item < lead ? (hasEarlier ? 48 : 16) : 0 },
   })
@@ -546,14 +566,27 @@ export function Transcript() {
     )
 
   // `count` is gpui's at-end sentinel: the list's last pixel, not the last item's top.
-  const scrollToBottom = () => {
+  const scrollToBottom = useCallback(() => {
     if (!list.current) return
-    mountWindow.reveal(rows.length)
-    renderer.scrollToItem?.(list.current.id, count)
+    mountWindow.reveal(readRows.current.length)
+    renderer.scrollToItem?.(list.current.id, surfaceLive.current.count)
     // A programmatic jump reports no new visible range, so update both states here.
     setAtTail(true)
     setActiveId(turns.at(-1)?.user?.id ?? null)
-  }
+  }, [mountWindow, renderer, setActiveId, turns])
+  const onJumpRail = useCallback((id: string) => {
+    const index = readRows.current.findIndex(row => row.turn.user?.id === id)
+    if (index < 0 || !list.current) return
+    setAtTail(false)
+    setActiveId(id)
+    // The desktop brings the prompt to the middle of the viewport (`navigationModel.scrollToItem`).
+    // Mount the turn first, then place it from its measured row and bubble, whatever is scrolled now.
+    jumpStop.current?.()
+    const target = list.current.id
+    mountWindow.reveal(index)
+    renderer.scrollToItem?.(target, index + lead, 0)
+    setJump(old => ({ id, index, generation: (old?.generation ?? 0) + 1 }))
+  }, [mountWindow, renderer, setActiveId])
 
   return (
     <TranscriptTail.Provider value={tailRef}><TranscriptFocusRestoration.Provider value={restoreFocus}><TranscriptRowStateScope.Provider value={rowStateScope}><SparseRetention.Provider value={nativeWindow.context}><div ref={surfaceRef} testId="transcript-surface" tabIndex={0} highlight={surfaceWash} onMouseDown={() => noteRegionFocus('conversation')} onFocus={() => noteRegionFocus('conversation')} onKeyDown={(event: { key?: string }) => { if (event.key) scrollByKey(event.key) }} onScroll={(event: { deltaY?: number }) => { if (event.deltaY) find.noteScroll(); wheelAtTop(event) }} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, position: 'relative', ...(activeRegion === 'conversation' && keyboardNav ? { boxShadow: [{ offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 1, color: t.v('--ring'), inset: true }] } : {}) }}>
@@ -565,7 +598,12 @@ export function Transcript() {
         alignment="top"
         followTail
         overdraw={Number(process.env.KOKO_OVERDRAW ?? 512)}
-        style={{ flexGrow: 1, minHeight: 0 }}
+        style={{
+          flexGrow: 1,
+          minHeight: 0,
+          scrollbarColor: t.variant === 'dark' ? 'rgba(255, 255, 255, 0.22)' : 'rgba(0, 0, 0, 0.24)',
+          scrollbarWidth: 6,
+        }}
         onVisibleRange={(event) => {
           const start = event.startIndex ?? 0
           const end = event.endIndex ?? count
@@ -587,7 +625,20 @@ export function Transcript() {
                     {earlierError ? (
                       <>
                         <Label color={muted(t)} truncate style={{ flexShrink: 1 }}>{earlierError}</Label>
-                        <div onClick={() => void loadEarlier(pane.id)} style={{ paddingLeft: 8, paddingRight: 8, paddingTop: 6, paddingBottom: 6, borderRadius: 6, backgroundColor: t.buttonSecondary, cursor: 'pointer', hover: { backgroundColor: t.buttonSecondaryHover } }}>
+                        <div
+                          role="button"
+                          tabIndex={0}
+                          aria-label="Retry loading earlier messages"
+                          onClick={() => void loadEarlier(pane.id)}
+                          onKeyDown={(e) => {
+                            const k = e.key?.toLowerCase()
+                            if (k === 'enter' || k === 'space' || e.key === ' ') {
+                              e.preventDefault?.()
+                              void loadEarlier(pane.id)
+                            }
+                          }}
+                          style={{ paddingLeft: 8, paddingRight: 8, paddingTop: 6, paddingBottom: 6, borderRadius: 6, backgroundColor: t.buttonSecondary, cursor: 'pointer', hover: { backgroundColor: t.buttonSecondaryHover } }}
+                        >
                           <Label color={t.text} weight={500}>Retry</Label>
                         </div>
                       </>
@@ -617,19 +668,7 @@ export function Transcript() {
           <BottomSpace key="__bottom" nodeRef={bottomRef} testId={`transcript-bottom:${pane.id}`} />,
         ]}
       </virtual-list>
-      {overflow && <OverlayRail items={railItems} active={activeId} height={paneHeight} onJump={(id) => {
-        const index = rows.findIndex(row => row.turn.user?.id === id)
-        if (index < 0 || !list.current) return
-        setAtTail(false)
-        setActiveId(id)
-        // The desktop brings the prompt to the middle of the viewport (`navigationModel.scrollToItem`).
-        // Mount the turn first, then place it from its measured row and bubble, whatever is scrolled now.
-        jumpStop.current?.()
-        const target = list.current.id
-        mountWindow.reveal(index)
-        renderer.scrollToItem?.(target, index + lead, 0)
-        setJump(old => ({id,index,generation:(old?.generation ?? 0)+1}))
-      }} />}
+      {overflow && <OverlayRail items={railItems} activeStore={activeStore} height={paneHeight} onJump={onJumpRail} />}
       <OverlayScrollButton visible={!atTail} onClick={scrollToBottom} />
       {find.open && !pane.frozen && <FindBar />}
       {threadId && !pane.frozen && <QuoteToolbar paneId={pane.id} threadId={threadId} paneWidth={paneWidth} />}
@@ -645,12 +684,13 @@ const useOverlay = () => useComposerOverlayHeight() || OVERLAY_FALLBACK
 function BottomSpace({ nodeRef, testId }: { nodeRef: (node: PublicInstance | null) => void; testId: string }) {
   return <div ref={nodeRef} testId={testId} style={{ height: useOverlay() + OVERLAY_GAP }} />
 }
-function OverlayRail(props: Omit<ComponentProps<typeof MessageRail>, 'bottomInset'>) {
-  return <MessageRail {...props} bottomInset={useOverlay()} />
+function OverlayRail({ activeStore, ...props }: Omit<ComponentProps<typeof MessageRail>, 'bottomInset' | 'active'> & { activeStore: { subscribe: (listener: () => void) => () => void; get: () => string | null } }) {
+  const active = useSyncExternalStore(activeStore.subscribe, activeStore.get)
+  return <MessageRail {...props} active={active} bottomInset={useOverlay()} />
 }
-function OverlayScrollButton({ visible, onClick }: { visible: boolean; onClick: () => void }) {
+const OverlayScrollButton = memo(function OverlayScrollButton({ visible, onClick }: { visible: boolean; onClick: () => void }) {
   return <ScrollToBottom visible={visible} bottom={useOverlay() + 24} onClick={onClick} />
-}
+})
 
 /** The centred chat column (`ROW`: 736px, no inset of its own). `highlight` and `markRef`: the active find match is in it. */
 function Row({ children, highlight, markRef, onMouseUp, onMouseDown, onAuxClick }: { children: React.ReactNode; highlight?: FindHighlight; markRef?: (node: PublicInstance | null) => void; onMouseUp?: (event: { x?: number; y?: number; button?: number }) => void; onMouseDown?: (event: { button?: number; isRightClick?: boolean }) => void; onAuxClick?: (event: { button?: number; isRightClick?: boolean; x?: number; y?: number }) => void }) {
@@ -678,7 +718,17 @@ function QuotedFromRow() {
         </Label>
         <div
           testId="quoted-from-open"
+          role="link"
+          tabIndex={0}
+          aria-label="Open quoted source thread"
           onClick={() => void selectPaneThread(pane.id, quotedFrom.thread_id)}
+          onKeyDown={(e) => {
+            const k = e.key?.toLowerCase()
+            if (k === 'enter' || k === 'space' || e.key === ' ') {
+              e.preventDefault?.()
+              void selectPaneThread(pane.id, quotedFrom.thread_id)
+            }
+          }}
           style={{ paddingLeft: 6, paddingRight: 6, paddingTop: 2, paddingBottom: 2, borderRadius: 6, cursor: 'pointer', hover: { backgroundColor: t.buttonSecondaryHover } }}
         >
           <Label color={t.text} size={12} weight={500}>Open</Label>
@@ -690,7 +740,7 @@ function QuotedFromRow() {
 
 /** A piece of a settled answer (`text` at `start` of `answer`): it draws the active find match when that match falls in it. */
 const lineCount = (text: string) => { let n = 0; for (let i = text.indexOf('\n'); i >= 0; i = text.indexOf('\n', i + 1)) n++; return n }
-function AnswerPiece({ seq, answer, start, text, code = false, children }: { seq: number; answer: string; start: number; text: string; code?: boolean; children: React.ReactNode }) {
+const AnswerPiece = memo(function AnswerPiece({ seq, answer, start, text, code = false, children }: { seq: number; answer: string; start: number; text: string; code?: boolean; children: React.ReactNode }) {
   const target = useFindTarget(seq, 'message')
   const query = useFind((session) => (target ? session?.searched ?? '' : ''))
   const at = target ? nthMatch(answer, query, false, target.occurrence) : -1
@@ -716,7 +766,7 @@ function AnswerPiece({ seq, answer, start, text, code = false, children }: { seq
   }
   const handlers = menu()
   return <Row highlight={mark.highlight} markRef={mark.ref} onMouseUp={onMouseUp} onMouseDown={handlers.onMouseDown} onAuxClick={handlers.onAuxClick}>{children}</Row>
-}
+})
 
 const TurnItem = memo(function TurnItem({ turn, threadId, isLast, threadRunning, dateAt, nodes }: { turn: TurnGroup; threadId: string; isLast: boolean; threadRunning: boolean; dateAt: string | null; nodes: TurnNodes }) {
   const id = turn.user?.id
@@ -759,8 +809,16 @@ export function ScrollToBottom({ visible, bottom, onClick }: { visible: boolean;
       <div
         testId="scroll-to-bottom"
         role="button"
+        tabIndex={visible ? 0 : -1}
         aria-label="Scroll to bottom"
         onClick={visible ? onClick : undefined}
+        onKeyDown={visible ? (e) => {
+          const k = e.key?.toLowerCase()
+          if (k === 'enter' || k === 'space' || e.key === ' ') {
+            e.preventDefault?.()
+            onClick()
+          }
+        } : undefined}
         // Whole-window glass (`platform/glass.ts`): a frost pill with a hairline rim and no shadow; else the opaque elevated pill.
         backdrop={frostBackdrop(g, 'pills', 16)}
         style={{

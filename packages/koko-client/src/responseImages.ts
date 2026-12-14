@@ -108,7 +108,7 @@ export function imageSafeOutput(value: unknown): unknown {
   }))
 }
 
-/** A reply's `![…](…)` that names a video (MP4, WebM or MOV) instead of an image: a file the thread's machine plays
+/** A reply's `![…](…)` that names a video (MP4, WebM, MOV, or M4V) instead of an image: a file the thread's machine plays
  *  (`threads.videos.get`), or a web address. Null for anything else. */
 export function videoReference(source: string): { kind: "local" | "remote"; value: string } | null {
   const target = imageSource(source.replace(/^<(.*)>$/, "$1"))
@@ -116,7 +116,60 @@ export function videoReference(source: string): { kind: "local" | "remote"; valu
   if (target?.kind !== "remote") return null
   try { return VIDEO_FILE.test(new URL(target.value).pathname) ? { kind: "remote", value: target.value } : null } catch { return null }
 }
-const VIDEO_FILE = /\.(?:mp4|webm|mov)$/i
+const VIDEO_FILE = /\.(?:mp4|webm|mov|m4v)$/i
+
+const decodeHtmlAttr = (value: string) =>
+  value.replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">")
+
+function htmlAttr(tag: string, name: string): string | undefined {
+  const match = new RegExp(`\\s${name}\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^\\s"'>/]+))`, "i").exec(tag)
+  const raw = match ? (match[1] ?? match[2] ?? match[3]) : undefined
+  return raw === undefined ? undefined : decodeHtmlAttr(raw).trim()
+}
+
+export const HTML_VIDEO_TAG = /<video\b[^>]*>(?:[\s\S]*?<\/video>)?/gi
+export const VIDEO_LINK_LINE = /^ {0,3}\[([^\]\n]*)\]\((?:<([^>\n]+)>|([^()\s]+))(?:\s+"[^"\n]*")?\s*\)[ \t]*$/
+
+/** Collapse multi-line `<video>...</video>` blocks outside fenced code onto a single line so line splitters see them. */
+export function collapseVideoTagLines(source: string): string {
+  if (!/<video\b/i.test(source)) return source
+  const rawLines = source.split("\n")
+  const out: string[] = []
+  let activeFence = ""
+  for (let i = 0; i < rawLines.length; i++) {
+    let line = rawLines[i]!
+    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)
+    if (activeFence) {
+      out.push(line)
+      if (marker && marker[1]![0] === activeFence[0] && marker[1]!.length >= activeFence.length) activeFence = ""
+      continue
+    }
+    if (marker) { activeFence = marker[1]!; out.push(line); continue }
+    if (/<video\b/i.test(line) && !/<\/video>/i.test(line) && !/\/>/.test(line)) {
+      let combined = line
+      while (i + 1 < rawLines.length && !/<\/video>/i.test(combined)) {
+        combined += " " + rawLines[++i]!.trim()
+      }
+      line = combined
+    }
+    out.push(line)
+  }
+  return out.join("\n")
+}
+
+/** Extract `src`, `poster`, and label from an HTML `<video ...>` (with optional inner `<source>`). */
+export function extractHtmlVideo(block: string): { source: string; alt: string; poster?: string } | null {
+  const openTag = /^<video\b[^>]*>/i.exec(block)?.[0] ?? block
+  let source = htmlAttr(openTag, "src")
+  if (!source) {
+    const sourceTag = /<source\b[^>]*>/i.exec(block)?.[0]
+    source = sourceTag ? htmlAttr(sourceTag, "src") : undefined
+  }
+  if (!source) return null
+  const poster = htmlAttr(openTag, "poster")
+  const alt = htmlAttr(openTag, "aria-label") || htmlAttr(openTag, "title") || "Video"
+  return { source, alt, ...(poster ? { poster } : {}) }
+}
 
 /** Only supported raster-image file links enter the image preview route. */
 export function localImageLink(source: string): boolean {

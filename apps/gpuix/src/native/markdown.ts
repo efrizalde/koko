@@ -57,14 +57,19 @@ export interface MarkdownStyle {
 export interface MarkdownStream {
   caret: boolean
   caretColor?: string
-  /** The blink phase, driven by the app. */
+  /** The blink phase, driven by the app when native blinking is absent. */
   caretVisible: boolean
+  /** Let the native renderer drive the 500 ms caret blink timer without React churn. */
+  caretBlink?: boolean
   /** Birth times (epoch ms) of the newest words, oldest first. */
   born: number[]
   fadeMs?: number
 }
 declare module '@gpuix/native/host' {
-  interface MarkdownProps { onLinkContextMenu?: (event: EventPayload) => void }
+  interface MarkdownProps {
+    stream?: MarkdownStream
+    onLinkContextMenu?: (event: EventPayload) => void
+  }
   interface GpuixTheme { markdown?: MarkdownStyle }
   /** Applied while a Finder file drag hovers the element. */
   interface StyleDesc { dragOver?: Omit<StyleDesc, 'hover' | 'active' | 'dragOver'> }

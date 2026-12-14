@@ -531,11 +531,17 @@ async fn get_asset_thumb_inner(state: AppState, headers: HeaderMap, id: String) 
     }
     let thumb_path = state.paths.assets.join(format!("{file_name}.thumb.png"));
     if let Ok(bytes) = tokio::fs::read(&thumb_path).await {
-        return thumb_response(bytes);
+        return thumb_response(bytes, "image/png");
     }
     let Ok(original) = tokio::fs::read(state.paths.assets.join(&file_name)).await else {
         return (StatusCode::NOT_FOUND, "asset file missing").into_response();
     };
+    if original.len() <= crate::thumbnail::MAX_ANIMATED_PREVIEW_BYTES {
+        let probe = original.clone();
+        if let Ok(Some(anim_mime)) = tokio::task::spawn_blocking(move || crate::thumbnail::animated_mime(&probe)).await {
+            return thumb_response(original, anim_mime);
+        }
+    }
     // Decodes run two at a time, like thread-image previews, on the blocking pool.
     static DECODES: std::sync::LazyLock<std::sync::Arc<tokio::sync::Semaphore>> =
         std::sync::LazyLock::new(|| std::sync::Arc::new(tokio::sync::Semaphore::new(2)));
@@ -558,13 +564,13 @@ async fn get_asset_thumb_inner(state: AppState, headers: HeaderMap, id: String) 
         let _ = std::fs::write(&write_path, &cache_bytes);
         prune_thumb_cache(&cache_dir);
     });
-    thumb_response(bytes)
+    thumb_response(bytes, "image/png")
 }
 
-fn thumb_response(bytes: Vec<u8>) -> Response {
+fn thumb_response(bytes: Vec<u8>, content_type: &str) -> Response {
     (
         [
-            (header::CONTENT_TYPE, "image/png".to_string()),
+            (header::CONTENT_TYPE, content_type.to_string()),
             (header::CONTENT_DISPOSITION, "inline".to_string()),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
             // Derived from an immutable asset: it never changes.
@@ -876,11 +882,16 @@ async fn get_thread_image(
         let (mime, bytes) = if let Some(permit) = permit {
             match tokio::task::spawn_blocking(move || {
                 let _permit = permit;
-                crate::thumbnail::make(&bytes)
+                if bytes.len() <= crate::thumbnail::MAX_ANIMATED_PREVIEW_BYTES
+                    && let Some(anim_mime) = crate::thumbnail::animated_mime(&bytes)
+                {
+                    return Ok((anim_mime, bytes));
+                }
+                crate::thumbnail::make(&bytes).map(|preview| ("image/png", preview))
             })
             .await
             {
-                Ok(Ok(preview)) => ("image/png", preview),
+                Ok(Ok((preview_mime, preview))) => (preview_mime, preview),
                 _ => {
                     return (StatusCode::UNPROCESSABLE_ENTITY, "Preview unavailable for this image. Open the original image.")
                         .into_response();

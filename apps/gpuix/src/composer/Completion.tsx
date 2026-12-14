@@ -62,6 +62,7 @@ import { skillSourceLabel, uniqueSkills } from '../../../../packages/koko-client
 import { agentCommandSkills } from '../../../../packages/koko-client/src/nativeCommands.ts'
 import { skillsElsewhere, viewMachine, type ElsewhereSkill } from '../../../../packages/koko-client/src/skillSync.ts'
 import { FREE_CHAT_PROJECT_ID, isFreeChatProject, providerDisplayName, type ContentPart, type MachineId, type NoteId, type NoteSummary, type Project, type ProjectId, type ProviderKind, type ProviderStatus, type PullRequest, type SkillInfo, type TaskItem, type Thread } from '../../../../packages/koko-client/src/types.ts'
+import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
 import { getSkillsView, subscribeSkills, watchSkills } from '../skills/store.ts'
 import { problemLine } from '../problems/describe.ts'
 import { toastProblem } from '../problems/toast.ts'
@@ -266,12 +267,25 @@ export function useCompletion({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hashOpen, pullKey, listLive])
   // Pull requests this thread created or pushed to lead the `#` list, as do ones on its branch.
-  const openBlocks = useApp((s) => (hashOpen && currentThreadId && s.open.thread?.id === currentThreadId ? s.open.blocks : undefined))
-  const linkedPulls = useMemo(() => {
-    const linked = new Set<string>()
-    for (const block of openBlocks ?? []) if (block.kind === 'pull_request') linked.add(`${block.link.owner}/${block.link.repo}#${block.link.number}`)
-    return linked
-  }, [openBlocks])
+  const selectLinkedPulls = useMemo(() => {
+    let seenBlocks: readonly Block[] | undefined
+    let seenKey = ''
+    let seenSet: Set<string> = EMPTY_IDS
+    return (s: { open: { thread?: { id: string } | null; blocks: Block[] } }) => {
+      if (!hashOpen || !currentThreadId || s.open.thread?.id !== currentThreadId) return EMPTY_IDS
+      const blocks = s.open.blocks
+      if (blocks === seenBlocks) return seenSet
+      seenBlocks = blocks
+      const next = new Set<string>()
+      for (const block of blocks) if (block.kind === 'pull_request') next.add(`${block.link.owner}/${block.link.repo}#${block.link.number}`)
+      const key = next.size === 0 ? '' : [...next].join('\0')
+      if (key === seenKey) return seenSet
+      seenKey = key
+      seenSet = next
+      return next
+    }
+  }, [hashOpen, currentThreadId])
+  const linkedPulls = useApp(selectLinkedPulls)
   const pullHits = useMemo<Item[]>(() => {
     if (!hash) return []
     const pulls = pullList.key === pullKey ? pullList.pulls : []

@@ -7,9 +7,9 @@
 //   it while the window is hidden, and closing destroys it.
 // - Linux (the WPE web view is built without GStreamer, `native/wpe/build-wpe.sh`), a video on another machine (a copy is
 //   downloaded first, `actOnThreadFile`) or a web address: the system's player or browser.
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
-import { PlayIcon, Video01Icon } from '@hugeicons/core-free-icons'
+import { PlayIcon, SquareArrowExpand01Icon, Video01Icon } from '@hugeicons/core-free-icons'
 import { videoReference } from '../../../../packages/koko-client/src/responseImages.ts'
 import { formatBytes } from '../../../../packages/koko-client/src/machineUtilities.ts'
 import { describeProblem } from '../../../../packages/koko-client/src/problems.ts'
@@ -27,7 +27,8 @@ import { useControls } from '../kit/controls.ts'
 import { kitOverlayOpen } from '../kit/AlertDialog.tsx'
 import { BAR, GAP, lightboxRect, PREVIEW_RADIUS, SCRIM } from '../motion/ImageMorph.tsx'
 import { webHost } from '../native/webview.ts'
-import { useWebOcclusion } from '../native/web-occlusion.ts'
+import { WebSurface, WEB_SURFACE_HOST } from '../native/WebSurface.tsx'
+import { useWebLayer, useWebOcclusion } from '../native/web-occlusion.ts'
 import { useNativeWindowSize } from '../native/layout-hooks.ts'
 import { observeElementBounds, type ElementBoundsEvent } from '../native/layout.ts'
 import { openTarget, osLabels } from '../platform/os.ts'
@@ -37,9 +38,35 @@ import { muted } from './kit.tsx'
 
 const PLAY = glyph(PlayIcon)
 const VIDEO = glyph(Video01Icon)
+const EXPAND = glyph(SquareArrowExpand01Icon)
 /** The viewer's frame: 16:9, as large as the image viewer allows. The page letterboxes any other shape in black. */
 const FRAME = { width: 1920, height: 1080 }
+const INLINE_WIDTH = 440
+const INLINE_HEIGHT = 248
 const CACHE_ENTRIES = 256
+
+let activeVideoId: string | null = null
+const activeVideoListeners = new Set<() => void>()
+const emitActiveVideo = () => { for (const listener of [...activeVideoListeners]) listener() }
+
+export const getActiveInlineVideo = (): string | null => activeVideoId
+export function activateInlineVideo(id: string) {
+  if (activeVideoId === id) return
+  activeVideoId = id
+  emitActiveVideo()
+}
+export function deactivateInlineVideo(id?: string) {
+  if (id && activeVideoId !== id) return
+  if (!activeVideoId) return
+  activeVideoId = null
+  emitActiveVideo()
+}
+export function useActiveInlineVideo(id: string): boolean {
+  return useSyncExternalStore(
+    listener => { activeVideoListeners.add(listener); return () => { activeVideoListeners.delete(listener) } },
+    () => activeVideoId === id,
+  )
+}
 
 /** The reference as the message wrote it: `<…>` destinations unwrapped, `file://` kept for the daemon to read. */
 const reference = (source: string) => source.replace(/^<(.*)>$/, '$1')
@@ -93,51 +120,230 @@ function useVideoInfo(threadId: string | null, path: string | null) {
   return { ...current, retry: () => setState({ key, attempt: current.attempt + 1 }) }
 }
 
-/** The card a reply's video line shows. `source` is the reference as written; `alt` the caption. */
-export function ThreadVideo({ threadId, source, alt }: { threadId: string | null; source: string; alt: string }) {
+/** The card a reply's video line shows: poster card that plays inline on click, or opens lightbox / external player. */
+export function ThreadVideo({ threadId, source, alt, poster, isVideo = false }: { threadId: string | null; source: string; alt: string; poster?: string; isVideo?: boolean }) {
   const t = useTheme()
   const c = useControls()
   const renderer = useGpuixRequired()
-  const video = videoReference(source)
-  const local = video?.kind === 'local' ? reference(source) : null
+  const slotId = useId()
+  const playingInline = useActiveInlineVideo(slotId)
+  const cleanSource = reference(source).trim()
+  const parsed = videoReference(source)
+  const video = parsed ?? (isVideo && /^https?:\/\//i.test(cleanSource) ? { kind: 'remote' as const, value: cleanSource } : null)
+  const local = video?.kind === 'local' ? cleanSource : null
   const info = useVideoInfo(threadId, local)
   const [open, setOpen] = useState(false)
   const card = useRef<PublicInstance | null>(null)
   if (!video) return null
-  const name = info.info?.name ?? baseName(video.kind === 'remote' ? new URL(video.value).pathname : video.value)
+  const urlName = (() => {
+    if (video.kind !== 'remote') return baseName(video.value)
+    try { return baseName(new URL(video.value).pathname) || 'Video' } catch { return 'Video' }
+  })()
+  const name = info.info?.name ?? urlName
   const title = alt || name
   const detail = [alt && alt !== name ? name : '', info.info ? formatBytes(info.info.size) : ''].filter(Boolean).join(' · ')
+  const canInline = process.platform !== 'linux' && webHost.available && (video.kind === 'remote' || (!!threadId && !!local && playsInApp(threadId) && !info.legacy))
   const play = () => {
+    if (canInline) {
+      activateInlineVideo(slotId)
+      return
+    }
+    if (video.kind === 'remote') { void openTarget(video.value); return }
+    if (!threadId || !local) return
+    if (playsInApp(threadId) && !info.legacy) setOpen(true)
+    else void actOnThreadFile(threadId, local, 'open')
+  }
+  const expand = () => {
+    deactivateInlineVideo(slotId)
     if (video.kind === 'remote') { void openTarget(video.value); return }
     if (!threadId || !local) return
     if (playsInApp(threadId) && !info.legacy) setOpen(true)
     else void actOnThreadFile(threadId, local, 'open')
   }
   const failure = info.failure
+  const safePoster = poster && /^https?:\/\//i.test(poster) ? poster : null
   return <Rise kind="row">
-    <div ref={card} testId="thread-video" role="button" aria-label={`Play ${title}`} tabIndex={0}
-      onClick={() => { if (!failure) play() }}
-      onKeyDown={(e: { key?: string; preventDefault(): void }) => { if (!failure && (e.key === 'enter' || e.key === 'space')) { e.preventDefault(); play() } }}
-      style={{ display: 'flex', flexDirection: 'column', gap: 8, width: 280, marginTop: 12, marginBottom: 12, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: t.border, backgroundColor: t.buttonSecondary,
-        ...(failure ? {} : { cursor: 'pointer', hover: { backgroundColor: t.buttonSecondaryHover }, focusVisible: { outlineWidth: 2, outlineColor: c.focus, outlineOffset: 0 } }) }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-        <Icon source={VIDEO} size={16} color={muted(t)} />
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 2, flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
-          <Label color={t.text} size={13} weight={500} truncate>{title}</Label>
-          {detail && !failure && <Label color={muted(t)} size={12} truncate>{detail}</Label>}
+    {playingInline && !failure ? (
+      <InlineVideoFrame
+        slotId={slotId}
+        threadId={threadId}
+        video={video}
+        title={title}
+        onExpand={expand}
+        onClose={() => {
+          deactivateInlineVideo(slotId)
+          setTimeout(() => { if (card.current) renderer.focusElement?.(card.current.id) }, 0)
+        }}
+      />
+    ) : (
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 0, width: '100%', maxWidth: INLINE_WIDTH, marginTop: 12, marginBottom: 12, borderRadius: 12, borderWidth: 1, borderColor: t.border, backgroundColor: t.buttonSecondary, overflow: 'hidden', position: 'relative' }}>
+        {!failure && (
+          <div style={{ position: 'relative', width: '100%', height: safePoster ? 200 : 140, backgroundColor: t.variant === 'dark' ? 'rgba(0, 0, 0, 0.45)' : 'rgba(13, 13, 13, 0.08)', overflow: 'hidden' }}>
+            {safePoster && <img src={safePoster} objectFit="cover" style={{ position: 'absolute', left: 0, top: 0, width: '100%', height: '100%' }} />}
+            <div ref={card} testId="thread-video" role="button" aria-label={`Play ${title}`} tabIndex={0}
+              onClick={play}
+              onKeyDown={(e: { key?: string; preventDefault(): void }) => { if (e.key === 'enter' || e.key === 'space') { e.preventDefault(); play() } }}
+              style={{ position: 'absolute', left: 0, top: 0, width: '100%', height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', hover: { backgroundColor: 'rgba(255, 255, 255, 0.06)' }, focusVisible: { outlineWidth: 2, outlineColor: c.focus, outlineOffset: -2 } }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 44, height: 44, borderRadius: 22, backgroundColor: 'rgba(13, 13, 13, 0.72)', borderWidth: 1, borderColor: 'rgba(255, 255, 255, 0.28)' }}>
+                <Icon source={PLAY} size={18} color="#ffffff" />
+              </div>
+            </div>
+            {(local || video.kind === 'remote') && (
+              <div style={{ position: 'absolute', top: 8, right: 8 }}>
+                <Tip label={video.kind === 'local' ? 'Open full player' : 'Open externally'} side="bottom" size={24}>
+                  <div testId="thread-video-expand" role="button" aria-label="Expand video" tabIndex={0}
+                    onClick={expand}
+                    onKeyDown={(e: { key?: string; preventDefault(): void }) => { if (e.key === 'enter' || e.key === 'space') { e.preventDefault(); expand() } }}
+                    style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 26, height: 26, borderRadius: 6, backgroundColor: 'rgba(13, 13, 13, 0.65)', cursor: 'pointer', focusVisible: { outlineWidth: 2, outlineColor: c.focus, outlineOffset: 0 } }}>
+                    <Icon source={EXPAND} size={13} color="#ffffff" />
+                  </div>
+                </Tip>
+              </div>
+            )}
+          </div>
+        )}
+        <div
+          {...(failure ? {} : { role: 'button', 'aria-label': `Play ${title}`, onClick: play })}
+          style={{ display: 'flex', alignItems: 'center', gap: 10, paddingLeft: 12, paddingRight: 12, paddingTop: 10, paddingBottom: 10, minWidth: 0, ...(failure ? {} : { cursor: 'pointer', hover: { backgroundColor: t.buttonSecondaryHover } }) }}>
+          <Icon source={VIDEO} size={15} color={muted(t)} />
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 2, flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
+            <Label color={t.text} size={13} weight={500} truncate>{title}</Label>
+            {detail && !failure && <Label color={muted(t)} size={12} truncate>{detail}</Label>}
+          </div>
         </div>
-        {!failure && <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 28, height: 28, borderRadius: 14, flexShrink: 0, backgroundColor: t.buttonSecondaryHover }}>
-          <Icon source={PLAY} size={12} color={t.text} />
+        {failure && <div testId="thread-video-failed" style={{ paddingLeft: 12, paddingRight: 12, paddingBottom: 8 }}><Label color={muted(t)} size={12} lineHeight={16}>{failure.reason}</Label></div>}
+        {failure && <div style={{ display: 'flex', gap: 8, paddingLeft: 12, paddingRight: 12, paddingBottom: 10 }}>
+          {failure.retryable && <Button size="sm" testId="thread-video-retry" onClick={info.retry}>Retry</Button>}
+          {threadId && local && <Button variant="ghost" size="sm" testId="thread-video-reveal" onClick={() => void actOnThreadFile(threadId, local, 'reveal')}>{osLabels().reveal.replace('Reveal', 'Show')}</Button>}
         </div>}
       </div>
-      {failure && <div testId="thread-video-failed"><Label color={muted(t)} size={12} lineHeight={16}>{failure.reason}</Label></div>}
-      {failure && <div style={{ display: 'flex', gap: 8 }}>
-        {failure.retryable && <Button size="sm" testId="thread-video-retry" onClick={info.retry}>Retry</Button>}
-        {threadId && local && <Button variant="ghost" size="sm" testId="thread-video-reveal" onClick={() => void actOnThreadFile(threadId, local, 'reveal')}>{osLabels().reveal.replace('Reveal', 'Show')}</Button>}
-      </div>}
-    </div>
+    )}
     {open && threadId && local && <VideoViewer threadId={threadId} path={local} label={title} onClose={() => setOpen(false)} finalFocus={() => { if (card.current) renderer.focusElement?.(card.current.id) }} />}
   </Rise>
+}
+
+function InlineVideoFrame({
+  slotId,
+  threadId,
+  video,
+  title,
+  onExpand,
+  onClose,
+}: {
+  slotId: string
+  threadId: string | null
+  video: { kind: 'local' | 'remote'; value: string }
+  title: string
+  onExpand: () => void
+  onClose: () => void
+}) {
+  const t = useTheme()
+  const renderer = useGpuixRequired()
+  const layer = useWebLayer()
+  const slot = useId()
+  useTranscriptRowLease(true)
+  const box = useRef<PublicInstance | null>(null)
+  const [doc, setDoc] = useState<string | null>(null)
+  const [error, setError] = useState('')
+  const closeRef = useRef(onClose)
+  closeRef.current = onClose
+  const place = useRef<() => void>(() => {})
+
+  useEffect(() => {
+    setError('')
+    let alive = true, id = '', ticket = '', page: DaemonPage | null = null, stop = () => {}
+    if (video.kind === 'remote') {
+      id = `video-inline:${slotId}`
+      let generation = 0
+      stop = webHost.subscribe(event => {
+        if (event.id !== id || (event.generation !== undefined && event.generation !== generation)) return
+        if (event.type === 'created') webDocumentEnter(id, webHost.present)
+        if (event.type === 'created' || event.type === 'loaded') place.current()
+        if (event.type === 'failed' || event.type === 'terminated') setError('Video playback stopped.')
+      })
+      generation = webHost.create(id, video.value, 'visual')
+      setDoc(id)
+      return () => {
+        alive = false
+        stop()
+        if (id) webHost.destroy(id)
+      }
+    }
+
+    if (!threadId) return
+    let client: ReturnType<typeof requireThreadClient>
+    try { client = requireThreadClient(threadId) } catch (e) { setError(problemSentence(e, { action: 'play the video' })); return }
+    void client.call('threads.videos.get', { thread_id: threadId, path: video.value, play: true }).then(async result => {
+      if (!alive || !result.ticket) return
+      ticket = result.ticket
+      const opened = await client.openPage(`/video/${encodeURIComponent(ticket)}?hold`)
+      if (!alive) { opened.close(); return }
+      page = opened
+      const player = opened.url.replace(/\?hold$/, '')
+      id = `video-inline:${slotId}:${ticket}`
+      let generation = 0
+      stop = webHost.subscribe(event => {
+        if (event.id !== id || (event.generation !== undefined && event.generation !== generation)) return
+        if (event.type === 'created') webDocumentEnter(id, webHost.present)
+        if (event.type === 'created' || event.type === 'loaded') place.current()
+        if (event.type === 'message' && event.data?.kind === 'loaded') webHost.post(id, playerScript(player))
+        if (event.type === 'failed' || event.type === 'terminated') setError('Video playback stopped.')
+      })
+      generation = webHost.create(id, opened.url, 'visual')
+      setDoc(id)
+    }).catch(failure => { if (alive) setError(videoFailure(failure)?.reason ?? 'Unable to play video inline.') })
+
+    return () => {
+      alive = false
+      stop()
+      if (id) webHost.destroy(id)
+      page?.close()
+      if (ticket) void client.call('previews.close', { ticket }).catch(() => {})
+    }
+  }, [slotId, threadId, video.kind, video.value])
+
+  useEffect(() => {
+    if (!doc || !box.current) return
+    let latest: ElementBoundsEvent | undefined
+    let seenVisible = false
+    place.current = () => {
+      const at = latest?.rect, clip = latest?.clippedRect
+      if (!at || !clip || clip.width < 24 || clip.height < 24) {
+        webHost.hide(doc)
+        if (seenVisible) deactivateInlineVideo(slotId)
+        return
+      }
+      seenVisible = true
+      webHost.place(doc, at, clip, { width: at.width, height: at.height, scale: 1, left: 0, top: 0, radius: 10, roundedClips: latest?.roundedClips, slot }, true, layer)
+    }
+    const stop = observeElementBounds(renderer, box.current.id, bounds => { latest = bounds; place.current() })
+    return () => { stop(); place.current = () => {}; webHost.hide(doc) }
+  }, [renderer, doc, layer, slot, slotId])
+
+  return <div testId="thread-video-inline" style={{ display: 'flex', flexDirection: 'column', width: '100%', maxWidth: INLINE_WIDTH, marginTop: 12, marginBottom: 12, borderRadius: 12, borderWidth: 1, borderColor: t.border, backgroundColor: '#000', overflow: 'hidden' }}>
+    <div style={{ display: 'flex', alignItems: 'center', gap: 6, height: 32, paddingLeft: 10, paddingRight: 6, backgroundColor: t.buttonSecondary, borderBottomWidth: 1, borderColor: t.border }}>
+      <Icon source={VIDEO} size={13} color={t.iconSecondary} />
+      <Label color={t.text} size={12} weight={500} truncate style={{ flexGrow: 1, minWidth: 0 }}>{title}</Label>
+      <Tip label="Expand" side="bottom" size={24}>
+        <div testId="thread-video-inline-expand" role="button" aria-label="Expand video" tabIndex={0} onClick={onExpand}
+          onKeyDown={(e: { key?: string; preventDefault(): void }) => { if (e.key === 'enter' || e.key === 'space') { e.preventDefault(); onExpand() } }}
+          style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 22, height: 22, borderRadius: 6, cursor: 'pointer', hover: { backgroundColor: t.buttonTertiaryHover } }}>
+          <Icon source={EXPAND} size={12} color={t.iconSecondary} />
+        </div>
+      </Tip>
+      <Tip label="Stop inline playback" side="bottom" size={24}>
+        <div testId="thread-video-inline-close" role="button" aria-label="Stop inline video" tabIndex={0} onClick={() => closeRef.current()}
+          onKeyDown={(e: { key?: string; preventDefault(): void }) => { if (e.key === 'enter' || e.key === 'space') { e.preventDefault(); closeRef.current() } }}
+          style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 22, height: 22, borderRadius: 6, cursor: 'pointer', hover: { backgroundColor: t.buttonTertiaryHover } }}>
+          <Icon source={N.x} size={12} color={t.iconSecondary} />
+        </div>
+      </Tip>
+    </div>
+    <div ref={box} style={{ width: '100%', height: INLINE_HEIGHT, backgroundColor: '#000', display: 'flex', alignItems: 'center', justifyContent: 'center', ...WEB_SURFACE_HOST }}>
+      {doc && !error && <WebSurface id={doc} slot={slot} />}
+      {error && <Label color="rgba(255, 255, 255, 0.8)" size={12}>{error}</Label>}
+    </div>
+  </div>
 }
 
 /** The page's frame gains what the host's wrapper leaves out (sound may start on its own, and the controls' full-screen

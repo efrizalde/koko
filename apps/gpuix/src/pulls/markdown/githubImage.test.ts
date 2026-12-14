@@ -31,6 +31,7 @@ describe('githubImage', () => {
     expect(sniff(new TextEncoder().encode('GIF89a'))).toBe('image/gif')
     expect(sniff(new TextEncoder().encode('RIFF\0\0\0\0WEBPVP8 '))).toBe('image/webp')
     expect(sniff(new TextEncoder().encode('\0\0\0\x1cftypavif'))).toBe('image/avif')
+    expect(sniff(new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>'))).toBe('image/svg+xml')
     expect(sniff(new TextEncoder().encode('<!DOCTYPE html>'))).toBeNull()
   })
 

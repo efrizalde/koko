@@ -2,7 +2,7 @@
 // group is mounted: switching unmounts the old body and GPUIX releases it. Terminals keep their daemon session (the next mount
 // replays it); the browser keeps its one native web view per thread (`preview/Surface.tsx` places it in whichever slot shows).
 import { toastProblem } from '../problems/toast.ts'
-import { useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { useContext, useEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
 import type { TerminalInfo, Thread } from '../../../../packages/koko-client/src/types.ts'
 import { subagentThreadPhase } from '../../../../packages/koko-client/src/subagents.ts'
@@ -35,7 +35,8 @@ import { useTasks } from '../tasks/store.ts'
 import { VisualTab } from '../transcript/Visual.tsx'
 import { MermaidTab } from '../transcript/MermaidBlock.tsx'
 import { SvgTab } from '../transcript/SvgBlock.tsx'
-import { useThreadImage } from '../transcript/ThreadImage.tsx'
+import { loadFull as loadFullThreadImage, useThreadImage } from '../transcript/ThreadImage.tsx'
+import { useAssetSource } from '../transcript/assetSource.ts'
 import { imageSource } from '../../../../packages/koko-client/src/responseImages.ts'
 import { ZoomPane } from '../motion/ZoomSurface.tsx'
 import { activeTab, CHAT, tabKey, type Tab } from './model.ts'
@@ -180,16 +181,55 @@ function TaskTab({ id, onClose }: { id: string; onClose: () => void }) {
 }
 
 function ImageTab({ threadId, source, label }: { threadId: string; source: string; label?: string }) {
-  const t = useTheme()
   const target = imageSource(source)
-  const local = target?.kind === 'local'
-  const loaded = useThreadImage(local ? threadId : null, source)
-  const src = local ? loaded.image?.source : target?.kind ? source : undefined
   const keys = useContext(DocumentKeys)
-  // The picture zooms and pans like the lightbox's (`motion/ZoomSurface.tsx`); the margin is the surface's own.
+  if (target?.kind === 'asset') return <AssetImageTab path={target.value} label={label} keys={keys} />
+  if (target?.kind === 'local') return <LocalImageTab threadId={threadId} source={source} label={label} keys={keys} />
+  return <DirectImageTab src={target?.kind ? source : undefined} label={label} keys={keys} />
+}
+
+type ZoomKeys = ComponentProps<typeof ZoomPane>['keys']
+
+function LocalImageTab({ threadId, source, label, keys }: { threadId: string; source: string; label?: string; keys: ZoomKeys }) {
+  const t = useTheme()
+  const loaded = useThreadImage(threadId, source)
+  const [full, setFull] = useState<string | null>(null)
+  useEffect(() => {
+    setFull(null)
+    let alive = true
+    void loadFullThreadImage(threadId, source).then((resolved) => { if (alive && resolved) setFull(resolved) })
+    return () => { alive = false }
+  }, [threadId, source])
+  const src = full ?? loaded.image?.source
   if (src) return <div testId="image-tab" style={{ display: 'flex', flexGrow: 1, minHeight: 0, minWidth: 0 }}><ZoomPane src={src} label={label ?? 'Image'} keys={keys} /></div>
   return <div testId="image-tab" style={{ display: 'flex', flexGrow: 1, minHeight: 0, alignItems: 'center', justifyContent: 'center', padding: 24 }}>
     <Label color={t.textSecondary}>{loaded.failure?.reason ?? 'Loading image…'}</Label>
+  </div>
+}
+
+function AssetImageTab({ path, label, keys }: { path: string; label?: string; keys: ZoomKeys }) {
+  const t = useTheme()
+  const asset = useAssetSource(path)
+  const [full, setFull] = useState<string | null>(null)
+  useEffect(() => {
+    setFull(null)
+    let alive = true
+    void asset.loadFull().then((resolved) => { if (alive && resolved) setFull(resolved) })
+    return () => { alive = false }
+  }, [path])
+  const src = full ?? asset.source
+  if (src) return <div testId="image-tab" style={{ display: 'flex', flexGrow: 1, minHeight: 0, minWidth: 0 }}><ZoomPane src={src} label={label ?? 'Image'} keys={keys} /></div>
+  return <div testId="image-tab" style={{ display: 'flex', flexGrow: 1, minHeight: 0, alignItems: 'center', justifyContent: 'center', padding: 24 }}>
+    <Label color={t.textSecondary}>{asset.failed ? 'Unable to load image.' : 'Loading image…'}</Label>
+  </div>
+}
+
+function DirectImageTab({ src, label, keys }: { src?: string; label?: string; keys: ZoomKeys }) {
+  const t = useTheme()
+  // The picture zooms and pans like the lightbox's (`motion/ZoomSurface.tsx`); the margin is the surface's own.
+  if (src) return <div testId="image-tab" style={{ display: 'flex', flexGrow: 1, minHeight: 0, minWidth: 0 }}><ZoomPane src={src} label={label ?? 'Image'} keys={keys} /></div>
+  return <div testId="image-tab" style={{ display: 'flex', flexGrow: 1, minHeight: 0, alignItems: 'center', justifyContent: 'center', padding: 24 }}>
+    <Label color={t.textSecondary}>Loading image…</Label>
   </div>
 }
 

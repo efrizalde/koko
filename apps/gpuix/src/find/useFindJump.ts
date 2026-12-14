@@ -45,7 +45,7 @@ function inView(rect: LayoutRect, viewport: LayoutRect): boolean {
   return rect.y >= viewport.y + FIND_BAR_CLEARANCE && rect.y + Math.min(rect.height, 40) <= bottom
 }
 
-export function useFindJump({ pane, threadId, rows, rowKeys, lead, count, list, surface, renderer, mountWindow, atTail, setAtTail, expandCode, rowHeight }: {
+export function useFindJump({ pane, threadId, rows, rowKeys, lead, count, list, surface, renderer, mountWindow, currentAnchor, atTail, setAtTail, expandCode, rowHeight }: {
   pane: ReturnType<typeof usePaneAccess>
   threadId: string | null
   rows: readonly FindRowInfo[]
@@ -56,6 +56,7 @@ export function useFindJump({ pane, threadId, rows, rowKeys, lead, count, list, 
   surface: PublicInstance | null
   renderer: Renderer
   mountWindow: { reveal: (index: number) => void }
+  currentAnchor?: () => readonly number[] | null
   atTail: boolean
   setAtTail: (tail: boolean) => void
   expandCode: (partKey: string) => void
@@ -80,7 +81,7 @@ export function useFindJump({ pane, threadId, rows, rowKeys, lead, count, list, 
   useEffect(() => {
     const node = list.current
     if (open && !wasOpen.current) {
-      const anchor = node ? listScrollTop(renderer, node.id) : null
+      const anchor = currentAnchor?.() ?? (node ? listScrollTop(renderer, node.id) : null)
       const { rowKeys: keys, atTail: tail } = live.current
       saved.current = anchor ? { key: keys[Math.max(0, anchor[0]! - lead)] ?? '', offset: anchor[1]!, tail } : null
       moved.current = false

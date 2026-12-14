@@ -5,7 +5,7 @@
 // marked, and still jumps to the message as it reads now.
 import { useMemo, useState } from 'react'
 import { messagePinReverted } from '../../../../packages/koko-client/src/messagePins.ts'
-import { rewoundTurnIds } from '../../../../packages/koko-client/src/transcript.ts'
+import { rewoundTurnIds, type Block } from '../../../../packages/koko-client/src/transcript.ts'
 import type { MessagePin } from '../../../../packages/koko-client/src/types.ts'
 import { useControls } from '../kit/controls.ts'
 import { toastProblem } from '../problems/toast.ts'
@@ -19,8 +19,24 @@ import { closeEnvironmentPanel } from './store.ts'
 export function PinnedMessages({ threadId, scope }: { threadId: string; scope: string }) {
   const paneId = usePaneId()
   const pins = useApp((s) => s.open.pins ?? [])
-  const blocks = useApp((s) => s.open.blocks)
-  const rewound = useMemo(() => rewoundTurnIds(blocks), [blocks])
+  const selectRewound = useMemo(() => {
+    let seenBlocks: readonly Block[] | undefined
+    let seenKey = ''
+    let seenSet = new Set<string>()
+    return (s: { open: { pins?: MessagePin[]; blocks: Block[] } }) => {
+      if (!(s.open.pins?.length)) return seenSet
+      const blocks = s.open.blocks
+      if (blocks === seenBlocks) return seenSet
+      seenBlocks = blocks
+      const next = rewoundTurnIds(blocks)
+      const key = next.size === 0 ? '' : [...next].join('\0')
+      if (key === seenKey) return seenSet
+      seenKey = key
+      seenSet = next
+      return next
+    }
+  }, [])
+  const rewound = useApp(selectRewound)
   const [all, setAll] = useState(false)
   if (!pins.length) return null
   return <DetailSection id="pins" title="Pinned messages" summary={String(pins.length)} scope={scope}>

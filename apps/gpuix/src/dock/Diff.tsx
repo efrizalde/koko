@@ -29,7 +29,7 @@ import { LoadingLines } from './loading.tsx'
 import { Spinner } from '../kit/Spinner.tsx'
 import { changedReposLabel, commitDetail, includedMembers, isGroupThread, repoBadge } from '../../../../packages/koko-client/src/groups.ts'
 import { diffFileOpen, isGeneratedFile, orderFilesGeneratedLast, toggleDiffFileOpen } from '../../../../packages/koko-client/src/generatedFiles.ts'
-import { discardedTurnIds } from '../../../../packages/koko-client/src/transcript.ts'
+import { discardedTurnIds, type Block } from '../../../../packages/koko-client/src/transcript.ts'
 import { fileParts, groupDiffRows, GroupEnvironmentRows, groupDirty, RepoHeader, repoBranch, useCollapsedRepos } from './GroupDiff.tsx'
 import { openQuietly } from '../platform/os.ts'
 import { publishSurfaceReference } from '../nav/copySurface.ts'
@@ -143,8 +143,27 @@ export function DiffPane({ thread, onStats, mode = 'list', path }: { thread: Thr
     // restored state and a discarded turn source switches to its discarded labeling without a manual refresh.
     if (event.thread_id === thread.id && (event.kind === 'turn_completed' || event.kind === 'turn_failed' || event.kind === 'workspace_reverted')) refresh()
   }), [thread.id, refresh])
-  const openBlocks = useApp(s => (s.open.thread?.id === thread.id ? s.open.blocks : undefined))
-  const discardedTurns = useMemo(() => (openBlocks ? discardedTurnIds(openBlocks) : new Set<string>()), [openBlocks])
+  const selectDiscardedTurns = useMemo(() => {
+    let seenBlocks: readonly Block[] | undefined
+    let seenKey = ''
+    let seenSet: ReadonlySet<string> = new Set()
+    return (s: { open: { thread?: { id: string } | null; blocks: Block[] } }) => {
+      if (s.open.thread?.id !== thread.id) {
+        if (seenKey !== '') { seenKey = ''; seenSet = new Set() }
+        return seenSet
+      }
+      const blocks = s.open.blocks
+      if (blocks === seenBlocks) return seenSet
+      seenBlocks = blocks
+      const next = discardedTurnIds(blocks)
+      const key = next.size === 0 ? '' : [...next].join('\0')
+      if (key === seenKey) return seenSet
+      seenKey = key
+      seenSet = next
+      return seenSet
+    }
+  }, [thread.id])
+  const discardedTurns = useApp(selectDiscardedTurns)
   const sourceDiscarded = source.kind === 'turn' && !!source.turn_id && discardedTurns.has(source.turn_id)
   const run = async (kind: 'commit' | 'pr') => {
     if (busy) return

@@ -269,7 +269,23 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
           {settled.agentBlocks.length > 0 && <WorkRows compact blocks={settled.agentBlocks} ctx={ctx} />}
           {foldVisible && (
             <div style={{ display: 'flex', flexDirection: 'column', paddingTop: 4, paddingBottom: 4 }}>
-              <div testId={`worked-${group.turnId}`} onClick={() => { if (!expanded) markTreeOpen(); setExpanded(!expanded) }} style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}>
+              <div
+                testId={`worked-${group.turnId}`}
+                role="button"
+                tabIndex={0}
+                aria-expanded={expanded || folding}
+                aria-label={group.end ? `Worked for ${clockDuration(group.end.durationMs)}` : 'Worked'}
+                onClick={() => { if (!expanded) markTreeOpen(); setExpanded(!expanded) }}
+                onKeyDown={(e) => {
+                  const k = e.key?.toLowerCase()
+                  if (k === 'enter' || k === 'space' || e.key === ' ') {
+                    e.preventDefault?.()
+                    if (!expanded) markTreeOpen()
+                    setExpanded(!expanded)
+                  }
+                }}
+                style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}
+              >
                 {(expanded || folding) && <TreeLines shape={HEADER_STEM} />}
                 <RowIcon source={T.hammer} color={muted(t)} />
                 <Label color={muted(t)} lineHeight={ROW_LINE} truncate style={{ flexGrow: 1, hover: { color: t.text } }}>
@@ -540,7 +556,18 @@ function EditedFilesCard({ diff, threadId, turnId, canUndo, discarded }: { diff:
           )}
           {rest.length > 0 && (
             <div
+              role="button"
+              tabIndex={0}
+              aria-expanded={showAll}
+              aria-label={showAll ? 'Show fewer edited files' : `Show ${plural(rest.length, 'more file')}`}
               onClick={() => setShowAll(!showAll)}
+              onKeyDown={(e) => {
+                const k = e.key?.toLowerCase()
+                if (k === 'enter' || k === 'space' || e.key === ' ') {
+                  e.preventDefault?.()
+                  setShowAll(!showAll)
+                }
+              }}
               style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 12, paddingRight: 12, paddingTop: 8, paddingBottom: 8, borderTopWidth: 1, borderColor: border, cursor: 'pointer', hover: { backgroundColor: t.buttonSecondaryHover } }}
             >
               <Chevron open={showAll} color={muted(t)} />
@@ -604,7 +631,22 @@ function EditedFileRow({ file, threadId, turnId, first, border, repo, discarded 
         onMouseEnter={() => setHover(true)} onMouseLeave={() => setHover(false)}
         style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 12, paddingRight: 8, paddingTop: 10, paddingBottom: 10, minWidth: 0, cursor: 'pointer', hover: { backgroundColor: t.variant === 'dark' ? 'rgba(0, 0, 0, 0)' : t.buttonSecondaryHover } }}
       >
-        <div testId={`edited-file-${file.path}`} onClick={toggle} style={{ display: 'flex', alignItems: 'center', gap: 8, flexGrow: 1, minWidth: 0 }}>
+        <div
+          testId={`edited-file-${file.path}`}
+          role="button"
+          tabIndex={0}
+          aria-expanded={open}
+          aria-label={`Toggle changes for ${file.path}`}
+          onClick={toggle}
+          onKeyDown={(e) => {
+            const k = e.key?.toLowerCase()
+            if (k === 'enter' || k === 'space' || e.key === ' ') {
+              e.preventDefault?.()
+              toggle()
+            }
+          }}
+          style={{ display: 'flex', alignItems: 'center', gap: 8, flexGrow: 1, minWidth: 0 }}
+        >
         <Chevron open={open} color={muted(t, 0.6)} />
         <Icon source={diffFileIcons[getFileIconName(file.path)] ?? T.file} size={16} color={t.text} style={{ opacity: discarded ? 0.45 : t.variant === 'dark' ? 0.8 : 0.7 }} />
         {repo && repo !== '.' && file.path.startsWith(`${repo}/`) ? (
