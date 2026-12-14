@@ -57,12 +57,23 @@ export function activityRows(input: SidebarInput, shown: ReadonlySet<string> | n
     }
   }
   if (settledAt) sections.settled.sort((a, b) => settledAt.get(b.id)! - settledAt.get(a.id)!)
+  const omittedRows: Extract<Row, { kind: 'more' }>[] = []
+  let omittedCount = 0
+  if (!shown) for (const [projectId, count] of Object.entries(input.omitted ?? {})) {
+    const projectName = projectId === FREE_CHAT_PROJECT_ID ? 'Free chat' : projects.get(projectId)?.name
+    if (count > 0 && projectName) {
+      omittedCount += count
+      omittedRows.push({ kind: 'more', key: `${projectId}:older-more`, projectId, projectName, count, showAll: false, older: true })
+    }
+  }
   const rows: Row[] = []
   for (const section of ['pinned', 'active', 'working', 'settled'] as const) {
     const threads = sections[section]
-    if (!threads.length) continue
+    const more = section === 'settled' ? omittedRows : []
+    const count = threads.length + (section === 'settled' ? omittedCount : 0)
+    if (!count) continue
     const open = section === 'settled' ? settledOpen : !nav.activityCollapsed?.[section]
-    rows.push({ kind: 'section', key: `activity:${section}`, section, count: threads.length, open, first: rows.length === 0 })
+    rows.push({ kind: 'section', key: `activity:${section}`, section, count, open, first: rows.length === 0 })
     if (!open) continue
     const start = rows.length
     for (const thread of threads) {
@@ -80,11 +91,8 @@ export function activityRows(input: SidebarInput, shown: ReadonlySet<string> | n
         else rows.push({ kind: 'child', ...row, settled: section === 'settled' })
       }
     }
+    for (const row of more) rows.push(row)
     frameRows(rows, start)
-  }
-  if (!shown) for (const [projectId, count] of Object.entries(input.omitted ?? {})) {
-    const projectName = projectId === FREE_CHAT_PROJECT_ID ? 'Free chat' : projects.get(projectId)?.name
-    if (count > 0 && projectName) rows.push({ kind: 'more', key: `${projectId}:older-more`, projectId, projectName, count, showAll: false, older: true })
   }
   return rows
 }
