@@ -64,6 +64,7 @@ export default function MachineDetail() {
   const relayName = connection.relayVia ? machineHub().connections().find((c) => c.record.machineId === connection.relayVia)?.record.name : undefined;
   const status = machineStatusLine({
     status: connection.status,
+    phase: connection.phase,
     ...(connection.error ? { error: connection.error.message } : {}),
     ...(connection.lastSeenAt !== undefined ? { lastSeenAt: connection.lastSeenAt } : {}),
     ...(relayName ? { relayVia: relayName } : {}),
