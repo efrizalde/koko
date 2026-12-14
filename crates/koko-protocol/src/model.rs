@@ -251,6 +251,12 @@ pub struct ProviderModel {
     /// `id` as the model; `id` on this row is the default combination.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub variants: Vec<ModelVariant>,
+    /// Whether the model accepts image input, when the harness reports it.
+    /// `None` is unknown and never blocks a send; `Some(false)` stops image
+    /// attachments before they are persisted or sent upstream, unless the
+    /// user overrides it in `ProviderSettings::model_image_input`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_input: Option<bool>,
 }
 
 /// One trait of a model. A parameter whose values are exactly `true` and
@@ -3235,6 +3241,11 @@ pub struct ProviderSettings {
     /// Opt in to lending this provider's sign-ins to other machines in the network (`K-05`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_lending: bool,
+    /// The user's declaration of image support per model selector (or the
+    /// concrete id it resolves to), overriding what the harness reports.
+    /// Absent means trust the harness; unknown capability never blocks.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub model_image_input: std::collections::BTreeMap<String, bool>,
 }
 
 /// User settings persisted at `<data_dir>/settings.json`.

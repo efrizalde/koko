@@ -145,7 +145,8 @@ impl Learned {
                     efforts: vec![],
                     default_effort: None,
                     parameters: vec![],
-                    variants: vec![],
+                    variants: Vec::new(),
+                    image_input: None,
                 })
                 .collect();
         }
@@ -240,8 +241,18 @@ impl AcpAgentDriver {
             models: learned.models.clone(),
             instances: vec![launch.instance.clone()],
         };
+        // The agent's prompt capability is per agent, not per model: every
+        // model it offers shares whether images can be sent at all.
+        if let Some(capabilities) = &learned.capabilities {
+            for model in &mut status.models {
+                model.image_input = Some(capabilities.images);
+            }
+        }
         match self.probe_capabilities(launch, context).await {
             Ok(capabilities) => {
+                for model in &mut status.models {
+                    model.image_input = Some(capabilities.images);
+                }
                 status.available = true;
                 status.version = capabilities.agent_version.clone();
                 status.binary_path =

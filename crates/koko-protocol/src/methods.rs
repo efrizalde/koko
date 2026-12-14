@@ -2486,6 +2486,19 @@ pub struct QueueListParams {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct QueueListResult {
     pub messages: Vec<QueuedMessage>,
+    /// Queued messages held because their model is known not to accept
+    /// image input. Computed when the queue is listed, never stored with
+    /// the message: switching model or declaring image support in settings
+    /// clears the hold on the next dispatch.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked: Vec<QueueBlocked>,
+}
+
+/// One queued message the daemon is holding, and why, in words for the row.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct QueueBlocked {
+    pub message_id: MessageId,
+    pub reason: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct QueueRemoveParams {
