@@ -10,6 +10,13 @@ import { frameRows } from './cards.ts'
 
 export const settlementKey = (thread: StateThread) => thread.machineId ? `${thread.machineId}:${thread.id}` : thread.id
 
+/** Opening Settled lasts only for this visit to Activity. */
+export function rememberedActivitySections(collapsed: Partial<Record<ActivitySection, boolean>>) {
+  if (collapsed.settled === undefined) return collapsed
+  const { settled, ...remembered } = collapsed
+  return remembered
+}
+
 export function activityRows(input: SidebarInput, shown: ReadonlySet<string> | null, dismissed: ReadonlySet<string>): Row[] {
   const { nav, now, selectedId } = input
   const projects = new Map(input.projects.filter(p => !input.space?.id || p.space_id === input.space.id).map(p => [p.id, p]))
@@ -30,7 +37,7 @@ export function activityRows(input: SidebarInput, shown: ReadonlySet<string> | n
 
   const sections: Record<ActivitySection, Thread[]> = { pinned: [], active: [], working: [], settled: [] }
   const signals = { unread: nav.unread, pending: nav.pending, attentionDismissals: nav.attentionDismissals, now }
-  const settledOpen = !(nav.activityCollapsed?.settled ?? !shown)
+  const settledOpen = nav.activityCollapsed?.settled === false
   const settledAt = settledOpen ? new Map<string, number>() : null
   for (const thread of input.threads) {
     const { id, status } = thread

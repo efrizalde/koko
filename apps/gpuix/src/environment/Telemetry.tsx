@@ -17,7 +17,7 @@ import { requireThreadClient, useApp, useFrozenPane, useThreadLive } from '../st
 import { ink, Label, useTheme } from '../ui.tsx'
 import { setUsageAnchor } from '../usage/accounts.ts'
 import { useLimitFillMode } from '../usage/fillMode.ts'
-import { DetailRow, DetailSection } from './detailParts.tsx'
+import { DetailRow, DetailSection, EmptyDetail } from './detailParts.tsx'
 import { capacity, threadLimits } from './telemetryData.ts'
 
 interface Props { thread: Thread; machineId?: string; scope: string }
@@ -145,7 +145,7 @@ export function ContextDetails({ thread, machineId }: Props) {
     ? `Last turn: ${tokens(lastTurn.input_tokens)} in, ${tokens(lastTurn.output_tokens)} out${lastTurn.cache_read_tokens ? `, ${tokens(lastTurn.cache_read_tokens)} cached` : ''}`
     : null
   const tooltip = [detail, compact && `Refresh at ${tokens(compact)}`, turn].filter(Boolean).join(' · ')
-  if (!value) return null
+  if (!value) return <EmptyDetail id="context" message="No context usage reported" />
   return <div style={{ display: 'flex', flexDirection: 'column', flexShrink: 0, borderTopWidth: 1, borderColor: t.borderLight, marginTop: 3, paddingTop: 3 }}>
     <Metric testId="environment-context" label="Context" value={value} fill={context?.percent ?? null}
       tick={compact && context ? compact / context.window * 100 : null} tone={limitTone(context?.percent ?? null)}

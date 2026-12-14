@@ -25,7 +25,7 @@ import { selectTab } from '../tabs/open.ts'
 import { T } from '../transcript/glyphs.ts'
 import { firstPageParams } from '../transcript/openFlow.ts'
 import { Label, useTheme } from '../ui.tsx'
-import { DetailRow, DetailSection } from './detailParts.tsx'
+import { DetailRow, DetailSection, EmptyDetail } from './detailParts.tsx'
 import { closeEnvironmentPanel } from './store.ts'
 
 interface Props { thread: Thread; machineId?: string; scope: string }
@@ -93,7 +93,7 @@ export function SideChatDetails(props: Props & { showEmpty: boolean }) {
   const { branches, ancestors, client, loaded, error, retry } = useLineage(thread.id, ownProjectId(thread), machineId)
   const chats = useMemo(() => branches.filter(branch => branch.forked_from?.thread_id === thread.id), [branches, thread.id])
   const launcher = useSideChatLauncher(thread, machineId, target => viewSide(props, target))
-  if (!props.showEmpty && !chats.length && !thread.forked_from && !launcher.error && !launcher.busy) return null
+  if (!props.showEmpty && !chats.length && !thread.forked_from && !launcher.error && !launcher.busy) return <EmptyDetail id="sideChats" />
   const start = <DetailRow icon={T.chatBubble} label={launcher.busy ? 'Starting side chat…' : 'New side chat'} testId="environment-side-new"
     onClick={() => void launcher.start()} spinning={launcher.busy} disabled={!!launcher.reason || launcher.busy}
     tooltip={launcher.reason ?? 'Start from the last finished turn in the same folder'} />
@@ -171,7 +171,7 @@ export function LineageDetails(props: Props) {
   const related = ancestors.length + branches.length
   const active = total - done - failed - stopped
   const progress = total ? `${done} of ${total} done` : undefined
-  if (!rows.length && !related && !error && !runtime.error) return null
+  if (!rows.length && !related && !error && !runtime.error) return <EmptyDetail id="lineage" message={!client ? 'Reconnect to see related threads' : ready ? 'No related threads' : 'Loading related threads…'} />
   return <DetailSection title="Lineage" scope={scope} id="lineage" summary={progress ?? (related ? String(related) : undefined)}>
     {!client ? <DetailRow icon={N.laptop} label="Reconnect to see related threads" /> : !ready ? <DetailRow label="Loading related threads…" spinning /> : <>
       <ErrorLine error={error} action="load related threads" retry={retry} testId="environment-lineage-error" />

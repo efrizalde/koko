@@ -17,7 +17,7 @@ import type { KokoClient } from '../../../../packages/koko-client/src/client.ts'
 import { openTab } from '../tabs/open.ts'
 import { chooseTab, setDock, type DockTab } from '../dock/store.ts'
 import { openWeb } from '../dock/Diff.tsx'
-import { installedEditors, openFolderInEditor } from '../dock/editors.ts'
+import { EditorAction } from './EditorAction.tsx'
 import { addBrowser, addTerminal } from '../dock/documents.tsx'
 import { forkTargetsOf } from '../fork/targets.ts'
 import { showDialog } from '../dialogs/store.ts'
@@ -44,7 +44,7 @@ import { DOCK_ICONS } from '../dock/icons.ts'
 import { machineNameOf } from '../problems/describe.ts'
 import { terminalHereState } from './terminalHere.ts'
 
-import { DetailRow } from './detailParts.tsx'
+import { DetailRow, EmptyDetail, DetailVisibility } from './detailParts.tsx'
 import { DetailSettings, ReorderSections, useDetailLayout } from './DetailSettings.tsx'
 import type { Section } from './detailLayout.ts'
 import { LineageDetails, SideChatDetails } from './Relations.tsx'
@@ -111,11 +111,10 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
   const thread = useApp(s => s.open.thread?.id === threadId ? s.open.thread : s.threads.find(th => th.id === threadId && th.machineId === machineId))
   const layout = useDetailLayout(scope)
   const { hidden } = layout
-  const [showEmpty, setShowEmpty] = useState(false)
   const workspaceHeader = !!thread && !layout.sorting && layout.order.find(id => !hidden[id]) === 'workspace'
   const bodyHeight = Math.max(0, height - 46)
   const live = useThreadLive(threadId, machineId)
-  const needsGit = !hidden.branch || !hidden.changes || !hidden.gitActions || !hidden.repository || !hidden.pullRequest
+  const needsGit = !hidden.branch || !hidden.changes || !hidden.gitActions || !hidden.repository || !hidden.pullRequest || !hidden.links
   const [git, setGit] = useState<GitStatus | null>(null)
   const [diff, setDiff] = useState<Diff | null>(null)
   const [error, setError] = useState<unknown>(null)
@@ -209,7 +208,7 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
     </div>
   }
   const renderBlocks = (thread: Thread) => {
-    const props = { thread, scope, machineId, showEmpty }
+    const props = { thread, scope, machineId }
     const cwd = thread.worktree?.path || thread.cwd
     const local = activeEnvironment().local && !machineId
     const group = isGroupThread(thread)
@@ -222,17 +221,13 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
     const runGit = (args: string[]) => void run('terminal', ['git', ...args])
     const chevron = <Icon source={N.chevronDown} size={12} color={t.textSecondary} />
     const hint = (text: string) => <Label color={t.textSecondary} size={12} truncate style={{ maxWidth: 128 }}>{text}</Label>
-    const groupRows = (section: 'repository' | 'pullRequest') => <GroupEnvironmentRows section={section} thread={thread} machineId={machineId} diff={diff} git={git} onChanged={refresh}
+    const groupRows = (section: 'repository' | 'pullRequest') => git?.repos?.some(repo => repo.included && repo.is_git) && <GroupEnvironmentRows section={section} thread={thread} machineId={machineId} diff={diff} git={git} onChanged={refresh}
       divider={null} title={text => <Label color={t.textSecondary} size={12} weight={600} style={{ padding: 6 }}>{text}</Label>}
       row={({ key, busy, ...row }) => <DetailRow key={key} {...row} spinning={busy} />} />
     const changes = diff?.files.length ?? 0
     const blocks: Record<Section, ReactNode> = {
       workspace: !workspaceHeader && !hidden.workspace && workspace(thread),
-      editor: <Menu testId="environment-editor" width={228} trigger={() => <DetailRow decorative icon={N.window} label="Open in editor" trailing={chevron} />}>
-        <MenuItem id="explorer" label="Koko Explorer" icon={DOCK_ICONS.explorer} onSelect={() => dock('explorer')} />
-        {local && installedEditors().filter(editor => editor.app && editor.id !== 'textedit').map(editor => <MenuItem key={editor.id} id={editor.id} label={editor.name}
-          onSelect={() => void openFolderInEditor(editor, cwd).catch(e => toastProblem(e, { action: `open the folder in ${editor.name}` }))} />)}
-      </Menu>,
+      editor: <EditorAction local={local} cwd={cwd} onExplorer={() => dock('explorer')} />,
       branch: git?.is_git && <Menu testId="environment-branch" width={260} panel={{ maxHeight: Math.min(352, height), overflow: 'scroll' }} trigger={() => <DetailRow decorative icon={N.branch} label={branch ?? 'Detached HEAD'}
         trailing={<>{group ? hint(repoBadge(count)) : (git.ahead > 0 || git.behind > 0) && hint(`↑${git.ahead}  ↓${git.behind}`)}{chevron}</>} />}>
         <MenuLabel>{git.upstream ? `Tracks ${git.upstream}` : 'Current branch'}</MenuLabel>
@@ -242,8 +237,8 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
         <MenuItem id="history" icon={N.clock} label="Show commit history" disabled={!!busy || group} onSelect={() => void run('terminal', ['git', 'log', '--oneline', '--decorate', '-50'])} />
         {!group && !thread.worktree && !thread.subagent && <BranchChoices {...props} runGit={runGit} writable={canWrite && !dirty.files && thread.status === 'idle'} />}
       </Menu>,
-      repository: group ? groupRows('repository') : <Repositories {...props} web={web} runGit={runGit} writable={canWrite} />,
-      changes: git?.is_git && (changes > 0 || dirty.files > 0 || showEmpty) && <DetailRow testId="environment-changes" icon={DOCK_ICONS.changes} label="Changes" onClick={() => dock('changes')}
+      repository: group ? groupRows('repository') : <Repositories {...props} showEmpty={hidden.repository === false} web={web} runGit={runGit} writable={canWrite} />,
+      changes: git?.is_git && (changes > 0 || dirty.files > 0 || hidden.changes === false) && <DetailRow testId="environment-changes" icon={DOCK_ICONS.changes} label="Changes" onClick={() => dock('changes')}
         trailing={changes ? <><Label color={t.green} size={12}>{`+${diff!.files.reduce((n, f) => n + f.additions, 0)}`}</Label><Label color={t.red} size={12}>{`−${diff!.files.reduce((n, f) => n + f.deletions, 0)}`}</Label></> : hint(dirty.files ? `${dirty.files} modified` : 'Clean')} />,
       gitActions: git?.is_git ? <>
         <Menu testId="environment-commit" width={235} trigger={() => <DetailRow decorative icon={DOCK_ICONS.commit} spinning={busy === 'commit' || busy === 'pr'} label={group || !git.remote_url ? 'Git actions' : 'Commit, push & PR'} trailing={<>{group && dirty.files > 0 && hint(commitDetail(dirty.files, dirty.repos))}{chevron}</>} />}>
@@ -271,21 +266,24 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
       </> : git && !group && !git.issue && <DetailRow label="Initialize Git" icon={N.repo} disabled={!canWrite} onClick={() => void run('terminal', ['git', 'init'])} />,
       pullRequest: group ? groupRows('pullRequest') : pr
         ? <DetailRow testId="environment-pr" icon={N.pullRequest} label={`#${pr.number} ${pr.title}`} tooltip={pr.title} trailing={hint(pr.is_draft ? 'Draft' : pr.state)} onClick={() => openTab(threadId, { kind: 'review' })} />
-        : !group && hidden.gitActions && git?.remote_url && <Menu width={228} trigger={() => <DetailRow decorative icon={N.pullRequest} spinning={busy === 'pr'} label="Pull requests" trailing={chevron} />}>
+        : (hidden.gitActions || hidden.pullRequest === false) && git?.remote_url && <Menu width={228} trigger={() => <DetailRow decorative icon={N.pullRequest} spinning={busy === 'pr'} label="Pull requests" trailing={chevron} />}>
           <MenuItem id="list" label="Show PRs and issues" onSelect={() => dock('links')} />
           <MenuItem id="create" label="Create pull request" disabled={!canWrite} onSelect={() => void run('pr')} />
           <MenuItem id="draft" label="Create draft pull request" disabled={!canWrite} onSelect={() => void run('pr', undefined, true)} />
         </Menu>,
-      scripts: <ScriptsDetails {...props} />, servers: <ServersDetails {...props} />, automations: <AutomationDetails {...props} />,
-      links: <LinkedDetails {...props} />, tasks: <TasksDetails {...props} />,
-      lineage: <LineageDetails {...props} />, sideChats: <SideChatDetails {...props} />,
+      scripts: <ScriptsDetails {...props} />,
+      servers: <ServersDetails {...props} showEmpty={hidden.servers === false} />,
+      automations: <AutomationDetails {...props} showEmpty={hidden.automations === false} />,
+      links: <LinkedDetails {...props} git={git} showEmpty={hidden.links === false} />, tasks: <TasksDetails {...props} />,
+      lineage: <LineageDetails {...props} />, sideChats: <SideChatDetails {...props} showEmpty={hidden.sideChats === false} />,
       usage: <UsageDetails {...props} />, context: <ContextDetails {...props} />, machineLoad: <MachineLoadDetails {...props} />,
       pinned: <PinnedMessages threadId={threadId} scope={scope} />,
-      notes: <ThreadNote threadId={threadId} scope={scope} showEmpty={showEmpty} />,
+      notes: <ThreadNote threadId={threadId} scope={scope} />,
     }
     return layout.order.map((id, i) => {
-      if (hidden[id] || !blocks[id]) return null
-      const separate = i > 0 && (id === 'branch' || (standalone[id] && !standalone[layout.order[i - 1]!] && id !== 'repository'))
+      if (hidden[id] || (id === 'workspace' && workspaceHeader)) return null
+      if (!blocks[id]) return <EmptyDetail key={id} id={id} message={loading ? 'Checking Git…' : 'Unavailable in this workspace'} />
+      const separate = i > 0 && !layout.empty[id] && (id === 'branch' || (standalone[id] && !standalone[layout.order[i - 1]!] && id !== 'repository'))
       return <Fragment key={id}>
         {separate && <div style={{ height: 1, flexShrink: 0, backgroundColor: t.borderLight, marginTop: 3, marginBottom: 3 }} />}
         {blocks[id]}
@@ -297,7 +295,6 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
       {workspaceHeader ? workspace(thread) : <Label size={13} weight={600} color={t.text} style={{ flexGrow: 1, paddingLeft: 6 }}>{layout.sorting ? 'Reorder sections' : 'Thread details'}</Label>}
       {!layout.sorting && <>
         <Menu width={228} panel={{ maxHeight: Math.max(80, height - 32), overflow: 'scroll' }} align="end" testId="environment-tools" trigger={() => <Tip label="More thread actions" size={24} side="bottom"><IconButton label="More thread actions" size="sm" icon={N.ellipsis} /></Tip>}>
-          <MenuItem id="empty" testId="environment-empty" label={showEmpty ? 'Hide empty sections' : 'Show empty sections'} onSelect={() => setShowEmpty(!showEmpty)} />
           {needsGit && <MenuItem id="refresh" testId="environment-refresh" label="Refresh Git status" icon={N.refresh} disabled={loading} onSelect={refresh} />}
           <MenuSeparator />
           <MenuLabel>Open in right sidebar</MenuLabel>
@@ -310,12 +307,12 @@ function EnvironmentPanel({ threadId, scope, height, autoFocus }: { threadId: st
       <DetailSettings layout={layout} height={height - 32} />
       <Tip label="Close thread details" size={24} side="bottom"><IconButton testId="environment-close" label="Close thread details" icon={N.x} size="sm" onClick={() => closeEnvironmentPanel()} /></Tip>
     </div>
-    <div testId="environment-body" style={{ display: 'flex', flexDirection: 'column', overflow: 'scroll', scrollbarColor: t.textSecondary, scrollbarWidth: 3, minHeight: 0, maxHeight: layout.sorting || showEmpty ? bodyHeight : Math.min(408, bodyHeight) }}>
-      {layout.sorting ? <ReorderSections layout={layout} /> : <>
+    <div testId="environment-body" style={{ display: 'flex', flexDirection: 'column', overflow: 'scroll', minHeight: 0, maxHeight: bodyHeight }}>
+      {layout.sorting ? <ReorderSections layout={layout} /> : <DetailVisibility.Provider value={layout}>
         {needsGit && error != null && <ProblemRow flush {...problemProps(branchProblem(error), { retry: refresh, projectId: thread?.project_id }, 'environment-problem')} />}
         {thread ? renderBlocks(thread) : <DetailRow spinning label="Loading thread…" />}
-        {layout.order.every(id => hidden[id]) && <DetailRow label="Restore default sections" icon={N.refresh} onClick={layout.reset} />}
-      </>}
+        {thread && layout.order.every(id => hidden[id] || layout.empty[id]) && <DetailRow label="Restore default sections" icon={N.refresh} onClick={layout.reset} />}
+      </DetailVisibility.Provider>}
     </div>
   </div>
 }

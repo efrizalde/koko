@@ -1,4 +1,5 @@
-import { useState, type ReactNode } from 'react'
+import { createContext, useContext, useLayoutEffect, useState, type ReactNode } from 'react'
+import { sections, type Hidden, type Section } from './detailLayout.ts'
 import { Icon } from '../icons.tsx'
 import { useControls } from '../kit/controls.ts'
 import { MatrixLoader } from '../MatrixLoader.tsx'
@@ -6,6 +7,20 @@ import { N } from '../nav/glyphs.ts'
 import { Tip } from '../nav/overlay.tsx'
 import { load, save } from '../shell/persist.ts'
 import { Label, useTheme } from '../ui.tsx'
+
+export const DetailVisibility = createContext<{ hidden: Hidden; reportEmpty(id: Section, value: boolean): void } | null>(null)
+
+export function EmptyDetail({ id, message }: { id: Section; message?: string }) {
+  const layout = useContext(DetailVisibility)
+  const report = layout?.reportEmpty
+  const forced = layout?.hidden[id] === false
+  useLayoutEffect(() => {
+    if (forced || !report) return
+    report(id, true)
+    return () => report(id, false)
+  }, [id, forced, report])
+  return forced ? <DetailRow label={sections[id]} detail={message} /> : null
+}
 
 interface RowProps {
   label: string

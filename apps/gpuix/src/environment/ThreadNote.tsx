@@ -10,7 +10,7 @@ import { Label, useTheme } from '../ui.tsx'
 import { DetailSection } from './detailParts.tsx'
 
 /** Compact Markdown draft. Revision checks keep edits from overwriting another client. */
-export function ThreadNote({ threadId, scope, showEmpty }: { threadId: string; scope: string; showEmpty: boolean }) {
+export function ThreadNote({ threadId, scope }: { threadId: string; scope: string }) {
   const t = useTheme()
   const machineId = useApp((s) => s.selectedMachineId)
   const key = `koko.env.note-draft.${machineId ? threadSyncKey(threadId, machineId) : threadId}`
@@ -44,7 +44,6 @@ export function ThreadNote({ threadId, scope, showEmpty }: { threadId: string; s
     } catch (e) { setError(problemSentence(e, { action: 'save the note' })) } finally { setBusy(false) }
   }
   const dirty = body !== (note?.body ?? '')
-  if (!showEmpty && !body && !dirty && !error) return null
   return <DetailSection title="Notes" scope={scope} id="notes">
     <div style={{ display: 'flex', flexDirection: 'column', gap: 4, padding: 4 }}>
       <TextArea testId="environment-note" label="Thread note" value={body} disabled={!loaded || busy} placeholder="Add a note…" size="sm" minRows={2} maxRows={8}

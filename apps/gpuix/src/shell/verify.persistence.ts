@@ -7,10 +7,17 @@ import { environmentKey } from './environment.ts'
 assert.equal(environmentKey(), process.env.KOKO_DATA_DIR)
 connect(); startLive()
 if (process.argv[2] === 'write') {
-  setNav({ unread: { 'fixture-thread': true }, attentionDismissals: { 'fixture-thread': 123 } })
+  setNav({
+    unread: { 'fixture-thread': true }, attentionDismissals: { 'fixture-thread': 123 },
+    sidebarView: 'activity', activityCollapsed: { working: true, settled: false },
+    settled: { done: { seq: 3, at: 100 } },
+  })
   process.exit(0)
 }
 assert.deepEqual(getNav().unread, { 'fixture-thread': true })
 assert.deepEqual(getNav().attentionDismissals, { 'fixture-thread': 123 })
-console.log('PASS unread and attention dismissals persisted across process exit')
+assert.equal(getNav().sidebarView, 'activity')
+assert.deepEqual(getNav().activityCollapsed, { working: true })
+assert.deepEqual(getNav().settled, { done: { seq: 3, at: 100 } })
+console.log('PASS sidebar preferences persist across process exit without reopening Settled')
 process.exit(0)

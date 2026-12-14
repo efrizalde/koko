@@ -25,5 +25,13 @@ try {
   if (await app.getByTestId('environment-editor').count()) throw Error('Editor section was not hidden')
   await click('environment-section-editor')
   await app.getByTestId('environment-editor').waitFor()
+  await app.getByTestId('environment-note').waitFor()
+  await click('environment-section-notes')
+  if (await app.getByTestId('environment-note').count()) throw Error('Unchecked Notes remained visible')
+  await click('environment-section-notes')
+  await app.getByTestId('environment-note').waitFor()
+  await click('environment-section-pinned')
+  if (!(await app.getByTestId('environment-body').textContent()).includes('No pinned messages')) throw Error('Checking empty pins did not reveal the section')
+  await click('environment-section-pinned')
   console.log('Panel and section controls verified')
 } catch (e) { await app.screenshot({ path: `${out}/failure.png` }); throw e } finally { await app.close() }
