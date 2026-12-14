@@ -43,7 +43,23 @@ expression: schema_for!(SchedulesMoveParams)
           "default": ""
         },
         "prompt": {
-          "type": "string"
+          "description": "Empty only for a script-only schedule (`script` set).",
+          "type": "string",
+          "default": ""
+        },
+        "pre_run_check": {
+          "description": "Optional pre-run check command (#298), run in the project folder on the machine that would run\nthe schedule: exit zero runs, non-zero records a skipped run with its bounded output, and a\ncheck that hangs fails the run. `KOKO_SCHEDULE_STATE_FILE` names a file kept across runs.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "script": {
+          "description": "Script-only execution (#298): this command runs instead of a prompt, its bounded output is the\nrun's result, and no thread or model turn is created.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "project_id": {
           "type": "string",
@@ -99,7 +115,6 @@ expression: schema_for!(SchedulesMoveParams)
         }
       },
       "required": [
-        "prompt",
         "project_id",
         "provider",
         "machine",

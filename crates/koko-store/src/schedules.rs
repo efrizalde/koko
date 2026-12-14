@@ -21,6 +21,7 @@ fn outcome_str(outcome: ScheduleRunOutcome) -> &'static str {
         ScheduleRunOutcome::Starting => "starting",
         ScheduleRunOutcome::Started => "started",
         ScheduleRunOutcome::Skipped => "skipped",
+        ScheduleRunOutcome::Succeeded => "succeeded",
         ScheduleRunOutcome::Failed => "failed",
     }
 }
@@ -56,6 +57,8 @@ fn read_schedule(c: &Connection, r: &rusqlite::Row<'_>) -> rusqlite::Result<Sche
         id,
         name: draft.name,
         prompt: draft.prompt,
+        pre_run_check: draft.pre_run_check,
+        script: draft.script,
         project_id: draft.project_id,
         provider: draft.provider,
         model: draft.model,
@@ -405,6 +408,8 @@ mod tests {
             id: Uuid::now_v7(),
             name: "Nightly".into(),
             prompt: "Check CI".into(),
+            pre_run_check: None,
+            script: None,
             project_id,
             provider: ProviderInstance::default_for(ProviderKind::Codex),
             model: None,
@@ -442,6 +447,8 @@ mod tests {
             outcome: ScheduleRunOutcome::Starting,
             reason: None,
             ended_at: None,
+            check_output: None,
+            output: None,
         };
         let claim = ScheduleClaim { expected_due: Some(due), next_run_at: Some(at("2026-11-30T10:00:00Z")), message_id: Uuid::now_v7() };
         assert!(store.schedule_claim(&run(Uuid::now_v7()), &claim).unwrap());
@@ -492,6 +499,8 @@ mod tests {
             id: Uuid::now_v7(),
             name: "Nightly".into(),
             prompt: "Run the checks".into(),
+            pre_run_check: None,
+            script: None,
             project_id,
             provider: ProviderInstance::default_for(ProviderKind::Codex),
             model: None,
@@ -536,6 +545,8 @@ mod tests {
             outcome: ScheduleRunOutcome::Starting,
             reason: None,
             ended_at: None,
+            check_output: None,
+            output: None,
         };
         let claim = ScheduleClaim { expected_due: Some(due), next_run_at: None, message_id: Uuid::now_v7() };
         let now_claim = ScheduleClaim { expected_due: None, next_run_at: None, message_id: Uuid::now_v7() };
