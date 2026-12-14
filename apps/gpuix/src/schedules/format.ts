@@ -1,5 +1,6 @@
 // Words for schedules: when one runs, where, what happens when it can't, and how a run went. The editor's summary card and
 // the list's second line are built here, so both say the same thing in the same words.
+import { cronDayAndTime } from '../../../../packages/koko-client/src/cronTiming.ts'
 import { REPO_SCHEDULES_FILE, type Schedule, type ScheduleDraft, type ScheduleRun, type ScheduleTiming } from '../../../../packages/koko-client/src/types.ts'
 
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
@@ -81,18 +82,24 @@ export function timingPhrase(timing: ScheduleTiming): string {
       return timing.hours === 1 ? 'every hour' : `every ${timing.hours} hours`
     case 'daily':
       return `every day at ${clockLabel(timing.time)}`
-    case 'weekly': {
-      const sorted = [...new Set(timing.days)].sort()
-      const at = clockLabel(timing.time)
-      if (sorted.length === 7) return `every day at ${at}`
-      if (sorted.join() === WEEKDAYS) return `every weekday at ${at}`
-      if (sorted.join() === '0,6') return `every weekend at ${at}`
-      if (sorted.length === 0) return `on no days yet`
-      return `every ${days.format(sorted.map((d) => DAY_NAMES[d]!))} at ${at}`
+    case 'weekly':
+      return weeklyPhrase(timing.days, timing.time)
+    case 'cron': {
+      // A line that names only days and a time of day reads in the same words as a weekly timing.
+      const read = cronDayAndTime(timing.expr)
+      return read ? weeklyPhrase(read.days, read.time) : `on the cron line “${timing.expr.trim()}”`
     }
-    case 'cron':
-      return `on the cron line “${timing.expr.trim()}”`
   }
+}
+
+function weeklyPhrase(daySet: readonly number[], time: string): string {
+  const sorted = [...new Set(daySet)].sort()
+  const at = clockLabel(time)
+  if (sorted.length === 7) return `every day at ${at}`
+  if (sorted.join() === WEEKDAYS) return `every weekday at ${at}`
+  if (sorted.join() === '0,6') return `every weekend at ${at}`
+  if (sorted.length === 0) return `on no days yet`
+  return `every ${days.format(sorted.map((d) => DAY_NAMES[d]!))} at ${at}`
 }
 
 /** The list's second line: how often, short. "Weekdays at 9:00 AM", "Every 4 hours", "Once, Thu, Dec 3". */
@@ -104,17 +111,23 @@ export function timingShort(timing: ScheduleTiming): string {
       return timing.hours === 1 ? 'Every hour' : `Every ${timing.hours} hours`
     case 'daily':
       return `Every day at ${clockLabel(timing.time)}`
-    case 'weekly': {
-      const sorted = [...new Set(timing.days)].sort()
-      const at = clockLabel(timing.time)
-      if (sorted.length === 7) return `Every day at ${at}`
-      if (sorted.join() === WEEKDAYS) return `Weekdays at ${at}`
-      if (sorted.length === 1) return `${DAY_NAMES[sorted[0]!]}s at ${at}`
-      return `${sorted.map((d) => DAY_NAMES[d]!.slice(0, 3)).join(', ')} at ${at}`
+    case 'weekly':
+      return weeklyShort(timing.days, timing.time)
+    case 'cron': {
+      const read = cronDayAndTime(timing.expr)
+      return read ? weeklyShort(read.days, read.time) : 'Custom timing'
     }
-    case 'cron':
-      return 'Custom timing'
   }
+}
+
+function weeklyShort(daySet: readonly number[], time: string): string {
+  const sorted = [...new Set(daySet)].sort()
+  const at = clockLabel(time)
+  if (sorted.length === 7) return `Every day at ${at}`
+  if (sorted.join() === WEEKDAYS) return `Weekdays at ${at}`
+  if (sorted.join() === '0,6') return `Weekends at ${at}`
+  if (sorted.length === 1) return `${DAY_NAMES[sorted[0]!]}s at ${at}`
+  return `${sorted.map((d) => DAY_NAMES[d]!.slice(0, 3)).join(', ')} at ${at}`
 }
 
 /**
@@ -213,7 +226,8 @@ export function summaryParts({ draft, machine, keeper, projectName, next, creati
   const place = draft.machine.kind === 'any' ? 'on any computer that’s online' : `on ${machine}`
   const how = `${timing.charAt(0).toUpperCase()}${timing.slice(1)} ${place}.`
   if (!draft.enabled) return { headline: 'Paused', detail: `Once resumed, it runs ${timing} ${place}.`, next: null }
-  const at = draft.timing.kind === 'daily' || draft.timing.kind === 'weekly' ? `at ${clockLabel(draft.timing.time)}` : 'then'
+  const timeOfDay = draft.timing.kind === 'daily' || draft.timing.kind === 'weekly' ? draft.timing.time : draft.timing.kind === 'cron' ? cronDayAndTime(draft.timing.expr)?.time : undefined
+  const at = timeOfDay ? `at ${clockLabel(timeOfDay)}` : 'then'
   // The machine that keeps the timer has to be awake when a run is due; it is named whenever it isn't the one that runs it.
   const timer = keeper === undefined ? '' : keeper === null ? `Runs from this computer: it must be awake ${at}. ` : `Runs from ${keeper}: it must be online ${at}. `
   const asleep = (name: string) => draft.missed === 'skip' ? `If ${name} is off or asleep then, that run is skipped.` : `If ${name} is off or asleep then, it runs once when it’s back.`
@@ -225,7 +239,7 @@ export function summaryParts({ draft, machine, keeper, projectName, next, creati
   if (!next) return { headline: draft.timing.kind === 'once' && !creating ? 'It has run' : 'No run coming up', detail: how, next: null }
   const headline = `${creating ? 'First run' : 'Next run'} ${whenPhrase(next, now)}`
   // The headline already says the time of day; the detail says only how often and where.
-  const often = draft.timing.kind === 'daily' || draft.timing.kind === 'weekly' ? how.replace(` at ${clockLabel(draft.timing.time)}`, '') : how
+  const often = timeOfDay ? how.replace(` at ${clockLabel(timeOfDay)}`, '') : how
   return { headline, detail: draft.timing.kind === 'once' ? missed : `${often} ${missed}`, next }
 }
 
