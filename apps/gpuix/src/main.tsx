@@ -1,5 +1,7 @@
 // Koko on GPUIX: the desktop client's look, painted by Zed's GPUI instead of
 // a web view. Run with `pnpm dev` (hot reload) or `pnpm start`.
+// A pending factory reset erases Koko's folders before anything below opens them (`shell/factoryReset.ts`).
+import './shell/factoryReset.ts'
 // Must stay the first import: it picks the native module before @gpuix loads.
 import { errorMessage } from '../../../packages/koko-client/src/problem.ts'
 import './native/local-build.ts'
