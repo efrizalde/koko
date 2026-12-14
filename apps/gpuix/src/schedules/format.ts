@@ -189,6 +189,8 @@ export function outcomeLabel(run: ScheduleRun): string {
       return (run.trigger === 'manual' ? 'Ran now' : run.trigger === 'catch_up' ? 'Ran late' : 'Ran') + missed
     case 'skipped':
       return 'Skipped' + missed
+    case 'succeeded':
+      return (run.trigger === 'manual' ? 'Ran now' : run.trigger === 'catch_up' ? 'Ran late' : 'Ran') + missed
     case 'failed':
       return run.thread_id ? 'Failed' : 'Didn’t start'
   }
