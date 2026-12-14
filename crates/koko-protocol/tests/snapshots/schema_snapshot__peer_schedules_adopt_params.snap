@@ -179,6 +179,13 @@ expression: schema_for!(PeerSchedulesAdoptParams)
             "null"
           ]
         },
+        "waiting_reason": {
+          "description": "Why a due run is waiting before it starts (a confirmed wake after sleep, #419), worded for a\nperson. Set by the home daemon while the wait lasts; never stored.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "moved_thread": {
           "description": "Where the kept thread went, when the schedule is paused because it moved: the thread to point the\nschedule at to follow it. Absent when the move's target is not known.",
           "anyOf": [
