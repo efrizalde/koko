@@ -5511,6 +5511,10 @@ impl Orchestrator {
                 let from = repo.head().await.unwrap_or_else(|| EMPTY_TREE.to_string());
                 (from, repo.snapshot("koko diff (uncommitted)").await?, None)
             }
+            DiffSource::Staged => {
+                let from = repo.head().await.unwrap_or_else(|| EMPTY_TREE.to_string());
+                (from, repo.index_tree().await?, None)
+            }
             DiffSource::Branch { base } => {
                 let base_name = match base {
                     Some(name) => name.clone(),

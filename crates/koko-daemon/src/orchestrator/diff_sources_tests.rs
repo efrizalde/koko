@@ -27,6 +27,7 @@ async fn diff_sources_compare_what_their_labels_say() {
     diff_git(&repo, &["add", "."]);
     diff_git(&repo, &["commit", "-q", "-m", "add b"]);
     let feature_commit = diff_git(&repo, &["rev-parse", "HEAD"]);
+    diff_git(&repo, &["branch", "other"]);
     // Uncommitted: a modified tracked file and an untracked one.
     std::fs::write(repo.join("a.txt"), "one edited\n").unwrap();
     std::fs::write(repo.join("c.txt"), "three\n").unwrap();
@@ -47,6 +48,32 @@ async fn diff_sources_compare_what_their_labels_say() {
     let branch = fixture.orchestrator.diff(thread.id, DiffSource::Branch { base: None }, false, None).await.unwrap();
     assert_eq!(branch.base.as_deref(), Some("main"));
     assert_eq!(paths(&branch), ["a.txt", "b.txt", "c.txt"], "merge-base with main to the working tree");
+
+    // A chosen compare base re-reads against that branch: `other` sits on the
+    // feature tip, so only the working-tree edits remain.
+    let chosen = fixture.orchestrator.diff(thread.id, DiffSource::Branch { base: Some("other".into()) }, false, None).await.unwrap();
+    assert_eq!(chosen.base.as_deref(), Some("other"));
+    assert_eq!(paths(&chosen), ["a.txt", "c.txt"], "merge-base with the chosen base to the working tree");
+
+    // Staged is the index only: stage a.txt, then edit it again unstaged.
+    // The staged source carries the staged text, never the later edit or the
+    // untracked file.
+    diff_git(&repo, &["add", "a.txt"]);
+    std::fs::write(repo.join("a.txt"), "one edited twice\n").unwrap();
+    let staged = fixture.orchestrator.diff(thread.id, DiffSource::Staged, true, None).await.unwrap();
+    assert_eq!(paths(&staged), ["a.txt"], "index against HEAD, unstaged and untracked excluded");
+    assert!(staged.patch.contains("one edited") && !staged.patch.contains("twice"), "{}", staged.patch);
+    assert!(!staged.patch_truncated);
+
+    // The staged patch applies cleanly to the same base in a scratch checkout.
+    let scratch = fixture.root.join("scratch");
+    diff_git(&fixture.root, &["clone", "-q", repo.to_str().unwrap(), scratch.to_str().unwrap()]);
+    diff_git(&scratch, &["checkout", "-q", "feature"]);
+    let patch_file = fixture.root.join("staged.patch");
+    // As copied: the daemon trims the patch's trailing newline, copy restores it.
+    std::fs::write(&patch_file, format!("{}\n", staged.patch.trim_end())).unwrap();
+    diff_git(&scratch, &["apply", patch_file.to_str().unwrap()]);
+    assert_eq!(std::fs::read_to_string(scratch.join("a.txt")).unwrap(), "one edited\n");
 
     let commit = fixture.orchestrator.diff(thread.id, DiffSource::Commit { commit: feature_commit }, false, None).await.unwrap();
     assert_eq!(paths(&commit), ["b.txt"], "one commit against its parent");

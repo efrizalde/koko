@@ -1,7 +1,7 @@
 // Display-option patch work: whitespace-only hunks fold away, find counts
 // content lines only, and split rows pair removals with additions.
 import { expect, test } from 'bun:test'
-import { findInPatch, hideWhitespaceOnly, splitRows } from './diffPatch.ts'
+import { findInPatch, hideWhitespaceOnly, patchCopyVerdict, splitRows } from './diffPatch.ts'
 import { parseUnifiedDiff } from '../shared/lib/diff.ts'
 
 const PATCH = `diff --git a/a.ts b/a.ts
@@ -69,4 +69,14 @@ test('split rows pair removals with additions and pad the short side', () => {
     { kind: 'add', text: 'uno', oldNo: null, newNo: 1 },
   ])
   expect(uneven.map((r) => [r.left?.text ?? null, r.right?.text ?? null])).toEqual([['one', 'uno'], ['two', null]])
+})
+
+test('copy-as-patch refuses truncated and binary diffs, never copies in part', () => {
+  const files = [{ path: 'a.ts', binary: false }]
+  expect(patchCopyVerdict({ patch: PATCH.trimEnd(), files })).toEqual({ ok: true, patch: PATCH })
+  expect(patchCopyVerdict({ patch: PATCH, patch_truncated: true, files }).ok).toBe(false)
+  const binary = patchCopyVerdict({ patch: PATCH, files: [...files, { path: 'logo.png', binary: true }] })
+  expect(binary.ok).toBe(false)
+  if (!binary.ok) expect(binary.reason).toContain('logo.png')
+  expect(patchCopyVerdict({ patch: '', files: [] }).ok).toBe(false)
 })
