@@ -237,12 +237,11 @@ async fn upload_asset_inner(state: &AppState, headers: &HeaderMap, body: Bytes) 
     // killed app re-sends with the same id and gets the same asset back
     // instead of registering a duplicate.
     let upload_id = headers.get("x-koko-upload-id").and_then(|v| v.to_str().ok()).and_then(|v| v.parse::<Uuid>().ok());
-    if let Some(id) = upload_id {
-        if let Ok(Some(info)) = state.store.asset_get(id) {
-            if tokio::fs::metadata(state.paths.assets.join(id.to_string())).await.is_ok() {
-                return Json(info).into_response();
-            }
-        }
+    if let Some(id) = upload_id
+        && let Ok(Some(info)) = state.store.asset_get(id)
+        && tokio::fs::metadata(state.paths.assets.join(id.to_string())).await.is_ok()
+    {
+        return Json(info).into_response();
     }
     let mut name = headers.get("x-koko-filename").and_then(|v| v.to_str().ok()).unwrap_or("attachment").to_string();
     let mut media_type = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("application/octet-stream").to_string();
@@ -273,10 +272,10 @@ async fn upload_asset_inner(state: &AppState, headers: &HeaderMap, body: Bytes) 
     let info = AssetInfo { id, name, media_type, size: body.len() as u64, created_at: Utc::now() };
     if let Err(e) = state.store.asset_insert(&info) {
         // Two retries of one upload racing: the winner's record is the answer.
-        if upload_id.is_some() {
-            if let Ok(Some(existing)) = state.store.asset_get(id) {
-                return Json(existing).into_response();
-            }
+        if upload_id.is_some()
+            && let Ok(Some(existing)) = state.store.asset_get(id)
+        {
+            return Json(existing).into_response();
         }
         return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
     }
