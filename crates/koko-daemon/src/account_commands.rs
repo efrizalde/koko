@@ -42,6 +42,10 @@ pub struct Source {
     pub daemon_exe: PathBuf,
 }
 
+/// Produces a fresh [`Source`] from the live settings each time a shell
+/// terminal opens.
+pub type SourceFn = std::sync::Arc<dyn Fn() -> Source + Send + Sync>;
+
 /// One command to generate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Command {

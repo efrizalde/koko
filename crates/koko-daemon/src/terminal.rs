@@ -754,7 +754,7 @@ pub struct TerminalManager {
     history: Arc<Mutex<Option<Arc<dyn CommandHistorySink>>>>,
     /// Where provider account commands (#295) are planned from, refreshed at
     /// every shell terminal so renames and removals land in the next one.
-    account_commands: Arc<Mutex<Option<Arc<dyn Fn() -> crate::account_commands::Source + Send + Sync>>>>,
+    account_commands: Arc<Mutex<Option<crate::account_commands::SourceFn>>>,
 }
 
 impl Default for TerminalManager {
@@ -791,7 +791,7 @@ impl TerminalManager {
     /// Attach the provider account command source (#295). Shell terminals
     /// created afterwards regenerate the account commands and put their
     /// folder first on `PATH`; without one, terminals open as before.
-    pub fn set_account_command_source(&self, source: Arc<dyn Fn() -> crate::account_commands::Source + Send + Sync>) {
+    pub fn set_account_command_source(&self, source: crate::account_commands::SourceFn) {
         *self.account_commands.lock().unwrap() = Some(source);
     }
 
