@@ -614,13 +614,16 @@ mod tests {
 
     #[test]
     fn secret_environment_uses_the_runtime_shim_and_never_reaches_a_file() {
+        // A named account suppresses the provider credential keys (its login
+        // lives in its directory), so the secret that forces the runtime
+        // shim is a non-credential entry carrying a secret-store reference.
         let mut settings = settings_with(ProviderKind::Opencode, &[("a1", "Work", "/data/opencode/a1")]);
         settings
             .providers
             .get_mut(&ProviderKind::Opencode)
             .unwrap()
             .env
-            .insert("OPENROUTER_API_KEY".into(), "koko-secret:provider.opencode.OPENROUTER_API_KEY".into());
+            .insert("MY_SERVICE_TOKEN".into(), "koko-secret:provider.opencode.MY_SERVICE_TOKEN".into());
         let plan = plan(&settings, "/usr/bin");
         assert_eq!(plan.commands.len(), 1);
         assert_eq!(plan.commands[0].body, Body::Runtime);
@@ -629,7 +632,7 @@ mod tests {
         let shim = shim_contents(&plan.commands[0], &source);
         assert!(shim.contains("account-exec"), "{shim}");
         assert!(!shim.contains("koko-secret"), "{shim}");
-        assert!(!shim.contains("OPENROUTER"), "{shim}");
+        assert!(!shim.contains("MY_SERVICE_TOKEN"), "{shim}");
     }
 
     #[test]
