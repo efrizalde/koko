@@ -6,7 +6,7 @@ import { router } from "expo-router";
 import { View } from "react-native";
 import { setMachineFilter, useMachineFilter } from "../state/machineFilter";
 import { connect, machineHub, useApp, useMachineView } from "../state/runtime";
-import { sameNameAddresses } from "../machines/labels";
+import { displayConnectionStatus, sameNameAddresses } from "../machines/labels";
 import { MenuButton } from "../ui/ActionMenu";
 import { Brand } from "../ui/Brand";
 import type { MenuItem } from "../ui/menuModel";
@@ -46,6 +46,7 @@ export function useMachineMenuItems(): MenuItem[] {
             machine.machineId,
             machine.status === "online" || machine.status === "needs-update"
               ? machine.isLocal ? "Online · Paired with this phone" : "Online"
+              : machine.phase === "reconnecting" || machine.status === "reconnecting" ? "Reconnecting…"
               : machine.status === "relaying" ? "Relaying" : machine.status === "paused" ? "Paused" : "Offline",
           ),
           checked: chosen === machine.machineId,
@@ -109,19 +110,20 @@ export function MachineTitle() {
   if (!items.length)
     return (
       <Tap
-        label={`Machine: ${active.name}, ${connectionLabel(app.status)}. Open machines`}
+        label={`Machine: ${active.name}, ${connectionLabel(shownStatus)}. Open machines`}
         feedback="highlight"
         onPress={() => router.push("/machines")}
         style={{ borderRadius: radius.full, flexShrink: 1 }}
       >
-        {row(active.name, <ConnectionDot status={app.status} />, false)}
+        {row(active.name, <ConnectionDot status={shownStatus} />, false)}
       </Tap>
     );
   const picked = chosen && view.machines.find((m) => m.machineId === chosen);
+  const shownStatus = displayConnectionStatus(app.status, view.machines.find((m) => m.isLocal)?.phase);
   const name = picked ? picked.name : "All machines";
   return (
     <MenuButton items={items} label={`${name}. Filter threads by machine`} radius={radius.full} style={{ flexShrink: 1 }}>
-      {row(name, picked ? <StatusDot status={picked.status} /> : <ConnectionDot status={app.status} />, true)}
+      {row(name, picked ? <StatusDot status={picked.status} /> : <ConnectionDot status={shownStatus} />, true)}
     </MenuButton>
   );
 }

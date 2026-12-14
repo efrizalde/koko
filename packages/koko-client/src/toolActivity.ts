@@ -2013,3 +2013,121 @@ function sharedLines(a: readonly string[], b: readonly string[]): number {
   }
   return previous[b.length]!
 }
+
+/** The connector consent an approval carries, when it is one (`connectorApproval`). */
+export interface ApprovalHeadlineConnector {
+  connector: string
+  app: string | null
+}
+
+/** Distinct files an approval's input names, for the headline count. A move's destination is not a second file. */
+function approvalFileCount(call: ToolCall, kind: ToolActivityKind): number {
+  const paths = new Set<string>([...changedFilePaths(call.input), ...locationPaths(call.input)])
+  for (const record of inputRecords(call.input)) {
+    for (const key of ["files", "paths"] as const) {
+      if (!Array.isArray(record[key])) continue
+      for (const entry of record[key]) {
+        const path = typeof entry === "string" ? entry : directString(asRecord(entry) ?? {}, "path")
+        if (path) paths.add(path)
+      }
+    }
+    for (const key of ["patch", "input"] as const) {
+      const text = record[key]
+      if (typeof text !== "string") continue
+      for (const match of text.matchAll(/^\*\*\* (?:Add|Update|Delete|Edit) File:\s*(.+)$/gm)) paths.add(match[1]!.trim())
+    }
+  }
+  if (paths.size === 0) {
+    const single =
+      kind === "move"
+        ? inputString(call.input, ["file_path", "filePath", "path", "source", "from"])
+        : inputString(call.input, ["file_path", "filePath", "path"])
+    if (single) paths.add(single)
+  }
+  return paths.size
+}
+
+/**
+ * The question an approval card asks in its headline, from the tool kind and
+ * file count: "Run a command?", "Edit 3 files?", "Create a file?". Wording
+ * never understates the action: a shell call stays a command however benign
+ * its first word looks, an approval that also grants a write root or network
+ * access keeps the generic headline, and unknown kinds do too.
+ */
+export function approvalHeadline(call: ToolCall, connector?: ApprovalHeadlineConnector | null): string {
+  if (connector) {
+    const name = connector.connector.trim() || "This tool"
+    const who = name.toLowerCase() === "this tool" ? "this tool" : name
+    const app = connector.app?.trim()
+    return app ? `Allow ${who} to use ${app}?` : `Allow ${who}?`
+  }
+  const tool = normalized(call.name)
+  const leaf = leafToolName(call.name)
+  if (tool === "exitplanmode") return "Start implementing this plan?"
+  const records = inputRecords(call.input)
+  // A grant riding along (a session write root, a network host) is more than
+  // the one action a specific headline would name; the body carries it.
+  if (records.some((record) => directString(record, "grant_root") || directString(asRecord(record.network) ?? {}, "host")))
+    return "Approval needed"
+  const isCommand =
+    matchesTool(COMMAND_TOOLS, tool, leaf) ||
+    leaf === "execcommand" ||
+    records.some((record) => directString(record, "command") || directString(record, "cmd"))
+  if (isCommand) return "Run a command?"
+  // A permission grant names a class of action, not one call, so it reads plural.
+  const permission = inputString(call.input, ["permission"])?.toLowerCase()
+  if (permission) {
+    switch (permission) {
+      case "bash":
+        return "Run commands?"
+      case "edit":
+        return "Edit files?"
+      case "write":
+        return "Write files?"
+      case "read":
+        return "Read files?"
+      case "webfetch":
+        return "Open a web page?"
+      case "task":
+        return "Start another agent?"
+      case "external_directory":
+        return "Allow access outside the workspace?"
+      default:
+        return "Approval needed"
+    }
+  }
+  const activity = toolLine(call, false)
+  const files = (verb: string) => {
+    const count = approvalFileCount(call, activity.kind)
+    return count > 1 ? `${verb} ${count} files?` : count === 1 ? `${verb} a file?` : `${verb} files?`
+  }
+  switch (activity.kind) {
+    case "command":
+      return "Run a command?"
+    case "edit":
+      return files("Edit")
+    case "write":
+      return files("Create")
+    case "read":
+      return files("Read")
+    case "delete":
+      return files("Delete")
+    case "move":
+      return files("Move")
+    case "search":
+      if (matchesTool(WEB_SEARCH_TOOLS, tool, leaf) || activity.detail.startsWith("the web")) return "Search the web?"
+      return call.name.toLowerCase().includes("github") ? "Search GitHub?" : "Search your files?"
+    case "list":
+      return "List files?"
+    case "fetch":
+      return "Open a web page?"
+    case "delegate":
+      return isAgentLaunchTool(call) ? "Start another agent?" : "Approval needed"
+    case "plan":
+      return "Update the plan?"
+    case "image":
+      return isImageGenerationTool(call) ? "Create an image?" : "View an image?"
+    case "other":
+      return "Approval needed"
+  }
+}

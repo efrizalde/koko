@@ -109,9 +109,28 @@ test('⌘+ ⌘− ⌘0 step, step back and fit; other keys are left alone', () =
   expect(c.key({ key: '-', modifiers: { cmd: true } })).toBe(true)
   expect(c.key({ key: '0', modifiers: { cmd: true } })).toBe(true)
   expect(c.snapshot().fitted).toBe(true)
-  expect(c.key({ key: '=', modifiers: {} })).toBe(false)
   expect(c.key({ key: 'a', modifiers: { cmd: true } })).toBe(false)
   expect(c.key({ key: '=', modifiers: { cmd: true, alt: true } })).toBe(false)
+})
+
+test('plain +/−/0 and the arrows work while the surface holds the keyboard (#391)', () => {
+  const c = make()
+  expect(c.key({ key: '+', modifiers: {} })).toBe(true)
+  expect(c.snapshot().zoomed).toBe(true)
+  const zoomed = c.snapshot().view
+  // Right/down reveal that side: the picture moves the other way; Shift steps further.
+  expect(c.key({ key: 'right', modifiers: {} })).toBe(true)
+  expect(c.snapshot().view.x).toBeLessThan(zoomed.x)
+  const panned = c.snapshot().view
+  expect(c.key({ key: 'down', modifiers: { shift: true } })).toBe(true)
+  expect(panned.y - c.snapshot().view.y).toBeGreaterThan(48)
+  expect(c.key({ key: '-', modifiers: {} })).toBe(true)
+  // 0 is the reset: back to fit, centred.
+  expect(c.key({ key: '0', modifiers: {} })).toBe(true)
+  expect(c.snapshot().fitted).toBe(true)
+  // A non-primary command chord is still left alone.
+  expect(c.key({ key: '+', modifiers: { ctrl: true } })).toBe(false)
+  expect(c.key({ key: 'right', modifiers: { alt: true } })).toBe(false)
 })
 
 test('a keyboard zoom anchors at the pointer when it is over the viewport, else the middle', () => {

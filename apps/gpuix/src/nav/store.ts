@@ -4,6 +4,7 @@
 // (projects, threads, the open thread) stays in `state.ts`.
 import { useSyncExternalStore } from 'react'
 import type { ThreadPending } from '../../../../packages/koko-client/src/threadAttention.ts'
+import type { MentionReminder } from '../../../../packages/koko-client/src/mentionReminders.ts'
 import type {
   MachineId,
   ProviderKind,
@@ -77,6 +78,8 @@ export interface NavState {
   pending: Record<ThreadId, ThreadPending>
   /** Turns that finished while the reader looked elsewhere (desktop "done" notifications). */
   unread: Record<ThreadId, true>
+  /** Personal `@you` reminders in group threads (#443): independent of `unread`, settled only by viewing or dismissing. */
+  mentionReminders: MentionReminder[]
   /** Child rows the reader dismissed, or that finished and left. */
   dismissed: Record<ThreadId, true>
   providers: ProviderStatus[]
@@ -127,6 +130,7 @@ const initialNav: NavState = {
   activity: {},
   pending: {},
   unread: {},
+  mentionReminders: [],
   dismissed: {},
   providers: [],
   providersLoaded: false,

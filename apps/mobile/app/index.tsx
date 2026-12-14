@@ -22,8 +22,10 @@ import { useProviders } from "../src/state/machineProviders";
 import { queueNewChat } from "../src/state/outbox";
 import { newThreadId } from "../src/state/ids";
 import { groupCreateFields, supportsWorktree } from "../src/state/groups";
-import { loadSpacesThroughNetwork, useInSpace, useSpaceProjects } from "../src/state/spaces";
-import { relativeTime } from "../src/state/threadList";
+import { currentSpaceId, loadSpacesThroughNetwork, useInSpace, useSpaceProjects, useSpaces } from "../src/state/spaces";
+import { activityLine, bucketWord, BUCKET_RANK, DEFAULT_FILTER, filterThreads, relativeTime, threadBucket, threadShelves } from "../src/state/threadList";
+import { attentionSignals, useListState } from "../src/state/listState";
+import { StatusGlyph } from "../src/ui/TaskGlyphs";
 import { isGroupProject } from "../../../packages/koko-client/src/groups";
 import { optimisticThread } from "../../../packages/koko-client/src/newChat";
 import { isSubagentThread } from "../../../packages/koko-client/src/subagents";
@@ -176,6 +178,47 @@ function HomeScreen() {
   // The agents follow the machine: another machine's come from that machine.
   const providers = useProviders(chosenMachine ? { machineId: chosenMachine.machineId, reachable: target.reachable } : undefined);
   const recent = useMemo(() => continueThreads(lists.threads, project?.id), [lists.threads, project?.id]);
+  // Home's overview (#436): the same shelves the thread list shows, counted
+  // only from what the phone holds in this space. A count with none is
+  // omitted, and the whole block hides when nothing runs or waits.
+  const listState = useListState();
+  const spaces = useSpaces();
+  const signals = attentionSignals(listState);
+  const isWorking = useCallback((t: Thread) => threadHasActivity(t, lists.activity), [lists.activity]);
+  const overview = useMemo(() => {
+    const spaceThreads = filterThreads({
+      threads: lists.threads,
+      projects: lists.projects,
+      spaceId: currentSpaceId(spaces),
+      filter: DEFAULT_FILTER,
+      isWorking,
+    });
+    const shelves = threadShelves(spaceThreads, signals, isWorking);
+    // The live line counts only this space's threads and their children.
+    const inSpace = new Set(spaceThreads.map((t) => t.id));
+    for (const child of Object.values(listState.children))
+      if (child.parent_thread_id && inSpace.has(child.parent_thread_id)) inSpace.add(child.id);
+    return { ...shelves, liveLine: activityLine(lists.activity.filter((a) => inSpace.has(a.thread_id))) };
+    // `signals` is rebuilt each render from listState; its fields are the deps that matter.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lists.threads, lists.projects, lists.activity, spaces, listState, isWorking]);
+  // Pick-up order: what waits first, then running, then most recent.
+  const pickupThreads = useMemo(
+    () =>
+      recent.filter((t) => t.id !== overview.newestNeedsYou?.id).sort(
+        (a, b) =>
+          BUCKET_RANK[threadBucket(a, signals, isWorking)] - BUCKET_RANK[threadBucket(b, signals, isWorking)] ||
+          b.updated_at.localeCompare(a.updated_at),
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [recent, overview.newestNeedsYou, listState, isWorking],
+  );
+  const liveLine = overview.liveLine;
+  const overviewParts = [
+    overview.counts.running ? `${overview.counts.running} running` : "",
+    overview.counts.needsYou ? plural(overview.counts.needsYou, { one: "{n} needs you", other: "{n} need you" }) : "",
+    overview.counts.review ? `${overview.counts.review} to review` : "",
+  ].filter(Boolean);
   // The threads Home offers to continue load ahead of a tap (#248).
   useEffect(() => {
     if (focused) prefetchThreads(recent);
@@ -278,6 +321,7 @@ function HomeScreen() {
     return { threadId, messageId };
   }
   const pickup = reachable && !outgoing && recent.length > 0;
+  const showOverview = reachable && !outgoing && overviewParts.length > 0;
   const open = (thread: Thread) => {
     markThreadTap(thread.id, isThreadCached(thread.id));
     router.push({ pathname: "/thread/[id]", params: { id: thread.id } });
@@ -395,6 +439,36 @@ function HomeScreen() {
             )}
           </Animated.View>
         )}
+        {showOverview && (
+          <View>
+            <SectionHeader title="Overview" inset first={!pickup} />
+            <Tap
+              label={regular ? overviewParts.join(", ") : `${overviewParts.join(", ")}. See all threads`}
+              feedback="highlight"
+              onPress={regular ? undefined : () => router.push("/library")}
+              style={{ paddingHorizontal: gutter(width), minHeight: 44, justifyContent: "center" }}
+            >
+              <T variant="subhead" style={{ fontVariant: ["tabular-nums"] }}>
+                {overviewParts.join(" · ")}
+              </T>
+              {liveLine ? (
+                <T variant="footnote" tone="secondary">
+                  {liveLine}
+                </T>
+              ) : null}
+            </Tap>
+            {overview.newestNeedsYou ? (
+              <ListRow
+                title={overview.newestNeedsYou.title || "Untitled thread"}
+                meta={bucketWord(threadBucket(overview.newestNeedsYou, signals, isWorking)) ?? "Needs you"}
+                label={`${overview.newestNeedsYou.title || "Untitled thread"}, ${bucketWord(threadBucket(overview.newestNeedsYou, signals, isWorking)) ?? "needs you"}`}
+                leading={<StatusGlyph phase="waiting" animated />}
+                separator={false}
+                onPress={() => open(overview.newestNeedsYou!)}
+              />
+            ) : null}
+          </View>
+        )}
         {pickup && (
           <View>
             {recent.length > 0 && (
@@ -405,7 +479,7 @@ function HomeScreen() {
                   inset
                   first
                 />
-                {recent.map((thread, index) => {
+                {pickupThreads.map((thread, index) => {
                   const working = threadHasActivity(thread, lists.activity);
                   const home = lists.machineOfThread(thread.id);
                   return (
@@ -415,13 +489,11 @@ function HomeScreen() {
                       trailing={home?.showGlyph ? <MachineGlyph glyph={home.glyph} /> : undefined}
                       title={thread.title || "Untitled thread"}
                       meta={
-                        thread.status === "awaiting-approval"
-                          ? "Needs you"
-                          : working
-                            ? "Working"
-                            : relativeTime(thread.updated_at)
+                        bucketWord(threadBucket(thread, signals, isWorking)) ??
+                        (working ? "Working" : relativeTime(thread.updated_at))
                       }
-                      separator={index < recent.length - 1}
+                      label={`${thread.title || "Untitled thread"}, ${bucketWord(threadBucket(thread, signals, isWorking)) ?? (working ? "Working" : relativeTime(thread.updated_at))}`}
+                      separator={index < pickupThreads.length - 1}
                       onPress={() => open(thread)}
                     />
                   );
@@ -430,7 +502,7 @@ function HomeScreen() {
             )}
           </View>
         )}
-        {reachable && !outgoing && !pickup && (
+        {reachable && !outgoing && !pickup && !showOverview && (
           <View>
             {SUGGESTIONS.map((item) => (
               <ListRow

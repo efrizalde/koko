@@ -19,3 +19,160 @@ export function serializeQuoteText(selected: string, role: QuoteRole): string {
   const body = text.split("\n").map((line) => (line ? `> ${line}` : ">")).join("\n");
   return `${head}\n${body}`;
 }
+
+// ---- file line quotes (#411) ----
+
+/** The most lines one file quote keeps; a longer selection is capped and says so. */
+export const MAX_FILE_QUOTE_LINES = 200;
+
+/** Where a file quote came from: the path as shown and its 1-based line range. */
+export interface FileQuoteSource {
+  path: string;
+  startLine: number;
+  endLine: number;
+}
+
+const LANGUAGES: Record<string, string> = {
+  ts: "typescript", tsx: "tsx", js: "javascript", jsx: "jsx", mjs: "javascript", cjs: "javascript",
+  rs: "rust", py: "python", rb: "ruby", go: "go", java: "java", kt: "kotlin", swift: "swift",
+  c: "c", h: "c", cpp: "cpp", cc: "cpp", hpp: "cpp", cs: "csharp", php: "php", sh: "bash",
+  bash: "bash", zsh: "bash", fish: "fish", ps1: "powershell", sql: "sql", html: "html",
+  css: "css", scss: "scss", json: "json", jsonc: "jsonc", yaml: "yaml", yml: "yaml",
+  toml: "toml", md: "markdown", mdx: "mdx", xml: "xml", svg: "xml", lua: "lua", r: "r",
+  ex: "elixir", exs: "elixir", erl: "erlang", hs: "haskell", ml: "ocaml", scala: "scala",
+  pl: "perl", dart: "dart", vue: "vue", svelte: "svelte", dockerfile: "dockerfile",
+  makefile: "makefile", gradle: "groovy", tf: "terraform", proto: "proto", graphql: "graphql",
+};
+
+/** The fence language for a path, or "" when the extension names none. */
+export function fileQuoteLanguage(path: string): string {
+  const name = path.split(/[\\/]/).at(-1)?.toLowerCase() ?? "";
+  if (name === "dockerfile" || name.startsWith("dockerfile.")) return "dockerfile";
+  if (name === "makefile") return "makefile";
+  const dot = name.lastIndexOf(".");
+  return dot > 0 ? LANGUAGES[name.slice(dot + 1)] ?? "" : "";
+}
+
+/**
+ * A file selection capped for quoting: at most `MAX_FILE_QUOTE_LINES` lines
+ * and `MAX_QUOTE_CHARS` characters, indentation kept. `endLine` moves to the
+ * last line actually kept when the line cap cuts; `truncated` says either
+ * cap cut something, so the chip and the sent note can both show it.
+ */
+export function capFileQuoteText(
+  selected: string,
+  startLine: number,
+  endLine: number,
+): { text: string; truncated: boolean; endLine: number } {
+  const lines = selected.replace(/\r\n/g, "\n").replace(/\n$/, "").split("\n");
+  let truncated = false;
+  let keptEnd = Math.max(startLine, endLine);
+  let kept = lines;
+  if (lines.length > MAX_FILE_QUOTE_LINES) {
+    kept = lines.slice(0, MAX_FILE_QUOTE_LINES);
+    keptEnd = startLine + kept.length - 1;
+    truncated = true;
+  }
+  let text = kept.join("\n");
+  if (text.length > MAX_QUOTE_CHARS) {
+    text = text.slice(0, MAX_QUOTE_CHARS).trimEnd();
+    truncated = true;
+  }
+  return { text, truncated, endLine: keptEnd };
+}
+
+/** The chip / bar label for a file quote: `src/a.ts:3-5`, one line as `src/a.ts:3`. */
+export function fileQuoteLabel(source: FileQuoteSource): string {
+  return source.endLine > source.startLine
+    ? `${source.path}:${source.startLine}-${source.endLine}`
+    : `${source.path}:${source.startLine}`;
+}
+
+/**
+ * One file quote as it is sent: a header naming the file and range (the
+ * inline-code `path#Lstart-Lend` reads back as a file link to those lines),
+ * the excerpt fenced in the file's language so chat renders it highlighted
+ * and distinct from a quoted reply, a truncation note when capped, then the
+ * user's comment in their own voice. The fence outgrows any backtick run in
+ * the excerpt, so quoted code cannot close it early.
+ */
+export function serializeFileQuote(quote: FileQuoteSource & {
+  text: string;
+  truncated?: boolean;
+  comment?: string;
+}): string {
+  const { path, startLine, endLine } = quote;
+  const anchor = endLine > startLine ? `#L${startLine}-L${endLine}` : `#L${startLine}`;
+  const range = endLine > startLine ? `lines ${startLine}-${endLine}` : `line ${startLine}`;
+  const longestRun = Math.max(0, ...[...quote.text.matchAll(/`+/g)].map((m) => m[0].length));
+  const fence = "`".repeat(Math.max(3, longestRun + 1));
+  const parts = [
+    `Quoting \`${path}${anchor}\` (${range}):`,
+    `${fence}${fileQuoteLanguage(path)}`,
+    quote.text,
+    fence,
+  ];
+  if (quote.truncated) parts.push("(selection truncated)");
+  if (quote.comment?.trim()) parts.push("", quote.comment.trim());
+  return parts.join("\n");
+}
+
+/** A sent message split around its file quotes, for highlighted rendering. */
+export type FileQuoteSegment =
+  | { kind: "text"; text: string }
+  | {
+      kind: "file-quote";
+      path: string;
+      startLine: number;
+      endLine: number;
+      language: string;
+      code: string;
+      truncated: boolean;
+    };
+
+const FILE_QUOTE_HEAD = /^Quoting `([^`\n]+)#L(\d+)(?:-L(\d+))?` \((?:line|lines) \d+(?:-\d+)?\):$/;
+
+/**
+ * Split a sent message into plain text and the file quotes `serializeFileQuote`
+ * wrote, so chat can render each excerpt highlighted under its file/range
+ * header (tapping it returns to those lines) instead of as raw fence text.
+ * Anything that does not parse exactly stays plain text.
+ */
+export function splitFileQuotes(text: string): FileQuoteSegment[] {
+  if (!text.includes("Quoting `")) return [{ kind: "text", text }];
+  const lines = text.split("\n");
+  const segments: FileQuoteSegment[] = [];
+  let plain: string[] = [];
+  const flush = () => {
+    const joined = plain.join("\n").replace(/^\n+|\n+$/g, "");
+    if (joined) segments.push({ kind: "text", text: joined });
+    plain = [];
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const head = FILE_QUOTE_HEAD.exec(lines[i]!);
+    const fence = head ? /^(`{3,})([A-Za-z0-9#+.-]*)$/.exec(lines[i + 1] ?? "") : null;
+    if (!head || !fence) {
+      plain.push(lines[i]!);
+      continue;
+    }
+    const close = lines.findIndex((line, j) => j > i + 1 && /^`+$/.test(line) && line.length >= fence[1]!.length);
+    if (close < 0) {
+      plain.push(lines[i]!);
+      continue;
+    }
+    flush();
+    const truncated = lines[close + 1] === "(selection truncated)";
+    segments.push({
+      kind: "file-quote",
+      path: head[1]!,
+      startLine: Number(head[2]),
+      endLine: Number(head[3] ?? head[2]),
+      language: fence[2] ?? "",
+      code: lines.slice(i + 2, close).join("\n"),
+      truncated,
+    });
+    i = truncated ? close + 1 : close;
+  }
+  flush();
+  return segments.length ? segments : [{ kind: "text", text }];
+}

@@ -29,7 +29,7 @@ const BLOCKER_ICON: Record<BlockerKind, { source: string; tone: Tone }> = {
   pipeline: { source: G.clock, tone: 'warning' },
   provider_status: { source: G.alert, tone: 'warning' },
 }
-const PRIMARY_ICON: Record<string, string> = { merge: G.merge, auto_merge: G.auto, cancel_auto_merge: G.xCircle, update_branch: G.update, resolve_in_conversation: G.agent, ready_for_review: G.pr }
+const PRIMARY_ICON: Record<string, string> = { merge: G.merge, auto_merge: G.auto, cancel_auto_merge: G.xCircle, enqueue: G.queued, dequeue: G.xCircle, update_branch: G.update, resolve_in_conversation: G.agent, ready_for_review: G.pr }
 
 /** The verdict's own glyph; a running wait is the one thing on the page that spins. */
 function VerdictGlyph({ a }: { a: PrAssessment }) {
@@ -90,7 +90,7 @@ export function VerdictCard({ assessment: a, pending, error, canAgent, onRequest
       {a.next && <div style={{ display: 'flex', gap: 4, alignItems: 'flex-start' }}><Label color={t.text} size={12.5} lineHeight={18} weight={600}>Next:</Label><Label color={t.text} size={12.5} lineHeight={18} style={{ flexShrink: 1, minWidth: 0 }}>{a.next}</Label></div>}
       {error && <Label color={t.red} size={12.5} lineHeight={18}>{error}</Label>}
       {a.primary.label && (a.menu.length > 0
-        ? <SplitButton block variant={a.primary.kind === 'cancel_auto_merge' || a.primary.kind === 'none' ? 'secondary' : 'primary'} testId="pr-verdict-primary" menuTestId="pr-verdict-menu" menuLabel="Merge options" keepMenu icon={icon && !primaryOff ? icon : undefined} disabled={primaryOff} onClick={() => request && onRequest(request)} menu={menu}>{label}</SplitButton>
+        ? <SplitButton block variant={a.primary.kind === 'cancel_auto_merge' || a.primary.kind === 'dequeue' || a.primary.kind === 'none' ? 'secondary' : 'primary'} testId="pr-verdict-primary" menuTestId="pr-verdict-menu" menuLabel="Merge options" keepMenu icon={icon && !primaryOff ? icon : undefined} disabled={primaryOff} onClick={() => request && onRequest(request)} menu={menu}>{label}</SplitButton>
         : <Button block variant={request ? 'primary' : 'secondary'} testId="pr-verdict-primary" icon={icon} disabled={primaryOff} onClick={() => request && onRequest(request)}>{label}</Button>)}
     </Card>
   )

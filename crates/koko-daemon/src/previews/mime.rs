@@ -29,6 +29,8 @@ pub fn content_type(path: &Path) -> &'static str {
         "mp3" => "audio/mpeg",
         "wav" => "audio/wav",
         "ogg" => "audio/ogg",
+        "opus" => "audio/ogg",
+        "m4a" => "audio/mp4",
         "wasm" => "application/wasm",
         "txt" | "md" => "text/plain; charset=utf-8",
         // Subtitles and line-delimited transcripts are plain text; platforms

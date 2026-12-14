@@ -1233,7 +1233,7 @@ fn followup_saved_text(message: &UserMessage) -> Result<String> {
                     "Messages from other agents cannot be saved as a task follow-up. Remove them to save this follow-up for the next run.",
                 );
             }
-            ContentPart::Image { .. } | ContentPart::Media { .. } | ContentPart::Attachment { .. } => {
+            ContentPart::Image { .. } | ContentPart::Media { .. } | ContentPart::Audio { .. } | ContentPart::Attachment { .. } => {
                 return invalid(
                     "This task has no run to receive attachments. Start a new run to send them, or remove them to save this follow-up for the next run.",
                 );
@@ -2021,7 +2021,8 @@ mod tests {
             created_at: chrono::Utc::now(),
         };
         fixture.store.asset_insert(&info).unwrap();
-        let attachment = ContentPart::Attachment { asset_id, name: "shot.png".into(), media_type: "image/png".into(), size: 12 };
+        let attachment =
+            ContentPart::Attachment { asset_id, name: "shot.png".into(), media_type: "image/png".into(), size: 12, duration_ms: None };
         let with_attachment = UserMessage { parts: vec![ContentPart::Text { text: "See this".into() }, attachment] };
         let message = |message: &UserMessage| TaskItemsFollowupParams { id: task.id, text: None, message: Some(message.clone()) };
 

@@ -388,6 +388,20 @@ expression: schema_for!(Settings)
         "allow_lending": {
           "description": "Opt in to lending this provider's sign-ins to other machines in the network (`K-05`).",
           "type": "boolean"
+        },
+        "model_image_input": {
+          "description": "The user's declaration of image support per model selector (or the\nconcrete id it resolves to), overriding what the harness reports.\nAbsent means trust the harness; unknown capability never blocks.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "boolean"
+          }
+        },
+        "model_audio_input": {
+          "description": "The user's declaration of audio support per model selector (or the\nconcrete id it resolves to), overriding what the harness reports.\nAbsent means trust the harness; unknown capability falls back to a\nfile reference rather than blocking.",
+          "type": "object",
+          "additionalProperties": {
+            "type": "boolean"
+          }
         }
       }
     },

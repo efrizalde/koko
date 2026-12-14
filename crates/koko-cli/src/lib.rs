@@ -1481,19 +1481,23 @@ enum PrCmd {
         cursor: Option<String>,
     },
     /// Merge a pull request (squash unless --method says otherwise). --auto turns on
-    /// GitHub auto-merge, --cancel-auto turns it off, --admin bypasses branch protection.
+    /// GitHub auto-merge, --cancel-auto turns it off (or leaves the merge queue),
+    /// --queue adds it to the base branch's merge queue, --admin bypasses branch protection.
     Merge {
         project: String,
         number: u64,
         /// squash, merge or rebase.
         #[arg(long)]
         method: Option<String>,
-        #[arg(long, conflicts_with_all = ["auto", "cancel_auto"])]
+        #[arg(long, conflicts_with_all = ["auto", "cancel_auto", "queue"])]
         admin: bool,
-        #[arg(long, conflicts_with = "cancel_auto")]
+        #[arg(long, conflicts_with_all = ["cancel_auto", "queue"])]
         auto: bool,
-        #[arg(long)]
+        #[arg(long, conflicts_with = "queue")]
         cancel_auto: bool,
+        /// Add to the base branch's merge queue; the queue picks the strategy.
+        #[arg(long)]
+        queue: bool,
         /// Member repository of a group project.
         #[arg(long)]
         repo: Option<String>,
@@ -3295,10 +3299,11 @@ pub async fn run() -> Result<()> {
                 let result = client.call::<PrPage>(PrPageParams { project_id, number, kind, page, repo, cursor }).await?;
                 println!("{}", serde_json::to_string_pretty(&result)?);
             }
-            PrCmd::Merge { project, number, method, admin, auto, cancel_auto, repo } => {
-                let action = match (cancel_auto, auto) {
-                    (true, _) => PrActionKind::DisableAutoMerge,
-                    (_, true) => PrActionKind::EnableAutoMerge,
+            PrCmd::Merge { project, number, method, admin, auto, cancel_auto, queue, repo } => {
+                let action = match (cancel_auto, auto, queue) {
+                    (true, _, _) => PrActionKind::DisableAutoMerge,
+                    (_, true, _) => PrActionKind::EnableAutoMerge,
+                    (_, _, true) => PrActionKind::Enqueue,
                     _ => PrActionKind::Merge,
                 };
                 pr_simple_action(&client, &project, number, repo, action, method, admin).await?;

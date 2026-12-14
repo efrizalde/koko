@@ -8,7 +8,7 @@ import { ItemCache } from '../../../../packages/koko-client/src/itemCache.ts'
 import { openSqliteStore } from '../transcript/diskCache.ts'
 import { MachineCache } from '../../../../packages/koko-client/src/machineCache.ts'
 import { machineGlyph, showMachineGlyph, type MachineGlyph } from '../../../../packages/koko-client/src/machineMerge.ts'
-import type { MachineConnectionStatus, MergedView } from '../../../../packages/koko-client/src/machines.ts'
+import type { MachineConnectionStatus, MergedView, ReconnectPhase } from '../../../../packages/koko-client/src/machines.ts'
 import { configDir, localProfile, readLegacyRegistry } from '../environments/registry.ts'
 import { readCredential, removeCredential, writeCredential } from '../environments/credentials.ts'
 import { ensureSshTunnel } from '../environments/ssh.ts'
@@ -64,7 +64,9 @@ export interface MachineRow {
   machineId: string
   name: string
   status: MachineConnectionStatus
-  /** Not reachable now (offline, paused or unpaired): its threads are cached copies. */
+  /** How a drop reads: settling shows nothing, reconnecting one quiet line. */
+  phase: ReconnectPhase
+  /** Not reachable now (offline, paused or unpaired): its threads are cached copies. Settling/reconnecting keep last lists. */
   offline: boolean
   /** Learned often-offline: online less than about 22 hours on most recent days. */
   oftenOffline?: boolean
@@ -84,7 +86,6 @@ export interface MachineRow {
   /** This app reaches it, but the daemon of this computer has no session to it (`daemonLinkDown`). */
   linkDown?: boolean
 }
-const LIVE = new Set<MachineConnectionStatus>(['online', 'relaying', 'needs-update'])
 
 export function machineRows(h: MachineHub): MachineRow[] {
   const local = h.localMachineId
@@ -99,7 +100,8 @@ export function machineRows(h: MachineHub): MachineRow[] {
     return {
       machineId, name,
       status: connection.status,
-      offline: !LIVE.has(connection.status),
+      phase: connection.phase,
+      offline: connection.phase === 'offline' || connection.phase === 'final',
       ...(connection.record.oftenOffline ? { oftenOffline: true } : {}),
       isLocal: machineId === local,
       ...(connection.lastSeenAt !== undefined ? { lastSeenAt: connection.lastSeenAt } : {}),

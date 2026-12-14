@@ -70,15 +70,18 @@ function pendingEditText(item: OutboxItem): string | undefined {
 
 export function outboxRows(items: readonly OutboxItem[], names: ReadonlyMap<MachineId, string>): OutboxRowModel[] {
   return items
-    .filter((item) => item.state === "queued" || item.state === "sending" || item.state === "failed" || item.state === "expired")
+    // Delivered and cancelled items are history, except a delivery that left a note (a queued send whose
+    // attachments could not travel to an older machine): that row stays, naming what to attach again.
+    .filter((item) => item.state === "queued" || item.state === "sending" || item.state === "failed" || item.state === "expired" || (item.state === "delivered" && !!item.last_error))
     .map((item) => {
       const target = names.get(item.target) ?? "another machine"
       const detail =
         item.state === "queued" ? `Waiting for ${target}${item.attempts ? ` · tried ${item.attempts} ${item.attempts === 1 ? "time" : "times"}` : ""}`
         : item.state === "sending" ? `Sending to ${target}`
         : item.state === "expired" ? `Not delivered to ${target} in time`
+        : item.state === "delivered" ? `Delivered to ${target} · ${item.last_error}`
         : `Did not reach ${target}${item.last_error ? `: ${item.last_error}` : ""}`
-      return { id: item.id, ...(pendingEditText(item) !== undefined ? { editText: pendingEditText(item) } : {}), title: OUTBOX_KIND[item.kind] ?? item.kind, detail, canRetry: item.state === "failed" || item.state === "expired", canCancel: item.state !== "sending" }
+      return { id: item.id, ...(pendingEditText(item) !== undefined ? { editText: pendingEditText(item) } : {}), title: OUTBOX_KIND[item.kind] ?? item.kind, detail, canRetry: item.state === "failed" || item.state === "expired", canCancel: item.state === "queued" || item.state === "failed" || item.state === "expired" }
     })
 }
 

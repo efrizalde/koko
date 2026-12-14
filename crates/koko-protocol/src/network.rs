@@ -38,6 +38,10 @@ pub mod features {
     pub const FORK_V1: &str = "fork.v1";
     pub const MOVE_V1: &str = "move.v1";
     pub const FILES_PUSH_V1: &str = "files.push.v1";
+    /// `peer.assets.*`: this machine stages a queued send's attachments under their asset ids before the
+    /// send is delivered. A target that does not list it gets the message without those attachments,
+    /// named in the delivery outcome, instead of the send failing.
+    pub const ASSETS_PUSH_V1: &str = "assets.push.v1";
     pub const CLIPBOARD_V1: &str = "clipboard.v1";
     pub const PORTS_DIRECT_V1: &str = "ports.direct.v1";
     pub const PORTS_V1: &str = "ports.v1";
@@ -151,7 +155,7 @@ pub mod features {
     pub const SCHEDULES_MOVED_THREAD_V1: &str = "schedules.moved_thread.v1";
 
     /// Every feature the network design names, in design order.
-    pub const ALL: [&str; 40] = [
+    pub const ALL: [&str; 41] = [
         NETWORK_V1,
         SPACES_SYNC_V1,
         RELAY_V1,
@@ -160,6 +164,7 @@ pub mod features {
         FORK_V1,
         MOVE_V1,
         FILES_PUSH_V1,
+        ASSETS_PUSH_V1,
         CLIPBOARD_V1,
         PORTS_V1,
         PORTS_DIRECT_V1,

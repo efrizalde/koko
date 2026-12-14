@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
+  activityLine,
+  bucketWord,
   DEFAULT_FILTER,
   emptyText,
   filterThreads,
@@ -11,7 +13,9 @@ import {
   relativeTime,
   sectionWindow,
   threadAgents,
+  threadBucket,
   threadRows,
+  threadShelves,
 } from "../src/state/threadList.ts";
 
 const at = (minutesAgo) => new Date(Date.parse("2026-10-24T12:00:00Z") - minutesAgo * 60000).toISOString();
@@ -151,4 +155,86 @@ test("projectSection folds a failed thread into Older once its attention claim e
   assert.deepEqual(ids(projectSection(threads, false, { now })), { recent: ["fresh"], older: ["stale"] });
   // Judged two hours earlier, both still claim attention and stay in the main list.
   assert.deepEqual(ids(projectSection(threads, false, { now: now - 7200000 })), { recent: ["fresh", "stale"], older: [] });
+});
+
+test("shelves: pinning does not change the bucket, needs-you and running claim pinned threads", () => {
+  const now = Date.parse("2026-10-24T12:00:00Z");
+  const threads = [
+    thread("pin-idle", { pinned: true, updated_at: at(30) }),
+    thread("pin-running", { pinned: true, status: "running", updated_at: at(20) }),
+    thread("pin-blocked", { pinned: true, status: "awaiting-approval", updated_at: at(40) }),
+    thread("plain", { updated_at: at(5) }),
+  ];
+  const signals = { now, pending: { "pin-blocked": { own: "approval" } } };
+  assert.equal(threadBucket(threads[1], signals, working), "running");
+  assert.equal(threadBucket(threads[2], signals, working), "approval");
+  const shelves = threadShelves(threads, signals, working);
+  assert.deepEqual(shelves.pinned.map((t) => t.id), ["pin-idle"]);
+  assert.deepEqual(shelves.running.map((t) => t.id), ["pin-running"]);
+  assert.deepEqual(shelves.needsYou.map((t) => t.id), ["pin-blocked"]);
+  assert.deepEqual(shelves.recent.map((t) => t.id), ["plain"]);
+  assert.deepEqual(shelves.counts, { running: 1, needsYou: 1, review: 0 });
+  assert.equal(shelves.newestNeedsYou.id, "pin-blocked");
+});
+
+test("shelves: needs-you urgency is approval, input, failed, done-unseen, newest first within a kind", () => {
+  const now = Date.parse("2026-10-24T12:00:00Z");
+  const threads = [
+    thread("done-new", { updated_at: at(1) }),
+    thread("failed", { status: "failed", updated_at: at(2) }),
+    thread("input", { status: "awaiting-approval", updated_at: at(3) }),
+    thread("approval-old", { status: "awaiting-approval", updated_at: at(50) }),
+    thread("approval-new", { status: "awaiting-approval", updated_at: at(10) }),
+    thread("child-asks", { status: "running", updated_at: at(4) }),
+    thread("done-old", { updated_at: at(60) }),
+    thread("stale-failed", { status: "failed", updated_at: at(300) }),
+  ];
+  const signals = {
+    now,
+    unread: { "done-new": true, "done-old": true },
+    pending: {
+      input: { own: "question" },
+      "approval-old": { own: "approval" },
+      "approval-new": { own: "approval" },
+      "child-asks": { child: "question" },
+    },
+  };
+  const shelves = threadShelves(threads, signals, working);
+  assert.deepEqual(
+    shelves.needsYou.map((t) => t.id),
+    ["approval-new", "approval-old", "input", "child-asks", "failed", "done-new", "done-old"],
+  );
+  // The expired failure and nothing else falls through to Recent.
+  assert.deepEqual(shelves.recent.map((t) => t.id), ["stale-failed"]);
+  assert.deepEqual(shelves.counts, { running: 0, needsYou: 5, review: 2 });
+  // Newest waiting thread by update, not the urgency head.
+  assert.equal(shelves.newestNeedsYou.id, "failed");
+  assert.equal(bucketWord("approval"), "Needs approval");
+  assert.equal(bucketWord("input"), "Needs input");
+  assert.equal(bucketWord("review"), "To review");
+  assert.equal(bucketWord("recent"), null);
+});
+
+test("shelves: recent keeps caller order and pages with Show more; empty shelves stay empty", () => {
+  const threads = Array.from({ length: 25 }, (_, i) => thread(`r${i}`, { updated_at: at(i) }));
+  const shelves = threadShelves(threads, {}, working);
+  assert.deepEqual(shelves.recent.map((t) => t.id), threads.map((t) => t.id));
+  assert.deepEqual(shelves.counts, { running: 0, needsYou: 0, review: 0 });
+  assert.equal(shelves.newestNeedsYou, null);
+  const first = sectionWindow(shelves.recent.length, 0);
+  assert.deepEqual(first, { shown: 10, remaining: 15 });
+  assert.deepEqual(sectionWindow(shelves.recent.length, 1), { shown: 25, remaining: 0 });
+});
+
+test("activityLine omits kinds with none and the whole line when nothing is live", () => {
+  const summary = (agents, processes, monitors) => ({
+    thread_id: "t",
+    active_agents: agents,
+    active_processes: processes,
+    active_monitors: monitors,
+  });
+  assert.equal(activityLine([]), null);
+  assert.equal(activityLine([summary(0, 0, 0)]), null);
+  assert.equal(activityLine([summary(1, 0, 0), summary(1, 1, 0)]), "2 agents · 1 process");
+  assert.equal(activityLine([summary(0, 2, 1)]), "2 processes · 1 monitor");
 });

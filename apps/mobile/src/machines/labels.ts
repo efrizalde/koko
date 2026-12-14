@@ -1,6 +1,6 @@
 // Words for a machine's state (design §5.2 "status", §5.3). Pure, so the Machines
 // screen, the filter menu and the tests share one set of sentences.
-import type { MachineConnectionStatus } from "../../../../packages/koko-client/src/machines";
+import type { MachineConnectionStatus, ReconnectPhase } from "../../../../packages/koko-client/src/machines";
 
 /** "just now", "5 min ago", "2 h ago", "3 d ago". */
 export function lastSeenText(at: number | undefined, now = Date.now()): string {
@@ -14,6 +14,8 @@ export function lastSeenText(at: number | undefined, now = Date.now()): string {
 
 export interface MachineLine {
   status: MachineConnectionStatus;
+  /** How a drop reads right now: settling shows nothing new, reconnecting one quiet line. */
+  phase?: ReconnectPhase;
   /** The connection's own explanation (identity mismatch, unpaired…). */
   error?: string;
   lastSeenAt?: number;
@@ -26,6 +28,8 @@ export interface MachineLine {
 /** One line under a machine's name. */
 export function machineStatusLine(machine: MachineLine, now = Date.now()): string {
   const version = machine.version ? ` · ${machine.version}` : "";
+  if (machine.phase === "settling" && machine.status !== "online" && machine.status !== "relaying" && machine.status !== "needs-update") return "Connecting…";
+  if (machine.phase === "reconnecting" || machine.status === "reconnecting") return "Reconnecting…";
   switch (machine.status) {
     case "online":
       return `Online${version}`;
@@ -48,10 +52,21 @@ export function machineStatusLine(machine: MachineLine, now = Date.now()): strin
 }
 
 /** The dot beside a machine in menus: green online, amber relaying or connecting, grey otherwise. */
-export function statusTone(status: MachineConnectionStatus, connecting?: boolean): "positive" | "warning" | "muted" {
+export function statusTone(status: MachineConnectionStatus, connecting?: boolean, phase?: ReconnectPhase): "positive" | "warning" | "muted" {
+  if (phase === "settling" && (status === "online" || status === "needs-update")) return "positive";
   if (status === "online" || status === "needs-update") return "positive";
-  if (status === "relaying" || connecting) return "warning";
+  if (status === "relaying" || status === "reconnecting" || phase === "settling" || phase === "reconnecting" || connecting) return "warning";
   return "muted";
+}
+
+/**
+ * The primary connection as it should read: settling shows nothing new (still "open"), then one
+ * quiet reconnecting stretch, then the raw status. Actions keep reading the raw status.
+ */
+export function displayConnectionStatus(status: string, phase?: ReconnectPhase): string {
+  if (phase === "settling") return "open";
+  if (phase === "reconnecting") return "reconnecting";
+  return status;
 }
 
 /** "4 machines · 1 offline". */
