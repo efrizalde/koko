@@ -30,7 +30,7 @@ export function MachineSetupPanel({ state, onCheck, onRetry, onInstall, onCancel
   onAccess: (row: SetupRow) => void
 }) {
   const t = useTheme()
-  return <Section title="Connect your other machines" accessory={<Button testId="machine-setup-check" size="sm" busy={state.discovering} disabled={state.rows.some(row => setupBusy(row.phase))} onClick={onCheck}>Check again</Button>}>
+  return <Section id="connect-machines" title="Connect your other machines" accessory={<Button testId="machine-setup-check" size="sm" busy={state.discovering} disabled={state.rows.some(row => setupBusy(row.phase))} onClick={onCheck}>Check again</Button>}>
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20, padding: 18 }}>
       <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start' }}>
         <Icon name="shield" size={18} color={t.iconSecondary} style={{ marginTop: 2 }} />

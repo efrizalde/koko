@@ -36,10 +36,10 @@ export function Skills({ inlineSheet = false }: { inlineSheet?: boolean }) {
   const entry = copying ? view.skills.find((skill) => skill.name === copying) ?? null : null
   const several = view.machines.length > 1
   return <>
-    {several && <Section title="Machines">
+    {several && <Section id="skills-machines" title="Machines">
       {machineSummaries(view).map((summary) => <MachineRow key={summary.machine.id} view={view} summary={summary} />)}
     </Section>}
-    <Section title="Skills" accessory={several ? <Segmented testId="skills-filter" size="sm" aria-label="Show" value={filter} onChange={(next) => { setFilter(next as SkillFilter); setLimit(PAGE) }} options={[
+    <Section id="skills-list" title="Skills" accessory={several ? <Segmented testId="skills-filter" size="sm" aria-label="Show" value={filter} onChange={(next) => { setFilter(next as SkillFilter); setLimit(PAGE) }} options={[
       { value: 'all', label: 'All', count: counts.all },
       { value: 'different', label: 'Different', count: counts.different },
       { value: 'missing', label: 'Missing', count: counts.missing },
@@ -138,7 +138,7 @@ function Folders({ view }: { view: SkillsNetworkView }) {
   const t = useTheme()
   const self = view.machines.find((machine) => machine.is_self)
   const count = (home: string) => view.skills.filter((skill) => skill.machines.some((on) => on.machine_id === self?.id && on.copies.some((copy) => copy.home === home && !copy.linked_to))).length
-  return <Section title="Skill folders">
+  return <Section id="skill-folders" title="Skill folders">
     {SKILL_HOMES.map((home) => {
       const info = self?.homes?.find((item) => item.home === home)
       const n = count(home)

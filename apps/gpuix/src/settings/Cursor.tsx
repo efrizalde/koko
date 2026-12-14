@@ -78,7 +78,7 @@ export function CursorAccountSection({ setup }: { setup: CursorSetup }) {
       : status.account === 'api_key' ? 'Signed in with CURSOR_API_KEY.'
       : 'Sign in with your Cursor account to run Cursor here.')
   return (
-    <Section title="Cursor account">
+    <Section id="cursor-account" title="Cursor account">
       <Row title="Account" description={description}>
         {status.signing_in
           ? <><Button variant="primary" disabled={!status.login_url} onClick={() => status.login_url && openUrl(status.login_url)}>Open sign-in page</Button><Button testId="cursor-cancel" variant="ghost" disabled={busy} onClick={() => void act('cancel_sign_in')}>Cancel</Button></>

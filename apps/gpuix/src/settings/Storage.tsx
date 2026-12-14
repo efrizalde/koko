@@ -127,7 +127,7 @@ function CommandHistory() {
       (error) => toastProblem(error, { action: 'clear command history' }),
     ).finally(() => setClearing(false))
   }
-  return <Section title="Terminal command history">
+  return <Section id="terminal-history" title="Terminal command history">
     <Row title="Recorded commands" description={<Label color={t.textSecondary} size={14} lineHeight={21.7} style={{ maxWidth: METER, width: '100%' }}>
       {total == null ? 'Commands run in Koko terminals, with their exit status. They stay on this computer.' : `${counts.format(total)} of ${counts.format(cap ?? 0)} kept on this computer. Commands run in Koko terminals, with their exit status; secret-looking commands are masked in lists.`}
     </Label>}>
@@ -209,7 +209,7 @@ export function StorageView({ stats, error = false, starting = false, onReclaim 
   const movingLine = rewrite && !rewrite.done
     ? rewrite.total > 0 ? `Moving images out of the database · ${counts.format(Math.min(rewrite.processed, rewrite.total))} of ${counts.format(rewrite.total)}` : 'Moving images out of the database'
     : null
-  return <Section title="Storage">
+  return <Section id="storage" title="Storage">
     <Row title="Database" description="Threads, their history and settings."><Value bytes={database} /></Row>
     <Row title="Images and files" description={movingLine
       ? <Described extra={<Progress testId="storage-move-meter" value={rewrite!.total ? rewrite!.processed / rewrite!.total : 0} line={movingLine} />}>{secondary('Screenshots, pasted images and documents agents read.')}</Described>
