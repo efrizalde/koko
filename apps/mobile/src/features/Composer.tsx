@@ -11,7 +11,7 @@ import * as ImagePicker from "expo-image-picker";
 import { ComposerCamera } from "./ComposerCamera";
 import * as Haptics from "expo-haptics";
 import { router } from "expo-router";
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Image,
   Keyboard,
@@ -41,7 +41,8 @@ import {
   replaceComposerTrigger,
   insertComposerPart,
 } from "../state/capabilities";
-import { inlineTokenSources, isInlinePart, pickedToken, sameReference } from "../state/inlineMessage";
+import { inlineTokenSources, isInlinePart, partTokenKind, pickedToken, sameReference } from "../state/inlineMessage";
+import { TokenGlyph } from "./InlineToken";
 import { threadLinksInText } from "../../../../packages/koko-client/src/threadReferences";
 import { ComposerSuggestions } from "./ComposerSuggestions";
 import { ComposerControls } from "./ComposerControls";
@@ -504,22 +505,56 @@ export const Composer = memo(function Composer({
   const androidHighlight =
     Platform.OS === "android" &&
     segments.some((segment) => segment.kind === "token");
+  // The measured advance of each token marker in the composer font. On
+  // Android the glyph box takes exactly the marker's width, so the painted
+  // label and everything after it land where the native caret expects.
+  const [markerWidths, setMarkerWidths] = useState<Record<string, number>>(
+    {},
+  );
   // Android keeps a native editor; styling uses a separate paint layer.
   // Paint its inline styling in a scroll-synchronized, noninteractive layer.
+  // Tokens read as a glyph plus accent text, never a tinted block. Inside
+  // the iOS text field the marker stays editable text, so tokens there are
+  // accent text only; the Android paint layer swaps the marker for the
+  // glyph and keeps the rest of the token literal, quotes included, so the
+  // painted width matches the edited text character for character.
   const highlightedText = (
-    <Text key={`${fontScale}:${textScale}`} style={type.body}>
-      {segments.map((segment, index) => (
-        <Text
-          key={index}
-          style={{
-            color: segment.kind === "token" ? colors.accent : colors.ink,
-            backgroundColor:
-              segment.kind === "token" ? colors.accentSoft : "transparent",
-          }}
-        >
-          {segment.text}
-        </Text>
-      ))}
+    <Text
+      key={`${fontScale}:${textScale}`}
+      style={[type.body, { letterSpacing: 0 }]}
+    >
+      {segments.map((segment, index) => {
+        if (segment.kind !== "token")
+          return (
+            <Text key={index} style={{ color: colors.ink }}>
+              {segment.text}
+            </Text>
+          );
+        const kind = partTokenKind(segment.part);
+        if (Platform.OS !== "android" || !kind)
+          return (
+            <Text
+              key={index}
+              style={{ color: colors.accent, fontWeight: "500" }}
+            >
+              {segment.text}
+            </Text>
+          );
+        const marker = segment.text[0]!;
+        const boxWidth = markerWidths[marker];
+        return (
+          <Fragment key={index}>
+            {boxWidth ? (
+              <TokenGlyph kind={kind} boxWidth={boxWidth} />
+            ) : (
+              <Text style={{ color: colors.accent }}>{marker}</Text>
+            )}
+            <Text style={{ color: colors.accent }}>
+              {segment.text.slice(1)}
+            </Text>
+          </Fragment>
+        );
+      })}
     </Text>
   );
   const replaceTrigger = useRef(false);
@@ -1393,6 +1428,36 @@ export const Composer = memo(function Composer({
               {highlightedText}
             </Animated.View>
           )}
+          {Platform.OS === "android" &&
+            ["@", "$", "#"].map((marker) => (
+              <Text
+                key={`${marker}:${fontScale}:${textScale}`}
+                aria-hidden
+                accessibilityElementsHidden
+                importantForAccessibility="no-hide-descendants"
+                pointerEvents="none"
+                onLayout={(event) => {
+                  const width = event.nativeEvent.layout.width;
+                  setMarkerWidths((current) =>
+                    current[marker] === width
+                      ? current
+                      : { ...current, [marker]: width },
+                  );
+                }}
+                style={[
+                  type.body,
+                  {
+                    letterSpacing: 0,
+                    position: "absolute",
+                    top: 0,
+                    left: 0,
+                    opacity: 0,
+                  },
+                ]}
+              >
+                {marker}
+              </Text>
+            ))}
         </View>
         <ComposerControls
           thread={thread}
