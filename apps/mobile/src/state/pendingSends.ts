@@ -4,14 +4,17 @@
 // id, since the send passes the pending id as `message_id`.
 import { randomUUID } from "expo-crypto";
 import { useCallback, useSyncExternalStore } from "react";
-import { createPendingStore, settledPending, withPending, type PendingSend } from "../../../../packages/koko-client/src/pendingSends";
+import { createPendingStore, noteAgentUpdateWait, settledPending, withPending, type PendingSend } from "../../../../packages/koko-client/src/pendingSends";
 import type { Block } from "./transcript";
 import type { UserMessage } from "./protocol";
 import { OfflineError } from "../../../../packages/koko-client/src/machines";
 import { queueSend } from "./outbox";
-import { errorText, loadThread, machineHub, machineNameFor, rpc } from "./runtime";
+import { errorText, loadThread, machineHub, machineNameFor, onRemoteThreadEvent, onThreadEvent, rpc } from "./runtime";
 
 export const pendingSends = createPendingStore();
+// A send held by its agent's update shows as waiting on its bubble, and clears when the wait ends.
+onThreadEvent((event) => noteAgentUpdateWait(pendingSends, event));
+onRemoteThreadEvent((event) => noteAgentUpdateWait(pendingSends, event));
 export { withPending, settledPending };
 
 export function usePendingSends(threadId: string) {

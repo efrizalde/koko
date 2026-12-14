@@ -799,6 +799,11 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
       }
       break
     }
+    case "send_waiting_for_agent_update":
+    case "send_agent_update_wait_ended":
+      // The pending bubble carries this state (`pendingSends.ts`); it is
+      // never a transcript row, so history replay shows nothing for it.
+      break
     case "provider_session_bound":
       break
     case "history_imported":

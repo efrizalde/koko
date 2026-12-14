@@ -1594,6 +1594,9 @@ export type NoticeLevel = "info" | "warning" | "error";
 /** Why the daemon closed an agent process; the next message resumes the conversation. */
 export type SessionReleaseReason = "manual" | "idle" | "capacity" | "update" | "power";
 
+/** How a send's wait for its agent's update ended. */
+export type AgentUpdateWaitOutcome = "succeeded" | "failed" | "timed_out" | "cancelled" | "deferred";
+
 export interface RecoveredAssistantBlock {
   message_id: MessageId;
   content_index: number;
@@ -1644,6 +1647,10 @@ export type EventPayload =
   | { kind: "account_wait"; until: DateTime; account?: ProviderInstance | null; text: string }
   /** The wait ended: the limit reset and the thread is continuing (`cancelled: false`), or the wait was cancelled. */
   | { kind: "account_wait_ended"; account?: ProviderInstance | null; cancelled: boolean; text: string }
+  /** A direct send is held while its agent updates; show that message as waiting. Not a transcript row. */
+  | { kind: "send_waiting_for_agent_update"; message_id: MessageId; provider: ProviderKind; text: string }
+  /** The wait ended on every exit; `failed`/`timed_out` refuse the send retryably under the same id. */
+  | { kind: "send_agent_update_wait_ended"; message_id: MessageId; provider: ProviderKind; outcome: AgentUpdateWaitOutcome; text: string }
   | { kind: "provider_session_bound"; session_id: string; model: string | null }
   | { kind: "provider_session_released"; reason: SessionReleaseReason }
   /** `source` is empty when `media` holds the image (0.24+). */

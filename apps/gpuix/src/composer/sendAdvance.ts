@@ -59,7 +59,8 @@ export type SendSettlement = 'accepted' | 'waiting' | 'failed'
 
 /**
  * Waits for a pending send to settle: `accepted` (the daemon took it), `waiting` (queued locally for an away
- * machine — accepted locally, delivery pending), or `failed` (the bubble carries the failure). An accepted send
+ * machine — accepted locally, delivery pending), or `failed` (the bubble carries the failure). A send held by
+ * its agent's update (`waiting_update`) has not settled: the daemon has not answered it yet. An accepted send
  * leaves the pending store once its message lands, so a send that was seen and then vanishes counts as accepted.
  * A send still in flight after `timeoutMs` reports `failed` for advance purposes: the user stays with the bubble.
  */
@@ -81,7 +82,7 @@ export function waitForSendSettlement(threadId: ThreadId, sendId: string, timeou
         return
       }
       seen = true
-      if (send.state !== 'sending') finish(send.state)
+      if (send.state !== 'sending' && send.state !== 'waiting_update') finish(send.state)
     }
     const stop = subscribePending(check)
     const timer = setTimeout(() => finish('failed'), timeoutMs)

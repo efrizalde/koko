@@ -37,7 +37,7 @@ import { Lightbox } from "./Lightbox";
 import { LongPressArea } from "./LongPressArea";
 import { editPending, retryPending, usePendingSend } from "../state/pendingSends";
 import { machineName } from "../state/outbox";
-import { waitingLabel } from "../../../../packages/koko-client/src/pendingSends";
+import { updateWaitingLabel, waitingLabel } from "../../../../packages/koko-client/src/pendingSends";
 import {
   USER_MESSAGE_CLAMP_LINES,
   clampLinesOverflow,
@@ -437,6 +437,11 @@ export function UserMessageBubble({
               </Button>
             </View>
           </View>
+        )}
+        {failed?.state === "waiting_update" && failed.updateAgent && (
+          <T variant="caption" tone="muted" accessibilityLiveRegion="polite" style={{ alignSelf: "flex-end", marginTop: -space.xs }}>
+            {updateWaitingLabel(failed.updateAgent)}
+          </T>
         )}
         {failed?.state === "waiting" && (
           <T variant="caption" tone="muted" accessibilityLiveRegion="polite" style={{ alignSelf: "flex-end", marginTop: -space.xs }}>

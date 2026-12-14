@@ -126,6 +126,14 @@ pub(crate) fn typed(error: &anyhow::Error) -> Option<Problem> {
                     ),
             );
         }
+        if let Some(refused) = cause.downcast_ref::<crate::orchestrator::AgentUpdateRefused>() {
+            return Some(
+                Problem::new(ProblemKind::Conflict, detail)
+                    .with_subject(refused.subject())
+                    .with_copy(refused.title(), refused.hint())
+                    .with_action(ProblemAction::retry("Try again")),
+            );
+        }
         if let Some(refused) = cause.downcast_ref::<crate::orchestrator::QueueMoveRefused>() {
             use crate::orchestrator::QueueMoveRefused;
             let (subject, title, hint) = match refused {

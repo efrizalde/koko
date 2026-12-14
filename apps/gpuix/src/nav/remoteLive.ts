@@ -19,6 +19,7 @@
 // maps stay empty. Nav maps are keyed by thread id, as for local threads; a
 // local thread of the same id wins.
 import { pendingOf } from '../../../../packages/koko-client/src/threadAttention.ts'
+import { notePendingAgentUpdateWait } from '../composer/pending.ts'
 import { isChildThread } from '../../../../packages/koko-client/src/subagents.ts'
 import { scopedKey } from '../../../../packages/koko-client/src/machineMerge.ts'
 import { IdleCompactionTurns } from '../../../../packages/koko-client/src/compaction.ts'
@@ -108,6 +109,7 @@ export class RemoteLive {
   private readonly idleCompactions = new IdleCompactionTurns()
 
   private onEvent(machineId: MachineId, event: ThreadEvent) {
+    notePendingAgentUpdateWait(event)
     if (this.idleCompactions.silent(event)) return
     const { set } = this.deps.hub
     switch (event.kind) {

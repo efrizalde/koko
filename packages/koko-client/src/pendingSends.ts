@@ -4,7 +4,8 @@
 // real one by id, under the same row (clients key the turn by the user id): no duplicate, jump or replayed entrance. A
 // rejected send stays as a failed bubble with Retry and Edit. The model is plain data; each client owns one store.
 import type { Block } from "./transcript.ts";
-import type { MachineId, OutboxItem, ThreadId, TurnId, UserMessage } from "./types.ts";
+import { providerName } from "./pluginSync.ts";
+import type { MachineId, OutboxItem, ProviderKind, ThreadEvent, ThreadId, TurnId, UserMessage } from "./types.ts";
 
 export interface PendingSend {
   id: string;
@@ -13,11 +14,14 @@ export interface PendingSend {
   at: string;
   delivery: "send" | "steer";
   /** `accepted`: the daemon answered; the block shows until its own event arrives. `waiting`: queued in the outbox for a
-   *  machine that is away; it stays until the machine takes it (no timeout, the wait can be days). */
-  state: "sending" | "accepted" | "waiting" | "failed";
+   *  machine that is away; it stays until the machine takes it (no timeout, the wait can be days).
+   *  `waiting_update`: the daemon holds the send while its agent updates (`send_waiting_for_agent_update`). */
+  state: "sending" | "accepted" | "waiting" | "waiting_update" | "failed";
   error?: string;
   /** The machine a `waiting` send is for. */
   machineId?: MachineId;
+  /** The agent a `waiting_update` send waits on. */
+  updateAgent?: ProviderKind;
 }
 
 /** How long an accepted send waits for its event before it is dropped (the thread was closed meanwhile; reopening loads it). */
@@ -30,7 +34,7 @@ export interface PendingStore {
   pendingFor(threadId: ThreadId | null | undefined): readonly PendingSend[];
   subscribe(listener: () => void): () => void;
   add(send: PendingSend): void;
-  update(threadId: ThreadId, id: string, patch: Partial<Pick<PendingSend, "state" | "error" | "machineId">>): void;
+  update(threadId: ThreadId, id: string, patch: Partial<Pick<PendingSend, "state" | "error" | "machineId" | "updateAgent">>): void;
   remove(threadId: ThreadId, id: string): void;
   /** Forget everything (another daemon environment). */
   clear(): void;
@@ -131,6 +135,29 @@ function pendingBlock(send: PendingSend, turnId: TurnId): Block {
 
 /** What the person reads on a send waiting for a machine: "Waiting for satyamas". */
 export const waitingLabel = (machineName: string): string => `Waiting for ${machineName}`;
+
+/** What the person reads on a send held by its agent's update: "Waiting for Codex update". */
+export const updateWaitingLabel = (agent: ProviderKind): string => `Waiting for ${providerName(agent)} update`;
+
+/**
+ * Follow a send's agent-update wait (`send_waiting_for_agent_update` /
+ * `send_agent_update_wait_ended`) on its pending bubble. Only a send this
+ * client still holds as sending changes: replaying the pair from history,
+ * after the send settled or the app restarted, shows nothing and sticks
+ * nothing. The ended event returns the bubble to `sending`; the send's own
+ * answer then accepts or fails it.
+ */
+export function noteAgentUpdateWait(store: PendingStore, event: ThreadEvent): void {
+  if (event.kind === "send_waiting_for_agent_update") {
+    const send = store.pendingFor(event.thread_id).find((p) => p.id === event.message_id);
+    if (send && (send.state === "sending" || send.state === "waiting_update"))
+      store.update(event.thread_id, event.message_id, { state: "waiting_update", updateAgent: event.provider });
+  } else if (event.kind === "send_agent_update_wait_ended") {
+    const send = store.pendingFor(event.thread_id).find((p) => p.id === event.message_id);
+    if (send?.state === "waiting_update")
+      store.update(event.thread_id, event.message_id, { state: "sending", updateAgent: undefined });
+  }
+}
 
 /** Where a queued send stands, from its outbox item. */
 export type QueuedPhase =

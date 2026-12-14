@@ -1,4 +1,5 @@
 import { applyUsageLimits as applyLimits } from './limits.ts'
+import { notePendingAgentUpdateWait } from '../composer/pending.ts'
 import { environmentKey } from '../shell/environment.ts'
 // Keeps the thread panel live, like the desktop's `state/rpc.ts`:
 //
@@ -143,6 +144,7 @@ export function onLiveEvent(listener: (event: ThreadEvent) => void): () => void 
 const idleCompactions = new IdleCompactionTurns()
 
 function onEvent(event: ThreadEvent) {
+  notePendingAgentUpdateWait(event)
   for (const tap of eventTaps) tap(event)
   if (idleCompactions.silent(event)) return
   switch (event.kind) {

@@ -1258,6 +1258,62 @@ expression: schema_for!(ThreadEvent)
       ]
     },
     {
+      "description": "A direct send is held while its agent updates: the message has not started a turn yet.\nClients show that message (by `message_id`) as waiting; this is not a transcript row,\nand replaying it after the send settled shows nothing.",
+      "type": "object",
+      "properties": {
+        "message_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "provider": {
+          "$ref": "#/$defs/ProviderKind"
+        },
+        "text": {
+          "type": "string",
+          "default": ""
+        },
+        "kind": {
+          "type": "string",
+          "const": "send_waiting_for_agent_update"
+        }
+      },
+      "required": [
+        "kind",
+        "message_id",
+        "provider"
+      ]
+    },
+    {
+      "description": "A `SendWaitingForAgentUpdate` wait ended, on every exit: the update succeeded and the\nsend proceeds, the update failed or the wait timed out and the send fails retryably\nunder the same message id, or the send was abandoned while waiting.",
+      "type": "object",
+      "properties": {
+        "message_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "provider": {
+          "$ref": "#/$defs/ProviderKind"
+        },
+        "outcome": {
+          "$ref": "#/$defs/AgentUpdateWaitOutcome"
+        },
+        "text": {
+          "type": "string",
+          "default": ""
+        },
+        "kind": {
+          "type": "string",
+          "const": "send_agent_update_wait_ended"
+        }
+      },
+      "required": [
+        "kind",
+        "message_id",
+        "provider",
+        "outcome"
+      ]
+    },
+    {
       "type": "object",
       "properties": {
         "usage": {
@@ -4717,6 +4773,36 @@ expression: schema_for!(ThreadEvent)
           "description": "The account is not signed in on this machine, or the machine it borrows from is unreachable.",
           "type": "string",
           "const": "unavailable"
+        }
+      ]
+    },
+    "AgentUpdateWaitOutcome": {
+      "description": "How a send's wait for its agent's update ended (`SendAgentUpdateWaitEnded`).",
+      "oneOf": [
+        {
+          "description": "The update finished; the send proceeds.",
+          "type": "string",
+          "const": "succeeded"
+        },
+        {
+          "description": "The update failed; the send does not start a turn and stays retryable.",
+          "type": "string",
+          "const": "failed"
+        },
+        {
+          "description": "The update outlasted the send's wait bound; the send stays retryable.",
+          "type": "string",
+          "const": "timed_out"
+        },
+        {
+          "description": "The send left the wait without the update deciding it (the thread went\naway, the caller disconnected, the daemon stopped).",
+          "type": "string",
+          "const": "cancelled"
+        },
+        {
+          "description": "The update did not run after all (the agent was busy, or updates were\nturned off while it queued); the send proceeds as it would have.",
+          "type": "string",
+          "const": "deferred"
         }
       ]
     },
