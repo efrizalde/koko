@@ -1,5 +1,153 @@
 [
   {
+    "version": "0.2.3",
+    "channel": "Stable",
+    "date": "2026-12-14",
+    "summary": "Settings can now reset Koko to a fresh install, appearance gains per-theme contrast with full opacity ranges and Clear on Windows, and a crash writes a crash file that offers a redacted report on the next start. Scheduled runs wait for a confirmed wake after sleep instead of firing into a brief background wake, and scheduled-run prompts collapse into a quiet source caption. Activity gains a New thread action in its header with a folder icon for Add project, and its Show more controls move into Settled. Working rows show structured tool previews on desktop and mobile, the chat PR card can choose the merge method and approve from its header, merge queues show position and allow removal, and adjacent queued follow-ups merge into one message while queued sends to older machines drop their attachments. The composer shows model favorites from added accounts, audio attachments go to models that accept audio, image attachments stop before a text-only model, and a failed provider start no longer quarantines the thread. Project scripts import kk.json and expand inline, the transcript scrollbar hides when idle, linked local videos play inline, diagrams pan and zoom in the expanded tab, file links open in the thread diff, selected file lines quote into the composer, skill chips open their skill file, and agents can rename their own thread. Settings search lands on the matching section, the palette gains Active, Archived and All status tabs, and personal mention reminders arrive in group threads. On mobile, approvals ask the question in the card headline, brief reconnect drops no longer read as offline, home gains overview counts and inbox shelves, reading position restores when returning to a thread, and attachments pre-upload concurrently, survive backgrounding, and retry per file.",
+    "links": [
+      {
+        "label": "Reset Koko to a fresh install from Settings",
+        "url": "https://github.com/efrizalde/koko/pull/547"
+      },
+      {
+        "label": "Per-theme contrast, full opacity ranges and Clear on Windows",
+        "url": "https://github.com/efrizalde/koko/pull/543"
+      },
+      {
+        "label": "Crash file and report offer on the next start",
+        "url": "https://github.com/efrizalde/koko/pull/545"
+      },
+      {
+        "label": "Scheduled runs wait for a confirmed wake after sleep",
+        "url": "https://github.com/efrizalde/koko/pull/544"
+      },
+      {
+        "label": "Collapse scheduled-run prompts into a quiet source caption",
+        "url": "https://github.com/efrizalde/koko/pull/522"
+      },
+      {
+        "label": "New thread in the Activity header, folder icon for Add project",
+        "url": "https://github.com/efrizalde/koko/pull/546"
+      },
+      {
+        "label": "Move Activity Show more controls into Settled",
+        "url": "https://github.com/efrizalde/koko/pull/540"
+      },
+      {
+        "label": "Structured Working previews on desktop and mobile",
+        "url": "https://github.com/efrizalde/koko/pull/538"
+      },
+      {
+        "label": "Choose the merge method from the chat PR card",
+        "url": "https://github.com/efrizalde/koko/pull/503"
+      },
+      {
+        "label": "Approve a pull request from its header in two clicks",
+        "url": "https://github.com/efrizalde/koko/pull/515"
+      },
+      {
+        "label": "Merge queues: enqueue, show position, remove",
+        "url": "https://github.com/efrizalde/koko/pull/524"
+      },
+      {
+        "label": "Merge adjacent queued follow-ups into one message",
+        "url": "https://github.com/efrizalde/koko/pull/542"
+      },
+      {
+        "label": "Deliver queued sends to older machines without attachments",
+        "url": "https://github.com/efrizalde/koko/pull/510"
+      },
+      {
+        "label": "Show model favorites from added accounts",
+        "url": "https://github.com/efrizalde/koko/pull/513"
+      },
+      {
+        "label": "Send audio attachments to models that accept audio",
+        "url": "https://github.com/efrizalde/koko/pull/541"
+      },
+      {
+        "label": "Stop image attachments before a text-only model",
+        "url": "https://github.com/efrizalde/koko/pull/519"
+      },
+      {
+        "label": "A failed provider start must not quarantine the thread",
+        "url": "https://github.com/efrizalde/koko/pull/516"
+      },
+      {
+        "label": "Import kk.json and expand project actions inline",
+        "url": "https://github.com/efrizalde/koko/pull/504"
+      },
+      {
+        "label": "Hide the transcript scrollbar when idle",
+        "url": "https://github.com/efrizalde/koko/pull/505"
+      },
+      {
+        "label": "Play linked local videos inline in assistant replies",
+        "url": "https://github.com/efrizalde/koko/pull/537"
+      },
+      {
+        "label": "Pan and zoom diagrams in the expanded tab",
+        "url": "https://github.com/efrizalde/koko/pull/518"
+      },
+      {
+        "label": "Open a chat file link in the thread diff",
+        "url": "https://github.com/efrizalde/koko/pull/517"
+      },
+      {
+        "label": "Quote selected file lines into the composer",
+        "url": "https://github.com/efrizalde/koko/pull/525"
+      },
+      {
+        "label": "Open the skill file from a sent skill chip",
+        "url": "https://github.com/efrizalde/koko/pull/520"
+      },
+      {
+        "label": "Let an agent rename its own thread",
+        "url": "https://github.com/efrizalde/koko/pull/539"
+      },
+      {
+        "label": "Settings search lands on the matching section",
+        "url": "https://github.com/efrizalde/koko/pull/511"
+      },
+      {
+        "label": "Palette Active, Archived and All status tabs",
+        "url": "https://github.com/efrizalde/koko/pull/512"
+      },
+      {
+        "label": "Personal mention reminders in group threads",
+        "url": "https://github.com/efrizalde/koko/pull/514"
+      },
+      {
+        "label": "Mobile approvals ask the question in the card headline",
+        "url": "https://github.com/efrizalde/koko/pull/506"
+      },
+      {
+        "label": "Mobile reconnect grace so brief drops do not read as offline",
+        "url": "https://github.com/efrizalde/koko/pull/507"
+      },
+      {
+        "label": "Mobile home overview counts and inbox shelves",
+        "url": "https://github.com/efrizalde/koko/pull/508"
+      },
+      {
+        "label": "Preview zoom, appearance, find and clear site data",
+        "url": "https://github.com/efrizalde/koko/pull/509"
+      },
+      {
+        "label": "Mobile reading position restores when returning to a thread",
+        "url": "https://github.com/efrizalde/koko/pull/521"
+      },
+      {
+        "label": "Mobile attachments pre-upload concurrently and retry per file",
+        "url": "https://github.com/efrizalde/koko/pull/523"
+      },
+      {
+        "label": "Published macOS, Windows, Linux, and Android assets",
+        "url": "https://github.com/efrizalde/koko/releases/tag/release-v0.2.3"
+      }
+    ]
+  },
+  {
     "version": "0.2.2",
     "channel": "Stable",
     "date": "2026-12-14",
