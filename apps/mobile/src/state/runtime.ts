@@ -20,6 +20,7 @@ import {
   type TranscriptCachePrivacy,
 } from "./transcriptDisk";
 import { clearAllPrefs, clearPrefs } from "./prefs";
+import { clearAllReadingPositions, clearReadingPositions, renameReadingScope } from "./readingPosition";
 import { latestReplyText, linkedPrNumbers } from "./rowPreview";
 import { hasListCacheStorage, listCache, setListCacheStorage } from "./listCache";
 import { setNetworkRouting } from "./federated";
@@ -243,6 +244,7 @@ export { getTranscriptCachePrivacy };
 export async function wipeAllLocalCaches() {
   diskSeqs.clear();
   clearAllPrefs();
+  clearAllReadingPositions();
   for (const env of state.environments) clearPrefs(env.id);
   if (!hasListCacheStorage()) setListCacheStorage(fileStorage());
   listCache().clear();
@@ -598,6 +600,7 @@ export function machineHub(): MachineHub {
       },
       socket: Platform.OS === "web" ? undefined : createNativeSocket,
       onRekey: (oldId, newId) => {
+        renameReadingScope(oldId, newId);
         // The daemon answered with its real id: the saved computer follows it.
         publish({
           environments: state.environments.map((e) => (e.id === oldId ? { ...e, id: newId, environmentId: newId } : e)),
@@ -1094,6 +1097,7 @@ export async function removeMachine(id: string) {
   await machineHub().removeMachine(id);
   // Its transcripts and lists leave the phone with it; forgetting the last machine leaves nothing behind.
   clearPrefs(id);
+  clearReadingPositions(id);
   if (environments.length) {
     listCache().wipeMachine(id);
     listCache().flush();
