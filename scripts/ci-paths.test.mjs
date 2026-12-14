@@ -144,3 +144,13 @@ test('main compares the entire push, fetches a shallow base, and runs full check
   assert.deepEqual(jobs(renamed, release), all)
   assert.deepEqual(development(renamed, release), { ...none, rust: true, release: true })
 })
+
+test('PR screenshot folders route to release checks and fail the layout guard', async () => {
+  assert.deepEqual(affectedJobs(['pr-screenshots-249/after.png']), { ...none, release: true })
+  const { findScreenshotFolders } = await import('./check-repo-layout.mjs')
+  const { readdirSync } = await import('node:fs')
+  const { resolve } = await import('node:path')
+  const { fileURLToPath } = await import('node:url')
+  const root = resolve(fileURLToPath(import.meta.url), '../..')
+  assert.deepEqual(findScreenshotFolders(readdirSync(root)), [])
+})
