@@ -47,6 +47,13 @@ pub fn environment(settings: &ProviderSettings, kind: ProviderKind, instance: &s
     Ok(env)
 }
 
+/// The same environment with secret references left unresolved: the form
+/// that may be inspected (never spawned with) to decide how an account's
+/// terminal command runs (`account_commands`).
+pub fn unresolved_environment(settings: &ProviderSettings, kind: ProviderKind, instance: &str) -> Result<BTreeMap<String, String>> {
+    build_environment(settings, kind, instance)
+}
+
 /// Environment variables that carry a provider's API credentials. A named native account
 /// suppresses them, and the secret store keeps their values out of `settings.json`.
 pub fn credential_keys(kind: ProviderKind) -> &'static [&'static str] {
