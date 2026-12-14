@@ -7,22 +7,40 @@ import { closeFocusedPane } from '../tabs/open.ts'
 import { STATUS_LABEL } from '@/state/tasksModel'
 // Search palette (⌘K, the sidebar's search button): `views/Palette.tsx`. One
 // input over grouped results: suggested commands, the 40 most recent threads,
-// projects. Typing filters by label and keywords; ↑/↓ move the highlight, Enter
-// runs it, Escape closes. Opened from the search button it fades in like the
-// desktop's command dialog; opened with ⌘K it appears at once. It closes at once.
+// projects. Status tabs (Active / Archived / All, `paletteTabs.ts`) scope the
+// thread results, opening on Active every time; Ctrl+Tab steps between them.
+// Archived threads browse without a query and are fetched once per open from
+// this machine and every online machine; opening one views it, never
+// un-archives it. Typing filters by label and keywords; ↑/↓ move the
+// highlight, Enter runs it, Escape closes. Opened from the search button it
+// fades in like the desktop's command dialog; opened with ⌘K it appears at
+// once. It closes at once.
 import { useGpuix, type PublicInstance } from '@gpuix/react'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { relativeTime } from '@/lib/format'
-import { isFreeChatProject, type Thread } from '../../../../packages/koko-client/src/types.ts'
+import { isFreeChatProject } from '../../../../packages/koko-client/src/types.ts'
 import { matchSearchText, prepareSearchQuery, prepareSearchText, type SearchMatchRange } from '../../../../packages/koko-client/src/searchText.ts'
 import { HighlightedLabel } from '../kit/HighlightedLabel.tsx'
-import { isChildThread } from '../../../../packages/koko-client/src/subagents.ts'
+import { Segmented } from '../kit/Segmented.tsx'
+import {
+  DEFAULT_PALETTE_TAB,
+  PALETTE_ARCHIVED_LIMIT,
+  PALETTE_STATUS_TABS,
+  activePaletteThreads,
+  byPaletteActivity,
+  mergeArchivedPaletteThreads,
+  nextPaletteStatusTab,
+  paletteStatusCounts,
+  paletteTabStep,
+  type ArchivedPaletteThread,
+  type PaletteStatusTab,
+} from './paletteTabs.ts'
 import { NotesOverlays } from '../notes/Overlays.tsx'
 import { newNote, openNote, openQuickNote, useNotes } from '../notes/store.ts'
 import { Icon, ICONS } from '../icons.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import { MatrixLoader } from '../MatrixLoader.tsx'
-import { getClient, getFocusedPaneId, useApp } from '../state.ts'
+import { clientFor, getClient, getFocusedPaneId, useApp, useMachines } from '../state.ts'
 import { focusThreadComposer } from '../composer/focus.ts'
 import { renameProjectInline } from '../sidebar/renameProject.ts'
 import { GROUP_COPY, isGroupProject } from '../../../../packages/koko-client/src/groups.ts'
@@ -56,6 +74,8 @@ interface Item {
   group: 'Suggested' | 'Threads' | 'Notes' | 'Tasks' | 'Projects' | 'Themes'
   icon: ReactNode
   meta?: ReactNode
+  /** Thread rows only: last activity, for the All tab's mixed order. */
+  updated_at?: string
   run: () => void
 }
 
@@ -96,23 +116,65 @@ function PaletteDialog() {
   const groupsOn = useGroupsSupported()
   const [query, setQuery] = useState('')
   const [highlight, setHighlight] = useState(0)
-  // Archived threads are found by the daemon (titles and messages) once there is something to search for.
-  const [archived, setArchived] = useState<{ query: string; threads: Thread[] }>({ query: '', threads: [] })
+  // The dialog mounts per open, so the tab (and the archived cache below)
+  // resets to Active on every open.
+  const [tab, setTabState] = useState<PaletteStatusTab>(DEFAULT_PALETTE_TAB)
+  const setTab = (next: PaletteStatusTab) => {
+    setTabState(next)
+    setHighlight(0)
+  }
+  const machines = useMachines()
+  const onlineRemote = machines.filter((machine) => !machine.isLocal && !machine.offline).map((machine) => machine.machineId)
+  const onlineKey = onlineRemote.join(',')
+  // Archived threads come from the daemons (titles and messages with a query,
+  // most recent first without one): this machine plus every online machine,
+  // fetched once per query per open and merged deduplicated. A query on the
+  // Active tab fetches too, for the tabs' match counts; the rows themselves
+  // only list on Archived and All.
+  const [archived, setArchived] = useState<{ query: string; entries: ArchivedPaletteThread[] } | null>(null)
+  const archivedCache = useRef(new Map<string, ArchivedPaletteThread[]>())
+  const archivedInFlight = useRef(new Map<string, Promise<ArchivedPaletteThread[]>>())
   useEffect(() => {
     const q = query.trim()
-    const client = getClient()
-    if (!q || !client) return
+    if (tab === 'active' && !q) return
+    const cached = archivedCache.current.get(q)
+    if (cached) {
+      setArchived((current) => (current?.query === q && current.entries === cached ? current : { query: q, entries: cached }))
+      return
+    }
     let live = true
     const timer = setTimeout(() => {
-      client
-        .call('threads.search', { all_projects: true, query: q, include_archived: true, limit: 12 })
-        .then((result) => {
-          if (live) setArchived({ query: q, threads: result.threads.map((hit) => hit.thread).filter((th) => th.status === 'archived' && !isChildThread(th)) })
+      let pending = archivedInFlight.current.get(q)
+      if (!pending) {
+        const targets: { machineId?: string; call: () => Promise<{ threads: { thread: ArchivedPaletteThread['thread'] }[] }> }[] = []
+        const local = getClient()
+        if (local) targets.push({ call: () => local.call('threads.search', { all_projects: true, query: q || null, include_archived: true, archived_only: true, limit: PALETTE_ARCHIVED_LIMIT }) })
+        for (const machineId of onlineKey ? onlineKey.split(',') : []) {
+          try {
+            const remote = clientFor(machineId)
+            targets.push({ machineId, call: () => remote.call('threads.search', { all_projects: true, query: q || null, include_archived: true, archived_only: true, limit: PALETTE_ARCHIVED_LIMIT }) })
+          } catch { /* went away between listing and asking */ }
+        }
+        pending = Promise.allSettled(targets.map((target) => target.call())).then((results) => {
+          const entries: ArchivedPaletteThread[] = []
+          let answered = 0
+          results.forEach((result, index) => {
+            if (result.status !== 'fulfilled') return
+            answered += 1
+            for (const hit of result.value.threads) entries.push({ thread: hit.thread, machineId: targets[index]!.machineId })
+          })
+          const merged = mergeArchivedPaletteThreads(entries)
+          // Nobody answered: leave it uncached so the next switch or keystroke retries.
+          if (answered > 0) archivedCache.current.set(q, merged)
+          return merged
         })
-        .catch(() => {})
-    }, 180)
+        archivedInFlight.current.set(q, pending)
+        void pending.finally(() => archivedInFlight.current.delete(q))
+      }
+      void pending.then((entries) => { if (live) setArchived({ query: q, entries }) })
+    }, q ? 180 : 0)
     return () => { live = false; clearTimeout(timer) }
-  }, [query])
+  }, [query, tab, onlineKey])
   const rowRefs = useRef(new Map<number, PublicInstance>())
   // Closing hands the keyboard back to the composer, where typing continues.
   const close = () => {
@@ -120,7 +182,7 @@ function PaletteDialog() {
     if (getNav().page === 'home' && !getNav().settingsOpen) focusThreadComposer(getFocusedPaneId())
   }
 
-  const groups = useMemo(() => {
+  const { groups, counts, archivedLoaded } = useMemo(() => {
     const kbd = (keys: string[]) => <Kbd keys={keys} />
     const projectName = (id: string) => (isFreeChatProject(id) ? 'Free chat' : (projects.find((p) => p.id === id)?.name ?? ''))
     // Every other space, then "New space…" (§7.11): ⌃1–⌃8 and ⌃9 for the last (Alt off macOS), as on the rail.
@@ -206,7 +268,9 @@ function PaletteDialog() {
         run: () => setNav({ settingsOpen: true }),
       },
     ]
-    const threadItems: Item[] = [...threads]
+    // Active threads only, from every machine: an archived row that reached
+    // the list (a remote child, a stale copy) never lists on the default tab.
+    const threadItems: Item[] = activePaletteThreads(threads)
       .filter((thread) => inSpace(thread.project_id, projects, spaceId))
       .sort((a, b) => b.updated_at.localeCompare(a.updated_at))
       .slice(0, 40)
@@ -215,6 +279,7 @@ function PaletteDialog() {
         label: thread.title || 'Untitled',
         keywords: `${thread.title} ${projectName(thread.project_id)}`,
         group: 'Threads',
+        updated_at: thread.updated_at,
         icon: thread.status === 'running' ? <MatrixLoader /> : <ProviderMark kind={thread.provider.kind} size={15} />,
         meta: (
           <>
@@ -286,13 +351,18 @@ function PaletteDialog() {
     const all = [...actions, ...threadItems, ...noteItems, ...taskItems, ...projectItems, ...themeItems]
     const preparedQuery = prepareSearchQuery(query)
     const q = preparedQuery.folded
-    // The daemon matched these on their title or messages, so they skip the label filter; they follow the listed threads.
-    const archivedItems: Item[] = archived.query === query.trim()
-      ? archived.threads.filter((thread) => inSpace(thread.project_id, projects, spaceId)).map((thread) => ({
-        id: `thread:${thread.id}`,
+    // The daemons matched these on their title or messages, so they skip the
+    // label filter. A project the sidebar does not list (another machine's,
+    // or one since removed) just leaves the project name blank: opening the
+    // thread views it where it lives and reports nothing missing.
+    const archivedLoaded = archived?.query === query.trim()
+    const archivedItems: Item[] = archivedLoaded
+      ? archived.entries.filter(({ thread }) => inSpace(thread.project_id, projects, spaceId)).map(({ thread, machineId }) => ({
+        id: machineId ? `thread:${machineId}:${thread.id}` : `thread:${thread.id}`,
         label: thread.title || 'Untitled',
         keywords: '',
-        group: 'Threads',
+        group: 'Threads' as const,
+        updated_at: thread.updated_at,
         icon: <Icon source={N.archive} size={15} color={muted(t, 1)} />,
         meta: (
           <>
@@ -311,7 +381,8 @@ function PaletteDialog() {
             </div>
           </>
         ),
-        run: () => openThread(thread.id),
+        // Viewing an archived thread never un-archives it; its page offers that.
+        run: () => openThread(thread.id, machineId),
       }))
       : []
     // Accent-insensitive matching over label and keywords; exact-accent
@@ -323,15 +394,38 @@ function PaletteDialog() {
       if (!labelMatch && !keywordMatch) return null
       return { item: { ...item, ranges: labelMatch?.ranges }, exact: !!(labelMatch?.exact || keywordMatch?.exact) }
     }
-    const archivedScored = archivedItems.map((item) => {
-      const labelMatch = matchSearchText(prepareSearchText(item.label), preparedQuery)
-      return { item: { ...item, ranges: labelMatch?.ranges }, exact: !!labelMatch?.exact }
+    const archivedMatched: Item[] = archivedItems.map((item) => {
+      const labelMatch = q ? matchSearchText(prepareSearchText(item.label), preparedQuery) : null
+      return { ...item, ranges: labelMatch?.ranges }
     })
-    const ordered = q ? [...all.map(scored).filter((entry) => entry !== null), ...archivedScored] : []
-    const matched = q ? [...ordered.filter((entry) => entry.exact), ...ordered.filter((entry) => !entry.exact)].map((entry) => entry.item) : all
+    const activeMatched: Item[] = q
+      ? (() => {
+          const ordered = all.map(scored).filter((entry) => entry !== null)
+          return [...ordered.filter((entry) => entry.exact), ...ordered.filter((entry) => !entry.exact)].map((entry) => entry.item)
+        })()
+      : all
+    // With a query the tabs count their thread matches, exactly the rows each
+    // tab lists; without one they stay bare.
+    const counts = q
+      ? paletteStatusCounts(activeMatched.filter((item) => item.group === 'Threads').length, archivedMatched.length)
+      : null
     const order: Item['group'][] = ['Suggested', 'Threads', 'Notes', 'Tasks', 'Projects', 'Themes']
-    return order.map((group) => ({ group, items: matched.filter((item) => item.group === group) })).filter((g) => g.items.length > 0)
-  }, [archived, notes, threads, projects, taskMap, spaceId, spaces, spacesOn, selectedId, secretProjectId, inSplit, history, settingsOpen, page, query, t, renamable, groupsOn, renderer])
+    const grouped = (items: Item[]) => order.map((group) => ({ group, items: items.filter((item) => item.group === group) })).filter((g) => g.items.length > 0)
+    if (tab === 'archived') return { groups: grouped(archivedMatched), counts, archivedLoaded }
+    if (tab === 'all') {
+      // Both statuses in one Threads group, mixed by activity; the other
+      // groups keep their usual order. Browsing bounds the mix like each
+      // status alone; a query lists every match its count promises.
+      const mixed = byPaletteActivity([
+        ...activeMatched.filter((item) => item.group === 'Threads').map((item) => ({ ...item, updated_at: item.updated_at ?? '' })),
+        ...archivedMatched.map((item) => ({ ...item, updated_at: item.updated_at ?? '' })),
+      ])
+      const threadRows = q ? mixed : mixed.slice(0, PALETTE_ARCHIVED_LIMIT)
+      const rest = activeMatched.filter((item) => item.group !== 'Threads')
+      return { groups: grouped([...rest, ...threadRows]), counts, archivedLoaded }
+    }
+    return { groups: grouped(activeMatched), counts, archivedLoaded }
+  }, [archived, notes, threads, projects, taskMap, spaceId, spaces, spacesOn, selectedId, secretProjectId, inSplit, history, settingsOpen, page, query, tab, t, renamable, groupsOn, renderer])
 
   const flat = groups.flatMap((g) => g.items)
   const active = Math.min(highlight, Math.max(0, flat.length - 1))
@@ -376,15 +470,39 @@ function PaletteDialog() {
             onSubmit={() => run(flat[active])}
             onKeyDown={(e) => {
               const key = e.key ?? ''
+              const step = paletteTabStep(e)
               if (key === 'escape') close()
+              else if (step) setTab(nextPaletteStatusTab(tab, step))
               else if (key === 'down' || (key === 'n' && isEmacsCtrl(e.modifiers))) move(1)
               else if (key === 'up' || (key === 'p' && isEmacsCtrl(e.modifiers))) move(-1)
             }}
           />
         </div>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', paddingLeft: 16, paddingRight: 16, paddingBottom: 8 }}>
+          <Segmented
+            testId="palette-status-tabs"
+            aria-label="Thread status"
+            size="sm"
+            tone="neutral"
+            options={PALETTE_STATUS_TABS.map((entry) => ({
+              value: entry.value,
+              label: entry.label,
+              ...(counts ? { count: entry.value === 'active' || archivedLoaded ? counts[entry.value] : undefined } : {}),
+            }))}
+            value={tab}
+            onChange={(value) => setTab(value as PaletteStatusTab)}
+          />
+          <Kbd keys={['⌃', 'Tab']} />
+        </div>
         {flat.length === 0 ? (
           <div style={{ display: 'flex', justifyContent: 'center', paddingTop: 40, paddingBottom: 40 }}>
-            <Label color={muted(t, 0.79)}>No matches. Try a thread title or a project name.</Label>
+            <Label color={muted(t, 0.79)}>
+              {tab !== 'active' && !archivedLoaded
+                ? 'Loading archived threads…'
+                : tab === 'archived' && !query.trim()
+                  ? 'No archived threads.'
+                  : 'No matches. Try a thread title or a project name.'}
+            </Label>
           </div>
         ) : (
           <div testId="palette-list" style={{ display: 'flex', flexDirection: 'column', maxHeight: 384, overflowY: 'scroll', paddingLeft: 6, paddingRight: 6, paddingBottom: 6 }}>
