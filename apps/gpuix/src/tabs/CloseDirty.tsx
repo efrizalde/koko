@@ -1,8 +1,13 @@
-// Closing a file tab with unsaved edits (ADE-61) asks first: Save, Don't save, or Cancel. One dialog for the window (App.tsx);
-// `closeTabAction` raises it (`closeDirtyRequest.ts`) instead of closing.
+// Closing a file tab with unsaved edits (ADE-61) asks first: Save, Don't save, or Cancel. The same dialog
+// blocks leaving a draft whose save failed or conflicted (#296): the blocked navigation (`close`) runs only
+// after a save lands, an explicit Overwrite, a Reload, or a discard. A failed save keeps the dialog open with
+// the failure named — it never dismisses into a silent abandonment. One dialog for the window (App.tsx).
 import { useState } from 'react'
-import { AlertDialog, AlertDialogClose, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '../kit/AlertDialog.tsx'
-import { discardBuffer, getBuffer, saveBuffer } from '../dock/fileBuffers.ts'
+import { AlertDialog, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from '../kit/AlertDialog.tsx'
+import { Button } from '../kit/Button.tsx'
+import { discardBuffer, getBuffer, overwriteBuffer, reloadBuffer, saveBuffer, useBufferState } from '../dock/fileBuffers.ts'
+import { leaveNotice } from '../dock/leaveGuard.ts'
+import { problemSentence } from '../problems/sentence.ts'
 import { closeTab } from '../split/store.ts'
 import { requestCloseDirty, useCloseDirtyRequest, type CloseDirtyRequest as Pending } from './closeDirtyRequest.ts'
 
@@ -14,22 +19,41 @@ export function CloseDirtyDialog() {
   const [shown, setShown] = useState<Pending | null>(null)
   if (request && request !== shown) setShown(request)
   const current = request ?? shown
+  const buffer = useBufferState(current?.buffer ?? null)
+  const [saving, setSaving] = useState(false)
   if (!current) return null
   const close = 'close' in current ? current.close : () => closeTab(current.leafId, current.key)
+  const state = buffer ?? { dirty: true, saving: false, conflict: null, error: null }
+  const notice = leaveNotice(state, current.name)
+  const detail = state.error && !state.conflict
+    ? `${problemSentence(state.error, { action: `save ${current.name}` })} Your edits are kept here.`
+    : notice.detail
+  const finish = () => { set(null); close() }
+  const save = async () => {
+    if (saving) return
+    setSaving(true)
+    const saved = state.conflict ? await overwriteBuffer(current.buffer) : await saveBuffer(current.buffer)
+    setSaving(false)
+    // Still dirty (typed during the save, or the save failed): stay, with the notice now naming the failure.
+    if (saved && !getBuffer(current.buffer)?.dirty) finish()
+  }
+  const discard = () => {
+    if (state.conflict) reloadBuffer(current.buffer)
+    else discardBuffer(current.buffer)
+    finish()
+  }
   return (
-    <AlertDialog open={!!request} onOpenChange={(open) => { if (!open) set(null) }} width={448} testId="close-dirty">
+    <AlertDialog open={!!request} onOpenChange={(open) => { if (!open && !saving) set(null) }} width={448} testId="close-dirty">
       <AlertDialogHeader>
-        <AlertDialogTitle>{`Save changes to ${current.name}?`}</AlertDialogTitle>
-        <AlertDialogDescription>Your edits are lost if you close without saving.</AlertDialogDescription>
+        <AlertDialogTitle>{notice.title}</AlertDialogTitle>
+        <AlertDialogDescription>{detail}</AlertDialogDescription>
       </AlertDialogHeader>
       <AlertDialogFooter>
         <div style={{ display: 'flex', flexGrow: 1 }}>
-          <AlertDialogClose variant="destructive-outline" testId="close-dirty-discard" onClick={() => { discardBuffer(current.buffer); close() }}>Don't save</AlertDialogClose>
+          <Button size="lg" variant="secondary" danger testId="close-dirty-discard" disabled={saving} onClick={discard}>{notice.discard}</Button>
         </div>
-        <AlertDialogClose variant="outline" testId="close-dirty-cancel">Cancel</AlertDialogClose>
-        <AlertDialogClose variant="primary" testId="close-dirty-save" onClick={() => {
-          void saveBuffer(current.buffer).then((saved) => { if (saved && !getBuffer(current.buffer)?.dirty) close() })
-        }}>Save</AlertDialogClose>
+        <Button size="lg" variant="secondary" testId="close-dirty-cancel" disabled={saving} onClick={() => set(null)}>Cancel</Button>
+        <Button size="lg" variant="primary" testId="close-dirty-save" disabled={saving} onClick={() => void save()}>{saving ? 'Saving…' : notice.primary}</Button>
       </AlertDialogFooter>
     </AlertDialog>
   )

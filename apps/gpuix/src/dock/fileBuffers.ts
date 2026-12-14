@@ -69,6 +69,7 @@ export function openBuffer(root: FileRoot, path: string, file: FilesReadResult):
   const existing = buffers.get(key)
   if (existing) return existing
   const created: FileBuffer = { root, path, base: file.content, version: file.version ?? null, text: file.content, dirty: false, saving: false, conflict: null, error: null }
+  discarded.delete(key)
   buffers.set(key, created)
   emit()
   return created
@@ -120,11 +121,27 @@ export function reloadBuffer(key: string): string | null {
   return conflict.content
 }
 
-/** "Keep mine": the edits stay, and the next save replaces the newer file on disk. */
+/** Keep the edits against the newer file on disk; the next save replaces it. Overwrite saves at once. */
 export function keepMine(key: string) {
   const buffer = buffers.get(key)
   if (!buffer?.conflict) return
-  patch(key, { base: buffer.conflict.content, version: buffer.conflict.version, dirty: buffer.text !== buffer.conflict.content, conflict: null })
+  patch(key, { base: buffer.conflict.content, version: buffer.conflict.version, dirty: buffer.text !== buffer.conflict.content, conflict: null, error: null })
+}
+
+/** "Overwrite": the explicit conflict action — keep the edits and save them over the newer file now. */
+export async function overwriteBuffer(key: string): Promise<boolean> {
+  keepMine(key)
+  return saveBuffer(key)
+}
+
+/** Buffers a thread's editor tabs can hold: its workspace files and its project's files. */
+export function bufferKeysForThread(threadId: string): string[] {
+  const projectId = getState().threads.find((t) => t.id === threadId)?.project_id
+  return [...buffers.entries()]
+    .filter(([, buffer]) => 'threadId' in buffer.root && !('projectId' in buffer.root)
+      ? buffer.root.threadId === threadId
+      : !!projectId && 'projectId' in buffer.root && buffer.root.projectId === projectId)
+    .map(([key]) => key)
 }
 
 /** The client and the project id as that machine knows it (a thread's project row is the merged one for threads of other machines). */
@@ -141,10 +158,32 @@ export async function readFile(root: FileRoot, path: string, ifVersion?: string 
 }
 
 const CONFLICT = -32004
-/** ⌘S. A file that changed on disk since the buffer's version is not overwritten: the conflict bar offers Reload / Keep mine. */
+// One write per buffer at a time. A save asked for while another is in flight (⌘S or a tab close behind an
+// autosave) waits for it, then writes again if the text moved on, so its caller hears its own success or
+// failure instead of a silent false. Discarding drops a queued save; a write already sent cannot be unsent,
+// but its completion never resurrects the buffer.
+const inFlight = new Map<string, Promise<boolean>>()
+const discarded = new Set<string>()
 export async function saveBuffer(key: string): Promise<boolean> {
+  const running = inFlight.get(key)
+  if (running) {
+    await running.catch(() => false)
+    if (discarded.has(key)) return false
+    const buffer = buffers.get(key)
+    if (!buffer || buffer.conflict) return false
+    if (!buffer.dirty) return !buffer.error
+    return saveBuffer(key)
+  }
+  const attempt = writeBuffer(key)
+  inFlight.set(key, attempt)
+  try { return await attempt } finally { if (inFlight.get(key) === attempt) inFlight.delete(key) }
+}
+
+/** ⌘S. A file that changed on disk since the buffer's version is not overwritten: the conflict bar offers Reload / Overwrite. */
+async function writeBuffer(key: string): Promise<boolean> {
   const buffer = buffers.get(key)
-  if (!buffer || buffer.saving || buffer.conflict) return false
+  if (!buffer || buffer.conflict) return false
+  if (!buffer.dirty) return !buffer.error
   const text = buffer.text
   patch(key, { saving: true, error: null })
   const params = { path: buffer.path, content: text, expected_version: buffer.version ?? undefined }
@@ -169,8 +208,9 @@ export async function saveBuffer(key: string): Promise<boolean> {
   }
 }
 
-/** Close without saving ("Don't save"): the buffer goes; the next open reads the file again. */
+/** Close without saving ("Don't save"): the buffer goes; the next open reads the file again. A queued save drops. */
 export function discardBuffer(key: string) {
+  discarded.add(key)
   if (buffers.delete(key)) emit()
 }
 
