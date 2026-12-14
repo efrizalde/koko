@@ -29,7 +29,9 @@ pub(super) fn is_tidy_message(message: &UserMessage) -> bool {
 
 /// The request as clients store it: one row, no text of the user's.
 pub(super) fn tidy_message() -> UserMessage {
-    UserMessage { parts: vec![ContentPart::SystemRow { kind: SystemRowKind::CoordinatorTidyNotes, text: TIDY_NOTES_ROW.into() }] }
+    UserMessage {
+        parts: vec![ContentPart::SystemRow { kind: SystemRowKind::CoordinatorTidyNotes, text: TIDY_NOTES_ROW.into(), schedule_id: None }],
+    }
 }
 
 /// The request as the provider receives it.
