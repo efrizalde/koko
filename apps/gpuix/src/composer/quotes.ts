@@ -7,6 +7,7 @@
 // quoted material, so they cannot pass as a fresh instruction.
 
 import type { ContentPart, ThreadId } from '../../../../packages/koko-client/src/types.ts'
+import { capFileQuoteText, fileQuoteLabel, serializeFileQuote, type FileQuoteSource } from '../../../../packages/koko-client/src/quoteText.ts'
 
 /** The longest selection a chip keeps; longer selections are capped and say so. */
 export const MAX_QUOTE_CHARS = 4000
@@ -31,6 +32,8 @@ export interface Quote {
   sourceSeq: number
   /** The user's own words about this quote; sent after it, outside the blockquote. */
   comment: string
+  /** A file line quote (#411): the file and range the excerpt came from, instead of a message. */
+  file?: FileQuoteSource & { root: 'thread' | 'project' }
 }
 
 export function capQuoteText(text: string): { text: string; truncated: boolean } {
@@ -43,6 +46,17 @@ export function makeQuote(id: string, selected: string, sourceThreadId: ThreadId
   const { text, truncated } = capQuoteText(selected)
   if (!text) return null
   return { id, text, role, truncated, sourceThreadId, sourceSeq, comment: '' }
+}
+
+/** A selection of file lines as a chip: capped, range kept, no note required. */
+export function makeFileQuote(id: string, sourceThreadId: ThreadId, file: FileQuoteSource & { root: 'thread' | 'project' }, selected: string): Quote | null {
+  if (!selected.trim()) return null
+  const capped = capFileQuoteText(selected, file.startLine, file.endLine)
+  if (!capped.text.trim()) return null
+  return {
+    id, text: capped.text, truncated: capped.truncated, sourceThreadId, sourceSeq: 0, comment: '',
+    file: { ...file, endLine: capped.endLine },
+  }
 }
 
 export function quoteFitsDraft(quote: Quote, threadId?: string, machineId?: string): boolean {
@@ -59,7 +73,7 @@ export function mergeQuote(list: Quote[], quote: Quote): Quote[] {
 
 /** The chip's source line: whose message, and whether the selection was cut. */
 export function quoteSourceLabel(quote: Quote): string {
-  const whose = quote.side ? 'Side chat' : quote.role === 'user' ? 'Your message' : 'Assistant reply'
+  const whose = quote.file ? fileQuoteLabel(quote.file) : quote.side ? 'Side chat' : quote.role === 'user' ? 'Your message' : 'Assistant reply'
   return quote.truncated ? `${whose} · truncated` : whose
 }
 
@@ -81,6 +95,7 @@ export function quoteJumpQuery(text: string): string {
  * is rendered), then the user's comment in their own voice.
  */
 export function serializeQuote(quote: Quote): string {
+  if (quote.file) return serializeFileQuote({ ...quote.file, text: quote.text, truncated: quote.truncated, comment: quote.comment })
   const lines = quote.text.split('\n').map((line) => `> ${line}`)
   const whose = quote.side ? 'the side chat' : quote.role === 'user' ? 'my own earlier message' : "the assistant's earlier reply"
   const head = quote.truncated ? `Quoting part of ${whose} (selection truncated):` : `Quoting ${whose}:`

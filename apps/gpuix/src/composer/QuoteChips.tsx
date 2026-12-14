@@ -14,6 +14,7 @@ import { T } from '../transcript/glyphs.ts'
 import { ink, Label, useTheme } from '../ui.tsx'
 import { G } from './glyphs.ts'
 import { quoteJumpQuery, quotePreview, quoteSourceLabel, type Quote } from './quotes.ts'
+import { openTab } from '../tabs/open.ts'
 
 export function QuoteChips({ quotes, paneId, onComment, onRemove, onSend }: {
   quotes: readonly Quote[]
@@ -55,6 +56,7 @@ function QuoteChip({ quote, paneId, editing, onEdit, onComment, onRemove, onSend
   const t = useTheme()
   const [expanded, setExpanded] = useState(false)
   const jump = () => {
+    if (quote.file) { openTab(quote.sourceThreadId, { kind: 'file', path: quote.file.path, root: quote.file.root, line: quote.file.startLine }); return }
     if (quote.side) { setExpanded(value => !value); return }
     openFind(paneId, quote.sourceThreadId)
     setFindQuery(paneId, quoteJumpQuery(quote.text))
@@ -63,7 +65,7 @@ function QuoteChip({ quote, paneId, editing, onEdit, onComment, onRemove, onSend
     <div testId={`quote-chip-${quote.id}`} style={{ display: 'flex', flexDirection: 'column', borderRadius: 9, borderWidth: 1, borderColor: ink(t, 0.09), backgroundColor: ink(t, 0.03), paddingLeft: 10, paddingRight: 6, paddingTop: 6, paddingBottom: 6 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
         <Icon source={T.quote} size={13} color={t.textTertiary} style={{ flexShrink: 0 }} />
-        <div testId={`quote-jump-${quote.id}`} role="button" aria-label={quote.side ? (expanded ? 'Hide side chat excerpt' : 'Show side chat excerpt') : 'Jump to the quoted passage'} tabIndex={0} onClick={jump} onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') jump() }}
+        <div testId={`quote-jump-${quote.id}`} role="button" aria-label={quote.file ? 'Jump to the quoted lines' : quote.side ? (expanded ? 'Hide side chat excerpt' : 'Show side chat excerpt') : 'Jump to the quoted passage'} tabIndex={0} onClick={jump} onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') jump() }}
           style={{ display: 'flex', alignItems: 'center', gap: 6, flexGrow: 1, flexShrink: 1, minWidth: 0, cursor: 'pointer' }}>
           <Label color={t.text} size={12.5} lineHeight={17} truncate>{quotePreview(quote.text)}</Label>
           <Label color={t.textTertiary} size={11.5} lineHeight={16} style={{ flexShrink: 0 }}>{quoteSourceLabel(quote)}</Label>
