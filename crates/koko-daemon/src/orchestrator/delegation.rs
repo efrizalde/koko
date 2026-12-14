@@ -68,6 +68,8 @@ const BATCH_CAP: usize = 64 * 1024;
 const PREVIEW_CHARS: usize = 500;
 /// Rescans of a stopped thread's descendants before giving up.
 const STOP_PASSES: usize = 5;
+/// The one acknowledgement deadline a Stop gives the root and its subagents.
+const STOP_GRACE: Duration = Duration::from_secs(5);
 const DEFAULT_DEBOUNCE_MS: u64 = 1_500;
 /// How long `koko_agent_capabilities` waits for a fresh catalog before it
 /// answers from the last one it has.
@@ -1716,8 +1718,13 @@ impl Orchestrator {
         let _stopping = self.delegation_flag_stopping(thread_id);
         self.delegation_creation_barrier(thread_id).await;
         self.delegation_mark_cancelled(thread_id, notify_parent)?;
+        // One deadline for the root and every subagent, aborted concurrently:
+        // a hung child cannot starve the root abort, and each session still
+        // gets its acknowledgement wait or, past the deadline, a forced close
+        // as its stop proof.
+        let deadline = tokio::time::Instant::now() + STOP_GRACE;
         let (own, ()) =
-            tokio::join!(self.interrupt_with_grace(thread_id, Duration::from_secs(5)), self.delegation_stop_descendants(thread_id));
+            tokio::join!(self.interrupt_with_grace(thread_id, STOP_GRACE), self.delegation_stop_descendants_by(thread_id, deadline));
         own
     }
 
@@ -1732,6 +1739,10 @@ impl Orchestrator {
     /// child created while the others were stopping is stopped too. Failures on
     /// individual children are logged, never raised.
     pub(super) async fn delegation_stop_descendants(&self, root: ThreadId) {
+        self.delegation_stop_descendants_by(root, tokio::time::Instant::now() + STOP_GRACE).await;
+    }
+
+    async fn delegation_stop_descendants_by(&self, root: ThreadId, deadline: tokio::time::Instant) {
         // Agents running on other machines stop too; the target is told as soon as it is reachable.
         self.remote_stop_tree(root, false);
         for _ in 0..STOP_PASSES {
@@ -1745,8 +1756,12 @@ impl Orchestrator {
             if cancelled.is_empty() {
                 return;
             }
+            // Every pass shares the one deadline: a child found late gets
+            // whatever grace remains, then the forced close, never a fresh
+            // full grace that pushes the stop out pass after pass.
+            let grace = deadline.saturating_duration_since(tokio::time::Instant::now());
             futures::future::join_all(cancelled.into_iter().map(|id| async move {
-                if let Err(error) = self.interrupt_with_grace(id, Duration::from_secs(5)).await {
+                if let Err(error) = self.interrupt_with_grace(id, grace).await {
                     tracing::debug!(thread_id = %id, %error, "could not interrupt a cancelled agent");
                 }
             }))

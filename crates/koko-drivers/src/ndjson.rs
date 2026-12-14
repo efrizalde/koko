@@ -232,8 +232,17 @@ impl NdjsonChild {
             stdin.take();
         }
         tree.terminate();
+        let deadline = tokio::time::Instant::now() + grace;
         match tokio::time::timeout(grace, child.wait()).await {
-            Ok(status) => tracing::debug!(pid, status = ?status.ok(), "provider process exited when asked to stop"),
+            Ok(status) => {
+                tracing::debug!(pid, status = ?status.ok(), "provider process exited when asked to stop");
+                // The root exiting is not the whole tree stopping: descendants
+                // get the rest of the grace, then a kill, before this returns.
+                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if !tree.wait_descendants_stopped(remaining).await {
+                    tracing::warn!(pid, "provider root stopped but descendants may still be running");
+                }
+            }
             Err(_) => {
                 tracing::warn!(pid, "provider process did not stop when asked; killing it");
                 tree.kill_now();
