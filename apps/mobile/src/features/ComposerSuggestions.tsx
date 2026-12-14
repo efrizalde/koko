@@ -2,13 +2,15 @@ import { agentCommandSkills, nativeCommandSpecs } from "../../../../packages/kok
 import { providerDisplayName } from "../../../../packages/koko-client/src/types";
 import { matchSearchText, prepareSearchQuery, prepareSearchText } from "../../../../packages/koko-client/src/searchText";
 // The composer's completion panel. `/` lists actions, commands and skills; `$` skills;
-// `@` threads, notes, tasks, files and plugins, with a filter at the top and typed
+// `@` the draft's own attachments first (`@image1`, #244), then threads, notes, tasks,
+// files and plugins, with a filter at the top and typed
 // prefixes (`@note:login`, `@task:ADE-12`, `@thread:`) as on the desktop (parity P2-6).
 import { useEffect, useMemo, useState } from "react";
 import { ScrollView, View } from "react-native";
 import { threadAgeLabel, threadAgentLabel, threadReferencePart } from "../../../../packages/koko-client/src/threadReferences";
 import { modelMentionPart, noteMentionPart, projectMentionPart, taskMentionPart } from "../../../../packages/koko-client/src/userInput";
 import { pullReferencePart } from "../../../../packages/koko-client/src/composerTokens";
+import { attachmentMentionRows, type AttachmentMention } from "../state/attachmentMentions";
 import { isFreeChatProject, type PullRequest } from "../../../../packages/koko-client/src/types";
 import { isChildThread } from "../../../../packages/koko-client/src/subagents";
 import { uniqueSkills } from "../../../../packages/koko-client/src/skillSources";
@@ -62,11 +64,14 @@ const LIMIT = 20;
 
 type Row = {
   id: string;
-  kind: "action" | "command" | "skill" | "plugin" | "thread" | "note" | "task" | "file" | "project" | "model" | "pull";
+  kind: "action" | "command" | "skill" | "plugin" | "thread" | "note" | "task" | "file" | "project" | "model" | "pull" | "attachment";
   title: string;
   detail: string;
   part?: ContentPart;
   action?: string;
+  /** A draft attachment's label (`image1`): picking it inserts `@image1`, nothing is added. */
+  attachmentLabel?: string;
+  icon?: IconName;
 };
 const ICONS: Record<Row["kind"], IconName> = {
   action: "command",
@@ -80,6 +85,7 @@ const ICONS: Record<Row["kind"], IconName> = {
   project: "folder",
   model: "cpu",
   pull: "arrow.triangle.pull",
+  attachment: "paperclip",
 };
 
 export function ComposerSuggestions({
@@ -90,8 +96,10 @@ export function ComposerSuggestions({
   threadId,
   commands,
   actions,
+  attachments,
   onAction,
   onPick,
+  onPickAttachment,
   onDismiss,
   onCatalog,
 }: {
@@ -103,8 +111,11 @@ export function ComposerSuggestions({
   threadId?: string;
   commands: ProviderCommand[];
   actions: { name: string; description: string }[];
+  /** The draft's own attachments, listed first under `@` by their stable labels (#244). */
+  attachments: AttachmentMention[];
   onAction: (name: string) => void;
   onPick: (part: ContentPart) => void;
+  onPickAttachment: (label: string) => void;
   onDismiss: () => void;
   onCatalog: (skills: SkillInfo[]) => void;
 }) {
@@ -328,7 +339,22 @@ export function ComposerSuggestions({
     const plugins: Row[] = skills
       .filter((s) => s.scope === "plugin" && matches(`${s.name} ${s.display_name ?? ""} ${s.description}`))
       .map((s) => ({ id: s.path, kind: "plugin", title: s.display_name || s.name, detail: "Plugin", part: capabilityPart(s) }));
+    // The draft's own attachments lead the list, as on the desktop; a kind
+    // filter or a typed prefix (`@file:`) is about other kinds, so they
+    // only stand under All.
+    const attachmentRows: Row[] =
+      kind === null
+        ? attachmentMentionRows(attachments, matches).map((mention) => ({
+            id: `attachment:${mention.label}`,
+            kind: "attachment" as const,
+            title: `@${mention.label}`,
+            detail: mention.name,
+            attachmentLabel: mention.label,
+            icon: mention.mediaType.startsWith("image/") ? ("photo" as const) : ("paperclip" as const),
+          }))
+        : [];
     return [
+      ...attachmentRows,
       ...take(threads, "thread"),
       ...take(noteRows, "note"),
       ...take(taskRows, "task"),
@@ -337,7 +363,7 @@ export function ComposerSuggestions({
       ...take(modelRows, "model"),
       ...(kind === null || kind === ("plugin" as string) ? plugins.slice(0, kind === null ? PER_KIND : LIMIT) : []),
     ];
-  }, [mention, hash, pulls, trigger.marker, trigger.query, actions, commands, skills, files, app.threads, app.providers, lists.projects, projectLists.projects, notes.notes, tasks.tasks, kind, preparedTerm, threadId, projectId, provider]);
+  }, [mention, hash, pulls, trigger.marker, trigger.query, actions, commands, attachments, skills, files, app.threads, app.providers, lists.projects, projectLists.projects, notes.notes, tasks.tasks, kind, preparedTerm, threadId, projectId, provider]);
   return (
     <View
       style={{
@@ -385,10 +411,16 @@ export function ComposerSuggestions({
                 title={row.title}
                 subtitle={row.detail}
                 subtitleLines={1}
-                mono={row.kind === "file" || row.kind === "action" || row.kind === "command"}
-                leading={ICONS[row.kind]}
+                mono={row.kind === "file" || row.kind === "action" || row.kind === "command" || row.kind === "attachment"}
+                leading={row.icon ?? ICONS[row.kind]}
                 label={`${row.action ? "Run" : "Add"} ${row.title}`}
-                onPress={() => (row.action ? onAction(row.action) : row.part && onPick(row.part))}
+                onPress={() =>
+                  row.action
+                    ? onAction(row.action)
+                    : row.attachmentLabel
+                      ? onPickAttachment(row.attachmentLabel)
+                      : row.part && onPick(row.part)
+                }
               />
             ))}
           </InsetGroup>
