@@ -138,6 +138,17 @@ expression: schema_for!(PrCreateGroupResult)
             }
           ]
         },
+        "merge_queue": {
+          "description": "The pull request sits in the base branch's merge queue. Detail reads fill\nit; list reads leave it absent.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PrMergeQueue"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "labels": {
           "type": "array",
           "items": {
@@ -191,6 +202,42 @@ expression: schema_for!(PrCreateGroupResult)
       },
       "required": [
         "merge_method"
+      ]
+    },
+    "PrMergeQueue": {
+      "description": "A merge queue entry: where the pull request waits for the base branch.",
+      "type": "object",
+      "properties": {
+        "position": {
+          "description": "1-based position in the queue.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "state": {
+          "description": "QUEUED | AWAITING_CHECKS | MERGEABLE | UNMERGEABLE | LOCKED",
+          "type": "string"
+        },
+        "estimated_time_to_merge": {
+          "description": "Seconds until it merges, when the host estimates one.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "enqueued_by": {
+          "description": "Who added it to the queue.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "position",
+        "state"
       ]
     },
     "PrLabel": {
