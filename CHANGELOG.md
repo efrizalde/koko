@@ -1,5 +1,17 @@
 # Versions and what shipped
 
+### Stable 0.2.0 · 2026-12-14
+
+Koko's desktop is rebuilt around your threads. The sidebar switches between Projects, which groups threads under sticky project headers with icons from the owning machine and keeps coordinators above their agents, and Activity, which sorts threads into Pinned, Active, Working, and Settled. You can settle an idle thread without archiving it, undo that, or reopen it later, and new activity brings it back. Each thread now restores its own right dock and a compact Thread details card with workspace and Git controls, agent lineage, workflow progress, tasks, linked PRs and issues, pins, and notes, plus optional live CPU, memory, and disk use (older daemons keep working without it). Side chats branch off the main conversation or a selection and hand context back through the composer without sending. Chat is faster and richer: Markdown links stay clickable while a reply streams, animated GIF and WebP play inline, videos click to play, and Mermaid diagrams and math render without a web view across chat, PRs, and issues, which also read GitHub, GitLab, Gitea, Bitbucket, and Azure DevOps formatting. Screen readers hear more roles and live announcements. The composer, model picker, and effort slider do far less work per keystroke and per streamed update. Usage compares cost, tokens, and turns by provider over time, with hourly detail for the last day, weekly active hours, and input, output, and cached token counts. Resume Session's agent and project menus open above the dialog again, searches stay on the selected machine, and repeated history scans are reused. Known limitation: Cursor lists legacy sessions after newer SDK sessions, so a recent legacy conversation can appear on a later page.
+
+- [Per-thread dock, thread details, and side chats](https://github.com/efrizalde/koko/pull/466)
+- [Projects and Activity sidebar views, settle and reopen](https://github.com/efrizalde/koko/pull/453)
+- [Faster chat, streaming links, inline media, Mermaid and math, multi-forge Markdown](https://github.com/efrizalde/koko/pull/485)
+- [Usage compares provider costs, tokens, and turns over time](https://github.com/efrizalde/koko/pull/448)
+- [Faster composer, model picker, and queue](https://github.com/efrizalde/koko/pull/452)
+- [Resume Session menus, machine routing, and search performance](https://github.com/efrizalde/koko/pull/486)
+- [Published macOS, Windows, Linux, and Android assets](https://github.com/efrizalde/koko/releases/tag/release-v0.2.0)
+
 ### Stable 0.1.13 · 2026-12-13
 
 The Windows desktop installer is back. Microsoft replaced the WebView2 bootstrapper behind its permanent link, which broke the pinned download check and left the 0.1.12 release without a Windows installer; the pin now matches the current file, and packaging still requires Microsoft's own signature before anything ships.
