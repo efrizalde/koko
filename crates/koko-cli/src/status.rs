@@ -138,15 +138,16 @@ fn discover_origin(dir: &Path) -> Result<String, String> {
     Ok(format!("http://{addr}"))
 }
 
-fn resolve_target(url: Option<String>, token: Option<String>, data_dir: Option<PathBuf>) -> Result<Target, Outcome> {
+fn resolve_target(url: Option<String>, token: Option<String>, data_dir: Option<PathBuf>) -> Result<Target, Box<Outcome>> {
     let explicit_dir = data_dir.is_some();
     let root = Endpoint::data_dir(data_dir);
     let (origin, recorded_pid) = match url {
         Some(raw) => {
-            let origin = readiness::validate_probe_url(&raw).map_err(|error| Outcome::failed(Class::Discovery, error.to_string()))?;
+            let origin =
+                readiness::validate_probe_url(&raw).map_err(|error| Box::new(Outcome::failed(Class::Discovery, error.to_string())))?;
             // A pid is only meaningful for the directory the caller named.
             let recorded_pid = match (explicit_dir, &root) {
-                (true, Some(dir)) => read_recorded_pid(dir).map_err(|m| Outcome::failed(Class::Discovery, m))?,
+                (true, Some(dir)) => read_recorded_pid(dir).map_err(|m| Box::new(Outcome::failed(Class::Discovery, m)))?,
                 _ => None,
             };
             (origin, recorded_pid)
@@ -154,22 +155,24 @@ fn resolve_target(url: Option<String>, token: Option<String>, data_dir: Option<P
         None => {
             let dir =
                 root.clone().ok_or_else(|| Outcome::failed(Class::Discovery, "no home directory to discover a daemon from".into()))?;
-            let origin = discover_origin(&dir).map_err(|m| Outcome::failed(Class::Discovery, m))?;
-            let recorded_pid = read_recorded_pid(&dir).map_err(|m| Outcome::failed(Class::Discovery, m))?;
+            let origin = discover_origin(&dir).map_err(|m| Box::new(Outcome::failed(Class::Discovery, m)))?;
+            let recorded_pid = read_recorded_pid(&dir).map_err(|m| Box::new(Outcome::failed(Class::Discovery, m)))?;
             (origin, recorded_pid)
         }
     };
-    let token =
-        match token.or_else(|| std::env::var("KOKO_TOKEN").ok()).filter(|t| !t.trim().is_empty()) {
-            Some(token) => token.trim().to_string(),
-            None => {
-                let dir = root.clone().ok_or_else(|| Outcome::failed(Class::Discovery, "no home directory to read a token from".into()))?;
-                let path = dir.join("daemon.token");
-                std::fs::read_to_string(&path).map(|text| text.trim().to_string()).ok().filter(|t| !t.is_empty()).ok_or_else(|| {
-                    Outcome::failed(Class::Discovery, format!("no token at {}; identity cannot be verified", path.display()))
-                })?
-            }
-        };
+    let token = match token.or_else(|| std::env::var("KOKO_TOKEN").ok()).filter(|t| !t.trim().is_empty()) {
+        Some(token) => token.trim().to_string(),
+        None => {
+            let dir =
+                root.clone().ok_or_else(|| Box::new(Outcome::failed(Class::Discovery, "no home directory to read a token from".into())))?;
+            let path = dir.join("daemon.token");
+            std::fs::read_to_string(&path)
+                .map(|text| text.trim().to_string())
+                .ok()
+                .filter(|t| !t.is_empty())
+                .ok_or_else(|| Outcome::failed(Class::Discovery, format!("no token at {}; identity cannot be verified", path.display())))?
+        }
+    };
     Ok(Target { origin, recorded_pid, token, data_dir: root })
 }
 
@@ -284,7 +287,7 @@ fn render(outcome: &Outcome, json: bool) {
 pub async fn run(url: Option<String>, token: Option<String>, data_dir: Option<PathBuf>, json: bool) -> i32 {
     let outcome = match resolve_target(url, token, data_dir) {
         Ok(target) => probe(&target).await,
-        Err(outcome) => outcome,
+        Err(outcome) => *outcome,
     };
     render(&outcome, json);
     outcome.exit_code()
