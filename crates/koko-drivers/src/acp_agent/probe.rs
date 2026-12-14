@@ -122,6 +122,7 @@ pub fn capabilities(result: &Value) -> AcpAgentCapabilities {
         list_sessions: flag("/sessionCapabilities/list"),
         fork: flag("/sessionCapabilities/fork"),
         images: flag("/promptCapabilities/image"),
+        audio: flag("/promptCapabilities/audio"),
         mcp_http: flag("/mcpCapabilities/http"),
         auth_methods: result.get("authMethods").and_then(Value::as_array).into_iter().flatten().filter_map(auth_method).collect(),
     }

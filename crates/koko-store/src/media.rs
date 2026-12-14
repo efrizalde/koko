@@ -257,7 +257,9 @@ impl<'a> Externalizer<'a> {
             EventPayload::TurnStarted { message, .. }
             | EventPayload::MessageSteered { message, .. }
             | EventPayload::AsyncQuestionsAnswered { message, .. } => self.message(message),
-            EventPayload::MessageQueued { message } | EventPayload::MessageQueueUpdated { message } => self.message(&mut message.message),
+            EventPayload::MessageQueued { message }
+            | EventPayload::MessageQueueUpdated { message }
+            | EventPayload::MessageQueueMerged { message, .. } => self.message(&mut message.message),
             EventPayload::VisualAnswered { message: Some(message), .. } => self.message(message),
             EventPayload::ImageReceived { source, media, .. } if media.is_none() => {
                 if let Some(made) = self.data_url(source)? {
@@ -324,7 +326,9 @@ pub fn payload_refs(payload: &EventPayload) -> Vec<MediaRef> {
         EventPayload::TurnStarted { message: m, .. }
         | EventPayload::MessageSteered { message: m, .. }
         | EventPayload::AsyncQuestionsAnswered { message: m, .. } => message(m, &mut out),
-        EventPayload::MessageQueued { message: m } | EventPayload::MessageQueueUpdated { message: m } => message(&m.message, &mut out),
+        EventPayload::MessageQueued { message: m }
+        | EventPayload::MessageQueueUpdated { message: m }
+        | EventPayload::MessageQueueMerged { message: m, .. } => message(&m.message, &mut out),
         EventPayload::VisualAnswered { message: Some(m), .. } => message(m, &mut out),
         EventPayload::ImageReceived { media: Some(media), .. } => out.push(media.clone()),
         _ => {}

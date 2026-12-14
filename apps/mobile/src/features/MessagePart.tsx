@@ -8,7 +8,7 @@ import { radius } from "../ui/theme";
 import { AgentResultsList, ThreadMessageCard } from "./OrchestrationParts";
 import { SystemRowLine } from "./CoordinatorCards";
 import { threadReferenceLabel } from "../../../../packages/koko-client/src/threadReferences";
-import { isTextAttachment } from "../../../../packages/koko-client/src/mediaTypes";
+import { formatDurationMs, isAudioAttachment, isTextAttachment } from "../../../../packages/koko-client/src/mediaTypes";
 import { AuthedImage } from "../ui/AuthedImage";
 import { AttachmentTextPreview } from "./AttachmentTextPreview";
 
@@ -151,8 +151,13 @@ export function MessagePart({
         size={15}
       />
       <T variant="footnote">
-        {part.type === "attachment" || part.type === "skill"
-          ? part.name
+        {part.type === "attachment"
+          ? part.name +
+            (isAudioAttachment(part.name, part.media_type) && part.duration_ms != null
+              ? ` · ${formatDurationMs(part.duration_ms)}`
+              : "")
+          : part.type === "skill"
+            ? part.name
           : part.type === "file_mention"
             ? part.path
             : (part.display_name ?? part.name)}

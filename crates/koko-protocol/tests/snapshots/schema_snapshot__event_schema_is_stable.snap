@@ -209,6 +209,28 @@ expression: schema_for!(ThreadEvent)
       ]
     },
     {
+      "description": "A queued follow-up merged into the one directly before it: `message`\nis the merged follow-up at the first row's position, and `merged_id`\nis the later row it absorbed, which leaves the queue.",
+      "type": "object",
+      "properties": {
+        "message": {
+          "$ref": "#/$defs/QueuedMessage"
+        },
+        "merged_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "kind": {
+          "type": "string",
+          "const": "message_queue_merged"
+        }
+      },
+      "required": [
+        "kind",
+        "message",
+        "merged_id"
+      ]
+    },
+    {
       "description": "A message was pinned or unpinned. Emitted with no turn id: a pin is\nthe user's organization of the thread, never part of a turn, so a\nrewind never truncates it. `pin` carries the full record when pinning.",
       "type": "object",
       "properties": {
@@ -3022,6 +3044,41 @@ expression: schema_for!(ThreadEvent)
           ]
         },
         {
+          "description": "Inline audio. `data` is base64 of the raw bytes in their original\nformat. The daemon writes this only into the provider's copy of a\nmessage whose audio attachment goes natively to a model that\naccepts audio; the stored message keeps the `Attachment`, so the\ntranscript names the file and no base64 lands in the event log.",
+          "type": "object",
+          "properties": {
+            "media_type": {
+              "type": "string"
+            },
+            "data": {
+              "type": "string"
+            },
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "duration_ms": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            },
+            "type": {
+              "type": "string",
+              "const": "audio"
+            }
+          },
+          "required": [
+            "type",
+            "media_type",
+            "data"
+          ]
+        },
+        {
           "description": "Uploaded attachment served by the daemon's HTTP asset route.",
           "type": "object",
           "properties": {
@@ -3037,6 +3094,15 @@ expression: schema_for!(ThreadEvent)
             },
             "size": {
               "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "duration_ms": {
+              "description": "Playing time of an audio attachment, when the daemon could read\nit from the file's own header. Absent when unknown.",
+              "type": [
+                "integer",
+                "null"
+              ],
               "format": "uint64",
               "minimum": 0
             },

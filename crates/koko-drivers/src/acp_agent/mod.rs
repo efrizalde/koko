@@ -147,6 +147,7 @@ impl Learned {
                     parameters: vec![],
                     variants: Vec::new(),
                     image_input: None,
+                    audio_input: None,
                 })
                 .collect();
         }
@@ -246,12 +247,14 @@ impl AcpAgentDriver {
         if let Some(capabilities) = &learned.capabilities {
             for model in &mut status.models {
                 model.image_input = Some(capabilities.images);
+                model.audio_input = Some(capabilities.audio);
             }
         }
         match self.probe_capabilities(launch, context).await {
             Ok(capabilities) => {
                 for model in &mut status.models {
                     model.image_input = Some(capabilities.images);
+                    model.audio_input = Some(capabilities.audio);
                 }
                 status.available = true;
                 status.version = capabilities.agent_version.clone();
