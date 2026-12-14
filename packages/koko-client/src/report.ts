@@ -26,6 +26,8 @@ export interface ReportNames {
   users?: readonly string[]
   /** Host names of this computer and the names people gave other machines. */
   machines?: readonly string[]
+  /** Home folders, replaced whole wherever they appear (a non-standard home is not caught by the path shapes). */
+  homes?: readonly string[]
 }
 
 export interface ProblemReport {
@@ -88,6 +90,8 @@ function stripSecrets(input: string): string {
     .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}/g, REDACTED.secret)
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, REDACTED.secret)
   // "Authorization: Bearer abc", "Bearer abc".
+  // Whole header values: a cookie header carries several credentials at once, and only the first looks like a key.
+  text = text.replace(/\b(Cookie|Set-Cookie|Authorization)(\s*:\s*)[^\r\n]+/gi, `$1$2${REDACTED.secret}`)
   text = text.replace(/\b(Bearer|Basic|Token)\s+[A-Za-z0-9._~+/=-]{8,}/gi, `$1 ${REDACTED.secret}`)
   // key=value, key: value, "key": "value" for credential-like keys.
   text = text.replace(new RegExp(String.raw`(["']?${SECRET_KEY}["']?\s*[:=]\s*)(["']?)(?:(?:Bearer|Basic|Token)\s+)?[^\s"',;&]+\2`, "gi"), `$1$2${REDACTED.secret}$2`)
@@ -129,7 +133,13 @@ function stripAddresses(input: string): string {
  * pairing links and network addresses replaced by a `<…>` marker. Always safe to call twice.
  */
 export function redactForReport(text: string, names: ReportNames = {}): string {
-  let out = stripSecrets(text)
+  let out = text
+  // The home folder first, whole: what follows it in a path is the person's own filing.
+  for (const home of [...(names.homes ?? [])].sort((a, b) => b.length - a.length)) {
+    const trimmed = home.trim().replace(/[\\/]+$/, "")
+    if (trimmed.length >= 3) out = out.split(trimmed).join(REDACTED.path)
+  }
+  out = stripSecrets(out)
   out = out.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}/g, REDACTED.email)
   out = stripPaths(out)
   // Names before addresses: a computer's name often ends in ".local".
@@ -182,9 +192,11 @@ export function buildProblemReport(view: Pick<ProblemView, "kind" | "subject" | 
   return { title, body: lines.join("\n").trimEnd() }
 }
 
+const issueUrl = (title: string, body: string) => `${REPORT_REPO_URL}/issues/new?title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}`
+
 /** The address that opens GitHub's new-issue page with `report` filled in; the body is shortened to fit when it has to be. */
 export function reportIssueUrl(report: ProblemReport): string {
-  const make = (body: string) => `${REPORT_REPO_URL}/issues/new?title=${encodeURIComponent(report.title)}&body=${encodeURIComponent(body)}`
+  const make = (body: string) => issueUrl(report.title, body)
   let body = report.body
   let url = make(body)
   while (url.length > URL_LIMIT && body.length > 200) {
@@ -192,4 +204,77 @@ export function reportIssueUrl(report: ProblemReport): string {
     url = make(body)
   }
   return url
+}
+
+/** The report as plain text for the clipboard: the same title and body the issue address carries. */
+export function reportClipboardText(report: ProblemReport): string {
+  return `${report.title}\n\n${report.body}`
+}
+
+export interface CrashReportInput {
+  /** The crash file's text (version, OS, message, backtrace), unredacted. */
+  crash: string
+  /** The app log's last lines, unredacted. */
+  log?: string
+  /** The crash message, for the title. */
+  titleHint?: string
+}
+
+/** Each attachment's starting share of the body, before the address limit trims further. */
+const CRASH_LIMIT = 4000
+const LOG_LIMIT = 4000
+
+/** The head of `text`: a crash's cause and first frames come first. */
+function headOf(text: string, limit: number): string {
+  if (text.length <= limit) return text
+  return `${text.slice(0, limit).trimEnd()}\n[…]`
+}
+
+/** The newest whole lines of `text` that fit `limit`: a log's end is where the crash happened. */
+function tailOf(text: string, limit: number): string {
+  if (text.length <= limit) return text
+  const tail = text.slice(text.length - limit)
+  const firstBreak = tail.indexOf("\n")
+  return `[…]\n${(firstBreak >= 0 ? tail.slice(firstBreak + 1) : tail).trimStart()}`
+}
+
+/**
+ * The prefilled issue for a crash from the previous run, with the crash file and the app log's tail attached. Both are
+ * redacted here, before any preview, and the composed body is trimmed until the issue address carries it whole: the log
+ * gives up its oldest lines first, then the crash gives up its last frames, so submitting and copying carry identical text.
+ */
+export function buildCrashReport(input: CrashReportInput, environment: ReportEnvironment = {}, names: ReportNames = {}): ProblemReport {
+  const clean = (text: string) => redactForReport(text, names)
+  const hint = clean(input.titleHint ?? "").replace(/\s+/g, " ").trim()
+  const title = graphemePrefix(hint ? `Crash: ${hint}` : "Koko closed unexpectedly", 140)
+  let crash = headOf(clean(input.crash).trim(), CRASH_LIMIT)
+  let log = tailOf(clean(input.log ?? "").trim(), LOG_LIMIT)
+  const software = [environment.app && `Koko ${environment.app}`, environment.daemon && `daemon ${environment.daemon}`].filter(Boolean).join(", ")
+  const system = [environment.os, environment.arch].filter(Boolean).join(" ")
+  const compose = () => {
+    const crashFence = fenceFor(crash)
+    const logFence = fenceFor(log)
+    return [
+      "**What I was doing**",
+      "",
+      "",
+      "**Crash**",
+      crashFence,
+      crash,
+      crashFence,
+      "",
+      ...(log ? ["**App log (last lines)**", logFence, log, logFence, ""] : []),
+      "**This computer**",
+      ...(software ? [`- ${clean(software)}`] : []),
+      ...(system ? [`- ${clean(system)}`] : []),
+    ].join("\n").trimEnd()
+  }
+  let body = compose()
+  while (issueUrl(title, body).length > URL_LIMIT && (log.length > 0 || crash.length > 200)) {
+    if (log.length > 0) log = tailOf(log.replace(/^\[…\]\n/, ""), Math.floor(log.length * 0.7))
+    else crash = headOf(crash.replace(/\n\[…\]$/, ""), Math.floor(crash.length * 0.8))
+    if (log.length <= 8) log = ""
+    body = compose()
+  }
+  return { title, body }
 }

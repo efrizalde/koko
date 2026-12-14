@@ -40,8 +40,14 @@ try {
   assert.equal(await a.getByTestId('pr-card-merge').count(), 1, 'only the ready pull request offers Merge')
 
   const details = fixture.calls.filter(m => m === 'github.pr.detail').length
-  await a.getByTestId('pr-card-merge').click()
+  // The menu beside Merge lists every method; picking one asks to merge that way.
+  await a.getByTestId('pr-card-merge-menu').click()
+  for (const m of ['merge', 'squash', 'rebase']) await a.getByTestId(`pr-card-merge-${m}`).waitFor({ timeoutMs: 5000 })
+  await Bun.sleep(300)
+  await shot('pr-card-merge-menu')
+  await a.getByTestId('pr-card-merge-rebase').click()
   await a.getByTestId('pr-card-confirm').waitFor({ timeoutMs: 5000 })
+  assert.match(await painted(), /Rebase and merge #108/, 'the confirm names the picked method')
   await Bun.sleep(300)
   await shot('pr-card-merge-confirm')
   await a.getByTestId('pr-card-confirm-submit').click()
@@ -50,6 +56,7 @@ try {
   assert.ok(merge, 'Merge sends github.pr.action')
   assert.equal(merge.number, 108)
   assert.equal(merge.head_sha, '1234567890abcdef')
+  assert.equal(merge.merge_method, 'rebase', 'the merge uses the method picked from the menu')
   assert.ok(fixture.calls.filter(m => m === 'github.pr.detail').length > details, 'the card reads the pull request again after merging')
   await a.getByTestId('pr-card-open-acme/app#108').click()
   await a.getByTestId('tab-body-pr:pages-fixture:108').getByTestId('pr-detail').waitFor({ timeoutMs: 5000 })

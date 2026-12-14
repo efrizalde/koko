@@ -34,6 +34,8 @@ export const SETTINGS_SECTIONS = [
   section('preview', 'general', 'Preview', 'allowed folders preview folders pages outside projects'),
   // Appearance
   section('theme', 'appearance', 'Theme', 'light dark system appearance color scheme'),
+  section('light-theme', 'appearance', 'Light theme', 'contrast window translucent glass solid opacity blur sidebar content surface backdrop clear mica acrylic advanced reset'),
+  section('dark-theme', 'appearance', 'Dark theme', 'contrast window translucent glass solid opacity blur sidebar content surface backdrop clear mica acrylic advanced reset'),
   section('size', 'appearance', 'Size', 'interface size zoom scale text bigger smaller'),
   section('motion', 'appearance', 'Motion', 'panel animation duration reduce motion instant'),
   section('transcript', 'appearance', 'Transcript', 'tool calls density hide successful failed'),
@@ -41,8 +43,6 @@ export const SETTINGS_SECTIONS = [
   section('editor', 'appearance', 'Editor', 'autosave delay save file typing'),
   section('diffs', 'appearance', 'Diffs', 'default layout unified split side by side diff layout'),
   section('panels', 'appearance', 'Panels', 'open panels as work finishes proactive dock'),
-  section('light-theme', 'appearance', 'Light theme', 'window translucent glass solid opacity blur sidebar content surface backdrop advanced reset'),
-  section('dark-theme', 'appearance', 'Dark theme', 'window translucent glass solid opacity blur sidebar content surface backdrop advanced reset'),
   // Notifications
   section('agent-activity', 'notifications', 'Agent activity', 'show agent notifications badge count finishes fails input alerts sound'),
   section('system-notifications', 'notifications', 'System notifications', 'notification access permission enable send test'),

@@ -152,6 +152,7 @@ fn sharing_writes_an_entry_that_reads_back_with_the_same_hash() {
         updated_at: now,
         home_machine_id: String::new(),
         paused_reason: None,
+        waiting_reason: None,
         moved_thread: None,
         repo: None::<ScheduleRepoSource>,
     };

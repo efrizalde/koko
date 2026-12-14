@@ -32,12 +32,12 @@ Export the scratch daemon and client settings for capture commands too. By defau
 | `KOKO_APPEARANCE`, `KOKO_REDUCED_MOTION`, `KOKO_OPAQUE` | Fix the mode, disable spatial motion, or force an opaque launch. |
 | `KOKO_GPUIX_THREAD` | Open a specified thread by title or ID. |
 | `KOKO_WINDOW_MATERIAL` | Choose solid, whole-window, or sidebar-only material. |
-| `KOKO_WINDOW_OPACITY`, `KOKO_WINDOW_CONTENT_OPACITY` | Pin frame/sidebar and content coats from 15–100. |
-| `KOKO_WINDOW_SURFACE_OPACITY` | Pin composer/menu/card tint from 30–100. |
+| `KOKO_WINDOW_OPACITY`, `KOKO_WINDOW_CONTENT_OPACITY` | Pin frame/sidebar and content coats from 0–100. |
+| `KOKO_WINDOW_SURFACE_OPACITY` | Pin composer/menu/card tint from 0–100. |
 | `KOKO_GLASS_FROST`, `KOKO_WINDOW_BLUR` | Select frost classes and a 1–64 or automatic blur. |
 | `KOKO_WINDOW_BLUR_FAIL` | Exercise the unavailable-blur fallback. |
 | `KOKO_TRANSLUCENCY_SINGLE_FILL` | Compare reduced overdraw in Solid and Sidebar modes. |
 
-The development material pins apply to both themes without writing preferences. In regular settings, the dark/light readability floors are 65% and 55%. Nearly opaque whole-window materials and the light sidebar variant can drop the desktop blur.
+The development material pins apply to both themes without writing preferences. Sidebar, content and surface opacity each span 0–100%. At 0% the app tint disappears. On Windows 11, choose Clear to remove the system blur and tint as well. Each theme remembers its own backdrop and text and icon contrast. At 100% content opacity, Sidebar only keeps the content and its controls solid.
 
 For output files, use the [packager](packaging/README.md). For synthetic states and timing, see the [visual tools](visual/README.md) and [performance index](perf/README.md).

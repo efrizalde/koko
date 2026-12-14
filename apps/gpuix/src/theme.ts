@@ -9,7 +9,7 @@ import {
   type ThemeVariant,
 } from './shared/lib/kit/theme/theme.logic.ts'
 import type { DesktopMaterial } from './platform/desktopMaterial.ts'
-import { OPACITY_MIN, SINGLE_FILL, SURFACE_MIN, coatFloor, effectiveSurface, glassRecipe, materialCoverage, materialVars, opacityVarsFor, surfaceFloor, surfaceScale, type WindowScope } from './platform/translucency.ts'
+import { SINGLE_FILL, SURFACE_DEFAULT, glassRecipe, materialVars, opacityVarsFor, surfaceScale, type WindowScope } from './platform/translucency.ts'
 import { FONTS } from './platform/fonts.ts'
 
 type Vars = Record<string, string>
@@ -89,12 +89,36 @@ function opaqueVars(variant: ThemeVariant): Vars {
   })()
 }
 
-const opacityMinimumCache: Partial<Record<ThemeVariant, { coat: number; surface: number }>> = {}
-export function opacityMinimums(variant: ThemeVariant) {
-  const colors = opaqueVars(variant)
-  return opacityMinimumCache[variant] ??= {
-    coat: Math.max(OPACITY_MIN, coatFloor(variant, colors)),
-    surface: Math.max(SURFACE_MIN, surfaceFloor(variant, colors)),
+// At 100% primary text is already black or white. The second half strengthens
+// lower-emphasis text, icons and dividers without changing background opacity.
+// The desktop emits resolved aliases, so update those alongside the base tokens.
+function boostForegrounds(raw: Vars, variant: ThemeVariant, amount: number) {
+  const target = variant === 'light' ? 0 : 255
+  const strength = Math.min(1, amount / 100)
+  const extra = Math.min(1, Math.max(0, amount / 100 - 1))
+  const toward = (from: number, to: number) => from + (to - from) * strength
+  const group = (token: string, maxAlpha: number, aliases: string[] = []) => {
+    const color = parseColor(raw[token]!)
+    if (!color) return
+    const [r, g, b, a] = color
+    const alpha = toward(a, Math.max(a, maxAlpha))
+    const value = rgba([toward(r, target), toward(g, target), toward(b, target), alpha + (1 - alpha) * extra])
+    for (const key of [token, ...aliases]) raw[key] = value
+  }
+  group('--color-text-foreground', 1, [
+    '--foreground', '--card-foreground', '--popover-foreground', '--sidebar-foreground', '--sidebar-accent-foreground',
+    '--color-token-foreground', '--color-token-input-foreground', '--color-token-list-active-selection-foreground',
+  ])
+  group('--color-text-foreground-secondary', 0.95, ['--muted-foreground', '--color-token-description-foreground'])
+  group('--color-text-foreground-tertiary', 0.8, ['--color-token-disabled-foreground', '--color-token-input-placeholder-foreground'])
+  group('--color-icon-primary', 1, ['--color-token-list-active-selection-icon-foreground'])
+  group('--color-icon-secondary', 0.92)
+  group('--color-icon-tertiary', 0.76)
+  if (extra > 0) {
+    for (const key of ['--color-border-light', '--color-border', '--color-border-heavy']) {
+      const color = parseColor(raw[key]!)
+      if (color) raw[key] = rgba([target, target, target, Math.min(1, color[3] * (1 + extra * 2))])
+    }
   }
 }
 
@@ -103,9 +127,10 @@ export function opacityMinimums(variant: ThemeVariant) {
  * `raw` and served by `materialFor`, which also carries the Surface opacity tints (`GlassTokens`). A slider step therefore
  * does not make a new `Theme`, and the views that read the theme do not render again.
  */
-function build(variant: ThemeVariant, scope: WindowScope = 'none', contrast = false, reduceTransparency = false) {
+function build(variant: ThemeVariant, scope: WindowScope = 'none', contrast = false, reduceTransparency = false, contrastBoost = 0) {
   const opaque = opaqueVars(variant)
   const raw: Vars = { ...opaque, ...materialVars(variant, opaque, scope, 100, 100) }
+  if (contrastBoost) boostForegrounds(raw, variant, contrastBoost)
   for (const name of opacityVarsFor(scope)) delete raw[name]
   const v = (name: string) => resolve(raw[name] ?? 'transparent', raw)
   const popover = v('--app-opaque-popover')
@@ -216,19 +241,18 @@ export type Theme = ReturnType<typeof build>
 
 export const THEMES: Record<ThemeVariant, Theme> = { dark: build('dark'), light: build('light') }
 
-const derived = new Map<string, Theme>()
+const derived = new Map<string, { boost: number; theme: Theme }>()
 /**
- * The theme for a window scope, with the accessibility display options applied. Built once per combination; the glass
- * opacity is not part of it (`materialFor`), so the map stays at a handful of entries.
+ * Retain only the latest boost per scope and accessibility combination. Dragging the
+ * contrast slider should not keep a full copy of the palette for every step.
  */
-export function themeFor(variant: ThemeVariant, scope: WindowScope, contrast: boolean, reduceTransparency: boolean): Theme {
-  if (scope === 'none' && !contrast && !reduceTransparency) return THEMES[variant]
+export function themeFor(variant: ThemeVariant, scope: WindowScope, contrast: boolean, reduceTransparency: boolean, boost = 0): Theme {
+  if (!boost && scope === 'none' && !contrast && !reduceTransparency) return THEMES[variant]
   const key = `${variant}:${scope}:${contrast}:${reduceTransparency}`
-  let theme = derived.get(key)
-  if (!theme) {
-    theme = build(variant, scope, contrast, reduceTransparency)
-    derived.set(key, theme)
-  }
+  const cached = derived.get(key)
+  if (cached?.boost === boost) return cached.theme
+  const theme = build(variant, scope, contrast, reduceTransparency, boost)
+  derived.set(key, { boost, theme })
   return theme
 }
 export const derivedThemeCount = () => derived.size
@@ -272,9 +296,9 @@ export interface GlassTokens {
  * resolved rgba() string.
  */
 export interface Material {
-  /** The app root fill and the rail, title bar and gutters: whole window → coat, Sidebar only → shell, none → the opaque frame. */
+  /** Root coat shared by all regions. */
   frame: string
-  /** The thread panel's coat: Sidebar only → over the shell, whole window → the extra coat its opacity needs (clear at equal opacities), none → the opaque panel. Also the settings list. */
+  /** Extra sidebar tint over the root, also used on the rail and title bar. */
   sidebar: string
   /** What the thread panel paints in the app shell: `sidebar`, or with `SINGLE_FILL` that coat already stacked on the shell. */
   panel: string
@@ -299,11 +323,11 @@ const MAX_MATERIALS = 64
 const INK: Record<ThemeVariant, [number, number, number]> = { dark: [252, 252, 252], light: [13, 13, 13] }
 const rgbaOf = (rgb: readonly number[], alpha: number) => `rgba(${rgb[0]}, ${rgb[1]}, ${rgb[2]}, ${alpha})`
 
-function glassTokens(variant: ThemeVariant, scope: WindowScope, opaque: Vars, surfaceOpacity: number | null, popover: string): GlassTokens {
+function glassTokens(variant: ThemeVariant, scope: WindowScope, surfaceOpacity: number | null, popover: string): GlassTokens {
   if (scope !== 'window') {
     return { on: false, raised: '', raisedHover: '', band: '', rim: '', highlight: '', frost: '', frostStacked: popover, frostMenu: popover, frostHover: '', frostRim: '', frostHighlight: '', pillRim: '', denseFloat: '', denseHover: '', recess: '', recessRim: '', recessShade: '' }
   }
-  const r = glassRecipe(variant, surfaceScale(variant, effectiveSurface(variant, opaque, surfaceOpacity)))
+  const r = glassRecipe(variant, surfaceScale(variant, surfaceOpacity ?? SURFACE_DEFAULT[variant]))
   const fill = (name: keyof typeof r) => rgbaOf(r[name].rgb, r[name].alpha)
   const dark = variant === 'dark'
   return {
@@ -332,11 +356,11 @@ function glassTokens(variant: ThemeVariant, scope: WindowScope, opaque: Vars, su
  */
 export function materialFor(variant: ThemeVariant, scope: WindowScope, sidebarOpacity: number, contentOpacity = 100, surfaceOpacity: number | null = null, desktop: DesktopMaterial = 'vibrancy'): Material {
   const base = scope === 'none' ? `${variant}:none` : scope === 'sidebar' ? `${variant}:sidebar:${sidebarOpacity}` : `${variant}:window:${sidebarOpacity}:${contentOpacity}:${surfaceOpacity ?? ''}`
-  const key = scope !== 'none' && (desktop === 'none' || (desktop === 'dwm' && scope === 'sidebar')) ? `${base}:${desktop}` : base
+  const key = scope !== 'none' && desktop === 'none' ? `${base}:${desktop}` : base
   let material = materials.get(key)
   if (material) return material
   const opaque = opaqueVars(variant)
-  const raw: Vars = { ...opaque, ...materialVars(variant, opaque, scope, sidebarOpacity, contentOpacity, desktop) }
+  const raw: Vars = { ...opaque, ...materialVars(variant, opaque, scope, sidebarOpacity, contentOpacity) }
   const v = (name: string) => resolve(raw[name] ?? 'transparent', raw)
   // No desktop material behind the window on this OS (`platform/desktopMaterial.ts`): the window is opaque, so the frame
   // coat sits on the Solid frame colour instead of on whatever the cleared window would show (black or white).
@@ -347,16 +371,13 @@ export function materialFor(variant: ThemeVariant, scope: WindowScope, sidebarOp
     sidebar,
     panel: SINGLE_FILL && scope === 'sidebar' ? stack(sidebar, frame) : sidebar,
     content: v('--app-content-surface'),
-    glass: glassTokens(variant, scope, opaque, surfaceOpacity, v('--app-opaque-popover')),
+    glass: glassTokens(variant, scope, surfaceOpacity, v('--app-opaque-popover')),
   }
   materials.set(key, material)
   if (materials.size > MAX_MATERIALS) materials.delete(materials.keys().next().value!)
   return material
 }
 export const materialCount = () => materials.size
-
-/** The lowest alpha any visible region paints for a scope and the opacities (`platform/translucency.ts`); the window backing follows it. */
-export const windowCoverage = (variant: ThemeVariant, scope: WindowScope, sidebarOpacity: number, contentOpacity = 100, desktop: DesktopMaterial = 'vibrancy') => materialCoverage(variant, opaqueVars(variant), scope, sidebarOpacity, contentOpacity, desktop)
 
 export const FONT_UI = '.SystemUIFont'
 /** Menlo on macOS, the bundled JetBrains Mono elsewhere (`platform/fonts.ts`). */

@@ -806,4 +806,43 @@ mod schedule_tests {
         t.fixture.store.schedule_save(&row).unwrap();
         assert!(refusal(t.fixture.orchestrator.schedule_share(SchedulesShareParams { id: row.id, key: String::new() }).unwrap_err()).contains("named computer"));
     }
+
+    #[tokio::test]
+    async fn a_due_run_waits_for_a_confirmed_wake_and_then_runs_once() {
+        use crate::schedules::wake::{WakeEvent, WakeRelease, WakeSample};
+        let t = Scheduled::new();
+        let due = utc("2026-11-29T09:00:00Z");
+        let schedule = t.due_at(t.draft(ScheduleTiming::Daily { time: "09:00".into() }, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce), due);
+        let sample = |wall: DateTime<Utc>, mono_secs: u64, locked: bool| WakeSample {
+            wall,
+            mono: std::time::Duration::from_secs(mono_secs),
+            locked: Some(locked),
+            display_asleep: Some(locked),
+            input_idle: None,
+        };
+        let orchestrator = &t.fixture.orchestrator;
+        // Awake and unlocked an hour before the due time, then the lid closes over it.
+        assert_eq!(orchestrator.schedules_observe_wake(sample(due - chrono::Duration::hours(1), 0, false)), None);
+        assert_eq!(orchestrator.schedules_observe_wake(sample(due, 30, true)), Some(WakeEvent::Pending));
+        // A brief background wake a minute after the due time starts nothing and drops nothing.
+        orchestrator.schedules_fire_due(due + chrono::Duration::minutes(1)).await.unwrap();
+        assert!(t.runs(schedule.id).is_empty(), "a dark wake never starts a run");
+        assert_eq!(t.fixture.store.schedule_get(schedule.id).unwrap().unwrap().next_run_at, Some(due), "the due time stays put");
+        let detail = orchestrator.schedule_detail(SchedulesGetParams { id: schedule.id, run_limit: None }).unwrap();
+        assert!(detail.schedule.waiting_reason.as_deref().is_some_and(|reason| reason.contains("confirmed wake")), "{:?}", detail.schedule.waiting_reason);
+        // It suspends again, then the person opens the lid and unlocks: the run starts, once.
+        assert_eq!(orchestrator.schedules_observe_wake(sample(due + chrono::Duration::hours(2), 90, true)), None);
+        assert_eq!(
+            orchestrator.schedules_observe_wake(sample(due + chrono::Duration::hours(2) + chrono::Duration::seconds(5), 95, false)),
+            Some(WakeEvent::Confirmed(WakeRelease::Unlock))
+        );
+        orchestrator.schedules_fire_due(due + chrono::Duration::hours(2) + chrono::Duration::seconds(5)).await.unwrap();
+        let runs = t.settled(schedule.id).await;
+        assert_eq!(runs.len(), 1, "the held run runs once");
+        assert_eq!(runs[0].outcome, ScheduleRunOutcome::Started);
+        assert_eq!(runs[0].trigger, ScheduleRunTrigger::CatchUp);
+        assert!(runs[0].reason.as_deref().is_some_and(|reason| reason.contains("confirmed wake") && reason.contains("unlocked")), "{:?}", runs[0].reason);
+        let detail = orchestrator.schedule_detail(SchedulesGetParams { id: schedule.id, run_limit: None }).unwrap();
+        assert_eq!(detail.schedule.waiting_reason, None, "the wait is over");
+    }
 }

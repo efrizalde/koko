@@ -25,6 +25,10 @@ export type WindowMaterial = 'solid' | 'translucent'
 /** Window translucency per theme variant (the source's `WindowTranslucency` plus its pack's `opaqueWindows`). */
 export interface VariantMaterial {
   material: WindowMaterial
+  /** Text and icon contrast, also active in Solid mode. */
+  contrastBoost: number
+  /** On Windows, bypass both system materials and show the desktop directly. */
+  clearBackdrop: boolean
   /** Coat behind the thread panel and the window frame, OPACITY_MIN…100. */
   sidebarOpacity: number
   /** Coat behind the conversation and every route page, OPACITY_MIN…100. 100 = "Sidebar only". */
@@ -35,13 +39,14 @@ export interface VariantMaterial {
   blur: number | null
   /**
    * How solid the frosted and raised surfaces are (composer, menus, pills, cards): the composer's frost alpha in percent.
-   * null = the recipe default for the variant (`SURFACE_DEFAULT`). Held at the readability floor (`effectiveSurface`).
+   * null = the recipe default for the variant (`SURFACE_DEFAULT`).
    */
   surfaceOpacity: number | null
 }
 export type WindowScope = 'none' | 'sidebar' | 'window'
 
-export const OPACITY_MIN = 15 // source WINDOW_TRANSLUCENCY_OPACITY_MIN
+export const CONTRAST_MAX = 200
+export const OPACITY_MIN = 0
 export const BLUR_MIN = 1 // source DESKTOP_WINDOW_BLUR_RADIUS_MIN
 export const BLUR_MAX = 64 // source DESKTOP_WINDOW_BLUR_RADIUS_MAX
 export const NATIVE_BLUR_MAX = 100 // WindowMaterial.m kMaxBlurRadius (native clamp)
@@ -59,11 +64,9 @@ export const DEFAULT_SIDEBAR_ONLY = true
 export const defaultBlur = (platform: NodeJS.Platform = process.platform): number | null => platform === 'darwin' ? 64 : null
 export function defaultVariantMaterial(platform: NodeJS.Platform = process.platform, desktop: DesktopMaterial = DESKTOP_MATERIAL): VariantMaterial {
   const sharp = platform === 'linux' && desktop !== 'linux-blur'
-  return { material: sharp ? 'solid' : 'translucent', sidebarOpacity: sharp ? 97 : 90, contentOpacity: DEFAULT_SIDEBAR_ONLY ? 100 : 90, lastContentOpacity: sharp ? 97 : 90, blur: defaultBlur(platform), surfaceOpacity: sharp ? 95 : null }
+  return { contrastBoost: 0, clearBackdrop: false, material: sharp ? 'solid' : 'translucent', sidebarOpacity: sharp ? 97 : 90, contentOpacity: DEFAULT_SIDEBAR_ONLY ? 100 : 90, lastContentOpacity: sharp ? 97 : 90, blur: defaultBlur(platform), surfaceOpacity: sharp ? 95 : null }
 }
 export const DEFAULT_VARIANT_MATERIAL = defaultVariantMaterial()
-/** Sidebar only also makes the thread panel glass (the source's own `--app-sidebar-surface`); false keeps it opaque. */
-export const SIDEBAR_ONLY_PANEL_GLASS = true
 /** Content opacity 100 is the "Sidebar only" preset. */
 export const isSidebarOnly = (m: Pick<VariantMaterial, 'contentOpacity'>) => m.contentOpacity >= 100
 
@@ -73,17 +76,19 @@ const integerInRange = (value: unknown, min: number, max: number, fallback: numb
   typeof value !== 'number' || !Number.isFinite(value) ? fallback : Math.round(Math.min(max, Math.max(min, value)))
 
 /** The source's `normalizeWindowTranslucency`, plus `material`. Anything unusable falls back to the default. */
-export function normalizeVariantMaterial(value: unknown): VariantMaterial {
+export function normalizeVariantMaterial(value: unknown, legacyBoost?: unknown): VariantMaterial {
   const v = isRecord(value) ? value : {}
   const fallback = DEFAULT_VARIANT_MATERIAL
   return {
     material: v.material === 'solid' || v.material === 'translucent' ? v.material : fallback.material,
+    contrastBoost: integerInRange(v.contrastBoost ?? legacyBoost, 0, CONTRAST_MAX, 0),
+    clearBackdrop: v.clearBackdrop === true,
     sidebarOpacity: integerInRange(v.sidebarOpacity, OPACITY_MIN, 100, fallback.sidebarOpacity),
     contentOpacity: integerInRange(v.contentOpacity, OPACITY_MIN, 100, fallback.contentOpacity),
     // 100 would make the preset restore itself: only a content opacity below 100 is worth coming back to.
     lastContentOpacity: typeof v.lastContentOpacity === 'number' && v.lastContentOpacity < 99.5 ? integerInRange(v.lastContentOpacity, OPACITY_MIN, 99, fallback.lastContentOpacity) : fallback.lastContentOpacity,
     blur: typeof v.blur === 'number' && Number.isFinite(v.blur) ? integerInRange(v.blur, BLUR_MIN, BLUR_MAX, BLUR_MIN) : v.blur === null ? null : fallback.blur,
-    surfaceOpacity: typeof v.surfaceOpacity === 'number' && Number.isFinite(v.surfaceOpacity) ? integerInRange(v.surfaceOpacity, SURFACE_MIN, 100, SURFACE_MIN) : v.surfaceOpacity === null ? null : fallback.surfaceOpacity,
+    surfaceOpacity: typeof v.surfaceOpacity === 'number' && Number.isFinite(v.surfaceOpacity) ? integerInRange(v.surfaceOpacity, OPACITY_MIN, 100, OPACITY_MIN) : v.surfaceOpacity === null ? null : fallback.surfaceOpacity,
   }
 }
 
@@ -103,7 +108,8 @@ function normalizeVariantMaterialV2(v: Record<string, unknown>) {
   const fallback = DEFAULT_VARIANT_MATERIAL
   return {
     material: v.material === 'solid' || v.material === 'translucent' ? v.material : fallback.material,
-    opacity: integerInRange(v.opacity, OPACITY_MIN, 100, fallback.sidebarOpacity),
+    // Version 2 stored a single opacity with a 15% minimum.
+    opacity: integerInRange(v.opacity, 15, 100, fallback.sidebarOpacity),
     blur: typeof v.blur === 'number' && Number.isFinite(v.blur) ? integerInRange(v.blur, BLUR_MIN, BLUR_MAX, BLUR_MIN) : v.blur === null ? null : fallback.blur,
     sidebarOnly: typeof v.sidebarOnly === 'boolean' ? v.sidebarOnly : DEFAULT_SIDEBAR_ONLY,
   }
@@ -113,7 +119,11 @@ function normalizeVariantMaterialV2(v: Record<string, unknown>) {
 export function migrateWindow(saved: unknown): Record<ThemeVariant, VariantMaterial> {
   const file = isRecord(saved) ? saved : {}
   const window = isRecord(file.window) ? file.window : {}
-  if (file.version === 3) return { dark: normalizeVariantMaterial(window.dark), light: normalizeVariantMaterial(window.light) }
+  // Early v3 files had a single contrast setting shared by both themes.
+  if (file.version === 3) return {
+    dark: normalizeVariantMaterial(window.dark, file.contrastBoost),
+    light: normalizeVariantMaterial(window.light, file.contrastBoost),
+  }
   if (file.version === 2) return { dark: migrateV2(window.dark), light: migrateV2(window.light) }
   // The old switch asked for glass content: keep that, whole window, even if new installs default to Sidebar only.
   if (file.version === undefined && file.translucent === true) {
@@ -124,14 +134,14 @@ export function migrateWindow(saved: unknown): Record<ThemeVariant, VariantMater
 }
 
 /** The Advanced section's values (§5.4) at their defaults: Sidebar only keeps the content at 100, else it is 90. */
-export function advancedDefaults(m: Pick<VariantMaterial, 'contentOpacity'>): Pick<VariantMaterial, 'sidebarOpacity' | 'contentOpacity' | 'lastContentOpacity' | 'blur' | 'surfaceOpacity'> {
+export function advancedDefaults(m: Pick<VariantMaterial, 'contentOpacity'>): Pick<VariantMaterial, 'sidebarOpacity' | 'contentOpacity' | 'lastContentOpacity' | 'blur' | 'surfaceOpacity' | 'clearBackdrop' | 'contrastBoost'> {
   const d = DEFAULT_VARIANT_MATERIAL
-  return { sidebarOpacity: d.sidebarOpacity, contentOpacity: isSidebarOnly(m) ? 100 : d.lastContentOpacity, lastContentOpacity: d.lastContentOpacity, blur: d.blur, surfaceOpacity: d.surfaceOpacity }
+  return { contrastBoost: 0, clearBackdrop: false, sidebarOpacity: d.sidebarOpacity, contentOpacity: isSidebarOnly(m) ? 100 : d.lastContentOpacity, lastContentOpacity: d.lastContentOpacity, blur: d.blur, surfaceOpacity: d.surfaceOpacity }
 }
 /** Whether the Advanced values already equal their defaults (the Sidebar only preset aside); the Reset button is disabled then. */
 export function isAdvancedDefault(m: VariantMaterial, variant: ThemeVariant): boolean {
   const d = advancedDefaults(m)
-  return m.sidebarOpacity === d.sidebarOpacity && m.blur === d.blur && (isSidebarOnly(m) || m.contentOpacity === d.contentOpacity)
+  return m.contrastBoost === 0 && !m.clearBackdrop && m.sidebarOpacity === d.sidebarOpacity && m.blur === d.blur && (isSidebarOnly(m) || m.contentOpacity === d.contentOpacity)
     && (m.surfaceOpacity === d.surfaceOpacity || (d.surfaceOpacity === null && m.surfaceOpacity === SURFACE_DEFAULT[variant]))
 }
 
@@ -139,9 +149,6 @@ export function resolveScope(m: Pick<VariantMaterial, 'material' | 'contentOpaci
   if (opaqueWindow || a11y.reduceTransparency || a11y.increaseContrast || m.material === 'solid') return 'none'
   return isSidebarOnly(m) ? 'sidebar' : 'window'
 }
-
-// Source RAIL_SHELL_OPACITY_RATIO_BY_VARIANT.
-const SHELL_RATIO: Record<ThemeVariant, number> = { dark: 64 / 72, light: 82 / 38 }
 
 const mix = (color: string, percent: number) => `color-mix(in srgb, ${color} ${percent}%, transparent)`
 
@@ -192,7 +199,7 @@ const coatColor = (variant: ThemeVariant, surface: Rgba): Rgba =>
  * Readability floor for the coat (Zeron's `contrast_checked_tint_alpha`, `crates/ui/src/theme.rs`): the least opacity, in
  * 5% steps, at which text reaches 4.5:1 and secondary text 3:1 over the worst desktop for the variant, white behind a dark
  * coat and black behind a light one, both on the coat alone and under the raised tint that cards stack on it.
- * The default themes use 70% in dark and 65% in light. The renderer clamps old saved values to the same floor.
+ * The default themes use 70% in dark and 65% in light. This reference is used for quiet text contrast only.
  */
 export function coatFloor(variant: ThemeVariant, O: Record<string, string>): number {
   const c = readableColors(O)
@@ -229,9 +236,6 @@ export function frostQuietInk(variant: ThemeVariant, O: Record<string, string>, 
   return { tertiary: rgba(quiet), secondary: rgba(least([panel], Math.max(c.muted[3], Math.min(1, quiet + 0.07)))) }
 }
 
-/** The opacity the window paints: the slider's value, held at the readability floor. */
-export const effectiveOpacity = (variant: ThemeVariant, O: Record<string, string>, opacity: number) => Math.max(opacity, coatFloor(variant, O))
-
 // ─── Glass recipes (Zeron and Synara values, `THIRD_PARTY_NOTICES.md`) ────────────────────────────────────────────────
 
 export type FrostClass = 'composer' | 'pills' | 'menus'
@@ -256,9 +260,6 @@ export const FROST_ENABLED: ReadonlySet<FrostClass> = parseFrostClasses(process.
 
 /** The composer's frost alpha in percent at the recipe default: the Surface opacity slider's resting value (light 0.70, user decision over the spec's 0.62). */
 export const SURFACE_DEFAULT: Record<ThemeVariant, number> = { dark: 55, light: 70 }
-/** The lowest Surface opacity: below it the transcript text behind a frosted composer shows through the blur. */
-export const SURFACE_MIN = 30
-const INK_RGB: Record<ThemeVariant, readonly [number, number, number]> = { dark: [255, 255, 255], light: [13, 13, 13] }
 
 interface RecipeFill { rgb: readonly [number, number, number]; alpha: number }
 /** Recipe fills: [colour, alpha at the default Surface opacity, cap]. The caps keep a raised dark card from whitening past readability at 100%. */
@@ -297,34 +298,12 @@ export function glassContrast(variant: ThemeVariant, O: Record<string, string>, 
     return [name, contrast(blend(c.text, c.text[3], backdrop), backdrop), contrast(blend(c.muted, c.muted[3], backdrop), backdrop)]
   })
 }
-/** The fills that carry body text. Hover and band tints are fractions of a percent over them. */
-const READABLE_FILLS = ['raised', 'frost', 'frostStacked', 'frostMenu', 'denseFloat']
-/**
- * The readability floor for Surface opacity: the least value, in 5% steps, from which every glass fill keeps text at 4.5:1
- * and secondary text at 3:1 up to 100%. The recipe caps keep the white raised tint of a dark card from whitening past it.
- */
-export function surfaceFloor(variant: ThemeVariant, O: Record<string, string>): number {
-  if (!readableColors(O)) return SURFACE_MIN
-  let floor = 100
-  for (let percent = 100; percent >= SURFACE_MIN; percent -= 5) {
-    if (!glassContrast(variant, O, percent).filter(([name]) => READABLE_FILLS.includes(name)).every(([, text, muted]) => text >= 4.5 && muted >= 3)) break
-    floor = percent
-  }
-  return floor
-}
-/** The Surface opacity in force: the saved value (or the default), held at the readability floor. */
-export const effectiveSurface = (variant: ThemeVariant, O: Record<string, string>, surfaceOpacity: number | null) =>
-  Math.min(100, Math.max(surfaceOpacity ?? SURFACE_DEFAULT[variant], surfaceFloor(variant, O)))
-
 /** The tokens one scope paints; `resolve` in `theme.ts` turns these into rgba(). */
 export function materialFormulas(variant: ThemeVariant, O: Record<string, string>, opacity: number) {
   const S = O['--color-background-surface']!
   const coat = variant === 'dark' ? mix(`color-mix(in srgb, ${S} 80%, black)`, opacity) : mix(S, opacity)
-  const shellPercent = Math.min(100, Math.round(opacity * SHELL_RATIO[variant]))
   return {
     coat,
-    shellPercent,
-    shell: mix(O['--app-frame-surface']!, shellPercent),
     dense: mix('var(--popover)', 96),
   }
 }
@@ -339,29 +318,11 @@ export const OPACITY_VARS = ['--app-frame-surface', '--app-sidebar-surface'] as 
 export const opacityVarsFor = (scope: WindowScope): readonly string[] => scope === 'window' ? [...OPACITY_VARS, '--app-content-surface'] : OPACITY_VARS
 
 /**
- * The lowest alpha, 0…1, any visible region of the window paints for a scope; at or above `OPAQUE_COVERAGE` nothing shows
- * through, and `backingFor` gives the window an opaque backing. Whole window: the frame, which follows the more transparent
- * of the two opacities (`windowCoats`). Sidebar only: the frame shell (title bar, rail, gutters); the thread panel's coat
- * over it and the content card are denser.
- */
-export function materialCoverage(variant: ThemeVariant, O: Record<string, string>, scope: WindowScope, sidebarOpacity: number, contentOpacity = 100, desktop: DesktopMaterial = 'vibrancy'): number {
-  if (scope === 'none') return 1
-  const s = effectiveOpacity(variant, O, sidebarOpacity)
-  if (scope === 'window') return Math.min(s, effectiveOpacity(variant, O, contentOpacity)) / 100
-  if (desktop === 'dwm') return s / 100
-  return materialFormulas(variant, O, s).shellPercent / 100
-}
-/** Coverage from which the desktop is invisible: the window is opaque and the blur is skipped. */
-export const OPAQUE_COVERAGE = 0.99
-
-/**
  * Whole-window stacking (§5.3). The root paints `coat(r)`, r = the more transparent of the two opacities; the thread panel
  * and the content card each stack the same coat on top so that they read `coat(v)`: `x = (v − r) / (100 − r) × 100`. A
  * region whose x is 0 paints nothing. With equal opacities (the default) the root is the only fill.
  */
-export function windowCoats(variant: ThemeVariant, O: Record<string, string>, sidebarOpacity: number, contentOpacity: number) {
-  const s = effectiveOpacity(variant, O, sidebarOpacity)
-  const c = effectiveOpacity(variant, O, contentOpacity)
+export function windowCoats(s: number, c: number) {
   const r = Math.min(s, c)
   const extra = (v: number) => r >= 100 ? 0 : Math.round(((v - r) / (100 - r)) * 100 * 1000) / 1000
   return { frame: r, sidebar: extra(s), content: extra(c) }
@@ -371,11 +332,11 @@ export function windowCoats(variant: ThemeVariant, O: Record<string, string>, si
  * The override map for a scope, applied over the opaque variables. `--color-background-surface` is never
  * overridden: about 35 call sites use it as a control fill. Route content uses `--app-content-surface`.
  */
-export function materialVars(variant: ThemeVariant, O: Record<string, string>, scope: WindowScope, sidebarOpacity: number, contentOpacity = 100, desktop: DesktopMaterial = 'vibrancy'): Record<string, string> {
+export function materialVars(variant: ThemeVariant, O: Record<string, string>, scope: WindowScope, sidebarOpacity: number, contentOpacity = 100): Record<string, string> {
   const content = O['--color-background-surface']!
   if (scope === 'none') return { '--app-content-surface': content }
   if (scope === 'window') {
-    const coats = windowCoats(variant, O, sidebarOpacity, contentOpacity)
+    const coats = windowCoats(sidebarOpacity, contentOpacity)
     const coat = (percent: number) => percent > 0 ? materialFormulas(variant, O, percent).coat : 'transparent'
     return {
       '--app-frame-surface': materialFormulas(variant, O, coats.frame).coat,
@@ -384,12 +345,11 @@ export function materialVars(variant: ThemeVariant, O: Record<string, string>, s
       '--app-glass-dense-surface': materialFormulas(variant, O, 100).dense,
     }
   }
-  const f = materialFormulas(variant, O, effectiveOpacity(variant, O, sidebarOpacity))
-  // The legacy light shell is fully opaque throughout the readable range. A single coat lets DWM show through.
-  const nativeBackdrop = desktop === 'dwm'
+  // Paint the sidebar once on the root. A second coat would make 90% read as 99%.
+  const f = materialFormulas(variant, O, sidebarOpacity)
   return {
-    '--app-frame-surface': nativeBackdrop ? f.coat : f.shell,
-    '--app-sidebar-surface': SIDEBAR_ONLY_PANEL_GLASS ? (nativeBackdrop ? 'transparent' : f.coat) : O['--app-sidebar-surface']!,
+    '--app-frame-surface': f.coat,
+    '--app-sidebar-surface': 'transparent',
     '--app-content-surface': content,
     '--app-glass-dense-surface': f.dense,
   }
