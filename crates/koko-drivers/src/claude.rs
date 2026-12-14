@@ -32,6 +32,8 @@ use crate::{
 };
 
 const MIN_VERSION: (u64, u64, u64) = (2, 1, 0);
+const ULTRACODE_MIN_VERSION: (u64, u64, u64) = (2, 1, 284);
+const ULTRACODE_SUFFIX: &str = "[ultracode]";
 
 /// The first release that gets `--include-hook-events`. The flag is older, but 2.1.286 is the
 /// oldest release this driver has been run against with hook modules, so older ones keep their launch.
@@ -292,8 +294,16 @@ impl AgentDriver for ClaudeDriver {
         if config.permission_mode == PermissionMode::FullAccess {
             cmd.arg("--allow-dangerously-skip-permissions");
         }
-        if let Some(model) = &config.model {
+        let version = self.cli_version(&bin).await;
+        let supports_ultracode = version.as_deref().is_some_and(|v| at_least(v, ULTRACODE_MIN_VERSION));
+        let mut ultracode = false;
+        if let Some(selector) = &config.model {
+            let model = claude_selector(selector, version.as_deref())?;
+            ultracode = model != selector;
             cmd.args(["--model", model]);
+            if supports_ultracode {
+                cmd.arg("--settings").arg(json!({ "ultracode": ultracode }).to_string());
+            }
         }
         if let Some(effort) = &config.effort {
             cmd.args(["--effort", effort]);
@@ -302,7 +312,7 @@ impl AgentDriver for ClaudeDriver {
             cmd.arg("--plugin-dir").arg(plugin);
         }
         // The reason a hook gave no answer rides in its `hook_response` frame, which is sent only on request.
-        if self.cli_version(&bin).await.is_some_and(|version| at_least(&version, HOOK_EVENTS_MIN_VERSION)) {
+        if version.as_deref().is_some_and(|v| at_least(v, HOOK_EVENTS_MIN_VERSION)) {
             cmd.arg("--include-hook-events");
         }
         cmd.env_remove("NODE_OPTIONS");
@@ -362,7 +372,7 @@ impl AgentDriver for ClaudeDriver {
             events: tx,
             pending_control: Mutex::new(HashMap::new()),
             pending_permissions: Mutex::new(HashMap::new()),
-            state: Mutex::new(TurnState::default()),
+            state: Mutex::new(TurnState { cli_version: version, ultracode, ..TurnState::default() }),
             child_inbox: Mutex::new(ChildInbox::default()),
             session_id: Mutex::new(session_id.clone()),
             catalog,
@@ -464,6 +474,11 @@ impl ClaudeDriver {
                     let config = crate::claude_config::resolve(context, &bin, None).await;
                     self.probe_help(&mut status, &bin, context, &config).await;
                     insert_configured_model(&mut status, &config, &[]);
+                }
+            }
+            if let Some(version) = status.version.as_deref() {
+                for model in &mut status.models {
+                    offer_ultracode(model, version);
                 }
             }
         }
@@ -596,6 +611,52 @@ fn insert_configured_model(status: &mut ProviderStatus, config: &ClaudeConfig, c
             variants: Vec::new(),
         },
     );
+}
+
+// Claude's initialize response omits the switch. Match T3 Code's Claude model-manifest profiles.
+fn ultra_model(model: &str, version: &str) -> bool {
+    let minimum = match model.strip_suffix("[1m]").unwrap_or(model) {
+        "claude-fable-5-2" => (2, 1, 321),
+        "claude-haiku-5-5" => (2, 1, 293),
+        "claude-opus-4-8" | "claude-opus-5" | "claude-opus-5-5" | "claude-fable-5" | "claude-fable-5-1" | "claude-sonnet-5-5" => {
+            ULTRACODE_MIN_VERSION
+        }
+        _ => return false,
+    };
+    at_least(version, minimum)
+}
+
+fn offer_ultracode(model: &mut ProviderModel, version: &str) {
+    let resolved = model.resolved_id.as_deref().unwrap_or(&model.id);
+    if !ultra_model(resolved, version) {
+        return;
+    }
+    let target = resolved_model_id(&model.id, resolved);
+    model.parameters.push(ModelParameter {
+        id: "ultracode".into(),
+        label: "UltraCode".into(),
+        default: "false".into(),
+        values: vec![
+            ModelParameterValue { value: "false".into(), label: "Off".into() },
+            ModelParameterValue { value: "true".into(), label: "On".into() },
+        ],
+    });
+    for (id, enabled) in [(model.id.clone(), false), (format!("{target}{ULTRACODE_SUFFIX}"), true)] {
+        model.variants.push(ModelVariant {
+            id,
+            params: [("ultracode".into(), enabled.to_string())].into(),
+            efforts: Vec::new(),
+            default_effort: None,
+        });
+    }
+}
+
+fn claude_selector<'a>(selector: &'a str, version: Option<&str>) -> Result<&'a str> {
+    let Some(model) = selector.strip_suffix(ULTRACODE_SUFFIX) else { return Ok(selector) };
+    if !version.is_some_and(|v| ultra_model(model, v)) {
+        return Err(DriverError::Unsupported("UltraCode is unavailable for this model or Claude Code version".into()));
+    }
+    Ok(model)
 }
 
 struct NativeMcpConfig {
@@ -953,6 +1014,8 @@ fn resolved_model_id(selector: &str, target: &str) -> String {
 
 #[derive(Default)]
 struct TurnState {
+    cli_version: Option<String>,
+    ultracode: bool,
     last_context: Option<(String, u64)>,
     /// The prompt-cache TTL this session's requests last reported. The TTL is the
     /// account's, so it covers a later request served fully from cache.
@@ -1790,8 +1853,9 @@ impl ClaudeSession {
         match v.get("subtype").and_then(|s| s.as_str()).unwrap_or("") {
             "init" => {
                 let session_id = v.get("session_id").and_then(|s| s.as_str()).unwrap_or("").to_string();
-                let model = v.get("model").and_then(|s| s.as_str()).map(str::to_string);
                 let mut st = self.state.lock().await;
+                // The native model name omits the switch. Keep the selected variant on the thread.
+                let model = v.get("model").and_then(Value::as_str).filter(|_| !st.ultracode).map(str::to_string);
                 st.mcp_apps = crate::mcp_apps::claude_supports_mcp_apps(v);
                 let bound = (session_id.clone(), model.clone());
                 if st.last_bound.as_ref() != Some(&bound) {
@@ -2570,22 +2634,40 @@ impl AgentSession for SessionHandle {
         self.0.send_control("set_permission_mode", json!({ "mode": mode_arg(mode) })).await.map(|_| ())
     }
 
-    async fn set_model(&self, model: &str) -> Result<()> {
+    async fn set_model(&self, selector: &str) -> Result<()> {
+        let state = self.0.state.lock().await;
+        let previous = state.ultracode;
+        let model = claude_selector(selector, state.cli_version.as_deref())?;
+        drop(state);
+        let enabled = selector != model;
         let answer = self.0.send_control("set_model", json!({ "model": model })).await?;
         // Claude Code answers with the model now in effect (2.1.327: `{model}`). One it accepted but did not
         // switch to is an error, so the daemon restarts on the new model instead of running the old one.
-        match answer.get("model").and_then(Value::as_str) {
-            Some(applied) if !model_applied(model, applied) => {
-                Err(DriverError::Unsupported(format!("Claude Code kept model {applied} instead of {model}")))
-            }
-            _ => Ok(()),
+        if let Some(applied) = answer.get("model").and_then(Value::as_str)
+            && !model_applied(model, applied)
+        {
+            return Err(DriverError::Unsupported(format!("Claude Code kept model {applied} instead of {model}")));
         }
+        if previous != enabled {
+            self.0.send_control("apply_flag_settings", json!({ "settings": { "ultracode": enabled } })).await?;
+            self.0.state.lock().await.ultracode = enabled;
+        }
+        Ok(())
     }
 
     async fn set_effort(&self, effort: &str) -> Result<()> {
-        self.0.send_control("apply_flag_settings", json!({ "settings": { "effortLevel": effort } })).await?;
+        // Claude Code 2.1.346 clears applied.ultracode on an effort-only update, even when effective.ultracode stays true.
+        let ultracode = self.0.state.lock().await.ultracode;
+        let mut flags = json!({ "effortLevel": effort });
+        if ultracode {
+            flags["ultracode"] = Value::Bool(true);
+        }
+        self.0.send_control("apply_flag_settings", json!({ "settings": flags })).await?;
         // Claude Code answers success even for a level it ignores; what it applied says whether the change took.
         let settings = self.0.send_control("get_settings", json!({})).await?;
+        if ultracode && settings.pointer("/applied/ultracode") == Some(&Value::Bool(false)) {
+            return Err(DriverError::Unsupported("Claude Code turned off UltraCode while changing effort".into()));
+        }
         match settings.pointer("/applied/effort").and_then(Value::as_str) {
             Some(applied) if applied == effort => Ok(()),
             applied => Err(DriverError::Unsupported(format!("Claude Code kept effort {} instead of {effort}", applied.unwrap_or("unset")))),
@@ -2730,6 +2812,33 @@ mod tests {
         assert_eq!(models[1].efforts, ["medium"], "supports effort without listing levels");
         assert!(models[2].efforts.is_empty() && models[2].default_effort.is_none(), "haiku takes no effort");
         assert_eq!(models[3].description.as_deref(), Some("Newer version available · select Opus for Opus 5.5"));
+    }
+
+    #[test]
+    fn ultracode_requires_a_supported_resolved_model_and_an_independent_switch() {
+        use super::*;
+        let catalog = parse_catalog(json!([
+            { "value": "opus[1m]", "displayName": "Opus", "resolvedModel": "claude-opus-5-5", "supportsEffort": true },
+            { "value": "sonnet", "displayName": "Sonnet", "resolvedModel": "claude-sonnet-4-6", "supportsEffort": true },
+            { "value": "haiku", "displayName": "Haiku", "resolvedModel": "custom-haiku" }
+        ]));
+        let mut models = catalog_models(&catalog, &ClaudeConfig::for_model("opus[1m]"), &["low".into(), "max".into()]);
+        for model in &mut models {
+            offer_ultracode(model, "2.1.346");
+        }
+        assert!(models[1..].iter().all(|model| model.parameters.is_empty() && model.variants.is_empty()));
+        let opus = &models[0];
+        assert_eq!(opus.efforts, ["low", "max"]);
+        assert_eq!(opus.variants[0].id, "opus[1m]");
+        assert_eq!(opus.variants[1].params["ultracode"], "true");
+        let selector = &opus.variants[1].id;
+        assert_eq!(claude_selector(selector, Some("2.1.284")).unwrap(), "claude-opus-5-5[1m]");
+        assert!(claude_selector(selector, Some("2.1.283")).is_err());
+        assert!(claude_selector("claude-sonnet-4-6[ultracode]", Some("2.1.346")).is_err());
+        assert!(!ultra_model("claude-fable-5-2", "2.1.320"));
+        assert!(ultra_model("claude-fable-5-2", "2.1.321"));
+        assert!(!ultra_model("claude-haiku-5-5", "2.1.292"));
+        assert!(ultra_model("claude-haiku-5-5", "2.1.293"));
     }
 
     #[test]
@@ -3459,6 +3568,16 @@ mod tests {
 
     /// Start the driver with a stand-in `claude` that reports `version` and return the arguments it was started with.
     async fn launch_arguments(driver: super::ClaudeDriver, version: &str, env: &[(&str, &str)]) -> Vec<String> {
+        launch_selection(driver, version, env, None, None).await
+    }
+
+    async fn launch_selection(
+        driver: super::ClaudeDriver,
+        version: &str,
+        env: &[(&str, &str)],
+        model: Option<String>,
+        effort: Option<String>,
+    ) -> Vec<String> {
         use crate::{AgentDriver, SessionConfig};
         let root = tempfile::tempdir().unwrap();
         let binary = root.path().join(format!("claude{}", std::env::consts::EXE_SUFFIX));
@@ -3467,8 +3586,8 @@ mod tests {
         let spawned = driver
             .spawn(SessionConfig {
                 cwd: root.path().into(),
-                model: None,
-                effort: None,
+                model,
+                effort,
                 permission_mode: koko_protocol::PermissionMode::FullAccess,
                 native_tool_bridge: None,
                 resume_session_id: None,
@@ -3492,6 +3611,21 @@ mod tests {
         let args: Vec<String> = serde_json::from_slice(&std::fs::read(argv).unwrap()).unwrap();
         spawned.session.close().await.unwrap();
         args
+    }
+
+    #[tokio::test]
+    async fn ultracode_launch_keeps_the_selected_effort_and_passes_a_native_model() {
+        let args = launch_selection(
+            super::ClaudeDriver::default(),
+            "2.1.284",
+            &[],
+            Some("claude-opus-5-5[1m][ultracode]".into()),
+            Some("low".into()),
+        )
+        .await;
+        assert!(args.windows(2).any(|pair| pair == ["--model", "claude-opus-5-5[1m]"]));
+        assert!(args.windows(2).any(|pair| pair == ["--effort", "low"]));
+        assert!(args.windows(2).any(|pair| pair == ["--settings", r#"{"ultracode":true}"#]));
     }
 
     fn plugin_dir(args: &[String]) -> Option<&String> {
@@ -3929,7 +4063,7 @@ pub(crate) mod harness_gap_tests {
         (session, rx)
     }
 
-    fn echo_session() -> (Arc<ClaudeSession>, Arc<NdjsonChild>, mpsc::Receiver<DriverEvent>) {
+    pub(super) fn echo_session() -> (Arc<ClaudeSession>, Arc<NdjsonChild>, mpsc::Receiver<DriverEvent>) {
         let child = Arc::new(NdjsonChild::spawn(crate::test_process::echo()).unwrap());
         let (session, rx) = session_over(child.clone());
         (session, child, rx)
@@ -4340,6 +4474,46 @@ mod live_target_tests {
             session
                 .handle_frame(json!({"type":"control_response","response":{"subtype":"success","request_id":id,"response":response}}))
                 .await;
+        }
+    }
+
+    #[tokio::test]
+    async fn ultracode_switches_live_without_changing_effort_or_losing_the_variant_on_init() {
+        let (session, child, mut events) = super::harness_gap_tests::echo_session();
+        session.state.lock().await.cli_version = Some("2.1.346".into());
+        let handle = SessionHandle(session.clone(), crate::ndjson::SessionLifetime::new(child.clone()));
+        for enabled in [true, false] {
+            let selector = if enabled { "claude-sonnet-5-5[ultracode]" } else { "sonnet" };
+            let respond = async {
+                for expected in [
+                    json!({"subtype":"set_model", "model": if enabled { "claude-sonnet-5-5" } else { "sonnet" }}),
+                    json!({"subtype":"apply_flag_settings", "settings":{"ultracode":enabled}}),
+                ] {
+                    let frame = child.lines.lock().await.recv().await.unwrap();
+                    assert_eq!(frame["request"], expected);
+                    let reply = json!({"subtype":"success","request_id":frame["request_id"],"response":{}});
+                    session.handle_frame(json!({"type":"control_response","response":reply})).await;
+                }
+            };
+            let (result, ()) = tokio::join!(handle.set_model(selector), respond);
+            result.unwrap();
+            session.handle_system(&json!({"subtype":"init","session_id":"session","model":"claude-sonnet-5-5"})).await;
+            let DriverEvent::SessionBound { model, .. } = events.try_recv().unwrap() else { panic!("missing binding") };
+            assert_eq!(model.as_deref(), (!enabled).then_some("claude-sonnet-5-5"));
+            let respond = async {
+                let frame = child.lines.lock().await.recv().await.unwrap();
+                let settings = &frame["request"]["settings"];
+                assert_eq!(settings["effortLevel"], "medium");
+                assert_eq!(settings["ultracode"].as_bool().unwrap_or(false), enabled);
+                let reply = json!({"subtype":"success","request_id":frame["request_id"],"response":{}});
+                session.handle_frame(json!({"type":"control_response","response":reply})).await;
+                let frame = child.lines.lock().await.recv().await.unwrap();
+                let response = json!({"applied":{"effort":"medium","ultracode":enabled}});
+                let reply = json!({"subtype":"success","request_id":frame["request_id"],"response":response});
+                session.handle_frame(json!({"type":"control_response","response":reply})).await;
+            };
+            let (result, ()) = tokio::join!(handle.set_effort("medium"), respond);
+            result.unwrap();
         }
     }
 

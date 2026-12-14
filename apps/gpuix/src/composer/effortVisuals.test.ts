@@ -17,16 +17,18 @@ describe('effortVisuals', () => {
     expect(resolveEffortTier('xhigh', 3, 4)).toBe('xhigh')
     expect(resolveEffortTier('X-High', 3, 4)).toBe('xhigh')
     expect(resolveEffortTier('max', 4, 5)).toBe('ultracode')
+    expect(resolveEffortTier('Ultra', 5, 7)).toBe('ultra')
+    expect(resolveEffortTier('Persistent', 6, 7)).toBe('persistent')
     expect(resolveEffortTier('ultracode', 4, 5)).toBe('ultracode')
     expect(resolveEffortTier('custom-top', 4, 5)).toBe('ultracode')
   })
 
   test('produces distinct light and dark palettes per tier with unique accents', () => {
-    const slugs = ['none', 'low', 'medium', 'high', 'xhigh', 'max']
+    const slugs = ['none', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra', 'persistent']
     const darkAccents = new Set(slugs.map((s, i) => effortTierStyle(s, i, slugs.length, true).accent))
     const lightAccents = new Set(slugs.map((s, i) => effortTierStyle(s, i, slugs.length, false).accent))
-    expect(darkAccents.size).toBe(6)
-    expect(lightAccents.size).toBe(6)
+    expect(darkAccents.size).toBe(slugs.length)
+    expect(lightAccents.size).toBe(slugs.length)
     expect(effortTierStyle('high', 2, 4, true).accent).not.toBe(effortTierStyle('high', 2, 4, false).accent)
     expect(fastModeStyle(true).accent).not.toBe(fastModeStyle(false).accent)
   })

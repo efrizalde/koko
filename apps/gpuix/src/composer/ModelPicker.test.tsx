@@ -11,7 +11,7 @@ import type { ModelPickerProps } from './ModelPicker.tsx'
 mock.module('../native/visibility.ts', () => ({ isWindowVisible: () => true, onWindowVisibility: () => () => {} }))
 // Load the store and picker only after the native visibility mock is installed.
 const { getData, patch } = await import('./store.ts')
-const { ModelPicker, ModelTriggerLabel } = await import('./ModelPicker.tsx')
+const { ModelPicker } = await import('./ModelPicker.tsx')
 const { TextField } = await import('../kit/Field.tsx')
 const { ThemeProvider } = await import('../ui.tsx')
 const entry = createRequire(import.meta.url).resolve('@gpuix/react')
@@ -421,7 +421,7 @@ test('Agent default keeps the footer while capabilities load and only offers sup
   expect(changes.at(-1)).toBe('medium')
 })
 
-test('effort bar offers UltraCode boost, inline Fast icon, compact Reset, and upward-only burst', async () => {
+test('ordinary maximum does not enable UltraCode; Fast and Reset keep the chosen effort', async () => {
   const h = harness()
   const modelBase = 'claude-opus-4-6'
   const models: ProviderModel[] = [
@@ -518,17 +518,11 @@ test('effort bar offers UltraCode boost, inline Fast icon, compact Reset, and up
   expect(events.at(-1)).toBe('effort:medium')
   expect(h.find('effort-tier-burst')).toBeUndefined()
 
-  // UltraCode pill jumps straight to peak effort (`max`) with tier burst, then toggles back cleanly.
+  const before = events.slice()
   h.fire(h.find('effort-ultracode')!, { eventType: 'click' })
   await settle()
-  expect(events.at(-1)).toBe('effort:max')
-  expect(h.find('effort-tier-burst')).toBeDefined()
-  expect(h.text()).toContain('UltraCode')
-
-  h.fire(h.find('effort-ultracode')!, { eventType: 'click' })
-  await settle()
-  expect(events.at(-1)).toBe('effort:medium')
-  expect(h.find('effort-tier-burst')).toBeUndefined()
+  expect(events).toEqual(before)
+  expect(h.find('ultra-track')).toBeUndefined()
 
   // Fast toggle + compact Reset restores both fast mode and default effort.
   h.fire(h.find('fast-toggle')!, { eventType: 'click' })
@@ -545,57 +539,73 @@ test('effort bar offers UltraCode boost, inline Fast icon, compact Reset, and up
   expect(events.filter(event => event === `model:${modelBase}:medium`)).toHaveLength(1)
 })
 
-test('UltraCode follows model limits, survives closing, and restores the manual step without inventing an effort', async () => {
+test('a provider UltraCode switch preserves ordinary effort and remains active when the effort changes', async () => {
   const h = harness()
-  const { boosts, recents } = getData()
-  const key = 'thread:picker-boost-test'
-  const models = ['high', 'xhigh', 'max'].map((id, index) => ({
-    id, display_name: `Model ${index}`, efforts: ['low', 'medium', 'high', 'xhigh', 'max'].slice(0, index + 3), default_effort: 'medium',
-  }))
-  const providers: ProviderStatus[] = [{ kind: 'opencode', display_name: 'OpenCode', available: true, supported_permission_modes: [], supports_fork: false, supports_model_switch: true, models, instances: ['default'] }]
+  const models: ProviderModel[] = [{
+    id: 'base', display_name: 'Test', efforts: ['low', 'high', 'max'], default_effort: 'low',
+    parameters: [{ id: 'ultra_code', label: 'UltraCode', default: 'off', values: [{ value: 'on', label: 'On' }, { value: 'off', label: 'Off' }] }],
+    variants: [{ id: 'base', params: { ultra_code: 'off' } }, { id: 'enhanced', params: { ultra_code: 'on' } }],
+  }]
   const events: string[] = []
   function Host() {
-    const [model, setModel] = useState('high')
+    const [model, setModel] = useState('base')
     const [effort, setEffort] = useState('low')
-    return <ThemeProvider><ModelPicker key={model} boostKey={key} provider={{ kind: 'opencode', instance: 'default' }} providers={providers} model={model} effort={effort}
+    return <ThemeProvider><ModelPicker provider={{ kind: 'opencode', instance: 'default' }} model={model} effort={effort}
+      providers={[{ kind: 'opencode', display_name: 'OpenCode', available: true, supported_permission_modes: [], supports_fork: false,
+        supports_model_switch: true, models, instances: ['default'] }]}
       canPickModel canPickProvider canReload={false} loading={false} busy={false} accounts={[]}
-      onEffortChange={async next => { events.push(next); setEffort(next); return true }}
+      onEffortChange={async next => { events.push(`${model}:${next}`); setEffort(next); return true }}
       onModelChange={async (id, next) => { events.push(`${id}:${next}`); setModel(id); setEffort(next!); return true }}
-      onProviderChange={async () => true} onReload={() => {}}
-      label={(_, boostedEffort) => <ModelTriggerLabel boostedEffort={boostedEffort} model="Agent" effort={effort} qualifier={null} fast={false} traits={[]} />} /></ThemeProvider>
+      onProviderChange={async () => true} onReload={() => {}} label={() => null} /></ThemeProvider>
   }
   h.render(<Host />)
-  const click = async (id: string) => {
-    if (id === 'model-picker') h.fire(h.find(id)!, { eventType: 'mouseDown' })
-    h.fire(h.find(id)!, { eventType: 'click' })
-    await Bun.sleep(0)
-    h.render(<Host />)
-  }
-  await click('model-picker')
-  await click('effort-ultracode')
-  await click('model-picker')
-  expect(h.text()).toContain('UltraCode')
-  for (const id of ['xhigh', 'max', 'high']) {
-    await click('model-picker')
-    await click(`model-row-${id}`)
-    expect(h.find('model-picker-panel')).toBeUndefined()
-    expect(h.text()).toContain('UltraCode')
-  }
-  await click('model-picker')
-  await click('effort-ultracode')
-  expect(events).toEqual(['high', 'xhigh:xhigh', 'max:max', 'high:high', 'low'])
-  h.fire(h.find('effort-slider')!, { eventType: 'keyDown', key: 'end' })
-  await click('model-picker')
-  expect(h.text()).not.toContain('UltraCode')
-  expect(events.at(-1)).toBe('high')
-  await click('model-picker')
-  await click('effort-ultracode')
-  expect(h.text()).toContain('UltraCode')
-  await click('effort-ultracode')
-  expect(h.text()).not.toContain('UltraCode')
-  expect(events).toHaveLength(6)
+  const click = (id: string) => h.fire(h.find(id)!, { eventType: 'click' })
+  click('model-picker')
+  h.fire(h.find('effort-ultracode')!, { eventType: 'keyDown', key: 'space' })
+  expect(events).toEqual(['enhanced:low'])
+  expect(h.find('ultra-track')).toBeDefined()
+  h.fire(h.find('effort-slider')!, { eventType: 'keyDown', key: 'right' })
+  h.fire(h.find('effort-slider')!, { eventType: 'keyDown', key: 'escape' })
+  click('model-picker')
+  expect(h.find('ultra-track')).toBeDefined()
+  click('effort-ultracode')
+  expect(events).toEqual(['enhanced:low', 'enhanced:high', 'base:high'])
+  expect(h.find('ultra-track')).toBeUndefined()
   h.render(null)
-  patch({ boosts, recents })
+})
+
+test('Codex to Claude stages only Claude effort, discards it on Escape and checks the picked model', async () => {
+  const h = harness()
+  const common = { available: true, supported_permission_modes: [], supports_fork: false, supports_model_switch: true, instances: ['default'] }
+  const picks: Parameters<ModelPickerProps['onProviderChange']>[] = []
+  h.render(<ThemeProvider><ModelPicker provider={{ kind: 'codex', instance: 'default' }} model="gpt" effort="xhigh"
+    providers={[
+      { ...common, kind: 'codex', display_name: 'Codex', models: [{ id: 'gpt', display_name: 'GPT', efforts: ['low', 'xhigh'] }] },
+      { ...common, kind: 'claude-code', display_name: 'Claude Code', models: [
+        { id: 'opus', display_name: 'Opus', is_default: true, efforts: ['low', 'high', 'max'], default_effort: 'low' },
+        { id: 'sonnet', display_name: 'Sonnet', efforts: ['low', 'high'], default_effort: 'high' },
+      ] },
+    ]}
+    canPickModel canPickProvider canReload={false} loading={false} busy={false} accounts={[]}
+    onModelChange={async () => { throw Error('changed Codex') }} onEffortChange={async () => { throw Error('changed Codex') }}
+    onProviderChange={async (...args) => { picks.push(args); return false }} onReload={() => {}} label={() => null} /></ThemeProvider>)
+  const click = (id: string) => h.fire(h.find(id)!, { eventType: 'click' })
+  const key = (key: string) => h.fire(h.find('effort-slider')!, { eventType: 'keyDown', key })
+  click('model-picker')
+  click('model-tab-claude-code:default')
+  key('end')
+  expect(h.text()).toContain('Max')
+  key('escape')
+  expect(picks).toEqual([])
+  click('model-picker')
+  click('model-tab-claude-code:default')
+  expect(h.text()).toContain('Low')
+  key('end')
+  click('model-row-opus')
+  click('model-row-sonnet')
+  click('model-row-default')
+  expect(picks.map(([, choice]) => choice?.effort)).toEqual(['max', 'high', 'max'])
+  h.render(null)
 })
 
 test('a favorite row shows its stored effort and selecting it applies the combination', async () => {
@@ -613,6 +623,7 @@ test('a favorite row shows its stored effort and selecting it applies the combin
   ]
   const providers: ProviderStatus[] = [{ kind: 'opencode', display_name: 'OpenCode', available: true, supported_permission_modes: [], supports_fork: false, supports_model_switch: true, models, instances: ['default'] }]
   const picks: string[] = []
+  const { favorites, recents } = getData()
   patch({ favorites: [{ kind: 'opencode', id: 'p/favorite', effort: 'high', speed: 'on' }] })
   try {
     h.render(
@@ -626,13 +637,25 @@ test('a favorite row shows its stored effort and selecting it applies the combin
     h.fire(h.find('model-picker')!, { eventType: 'mouseDown' })
     h.fire(h.find('model-picker')!, { eventType: 'click' })
     expect(h.text()).toContain('High · Fast')
+    h.fire(h.find('model-tab-starred')!, { eventType: 'click' })
     h.fire(h.find('model-row-p/favorite')!, { eventType: 'click' })
     await new Promise((resolve) => setTimeout(resolve, 0))
     // Stored speed picks the fast variant; stored effort beats the current low.
     expect(picks).toEqual(['p/favorite:fast:high'])
+    h.fire(h.find('model-picker')!, { eventType: 'mouseDown' })
+    h.fire(h.find('model-picker')!, { eventType: 'click' })
+    expect(h.find('model-row-p/favorite')).toBeDefined()
+    expect(h.find('model-row-p/current')).toBeUndefined()
+    h.fire(h.find('model-tab-opencode:default')!, { eventType: 'click' })
+    h.fire(h.find('model-row-p/current')!, { eventType: 'click' })
+    await Bun.sleep(0)
+    h.fire(h.find('model-picker')!, { eventType: 'mouseDown' })
+    h.fire(h.find('model-picker')!, { eventType: 'click' })
+    expect(h.find('model-row-p/current')).toBeDefined()
     // Selecting never rewrites the favorite.
     expect(getData().favorites).toEqual([{ kind: 'opencode', id: 'p/favorite', effort: 'high', speed: 'on' }])
   } finally {
-    patch({ favorites: [] })
+    h.render(null)
+    patch({ favorites, recents })
   }
 })

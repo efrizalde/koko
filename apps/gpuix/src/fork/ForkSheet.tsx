@@ -235,6 +235,6 @@ function ModelChoice({ catalog, lists, agent, machineName, model, effort, busy, 
       onEffortChange={(next) => onPick(model, next)}
       onProviderChange={(next, picked) => onAgent(next.kind, picked?.model ?? null, picked?.effort ?? null)}
       onReload={onReload}
-      label={(_, boostedEffort) => <ModelTriggerLabel boostedEffort={boostedEffort} model={current?.display_name ?? model ?? ''} qualifier={modelQualifier(catalog, current)} fast={traits.fast} effort={effort ? formatEffort(effort) : null} traits={traits.labels} />} />
+      label={() => <ModelTriggerLabel model={current?.display_name ?? model ?? ''} qualifier={modelQualifier(catalog, current)} fast={traits.fast} effort={effort ? formatEffort(effort) : null} traits={traits.labels} />} />
   </div>
 }

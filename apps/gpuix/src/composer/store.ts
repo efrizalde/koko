@@ -84,13 +84,6 @@ export interface RemoteLists {
   loaded: boolean
 }
 
-/** Local intent only. The daemon receives the supported effort, never a synthetic boost value. */
-export interface UltraCode {
-  kind: ProviderKind
-  manual: string | null
-  effective: string | null
-}
-
 export interface ComposerData {
   providers: ProviderStatus[]
   providersLoading: boolean
@@ -108,7 +101,6 @@ export interface ComposerData {
   draft: DraftChoices
   favorites: FavoriteModel[]
   recents: Record<string, string[]>
-  boosts: Record<string, UltraCode>
   remote: Record<MachineId, RemoteLists>
 }
 
@@ -126,10 +118,9 @@ const initialData: ComposerData = {
   draft: { mode: null, provider: null, models: {}, projectId: undefined, worktree: null, baseBranch: null, group: null },
   favorites: [],
   recents: {},
-  boosts: {},
   remote: {},
 }
-let data: ComposerData = { ...initialData, ...load<Partial<Pick<ComposerData, 'draft' | 'favorites' | 'recents' | 'boosts'>>>('koko.composer.choices', {}) }
+let data: ComposerData = { ...initialData, ...load<Partial<Pick<ComposerData, 'draft' | 'favorites' | 'recents'>>>('koko.composer.choices', {}) }
 const targets = new Map<string, NonNullable<ComposerData['target']>>()
 const catalogs = new Map<string, NonNullable<ComposerData['catalog']>>()
 const catalogLoads = new Map<string, string>()
@@ -153,18 +144,10 @@ export function patch(next: Partial<ComposerData> | ((d: ComposerData) => Partia
   const previous = data
   data = { ...data, ...(typeof next === 'function' ? next(data) : next) }
   if (data.target) { targets.set(data.target.threadId, data.target); if (targets.size > 100) targets.delete(targets.keys().next().value!) }
-  if (data.draft !== previous.draft || data.favorites !== previous.favorites || data.recents !== previous.recents || data.boosts !== previous.boosts) {
-    save('koko.composer.choices', { draft: savedDraft(data.draft), favorites: data.favorites, recents: data.recents, boosts: data.boosts })
+  if (data.draft !== previous.draft || data.favorites !== previous.favorites || data.recents !== previous.recents) {
+    save('koko.composer.choices', { draft: savedDraft(data.draft), favorites: data.favorites, recents: data.recents })
   }
   for (const l of listeners) l()
-}
-
-export function setUltraCode(key: string, boost: UltraCode | undefined) {
-  if (data.boosts[key] === boost) return
-  const boosts = { ...data.boosts }
-  if (boost) boosts[key] = boost
-  else delete boosts[key]
-  patch({ boosts })
 }
 
 /** What survives a restart: a group chat's repositories and branches, and a quoted selection's source, are
