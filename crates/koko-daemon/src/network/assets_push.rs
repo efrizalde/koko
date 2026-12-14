@@ -550,9 +550,16 @@ mod tests {
                     name: "notes.txt".into(),
                     media_type: "text/plain".into(),
                     size: bytes.len() as u64,
+                    duration_ms: None,
                 },
                 // Held nowhere: skipped, so a target that already has it can still take the send.
-                ContentPart::Attachment { asset_id: Uuid::now_v7(), name: "elsewhere.png".into(), media_type: "image/png".into(), size: 3 },
+                ContentPart::Attachment {
+                    asset_id: Uuid::now_v7(),
+                    name: "elsewhere.png".into(),
+                    media_type: "image/png".into(),
+                    size: 3,
+                    duration_ms: None,
+                },
             ],
         };
         let hub = LoopHub::capable(target_paths.clone(), target_store);
@@ -573,8 +580,20 @@ mod tests {
         let message = UserMessage {
             parts: vec![
                 ContentPart::Text { text: "look".into() },
-                ContentPart::Attachment { asset_id: id, name: "shot.png".into(), media_type: "image/png".into(), size: 9 },
-                ContentPart::Attachment { asset_id: Uuid::now_v7(), name: "elsewhere.png".into(), media_type: "image/png".into(), size: 3 },
+                ContentPart::Attachment {
+                    asset_id: id,
+                    name: "shot.png".into(),
+                    media_type: "image/png".into(),
+                    size: 9,
+                    duration_ms: None,
+                },
+                ContentPart::Attachment {
+                    asset_id: Uuid::now_v7(),
+                    name: "elsewhere.png".into(),
+                    media_type: "image/png".into(),
+                    size: 3,
+                    duration_ms: None,
+                },
             ],
         };
         (id, message)
@@ -660,7 +679,13 @@ mod tests {
                 created_at: Utc::now(),
             })
             .unwrap();
-        ContentPart::Attachment { asset_id: id, name: "big.bin".into(), media_type: "application/octet-stream".into(), size }
+        ContentPart::Attachment {
+            asset_id: id,
+            name: "big.bin".into(),
+            media_type: "application/octet-stream".into(),
+            size,
+            duration_ms: None,
+        }
     }
 
     #[test]
@@ -693,6 +718,7 @@ mod tests {
             name: "there.bin".into(),
             media_type: "application/octet-stream".into(),
             size: 40 * mb,
+            duration_ms: None,
         };
         // A record whose bytes are gone is not pushed, so it is not held either.
         let ContentPart::Attachment { asset_id: gone, .. } = hold(&paths, &store, 40 * mb) else { unreachable!() };
@@ -702,6 +728,7 @@ mod tests {
             name: "gone.bin".into(),
             media_type: "application/octet-stream".into(),
             size: 40 * mb,
+            duration_ms: None,
         };
         check_queued_attachments(
             &paths,

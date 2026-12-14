@@ -224,6 +224,7 @@ pub(crate) fn omp_models_from_json(output: &[u8]) -> Option<Vec<ProviderModel>> 
                 parameters: Vec::new(),
                 variants: Vec::new(),
                 image_input: crate::models::image_input_from(item),
+                audio_input: crate::models::audio_input_from(item),
                 id,
                 display_name,
                 resolved_id: None,
@@ -2253,6 +2254,7 @@ fn prompt_text(message: &UserMessage) -> String {
                 out.push_str(name);
             }
             ContentPart::Image { .. } | ContentPart::Media { .. } => out.push_str("[image]"),
+            ContentPart::Audio { name, .. } => out.push_str(&format!("[attached audio: {}]", name.as_deref().unwrap_or("recording"))),
             ContentPart::Attachment { name, .. } => {
                 out.push('[');
                 out.push_str(name);

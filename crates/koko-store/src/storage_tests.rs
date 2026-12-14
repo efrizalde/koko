@@ -645,7 +645,15 @@ fn age_file(path: &std::path::Path, age: std::time::Duration) {
 }
 
 fn attachment(id: Uuid) -> UserMessage {
-    UserMessage { parts: vec![ContentPart::Attachment { asset_id: id, name: "photo.png".into(), media_type: "image/png".into(), size: 4 }] }
+    UserMessage {
+        parts: vec![ContentPart::Attachment {
+            asset_id: id,
+            name: "photo.png".into(),
+            media_type: "image/png".into(),
+            size: 4,
+            duration_ms: None,
+        }],
+    }
 }
 
 const DAY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);

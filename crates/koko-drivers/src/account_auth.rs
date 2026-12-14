@@ -630,6 +630,7 @@ mod tests {
             parameters: Vec::new(),
             variants: Vec::new(),
             image_input: None,
+            audio_input: None,
         };
         let many = ["openai-codex", "apple", "anthropic", "openrouter"].map(model);
         assert_eq!(omp_identity_from_models(&many).unwrap().1.unwrap().plan.as_deref(), Some("ChatGPT, Claude, 1 more"));

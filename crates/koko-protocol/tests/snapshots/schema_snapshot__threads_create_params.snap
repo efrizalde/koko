@@ -256,6 +256,41 @@ expression: schema_for!(ThreadsCreateParams)
           ]
         },
         {
+          "description": "Inline audio. `data` is base64 of the raw bytes in their original\nformat. The daemon writes this only into the provider's copy of a\nmessage whose audio attachment goes natively to a model that\naccepts audio; the stored message keeps the `Attachment`, so the\ntranscript names the file and no base64 lands in the event log.",
+          "type": "object",
+          "properties": {
+            "media_type": {
+              "type": "string"
+            },
+            "data": {
+              "type": "string"
+            },
+            "name": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "duration_ms": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint64",
+              "minimum": 0
+            },
+            "type": {
+              "type": "string",
+              "const": "audio"
+            }
+          },
+          "required": [
+            "type",
+            "media_type",
+            "data"
+          ]
+        },
+        {
           "description": "Uploaded attachment served by the daemon's HTTP asset route.",
           "type": "object",
           "properties": {
@@ -271,6 +306,15 @@ expression: schema_for!(ThreadsCreateParams)
             },
             "size": {
               "type": "integer",
+              "format": "uint64",
+              "minimum": 0
+            },
+            "duration_ms": {
+              "description": "Playing time of an audio attachment, when the daemon could read\nit from the file's own header. Absent when unknown.",
+              "type": [
+                "integer",
+                "null"
+              ],
               "format": "uint64",
               "minimum": 0
             },

@@ -401,6 +401,7 @@ mod tests {
             parameters: Vec::new(),
             variants: Vec::new(),
             image_input: None,
+            audio_input: None,
         }
     }
 
