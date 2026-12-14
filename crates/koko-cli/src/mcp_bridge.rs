@@ -72,8 +72,9 @@ pub async fn run() -> Result<()> {
                     let _ = out.send(reply);
                 }
             }
-            Some(upstream) if message.get("method").and_then(Value::as_str) == Some("initialize") => {
-                // The handshake finishes before anything that follows it is read.
+            Some(upstream) if awaits_handshake(&message) => {
+                // The handshake finishes before anything that follows it is read,
+                // so a notification sent right after it cannot overtake the reply.
                 forward(upstream, message, &out).await;
             }
             Some(upstream) => {
@@ -87,8 +88,22 @@ pub async fn run() -> Result<()> {
     Ok(())
 }
 
+/// Whether a message can be answered at all. A notification has no id (a
+/// null id is no id), and nothing may ever be written to stdout for one.
+fn has_id(message: &Value) -> bool {
+    message.get("id").is_some_and(|id| !id.is_null())
+}
+
+/// Handshakes are awaited in line order; everything else runs on its own task.
+fn awaits_handshake(message: &Value) -> bool {
+    matches!(message.get("method").and_then(Value::as_str), Some("initialize" | "server/discover"))
+}
+
 /// What an inert bridge says: an MCP server with no tools.
 fn inert_reply(message: &Value) -> Option<Value> {
+    if !has_id(message) {
+        return None;
+    }
     let id = message.get("id")?.clone();
     let method = message.get("method").and_then(Value::as_str)?;
     let result = match method {
@@ -142,6 +157,9 @@ fn request_headers(message: &Value, session: Option<&str>) -> HeaderMap {
 }
 
 fn failure(message: &Value, text: &str) -> Option<Value> {
+    if !has_id(message) {
+        return None;
+    }
     let id = message.get("id")?.clone();
     Some(json!({ "jsonrpc": "2.0", "id": id, "error": { "code": -32000, "message": text } }))
 }
@@ -171,6 +189,12 @@ async fn forward(upstream: &Upstream, message: Value, out: &mpsc::UnboundedSende
     }
     let status = response.status();
     if status == reqwest::StatusCode::ACCEPTED || status == reqwest::StatusCode::NO_CONTENT {
+        return;
+    }
+    // A notification is forwarded so the daemon sees it, but it is never
+    // answered: whatever comes back, including an id-less error, stays off
+    // stdout, where a harness would read it as a reply it never asked for.
+    if !has_id(&message) {
         return;
     }
     let is_stream = response
@@ -266,10 +290,72 @@ mod tests {
     }
 
     #[test]
+    fn both_handshakes_are_awaited_in_line_order() {
+        assert!(awaits_handshake(&json!({"jsonrpc":"2.0","id":1,"method":"initialize"})));
+        assert!(awaits_handshake(&json!({"jsonrpc":"2.0","id":1,"method":"server/discover"})));
+        assert!(!awaits_handshake(&json!({"jsonrpc":"2.0","method":"notifications/roots/list_changed"})));
+        assert!(!awaits_handshake(&json!({"jsonrpc":"2.0","id":2,"method":"tools/list"})));
+    }
+
+    #[tokio::test]
+    async fn a_notification_never_produces_stdout_even_when_the_daemon_errors() {
+        use tokio::io::AsyncReadExt;
+        // A stub daemon that answers everything with an id-less error, the
+        // reply that used to leak onto stdout ahead of the handshake.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/native-tools/mcp", listener.local_addr().unwrap());
+        let stub = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = Vec::new();
+                let mut chunk = [0u8; 1024];
+                loop {
+                    let read = socket.read(&mut chunk).await.unwrap();
+                    assert!(read > 0, "the bridge sends a whole request");
+                    request.extend_from_slice(&chunk[..read]);
+                    let text = String::from_utf8_lossy(&request);
+                    if let Some((head, body)) = text.split_once("\r\n\r\n") {
+                        let length = head
+                            .lines()
+                            .find_map(|line| {
+                                line.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap())
+                            })
+                            .unwrap_or(0);
+                        if body.len() >= length {
+                            break;
+                        }
+                    }
+                }
+                let body = r#"{"jsonrpc":"2.0","error":{"code":-32600,"message":"This method requires a request ID"}}"#;
+                let reply = format!(
+                    "HTTP/1.1 400 Bad Request\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                socket.write_all(reply.as_bytes()).await.unwrap();
+            }
+        });
+        let upstream = Upstream {
+            client: reqwest::Client::builder().no_proxy().build().unwrap(),
+            url,
+            authorization: "fixture".into(),
+            session: std::sync::Mutex::new(None),
+        };
+        let (out, mut lines_out) = mpsc::unbounded_channel::<Value>();
+        forward(&upstream, json!({"jsonrpc":"2.0","method":"notifications/roots/list_changed"}), &out).await;
+        assert!(lines_out.try_recv().is_err(), "a notification is never answered on stdout");
+        // The stub really does error: a request with an id gets that error.
+        forward(&upstream, json!({"jsonrpc":"2.0","id":9,"method":"tools/list"}), &out).await;
+        assert_eq!(lines_out.try_recv().unwrap()["error"]["code"], -32600);
+        stub.await.unwrap();
+    }
+
+    #[test]
     fn failures_never_carry_the_credential() {
         let message = json!({"jsonrpc":"2.0","id":7,"method":"tools/call"});
         let reply = failure(&message, "Koko isn't reachable. Send your message again.").unwrap();
         assert_eq!(reply["id"], 7);
         assert!(failure(&json!({"jsonrpc":"2.0","method":"notifications/initialized"}), "x").is_none());
+        assert!(failure(&json!({"jsonrpc":"2.0","id":null,"method":"notifications/roots/list_changed"}), "x").is_none());
+        assert!(inert_reply(&json!({"jsonrpc":"2.0","id":null,"method":"notifications/roots/list_changed"})).is_none());
     }
 }
