@@ -3176,6 +3176,7 @@ export type DiffSource =
   | { kind: "thread" }
   | { kind: "turn"; turn_id: TurnId }
   | { kind: "uncommitted" }
+  | { kind: "staged" }
   | { kind: "branch"; base?: string | null }
   | { kind: "commit"; commit: string };
 
