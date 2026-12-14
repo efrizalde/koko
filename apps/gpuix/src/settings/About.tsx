@@ -82,7 +82,7 @@ function UpdateTrackRow() {
 export function About() {
   const info = useResource('daemon.info', {})
   return <>
-    <Section title="About">
+    <Section id="about-app" title="About">
       <AppUpdateRow />
       <UpdateTrackRow />
       {info.error ? <div style={{ padding: 16 }}><ProblemLine error={info.error} action="read this machine's details" retry={info.refresh} testId="about-problem" /></div> : <>
@@ -92,7 +92,7 @@ export function About() {
         <Row title="Data" description={info.data?.data_dir ?? '…'} />
       </>}
     </Section>
-    <Section title="Command line"><CommandLineRow /></Section>
+    <Section id="command-line" title="Command line"><CommandLineRow /></Section>
     <ReleaseHistorySection />
   </>
 }

@@ -56,7 +56,7 @@ export function AntigravitySetup() {
   }
 
   return (
-    <Section title="Antigravity">
+    <Section id="antigravity" title="Antigravity">
       <Row title="Use a Gemini API key" description={hasKey ? 'A key is saved on this machine. Antigravity uses it for every chat.' : 'Paste a key from Google AI Studio. It stays on this machine.'}>
         {hasKey ? (
           <Button testId="antigravity-key-remove" disabled={busy} onClick={() => void writeKey(null)}>Remove key</Button>

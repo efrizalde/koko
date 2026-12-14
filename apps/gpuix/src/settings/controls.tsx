@@ -76,10 +76,10 @@ function blockEnter(index: number): PaintTransformProps | undefined {
   return { ...rise, initial, animate }
 }
 
-export function PageBlock({ children, enter, testId, blockRef }: { children: ReactNode; enter?: PaintTransformProps; testId?: string; blockRef?: Ref<PublicInstance> }) {
+export function PageBlock({ children, enter, testId, blockRef, tabIndex, ariaLabel }: { children: ReactNode; enter?: PaintTransformProps; testId?: string; blockRef?: Ref<PublicInstance>; tabIndex?: number; ariaLabel?: string }) {
   const entry = useContext(SectionEnter)
   const [index] = useState(() => (entry?.play ? entry.next() : -1))
-  return <div ref={blockRef} testId={testId} paintTransform={enter ?? (index >= 0 ? blockEnter(index) : undefined)} style={{ display: 'flex', justifyContent: 'center', width: '100%', paddingLeft: 40, paddingRight: 40 }}><div style={{ display: 'flex', flexDirection: 'column', width: '100%', maxWidth: 680 }}>{children}</div></div>
+  return <div ref={blockRef} testId={testId} tabIndex={tabIndex} aria-label={ariaLabel} paintTransform={enter ?? (index >= 0 ? blockEnter(index) : undefined)} style={{ display: 'flex', justifyContent: 'center', width: '100%', paddingLeft: 40, paddingRight: 40 }}><div style={{ display: 'flex', flexDirection: 'column', width: '100%', maxWidth: 680 }}>{children}</div></div>
 }
 
 /**
@@ -107,12 +107,12 @@ export function Section({ id, title, accessory, children }: { id?: SettingsSecti
   if (lit && !tinted) setTinted(true)
   const list = useContext(SettingsList)
   const { renderer } = useGpuix()
-  useEffect(() => { if (aimed && id && renderer) land(id, () => revealHeader(renderer, list, header)) }, [aimed, id, renderer, list])
+  useEffect(() => { if (aimed && id && renderer) land(id, () => revealHeader(renderer, list, header), () => { if (header.current) renderer.focusElement?.(header.current.id) }) }, [aimed, id, renderer, list])
   const { borderWidth: _border, borderRadius: _radius, ...card } = settingsCardStyle(t, g)
   const base = id ?? title
   const segments = rows.length ? rows : [null]
   return <>
-    <PageBlock key={`${base}:title`} enter={enter} testId={id ? `settings-section-${id}` : undefined} blockRef={header}><div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', minHeight: 24, marginBottom: 12 }}><Label color={t.text} size={14} lineHeight={19.6} weight={600} style={{ paddingLeft: 2 }}>{title}</Label>{accessory && <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>{accessory}</div>}</div></PageBlock>
+    <PageBlock key={`${base}:title`} enter={enter} testId={id ? `settings-section-${id}` : undefined} blockRef={header} tabIndex={id ? -1 : undefined} ariaLabel={id ? title : undefined}><div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', minHeight: 24, marginBottom: 12 }}><Label color={t.text} size={14} lineHeight={19.6} weight={600} style={{ paddingLeft: 2 }}>{title}</Label>{accessory && <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>{accessory}</div>}</div></PageBlock>
     {segments.map((row, i) => {
       const first = i === 0
       const last = i === segments.length - 1
@@ -140,8 +140,8 @@ export function SectionHeading({ id, title, accessory }: { id?: SettingsSectionI
   const { aimed } = useLanding(id)
   const list = useContext(SettingsList)
   const { renderer } = useGpuix()
-  useEffect(() => { if (aimed && id && renderer) land(id, () => revealHeader(renderer, list, header)) }, [aimed, id, renderer, list])
-  return <PageBlock enter={enterIndex >= 0 ? blockEnter(enterIndex) : undefined} testId={id ? `settings-section-${id}` : undefined} blockRef={header}><div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', minHeight: 24, marginBottom: 12 }}><Label color={t.text} size={14} lineHeight={19.6} weight={600} style={{ paddingLeft: 2 }}>{title}</Label>{accessory && <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>{accessory}</div>}</div></PageBlock>
+  useEffect(() => { if (aimed && id && renderer) land(id, () => revealHeader(renderer, list, header), () => { if (header.current) renderer.focusElement?.(header.current.id) }) }, [aimed, id, renderer, list])
+  return <PageBlock enter={enterIndex >= 0 ? blockEnter(enterIndex) : undefined} testId={id ? `settings-section-${id}` : undefined} blockRef={header} tabIndex={id ? -1 : undefined} ariaLabel={id ? title : undefined}><div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', minHeight: 24, marginBottom: 12 }}><Label color={t.text} size={14} lineHeight={19.6} weight={600} style={{ paddingLeft: 2 }}>{title}</Label>{accessory && <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>{accessory}</div>}</div></PageBlock>
 }
 
 /** The radii just inside the 1 px border (absolute children are placed against the border box). */

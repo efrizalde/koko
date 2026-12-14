@@ -75,7 +75,7 @@ export function Machines() {
   // Off (the default): say what it is and offer to turn it on, instead of an empty list. Saved machines still show.
   if (status && !status.enabled && !net.unavailable) return <>
     <NetworkOff tailscale={status.tailscale} busy={net.busy === 'enabled'} />
-    {cards.length > 1 && <Section title="Saved machines">
+    {cards.length > 1 && <Section id="saved-machines" title="Saved machines">
       {cards.filter((card) => !card.row.isLocal).map((card) => <MachineCardRow key={card.machineId} card={card} busy={net.busy === card.machineId} onRemove={() => setRemoving(card)} />)}
     </Section>}
     {net.error && <Section title="Something went wrong"><Row title="" description={<ErrorText>{net.error}</ErrorText>} /></Section>}
@@ -83,19 +83,19 @@ export function Machines() {
   </>
   return <>
     <NameYourMachines cards={cards} />
-    <Section title="Machines" accessory={machines.length > 1 ? <Label color={t.textSecondary} size={13} lineHeight={19.5}>{footerText(cards.map((card) => card.row), waiting)}</Label> : undefined}>
+    <Section id="machines-list" title="Machines" accessory={machines.length > 1 ? <Label color={t.textSecondary} size={13} lineHeight={19.5}>{footerText(cards.map((card) => card.row), waiting)}</Label> : undefined}>
       {cards.map((card) => <MachineCardRow key={card.machineId} card={card} busy={net.busy === card.machineId} onRemove={() => setRemoving(card)} />)}
       {machines.length < 2 && <Row title="" description={<Hint>This is your only machine. Machines on your Tailscale network show up below, and you can add one with a code.</Hint>} />}
     </Section>
     {!net.unavailable && machines.length > 1 && <ClipboardAuto machineId={machines.find((machine) => machine.isLocal)?.machineId} />}
     {machines.length > 1 && <Balancing cards={cards} />}
-    {net.unavailable && <Section title="Your network"><Row title="Update this machine's daemon" description="It is older than your network features, so other machines can't be found from here yet. Update Koko, then come back." /></Section>}
+    {net.unavailable && <Section id="your-network" title="Your network"><Row title="Update this machine's daemon" description="It is older than your network features, so other machines can't be found from here yet. Update Koko, then come back." /></Section>}
     {!net.unavailable && status?.enabled && <MachineSetupSection />}
     {!net.unavailable && <TailnetSection found={found} tailscale={status?.tailscale} busy={net.busy} />}
     {!net.unavailable && <AddByCode busy={net.busy === 'join'} />}
     {!net.unavailable && <Outbox items={net.outbox} machines={cards} />}
     {!net.unavailable && <Updates busy={net.busy === 'update'} following={status ? !!status.follow_updates : undefined} machines={cards} />}
-    {!net.unavailable && status && <Section title="Your network" accessory={<Button testId="machines-intro" size="sm" variant="ghost" onClick={() => openIntro(true)}>What is this?</Button>}>
+    {!net.unavailable && status && <Section id="your-network" title="Your network" accessory={<Button testId="machines-intro" size="sm" variant="ghost" onClick={() => openIntro(true)}>What is this?</Button>}>
       <Row title="Let your machines find each other" description="Machines signed in to the same Tailscale account join without a code. Turn this off to leave the network and keep your machines separate."><Switch aria-label="Use your network" testId="machines-enabled" checked={status.enabled} disabled={net.busy === 'enabled'} onCheckedChange={(enabled) => void setNetworkEnabled(enabled).catch((e) => toastProblem(e, { action: 'change the network' }))} /></Row>
       <KeepReachable status={status.keep_reachable} busy={net.busy === 'reachable'} />
       {settingsState.settings?.network && <Row title="Keep network data" description="Keep cached project and thread lists from your other machines on this computer.">
@@ -115,7 +115,7 @@ function NetworkOff({ tailscale, busy }: { tailscale: { installed: boolean; runn
   const t = useTheme()
   const note = tailscaleNote(tailscale)
   const turnOn = () => void setNetworkEnabled(true).then(() => openIntro(true, 'on'), (e) => toastProblem(e, { action: 'turn on the network' }))
-  return <Section title="Your network">
+  return <Section id="your-network" title="Your network">
     <div testId="machines-off" style={{ display: 'flex', alignItems: 'flex-start', gap: 16, paddingLeft: 18, paddingRight: 18, paddingTop: 18, paddingBottom: 18 }}>
       <BadgeStack />
       <div style={{ display: 'flex', flexDirection: 'column', gap: 4, flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
@@ -155,7 +155,7 @@ function ClipboardAuto({ machineId }: { machineId: string | undefined }) {
     setBusy(true)
     void setClipboardAuto(machineId, next).then(() => setOn(next), (e) => toastProblem(e, { action: 'change the clipboard setting' })).finally(() => setBusy(false))
   }
-  return <Section title="This machine">
+  return <Section id="this-machine" title="This machine">
     <Row title="Share clipboard automatically" description="Copies you make here appear on your other machines that also turned this on. Anything that looks like a password or a key is never shared."><Switch aria-label="Share clipboard automatically" testId="machines-clipboard-auto" checked={!!on} disabled={on === null || busy} onCheckedChange={change} /></Row>
   </Section>
 }
@@ -163,7 +163,7 @@ function ClipboardAuto({ machineId }: { machineId: string | undefined }) {
 /** Balancing new threads across machines (issue #268): this client's opt-in and per-machine weights. */
 function Balancing({ cards }: { cards: MachineCardModel[] }) {
   const prefs = useBalancePrefs()
-  return <Section title="New threads">
+  return <Section id="machines-new-threads" title="New threads">
     <Row title="Balance across machines" description="New threads in shared projects start on the machine that can take them best: online, with an account for the model, and least busy. A machine you pick in the composer always wins, and the draft names where the thread will run before you send.">
       <Switch aria-label="Balance across machines" testId="machines-balance" checked={prefs.enabled} onCheckedChange={setBalancingEnabled} />
     </Row>
@@ -216,7 +216,7 @@ function NameYourMachines({ cards }: { cards: MachineCardModel[] }) {
     void renameMachine(card.machineId, next).catch((e) => toastProblem(e, { action: 'rename the machine' })).finally(() => setBusy(null))
   }
   const dismiss = () => { dismissNamesHint(configDir()); setDismissed(true) }
-  return <Section title="Name your machines" accessory={<Button testId="machines-names-dismiss" size="sm" variant="secondary" onClick={dismiss}>Not now</Button>}>
+  return <Section id="name-your-machines" title="Name your machines" accessory={<Button testId="machines-names-dismiss" size="sm" variant="secondary" onClick={dismiss}>Not now</Button>}>
     <Row title="" description={<Hint>{`${unnamed.length === 1 ? 'This machine has a name its host made up.' : 'These machines have names their hosts made up.'} A name you recognise shows on its badge, in the thread header and in the machine picker.`}</Hint>} />
     {unnamed.map((card) => <div key={card.machineId} testId={`name-hint-${card.machineId}`} style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 18, paddingRight: 18, paddingTop: 6, paddingBottom: 10 }}>
       <MachineBadge glyph={card.row.glyph} size={18} />
@@ -277,7 +277,7 @@ function TailnetSection({ found, tailscale, busy }: { found: FoundMachine[]; tai
   const t = useTheme()
   const away = tailscale && (!tailscale.installed || !tailscale.running)
   if (!found.length && !away) return null
-  return <Section title="Found on your tailnet">
+  return <Section id="found-on-tailnet" title="Found on your tailnet">
     {found.map((item) => <Row key={item.found_id} title={item.name} description={[item.os, item.ts_name, item.version ? `Version ${item.version}` : null].filter(Boolean).join(' · ') || 'Running Koko'}>
       {item.action === 'code'
         ? <Label color={ink(t, 0.6)} size={13} lineHeight={20}>Enter the code shown on {item.name} below</Label>
@@ -302,7 +302,7 @@ function AddByCode({ busy }: { busy: boolean }) {
     setError('')
     try { const result = await showCode(); setShown({ code: result.code, endpoints: result.endpoints }) } catch (e) { setError(problemLine(e, { action: 'make a code' })) }
   }
-  return <Section title="Add by code">
+  return <Section id="add-by-code" title="Add by code">
     <Row title="Add a machine" description="On the other machine, choose Show a code for this machine (or run koko machines code), then enter the code and its address here." />
     <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 18, paddingRight: 18, paddingTop: 12, paddingBottom: 14 }}>
       <TextField testId="machines-code" label="Code" width={110} mono value={code} onChange={setCode} placeholder="123456" onSubmit={() => void add()} />
@@ -363,7 +363,7 @@ function Outbox({ items, machines }: { items: OutboxItem[]; machines: MachineCar
   const rows = outboxRows(items, new Map(machines.map((card) => [card.machineId, card.name])))
   if (rows.length === 0) return null
   const fail = (action: string) => (e: unknown) => { toastProblem(e, { action }) }
-  return <Section title="Outbox" accessory={<Label color={t.textSecondary} size={13} lineHeight={19.5}>{`${rows.length} waiting`}</Label>}>
+  return <Section id="outbox" title="Outbox" accessory={<Label color={t.textSecondary} size={13} lineHeight={19.5}>{`${rows.length} waiting`}</Label>}>
     {rows.map((row) => <Row key={row.id} title={row.title} description={row.detail}>
       {row.editText !== undefined && <Button testId={`outbox-copy-${row.id}`} size="sm" variant="secondary" onClick={() => void writeClipboardText(row.editText!).then(() => toast('Edit copied'), fail('copy your edit'))}>Copy edit</Button>}
       {row.canRetry && <Button testId={`outbox-retry-${row.id}`} size="sm" busy={net.busy === `outbox:${row.id}`} onClick={() => void retryOutbox(row.id).catch(fail('retry that work'))}>Retry</Button>}
