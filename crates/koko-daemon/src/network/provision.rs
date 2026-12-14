@@ -231,7 +231,7 @@ pub async fn deliver(state: &AppState, item: &OutboxItem) -> Delivery {
     let mut progress = Progress { state, status: status_of_item(state, item) };
     let outcome = run(state, &*hub, item, &request, &project, &target_name, &mut progress).await;
     match &outcome {
-        Delivery::Delivered(_) => {
+        Delivery::Delivered(_) | Delivery::DeliveredWithNote(_, _) => {
             tracing::info!(target: TARGET, machine = %item.target, project = %project.id, "added a project to another machine")
         }
         Delivery::Retry(reason) | Delivery::Failed(reason) => {

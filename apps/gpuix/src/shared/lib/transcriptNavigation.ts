@@ -1,4 +1,5 @@
 import { structuredMessageSummary } from "../../../../../packages/koko-client/src/delegations.ts"
+import { isScheduledPrompt } from "../../../../../packages/koko-client/src/scheduledPrompt.ts"
 import type { TurnGroup } from "../state/transcript"
 
 export interface TranscriptNavigationItem {
@@ -40,7 +41,11 @@ export function createTranscriptNavigation() {
         text = { user, answer: group.answer?.text.slice(0, 512) ?? "" }
         cache.set(group, text)
       }
-      if (group.user) next.push({
+      // A scheduled run's folded prompt is not a question the person asked (#393):
+      // it stays out of the rail and the narrow previous-question chip, while
+      // every other origin (hook, chat app, cross-task, group, plugin, an
+      // answered question) keeps its entry.
+      if (group.user && !isScheduledPrompt(group.user.message.parts)) next.push({
         id: group.user.id,
         label: excerpt(text.user, 56) || "Message",
         description: excerpt(text.answer, 88) || undefined,

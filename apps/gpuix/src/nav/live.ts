@@ -38,6 +38,8 @@ import { gpuixConfigDir } from '../platform/os.ts'
 import { rememberedActivitySections } from '../sidebar/activity.ts'
 import { machineHub } from '../machines/index.ts'
 import { startAttentionClock } from './attentionClock.ts'
+import { noteMentionEvent } from './mentions.ts'
+import { parseMentionReminders } from '../../../../packages/koko-client/src/mentionReminders.ts'
 import { followCursorUpdate } from './cursorUpdate.ts'
 import { isWindowVisible, onWindowVisibility } from '../native/visibility.ts'
 import { isWindowFocused } from '../shell/window.ts'
@@ -171,6 +173,13 @@ function onEvent(event: ThreadEvent) {
         delete children[event.thread_id]
         setNav({ children })
       }
+      return
+    }
+    case 'assistant_message_completed':
+    case 'turn_started': {
+      // A personal mention in a group thread reminds on its own (#443), apart from unread.
+      const thread = getState().threads.find((t) => t.id === event.thread_id && !t.machineId)
+      noteMentionEvent(event, thread, getState().selectedMachineId ? null : getState().selectedId)
       return
     }
     case 'turn_completed': {
@@ -307,6 +316,7 @@ interface Prefs {
   filter?: NavState['filter']
   sidebarOpen?: boolean
   unread?: NavState['unread']
+  mentionReminders?: NavState['mentionReminders']
   attentionDismissals?: NavState['attentionDismissals']
   olderOpen?: NavState['olderOpen']
   sidebarView?: NavState['sidebarView']
@@ -337,6 +347,7 @@ function persistPrefs() {
     filter: getNav().filter,
     sidebarOpen: getState().sidebarOpen,
     unread: getNav().unread,
+    mentionReminders: getNav().mentionReminders,
     attentionDismissals: getNav().attentionDismissals,
     olderOpen: getNav().olderOpen,
     sidebarView: getNav().sidebarView,
@@ -391,7 +402,7 @@ export function startLive() {
   set({ collapsed: prefs.collapsed ?? {}, ...(prefs.sidebarOpen === undefined ? {} : { sidebarOpen: prefs.sidebarOpen }) })
   setNav({
     projectOrder: prefs.projectOrder ?? [], machineFilter: prefs.machineFilter ?? null, filter: prefs.filter ?? DEFAULT_FILTER,
-    unread: prefs.unread ?? {}, attentionDismissals: prefs.attentionDismissals ?? {}, olderOpen: prefs.olderOpen ?? {},
+    unread: prefs.unread ?? {}, mentionReminders: parseMentionReminders(prefs.mentionReminders), attentionDismissals: prefs.attentionDismissals ?? {}, olderOpen: prefs.olderOpen ?? {},
     sidebarView: prefs.sidebarView === 'activity' ? 'activity' : 'projects',
     activityCollapsed: rememberedActivitySections(prefs.activityCollapsed ?? {}), settled: prefs.settled ?? {},
     spaceId: prefs.spaceId ?? null, spaceViews: prefs.spaceViews ?? {},

@@ -3,6 +3,7 @@
 // harmless: every field falls back to "nothing marked".
 import { Directory, File, Paths } from "expo-file-system";
 import { Platform } from "react-native";
+import { parseMentionReminders, type MentionReminder } from "../../../../packages/koko-client/src/mentionReminders.ts";
 
 export type ListPrefs = {
   /** Threads whose turn finished while nobody was looking. */
@@ -13,9 +14,11 @@ export type ListPrefs = {
   projectOrder: string[];
   /** Projects whose Older group the reader opened; the rest stay folded. */
   olderOpen: Record<string, true>;
+  /** Personal `@you` reminders in group threads (#443), independent of unread. */
+  mentionReminders: MentionReminder[];
 };
 
-export const EMPTY_PREFS: ListPrefs = { unread: {}, attentionDismissals: {}, projectOrder: [], olderOpen: {} };
+export const EMPTY_PREFS: ListPrefs = { unread: {}, attentionDismissals: {}, projectOrder: [], olderOpen: {}, mentionReminders: [] };
 
 const fileFor = (environmentId: string) =>
   new File(Paths.document, `koko-list-${environmentId.replace(/[^A-Za-z0-9-]/g, "")}.json`);
@@ -32,6 +35,7 @@ export function readPrefs(environmentId: string): ListPrefs {
         value.attentionDismissals && typeof value.attentionDismissals === "object" ? value.attentionDismissals : {},
       projectOrder: Array.isArray(value.projectOrder) ? value.projectOrder.filter((id) => typeof id === "string") : [],
       olderOpen: value.olderOpen && typeof value.olderOpen === "object" ? value.olderOpen : {},
+      mentionReminders: parseMentionReminders(value.mentionReminders),
     };
   } catch {
     return EMPTY_PREFS;

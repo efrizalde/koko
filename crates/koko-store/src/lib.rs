@@ -202,6 +202,19 @@ fn append_event_in_transaction(
                 c.execute("UPDATE queued_messages SET seq = ?2 WHERE id = ?1", params![anchor_id.to_string(), moved_seq])?;
             }
         }
+        EventPayload::MessageQueueMerged { message, merged_id } => {
+            // The merged follow-up keeps the first row's queue position; the
+            // absorbed row leaves the queue in the same append, so a crash
+            // cannot leave both the merged text and its second half queued.
+            c.execute(
+                "UPDATE queued_messages SET payload = ?3 WHERE id = ?1 AND thread_id = ?2 AND pending = 1",
+                params![message.id.to_string(), thread_id.to_string(), serde_json::to_string(message)?],
+            )?;
+            c.execute(
+                "UPDATE queued_messages SET pending = 0 WHERE id = ?1 AND thread_id = ?2",
+                params![merged_id.to_string(), thread_id.to_string()],
+            )?;
+        }
         EventPayload::MessageQueued { message } => {
             c.execute(
                 "INSERT INTO queued_messages(id, thread_id, payload, seq) VALUES (?1, ?2, ?3, ?4)",
@@ -1163,6 +1176,25 @@ impl Store {
     pub fn thread_set_diff_layout(&self, id: ThreadId, layout: Option<DiffLayout>) -> Result<()> {
         self.with(|c| {
             c.execute("UPDATE threads SET diff_layout = ?2 WHERE id = ?1", params![id.to_string(), layout.map(|layout| layout.as_str())])?;
+            Ok(())
+        })
+    }
+
+    /// Whether the person set this thread's title by hand. An agent renaming
+    /// its own thread checks this before replacing the title.
+    pub fn thread_title_set_by_hand(&self, id: ThreadId) -> Result<bool> {
+        self.with(|c| {
+            Ok(c.query_row("SELECT title_set_by_hand FROM threads WHERE id = ?1", [id.to_string()], |r| r.get::<_, bool>(0))
+                .optional()?
+                .unwrap_or(false))
+        })
+    }
+
+    /// Record who set this thread's title: the person by hand, or anyone
+    /// else (a generated title, an agent rename the person asked for).
+    pub fn thread_set_title_by_hand(&self, id: ThreadId, by_hand: bool) -> Result<()> {
+        self.with(|c| {
+            c.execute("UPDATE threads SET title_set_by_hand = ?2 WHERE id = ?1", params![id.to_string(), by_hand])?;
             Ok(())
         })
     }
@@ -4545,6 +4577,13 @@ mod orchestration_tests {
         );
         store.thread_set_diff_layout(id, None).unwrap();
         assert_eq!(store.thread_get(id).unwrap().unwrap().diff_layout, None, "reset to the default");
+
+        assert!(!store.thread_title_set_by_hand(id).unwrap(), "no hand-set title yet");
+        store.thread_set_title_by_hand(id, true).unwrap();
+        store.thread_upsert(&thread).unwrap();
+        assert!(store.thread_title_set_by_hand(id).unwrap(), "an upsert of a stale copy keeps the hand-set mark");
+        store.thread_set_title_by_hand(id, false).unwrap();
+        assert!(!store.thread_title_set_by_hand(id).unwrap(), "a generated or agent title clears the mark");
 
         thread.status = ThreadStatus::Archived;
         store.thread_upsert(&thread).unwrap();

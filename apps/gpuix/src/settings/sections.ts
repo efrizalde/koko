@@ -55,6 +55,8 @@ export const SETTINGS_SECTIONS = [
   section('coordinator-defaults', 'agents', 'Coordinator defaults', 'orchestration autonomy workspace push models roles defaults'),
   section('coordinator-tools', 'agents', 'Tools the Coordinator may use', 'coordinator mcp servers tools allowed'),
   section('installed-agents', 'agents', 'Installed agents', 'harness install providers sdk binary version update agents claude codex opencode pi'),
+  section('image-support', 'agents', 'Image support', 'image images vision text-only attachments model can see pictures declare support'),
+  section('audio-support', 'agents', 'Audio support', 'audio recording voice note attachments model can hear declare support'),
   section('acp-agents', 'agents', 'More agents', 'acp registry agent client protocol add agents local command api key goose gemini'),
   section('cursor-account', 'agents', 'Cursor account', 'cursor sign in login sdk'),
   section('antigravity', 'agents', 'Antigravity', 'antigravity sign in login account'),

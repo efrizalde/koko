@@ -38,3 +38,16 @@ test("extension and media type helpers read names plainly", () => {
   assert.equal(baseMediaType("Text/Plain; Charset=UTF-8"), "text/plain");
   assert.equal(baseMediaType(undefined), "");
 });
+
+test("audio names classify as audio; an ambiguous webm name does not", async () => {
+  const { isAudioAttachment, formatDurationMs } = await import("./mediaTypes.ts");
+  assert.equal(isAudioAttachment("note.m4a", "application/octet-stream"), true);
+  assert.equal(isAudioAttachment("voice.webm", "audio/webm"), true);
+  assert.equal(isAudioAttachment("clip.webm", "video/webm"), false);
+  assert.equal(isAudioAttachment("clip.webm", undefined), false);
+  assert.equal(uploadMediaType("note.m4a", "application/octet-stream"), "audio/mp4");
+  assert.equal(uploadMediaType("note.wav", null), "audio/wav");
+  assert.equal(uploadMediaType("voice.webm", "video/webm"), "video/webm", "the daemon sniffs webm content");
+  assert.equal(formatDurationMs(65_000), "1:05");
+  assert.equal(formatDurationMs(3_723_000), "1:02:03");
+});

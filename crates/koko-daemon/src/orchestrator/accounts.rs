@@ -260,13 +260,29 @@ impl Orchestrator {
                     || anyhow!("The outgoing background session has no account identity. Stop its background work before switching."),
                 )?;
             live.retained.store(true, Ordering::Relaxed);
-            self.inner.sessions.lock().await.remove(&thread_id);
+            // Only this exact session leaves the map: a replacement a racing
+            // start installed must not be evicted by this late retire.
+            let mut sessions = self.inner.sessions.lock().await;
+            if sessions.get(&thread_id).is_some_and(|current| Arc::ptr_eq(current, &live)) {
+                sessions.remove(&thread_id);
+            }
+            drop(sessions);
             self.inner.retained_sessions.lock().await.insert((thread_id, identity), (owner, live));
         } else {
             live.mark_released();
             self.revoke_native_session(&live);
-            live.session.close().await?;
-            self.inner.sessions.lock().await.remove(&thread_id);
+            let closed = live.session.close().await;
+            let mut sessions = self.inner.sessions.lock().await;
+            if sessions.get(&thread_id).is_some_and(|current| Arc::ptr_eq(current, &live)) {
+                sessions.remove(&thread_id);
+            }
+            drop(sessions);
+            // A close that fails must not quarantine the thread: the session
+            // is out of the map either way, and the next start retries with
+            // backoff if the old process still holds its writer lock.
+            if let Err(error) = closed {
+                tracing::warn!(%thread_id, %error, "outgoing session did not close cleanly; starting a fresh one");
+            }
         }
         Ok(())
     }
@@ -279,7 +295,9 @@ impl Orchestrator {
                 self.interrupt_runtime_tasks(thread_id, &live, "The owning background session ended.").await;
                 live.mark_released();
                 self.revoke_native_session(&live);
-                live.session.close().await?;
+                if let Err(error) = live.session.close().await {
+                    tracing::warn!(%thread_id, %error, "retained session did not close cleanly");
+                }
             }
         }
         Ok(())
@@ -660,7 +678,9 @@ impl Orchestrator {
         if mode_requested == Some(PermissionMode::FullAccess) {
             self.allow_waiting_permissions(thread.id).await;
         }
-        self.update_thread_fields(params)
+        // `threads.update` is the person acting in a client: a title here is
+        // set by hand, and an agent must not silently replace it (#416).
+        self.update_thread_fields_from(params, super::thread_rename::TitleOrigin::ByHand)
     }
 
     /// Allows the permission requests a thread is waiting on once the user

@@ -394,7 +394,7 @@ fn collect_attachments(
         TranscriptEntry::User { message, .. } => {
             for part in &message.parts {
                 match part {
-                    ContentPart::Attachment { asset_id, name, media_type, size } => {
+                    ContentPart::Attachment { asset_id, name, media_type, size, .. } => {
                         let file = paths.assets.join(asset_id.to_string());
                         let present = file.is_file();
                         push(
@@ -951,6 +951,9 @@ fn render_part(part: &ContentPart, by_key: &HashMap<&str, &ManifestEntry>) -> St
         ContentPart::Media { media } => {
             format!("\n{}\n", attachment_line(by_key.get(format!("media:{}", media.hash).as_str()).copied(), "image"))
         }
+        ContentPart::Audio { name, .. } => {
+            format!("\n[attached audio: {}]\n", name.as_deref().unwrap_or("recording"))
+        }
         ContentPart::Image { data, .. } => {
             let key = match base64::engine::general_purpose::STANDARD.decode(data.trim()) {
                 Ok(bytes) => format!("inline:{}", hex_sha256(&bytes)),
@@ -1366,8 +1369,20 @@ mod tests {
         let prompt = UserMessage {
             parts: vec![
                 ContentPart::Text { text: "use sk-abcdefghijklmnop1234 and read these".into() },
-                ContentPart::Attachment { asset_id: present_id, name: "notes.txt".into(), media_type: "text/plain".into(), size: 10 },
-                ContentPart::Attachment { asset_id: missing_id, name: "gone.pdf".into(), media_type: "application/pdf".into(), size: 99 },
+                ContentPart::Attachment {
+                    asset_id: present_id,
+                    name: "notes.txt".into(),
+                    media_type: "text/plain".into(),
+                    size: 10,
+                    duration_ms: None,
+                },
+                ContentPart::Attachment {
+                    asset_id: missing_id,
+                    name: "gone.pdf".into(),
+                    media_type: "application/pdf".into(),
+                    size: 99,
+                    duration_ms: None,
+                },
                 ContentPart::Image { media_type: "image/png".into(), data: base64::engine::general_purpose::STANDARD.encode(b"png-bytes") },
             ],
         };
@@ -1458,6 +1473,7 @@ mod tests {
                 name: "huge.bin".into(),
                 media_type: "application/octet-stream".into(),
                 size: MAX_ATTACHMENT_BYTES + 1,
+                duration_ms: None,
             }],
         };
         turn(&store, &thread, prompt, "ok");

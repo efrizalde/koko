@@ -166,6 +166,10 @@ impl Default for RemoteState {
 #[derive(Debug)]
 pub enum Delivery {
     Delivered(Value),
+    /// Delivered, with something the user should know (a queued send whose attachments could not
+    /// travel to an older machine). The note is kept on the outbox item as its `last_error`, so the
+    /// existing delivery outcome renders it.
+    DeliveredWithNote(Value, String),
     /// A transport problem: try again later.
     Retry(String),
     /// A permanent problem: stop and say why.

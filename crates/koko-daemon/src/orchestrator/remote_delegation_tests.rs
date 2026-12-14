@@ -841,6 +841,109 @@ async fn a_send_queued_for_an_offline_machine_arrives_when_it_returns_exactly_on
     assert_eq!(error.code, codes::INVALID_PARAMS);
 }
 
+
+// A queued send's attachments stage on the target before delivery; against a machine that does not
+// advertise staging (an older Koko), the same queue delivers the message without them and names them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_queued_send_with_attachments_stages_them_and_degrades_for_an_older_machine() {
+    let Some(p) = Pair::new().await else { return };
+    let upload = |name: &str, media_type: &str, bytes: &[u8]| {
+        let id = Uuid::now_v7();
+        std::fs::create_dir_all(&p.a.state.paths.assets).unwrap();
+        std::fs::write(p.a.state.paths.assets.join(id.to_string()), bytes).unwrap();
+        p.a.state
+            .store
+            .asset_insert(&methods::AssetInfo {
+                id,
+                name: name.into(),
+                media_type: media_type.into(),
+                size: bytes.len() as u64,
+                created_at: chrono::Utc::now(),
+            })
+            .unwrap();
+        ContentPart::Attachment { asset_id: id, name: name.into(), media_type: media_type.into(), size: bytes.len() as u64, duration_ms: None }
+    };
+    let image: Vec<u8> = (0..2048u32).map(|i| (i % 251) as u8).collect();
+    // Over one 4 MiB staging chunk, so delivery resumes across chunks and the hash settles it.
+    let big: Vec<u8> = (0..(4 * 1024 * 1024 + 12345) as u32).map(|i| (i % 253) as u8).collect();
+    let image_part = upload("shot.png", "image/png", &image);
+    let big_part = upload("trace.bin", "application/octet-stream", &big);
+    let (image_id, big_id) = match (&image_part, &big_part) {
+        (ContentPart::Attachment { asset_id: image_id, .. }, ContentPart::Attachment { asset_id: big_id, .. }) => (*image_id, *big_id),
+        _ => unreachable!(),
+    };
+
+    p.b_offline().await;
+    let project = p.b.state.store.projects_list().unwrap().remove(0);
+    let message = UserMessage {
+        parts: vec![ContentPart::Text { text: "Queued with attachments".into() }, image_part, big_part],
+    };
+    let item = crate::network::outbox::enqueue(
+        &p.a.state,
+        OutboxEnqueueParams {
+            target: p.b.id(),
+            operation: OutboxOp {
+                kind: OutboxKind::ThreadCreate,
+                payload: json!({
+                    "project_id": project.id,
+                    "provider": {"kind": "claude-code", "instance": "default"},
+                    "title": "Offline attachments",
+                    "message": message,
+                }),
+                operation_id: None,
+            },
+        },
+    )
+    .unwrap();
+    let thread_id: Uuid = item.payload["thread_id"].as_str().unwrap().parse().unwrap();
+    assert!(p.b.state.store.asset_get(image_id).unwrap().is_none(), "nothing staged while b is away");
+
+    p.b_online().await;
+    eventually(|| async { (p.a.state.store.outbox_get(item.id).unwrap().unwrap().state == OutboxState::Delivered).then_some(()) }).await;
+    let delivered = p.a.state.store.outbox_get(item.id).unwrap().unwrap();
+    assert_eq!(delivered.last_error, None, "a capable target stages, with no note");
+    assert_eq!(std::fs::read(p.b.state.paths.assets.join(image_id.to_string())).unwrap(), image, "the image landed byte-identical");
+    assert_eq!(std::fs::read(p.b.state.paths.assets.join(big_id.to_string())).unwrap(), big, "the multi-chunk file landed byte-identical");
+    assert!(p.b.state.store.asset_get(big_id).unwrap().is_some());
+    let agent = p.agent("Queued with attachments").await;
+    agent.finish("Done.").await;
+    eventually(|| async { (p.b.state.store.thread_get(thread_id).unwrap().unwrap().status == ThreadStatus::Idle).then_some(()) }).await;
+
+    // The same queue against a b that does not advertise staging: the message still arrives, the
+    // attachment does not, and both the outcome and the thread name it.
+    p.b.state.network.withhold_feature(features::ASSETS_PUSH_V1);
+    let late: Vec<u8> = (0..1024u32).map(|i| (i % 241) as u8).collect();
+    let late_part = upload("late.png", "image/png", &late);
+    let ContentPart::Attachment { asset_id: late_id, .. } = late_part.clone() else { unreachable!() };
+    p.b_offline().await;
+    let send = crate::network::outbox::enqueue(
+        &p.a.state,
+        OutboxEnqueueParams {
+            target: p.b.id(),
+            operation: OutboxOp {
+                kind: OutboxKind::ThreadSend,
+                payload: json!({
+                    "thread_id": thread_id,
+                    "message": UserMessage { parts: vec![ContentPart::Text { text: "One more, older machine".into() }, late_part] },
+                }),
+                operation_id: None,
+            },
+        },
+    )
+    .unwrap();
+    p.b_online().await;
+    eventually(|| async { (p.a.state.store.outbox_get(send.id).unwrap().unwrap().state == OutboxState::Delivered).then_some(()) }).await;
+    let delivered = p.a.state.store.outbox_get(send.id).unwrap().unwrap();
+    let note = delivered.last_error.expect("the outcome names what did not travel");
+    assert!(note.contains("late.png") && note.contains("older Koko") && note.contains("Attach it again"), "{note}");
+    assert!(p.b.state.store.asset_get(late_id).unwrap().is_none(), "the attachment was not staged");
+    eventually(|| async {
+        let transcript = agent.transcript().await;
+        (transcript.contains("One more, older machine") && transcript.contains("late.png")).then_some(())
+    })
+    .await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn stopping_the_parent_stops_its_remote_children_too() {
     let Some(p) = Pair::new().await else { return };

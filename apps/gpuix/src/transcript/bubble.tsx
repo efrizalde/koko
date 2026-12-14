@@ -26,8 +26,10 @@ import { ResponseImage } from './images.tsx'
 import { mediaSource } from '../../../../packages/koko-client/src/responseImages.ts'
 import { AttachmentImage } from '../composer/AttachmentImage.tsx'
 import { AttachmentTextPreview } from '../composer/AttachmentTextPreview.tsx'
-import { isTextAttachment } from '../../../../packages/koko-client/src/mediaTypes.ts'
-import { cachedMarkdownTheme, CODE, fg, META, muted, TEXT } from './kit.tsx'
+import { formatDurationMs, isAudioAttachment, isTextAttachment } from '../../../../packages/koko-client/src/mediaTypes.ts'
+import { cachedCodeTheme, cachedMarkdownTheme, Chevron, CODE, fg, META, muted, TEXT } from './kit.tsx'
+import { fileQuoteLabel, splitFileQuotes } from '../../../../packages/koko-client/src/quoteText.ts'
+import { openTab } from '../tabs/open.ts'
 import { FONT_MONO, FONT_UI } from '../theme.ts'
 import { revealTransform, Rise } from '../motion/kit.tsx'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
@@ -43,6 +45,8 @@ import { N } from '../nav/glyphs.ts'
 import { TokenText, tokenSegments } from './InlineTokens.tsx'
 import { messageMenuHandlers, noteQuoteMouseUp } from './quoteSelection.ts'
 import { USER_MESSAGE_CLAMP_LINES, clampHeight, clampOverflows } from '../../../../packages/koko-client/src/messageClamp.ts'
+import { scheduleCaptionLabel, scheduleRow } from '../../../../packages/koko-client/src/scheduledPrompt.ts'
+import { goPage } from '../nav/history.ts'
 import { useFindTarget, useOpenForFind } from '../find/mark.ts'
 import { EDGE_FADE } from '../native/local-build.ts'
 import { clear } from '../notes/kit.tsx'
@@ -101,7 +105,7 @@ export function messageText(parts: ContentPart[]): string {
 /** The footer's height: `pt-1` over a 24px action. */
 const FOOTER_HEIGHT = 28
 
-export const UserBubble = memo(function UserBubble({ parts, at, id, pending = false, clampLines = USER_MESSAGE_CLAMP_LINES, clampLabel = 'Show more', clampTestId = 'user-clamp-toggle', seq, edit, pinThreadId, source }: { parts: ContentPart[]; at: string; /** The message id: an optimistic bubble keeps it when the daemon's copy replaces it. */ id?: string; pending?: boolean; /** Line budget past which the message clamps with a fade and a toggle (#286); a subagent prompt passes its tighter budget. */ clampLines?: number; /** The toggle's collapsed label ("Show full prompt" for a subagent prompt). */ clampLabel?: string; clampTestId?: string; /** The block's seq, so a find jump into the clamped text opens it. */ seq?: number; /** Edit-from-here (#252): the turn this message started, when rewinding to it is offered. */ edit?: { threadId: string; turnId: string; disabled: boolean }; /** Pin message (#282): the thread this message belongs to, when pinning is offered. */ pinThreadId?: string; /** Selection actions (#290): the settled message a selection here quotes from. Absent while pending. */ source?: { threadId: string; seq: number } }) {
+export const UserBubble = memo(function UserBubble({ parts, at, id, pending = false, clampLines = USER_MESSAGE_CLAMP_LINES, clampLabel = 'Show more', clampTestId = 'user-clamp-toggle', seq, edit, pinThreadId, source, threadId }: { parts: ContentPart[]; at: string; /** The message id: an optimistic bubble keeps it when the daemon's copy replaces it. */ id?: string; pending?: boolean; /** Line budget past which the message clamps with a fade and a toggle (#286); a subagent prompt passes its tighter budget. */ clampLines?: number; /** The toggle's collapsed label ("Show full prompt" for a subagent prompt). */ clampLabel?: string; clampTestId?: string; /** The block's seq, so a find jump into the clamped text opens it. */ seq?: number; /** Edit-from-here (#252): the turn this message started, when rewinding to it is offered. */ edit?: { threadId: string; turnId: string; disabled: boolean }; /** Pin message (#282): the thread this message belongs to, when pinning is offered. */ pinThreadId?: string; /** Selection actions (#290): the settled message a selection here quotes from. Absent while pending. */ source?: { threadId: string; seq: number }; /** The thread this message belongs to: its skill chips resolve through that thread's project skill index (#392). */ threadId?: string }) {
   const pinned = useApp((s) => isMessagePinned(s.open.pins ?? [], id))
   const controls = useControls()
   const paneId = usePaneId()
@@ -125,6 +129,9 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
   const renderer = useGpuixRequired()
   const body = useRef<PublicInstance | null>(null)
   const [expanded, setExpanded] = useRowState(`prompt:${at}`, false)
+  // A scheduled run's prompt folds into its caption (#393); the fold is row state, so recycling keeps it.
+  const schedule = scheduleRow(parts)
+  const [scheduleOpen, setScheduleOpen] = useRowState(`schedule-prompt:${id ?? at}`, false)
   const [overflowing, setOverflowing] = useState(false)
   // Decided once on mount: only a bubble sent just now plays the send animation.
   const fresh = useFresh(at)
@@ -155,9 +162,13 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
   }, [text])
   const tokens = useMemo(() => tokenSegments(parts), [parts])
   const plainText = useMemo(() => parts.map((p) => (p.type === 'text' ? p.text : '')).join(''), [parts])
+  // A sent file quote (#411) renders as a highlighted excerpt under its file/range header, not raw fence text.
+  const fileQuotes = useMemo(() => splitFileQuotes(text), [text])
+  const hasFileQuote = fileQuotes.some((segment) => segment.kind === 'file-quote')
   // Find in thread: a jump to a match inside the clamped text opens it, like a folded work row.
   const findTarget = useFindTarget(seq, 'message')
   useOpenForFind(findTarget?.generation ?? 0, expanded, setExpanded)
+  useOpenForFind(findTarget?.generation ?? 0, scheduleOpen, setScheduleOpen)
   useEffect(() => {
     if (expanded) return
     // One post-layout read of the rendered height, never per-frame measurement or polling: a recycled
@@ -177,9 +188,42 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
   const files = parts.filter((p): p is Extract<ContentPart, { type: 'image' | 'media' | 'attachment' }> => p.type === 'image' || p.type === 'media' || p.type === 'attachment')
   const bubbleFill = raisedFill(g, t.variant === 'dark' ? t.composer : 'rgba(255, 255, 255, 0.743)')
   const shut = !expanded
+  const openSchedule = () => {
+    if (!schedule?.schedule_id) return
+    const wanted = schedule.schedule_id
+    void import('../schedules/store.ts').then(async (store) => {
+      await store.refreshSchedules()
+      const listed = Object.values(store.scheduleState().schedules).find((s) => s.id === wanted)
+      const { listKey } = await import('../schedules/homes.ts')
+      store.openSchedule(listed ? listKey(listed.holder, listed.id) : wanted)
+      goPage('schedules')
+    })
+  }
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
-      {systemRow && (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: schedule ? 8 : 20 }}>
+      {schedule ? (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4, alignSelf: 'flex-start', maxWidth: '100%' }}>
+          <div
+            testId="schedule-caption"
+            role="button"
+            tabIndex={0}
+            aria-label={scheduleCaptionLabel(schedule, scheduleOpen)}
+            aria-expanded={scheduleOpen}
+            onClick={() => setScheduleOpen(!scheduleOpen)}
+            onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') { e.preventDefault?.(); setScheduleOpen(!scheduleOpen) } }}
+            style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 6, paddingRight: 6, paddingTop: 3, paddingBottom: 3, marginLeft: -6, borderRadius: 7, minWidth: 0, cursor: 'pointer', hover: { backgroundColor: t.hover } }}
+          >
+            <Icon source={N.schedules} size={13} color={muted(t, 0.7)} style={{ pointerEvents: 'none' }} />
+            <Label color={muted(t, 0.85)} size={12} truncate>{schedule.text}</Label>
+            <Label color={muted(t, 0.55)} size={12}>{scheduleOpen ? 'Hide' : 'Prompt'}</Label>
+            <Chevron open={scheduleOpen} size={12} color={muted(t, 0.7)} />
+          </div>
+          {schedule.schedule_id && (
+            <Button variant="ghost" size="sm" testId="schedule-open" label={`Open ${schedule.text.replace(/^From schedule /, '')}`} onClick={openSchedule}>Open</Button>
+          )}
+          {!scheduleOpen && <CopyAction text={text || plainText} testId="schedule-copy" />}
+        </div>
+      ) : systemRow && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
           <div style={{ height: 1, flexGrow: 1, backgroundColor: t.border }} />
           <Label color={muted(t, 0.7)} size={12}>
@@ -188,7 +232,7 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
           <div style={{ height: 1, flexGrow: 1, backgroundColor: t.border }} />
         </div>
       )}
-      {(text || files.length > 0) && (
+      {(!schedule || scheduleOpen) && (text || files.length > 0) && (
         <Rise kind="send" play={fresh && !flight} paint={flight ? { initial: false, animate: { opacity: flightHidden ? 0 : 1 }, transition: { duration: 0 }, retain: true } : undefined} style={{ alignItems: 'flex-end', width: '100%' }}>
           <div
             testId="user-bubble"
@@ -203,7 +247,7 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
                   <div key={p.type === 'attachment' ? p.asset_id : i} ref={p.type !== 'attachment' || p.media_type.startsWith('image/') ? (node) => { fileNodes.current[i] = node } : undefined} style={{ display: 'flex' }}>
                     {p.type !== 'attachment' ? <ResponseImage source={partImageSource(p)} label={`Attached image ${i + 1}`} thumbnail at={at} />
                       : p.media_type.startsWith('image/') ? <AttachmentImage assetId={p.asset_id} name={p.name} />
-                      : <FileChip name={p.name} />}
+                      : <FileChip name={p.name} durationMs={p.duration_ms} audio={isAudioAttachment(p.name, p.media_type)} />}
                   </div>
                 ) :
                   p.type !== 'attachment' ? (
@@ -211,7 +255,7 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
                   ) : p.media_type.startsWith('image/') ? (
                     <AttachmentImage key={p.asset_id} assetId={p.asset_id} name={p.name} />
                   ) : (
-                    <FileChip key={i} name={p.name} assetId={p.asset_id} onPreview={isTextAttachment(p.name, p.media_type) ? () => setTextPreview({ assetId: p.asset_id, name: p.name, size: p.size }) : undefined} />
+                    <FileChip key={i} name={p.name} durationMs={p.duration_ms} audio={isAudioAttachment(p.name, p.media_type)} assetId={p.asset_id} onPreview={isTextAttachment(p.name, p.media_type) ? () => setTextPreview({ assetId: p.asset_id, name: p.name, size: p.size }) : undefined} />
                   ),
                 )}
               </div>
@@ -244,7 +288,26 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
                 <div style={{ display: 'flex', flexDirection: 'column', position: 'relative' }}>
                   <div style={{ display: 'flex', flexDirection: 'column', ...(shut ? { maxHeight: clampHeight(TEXT.lineHeight, clampLines), overflow: 'hidden' as const } : {}) }} edgeFade={g.on && EDGE_FADE && shut && overflowing ? { bottom: 49 } : undefined}>
                     <div ref={body} style={{ display: 'flex', flexDirection: 'column' }}>
-                      {tokens ? <TokenText segments={tokens} /> : chips ? (
+                      {hasFileQuote ? (
+                        <div testId="file-quote-message" style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
+                          {fileQuotes.map((segment, i) => segment.kind === 'text' ? (
+                            <text key={i} style={{ color: t.text, fontSize: TEXT.size, lineHeight: TEXT.lineHeight, fontFamily: FONT_UI, userSelect: 'text' }}>{segment.text}</text>
+                          ) : (
+                            <div key={i} testId="file-quote-block" style={{ display: 'flex', flexDirection: 'column', minWidth: 0, borderRadius: CODE.radius, overflow: 'hidden', backgroundColor: t.codeSurface }}>
+                              <div testId="file-quote-open" role="button" tabIndex={0} aria-label={`Open ${fileQuoteLabel(segment)}`}
+                                onClick={() => { const id = threadId ?? source?.threadId; if (id) openTab(id, { kind: 'file', path: segment.path, root: 'thread', line: segment.startLine }) }}
+                                onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') { const id = threadId ?? source?.threadId; if (id) openTab(id, { kind: 'file', path: segment.path, root: 'thread', line: segment.startLine }) } }}
+                                style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 9.6, paddingRight: 9.6, paddingTop: 5, paddingBottom: 5, cursor: 'pointer' }}>
+                                <Icon source={T.quote} size={12} color={muted(t)} style={{ flexShrink: 0 }} />
+                                <Label color={t.text} size={11.52} lineHeight={16.128} font={FONT_MONO} truncate style={{ flexGrow: 1 }}>{fileQuoteLabel(segment)}{segment.truncated ? ' · truncated' : ''}</Label>
+                              </div>
+                              <div style={{ display: 'flex', flexDirection: 'column', paddingLeft: 9.6, paddingRight: 9.6, paddingBottom: 8, minWidth: 0 }}>
+                                <code softWrap code={segment.code} language={segment.language || undefined} theme={cachedCodeTheme(t, segment.language || undefined)} style={{ minWidth: 0, userSelect: 'text' }} />
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      ) : tokens ? <TokenText segments={tokens} threadId={threadId} /> : chips ? (
                         <div style={{ display: 'flex', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center' }}>
                           {chips.map((seg, i) => seg.code
                             ? <div key={i} style={{ paddingLeft: 5.6, paddingRight: 5.6, marginLeft: 2, marginRight: 2, borderRadius: 6.4, backgroundColor: t.variant === 'dark' ? 'rgba(252, 252, 252, 0.09)' : 'rgba(13, 13, 13, 0.09)' }}>
@@ -322,7 +385,7 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
 })
 
 /** A non-image attachment above the bubble. A text attachment's chip opens its text preview. */
-function FileChip({ name, assetId, onPreview }: { name: string; assetId?: string; onPreview?: () => void }) {
+function FileChip({ name, assetId, onPreview, durationMs, audio }: { name: string; assetId?: string; onPreview?: () => void; durationMs?: number | null; audio?: boolean }) {
   const t = useTheme()
   const g = useGlass()
   return (
@@ -344,17 +407,22 @@ function FileChip({ name, assetId, onPreview }: { name: string; assetId?: string
       <Label color={t.text} size={13} weight={500} truncate>
         {name}
       </Label>
+      {audio && durationMs != null && (
+        <Label color={muted(t, 0.7)} size={12}>
+          {formatDurationMs(durationMs)}
+        </Label>
+      )}
     </div>
   )
 }
 
 /** An inline bubble for a message sent mid-turn (`WorkRow` case "user"). */
-export function MidTurnMessage({ parts, at, seq, id, pinThreadId }: { parts: ContentPart[]; at: string; seq?: number; id?: string; pinThreadId?: string }) {
+export function MidTurnMessage({ parts, at, seq, id, pinThreadId, threadId }: { parts: ContentPart[]; at: string; seq?: number; id?: string; pinThreadId?: string; threadId?: string }) {
   // Inside a work group the stem runs past the message (`../tree`).
   const tree = useTreeSlot()
   return (
     <div paintTransform={tree.rise} style={{ position: 'relative', paddingTop: 12, paddingBottom: 16 }}>
-      <UserBubble parts={parts} at={at} id={id} seq={seq} pinThreadId={pinThreadId} />
+      <UserBubble parts={parts} at={at} id={id} seq={seq} pinThreadId={pinThreadId} threadId={threadId} />
       {tree.lines}
     </div>
   )
