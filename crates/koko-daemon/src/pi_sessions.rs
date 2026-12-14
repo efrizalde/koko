@@ -107,10 +107,14 @@ pub(crate) fn session_owners(store: &Store, threads: &[Thread]) -> HashMap<Sessi
 }
 
 /// Fill in `thread_id` of the sessions a session list shows: the thread each one belongs to.
-pub(crate) fn mark_imported(store: &Store, instance: &str, sessions: &mut [SavedSession]) -> Result<()> {
-    let owners = session_owners(store, &store.threads_list(None, true)?);
+pub(crate) fn mark_imported(store: &Store, kind: ProviderKind, instance: &str, sessions: &mut [SavedSession]) -> Result<()> {
+    if sessions.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<_> = sessions.iter().map(|session| session.id.as_str()).collect();
+    let owners = store.session_thread_owners(kind, instance, &ids)?;
     for session in sessions {
-        session.thread_id = owners.get(&(session.provider, instance.to_string(), session.id.clone())).copied();
+        session.thread_id = owners.get(&session.id).copied();
     }
     Ok(())
 }
@@ -261,6 +265,59 @@ mod tests {
         let held = |id: ThreadId| owners.iter().any(|((_, _, session), owner)| session == "old" && *owner == id);
         assert!(held(pi), "a Pi thread still owns the sessions it left");
         assert!(!held(moved), "a thread of another provider keeps no old Pi ids");
+    }
+
+    #[test]
+    fn picker_owners_include_archives_and_history_with_exact_store_provider_and_account() {
+        let store = Store::open_in_memory().unwrap();
+        let archived = thread(&store, ProviderKind::Pi);
+        let moved = thread(&store, ProviderKind::Codex);
+        let other = thread(&store, ProviderKind::Pi);
+        note_switch(&store, archived, None, Some(&switch("earlier", "current"))).unwrap();
+        note_switch(&store, other, None, Some(&switch("other-earlier", "current"))).unwrap();
+        store.meta_set(&key(moved), r#"{"earlier":["moved-pi"]}"#).unwrap();
+        let mut archived_row = store.thread_get(archived).unwrap().unwrap();
+        archived_row.pinned = true;
+        archived_row.status = ThreadStatus::Archived;
+        store.thread_upsert(&archived_row).unwrap();
+        let mut other_row = store.thread_get(other).unwrap().unwrap();
+        other_row.provider.instance = "other".into();
+        store.thread_upsert(&other_row).unwrap();
+        store
+            .meta_set(
+                &format!("cleared_sessions:{moved}"),
+                &json!([[ProviderInstance::default_for(ProviderKind::Pi), "cleared"], [other_row.provider, "other-cleared"]]).to_string(),
+            )
+            .unwrap();
+        store.meta_set(&format!("cleared_sessions:{archived}"), "not json").unwrap();
+        let empty = Store::open_in_memory().unwrap();
+        let ids = ["current", "earlier", "cleared", "other-earlier", "other-cleared", "moved-pi", "unknown"];
+        let mut sessions: Vec<_> = ids
+            .into_iter()
+            .map(|id| SavedSession {
+                provider: ProviderKind::Pi,
+                id: id.into(),
+                title: id.into(),
+                cwd: archived_row.cwd.clone(),
+                updated_at: archived_row.updated_at,
+                model: None,
+                thread_id: None,
+            })
+            .collect();
+        let expected = session_owners(&store, &store.threads_list(None, true).unwrap());
+        for instance in ["default", "other"] {
+            mark_imported(&store, ProviderKind::Pi, instance, &mut sessions).unwrap();
+            for session in &sessions {
+                assert_eq!(session.thread_id, expected.get(&(session.provider, instance.into(), session.id.clone())).copied());
+            }
+            assert_eq!(sessions[0].thread_id, Some(if instance == "default" { archived } else { other }));
+        }
+        store.project_delete(archived_row.project_id).unwrap();
+        mark_imported(&store, ProviderKind::Pi, "default", &mut sessions).unwrap();
+        assert_eq!(sessions.iter().filter_map(|s| s.thread_id).collect::<Vec<_>>(), [moved]);
+        mark_imported(&empty, ProviderKind::Pi, "default", &mut sessions).unwrap();
+        assert!(sessions.iter().all(|s| s.thread_id.is_none()));
+        mark_imported(&store, ProviderKind::Pi, "default", &mut []).unwrap();
     }
 
     #[test]

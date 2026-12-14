@@ -22,7 +22,7 @@ import { newNote, openNote, openQuickNote, useNotes } from '../notes/store.ts'
 import { Icon, ICONS } from '../icons.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import { MatrixLoader } from '../MatrixLoader.tsx'
-import { getClient, getFocusedPaneId, getState, useApp } from '../state.ts'
+import { getClient, getFocusedPaneId, useApp } from '../state.ts'
 import { focusThreadComposer } from '../composer/focus.ts'
 import { renameProjectInline } from '../sidebar/renameProject.ts'
 import { GROUP_COPY, isGroupProject } from '../../../../packages/koko-client/src/groups.ts'
@@ -45,6 +45,7 @@ import { Dialog, muted } from './overlay.tsx'
 import { Kbd } from '../kit/Kbd.tsx'
 import { isEmacsCtrl, SHORTCUT, shortcutCaps } from '../platform/keys.ts'
 import { getNav, setNav, useNav } from './store.ts'
+import { openCurrentSessions } from './sessionSource.ts'
 
 interface Item {
   id: string
@@ -143,11 +144,7 @@ function PaletteDialog() {
         keywords: 'resume sessions import saved external conversation',
         group: 'Suggested',
         icon: <Icon source={N.clock} size={15} color={muted(t, 1)} />,
-        run: () => {
-          const s = getState()
-          const thread = s.selectedId ? s.threads.find((x) => x.id === s.selectedId) : undefined
-          setNav({ sessions: { projectId: s.selectedId ? (thread?.project_id ?? null) : (s.draft.projectId ?? null) } })
-        },
+        run: openCurrentSessions,
       },
       {
         id: 'new',

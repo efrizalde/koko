@@ -707,7 +707,7 @@ async fn the_picker_and_resume_know_a_session_a_thread_moved_out_of() {
     let driver = f.state.drivers.get(ProviderKind::Pi).unwrap();
     let mut listed = driver.list_sessions(&context, None, "").await.unwrap().sessions;
     let instance = koko_protocol::ProviderInstance::default_for(ProviderKind::Pi).instance;
-    crate::pi_sessions::mark_imported(&f.state.store, &instance, &mut listed).unwrap();
+    crate::pi_sessions::mark_imported(&f.state.store, ProviderKind::Pi, &instance, &mut listed).unwrap();
     let owner = |id: &str| listed.iter().find(|session| session.id == id).unwrap_or_else(|| panic!("{id} is listed")).thread_id;
     assert_eq!(owner("new"), Some(thread.id), "the abandoned session shows as imported");
     assert_eq!(owner("moved-to"), Some(thread.id));

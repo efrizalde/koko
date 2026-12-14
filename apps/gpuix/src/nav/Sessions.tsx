@@ -1,20 +1,16 @@
-// Resume session (`views/SessionsDialog.tsx`): saved conversations from every
-// installed agent, newest first, searchable by title, folder or session id
-// (server-side, 180ms after typing stops). ↑/↓ browse, Enter resumes. Resuming
-// imports the session as a Koko thread and opens it; one already in Koko
-// opens its thread.
+// Server-side search, debounced 180ms. ↑/↓ browse; Enter resumes the selected session.
 import { problemSentence } from '../problems/sentence.ts'
 import { useGpuix, type PublicInstance } from '@gpuix/react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { relativeTime } from '@/lib/format'
-import type { ProviderKind, SavedSession } from '../../../../packages/koko-client/src/types.ts'
+import type { KokoClient } from '../../../../packages/koko-client/src/client.ts'
+import { providerDisplayName, type MachineId, type ProviderKind } from '../../../../packages/koko-client/src/types.ts'
 import { MatrixLoader } from '../MatrixLoader.tsx'
 import { Rise } from '../motion/kit.tsx'
-import { projectClient, requireClient, useApp } from '../state.ts'
-import { inSpace } from '../../../../packages/koko-client/src/spaces.ts'
+import { localClient, machineOfProjectId, useApp, useMachineView } from '../state.ts'
 import { useCurrentSpaceId } from '../spaces/current.ts'
 import { Label, ProviderMark, useTheme } from '../ui.tsx'
-import { providerLabel } from '../sidebar/model.ts'
+import { useEscapeLayer } from '../kit/AlertDialog.tsx'
 import { resumeSession } from './actions.ts'
 import { N } from './glyphs.ts'
 import { Dialog, DialogHeader, Menu, MenuItem, muted } from './overlay.tsx'
@@ -23,175 +19,276 @@ import { Button } from '../kit/Button.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
 import { PickerChip } from '../kit/PickerChip.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
-import { setNav, useNav } from './store.ts'
+import { LatestSessionRequests, SESSION_PAGE_SIZE, SESSION_PROVIDERS, SessionPager, SessionProjectIndex, selectedSessionIndex, type SessionRow } from './sessionPickerModel.ts'
+import { sessionProjectId, useSessionSource } from './sessionSource.ts'
+import { getNav, setNav, useNav, type NavState } from './store.ts'
 
-const KINDS: ProviderKind[] = ['claude-code', 'codex', 'opencode', 'pi', 'omp', 'cursor']
-const sessionKey = (s: SavedSession) => `${s.provider}:${s.id}`
-const PAGE = 100
-
-interface ProviderPage {
-  sessions: SavedSession[]
-  next_cursor: string | null
-  loading: boolean
-  error?: string
+type Scope = NonNullable<NavState['sessions']>
+type Filters = { projectId: string | null; provider: ProviderKind | 'all'; q: string }
+type Search = {
+  scope: Scope
+  filters: Filters
+  client: KokoClient
+  connection: KokoClient['info']
+  machineId: MachineId | undefined
+  ownProjectId: string | null
+  pager: SessionPager
 }
+type Results = {
+  search: Search
+  page: number
+  rows: readonly SessionRow[]
+  errors: readonly { kind: ProviderKind; error: string }[]
+  enter?: { from: number; kind: 'row' | 'pane' }
+}
+type Selection = { search: Search; page: number; key: string }
+const EMPTY: readonly SessionRow[] = []
 
 export function SessionsDialog() {
   const sessions = useNav((s) => s.sessions)
+  const [requests] = useState(() => new LatestSessionRequests())
   if (!sessions) return null
-  return <SessionPicker projectId={sessions.projectId} />
+  return <SessionPicker key={`${sessions.machineId ?? ''}:${sessions.projectId ?? ''}`} scope={sessions} requests={requests} />
 }
 
-function SessionPicker({ projectId: initialProject }: { projectId: string | null }) {
+function SessionPicker({ scope, requests }: { scope: Scope; requests: LatestSessionRequests }) {
   const t = useTheme()
   const { renderer } = useGpuix()
-  const providers = useNav((s) => s.providers)
+  const [query, setQuery] = useState('')
+  const [filters, setFilters] = useState<Filters>(() => ({ projectId: scope.projectId, provider: 'all', q: '' }))
+  const desired = useRef(filters)
+  const { projectId, provider, q } = filters
+  const source = useSessionSource(scope, projectId)
+  const { client, machineId } = source
   const projects = useApp((s) => s.projects)
   const spaceId = useCurrentSpaceId()
-  const project = projects.find((p) => p.id === initialProject) ?? null
-  const available = providers.filter((p) => p.available).map((p) => p.kind)
-  const [query, setQuery] = useState('')
-  const [allProjects, setAllProjects] = useState(!project)
-  const [provider, setProvider] = useState<ProviderKind | 'all'>('all')
-  const [pages, setPages] = useState<Partial<Record<ProviderKind, ProviderPage>>>({})
-  const [highlight, setHighlight] = useState(0)
+  const machineView = useMachineView()
+  const logical = useRef(machineView.projects)
+  if (machineView.projects.length !== logical.current.length || machineView.projects.some((p, i) => p !== logical.current[i])) logical.current = machineView.projects
+  const localId = machineView.machines.find((machine) => machine.isLocal)?.machineId
+  const remoteProjects = (client ? client !== localClient() : machineId && machineId !== localId) ? logical.current : null
+  const connection = client?.info ?? null
+  const ownProjectId = useMemo(() => sessionProjectId(projectId, machineId), [projectId, machineId, connection, remoteProjects])
+  const scopedProjects = useMemo(() => {
+    if (!remoteProjects) return projects.filter((project) => !machineOfProjectId(project.id))
+    const listed = new Map(projects.map((project) => [project.id, project]))
+    return remoteProjects.flatMap((entry) => {
+      const copy = entry.instances.find((instance) => instance.machineId === machineId)?.project
+      if (!copy) return []
+      const placement = listed.get(entry.primary.project.id)
+      return [placement ? { ...copy, name: placement.name, space_id: placement.space_id } : copy]
+    })
+  }, [projects, remoteProjects, machineId])
+  // A thread refresh also replaces the project objects. Keep the current page unless its lookup changed.
+  const indexed = useRef(scopedProjects)
+  const projectIndex = useMemo(() => {
+    const previous = indexed.current
+    if (previous.length !== scopedProjects.length || scopedProjects.some((project, i) => {
+      const old = previous[i]!
+      return old.id !== project.id || old.path !== project.path || old.name !== project.name || old.space_id !== project.space_id
+    })) indexed.current = scopedProjects
+    return indexed.current
+  }, [scopedProjects])
+  const folders = useMemo(() => new SessionProjectIndex(projectIndex), [projectIndex])
+  const projectName = useMemo(() => projects.find((project) => project.id === scope.projectId)?.name ?? 'Current project', [projects, scope.projectId])
+  const statuses = useMemo(() => new Map(source.providers.map((status) => [status.kind, status])), [source.providers])
+  const kindsMask = SESSION_PROVIDERS.reduce((mask, kind, i) =>
+    statuses.get(kind)?.available && (provider === 'all' || provider === kind) ? mask | (1 << i) : mask, 0)
+  const [revision, setRevision] = useState(0)
+  const search = useMemo<Search | null>(() => {
+    if (!client || source.loading || source.error || !kindsMask) return null
+    const kinds = SESSION_PROVIDERS.filter((_, i) => kindsMask & (1 << i))
+    return { scope, filters, client, connection, machineId, ownProjectId, pager: new SessionPager(kinds, (session) => folders.row(session, spaceId)) }
+  }, [client, connection, source.loading, source.error, kindsMask, scope, filters, machineId, ownProjectId, folders, spaceId, revision])
+  const currentSearch = useRef<Search | null>(null)
+  const pending = useRef<Search | null>(null)
+  const [loadingSearch, setLoadingSearch] = useState<Search | null>(null)
+  const [results, setResults] = useState<Results | null>(null)
+  const result = results?.search === search ? results : null
+  const pageIndex = result?.page ?? 0
+  const visible = result?.rows ?? EMPTY
+  const [selection, setSelection] = useState<Selection | null>(null)
+  const active = selectedSessionIndex(visible, selection && selection.search === search && selection.page === pageIndex ? selection.key : undefined)
+  const selected = visible[active]
+  const displayed = useRef<{ search: Search; page: number; rows: readonly SessionRow[]; key?: string } | null>(null)
+  const listRef = useRef<PublicInstance | null>(null)
+  const [rowRefs] = useState(() => new Map<string, PublicInstance>())
+  const openingRef = useRef<Search | null>(null)
   const [opening, setOpening] = useState<string | null>(null)
-  const [resumeError, setResumeError] = useState<string | null>(null)
-  const [pageIndex, setPageIndex] = useState(0)
-  const generation = useRef(0)
-  const rowRefs = useRef(new Map<number, PublicInstance>())
-  const projectId = allProjects ? null : (project?.id ?? null)
-  const availableKey = available.join(',')
-  const kinds = useMemo(() => (provider === 'all' ? KINDS.filter((k) => availableKey.split(',').includes(k)) : [provider]), [provider, availableKey])
-  const close = () => setNav({ sessions: null })
+  const [resumeError, setResumeError] = useState<{ search: Search; key: string; text: string } | null>(null)
+  const [popup, setPopup] = useState<'agent' | 'project' | null>(null)
+  useEscapeLayer(popup !== null)
 
-  const fetchProvider = useCallback(
-    async (kind: ProviderKind, cursor: string | null, current: number) => {
-      setPages((prev) => ({ ...prev, [kind]: { sessions: cursor ? (prev[kind]?.sessions ?? []) : [], next_cursor: cursor, loading: true } }))
-      try {
-        const result = await (projectId ? projectClient(projectId) ?? requireClient() : requireClient()).call('sessions.list', { provider: kind, project_id: projectId, query: query.trim(), cursor })
-        if (generation.current !== current) return
-        setPages((prev) => {
-          const before = cursor ? (prev[kind]?.sessions ?? []) : []
-          const merged = [...new Map([...before, ...result.sessions].map((s) => [sessionKey(s), s])).values()]
-          return { ...prev, [kind]: { sessions: merged, next_cursor: result.next_cursor, loading: false } }
-        })
-      } catch (error) {
-        if (generation.current !== current) return
-        setPages((prev) => ({ ...prev, [kind]: { sessions: prev[kind]?.sessions ?? [], next_cursor: cursor, loading: false, error: problemSentence(error, { action: 'list the sessions' }) } }))
+  const close = () => { if (getNav().sessions === scope) setNav({ sessions: null }) }
+  const isCurrent = useCallback((s: Search) =>
+    currentSearch.current === s && desired.current === s.filters && getNav().sessions === s.scope
+    && s.client.status === 'open' && s.client.info === s.connection, [])
+  useLayoutEffect(() => {
+    currentSearch.current = search
+    return () => { currentSearch.current = null }
+  }, [search])
+  useLayoutEffect(() => {
+    const before = displayed.current
+    displayed.current = search ? { search, page: pageIndex, rows: visible, key: before?.search === search && before.page === pageIndex ? before.key : undefined } : null
+  }, [search, pageIndex, visible])
+  useLayoutEffect(() => {
+    if (listRef.current) renderer?.scrollTo?.(listRef.current.id, 0, 0)
+  }, [search, pageIndex, renderer])
+
+  const loadPage = useCallback(async (s: Search, target: number) => {
+    if (!isCurrent(s) || pending.current === s) return
+    pending.current = s
+    setLoadingSearch(s)
+    const current = () => isCurrent(s)
+    try {
+      await s.pager.load((kind, cursor) => requests.request(kind, current, () =>
+        s.client.call('sessions.list', { provider: kind, project_id: s.ownProjectId, query: s.filters.q, cursor })), current)
+      if (!current()) return
+      const page = s.pager.page(target) ? target : s.pager.lastPage
+      const rows = s.pager.page(page) ?? EMPTY
+      const before = displayed.current
+      const from = before?.search === s && before.page === page ? before.rows.length : 0
+      const arrived = rows.length - from
+      if (before?.page !== page) {
+        displayed.current = null
+        setSelection(null)
       }
-    },
-    [projectId, query],
-  )
-
+      setResults({
+        search: s,
+        page,
+        rows,
+        errors: [...s.pager.errors].map(([kind, error]) => ({ kind, error: problemSentence(error, { action: 'list the sessions' }) })),
+        enter: before?.rows.length && arrived > 0 && arrived <= 12 ? { from, kind: arrived <= 3 ? 'row' : 'pane' } : undefined,
+      })
+    } finally {
+      if (pending.current === s) pending.current = null
+      if (current()) setLoadingSearch(null)
+    }
+  }, [isCurrent, requests])
   useEffect(() => {
-    const current = ++generation.current
-    setPages({})
-    const timer = setTimeout(() => {
-      for (const kind of kinds) void fetchProvider(kind, null, current)
-    }, query.trim() ? 180 : 0)
+    if (!search) return
+    const timer = setTimeout(() => void loadPage(search, 0), q ? 180 : 0)
     return () => clearTimeout(timer)
-  }, [fetchProvider, kinds, query])
+  }, [search, q, loadPage])
 
-  const all = useMemo(
-    () =>
-      kinds
-        .flatMap((k) => pages[k]?.sessions ?? [])
-        // A session in a project of another space stays out of the list (sessions without a project stay).
-        .filter((session) => { const owner = projects.find((p) => p.path === session.cwd); return !owner || inSpace(owner.id, projects, spaceId) })
-        .sort((a, b) => b.updated_at.localeCompare(a.updated_at) || sessionKey(a).localeCompare(sessionKey(b))),
-    [pages, kinds, projects, spaceId],
-  )
-  // Bound the rows even after paging; searching stays server-side over every session.
-  const visible = all.slice(pageIndex * PAGE, (pageIndex + 1) * PAGE)
-  const active = Math.min(highlight, Math.max(0, visible.length - 1))
-  const selected = visible[active] ?? null
-  const loading = kinds.some((k) => !pages[k] || pages[k]!.loading)
-  // Rows that arrive after the list first showed (a refresh, "Load more") rise in; the first page, a new search and big batches render plainly.
-  const known = useRef(new Set<string>())
-  const fresh = useRef(new Map<string, 'row' | 'pane'>())
-  const started = useRef(false)
-  if (Object.keys(pages).length === 0) {
-    known.current.clear()
-    fresh.current.clear()
-    started.current = false
+  const changeFilters = (patch: Partial<Filters>) => {
+    if (openingRef.current) return
+    const before = desired.current
+    const next = { ...before, ...patch }
+    if (next.projectId === before.projectId && next.provider === before.provider && next.q === before.q) return
+    desired.current = next
+    setFilters(next)
   }
-  const arrived = visible.filter((s) => !known.current.has(sessionKey(s)))
-  for (const s of arrived) {
-    known.current.add(sessionKey(s))
-    if (started.current && arrived.length <= 12) fresh.current.set(sessionKey(s), arrived.length <= 3 ? 'row' : 'pane')
+  const changeQuery = (value: string) => {
+    if (openingRef.current) return
+    setQuery(value)
+    changeFilters({ q: value.trim() })
   }
-  if (!loading && Object.keys(pages).length > 0) started.current = true
-  const errors = kinds.flatMap((k) => (pages[k]?.error ? [{ kind: k, error: pages[k]!.error! }] : []))
-  const more = kinds.filter((k) => pages[k]?.next_cursor && !pages[k]?.loading)
-
-  const resume = async (session: SavedSession | null) => {
-    if (!session || opening) return
-    setOpening(sessionKey(session))
+  const navigate = (page: number) => {
+    if (!result || !search || !isCurrent(search) || pending.current === search || openingRef.current) return
+    const rows = search.pager.page(page)
+    if (rows) {
+      displayed.current = null
+      setSelection(null)
+      setResults({ ...result, page, rows, enter: undefined })
+    } else if (search.pager.hasMore) void loadPage(search, page)
+  }
+  const resume = useCallback(async (row?: SessionRow) => {
+    const view = displayed.current
+    if (!view || !isCurrent(view.search) || pending.current === view.search || openingRef.current) return
+    const { search: s, rows } = view
+    if (row && !rows.includes(row)) return
+    const target = row ?? rows[selectedSessionIndex(rows, view.key)]
+    if (!target) return
+    openingRef.current = s
+    setOpening(target.key)
     setResumeError(null)
     try {
-      await resumeSession(session, projectId)
+      await resumeSession(target.session, s.filters.projectId, s.scope, s.client, s.machineId)
     } catch (error) {
-      setResumeError(problemSentence(error, { action: 'resume that session' }))
+      if (isCurrent(s)) setResumeError({ search: s, key: target.key, text: problemSentence(error, { action: 'resume that session' }) })
     } finally {
+      openingRef.current = null
       setOpening(null)
     }
-  }
-  const latest = useRef(active)
-  latest.current = active
+  }, [isCurrent])
+  const point = useCallback((row: SessionRow) => {
+    const view = displayed.current
+    if (!view || !isCurrent(view.search) || (view.key ?? view.rows[0]?.key) === row.key || !view.rows.includes(row)) return
+    view.key = row.key
+    setSelection({ search: view.search, page: view.page, key: row.key })
+  }, [isCurrent])
   const move = (step: 1 | -1) => {
-    if (!visible.length) return
-    const next = Math.max(0, Math.min(visible.length - 1, latest.current + step))
-    latest.current = next
-    setHighlight(next)
-    const el = rowRefs.current.get(next)
+    const view = displayed.current
+    if (!view || !isCurrent(view.search) || !view.rows.length) return
+    const at = selectedSessionIndex(view.rows, view.key)
+    const row = view.rows[Math.max(0, Math.min(view.rows.length - 1, at + step))]!
+    point(row)
+    const el = rowRefs.get(row.key)
     if (el) renderer?.scrollIntoView?.(el.id)
   }
+  const listLoading = search !== null && (!result || loadingSearch === search)
+  const loading = source.loading || listLoading
+  const sourceError = source.error ?? (!source.loading && !client ? 'The session source is offline.' : null)
+  const unavailable = !loading && !sourceError && !kindsMask
+  const errors = result?.errors
+  const hasMore = !!result?.search.pager.hasMore
+  const hasNext = hasMore || (search?.pager.lastPage ?? 0) > pageIndex
   const small = muted(t, 1)
-  const q = query.trim()
 
   return (
     <Dialog onClose={close} width={672} testId="sessions-dialog">
       <DialogHeader title="Resume session" description="Pick a conversation and continue where you left off." onClose={close} />
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, paddingLeft: 20, paddingRight: 20, paddingTop: 8, paddingBottom: 12 }}>
         <Menu
+          priority={7}
+          open={popup === 'agent'}
+          onOpenChange={(open) => setPopup((before) => open ? 'agent' : before === 'agent' ? null : before)}
           align="start"
           minWidth={208}
           testId="sessions-agent"
           rootStyle={{ flexGrow: 0 }}
           trigger={(open) => (
             <PickerChip open={open} icon={provider === 'all' ? 'clock' : undefined} mark={provider === 'all' ? undefined : provider}>
-              {provider === 'all' ? 'All agents' : providerLabel(provider) ?? provider}
+              {provider === 'all' ? 'All agents' : providerDisplayName(provider)}
             </PickerChip>
           )}
         >
-          <MenuItem id="all" label="All agents" checked={provider === 'all'} onSelect={() => (setProvider('all'), setPageIndex(0), setHighlight(0))} />
-          {KINDS.map((kind) => (
-            <MenuItem
-              key={kind}
-              id={kind}
-              iconNode={<ProviderMark kind={kind} size={14} />}
-              label={providerLabel(kind)}
-              detail={available.includes(kind) ? undefined : 'Not installed'}
-              checked={provider === kind}
-              onSelect={() => (setProvider(kind), setPageIndex(0), setHighlight(0))}
-            />
-          ))}
+          <MenuItem id="all" testId="sessions-agent-all" label="All agents" checked={provider === 'all'} disabled={!!opening} onSelect={() => changeFilters({ provider: 'all' })} />
+          {SESSION_PROVIDERS.map((kind) => {
+            const available = !source.loading && !sourceError && statuses.get(kind)?.available
+            return (
+              <MenuItem
+                key={kind}
+                id={kind}
+                testId={`sessions-agent-${kind}`}
+                iconNode={<ProviderMark kind={kind} size={14} />}
+                label={providerDisplayName(kind)}
+                detail={source.loading ? 'Checking…' : available ? undefined : 'Unavailable'}
+                checked={provider === kind}
+                disabled={!available || !!opening}
+                onSelect={() => changeFilters({ provider: kind })}
+              />
+            )
+          })}
         </Menu>
-        {project && (
+        {scope.projectId !== null && (
           <Menu
+            priority={7}
+            open={popup === 'project'}
+            onOpenChange={(open) => setPopup((before) => open ? 'project' : before === 'project' ? null : before)}
             align="start"
             minWidth={192}
             testId="sessions-project"
             rootStyle={{ flexGrow: 0, minWidth: 0 }}
             trigger={(open) => (
               <PickerChip open={open} icon="folder" truncate>
-                {allProjects ? 'All projects' : project.name}
+                {projectId === null ? 'All projects' : projectName}
               </PickerChip>
             )}
           >
-            <MenuItem id="project" label={project.name} checked={!allProjects} onSelect={() => (setAllProjects(false), setPageIndex(0), setHighlight(0))} />
-            <MenuItem id="all" label="All projects" checked={allProjects} onSelect={() => (setAllProjects(true), setPageIndex(0), setHighlight(0))} />
+            <MenuItem id="project" testId="sessions-project-current" label={projectName} checked={projectId !== null} disabled={!!opening} onSelect={() => changeFilters({ projectId: scope.projectId })} />
+            <MenuItem id="all" testId="sessions-project-all" label="All projects" checked={projectId === null} disabled={!!opening} onSelect={() => changeFilters({ projectId: null })} />
           </Menu>
         )}
         <div style={{ flexGrow: 1 }} />
@@ -199,12 +296,12 @@ function SessionPicker({ projectId: initialProject }: { projectId: string | null
           testId="sessions-refresh"
           icon={N.refresh}
           label="Refresh sessions"
-          disabled={loading}
+          disabled={source.loading || !!opening}
           onClick={() => {
-            if (loading || opening) return
-            const current = ++generation.current
-            setPageIndex(0)
-            for (const kind of kinds) void fetchProvider(kind, null, current)
+            if (source.loading || openingRef.current) return
+            currentSearch.current = null
+            setRevision((n) => n + 1)
+            source.reload()
           }}
         />
       </div>
@@ -222,139 +319,85 @@ function SessionPicker({ projectId: initialProject }: { projectId: string | null
           value={query}
           testId="sessions-input"
           placeholder="Title, folder, or session ID"
-          onChange={(value) => {
-            if (opening) return
-            setQuery(value)
-            setPageIndex(0)
-            setHighlight(0)
-          }}
-          onSubmit={() => void resume(selected)}
+          onChange={changeQuery}
+          onSubmit={() => { if (popup === null) void resume() }}
           onKeyDown={(e) => {
-            const key = e.key ?? ''
-            if (key === 'escape') close()
-            else if (key === 'down') move(1)
-            else if (key === 'up') move(-1)
+            if (popup !== null) return
+            if (e.key === 'escape') close()
+            else if (e.key === 'down') move(1)
+            else if (e.key === 'up') move(-1)
           }}
         />
       </div>
-      <div testId="sessions-list" style={{ display: 'flex', flexDirection: 'column', maxHeight: 368, overflowY: 'scroll', paddingLeft: 12, paddingRight: 12, paddingTop: 4, paddingBottom: 4 }}>
-        {visible.map((session, at) => {
-          const enter = fresh.current.get(sessionKey(session))
-          const row = (
-          <div
-            key={enter ? undefined : sessionKey(session)}
-            ref={(el) => {
-              if (el) rowRefs.current.set(at, el)
-              else rowRefs.current.delete(at)
-            }}
-            testId={`session-${at}`}
-            onMouseMove={() => {
-              if (active !== at) setHighlight(at)
-            }}
-            onClick={() => void resume(session)}
-            style={{
-              display: 'flex',
-              alignItems: 'flex-start',
-              gap: 12,
-              paddingLeft: 12,
-              paddingRight: 12,
-              paddingTop: 10,
-              paddingBottom: 10,
-              borderRadius: 14,
-              cursor: opening ? 'default' : 'pointer',
-              opacity: opening && opening !== sessionKey(session) ? 0.64 : 1,
-              ...(at === active ? { backgroundColor: t.buttonSecondaryHover } : {}),
-            }}
-          >
-            <div style={{ display: 'flex', width: 24, height: 24, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
-              <ProviderMark kind={session.provider} size={17} />
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, flexGrow: 1, minWidth: 0 }}>
-              <Label color={t.text} weight={500} truncate>
-                {session.title || 'Untitled session'}
-              </Label>
-              <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, minWidth: 0 }}>
-                <Label color={small} size={13} weight={500} truncate style={{ flexShrink: 0, maxWidth: 220 }}>
-                  {projects.find((p) => p.path === session.cwd)?.name ?? session.cwd.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? session.cwd}
-                </Label>
-                <Label color={muted(t, 0.7)} size={13} truncate>
-                  {session.cwd}
-                </Label>
-              </div>
-            </div>
-            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4, flexShrink: 0, paddingTop: 2 }}>
-              <Label color={small} size={13}>
-                {relativeTime(session.updated_at)}
-              </Label>
-              {session.thread_id && (
-                <Label color={small} size={13}>
-                  In Koko
-                </Label>
-              )}
-            </div>
-          </div>
-          )
-          return enter ? <Rise key={sessionKey(session)} kind={enter}>{row}</Rise> : row
-        })}
+      <div ref={listRef} testId="sessions-list" style={{ display: 'flex', flexDirection: 'column', maxHeight: 368, overflowY: 'scroll', paddingLeft: 12, paddingRight: 12, paddingTop: 4, paddingBottom: 4 }}>
+        {visible.map((row, at) => (
+          <PickerRow
+            key={row.key}
+            row={row}
+            at={at}
+            active={at === active}
+            opening={opening}
+            enter={result?.enter && at >= result.enter.from ? result.enter.kind : undefined}
+            refs={rowRefs}
+            onPoint={point}
+            onResume={resume}
+          />
+        ))}
         {(loading || visible.length === 0) && (
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, minHeight: visible.length ? 0 : 144, paddingTop: 8, paddingBottom: 8 }}>
             {loading ? (
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <MatrixLoader />
-                <Label color={small}>{q ? 'Searching sessions…' : 'Finding saved sessions…'}</Label>
+                <Label color={small}>{source.loading ? 'Checking agents…' : q ? 'Searching sessions…' : 'Finding saved sessions…'}</Label>
               </div>
             ) : (
               <>
                 <Label color={t.text} weight={500}>
-                  {errors.length ? 'Sessions couldn’t be loaded' : q ? `No sessions match “${q}”` : 'No saved sessions here'}
+                  {sourceError || errors?.length ? 'Sessions couldn’t be loaded'
+                    : unavailable ? (provider === 'all' ? 'No agents available' : `${providerDisplayName(provider)} is unavailable`)
+                    : hasMore ? 'No matches in this batch'
+                    : q ? `No sessions match “${q}”` : 'No saved sessions here'}
                 </Label>
                 <Label color={small}>
-                  {errors.length
-                    ? 'Check the agent details below and try again.'
-                    : q
-                      ? 'Try another title, folder, or session ID.'
-                      : projectId
-                        ? 'Look in all projects or start a conversation in your agent.'
-                        : 'Start a conversation in an installed agent, then refresh this list.'}
+                  {sourceError ? sourceError
+                    : errors?.length ? 'Check the agent details below and refresh to retry.'
+                    : unavailable ? (provider === 'all' ? 'Install a supported agent, then refresh.' : 'Choose another agent or refresh.')
+                    : hasMore ? 'Load more sessions to keep looking.'
+                    : q ? 'Try another title, folder, or session ID.'
+                    : projectId ? 'Look in all projects or start a conversation in your agent.'
+                    : 'Start a conversation in an installed agent, then refresh this list.'}
                 </Label>
-                {!errors.length && (q || projectId) && (
-                  <Button size="sm" onClick={() => (q ? setQuery('') : setAllProjects(true))}>{q ? 'Clear search' : 'Show all projects'}</Button>
+                {!sourceError && !errors?.length && !unavailable && !hasMore && (q || projectId) && (
+                  <Button size="sm" onClick={() => (q ? changeQuery('') : changeFilters({ projectId: null }))}>{q ? 'Clear search' : 'Show all projects'}</Button>
                 )}
               </>
             )}
           </div>
         )}
-        {(pageIndex > 0 || more.length > 0 || all.length > (pageIndex + 1) * PAGE) && (
+        {(pageIndex > 0 || hasNext) && (
           <div style={{ display: 'flex', justifyContent: 'center', gap: 12, paddingTop: 8, paddingBottom: 8 }}>
-            {pageIndex > 0 && <Button variant="ghost" size="sm" onClick={() => setPageIndex((n) => n - 1)}>Previous sessions</Button>}
-            {(more.length > 0 || all.length > (pageIndex + 1) * PAGE) && (
-              <Button
-                variant="ghost"
-                size="sm"
-                onClick={() => {
-                  if (all.length > (pageIndex + 1) * PAGE) return setPageIndex((n) => n + 1)
-                  for (const kind of more) void fetchProvider(kind, pages[kind]!.next_cursor, generation.current)
-                }}
-              >
-                {all.length > (pageIndex + 1) * PAGE ? 'Next sessions' : 'Load more sessions'}
+            {pageIndex > 0 && <Button variant="ghost" size="sm" disabled={listLoading || !!opening} onClick={() => navigate(pageIndex - 1)}>Previous sessions</Button>}
+            {hasNext && (
+              <Button variant="ghost" size="sm" disabled={listLoading || !!opening} onClick={() => navigate(pageIndex + 1)}>
+                {visible.length === SESSION_PAGE_SIZE ? 'Next sessions' : 'Load more sessions'}
               </Button>
             )}
           </div>
         )}
       </div>
-      {errors.length > 0 && (
+      {!!errors?.length && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingLeft: 20, paddingRight: 20, paddingTop: 8, paddingBottom: 8 }}>
           {errors.map(({ kind, error }) => (
             <Label key={kind} color={small} size={13}>
-              {`${providerLabel(kind)}: ${error}`}
+              {`${providerDisplayName(kind)}: ${error}`}
             </Label>
           ))}
         </div>
       )}
       <div style={{ display: 'flex', flexDirection: 'column', gap: 12, borderTopWidth: 1, borderColor: t.border, paddingLeft: 20, paddingRight: 20, paddingTop: 16, paddingBottom: 16 }}>
-        {resumeError && (
+        {resumeError && resumeError.search === search && resumeError.key === selected?.key && (
           <Label color={t.red} size={14}>
-            {resumeError}
+            {resumeError.text}
           </Label>
         )}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 16 }}>
@@ -380,13 +423,80 @@ function SessionPicker({ projectId: initialProject }: { projectId: string | null
             variant="primary"
             size="lg"
             busy={!!opening}
-            disabled={!selected}
-            onClick={() => void resume(selected)}
+            disabled={!client || !selected || loading}
+            onClick={() => { if (popup === null) void resume() }}
           >
-            {opening ? 'Opening…' : selected?.thread_id ? 'Open thread' : 'Resume session'}
+            {opening ? 'Opening…' : selected?.session.thread_id ? 'Open thread' : 'Resume session'}
           </Button>
         </div>
       </div>
     </Dialog>
   )
 }
+
+const PickerRow = memo(function PickerRow({ row, at, active, opening, enter, refs, onPoint, onResume }: {
+  row: SessionRow
+  at: number
+  active: boolean
+  opening: string | null
+  enter?: 'row' | 'pane'
+  refs: Map<string, PublicInstance>
+  onPoint: (row: SessionRow) => void
+  onResume: (row: SessionRow) => Promise<void>
+}) {
+  const t = useTheme()
+  const small = muted(t, 1)
+  const { session, key, folder } = row
+  const element = (
+    <div
+      ref={(el) => {
+        if (el) refs.set(key, el)
+        else refs.delete(key)
+      }}
+      testId={`session-${at}`}
+      onMouseMove={() => onPoint(row)}
+      onClick={() => void onResume(row)}
+      style={{
+        display: 'flex',
+        alignItems: 'flex-start',
+        gap: 12,
+        paddingLeft: 12,
+        paddingRight: 12,
+        paddingTop: 10,
+        paddingBottom: 10,
+        borderRadius: 14,
+        cursor: opening ? 'default' : 'pointer',
+        opacity: opening && opening !== key ? 0.64 : 1,
+        ...(active ? { backgroundColor: t.buttonSecondaryHover } : {}),
+      }}
+    >
+      <div style={{ display: 'flex', width: 24, height: 24, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+        <ProviderMark kind={session.provider} size={17} />
+      </div>
+      <div style={{ display: 'flex', flexDirection: 'column', gap: 4, flexGrow: 1, minWidth: 0 }}>
+        <Label color={t.text} weight={500} truncate>
+          {session.title || 'Untitled session'}
+        </Label>
+        <div style={{ display: 'flex', alignItems: 'baseline', gap: 8, minWidth: 0 }}>
+          <Label color={small} size={13} weight={500} truncate style={{ flexShrink: 0, maxWidth: 220 }}>
+            {folder}
+          </Label>
+          <Label color={muted(t, 0.7)} size={13} truncate>
+            {session.cwd}
+          </Label>
+        </div>
+      </div>
+      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4, flexShrink: 0, paddingTop: 2 }}>
+        <Label color={small} size={13}>
+          {relativeTime(session.updated_at)}
+        </Label>
+        {session.thread_id && (
+          <Label color={small} size={13}>
+            In Koko
+          </Label>
+        )}
+      </div>
+    </div>
+  )
+  return enter ? <Rise kind={enter}>{element}</Rise> : element
+})

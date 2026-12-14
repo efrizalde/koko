@@ -10,6 +10,7 @@ import { newThread, openThread } from './nav/history.ts'
 import { ContextMenu, MenuItem, MenuLabel, muted } from './nav/overlay.tsx'
 import { Kbd } from './kit/Kbd.tsx'
 import { getNav, setNav, useNav, type NavState } from './nav/store.ts'
+import { openCurrentSessions } from './nav/sessionSource.ts'
 import { activeMachineFilter, connectedRemoteNames, filterByMachine, MachineFilter, MachinesFooter } from './sidebar/MachineFilter.tsx'
 import { buildRows, type Row } from './sidebar/model.ts'
 import { cursorHome, focusableRowKeys, stepCursor } from './sidebar/cursor.ts'
@@ -401,7 +402,7 @@ export function Sidebar() {
           onClick={() => newThread()}
           testId="new-chat"
         />
-        <PrimaryAction icon={N.clock} label="Resume session" onClick={() => openSessions()} testId="resume-session" />
+        <PrimaryAction icon={N.clock} label="Resume session" onClick={openCurrentSessions} testId="resume-session" />
       </div>
       <SectionLabel text={space && spaceCount >= 2 ? space.name : undefined} project={sidebarView === 'projects' ? stickyProject : null} onReturn={returnToProject} />
       <div testId="sidebar-viewport" ref={setBoxNode} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
@@ -413,14 +414,6 @@ export function Sidebar() {
       <MachinesFooter />
     </div>
   )
-}
-
-/** Resume session, scoped to the project on screen (`PrimaryAction` onClick). */
-export function openSessions() {
-  const state = getState()
-  const thread = state.selectedId ? state.threads.find((t) => t.id === state.selectedId) : undefined
-  const projectId = state.selectedId ? (thread && !isFreeChatProject(thread.project_id) ? thread.project_id : null) : (state.draft.projectId ?? null)
-  setNav({ sessions: { projectId } })
 }
 
 /** A child that just started: its connectors draw once the old last child's elbow has turned into a tee. */

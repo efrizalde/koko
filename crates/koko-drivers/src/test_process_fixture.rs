@@ -29,6 +29,10 @@ fn main() {
         omp();
         return;
     }
+    if let Some(trace) = std::env::var_os("KOKO_TEST_CODEX_TRACE") {
+        codex(trace);
+        return;
+    }
     if std::env::var_os("KOKO_TEST_SLEEP").is_some() {
         std::thread::sleep(std::time::Duration::from_secs(30));
         return;
@@ -59,8 +63,14 @@ fn main() {
         let args = std::env::args().skip(1).map(|a| json_string(&a)).collect::<Vec<_>>();
         std::fs::write("argv.tmp", format!("[{}]", args.join(","))).unwrap();
         std::fs::rename("argv.tmp", "argv.json").unwrap();
-        let env = ["CLAUDE_CODE_ARTIFACT", "CLAUDE_CODE_ARTIFACT_AUTO_OPEN", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_AUTO_COMPACT_WINDOW", "MCP_CONNECTION_NONBLOCKING"]
-            .map(|key| format!("{}:{}", json_string(key), json_string(&std::env::var(key).unwrap_or_default())));
+        let env = [
+            "CLAUDE_CODE_ARTIFACT",
+            "CLAUDE_CODE_ARTIFACT_AUTO_OPEN",
+            "CLAUDE_CODE_ENTRYPOINT",
+            "CLAUDE_CODE_AUTO_COMPACT_WINDOW",
+            "MCP_CONNECTION_NONBLOCKING",
+        ]
+        .map(|key| format!("{}:{}", json_string(key), json_string(&std::env::var(key).unwrap_or_default())));
         std::fs::write("env.tmp", format!("{{{}}}", env.join(","))).unwrap();
         std::fs::rename("env.tmp", "env.json").unwrap();
         for line in std::io::stdin().lock().lines() {
@@ -105,6 +115,43 @@ fn omp() {
             data
         )
         .unwrap();
+        stdout.flush().unwrap();
+    }
+}
+
+fn codex(trace: std::ffi::OsString) {
+    let mut trace = std::fs::OpenOptions::new().create(true).append(true).open(trace).unwrap();
+    let name_file = std::env::var_os("KOKO_TEST_CODEX_NAME").unwrap();
+    let mut stdout = std::io::stdout().lock();
+    for line in std::io::stdin().lock().lines() {
+        let line = line.unwrap();
+        let Some(id) = line.split_once("\"id\":").map(|(_, rest)| rest.split(',').next().unwrap()) else { continue };
+        let result = if line.contains("\"method\":\"initialize\"") {
+            writeln!(trace, "initialize").unwrap();
+            "{}".to_owned()
+        } else if line.contains("\"method\":\"thread/list\"") {
+            writeln!(trace, "list").unwrap();
+            let name = std::fs::read_to_string(&name_file).unwrap();
+            if name == "exit" {
+                std::fs::write(&name_file, "Recovered").unwrap();
+                return;
+            }
+            if name == "hang" {
+                continue;
+            }
+            if line.contains("\"cursor\":\"next\"") {
+                format!(r#"{{"data":[{{"id":"older","cwd":"/test","name":{},"updatedAt":1}}]}}"#, json_string(&name))
+            } else {
+                let rows = (0..50)
+                    .map(|i| format!(r#"{{"id":"session-{i}","cwd":"/test","name":{},"updatedAt":2}}"#, json_string(&name)))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!(r#"{{"data":[{rows}],"nextCursor":"next"}}"#)
+            }
+        } else {
+            continue;
+        };
+        writeln!(stdout, r#"{{"id":{id},"result":{result}}}"#).unwrap();
         stdout.flush().unwrap();
     }
 }

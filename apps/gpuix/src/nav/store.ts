@@ -5,6 +5,7 @@
 import { useSyncExternalStore } from 'react'
 import type { ThreadPending } from '../../../../packages/koko-client/src/threadAttention.ts'
 import type {
+  MachineId,
   ProviderKind,
   ProviderLimits,
   ProviderStatus,
@@ -54,7 +55,7 @@ export interface NavState {
   history: NavHistory
   paletteOpen: boolean
   /** The Resume session dialog, scoped to a project or all of them. */
-  sessions: { projectId: string | null } | null
+  sessions: { projectId: string | null; machineId?: MachineId } | null
   /** The Archived list of a project, opened from its last sidebar row. */
   archived: { projectId: string } | null
   /** Projects whose Older group the reader opened. Kept with the panel's other preferences. */

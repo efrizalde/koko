@@ -44,8 +44,9 @@ import { N } from '../nav/glyphs.ts'
 import { newThread, openThread } from '../nav/history.ts'
 import { ContextMenu, Menu, MenuItem, MenuLabel, MenuSeparator, muted, Tip } from '../nav/overlay.tsx'
 import { DEFAULT_FILTER, getNav, setNav, useNav } from '../nav/store.ts'
+import { openSessionScope } from '../nav/sessionSource.ts'
 import { parentMachineOf } from '../nav/remoteChildren.ts'
-import { callThread, getState, prefetchThread, toggleProject as toggleProjectState, type StateThread } from '../state.ts'
+import { callThread, getState, machinesOfProject, prefetchThread, toggleProject as toggleProjectState, type StateThread } from '../state.ts'
 import { PREFETCH_HOVER_MS } from '../../../../packages/koko-client/src/threadWarmth.ts'
 import { glyphOfMachine, machineHub } from '../machines/index.ts'
 import { MachineBadge } from './MachineBadge.tsx'
@@ -575,7 +576,10 @@ export const ProjectHeader = memo(function ProjectHeader({
       {menu.at && (
         <ContextMenu at={menu.at} onClose={menu.close} testId="project-menu">
           <MenuItem id="new" icon={N.newThread} label="New thread" onSelect={() => newThread(project.id)} />
-          <MenuItem id="resume" icon={N.clock} label="Resume session" onSelect={() => setNav({ sessions: { projectId: project.id } })} />
+          <MenuItem id="resume" icon={N.clock} label="Resume session" onSelect={() => {
+            const { machineFilter } = getNav()
+            openSessionScope(project.id, machineFilter && machinesOfProject(project.id).includes(machineFilter) ? machineFilter : undefined)
+          }} />
           <MenuItem id="rename" testId="project-menu-rename" icon={N.pencil} label={PROJECT_RENAME_COPY.menu} onSelect={() => startProjectRename(project.id)} />
           {group && <MenuItem id="repositories" testId="project-menu-repositories" icon={N.folders} label={GROUP_COPY.repositoriesMenuItem} onSelect={() => showDialog({ kind: 'repositories', projectId: project.id })} />}
           {(canMoveUp || canMoveDown) && (

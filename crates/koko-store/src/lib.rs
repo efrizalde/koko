@@ -887,6 +887,51 @@ impl Store {
         })
     }
 
+    pub fn session_thread_owners(
+        &self,
+        kind: ProviderKind,
+        instance: &str,
+        ids: &[&str],
+    ) -> Result<std::collections::HashMap<String, ThreadId>> {
+        if ids.is_empty() {
+            return Ok(Default::default());
+        }
+        let ids = serde_json::to_string(ids)?;
+        let switches = matches!(kind, ProviderKind::Pi | ProviderKind::Omp);
+        self.with(|c| {
+            let mut st = c.prepare_cached(
+                "WITH wanted(id) AS MATERIALIZED (SELECT value FROM json_each(?3)),
+                  owners(thread_id, session_id) AS (
+                    SELECT id, provider_session_id FROM threads
+                    WHERE provider_kind = ?1 AND provider_instance = ?2 AND provider_session_id IN wanted
+                    UNION ALL
+                    SELECT t.id, old.value
+                    FROM meta m JOIN threads t ON t.id = substr(m.key, length('pi_sessions:') + 1)
+                    JOIN json_each(CASE WHEN json_valid(m.value) THEN m.value ELSE '{}' END, '$.earlier') old
+                    WHERE ?4 AND m.key >= 'pi_sessions:' AND m.key < 'pi_sessions;'
+                      AND t.provider_kind = ?1 AND t.provider_instance = ?2 AND old.type = 'text' AND old.value IN wanted
+                    UNION ALL
+                    SELECT substr(m.key, length('cleared_sessions:') + 1), item.value ->> 1
+                    FROM meta m
+                    JOIN json_each(CASE WHEN json_valid(m.value) THEN m.value ELSE '[]' END) item
+                    WHERE m.key >= 'cleared_sessions:' AND m.key < 'cleared_sessions;' AND item.type = 'array'
+                      AND (CASE WHEN item.type = 'array' THEN item.value END) ->> '$[0].kind' = ?1
+                      AND (CASE WHEN item.type = 'array' THEN item.value END) ->> '$[0].instance' = ?2
+                      AND (CASE WHEN item.type = 'array' THEN item.value END) ->> 1 IN wanted
+                  )
+                  SELECT o.session_id, t.id FROM owners o JOIN threads t ON t.id = o.thread_id
+                  ORDER BY t.pinned DESC, t.updated_at DESC, t.rowid",
+            )?;
+            let mut rows = st.query(params![kind.as_str(), instance, ids, switches])?;
+            let mut owners = std::collections::HashMap::new();
+            while let Some(row) = rows.next()? {
+                let id: String = row.get(1)?;
+                owners.entry(row.get(0)?).or_insert(id.parse()?);
+            }
+            Ok(owners)
+        })
+    }
+
     /// The harnesses this machine has threads for, archived ones included.
     pub fn thread_provider_kinds(&self) -> Result<Vec<ProviderKind>> {
         self.with(|c| {

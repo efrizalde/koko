@@ -82,7 +82,15 @@ pub fn signal_name(signal: i32) -> String {
 }
 
 impl NdjsonChild {
-    pub fn spawn(mut cmd: Command) -> Result<Self> {
+    pub fn spawn(cmd: Command) -> Result<Self> {
+        Self::spawn_with_output_logging(cmd, true)
+    }
+
+    pub(crate) fn spawn_quiet(cmd: Command) -> Result<Self> {
+        Self::spawn_with_output_logging(cmd, false)
+    }
+
+    fn spawn_with_output_logging(mut cmd: Command, log_output: bool) -> Result<Self> {
         // `ProcessTree` stops the child when this handle drops. Tokio's
         // kill-on-drop would SIGKILL it first, even mid OAuth refresh.
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(false);
@@ -111,7 +119,10 @@ impl NdjsonChild {
                             break;
                         }
                     }
-                    Err(e) => tracing::warn!(%e, line = %line.chars().take(200).collect::<String>(), "non-JSON line on provider stdout"),
+                    Err(e) if log_output => {
+                        tracing::warn!(%e, line = %line.chars().take(200).collect::<String>(), "non-JSON line on provider stdout")
+                    }
+                    Err(_) => {}
                 }
             }
         });
@@ -124,7 +135,9 @@ impl NdjsonChild {
             let mut reader = BufReader::new(stderr).lines();
             while let Ok(Some(line)) = reader.next_line().await {
                 stderr_lines.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                tracing::debug!(target: "provider.stderr", "{line}");
+                if log_output {
+                    tracing::debug!(target: "provider.stderr", "{line}");
+                }
                 if !line.trim().is_empty() {
                     let mut lines = tail.lines.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                     if lines.len() == STDERR_TAIL_LINES {

@@ -10,6 +10,7 @@ mod cursor;
 mod cursor_acp;
 mod opencode;
 mod pi;
+mod picker;
 #[cfg(test)]
 mod tests;
 
@@ -29,6 +30,12 @@ use uuid::Uuid;
 
 use crate::ndjson::{NdjsonChild, SessionLifetime};
 use crate::{DriverError, ProbeContext, Result};
+
+pub use picker::Picker;
+
+fn stale_cursor() -> DriverError {
+    DriverError::Protocol("Session list changed. Refresh and try again.".into())
+}
 
 const PAGE_SIZE: usize = 50;
 const MAX_HISTORY_BYTES: u64 = 64 * 1024 * 1024;
@@ -282,7 +289,7 @@ fn title(text: &str) -> String {
 }
 
 fn offset(cursor: Option<&str>) -> Result<usize> {
-    cursor.map(|s| s.parse().map_err(|_| DriverError::Protocol("Session list changed. Refresh and try again.".into()))).unwrap_or(Ok(0))
+    cursor.map(|s| s.parse().map_err(|_| stale_cursor())).unwrap_or(Ok(0))
 }
 
 fn matches_query(session: &SavedSession, query: &str) -> bool {
@@ -304,6 +311,12 @@ fn jsonl_files(root: &Path) -> Result<Vec<PathBuf>> {
 }
 
 fn jsonl_files_bounded(root: &Path, limit: usize) -> Result<Vec<PathBuf>> {
+    let mut files = discover_jsonl(root, limit, |_| {})?;
+    files.sort_by_cached_key(|p| std::cmp::Reverse(p.metadata().and_then(|m| m.modified()).ok()));
+    Ok(files)
+}
+
+fn discover_jsonl(root: &Path, limit: usize, mut visit_dir: impl FnMut(&Path)) -> Result<Vec<PathBuf>> {
     let mut files = Vec::new();
     let mut dirs = vec![(root.to_path_buf(), 0)];
     let mut visited = 0usize;
@@ -314,6 +327,7 @@ fn jsonl_files_bounded(root: &Path, limit: usize) -> Result<Vec<PathBuf>> {
                 "OMP session discovery exceeds its directory limit. Choose a narrower native history directory.".into(),
             ));
         }
+        visit_dir(&dir);
         let entries = match std::fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
@@ -334,7 +348,6 @@ fn jsonl_files_bounded(root: &Path, limit: usize) -> Result<Vec<PathBuf>> {
             }
         }
     }
-    files.sort_by_cached_key(|p| std::cmp::Reverse(p.metadata().and_then(|m| m.modified()).ok()));
     Ok(files)
 }
 
@@ -347,7 +360,7 @@ fn metadata_lines(path: &Path) -> Result<Vec<Value>> {
     if size > 128 * 1024 {
         file.seek(SeekFrom::Start(size.saturating_sub(64 * 1024)))?;
         data.clear();
-        file.read_to_end(&mut data)?;
+        (&mut file).take(64 * 1024).read_to_end(&mut data)?;
         lines.extend(data.split(|c| *c == b'\n').skip(1).filter_map(|line| serde_json::from_slice::<Value>(line).ok()));
     }
     Ok(lines)
@@ -417,9 +430,13 @@ struct ReadRpc {
 
 impl ReadRpc {
     fn spawn(cmd: Command) -> Result<Self> {
-        let child = Arc::new(NdjsonChild::spawn(cmd)?);
+        Ok(Self::with_child(NdjsonChild::spawn(cmd)?))
+    }
+
+    fn with_child(child: NdjsonChild) -> Self {
+        let child = Arc::new(child);
         let lifetime = SessionLifetime::new(child.clone());
-        Ok(Self { child, _lifetime: lifetime, next_id: 1, wire: None })
+        Self { child, _lifetime: lifetime, next_id: 1, wire: None }
     }
 
     /// An ACP agent's reader: `initialize` offers V2 as a session's does, and a V2 agent's messages

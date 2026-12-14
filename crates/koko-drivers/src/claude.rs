@@ -209,6 +209,10 @@ impl AgentDriver for ClaudeDriver {
         crate::sessions::list(self.kind(), context, cursor, query).await
     }
 
+    fn uses_session_picker_cache(&self) -> bool {
+        true
+    }
+
     async fn read_session(&self, context: &ProbeContext, id: &str) -> Result<crate::sessions::SessionHistory> {
         crate::sessions::read(self.kind(), context, id).await
     }
