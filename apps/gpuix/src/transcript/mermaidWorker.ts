@@ -241,6 +241,17 @@ export function normalizePeleSvg(rawSvg: string, width: number, height: number, 
     return `<rect${updatedAttrs} ${promoted.join(' ')}${closing}>`
   })
 
+  // A decision reads apart from a step by colour as well as shape (#391): the diamond takes the
+  // interaction accent's soft tint and edge in both themes, where steps stay on the neutral surface.
+  const decision = dark ? { fill: '#203247', stroke: '#3386d6' } : { fill: '#eaf3ff', stroke: '#0169cc' }
+  svg = svg.replace(/(<g class="pele-node pele-shape-diam"[^>]*><polygon\b[^>]*?)\sfill="[^"]*"(\s+stroke=")[^"]*(")/gi,
+    (_full, head: string, mid: string, tail: string) => `${head} fill="${decision.fill}"${mid}${decision.stroke}${tail}`)
+  // A branch label sits haloed off its line (#391): its background plate grows a few points past the
+  // text on every side, so the edge never touches the glyphs.
+  svg = svg.replace(/(<g class="pele-edge-label"[^>]*><rect\b[^>]*?)\bx="([\d.-]+)"(\s+y=")([\d.-]+)"(\s+width=")([\d.]+)"(\s+height=")([\d.]+)"/gi,
+    (_full, head: string, x: string, yHead: string, y: string, wHead: string, w: string, hHead: string, h: string) =>
+      `${head}x="${Number(x) - 4}"${yHead}${Number(y) - 2}"${wHead}${Number(w) + 8}"${hHead}${Number(h) + 4}"`)
+
   // Ensure root <svg> has explicit numeric width, height, and clean inline style without custom properties.
   const w = Math.max(1, Math.round(width))
   const h = Math.max(1, Math.round(height))

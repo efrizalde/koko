@@ -4568,6 +4568,10 @@ pub struct PrDetailResult {
     /// "discussions", "blocked_by_mr", "external_checks", "pipeline", or "provider_status:<raw status>".
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub merge_blockers: Vec<String>,
+    /// The latest-review history stopped at the read cap, so a viewer's approval state
+    /// cannot be read from it reliably. Clients hide the header Approve action then.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reviews_truncated: bool,
 }
 /// The signed-in GitHub account's abilities on one pull request.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -4583,6 +4587,27 @@ pub struct PrViewer {
     pub can_mark_ready: bool,
     /// Merge methods the repository allows, in the order squash, merge, rebase.
     pub merge_methods: Vec<String>,
+    /// The signed-in account's login, when the host said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<String>,
+    /// The signed-in account authored this pull request.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub is_author: bool,
+    /// The host supports approving here and the account may submit an approval.
+    /// Absent from older daemons and from hosts without approval: no header action.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_approve: bool,
+    /// An approval from this account counts toward the required review (write access
+    /// or above on GitHub). A personal approval below that never satisfies the rules.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub approval_counts: bool,
+    /// The account's latest review: APPROVED | CHANGES_REQUESTED | COMMENTED | DISMISSED.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_state: Option<String>,
+    /// The head commit that latest review was submitted against. An approval for an
+    /// older commit is stale once the head moves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review_commit: Option<String>,
 }
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, JsonSchema)]
 pub struct PrTimelineCounts {
@@ -4599,6 +4624,9 @@ pub struct PrReviewer {
     pub is_bot: bool,
     /// APPROVED | CHANGES_REQUESTED | COMMENTED | DISMISSED | REQUESTED
     pub state: String,
+    /// The head commit the review was submitted against, when the host said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_sha: Option<String>,
 }
 method!(PrDetail, "github.pr.detail", Some(Scope::OrchestrationRead), PrDetailParams, PrDetailResult);
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema)]
@@ -7627,6 +7655,9 @@ registry!(
     PeerFilesChunk,
     PeerFilesFinish,
     PeerFilesAbort,
+    PeerAssetsBegin,
+    PeerAssetsChunk,
+    PeerAssetsFinish,
     PortsForward,
     PortsList,
     PortsStop,

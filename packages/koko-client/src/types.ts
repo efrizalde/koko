@@ -4607,6 +4607,8 @@ export interface PrDetailResult { pull_request: PullRequest; body: string; head_
   timeline_counts?: PrTimelineCounts
   /** Provider-named merge blockers the verdict cannot derive from checks or reviews. */
   merge_blockers?: string[]
+  /** Latest-review history hit the read cap: approval state cannot be read reliably. */
+  reviews_truncated?: boolean
 }
 export interface PrViewer {
   /** Write access or above. */
@@ -4620,11 +4622,23 @@ export interface PrViewer {
   can_mark_ready: boolean
   /** Allowed merge methods in the order squash, merge, rebase. */
   merge_methods: MergeMethod[]
+  /** The signed-in account's login, when the host said. */
+  login?: string
+  /** The signed-in account authored this pull request. */
+  is_author?: boolean
+  /** The host supports approving here and the account may submit an approval. */
+  can_approve?: boolean
+  /** An approval from this account counts toward the required review. */
+  approval_counts?: boolean
+  /** The account's latest review: APPROVED | CHANGES_REQUESTED | COMMENTED | DISMISSED. */
+  review_state?: string
+  /** The head commit that latest review was submitted against. */
+  review_commit?: string
 }
 export type MergeMethod = "squash" | "merge" | "rebase";
 export interface PrTimelineCounts { comments: number; reviews: number; commits: number }
 /** APPROVED | CHANGES_REQUESTED | COMMENTED | DISMISSED | REQUESTED */
-export interface PrReviewer { login: string; avatar_url?: string; is_bot?: boolean; state: string }
+export interface PrReviewer { login: string; avatar_url?: string; is_bot?: boolean; state: string; commit_sha?: string }
 export type PrPageKind = "files" | "comments" | "reviews" | "review_comments" | "checks" | "timeline";
 /** `cursor`: `timeline` only, the previous page's `next_cursor`; omit for the first page. */
 export interface PrPageParams { project_id: ProjectId; number: number; kind: PrPageKind; page?: number; repo?: string; cursor?: string }
@@ -5133,6 +5147,8 @@ export const NETWORK_FEATURES = {
   fork: "fork.v1",
   move: "move.v1",
   filesPush: "files.push.v1",
+  /** `peer.assets.*`: stages a queued send's attachments before delivery; without it the message travels alone, naming them. */
+  assetsPush: "assets.push.v1",
   clipboard: "clipboard.v1",
   ports: "ports.v1",
   settingsFanout: "settings.fanout.v1",

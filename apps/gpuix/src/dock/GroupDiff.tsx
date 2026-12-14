@@ -37,7 +37,14 @@ export function useCollapsedRepos() {
     else next.add(repo)
     return next
   })
-  return { collapsed, toggle }
+  // A focused file (#385) must not hide under a collapsed repository header.
+  const expand = (repo: string) => setCollapsed((prev) => {
+    if (!prev.has(repo)) return prev
+    const next = new Set(prev)
+    next.delete(repo)
+    return next
+  })
+  return { collapsed, toggle, expand }
 }
 
 /** A repository's header: chevron, glyph, name, branch, totals; "No changes" for a quiet one. */

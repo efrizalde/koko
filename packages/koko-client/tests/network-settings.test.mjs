@@ -22,6 +22,12 @@ test("outbox rows hide history and allow retry only for stuck items", () => {
   ]);
 });
 
+test("a delivered send that left attachments behind keeps its row, naming them", () => {
+  const note = "[The attachment shot.png was not sent with this message: that machine runs an older Koko that cannot receive queued attachments. Attach it again once it is updated.]";
+  const rows = outboxRows([item("1", "delivered", { last_error: note }), item("2", "delivered")], names);
+  assert.deepEqual(rows.map((row) => [row.id, row.detail, row.canRetry, row.canCancel]), [["1", `Delivered to satyamas · ${note}`, false, false]]);
+});
+
 test("network check lists failures first and names the machine", () => {
   const report = { generated_at: "x", checks: [{ id: "ok", status: "pass", title: "Tailscale is running" }, { id: "peer", status: "fail", title: "Cannot reach", machine_id: "b", next_step: "Open Koko on satyamas." }, { id: "w", status: "warn", title: "Old version" }] };
   const rows = doctorRows(report, names);

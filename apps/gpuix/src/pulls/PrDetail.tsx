@@ -5,10 +5,10 @@ import { Link01Icon, LinkSquare02Icon, Robot01Icon } from '@hugeicons/core-free-
 import { useEffect, useMemo, useState } from 'react'
 import { clearReviewDraft, reuseReviewDraftText, reviewDraftIsStale } from '@/state/prReviewModel'
 import { agoPhrase } from '@/views/pullRequests/prFormat'
-import { assessPullRequest, groupChecks, isGitLabMergeRequest, type CheckGroup } from '../../../../packages/koko-client/src/pullRequests.ts'
+import { approveHeader, approvalNote, assessPullRequest, groupChecks, isGitLabMergeRequest, type CheckGroup } from '../../../../packages/koko-client/src/pullRequests.ts'
 import type { Project } from '../../../../packages/koko-client/src/types.ts'
 import { ownProjectId, useApp } from '../state.ts'
-import { Menu, MenuItem, MenuSeparator, Dialog, DialogHeader } from '../nav/overlay.tsx'
+import { Menu, MenuItem, MenuSeparator, Dialog, DialogHeader, Tip } from '../nav/overlay.tsx'
 import { popoverStyle, PopupLayer } from '../composer/Menu.tsx'
 import { getNav } from '../nav/store.ts'
 import { ensureLoaded, useComposer } from '../composer/store.ts'
@@ -19,6 +19,8 @@ import { IconButton } from '../kit/IconButton.tsx'
 import { RadioRow } from '../kit/RadioRow.tsx'
 import { Tabs, type TabsItem } from '../kit/Tabs.tsx'
 import { TextArea } from '../kit/TextArea.tsx'
+import { StatusChip } from '../kit/StatusChip.tsx'
+import { G } from './detail/glyphs.ts'
 import { PrLoading, Problem, copy, openUrl } from './PrStates.tsx'
 import { Rise, SwapOnChange } from '../motion/kit.tsx'
 import { SuccessCheck } from '../motion/SuccessCheck.tsx'
@@ -59,6 +61,9 @@ export function Detail({ project, number, repo, onBack, width, onChanged, showBa
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null)
   // The request a card button is running, and whether the last one failed (its words are `review.actionError`).
   const [pending, setPending] = useState<ActionRequest | null>(null)
+  // The head the header Approve is armed for; a new head disarms it.
+  const [approveArmed, setApproveArmed] = useState<string | null>(null)
+  const [approveFailed, setApproveFailed] = useState(false)
   const [cardFailed, setCardFailed] = useState(false)
   const threads = useApp(s => s.threads)
   const settings = useComposer(s => s.settings)
@@ -99,6 +104,20 @@ export function Detail({ project, number, repo, onBack, width, onChanged, showBa
     void review.submit(actionKind(next), detail.head_sha, undefined, next.kind === 'enable_auto_merge' ? { merge_method: next.method } : {}).then(ok => { setPending(null); if (ok) onChanged(); else setCardFailed(true) })
   }
   const requestChanges = detail?.reviews?.filter(r => r.state === 'CHANGES_REQUESTED').map(r => r.login) ?? []
+  const approve = approveHeader(detail, review.draft)
+  const approveArmedNow = approve.kind === 'approve' && approveArmed === detail?.head_sha
+  useEffect(() => {
+    if (!approveArmedNow) return
+    const timer = setTimeout(() => setApproveArmed(null), 6000)
+    return () => clearTimeout(timer)
+  }, [approveArmedNow, approveArmed])
+  const clickApprove = () => {
+    if (!detail || review.busy) return
+    if (!approveArmedNow) { setApproveArmed(detail.head_sha); setApproveFailed(false); return }
+    setApproveArmed(null)
+    // Against the shown head: the daemon refuses if the head moved meanwhile.
+    void review.submit('approve', detail.head_sha).then(ok => { setApproveFailed(!ok); if (ok) onChanged() })
+  }
   const side = detail && assessment && <Sidebar detail={detail} assessment={assessment} groups={groups} compact={width < SIDEBAR_BREAKPOINT} pending={pending} error={cardFailed && !confirmation ? `${actionFailure(review.actionError ?? 'The action failed')} Check the ${requestName} on ${forge} and try again.` : null} canAgent={!repo && !busyThread && !!settings}
     onRequest={request} onFixChecks={() => startAgent('checks', failingNames(groups))} onFixGroup={(group: CheckGroup) => startAgent('checks', [group.label])} onAddressFeedback={() => startAgent('feedback', requestChanges)} onTimeline={() => go('timeline')}
     onOpenCheck={pr ? async url => {
@@ -137,7 +156,15 @@ export function Detail({ project, number, repo, onBack, width, onChanged, showBa
         {sendOpen && detail && <SendPopover projectId={project.id} review={review} close={() => setSendOpen(false)} onTimeline={() => go('timeline')} onChanges={() => go('changes')} />}
       </div>
       {detail && <>
-        <div style={{ position: 'relative', display: 'flex' }}><Button label="Review" testId="pr-review" icon={N.pencil} chevron={width >= 672} onClick={() => { setReviewOpen(!reviewOpen); setSendOpen(false) }}>{width < 672 ? undefined : review.draft.inline.length ? `Review ${review.draft.inline.length}` : 'Review'}</Button>{reviewOpen && <ReviewPopover review={review} close={() => setReviewOpen(false)} onChanged={onChanged} />}</div>
+        {approve.kind === 'approve' && (() => {
+          const button = <div style={{ display: 'flex' }}><Button label={approveArmedNow ? 'Confirm approve?' : 'Approve'} testId="pr-approve" variant={assessment?.primary.kind === 'merge' ? 'secondary' : 'primary'} busy={review.busy} onBlur={() => setApproveArmed(null)} onClick={clickApprove}>{review.busy ? 'Approving…' : approveArmedNow ? 'Confirm approve?' : 'Approve'}</Button></div>
+          return approve.note ? <Tip label={approve.note} side="bottom">{button}</Tip> : button
+        })()}
+        {approve.kind === 'finish' && <Button label="Finish review" testId="pr-approve-finish" variant={assessment?.primary.kind === 'merge' ? 'secondary' : 'primary'} onClick={() => { setReviewOpen(true); setSendOpen(false) }}>Finish review</Button>}
+        {approve.kind === 'approved' && <StatusChip tone="success" icon={G.reviewOk} testId="pr-approved">Approved</StatusChip>}
+        {approve.kind === 'you-approved' && <Tip label={approve.note} side="bottom"><div testId="pr-you-approved" tabIndex={0} role="status" aria-label={`You approved. ${approve.note}`} style={{ display: 'flex', borderRadius: 6 }}><StatusChip tone="neutral" icon={G.reviewOk}>You approved</StatusChip></div></Tip>}
+        {approveFailed && review.actionError && <div testId="pr-approve-error"><Label color={t.red} size={12}>{actionFailure(review.actionError)}</Label></div>}
+        <div style={{ position: 'relative', display: 'flex' }}>{approve.kind !== 'finish' && <Button label="Review" testId="pr-review" icon={N.pencil} chevron={width >= 672} onClick={() => { setReviewOpen(!reviewOpen); setSendOpen(false) }}>{width < 672 ? undefined : review.draft.inline.length ? `Review ${review.draft.inline.length}` : 'Review'}</Button>}{reviewOpen && <ReviewPopover review={review} close={() => setReviewOpen(false)} onChanged={onChanged} />}</div>
         {merged && <div testId="pr-merged" style={{ ...row, gap: 6, height: 28, paddingLeft: 10, paddingRight: 10 }}><SuccessCheck size={16} color={t.green} /><Label color={t.green} size={14}>Merged</Label></div>}
       </>}
     </div>
@@ -184,6 +211,7 @@ function ReviewPopover({ review, close, onChanged }: { review: Review; close: ()
       const disabled = value !== 'comment' && (!isOpen || stale || (value === 'request_changes' && empty))
       return <RadioRow key={value} testId={`pr-verdict-${value}`} checked={effective === value} title={label} description={hint} disabled={disabled} onSelect={() => setVerdict(value)} />
     })}</div>
+    {approvalNote(detail) && <div testId="pr-approval-note"><Label color={t.textSecondary} size={13}>{approvalNote(detail)}</Label></div>}
     {review.actionError && <Label color={t.red} size={14}>{`${review.actionError} Your draft is kept.`}</Label>}
     <div style={{ ...row, justifyContent: 'flex-end', gap: 8 }}><Button variant="ghost" onClick={close}>Cancel</Button><Button testId="pr-review-submit" variant="primary" disabled={busy || stale || (effective !== 'approve' && empty)} onClick={() => { void review.submit(effective).then(ok => { if (ok) { close(); onChanged() } }) }}>{busy ? 'Submitting…' : submitLabel}</Button></div>
   </PopupLayer>

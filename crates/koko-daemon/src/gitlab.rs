@@ -650,11 +650,19 @@ pub(crate) async fn pr_detail(cwd: &Path, number: u64) -> Result<PrDetailResult>
             can_disable_auto_merge: armed && can_merge,
             can_mark_ready: true,
             merge_methods: merge_methods(&settings, &value),
+            // Approval is not exposed for merge requests yet: no header action.
+            login: None,
+            is_author: false,
+            can_approve: false,
+            approval_counts: false,
+            review_state: None,
+            review_commit: None,
         }),
         behind_by: None,
         checks_truncated: false,
         timeline_counts,
         merge_blockers: merge_blockers(&value),
+        reviews_truncated: false,
     })
 }
 
