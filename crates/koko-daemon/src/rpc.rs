@@ -356,7 +356,15 @@ async fn dispatch_part_3(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
         HarnessUpdatesList::NAME => ok(HarnessUpdatesResult { updates: state.harness_updates.list() }),
         HarnessUpdatesRun::NAME => {
             let p: HarnessUpdateParams = parse(params)?;
-            let record = state.harness_updates.request(&state.store, p.kind);
+            // A disabled or unconfigured agent is refused here, and again
+            // when a queued update actually starts (it may be disabled
+            // while waiting); an update already running is refused too.
+            let settings = state.settings.get();
+            let binary = settings.providers.get(&p.kind).and_then(|config| config.binary.clone()).map(std::path::PathBuf::from);
+            if settings.disabled_providers.contains(&p.kind) || (binary.is_none() && koko_drivers::binary::resolve(p.kind, None).is_err()) {
+                return Err(bad(crate::orchestrator::AgentUpdateRefused::Disabled { kind: p.kind }.into()));
+            }
+            let record = state.harness_updates.request(&state.store, p.kind).map_err(|refused| bad(refused.into()))?;
             crate::harness_updates::spawn_tick(state);
             ok(record)
         }

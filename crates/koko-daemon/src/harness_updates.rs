@@ -9,11 +9,14 @@
 //!   idle on this machine.
 //!
 //! Every change to a record goes to clients as `harness_updates.changed`.
+use crate::orchestrator::AgentUpdateRefused;
 use crate::state::AppState;
 use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
 use koko_drivers::latest::{self, Source};
-use koko_protocol::{HarnessInstall, HarnessUpdate, HarnessUpdateStatus as Status, PeerHarnessUpdatesRunResult, ProviderKind};
+use koko_protocol::{
+    AgentUpdateWaitOutcome, HarnessInstall, HarnessUpdate, HarnessUpdateStatus as Status, PeerHarnessUpdatesRunResult, ProviderKind,
+};
 use koko_store::Store;
 use std::{
     collections::{HashMap, HashSet},
@@ -187,16 +190,26 @@ impl HarnessUpdates {
         }
         let _ = self.changed.send(self.list());
     }
-    pub fn request(&self, store: &Store, kind: ProviderKind) -> HarnessUpdate {
+    /// Send the whole list to clients now, even when the record did not
+    /// change: an update ending always publishes its refreshed status.
+    pub(crate) fn publish(&self) {
+        let _ = self.changed.send(self.list());
+    }
+    /// Queue an update for `kind`. One already queued or running is a typed
+    /// refusal, never a second queued update.
+    pub fn request(&self, store: &Store, kind: ProviderKind) -> Result<HarnessUpdate, AgentUpdateRefused> {
+        if !ProviderKind::ALL.contains(&kind) {
+            return Err(AgentUpdateRefused::Disabled { kind });
+        }
         let mut record = self.record(kind);
-        if record.status == Status::Updating {
-            return record;
+        if record.status == Status::Updating || self.requested.lock().unwrap().contains(&kind) {
+            return Err(AgentUpdateRefused::AlreadyRunning { kind });
         }
         self.requested.lock().unwrap().insert(kind);
         record.status = Status::Waiting;
         record.message = "Waiting for this agent to become idle".into();
         self.save(store, record.clone());
-        record
+        Ok(record)
     }
 
     /// The feed's answer for `source`, from the cache when it is under an hour old.
@@ -307,7 +320,13 @@ pub fn spawn_tick(state: &AppState) {
 pub fn start_local(state: &AppState, kinds: &[ProviderKind]) -> PeerHarnessUpdatesRunResult {
     let settings = state.settings.get();
     let wanted: Vec<ProviderKind> = if kinds.is_empty() {
-        state.harness_updates.list().into_iter().filter(|record| record.update_available).map(|record| record.kind).collect()
+        state
+            .harness_updates
+            .list()
+            .into_iter()
+            .filter(|record| record.update_available && !settings.disabled_providers.contains(&record.kind))
+            .map(|record| record.kind)
+            .collect()
     } else {
         // Only harnesses installed here: another machine may name one this machine never had.
         let mut seen = HashSet::new();
@@ -316,8 +335,10 @@ pub fn start_local(state: &AppState, kinds: &[ProviderKind]) -> PeerHarnessUpdat
             .copied()
             .filter(|kind| seen.insert(*kind))
             .filter(|kind| {
-                let binary = settings.providers.get(kind).and_then(|config| config.binary.clone()).map(std::path::PathBuf::from);
-                koko_drivers::binary::resolve(*kind, binary.as_ref()).is_ok()
+                !settings.disabled_providers.contains(kind) && {
+                    let binary = settings.providers.get(kind).and_then(|config| config.binary.clone()).map(std::path::PathBuf::from);
+                    koko_drivers::binary::resolve(*kind, binary.as_ref()).is_ok()
+                }
             })
             .collect()
     };
@@ -331,11 +352,21 @@ pub fn start_local(state: &AppState, kinds: &[ProviderKind]) -> PeerHarnessUpdat
         };
         return PeerHarnessUpdatesRunResult { started: Vec::new(), reason: Some(reason.into()) };
     }
+    let mut started = Vec::new();
+    let mut already_running = false;
     for kind in &wanted {
-        state.harness_updates.request(&state.store, *kind);
+        match state.harness_updates.request(&state.store, *kind) {
+            Ok(_) => started.push(*kind),
+            Err(AgentUpdateRefused::AlreadyRunning { .. }) => already_running = true,
+            Err(_) => {}
+        }
+    }
+    if started.is_empty() {
+        let reason = if already_running { "An update is already running on this machine" } else { "Not installed on this machine" };
+        return PeerHarnessUpdatesRunResult { started, reason: Some(reason.into()) };
     }
     spawn_tick(state);
-    PeerHarnessUpdatesRunResult { started: wanted, reason: None }
+    PeerHarnessUpdatesRunResult { started, reason: None }
 }
 
 pub async fn tick(state: AppState) {
@@ -363,6 +394,12 @@ pub async fn tick(state: AppState) {
             config.env.get(name).cloned().or_else(|| std::env::var(name).ok()).is_some_and(|v| matches!(v.as_str(), "1" | "true"))
         };
         let outcome = async {
+            if settings.disabled_providers.contains(&kind) {
+                anyhow::bail!(
+                    "{} is disabled on this machine. Enable it in Settings \u{203a} Agent providers before updating it.",
+                    kind.display_name()
+                );
+            }
             if config.binary.is_some() {
                 anyhow::bail!("Custom executable. Update it through its owner or remove the binary override.");
             }
@@ -381,11 +418,12 @@ pub async fn tick(state: AppState) {
                 record.message = error.to_string();
                 record.checked_at = Some(Utc::now());
                 state.harness_updates.save(&state.store, record);
+                state.harness_updates.publish();
                 state.harness_updates.requested.lock().unwrap().remove(&kind);
                 continue;
             }
         };
-        let guard = match state.orchestrator.idle_harness_for_update(kind).await {
+        let mut guard = match state.orchestrator.idle_harness_for_update(kind).await {
             Ok(Some(guard)) => guard,
             Ok(None) => {
                 record.status = Status::Waiting;
@@ -398,12 +436,33 @@ pub async fn tick(state: AppState) {
                 record.message = error.to_string();
                 record.checked_at = Some(Utc::now());
                 state.harness_updates.save(&state.store, record);
+                state.harness_updates.publish();
                 state.harness_updates.requested.lock().unwrap().remove(&kind);
                 continue;
             }
         };
-        // Recheck the switch after probing; disabling it cancels unscheduled automatic work.
-        if !manual && !state.settings.get().auto_update_harnesses {
+        // Recheck after probing, when the queued update actually starts: it
+        // may have been disabled while waiting for the agent to go idle.
+        let settings_now = state.settings.get();
+        if settings_now.disabled_providers.contains(&kind) {
+            record.status = Status::Unsupported;
+            record.message = format!(
+                "{} is disabled on this machine. Enable it in Settings \u{203a} Agent providers before updating it.",
+                kind.display_name()
+            );
+            record.checked_at = Some(Utc::now());
+            state.harness_updates.save(&state.store, record);
+            state.harness_updates.publish();
+            state.harness_updates.requested.lock().unwrap().remove(&kind);
+            drop(guard);
+            continue;
+        }
+        // Disabling automatic updates cancels unscheduled automatic work.
+        if !manual && !settings_now.auto_update_harnesses {
+            record.status = Status::NotChecked;
+            record.message = "Automatic updates are off".into();
+            state.harness_updates.save(&state.store, record);
+            state.harness_updates.publish();
             drop(guard);
             continue;
         }
@@ -437,15 +496,26 @@ pub async fn tick(state: AppState) {
                     record.status = Status::Updated;
                     record.message = "Updated. New turns use this version.".into();
                 }
-                state.provider_catalogs.invalidate().await;
             }
             Err(error) => {
                 record.status = Status::Failed;
                 record.message = error.to_string();
+                // Publish what is actually installed now, failure included.
+                if let Some(version) = koko_drivers::binary::version_of(&binary, &["--version"]).await {
+                    record.version = Some(version);
+                }
             }
         }
+        state.provider_catalogs.invalidate().await;
         record.update_available = compare(&record);
+        // A waiting send proceeds only when the update really finished;
+        // anything else refuses it cleanly instead of launching the agent.
+        guard.finish(match record.status {
+            Status::Updated | Status::Current => AgentUpdateWaitOutcome::Succeeded,
+            _ => AgentUpdateWaitOutcome::Failed,
+        });
         state.harness_updates.save(&state.store, record);
+        state.harness_updates.publish();
         state.harness_updates.requested.lock().unwrap().remove(&kind);
         drop(guard);
     }
@@ -580,5 +650,42 @@ mod tests {
         state.settings.set(settings).unwrap();
         state.harness_updates.save(&state.store, HarnessUpdate::unchecked(ProviderKind::GrokBuild));
         assert_eq!(start_local(&state, &[]).reason.as_deref(), Some("Version checks are off on this machine"));
+    }
+
+    #[test]
+    fn a_second_update_request_is_refused_typed_instead_of_queueing() {
+        let (state, _dir) = test_state();
+        state.harness_updates.request(&state.store, ProviderKind::Codex).unwrap();
+        let refused = state.harness_updates.request(&state.store, ProviderKind::Codex).unwrap_err();
+        assert_eq!(refused, AgentUpdateRefused::AlreadyRunning { kind: ProviderKind::Codex });
+        let problem = crate::problem::problem_from(&refused.into());
+        assert_eq!(problem.subject.as_deref(), Some(crate::orchestrator::AGENT_UPDATE_RUNNING_SUBJECT));
+        assert!(problem.title.is_some() && problem.hint.is_some());
+        // An agent with no harness update record is refused, never a panic.
+        assert_eq!(
+            state.harness_updates.request(&state.store, ProviderKind::Acp).unwrap_err(),
+            AgentUpdateRefused::Disabled { kind: ProviderKind::Acp }
+        );
+    }
+
+    #[tokio::test]
+    async fn an_agent_disabled_while_its_update_queued_is_refused_when_it_starts_and_publishes() {
+        let (state, _dir) = test_state();
+        let mut settings = state.settings.get();
+        settings.check_harness_versions = false;
+        state.settings.set(settings).unwrap();
+        state.harness_updates.request(&state.store, ProviderKind::Codex).unwrap();
+        // Disabled after queueing, before the update starts.
+        let mut settings = state.settings.get();
+        settings.disabled_providers.insert(ProviderKind::Codex);
+        state.settings.set(settings).unwrap();
+        let mut changes = state.harness_updates.subscribe();
+        tick(state.clone()).await;
+        let record = state.harness_updates.record(ProviderKind::Codex);
+        assert_eq!(record.status, Status::Unsupported, "{record:?}");
+        assert!(record.message.contains("disabled"), "{record:?}");
+        assert!(!state.harness_updates.requested.lock().unwrap().contains(&ProviderKind::Codex));
+        let published = changes.try_recv().expect("the refused update publishes its status");
+        assert!(published.iter().any(|record| record.kind == ProviderKind::Codex && record.status == Status::Unsupported));
     }
 }

@@ -2,7 +2,8 @@
 // one store, its React bindings, and the reset when the daemon environment changes. A rejected send stays as a failed
 // bubble with Retry and Edit (`transcript/Turn.tsx`).
 import { useSyncExternalStore } from 'react'
-import { createPendingStore, type PendingSend } from '../../../../packages/koko-client/src/pendingSends.ts'
+import { createPendingStore, noteAgentUpdateWait, type PendingSend } from '../../../../packages/koko-client/src/pendingSends.ts'
+import type { ThreadEvent } from '../../../../packages/koko-client/src/types.ts'
 import type { ThreadId } from '../../../../packages/koko-client/src/types.ts'
 
 export { settledPending, withPending, type PendingSend } from '../../../../packages/koko-client/src/pendingSends.ts'
@@ -13,6 +14,8 @@ export const pendingFor = store.pendingFor
 export const addPending = store.add
 export const updatePending = store.update
 export const removePending = store.remove
+/** A send held by its agent's update shows as waiting on its bubble, and clears when the wait ends. */
+export const notePendingAgentUpdateWait = (event: ThreadEvent) => noteAgentUpdateWait(store, event)
 
 export function usePendingSends(threadId: ThreadId | null | undefined) {
   return useSyncExternalStore(subscribePending, () => pendingFor(threadId))

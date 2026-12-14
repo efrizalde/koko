@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { createPendingStore, isComposerOutbox, isWaitingOutbox, outboxThreadId, queuedPhase, settledPending, waitingLabel, withPending } from "../src/pendingSends.ts";
+import { createPendingStore, isComposerOutbox, isWaitingOutbox, noteAgentUpdateWait, outboxThreadId, queuedPhase, settledPending, updateWaitingLabel, waitingLabel, withPending } from "../src/pendingSends.ts";
 
 const message = { parts: [{ type: "text", text: "Ship it" }] };
 const send = (id, delivery = "send") => ({ id, threadId: "thread", message, at: "2026-10-21T10:00:00.000Z", delivery, state: "sending" });
@@ -116,4 +116,23 @@ test("a composer send in the outbox names its thread", () => {
   assert.equal(outboxThreadId({ kind: "delegate", payload: { thread_id: "t7" } }), undefined);
   assert.equal(outboxThreadId({ kind: "thread_create", payload: null }), undefined);
   assert.equal(isComposerOutbox({ kind: "fork" }), false);
+});
+
+test("a send held by its agent's update shows waiting, then sending again when the wait ends", () => {
+  const store = createPendingStore();
+  store.add(send("m1"));
+  const waiting = { kind: "send_waiting_for_agent_update", thread_id: "thread", message_id: "m1", provider: "codex", text: "Codex is updating." };
+  noteAgentUpdateWait(store, waiting);
+  assert.equal(store.pendingFor("thread")[0].state, "waiting_update");
+  assert.equal(store.pendingFor("thread")[0].updateAgent, "codex");
+  assert.equal(updateWaitingLabel("codex"), "Waiting for Codex update");
+  noteAgentUpdateWait(store, { kind: "send_agent_update_wait_ended", thread_id: "thread", message_id: "m1", provider: "codex", outcome: "failed", text: "failed" });
+  assert.equal(store.pendingFor("thread")[0].state, "sending", "the send's own answer accepts or fails it next");
+  assert.equal(store.pendingFor("thread")[0].updateAgent, undefined);
+  // Replaying the pair from history after the send settled sticks nothing.
+  store.update("thread", "m1", { state: "failed", error: "nope" });
+  noteAgentUpdateWait(store, waiting);
+  assert.equal(store.pendingFor("thread")[0].state, "failed");
+  noteAgentUpdateWait(store, { ...waiting, message_id: "missing" });
+  assert.equal(store.pendingFor("thread").length, 1);
 });

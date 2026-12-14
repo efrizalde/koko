@@ -54,3 +54,23 @@ describe("queue move refusals", () => {
     expect(view.retryable).toBe(true);
   });
 });
+
+describe("agent update refusals", () => {
+  test("a failed update names the agent, keeps the send retryable, and offers retry", () => {
+    const view = describeProblem(
+      fail({
+        kind: "conflict",
+        subject: "agent_update_failed",
+        title: "Codex update failed",
+        hint: "Your message was not sent. Check the Codex installation, then try sending again.",
+        detail: "Codex update failed. Your message was not sent.",
+        retryable: true,
+      }),
+      { action: "send your message" },
+    );
+    expect(view.title).toBe("Codex update failed");
+    expect(view.body).toContain("not sent");
+    expect(view.action?.id).toBe("retry");
+    expect(view.retryable).toBe(true);
+  });
+});

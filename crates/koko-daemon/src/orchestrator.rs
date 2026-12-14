@@ -629,7 +629,7 @@ struct Inner {
     sessions: Mutex<HashMap<ThreadId, Arc<LiveSession>>>,
     retained_sessions: Mutex<RetainedSessions>,
     releasing: Mutex<HashMap<ThreadId, tokio::sync::watch::Receiver<()>>>,
-    harness_gates: HashMap<ProviderKind, Arc<tokio::sync::RwLock<()>>>,
+    harness_gates: HashMap<ProviderKind, Arc<HarnessGate>>,
     /// How long a direct send waits for a harness update to finish before
     /// giving up (milliseconds). Tests shrink it.
     harness_wait_ms: std::sync::atomic::AtomicU64,
@@ -643,7 +643,7 @@ struct Inner {
     recap_generating: std::sync::Mutex<HashSet<ThreadId>>,
     /// Woken whenever a queued follow-up may have become dispatchable, so the
     /// queue worker sleeps instead of polling the store.
-    queue_wakeup: Notify,
+    queue_wakeup: Arc<Notify>,
     /// The queued follow-up the queue worker has claimed for dispatch, by
     /// thread: set under the command gate before the pre-send work, cleared
     /// when the dispatch settles. A reorder that would cross the claimed
@@ -995,6 +995,224 @@ impl std::fmt::Display for QueueMoveRefused {
 
 impl std::error::Error for QueueMoveRefused {}
 
+/// `Problem.subject`s of a send refused by its agent's update, and of an update
+/// request refused because one is already running or the agent is off
+/// (`packages/koko-client/src/problems.ts`).
+pub(crate) const AGENT_UPDATE_FAILED_SUBJECT: &str = "agent_update_failed";
+pub(crate) const AGENT_UPDATE_TIMED_OUT_SUBJECT: &str = "agent_update_timed_out";
+pub(crate) const AGENT_UPDATE_RUNNING_SUBJECT: &str = "agent_update_running";
+pub(crate) const AGENT_UPDATE_DISABLED_SUBJECT: &str = "agent_update_disabled";
+
+/// A send (or an update request) refused by an agent update. Typed so the RPC
+/// layer answers with a `Problem` (title, hint, subject) the client words
+/// from, and so a refused send is known retryable under the same message id:
+/// no turn was started for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AgentUpdateRefused {
+    /// The send waited through an update that failed.
+    Failed { kind: ProviderKind },
+    /// The send waited past its bound and the update is still running.
+    TimedOut { kind: ProviderKind },
+    /// An update for this agent is already queued or running.
+    AlreadyRunning { kind: ProviderKind },
+    /// The agent is disabled or not configured on this machine.
+    Disabled { kind: ProviderKind },
+}
+
+impl AgentUpdateRefused {
+    pub(crate) fn kind(self) -> ProviderKind {
+        match self {
+            Self::Failed { kind } | Self::TimedOut { kind } | Self::AlreadyRunning { kind } | Self::Disabled { kind } => kind,
+        }
+    }
+    pub(crate) fn subject(self) -> &'static str {
+        match self {
+            Self::Failed { .. } => AGENT_UPDATE_FAILED_SUBJECT,
+            Self::TimedOut { .. } => AGENT_UPDATE_TIMED_OUT_SUBJECT,
+            Self::AlreadyRunning { .. } => AGENT_UPDATE_RUNNING_SUBJECT,
+            Self::Disabled { .. } => AGENT_UPDATE_DISABLED_SUBJECT,
+        }
+    }
+    pub(crate) fn title(self) -> String {
+        let agent = self.kind().display_name();
+        match self {
+            Self::Failed { .. } => format!("{agent} update failed"),
+            Self::TimedOut { .. } => format!("{agent} is still updating"),
+            Self::AlreadyRunning { .. } => format!("{agent} is already updating"),
+            Self::Disabled { .. } => format!("{agent} is off on this machine"),
+        }
+    }
+    pub(crate) fn hint(self) -> String {
+        let agent = self.kind().display_name();
+        match self {
+            Self::Failed { .. } => {
+                format!("Your message was not sent. Check the {agent} installation, then try sending again.")
+            }
+            Self::TimedOut { .. } => "Your message was not sent; try sending again once the update finishes.".into(),
+            Self::AlreadyRunning { .. } => "Wait for that update to finish before asking for another.".into(),
+            Self::Disabled { .. } => {
+                format!("Enable {agent} in Settings \u{203a} Agent providers, or install it, before updating it.")
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for AgentUpdateRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}. {}", self.title(), self.hint())
+    }
+}
+
+impl std::error::Error for AgentUpdateRefused {}
+
+/// One agent's update gate: the read/write lock sends and updates already
+/// held, plus how the latest update ended. A send that waited records the
+/// generation it waited on, so a later update's outcome can never be read
+/// as the one it waited through.
+pub(crate) struct HarnessGate {
+    lock: Arc<tokio::sync::RwLock<()>>,
+    state: std::sync::Mutex<HarnessGateState>,
+}
+
+#[derive(Default)]
+struct HarnessGateState {
+    next_generation: u64,
+    updating: Option<u64>,
+    last_outcome: Option<(u64, AgentUpdateWaitOutcome)>,
+}
+
+impl HarnessGate {
+    fn new() -> Self {
+        Self { lock: Arc::new(tokio::sync::RwLock::new(())), state: std::sync::Mutex::new(HarnessGateState::default()) }
+    }
+    /// The generation of the update holding the gate, if one is.
+    fn updating_generation(&self) -> Option<u64> {
+        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).updating
+    }
+    /// How generation `generation` ended, once it has.
+    fn outcome(&self, generation: u64) -> Option<AgentUpdateWaitOutcome> {
+        let state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.last_outcome.and_then(|(ended, outcome)| (generation == 0 || ended == generation).then_some(outcome))
+    }
+    fn begin(&self) -> u64 {
+        let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.next_generation += 1;
+        state.updating = Some(state.next_generation);
+        state.next_generation
+    }
+    fn finish(&self, generation: u64, outcome: AgentUpdateWaitOutcome) {
+        let mut state = self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.updating == Some(generation) {
+            state.updating = None;
+        }
+        state.last_outcome = Some((generation, outcome));
+    }
+}
+
+/// The write side of a [`HarnessGate`], held for one update. Dropping it
+/// records how the update ended (deferred, unless [`Self::finish`] said
+/// otherwise) before the lock opens, and wakes the queue worker so a
+/// follow-up held by this update dispatches promptly.
+pub struct HarnessUpdateGuard {
+    gate: Arc<HarnessGate>,
+    generation: u64,
+    outcome: Option<AgentUpdateWaitOutcome>,
+    queue_wakeup: Arc<Notify>,
+    guard: Option<tokio::sync::OwnedRwLockWriteGuard<()>>,
+}
+
+impl HarnessUpdateGuard {
+    /// Record how the update ended; the record lands when the guard drops,
+    /// before any waiting send can take the read side.
+    pub fn finish(&mut self, outcome: AgentUpdateWaitOutcome) {
+        self.outcome = Some(outcome);
+    }
+}
+
+impl Drop for HarnessUpdateGuard {
+    fn drop(&mut self) {
+        self.gate.finish(self.generation, self.outcome.unwrap_or(AgentUpdateWaitOutcome::Deferred));
+        // Open the gate before waking the queue worker, so its first drain
+        // already sees the update over instead of re-arming its fallback.
+        drop(self.guard.take());
+        self.queue_wakeup.notify_one();
+    }
+}
+
+/// Announces one direct send's wait for its agent's update: a typed waiting
+/// event when the wait starts and the matching ended event on every exit,
+/// including the send future being dropped mid-wait.
+struct AgentUpdateWaitAnnouncer {
+    orchestrator: Orchestrator,
+    thread_id: ThreadId,
+    message_id: MessageId,
+    waiting: Option<(ProviderKind, Arc<HarnessGate>, u64)>,
+}
+
+impl AgentUpdateWaitAnnouncer {
+    fn begin(&mut self, kind: ProviderKind, gate: Arc<HarnessGate>, generation: u64) {
+        if self
+            .waiting
+            .as_ref()
+            .is_some_and(|(waiting_kind, _, waiting_generation)| *waiting_kind == kind && *waiting_generation == generation)
+        {
+            return;
+        }
+        if let Some((previous, _, _)) = self.waiting.take() {
+            self.emit_ended(previous, AgentUpdateWaitOutcome::Deferred);
+        }
+        self.waiting = Some((kind, gate, generation));
+        let _ = self.orchestrator.emit(
+            self.thread_id,
+            None,
+            EventPayload::SendWaitingForAgentUpdate {
+                message_id: self.message_id,
+                provider: kind,
+                text: format!("{} is updating. Your message will send when the update finishes.", kind.display_name()),
+            },
+        );
+    }
+    /// End the announced wait, if any. Returns the generation waited on.
+    fn end(&mut self, outcome: AgentUpdateWaitOutcome) -> Option<u64> {
+        let (kind, _, generation) = self.waiting.take()?;
+        self.emit_ended(kind, outcome);
+        Some(generation)
+    }
+    /// End the wait with the outcome the gate recorded for it. A generation
+    /// of 0 means the waiter arrived in the instant before the update
+    /// recorded its generation; the gate's latest outcome is that update's,
+    /// because the waiter still holds the read side.
+    fn end_recorded(&mut self) -> Option<(ProviderKind, AgentUpdateWaitOutcome)> {
+        let (kind, gate, generation) = self.waiting.take()?;
+        let outcome = gate.outcome(generation).unwrap_or(AgentUpdateWaitOutcome::Deferred);
+        self.emit_ended(kind, outcome);
+        Some((kind, outcome))
+    }
+    fn emit_ended(&self, kind: ProviderKind, outcome: AgentUpdateWaitOutcome) {
+        let agent = kind.display_name();
+        let text = match outcome {
+            AgentUpdateWaitOutcome::Succeeded => format!("{agent} update finished. Your message is sending."),
+            AgentUpdateWaitOutcome::Failed => format!("{agent} update failed. Your message was not sent."),
+            AgentUpdateWaitOutcome::TimedOut => format!("{agent} is still updating. Your message was not sent."),
+            AgentUpdateWaitOutcome::Cancelled => "The wait for the update ended. Your message was not sent.".into(),
+            AgentUpdateWaitOutcome::Deferred => format!("The {agent} update did not run. Your message is sending."),
+        };
+        let _ = self.orchestrator.emit(
+            self.thread_id,
+            None,
+            EventPayload::SendAgentUpdateWaitEnded { message_id: self.message_id, provider: kind, outcome, text },
+        );
+    }
+}
+
+impl Drop for AgentUpdateWaitAnnouncer {
+    fn drop(&mut self) {
+        if let Some((kind, _, _)) = self.waiting.take() {
+            self.emit_ended(kind, AgentUpdateWaitOutcome::Cancelled);
+        }
+    }
+}
+
 /// The file extension for an uploaded asset: its name's own (short and alphanumeric), else one for its media type.
 /// A `.jfif` name is handed over as `.jpg`: agents tell a file's kind by its extension, and the bytes are JPEG.
 fn asset_extension(name: &str, media_type: &str) -> Option<String> {
@@ -1256,12 +1474,12 @@ impl Orchestrator {
                 sessions: Mutex::new(HashMap::new()),
                 retained_sessions: Mutex::new(HashMap::new()),
                 releasing: Mutex::new(HashMap::new()),
-                harness_gates: ProviderKind::EVERY.into_iter().map(|kind| (kind, Arc::new(tokio::sync::RwLock::new(())))).collect(),
+                harness_gates: ProviderKind::EVERY.into_iter().map(|kind| (kind, Arc::new(HarnessGate::new()))).collect(),
                 harness_wait_ms: std::sync::atomic::AtomicU64::new(600_000),
                 pending_rewinds: Mutex::new(HashMap::new()),
                 regenerating: Mutex::new(HashMap::new()),
                 recap_generating: std::sync::Mutex::new(HashSet::new()),
-                queue_wakeup: Notify::new(),
+                queue_wakeup: Arc::new(Notify::new()),
                 queue_claims: std::sync::Mutex::new(HashMap::new()),
                 shutting_down: std::sync::atomic::AtomicBool::new(false),
                 notes_changed: tokio::sync::broadcast::channel(1024).0,
@@ -1544,27 +1762,63 @@ impl Orchestrator {
     }
 
     /// The write guard prevents sends and one-shot jobs from racing an update.
-    pub async fn idle_harness_for_update(&self, kind: ProviderKind) -> Result<Option<tokio::sync::OwnedRwLockWriteGuard<()>>> {
-        let Ok(guard) = self.inner.harness_gates[&kind].clone().try_write_owned() else { return Ok(None) };
-        let threads = self.inner.store.threads_list(None, true)?;
-        for thread in threads.iter().filter(|thread| thread.provider.kind == kind) {
-            if matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval)
-                || self.inner.store.runtime_tasks_for_thread(thread.id)?.iter().any(|task| task.status.is_active())
-            {
-                return Ok(None);
+    /// Dropping it records how the update ended in the gate (see
+    /// [`HarnessUpdateGuard`]) and wakes the queue worker.
+    pub async fn idle_harness_for_update(&self, kind: ProviderKind) -> Result<Option<HarnessUpdateGuard>> {
+        let gate = self.inner.harness_gates[&kind].clone();
+        let Ok(write) = gate.lock.clone().try_write_owned() else { return Ok(None) };
+        let mut guard = HarnessUpdateGuard {
+            generation: gate.begin(),
+            gate,
+            outcome: None,
+            queue_wakeup: self.inner.queue_wakeup.clone(),
+            guard: Some(write),
+        };
+        let idle = async {
+            let threads = self.inner.store.threads_list(None, true)?;
+            for thread in threads.iter().filter(|thread| thread.provider.kind == kind) {
+                if matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval)
+                    || self.inner.store.runtime_tasks_for_thread(thread.id)?.iter().any(|task| task.status.is_active())
+                {
+                    return Ok::<_, anyhow::Error>(None);
+                }
+            }
+            // Resume the persisted conversation with the new executable on the next send.
+            for thread in threads.iter().filter(|thread| thread.provider.kind == kind) {
+                let live = self.inner.sessions.lock().await.remove(&thread.id);
+                if let Some(live) = live {
+                    live.mark_released();
+                    self.revoke_native_session(&live);
+                    live.session.close().await?;
+                    self.emit(thread.id, None, EventPayload::ProviderSessionReleased { reason: SessionReleaseReason::Update })?;
+                }
+            }
+            Ok(Some(()))
+        }
+        .await;
+        match idle {
+            Ok(Some(())) => Ok(Some(guard)),
+            // Busy: the update did not run, so a send waiting on the gate proceeds.
+            Ok(None) => Ok(None),
+            Err(error) => {
+                guard.finish(AgentUpdateWaitOutcome::Failed);
+                Err(error)
             }
         }
-        // Resume the persisted conversation with the new executable on the next send.
-        for thread in threads.iter().filter(|thread| thread.provider.kind == kind) {
-            let live = self.inner.sessions.lock().await.remove(&thread.id);
-            if let Some(live) = live {
-                live.mark_released();
-                self.revoke_native_session(&live);
-                live.session.close().await?;
-                self.emit(thread.id, None, EventPayload::ProviderSessionReleased { reason: SessionReleaseReason::Update })?;
-            }
+    }
+
+    /// Hold `kind`'s gate the way an update does, for tests.
+    #[cfg(test)]
+    pub(crate) async fn hold_harness_gate_for_test(&self, kind: ProviderKind) -> HarnessUpdateGuard {
+        let gate = self.inner.harness_gates[&kind].clone();
+        let write = gate.lock.clone().write_owned().await;
+        HarnessUpdateGuard {
+            generation: gate.begin(),
+            gate,
+            outcome: None,
+            queue_wakeup: self.inner.queue_wakeup.clone(),
+            guard: Some(write),
         }
-        Ok(Some(guard))
     }
 
     /// Binary override for a provider from settings.
@@ -1963,7 +2217,7 @@ impl Orchestrator {
             }
             return Ok(thread);
         }
-        let _gate = self.inner.harness_gates.get(&params.provider).ok_or_else(|| anyhow!("Harness unavailable"))?.read().await;
+        let _gate = self.inner.harness_gates.get(&params.provider).ok_or_else(|| anyhow!("Harness unavailable"))?.lock.read().await;
         let driver = self.inner.drivers.get(params.provider).ok_or_else(|| anyhow!("Harness unavailable"))?;
         let provider = crate::settings::provider_settings(&settings, params.provider, source_project.as_ref().map(|p| p.path.as_str()));
         let context = koko_drivers::ProbeContext {
@@ -2088,12 +2342,12 @@ impl Orchestrator {
 
     /// Whether a harness update currently holds `kind`'s gate.
     fn harness_updating(&self, kind: ProviderKind) -> bool {
-        self.inner.harness_gates.get(&kind).is_some_and(|gate| gate.try_read().is_err())
+        self.inner.harness_gates.get(&kind).is_some_and(|gate| gate.lock.try_read().is_err())
     }
 
     /// Hold back harness updates while a helper process of `kind` reads sessions.
     pub(crate) async fn harness_read_gate(&self, kind: ProviderKind) -> Option<tokio::sync::OwnedRwLockReadGuard<()>> {
-        Some(self.inner.harness_gates.get(&kind)?.clone().read_owned().await)
+        Some(self.inner.harness_gates.get(&kind)?.lock.clone().read_owned().await)
     }
 
     pub async fn create_thread(&self, params: methods::ThreadsCreateParams) -> Result<Thread> {
@@ -2521,13 +2775,16 @@ impl Orchestrator {
         self.cancel_account_wait(thread_id, "Stopped waiting: a new message was sent.")?;
         let mut _workspace = None;
         // A direct send waits for a running harness update instead of failing:
-        // the wait holds no thread or workspace lock, says so once on the
-        // thread, and gives up after the deadline with the message still
-        // retryable under its id. Queued sends keep the quick refusal; the
-        // queue worker retries them on its next pass.
+        // the wait holds no thread or workspace lock, announces itself as a
+        // typed waiting event keyed by the message id, and ends with the
+        // matching ended event on every exit. A failed update, or giving up
+        // after the deadline, refuses the send with a typed problem and no
+        // turn started, so it stays retryable under its id. Queued sends
+        // keep the quick refusal; the queue worker holds them by their
+        // queued target and retries when the update ends.
         let harness_deadline = tokio::time::Instant::now()
             + std::time::Duration::from_millis(self.inner.harness_wait_ms.load(std::sync::atomic::Ordering::Relaxed));
-        let mut announced_harness_wait = false;
+        let mut wait_announcer = AgentUpdateWaitAnnouncer { orchestrator: self.clone(), thread_id, message_id, waiting: None };
         let (_admission, current, selected_target, selected_mode, _harness) = loop {
             let admission = self.session_admission(thread_id).await.lock_owned().await;
             let current = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("Thread not found."))?;
@@ -2581,42 +2838,40 @@ impl Orchestrator {
             }
             let kind = selected_target.provider.kind;
             let gate = self.inner.harness_gates.get(&kind).cloned().ok_or_else(|| anyhow!("Harness unavailable"))?;
-            match gate.clone().try_read_owned() {
-                Ok(guard) => break (admission, current, selected_target, selected_mode, guard),
+            match gate.lock.clone().try_read_owned() {
+                Ok(guard) => {
+                    // A wait that ended without the gate opening for this
+                    // send (the target changed while waiting) still ends.
+                    if let Some((waited_kind, AgentUpdateWaitOutcome::Failed)) = wait_announcer.end_recorded() {
+                        return Err(AgentUpdateRefused::Failed { kind: waited_kind }.into());
+                    }
+                    break (admission, current, selected_target, selected_mode, guard);
+                }
                 Err(_) if queued => {
                     return Err(anyhow!("This agent is updating. Try sending again after the update finishes."));
                 }
                 Err(_) => {
-                    if !announced_harness_wait {
-                        announced_harness_wait = true;
-                        let provider = kind.display_name();
-                        let _ = self.emit(
-                            thread_id,
-                            None,
-                            EventPayload::ProviderNotice {
-                                level: NoticeLevel::Info,
-                                text: format!("{provider} is updating. Your message will send when the update finishes."),
-                                data: None,
-                                problem: None,
-                            },
-                        );
-                    }
+                    wait_announcer.begin(kind, gate.clone(), gate.updating_generation().unwrap_or(0));
                     drop(admission);
                     _workspace = None;
                     let remaining = harness_deadline.saturating_duration_since(tokio::time::Instant::now());
                     if remaining.is_zero() {
-                        return Err(anyhow!(
-                            "This agent is still updating. Your message was not sent; try sending again once the update finishes."
-                        ));
+                        wait_announcer.end(AgentUpdateWaitOutcome::TimedOut);
+                        return Err(AgentUpdateRefused::TimedOut { kind }.into());
                     }
-                    match tokio::time::timeout(remaining, gate.read_owned()).await {
-                        // The update finished; loop to re-read the thread and
-                        // target before sending under a fresh guard.
-                        Ok(_guard) => continue,
+                    match tokio::time::timeout(remaining, gate.lock.clone().read_owned()).await {
+                        // The update ended; its recorded outcome decides the
+                        // send while the read side is still held, then loop
+                        // to re-read the thread and target under a fresh guard.
+                        Ok(_guard) => {
+                            if let Some((waited_kind, AgentUpdateWaitOutcome::Failed)) = wait_announcer.end_recorded() {
+                                return Err(AgentUpdateRefused::Failed { kind: waited_kind }.into());
+                            }
+                            continue;
+                        }
                         Err(_) => {
-                            return Err(anyhow!(
-                                "This agent is still updating. Your message was not sent; try sending again once the update finishes."
-                            ));
+                            wait_announcer.end(AgentUpdateWaitOutcome::TimedOut);
+                            return Err(AgentUpdateRefused::TimedOut { kind }.into());
                         }
                     }
                 }
@@ -3411,6 +3666,19 @@ impl Orchestrator {
         Ok(())
     }
 
+    /// The agent a queued follow-up was aimed at when it was queued, which
+    /// may differ from the thread's current agent. Rows queued before the
+    /// target was recorded fall back to the thread's agent.
+    fn queued_target_kind(&self, message_id: MessageId, thread: &Thread) -> ProviderKind {
+        self.inner
+            .store
+            .meta_get(&format!("queue_target:{message_id}"))
+            .ok()
+            .flatten()
+            .and_then(|saved| serde_json::from_str::<SessionTarget>(&saved).ok())
+            .map_or(thread.provider.kind, |target| target.provider.kind)
+    }
+
     pub async fn drain_queues(&self) -> Result<bool> {
         let mut waiting = false;
         for queued in self.inner.store.queue_list(None)? {
@@ -3433,8 +3701,11 @@ impl Orchestrator {
                 continue;
             }
             // A harness update holds its gate's write side; the queued send
-            // stays queued and the worker checks back on its short timer.
-            if self.harness_updating(thread.provider.kind) {
+            // stays queued until the agent it was aimed at (its queued
+            // target, which may differ from the thread's current agent)
+            // finishes updating. The gate wakes this worker when it ends;
+            // the short timer is only a safety net.
+            if self.harness_updating(self.queued_target_kind(queued.id, &thread)) {
                 waiting = true;
                 continue;
             }
@@ -4695,7 +4966,7 @@ impl Orchestrator {
             }
             let Some(driver) = self.inner.drivers.get(kind) else { continue };
             let Some(env) = self.one_shot_env(thread, kind) else { continue };
-            let _harness = self.inner.harness_gates[&kind].read().await;
+            let _harness = self.inner.harness_gates[&kind].lock.read().await;
             let binary = self.binary_for(kind);
             match driver.one_shot(&cwd, prompt, binary.as_ref(), &env).await {
                 Ok(text) => {
@@ -4743,7 +5014,7 @@ impl Orchestrator {
         for kind in kinds {
             let Some(driver) = self.inner.drivers.get(kind) else { continue };
             let Some(env) = self.one_shot_env(thread, kind) else { continue };
-            let _harness = self.inner.harness_gates[&kind].read().await;
+            let _harness = self.inner.harness_gates[&kind].lock.read().await;
             match driver.one_shot(&cwd, prompt, self.binary_for(kind).as_ref(), &env).await {
                 Ok(t) if !t.trim().is_empty() => return Ok(t),
                 Ok(_) => {}
@@ -7401,8 +7672,8 @@ mod tests {
     use std::time::{Duration, Instant, SystemTime};
 
     use super::{
-        ActiveTurn, LiveSession, Orchestrator, SessionActivityTime, SteerTracker, generic_runtime_task, generic_runtime_task_for_provider,
-        output_indicates_running,
+        AGENT_UPDATE_FAILED_SUBJECT, AGENT_UPDATE_TIMED_OUT_SUBJECT, ActiveTurn, AgentUpdateRefused, LiveSession, Orchestrator,
+        SessionActivityTime, SteerTracker, generic_runtime_task, generic_runtime_task_for_provider, output_indicates_running,
     };
     use crate::config::Paths;
     use crate::settings::SettingsStore;
@@ -7865,7 +8136,7 @@ mod tests {
         // The thread is created, then its first message is refused (the harness is updating). The send waits
         // for the update first, so shrink its budget to reach the refusal.
         fixture.orchestrator.inner.harness_wait_ms.store(150, std::sync::atomic::Ordering::Relaxed);
-        let gate = fixture.orchestrator.inner.harness_gates[&ProviderKind::Codex].clone().write_owned().await;
+        let gate = fixture.orchestrator.hold_harness_gate_for_test(ProviderKind::Codex).await;
         let failed = fixture.orchestrator.create_thread(client_create(&fixture, thread_id, Some(message_id), "hello")).await;
         assert!(failed.unwrap_err().to_string().contains("updating"));
         drop(gate);
@@ -7876,6 +8147,168 @@ mod tests {
         assert_eq!(retried.id, thread_id);
         assert_eq!(fixture.store.threads_list(None, true).unwrap().len(), 1, "the retry fills the same row");
         assert_eq!(turns_started(&fixture.store, thread_id), 1);
+    }
+
+    fn agent_update_waits(store: &Store, thread_id: ThreadId) -> Vec<(String, Option<AgentUpdateWaitOutcome>)> {
+        store
+            .events_for_thread(thread_id)
+            .unwrap()
+            .iter()
+            .filter_map(|event| match &event.payload {
+                EventPayload::SendWaitingForAgentUpdate { .. } => Some(("waiting".into(), None)),
+                EventPayload::SendAgentUpdateWaitEnded { outcome, .. } => Some(("ended".into(), Some(*outcome))),
+                EventPayload::TurnStarted { .. } => Some(("turn".into(), None)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    async fn wait_for_agent_update_waiting(store: &Store, thread_id: ThreadId, message_id: MessageId) {
+        for _ in 0..200 {
+            if store
+                .events_for_thread(thread_id)
+                .unwrap()
+                .iter()
+                .any(|event| matches!(&event.payload, EventPayload::SendWaitingForAgentUpdate { message_id: id, .. } if *id == message_id))
+            {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        panic!("the waiting send never announced itself");
+    }
+
+    #[tokio::test]
+    async fn a_send_waiting_through_a_successful_update_sends_once() {
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let message_id = Uuid::now_v7();
+        let mut gate = fixture.orchestrator.hold_harness_gate_for_test(ProviderKind::ClaudeCode).await;
+        let orchestrator = fixture.orchestrator.clone();
+        let sending = tokio::spawn(async move {
+            orchestrator
+                .send_client_message(methods::ThreadsSendParams {
+                    thread_id: thread.id,
+                    message: UserMessage::text("after the update"),
+                    message_id: Some(message_id),
+                })
+                .await
+        });
+        wait_for_agent_update_waiting(&fixture.store, thread.id, message_id).await;
+        assert!(!sending.is_finished(), "the send waits instead of failing");
+        gate.finish(AgentUpdateWaitOutcome::Succeeded);
+        drop(gate);
+        sending.await.unwrap().unwrap();
+        assert_eq!(
+            agent_update_waits(&fixture.store, thread.id),
+            [("waiting".into(), None), ("ended".into(), Some(AgentUpdateWaitOutcome::Succeeded)), ("turn".into(), None),],
+            "waiting precedes the wait, ended follows it, then the turn starts"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_send_waiting_through_a_failed_update_fails_typed_and_retries_under_the_same_id() {
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let message_id = Uuid::now_v7();
+        let params =
+            methods::ThreadsSendParams { thread_id: thread.id, message: UserMessage::text("do not launch"), message_id: Some(message_id) };
+        let mut gate = fixture.orchestrator.hold_harness_gate_for_test(ProviderKind::ClaudeCode).await;
+        let orchestrator = fixture.orchestrator.clone();
+        let sending_params = params.clone();
+        let sending = tokio::spawn(async move { orchestrator.send_client_message(sending_params).await });
+        wait_for_agent_update_waiting(&fixture.store, thread.id, message_id).await;
+        gate.finish(AgentUpdateWaitOutcome::Failed);
+        drop(gate);
+        let error = sending.await.unwrap().unwrap_err();
+        assert!(
+            matches!(error.downcast_ref::<AgentUpdateRefused>(), Some(AgentUpdateRefused::Failed { kind: ProviderKind::ClaudeCode })),
+            "{error}"
+        );
+        let problem = crate::problem::problem_from(&error);
+        assert_eq!(problem.subject.as_deref(), Some(AGENT_UPDATE_FAILED_SUBJECT));
+        assert_eq!(problem.title.as_deref(), Some("Claude Code update failed"));
+        assert!(problem.hint.as_deref().unwrap().contains("not sent"), "{problem:?}");
+        assert!(problem.retryable);
+        assert_eq!(turns_started(&fixture.store, thread.id), 0, "no turn starts after a failed update");
+        assert_eq!(
+            agent_update_waits(&fixture.store, thread.id),
+            [("waiting".into(), None), ("ended".into(), Some(AgentUpdateWaitOutcome::Failed))]
+        );
+        // The same message id retries cleanly and sends exactly once.
+        fixture.orchestrator.send_client_message(params.clone()).await.unwrap();
+        fixture.orchestrator.send_client_message(params).await.unwrap();
+        assert_eq!(turns_started(&fixture.store, thread.id), 1);
+    }
+
+    #[tokio::test]
+    async fn a_send_waiting_past_its_bound_fails_typed_and_retries_under_the_same_id() {
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let message_id = Uuid::now_v7();
+        let params =
+            methods::ThreadsSendParams { thread_id: thread.id, message: UserMessage::text("still updating"), message_id: Some(message_id) };
+        fixture.orchestrator.inner.harness_wait_ms.store(150, std::sync::atomic::Ordering::Relaxed);
+        let gate = fixture.orchestrator.hold_harness_gate_for_test(ProviderKind::ClaudeCode).await;
+        let error = fixture.orchestrator.send_client_message(params.clone()).await.unwrap_err();
+        assert!(
+            matches!(error.downcast_ref::<AgentUpdateRefused>(), Some(AgentUpdateRefused::TimedOut { kind: ProviderKind::ClaudeCode })),
+            "{error}"
+        );
+        let problem = crate::problem::problem_from(&error);
+        assert_eq!(problem.subject.as_deref(), Some(AGENT_UPDATE_TIMED_OUT_SUBJECT));
+        assert!(problem.title.is_some() && problem.hint.is_some() && problem.retryable, "{problem:?}");
+        assert_eq!(turns_started(&fixture.store, thread.id), 0);
+        assert_eq!(
+            agent_update_waits(&fixture.store, thread.id),
+            [("waiting".into(), None), ("ended".into(), Some(AgentUpdateWaitOutcome::TimedOut))]
+        );
+        drop(gate);
+        fixture.orchestrator.send_client_message(params.clone()).await.unwrap();
+        fixture.orchestrator.send_client_message(params).await.unwrap();
+        assert_eq!(turns_started(&fixture.store, thread.id), 1, "the retry sends once");
+    }
+
+    #[tokio::test]
+    async fn a_queued_follow_up_waits_for_its_queued_target_and_wakes_when_that_update_ends() {
+        let fixture = Fixture::new();
+        // The thread's current agent is Claude Code; the follow-up was aimed at Codex.
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let aim_at_codex = |id: MessageId| {
+            let target = SessionTarget { provider: ProviderInstance::default_for(ProviderKind::Codex), model: None, effort: None };
+            fixture.store.meta_set(&format!("queue_target:{id}"), &serde_json::to_string(&target).unwrap()).unwrap();
+        };
+        // Claude Code updating does not hold a follow-up aimed at Codex.
+        let first = Uuid::now_v7();
+        fixture
+            .orchestrator
+            .enqueue(methods::QueuedMessage { id: first, thread_id: thread.id, message: UserMessage::text("for codex") })
+            .unwrap();
+        aim_at_codex(first);
+        let claude_gate = fixture.orchestrator.hold_harness_gate_for_test(ProviderKind::ClaudeCode).await;
+        fixture.orchestrator.drain_queues().await.unwrap();
+        assert_eq!(turns_started(&fixture.store, thread.id), 1, "the thread's current agent updating does not hold it");
+        drop(claude_gate);
+
+        // Codex updating holds it, and the queue worker wakes when that ends.
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let second = Uuid::now_v7();
+        fixture
+            .orchestrator
+            .enqueue(methods::QueuedMessage { id: second, thread_id: thread.id, message: UserMessage::text("also for codex") })
+            .unwrap();
+        aim_at_codex(second);
+        let mut codex_gate = fixture.orchestrator.hold_harness_gate_for_test(ProviderKind::Codex).await;
+        assert!(fixture.orchestrator.drain_queues().await.unwrap(), "held follow-up reports waiting");
+        assert_eq!(turns_started(&fixture.store, thread.id), 0, "its queued target updating holds it");
+        let orchestrator = fixture.orchestrator.clone();
+        let woken = tokio::spawn(async move { orchestrator.queue_changed().await });
+        tokio::task::yield_now().await;
+        codex_gate.finish(AgentUpdateWaitOutcome::Succeeded);
+        drop(codex_gate);
+        tokio::time::timeout(std::time::Duration::from_secs(1), woken).await.expect("the update ending wakes the queue worker").unwrap();
+        fixture.orchestrator.drain_queues().await.unwrap();
+        assert_eq!(turns_started(&fixture.store, thread.id), 1, "it dispatches promptly after the update");
     }
 
     #[test]

@@ -1095,7 +1095,11 @@ fn apply_transcript_event(
             | EventPayload::WorktreeRestored { .. }
             | EventPayload::ThreadArchived
             | EventPayload::ToolCallOutputDelta { .. } // `TranscriptFold::apply` keeps their identity, not their text
-            | EventPayload::CheckpointUpdated { .. } => {}
+            | EventPayload::CheckpointUpdated { .. }
+            // A send's wait for its agent's update is pending-bubble state,
+            // never a transcript entry: history shows nothing for it.
+            | EventPayload::SendWaitingForAgentUpdate { .. }
+            | EventPayload::SendAgentUpdateWaitEnded { .. } => {}
         }
     }
     *last_turn_id = last_turn_id_value;

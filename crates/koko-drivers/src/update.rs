@@ -1,5 +1,10 @@
 //! Delegate harness updates to the installed CLI or its existing Homebrew package.
-//! No package migrations or user-provided command strings.
+//! Only the allowlisted command for the agent runs: its own `update` (OpenCode:
+//! `upgrade`, pi: `update --self`), or `brew upgrade` for its allowlisted
+//! Homebrew package. No package migrations, and never a command string from
+//! settings or from the agent: arguments are fixed here, stdin is closed so a
+//! confirmation prompt cannot hang the update, captured output is capped, and
+//! the whole run is bounded by a timeout.
 use anyhow::{Result, bail};
 use koko_protocol::ProviderKind;
 use koko_protocol::process::NoWindow;
@@ -54,6 +59,9 @@ async fn plan_in(
     cwd: &Path,
     _places: &crate::latest::Places,
 ) -> Result<UpdateCommand> {
+    if kind == ProviderKind::Acp {
+        bail!("ACP agents update through their registry entry in Settings \u{203a} Agent providers.");
+    }
     let canonical = std::fs::canonicalize(binary)?;
     // Koko runs Cursor through its SDK, pinned per release; only the Cursor CLI from Cursor's own installer
     // (`agent`, which Grok Build also names a command) is updated here.
@@ -82,10 +90,17 @@ async fn plan_in(
     help.arg("--help").envs(env).current_dir(cwd).stdin(Stdio::null()).kill_on_drop(true);
     // Reading the help must not start Grok Build's own updater beside the one Koko runs.
     help.env(crate::grok::DISABLE_AUTOUPDATER.0, crate::grok::DISABLE_AUTOUPDATER.1);
-    let output = tokio::time::timeout(Duration::from_secs(10), crate::process_tree::output(&mut help)).await??;
+    let output = tokio::time::timeout(Duration::from_secs(10), crate::process_tree::output(&mut help))
+        .await
+        .map_err(|_| anyhow::anyhow!("Checking the updater timed out after {}.", plain_duration(Duration::from_secs(10))))??;
     // Some CLIs (including OpenCode) write successful help to stderr.
     let text = format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
-    let command = if kind == ProviderKind::Opencode { "upgrade" } else { "update" };
+    // The allowlist: one fixed subcommand per agent, nothing read from
+    // settings or from the agent's own output beyond advertising it.
+    let command = match kind {
+        ProviderKind::Opencode => "upgrade",
+        _ => "update",
+    };
     if !output.status.success() || !advertises(&text, command) {
         bail!("This CLI does not advertise a supported self-updater. Update it with its original installer.");
     }
@@ -107,6 +122,11 @@ fn advertises(help: &str, command: &str) -> bool {
     })
 }
 
+/// The most updater output kept per stream; the tail is what explains a failure.
+const MAX_CAPTURED_OUTPUT: usize = 8192;
+/// The most of that tail a failure message carries.
+const MAX_FAILURE_DETAIL: usize = 1500;
+
 async fn tail(mut stream: impl tokio::io::AsyncRead + Unpin) -> String {
     let mut bytes = Vec::new();
     let mut buf = [0; 4096];
@@ -115,14 +135,28 @@ async fn tail(mut stream: impl tokio::io::AsyncRead + Unpin) -> String {
             break;
         }
         bytes.extend_from_slice(&buf[..count]);
-        if bytes.len() > 8192 {
-            bytes.drain(..bytes.len() - 8192);
+        if bytes.len() > MAX_CAPTURED_OUTPUT {
+            bytes.drain(..bytes.len() - MAX_CAPTURED_OUTPUT);
         }
     }
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
 use crate::process_tree::ProcessTree;
+
+/// A duration in plain units for a person: "5 minutes", "10 seconds".
+fn plain_duration(duration: Duration) -> String {
+    let millis = duration.as_millis();
+    if millis >= 60_000 && millis.is_multiple_of(60_000) {
+        let minutes = millis / 60_000;
+        format!("{minutes} minute{}", if minutes == 1 { "" } else { "s" })
+    } else if millis >= 1_000 && millis.is_multiple_of(1_000) {
+        let seconds = millis / 1_000;
+        format!("{seconds} second{}", if seconds == 1 { "" } else { "s" })
+    } else {
+        format!("{millis} milliseconds")
+    }
+}
 
 pub async fn run(plan: &UpdateCommand, env: &BTreeMap<String, String>, cwd: &Path) -> Result<()> {
     run_with_timeout(plan, env, cwd, Duration::from_secs(300)).await
@@ -153,11 +187,11 @@ async fn run_with_timeout(plan: &UpdateCommand, env: &BTreeMap<String, String>, 
         Ok(value) => value,
         Err(_) => {
             let _ = child.wait().await;
-            bail!("Update timed out. Check the installation in your terminal before retrying.");
+            bail!("Update timed out after {}. Check the installation in your terminal before retrying.", plain_duration(timeout));
         }
     };
     if !status?.success() {
-        let detail: String = stderr.chars().filter(|c| !c.is_control() || *c == '\n').take(1500).collect();
+        let detail: String = stderr.chars().filter(|c| !c.is_control() || *c == '\n').take(MAX_FAILURE_DETAIL).collect();
         bail!("Update failed. Run the harness updater in your terminal to resolve it. {}", detail.trim());
     }
     Ok(())
@@ -173,7 +207,7 @@ mod tests {
         let binary = root.path().join("fixture with spaces");
         koko_protocol::process::write_executable(
             &binary,
-            "#!/bin/sh\ncase \"$1\" in\n--help) echo '  update  Update the CLI' >&2;;\nupdate) printf done > updated;;\nesac\n",
+            "#!/bin/sh\ncase \"$1\" in\n--help) echo '  update  Update the CLI' >&2;;\nupdate) if read line; then exit 9; fi; printf done > updated;;\nesac\n",
         )
         .unwrap();
         let env = BTreeMap::new();
@@ -277,6 +311,14 @@ mod tests {
         assert!(cask);
         assert!(brew_package(ProviderKind::Codex, Path::new("/opt/homebrew/Cellar/not-codex/1/bin/codex")).is_none());
     }
+    #[test]
+    fn timeouts_read_in_plain_units() {
+        assert_eq!(plain_duration(Duration::from_secs(300)), "5 minutes");
+        assert_eq!(plain_duration(Duration::from_secs(60)), "1 minute");
+        assert_eq!(plain_duration(Duration::from_secs(10)), "10 seconds");
+        assert_eq!(plain_duration(Duration::from_millis(30)), "30 milliseconds");
+    }
+
     #[test]
     fn help_requires_an_actual_command_not_a_description() {
         assert!(advertises("  update|upgrade   Check for updates", "update"));

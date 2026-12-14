@@ -1148,3 +1148,14 @@ test("the cached grouper flips a later turn to discarded when the revert lands",
   // A fresh group object, so a memoized turn row re-renders with the discarded card.
   assert.notEqual(second[1], first[1])
 })
+
+test("a send's agent-update wait is never a transcript row, even replayed from history", () => {
+  const state = fold([
+    { kind: "send_waiting_for_agent_update", message_id: "u1", provider: "codex", text: "Codex is updating." },
+    { kind: "send_agent_update_wait_ended", message_id: "u1", provider: "codex", outcome: "succeeded", text: "done" },
+    start,
+    done,
+  ]);
+  assert.deepEqual(state.blocks.map((block) => block.kind), ["user", "turn_end"]);
+  assert.equal(state.lastSeq, 4);
+});

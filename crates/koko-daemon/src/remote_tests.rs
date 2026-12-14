@@ -1455,8 +1455,14 @@ async fn harness_updates_wait_for_turns_and_block_new_sends_during_installation(
     let error = host.state.orchestrator.send(thread.id, UserMessage::text("do not launch a real CLI")).await.unwrap_err();
     assert!(error.to_string().contains("still updating"), "{error}");
     let events = host.state.store.events_for_thread(thread.id).unwrap();
-    assert_eq!(events.len(), 1, "only the waiting notice lands: {events:?}");
-    assert!(matches!(&events[0].payload, EventPayload::ProviderNotice { text, .. } if text.contains("will send when the update finishes")));
+    assert_eq!(events.len(), 2, "only the typed waiting pair lands: {events:?}");
+    assert!(
+        matches!(&events[0].payload, EventPayload::SendWaitingForAgentUpdate { text, .. } if text.contains("will send when the update finishes"))
+    );
+    assert!(matches!(
+        &events[1].payload,
+        EventPayload::SendAgentUpdateWaitEnded { outcome: koko_protocol::AgentUpdateWaitOutcome::TimedOut, .. }
+    ));
     assert!(host.state.orchestrator.idle_harness_for_update(thread.provider.kind).await.unwrap().is_none());
     drop(guard);
     let now = chrono::Utc::now();

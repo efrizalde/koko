@@ -344,6 +344,7 @@ const attachHooks = new Set<Attach>();
 const readyHooks = new Set<() => void>();
 const resetHooks = new Set<() => void>();
 const eventHooks = new Set<(event: ThreadEvent) => void>();
+const remoteEventHooks = new Set<(event: ThreadEvent) => void>();
 const openHooks = new Set<(threadId: string) => void>();
 const hook = <F,>(set: Set<F>) => (fn: F) => {
   set.add(fn);
@@ -359,6 +360,8 @@ export const onSubscriptionReady = hook(readyHooks);
 export const onEnvironmentReset = hook(resetHooks);
 /** Every thread event, the background ones included. */
 export const onThreadEvent = hook(eventHooks);
+/** Every thread event from another machine's stream. */
+export const onRemoteThreadEvent = hook(remoteEventHooks);
 /** A screen started showing this thread. */
 export const onThreadOpen = hook(openHooks);
 /** True while a screen shows this thread. */
@@ -1631,6 +1634,7 @@ function ensureRemoteEvents(machineId: MachineId) {
       {},
       (event) => {
         if (generation !== thisGeneration) return;
+        remoteEventHooks.forEach((tap) => tap(event));
         hydrating.get(event.thread_id)?.push(event);
         historyLoads.get(event.thread_id)?.events.push(event);
         const snapshot = snapshots.get(event.thread_id);

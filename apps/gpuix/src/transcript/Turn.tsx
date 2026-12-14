@@ -40,7 +40,7 @@ import { buildWorkHierarchy, shouldRevealLiveText, type Block, type TurnGroup } 
 import type { ContentPart, Diff, Problem, RuntimeTask, ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import { removePending, usePendingSend } from '../composer/pending.ts'
 import { machineName } from '../composer/outbox.ts'
-import { waitingLabel } from '../../../../packages/koko-client/src/pendingSends.ts'
+import { updateWaitingLabel, waitingLabel } from '../../../../packages/koko-client/src/pendingSends.ts'
 import { useNewChat } from '../composer/newChats.ts'
 import { PREPARING_WORKTREE } from '../../../../packages/koko-client/src/newChat.ts'
 import { restoreToComposer, retryPending } from '../composer/store.ts'
@@ -152,7 +152,13 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
   // A group's worktrees are made one repository at a time: "Preparing worktrees… 2 of 3" (`threads.workspace_progress`).
   const progress = useWorkspaceProgress(preparing ? threadId : null)
   // A send queued for a machine that is away: "Waiting for satyamas" until it takes it (`composer/outbox.ts`).
-  const waiting = send?.state === 'waiting' ? waitingLabel(chat?.machineName ?? machineName(send.machineId)) : null
+  // A send held by its agent's update: "Waiting for Codex update" until the wait ends.
+  const waiting =
+    send?.state === 'waiting'
+      ? waitingLabel(chat?.machineName ?? machineName(send.machineId))
+      : send?.state === 'waiting_update' && send.updateAgent
+        ? updateWaitingLabel(send.updateAgent)
+        : null
   // A long live turn can start before the loaded page, so its user message (and
   // with it `running`) is missing; the thread's status still says it is live.
   const running = !failed && (group.running || (threadRunning && isLast && !group.end))

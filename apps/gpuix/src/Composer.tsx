@@ -232,7 +232,7 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
   const threadId = thread.id
   const hosted = hostLeaf(pane.id) !== pane.id
   // A send the daemon has not answered yet already counts as the running turn: the next Enter queues behind it.
-  const starting = usePendingSends(threadId).some((p) => p.delivery === 'send' && p.state === 'sending')
+  const starting = usePendingSends(threadId).some((p) => p.delivery === 'send' && (p.state === 'sending' || p.state === 'waiting_update'))
   const running = thread.status === 'running' || thread.status === 'awaiting-approval' || starting
   const target = useComposer((d) => (d.target?.threadId === threadId ? d.target.state : null))
   // The agents and accounts of the machine that owns the thread (the machine you are at, unless the thread is another's).

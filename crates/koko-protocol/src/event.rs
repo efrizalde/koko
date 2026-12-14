@@ -335,6 +335,25 @@ pub enum EventPayload {
         #[serde(default)]
         text: String,
     },
+    /// A direct send is held while its agent updates: the message has not started a turn yet.
+    /// Clients show that message (by `message_id`) as waiting; this is not a transcript row,
+    /// and replaying it after the send settled shows nothing.
+    SendWaitingForAgentUpdate {
+        message_id: MessageId,
+        provider: ProviderKind,
+        #[serde(default)]
+        text: String,
+    },
+    /// A `SendWaitingForAgentUpdate` wait ended, on every exit: the update succeeded and the
+    /// send proceeds, the update failed or the wait timed out and the send fails retryably
+    /// under the same message id, or the send was abandoned while waiting.
+    SendAgentUpdateWaitEnded {
+        message_id: MessageId,
+        provider: ProviderKind,
+        outcome: AgentUpdateWaitOutcome,
+        #[serde(default)]
+        text: String,
+    },
     ProviderUsageUpdated {
         usage: ProviderUsage,
     },
@@ -539,6 +558,8 @@ impl EventPayload {
             Self::AccountSwitched { .. } => "account_switched",
             Self::AccountWait { .. } => "account_wait",
             Self::AccountWaitEnded { .. } => "account_wait_ended",
+            Self::SendWaitingForAgentUpdate { .. } => "send_waiting_for_agent_update",
+            Self::SendAgentUpdateWaitEnded { .. } => "send_agent_update_wait_ended",
             Self::ProviderUsageUpdated { .. } => "provider_usage_updated",
             Self::IdleCompactionStarted { .. } => "idle_compaction_started",
             Self::BackgroundCompactionSwitched { .. } => "background_compaction_switched",
@@ -578,6 +599,24 @@ pub enum AccountSwitchReason {
     Limit,
     /// The account is not signed in on this machine, or the machine it borrows from is unreachable.
     Unavailable,
+}
+
+/// How a send's wait for its agent's update ended (`SendAgentUpdateWaitEnded`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentUpdateWaitOutcome {
+    /// The update finished; the send proceeds.
+    Succeeded,
+    /// The update failed; the send does not start a turn and stays retryable.
+    Failed,
+    /// The update outlasted the send's wait bound; the send stays retryable.
+    TimedOut,
+    /// The send left the wait without the update deciding it (the thread went
+    /// away, the caller disconnected, the daemon stopped).
+    Cancelled,
+    /// The update did not run after all (the agent was busy, or updates were
+    /// turned off while it queued); the send proceeds as it would have.
+    Deferred,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

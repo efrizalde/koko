@@ -1733,7 +1733,7 @@ mod tests {
         // with the run undone but the thread the client named kept for the
         // retry.
         fixture.orchestrator.inner.harness_wait_ms.store(150, std::sync::atomic::Ordering::Relaxed);
-        let gate = fixture.orchestrator.inner.harness_gates[&ProviderKind::ClaudeCode].clone().write_owned().await;
+        let mut gate = fixture.orchestrator.hold_harness_gate_for_test(ProviderKind::ClaudeCode).await;
         assert!(fixture.orchestrator.task_item_send(params.clone()).await.is_err());
         assert!(fixture.store.thread_get(thread_id).unwrap().is_some_and(|thread| thread.status == ThreadStatus::Idle));
         assert!(fixture.current(&task).runs.is_empty());
@@ -1746,9 +1746,10 @@ mod tests {
         let sending = tokio::spawn(async move { orchestrator.task_item_send(sending_params).await });
         let mut announced = false;
         for _ in 0..200 {
-            announced = fixture.store.events_for_thread(thread_id).unwrap().iter().any(|event| {
-                matches!(&event.payload, EventPayload::ProviderNotice { text, .. } if text.contains("will send when the update finishes"))
-            });
+            announced =
+                fixture.store.events_for_thread(thread_id).unwrap().iter().any(|event| {
+                    matches!(&event.payload, EventPayload::SendWaitingForAgentUpdate { provider: ProviderKind::ClaudeCode, .. })
+                });
             if announced {
                 break;
             }
@@ -1756,6 +1757,7 @@ mod tests {
         }
         assert!(announced, "the waiting send announces itself on the thread");
         assert!(!sending.is_finished(), "the send is still waiting on the update");
+        gate.finish(AgentUpdateWaitOutcome::Succeeded);
         drop(gate);
         let sent = sending.await.unwrap().unwrap();
         assert_eq!(sent.thread_id, thread_id, "the waited send runs in the kept thread");

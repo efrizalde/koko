@@ -57,6 +57,12 @@ export const QUEUE_ANCHOR_GONE_SUBJECT = "queue_anchor_gone"
 export const QUEUE_ANCHOR_STALE_SUBJECT = "queue_anchor_stale"
 export const QUEUE_BOUNDARY_SUBJECT = "queue_boundary"
 
+/** `Problem.subject`s of a send refused by its agent's update, and of an update request refused because one is already running or the agent is off. The daemon names the agent in its title and hint; the send stays retryable under the same message id. */
+export const AGENT_UPDATE_FAILED_SUBJECT = "agent_update_failed"
+export const AGENT_UPDATE_TIMED_OUT_SUBJECT = "agent_update_timed_out"
+export const AGENT_UPDATE_RUNNING_SUBJECT = "agent_update_running"
+export const AGENT_UPDATE_DISABLED_SUBJECT = "agent_update_disabled"
+
 export interface ProblemViewAction {
   /** What the client does: `install_tool`, `sign_in`, `retry`, `open_machines`, `copy_detail`, `update`, … */
   id: string
@@ -177,6 +183,19 @@ function copyFor(problem: Problem, message: string, context: ProblemContext): Co
       body: plainSentence(problem.hint ?? "") ?? `Koko didn't add the account. Run agy in a terminal on ${where} and sign your own account back in if it changed.`,
       secondary: copyDetail,
       retryable: false,
+    }
+  if (
+    subject === AGENT_UPDATE_FAILED_SUBJECT ||
+    subject === AGENT_UPDATE_TIMED_OUT_SUBJECT ||
+    subject === AGENT_UPDATE_RUNNING_SUBJECT ||
+    subject === AGENT_UPDATE_DISABLED_SUBJECT
+  )
+    return {
+      title: problem.title ?? `Couldn't ${context.action}`,
+      body: plainSentence(problem.hint ?? "") ?? plain ?? "Try again.",
+      action: retry(),
+      secondary: copyDetail,
+      retryable: true,
     }
   switch (problem.kind) {
     case "tool_missing": {
