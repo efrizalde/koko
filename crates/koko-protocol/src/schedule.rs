@@ -108,7 +108,18 @@ pub struct ScheduleDraft {
     /// Empty: the prompt's first line.
     #[serde(default)]
     pub name: String,
+    /// Empty only for a script-only schedule (`script` set).
+    #[serde(default)]
     pub prompt: String,
+    /// Optional pre-run check command (#298), run in the project folder on the machine that would run
+    /// the schedule: exit zero runs, non-zero records a skipped run with its bounded output, and a
+    /// check that hangs fails the run. `KOKO_SCHEDULE_STATE_FILE` names a file kept across runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_run_check: Option<String>,
+    /// Script-only execution (#298): this command runs instead of a prompt, its bounded output is the
+    /// run's result, and no thread or model turn is created.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
     pub project_id: ProjectId,
     pub provider: ProviderInstance,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -139,6 +150,10 @@ pub struct Schedule {
     pub id: ScheduleId,
     pub name: String,
     pub prompt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_run_check: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
     pub project_id: ProjectId,
     pub provider: ProviderInstance,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -261,6 +276,8 @@ impl Schedule {
         ScheduleDraft {
             name: self.name.clone(),
             prompt: self.prompt.clone(),
+            pre_run_check: self.pre_run_check.clone(),
+            script: self.script.clone(),
             project_id: self.project_id,
             provider: self.provider.clone(),
             model: self.model.clone(),
@@ -296,6 +313,8 @@ pub enum ScheduleRunOutcome {
     Started,
     /// Nothing ran; `reason` says why.
     Skipped,
+    /// A script-only run finished with exit zero; `output` is its result and `ended_at` its end.
+    Succeeded,
     /// It did not start, or its turn failed or was stopped; `reason` says why.
     Failed,
 }
@@ -326,6 +345,12 @@ pub struct ScheduleRun {
     /// that ended takes no further report.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ended_at: Option<DateTime<Utc>>,
+    /// The pre-run check's bounded output (#298), when one ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_output: Option<String>,
+    /// A script-only run's bounded output (#298).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output: Option<String>,
 }
 
 fn one() -> u32 {
@@ -489,6 +514,12 @@ pub struct ScheduleLaunch {
     pub schedule_id: ScheduleId,
     pub schedule_name: String,
     pub prompt: String,
+    /// Sent only to a machine that lists `schedules.script.v1`; it runs the check in its checkout.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_run_check: Option<String>,
+    /// As `pre_run_check`: the command to run instead of the prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
     pub provider: ProviderInstance,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -550,6 +581,30 @@ pub struct PeerSchedulesAdoptParams {
 pub enum ScheduleLaunchResult {
     Started {
         thread_id: ThreadId,
+        /// The pre-run check's bounded output, when one ran and passed.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        check_output: Option<String>,
+    },
+    /// The pre-run check exited non-zero: nothing ran, and this is its bounded output.
+    CheckSkipped {
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        check_output: Option<String>,
+    },
+    /// A script-only run exited zero; no thread was created.
+    ScriptSucceeded {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        check_output: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
+    },
+    /// The check hung or could not start, or the script exited non-zero, hung, or could not start.
+    ScriptFailed {
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        check_output: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        output: Option<String>,
     },
     /// The kept thread is still busy with the previous run.
     Busy,

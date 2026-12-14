@@ -60,6 +60,16 @@
 //! own checkout of the project as `peer.schedules.start` does. "This computer", "any machine" and a member without
 //! the flag keep their home where the schedule was made.
 //!
+//! **Pre-run check and script-only runs** (#298). A schedule may carry a `pre_run_check` command, run in the
+//! project folder on the machine that would run it (a peer runs it in its own checkout, and only a peer
+//! listing `schedules.script.v1` is ever asked): exit zero runs, non-zero records a skipped run with the
+//! check's bounded output and starts no turn, and a check that hangs (60 s) fails the run. That is the
+//! body-of-the-issue semantics, chosen over the empty-stdout variant floated in its comments. The check and
+//! a script get `KOKO_SCHEDULE_STATE_FILE`, a file kept across runs on the running machine, plus the
+//! schedule's id and name. A `script` schedule runs its command instead of a prompt (10 min cap, bounded
+//! output): exit zero is a `succeeded` run with the output as its result and no thread; non-zero, a hang or
+//! a spawn failure is a `failed` run with the output kept.
+//!
 //! **Machines.** `home` runs here. `fixed` runs on that member through `peer.schedules.start`, which finds the
 //! member's own checkout of the repository; for a group project, its copy of the group (`group`: the group sync
 //! lineage, else the same repositories; `schedules.group.v1`), where the run starts as a local group chat does.
@@ -100,6 +110,13 @@ const CATCH_UP_CAP: u32 = 10_000;
 pub(crate) const MAX_PARALLEL_RUNS: usize = 8;
 const NAME_MAX_CHARS: usize = 120;
 const PROMPT_MAX_BYTES: usize = 64 * 1024;
+const COMMAND_MAX_BYTES: usize = 16 * 1024;
+/// A hung pre-run check fails its run after this long (#298).
+const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
+/// A script-only run is stopped after this long (#298).
+const SCRIPT_TIMEOUT: Duration = Duration::from_secs(600);
+/// The most check or script output a run record keeps.
+const OUTPUT_MAX_BYTES: usize = 16 * 1024;
 /// The most repositories a group in `peer.schedules.start` names (as a group transfer).
 const MAX_GROUP_REPOS: usize = 64;
 
@@ -194,15 +211,21 @@ impl Orchestrator {
 
     fn validate_draft(&self, draft: &mut ScheduleDraft) -> Result<jiff::tz::TimeZone> {
         draft.prompt = draft.prompt.trim().to_string();
-        if draft.prompt.is_empty() {
-            return Err(ScheduleError::Invalid("Write the prompt the agent should run.".into()).into());
+        for command in [&mut draft.pre_run_check, &mut draft.script] {
+            *command = command.take().map(|text| text.trim().to_string()).filter(|text| !text.is_empty());
+            if command.as_ref().is_some_and(|text| text.len() > COMMAND_MAX_BYTES) {
+                return Err(ScheduleError::Invalid("That command is too long. Keep it under 16 KB.".into()).into());
+            }
+        }
+        if draft.prompt.is_empty() && draft.script.is_none() {
+            return Err(ScheduleError::Invalid("Write the prompt the agent should run, or a script to run instead.".into()).into());
         }
         if draft.prompt.len() > PROMPT_MAX_BYTES {
             return Err(ScheduleError::Invalid("The prompt is too long. Keep it under 64 KB.".into()).into());
         }
         draft.name = draft.name.trim().chars().take(NAME_MAX_CHARS).collect();
         if draft.name.is_empty() {
-            draft.name = first_line(&draft.prompt);
+            draft.name = first_line(if draft.prompt.is_empty() { draft.script.as_deref().unwrap_or_default() } else { &draft.prompt });
         }
         if draft.time_zone.trim().is_empty() {
             draft.time_zone = timing::local_zone_name();
@@ -223,7 +246,7 @@ impl Orchestrator {
             return Err(ScheduleError::Invalid("That machine is no longer in your network. Choose another one.".into()).into());
         }
         // An ACP agent is an account of this machine alone: its id means nothing on another machine.
-        if draft.provider.kind == ProviderKind::Acp {
+        if draft.script.is_none() && draft.provider.kind == ProviderKind::Acp {
             let here = matches!(&draft.machine, ScheduleMachine::Home)
                 || matches!(&draft.machine, ScheduleMachine::Fixed { machine_id, .. } if self.remote_hub().is_none_or(|hub| hub.self_id() == *machine_id));
             let known = self
@@ -400,6 +423,8 @@ impl Orchestrator {
             next_run_at: if timing_changed { Self::first_due(&draft, &zone, now)? } else { schedule.next_run_at },
             name: draft.name,
             prompt: draft.prompt,
+            pre_run_check: draft.pre_run_check,
+            script: draft.script,
             project_id: draft.project_id,
             provider: draft.provider,
             model: draft.model,
@@ -592,6 +617,8 @@ impl Orchestrator {
             next_run_at: Self::first_due(&draft, &zone, now)?,
             name: draft.name,
             prompt: draft.prompt,
+            pre_run_check: draft.pre_run_check,
+            script: draft.script,
             project_id: draft.project_id,
             provider: draft.provider,
             model: draft.model,
@@ -640,6 +667,8 @@ impl Orchestrator {
         schedule = Schedule {
             name: draft.name,
             prompt: draft.prompt,
+            pre_run_check: draft.pre_run_check,
+            script: draft.script,
             project_id: draft.project_id,
             provider: draft.provider,
             model: draft.model,
@@ -944,6 +973,8 @@ impl Orchestrator {
                     (false, None) => None,
                 },
                 ended_at: skip.then_some(now),
+                check_output: None,
+                output: None,
             };
             if !skip && schedule.thread_policy == ScheduleThreadPolicy::NewEach {
                 run.thread_id = Some(Uuid::now_v7());
@@ -1054,6 +1085,8 @@ impl Orchestrator {
             outcome: ScheduleRunOutcome::Starting,
             reason: None,
             ended_at: None,
+            check_output: None,
+            output: None,
         };
         let message_id = Uuid::now_v7();
         let claimed = self.inner.store.schedule_claim(&run, &ScheduleClaim { expected_due: None, next_run_at: None, message_id });
@@ -1087,13 +1120,21 @@ impl Orchestrator {
         let waited = run.reason.clone().filter(|reason| reason.starts_with("Waited for a confirmed wake"));
         let (outcome, reason) = match self.schedule_launch_inner(schedule, &mut run, message_id).await {
             // A started run may carry a note (a machine that won't report how it ends).
-            Ok(None) => (ScheduleRunOutcome::Started, run.reason.take()),
-            Ok(Some(skipped)) => (ScheduleRunOutcome::Skipped, Some(skipped)),
+            Ok(LaunchOutcome::Started) => (ScheduleRunOutcome::Started, run.reason.take()),
+            Ok(LaunchOutcome::Skipped(skipped)) => (ScheduleRunOutcome::Skipped, Some(skipped)),
+            Ok(LaunchOutcome::Succeeded) => (ScheduleRunOutcome::Succeeded, None),
+            Ok(LaunchOutcome::Failed(reason)) => (ScheduleRunOutcome::Failed, Some(reason)),
             Err(error) => {
                 tracing::warn!(schedule = %schedule.id, error = format!("{error:#}"), "a schedule run did not start");
                 (ScheduleRunOutcome::Failed, Some(run_failure(&error)))
             }
         };
+        if matches!(outcome, ScheduleRunOutcome::Succeeded | ScheduleRunOutcome::Failed)
+            && run.ended_at.is_none()
+            && schedule.script.is_some()
+        {
+            run.ended_at = Some(Utc::now());
+        }
         run.outcome = outcome;
         run.reason = match (reason, waited) {
             (Some(reason), Some(waited)) if reason != waited => Some(format!("{reason} {waited}")),
@@ -1104,7 +1145,7 @@ impl Orchestrator {
             // from now (#299).
             run.ended_at = Some(Utc::now());
             let _ = self.inner.store.meta_delete_prefix(&format!("{RUN_MESSAGE_PREFIX}{message_id}"));
-            if schedule.thread_policy == ScheduleThreadPolicy::NewEach {
+            if schedule.thread_policy == ScheduleThreadPolicy::NewEach || schedule.script.is_some() {
                 run.thread_id = None;
             }
         }
@@ -1121,11 +1162,14 @@ impl Orchestrator {
         }
         self.inner.schedules.launching.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&run.id);
         self.publish_schedule(schedule.id);
+        // A completed script run spends a one-time schedule, as a completed turn does.
+        if outcome == ScheduleRunOutcome::Succeeded {
+            self.schedule_spend_once(&run);
+        }
         run
     }
 
-    /// `Ok(Some(reason))` when the run was skipped.
-    async fn schedule_launch_inner(&self, schedule: &Schedule, run: &mut ScheduleRun, message_id: Uuid) -> Result<Option<String>> {
+    async fn schedule_launch_inner(&self, schedule: &Schedule, run: &mut ScheduleRun, message_id: Uuid) -> Result<LaunchOutcome> {
         let project = self
             .inner
             .store
@@ -1137,6 +1181,8 @@ impl Orchestrator {
             schedule_id: schedule.id,
             schedule_name: schedule.name.clone(),
             prompt: schedule.prompt.clone(),
+            pre_run_check: schedule.pre_run_check.clone(),
+            script: schedule.script.clone(),
             provider: schedule.provider.clone(),
             model: schedule.model.clone(),
             effort: schedule.effort.clone(),
@@ -1157,7 +1203,7 @@ impl Orchestrator {
         } else {
             match self.schedule_candidates(schedule, &project) {
                 Ok(candidates) => candidates,
-                Err(reason) => return Ok(Some(reason)),
+                Err(reason) => return Ok(LaunchOutcome::Skipped(reason)),
             }
         };
         let mut last_skip = None;
@@ -1173,7 +1219,7 @@ impl Orchestrator {
                 self.track_schedule_message(message_id, run.id);
             }
             let result = match &placement {
-                Placement::Here => self.schedule_launch_here(project.id, &launch, true).await.map_err(LaunchFailure::Error),
+                Placement::Here => self.schedule_launch_here(&project, &launch, true).await.map_err(LaunchFailure::Error),
                 Placement::Peer { id, name } => {
                     let reports = self
                         .remote_hub()
@@ -1187,7 +1233,8 @@ impl Orchestrator {
                 }
             };
             match result {
-                Ok(ScheduleLaunchResult::Started { thread_id }) => {
+                Ok(ScheduleLaunchResult::Started { thread_id, check_output }) => {
+                    run.check_output = check_output;
                     run.thread_id = Some(thread_id);
                     if keep && schedule.thread_id != Some(thread_id) {
                         let machine = match &placement {
@@ -1197,19 +1244,38 @@ impl Orchestrator {
                         // An edit during the run (another project, machine or mode) wins over this binding.
                         self.inner.store.schedule_keep_thread(schedule.id, Some(thread_id), &machine, schedule.updated_at)?;
                     }
-                    return Ok(None);
+                    return Ok(LaunchOutcome::Started);
+                }
+                Ok(ScheduleLaunchResult::CheckSkipped { reason, check_output }) => {
+                    run.check_output = check_output;
+                    run.thread_id = None;
+                    return Ok(LaunchOutcome::Skipped(reason));
+                }
+                Ok(ScheduleLaunchResult::ScriptSucceeded { check_output, output }) => {
+                    run.check_output = check_output;
+                    run.output = output;
+                    run.thread_id = None;
+                    run.ended_at = Some(Utc::now());
+                    return Ok(LaunchOutcome::Succeeded);
+                }
+                Ok(ScheduleLaunchResult::ScriptFailed { reason, check_output, output }) => {
+                    run.check_output = check_output;
+                    run.output = output;
+                    run.thread_id = None;
+                    run.ended_at = Some(Utc::now());
+                    return Ok(LaunchOutcome::Failed(reason));
                 }
                 Ok(ScheduleLaunchResult::Busy) => {
                     run.thread_id = kept;
-                    return Ok(Some("The previous run hadn't started yet, so this one was skipped.".into()));
+                    return Ok(LaunchOutcome::Skipped("The previous run hadn't started yet, so this one was skipped.".into()));
                 }
                 Ok(ScheduleLaunchResult::Moved { thread_id, machine_id, machine_name }) => {
                     run.thread_id = kept;
-                    return Ok(Some(self.schedule_pause_moved(schedule, thread_id, &machine_id, &machine_name)?));
+                    return Ok(LaunchOutcome::Skipped(self.schedule_pause_moved(schedule, thread_id, &machine_id, &machine_name)?));
                 }
                 Ok(ScheduleLaunchResult::Moving { machine_name }) => {
                     run.thread_id = kept;
-                    return Ok(Some(format!(
+                    return Ok(LaunchOutcome::Skipped(format!(
                         "The thread this schedule continues is moving to {}, so the run was skipped.",
                         machine_label(&machine_name)
                     )));
@@ -1225,7 +1291,7 @@ impl Orchestrator {
         }
         run.machine_id.clear();
         run.machine_name.clear();
-        Ok(Some(match schedule.machine {
+        Ok(LaunchOutcome::Skipped(match schedule.machine {
             ScheduleMachine::Any => "No online machine has this project, so the run was skipped.".into(),
             _ => last_skip.unwrap_or_else(|| "No machine could run it.".into()),
         }))
@@ -1317,6 +1383,9 @@ impl Orchestrator {
         if !target.online || target.paused {
             return Err(LaunchFailure::Skip(format!("{} was offline, so the run was skipped.", target.name)));
         }
+        if (launch.pre_run_check.is_some() || launch.script.is_some()) && !has_feature(&target, features::SCHEDULES_SCRIPT_V1) {
+            return Err(LaunchFailure::NoCheckout(format!("Update Koko on {} to run this schedule there.", target.name)));
+        }
         if launch.fresh_session && launch.continue_thread.is_some() && !has_feature(&target, features::SCHEDULES_FRESH_SESSION_V1) {
             return Err(LaunchFailure::NoCheckout(format!("Update Koko on {} to run this schedule there.", target.name)));
         }
@@ -1357,10 +1426,74 @@ impl Orchestrator {
     /// replaced (`schedules.moved_thread.v1`); without it, a moved thread gets the older replacement.
     pub(crate) async fn schedule_launch_here(
         &self,
-        project_id: ProjectId,
+        project: &Project,
         launch: &ScheduleLaunch,
         report_moved: bool,
     ) -> Result<ScheduleLaunchResult> {
+        let project_id = project.id;
+        // The pre-run check and a script run here, in this machine's checkout (#298), before any thread
+        // work. Their result is remembered under the message id, so a repeated request after a lost
+        // answer neither re-runs the command nor starts the prompt past a gate that already said no.
+        let mut check_output = None;
+        if launch.pre_run_check.is_some() || launch.script.is_some() {
+            let done_key = format!("schedule_command_done:{}", launch.message_id);
+            if let Some(done) = self.inner.store.meta_get(&done_key)?
+                && let Ok(result) = serde_json::from_str::<ScheduleLaunchResult>(&done)
+            {
+                return Ok(result);
+            }
+            let remember = |result: ScheduleLaunchResult| -> Result<ScheduleLaunchResult> {
+                if let Ok(done) = serde_json::to_string(&result) {
+                    self.inner.store.meta_set(&done_key, &done)?;
+                }
+                Ok(result)
+            };
+            if let Some(check) = &launch.pre_run_check {
+                match self.schedule_command(launch, check, project, CHECK_TIMEOUT).await {
+                    CommandRun::Exited { code: Some(0), output } => check_output = output,
+                    CommandRun::Exited { code, output } => {
+                        let reason = match code {
+                            Some(code) => format!("The pre-run check exited with code {code}, so this run was skipped."),
+                            None => "The pre-run check was stopped by a signal, so this run was skipped.".into(),
+                        };
+                        return remember(ScheduleLaunchResult::CheckSkipped { reason, check_output: output });
+                    }
+                    CommandRun::TimedOut { output } => {
+                        return remember(ScheduleLaunchResult::ScriptFailed {
+                            reason: format!(
+                                "The pre-run check didn't finish within {} seconds, so the run failed.",
+                                CHECK_TIMEOUT.as_secs()
+                            ),
+                            check_output: output,
+                            output: None,
+                        });
+                    }
+                    CommandRun::SpawnFailed(reason) => {
+                        return remember(ScheduleLaunchResult::ScriptFailed { reason, check_output: None, output: None });
+                    }
+                }
+            }
+            if let Some(script) = &launch.script {
+                let result = match self.schedule_command(launch, script, project, SCRIPT_TIMEOUT).await {
+                    CommandRun::Exited { code: Some(0), output } => ScheduleLaunchResult::ScriptSucceeded { check_output, output },
+                    CommandRun::Exited { code, output } => ScheduleLaunchResult::ScriptFailed {
+                        reason: match code {
+                            Some(code) => format!("The script exited with code {code}."),
+                            None => "The script was stopped by a signal.".into(),
+                        },
+                        check_output,
+                        output,
+                    },
+                    CommandRun::TimedOut { output } => ScheduleLaunchResult::ScriptFailed {
+                        reason: format!("The script didn't finish within {} minutes, so it was stopped.", SCRIPT_TIMEOUT.as_secs() / 60),
+                        check_output,
+                        output,
+                    },
+                    CommandRun::SpawnFailed(reason) => ScheduleLaunchResult::ScriptFailed { reason, check_output, output: None },
+                };
+                return remember(result);
+            }
+        }
         let message = run_message(launch.schedule_id, &launch.schedule_name, &launch.prompt);
         if let Some(thread_id) = launch.continue_thread
             && let Some(thread) = self.inner.store.thread_get(thread_id)?
@@ -1383,7 +1516,7 @@ impl Orchestrator {
                 }
                 Some(MoveState::Departed | MoveState::Departing) => {}
                 _ => {
-                    return self.schedule_continue_here(thread_id, &thread, launch, message).await;
+                    return self.schedule_continue_here(thread_id, &thread, launch, message, check_output).await;
                 }
             }
         }
@@ -1407,7 +1540,7 @@ impl Orchestrator {
                 quoted_from: None,
             })
             .await?;
-        Ok(ScheduleLaunchResult::Started { thread_id: thread.id })
+        Ok(ScheduleLaunchResult::Started { thread_id: thread.id, check_output })
     }
 
     /// Continue a kept thread that is here and usable: send the run's message, or queue it behind the turn
@@ -1418,12 +1551,13 @@ impl Orchestrator {
         thread: &Thread,
         launch: &ScheduleLaunch,
         message: UserMessage,
+        check_output: Option<String>,
     ) -> Result<ScheduleLaunchResult> {
         // Sent or queued already: a repeated request after a lost answer.
         if self.inner.store.turn_started_receipt(thread_id, launch.message_id)?.is_some()
             || self.inner.store.queue_receipt(launch.message_id)?.is_some()
         {
-            return Ok(ScheduleLaunchResult::Started { thread_id });
+            return Ok(ScheduleLaunchResult::Started { thread_id, check_output });
         }
         if matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) || self.is_rotating(thread_id) {
             // T3 Code queues a run behind the turn in progress, one of a schedule's runs at most.
@@ -1433,13 +1567,13 @@ impl Orchestrator {
             let marker = format!("{}{}", launch.schedule_id, if launch.fresh_session { FRESH_SUFFIX } else { "" });
             self.inner.store.meta_set(&queued_key(launch.message_id), &marker)?;
             self.enqueue(methods::QueuedMessage { id: launch.message_id, thread_id, message })?;
-            return Ok(ScheduleLaunchResult::Started { thread_id });
+            return Ok(ScheduleLaunchResult::Started { thread_id, check_output });
         }
         if launch.fresh_session {
             self.schedule_fresh_session(thread_id).await?;
         }
         self.send_client_message(methods::ThreadsSendParams { thread_id, message, message_id: Some(launch.message_id) }).await?;
-        Ok(ScheduleLaunchResult::Started { thread_id })
+        Ok(ScheduleLaunchResult::Started { thread_id, check_output })
     }
 
     /// The schedule's account when this machine has it, else the harness's default account here.
@@ -1483,7 +1617,7 @@ impl Orchestrator {
             .remote_hub()
             .and_then(|hub| hub.target(from))
             .is_some_and(|target| has_feature(&target, features::SCHEDULES_MOVED_THREAD_V1));
-        let result = self.schedule_launch_here(project.id, launch, report_moved).await;
+        let result = self.schedule_launch_here(&project, launch, report_moved).await;
         if follow.is_some() && !matches!(result, Ok(ScheduleLaunchResult::Started { .. })) {
             let _ = self.inner.store.meta_delete_prefix(&format!("{RUN_MESSAGE_PREFIX}{}", launch.message_id));
         }
@@ -1648,20 +1782,24 @@ impl Orchestrator {
         // Completed, failed or stopped: a finish-relative interval counts from this end (#299).
         self.schedule_after_finish_next(run.schedule_id, &run, ended);
         self.publish_schedule(run.schedule_id);
-        if failed {
-            return Ok(());
+        if !failed {
+            self.schedule_spend_once(&run);
         }
-        // A one-time schedule is spent by a completed run at or after its time; Run now before it leaves it.
-        if let Some(schedule) = store.schedule_get(run.schedule_id)?
+        Ok(())
+    }
+
+    /// A one-time schedule is spent by a completed run at or after its time; Run now before it leaves it.
+    fn schedule_spend_once(&self, run: &ScheduleRun) {
+        let store = &self.inner.store;
+        if let Ok(Some(schedule)) = store.schedule_get(run.schedule_id)
             && let ScheduleTiming::Once { at } = schedule.timing
             && schedule.next_run_at.is_none()
             && run.started_at >= at
             && schedule.last_run.as_ref().is_some_and(|last| last.id == run.id)
-            && store.schedule_delete(schedule.id)?
+            && store.schedule_delete(schedule.id).unwrap_or(false)
         {
             self.publish_schedule(schedule.id);
         }
-        Ok(())
     }
 }
 
@@ -1733,6 +1871,103 @@ impl HandOver {
             Self::NoAnswer => ScheduleError::Invalid("That computer didn’t answer. Check that it’s online, then try again.".into()).into(),
         }
     }
+}
+
+/// How one claimed run ended, as `schedule_launch_inner` reports it.
+enum LaunchOutcome {
+    Started,
+    Skipped(String),
+    Succeeded,
+    Failed(String),
+}
+
+/// How a pre-run check or script command ended (#298).
+enum CommandRun {
+    Exited { code: Option<i32>, output: Option<String> },
+    TimedOut { output: Option<String> },
+    SpawnFailed(String),
+}
+
+impl Orchestrator {
+    /// Run one schedule command in the project folder, bounded in time and in the output kept. The
+    /// command is the schedule owner's own, run with the daemon's environment plus the schedule's id,
+    /// name and state file (kept across runs on this machine, so a check can compare with last time).
+    async fn schedule_command(&self, launch: &ScheduleLaunch, command: &str, project: &Project, limit: Duration) -> CommandRun {
+        use tokio::io::AsyncReadExt;
+        let state_dir = self.inner.paths.root.join("schedule-state");
+        let _ = std::fs::create_dir_all(&state_dir);
+        let state_file = state_dir.join(format!("{}.state", launch.schedule_id));
+        let mut cmd = if cfg!(windows) {
+            let mut cmd = tokio::process::Command::new("cmd");
+            cmd.arg("/C").arg(command);
+            cmd
+        } else {
+            let mut cmd = tokio::process::Command::new("sh");
+            cmd.arg("-c").arg(command);
+            cmd
+        };
+        cmd.current_dir(&project.path)
+            .env("KOKO_SCHEDULE_ID", launch.schedule_id.to_string())
+            .env("KOKO_SCHEDULE_NAME", &launch.schedule_name)
+            .env("KOKO_SCHEDULE_STATE_FILE", &state_file)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        let mut child = match cmd.spawn() {
+            Ok(child) => child,
+            Err(error) => return CommandRun::SpawnFailed(format!("The command couldn't start in {}: {error}", project.path)),
+        };
+        // Read both pipes, keeping only the cap and draining the rest so a chatty command never blocks.
+        async fn drain(pipe: Option<impl tokio::io::AsyncRead + Unpin>) -> Vec<u8> {
+            let mut kept = Vec::new();
+            if let Some(mut pipe) = pipe {
+                let mut buf = [0u8; 8192];
+                loop {
+                    match pipe.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => {
+                            let room = OUTPUT_MAX_BYTES.saturating_sub(kept.len());
+                            kept.extend_from_slice(&buf[..n.min(room)]);
+                        }
+                    }
+                }
+            }
+            kept
+        }
+        let stdout = drain(child.stdout.take());
+        let stderr = drain(child.stderr.take());
+        let run = async { tokio::join!(child.wait(), stdout, stderr) };
+        match tokio::time::timeout(limit, run).await {
+            Ok((status, out, err)) => {
+                let code = status.ok().and_then(|status| status.code());
+                CommandRun::Exited { code, output: bounded_output(&out, &err) }
+            }
+            Err(_) => CommandRun::TimedOut { output: None },
+        }
+    }
+}
+
+/// Stdout then stderr, trimmed, capped, with a note when the cap cut it. `None` when both are empty.
+fn bounded_output(out: &[u8], err: &[u8]) -> Option<String> {
+    let mut text = String::from_utf8_lossy(out).trim_end().to_string();
+    let err = String::from_utf8_lossy(err);
+    let err = err.trim_end();
+    if !err.is_empty() {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(err);
+    }
+    if text.len() > OUTPUT_MAX_BYTES {
+        let mut cut = OUTPUT_MAX_BYTES;
+        while !text.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        text.truncate(cut);
+        text.push_str("\n[output truncated]");
+    }
+    (!text.trim().is_empty()).then_some(text)
 }
 
 enum LaunchFailure {

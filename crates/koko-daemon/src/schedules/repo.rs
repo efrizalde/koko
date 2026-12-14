@@ -66,7 +66,15 @@ pub enum RunsOn {
 pub struct RepoEntry {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub name: String,
+    /// Empty only for a script-only entry (`script` set).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub prompt: String,
+    /// Pre-run check command (#298); part of the approved content hash like everything else here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_run_check: Option<String>,
+    /// Script-only command (#298), run instead of a prompt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
     pub provider: ProviderKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
@@ -200,11 +208,17 @@ fn check_key(key: &str) -> Result<(), String> {
 fn check_entry(mut entry: RepoEntry) -> Result<RepoEntry, String> {
     entry.name = entry.name.trim().to_string();
     entry.prompt = entry.prompt.trim().to_string();
+    for command in [&mut entry.pre_run_check, &mut entry.script] {
+        *command = command.take().map(|text| text.trim().to_string()).filter(|text| !text.is_empty());
+        if command.as_ref().is_some_and(|text| text.len() > 16 * 1024) {
+            return Err("a command is too long. Keep it under 16 KB.".into());
+        }
+    }
     entry.time_zone = entry.time_zone.trim().to_string();
     entry.model = entry.model.map(|model| model.trim().to_string()).filter(|model| !model.is_empty());
     entry.effort = entry.effort.map(|effort| effort.trim().to_string()).filter(|effort| !effort.is_empty());
-    if entry.prompt.is_empty() {
-        return Err("write the prompt the agent should run.".into());
+    if entry.prompt.is_empty() && entry.script.is_none() {
+        return Err("write the prompt the agent should run, or a script to run instead.".into());
     }
     if entry.prompt.len() > PROMPT_MAX_BYTES {
         return Err("the prompt is too long. Keep it under 64 KB.".into());
@@ -239,6 +253,8 @@ pub fn draft(key: &str, entry: &RepoEntry, project_id: ProjectId) -> ScheduleDra
     ScheduleDraft {
         name: if entry.name.is_empty() { key.to_string() } else { entry.name.clone() },
         prompt: entry.prompt.clone(),
+        pre_run_check: entry.pre_run_check.clone(),
+        script: entry.script.clone(),
         project_id,
         provider: ProviderInstance::default_for(entry.provider),
         model: entry.model.clone(),
@@ -271,6 +287,8 @@ pub fn entry_for(schedule: &Schedule) -> Result<RepoEntry, String> {
     let entry = RepoEntry {
         name: schedule.name.clone(),
         prompt: schedule.prompt.clone(),
+        pre_run_check: schedule.pre_run_check.clone(),
+        script: schedule.script.clone(),
         provider: schedule.provider.kind,
         model: schedule.model.clone(),
         effort: schedule.effort.clone(),

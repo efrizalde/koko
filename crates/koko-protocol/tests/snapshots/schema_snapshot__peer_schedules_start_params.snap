@@ -77,6 +77,20 @@ expression: schema_for!(PeerSchedulesStartParams)
         "prompt": {
           "type": "string"
         },
+        "pre_run_check": {
+          "description": "Sent only to a machine that lists `schedules.script.v1`; it runs the check in its checkout.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "script": {
+          "description": "As `pre_run_check`: the command to run instead of the prompt.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "provider": {
           "$ref": "#/$defs/ProviderInstance"
         },

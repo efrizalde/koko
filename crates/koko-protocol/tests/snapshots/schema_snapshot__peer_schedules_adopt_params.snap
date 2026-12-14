@@ -83,6 +83,18 @@ expression: schema_for!(PeerSchedulesAdoptParams)
         "prompt": {
           "type": "string"
         },
+        "pre_run_check": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "script": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "project_id": {
           "type": "string",
           "format": "uuid"
@@ -558,6 +570,20 @@ expression: schema_for!(PeerSchedulesAdoptParams)
             "null"
           ],
           "format": "date-time"
+        },
+        "check_output": {
+          "description": "The pre-run check's bounded output (#298), when one ran.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "output": {
+          "description": "A script-only run's bounded output (#298).",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -603,6 +629,11 @@ expression: schema_for!(PeerSchedulesAdoptParams)
           "description": "Nothing ran; `reason` says why.",
           "type": "string",
           "const": "skipped"
+        },
+        {
+          "description": "A script-only run finished with exit zero; `output` is its result and `ended_at` its end.",
+          "type": "string",
+          "const": "succeeded"
         },
         {
           "description": "It did not start, or its turn failed or was stopped; `reason` says why.",

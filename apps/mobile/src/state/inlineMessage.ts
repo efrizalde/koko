@@ -10,7 +10,10 @@ import {
   formatThreadReference,
   type ComposerThreadReference,
 } from "../../../../packages/koko-client/src/threadReferences.ts";
-import { parseKokoMention } from "../../../../packages/koko-client/src/userInput.ts";
+import {
+  parseComposerChip,
+  parseKokoMention,
+} from "../../../../packages/koko-client/src/userInput.ts";
 import type { ContentPart, SkillInfo } from "./protocol";
 
 export function isInlinePart(part: ContentPart) {
@@ -34,8 +37,140 @@ export function groupInlineParts(
   return groups;
 }
 
-export function inlineTextRuns(parts: readonly ContentPart[]) {
-  const runs: { text: string; highlighted: boolean }[] = [];
+/**
+ * What a token points at, for its leading glyph. Tokens read as a glyph plus
+ * accent text with no tinted block, matching the desktop language; the kind
+ * is what tells a photo mention from a skill mention at a glance.
+ */
+export type InlineTokenKind =
+  | "skill"
+  | "plugin"
+  | "computer"
+  | "thread"
+  | "note"
+  | "task"
+  | "project"
+  | "model"
+  | "pull"
+  | "file"
+  | "photo"
+  | "document"
+  | "audio"
+  | "secret"
+  | "anchor";
+
+/** One run of a sent message: plain text, or a token with its kind and label. */
+export interface InlineRun {
+  /** The literal text, marker included, so copy keeps the token as sent. */
+  text: string;
+  highlighted: boolean;
+  kind?: InlineTokenKind;
+  /** The text after the glyph: the token without its `@`/`$` marker or quotes. */
+  label?: string;
+}
+
+/** The glyph kind for a part, or null when the part is not a token. */
+export function partTokenKind(part: ContentPart): InlineTokenKind | null {
+  switch (part.type) {
+    case "skill":
+      return "skill";
+    case "file_mention":
+      return "file";
+    case "thread_reference":
+      return "thread";
+    case "pull_request_reference":
+      return "pull";
+    case "attachment":
+      return part.media_type.startsWith("image/")
+        ? "photo"
+        : part.media_type.startsWith("audio/")
+          ? "audio"
+          : "document";
+    case "image":
+    case "media":
+      return "photo";
+    case "audio":
+      return "audio";
+    case "mention":
+      return (
+        parseKokoMention(part.path)?.kind ??
+        parseComposerChip(part.path)?.kind ??
+        "plugin"
+      );
+    default:
+      return null;
+  }
+}
+
+/** The label a token shows after its glyph: `@"Title"` reads `Title`, `#42` stays `#42`. */
+export function partTokenLabel(part: ContentPart, token: string): string {
+  if (part.type === "pull_request_reference") return token;
+  if (part.type === "mention") return part.display_name ?? part.name;
+  if (part.type === "thread_reference") {
+    const body = token.slice(1);
+    if (body.startsWith('"')) {
+      try {
+        return JSON.parse(body) as string;
+      } catch {
+        return body.replace(/^"|"$/g, "");
+      }
+    }
+    return body;
+  }
+  return token.slice(1);
+}
+
+const ATTACHMENT_LABEL = /(^|\s)(@(image|file|audio)\d+)(?=[\s,.;:!?)\]}]|$)/g;
+const ATTACHMENT_KINDS = {
+  image: "photo",
+  file: "document",
+  audio: "audio",
+} as const;
+
+/**
+ * Split plain text around `@image1`-style attachment labels. A label is a
+ * token only when the message actually carries attachments; the same words
+ * in a message without any stay plain text.
+ */
+function attachmentLabelRuns(text: string, carried: boolean): InlineRun[] {
+  if (!carried) return [{ text, highlighted: false }];
+  const runs: InlineRun[] = [];
+  let last = 0;
+  for (const match of text.matchAll(ATTACHMENT_LABEL)) {
+    const start = match.index + match[1]!.length;
+    if (start > last)
+      runs.push({ text: text.slice(last, start), highlighted: false });
+    const token = match[2]!;
+    runs.push({
+      text: token,
+      highlighted: true,
+      kind: ATTACHMENT_KINDS[match[3] as keyof typeof ATTACHMENT_KINDS],
+      label: token.slice(1),
+    });
+    last = start + token.length;
+  }
+  if (last < text.length)
+    runs.push({ text: text.slice(last), highlighted: false });
+  return runs.length ? runs : [{ text, highlighted: false }];
+}
+
+/**
+ * The runs a sent message draws. `carried` is the whole message's parts, so
+ * an `@image1` in the text becomes a token only when an attachment rides
+ * along; without it the label stays plain text.
+ */
+export function inlineTextRuns(
+  parts: readonly ContentPart[],
+  carried: readonly ContentPart[] = parts,
+) {
+  const hasAttachments = carried.some(
+    (part) =>
+      part.type === "attachment" ||
+      part.type === "image" ||
+      part.type === "media" ||
+      part.type === "audio",
+  );
+  const runs: InlineRun[] = [];
   for (const part of parts) {
     const token = partToken(part);
     const text = part.type === "text" ? part.text : token;
@@ -50,7 +185,14 @@ export function inlineTextRuns(parts: readonly ContentPart[]) {
       !/[({\[]$/.test(previous.text)
     )
       runs.push({ text: " ", highlighted: false });
-    runs.push({ text, highlighted: token !== null });
+    if (token !== null) {
+      const kind = partTokenKind(part);
+      runs.push({
+        text,
+        highlighted: true,
+        ...(kind ? { kind, label: partTokenLabel(part, token) } : {}),
+      });
+    } else runs.push(...attachmentLabelRuns(text, hasAttachments));
   }
   return runs;
 }

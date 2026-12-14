@@ -2970,7 +2970,12 @@ export type ScheduleMissed = "run_once" | "skip";
 export interface ScheduleDraft {
   /** Empty: the prompt's first line. */
   name: string;
+  /** Empty only for a script-only schedule (`script` set). */
   prompt: string;
+  /** Pre-run check command: exit zero runs, non-zero skips with its output recorded. */
+  pre_run_check?: string | null;
+  /** Script-only execution: this command runs instead of a prompt; no thread is created. */
+  script?: string | null;
   project_id: ProjectId;
   provider: ProviderInstance;
   model?: string | null;
@@ -2986,7 +2991,7 @@ export interface ScheduleDraft {
 }
 
 export type ScheduleRunTrigger = "scheduled" | "catch_up" | "manual";
-export type ScheduleRunOutcome = "starting" | "started" | "skipped" | "failed";
+export type ScheduleRunOutcome = "starting" | "started" | "skipped" | "succeeded" | "failed";
 
 export interface ScheduleRun {
   id: string;
@@ -3005,6 +3010,10 @@ export interface ScheduleRun {
   reason?: string | null;
   /** When its turn ended, here or as the machine that ran it reported. */
   ended_at?: string | null;
+  /** The pre-run check's bounded output, when one ran. */
+  check_output?: string | null;
+  /** A script-only run's bounded output. */
+  output?: string | null;
 }
 
 /** The thread a kept thread became on another machine after a move. */

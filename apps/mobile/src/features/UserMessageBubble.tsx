@@ -5,7 +5,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Image,
   ScrollView,
-  Text,
   View,
   useWindowDimensions,
 } from "react-native";
@@ -27,6 +26,7 @@ import { ContextMenu, type MenuItem } from "../ui/ActionMenu";
 import { showToast } from "../ui/Toast";
 import { radius, space } from "../ui/theme";
 import { groupInlineParts, inlineTextRuns } from "../state/inlineMessage";
+import { InlineRuns } from "./InlineToken";
 import { createNote } from "../state/notes";
 import { newChatFromMessage, quoteMessage } from "../state/quote";
 import { errorText, getState, useThreadValue } from "../state/runtime";
@@ -242,21 +242,15 @@ export function UserMessageBubble({
   // The clamp covers a pure text-and-mentions message, the pasted wall; a body
   // with attachment rows keeps its full height rather than folding them away.
   const clampable = groups.length === 1 && groups[0]!.inline;
+  // The whole message rides along so an `@image1` in the text is a token
+  // only when the message actually carries attachments.
   const runs = clampable
-    ? inlineTextRuns(groups[0]!.entries.map(({ part }) => part))
+    ? inlineTextRuns(
+        groups[0]!.entries.map(({ part }) => part),
+        block.message.parts,
+      )
     : null;
-  const runNodes = runs?.map((run, index) => (
-    <Text
-      key={index}
-      style={
-        run.highlighted
-          ? { color: colors.accent, backgroundColor: colors.accentSoft }
-          : undefined
-      }
-    >
-      {run.text}
-    </Text>
-  ));
+  const runNodes = runs ? <InlineRuns runs={runs} /> : null;
   const tileSize = Math.min(220, (width - 48) * 0.72);
   const register = (index: number, view: View | null) => {
     const part = matching
@@ -377,23 +371,12 @@ export function UserMessageBubble({
                     </View>
                   ) : (
                     <T key={`${fontScale}:${textScale}`} selectable>
-                      {inlineTextRuns(entries.map(({ part }) => part)).map(
-                        (run, index) => (
-                          <Text
-                            key={index}
-                            style={
-                              run.highlighted
-                                ? {
-                                    color: colors.accent,
-                                    backgroundColor: colors.accentSoft,
-                                  }
-                                : undefined
-                            }
-                          >
-                            {run.text}
-                          </Text>
-                        ),
-                      )}
+                      <InlineRuns
+                        runs={inlineTextRuns(
+                          entries.map(({ part }) => part),
+                          block.message.parts,
+                        )}
+                      />
                     </T>
                   )
                 ) : (

@@ -157,6 +157,10 @@ pub mod features {
     /// be handed to it to keep. One that doesn't list it never receives such a schedule to keep; it can
     /// still start its runs when the home machine asks.
     pub const SCHEDULES_AFTER_FINISH_V1: &str = "schedules.after_finish.v1";
+    /// `peer.schedules.start` takes `ScheduleLaunch.pre_run_check` and `.script` (#298) and can answer
+    /// `CheckSkipped`, `ScriptSucceeded` or `ScriptFailed`. A schedule with either runs only on machines
+    /// that list it, so an older machine never runs the prompt past its gate.
+    pub const SCHEDULES_SCRIPT_V1: &str = "schedules.script.v1";
 
     /// Every feature the network design names, in design order.
     pub const ALL: [&str; 41] = [

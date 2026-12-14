@@ -142,6 +142,8 @@ impl Orchestrator {
                 id: uuid::Uuid::now_v7(),
                 name: draft.name,
                 prompt: draft.prompt,
+                pre_run_check: draft.pre_run_check,
+                script: draft.script,
                 project_id: draft.project_id,
                 provider: draft.provider,
                 model: draft.model,
