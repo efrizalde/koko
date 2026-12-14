@@ -1,8 +1,8 @@
 // File-editor autosave (#336): an opt-in, per-device setting that saves a dirty buffer after a chosen idle delay.
 //
 // The timer is the easy half; the rules are the point. Every edit restarts the wait, and text that returns to the
-// on-disk content cancels it. A buffer whose file changed on disk (the conflict bar's Reload / Keep mine state) is
-// never autosaved over the change: it waits for the user's choice, and Keep mine re-arms the timer. A failed
+// on-disk content cancels it. A buffer whose file changed on disk (the conflict bar's Overwrite / Reload state) is
+// never autosaved over the change: it waits for the user's choice, and Overwrite saves the kept edits at once. A failed
 // autosave keeps the draft, shows one notice per failure episode (an episode ends at the next successful save),
 // and retries on the next edit or explicit save — never a stack of repeats, never a retry loop. Success is silent:
 // the tab's dirty dot and the header's "Unsaved" clear exactly as they do for ⌘S. Leaving the file view (another
@@ -15,7 +15,9 @@ import { appendFileSync } from 'node:fs'
 import { useSyncExternalStore } from 'react'
 import { readPref, writePref } from '../platform/prefs.ts'
 import { toastProblem } from '../problems/toast.ts'
-import { dirtyBufferKeys, getBuffer, onBufferText, saveBuffer, subscribeBuffers } from './fileBuffers.ts'
+import { bufferKeysForThread, dirtyBufferKeys, getBuffer, onBufferText, saveBuffer, subscribeBuffers } from './fileBuffers.ts'
+import { leaveDecision, registerFileLeaveGuard, registerThreadLeaveGuard } from './leaveGuard.ts'
+import { requestCloseDirty } from '../tabs/closeDirtyRequest.ts'
 
 export const AUTOSAVE_DEFAULT_MS = 2000
 export const AUTOSAVE_MIN_MS = 500
@@ -84,7 +86,7 @@ export interface AutosaverDeps {
 export function createAutosaver(deps: AutosaverDeps) {
   const timers = new Map<string, unknown>()
   const episodes = new Set<string>() // keys whose failure notice already showed; cleared by the next successful save
-  const conflicted = new Set<string>() // keys last seen conflicted, so Keep mine (conflict cleared) re-arms
+  const conflicted = new Set<string>() // keys last seen conflicted, so clearing the conflict re-arms
   const known = new Set<string>() // keys worth re-checking on state changes
 
   const cancel = (key: string) => {
@@ -112,7 +114,7 @@ export function createAutosaver(deps: AutosaverDeps) {
       if (after.dirty && !after.conflict) arm(key) // typed during the save: the new text waits its own idle span
       return
     }
-    if (after.conflict) { conflicted.add(key); return } // the conflict bar is the notice; waits for Reload / Keep mine
+    if (after.conflict) { conflicted.add(key); return } // the conflict bar is the notice; waits for Overwrite / Reload
     if (notify && !episodes.has(key)) { episodes.add(key); deps.notify(key, after.error ?? new Error('The file could not be saved.')) }
     // No timer: the next edit (or an explicit save) retries, per the failure rule.
   }
@@ -133,7 +135,7 @@ export function createAutosaver(deps: AutosaverDeps) {
     if (!buffer) { cancel(key); episodes.delete(key); conflicted.delete(key); known.delete(key); return }
     if (buffer.conflict) { cancel(key); conflicted.add(key); return }
     if (!buffer.dirty) { cancel(key); conflicted.delete(key); if (!buffer.error) episodes.delete(key); return }
-    // Keep mine cleared the conflict: the kept edits autosave after the idle delay, like fresh typing.
+    // The conflict cleared without a save: the kept edits autosave after the idle delay, like fresh typing.
     if (conflicted.delete(key)) arm(key)
   }
 
@@ -197,3 +199,40 @@ subscribeBuffers(() => autosaver.sweep())
 
 /** Flush pending autosaves now (all dirty buffers, or the given keys). A no-op while autosave is off. */
 export const flushAutosaves = (keys?: string[], notify = true) => { log(`flush ${keys?.join(',') ?? 'all'} notify=${notify}`); return autosaver.flush(keys, notify) }
+
+/**
+ * Leaving one draft behind (#296): true when the navigation is blocked or deferred, with `proceed` owned by
+ * the flush or the dialog. A failed or conflicted draft blocks at once; pending edits under autosave flush
+ * first and block only if that save fails. `proceed` re-runs the navigation, so a second blocked draft
+ * raises its own dialog next.
+ */
+export function guardFileLeave(key: string | null, proceed: () => void): boolean {
+  if (!key) return false
+  const buffer = getBuffer(key)
+  const decision = leaveDecision(buffer, enabled)
+  if (decision === 'allow') return false
+  const name = buffer!.path.split('/').pop() || buffer!.path
+  if (decision === 'flush') {
+    log(`leave flush ${key}`)
+    void saveBuffer(key).then((saved) => {
+      if (saved && !getBuffer(key)?.dirty) proceed()
+      else if (getBuffer(key)?.dirty) requestCloseDirty({ buffer: key, name, close: proceed })
+      else proceed()
+    })
+    return true
+  }
+  log(`leave blocked ${key} ${decision}`)
+  requestCloseDirty({ buffer: key, name, close: proceed })
+  return true
+}
+
+registerFileLeaveGuard(guardFileLeave)
+
+// Thread switch: leaving a thread whose editor holds a failed, conflicted, or (under autosave) pending
+// draft goes through the same guard, one draft at a time.
+registerThreadLeaveGuard((fromThreadId, proceed) => {
+  for (const key of bufferKeysForThread(fromThreadId)) {
+    if (guardFileLeave(key, proceed)) return true
+  }
+  return false
+})

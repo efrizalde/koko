@@ -1,4 +1,6 @@
-// The pending "Save changes?" request for a file tab with unsaved edits (ADE-61). UI-free, so `open.ts` (loaded by fixtures
+// The pending "Save changes?" request for a file tab with unsaved edits (ADE-61), also raised when leaving a
+// draft whose save failed or conflicted (#296): `close` is then the blocked navigation, run only after the
+// reader saves, overwrites, reloads, or explicitly discards. UI-free, so `open.ts` (loaded by fixtures
 // before any React or native module) can raise it; `CloseDirty.tsx` shows it.
 import { useSyncExternalStore } from 'react'
 

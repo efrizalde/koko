@@ -2,7 +2,8 @@ import { actOnThreadFile, absoluteThreadFile } from '../transcript/threadFiles.t
 import { MarkdownPreview } from './MarkdownPreview.tsx'
 import { VirtualCode, type SyntaxDocument } from '../native/syntax.tsx'
 import { acquireSyntax, cachedRead, peekSyntax, rememberRead } from './fileCache.ts'
-import { adoptRead, bufferKey, EDITABLE_BYTES, getBuffer, keepMine, openBuffer, readFile, releaseBuffer, reloadBuffer, saveBuffer, setBufferText, useBufferState, type FileRoot } from './fileBuffers.ts'
+import { adoptRead, bufferKey, EDITABLE_BYTES, getBuffer, openBuffer, overwriteBuffer, readFile, releaseBuffer, reloadBuffer, saveBuffer, setBufferText, useBufferState, type FileRoot } from './fileBuffers.ts'
+import { leaveNotice } from './leaveGuard.ts'
 import { flushAutosaves, setFileViewVisible } from './autosave.ts'
 import { FileEditor, type FileEditorHandle } from './FileEditor.tsx'
 import { FileQuoteBar, type FileLineSelection } from './FileQuoteBar.tsx'
@@ -248,7 +249,7 @@ export function Explorer({ projectId, thread, rootKind = 'project', width }: { p
  * A file tab's body (ADE-54, editable since ADE-61): a project file (`projectId`, `files.read` / `files.write`) or a path a chat
  * names (`threadId`, `threads.files.*`, relative to the thread's folder). A text file up to 2 MB opens in the editor; larger,
  * truncated or binary files are read-only. `line` brings that line into view. The file is checked for changes on disk every
- * 2 s while the tab shows: a clean buffer follows it, a dirty one shows "Changed on disk." with Reload / Keep mine.
+ * 2 s while the tab shows: a clean buffer follows it, a dirty one shows "Changed on disk." with Overwrite / Reload.
  */
 export const FileViewer = memo(function FileViewer({ projectId, threadId, path, line, instant = false }: { projectId?: string; threadId?: string; path: string; line?: number; instant?: boolean }) {
   const t = useTheme()
@@ -270,6 +271,9 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
   const [reload, setReload] = useState(0)
   const editable = !!file && !file.binary && !file.truncated && !file.read_only && file.size <= EDITABLE_BYTES
   const buffer = useBufferState(editable ? key : null)
+  // Reload discards the draft: the first click arms its confirmation, the second reloads (#296).
+  const [confirmReload, setConfirmReload] = useState(false)
+  useEffect(() => { if (!buffer?.conflict) setConfirmReload(false) }, [buffer?.conflict])
   const editor = useRef<FileEditorHandle | null>(null)
   const wrap = useWrapLines()
   // A line selection in the editor or read-only preview offers Quote / Comment (#411).
@@ -372,11 +376,16 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
       </Menu>
     </div>
     {buffer?.conflict && <div testId="file-conflict" style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 40, paddingLeft: 12, paddingRight: 8, flexShrink: 0, backgroundColor: t.variant === 'dark' ? 'rgba(255, 186, 73, 0.10)' : 'rgba(186, 120, 0, 0.08)', borderBottomWidth: 0.6, borderColor: t.borderLight }}>
-      <Label color={t.text} size={12} style={{ flexGrow: 1 }}>Changed on disk. Reload to see it, or keep your edits and save over it.</Label>
-      <Button size="sm" testId="file-conflict-keep" onClick={() => { if (key) keepMine(key) }}>Keep mine</Button>
-      <Button size="sm" variant="primary" testId="file-conflict-reload" onClick={() => { if (!key) return; const shown = reloadBuffer(key); if (shown != null) editor.current?.replace(shown) }}>Reload</Button>
+      {/* One notice (#296): a refused save and the external change never stack; Overwrite and Reload decide. */}
+      <Label color={t.text} size={12} style={{ flexGrow: 1 }}>{confirmReload ? 'Reloading discards your edits.' : `${leaveNotice(buffer, path.split('/').pop() || path).title}. ${leaveNotice(buffer, path.split('/').pop() || path).detail}`}</Label>
+      {confirmReload
+        ? <><Button size="sm" testId="file-conflict-reload-cancel" onClick={() => setConfirmReload(false)}>Keep editing</Button>
+          <Button size="sm" variant="secondary" danger testId="file-conflict-reload" onClick={() => { if (!key) return; const shown = reloadBuffer(key); if (shown != null) editor.current?.replace(shown) }}>Discard edits</Button></>
+        : <><Button size="sm" testId="file-conflict-keep" onClick={() => { if (key) void overwriteBuffer(key) }}>Overwrite</Button>
+          <Button size="sm" variant="primary" testId="file-conflict-reload" onClick={() => setConfirmReload(true)}>Reload</Button></>}
     </div>}
-    <ErrorLine error={error ?? buffer?.error ?? null} action={error ? 'open the file' : `save ${path.split('/').pop()}`} retry={error ? () => setReload((n) => n + 1) : save} />
+    {/* The conflict bar is the failure notice while it shows; the error line never duplicates it. */}
+    <ErrorLine error={error ?? (buffer?.conflict ? null : buffer?.error ?? null)} action={error ? 'open the file' : `save ${path.split('/').pop()}`} retry={error ? () => setReload((n) => n + 1) : save} />
     {file ? <Rise kind="pane" play={play} style={{ flexGrow: 1, minHeight: 0, minWidth: 0 }}>{file.binary ? <DockEmpty icon={N.note} title="Binary file" body="Open this file in your editor to view it." /> : <>
       {!editable && <ReadOnlyNote size={file.size} outside={file.read_only} />}
       {showPreview ? <virtual-list testId="dock-file-content" {...EXPLORER_SCROLL_LAYOUT} overdraw={0} style={{ flexGrow: 1, minHeight: 0, overflowX: 'scroll' }}>

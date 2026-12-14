@@ -747,10 +747,14 @@ highlight, frost classes, readability floors), not a blur filter.
   both — no success toast, no "Saved" banner. Optional autosave
   (off by default, per device) writes after typing pauses for the
   chosen delay; it never overwrites a file that changed on disk
-  (the conflict bar's Reload / Keep mine decides first), and a
-  failed autosave is one problem toast per failure episode with a
-  Retry, never a stack of repeats. Leaving the file view or
-  closing the window flushes a pending autosave at once.
+  (the conflict bar's Overwrite / Reload decides first; Reload
+  confirms discarding the draft), and a failed autosave is one
+  problem toast per failure episode with a Retry, never a stack
+  of repeats. Leaving the file view flushes a pending autosave
+  first and blocks on a failed or conflicted draft until it is
+  saved or explicitly discarded; closing the window asks about
+  unsaved files. A refused save and an external change for the
+  same file are one notice naming the file, never two stacked.
 - **Pinned messages.** Pinning is a quiet toggle in the message footer
   (outline pin at rest beside Copy and Save to note, filled pin in the
   accent tint when pinned; a pinned prompt keeps one small filled pin
