@@ -343,6 +343,54 @@ impl Store {
         })
     }
 
+    /// Runs occupying a run slot on this machine (#299): claimed and starting, or started and not yet
+    /// ended. A started run whose machine does not report how it ends (its reason says so) frees its slot
+    /// at once, since its end can never be known here.
+    pub fn schedule_active_run_count(&self) -> Result<usize> {
+        self.with(|c| {
+            let count: i64 = c.query_row(
+                "SELECT COUNT(*) FROM schedule_runs WHERE outcome = 'starting'
+                 OR (outcome = 'started' AND json_extract(run, '$.ended_at') IS NULL
+                     AND COALESCE(json_extract(run, '$.reason'), '') NOT LIKE 'Result not reported%')",
+                [],
+                |r| r.get(0),
+            )?;
+            Ok(count.max(0) as usize)
+        })
+    }
+
+    /// Set the next due time of a finish-relative schedule whose run just ended (#299), only while it is
+    /// still enabled and has no due time: a pause, a resume or a timing edit during the run wins.
+    pub fn schedule_next_after_finish(&self, id: ScheduleId, next: DateTime<Utc>) -> Result<bool> {
+        self.with(|c| {
+            Ok(c.execute(
+                "UPDATE schedules SET next_run_at = ?2 WHERE id = ?1 AND enabled = 1 AND next_run_at IS NULL",
+                params![id.to_string(), ts(next)],
+            )? == 1)
+        })
+    }
+
+    /// Undo a claim whose launch was never accepted (#299): drop the run and put its due time back, in one
+    /// transaction, only while the schedule is still enabled with no due time. Returns whether it did.
+    pub fn schedule_restore_due(&self, run_id: ScheduleRunId, schedule_id: ScheduleId, due: DateTime<Utc>) -> Result<bool> {
+        self.with(|c| {
+            let tx = c.unchecked_transaction()?;
+            let restored = tx.execute(
+                "UPDATE schedules SET next_run_at = ?2 WHERE id = ?1 AND enabled = 1 AND next_run_at IS NULL",
+                params![schedule_id.to_string(), ts(due)],
+            )?;
+            if restored != 1 {
+                return Ok(false);
+            }
+            tx.execute(
+                "DELETE FROM schedule_runs WHERE id = ?1 AND schedule_id = ?2",
+                params![run_id.to_string(), schedule_id.to_string()],
+            )?;
+            tx.commit()?;
+            Ok(true)
+        })
+    }
+
     /// Runs a daemon claimed but did not finish starting, with their message ids.
     pub fn schedule_runs_starting(&self) -> Result<Vec<(ScheduleRun, Uuid)>> {
         self.with(|c| {

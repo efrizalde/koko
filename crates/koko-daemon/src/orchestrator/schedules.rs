@@ -17,6 +17,16 @@
 //! are one run (`occurrences` counts them), and the next due time is the first one after now. `run_once` runs
 //! it then, as a catch-up; `skip` records it as skipped.
 //!
+//! **Finish-relative intervals and bounded runs** (#299). An `after_finish` timing is due its interval
+//! after the previous run ends, however it ends (completed, failed, stopped, skipped at launch, or a
+//! missed run skipped on wake); while that run goes, the schedule has no due time, so missed-run rules
+//! can never double-fire it, and a restart that cut its launch off before any accepted receipt restores
+//! the saved due time instead of counting an attempt. At most [`MAX_PARALLEL_RUNS`] runs of this machine's
+//! schedules execute at once; due runs past the cap wait unclaimed, in due order, with the wait on the
+//! schedule (`waiting_reason`), and pausing or deleting the schedule stops the waiting run. Run now waits
+//! for a slot the same way. A run on a machine that does not report its end frees its slot and restarts
+//! its interval at launch, since its finish can never be known here.
+//!
 //! **Overlap** (T3 Code's rule). A run for the kept thread waits in that thread's queue while a turn is in
 //! progress, and starts when it ends. One run of a schedule waits there at most: while it does, later runs are
 //! skipped instead of piling up prompts. A run that starts a new thread always starts.
@@ -85,6 +95,9 @@ pub(crate) const MISSED_GRACE: chrono::Duration = chrono::Duration::minutes(10);
 const LOOP_TICK: Duration = Duration::from_secs(30);
 /// Missed due times are counted up to this many.
 const CATCH_UP_CAP: u32 = 10_000;
+/// The most schedule runs executing at once on this machine (#299); due runs past it wait for a slot.
+/// Generous on purpose: it bounds catch-up bursts after sleep, not ordinary parallelism.
+pub(crate) const MAX_PARALLEL_RUNS: usize = 8;
 const NAME_MAX_CHARS: usize = 120;
 const PROMPT_MAX_BYTES: usize = 64 * 1024;
 /// The most repositories a group in `peer.schedules.start` names (as a group transfer).
@@ -103,6 +116,13 @@ pub(super) struct ScheduleState {
     wake: Mutex<WakeGate>,
     /// Schedules whose due run is waiting for that confirmation, for `waiting_reason` and the run note.
     wake_held: Mutex<HashSet<ScheduleId>>,
+    /// Schedules whose due run is waiting for a free run slot (#299), for `waiting_reason`.
+    slot_held: Mutex<HashSet<ScheduleId>>,
+    /// Schedules whose Run now is waiting for a free run slot (#299), for `waiting_reason`.
+    slot_held_manual: Mutex<HashSet<ScheduleId>>,
+    /// Slots promised to Run now calls that have not claimed yet, so concurrent claims stay under the cap.
+    /// Held across the due-claim loop, which never awaits.
+    slot_reserved: Mutex<usize>,
     /// The shared-schedule files the last read could not use.
     repo_problems: Mutex<Vec<RepoScheduleProblem>>,
 }
@@ -241,9 +261,21 @@ impl Orchestrator {
     /// A schedule as clients get it: `home_machine_id` names this machine.
     pub fn stamp(&self, mut schedule: Schedule) -> Schedule {
         schedule.home_machine_id = self.remote_hub().map(|hub| hub.self_id()).unwrap_or_default();
-        let held = self.inner.schedules.wake_held.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains(&schedule.id);
-        schedule.waiting_reason =
-            held.then(|| self.inner.schedules.wake.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).waiting_reason().to_string());
+        // A wait shows only while the schedule is on: pausing or deleting it stops the waiting run (#299).
+        let wake_held = schedule.enabled
+            && self.inner.schedules.wake_held.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains(&schedule.id);
+        let slot_held = (schedule.enabled
+            && self.inner.schedules.slot_held.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains(&schedule.id))
+            || self.inner.schedules.slot_held_manual.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains(&schedule.id);
+        schedule.waiting_reason = if wake_held {
+            Some(self.inner.schedules.wake.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).waiting_reason().to_string())
+        } else if slot_held {
+            Some(format!(
+                "Waiting for a slot: {MAX_PARALLEL_RUNS} schedule runs are already going on this computer. It runs when one finishes."
+            ))
+        } else {
+            None
+        };
         schedule
     }
 
@@ -279,7 +311,7 @@ impl Orchestrator {
 
     /// `schedules.create`: here, or on the fixed member it runs on when that member keeps its own schedules.
     pub async fn schedule_create_routed(&self, draft: ScheduleDraft) -> Result<Schedule> {
-        match self.adopting_member(&draft.machine) {
+        match self.adopting_member(&draft.machine, &draft.timing) {
             Some(target) => {
                 let schedule = self.new_schedule(draft)?;
                 Ok(self.schedule_hand_over(&schedule, &[], &target).await.map_err(HandOver::into_error)?)
@@ -293,7 +325,7 @@ impl Orchestrator {
         let schedule = self.inner.store.schedule_get(params.id)?.ok_or(ScheduleError::NotFound)?;
         Self::refuse_shared_edit(&schedule)?;
         if schedule.machine != params.draft.machine
-            && let Some(target) = self.adopting_member(&params.draft.machine)
+            && let Some(target) = self.adopting_member(&params.draft.machine, &params.draft.timing)
         {
             return self.schedule_move(SchedulesMoveParams { id: params.id, machine_id: target.id, draft: Some(params.draft) }).await;
         }
@@ -302,13 +334,16 @@ impl Orchestrator {
 
     /// The member a schedule with this Runs on is kept by, when that isn't this machine: a fixed member that lists
     /// `schedules.home.v1`. One that doesn't (or hasn't said yet) leaves the schedule here.
-    fn adopting_member(&self, machine: &ScheduleMachine) -> Option<super::remote_delegation::RemoteTarget> {
+    fn adopting_member(&self, machine: &ScheduleMachine, timing: &ScheduleTiming) -> Option<super::remote_delegation::RemoteTarget> {
         let ScheduleMachine::Fixed { machine_id, .. } = machine else { return None };
         let hub = self.remote_hub()?;
         if hub.self_id() == *machine_id {
             return None;
         }
-        hub.target(machine_id).filter(|target| has_feature(target, features::SCHEDULES_HOME_V1))
+        hub.target(machine_id).filter(|target| {
+            has_feature(target, features::SCHEDULES_HOME_V1)
+                && (timing.after_finish_minutes().is_none() || has_feature(target, features::SCHEDULES_AFTER_FINISH_V1))
+        })
     }
 
     /// `schedules.move`: hand the schedule (with `draft`'s changes) and its run history to another member, then delete
@@ -332,6 +367,16 @@ impl Orchestrator {
             .ok_or_else(|| ScheduleError::Invalid("That machine is no longer in your network. Choose another one.".into()))?;
         if target.features.is_some() && !has_feature(&target, features::SCHEDULES_HOME_V1) {
             return Err(ScheduleError::Invalid(format!("Update Koko on {} to keep schedules there.", target.name)).into());
+        }
+        if params.draft.as_ref().map_or(&schedule.timing, |draft| &draft.timing).after_finish_minutes().is_some()
+            && target.features.is_some()
+            && !has_feature(&target, features::SCHEDULES_AFTER_FINISH_V1)
+        {
+            return Err(ScheduleError::Invalid(format!(
+                "Update Koko on {} to keep a schedule that counts from when its runs finish.",
+                target.name
+            ))
+            .into());
         }
         if !target.online || target.paused {
             return Err(ScheduleError::Invalid(format!("{} is offline. Move this schedule when it’s back.", target.name)).into());
@@ -513,6 +558,14 @@ impl Orchestrator {
                 run
             })
             .collect();
+        // A finish-relative schedule handed over mid-run has no due time and its run's end is reported to
+        // the old home, if anywhere: restart its interval here so it can never stall (#299).
+        if schedule.enabled
+            && schedule.next_run_at.is_none()
+            && let Some(minutes) = schedule.timing.after_finish_minutes()
+        {
+            schedule.next_run_at = Some(Utc::now() + chrono::Duration::minutes(i64::from(minutes)));
+        }
         self.inner.store.schedule_adopt(&schedule, &runs).map_err(internal)?;
         self.publish_schedule(schedule.id);
         let stored = self.inner.store.schedule_get(schedule.id).map_err(internal)?.ok_or_else(|| internal(anyhow!("schedule vanished")))?;
@@ -732,7 +785,9 @@ impl Orchestrator {
                 .schedules_list(None)
                 .ok()
                 .and_then(|schedules| schedules.iter().filter(|s| s.enabled).filter_map(|s| s.next_run_at).min())
-                .map(|next| (next - Utc::now()).to_std().unwrap_or_default().min(LOOP_TICK))
+                // A due time still in the past after firing is a run waiting (for a wake or a slot, #299):
+                // its release kicks the loop, so wait the tick instead of spinning on it.
+                .map(|next| (next - Utc::now()).to_std().unwrap_or(LOOP_TICK).min(LOOP_TICK))
                 .unwrap_or(LOOP_TICK);
             // Sample closely while a wake is unconfirmed, so stability and input are seen as they happen.
             let wait = if self.inner.schedules.wake.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_confirmed() {
@@ -757,6 +812,21 @@ impl Orchestrator {
         };
         for (mut run, message_id) in starting {
             let delivered = if run.machine_id.is_empty() { self.delivered_thread(message_id) } else { None };
+            // A finish-relative run claimed but never accepted anywhere (#299) is not an attempt: put its
+            // due time back and let normal scheduling run it. An accepted launch (delivered) never runs
+            // twice, and a paused schedule or a manual run keeps the failed marking below.
+            if delivered.is_none()
+                && run.trigger != ScheduleRunTrigger::Manual
+                && let Some(due) = run.due_at
+                && let Ok(Some(schedule)) = self.inner.store.schedule_get(run.schedule_id)
+                && schedule.enabled
+                && schedule.timing.after_finish_minutes().is_some()
+                && matches!(self.inner.store.schedule_restore_due(run.id, run.schedule_id, due), Ok(true))
+            {
+                let _ = self.inner.store.meta_delete_prefix(&format!("{RUN_MESSAGE_PREFIX}{message_id}"));
+                self.publish_schedule(run.schedule_id);
+                continue;
+            }
             match delivered {
                 Some(thread_id) => {
                     run.outcome = ScheduleRunOutcome::Started;
@@ -819,6 +889,13 @@ impl Orchestrator {
             return Ok(());
         }
         let held = std::mem::take(&mut *self.inner.schedules.wake_held.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+        // Bounded parallel runs (#299): due runs claim in due order while a slot is free; the rest wait
+        // unclaimed, so nothing is lost or doubled and pausing or deleting stops them.
+        let mut schedules = schedules;
+        schedules.sort_by_key(|schedule| (schedule.next_run_at, schedule.created_at, schedule.id));
+        let reserved = self.inner.schedules.slot_reserved.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut active = self.inner.store.schedule_active_run_count()? + *reserved;
+        let mut waiting: Vec<ScheduleId> = Vec::new();
         for schedule in schedules {
             let Some(due) = schedule.next_run_at.filter(|due| schedule.enabled && *due <= now) else { continue };
             let zone = match timing::zone(&schedule.time_zone) {
@@ -837,6 +914,18 @@ impl Orchestrator {
             };
             let late = now - due > MISSED_GRACE;
             let skip = late && schedule.missed == ScheduleMissed::Skip;
+            // A skipped missed run executes nothing, so it never waits for a slot (#299).
+            if !skip && active >= MAX_PARALLEL_RUNS {
+                waiting.push(schedule.id);
+                continue;
+            }
+            // A finish-relative run's next due time waits for this run to end (#299); a skipped one ends
+            // now, so its interval counts from here.
+            let next = match schedule.timing.after_finish_minutes() {
+                Some(minutes) if skip => Some(now + chrono::Duration::minutes(i64::from(minutes))),
+                Some(_) => None,
+                None => next,
+            };
             let mut run = ScheduleRun {
                 id: Uuid::now_v7(),
                 schedule_id: schedule.id,
@@ -854,7 +943,7 @@ impl Orchestrator {
                     (false, Some(release)) => Some(release.waited_reason().to_string()),
                     (false, None) => None,
                 },
-                ended_at: None,
+                ended_at: skip.then_some(now),
             };
             if !skip && schedule.thread_policy == ScheduleThreadPolicy::NewEach {
                 run.thread_id = Some(Uuid::now_v7());
@@ -866,10 +955,29 @@ impl Orchestrator {
             }
             self.publish_schedule(schedule.id);
             if !skip {
+                active += 1;
                 let this = self.clone();
                 let schedule = Schedule { next_run_at: next, ..schedule };
                 tokio::spawn(async move { this.schedule_launch(&schedule, run, message_id).await });
             }
+        }
+        // Publish the waits that started and the ones that ended without claiming (paused, deleted, or a
+        // timing edit moved the due time), so waiting is never silent and never stale (#299).
+        let changed: Vec<ScheduleId> = {
+            let mut slot_held = self.inner.schedules.slot_held.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let changed: Vec<ScheduleId> = waiting
+                .iter()
+                .copied()
+                .filter(|id| !slot_held.contains(id))
+                .chain(slot_held.iter().copied().filter(|id| !waiting.contains(id)))
+                .collect();
+            *slot_held = waiting.iter().copied().collect();
+            changed
+        };
+        drop(reserved);
+        for id in changed {
+            tracing::info!(schedule = %id, "a due schedule's run-slot wait changed");
+            self.publish_schedule(id);
         }
         Ok(())
     }
@@ -886,6 +994,52 @@ impl Orchestrator {
             };
             return Err(ScheduleError::Invalid(reason.into()).into());
         }
+        // Bounded parallel runs (#299): Run now waits for a free slot too, visibly. Pausing (when it was
+        // on) or deleting the schedule stops the wait; a run of an already-paused schedule still goes.
+        let was_enabled = schedule.enabled;
+        let mut announced = false;
+        loop {
+            {
+                let mut reserved = self.inner.schedules.slot_reserved.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                if self.inner.store.schedule_active_run_count()? + *reserved < MAX_PARALLEL_RUNS {
+                    *reserved += 1;
+                    break;
+                }
+            }
+            if !announced {
+                announced = true;
+                self.inner.schedules.slot_held_manual.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id);
+                self.publish_schedule(id);
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            match self.inner.store.schedule_get(id)? {
+                None => {
+                    self.inner.schedules.slot_held_manual.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&id);
+                    return Err(ScheduleError::NotFound.into());
+                }
+                Some(current) if was_enabled && !current.enabled => {
+                    self.inner.schedules.slot_held_manual.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&id);
+                    self.publish_schedule(id);
+                    return Err(ScheduleError::Invalid("The schedule was paused while its run waited for a slot.".into()).into());
+                }
+                _ => {}
+            }
+        }
+        if announced {
+            self.inner.schedules.slot_held_manual.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&id);
+        }
+        // The schedule as it is now, after any wait: an edit during the wait is the one that runs.
+        let schedule = match self.inner.store.schedule_get(id) {
+            Ok(Some(schedule)) => schedule,
+            Ok(None) => {
+                *self.inner.schedules.slot_reserved.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) -= 1;
+                return Err(ScheduleError::NotFound.into());
+            }
+            Err(error) => {
+                *self.inner.schedules.slot_reserved.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) -= 1;
+                return Err(error);
+            }
+        };
         let now = Utc::now();
         let run = ScheduleRun {
             id: Uuid::now_v7(),
@@ -902,10 +1056,26 @@ impl Orchestrator {
             ended_at: None,
         };
         let message_id = Uuid::now_v7();
-        if !self.inner.store.schedule_claim(&run, &ScheduleClaim { expected_due: None, next_run_at: None, message_id })? {
+        let claimed = self.inner.store.schedule_claim(&run, &ScheduleClaim { expected_due: None, next_run_at: None, message_id });
+        // The claimed run counts itself from here; the reservation only covered the claim.
+        *self.inner.schedules.slot_reserved.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) -= 1;
+        if !claimed? {
             return Err(ScheduleError::NotFound.into());
         }
         Ok(self.schedule_launch(&schedule, run, message_id).await)
+    }
+
+    /// A scheduled finish-relative run ended at `ended`: its next due time is the interval after that
+    /// (#299). Manual runs leave the timing alone. The store guard lets a pause, resume or edit win.
+    fn schedule_after_finish_next(&self, schedule_id: ScheduleId, run: &ScheduleRun, ended: DateTime<Utc>) {
+        if run.due_at.is_none() {
+            return;
+        }
+        if let Ok(Some(schedule)) = self.inner.store.schedule_get(schedule_id)
+            && let Some(minutes) = schedule.timing.after_finish_minutes()
+        {
+            let _ = self.inner.store.schedule_next_after_finish(schedule_id, ended + chrono::Duration::minutes(i64::from(minutes)));
+        }
     }
 
     /// Start one claimed run and record how it went. Never fails: a failure is the run's outcome.
@@ -930,6 +1100,9 @@ impl Orchestrator {
             (reason, waited) => reason.or(waited),
         };
         if outcome != ScheduleRunOutcome::Started {
+            // Skipped or failed at launch: the run ended here, so a finish-relative interval counts
+            // from now (#299).
+            run.ended_at = Some(Utc::now());
             let _ = self.inner.store.meta_delete_prefix(&format!("{RUN_MESSAGE_PREFIX}{message_id}"));
             if schedule.thread_policy == ScheduleThreadPolicy::NewEach {
                 run.thread_id = None;
@@ -937,6 +1110,14 @@ impl Orchestrator {
         }
         if let Err(error) = self.inner.store.schedule_run_update(&run) {
             tracing::warn!(schedule = %schedule.id, %error, "could not record a schedule run");
+        }
+        if let Some(ended) = run.ended_at {
+            self.schedule_after_finish_next(schedule.id, &run, ended);
+        } else if outcome == ScheduleRunOutcome::Started
+            && run.reason.as_deref().is_some_and(|reason| reason.starts_with("Result not reported"))
+        {
+            // Its finish can never be known here: restart the interval at launch rather than stall (#299).
+            self.schedule_after_finish_next(schedule.id, &run, Utc::now());
         }
         self.inner.schedules.launching.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&run.id);
         self.publish_schedule(schedule.id);
@@ -1462,7 +1643,10 @@ impl Orchestrator {
             run.outcome = ScheduleRunOutcome::Failed;
             run.reason = Some(reason);
         }
+        let ended = run.ended_at.expect("set above");
         store.schedule_run_update(&run)?;
+        // Completed, failed or stopped: a finish-relative interval counts from this end (#299).
+        self.schedule_after_finish_next(run.schedule_id, &run, ended);
         self.publish_schedule(run.schedule_id);
         if failed {
             return Ok(());

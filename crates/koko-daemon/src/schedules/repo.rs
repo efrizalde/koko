@@ -218,7 +218,7 @@ fn check_entry(mut entry: RepoEntry) -> Result<RepoEntry, String> {
         return Err("ACP agents belong to one computer, so a shared schedule can’t use one. Choose a harness.".into());
     }
     if matches!(entry.timing, ScheduleTiming::Once { .. }) {
-        return Err("a shared schedule repeats. Use daily, weekly, every_hours or cron.".into());
+        return Err("a shared schedule repeats. Use daily, weekly, every_hours, after_finish or cron.".into());
     }
     Ok(entry)
 }
