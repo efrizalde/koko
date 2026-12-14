@@ -16,6 +16,7 @@ import {
   type UploadEntry,
 } from "./attachmentUploadsModel";
 import { uploadAsset, type RequestOwner } from "./machineRequests";
+import { nextDraftAttachmentLabel, restoreUploadLabels } from "./attachmentMentions";
 import type { ContentPart } from "./protocol";
 
 export type AttachmentPart = Extract<ContentPart, { type: "attachment" }>;
@@ -27,6 +28,8 @@ export interface StagedAttachment {
   mimeType?: string;
   size?: number;
   owner: RequestOwner;
+  /** Stable inline label (`image1`) the draft can mention as `@image1` (#244); persisted with the manifest. */
+  label: string;
 }
 
 export type AttachmentUpload = UploadEntry<StagedAttachment, AttachmentPart>;
@@ -111,11 +114,21 @@ export function attachmentQueue(
     try {
       const file = manifestFile(key);
       if (file.exists) {
-        const restored = parseUploads(JSON.parse(file.textSync()), validMeta, validResult);
-        for (const item of restored) {
+        const restored = parseUploads(JSON.parse(file.textSync()), validMeta, validResult).filter(
           // A staged copy that is gone cannot resume; a finished upload needs no copy.
-          if (item.state !== "done" && !new File(item.meta.uri).exists) continue;
-          queue.add(item.id, item.meta, {
+          (item) => item.state === "done" || new File(item.meta.uri).exists,
+        );
+        // Labels ride the manifest, so they survive the composer and the app
+        // remounting; a manifest from before labels gets them in order.
+        const labels = restoreUploadLabels(
+          restored.map((item) => ({
+            name: item.meta.name,
+            mediaType: item.result?.media_type ?? item.meta.mimeType,
+            label: item.meta.label,
+          })),
+        );
+        for (const [index, item] of restored.entries()) {
+          queue.add(item.id, { ...item.meta, label: labels[index]! }, {
             ...(item.state === "done" ? { result: item.result } : {}),
             ...(item.state === "failed" ? { failed: true } : {}),
           });
@@ -145,6 +158,8 @@ export async function stageAttachment(
   key: string,
   asset: { uri: string; name: string; mimeType?: string; size?: number },
   owner: RequestOwner,
+  /** Labels held outside the queue (the composer's own attachments), so a label is never handed out twice. */
+  takenLabels: Iterable<string> = [],
 ): Promise<AttachmentUpload> {
   const source = new File(asset.uri);
   if ((asset.size ?? source.size ?? 0) > MAX_ATTACHMENT_BYTES)
@@ -154,9 +169,15 @@ export async function stageAttachment(
   dir.create({ idempotent: true, intermediates: true });
   const staged = new File(dir, id);
   await source.copy(staged);
-  return attachmentQueue(key).add(id, {
+  const queue = attachmentQueue(key);
+  const label = nextDraftAttachmentLabel(asset.name, asset.mimeType, [
+    ...takenLabels,
+    ...queue.entries().map((entry) => entry.meta.label),
+  ]);
+  return queue.add(id, {
     uri: staged.uri,
     name: asset.name,
+    label,
     ...(asset.mimeType ? { mimeType: asset.mimeType } : {}),
     ...(asset.size !== undefined ? { size: asset.size } : {}),
     owner,

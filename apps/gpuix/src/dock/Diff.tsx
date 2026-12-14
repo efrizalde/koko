@@ -1,12 +1,12 @@
 import { DOCK_ICONS } from './icons.ts'
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useGpuix, type PublicInstance } from '@gpuix/react'
-import type { Checkpoint, Diff as ThreadDiff, DiffSource, FileChange, GitLogEntry, GitStatus, Thread } from '../../../../packages/koko-client/src/types.ts'
+import type { BranchInfo, Checkpoint, Diff as ThreadDiff, DiffSource, FileChange, GitLogEntry, GitStatus, Thread } from '../../../../packages/koko-client/src/types.ts'
 import { Menu, MenuCheckboxItem, MenuItem, MenuLabel, MenuSeparator } from '../nav/overlay.tsx'
 import { Segmented } from '../kit/Segmented.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import { IconButton } from '../kit/IconButton.tsx'
-import { findInPatch, hideWhitespaceOnly } from './diffPatch.ts'
+import { findInPatch, hideWhitespaceOnly, patchCopyVerdict } from './diffPatch.ts'
 import { effectiveDiffLayout, setDiffSettings, useDiffSettings, type DiffLayout } from './diffSettings.ts'
 import { updateThread } from '../nav/actions.ts'
 import { SplitDiff } from './SplitDiff.tsx'
@@ -29,13 +29,14 @@ import { getFileIconName } from '../shared/lib/kit/fileIcons.ts'
 import { LoadingLines } from './loading.tsx'
 import { Spinner } from '../kit/Spinner.tsx'
 import { changedReposLabel, commitDetail, includedMembers, isGroupThread, repoBadge } from '../../../../packages/koko-client/src/groups.ts'
-import { diffFileOpen, isGeneratedFile, orderFilesGeneratedLast, toggleDiffFileOpen } from '../../../../packages/koko-client/src/generatedFiles.ts'
+import { diffFileOpen, isGeneratedFile, orderFilesGeneratedLast, setAllDiffFilesOpen, toggleDiffFileOpen } from '../../../../packages/koko-client/src/generatedFiles.ts'
 import { discardedTurnIds, type Block } from '../../../../packages/koko-client/src/transcript.ts'
 import { fileParts, groupDiffRows, GroupEnvironmentRows, groupDirty, RepoHeader, repoBranch, useCollapsedRepos } from './GroupDiff.tsx'
 import { openQuietly } from '../platform/os.ts'
 import { publishSurfaceReference } from '../nav/copySurface.ts'
 import { changedFileFor, clearDiffFocus, focusedOpenFiles, useDiffFocusRequest } from './diffFocus.ts'
 import { toast } from '../shell/toasts.tsx'
+import { copyText } from '../transcript/store.ts'
 
 export function openWeb(url: string) {
   // Only web links from daemon records; never hand arbitrary schemes to the system.
@@ -50,7 +51,7 @@ export function openWeb(url: string) {
 const FIND_FILE_CAP = 100
 
 /** What each source includes, in one line under the picker. */
-function sourceLabel(source: DiffSource, diff: ThreadDiff | null, turns: Checkpoint[], commits: GitLogEntry[]): string {
+function sourceLabel(source: DiffSource, diff: ThreadDiff | null, turns: Checkpoint[], commits: GitLogEntry[], diffSource?: DiffSource | null): string {
   switch (source.kind) {
     case 'thread': return 'Thread changes — everything since this thread started'
     case 'turn': {
@@ -58,7 +59,12 @@ function sourceLabel(source: DiffSource, diff: ThreadDiff | null, turns: Checkpo
       return index >= 0 ? `Turn ${index + 1} — only what that turn changed` : 'One turn — only what that turn changed'
     }
     case 'uncommitted': return 'Uncommitted — working tree against HEAD, untracked files included'
-    case 'branch': return `Branch against ${diff?.base ?? 'the base branch'} — merge-base to working tree`
+    case 'staged': return 'Staged — the index against HEAD, unstaged and untracked excluded'
+    case 'branch': {
+      const base = source.base ?? diff?.base ?? 'the base branch'
+      const mergeBase = diff && diffSource?.kind === 'branch' && (diffSource.base ?? null) === (source.base ?? null) ? `merge-base ${diff.from.slice(0, 7)}` : 'merge-base'
+      return `Branch against ${base} — ${mergeBase} to working tree`
+    }
     case 'commit': {
       const commit = commits.find((c) => c.hash === source.commit)
       return commit ? `${commit.hash.slice(0, 7)} ${commit.subject} — that commit against its parent` : 'One commit against its parent'
@@ -77,6 +83,9 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
   const [source, setSource] = useState<DiffSource>({ kind: 'thread' })
   const [turns, setTurns] = useState<Checkpoint[]>([])
   const [commits, setCommits] = useState<GitLogEntry[]>([])
+  const [bases, setBases] = useState<BranchInfo[]>([])
+  const [branchBase, setBranchBase] = useState<string | null>(null)
+  const [copying, setCopying] = useState(false)
   const [repoFilter, setRepoFilter] = useState<string | null>(null)
   const [findQuery, setFindQuery] = useState('')
   const [findPatches, setFindPatches] = useState<Map<string, string>>(new Map())
@@ -109,6 +118,12 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
     void client.call('git.log', { thread_id: thread.id, limit: 30 }).then((result) => { if (current) setCommits(result.commits) }, (e) => { if (current) setError(e ?? new Error('Unknown failure')) })
     return () => { current = false }
   }, [thread.id, source.kind, commits.length])
+  useEffect(() => {
+    if (source.kind !== 'branch' || bases.length) return
+    let current = true
+    void callThread(thread.id, 'git.branches', { project_id: thread.project_id, include_remote: true }).then((result) => { if (current) setBases(result.branches) }, () => { /* the automatic base still works without candidates */ })
+    return () => { current = false }
+  }, [thread.id, thread.project_id, source.kind, bases.length])
   // Picking Commit before the log loads starts on the newest commit once it arrives.
   useEffect(() => {
     if (source.kind === 'commit' && !source.commit && commits[0]) setSource({ kind: 'commit', commit: commits[0].hash })
@@ -232,7 +247,23 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
     setFindPatches(new Map())
     if (kind === 'turn') setSource({ kind: 'turn', turn_id: turns.at(-1)?.turn_id ?? '' })
     else if (kind === 'commit') setSource({ kind: 'commit', commit: commits[0]?.hash ?? '' })
+    else if (kind === 'branch') setSource({ kind: 'branch', base: branchBase })
     else setSource({ kind } as DiffSource)
+  }
+  const pickBase = (base: string | null) => { setFindPatches(new Map()); setBranchBase(base); setSource({ kind: 'branch', base }) }
+  // Copy the whole source as one patch. The verdict refuses truncated or
+  // binary diffs outright: a partial patch that silently drops hunks is
+  // worse than none.
+  const copyPatch = async () => {
+    if (copying) return
+    setCopying(true)
+    try {
+      const result = await callThread(thread.id, 'threads.diff', { thread_id: thread.id, source, include_patch: true })
+      const verdict = patchCopyVerdict(result)
+      if (!verdict.ok) { toast.warning(verdict.reason); return }
+      copyText(verdict.patch)
+      toast.success('Patch copied')
+    } catch (e) { toastProblem(e, { action: 'copy the patch' }) } finally { setCopying(false) }
   }
   // "Open diff" from a chat file link (#385): show the thread source (the one the menu checked), fold
   // every other file, expand the named one and scroll it into view. Each step returns so the next
@@ -298,10 +329,10 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
     {notice && <Label color={t.textSecondary} size={11} style={{ padding: 12 }}>{notice}</Label>}
     {!path && <div style={{ display: 'flex', flexDirection: 'column', gap: 4, paddingLeft: 8, paddingRight: 8, paddingTop: 4, flexShrink: 0 }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-        <Segmented testId="diff-source" aria-label="Diff source" size="sm" value={source.kind} onChange={pickSource} options={[
+        <Segmented testId="diff-source" aria-label="Diff source" size="sm" segmentPadX={7} value={source.kind} onChange={pickSource} options={[
           { value: 'thread', label: 'Thread' },
           { value: 'turn', label: 'Turn', unavailable: turns.length ? null : 'No turns yet' },
-          ...(group ? [] : [{ value: 'uncommitted', label: 'Uncommitted' }, { value: 'branch', label: 'Branch' }, { value: 'commit', label: 'Commit' }]),
+          ...(group ? [] : [{ value: 'uncommitted', label: 'Uncommitted' }, { value: 'staged', label: 'Staged' }, { value: 'branch', label: 'Branch' }, { value: 'commit', label: 'Commit' }]),
         ]} />
         <div style={{ flexGrow: 1 }} />
         <Menu align="end" minWidth={240} testId="diff-display-menu" trigger={() => <IconButton icon={N.ellipsis} label="Diff display options" />}>
@@ -316,12 +347,18 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
           <MenuSeparator />
           <MenuCheckboxItem id="hide-whitespace" label="Hide whitespace-only changes" checked={settings.hideWhitespace} onCheckedChange={(value) => setDiffSettings({ hideWhitespace: value })} />
           <MenuCheckboxItem id="default-open" label="Files open by default" checked={settings.defaultOpen} onCheckedChange={(value) => setDiffSettings({ defaultOpen: value })} />
+          <MenuSeparator />
+          <MenuItem id="copy-patch" testId="diff-copy-patch" label={copying ? 'Copying…' : 'Copy patch'} disabled={copying || !files.length} onSelect={() => void copyPatch()} />
         </Menu>
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-        <Label color={t.textTertiary} size={11} truncate style={{ flexGrow: 1 }}>{sourceLabel(source, diff, turns, commits)}</Label>
+        <Label color={t.textTertiary} size={11} truncate style={{ flexGrow: 1 }}>{sourceLabel(source, diff, turns, commits, diffSource)}</Label>
         {source.kind === 'turn' && turns.length > 0 && <Menu align="end" minWidth={260} testId="diff-turn-menu" trigger={() => <Button size="sm" variant="ghost">Choose turn</Button>}>
           {turns.map((checkpoint, i) => <MenuItem key={checkpoint.turn_id} id={`turn-${checkpoint.turn_id}`} label={`Turn ${i + 1} · ${new Date(checkpoint.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}${discardedTurns.has(checkpoint.turn_id) ? ' · discarded' : ''}`} checked={source.turn_id === checkpoint.turn_id} onSelect={() => { setFindPatches(new Map()); setSource({ kind: 'turn', turn_id: checkpoint.turn_id }) }} />)}
+        </Menu>}
+        {source.kind === 'branch' && <Menu align="end" minWidth={260} testId="diff-base-menu" trigger={() => <Button size="sm" variant="ghost">{`Base: ${source.base ?? diff?.base ?? 'automatic'}`}</Button>}>
+          <MenuItem id="base-automatic" label={`Automatic${diff?.base && !source.base ? ` · ${diff.base}` : ''}`} checked={!source.base} onSelect={() => pickBase(null)} />
+          {bases.filter((branch) => !branch.is_current).slice(0, 30).map((branch) => <MenuItem key={branch.name} id={`base-${branch.name}`} label={branch.name} checked={source.base === branch.name} onSelect={() => pickBase(branch.name)} />)}
         </Menu>}
         {source.kind === 'commit' && commits.length > 0 && <Menu align="end" minWidth={320} testId="diff-commit-menu" trigger={() => <Button size="sm" variant="ghost">Choose commit</Button>}>
           {commits.map((commit) => <MenuItem key={commit.hash} id={`commit-${commit.hash}`} label={`${commit.hash.slice(0, 7)} ${commit.subject}`} checked={source.commit === commit.hash} onSelect={() => { setFindPatches(new Map()); setSource({ kind: 'commit', commit: commit.hash }) }} />)}
@@ -337,14 +374,17 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
       </div>}
     </div>}
     {sourceDiscarded && <div testId="diff-discarded-turn" style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 12, paddingRight: 12, paddingTop: 6, paddingBottom: 6, marginLeft: 8, marginRight: 8, marginTop: 6, borderRadius: 6, borderWidth: 1, borderColor: t.border, flexShrink: 0 }}><Label color={t.textSecondary} size={11}>Discarded turn — these changes were reverted and are not in the workspace. You are viewing the historical patch.</Label></div>}
-    {!files.length ? loaded && error == null ? <div style={{ display: 'flex', flexGrow: 1, alignItems: 'center', justifyContent: 'center', paddingLeft: 20, paddingRight: 20 }}><Label color={t.textSecondary} size={12} style={{ textAlign: 'center', opacity: 0.7 }}>{source.kind === 'thread' ? 'No changes yet. Files the agent edits in this thread show up here with their diff.' : `No changes in this source. ${sourceLabel(source, diff, turns, commits)}.`}</Label></div> : null : <>
+    {!files.length ? loaded && error == null ? <div style={{ display: 'flex', flexGrow: 1, alignItems: 'center', justifyContent: 'center', paddingLeft: 20, paddingRight: 20 }}><Label color={t.textSecondary} size={12} style={{ textAlign: 'center', opacity: 0.7 }}>{source.kind === 'thread' ? 'No changes yet. Files the agent edits in this thread show up here with their diff.' : `No changes in this source. ${sourceLabel(source, diff, turns, commits, diffSource)}.`}</Label></div> : null : <>
       <div style={{ display: 'flex', height: 38, flexShrink: 0, alignItems: 'center', gap: 6, paddingLeft: 14, paddingRight: 6 }}>
         <Icon source={N.pencil} size={14} color={t.text} />
         <Label color={t.text} size={14} lineHeight={21} style={{ flexGrow: group ? 0 : 1 }}>{`${files.length} ${files.length === 1 ? 'file' : 'files'} changed`}</Label>
         <Label color={t.green} size={11}>{`+${files.reduce((n, f) => n + f.additions, 0)}`}</Label>
         <Label color={t.red} size={11}>{`−${files.reduce((n, f) => n + f.deletions, 0)}`}</Label>
         {group && <Label color={t.textTertiary} size={11} truncate style={{ flexGrow: 1 }}>{`· ${changedReposLabel(changedRepos, included.length)}`}</Label>}
-        {mode === 'list' && <Button size="sm" variant="ghost" testId="dock-diff-open-all" onClick={() => openDockFile(thread.id, 'diff:')}>Open all</Button>}
+        {mode === 'list' ? <Button size="sm" variant="ghost" testId="dock-diff-open-all" onClick={() => openDockFile(thread.id, 'diff:')}>Open all</Button> : <>
+          <Button size="sm" variant="ghost" testId="diff-expand-all" onClick={() => setOpenFiles((map) => setAllDiffFilesOpen(map, files.map((file) => file.path), true))}>Expand</Button>
+          <Button size="sm" variant="ghost" testId="diff-collapse-all" onClick={() => setOpenFiles((map) => setAllDiffFilesOpen(map, files.map((file) => file.path), false))}>Collapse</Button>
+        </>}
       </div>
       <virtual-list ref={listRef} testId={mode === 'list' ? 'dock-diff-list' : 'diff-tab-list'} style={{ flexGrow: 1, minHeight: 0, width: '100%' }}>
         {rows

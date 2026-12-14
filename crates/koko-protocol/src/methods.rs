@@ -2665,6 +2665,8 @@ pub enum DiffSource {
     Turn { turn_id: TurnId },
     /// HEAD → current working tree, untracked files included.
     Uncommitted,
+    /// HEAD → the index: exactly what is staged, nothing unstaged or untracked.
+    Staged,
     /// Merge-base with the base branch → current working tree: what a pull
     /// request from this branch would carry. `base` defaults to the remote's
     /// default branch.
