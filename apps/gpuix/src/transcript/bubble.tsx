@@ -242,7 +242,7 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
                     message clamps (#286): the full text stays in the tree (selection, copy, and
                     screen readers reach all of it), only the paint stops, under a fade. */}
                 <div style={{ display: 'flex', flexDirection: 'column', position: 'relative' }}>
-                  <div style={{ display: 'flex', flexDirection: 'column', ...(shut ? { maxHeight: clampHeight(TEXT.lineHeight, clampLines), overflow: 'hidden' as const } : {}) }} edgeFade={g.on && EDGE_FADE && shut ? { bottom: 49 } : undefined}>
+                  <div style={{ display: 'flex', flexDirection: 'column', ...(shut ? { maxHeight: clampHeight(TEXT.lineHeight, clampLines), overflow: 'hidden' as const } : {}) }} edgeFade={g.on && EDGE_FADE && shut && overflowing ? { bottom: 49 } : undefined}>
                     <div ref={body} style={{ display: 'flex', flexDirection: 'column' }}>
                       {tokens ? <TokenText segments={tokens} /> : chips ? (
                         <div style={{ display: 'flex', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center' }}>
