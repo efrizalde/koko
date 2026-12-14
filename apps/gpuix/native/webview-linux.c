@@ -12,7 +12,7 @@
 //
 // Security (same as macOS): the wrapper page is served once from `tauri://localhost/embedded/<id>`, only it may be the
 // top level and it never loads in a frame, frames stay on the ticket's origins, no popups, downloads, page dialogs or
-// other schemes, an ephemeral network session, no inspector. The `koko` bridge is reachable only from the top frame:
+// other schemes, an ephemeral network session per document, no inspector. The `koko` bridge is reachable only from the top frame:
 // its handler lives in the isolated world "KokoHost", and a top-frame-only main-world shim gives the wrapper
 // `window.webkit.messageHandlers.koko`, relaying through a DOM event the child (cross-origin, opaque origin) cannot
 // dispatch on the wrapper's document. Koko's own
@@ -107,6 +107,7 @@ typedef struct {
   gboolean has_generation;
   char **allowed_origins;
   WebKitWebView *web;
+  WebKitNetworkSession *session; // this document's own ephemeral profile (#439), as on macOS and Windows
   WPEView *view;
   WPEToplevel *toplevel;
   gboolean placed, last_visible, has_visibility, child_frame, focused, muted;
@@ -148,7 +149,6 @@ static KokoNotify notify_fn;
 static void *notify_context;
 static GMutex notify_lock;
 static WPEDisplay *display;
-static WebKitNetworkSession *session;
 static WebKitWebContext *context;
 static GMainContext *main_context;
 static char *available_reason;
@@ -860,6 +860,7 @@ static void host_free(Host *host) {
   if (host->option_menu) { webkit_option_menu_close(host->option_menu); g_clear_object(&host->option_menu); }
   g_clear_object(&host->context_menu);
   g_clear_object(&host->web);
+  g_clear_object(&host->session);
   g_clear_object(&host->toplevel);
   g_mutex_lock(&frames_lock);
   g_hash_table_remove(frames, host->id);
@@ -896,8 +897,6 @@ static gboolean ensure_engine(void) {
   display = g_getenv("KOKO_WEBVIEW_HEADLESS") ? wpe_display_headless_new() : WPE_DISPLAY(g_object_new(KOKO_TYPE_DISPLAY, NULL));
   GError *error = NULL;
   if (!wpe_display_connect(display, &error)) { g_clear_error(&error); g_clear_object(&display); return FALSE; }
-  session = webkit_network_session_new_ephemeral();
-  g_signal_connect(session, "download-started", G_CALLBACK(on_download_started), NULL);
   return TRUE;
 }
 
@@ -963,6 +962,8 @@ static void create_host(JSCValue *cmd, const char *id) {
   }
   g_ptr_array_add(origins, NULL);
   host->allowed_origins = (char **)g_ptr_array_free(origins, FALSE);
+  host->session = webkit_network_session_new_ephemeral();
+  g_signal_connect(host->session, "download-started", G_CALLBACK(on_download_started), NULL);
   // A Fast preview (`https://localhost`, ADE-116) presents Koko's per-install certificate, which no trust store knows.
   // Only a preview whose one origin is HTTPS on a loopback host pins it, and only for that host name; every other TLS error
   // still fails the load. WPE accepts a certificate per host name for the whole network process, not per port, session
@@ -982,7 +983,7 @@ static void create_host(JSCValue *cmd, const char *id) {
           GError *error = NULL;
           GTlsCertificate *certificate = g_tls_certificate_new_from_pem(pem, -1, &error);
           if (certificate) {
-            webkit_network_session_allow_tls_certificate_for_host(session, certificate, pinned_host);
+            webkit_network_session_allow_tls_certificate_for_host(host->session, certificate, pinned_host);
             g_object_unref(certificate);
           } else g_clear_error(&error);
           g_free(pem);
@@ -1020,7 +1021,7 @@ static void create_host(JSCValue *cmd, const char *id) {
   webkit_settings_set_enable_developer_extras(settings, FALSE);
   webkit_settings_set_javascript_can_open_windows_automatically(settings, FALSE);
   webkit_settings_set_enable_page_cache(settings, FALSE);
-  host->web = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW, "display", display, "network-session", session, "web-context", context,
+  host->web = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW, "display", display, "network-session", host->session, "web-context", context,
                                            "user-content-manager", manager, "settings", settings, NULL));
   g_object_unref(settings); g_object_unref(manager);
   host->view = webkit_web_view_get_wpe_view(host->web);
@@ -1100,6 +1101,20 @@ static void run_command(char *json) {
     webkit_web_view_set_is_muted(host->web, !host->last_visible || host->muted);
   }
   else if (!strcmp(op, "place")) place_host(host, cmd);
+  else if (!strcmp(op, "appearance")) {
+    // No host appearance override in WPE (#439): the caller's `color-scheme` script is what applies
+    // here, so form controls and `light-dark()` follow; `prefers-color-scheme` does not flip on Linux.
+  }
+  else if (!strcmp(op, "clearData")) {
+    // This document's own ephemeral profile (#439): cookies sign its sites out, cache forces fresh
+    // assets. No other document and no system browser shares the session.
+    char *kind = string_member(cmd, "kind");
+    WebKitWebsiteDataTypes types = !g_strcmp0(kind, "cookies")
+      ? WEBKIT_WEBSITE_DATA_COOKIES
+      : (WebKitWebsiteDataTypes)(WEBKIT_WEBSITE_DATA_DISK_CACHE | WEBKIT_WEBSITE_DATA_MEMORY_CACHE);
+    webkit_website_data_manager_clear(webkit_network_session_get_website_data_manager(host->session), types, 0, NULL, NULL, NULL);
+    g_free(kind);
+  }
   else if (!strcmp(op, "destroy")) {
     char *keep = g_strdup(host->id);
     gboolean has_generation = host->has_generation; double generation = host->generation;

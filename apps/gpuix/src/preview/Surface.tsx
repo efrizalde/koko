@@ -11,6 +11,7 @@ import { launchPreview, openPreview, previewState, releasePreviewEntry, setPrevi
 import { recordRecent, recentsKeyForThread } from './recents.ts'
 import { currentAddress, reloadAddress } from './address.ts'
 import { DeviceRails } from './DeviceRails.tsx'
+import { applyPreviewControls } from './controls.ts'
 import { webDocumentEnter } from '../motion/kit.tsx'
 
 type Slot = { kind: 'dock' | 'mini'; bounds: ElementBoundsEvent }
@@ -85,9 +86,9 @@ export function PreviewSurface({ threadId }: { threadId: string }) {
     const stop = webHost.subscribe(event => {
       if (event.id !== id || !alive || (event.generation !== undefined && event.generation !== generation)) return
       if (event.type === 'created') { webHost.mute(id, !!live.current.muted); webDocumentEnter(id, webHost.present) }
-      if (event.type === 'created' || event.type === 'loaded') { ready.current = true; placements.get(threadId)?.(); webHost.theme(id, { appearance: t.variant, variables: { '--background': t.surface, '--foreground': t.text } }) }
+      if (event.type === 'created' || event.type === 'loaded') { ready.current = true; placements.get(threadId)?.(); webHost.theme(id, { appearance: t.variant, variables: { '--background': t.surface, '--foreground': t.text } }); applyPreviewControls(threadId) }
       if (event.type === 'failed' || event.type === 'terminated') setPreview(threadId, { loading: false, load: { phase: 'error', message: event.message ?? 'The page stopped responding. Reload to try again.' } })
-      if (event.type === 'navigation') setPreview(threadId, { loading: false, navigatedAway: entry.kind === 'server' && event.url !== (entry.frameUrl ?? entry.url) })
+      if (event.type === 'navigation') { setPreview(threadId, { loading: false, navigatedAway: entry.kind === 'server' && event.url !== (entry.frameUrl ?? entry.url) }); applyPreviewControls(threadId) }
       if (event.type === 'visibility') visibility.current(!!event.visible)
       if (event.type === 'externalNavigation') setPreview(threadId, { error: 'This link opens outside the preview. Use Open in browser to continue.' })
       if (event.type === 'message') {
