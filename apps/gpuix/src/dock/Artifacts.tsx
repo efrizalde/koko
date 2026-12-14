@@ -11,7 +11,7 @@ import { visualTheme } from '../preview/theme.ts'
 import { visualLink } from '../../../../packages/koko-client/src/visuals.ts'
 import { artifactView, publishArtifactPrompt, type ArtifactView } from '../../../../packages/koko-client/src/artifacts.ts'
 import type { ArtifactTool, FilesReadResult, Thread } from '../../../../packages/koko-client/src/types.ts'
-import { callThread, requireThreadClient, threadClient, useThreadLive } from '../state.ts'
+import { callThread, requireThreadClient, useThreadLive } from '../state.ts'
 import { launchBrowser, launchPage } from '../preview/browser.ts'
 import { openUrl } from '../pulls/PrStates.tsx'
 import { cachedMarkdownTheme } from '../transcript/kit.tsx'
@@ -50,7 +50,7 @@ export function ArtifactsPane({ thread }: { thread: Thread }) {
   const older = async () => {
     if (before === null || busy) return
     setBusy(true)
-    try { const result = await threadClient(thread.id)!.call('threads.artifacts.list', { thread_id: thread.id, before_seq: before }); setItems(old => [...old, ...result.artifacts.filter(a => !old.some(b => a.seq === b.seq))]); setBefore(result.next_before_seq) }
+    try { const result = await requireThreadClient(thread.id).call('threads.artifacts.list', { thread_id: thread.id, before_seq: before }); setItems(old => [...old, ...result.artifacts.filter(a => !old.some(b => a.seq === b.seq))]); setBefore(result.next_before_seq) }
     catch (e) { failed.current = 'older'; setError(asError(e)) } finally { setBusy(false) }
   }
   const publish = async (artifact: Pick<ArtifactView, 'path' | 'url'>) => {
@@ -58,7 +58,7 @@ export function ArtifactsPane({ thread }: { thread: Thread }) {
     setBusy(true); setError(null)
     try {
       const message = { parts: [{ type: 'text' as const, text: publishArtifactPrompt(artifact) }] }
-      const client = threadClient(thread.id)!
+      const client = requireThreadClient(thread.id)
       if (thread.status === 'running' || thread.status === 'awaiting-approval') {
         await client.call('queue.add', { id: crypto.randomUUID(), thread_id: thread.id, message })
         setNotice('Publishing capability check queued.')
@@ -94,7 +94,7 @@ function useArtifactFile(threadId: string, path: string) {
   useEffect(() => {
     let alive = true, close = () => {}
     setFile(null); setError(null); setUrl(null)
-    let client: NonNullable<ReturnType<typeof threadClient>>
+    let client: ReturnType<typeof requireThreadClient>
     try { client = requireThreadClient(threadId) } catch (e) { setError(asError(e)); return }
     void client.call('threads.artifacts.read', { thread_id: threadId, path: path }).then(async result => {
       if (result.binary || result.truncated) throw new Error('This file is binary or larger than 1 MB. Open the hosted artifact instead.')
@@ -115,8 +115,7 @@ function useArtifactFile(threadId: string, path: string) {
 
 /** Open the artifact's page in the default browser with a fresh preview ticket (single use, 60 s: "open again" asks for another). */
 async function openArtifactInBrowser(threadId: string, path: string) {
-  const client = threadClient(threadId)
-  if (!client) throw Error('Koko is not connected. Reconnect, then open the artifact again.')
+  const client = requireThreadClient(threadId)
   const preview = await client.call('threads.artifacts.preview', { thread_id: threadId, path })
   await launchPage(await client.openPage(`/artifact-preview/${encodeURIComponent(preview.ticket)}`))
 }

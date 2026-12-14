@@ -8,7 +8,7 @@ import { loadTarget } from '../composer/store.ts'
 import { N } from '../nav/glyphs.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { keyboardAnswer } from '../requests/Panel.tsx'
-import { threadClient, threadClientOrNull, useApp } from '../state.ts'
+import { requireThreadClient, threadClientOrNull, useApp } from '../state.ts'
 import { useTreeSlot } from '../tree/Tree.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import { fg, muted, Para, ROW_LINE, RowIcon } from './kit.tsx'
@@ -28,15 +28,15 @@ export function AccountNoticeRow({ threadId, text, notice }: { threadId: ThreadI
   }
   const switchBack = () => run('switch back', async () => {
     if (notice.kind !== 'account_switched') return
-    const client = threadClient(threadId)!
+    const client = requireThreadClient(threadId)
     const { target } = await client.call('threads.target.get', { thread_id: threadId })
     await client.call('threads.target.set', { thread_id: threadId, target: { ...target, provider: notice.from }, inherit_account: false })
     await loadTarget(threadId)
   })
-  const stop = () => run('cancel the wait', async () => { await threadClient(threadId)!.call('threads.interrupt', { thread_id: threadId }) })
+  const stop = () => run('cancel the wait', async () => { await requireThreadClient(threadId).call('threads.interrupt', { thread_id: threadId }) })
   // The thread's own machine decides: an older daemon there hides the button.
   const canContinue = waiting && !!threadClientOrNull(threadId)?.info?.features?.includes(ACCOUNT_WAIT_CONTINUE_FEATURE)
-  const continueNow = () => run('continue now', async () => { await threadClient(threadId)!.call('threads.account_wait.continue', { thread_id: threadId }) })
+  const continueNow = () => run('continue now', async () => { await requireThreadClient(threadId).call('threads.account_wait.continue', { thread_id: threadId }) })
   return (
     <div testId={`account-notice-${notice.kind}`} paintTransform={tree.rise} style={{ position: 'relative', display: 'flex', alignItems: 'flex-start', gap: 8, paddingTop: 4, paddingBottom: 4, minWidth: 0 }}>
       <RowIcon box={20} size={16} source={icon} color={muted(t)} />
