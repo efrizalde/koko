@@ -101,7 +101,7 @@ export function messageText(parts: ContentPart[]): string {
 /** The footer's height: `pt-1` over a 24px action. */
 const FOOTER_HEIGHT = 28
 
-export const UserBubble = memo(function UserBubble({ parts, at, id, pending = false, clampLines = USER_MESSAGE_CLAMP_LINES, clampLabel = 'Show more', clampTestId = 'user-clamp-toggle', seq, edit, pinThreadId, source }: { parts: ContentPart[]; at: string; /** The message id: an optimistic bubble keeps it when the daemon's copy replaces it. */ id?: string; pending?: boolean; /** Line budget past which the message clamps with a fade and a toggle (#286); a subagent prompt passes its tighter budget. */ clampLines?: number; /** The toggle's collapsed label ("Show full prompt" for a subagent prompt). */ clampLabel?: string; clampTestId?: string; /** The block's seq, so a find jump into the clamped text opens it. */ seq?: number; /** Edit-from-here (#252): the turn this message started, when rewinding to it is offered. */ edit?: { threadId: string; turnId: string; disabled: boolean }; /** Pin message (#282): the thread this message belongs to, when pinning is offered. */ pinThreadId?: string; /** Selection actions (#290): the settled message a selection here quotes from. Absent while pending. */ source?: { threadId: string; seq: number } }) {
+export const UserBubble = memo(function UserBubble({ parts, at, id, pending = false, clampLines = USER_MESSAGE_CLAMP_LINES, clampLabel = 'Show more', clampTestId = 'user-clamp-toggle', seq, edit, pinThreadId, source, threadId }: { parts: ContentPart[]; at: string; /** The message id: an optimistic bubble keeps it when the daemon's copy replaces it. */ id?: string; pending?: boolean; /** Line budget past which the message clamps with a fade and a toggle (#286); a subagent prompt passes its tighter budget. */ clampLines?: number; /** The toggle's collapsed label ("Show full prompt" for a subagent prompt). */ clampLabel?: string; clampTestId?: string; /** The block's seq, so a find jump into the clamped text opens it. */ seq?: number; /** Edit-from-here (#252): the turn this message started, when rewinding to it is offered. */ edit?: { threadId: string; turnId: string; disabled: boolean }; /** Pin message (#282): the thread this message belongs to, when pinning is offered. */ pinThreadId?: string; /** Selection actions (#290): the settled message a selection here quotes from. Absent while pending. */ source?: { threadId: string; seq: number }; /** The thread this message belongs to: its skill chips resolve through that thread's project skill index (#392). */ threadId?: string }) {
   const pinned = useApp((s) => isMessagePinned(s.open.pins ?? [], id))
   const controls = useControls()
   const paneId = usePaneId()
@@ -244,7 +244,7 @@ export const UserBubble = memo(function UserBubble({ parts, at, id, pending = fa
                 <div style={{ display: 'flex', flexDirection: 'column', position: 'relative' }}>
                   <div style={{ display: 'flex', flexDirection: 'column', ...(shut ? { maxHeight: clampHeight(TEXT.lineHeight, clampLines), overflow: 'hidden' as const } : {}) }} edgeFade={g.on && EDGE_FADE && shut && overflowing ? { bottom: 49 } : undefined}>
                     <div ref={body} style={{ display: 'flex', flexDirection: 'column' }}>
-                      {tokens ? <TokenText segments={tokens} /> : chips ? (
+                      {tokens ? <TokenText segments={tokens} threadId={threadId} /> : chips ? (
                         <div style={{ display: 'flex', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center' }}>
                           {chips.map((seg, i) => seg.code
                             ? <div key={i} style={{ paddingLeft: 5.6, paddingRight: 5.6, marginLeft: 2, marginRight: 2, borderRadius: 6.4, backgroundColor: t.variant === 'dark' ? 'rgba(252, 252, 252, 0.09)' : 'rgba(13, 13, 13, 0.09)' }}>
@@ -349,12 +349,12 @@ function FileChip({ name, assetId, onPreview }: { name: string; assetId?: string
 }
 
 /** An inline bubble for a message sent mid-turn (`WorkRow` case "user"). */
-export function MidTurnMessage({ parts, at, seq, id, pinThreadId }: { parts: ContentPart[]; at: string; seq?: number; id?: string; pinThreadId?: string }) {
+export function MidTurnMessage({ parts, at, seq, id, pinThreadId, threadId }: { parts: ContentPart[]; at: string; seq?: number; id?: string; pinThreadId?: string; threadId?: string }) {
   // Inside a work group the stem runs past the message (`../tree`).
   const tree = useTreeSlot()
   return (
     <div paintTransform={tree.rise} style={{ position: 'relative', paddingTop: 12, paddingBottom: 16 }}>
-      <UserBubble parts={parts} at={at} id={id} seq={seq} pinThreadId={pinThreadId} />
+      <UserBubble parts={parts} at={at} id={id} seq={seq} pinThreadId={pinThreadId} threadId={threadId} />
       {tree.lines}
     </div>
   )

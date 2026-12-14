@@ -509,7 +509,11 @@ label column) on desktop.
 
 **Chips and pickers.** Pill chips carry a glyph or project dot, a label,
 and an optional chevron; selected state is the accent tint. Token chips
-(mentions, attachments) are removable values at 24px. Keyboard hints
+(mentions, attachments) are removable values at 24px. A sent message's
+skill chip keeps its glyph, caps its label, and opens the skill definition
+resolved through the thread's project skill index; a skill that is gone or
+agent-provided stays inert, with the reason in its tooltip and accessible
+name, which always name the skill whole. Keyboard hints
 render as small `Kbd` chips, right-aligned in menus. A picker value an
 agent definitively refused stops being offered: hidden from the picker,
 or shown disabled with a plain "Not available for this agent" note while

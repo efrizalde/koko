@@ -964,6 +964,17 @@ impl std::fmt::Display for MissingAttachment {
 
 impl std::error::Error for MissingAttachment {}
 
+/// How many times a transient provider start failure is attempted before the
+/// waiting turn fails, and how long a send waits for a previous session's
+/// close barrier before failing with a clear reason instead of hanging.
+const SPAWN_ATTEMPTS: usize = 3;
+const RELEASE_WAIT: Duration = Duration::from_secs(30);
+
+/// Backoff before the next start attempt: 200 ms, then 800 ms, capped.
+fn spawn_backoff(attempt: usize) -> Duration {
+    Duration::from_millis(200u64.saturating_mul(4u64.saturating_pow(u32::try_from(attempt).unwrap_or(u32::MAX))).min(2_000))
+}
+
 /// `Problem.subject`s of a refused queue move (`packages/koko-client/src/problems.ts`).
 pub(crate) const QUEUE_ANCHOR_GONE_SUBJECT: &str = "queue_anchor_gone";
 pub(crate) const QUEUE_ANCHOR_STALE_SUBJECT: &str = "queue_anchor_stale";
@@ -5520,6 +5531,20 @@ impl Orchestrator {
         let thread = &migrated;
         let expected = self.session_identity(thread)?;
         let current = self.inner.sessions.lock().await.get(&thread.id).cloned();
+        // A released session still in the map (its close failed, or a late
+        // cleanup has not removed it) must never be reused: sending into it
+        // would quarantine the thread behind a dead process. Evict only that
+        // exact session, never a replacement a racing start installed.
+        let current = match current {
+            Some(live) if live.is_released() => {
+                let mut sessions = self.inner.sessions.lock().await;
+                if sessions.get(&thread.id).is_some_and(|current| Arc::ptr_eq(current, &live)) {
+                    sessions.remove(&thread.id);
+                }
+                None
+            }
+            current => current,
+        };
         if let Some(live) = current {
             let identity = self.inner.store.meta_get(&format!("live_identity:{}", thread.id))?;
             if identity.as_deref().is_none_or(|identity| identity == expected) {
@@ -5535,27 +5560,50 @@ impl Orchestrator {
             if owner == thread.provider && !live.is_released() {
                 live.retained.store(false, Ordering::Relaxed);
                 self.inner.sessions.lock().await.insert(thread.id, live.clone());
-                self.inner.store.meta_set_many(&[
-                    (&format!("live_fingerprint:{}", thread.id), &self.environment_fingerprint(thread)?),
-                    (&format!("live_identity:{}", thread.id), &expected),
-                    (&format!("live_owner:{}", thread.id), &serde_json::to_string(&thread.provider)?),
-                ])?;
-                self.record_live_target(thread)?;
+                let recorded = (|| -> Result<()> {
+                    self.inner.store.meta_set_many(&[
+                        (&format!("live_fingerprint:{}", thread.id), &self.environment_fingerprint(thread)?),
+                        (&format!("live_identity:{}", thread.id), &expected),
+                        (&format!("live_owner:{}", thread.id), &serde_json::to_string(&thread.provider)?),
+                    ])?;
+                    self.record_live_target(thread)
+                })();
+                if let Err(error) = recorded {
+                    // Do not leave a half-recorded session installed: the next
+                    // send starts clean instead of reusing it under a stale
+                    // identity.
+                    let mut sessions = self.inner.sessions.lock().await;
+                    if sessions.get(&thread.id).is_some_and(|current| Arc::ptr_eq(current, &live)) {
+                        sessions.remove(&thread.id);
+                    }
+                    drop(sessions);
+                    live.mark_released();
+                    self.revoke_native_session(&live);
+                    let _ = live.session.close().await;
+                    return Err(error);
+                }
                 return Ok((live, true));
             }
             live.mark_released();
             self.revoke_native_session(&live);
-            live.session.close().await?;
+            // A retained process that will not close must not fail this send
+            // forever: it is already out of the map, and a spawn that then
+            // hits its writer lock retries with backoff.
+            if let Err(error) = live.session.close().await {
+                tracing::warn!(thread_id = %thread.id, %error, "retained session did not close cleanly; starting a fresh one");
+            }
         }
         let waiting = self.inner.releasing.lock().await.get(&thread.id).cloned();
-        if let Some(mut waiting) = waiting {
-            let _ = waiting.changed().await;
+        if let Some(waiting) = waiting {
+            // Bounded: a close that never finishes must fail this turn with a
+            // clear reason instead of hanging every later send behind it.
+            Self::wait_for_release(waiting, RELEASE_WAIT).await?;
         }
         let rewind = self.inner.pending_rewinds.lock().await.remove(&thread.id);
         let native_fork = rewind.is_some()
             && thread.forked_from.as_ref().is_some_and(|lineage| lineage.conversation == ForkConversation::Native)
             && self.inner.store.meta_get(&format!("fork_native:{}", thread.id)).ok().flatten().as_deref() == Some("1");
-        match self.spawn_session(thread, rewind).await {
+        match self.spawn_session_retrying(thread, rewind).await {
             Ok(live) => {
                 if native_fork {
                     let _ = self.inner.store.meta_set(&format!("fork_native:{}", thread.id), "");
@@ -5587,9 +5635,47 @@ impl Orchestrator {
                         problem: None,
                     },
                 )?;
-                self.spawn_session(&fallback, None).await.map(|live| (live, false)).map_err(|_| error)
+                self.spawn_session_retrying(&fallback, None).await.map(|live| (live, false)).map_err(|_| error)
             }
             Err(error) => Err(error),
+        }
+    }
+
+    /// Wait for a previous session's close barrier, bounded by `limit`.
+    async fn wait_for_release(mut waiting: tokio::sync::watch::Receiver<()>, limit: Duration) -> Result<()> {
+        match tokio::time::timeout(limit, waiting.changed()).await {
+            Ok(_) => Ok(()),
+            Err(_) => Err(anyhow!("The previous agent process for this thread is still closing. Send your message again in a moment.")),
+        }
+    }
+
+    /// Start a session, retrying a transient start failure with backoff so a
+    /// provider that dies or breaks its handshake at startup does not fail
+    /// the waiting turn on the first attempt. Deterministic failures (a
+    /// missing binary, an explained problem) surface at once, and the final
+    /// error is the last attempt's, unchanged.
+    async fn spawn_session_retrying(&self, thread: &Thread, rewind: Option<RewindPoint>) -> Result<Arc<LiveSession>> {
+        let mut attempt = 0;
+        loop {
+            match self.spawn_session(thread, rewind.clone()).await {
+                Ok(live) => return Ok(live),
+                Err(error) => {
+                    let transient = error.downcast_ref::<koko_drivers::DriverError>().is_some_and(|error| error.is_transient_start());
+                    if !transient || attempt + 1 >= SPAWN_ATTEMPTS {
+                        return Err(error);
+                    }
+                    let backoff = spawn_backoff(attempt);
+                    tracing::warn!(
+                        thread_id = %thread.id,
+                        attempt = attempt + 1,
+                        backoff_ms = backoff.as_millis() as u64,
+                        %error,
+                        "provider failed to start; retrying after backoff"
+                    );
+                    tokio::time::sleep(backoff).await;
+                    attempt += 1;
+                }
+            }
         }
     }
 
@@ -5805,12 +5891,23 @@ impl Orchestrator {
             instructions_unconfirmed: AtomicBool::new(instructions_unconfirmed),
             steers: SteerTracker::default(),
         });
-        self.inner.store.meta_set_many(&[
-            (&format!("live_fingerprint:{}", thread.id), &self.environment_fingerprint(thread)?),
-            (&format!("live_identity:{}", thread.id), &self.session_identity(thread)?),
-            (&format!("live_owner:{}", thread.id), &serde_json::to_string(&thread.provider)?),
-        ])?;
-        self.record_live_target(thread)?;
+        let recorded = (|| -> Result<()> {
+            self.inner.store.meta_set_many(&[
+                (&format!("live_fingerprint:{}", thread.id), &self.environment_fingerprint(thread)?),
+                (&format!("live_identity:{}", thread.id), &self.session_identity(thread)?),
+                (&format!("live_owner:{}", thread.id), &serde_json::to_string(&thread.provider)?),
+            ])?;
+            self.record_live_target(thread)
+        })();
+        if let Err(error) = recorded {
+            // The process exists but was never installed: close it instead of
+            // leaking an orphan that holds the conversation's writer lock and
+            // quarantines every later send.
+            live.mark_released();
+            self.revoke_native_session(&live);
+            let _ = live.session.close().await;
+            return Err(error);
+        }
         *live.brief_revision.lock().await = brief_revision;
         *live.lead_settings.lock().await = lead_settings;
         self.inner.sessions.lock().await.insert(thread.id, live.clone());
@@ -12220,6 +12317,50 @@ mod tests {
         // This fixture has no drivers: getting this error proves spawn only ran
         // after the old writer's close barrier completed.
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn spawn_backoff_grows_and_caps() {
+        assert_eq!(super::spawn_backoff(0), Duration::from_millis(200));
+        assert_eq!(super::spawn_backoff(1), Duration::from_millis(800));
+        assert_eq!(super::spawn_backoff(2), Duration::from_millis(2_000));
+        assert_eq!(super::spawn_backoff(9), Duration::from_millis(2_000));
+    }
+
+    #[test]
+    fn only_transient_start_failures_retry() {
+        use koko_drivers::DriverError;
+        assert!(DriverError::ProcessExited("died".into()).is_transient_start());
+        assert!(DriverError::Protocol("handshake".into()).is_transient_start());
+        assert!(!DriverError::BinaryNotFound("agent".into()).is_transient_start());
+        assert!(!DriverError::Unsupported("nope".into()).is_transient_start());
+        assert!(!DriverError::Io(std::io::Error::from(std::io::ErrorKind::NotFound)).is_transient_start());
+        assert!(DriverError::Io(std::io::Error::from(std::io::ErrorKind::ConnectionReset)).is_transient_start());
+    }
+
+    #[tokio::test]
+    async fn a_release_that_never_finishes_fails_the_waiting_send_with_a_reason() {
+        let (_done, waiting) = tokio::sync::watch::channel(());
+        let error = Orchestrator::wait_for_release(waiting, Duration::from_millis(20)).await.unwrap_err();
+        assert!(error.to_string().contains("still closing"), "{error}");
+        let (done, waiting) = tokio::sync::watch::channel(());
+        drop(done);
+        Orchestrator::wait_for_release(waiting, Duration::from_secs(1)).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_released_session_is_never_reused() {
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let (live, _) = fixture.park(&thread, Instant::now()).await;
+        // Its close failed earlier, leaving it marked released in the map
+        // under a matching identity: the next send must evict it and try a
+        // fresh start (this fixture has no drivers, so the start error is
+        // the proof), not send into the dead process.
+        live.mark_released();
+        let error = fixture.orchestrator.ensure_session(&thread).await.err().unwrap();
+        assert!(error.to_string().contains("not available"), "{error}");
+        assert!(!fixture.has_session(&thread).await, "the released session was evicted");
     }
 
     #[tokio::test]
