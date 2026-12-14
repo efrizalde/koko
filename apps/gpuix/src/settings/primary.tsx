@@ -4,6 +4,7 @@ import { AntigravitySetup } from './Antigravity.tsx'
 import { CompactionSection } from './Compaction.tsx'
 import { CursorAccountSection, useCursorSetup } from './Cursor.tsx'
 import { InstalledAgents } from './InstalledAgents.tsx'
+import { ImageSupportSection } from './ImageSupport.tsx'
 import { AcpAgents } from './AcpAgents.tsx'
 import { load, save } from '../shell/persist.ts'
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
@@ -178,6 +179,7 @@ export function Agents() {
     </Section>
     <CoordinatorMcpTools />
     <InstalledAgents providers={providers.filter((p) => p.kind !== 'acp')} customBinary={(kind) => !!s.providers[kind]?.binary} cursor={cursor} />
+    <ImageSupportSection />
     <AcpAgents />
     <CursorAccountSection setup={cursor} />
     <AntigravitySetup />

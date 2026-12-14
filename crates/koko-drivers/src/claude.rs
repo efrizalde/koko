@@ -423,6 +423,7 @@ impl ClaudeDriver {
                     is_default: false,
                     parameters: Vec::new(),
                     variants: Vec::new(),
+                    image_input: None,
                 },
                 ProviderModel {
                     id: "opus".into(),
@@ -435,6 +436,7 @@ impl ClaudeDriver {
                     is_default: false,
                     parameters: Vec::new(),
                     variants: Vec::new(),
+                    image_input: None,
                 },
             ],
             instances: vec!["default".into()],
@@ -516,6 +518,7 @@ impl ClaudeDriver {
                     is_default: id == config.model,
                     parameters: Vec::new(),
                     variants: Vec::new(),
+                    image_input: None,
                     default_effort: Some(config.effort_for(&id)),
                     efforts: status.supported_efforts.clone(),
                     provider: None,
@@ -579,6 +582,7 @@ fn catalog_models(catalog: &[CatalogModel], config: &ClaudeConfig, fallback_effo
                 is_default: model.value == config.model,
                 parameters: Vec::new(),
                 variants: Vec::new(),
+                image_input: None,
             }
         })
         .collect()
@@ -609,6 +613,7 @@ fn insert_configured_model(status: &mut ProviderStatus, config: &ClaudeConfig, c
             is_default: true,
             parameters: Vec::new(),
             variants: Vec::new(),
+            image_input: None,
         },
     );
 }
