@@ -37,6 +37,7 @@ const server=Bun.serve({port:0,hostname:'127.0.0.1',fetch(req,server){if(server.
  case 'events.subscribe':result={subscription_id:'fixture',head_seq:0,replay_ready:true};break
  case 'usage.limits':result={providers:[],accounts:[],refreshing:[]};break
  case 'harness_updates.list':result={updates:[]};break
+ case 'helper_models.health':result={candidates:[]};break
  case 'cursor.status':result=cursor;break
  case 'cursor.setup':cursor={...cursor,installed:true,signing_in:params.action==='sign_in',account:params.action==='sign_out'?'signed_out':cursor.account};result=cursor;break
  case 'computer.status':case 'computer.setup':result={supported:true,installed:false,enabled:true,signed:false,ready:false,required_version:'1',accessibility:'unknown',screen_recording:'unknown',checks:[]};break
