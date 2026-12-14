@@ -171,6 +171,32 @@ pub(crate) fn typed(error: &anyhow::Error) -> Option<Problem> {
             };
             return Some(Problem::new(ProblemKind::Conflict, detail).with_subject(subject).with_copy(title, hint));
         }
+        if let Some(refused) = cause.downcast_ref::<crate::orchestrator::QueueMergeRefused>() {
+            use crate::orchestrator::QueueMergeRefused;
+            let (subject, title, hint) = match refused {
+                QueueMergeRefused::Gone => (
+                    crate::orchestrator::QUEUE_MERGE_GONE_SUBJECT,
+                    "That follow-up is no longer queued",
+                    "It already started or was removed. The queue below is current; merge from there.",
+                ),
+                QueueMergeRefused::Stale => (
+                    crate::orchestrator::QUEUE_MERGE_STALE_SUBJECT,
+                    "The queue changed while merging",
+                    "Another change landed first. The queue below is current; merge from there.",
+                ),
+                QueueMergeRefused::Boundary => (
+                    crate::orchestrator::QUEUE_MERGE_BOUNDARY_SUBJECT,
+                    "The next follow-up is already sending",
+                    "It crossed into its turn before the merge landed. The queue below is current; merge from there.",
+                ),
+                QueueMergeRefused::Incompatible => (
+                    crate::orchestrator::QUEUE_MERGE_INCOMPATIBLE_SUBJECT,
+                    "These follow-ups cannot merge",
+                    "They send from different sources or with different settings. Send them as two messages, or edit one into the other.",
+                ),
+            };
+            return Some(Problem::new(ProblemKind::Conflict, detail).with_subject(subject).with_copy(title, hint));
+        }
         if cause.is::<crate::files::WriteConflict>() {
             return Some(Problem::new(ProblemKind::Conflict, detail));
         }
