@@ -363,6 +363,9 @@ expression: names
 - peer.files.chunk
 - peer.files.finish
 - peer.files.abort
+- peer.assets.begin
+- peer.assets.chunk
+- peer.assets.finish
 - ports.forward
 - ports.list
 - ports.stop

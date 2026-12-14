@@ -5133,6 +5133,8 @@ export const NETWORK_FEATURES = {
   fork: "fork.v1",
   move: "move.v1",
   filesPush: "files.push.v1",
+  /** `peer.assets.*`: stages a queued send's attachments before delivery; without it the message travels alone, naming them. */
+  assetsPush: "assets.push.v1",
   clipboard: "clipboard.v1",
   ports: "ports.v1",
   settingsFanout: "settings.fanout.v1",
