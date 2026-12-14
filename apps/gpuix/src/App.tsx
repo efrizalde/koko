@@ -72,6 +72,7 @@ import { SidebarDragLayer, SidebarResizeHandle } from './shell/ResizeHandle.tsx'
 import { ResizeCaptureLayer } from './kit/Resize.tsx'
 import { ThemeFade } from './motion/themeFade.tsx'
 import { toast, Toaster } from './shell/toasts.tsx'
+import { offerCrashReport } from './shell/crash.ts'
 import { takeStateFileNotice } from './shell/persist.ts'
 import { ZoomPill } from './shell/ZoomPill.tsx'
 import { startStarPrompt } from './shell/starPromptApp.ts'
@@ -187,6 +188,8 @@ function Workspace() {
     startSpaces()
     startPreview()
     startStarPrompt()
+    // A crash from the previous run is consumed once and offered for reporting (`shell/crash.ts`).
+    void offerCrashReport().catch(() => {})
     const stateNotice = takeStateFileNotice()
     if (stateNotice) toast.warning(stateNotice.title, { description: stateNotice.description, duration: 10_000 })
     installFindKeys()
