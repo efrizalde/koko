@@ -22,6 +22,7 @@ import {
   projectSection,
   threadAgents,
   threadRows,
+  threadShelves,
   THREAD_SCOPES,
   type ThreadFilter,
   type ThreadRow,
@@ -197,6 +198,20 @@ function GroupHeader({ name, count, open, onToggle }: { name: string; count: num
   );
 }
 
+/** A shelf header (Pinned, Running, Needs you, Recent): a label and its count, never a fold. */
+function ShelfHeader({ name, count }: { name: string; count: number }) {
+  return (
+    <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, paddingHorizontal: space.sm, minHeight: 32 }}>
+      <T variant="footnote" tone="secondary" numberOfLines={1} accessibilityRole="header">
+        {name}
+      </T>
+      <T variant="caption" tone="muted" style={{ fontVariant: ["tabular-nums"] }}>
+        {count}
+      </T>
+    </View>
+  );
+}
+
 type NavIcon = "checklist" | "doc.text" | "folder" | "waveform.path" | "gearshape";
 
 /**
@@ -272,7 +287,17 @@ export function Sidebar() {
     () => filterThreads({ threads: lists.threads, projects: lists.projects, spaceId, filter, isWorking }),
     [lists.threads, lists.projects, spaceId, filter, isWorking],
   );
-  const groups = useMemo(() => groupByProject(top, lists.projects, list.projectOrder), [top, lists.projects, list.projectOrder]);
+  const filteringNow = isFiltering(filter);
+  // Unfiltered, shelves (#436) sit above the project sections (Recent); search,
+  // archive and filters stay flat. The same model Home's overview counts.
+  const shelves = useMemo(
+    () => (filteringNow ? null : threadShelves(top, attentionSignals(list), isWorking)),
+    [filteringNow, top, list, isWorking],
+  );
+  const groups = useMemo(
+    () => (shelves ? groupByProject(shelves.recent, lists.projects, list.projectOrder) : []),
+    [shelves, lists.projects, list.projectOrder],
+  );
   const children = useMemo(() => Object.values(list.children), [list.children]);
   const live = useMemo(
     () => filterThreads({ threads: lists.threads, projects: lists.projects, spaceId, filter: DEFAULT_FILTER, isWorking }),
@@ -281,7 +306,7 @@ export function Sidebar() {
   const attention = useMemo(() => attentionItems(live, attentionSignals(list)), [live, list]);
   const agents = useMemo(() => threadAgents(live, filter.agent), [live, filter.agent]);
   const agentName = filter.agent ? (providerDisplayName(filter.agent) ?? filter.agent) : undefined;
-  const filtering = isFiltering(filter);
+  const filtering = filteringNow;
   const signals = useMemo(() => attentionSignals(list), [list]);
 
   const ctx = useMemo<ThreadRowContext>(
@@ -296,6 +321,9 @@ export function Sidebar() {
     }),
     [activeId, lists, filter.query],
   );
+
+  // Shelf and flat rows sit outside a project group, so their subtitle names the project.
+  const shelfCtx = useMemo<ThreadRowContext>(() => ({ ...ctx, showProject: true }), [ctx]);
 
   const menu: MenuItem[] = [
     {
@@ -393,6 +421,45 @@ export function Sidebar() {
               />
             ) : null}
           </View>
+          {shelves
+            ? (
+                [
+                  ["Pinned", shelves.pinned],
+                  ["Running", shelves.running],
+                  ["Needs you", shelves.needsYou],
+                ] as const
+              )
+                .filter(([, threads]) => threads.length > 0)
+                .map(([name, threads]) => (
+                  <View key={name} style={{ paddingHorizontal: 10, marginBottom: 6 }}>
+                    <ShelfHeader name={name} count={threads.length} />
+                    {threadRows(threads, children, expanded, { now: Date.now(), activeId }).map((row) => (
+                      <ThreadListRow key={row.thread.id} row={row} ctx={shelfCtx} />
+                    ))}
+                  </View>
+                ))
+            : null}
+          {shelves && shelves.recent.length > 0 ? (
+            <View style={{ paddingHorizontal: 10 }}>
+              <ShelfHeader name="Recent" count={shelves.recent.length} />
+            </View>
+          ) : null}
+          {!shelves
+            ? (() => {
+                const rows = threadRows(top, filter.archived ? [] : children, expanded, { now: Date.now(), activeId });
+                const { shown, hidden } = capRows(rows, !!showAll.flat);
+                return (
+                  <View style={{ paddingHorizontal: 10, marginBottom: 6 }}>
+                    {shown.map((row) => (
+                      <ThreadListRow key={row.thread.id} row={row} ctx={shelfCtx} />
+                    ))}
+                    {hidden > 0 ? (
+                      <ShowMoreLink hidden={hidden} onPress={() => setShowAll((value) => ({ ...value, flat: true }))} />
+                    ) : null}
+                  </View>
+                );
+              })()
+            : null}
           {groups.map((group) => {
             const open = filtering || !collapsed[group.projectId] || group.threads.some((t) => t.id === activeId);
             // Inactive threads wait in a folded Older group at the bottom; a filter lists them with the rest.
@@ -426,7 +493,7 @@ export function Sidebar() {
               </View>
             );
           })}
-          {groups.length === 0 ? (
+          {top.length === 0 ? (
             <Empty variant="inline" title={`${empty.title}.`} />
           ) : null}
         </ScrollView>

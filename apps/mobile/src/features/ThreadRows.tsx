@@ -201,6 +201,8 @@ export type ThreadRowContext = {
   variant: "list" | "sidebar";
   /** The active search query; title matches highlight while it is set. */
   query?: string;
+  /** Shelf and flat rows sit outside a project group, so the subtitle names the project too. */
+  showProject?: boolean;
   activeId?: string;
   /** The thread's logical project label (resolved by thread, never by its raw project id alone). */
   projectName: (thread: Pick<Thread, "id" | "project_id">) => string;
@@ -308,7 +310,8 @@ function ThreadListRowView({
       <ProviderMark kind={thread.provider.kind} size={12} />
     );
     unread = attention.unread;
-    const parts = ctx.variant === "list" ? [ctx.projectName(thread), agent] : [agent];
+    const withProject = ctx.variant === "list" || ctx.showProject;
+    const parts = withProject ? [ctx.projectName(thread), agent] : [agent];
     // A thread another machine started by a fork or a delegation says where it came from.
     const from = originLabel(thread);
     if (from) parts.push(from);
@@ -318,11 +321,11 @@ function ThreadListRowView({
     // Where the thread lives, in the same quiet line after the agent ("Claude Code · SatyaMas"), only for a machine
     // other than the one the phone is paired with. VoiceOver hears it as "On SatyaMas".
     const where = threadMachineWord(home);
-    const shown = where ? [...parts.slice(0, ctx.variant === "list" ? 2 : 1), where, ...parts.slice(ctx.variant === "list" ? 2 : 1)] : parts;
+    const shown = where ? [...parts.slice(0, withProject ? 2 : 1), where, ...parts.slice(withProject ? 2 : 1)] : parts;
     subtitle = shown.join(" · ");
     // The spoken label says the pull-request fact in words and carries the preview's shortened spoken form.
     const spokenParts = parts.map((part) => (part === preview.prFact ? preview.prSpoken! : part));
-    label = [untitled(thread), spokenParts.join(" · "), where ? `On ${home!.name}` : "", preview.spoken, badge, attention.unread ? "Unread" : "", thread.pinned ? "Pinned" : ""]
+    label = [untitled(thread), spokenParts.join(" · "), where ? `On ${home!.name}` : "", preview.spoken, badge, attention.unread ? "Finished, to review" : "", thread.pinned ? "Pinned" : ""]
       .filter(Boolean)
       .join(", ");
 
