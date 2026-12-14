@@ -28,6 +28,7 @@ mod accounts;
 mod agent_items;
 mod antigravity_rules;
 mod askpass;
+pub(crate) mod audio_capability;
 mod background_compaction;
 mod browser_open;
 mod change_report;
@@ -851,12 +852,24 @@ impl Orchestrator {
     async fn provider_message_for(&self, thread: &Thread, message: &UserMessage, live: &LiveSession) -> UserMessage {
         let resolved = self.expand_pull_references(thread, message).await;
         let message = resolved.as_ref().unwrap_or(message);
+        // Audio goes natively only to a model that advertises it through
+        // an engine that carries it (#412); otherwise the provider copy
+        // names the file reference and why, never a silent drop.
+        let delivery = if audio_capability::audio_parts(message).0 > 0 { Some(self.audio_delivery(thread).await) } else { None };
+        let inlined;
+        let message = match delivery {
+            Some(audio_capability::AudioDelivery::Native) => {
+                inlined = self.inline_audio_attachments(message);
+                &inlined
+            }
+            _ => message,
+        };
         let copy = if thread.coordinator_project_id.is_some()
             && let Some(capped) = lead_capped_message(message)
         {
-            std::borrow::Cow::Owned(self.provider_message(&capped, live).into_owned())
+            std::borrow::Cow::Owned(self.provider_message_with_audio(&capped, live, delivery).into_owned())
         } else {
-            self.provider_message(message, live)
+            self.provider_message_with_audio(message, live, delivery)
         };
         // A skill from another agent's folder travels as its text (#219); the agent's own skills keep their native form.
         let copy =
@@ -887,10 +900,19 @@ impl Orchestrator {
     /// `koko://task/<id>` mention the task.
     /// Everything else passes through unchanged; the stored message keeps the chips.
     fn provider_message<'a>(&self, message: &'a UserMessage, live: &LiveSession) -> std::borrow::Cow<'a, UserMessage> {
+        self.provider_message_with_audio(message, live, None)
+    }
+
+    fn provider_message_with_audio<'a>(
+        &self,
+        message: &'a UserMessage,
+        live: &LiveSession,
+        delivery: Option<audio_capability::AudioDelivery>,
+    ) -> std::borrow::Cow<'a, UserMessage> {
         // "From schedule …" is the person's row; the provider gets only the prompt.
         if message.parts.iter().any(schedules::is_schedule_row) {
             let prompt = UserMessage { parts: message.parts.iter().filter(|part| !schedules::is_schedule_row(part)).cloned().collect() };
-            return std::borrow::Cow::Owned(self.provider_message(&prompt, live).into_owned());
+            return std::borrow::Cow::Owned(self.provider_message_with_audio(&prompt, live, delivery).into_owned());
         }
         // The tools are in this session but not set up on this machine: they reach another one.
         let remote_only = live.computer_tools && !self.inner.computer.locally_offerable();
@@ -911,7 +933,7 @@ impl Orchestrator {
             Some(expanded) => std::borrow::Cow::Owned(expanded),
             None => items,
         };
-        match self.expand_file_attachments(&chips) {
+        match self.expand_file_attachments(&chips, delivery) {
             Some(expanded) => std::borrow::Cow::Owned(expanded),
             None => chips,
         }
@@ -933,7 +955,7 @@ impl Orchestrator {
     /// An attached file the daemon did not inline (a document, not an image) becomes its path on this machine, so the
     /// agent can read it; drivers alone only know its name. Sends are refused when an upload is missing
     /// (`ensure_attachments_here`); one removed since keeps the name.
-    fn expand_file_attachments(&self, message: &UserMessage) -> Option<UserMessage> {
+    fn expand_file_attachments(&self, message: &UserMessage, delivery: Option<audio_capability::AudioDelivery>) -> Option<UserMessage> {
         if !message.parts.iter().any(|part| matches!(part, ContentPart::Attachment { .. })) {
             return None;
         }
@@ -941,7 +963,26 @@ impl Orchestrator {
             .parts
             .iter()
             .map(|part| match part {
-                ContentPart::Attachment { asset_id, name, .. } => match self.asset_file(*asset_id) {
+                ContentPart::Attachment { asset_id, name, media_type, size, duration_ms } => match self.asset_file(*asset_id) {
+                    Some(path) if audio_capability::claims_audio(name, media_type) => {
+                        // Audio that did not go natively stays visible as
+                        // a file reference, with the reason (#412).
+                        let reason = match delivery {
+                            Some(audio_capability::AudioDelivery::Native) if *size > audio_capability::MAX_NATIVE_AUDIO_BYTES => {
+                                "it is over the 25 MB native audio limit"
+                            }
+                            Some(audio_capability::AudioDelivery::Native) => "its format could not be confirmed from its contents",
+                            Some(audio_capability::AudioDelivery::FileReference(reason)) => reason,
+                            None => "the model has not said it accepts audio",
+                        };
+                        let duration = duration_ms.map(|ms| format!(", {}", format_duration_ms(ms))).unwrap_or_default();
+                        ContentPart::Text {
+                            text: format!(
+                                "\n[attached audio {name}{duration}, sent as a file reference because {reason}; read it at {}]\n",
+                                path.display()
+                            ),
+                        }
+                    }
                     Some(path) => ContentPart::Text { text: format!("\n[attached file {name}, read it at {}]\n", path.display()) },
                     None => part.clone(),
                 },
@@ -949,6 +990,50 @@ impl Orchestrator {
             })
             .collect();
         Some(UserMessage { parts })
+    }
+
+    /// The provider copy with each audio attachment the file's own
+    /// header confirms, within the native size bound, inlined as native
+    /// audio in its original format. The stored message keeps the
+    /// attachment; an unconfirmed or oversized file stays an attachment
+    /// and `expand_file_attachments` names it as a file reference.
+    fn inline_audio_attachments(&self, message: &UserMessage) -> UserMessage {
+        use base64::Engine;
+        let parts = message
+            .parts
+            .iter()
+            .map(|part| match part {
+                ContentPart::Attachment { asset_id, name, media_type, size, duration_ms }
+                    if audio_capability::claims_audio(name, media_type) && *size <= audio_capability::MAX_NATIVE_AUDIO_BYTES =>
+                {
+                    let path = self.inner.paths.assets.join(asset_id.to_string());
+                    match std::fs::read(&path)
+                        .ok()
+                        .and_then(|bytes| audio_capability::sniff_audio(&bytes[..bytes.len().min(64 * 1024)]).map(|format| (bytes, format)))
+                    {
+                        Some((bytes, format)) => ContentPart::Audio {
+                            media_type: format.media_type.to_string(),
+                            data: base64::engine::general_purpose::STANDARD.encode(bytes),
+                            name: Some(name.clone()),
+                            duration_ms: duration_ms.or(format.duration_ms),
+                        },
+                        None => part.clone(),
+                    }
+                }
+                other => other.clone(),
+            })
+            .collect();
+        UserMessage { parts }
+    }
+}
+
+/// A recording's playing time as `1:05` (or `1:02:03` past an hour).
+pub(crate) fn format_duration_ms(ms: u64) -> String {
+    let seconds = ms / 1000;
+    if seconds >= 3600 {
+        format!("{}:{:02}:{:02}", seconds / 3600, (seconds % 3600) / 60, seconds % 60)
+    } else {
+        format!("{}:{:02}", seconds / 60, seconds % 60)
     }
 }
 
@@ -1010,6 +1095,77 @@ impl std::fmt::Display for QueueMoveRefused {
 }
 
 impl std::error::Error for QueueMoveRefused {}
+
+/// `Problem.subject`s of a refused queue merge (`packages/koko-client/src/problems.ts`).
+pub(crate) const QUEUE_MERGE_GONE_SUBJECT: &str = "queue_merge_gone";
+pub(crate) const QUEUE_MERGE_STALE_SUBJECT: &str = "queue_merge_stale";
+pub(crate) const QUEUE_MERGE_BOUNDARY_SUBJECT: &str = "queue_merge_boundary";
+pub(crate) const QUEUE_MERGE_INCOMPATIBLE_SUBJECT: &str = "queue_merge_incompatible";
+
+/// A queue merge the current queue refuses. Typed so the RPC layer answers
+/// with a conflict `Problem` the client resolves by re-reading the queue,
+/// not a bare failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum QueueMergeRefused {
+    /// One of the two follow-ups already started or was removed.
+    Gone,
+    /// Both rows are still queued, but they are no longer adjacent in this
+    /// order: the queue changed under the client.
+    Stale,
+    /// One of the two rows is the head the queue worker has claimed and is
+    /// already sending, so the merge would cross the dispatch boundary.
+    Boundary,
+    /// The rows do not belong together: a relayed or Koko-added message, or
+    /// dispatch settings (target, permission) that differ, so folding one
+    /// into the other would change where or how it sends.
+    Incompatible,
+}
+
+impl std::fmt::Display for QueueMergeRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Gone => "A follow-up in this merge already started or was removed; refresh the queue",
+            Self::Stale => "The queue changed while merging; refresh the queue and try again",
+            Self::Boundary => "The next follow-up is already sending; refresh the queue and try again",
+            Self::Incompatible => "These follow-ups cannot merge; they send from different sources or with different settings",
+        })
+    }
+}
+
+impl std::error::Error for QueueMergeRefused {}
+
+/// Whether a queued message is the user's own follow-up, the only kind a
+/// merge may fold: a relayed thread message, a delegated-results batch, or
+/// a Koko-added row carries delivery semantics of its own.
+fn mergeable_source(message: &UserMessage) -> bool {
+    !message
+        .parts
+        .iter()
+        .any(|part| matches!(part, ContentPart::ThreadMessage { .. } | ContentPart::AgentResults { .. } | ContentPart::SystemRow { .. }))
+}
+
+/// The parts of two queued follow-ups as one message: both part lists in
+/// order, so attachments keep their relative order and their paragraph,
+/// with a blank line between the two bodies where they meet.
+fn merged_parts(first: &UserMessage, second: &UserMessage) -> Vec<ContentPart> {
+    let mut parts = first.parts.clone();
+    if parts.is_empty() {
+        return second.parts.clone();
+    }
+    if second.parts.is_empty() {
+        return parts;
+    }
+    match (parts.last_mut(), second.parts.first()) {
+        (Some(ContentPart::Text { text }), Some(ContentPart::Text { text: next })) => {
+            if !text.ends_with("\n\n") && !next.starts_with("\n\n") {
+                text.push_str(if text.ends_with('\n') || next.starts_with('\n') { "\n" } else { "\n\n" });
+            }
+        }
+        _ => parts.push(ContentPart::Text { text: "\n\n".into() }),
+    }
+    parts.extend(second.parts.iter().cloned());
+    parts
+}
 
 /// `Problem.subject`s of a send refused by its agent's update, and of an update
 /// request refused because one is already running or the agent is off
@@ -1954,6 +2110,7 @@ impl Orchestrator {
             ev.payload,
             EventPayload::MessageQueued { .. }
                 | EventPayload::MessageQueueMoved { .. }
+                | EventPayload::MessageQueueMerged { .. }
                 | EventPayload::ThreadUpdated { .. }
                 | EventPayload::RuntimeTaskCompleted { .. }
         ) {
@@ -2465,6 +2622,9 @@ impl Orchestrator {
             if let Some(refusal) = self.image_refusal(project.id, &target, message).await {
                 return Err(refusal.into());
             }
+            if let Some(refusal) = self.audio_refusal(project.id, &target, message).await {
+                return Err(refusal.into());
+            }
         }
         if free_chat && (params.use_worktree == Some(true) || params.base_branch.is_some()) {
             return Err(anyhow!("free chats cannot use a worktree or branch"));
@@ -2925,18 +3085,25 @@ impl Orchestrator {
         // thread's current target (same agent, so the harness gate above
         // still covers it), so switching model releases it in place.
         let (mut image_capability, mut image_model_label) = self.image_capability(current.project_id, &selected_target).await;
+        let (mut audio_capability, mut audio_model_label) = self.audio_capability(current.project_id, &selected_target).await;
+        let held_by = |image: Option<bool>, audio: Option<bool>, message: &UserMessage| {
+            (image == Some(false) && image_capability::image_parts(message).0 > 0)
+                || (audio == Some(false) && audio_capability::audio_parts(message).0 > 0)
+        };
         if queued
-            && image_capability == Some(false)
-            && image_capability::image_parts(&message).0 > 0
+            && held_by(image_capability, audio_capability, &message)
             && let Ok(state) = self.thread_target(thread_id)
             && state.target.provider.kind == selected_target.provider.kind
             && state.target != selected_target
         {
             let (capability, label) = self.image_capability(current.project_id, &state.target).await;
-            if capability != Some(false) {
+            let (audio, audio_label) = self.audio_capability(current.project_id, &state.target).await;
+            if !held_by(capability, audio, &message) {
                 selected_target = state.target;
                 image_capability = capability;
                 image_model_label = label;
+                audio_capability = audio;
+                audio_model_label = audio_label;
             }
         }
         self.restore_worktree_if_cleaned(&current).await?;
@@ -3003,6 +3170,21 @@ impl Orchestrator {
         if queued && thread.status != ThreadStatus::Idle {
             return Err(anyhow!("thread is no longer idle"));
         }
+        // The queue worker has claimed the head and its turn is still
+        // connecting: a direct send here would start ahead of the message
+        // already waiting. It queues behind it instead, in order.
+        if !queued
+            && self
+                .inner
+                .queue_claims
+                .lock()
+                .map_err(|_| anyhow!("queue claim lock poisoned"))?
+                .get(&thread_id)
+                .is_some_and(|claimed| *claimed != message_id)
+        {
+            self.enqueue_admitted(methods::QueuedMessage { id: message_id, thread_id, message })?;
+            return Ok((Uuid::nil(), message_id, Admission::Queued));
+        }
         if matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
             return Err(ThreadBusy.into());
         }
@@ -3020,6 +3202,16 @@ impl Orchestrator {
             let (image_count, images, mixed) = message_images.clone();
             if image_count > 0 {
                 return Err(image_capability::ImageInputRefused { model: image_model_label.clone(), images, image_count, mixed }.into());
+            }
+        }
+        // The same stop for audio a model is known not to hear (#412):
+        // before persistence, naming the recording, so the draft (or the
+        // queued head) survives a model switch. Unknown capability falls
+        // back to a visible file reference instead of blocking.
+        if audio_capability == Some(false) {
+            let (audio_count, files, mixed) = audio_capability::audio_parts(&message);
+            if audio_count > 0 {
+                return Err(audio_capability::AudioInputRefused { model: audio_model_label.clone(), files, audio_count, mixed }.into());
             }
         }
 
@@ -3179,6 +3371,58 @@ impl Orchestrator {
         Ok(())
     }
 
+    /// Merge one queued follow-up into the one directly before it. The
+    /// merge resolves against the queue as it stands under the command
+    /// gate, re-validating the whole queue before applying: a vanished row,
+    /// rows that stopped being adjacent in this order, the dispatch
+    /// boundary (the head the queue worker has claimed), a relayed source,
+    /// or dispatch settings that differ refuse with a typed problem so the
+    /// client re-reads the queue instead of folding the wrong rows. The
+    /// merged message keeps the first row's id, position, and dispatch
+    /// settings, and stays editable before it sends.
+    pub fn merge_queued(&self, thread_id: ThreadId, id: MessageId, into_id: MessageId) -> Result<()> {
+        let _command = self.inner.commands.lock().map_err(|_| anyhow!("command lock poisoned"))?;
+        let queued = self.inner.store.queue_list(Some(thread_id))?;
+        let position = |wanted: MessageId| queued.iter().position(|item| item.id == wanted);
+        let (Some(into_at), Some(at)) = (position(into_id), position(id)) else {
+            return Err(QueueMergeRefused::Gone.into());
+        };
+        if at != into_at + 1 {
+            return Err(QueueMergeRefused::Stale.into());
+        }
+        let claimed = self.inner.queue_claims.lock().map_err(|_| anyhow!("queue claim lock poisoned"))?.get(&thread_id).copied();
+        if claimed == Some(id) || claimed == Some(into_id) {
+            return Err(QueueMergeRefused::Boundary.into());
+        }
+        let (into, item) = (&queued[into_at], &queued[at]);
+        if !mergeable_source(&into.message) || !mergeable_source(&item.message) {
+            return Err(QueueMergeRefused::Incompatible.into());
+        }
+        // Dispatch settings recorded when each row queued; a row queued
+        // before they were recorded falls back to the thread's current ones,
+        // the same fallback dispatch itself uses.
+        let thread = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread not found"))?;
+        let target_of = |message_id: MessageId| -> Result<SessionTarget> {
+            match self.inner.store.meta_get(&format!("queue_target:{message_id}"))? {
+                Some(saved) => Ok(serde_json::from_str(&saved)?),
+                None => Ok(self.thread_target(thread_id)?.target),
+            }
+        };
+        let permission_of = |message_id: MessageId| -> Result<PermissionMode> {
+            match self.inner.store.meta_get(&format!("queue_permission:{message_id}"))? {
+                Some(saved) => Ok(serde_json::from_str(&saved)?),
+                None => Ok(thread.permission_mode),
+            }
+        };
+        if target_of(into_id)? != target_of(id)? || permission_of(into_id)? != permission_of(id)? {
+            return Err(QueueMergeRefused::Incompatible.into());
+        }
+        let message =
+            methods::QueuedMessage { id: into_id, thread_id, message: UserMessage { parts: merged_parts(&into.message, &item.message) } };
+        self.emit(thread_id, None, EventPayload::MessageQueueMerged { message, merged_id: id })?;
+        Ok(())
+    }
+
     /// Claim a thread's queue head for dispatch: under the command gate, so
     /// a reorder and a claim can never interleave. Returns the claimed id,
     /// or `None` when the snapshot's candidate is no longer the head (the
@@ -3302,6 +3546,9 @@ impl Orchestrator {
         // Images for a text-only model stop before the turn is interrupted
         // or anything is delivered; the message stays where it was.
         if let Some(refusal) = self.image_refusal(thread.project_id, &target, &params.message).await {
+            return Err(refusal.into());
+        }
+        if let Some(refusal) = self.audio_refusal(thread.project_id, &target, &params.message).await {
             return Err(refusal.into());
         }
         if self.target_differs(&thread, &target)? {
@@ -3802,7 +4049,9 @@ impl Orchestrator {
                 // Held at the head because its model cannot see its images:
                 // keep checking back so a model switch or a settings
                 // declaration releases it without a resend.
-                if error.downcast_ref::<image_capability::ImageInputRefused>().is_some() {
+                if error.downcast_ref::<image_capability::ImageInputRefused>().is_some()
+                    || error.downcast_ref::<audio_capability::AudioInputRefused>().is_some()
+                {
                     waiting = true;
                 } else {
                     tracing::debug!(%error, "queue changed before dispatch");
@@ -5192,8 +5441,34 @@ impl Orchestrator {
             {
                 *part =
                     ContentPart::Image { media_type: media_type.clone(), data: base64::engine::general_purpose::STANDARD.encode(bytes) };
+                continue;
+            }
+            // Audio is classified by content, not by the name it arrived
+            // with (#412): a confirmed recording is stored with its real
+            // media type and, where the header carries it, its duration,
+            // so the transcript can name both. It stays an attachment in
+            // the stored message; native delivery inlines it only into
+            // the provider's copy.
+            if let ContentPart::Attachment { asset_id, media_type, duration_ms, .. } = part
+                && let Some(head) = self.asset_head(*asset_id)
+                && let Some(format) = audio_capability::sniff_audio(&head)
+            {
+                *media_type = format.media_type.to_string();
+                if duration_ms.is_none() {
+                    *duration_ms = format.duration_ms;
+                }
             }
         }
+    }
+
+    /// The first bytes of an upload, enough to sniff its format.
+    fn asset_head(&self, asset_id: AssetId) -> Option<Vec<u8>> {
+        use std::io::Read;
+        let mut file = std::fs::File::open(self.inner.paths.assets.join(asset_id.to_string())).ok()?;
+        let mut head = vec![0u8; 64 * 1024];
+        let read = file.read(&mut head).ok()?;
+        head.truncate(read);
+        Some(head)
     }
 
     pub async fn diff(&self, thread_id: ThreadId, source: DiffSource, include_patch: bool, path: Option<&str>) -> Result<Diff> {
@@ -7664,6 +7939,7 @@ mod tests {
             parameters: Vec::new(),
             variants: Vec::new(),
             image_input: None,
+            audio_input: None,
         };
         let status = ProviderStatus {
             kind: ProviderKind::Opencode,
@@ -7717,6 +7993,7 @@ mod tests {
             parameters: Vec::new(),
             variants: Vec::new(),
             image_input,
+            audio_input: None,
         };
         let status = ProviderStatus {
             kind: ProviderKind::Opencode,
@@ -7814,6 +8091,98 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn audio_attachments_stop_before_a_deaf_model_and_release_on_switch() {
+        let fixture = Fixture::new();
+        let mut thread = fixture.thread_with_provider(ThreadStatus::Idle, ProviderKind::Opencode);
+        thread.model = Some("p/deaf".into());
+        fixture.store.thread_upsert(&thread).unwrap();
+        let model = |id: &str, audio_input: Option<bool>| ProviderModel {
+            id: id.into(),
+            display_name: id.into(),
+            resolved_id: None,
+            description: None,
+            provider: None,
+            efforts: Vec::new(),
+            default_effort: None,
+            is_default: false,
+            parameters: Vec::new(),
+            variants: Vec::new(),
+            image_input: None,
+            audio_input,
+        };
+        let status = ProviderStatus {
+            kind: ProviderKind::Opencode,
+            display_name: "OpenCode".into(),
+            available: true,
+            binary_path: None,
+            version: None,
+            unavailable_reason: None,
+            supported_permission_modes: PermissionMode::ALL.to_vec(),
+            supports_fork: true,
+            supports_model_switch: true,
+            supports_effort_switch: true,
+            supported_efforts: vec![],
+            models: vec![model("p/deaf", Some(false)), model("p/hearing", Some(true)), model("p/mystery", None)],
+            instances: vec!["default".into()],
+        };
+        let cache_key =
+            serde_json::to_string(&(Some(thread.project_id), Some(&thread.cwd), &fixture.orchestrator.inner.settings.get().providers))
+                .unwrap();
+        fixture.orchestrator.inner.provider_catalogs.get_or_refresh(cache_key, false, || async { vec![status] }).await;
+        let audio_message = || UserMessage {
+            parts: vec![
+                ContentPart::Text { text: "listen to this".into() },
+                ContentPart::Audio {
+                    media_type: "audio/wav".into(),
+                    data: "UklGRg==".into(),
+                    name: Some("note.wav".into()),
+                    duration_ms: Some(2000),
+                },
+            ],
+        };
+        let turns_started = |fixture: &Fixture| {
+            fixture
+                .store
+                .events_for_thread(thread.id)
+                .unwrap()
+                .iter()
+                .filter(|event| matches!(event.payload, EventPayload::TurnStarted { .. }))
+                .count()
+        };
+
+        // Direct send: refused before anything is persisted, naming the file.
+        let error = fixture
+            .orchestrator
+            .send_client_message(methods::ThreadsSendParams {
+                thread_id: thread.id,
+                message: audio_message(),
+                message_id: Some(Uuid::now_v7()),
+            })
+            .await
+            .unwrap_err();
+        assert!(error.downcast_ref::<super::audio_capability::AudioInputRefused>().is_some(), "{error:#}");
+        assert!(error.to_string().contains("note.wav"), "{error:#}");
+        let problem = crate::problem::problem_from(&error);
+        assert_eq!(problem.subject.as_deref(), Some(super::audio_capability::MODEL_AUDIO_INPUT_SUBJECT));
+        assert_eq!(turns_started(&fixture), 0);
+
+        // Queued: held at the head with a reason, released by a model switch.
+        let queued_id = Uuid::now_v7();
+        fixture.orchestrator.enqueue(methods::QueuedMessage { id: queued_id, thread_id: thread.id, message: audio_message() }).unwrap();
+        assert!(fixture.orchestrator.drain_queues().await.unwrap(), "held head reports waiting");
+        let queued = fixture.store.queue_list(Some(thread.id)).unwrap();
+        assert_eq!(queued.len(), 1);
+        let blocked = fixture.orchestrator.queue_blocked(&queued).await;
+        assert_eq!(blocked.len(), 1);
+        assert!(blocked[0].reason.contains("can't hear audio"), "{}", blocked[0].reason);
+        thread.model = Some("p/hearing".into());
+        fixture.store.thread_upsert(&thread).unwrap();
+        fixture.orchestrator.drain_queues().await.unwrap();
+        assert!(fixture.store.queue_list(Some(thread.id)).unwrap().is_empty(), "switch released the queued recording");
+        assert_eq!(turns_started(&fixture), 1);
+    }
+
+    #[tokio::test]
     async fn picker_refusals_remember_definitive_refusals_only() {
         let fixture = Fixture::new();
         let thread = fixture.thread_with_provider(ThreadStatus::Idle, ProviderKind::Opencode);
@@ -7841,6 +8210,7 @@ mod tests {
                 parameters: Vec::new(),
                 variants: Vec::new(),
                 image_input: None,
+                audio_input: None,
             }],
             instances: vec!["default".into()],
         };
@@ -7939,6 +8309,7 @@ mod tests {
                 parameters: Vec::new(),
                 variants: Vec::new(),
                 image_input: None,
+                audio_input: None,
             }],
             instances: vec!["default".into()],
         }
@@ -11919,6 +12290,163 @@ mod tests {
         fixture.orchestrator.release_queue_claim(thread.id, first.id);
         fixture.orchestrator.move_queued(thread.id, fourth.id, first.id).unwrap();
         assert_eq!(order(), vec![fourth.id, first.id, second.id]);
+    }
+
+    #[tokio::test]
+    async fn queue_merge_folds_adjacent_followups_keeping_order_and_attachments() {
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Running);
+        // Attachments queue only once their upload reached this machine.
+        let assets = &fixture.orchestrator.inner.paths.assets;
+        std::fs::create_dir_all(assets).unwrap();
+        let attachment = |name: &str| {
+            let id = Uuid::now_v7();
+            std::fs::write(assets.join(id.to_string()), "png").unwrap();
+            let info =
+                methods::AssetInfo { id, name: name.into(), media_type: "image/png".into(), size: 3, created_at: chrono::Utc::now() };
+            fixture.store.asset_insert(&info).unwrap();
+            ContentPart::Attachment { asset_id: id, name: name.into(), media_type: "image/png".into(), size: 3, duration_ms: None }
+        };
+        let first = methods::QueuedMessage {
+            id: Uuid::now_v7(),
+            thread_id: thread.id,
+            message: UserMessage { parts: vec![ContentPart::Text { text: "look at this".into() }, attachment("a.png")] },
+        };
+        let second = methods::QueuedMessage {
+            id: Uuid::now_v7(),
+            thread_id: thread.id,
+            message: UserMessage { parts: vec![attachment("b.png"), ContentPart::Text { text: "and this".into() }] },
+        };
+        let third = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("third") };
+        for item in [&first, &second, &third] {
+            fixture.orchestrator.enqueue(item.clone()).unwrap();
+        }
+        fixture.orchestrator.merge_queued(thread.id, second.id, first.id).unwrap();
+        let queue = fixture.store.queue_list(Some(thread.id)).unwrap();
+        // The merged row keeps the first position; the absorbed row is gone.
+        assert_eq!(queue.iter().map(|item| item.id).collect::<Vec<_>>(), vec![first.id, third.id]);
+        let names: Vec<String> = queue[0]
+            .message
+            .parts
+            .iter()
+            .map(|part| match part {
+                ContentPart::Text { text } => format!("text:{text}"),
+                ContentPart::Attachment { name, .. } => format!("file:{name}"),
+                other => format!("other:{other:?}"),
+            })
+            .collect();
+        // Parts stay in order: attachments keep their relative order and paragraph.
+        assert_eq!(names, vec!["text:look at this", "file:a.png", "text:\n\n", "file:b.png", "text:and this"]);
+        // The merged result stays editable in place.
+        let edited = methods::QueuedMessage { message: UserMessage::text("both, edited"), ..queue[0].clone() };
+        fixture.orchestrator.update_queued(edited).unwrap();
+        assert_eq!(fixture.store.queue_list(Some(thread.id)).unwrap()[0].message.plain_text(), "both, edited");
+    }
+
+    #[tokio::test]
+    async fn queue_merge_refuses_gone_stale_boundary_and_incompatible_rows() {
+        use super::QueueMergeRefused;
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Running);
+        let queued = |text: &str| methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text(text) };
+        let (first, second, third) = (queued("first"), queued("second"), queued("third"));
+        for item in [&first, &second, &third] {
+            fixture.orchestrator.enqueue(item.clone()).unwrap();
+        }
+        let refused = |result: anyhow::Result<()>| result.unwrap_err().downcast::<QueueMergeRefused>().unwrap();
+        let order = || fixture.store.queue_list(Some(thread.id)).unwrap().iter().map(|item| item.id).collect::<Vec<_>>();
+
+        // Adjacent only, in this order: skipping a row, or folding backwards, is stale.
+        assert_eq!(refused(fixture.orchestrator.merge_queued(thread.id, third.id, first.id)), QueueMergeRefused::Stale);
+        assert_eq!(refused(fixture.orchestrator.merge_queued(thread.id, first.id, second.id)), QueueMergeRefused::Stale);
+        assert_eq!(refused(fixture.orchestrator.merge_queued(thread.id, second.id, second.id)), QueueMergeRefused::Stale);
+        // A removed row is gone, on either side.
+        fixture.orchestrator.remove_queued(thread.id, third.id).unwrap();
+        assert_eq!(refused(fixture.orchestrator.merge_queued(thread.id, third.id, second.id)), QueueMergeRefused::Gone);
+        assert_eq!(refused(fixture.orchestrator.merge_queued(thread.id, second.id, third.id)), QueueMergeRefused::Gone);
+        assert_eq!(order(), vec![first.id, second.id]);
+
+        // Different dispatch settings refuse: the second row was queued for
+        // another permission mode than the first.
+        fixture
+            .store
+            .meta_set(&format!("queue_permission:{}", second.id), &serde_json::to_string(&PermissionMode::FullAccess).unwrap())
+            .unwrap();
+        assert_eq!(refused(fixture.orchestrator.merge_queued(thread.id, second.id, first.id)), QueueMergeRefused::Incompatible);
+        fixture
+            .store
+            .meta_set(
+                &format!("queue_permission:{}", second.id),
+                &fixture.store.meta_get(&format!("queue_permission:{}", first.id)).unwrap().unwrap(),
+            )
+            .unwrap();
+
+        // A relayed source refuses on either side.
+        let relayed = methods::QueuedMessage {
+            id: Uuid::now_v7(),
+            thread_id: thread.id,
+            message: UserMessage {
+                parts: vec![ContentPart::ThreadMessage {
+                    message_id: Uuid::now_v7(),
+                    from_thread_id: None,
+                    from_title: "Koko".into(),
+                    purpose: ThreadMessagePurpose::Message,
+                    reply_to: None,
+                    body: "relayed".into(),
+                }],
+            },
+        };
+        fixture.orchestrator.enqueue(relayed.clone()).unwrap();
+        assert_eq!(refused(fixture.orchestrator.merge_queued(thread.id, relayed.id, second.id)), QueueMergeRefused::Incompatible);
+        fixture.orchestrator.remove_queued(thread.id, relayed.id).unwrap();
+
+        // The dispatch boundary: neither side of a merge may be the claimed
+        // head already sending, while merges below it proceed.
+        let fourth = queued("fourth");
+        fixture.orchestrator.enqueue(fourth.clone()).unwrap();
+        assert_eq!(fixture.orchestrator.claim_queue_head(thread.id, first.id).unwrap(), Some(first.id));
+        assert_eq!(refused(fixture.orchestrator.merge_queued(thread.id, second.id, first.id)), QueueMergeRefused::Boundary);
+        fixture.orchestrator.merge_queued(thread.id, fourth.id, second.id).unwrap();
+        assert_eq!(order(), vec![first.id, second.id]);
+        fixture.orchestrator.release_queue_claim(thread.id, first.id);
+        fixture.orchestrator.merge_queued(thread.id, second.id, first.id).unwrap();
+        assert_eq!(order(), vec![first.id]);
+        assert_eq!(fixture.store.queue_list(Some(thread.id)).unwrap()[0].message.plain_text(), "first\n\nsecond\n\nfourth");
+    }
+
+    #[tokio::test]
+    async fn a_direct_send_queues_behind_a_claimed_head_still_connecting() {
+        // Delayed server updates across the turn boundary: the head is
+        // claimed and its turn is connecting, but the thread still reads
+        // idle. A follow-up sent now must stay in the queue, in order,
+        // never start ahead of the message already waiting.
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let waiting = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("waiting") };
+        fixture.orchestrator.enqueue(waiting.clone()).unwrap();
+        assert_eq!(fixture.orchestrator.claim_queue_head(thread.id, waiting.id).unwrap(), Some(waiting.id));
+        let receipt = fixture
+            .orchestrator
+            .send_client_message(methods::ThreadsSendParams {
+                thread_id: thread.id,
+                message: UserMessage::text("follow-up"),
+                message_id: Some(Uuid::now_v7()),
+            })
+            .await
+            .unwrap();
+        assert!(receipt.queued, "the follow-up queues behind the connecting head");
+        let queue = fixture.store.queue_list(Some(thread.id)).unwrap();
+        assert_eq!(queue.iter().map(|item| item.message.plain_text()).collect::<Vec<_>>(), vec!["waiting", "follow-up"]);
+        assert!(
+            !fixture
+                .store
+                .events_for_thread(thread.id)
+                .unwrap()
+                .iter()
+                .any(|event| matches!(event.payload, EventPayload::TurnStarted { .. })),
+            "no turn started ahead of the waiting message"
+        );
+        fixture.orchestrator.release_queue_claim(thread.id, waiting.id);
     }
 
     #[tokio::test]

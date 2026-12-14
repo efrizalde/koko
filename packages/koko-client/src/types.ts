@@ -260,6 +260,8 @@ export interface ProviderModel {
   variants?: ModelVariant[];
   /** Whether the model accepts image input, when the harness reports it. Absent is unknown and never blocks. */
   image_input?: boolean | null;
+  /** Whether the model accepts audio input, when the harness reports it. Absent is unknown: audio travels as a file reference and never blocks. */
+  audio_input?: boolean | null;
 }
 
 export interface ModelParameter {
@@ -799,6 +801,8 @@ export type ContentPart =
   | ThreadMessagePart
   | AgentResultsPart
   | { type: "image"; media_type: string; data: string }
+  /** Inline audio in its original format. The daemon writes this only into the provider's copy; stored messages keep the attachment. */
+  | { type: "audio"; media_type: string; data: string; name?: string | null; duration_ms?: number | null }
   /** A large image stored outside the event log (0.24+). */
   | { type: "media"; media: MediaRef }
   | {
@@ -807,6 +811,8 @@ export type ContentPart =
       name: string;
       media_type: string;
       size: number;
+      /** Playing time of an audio attachment, when the daemon read it from the file header. */
+      duration_ms?: number | null;
     }
   | { type: "file_mention"; path: string }
   | { type: "skill"; name: string; path: string }
@@ -1629,6 +1635,8 @@ export type EventPayload =
   | { kind: "message_queue_updated"; message: QueuedMessage }
   /** A queued follow-up moved one position, past the neighbor it crossed; the two rows swap places. */
   | { kind: "message_queue_moved"; message_id: MessageId; anchor_id: MessageId }
+  /** A queued follow-up merged into the one directly before it; `message` is the merged follow-up at the first row's place. */
+  | { kind: "message_queue_merged"; message: QueuedMessage; merged_id: MessageId }
   /** A message was pinned or unpinned; `pin` carries the full record when pinning. */
   | { kind: "message_pin_updated"; message_id: MessageId; pinned: boolean; pin?: MessagePin }
   | { kind: "subagent_message_updated"; message: SubagentMessage }
@@ -3409,6 +3417,8 @@ export interface ProviderSettings {
   allow_lending?: boolean;
   /** The user's declaration of image support per model selector, overriding the harness report. */
   model_image_input?: Record<string, boolean>;
+  /** The user's declaration of audio support per model selector, overriding the harness report. */
+  model_audio_input?: Record<string, boolean>;
 }
 
 /** When Koko compacts a long thread left idle. */
@@ -4197,6 +4207,7 @@ export interface AcpAgentCapabilities {
   list_sessions: boolean;
   fork: boolean;
   images: boolean;
+  audio?: boolean;
   mcp_http: boolean;
   auth_methods?: AcpAuthMethod[];
 }
@@ -6323,6 +6334,11 @@ export interface Methods {
   /** Move one queued follow-up one position past the neighbor it names; a stale anchor refuses with a typed problem. */
   "queue.move": [
     { thread_id: ThreadId; id: MessageId; anchor_id: MessageId },
+    Record<string, never>,
+  ];
+  /** Merge a queued follow-up into the one directly before it; a changed queue refuses with a typed problem. */
+  "queue.merge": [
+    { thread_id: ThreadId; id: MessageId; into_id: MessageId },
     Record<string, never>,
   ];
   /** Pin or unpin one message; idempotent, returns the thread's pins in transcript order. */

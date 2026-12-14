@@ -344,6 +344,7 @@ fn every_unsafe_case_discards_the_copy() {
                     name: "a.pdf".into(),
                     media_type: "application/pdf".into(),
                     size: 1,
+                    duration_ms: None,
                 });
                 log.turn(message, "seen");
             }),

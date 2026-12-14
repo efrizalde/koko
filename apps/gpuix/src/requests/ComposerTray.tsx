@@ -24,7 +24,9 @@ import { G } from '../composer/glyphs.ts'
 import { Dim, Leave, useLeavingList } from '../composer/motion.tsx'
 import { SECTION_LABEL, SectionLabel } from '../composer/Menu.tsx'
 import { canSteer } from '../../../../packages/koko-client/src/steering.ts'
-import { moveQueued, removeQueued, requestQueuedEdit, steerQueued } from '../composer/store.ts'
+import { mergeQueued, moveQueued, removeQueued, requestQueuedEdit, steerQueued, useComposer } from '../composer/store.ts'
+import { canMergeQueued, mergeConfirmation } from '../../../../packages/koko-client/src/queueMerge.ts'
+import { Dialog, DialogHeader } from '../nav/overlay.tsx'
 import { N } from '../nav/glyphs.ts'
 import { useApp, type StateThread } from '../state.ts'
 import { Chevron } from '../motion/Chevron.tsx'
@@ -182,6 +184,7 @@ function TrayBody({ data, open }: { data: TrayData; open: boolean }) {
   const { threadId, subagents, tasks, helpers, queued } = data
   // Queued rows keep their last frame to leave (removed by hand, or sent when the turn ends); the others just go.
   const [entries, gone] = useLeavingList(queued)
+  const editingId = useComposer(d => d.queuedEditing[threadId])
   const steerable = useApp(s => {
     if (!entries.length) return false
     const thread = s.threads.find(x => x.id === threadId)
@@ -204,7 +207,10 @@ function TrayBody({ data, open }: { data: TrayData; open: boolean }) {
     { key: 'helpers', leaving: false, rows: helpers.map(child => ({ key: child.id, node: <HelperRow key={child.id} thread={child} /> })) },
     { key: 'queued', leaving: queued.length === 0, rows: entries.map(({ item, leaving, fresh }) => {
       const at = leaving ? -1 : liveIndex++
-      const row = <QueuedRow item={item} threadId={threadId} steerable={steerable} canMoveUp={at > 0} canMoveDown={at >= 0 && at < queued.length - 1} />
+      const previousId = at > 0 ? queued[at - 1]!.id : null
+      const row = <QueuedRow item={item} threadId={threadId} steerable={steerable} canMoveUp={at > 0} canMoveDown={at >= 0 && at < queued.length - 1}
+        canMerge={at > 0 && canMergeQueued(queued, item.id) && editingId !== item.id && editingId !== previousId}
+        confirmOrder={at > 0 ? mergeConfirmation(queued, item.id)?.order ?? null : null} />
       const offset = leaving ? undefined : slide?.(item.id, at)
       // The wrapper is always there: adding it only during a slide would remount the row and drop its focus.
       const slid = <div paintTransform={offset} style={{ display: 'flex', flexDirection: 'column' }}>{row}</div>
@@ -456,7 +462,7 @@ const HelperRow = memo(function HelperRow({ thread }: { thread: Thread }) {
   )
 })
 
-const QueuedRow = memo(function QueuedRow({ item, threadId, steerable, canMoveUp, canMoveDown }: { item: QueuedMessage; threadId: string; steerable: boolean; canMoveUp: boolean; canMoveDown: boolean }) {
+const QueuedRow = memo(function QueuedRow({ item, threadId, steerable, canMoveUp, canMoveDown, canMerge, confirmOrder }: { item: QueuedMessage; threadId: string; steerable: boolean; canMoveUp: boolean; canMoveDown: boolean; canMerge: boolean; confirmOrder: string[] | null }) {
   const t = useTheme()
   const { renderer } = useGpuix()
   const preview = useMemo(() => queuedPreview(item.message), [item.message])
@@ -468,6 +474,19 @@ const QueuedRow = memo(function QueuedRow({ item, threadId, steerable, canMoveUp
   const edit = () => { if (!requestQueuedEdit(threadId, item)) reportError('Unable to edit follow-up', new Error('The composer is not open for this chat.')) }
   // One position per move, past the neighbor crossed; a refusal re-reads the queue and says why (`queueMove.ts`).
   const move = (direction: 'up' | 'down') => void moveQueued(threadId, item.id, direction).catch(e => reportError('Unable to move follow-up', e))
+  // Merge folds this follow-up into the one before it, keeping that row's
+  // place; when an attachment would change paragraph, the order it will
+  // send in is confirmed first (`queueMerge.ts`).
+  const [confirming, setConfirming] = useState(false)
+  const [merging, setMerging] = useState(false)
+  const merge = () => {
+    if (confirmOrder && !confirming) { setConfirming(true); return }
+    setMerging(true)
+    void mergeQueued(threadId, item.id)
+      .then(() => setConfirming(false))
+      .catch(e => reportError('Unable to merge follow-ups', e))
+      .finally(() => setMerging(false))
+  }
   // A keyboard move keeps the reader on this row: focus returns to the move button that can still move it
   // (the same direction first, so holding the path walks the row to the end, then offers the way back).
   const upButton = useRef<PublicInstance | null>(null)
@@ -493,8 +512,8 @@ const QueuedRow = memo(function QueuedRow({ item, threadId, steerable, canMoveUp
     if (e.key === 'up' && canMoveUp) moveByKeyboard('up')
     else if (e.key === 'down' && canMoveDown) moveByKeyboard('down')
   }
-  const actions = <QueuedActions item={item} canMoveUp={canMoveUp} canMoveDown={canMoveDown} steerable={steerable} move={move} markKeyboardMove={markKeyboardMove} edit={edit} steer={steer} remove={remove} upButton={upButton} downButton={downButton} />
-  return (
+  const actions = <QueuedActions item={item} canMoveUp={canMoveUp} canMoveDown={canMoveDown} canMerge={canMerge} steerable={steerable} move={move} markKeyboardMove={markKeyboardMove} edit={edit} merge={merge} steer={steer} remove={remove} upButton={upButton} downButton={downButton} />
+  return (<>
     <Row testId={`queued-${item.id}`} hoverable={false} onKeyDown={onKeyDown}
       glyph={thumb && preview.imagesOnly
         ? <img src={thumb} objectFit="cover" style={{ width: 16, height: 16, borderRadius: 4, borderWidth: 1, borderColor: outline }} />
@@ -507,18 +526,36 @@ const QueuedRow = memo(function QueuedRow({ item, threadId, steerable, canMoveUp
         ? <Meta shrink color={t.warning}>{item.blocked_reason}</Meta>
         : preview.detail && <Meta shrink>{preview.detail}</Meta>}
     </Row>
-  )
+    {confirming && confirmOrder && (
+      <Dialog testId={`queued-merge-confirm-${item.id}`} width={430} onClose={() => { if (!merging) setConfirming(false) }}>
+        <DialogHeader title="Merge these follow-ups?" description="Editing the merged message would move an attachment to another paragraph. It will send in this order:" onClose={() => setConfirming(false)} />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, paddingLeft: 16, paddingRight: 16, paddingTop: 4, paddingBottom: 4 }}>
+          {confirmOrder.map((line, index) => (
+            <div key={index} style={{ display: 'flex', gap: 8, minWidth: 0 }}>
+              <Label color={ink(t, 0.42)} size={13} lineHeight={18}>{`${index + 1}.`}</Label>
+              <Label color={ink(t, 0.85)} size={13} lineHeight={18} truncate>{line}</Label>
+            </div>
+          ))}
+        </div>
+        <div style={{ display: 'flex', justifyContent: 'flex-end', padding: 12, gap: 8 }}>
+          <Button size="lg" disabled={merging} onClick={() => setConfirming(false)}>Cancel</Button>
+          <Button testId={`queued-merge-confirm-merge-${item.id}`} size="lg" variant="primary" busy={merging} disabled={merging} onClick={merge}>Merge</Button>
+        </div>
+      </Dialog>
+    )}
+  </>)
 })
 
 /** The queued row's actions. A child component so `useRowFocus` runs inside the row's
  *  provider: calling it in QueuedRow's own body reads no provider and keyboard focus
  *  would never reveal the actions. */
-function QueuedActions({ item, canMoveUp, canMoveDown, steerable, move, markKeyboardMove, edit, steer, remove, upButton, downButton }: { item: QueuedMessage; canMoveUp: boolean; canMoveDown: boolean; steerable: boolean; move: (direction: 'up' | 'down') => void; markKeyboardMove: (direction: 'up' | 'down') => void; edit: () => void; steer: () => void; remove: () => void; upButton: RefObject<PublicInstance | null>; downButton: RefObject<PublicInstance | null> }) {
+function QueuedActions({ item, canMoveUp, canMoveDown, canMerge, steerable, move, markKeyboardMove, edit, merge, steer, remove, upButton, downButton }: { item: QueuedMessage; canMoveUp: boolean; canMoveDown: boolean; canMerge: boolean; steerable: boolean; move: (direction: 'up' | 'down') => void; markKeyboardMove: (direction: 'up' | 'down') => void; edit: () => void; merge: () => void; steer: () => void; remove: () => void; upButton: RefObject<PublicInstance | null>; downButton: RefObject<PublicInstance | null> }) {
   const focus = useRowFocus()
   return <>
     <IconButton ref={upButton} testId={`queued-move-up-${item.id}`} label="Move follow-up up" icon={N.arrowUp} glyph={12} size="sm" disabled={!canMoveUp} onClick={() => move('up')} onKeyboard={() => markKeyboardMove('up')} {...focus} />
     <IconButton ref={downButton} testId={`queued-move-down-${item.id}`} label="Move follow-up down" icon={N.arrowDown} glyph={12} size="sm" disabled={!canMoveDown} onClick={() => move('down')} onKeyboard={() => markKeyboardMove('down')} {...focus} />
     <Button testId={`queued-edit-${item.id}`} variant="ghost" size="sm" onClick={edit} {...focus}>Edit</Button>
+    {canMerge && <Button testId={`queued-merge-${item.id}`} variant="ghost" size="sm" onClick={merge} {...focus}>Merge</Button>}
     {steerable && <Button testId={`queued-steer-${item.id}`} variant="ghost" size="sm" onClick={steer} {...focus}>Steer now</Button>}
     <IconButton testId={`queued-remove-${item.id}`} label="Remove queued follow-up" icon={G.x} glyph={12} size="sm" onClick={remove} {...focus} />
   </>
