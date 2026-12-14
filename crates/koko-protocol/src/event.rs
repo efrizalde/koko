@@ -62,6 +62,13 @@ pub enum EventPayload {
         message_id: MessageId,
         anchor_id: MessageId,
     },
+    /// A queued follow-up merged into the one directly before it: `message`
+    /// is the merged follow-up at the first row's position, and `merged_id`
+    /// is the later row it absorbed, which leaves the queue.
+    MessageQueueMerged {
+        message: crate::methods::QueuedMessage,
+        merged_id: MessageId,
+    },
     /// A message was pinned or unpinned. Emitted with no turn id: a pin is
     /// the user's organization of the thread, never part of a turn, so a
     /// rewind never truncates it. `pin` carries the full record when pinning.
@@ -515,6 +522,7 @@ impl EventPayload {
             Self::MessageRemoved { .. } => "message_removed",
             Self::MessageQueueUpdated { .. } => "message_queue_updated",
             Self::MessageQueueMoved { .. } => "message_queue_moved",
+            Self::MessageQueueMerged { .. } => "message_queue_merged",
             Self::MessagePinUpdated { .. } => "message_pin_updated",
             Self::SubagentMessageUpdated { .. } => "subagent_message_updated",
             Self::MessageSteered { .. } => "message_steered",
