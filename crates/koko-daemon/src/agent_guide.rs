@@ -10,7 +10,7 @@
 use std::collections::BTreeSet;
 
 /// Bumped with every wording change so a changed guide is a deliberate act.
-pub(crate) const GUIDE_VERSION: u32 = 28;
+pub(crate) const GUIDE_VERSION: u32 = 29;
 
 /// Hard ceiling for the rendered guide (about 1.5k tokens at 4 bytes a token).
 #[cfg(test)]
@@ -51,8 +51,12 @@ fn describe(tools: &[(&str, &str)]) -> String {
     }
 }
 
-const THREAD_TOOLS: [(&str, &str); 3] =
-    [("koko_threads_search", "find threads"), ("koko_thread_read", "read a thread"), ("koko_thread_send", "message a thread")];
+const THREAD_TOOLS: [(&str, &str); 4] = [
+    ("koko_threads_search", "find threads"),
+    ("koko_thread_read", "read a thread"),
+    ("koko_thread_send", "message a thread"),
+    ("koko_thread_rename", "rename yours"),
+];
 
 const INSPECT_TOOLS: [(&str, &str); 4] = [
     ("koko_list_terminals", "terminals the user opened"),
@@ -116,10 +120,7 @@ pub(crate) fn render(tools: &GuideTools) -> String {
     if !threads.is_empty() || !inspect.is_empty() || tools.has("koko_project_map") {
         out.push_str("\n## Threads and the workspace\n");
         if !threads.is_empty() {
-            out.push_str(&format!(
-                "Work with the user's other Koko threads using {}. A `@thread[<id>] Title` in the user's message refers to one.\n",
-                describe(&threads)
-            ));
+            out.push_str(&format!("Thread tools: {}. A `@thread[<id>] Title` in the user's message refers to one.\n", describe(&threads)));
         }
         out.push_str(
             "References in the user's message: a thread reference names its agent and folder; read it with `koko_thread_read` first. A pull-request reference names one pull request; read it with `gh pr view <n>` in the named folder, and read \"could not be reached\" as unavailable from this machine, not withdrawn. A project reference names another folder for context only; your workspace and permissions are unchanged. A model reference names a harness and model: when asked to delegate to it, pass exactly those to `koko_agent_delegate`.\n",
@@ -243,7 +244,7 @@ mod tests {
             include_str!("agent_guide_full.golden.txt").replace("\r\n", "\n"),
             "guide wording changed: bump GUIDE_VERSION and update the golden file (KOKO_UPDATE_GOLDEN=1)"
         );
-        assert_eq!(GUIDE_VERSION, 28);
+        assert_eq!(GUIDE_VERSION, 29);
     }
 
     #[test]
@@ -279,6 +280,8 @@ mod tests {
 
         let threads = guide_for(&["koko_thread_read"]);
         assert!(threads.contains("`koko_thread_read` (read a thread)") && !threads.contains("koko_thread_send"));
+        assert!(!threads.contains("koko_thread_rename"));
+        assert!(guide_for(&["koko_thread_rename"]).contains("`koko_thread_rename` (rename yours)"));
 
         let reading = guide_for(&["koko_thread_read", "koko_note_read"]);
         assert!(!reading.contains("## Helpers") && !reading.contains("The user's computer"));

@@ -1,5 +1,5 @@
 // How the transcript reads Koko's orchestration tools (`koko_agent_*`, `koko_thread_send`,
-// `koko_thread_interrupt`). Every harness spells a tool its own way (`mcp__koko__koko_agent_delegate`
+// `koko_thread_interrupt`, `koko_thread_rename`). Every harness spells a tool its own way (`mcp__koko__koko_agent_delegate`
 // for Claude, the bare name for pi) and wraps the daemon's JSON object in its own envelope; this module
 // recognises both. Pure, so the mobile client can reuse it.
 
@@ -14,9 +14,10 @@ export type OrchestrationToolName =
   | "agent_cancel"
   | "agent_capabilities"
   | "thread_interrupt"
+  | "thread_rename"
   | "thread_send";
 
-const TOOL_PATTERN = /(?:^|[^a-z0-9])koko_(agent_delegate|agent_status|agent_wait|agent_cancel|agent_capabilities|thread_interrupt|thread_send)$/;
+const TOOL_PATTERN = /(?:^|[^a-z0-9])koko_(agent_delegate|agent_status|agent_wait|agent_cancel|agent_capabilities|thread_interrupt|thread_rename|thread_send)$/;
 
 /** The orchestration tool a call ran, under any harness's namespacing. */
 export function orchestrationTool(name: string): OrchestrationToolName | null {
@@ -245,6 +246,8 @@ export function orchestrationLabel(tool: OrchestrationToolName, complete: boolea
         return "Unable to list agents";
       case "thread_interrupt":
         return "Unable to stop a thread";
+      case "thread_rename":
+        return "Unable to rename a thread";
       case "thread_send":
         return "Unable to send a message";
     }
@@ -262,6 +265,8 @@ export function orchestrationLabel(tool: OrchestrationToolName, complete: boolea
       return complete ? "Listed available agents" : "Listing available agents";
     case "thread_interrupt":
       return complete ? "Stopped a thread" : "Stopping a thread";
+    case "thread_rename":
+      return complete ? "Renamed a thread" : "Renaming a thread";
     case "thread_send":
       return complete ? "Sent a message" : "Sending a message";
   }
