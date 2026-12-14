@@ -62,6 +62,12 @@ pub struct CreateArgs {
     /// Create it paused.
     #[arg(long)]
     paused: bool,
+    /// Pre-run check command: exit zero runs, non-zero records a skipped run.
+    #[arg(long)]
+    check: Option<String>,
+    /// Run this command instead of a prompt; its output is the run's result and no thread is created.
+    #[arg(long)]
+    script: Option<String>,
     prompt: Vec<String>,
 }
 
@@ -206,6 +212,8 @@ pub async fn run(client: &Client, cmd: SchedulesCmd, json: bool) -> Result<()> {
                 fresh_session,
                 skip_missed,
                 paused,
+                check,
+                script,
                 prompt,
             } = *args;
             let project_id = crate::resolve_project(client, &project, false).await?;
@@ -215,9 +223,12 @@ pub async fn run(client: &Client, cmd: SchedulesCmd, json: bool) -> Result<()> {
                 Some("any") => ScheduleMachine::Any,
                 Some(id) => ScheduleMachine::Fixed { machine_id: id.to_string(), name: id.to_string() },
             };
+            let prompt = if script.is_some() && prompt.is_empty() { String::new() } else { crate::join_prompt(prompt)? };
             let draft = ScheduleDraft {
                 name: name.unwrap_or_default(),
-                prompt: crate::join_prompt(prompt)?,
+                prompt,
+                pre_run_check: check,
+                script,
                 project_id,
                 provider: ProviderInstance { kind: provider.parse().map_err(|e: String| anyhow!(e))?, instance: account },
                 model,
@@ -246,7 +257,18 @@ pub async fn run(client: &Client, cmd: SchedulesCmd, json: bool) -> Result<()> {
             } else {
                 match (run.outcome, run.thread_id) {
                     (ScheduleRunOutcome::Started, Some(thread)) => println!("started thread {thread}"),
-                    _ => println!("{}", run.reason.as_deref().unwrap_or("did not start")),
+                    (ScheduleRunOutcome::Succeeded, _) => {
+                        println!("script finished");
+                        if let Some(output) = &run.output {
+                            println!("{output}");
+                        }
+                    }
+                    _ => {
+                        println!("{}", run.reason.as_deref().unwrap_or("did not start"));
+                        if let Some(output) = run.output.as_ref().or(run.check_output.as_ref()) {
+                            println!("{output}");
+                        }
+                    }
                 }
             }
         }

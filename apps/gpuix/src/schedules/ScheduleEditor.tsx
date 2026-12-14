@@ -958,7 +958,7 @@ function RunStrip({ runs }: { runs: ScheduleRun[] }) {
   return (
     <div testId="schedule-run-strip" style={{ display: 'flex', gap: 3 }}>
       {runs.slice(0, 14).reverse().map((run) => (
-        <div key={run.id} aria-label={`${outcomeLabel(run)}, ${fullWhen(run.started_at)}`} style={{ width: 12, height: 12, borderRadius: 3, backgroundColor: run.outcome === 'started' ? withAlpha(t.green, 0.75) : run.outcome === 'failed' ? t.red : run.outcome === 'skipped' ? c.chip.hover : 'transparent', borderWidth: run.outcome === 'starting' ? 1 : 0, borderColor: t.textTertiary }} />
+        <div key={run.id} aria-label={`${outcomeLabel(run)}, ${fullWhen(run.started_at)}`} style={{ width: 12, height: 12, borderRadius: 3, backgroundColor: run.outcome === 'started' || run.outcome === 'succeeded' ? withAlpha(t.green, 0.75) : run.outcome === 'failed' ? t.red : run.outcome === 'skipped' ? c.chip.hover : 'transparent', borderWidth: run.outcome === 'starting' ? 1 : 0, borderColor: t.textTertiary }} />
       ))}
     </div>
   )
@@ -985,7 +985,7 @@ function PastRuns({ schedule }: { schedule: ListedSchedule }) {
       {error && <Label color={t.red} size={12}>{error}</Label>}
       {runs && runs.length === 0 && <Label color={t.textSecondary} size={13} lineHeight={19.5}>No runs yet.</Label>}
       {runs?.map((run) => {
-        const glyph = run.outcome === 'started' ? { source: ICONS.check, color: t.green } : run.outcome === 'failed' ? { source: ICONS.failed, color: t.red } : run.outcome === 'skipped' ? null : { source: N.clock, color: t.textTertiary }
+        const glyph = run.outcome === 'started' || run.outcome === 'succeeded' ? { source: ICONS.check, color: t.green } : run.outcome === 'failed' ? { source: ICONS.failed, color: t.red } : run.outcome === 'skipped' ? null : { source: N.clock, color: t.textTertiary }
         return (
           <div key={run.id} testId={`schedule-run-${run.id}`} style={{ display: 'flex', alignItems: 'flex-start', gap: 10, minHeight: 40, paddingTop: 6, paddingBottom: 6 }}>
             <div style={{ display: 'flex', width: 16, height: 18, alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>{glyph ? <Icon source={glyph.source} size={14} color={glyph.color} /> : <div style={{ width: 9, height: 2, borderRadius: 1, backgroundColor: t.textTertiary }} />}</div>
@@ -994,6 +994,9 @@ function PastRuns({ schedule }: { schedule: ListedSchedule }) {
               <Label color={t.textTertiary} size={12} lineHeight={16}>
                 {[fullWhen(run.started_at), run.reason ?? run.machine_name].filter(Boolean).join(' · ')}
               </Label>
+              {(run.output ?? run.check_output) && (
+                <Label color={t.textSecondary} size={12} lineHeight={16}>{(run.output ?? run.check_output)!.split('\n').slice(0, 3).join('\n')}</Label>
+              )}
             </div>
             {run.thread_id && (run.outcome === 'started' || run.outcome === 'failed') && (
               <Button testId={`schedule-run-open-${run.id}`} variant="ghost" size="sm" onClick={() => openThread(run.thread_id!, run.machine_id || schedule.holder || undefined)}>Open thread</Button>

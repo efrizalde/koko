@@ -85,6 +85,8 @@ mod schedule_remote_tests {
                 .schedule_create(ScheduleDraft {
                     name: "Nightly check".into(),
                     prompt: "Check the nightly build".into(),
+                    pre_run_check: None,
+                    script: None,
                     project_id: project_a.id,
                     provider: ProviderInstance::default_for(ProviderKind::ClaudeCode),
                     model: None,
@@ -250,6 +252,8 @@ mod schedule_remote_tests {
                 schedule_id: home.schedule.id,
                 schedule_name: home.schedule.name.clone(),
                 prompt: home.schedule.prompt.clone(),
+                pre_run_check: None,
+                script: None,
                 provider: home.schedule.provider.clone(),
                 model: None,
                 effort: None,
@@ -401,6 +405,8 @@ mod schedule_home_tests {
             ScheduleDraft {
                 name: "Conversation review".into(),
                 prompt: "Review yesterday's conversations".into(),
+                pre_run_check: None,
+                script: None,
                 project_id: self.project_a.id,
                 provider: ProviderInstance::default_for(ProviderKind::ClaudeCode),
                 model: None,
@@ -473,6 +479,8 @@ mod schedule_home_tests {
             outcome: ScheduleRunOutcome::Skipped,
             reason: Some("skipped".into()),
             ended_at: None,
+            check_output: None,
+            output: None,
         };
         let claim = koko_store::ScheduleClaim { expected_due: None, next_run_at: None, message_id: Uuid::now_v7() };
         assert!(pair.a.state.store.schedule_claim(&run, &claim).unwrap());
