@@ -42,6 +42,15 @@ import {
   insertComposerPart,
 } from "../state/capabilities";
 import { inlineTokenSources, isInlinePart, pickedToken, sameReference } from "../state/inlineMessage";
+import {
+  appendDraftAttachments,
+  assembleMessageParts,
+  attachmentMediaType,
+  attachmentReferences,
+  restoreDraftAttachments,
+  type AttachmentMention,
+  type DraftAttachment,
+} from "../state/attachmentMentions";
 import { threadLinksInText } from "../../../../packages/koko-client/src/threadReferences";
 import { ComposerSuggestions } from "./ComposerSuggestions";
 import { ComposerControls } from "./ComposerControls";
@@ -201,14 +210,15 @@ function UploadChip({
     entry.state === "done" &&
     !!entry.result &&
     isTextAttachment(entry.result.name, entry.result.media_type);
+  const mention = `@${entry.meta.label}`;
   const label =
     entry.state === "failed"
-      ? `${entry.meta.name} couldn't attach. Tap to try again`
+      ? `${entry.meta.name} (${mention}) couldn't attach. Tap to try again`
       : entry.state === "done"
         ? isText
-          ? `Preview ${entry.meta.name}`
-          : `Remove ${entry.meta.name}`
-        : `Attaching ${entry.meta.name}`;
+          ? `Preview ${entry.meta.name} (${mention})`
+          : `Remove ${entry.meta.name} (${mention})`
+        : `Attaching ${entry.meta.name} (${mention})`;
   return (
     <Animated.View
       style={{ opacity: hidden ? 0 : 1 }}
@@ -257,6 +267,9 @@ function UploadChip({
               <T variant="footnote" numberOfLines={1} tone={entry.state === "failed" ? "negative" : undefined} style={{ flexShrink: 1 }}>
                 {entry.meta.name}
               </T>
+              <T variant="footnote" tone="secondary">
+                {mention}
+              </T>
             </View>
           )}
           {(entry.state === "queued" || entry.state === "uploading") && (
@@ -285,6 +298,22 @@ function UploadChip({
               }}
             >
               <Icon name="arrow.clockwise" size={16} color={colors.negative} />
+            </View>
+          )}
+          {isImage && (
+            <View
+              pointerEvents="none"
+              style={{
+                position: "absolute",
+                left: 3,
+                bottom: 3,
+                borderRadius: 999,
+                paddingHorizontal: 6,
+                paddingVertical: 2,
+                backgroundColor: colors.surface,
+              }}
+            >
+              <T variant="caption">{mention}</T>
             </View>
           )}
           {entry.state === "uploading" && entry.progress !== undefined && (
@@ -394,6 +423,7 @@ export const Composer = memo(function Composer({
       queueKey,
       { uri, name: `Photo-${Date.now()}.jpg`, mimeType: "image/jpeg" },
       uploadOwner,
+      attachments.flatMap((entry) => (entry.label ? [entry.label] : [])),
     );
     setLandingAsset(entry.id);
     return new Promise((resolve) => {
@@ -475,7 +505,9 @@ export const Composer = memo(function Composer({
     ? `${trigger.start}:${trigger.marker}:${trigger.query}`
     : "";
   const [adding, setAdding] = useState(false);
-  const [attachments, setAttachments] = useState<ContentPart[]>([]);
+  // Draft attachments carry their stable `@image1` label with them (#244);
+  // pre-uploads carry theirs in the queue manifest, across remounts.
+  const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
   const [previewingAttachment, setPreviewingAttachment] = useState<number | null>(null);
   const [previewingUpload, setPreviewingUpload] = useState<string | null>(null);
   const [selectedParts, setSelectedParts] = useState<ContentPart[]>([]);
@@ -484,6 +516,44 @@ export const Composer = memo(function Composer({
     () => inlineTokenSources(selectedParts),
     [selectedParts],
   );
+  // Every draft attachment the `@` menu can list and the text can mention,
+  // in send order: the composer's own first, then the pre-upload queue. A
+  // file still uploading already has its label, so `@image1` highlights
+  // before the upload lands and resolves to the real part on send.
+  const draftMentions = useMemo<AttachmentMention[]>(
+    () => [
+      ...attachments.flatMap((entry) =>
+        entry.label && entry.part.type === "attachment"
+          ? [{ label: entry.label, name: entry.part.name, mediaType: entry.part.media_type }]
+          : [],
+      ),
+      ...uploads.map((entry) => ({
+        label: entry.meta.label,
+        name: entry.meta.name,
+        mediaType: attachmentMediaType(entry.meta.name, entry.result?.media_type ?? entry.meta.mimeType),
+      })),
+    ],
+    [attachments, uploads],
+  );
+  const draftAttachmentRefs = useMemo(
+    () =>
+      attachmentReferences([
+        ...attachments,
+        ...uploads.map((entry) => ({
+          label: entry.meta.label,
+          part:
+            entry.result ??
+            ({
+              type: "attachment",
+              asset_id: entry.id,
+              name: entry.meta.name,
+              media_type: attachmentMediaType(entry.meta.name, entry.meta.mimeType),
+              size: entry.meta.size ?? 0,
+            } as ContentPart),
+        })),
+      ]),
+    [attachments, uploads],
+  );
   const segments = useMemo(
     () =>
       structuredSegments(
@@ -491,11 +561,11 @@ export const Composer = memo(function Composer({
         tokenSources.mentions,
         [...skillCatalog, ...tokenSources.skills],
         tokenSources.threads,
-        [],
+        draftAttachmentRefs,
         tokenSources.mentionRefs,
         tokenSources.pulls,
       ),
-    [text, tokenSources, skillCatalog],
+    [text, tokenSources, skillCatalog, draftAttachmentRefs],
   );
   const inputScrollY = useSharedValue(0);
   const highlightMotion = useAnimatedStyle(() => ({
@@ -526,10 +596,13 @@ export const Composer = memo(function Composer({
   const contextParts = useContextParts(thread?.id ?? "new");
   useEffect(() => {
     if (!contextParts.length) return;
-    setAttachments((prev) => [
-      ...prev,
-      ...contextParts.filter((part) => !isInlinePart(part)),
-    ]);
+    setAttachments((prev) =>
+      appendDraftAttachments(
+        prev,
+        contextParts.filter((part) => !isInlinePart(part)),
+        uploads.map((entry) => entry.meta.label),
+      ),
+    );
     const inline = contextParts.filter(isInlinePart);
     setSelectedParts((prev) => [
       ...prev,
@@ -585,7 +658,13 @@ export const Composer = memo(function Composer({
   useEffect(() => {
     if (promptAttachments?.length && promptAttachments !== lastPromptAttachments.current) {
       lastPromptAttachments.current = promptAttachments;
-      setAttachments(promptAttachments.filter((part) => !isInlinePart(part)));
+      setAttachments(
+        restoreDraftAttachments(
+          promptAttachments.filter((part) => !isInlinePart(part)),
+          prompt || text,
+          uploads.map((entry) => entry.meta.label),
+        ),
+      );
       // Inline references come back as chips, so an edited message keeps them.
       setSelectedParts((previous) => [
         ...previous,
@@ -630,23 +709,34 @@ export const Composer = memo(function Composer({
       }
       return;
     }
-    const sentAttachments = [...baseAttachments, ...adoptedParts];
+    // Mentioned attachments ride after their first `@image1`; unmentioned
+    // ones keep the head of the message, in draft order (#244).
+    const sentDraft: DraftAttachment[] = [
+      ...baseAttachments,
+      ...adoptedParts.map((part, index) => ({
+        part,
+        label: uploads[index]?.meta.label,
+      })),
+    ];
+    const sentRefs = attachmentReferences(sentDraft);
     const visualMessage: UserMessage = {
-      parts: [
-        ...sentAttachments,
-        ...convertTypedSlashSkills(
+      parts: assembleMessageParts(
+        sentDraft,
+        convertTypedSlashSkills(
           buildStructuredTextParts(
             sentText,
             tokenSources.mentions,
             [...skillCatalog, ...tokenSources.skills],
             tokenSources.threads,
-            [],
+            sentRefs,
             tokenSources.mentionRefs,
             tokenSources.pulls,
           ),
           skillCatalog,
         ),
-      ],
+        sentText,
+        sentRefs,
+      ),
     };
     // `$skill`, `@mention` and a typed `/skill` all need the computer's skill list.
     const structured = /(?:^|\s)[$@/#]/.test(sentText) || selectedParts.length > 0;
@@ -725,21 +815,23 @@ export const Composer = memo(function Composer({
           ).skills
         : [];
       const message: UserMessage = {
-        parts: [
-          ...sentAttachments,
-          ...convertTypedSlashSkills(
+        parts: assembleMessageParts(
+          sentDraft,
+          convertTypedSlashSkills(
             buildStructuredTextParts(
               sentText,
               tokenSources.mentions,
               [...skillItems, ...tokenSources.skills],
               tokenSources.threads,
-              [],
+              sentRefs,
               tokenSources.mentionRefs,
               tokenSources.pulls,
             ),
             skillItems,
           ),
-        ],
+          sentText,
+          sentRefs,
+        ),
       };
       const receipt = await (steering ? onSteer! : onSend)(message);
       if (outgoingId !== undefined) {
@@ -805,6 +897,7 @@ export const Composer = memo(function Composer({
                     : undefined,
             },
             uploadOwner,
+            attachments.flatMap((entry) => (entry.label ? [entry.label] : [])),
           );
         } catch (e) {
           setError(problemFor(e, "attach that file", { params: thread ? { thread_id: thread.id } : { project_id: draft.projectId } }));
@@ -1059,6 +1152,18 @@ export const Composer = memo(function Composer({
             (c) => c.name !== "compact" || !canCompact || (thread.provider.kind === "omp" && !!c.subcommands?.length),
           )}
           actions={actions}
+          attachments={draftMentions}
+          onPickAttachment={(label) => {
+            const next = insertComposerPart(
+              text,
+              selection,
+              { type: "text", text: `@${label}` },
+              true,
+            );
+            setText(next.text);
+            moveCaret(next.caret);
+            input.current?.focus();
+          }}
           onAction={runAction}
           onCatalog={setSkillCatalog}
           onDismiss={() => setDismissed(triggerKey)}
@@ -1072,7 +1177,9 @@ export const Composer = memo(function Composer({
                 previous.some((p) => sameReference(p, part)) ? previous : [...previous, part],
               );
             else if (part.type !== "text")
-              setAttachments((previous) => [...previous, part]);
+              setAttachments((previous) =>
+                appendDraftAttachments(previous, [part], uploads.map((entry) => entry.meta.label)),
+              );
             input.current?.focus();
           }}
         />
@@ -1116,7 +1223,9 @@ export const Composer = memo(function Composer({
                 padding: 4,
               }}
             >
-              {attachments.map((part, index) => {
+              {attachments.map((entry, index) => {
+                const part = entry.part;
+                const mention = entry.label ? `@${entry.label}` : null;
                 const key = sendPartKey(part, index);
                 const source = imageSource(
                   part,
@@ -1145,8 +1254,8 @@ export const Composer = memo(function Composer({
                     <Tap
                       label={
                         part.type === "attachment" && isTextAttachment(part.name, part.media_type)
-                          ? `Preview ${part.name}`
-                          : `Remove ${contextLabel(part)}`
+                          ? `Preview ${part.name}${mention ? ` (${mention})` : ""}`
+                          : `Remove ${contextLabel(part)}${mention ? ` (${mention})` : ""}`
                       }
                       disabled={busy}
                       onPress={() => {
@@ -1216,9 +1325,30 @@ export const Composer = memo(function Composer({
                             >
                               {contextLabel(part)}
                             </T>
+                            {mention && (
+                              <T variant="footnote" tone="secondary">
+                                {mention}
+                              </T>
+                            )}
                           </>
                         )}
                       </View>
+                      {source && mention && (
+                        <View
+                          pointerEvents="none"
+                          style={{
+                            position: "absolute",
+                            left: 3,
+                            bottom: 3,
+                            borderRadius: 999,
+                            paddingHorizontal: 6,
+                            paddingVertical: 2,
+                            backgroundColor: colors.surface,
+                          }}
+                        >
+                          <T variant="caption">{mention}</T>
+                        </View>
+                      )}
                       <View
                         pointerEvents="none"
                         style={
@@ -1286,11 +1416,11 @@ export const Composer = memo(function Composer({
           })()}
 
         {previewingAttachment !== null &&
-          attachments[previewingAttachment]?.type === "attachment" && (
+          attachments[previewingAttachment]?.part.type === "attachment" && (
             <AttachmentTextPreview
-              assetId={attachments[previewingAttachment].asset_id}
-              name={attachments[previewingAttachment].name}
-              size={attachments[previewingAttachment].size}
+              assetId={attachments[previewingAttachment].part.asset_id}
+              name={attachments[previewingAttachment].part.name}
+              size={attachments[previewingAttachment].part.size}
               owner={{ threadId: thread?.id }}
               onRemove={() =>
                 setAttachments((previous) =>
