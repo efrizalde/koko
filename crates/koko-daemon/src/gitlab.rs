@@ -520,6 +520,7 @@ fn parse_mr(remote: &Remote, value: &Value, settings: &ProjectSettings) -> Optio
                 "merge".into()
             },
         }),
+        merge_queue: None,
         labels: labels(value),
         checks_summary: pipeline_summary(value.get("head_pipeline")),
         repo: None,
@@ -663,6 +664,7 @@ pub(crate) async fn pr_detail(cwd: &Path, number: u64) -> Result<PrDetailResult>
         timeline_counts,
         merge_blockers: merge_blockers(&value),
         reviews_truncated: false,
+        merge_queue_required: false,
     })
 }
 
