@@ -1,7 +1,7 @@
 import { LinearGradient } from "expo-linear-gradient";
 import { router, Stack, useLocalSearchParams } from "expo-router";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Platform, RefreshControl, View } from "react-native";
+import { Platform, RefreshControl, View, useWindowDimensions } from "react-native";
 import Animated, {
   useAnimatedScrollHandler,
   useSharedValue,
@@ -10,7 +10,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { attempt, noteMenuItems } from "../src/features/noteActions";
 import { ScopeBar } from "../src/features/ScopeBar";
 import { confirm } from "../src/ui/Alert";
-import { HeaderActions } from "../src/ui/ActionMenu";
+import { ContextMenu, HeaderActions } from "../src/ui/ActionMenu";
 import {
   deleteNote,
   deleteNotes,
@@ -28,7 +28,11 @@ import {
   daysLeft,
   filterNotes,
   groupNotes,
+  notePreviewText,
+  noteProjectChips,
   noteTitle,
+  pinnedGalleryColumns,
+  pinnedGalleryRows,
   scopeNotes,
   type SearchHit,
 } from "../src/state/notesModel";
@@ -44,14 +48,19 @@ import {
   ListRow,
   SectionFooter,
   SectionHeader,
+  Swipeable,
   type SwipeAction,
 } from "../src/ui/List";
-import { Button, Empty, ErrorBanner, T } from "../src/ui/primitives";
+import { Button, Empty, ErrorBanner, Icon, T, Tap } from "../src/ui/primitives";
 import { PullRefresh } from "../src/ui/PullRefresh";
 import { ListSearch } from "../src/ui/Search";
-import { CONTENT_MAX_WIDTH, space, useTheme } from "../src/ui/theme";
+import { ProjectDot } from "../src/ui/TaskGlyphs";
+import { CONTENT_MAX_WIDTH, radius, space, useTextScale, useTheme } from "../src/ui/theme";
 import { Toast } from "../src/ui/Toast";
 import { useLists } from "../src/state/useLists";
+
+/** One pinned card: its note, where it lives, and a search snippet if any. */
+type PinnedItem = { note: NoteSummary; context: string; snippet?: string };
 
 type Row =
   | {
@@ -75,6 +84,7 @@ type Row =
       /** A thread note inside its project's disclosure. */
       nested?: boolean;
     }
+  | { key: string; kind: "gallery"; items: PinnedItem[]; last: boolean }
   | { key: string; kind: "disclosure"; title: string; count: number; open: boolean; onToggle: () => void }
   | { key: string; kind: "empty"; ids: string[] }
   | { key: string; kind: "scopeEmpty"; text: string; project?: string }
@@ -164,6 +174,118 @@ const NoteRow = memo(function NoteRow({
   );
 });
 
+/**
+ * A pinned note as a tinted gallery card: title, preview, checklist count,
+ * and a footer naming its project and age. Tap, long-press menu, and swipe
+ * actions match the rows below exactly. `height` is the row's tallest card,
+ * so footers align; until the row measures, the card sizes to its content
+ * and reports that height through `onMeasure`.
+ */
+const PinnedCard = memo(function PinnedCard({
+  item,
+  height,
+  onMeasure,
+}: {
+  item: PinnedItem;
+  height?: number;
+  onMeasure: (id: string, height: number) => void;
+}) {
+  const { colors } = useTheme();
+  const { note, context, snippet } = item;
+  const badge = checklistBadge(note);
+  const title = noteTitle(note);
+  const preview = notePreviewText(note, snippet);
+  const age = relativeTime(note.updated_at);
+  const swipe = swipeFor(note);
+  return (
+    <View
+      onLayout={(e) => {
+        if (height == null) onMeasure(note.id, e.nativeEvent.layout.height);
+      }}
+      style={{
+        flex: 1,
+        borderRadius: radius.md,
+        overflow: "hidden",
+        backgroundColor: colors.accentSoft,
+      }}
+    >
+      <Swipeable leading={swipe.leading} trailing={swipe.trailing} background={colors.accentSoft}>
+        <ContextMenu items={noteMenuItems(note)} title={title} surface={colors.accentSoft} radius={radius.md}>
+          {({ onLongPress }) => (
+            <Tap
+              label={[title, preview, badge ? `${badge} done` : "", context, age, "pinned"]
+                .filter(Boolean)
+                .join(", ")}
+              onPress={() => router.push({ pathname: "/note", params: { id: note.id } })}
+              onLongPress={onLongPress}
+              style={{
+                height,
+                backgroundColor: colors.accentSoft,
+                borderRadius: radius.md,
+                padding: space.md,
+                justifyContent: "flex-start",
+              }}
+            >
+              <T variant="headline" numberOfLines={3}>
+                {title}
+              </T>
+              {preview ? (
+                <T variant="subhead" tone="secondary" numberOfLines={4} style={{ marginTop: space.xs }}>
+                  {preview}
+                </T>
+              ) : null}
+              <View style={{ marginTop: "auto", paddingTop: space.md, gap: space.xs }}>
+                {badge ? (
+                  <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                    <Icon name="checklist" size={14} color={colors.secondary} />
+                    <T variant="footnote" tone="secondary" style={{ fontVariant: ["tabular-nums"] }}>
+                      {`${badge} done`}
+                    </T>
+                  </View>
+                ) : null}
+                <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                  <ProjectDot projectId={note.scope === "global" ? null : note.project_id} />
+                  <T variant="footnote" tone="muted" numberOfLines={1} style={{ flex: 1 }}>
+                    {context}
+                  </T>
+                  <T variant="footnote" tone="muted" style={{ fontVariant: ["tabular-nums"] }}>
+                    {age}
+                  </T>
+                </View>
+              </View>
+            </Tap>
+          )}
+        </ContextMenu>
+      </Swipeable>
+    </View>
+  );
+});
+
+/** One gallery row: cards share the tallest card's height so footers align. */
+function GalleryRow({ items, columns, last }: { items: PinnedItem[]; columns: 1 | 2; last: boolean }) {
+  const [heights, setHeights] = useState<Record<string, number>>({});
+  const measured = items.every((item) => heights[item.note.id] != null);
+  const height = measured ? Math.max(...items.map((item) => heights[item.note.id]!)) : undefined;
+  const onMeasure = useCallback((id: string, next: number) => {
+    setHeights((prev) => (prev[id] === next ? prev : { ...prev, [id]: next }));
+  }, []);
+  return (
+    <View
+      style={{
+        flexDirection: "row",
+        gap: space.md,
+        paddingHorizontal: space.lg,
+        marginBottom: last ? 0 : space.md,
+      }}
+    >
+      {items.map((item) => (
+        <PinnedCard key={item.note.id} item={item} height={height} onMeasure={onMeasure} />
+      ))}
+      {columns === 2 && items.length === 1 ? <View style={{ flex: 1 }} /> : null}
+    </View>
+  );
+}
+
 function EmptyNotes({ ids }: { ids: string[] }) {
   return (
     <View
@@ -230,6 +352,15 @@ export default function Notes() {
   // A link from a project page opens on that project; the filter can widen it.
   const [scope, setScope] = useProjectScope("notes", projectId);
   const scopeProject = scope === "all" || scope === "global" ? undefined : scope;
+  const { width, fontScale } = useWindowDimensions();
+  const { textScale } = useTextScale();
+  const contentWidth = Math.min(width, CONTENT_MAX_WIDTH);
+  const columns = pinnedGalleryColumns(contentWidth, fontScale * textScale);
+  // All, Global, then projects with live notes here; the active chip stays.
+  const chips = useMemo(
+    () => noteProjectChips(notes, lists.projects, scope, inSpace, isFreeChatProject),
+    [notes, lists.projects, scope, inSpace],
+  );
   const offset = useSharedValue(0);
   const onScroll = useAnimatedScrollHandler({
     onScroll: (event) => {
@@ -309,7 +440,20 @@ export default function Notes() {
         : undefined;
     if (groups.pinned.length) {
       header({ key: "h:pinned", title: "Pinned", count: groups.pinned.length });
-      list("pin", groups.pinned, { context: scope === "all" ? placeOf : undefined });
+      const cards = groups.pinned.map<PinnedItem>((note) => ({
+        note,
+        context: placeOf(note),
+        snippet: snippets.get(note.id),
+      }));
+      const gallery = pinnedGalleryRows(cards, columns);
+      gallery.forEach((items, i) =>
+        out.push({
+          key: `gallery:${items.map((item) => item.note.id).join(",")}`,
+          kind: "gallery",
+          items,
+          last: i === gallery.length - 1,
+        }),
+      );
     }
     // Always offer Global so there is somewhere obvious to add a note.
     if (!scopeProject && (groups.global.length || !searching)) {
@@ -384,16 +528,17 @@ export default function Notes() {
       }
     }
     return out;
-  }, [notes, hits, query, open, lists.projects, scope, scopeProject, hasNotes, connected, searching, newNote, inSpace]);
+  }, [notes, hits, query, open, lists.projects, scope, scopeProject, hasNotes, connected, searching, newNote, inSpace, columns]);
 
   const nothing = loaded && !unsupported && !hasNotes;
-  const noMatch = searching && !rows.some((r) => r.kind === "note");
+  const noMatch = searching && !rows.some((r) => r.kind === "note" || r.kind === "gallery");
   // Android draws edge to edge: keep the last row clear of the gesture bar and fade what scrolls under it.
   const edge = Platform.OS === "android" ? 24 : 0;
   // iOS 26 puts the header search bar at the bottom: the toast sits above it.
   const toastLift = Platform.OS === "ios" ? 56 : 0;
 
-  const scopeBar = loaded && !unsupported ? <ScopeBar scope={scope} onChange={setScope} /> : null;
+  const scopeBar =
+    loaded && !unsupported ? <ScopeBar scope={scope} onChange={setScope} chips={chips} /> : null;
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.background }}>
@@ -469,6 +614,18 @@ export default function Notes() {
                     context={item.context}
                     snippet={item.snippet}
                     nested={item.nested}
+                  />
+                );
+              case "gallery":
+                return (
+                  <GalleryRow
+                    // Remeasure when the width, text size, or a card's text changes.
+                    key={`${contentWidth}:${fontScale}:${textScale}:${item.items
+                      .map((card) => `${card.note.id}@${card.note.updated_at}:${card.snippet ?? ""}`)
+                      .join("|")}`}
+                    items={item.items}
+                    columns={columns}
+                    last={item.last}
                   />
                 );
               case "disclosure":

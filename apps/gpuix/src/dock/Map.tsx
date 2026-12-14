@@ -11,7 +11,7 @@ import { Tip } from '../nav/overlay.tsx'
 import { SwapOnChange } from '../motion/kit.tsx'
 import { Spinner } from '../kit/Spinner.tsx'
 import { LimitFill } from '../usage/AccountMark.tsx'
-import { threadClient, useApp } from '../state.ts'
+import { requireThreadClient, useApp } from '../state.ts'
 import { FONT_MONO } from '../theme.ts'
 import { ink, Label, useTheme } from '../ui.tsx'
 import { TaskWindow, type TaskWindowEntry } from '../tasks/TaskWindow.tsx'
@@ -34,7 +34,7 @@ export function MapPane({ thread }: { thread: Thread }) {
     const mine = ++request.current
     setLoading(true); setError(null)
     try {
-      const result = await threadClient(thread.id)!.call('projects.map', { project_id: projectId })
+      const result = await requireThreadClient(thread.id).call('projects.map', { project_id: projectId })
       if (mine === request.current) setMap(result.map)
     } catch (e) { if (mine === request.current) setError(asError(e)) } finally { if (mine === request.current) setLoading(false) }
   }, [projectId, thread.id])

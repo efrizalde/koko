@@ -7,7 +7,7 @@ import { activeEnvironment } from '../shell/environment.ts'
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from 'react'
 import { VIEWPORT_PRESETS, isViewportSizeValid, parseViewportField } from '../../../../packages/koko-client/src/previewViewport.ts'
 import type { PreviewOpenRequestedNotification, PreviewServersListResult } from '../../../../packages/koko-client/src/types.ts'
-import { getState, localClient, machineOfThreadId, ownProjectId, threadClient, useApp } from '../state.ts'
+import { getState, localClient, machineOfThreadId, ownProjectId, threadClientOrNull, useApp } from '../state.ts'
 import { clientFor, useMachines, useMachineView } from '../machines/index.ts'
 import { setNav, useNav } from '../nav/store.ts'
 import { addWindowKeyHandler, onWindowKeyDown } from '../nav/keys.ts'
@@ -199,8 +199,10 @@ export function PreviewIntegration({ insetBottom = 0 }: { insetBottom?: number }
   useEffect(() => {
     if (!connected) return
     // Requests come from the machine the user is at and from the selected thread's machine.
-    const clients = new Set([localClient()!])
-    try { clients.add(threadClient(id)!) } catch { /* that machine is offline */ }
+    const clients = new Set<NonNullable<ReturnType<typeof localClient>>>()
+    const local = localClient(), owner = threadClientOrNull(id)
+    if (local) clients.add(local)
+    if (owner) clients.add(owner)
     const offs = [...clients].map(client => client.onNotification('previews.open_requested', payload => { const request = payload as PreviewOpenRequestedNotification; showPreview(request.thread_id, true); void openPreview(request.thread_id, request.target) }))
     return () => { for (const off of offs) off() }
   }, [connected, id])

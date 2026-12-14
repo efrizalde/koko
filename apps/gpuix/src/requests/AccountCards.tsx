@@ -12,7 +12,7 @@ import { loadTarget, useComposer } from '../composer/store.ts'
 import { showDialog } from '../dialogs/store.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { activeEnvironment } from '../shell/environment.ts'
-import { machineOfThreadId, threadClient, type StateThread } from '../state.ts'
+import { machineOfThreadId, requireThreadClient, type StateThread } from '../state.ts'
 import { Para } from '../transcript/kit.tsx'
 import { useTheme } from '../ui.tsx'
 import { AccountMarkStack } from '../usage/AccountMark.tsx'
@@ -60,10 +60,12 @@ export function LimitRecovery({ thread }: { thread: StateThread }) {
   const choice = choices.find((c) => c.instance === picked) ?? suggested
   const pick = (next: SwitchChoice) => { setPicked(next.instance); attempt.current = null }
   const go = (next: SwitchChoice) => {
+    const owner = activeEnvironment()
+    // Synchronous handler: an offline machine is named in a toast, and nothing else happens.
+    let client: ReturnType<typeof requireThreadClient>
+    try { client = requireThreadClient(thread.id, thread.machineId) } catch (error) { toastProblem(error, { action: `continue on ${next.account.name}` }); return }
     setBusy(true)
     attempt.current ??= crypto.randomUUID()
-    const owner = activeEnvironment()
-    const client = threadClient(thread.id, thread.machineId)!
     void client.call('threads.switch_continue', { thread_id: thread.id, provider: { kind: thread.provider.kind, instance: next.instance }, message_id: attempt.current })
       .then(() => { if (owner === activeEnvironment()) return loadTarget(thread.id, thread.machineId) })
       .catch((error) => { if (owner === activeEnvironment()) toastProblem(error, { action: `continue on ${next.account.name}` }) })
@@ -86,7 +88,7 @@ export function LimitRecovery({ thread }: { thread: StateThread }) {
 
 /** Move the thread to `provider` and keep it there. */
 async function moveThreadTo(thread: StateThread, provider: ProviderInstance) {
-  const client = threadClient(thread.id, thread.machineId)!
+  const client = requireThreadClient(thread.id, thread.machineId)
   const { target } = await client.call('threads.target.get', { thread_id: thread.id })
   await client.call('threads.target.set', { thread_id: thread.id, target: { ...target, provider }, inherit_account: false })
   await loadTarget(thread.id, thread.machineId)

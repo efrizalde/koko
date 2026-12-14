@@ -17,7 +17,7 @@ import { N } from '../nav/glyphs.ts'
 import { loadProviders } from '../nav/live.ts'
 import { Dialog, DialogHeader } from '../nav/overlay.tsx'
 import { useNav } from '../nav/store.ts'
-import { callThread, getState, set, threadClient, threadClientOrNull, useApp, useThreadLive } from '../state.ts'
+import { callThread, getState, requireThreadClient, set, threadClientOrNull, useApp, useThreadLive } from '../state.ts'
 import { cachedMarkdownTheme } from '../transcript/kit.tsx'
 import { Label, useTheme } from '../ui.tsx'
 import { DockFooter, DockSection as Section, ScopeHeader } from './Notes.tsx'
@@ -62,7 +62,7 @@ export function ProjectPane({ thread }: { thread: Thread }) {
     if (busy) return false
     setBusy(true); setError(null)
     try {
-      const result = await threadClient(thread.id)!.call('projects.update', { project_id: projectId, coordinator })
+      const result = await requireThreadClient(thread.id).call('projects.update', { project_id: projectId, coordinator })
       set({ projects: getState().projects.map((p) => p.id === result.id ? result : p) }); return true
     } catch (e) { setError(failure('save the project settings', e)); return false } finally { setBusy(false) }
   }
@@ -70,7 +70,7 @@ export function ProjectPane({ thread }: { thread: Thread }) {
     if (busy) return
     setBusy(true); setError(null)
     try {
-      const result = await threadClient(thread.id)!.call('projects.update', { project_id: projectId, brief_in_all_threads: !project?.brief_in_all_threads })
+      const result = await requireThreadClient(thread.id).call('projects.update', { project_id: projectId, brief_in_all_threads: !project?.brief_in_all_threads })
       set({ projects: getState().projects.map((p) => p.id === result.id ? result : p) })
     } catch (e) { setError(failure('save the project settings', e)) } finally { setBusy(false) }
   }
@@ -78,7 +78,7 @@ export function ProjectPane({ thread }: { thread: Thread }) {
     if (busy) return
     setBusy(true); setError(null)
     try {
-      const result = await threadClient(thread.id)!.call('projects.update', { project_id: projectId, worktree_seed: !(project?.worktree_seed ?? true) })
+      const result = await requireThreadClient(thread.id).call('projects.update', { project_id: projectId, worktree_seed: !(project?.worktree_seed ?? true) })
       set({ projects: getState().projects.map((p) => p.id === result.id ? result : p) })
     } catch (e) { setError(failure('save the project settings', e)) } finally { setBusy(false) }
   }
@@ -134,7 +134,7 @@ export function ProjectPane({ thread }: { thread: Thread }) {
         <Button size="lg" disabled={busy} onClick={() => setConfirm(null)}>Cancel</Button>
         <Button size="lg" variant="primary" busy={busy} onClick={() => { void (async () => {
           if (confirm === 'reset') { if (await write(null)) setConfirm(null) }
-          else { setBusy(true); try { await threadClient(thread.id)!.call('coordinator.setup', { project_id: projectId }); setConfirm(null) } catch (e) { setError(failure('set up the coordinator', e)) } finally { setBusy(false) } }
+          else { setBusy(true); try { await requireThreadClient(thread.id).call('coordinator.setup', { project_id: projectId }); setConfirm(null) } catch (e) { setError(failure('set up the coordinator', e)) } finally { setBusy(false) } }
         })() }}>{confirm === 'redo' ? COPY.redo : COPY.reset}</Button>
       </div>
     </Dialog>}
@@ -195,7 +195,7 @@ function Brief({ threadId, projectId, summary, onSave }: { threadId: string; pro
     if (busy) return
     setBusy(true); setError(null)
     try {
-      const result = base ? await threadClient(threadId)!.call('notes.update', { id: base.id, expected_revision: base.revision, body }) : await threadClient(threadId)!.call('notes.create', { scope: 'project', project_id: projectId, project_role: 'brief', title: BRIEF_NOTE_TITLE, body })
+      const result = base ? await requireThreadClient(threadId).call('notes.update', { id: base.id, expected_revision: base.revision, body }) : await requireThreadClient(threadId).call('notes.create', { scope: 'project', project_id: projectId, project_role: 'brief', title: BRIEF_NOTE_TITLE, body })
       briefDrafts.delete(projectId); setNote(result); setEditing(false); onSave()
     } catch (e) { setError(failure('save the brief', e)) } finally { setBusy(false) }
   }

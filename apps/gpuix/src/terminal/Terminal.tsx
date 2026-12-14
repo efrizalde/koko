@@ -4,7 +4,7 @@ import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } fro
 import { useGpuix, type PublicInstance, type EventPayload } from '@gpuix/react'
 import type { CommandHistoryEntry, TerminalInfo, TerminalOutputNotification, TerminalExitedNotification, ProviderStatus } from '../../../../packages/koko-client/src/types.ts'
 import { exitBadge, historyMeta, insertText, runText } from './history.ts'
-import { localClient, requireThreadClient, threadClient, useApp, useThreadLive } from '../state.ts'
+import { localClient, requireThreadClient, threadClientOrNull, useApp, useThreadLive } from '../state.ts'
 import { clientFor, glyphOfMachine, useMachines } from '../machines/index.ts'
 import { readClipboardFrom } from '../machines/clipboard.ts'
 import { MachineBadge } from '../sidebar/MachineBadge.tsx'
@@ -83,21 +83,21 @@ export function TerminalPane({ threadId, width }: { threadId: string; width: num
   const current = tabs.find(tab => tab.id === selected) ?? tabs[tabs.length - 1]
   const cols = () => Math.max(20, fitTerminal(width, 0, CELL, ROW).cols)
   const refresh = async () => {
-    try { const result = await threadClient(threadId)!.call('terminals.list', { thread_id: threadId }); if (alive.current) setTabs(result.terminals) }
+    try { const result = await requireThreadClient(threadId).call('terminals.list', { thread_id: threadId }); if (alive.current) setTabs(result.terminals) }
     catch (e) { if (alive.current) setError(asError(e)) }
   }
   const create = async (command?: string[], kind = 'shell') => {
     if (busy) return
     setBusy(true); setError(null)
     try {
-      const tab = await threadClient(threadId)!.call('terminals.create', { thread_id: threadId, cols: cols(), rows: 24, ...(command ? { command } : {}) })
+      const tab = await requireThreadClient(threadId).call('terminals.create', { thread_id: threadId, cols: cols(), rows: 24, ...(command ? { command } : {}) })
       kinds.current.set(tab.id, kind)
       if (alive.current) { setTabs(old => [...old.filter(t => t.id !== tab.id), tab]); select(tab.id) }
     } catch (e) { if (alive.current) setError(asError(e)) } finally { if (alive.current) setBusy(false) }
   }
   const close = async (id: string) => {
     try {
-      await threadClient(threadId)!.call('terminals.close', { terminal_id: id })
+      await requireThreadClient(threadId).call('terminals.close', { terminal_id: id })
       const left = tabs.filter(t => t.id !== id)
       setTabs(left); if (selected === id) select(null)
       // The pane always shows a live terminal: closing the last tab opens a fresh shell.
@@ -119,7 +119,7 @@ export function TerminalPane({ threadId, width }: { threadId: string; width: num
       setTabs(result.terminals)
       if (!result.terminals.length) await create()
     }).catch(e => { if (live) setError(asError(e)) })
-    void localClient()!.call('providers.list', {}).then(result => { if (live) setProviders(result.providers) }).catch(() => {})
+    void localClient()?.call('providers.list', {}).then(result => { if (live) setProviders(result.providers) }).catch(() => {})
     const off = client.onNotification('terminal.exited', () => void refresh())
     return () => { live = false; alive.current = false; off() }
   }, [threadId, connected, reopen])
@@ -241,7 +241,7 @@ const TerminalLine = memo(function TerminalLine({ line, model, palette, surface,
 /** Also embedded by the Add account sheet's sign-in terminal, which keeps its tab when the program ends. */
 export function Screen({ info, threadId, machineId, width, historySignal = 0, onTitle, onExit }: { info: TerminalInfo; threadId?: string; /** A terminal on another machine: its calls and notifications go to that machine's client. */ machineId?: string; width: number; /** Bumped by the pane's history button to open the history palette. */ historySignal?: number; onTitle?: (title: string) => void; onExit?: () => void }) {
   const t = useTheme()
-  const clientOf = () => { try { return machineId ? clientFor(machineId) : threadClient(threadId) } catch { return null } }
+  const clientOf = () => { try { return machineId ? clientFor(machineId) : threadClientOrNull(threadId) } catch { return null } }
   const awayError = () => new OfflineError(machineId ?? '', false, offlineSentence(machineId ? machineHub().set.displayName(machineId) : 'This computer'))
   const palette = terminalPalette(t.variant)
   const { renderer } = useGpuix()

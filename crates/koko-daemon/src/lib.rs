@@ -577,6 +577,8 @@ async fn serve() -> Result<()> {
     let listener = listener.tap_io(|socket| {
         let _ = socket.set_nodelay(true);
     });
+    // Recovery and the workers are up: the readiness probe may say so.
+    state.startup_ready.store(true, std::sync::atomic::Ordering::SeqCst);
     axum::serve(listener, app.into_make_service_with_connect_info::<std::net::SocketAddr>()).with_graceful_shutdown(shutdown).await?;
     queue_worker.abort();
     notes_worker.abort();

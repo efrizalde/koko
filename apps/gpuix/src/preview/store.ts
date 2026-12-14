@@ -4,7 +4,7 @@ import { problemSentence } from '../problems/sentence.ts'
 import { classifyPreviewInput, PREVIEW_REJECTED_MESSAGE } from '../../../../packages/koko-client/src/previewTarget.ts'
 import { httpBase } from '../../../../packages/koko-client/src/address.ts'
 import type { PortForwardOrigin, PreviewOpenResult, PreviewTargetInfo, PreviewProbeResult } from '../../../../packages/koko-client/src/types.ts'
-import { getState, localClient, machineOfThreadId, threadClient } from '../state.ts'
+import { getState, machineOfThreadId, requireClient, requireThreadClient } from '../state.ts'
 import { launchBrowser } from './browser.ts'
 import { openTab } from '../tabs/open.ts'
 import { browserOwner } from './identity.ts'
@@ -105,7 +105,7 @@ export async function openPreview(id: string, raw: string, allowFolder = false, 
   let pendingEntry: Entry | undefined
   try {
     // Forwarded pages load immediately; the web view reports connection and navigation failures.
-    const client = (via ? localClient() : threadClient(owner))!
+    const client = via ? requireClient() : requireThreadClient(owner)
     if (target.kind === 'server' && proxy && new URL(address).protocol === 'https:') {
       throw Object.assign(new Error("HTTPS servers cannot be proxied yet. Use the server's HTTP port, or open its HTTPS address directly on that machine."), { data: { code: 'unsupported_proxy' } })
     }
@@ -182,7 +182,7 @@ async function openForwarded(id: string, machine: RemoteServer, launch: boolean,
   const before = previewState(id)
   setPreview(id, { busy: !options.retry, loading: !options.retry, attemptedMachine: machine, attemptedAddress: sourceAddress(machine), error: null, permission: undefined, load: options.retry && before.load.phase === 'waiting' ? before.load : { phase: 'resolving' } })
   try {
-    const client = localClient()!
+    const client = requireClient()
     const primaryId = client.info?.machine_id ?? client.info?.environment_id
     let address = sourceAddress(machine), fast: FastMode | undefined, trust: Entry['trust']
     if (primaryId !== machine.id) {

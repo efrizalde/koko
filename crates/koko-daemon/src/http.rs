@@ -20,7 +20,7 @@ use crate::thread_image::ImageError;
 pub fn routes() -> Router<AppState> {
     Router::new()
         .route("/links/icon", get(get_link_icon).options(asset_preflight))
-        .route("/health", get(|| async { "ok" }))
+        .route("/health", get(health))
         .route("/artifact-preview/{ticket}", get(crate::artifacts::serve))
         .route("/visual-frame/{ticket}", get(crate::visuals::serve))
         .route("/preview-files/{ticket}", get(crate::previews::files::serve_index))
@@ -44,6 +44,40 @@ pub fn routes() -> Router<AppState> {
         .route("/github/image", get(get_github_image).options(asset_preflight))
         .route("/threads/{id}/snapshot", post(post_thread_snapshot).options(asset_preflight))
         .route("/threads/{id}/visuals/{visual}/snapshot/{file}", get(get_visual_snapshot).options(asset_preflight))
+}
+
+#[derive(Deserialize)]
+struct HealthQuery {
+    challenge: Option<String>,
+}
+
+/// `GET /health`: plain `ok` as always, or with `?challenge=<hex>` the
+/// readiness report `koko status` verifies (issue #291). The proof is an HMAC
+/// keyed by the bootstrap token, so only the daemon recorded for a data
+/// directory can answer for it; the token itself never leaves the daemon.
+async fn health(State(state): State<AppState>, Query(query): Query<HealthQuery>) -> Response {
+    let Some(challenge) = query.challenge else {
+        return "ok".into_response();
+    };
+    if !koko_client::readiness::valid_challenge(&challenge) {
+        return (StatusCode::BAD_REQUEST, "challenge must be 32 to 128 hex characters").into_response();
+    }
+    let startup_ready = state.startup_ready.load(std::sync::atomic::Ordering::SeqCst);
+    // The state projection is ready once startup finished and the store
+    // answers for this daemon's own identity row.
+    let projection_ready = startup_ready && matches!(state.store.meta_get("environment_id"), Ok(Some(id)) if id == state.environment_id);
+    let pid = std::process::id();
+    let report = koko_client::readiness::HealthReport {
+        status: "ok".into(),
+        pid,
+        environment_id: state.environment_id.clone(),
+        startup_ready,
+        projection_ready,
+        proof: koko_client::readiness::proof(&state.bootstrap_token, &challenge, pid, &state.environment_id),
+    };
+    let mut response = Json(report).into_response();
+    response.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 async fn pair(
