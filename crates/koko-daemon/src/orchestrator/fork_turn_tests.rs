@@ -98,6 +98,51 @@ async fn fork_at_the_first_turn_and_whole_thread_fork() {
 }
 
 #[tokio::test]
+async fn fork_turn_side_chats_keep_steered_messages_and_pins_but_not_pending_work() {
+    let (fixture, _launches) = scripted_claude(None, false);
+    let thread = fixture.thread(ThreadStatus::Idle);
+    let store = &fixture.store;
+    let (turn, prompt, id) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    for payload in [
+        EventPayload::TurnStarted { message_id: prompt, message: UserMessage::text("first prompt") },
+        EventPayload::MessageSteered { message_id: id, message: UserMessage::text("keep this correction") },
+        EventPayload::TurnCompleted {
+            stop_reason: StopReason::Completed,
+            usage: Default::default(),
+            cost_usd: None,
+            duration_ms: 1,
+            terminal_message_id: None,
+        },
+    ] {
+        store.event_append(thread.id, Some(turn), payload).unwrap();
+    }
+    for message_id in [prompt, id] {
+        let pin = store.message_pin_target(thread.id, message_id).unwrap().unwrap();
+        store.event_append(thread.id, None, EventPayload::MessagePinUpdated { message_id, pinned: true, pin: Some(pin) }).unwrap();
+    }
+    let pending = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("source only") };
+    store.event_append(thread.id, None, EventPayload::MessageQueued { message: pending.clone() }).unwrap();
+
+    for _ in 0..2 {
+        let fork = fixture.orchestrator.fork_thread(fork_params(thread.id, None, ForkEnvironment::Local)).await.unwrap().thread;
+        let pins = store.message_pins(fork.id).unwrap();
+        assert_eq!(pins.len(), 2);
+        assert_eq!(pins[0].message_id, prompt);
+        assert_eq!(pins[0].seq, store.message_pin_target(fork.id, prompt).unwrap().unwrap().seq);
+        let copied = &pins[1];
+        let target = store.message_pin_target(fork.id, copied.message_id).unwrap().unwrap();
+        assert_eq!(copied.seq, target.seq);
+        let (owner, copied_turn, message) = store.steering_receipt(copied.message_id).unwrap().unwrap();
+        assert_eq!((owner, copied_turn), (fork.id, turn));
+        assert_eq!(message.plain_text(), "keep this correction");
+        assert!(store.queue_list(Some(fork.id)).unwrap().is_empty());
+    }
+    assert_eq!(store.steering_receipt(id).unwrap().unwrap().0, thread.id);
+    assert_eq!(store.message_pins(thread.id).unwrap()[1].message_id, id);
+    assert_eq!(store.queue_list(Some(thread.id)).unwrap()[0].id, pending.id);
+}
+
+#[tokio::test]
 async fn fork_refuses_unsettled_unknown_and_rewound_turns() {
     let (fixture, _launches) = scripted_claude(None, false);
     git_fixture(&fixture);

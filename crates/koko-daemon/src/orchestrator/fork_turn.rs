@@ -268,11 +268,36 @@ impl Orchestrator {
         // Thread-record mirrors stay behind; the fork writes its own.
         self.inner.store.event_append(thread.id, None, EventPayload::ThreadCreated { thread: thread.clone() })?;
         let mut last_copied_seq = 0;
+        let mut pin_targets = BTreeMap::new();
         for event in events.iter().filter(|event| event.seq <= boundary) {
             let mut payload = event.payload.clone();
+            let mut target = None;
             match &mut payload {
-                EventPayload::ThreadCreated { .. } | EventPayload::ThreadUpdated { .. } | EventPayload::ProviderSessionBound { .. } => {
-                    continue;
+                // Queue operations belong to the source. Delivered text is already in TurnStarted or MessageSteered.
+                EventPayload::ThreadCreated { .. }
+                | EventPayload::ThreadUpdated { .. }
+                | EventPayload::ProviderSessionBound { .. }
+                | EventPayload::MessageQueued { .. }
+                | EventPayload::MessageQueueUpdated { .. }
+                | EventPayload::MessageQueueMoved { .. }
+                | EventPayload::MessageRemoved { .. } => continue,
+                // Steering receipts are keyed globally, not by thread.
+                EventPayload::MessageSteered { message_id, .. } => {
+                    let original = *message_id;
+                    *message_id = Uuid::now_v7();
+                    target = Some((original, *message_id));
+                }
+                EventPayload::TurnStarted { message_id, .. }
+                | EventPayload::AsyncQuestionsAnswered { message_id, .. }
+                | EventPayload::AssistantMessageCompleted { message_id, .. } => target = Some((*message_id, *message_id)),
+                EventPayload::MessagePinUpdated { message_id, pin, .. } => {
+                    if let Some(&(id, seq)) = pin_targets.get(message_id) {
+                        *message_id = id;
+                        if let Some(pin) = pin {
+                            pin.message_id = id;
+                            pin.seq = seq;
+                        }
+                    }
                 }
                 EventPayload::CheckpointUpdated { checkpoint } => checkpoint.thread_id = thread.id,
                 EventPayload::RuntimeTaskStarted { task }
@@ -283,8 +308,11 @@ impl Orchestrator {
                 | EventPayload::ApprovalAutoAllowed { approval } => approval.thread_id = thread.id,
                 _ => {}
             }
-            let appended = self.inner.store.event_append(thread.id, event.turn_id, payload)?;
-            last_copied_seq = appended.seq;
+            last_copied_seq = self.inner.store.event_append(thread.id, event.turn_id, payload)?.seq;
+            // Even messages retaining their ID have a new transcript position in the fork.
+            if let Some((original, id)) = target {
+                pin_targets.insert(original, (id, last_copied_seq));
+            }
         }
         // Checkpoints for the kept live turns, so diffs and rewinds work in
         // the fork exactly as in the source.
