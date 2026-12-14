@@ -44,6 +44,14 @@ describe('verdict actions', () => {
     const anyway = a.menu.find(m => m.kind === 'merge_admin')!
     expect(requestForMenu(anyway)).toEqual({ kind: 'merge', method: 'squash', admin: true })
   })
+  test('queue actions map without a dialog: both are reversible', () => {
+    const ready = assessPullRequest({ pull_request: pr, merge_state_status: 'CLEAN', checks: [check('A', 'COMPLETED', 'SUCCESS')], viewer: { ...viewer, can_enable_auto_merge: false }, merge_queue_required: true }, NOW)
+    expect(requestForPrimary(ready.primary)).toEqual({ kind: 'enqueue' })
+    expect(needsConfirmation(requestForPrimary(ready.primary)!)).toBe(false)
+    const queued = assessPullRequest({ pull_request: { ...pr, merge_queue: { position: 3, state: 'QUEUED' } }, merge_state_status: 'BLOCKED', checks: [], viewer, merge_queue_required: true }, NOW)
+    expect(queued.title).toBe('In queue · #3')
+    expect(requestForPrimary(queued.primary)).toEqual({ kind: 'dequeue' })
+  })
   test('failures read as sentences', () => {
     expect(actionFailure('Error: Head branch was modified')).toBe('Head branch was modified.')
     expect(actionFailure('Nope.')).toBe('Nope.')

@@ -33,7 +33,7 @@ fn validate_number(number: u64) -> Result<()> {
 /// One query for everything `gh pr view --json` lacks: which checks the rules require, what the
 /// signed-in account may do, the repository's merge methods and the counts. Check contexts page
 /// through `$after`.
-const DETAIL_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!,$after:String){viewer{login} repository(owner:$owner,name:$name){viewerPermission squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed pullRequest(number:$number){isDraft viewerDidAuthor viewerLatestReview{state commit{oid}} latestReviews(first:100){totalCount} viewerCanUpdate viewerCanUpdateBranch viewerCanMergeAsAdmin viewerCanEnableAutoMerge viewerCanDisableAutoMerge headRepositoryOwner{login} comments{totalCount} reviewThreads{totalCount} tlComments:timelineItems(itemTypes:[ISSUE_COMMENT]){filteredCount} tlReviews:timelineItems(itemTypes:[PULL_REQUEST_REVIEW]){filteredCount} tlCommits:timelineItems(itemTypes:[PULL_REQUEST_COMMIT]){filteredCount} commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100,after:$after){totalCount pageInfo{hasNextPage endCursor} nodes{__typename ... on CheckRun{name status conclusion detailsUrl startedAt completedAt isRequired(pullRequestNumber:$number) checkSuite{workflowRun{workflow{name}}}} ... on StatusContext{context state targetUrl createdAt isRequired(pullRequestNumber:$number)}}}}}}}}}}";
+const DETAIL_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!,$after:String){viewer{login} repository(owner:$owner,name:$name){viewerPermission squashMergeAllowed mergeCommitAllowed rebaseMergeAllowed pullRequest(number:$number){isDraft isInMergeQueue isMergeQueueEnabled mergeQueueEntry{position state estimatedTimeToMerge enqueuer{login}} viewerDidAuthor viewerLatestReview{state commit{oid}} latestReviews(first:100){totalCount} viewerCanUpdate viewerCanUpdateBranch viewerCanMergeAsAdmin viewerCanEnableAutoMerge viewerCanDisableAutoMerge headRepositoryOwner{login} comments{totalCount} reviewThreads{totalCount} tlComments:timelineItems(itemTypes:[ISSUE_COMMENT]){filteredCount} tlReviews:timelineItems(itemTypes:[PULL_REQUEST_REVIEW]){filteredCount} tlCommits:timelineItems(itemTypes:[PULL_REQUEST_COMMIT]){filteredCount} commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100,after:$after){totalCount pageInfo{hasNextPage endCursor} nodes{__typename ... on CheckRun{name status conclusion detailsUrl startedAt completedAt isRequired(pullRequestNumber:$number) checkSuite{workflowRun{workflow{name}}}} ... on StatusContext{context state targetUrl createdAt isRequired(pullRequestNumber:$number)}}}}}}}}}}";
 
 /// Hundreds of checks is a monorepo; stop paging there.
 const MAX_CHECK_PAGES: usize = 5;
@@ -49,6 +49,20 @@ struct DetailPage {
     has_next: bool,
     cursor: Option<String>,
     reviews_truncated: bool,
+    merge_queue: Option<PrMergeQueue>,
+    merge_queue_required: bool,
+}
+
+/// `mergeQueueEntry` as GraphQL returns it; null when the pull request is not queued.
+/// An entry without a position is not a queue place worth showing.
+fn parse_merge_queue(v: Option<&Value>) -> Option<PrMergeQueue> {
+    let v = v.filter(|v| v.is_object())?;
+    Some(PrMergeQueue {
+        position: v.get("position")?.as_u64().filter(|n| *n > 0).map(|n| n as u32)?,
+        state: opt_text(v, "state").unwrap_or_else(|| "QUEUED".into()),
+        estimated_time_to_merge: v.get("estimatedTimeToMerge").and_then(Value::as_u64).map(|n| n as u32),
+        enqueued_by: v.pointer("/enqueuer/login").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned),
+    })
 }
 
 fn count(v: &Value, pointer: &str) -> Option<u32> {
@@ -103,6 +117,9 @@ fn parse_detail_page(root: &Value) -> Option<DetailPage> {
         has_next: contexts.and_then(|c| c.pointer("/pageInfo/hasNextPage")).and_then(Value::as_bool).unwrap_or(false),
         cursor: contexts.and_then(|c| c.pointer("/pageInfo/endCursor")).and_then(Value::as_str).map(str::to_owned),
         reviews_truncated: count(pr, "/latestReviews/totalCount").is_some_and(|n| n > 100),
+        // Membership is the entry itself; `isInMergeQueue` alone has no position to show.
+        merge_queue: parse_merge_queue(pr.get("mergeQueueEntry")),
+        merge_queue_required: flag(pr, "isMergeQueueEnabled"),
     })
 }
 
@@ -258,20 +275,31 @@ pub async fn detail(cwd: &Path, number: u64) -> Result<PrDetailResult> {
     let reviews = parse_reviews(&value, &pull_request.url);
     let assignees = parse_people(&value, "assignees", &pull_request.url);
     let merge_state_status = pull_request.merge_state_status.clone();
-    let (checks, checks_truncated, viewer, comment_count, timeline_counts, head_owner, reviews_truncated) = match graph {
-        Some((page, truncated)) => {
-            // GraphQL reads every context with its requiredness; the summary follows it.
-            pull_request.checks_summary = Some(crate::github::summarize_checks(&page.nodes));
-            let checks = page.nodes.iter().map(parse_check).collect::<Vec<_>>();
-            (checks, truncated, Some(page.viewer), page.comment_count, page.timeline_counts, page.head_owner, page.reviews_truncated)
-        }
-        None => {
-            let rollup = value["statusCheckRollup"].as_array();
-            let truncated = rollup.is_some_and(|a| a.len() > MAX_CHECK_PAGES * 100);
-            let checks = rollup.into_iter().flatten().take(MAX_CHECK_PAGES * 100).map(parse_check).collect();
-            (checks, truncated, None, None, None, None, false)
-        }
-    };
+    let (checks, checks_truncated, viewer, comment_count, timeline_counts, head_owner, reviews_truncated, merge_queue_required) =
+        match graph {
+            Some((page, truncated)) => {
+                // GraphQL reads every context with its requiredness; the summary follows it.
+                pull_request.checks_summary = Some(crate::github::summarize_checks(&page.nodes));
+                pull_request.merge_queue = page.merge_queue;
+                let checks = page.nodes.iter().map(parse_check).collect::<Vec<_>>();
+                (
+                    checks,
+                    truncated,
+                    Some(page.viewer),
+                    page.comment_count,
+                    page.timeline_counts,
+                    page.head_owner,
+                    page.reviews_truncated,
+                    page.merge_queue_required,
+                )
+            }
+            None => {
+                let rollup = value["statusCheckRollup"].as_array();
+                let truncated = rollup.is_some_and(|a| a.len() > MAX_CHECK_PAGES * 100);
+                let checks = rollup.into_iter().flatten().take(MAX_CHECK_PAGES * 100).map(parse_check).collect();
+                (checks, truncated, None, None, None, None, false, false)
+            }
+        };
     let behind_by = match merge_state_status.as_deref() {
         Some("BEHIND") => behind_by(cwd, &pull_request.base, &pull_request.head, head_owner.as_deref()).await,
         _ => None,
@@ -302,6 +330,7 @@ pub async fn detail(cwd: &Path, number: u64) -> Result<PrDetailResult> {
         timeline_counts,
         merge_blockers: Vec::new(),
         reviews_truncated,
+        merge_queue_required,
     })
 }
 
@@ -612,6 +641,81 @@ pub(crate) fn validate_checkout_head(expected: &str, current: &str) -> Result<()
     Ok(())
 }
 
+/// The queue facts an action needs, read fresh: node id, head, membership, and
+/// whether the base branch merges through a queue at all.
+struct QueueFacts {
+    id: String,
+    head_sha: String,
+    in_queue: bool,
+    queue_enabled: bool,
+}
+
+const QUEUE_QUERY: &str = "query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){pullRequest(number:$number){id headRefOid isInMergeQueue isMergeQueueEnabled}}}";
+
+fn parse_queue_facts(root: &Value) -> Option<QueueFacts> {
+    let pr = root.pointer("/data/repository/pullRequest").filter(|v| v.is_object())?;
+    Some(QueueFacts {
+        id: opt_text(pr, "id")?,
+        head_sha: text(pr, "headRefOid"),
+        in_queue: pr.get("isInMergeQueue").and_then(Value::as_bool).unwrap_or(false),
+        queue_enabled: pr.get("isMergeQueueEnabled").and_then(Value::as_bool).unwrap_or(false),
+    })
+}
+
+async fn queue_facts(cwd: &Path, number: u64) -> Result<QueueFacts> {
+    let number_field = format!("number={number}");
+    let query = format!("query={QUEUE_QUERY}");
+    let out =
+        run(cwd, "gh", &["api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-F", number_field.as_str(), "-f", query.as_str()])
+            .await?;
+    parse_queue_facts(&serde_json::from_str(&out)?)
+        .ok_or_else(|| anyhow!("Unable to read this pull request's merge queue state. Refresh and try again."))
+}
+
+/// One GraphQL mutation; `gh` exits zero on some GraphQL errors, so the body's
+/// `errors` decide too.
+async fn graphql_mutation(cwd: &Path, query: &str, fields: &[(&str, &str)]) -> Result<()> {
+    let query_field = format!("query={query}");
+    let mut args = vec!["api", "graphql", "-f", query_field.as_str()];
+    let owned: Vec<String> = fields.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    for field in &owned {
+        args.extend(["-F", field.as_str()]);
+    }
+    let out = run(cwd, "gh", &args).await?;
+    if let Ok(value) = serde_json::from_str::<Value>(&out)
+        && let Some(message) = value.pointer("/errors/0/message").and_then(Value::as_str)
+    {
+        return Err(anyhow!("GitHub rejected this action: {message}. Refresh the pull request and try again."));
+    }
+    Ok(())
+}
+
+const ENQUEUE_MUTATION: &str =
+    "mutation($id:ID!,$head:GitObjectID!){enqueuePullRequest(input:{pullRequestId:$id,expectedHeadOid:$head}){mergeQueueEntry{position}}}";
+const DEQUEUE_MUTATION: &str = "mutation($id:ID!){dequeuePullRequest(input:{id:$id}){mergeQueueEntry{position}}}";
+
+/// Join the queue at the reviewed head. No merge method rides along: the queue's
+/// own configuration picks the strategy, and auto-merge settings do not gate this.
+async fn enqueue(cwd: &Path, p: &PrActionParams) -> Result<()> {
+    ensure!(!p.head_sha.is_empty(), "Refresh this pull request before adding it to the queue.");
+    let facts = queue_facts(cwd, p.number).await?;
+    ensure!(facts.head_sha == p.head_sha, "The pull request changed. Refresh it and check it before adding it to the queue.");
+    if facts.in_queue {
+        return Ok(());
+    }
+    ensure!(facts.queue_enabled, "The base branch does not merge through a queue. Refresh the pull request, then merge it directly.");
+    graphql_mutation(cwd, ENQUEUE_MUTATION, &[("id", &facts.id), ("head", &p.head_sha)]).await
+}
+
+/// Leave the queue. Already out is done, not an error: the goal state holds.
+async fn dequeue(cwd: &Path, number: u64) -> Result<()> {
+    let facts = queue_facts(cwd, number).await?;
+    if !facts.in_queue {
+        return Ok(());
+    }
+    graphql_mutation(cwd, DEQUEUE_MUTATION, &[("id", &facts.id)]).await
+}
+
 pub async fn action(cwd: &Path, p: &PrActionParams) -> Result<()> {
     validate_number(p.number)?;
     ensure!(p.body.len() <= 64 * 1024 && p.inline_comments.len() <= 100, "Keep the review below 64 KiB and 100 inline comments.");
@@ -653,8 +757,20 @@ pub async fn action(cwd: &Path, p: &PrActionParams) -> Result<()> {
                 .await?;
         }
         PrActionKind::DisableAutoMerge => {
-            run(cwd, "gh", &["pr", "merge", &p.number.to_string(), "--disable-auto"]).await?;
+            // A queued pull request cancels by leaving the queue; disabling
+            // auto-merge alone would leave it queued. Membership is read fresh,
+            // and only a failed read falls back to the auto-merge switch.
+            match queue_facts(cwd, p.number).await {
+                Ok(facts) if facts.in_queue => {
+                    graphql_mutation(cwd, DEQUEUE_MUTATION, &[("id", &facts.id)]).await?;
+                }
+                _ => {
+                    run(cwd, "gh", &["pr", "merge", &p.number.to_string(), "--disable-auto"]).await?;
+                }
+            }
         }
+        PrActionKind::Enqueue => enqueue(cwd, p).await?,
+        PrActionKind::Dequeue => dequeue(cwd, p.number).await?,
         PrActionKind::UpdateBranch => {
             ensure!(!p.head_sha.is_empty(), "Refresh this pull request before updating its branch.");
             write_api(cwd, &format!("{pull}/update-branch"), "PUT", json!({"expected_head_sha":p.head_sha})).await?;
@@ -756,6 +872,8 @@ mod tests {
             "pullRequest":{
                 "isDraft":true,"viewerDidAuthor":false,"viewerLatestReview":{"state":"APPROVED","commit":{"oid":"abc123"}},"latestReviews":{"totalCount":2},"viewerCanUpdate":true,"viewerCanUpdateBranch":true,"viewerCanMergeAsAdmin":true,
                 "viewerCanEnableAutoMerge":true,"viewerCanDisableAutoMerge":false,
+                "isInMergeQueue":true,"isMergeQueueEnabled":true,
+                "mergeQueueEntry":{"position":2,"state":"AWAITING_CHECKS","estimatedTimeToMerge":600,"enqueuer":{"login":"ana"}},
                 "headRepositoryOwner":{"login":"koko"},
                 "comments":{"totalCount":3},"reviewThreads":{"totalCount":1},
                 "tlComments":{"filteredCount":3},"tlReviews":{"filteredCount":2},"tlCommits":{"filteredCount":9},
@@ -785,6 +903,12 @@ mod tests {
         assert!(!page.viewer.is_author && page.viewer.can_approve && page.viewer.approval_counts);
         assert_eq!((page.viewer.review_state.as_deref(), page.viewer.review_commit.as_deref()), (Some("APPROVED"), Some("abc123")));
         assert!(!page.reviews_truncated);
+        assert!(page.merge_queue_required);
+        let queue = page.merge_queue.as_ref().unwrap();
+        assert_eq!(
+            (queue.position, queue.state.as_str(), queue.estimated_time_to_merge, queue.enqueued_by.as_deref()),
+            (2, "AWAITING_CHECKS", Some(600), Some("ana"))
+        );
         assert_eq!(page.head_owner.as_deref(), Some("koko"));
         assert_eq!(page.comment_count, Some(4));
         let counts = page.timeline_counts.unwrap();
@@ -854,6 +978,23 @@ mod tests {
         for state in ["BLOCKED", "BEHIND", "UNKNOWN", ""] {
             assert!(ensure_auto_merge_waits(state).is_ok(), "{state}");
         }
+    }
+
+    #[test]
+    fn merge_queue_entry_needs_a_position_and_facts_read_membership() {
+        assert!(parse_merge_queue(Some(&json!(null))).is_none());
+        assert!(parse_merge_queue(None).is_none());
+        assert!(parse_merge_queue(Some(&json!({"state":"QUEUED"}))).is_none());
+        assert!(parse_merge_queue(Some(&json!({"position":0}))).is_none());
+        let entry = parse_merge_queue(Some(&json!({"position":1}))).unwrap();
+        assert_eq!((entry.position, entry.state.as_str(), entry.estimated_time_to_merge), (1, "QUEUED", None));
+        let facts = parse_queue_facts(&json!({"data":{"repository":{"pullRequest":{
+            "id":"PR_1","headRefOid":"abc","isInMergeQueue":true,"isMergeQueueEnabled":true}}}}))
+        .unwrap();
+        assert_eq!((facts.id.as_str(), facts.head_sha.as_str(), facts.in_queue, facts.queue_enabled), ("PR_1", "abc", true, true));
+        assert!(parse_queue_facts(&json!({"data":{"repository":{"pullRequest":null}}})).is_none());
+        assert!(ENQUEUE_MUTATION.contains("expectedHeadOid"), "the reviewed head rides the enqueue");
+        assert!(!ENQUEUE_MUTATION.contains("mergeMethod"), "the queue picks the strategy");
     }
 
     #[test]

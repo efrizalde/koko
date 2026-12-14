@@ -43,6 +43,20 @@ await scene('optional', async (a, fx, f) => {
   assert.equal(last(fx)?.action, 'merge'); assert.notEqual(last(fx)?.admin, true)
 })
 await scene('auto', async (a, fx) => { await click(a, 'pr-verdict-primary'); assert.equal(last(fx)?.action, 'disable_auto_merge') })
+await scene('queue', async (a, fx, f) => {
+  // Auto-merge is off in this state; the queue is still offered, with no method menu and no dialog.
+  assert.match(await painted(a), /Ready to queue/)
+  captureWindow(f.pid, `${out}/queue-ready-${mode}.png`)
+  await click(a, 'pr-verdict-primary')
+  assert.equal(last(fx)?.action, 'enqueue'); assert.equal(last(fx)?.head_sha, 'e9e5375b1c0d2a3f'); assert.equal(last(fx)?.merge_method, undefined)
+  assert.equal(await a.getByTestId('pr-confirm-submit').count(), 0, 'queueing asks nothing: it is reversible')
+})
+await scene('queued', async (a, fx, f) => {
+  assert.match(await painted(a), /In queue · #2/)
+  assert.match(await painted(a), /Position 2 in the queue/)
+  captureWindow(f.pid, `${out}/queued-${mode}.png`)
+  await click(a, 'pr-verdict-primary'); assert.equal(last(fx)?.action, 'dequeue')
+})
 await scene('behind', async (a, fx) => { await click(a, 'pr-verdict-primary'); assert.equal(last(fx)?.action, 'update_branch') })
 await scene('draft', async (a, fx) => { await click(a, 'pr-verdict-primary'); assert.equal(last(fx)?.action, 'mark_ready') })
 await scene('ready', async (a, fx) => {

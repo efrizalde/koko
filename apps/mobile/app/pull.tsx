@@ -114,7 +114,14 @@ export default function PullRequestScreen() {
       (e) => showToast(String((e as Error).message ?? e)),
     );
   };
+  const queue = detail?.pull_request.merge_queue;
+  const removeFromQueue = () =>
+    void pr.act("dequeue").then(
+      () => showToast("Removed from queue"),
+      (e) => showToast(String((e as Error).message ?? e)),
+    );
   const menu: MenuItem[] = [
+    ...(open && queue ? [{ title: "Remove from queue", icon: "xmark.circle" as const, onPress: removeFromQueue }] : []),
     { title: "Send to agent…", icon: "paperplane", disabled: !open || !!repo, onPress: () => openSheet("repair") },
     { title: "Check out…", icon: "arrow.triangle.branch", disabled: !open || !!repo, onPress: () => openSheet("checkout") },
     { title: "Open on GitHub", icon: "arrow.up.right", disabled: !p, onPress: () => p && void Linking.openURL(p.url) },
@@ -218,6 +225,24 @@ export default function PullRequestScreen() {
                   .join(" · ")}
               </T>
             </View>
+
+            {(queue || detail.merge_queue_required) && (
+              <>
+                <SectionHeader title="Queue" />
+                <InsetGroup>
+                  <ListRow
+                    title={queue ? `In queue · #${queue.position}` : "Merge queue"}
+                    subtitle={
+                      queue
+                        ? `Position ${queue.position} for ${p!.base}${summary.pending ? ` · ${summary.pending} ${summary.pending === 1 ? "check" : "checks"} running` : ""}`
+                        : `${p!.base} merges through a queue`
+                    }
+                    subtitleLines={1}
+                    leading="list.bullet"
+                  />
+                </InsetGroup>
+              </>
+            )}
 
             <SectionHeader title="Checks" count={checks.length || undefined} />
             <InsetGroup>

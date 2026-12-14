@@ -4360,6 +4360,8 @@ export interface PullRequest {
   merge_state_status?: string;
   /** Set while GitHub auto-merge is armed. */
   auto_merge?: PrAutoMerge;
+  /** Set while the pull request sits in the base branch's merge queue (detail reads). */
+  merge_queue?: PrMergeQueue;
   labels?: PrLabel[];
   checks_summary?: PrChecksSummary;
   /** Group projects: the member repository (path relative to the group folder). Absent for single projects. */
@@ -4367,6 +4369,8 @@ export interface PullRequest {
 }
 /** `merge_method`: squash | merge | rebase. */
 export interface PrAutoMerge { enabled_by?: string; merge_method: string }
+/** A merge queue entry. `state`: QUEUED | AWAITING_CHECKS | MERGEABLE | UNMERGEABLE | LOCKED; `position` is 1-based. */
+export interface PrMergeQueue { position: number; state: string; estimated_time_to_merge?: number; enqueued_by?: string }
 export interface PrPerson { login: string; avatar_url?: string; is_bot?: boolean }
 export interface PrLabel { name: string; color: string }
 export interface PrChecksSummary { total: number; passed: number; failed: number; pending: number; skipped: number }
@@ -4613,6 +4617,8 @@ export interface PrDetailResult { pull_request: PullRequest; body: string; head_
   merge_blockers?: string[]
   /** Latest-review history hit the read cap: approval state cannot be read reliably. */
   reviews_truncated?: boolean
+  /** The base branch merges through a merge queue: ready pull requests join it instead of merging directly. */
+  merge_queue_required?: boolean
 }
 export interface PrViewer {
   /** Write access or above. */
@@ -4706,6 +4712,8 @@ export type PrActionKind =
   | "close"
   | "enable_auto_merge"
   | "disable_auto_merge"
+  | "enqueue"
+  | "dequeue"
   | "update_branch"
   | "mark_ready";
 export interface PrInlineComment { path: string; line: number; side: string; body: string }

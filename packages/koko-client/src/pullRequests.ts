@@ -377,11 +377,13 @@ export type PrPrimaryKind =
   | "merge"
   | "auto_merge"
   | "cancel_auto_merge"
+  | "enqueue"
+  | "dequeue"
   | "update_branch"
   | "resolve_in_conversation"
   | "ready_for_review"
   | "none";
-export type PrMenuKind = "merge" | "auto_merge" | "merge_admin" | "update_branch" | "cancel_auto_merge" | "close";
+export type PrMenuKind = "merge" | "auto_merge" | "merge_admin" | "update_branch" | "cancel_auto_merge" | "dequeue" | "close";
 /** `method` rides with `merge` and `auto_merge`. */
 export interface PrPrimaryAction {
   kind: PrPrimaryKind;
@@ -412,7 +414,7 @@ export interface PrAssessment {
 }
 
 export type AssessInput = Pick<PrDetailResult, "pull_request"> &
-  Partial<Pick<PrDetailResult, "checks" | "merge_state_status" | "reviews" | "viewer" | "behind_by" | "merged_by" | "merge_blockers">>;
+  Partial<Pick<PrDetailResult, "checks" | "merge_state_status" | "reviews" | "viewer" | "behind_by" | "merged_by" | "merge_blockers" | "merge_queue_required">>;
 
 const KNOWN_STATES = ["CLEAN", "BLOCKED", "BEHIND", "DIRTY", "UNSTABLE", "DRAFT", "HAS_HOOKS"];
 /** GitHub could merge now: nothing it requires is missing. `gh pr merge --auto` merges at once in these states, so auto-merge is never offered. */
@@ -577,6 +579,34 @@ export function assessPullRequest(input: AssessInput, now: number = Date.now()):
     };
   }
 
+  // ---- in the merge queue: the queue owns the merge now ----
+  const queue = pr.merge_queue ?? null;
+  const queueRequired = input.merge_queue_required === true;
+  if (queue) {
+    const pending = facts.pending;
+    const eta =
+      queue.estimated_time_to_merge && queue.estimated_time_to_merge > 0
+        ? ` About ${Math.max(1, Math.round(queue.estimated_time_to_merge / 60))} min to merge.`
+        : "";
+    const stateNote =
+      queue.state === "UNMERGEABLE"
+        ? " GitHub says it cannot merge from the queue as it stands."
+        : pending > 0
+          ? ` ${plural(pending, "check")} still running.`
+          : "";
+    return {
+      tone: "waiting",
+      severity: queue.state === "UNMERGEABLE" ? "warning" : "info",
+      title: `In queue · #${queue.position}`,
+      detail: `Position ${queue.position} in the queue for ${base}.${stateNote}${eta}`,
+      blockers: [],
+      next: null,
+      primary: viewer && !viewer.can_merge ? NONE("In queue") : { kind: "dequeue", label: "Remove from queue" },
+      menu: [close],
+      refetch: false,
+    };
+  }
+
   // ---- blockers, in the order they decide the next step ----
   const blockers: PrBlocker[] = [];
   const conflicts = pr.mergeable === "CONFLICTING" || mss === "DIRTY";
@@ -638,7 +668,7 @@ export function assessPullRequest(input: AssessInput, now: number = Date.now()):
   const mergeableNow = MERGEABLE_NOW.includes(mss);
   const canMerge = viewer ? viewer.can_merge : true;
   const adminMenu: PrMenuAction[] =
-    mergeableNow && canMerge
+    mergeableNow && canMerge && !queueRequired
       ? [{ kind: "merge", label: "Merge anyway", method: preferred, destructive: true }]
       : viewer?.can_merge_as_admin && !conflicts
         ? [{ kind: "merge_admin", label: "Merge anyway", method: preferred, destructive: true }]
@@ -735,18 +765,32 @@ export function assessPullRequest(input: AssessInput, now: number = Date.now()):
     // Auto-merge waits only for required checks; with none required (UNSTABLE) GitHub would merge at once.
     const canArm = (viewer ? viewer.can_enable_auto_merge : true) && !mergeableNow;
     const parts = [...passedSkipped(facts), ...(left ? [left] : []), ...optionalNotes(facts)];
+    // Nothing required is pending, so a queue branch can take it now; auto-merge
+    // being off never gates the queue. Required checks pending still wait, with
+    // auto-merge (where allowed) joining the queue once they pass.
+    const canQueueNow = queueRequired && mergeableNow && canMerge;
     return {
       tone: "waiting",
       severity: "warning",
       title: `Waiting on ${plural(facts.pendingBlocking, "check")}`,
       detail: `${parts.length > 0 ? `${parts.join(" · ")}. ` : ""}Nothing else blocks the merge.`,
       blockers: [],
-      next: canArm
-        ? `turn on auto-merge so it ${METHOD_NEXT[preferred]} when ${facts.pendingBlocking === 1 ? "the check passes" : "the checks pass"}`
-        : mergeableNow && canMerge
-          ? "wait for the checks to finish, or merge anyway from the menu"
-          : null,
-      primary: canArm ? { kind: "auto_merge", label: "Merge when ready", method: preferred } : NONE("Waiting on checks"),
+      next: canQueueNow
+        ? `add it to the queue for ${base}; the running checks are not required`
+        : canArm
+          ? queueRequired
+            ? `turn on auto-merge so it joins the queue when ${facts.pendingBlocking === 1 ? "the check passes" : "the checks pass"}`
+            : `turn on auto-merge so it ${METHOD_NEXT[preferred]} when ${facts.pendingBlocking === 1 ? "the check passes" : "the checks pass"}`
+          : queueRequired
+            ? `wait for the checks to finish, then add it to the queue for ${base}`
+            : mergeableNow && canMerge
+              ? "wait for the checks to finish, or merge anyway from the menu"
+              : null,
+      primary: canQueueNow
+        ? { kind: "enqueue", label: "Add to queue" }
+        : canArm
+          ? { kind: "auto_merge", label: "Merge when ready", method: preferred }
+          : NONE("Waiting on checks"),
       menu: [
         ...(canArm ? methods.slice(1).map((m): PrMenuAction => ({ kind: "auto_merge", label: `Merge when ready (${METHOD_LABEL[m].toLowerCase()})`, method: m })) : []),
         ...adminMenu,
@@ -766,6 +810,21 @@ export function assessPullRequest(input: AssessInput, now: number = Date.now()):
           ? "The check passed."
           : `All ${facts.total} checks passed.`
         : `${parts.join(" · ")}.`;
+  if (queueRequired) {
+    // The queue merges it with its own strategy, so there is no method to pick
+    // and no auto-merge to arm, however the repository sets auto-merge.
+    return {
+      tone: "ready",
+      severity: "success",
+      title: "Ready to queue",
+      detail: `${summary} Nothing blocks it. ${base} merges through a queue.`,
+      blockers: [],
+      next: null,
+      primary: canMerge ? { kind: "enqueue", label: "Add to queue" } : NONE("You can't queue here"),
+      menu: [...adminMenu, close],
+      refetch: false,
+    };
+  }
   return {
     tone: "ready",
     severity: "success",
@@ -850,7 +909,7 @@ export interface RowReason {
 
 type RowInput = Pick<
   PullRequest,
-  "state" | "is_draft" | "mergeable" | "merge_state_status" | "review_decision" | "checks_summary" | "auto_merge" | "base"
+  "state" | "is_draft" | "mergeable" | "merge_state_status" | "review_decision" | "checks_summary" | "auto_merge" | "merge_queue" | "base"
 >;
 
 /** The short reason on a list row; "Conflicts", "2 failing", "Changes requested", "6 running", "Needs review", "Ready". */
@@ -866,6 +925,7 @@ export function rowReason(pr: RowInput): RowReason {
   const decision = (pr.review_decision ?? "").toUpperCase();
   if (decision === "CHANGES_REQUESTED") return { label: "Changes requested", tone: "danger" };
   if (mss === "BEHIND") return { label: "Behind", tone: "warning" };
+  if (pr.merge_queue) return { label: `In queue · #${pr.merge_queue.position}`, tone: "info" };
   if (pr.auto_merge) return { label: "Auto-merge on", tone: "info" };
   if (checks && checks.pending > 0) return { label: `${checks.pending} running`, tone: "warning" };
   if (decision === "REVIEW_REQUIRED") return { label: "Needs review", tone: "neutral" };
