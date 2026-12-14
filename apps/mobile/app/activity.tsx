@@ -50,7 +50,7 @@ export default function Activity() {
     >
       {!app.approvals.length && !running.length && !mentions.length ? (
         <Empty
-          icon="checkmark.circle"
+          icon="bell"
           title="Nothing needs you"
           detail="Mentions, approvals and running agents show up here."
         />
