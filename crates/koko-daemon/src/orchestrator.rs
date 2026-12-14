@@ -80,6 +80,7 @@ mod spaces;
 mod subagent_messaging;
 pub(crate) mod subagents;
 mod tasks;
+mod thread_rename;
 mod visual_answer;
 mod worktrees;
 mod writing_style;
@@ -492,6 +493,9 @@ impl Orchestrator {
             }
             if messaging::is_tool(name) {
                 return self.execute_messaging_tool(thread, turn_id, &live, name, arguments).await;
+            }
+            if name == thread_rename::TOOL {
+                return self.execute_thread_rename(thread, arguments);
             }
             let mut value = self.inner.app_tools.execute(thread_id, name, arguments).await?;
             if name == "koko_thread_context" {
@@ -2744,6 +2748,13 @@ impl Orchestrator {
     }
 
     pub fn update_thread_fields(&self, params: methods::ThreadsUpdateParams) -> Result<Thread> {
+        self.update_thread_fields_from(params, thread_rename::TitleOrigin::Generated)
+    }
+
+    /// `threads.update` with who set the title: a title the person typed arms
+    /// the guard that stops an agent silently replacing it (#416); a
+    /// regenerated title clears it.
+    fn update_thread_fields_from(&self, params: methods::ThreadsUpdateParams, title_origin: thread_rename::TitleOrigin) -> Result<Thread> {
         let mut t = self.inner.store.thread_get(params.thread_id)?.ok_or_else(|| anyhow!("thread not found"))?;
         if t.subagent.is_some() {
             return Err(subagents::subagent_thread_refused(&self.inner.store, &t));
@@ -2759,6 +2770,7 @@ impl Orchestrator {
             && params.effort.is_none()
             && params.keep_out_of_older.is_none()
             && !params.move_out_of_older;
+        let title_set = params.title.as_deref().is_some_and(|title| !title.trim().is_empty());
         if let Some(title) = params.title {
             t.title = title;
         }
@@ -2784,7 +2796,12 @@ impl Orchestrator {
                 return self.publish_thread_quietly(t.id);
             }
         }
-        self.update_thread(t)
+        let thread_id = t.id;
+        let updated = self.update_thread(t)?;
+        if title_set {
+            self.inner.store.thread_set_title_by_hand(thread_id, title_origin == thread_rename::TitleOrigin::ByHand)?;
+        }
+        Ok(updated)
     }
 
     /// Publish a thread row as stored, keeping its `updated_at`: for changes the
@@ -5088,7 +5105,10 @@ impl Orchestrator {
         tokio::spawn(async move {
             match this.generate_title(&thread, &first).await {
                 Ok(Some(title)) => {
-                    if let Ok(Some(mut t)) = this.inner.store.thread_get(thread.id) {
+                    // The person may have renamed the thread while the model
+                    // answered: a hand-set title is never overwritten.
+                    let hand_set = this.inner.store.thread_title_set_by_hand(thread.id).unwrap_or(true);
+                    if !hand_set && let Ok(Some(mut t)) = this.inner.store.thread_get(thread.id) {
                         t.title = title;
                         let _ = this.update_thread(t);
                     }
@@ -13573,6 +13593,7 @@ for line in sys.stdin:
     include!("orchestrator/remote_delegation_tests.rs");
     include!("orchestrator/provision_tests.rs");
     include!("orchestrator/inbound_tests.rs");
+    include!("orchestrator/thread_rename_tests.rs");
     include!("orchestrator/fork_tests.rs");
     include!("orchestrator/move_tests.rs");
     include!("orchestrator/group_transfer_tests.rs");

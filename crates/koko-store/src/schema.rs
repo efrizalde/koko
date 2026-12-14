@@ -991,6 +991,14 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE threads ADD COLUMN quoted_from TEXT;
     COMMIT;
     ",
+    // Whether the person set the thread's title by hand (#416): an agent
+    // renaming its own thread must not silently replace such a title. Only
+    // the title writers change it; a thread upsert never touches it.
+    "
+    BEGIN;
+    ALTER TABLE threads ADD COLUMN title_set_by_hand INTEGER NOT NULL DEFAULT 0;
+    COMMIT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {

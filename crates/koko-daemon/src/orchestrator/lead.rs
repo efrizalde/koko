@@ -99,6 +99,7 @@ const LEAD_TOOLS: &[&str] = &[
     "koko_answer_question",
     "koko_thread_send",
     "koko_thread_read",
+    "koko_thread_rename",
     "koko_thread_interrupt",
     "koko_threads_search",
     // Showing things to the user.
