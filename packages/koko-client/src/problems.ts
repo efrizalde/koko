@@ -57,6 +57,12 @@ export const QUEUE_ANCHOR_GONE_SUBJECT = "queue_anchor_gone"
 export const QUEUE_ANCHOR_STALE_SUBJECT = "queue_anchor_stale"
 export const QUEUE_BOUNDARY_SUBJECT = "queue_boundary"
 
+/** `Problem.subject`s of a refused queue merge: a row vanished, the queue changed under the merge, the merge would cross the follow-up already sending, or the rows do not belong together. The client re-reads the queue for all four. */
+export const QUEUE_MERGE_GONE_SUBJECT = "queue_merge_gone"
+export const QUEUE_MERGE_STALE_SUBJECT = "queue_merge_stale"
+export const QUEUE_MERGE_BOUNDARY_SUBJECT = "queue_merge_boundary"
+export const QUEUE_MERGE_INCOMPATIBLE_SUBJECT = "queue_merge_incompatible"
+
 /** `Problem.subject` of a send stopped before persisting because its model is known not to accept image input. The draft survives; switching model or declaring image support in settings lets the same message send. */
 export const MODEL_IMAGE_INPUT_SUBJECT = "model_image_input"
 
@@ -250,6 +256,9 @@ function copyFor(problem: Problem, message: string, context: ProblemContext): Co
       // A refused queue move: the daemon names the boundary it hit; the client has already re-read the queue.
       if (subject === QUEUE_ANCHOR_GONE_SUBJECT || subject === QUEUE_ANCHOR_STALE_SUBJECT || subject === QUEUE_BOUNDARY_SUBJECT)
         return { title: problem.title ?? "Couldn't move that follow-up", body: plainSentence(problem.hint ?? "") ?? "The queue is current now. Move from there.", retryable: true }
+      // A refused queue merge: the daemon names the boundary it hit; the client has already re-read the queue.
+      if (subject === QUEUE_MERGE_GONE_SUBJECT || subject === QUEUE_MERGE_STALE_SUBJECT || subject === QUEUE_MERGE_BOUNDARY_SUBJECT || subject === QUEUE_MERGE_INCOMPATIBLE_SUBJECT)
+        return { title: problem.title ?? "Couldn't merge those follow-ups", body: plainSentence(problem.hint ?? "") ?? "The queue is current now. Merge from there.", retryable: true }
       // `/clear` while the thread works: the daemon's words name what to stop.
       if (subject === "turn_running" || subject === "background_work")
         return { title: problem.title ?? "Stop the current turn first", body: plainSentence(problem.hint ?? "") ?? "Then try again.", retryable: false }

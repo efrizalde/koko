@@ -1007,6 +1007,77 @@ impl std::fmt::Display for QueueMoveRefused {
 
 impl std::error::Error for QueueMoveRefused {}
 
+/// `Problem.subject`s of a refused queue merge (`packages/koko-client/src/problems.ts`).
+pub(crate) const QUEUE_MERGE_GONE_SUBJECT: &str = "queue_merge_gone";
+pub(crate) const QUEUE_MERGE_STALE_SUBJECT: &str = "queue_merge_stale";
+pub(crate) const QUEUE_MERGE_BOUNDARY_SUBJECT: &str = "queue_merge_boundary";
+pub(crate) const QUEUE_MERGE_INCOMPATIBLE_SUBJECT: &str = "queue_merge_incompatible";
+
+/// A queue merge the current queue refuses. Typed so the RPC layer answers
+/// with a conflict `Problem` the client resolves by re-reading the queue,
+/// not a bare failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum QueueMergeRefused {
+    /// One of the two follow-ups already started or was removed.
+    Gone,
+    /// Both rows are still queued, but they are no longer adjacent in this
+    /// order: the queue changed under the client.
+    Stale,
+    /// One of the two rows is the head the queue worker has claimed and is
+    /// already sending, so the merge would cross the dispatch boundary.
+    Boundary,
+    /// The rows do not belong together: a relayed or Koko-added message, or
+    /// dispatch settings (target, permission) that differ, so folding one
+    /// into the other would change where or how it sends.
+    Incompatible,
+}
+
+impl std::fmt::Display for QueueMergeRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Gone => "A follow-up in this merge already started or was removed; refresh the queue",
+            Self::Stale => "The queue changed while merging; refresh the queue and try again",
+            Self::Boundary => "The next follow-up is already sending; refresh the queue and try again",
+            Self::Incompatible => "These follow-ups cannot merge; they send from different sources or with different settings",
+        })
+    }
+}
+
+impl std::error::Error for QueueMergeRefused {}
+
+/// Whether a queued message is the user's own follow-up, the only kind a
+/// merge may fold: a relayed thread message, a delegated-results batch, or
+/// a Koko-added row carries delivery semantics of its own.
+fn mergeable_source(message: &UserMessage) -> bool {
+    !message
+        .parts
+        .iter()
+        .any(|part| matches!(part, ContentPart::ThreadMessage { .. } | ContentPart::AgentResults { .. } | ContentPart::SystemRow { .. }))
+}
+
+/// The parts of two queued follow-ups as one message: both part lists in
+/// order, so attachments keep their relative order and their paragraph,
+/// with a blank line between the two bodies where they meet.
+fn merged_parts(first: &UserMessage, second: &UserMessage) -> Vec<ContentPart> {
+    let mut parts = first.parts.clone();
+    if parts.is_empty() {
+        return second.parts.clone();
+    }
+    if second.parts.is_empty() {
+        return parts;
+    }
+    match (parts.last_mut(), second.parts.first()) {
+        (Some(ContentPart::Text { text }), Some(ContentPart::Text { text: next })) => {
+            if !text.ends_with("\n\n") && !next.starts_with("\n\n") {
+                text.push_str(if text.ends_with('\n') || next.starts_with('\n') { "\n" } else { "\n\n" });
+            }
+        }
+        _ => parts.push(ContentPart::Text { text: "\n\n".into() }),
+    }
+    parts.extend(second.parts.iter().cloned());
+    parts
+}
+
 /// `Problem.subject`s of a send refused by its agent's update, and of an update
 /// request refused because one is already running or the agent is off
 /// (`packages/koko-client/src/problems.ts`).
@@ -1950,6 +2021,7 @@ impl Orchestrator {
             ev.payload,
             EventPayload::MessageQueued { .. }
                 | EventPayload::MessageQueueMoved { .. }
+                | EventPayload::MessageQueueMerged { .. }
                 | EventPayload::ThreadUpdated { .. }
                 | EventPayload::RuntimeTaskCompleted { .. }
         ) {
@@ -2986,6 +3058,21 @@ impl Orchestrator {
         if queued && thread.status != ThreadStatus::Idle {
             return Err(anyhow!("thread is no longer idle"));
         }
+        // The queue worker has claimed the head and its turn is still
+        // connecting: a direct send here would start ahead of the message
+        // already waiting. It queues behind it instead, in order.
+        if !queued
+            && self
+                .inner
+                .queue_claims
+                .lock()
+                .map_err(|_| anyhow!("queue claim lock poisoned"))?
+                .get(&thread_id)
+                .is_some_and(|claimed| *claimed != message_id)
+        {
+            self.enqueue_admitted(methods::QueuedMessage { id: message_id, thread_id, message })?;
+            return Ok((Uuid::nil(), message_id, Admission::Queued));
+        }
         if matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
             return Err(ThreadBusy.into());
         }
@@ -3159,6 +3246,58 @@ impl Orchestrator {
             return Err(QueueMoveRefused::Boundary.into());
         }
         self.emit(thread_id, None, EventPayload::MessageQueueMoved { message_id: id, anchor_id })?;
+        Ok(())
+    }
+
+    /// Merge one queued follow-up into the one directly before it. The
+    /// merge resolves against the queue as it stands under the command
+    /// gate, re-validating the whole queue before applying: a vanished row,
+    /// rows that stopped being adjacent in this order, the dispatch
+    /// boundary (the head the queue worker has claimed), a relayed source,
+    /// or dispatch settings that differ refuse with a typed problem so the
+    /// client re-reads the queue instead of folding the wrong rows. The
+    /// merged message keeps the first row's id, position, and dispatch
+    /// settings, and stays editable before it sends.
+    pub fn merge_queued(&self, thread_id: ThreadId, id: MessageId, into_id: MessageId) -> Result<()> {
+        let _command = self.inner.commands.lock().map_err(|_| anyhow!("command lock poisoned"))?;
+        let queued = self.inner.store.queue_list(Some(thread_id))?;
+        let position = |wanted: MessageId| queued.iter().position(|item| item.id == wanted);
+        let (Some(into_at), Some(at)) = (position(into_id), position(id)) else {
+            return Err(QueueMergeRefused::Gone.into());
+        };
+        if at != into_at + 1 {
+            return Err(QueueMergeRefused::Stale.into());
+        }
+        let claimed = self.inner.queue_claims.lock().map_err(|_| anyhow!("queue claim lock poisoned"))?.get(&thread_id).copied();
+        if claimed == Some(id) || claimed == Some(into_id) {
+            return Err(QueueMergeRefused::Boundary.into());
+        }
+        let (into, item) = (&queued[into_at], &queued[at]);
+        if !mergeable_source(&into.message) || !mergeable_source(&item.message) {
+            return Err(QueueMergeRefused::Incompatible.into());
+        }
+        // Dispatch settings recorded when each row queued; a row queued
+        // before they were recorded falls back to the thread's current ones,
+        // the same fallback dispatch itself uses.
+        let thread = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread not found"))?;
+        let target_of = |message_id: MessageId| -> Result<SessionTarget> {
+            match self.inner.store.meta_get(&format!("queue_target:{message_id}"))? {
+                Some(saved) => Ok(serde_json::from_str(&saved)?),
+                None => Ok(self.thread_target(thread_id)?.target),
+            }
+        };
+        let permission_of = |message_id: MessageId| -> Result<PermissionMode> {
+            match self.inner.store.meta_get(&format!("queue_permission:{message_id}"))? {
+                Some(saved) => Ok(serde_json::from_str(&saved)?),
+                None => Ok(thread.permission_mode),
+            }
+        };
+        if target_of(into_id)? != target_of(id)? || permission_of(into_id)? != permission_of(id)? {
+            return Err(QueueMergeRefused::Incompatible.into());
+        }
+        let message =
+            methods::QueuedMessage { id: into_id, thread_id, message: UserMessage { parts: merged_parts(&into.message, &item.message) } };
+        self.emit(thread_id, None, EventPayload::MessageQueueMerged { message, merged_id: id })?;
         Ok(())
     }
 
@@ -11899,6 +12038,154 @@ mod tests {
         fixture.orchestrator.release_queue_claim(thread.id, first.id);
         fixture.orchestrator.move_queued(thread.id, fourth.id, first.id).unwrap();
         assert_eq!(order(), vec![fourth.id, first.id, second.id]);
+    }
+
+    #[tokio::test]
+    async fn queue_merge_folds_adjacent_followups_keeping_order_and_attachments() {
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Running);
+        let attachment =
+            |name: &str| ContentPart::Attachment { asset_id: Uuid::now_v7(), name: name.into(), media_type: "image/png".into(), size: 3 };
+        let first = methods::QueuedMessage {
+            id: Uuid::now_v7(),
+            thread_id: thread.id,
+            message: UserMessage { parts: vec![ContentPart::Text { text: "look at this".into() }, attachment("a.png")] },
+        };
+        let second = methods::QueuedMessage {
+            id: Uuid::now_v7(),
+            thread_id: thread.id,
+            message: UserMessage { parts: vec![attachment("b.png"), ContentPart::Text { text: "and this".into() }] },
+        };
+        let third = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("third") };
+        for item in [&first, &second, &third] {
+            fixture.orchestrator.enqueue(item.clone()).unwrap();
+        }
+        fixture.orchestrator.merge_queued(thread.id, second.id, first.id).unwrap();
+        let queue = fixture.store.queue_list(Some(thread.id)).unwrap();
+        // The merged row keeps the first position; the absorbed row is gone.
+        assert_eq!(queue.iter().map(|item| item.id).collect::<Vec<_>>(), vec![first.id, third.id]);
+        let names: Vec<String> = queue[0]
+            .message
+            .parts
+            .iter()
+            .map(|part| match part {
+                ContentPart::Text { text } => format!("text:{text}"),
+                ContentPart::Attachment { name, .. } => format!("file:{name}"),
+                other => format!("other:{other:?}"),
+            })
+            .collect();
+        // Parts stay in order: attachments keep their relative order and paragraph.
+        assert_eq!(names, vec!["text:look at this", "file:a.png", "text:\n\n", "file:b.png", "text:and this"]);
+        // The merged result stays editable in place.
+        let edited = methods::QueuedMessage { message: UserMessage::text("both, edited"), ..queue[0].clone() };
+        fixture.orchestrator.update_queued(edited).unwrap();
+        assert_eq!(fixture.store.queue_list(Some(thread.id)).unwrap()[0].message.plain_text(), "both, edited");
+    }
+
+    #[tokio::test]
+    async fn queue_merge_refuses_gone_stale_boundary_and_incompatible_rows() {
+        use super::QueueMergeRefused;
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Running);
+        let queued = |text: &str| methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text(text) };
+        let (first, second, third) = (queued("first"), queued("second"), queued("third"));
+        for item in [&first, &second, &third] {
+            fixture.orchestrator.enqueue(item.clone()).unwrap();
+        }
+        let refused = |result: anyhow::Result<()>| result.unwrap_err().downcast::<QueueMergeRefused>().unwrap();
+        let order = || fixture.store.queue_list(Some(thread.id)).unwrap().iter().map(|item| item.id).collect::<Vec<_>>();
+
+        // Adjacent only, in this order: skipping a row, or folding backwards, is stale.
+        assert_eq!(refused(fixture.orchestrator.merge_queued(thread.id, third.id, first.id)), QueueMergeRefused::Stale);
+        assert_eq!(refused(fixture.orchestrator.merge_queued(thread.id, first.id, second.id)), QueueMergeRefused::Stale);
+        assert_eq!(refused(fixture.orchestrator.merge_queued(thread.id, second.id, second.id)), QueueMergeRefused::Stale);
+        // A removed row is gone, on either side.
+        fixture.orchestrator.remove_queued(thread.id, third.id).unwrap();
+        assert_eq!(refused(fixture.orchestrator.merge_queued(thread.id, third.id, second.id)), QueueMergeRefused::Gone);
+        assert_eq!(refused(fixture.orchestrator.merge_queued(thread.id, second.id, third.id)), QueueMergeRefused::Gone);
+        assert_eq!(order(), vec![first.id, second.id]);
+
+        // Different dispatch settings refuse: the second row was queued for
+        // another permission mode than the first.
+        fixture
+            .store
+            .meta_set(&format!("queue_permission:{}", second.id), &serde_json::to_string(&PermissionMode::FullAccess).unwrap())
+            .unwrap();
+        assert_eq!(refused(fixture.orchestrator.merge_queued(thread.id, second.id, first.id)), QueueMergeRefused::Incompatible);
+        fixture
+            .store
+            .meta_set(
+                &format!("queue_permission:{}", second.id),
+                &fixture.store.meta_get(&format!("queue_permission:{}", first.id)).unwrap().unwrap(),
+            )
+            .unwrap();
+
+        // A relayed source refuses on either side.
+        let relayed = methods::QueuedMessage {
+            id: Uuid::now_v7(),
+            thread_id: thread.id,
+            message: UserMessage {
+                parts: vec![ContentPart::ThreadMessage {
+                    message_id: Uuid::now_v7(),
+                    from_thread_id: None,
+                    from_title: "Koko".into(),
+                    purpose: ThreadMessagePurpose::Message,
+                    reply_to: None,
+                    body: "relayed".into(),
+                }],
+            },
+        };
+        fixture.orchestrator.enqueue(relayed.clone()).unwrap();
+        assert_eq!(refused(fixture.orchestrator.merge_queued(thread.id, relayed.id, second.id)), QueueMergeRefused::Incompatible);
+        fixture.orchestrator.remove_queued(thread.id, relayed.id).unwrap();
+
+        // The dispatch boundary: neither side of a merge may be the claimed
+        // head already sending, while merges below it proceed.
+        let fourth = queued("fourth");
+        fixture.orchestrator.enqueue(fourth.clone()).unwrap();
+        assert_eq!(fixture.orchestrator.claim_queue_head(thread.id, first.id).unwrap(), Some(first.id));
+        assert_eq!(refused(fixture.orchestrator.merge_queued(thread.id, second.id, first.id)), QueueMergeRefused::Boundary);
+        fixture.orchestrator.merge_queued(thread.id, fourth.id, second.id).unwrap();
+        assert_eq!(order(), vec![first.id, second.id]);
+        fixture.orchestrator.release_queue_claim(thread.id, first.id);
+        fixture.orchestrator.merge_queued(thread.id, second.id, first.id).unwrap();
+        assert_eq!(order(), vec![first.id]);
+        assert_eq!(fixture.store.queue_list(Some(thread.id)).unwrap()[0].message.plain_text(), "first\n\nsecond\n\nfourth");
+    }
+
+    #[tokio::test]
+    async fn a_direct_send_queues_behind_a_claimed_head_still_connecting() {
+        // Delayed server updates across the turn boundary: the head is
+        // claimed and its turn is connecting, but the thread still reads
+        // idle. A follow-up sent now must stay in the queue, in order,
+        // never start ahead of the message already waiting.
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        let waiting = methods::QueuedMessage { id: Uuid::now_v7(), thread_id: thread.id, message: UserMessage::text("waiting") };
+        fixture.orchestrator.enqueue(waiting.clone()).unwrap();
+        assert_eq!(fixture.orchestrator.claim_queue_head(thread.id, waiting.id).unwrap(), Some(waiting.id));
+        let receipt = fixture
+            .orchestrator
+            .send_client_message(methods::ThreadsSendParams {
+                thread_id: thread.id,
+                message: UserMessage::text("follow-up"),
+                message_id: Some(Uuid::now_v7()),
+            })
+            .await
+            .unwrap();
+        assert!(receipt.queued, "the follow-up queues behind the connecting head");
+        let queue = fixture.store.queue_list(Some(thread.id)).unwrap();
+        assert_eq!(queue.iter().map(|item| item.message.plain_text()).collect::<Vec<_>>(), vec!["waiting", "follow-up"]);
+        assert!(
+            !fixture
+                .store
+                .events_for_thread(thread.id)
+                .unwrap()
+                .iter()
+                .any(|event| matches!(event.payload, EventPayload::TurnStarted { .. })),
+            "no turn started ahead of the waiting message"
+        );
+        fixture.orchestrator.release_queue_claim(thread.id, waiting.id);
     }
 
     #[tokio::test]

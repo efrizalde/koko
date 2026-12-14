@@ -280,6 +280,7 @@ impl Orchestrator {
                 | EventPayload::MessageQueued { .. }
                 | EventPayload::MessageQueueUpdated { .. }
                 | EventPayload::MessageQueueMoved { .. }
+                | EventPayload::MessageQueueMerged { .. }
                 | EventPayload::MessageRemoved { .. } => continue,
                 // Steering receipts are keyed globally, not by thread.
                 EventPayload::MessageSteered { message_id, .. } => {

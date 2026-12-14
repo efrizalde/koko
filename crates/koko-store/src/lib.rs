@@ -202,6 +202,19 @@ fn append_event_in_transaction(
                 c.execute("UPDATE queued_messages SET seq = ?2 WHERE id = ?1", params![anchor_id.to_string(), moved_seq])?;
             }
         }
+        EventPayload::MessageQueueMerged { message, merged_id } => {
+            // The merged follow-up keeps the first row's queue position; the
+            // absorbed row leaves the queue in the same append, so a crash
+            // cannot leave both the merged text and its second half queued.
+            c.execute(
+                "UPDATE queued_messages SET payload = ?3 WHERE id = ?1 AND thread_id = ?2 AND pending = 1",
+                params![message.id.to_string(), thread_id.to_string(), serde_json::to_string(message)?],
+            )?;
+            c.execute(
+                "UPDATE queued_messages SET pending = 0 WHERE id = ?1 AND thread_id = ?2",
+                params![merged_id.to_string(), thread_id.to_string()],
+            )?;
+        }
         EventPayload::MessageQueued { message } => {
             c.execute(
                 "INSERT INTO queued_messages(id, thread_id, payload, seq) VALUES (?1, ?2, ?3, ?4)",
