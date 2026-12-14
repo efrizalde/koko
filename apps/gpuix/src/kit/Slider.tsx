@@ -102,7 +102,7 @@ export function Slider({ value, min, max, onChange, onCommit, valueLabel, muted 
         aria-valuenow={shown}
         aria-valuetext={ariaValueText}
         aria-disabled={disabled || undefined}
-        onMouseDown={(e) => { focus.handlers.onMouseDown(); if (!disabled) move(at(e.x)) }}
+        onMouseDown={(e) => { focus.handlers.onMouseDown(); if (!disabled) { flushKeys(); move(at(e.x)) } }}
         onMouseMove={(e) => { if (dragging.current !== null && e.pressedButton === 0) move(at(e.x)) }}
         onMouseUp={(e) => { if (dragging.current !== null) end(at(e.x)) }}
         onMouseLeave={() => { if (dragging.current !== null) end(dragging.current) }}
@@ -135,7 +135,7 @@ export function Slider({ value, min, max, onChange, onCommit, valueLabel, muted 
         <div style={{ position: 'absolute', left: 0, top: 12, width: THUMB / 2 + ratio * (TRACK - THUMB), height: 4, borderRadius: 2, backgroundColor: fill, pointerEvents: 'none' }} />
         <div style={{ position: 'absolute', left: ratio * (TRACK - THUMB), top: 6, width: THUMB, height: THUMB, borderRadius: THUMB / 2, backgroundColor: '#ffffff', boxShadow: [{ offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 0.5, color: 'rgba(0, 0, 0, 0.25)' }, { offsetX: 0, offsetY: 1, blurRadius: 3, spreadRadius: 0, color: 'rgba(0, 0, 0, 0.3)' }], pointerEvents: 'none' }} />
       </div>
-      <div style={{ display: 'flex', width: 40, justifyContent: 'flex-end', flexShrink: 0 }}><Label color={t.textTertiary} size={13} lineHeight={18} style={{ fontVariantNumeric: 'tabular-nums' } as never}>{valueLabel}</Label></div>
+      <div style={{ display: 'flex', width: 40, justifyContent: 'flex-end', flexShrink: 0 }}><Label color={muted ? t.textTertiary : t.text} size={13} lineHeight={18} style={{ fontVariantNumeric: 'tabular-nums' } as never}>{valueLabel}</Label></div>
     </div>
   )
 }

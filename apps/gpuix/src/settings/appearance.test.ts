@@ -25,6 +25,15 @@ describe('migrate', () => {
   test('first launch', () => {
     expect(migrate(undefined)).toEqual({ theme: 'system', window: { dark: DEFAULT_VARIANT_MATERIAL, light: DEFAULT_VARIANT_MATERIAL } })
   })
+  test('migrates the shared contrast into both themes, respecting explicit zero', () => {
+    const migrated = migrate({ version: 3, contrastBoost: 43.8 })
+    expect(migrated.window.light.contrastBoost).toBe(44)
+    expect(migrated.window.dark.contrastBoost).toBe(44)
+    const { window } = migrate({ version: 3, contrastBoost: 80, window: { light: { contrastBoost: 0 }, dark: { contrastBoost: 120 } } })
+    expect(window.light.contrastBoost).toBe(0)
+    expect(window.dark.contrastBoost).toBe(120)
+    expect(migrate({ version: 3, contrastBoost: 250 }).window.light.contrastBoost).toBe(200)
+  })
   test('the old switch on keeps whole-window glass, and the theme survives', () => {
     const m = migrate({ theme: 'dark', translucent: true })
     expect(m.theme).toBe('dark')
@@ -58,9 +67,19 @@ describe('writing', () => {
   })
   test('values are normalized on the way in', () => {
     setWindowMaterial('light', { sidebarOpacity: 140, blur: 99, surfaceOpacity: 5 })
-    expect(appearance().window.light).toMatchObject({ sidebarOpacity: 100, blur: 64, surfaceOpacity: 30 })
+    expect(appearance().window.light).toMatchObject({ sidebarOpacity: 100, blur: 64, surfaceOpacity: 5 })
     setWindowMaterial('light', { blur: null })
     expect(appearance().window.light.blur).toBeNull()
+  })
+  test('each theme remembers zero opacity independently, including after Sidebar only', () => {
+    const dark = appearance().window.dark
+    const clear = { sidebarOpacity: 0, contentOpacity: 0, surfaceOpacity: 0 }
+    setWindowMaterial('light', clear)
+    setWindowMaterial('light', { sidebarOnly: true })
+    setWindowMaterial('light', { sidebarOnly: false })
+    const prefs = migrate(saved())
+    expect(prefs.window.light).toMatchObject(clear)
+    expect(prefs.window.dark).toEqual(dark)
   })
   test('previewWindowMaterial changes the app but not the file', () => {
     setWindowMaterial('dark', { sidebarOpacity: 70 })
@@ -74,6 +93,20 @@ describe('writing', () => {
   test('a preview alone creates no file', () => {
     previewWindowMaterial('light', { sidebarOpacity: 20 })
     expect(files()).toEqual([])
+  })
+  test('contrast and Clear preview, save and reset independently per theme', () => {
+    previewWindowMaterial('light', { contrastBoost: 55 })
+    expect(appearance().window.light.contrastBoost).toBe(55)
+    expect(files()).toEqual([])
+    setWindowMaterial('light', { contrastBoost: 175, clearBackdrop: true })
+    setWindowMaterial('dark', { contrastBoost: 33, clearBackdrop: false })
+    setAppearance({ theme: 'dark' })
+    expect(migrate(saved()).window.light).toMatchObject({ contrastBoost: 175, clearBackdrop: true })
+    setWindowMaterial('light', { contrastBoost: 0 })
+    expect(migrate(saved()).window.light).toMatchObject({ contrastBoost: 0, clearBackdrop: true })
+    expect(migrate(saved()).window.dark).toMatchObject({ contrastBoost: 33, clearBackdrop: false })
+    setWindowMaterial('light', { blur: null })
+    expect(migrate(saved()).window.light.clearBackdrop).toBe(false)
   })
   test('setAppearance saves the theme and the window map together', () => {
     setAppearance({ theme: 'light' })
@@ -163,7 +196,7 @@ process.env.XDG_SESSION_TYPE = 'wayland'
 mock.module(${JSON.stringify(path.join(import.meta.dir, '../native/local-build.ts'))}, () => ({ INTERCEPT_CHORDS: false, chordKeys: chords => [...chords], PATCHED_NATIVE: false, BACKDROP_BLUR: false, EDGE_FADE: false, MARKDOWN_STREAM: false, EXTENDED_ARIA: false, WINDOW_MATERIALS: [], LINUX_DESKTOP_MATERIAL: { translucent: true, blur: false } }))
 const { appearance, setWindowMaterial } = await import(${JSON.stringify(path.join(import.meta.dir, 'appearance.ts'))})
 const fresh = Object.values(appearance().window).map(m => m.material)
-setWindowMaterial('dark', { material: 'translucent', blur: 64, sidebarOpacity: 15, contentOpacity: 40 })
+setWindowMaterial('dark', { material: 'translucent', blur: 64, sidebarOpacity: 15, contentOpacity: 40, surfaceOpacity: 0 })
 React.__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE.H = {
   useState: v => [typeof v === 'function' ? v() : v, () => {}], useRef: v => ({ current: v }),
   useContext: c => c._currentValue, useSyncExternalStore: (_, snapshot) => snapshot(),
@@ -177,17 +210,23 @@ function walk(node) {
   all.push(node); walk(node.props?.children)
 }
 walk(Appearance())
+const order = all.filter(n => ['VariantSection', 'InterfaceSize'].includes(n.type?.name)).map(n => n.props.variant ?? 'size')
 const section = all.find(n => n.type?.name === 'VariantSection' && n.props.variant === 'dark')
 all.length = 0
 walk(section.type(section.props))
-const sliders = ['sidebar', 'content'].map(key => {
+const collapsed = !all.some(n => n.props?.testId === 'settings-contrast-dark')
+all.find(n => n.props?.testId === 'settings-advanced-dark').props.onToggle()
+all.length = 0
+walk(section.type(section.props))
+const max = all.find(n => n.props?.testId === 'settings-contrast-dark').props.max
+const sliders = ['sidebar', 'content', 'surface'].map(key => {
   const { min, value, valueLabel } = all.find(n => n.props?.testId === 'settings-' + key + '-opacity-dark').props
   return { min, value, valueLabel }
 })
 const row = all.find(n => n.props?.title === 'Window')
 const description = row.props.description
 walk(row.type(row.props))
-console.log(JSON.stringify({ fresh, description, sliders, renderedNote: all.some(n => n.props?.children === description), ids: all.map(n => n.props?.testId).filter(Boolean), unavailable: (await import(${JSON.stringify(path.join(import.meta.dir, '../shell/windowMaterial.ts'))})).blurUnavailable() }))
+console.log(JSON.stringify({ fresh, order, collapsed, max, description, sliders, renderedNote: all.some(n => n.props?.children === description), ids: all.map(n => n.props?.testId).filter(Boolean), unavailable: (await import(${JSON.stringify(path.join(import.meta.dir, '../shell/windowMaterial.ts'))})).blurUnavailable() }))
 `)
   // Isolated process: the platform and React dispatcher cannot leak to other tests.
   for (const f of files()) rmSync(path.join(dir, f))
@@ -195,10 +234,14 @@ console.log(JSON.stringify({ fresh, description, sliders, renderedNote: all.some
   if (result.exitCode) throw Error(result.stderr.toString())
   const shown = JSON.parse(result.stdout.toString().trim().split('\n').at(-1)!)
   expect(shown.fresh).toEqual(['solid', 'solid'])
+  expect(shown.order.slice(0, 2).sort()).toEqual(['dark', 'light'])
+  expect(shown.order[2]).toBe('size')
+  expect(shown.collapsed).toBe(true)
+  expect(shown.max).toBe(200)
   expect(shown.renderedNote).toBe(true)
   expect(shown.description).toBe("This desktop can't blur, so the background shows through sharply. You can try the Blur my Shell extension.")
   expect(shown.ids).toContain('settings-sidebar-opacity-dark')
-  expect(shown.sliders).toEqual([{ min: 70, value: 70, valueLabel: '70%' }, { min: 70, value: 70, valueLabel: '70%' }])
+  expect(shown.sliders).toEqual([{ min: 0, value: 15, valueLabel: '15%' }, { min: 0, value: 40, valueLabel: '40%' }, { min: 0, value: 0, valueLabel: '0%' }])
   expect(shown.ids).not.toContain('settings-blur-dark')
   expect(shown.ids).not.toContain('settings-blur-auto-dark')
   expect(shown.unavailable).toBe(false)

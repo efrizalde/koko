@@ -101,7 +101,7 @@ export function controlsFor(t: Theme): Controls {
     optionSelected: acc(0.12),
     kbd: { edge: ink(0.14), fg: t.textSecondary },
     prop: { hover: ink(0.06) },
-    slider: { fill: light ? '#0169cc' : '#3386d6', track: ink(0.12) },
+    slider: { fill: light ? '#0169cc' : '#3386d6', track: ink(light ? 0.25 : 0.2) },
     switch: { on: light ? '#0169cc' : '#3386d6', off: light ? '#d4d4d4' : '#4a4a4a' },
   }
   cache.set(t, c)

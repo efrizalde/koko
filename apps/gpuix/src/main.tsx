@@ -128,7 +128,7 @@ startupMark('workspace-module-ready')
 // The launch backing, from the saved material of the variant the window opens in (`shell/windowMaterial.ts`).
 const launchVariant: ThemeVariant = process.env.KOKO_APPEARANCE === 'light' || process.env.KOKO_APPEARANCE === 'dark' || appearance().theme === 'system' ? VARIANT : (appearance().theme as ThemeVariant)
 const launchMaterial = appearance().window[launchVariant]
-const launchBacking = backingFor(launchMaterial, resolveScope(launchMaterial, getAccessibilityDisplay()), launchVariant)
+const launchBacking = backingFor(launchMaterial, resolveScope(launchMaterial, getAccessibilityDisplay()))
 
 startupMark('render-start')
 // Before `render`, so a throw from a timer or promise degrades to a toast instead of GPUIX's full-window error screen.
@@ -149,7 +149,7 @@ render(
     height: Number(process.env.KOKO_WINDOW_SIZE?.split('x')[1]) || 820,
     titlebarTransparent: true,
     // Opaque for Solid, an accessibility override or `KOKO_OPAQUE`; else the native vibrancy (Blur Auto) or a
-    // transparent window with the adjustable desktop blur behind it (`shell/windowMaterial.ts`). Windows 11: Mica or
+    // transparent window with the adjustable desktop blur behind it (`shell/windowMaterial.ts`). Windows 11: Clear, Mica or
     // Acrylic; Linux uses the compositor capability, and Windows 10 stays opaque.
     windowBackground: nativeBackground(launchBacking),
     ...(process.env.KOKO_PERF_PROBE === '1' ? { debugFrameOverlay: 'minimal' as const } : {}),
