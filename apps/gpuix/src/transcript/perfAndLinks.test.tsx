@@ -8,7 +8,7 @@ import { ThemeProvider } from '../ui.tsx'
 import { BoundedMarkdown, FencedMarkdown, splitImages } from './markdown.tsx'
 import { hasWindowSelection, noteWindowSelectionChange } from './quoteSelection.ts'
 import { isAnimatedWebpBytes, localImageMediaType } from './imageFiles.ts'
-import { activateInlineVideo, deactivateInlineVideo, getActiveInlineVideo } from './ThreadVideo.tsx'
+import { activateInlineVideo, deactivateInlineVideo, getActiveInlineVideo, videoFallbackReason } from './ThreadVideo.tsx'
 
 const entry = createRequire(import.meta.url).resolve('@gpuix/react')
 const { createRoot, flushSync } = await import(pathToFileURL(path.join(path.dirname(entry), 'reconciler/reconciler.js')).href)
@@ -116,12 +116,22 @@ test('inline video store enforces a single active player at a time', () => {
   }
 })
 
+test('video fallback reasons name why a clip cannot play inline (#417)', () => {
+  expect(videoFallbackReason('local', { platform: 'darwin', webAvailable: true, localFiles: true })).toBe('')
+  expect(videoFallbackReason('local', { platform: 'linux', webAvailable: true, localFiles: true })).toBe('Opens in system player')
+  expect(videoFallbackReason('local', { platform: 'darwin', webAvailable: false, localFiles: true })).toBe('Opens in system player')
+  expect(videoFallbackReason('local', { platform: 'darwin', webAvailable: true, localFiles: false })).toBe('Downloads from that machine to play')
+  expect(videoFallbackReason('local', { platform: 'darwin', webAvailable: true, localFiles: true, legacy: true })).toBe('Update Koko on that machine to play here')
+  expect(videoFallbackReason('remote', { platform: 'darwin', webAvailable: true })).toBe('')
+  expect(videoFallbackReason('remote', { platform: 'linux', webAvailable: true })).toBe('Opens in browser')
+})
+
 test('splitImages extracts standalone <video> tags and video links outside fences', () => {
   const input = 'Intro\n\n<video src="https://example.com/a.mp4" poster="https://example.com/p.jpg"></video>\n\n[clip](out/clip.m4v)\n\n```\n<video src="ignored.mp4"></video>\n```'
   const out = splitImages(input)
   expect(out.filter(s => s.kind === 'image')).toEqual([
     { kind: 'image', source: 'https://example.com/a.mp4', alt: 'Video', isVideo: true, poster: 'https://example.com/p.jpg' },
-    { kind: 'image', source: 'out/clip.m4v', alt: 'clip', isVideo: true },
+    { kind: 'image', source: 'out/clip.m4v', alt: 'clip', isVideo: true, link: '[clip](out/clip.m4v)' },
   ])
 })
 

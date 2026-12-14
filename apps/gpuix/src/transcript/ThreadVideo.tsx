@@ -1,7 +1,7 @@
 // A video in an agent reply (`![Demo](out/demo.mp4)` on a line of its own, the image syntax): MP4, WebM or MOV. The daemon
 // decodes no video, so the transcript shows a plain card (name, size, ▶) and never plays anything there.
 //
-// - macOS and Windows, a file on this computer: the card opens the image viewer's frame (scrim, toolbar, Escape) around
+// - macOS and Windows, a file on this computer: the card plays inline in its reserved frame (expand opens the viewer's frame) around
 //   an embedded web view whose page is only a `<video controls>`, served by the daemon by byte range (`/video/{ticket}`,
 //   `thread_video.rs`). The web view exists only while the viewer is open; the host suspends (macOS) or mutes (Windows)
 //   it while the window is hidden, and closing destroys it.
@@ -77,6 +77,17 @@ export function playsInApp(threadId: string, platform: NodeJS.Platform = process
   return platform !== 'linux' && webHost.available && threadFilesAreLocal(threadId)
 }
 
+/** Why a clip cannot play inline here, in one short line under its name; empty when it can. The card still
+ *  opens it the way it always did (system player, browser, or a downloaded copy) (#417). */
+export function videoFallbackReason(kind: 'local' | 'remote', opts: { platform?: NodeJS.Platform; webAvailable?: boolean; localFiles?: boolean; legacy?: boolean } = {}): string {
+  const platform = opts.platform ?? process.platform, webAvailable = opts.webAvailable ?? webHost.available
+  if (kind === 'remote') return platform !== 'linux' && webAvailable ? '' : 'Opens in browser'
+  if (opts.legacy) return 'Update Koko on that machine to play here'
+  if (platform === 'linux' || !webAvailable) return 'Opens in system player'
+  if (opts.localFiles === false) return 'Downloads from that machine to play'
+  return ''
+}
+
 type Info = { name: string; size: number }
 type Failure = { reason: string; retryable: boolean }
 const cache = new Map<string, Info>()
@@ -143,6 +154,7 @@ export function ThreadVideo({ threadId, source, alt, poster, isVideo = false }: 
   const title = alt || name
   const detail = [alt && alt !== name ? name : '', info.info ? formatBytes(info.info.size) : ''].filter(Boolean).join(' · ')
   const canInline = process.platform !== 'linux' && webHost.available && (video.kind === 'remote' || (!!threadId && !!local && playsInApp(threadId) && !info.legacy))
+  const fallback = canInline ? '' : videoFallbackReason(video.kind, { localFiles: threadId ? threadFilesAreLocal(threadId) : false, legacy: info.legacy })
   const play = () => {
     if (canInline) {
       activateInlineVideo(slotId)
@@ -162,23 +174,32 @@ export function ThreadVideo({ threadId, source, alt, poster, isVideo = false }: 
   }
   const failure = info.failure
   const safePoster = poster && /^https?:\/\//i.test(poster) ? poster : null
+  // One reserved frame (#417): the media box is the inline player's height before, during, and after
+  // playback, and the filename row stays under it, so mounting the player never shifts the transcript.
+  const iconButton = (testId: string, label: string, icon: Parameters<typeof Icon>[0]['source'], onPress: () => void) => (
+    <Tip label={label} side="bottom" size={24}>
+      <div testId={testId} role="button" aria-label={label} tabIndex={0} onClick={onPress}
+        onKeyDown={(e: { key?: string; preventDefault(): void }) => { if (e.key === 'enter' || e.key === 'space') { e.preventDefault(); onPress() } }}
+        style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 24, height: 24, borderRadius: 6, cursor: 'pointer', hover: { backgroundColor: t.buttonTertiaryHover }, focusVisible: { outlineWidth: 2, outlineColor: c.focus, outlineOffset: 0 } }}>
+        <Icon source={icon} size={12} color={t.iconSecondary} />
+      </div>
+    </Tip>
+  )
   return <Rise kind="row">
-    {playingInline && !failure ? (
-      <InlineVideoFrame
-        slotId={slotId}
-        threadId={threadId}
-        video={video}
-        title={title}
-        onExpand={expand}
-        onClose={() => {
-          deactivateInlineVideo(slotId)
-          setTimeout(() => { if (card.current) renderer.focusElement?.(card.current.id) }, 0)
-        }}
-      />
-    ) : (
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 0, width: '100%', maxWidth: INLINE_WIDTH, marginTop: 12, marginBottom: 12, borderRadius: 12, borderWidth: 1, borderColor: t.border, backgroundColor: t.buttonSecondary, overflow: 'hidden', position: 'relative' }}>
-        {!failure && (
-          <div style={{ position: 'relative', width: '100%', height: safePoster ? 200 : 140, backgroundColor: t.variant === 'dark' ? 'rgba(0, 0, 0, 0.45)' : 'rgba(13, 13, 13, 0.08)', overflow: 'hidden' }}>
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 0, width: '100%', maxWidth: INLINE_WIDTH, marginTop: 12, marginBottom: 12, borderRadius: 12, borderWidth: 1, borderColor: t.border, backgroundColor: t.buttonSecondary, overflow: 'hidden', position: 'relative' }}>
+      <div style={{ position: 'relative', width: '100%', height: INLINE_HEIGHT, backgroundColor: playingInline && !failure ? '#000' : t.variant === 'dark' ? 'rgba(0, 0, 0, 0.45)' : 'rgba(13, 13, 13, 0.08)', overflow: 'hidden' }}>
+        {playingInline && !failure ? (
+          <InlineVideoFrame
+            slotId={slotId}
+            threadId={threadId}
+            video={video}
+          />
+        ) : failure ? (
+          <div testId="thread-video-failed" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: '100%', height: '100%', paddingLeft: 20, paddingRight: 20 }}>
+            <Label color={muted(t)} size={12} lineHeight={16} style={{ textAlign: 'center' }}>{failure.reason}</Label>
+          </div>
+        ) : (
+          <>
             {safePoster && <img src={safePoster} objectFit="cover" style={{ position: 'absolute', left: 0, top: 0, width: '100%', height: '100%' }} />}
             <div ref={card} testId="thread-video" role="button" aria-label={`Play ${title}`} tabIndex={0}
               onClick={play}
@@ -200,24 +221,26 @@ export function ThreadVideo({ threadId, source, alt, poster, isVideo = false }: 
                 </Tip>
               </div>
             )}
-          </div>
+          </>
         )}
-        <div
-          {...(failure ? {} : { role: 'button', 'aria-label': `Play ${title}`, onClick: play })}
-          style={{ display: 'flex', alignItems: 'center', gap: 10, paddingLeft: 12, paddingRight: 12, paddingTop: 10, paddingBottom: 10, minWidth: 0, ...(failure ? {} : { cursor: 'pointer', hover: { backgroundColor: t.buttonSecondaryHover } }) }}>
-          <Icon source={VIDEO} size={15} color={muted(t)} />
-          <div style={{ display: 'flex', flexDirection: 'column', gap: 2, flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
-            <Label color={t.text} size={13} weight={500} truncate>{title}</Label>
-            {detail && !failure && <Label color={muted(t)} size={12} truncate>{detail}</Label>}
-          </div>
-        </div>
-        {failure && <div testId="thread-video-failed" style={{ paddingLeft: 12, paddingRight: 12, paddingBottom: 8 }}><Label color={muted(t)} size={12} lineHeight={16}>{failure.reason}</Label></div>}
-        {failure && <div style={{ display: 'flex', gap: 8, paddingLeft: 12, paddingRight: 12, paddingBottom: 10 }}>
-          {failure.retryable && <Button size="sm" testId="thread-video-retry" onClick={info.retry}>Retry</Button>}
-          {threadId && local && <Button variant="ghost" size="sm" testId="thread-video-reveal" onClick={() => void actOnThreadFile(threadId, local, 'reveal')}>{osLabels().reveal.replace('Reveal', 'Show')}</Button>}
-        </div>}
       </div>
-    )}
+      <div
+        {...(failure || playingInline ? {} : { role: 'button', 'aria-label': `Play ${title}`, onClick: play })}
+        style={{ display: 'flex', alignItems: 'center', gap: 10, paddingLeft: 12, paddingRight: 8, paddingTop: 10, paddingBottom: 10, minWidth: 0, ...(failure || playingInline ? {} : { cursor: 'pointer', hover: { backgroundColor: t.buttonSecondaryHover } }) }}>
+        <Icon source={VIDEO} size={15} color={muted(t)} />
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 2, flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
+          <Label color={t.text} size={13} weight={500} truncate>{title}</Label>
+          {(detail || fallback) && !failure && <Label color={muted(t)} size={12} truncate>{[detail, fallback].filter(Boolean).join(' · ')}</Label>}
+        </div>
+        {failure && failure.retryable && <Button size="sm" testId="thread-video-retry" onClick={info.retry}>Retry</Button>}
+        {failure && threadId && local && <Button variant="ghost" size="sm" testId="thread-video-reveal" onClick={() => void actOnThreadFile(threadId, local, 'reveal')}>{osLabels().reveal.replace('Reveal', 'Show')}</Button>}
+        {playingInline && !failure && iconButton('thread-video-inline-expand', 'Expand', EXPAND, expand)}
+        {playingInline && !failure && iconButton('thread-video-inline-close', 'Stop', N.x, () => {
+          deactivateInlineVideo(slotId)
+          setTimeout(() => { if (card.current) renderer.focusElement?.(card.current.id) }, 0)
+        })}
+      </div>
+    </div>
     {open && threadId && local && <VideoViewer threadId={threadId} path={local} label={title} onClose={() => setOpen(false)} finalFocus={() => { if (card.current) renderer.focusElement?.(card.current.id) }} />}
   </Rise>
 }
@@ -226,18 +249,11 @@ function InlineVideoFrame({
   slotId,
   threadId,
   video,
-  title,
-  onExpand,
-  onClose,
 }: {
   slotId: string
   threadId: string | null
   video: { kind: 'local' | 'remote'; value: string }
-  title: string
-  onExpand: () => void
-  onClose: () => void
 }) {
-  const t = useTheme()
   const renderer = useGpuixRequired()
   const layer = useWebLayer()
   const slot = useId()
@@ -245,8 +261,7 @@ function InlineVideoFrame({
   const box = useRef<PublicInstance | null>(null)
   const [doc, setDoc] = useState<string | null>(null)
   const [error, setError] = useState('')
-  const closeRef = useRef(onClose)
-  closeRef.current = onClose
+  const [attempt, setAttempt] = useState(0)
   const place = useRef<() => void>(() => {})
 
   useEffect(() => {
@@ -300,7 +315,7 @@ function InlineVideoFrame({
       page?.close()
       if (ticket) void client.call('previews.close', { ticket }).catch(() => {})
     }
-  }, [slotId, threadId, video.kind, video.value])
+  }, [slotId, threadId, video.kind, video.value, attempt])
 
   useEffect(() => {
     if (!doc || !box.current) return
@@ -320,29 +335,10 @@ function InlineVideoFrame({
     return () => { stop(); place.current = () => {}; webHost.hide(doc) }
   }, [renderer, doc, layer, slot, slotId])
 
-  return <div testId="thread-video-inline" style={{ display: 'flex', flexDirection: 'column', width: '100%', maxWidth: INLINE_WIDTH, marginTop: 12, marginBottom: 12, borderRadius: 12, borderWidth: 1, borderColor: t.border, backgroundColor: '#000', overflow: 'hidden' }}>
-    <div style={{ display: 'flex', alignItems: 'center', gap: 6, height: 32, paddingLeft: 10, paddingRight: 6, backgroundColor: t.buttonSecondary, borderBottomWidth: 1, borderColor: t.border }}>
-      <Icon source={VIDEO} size={13} color={t.iconSecondary} />
-      <Label color={t.text} size={12} weight={500} truncate style={{ flexGrow: 1, minWidth: 0 }}>{title}</Label>
-      <Tip label="Expand" side="bottom" size={24}>
-        <div testId="thread-video-inline-expand" role="button" aria-label="Expand video" tabIndex={0} onClick={onExpand}
-          onKeyDown={(e: { key?: string; preventDefault(): void }) => { if (e.key === 'enter' || e.key === 'space') { e.preventDefault(); onExpand() } }}
-          style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 22, height: 22, borderRadius: 6, cursor: 'pointer', hover: { backgroundColor: t.buttonTertiaryHover } }}>
-          <Icon source={EXPAND} size={12} color={t.iconSecondary} />
-        </div>
-      </Tip>
-      <Tip label="Stop inline playback" side="bottom" size={24}>
-        <div testId="thread-video-inline-close" role="button" aria-label="Stop inline video" tabIndex={0} onClick={() => closeRef.current()}
-          onKeyDown={(e: { key?: string; preventDefault(): void }) => { if (e.key === 'enter' || e.key === 'space') { e.preventDefault(); closeRef.current() } }}
-          style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 22, height: 22, borderRadius: 6, cursor: 'pointer', hover: { backgroundColor: t.buttonTertiaryHover } }}>
-          <Icon source={N.x} size={12} color={t.iconSecondary} />
-        </div>
-      </Tip>
-    </div>
-    <div ref={box} style={{ width: '100%', height: INLINE_HEIGHT, backgroundColor: '#000', display: 'flex', alignItems: 'center', justifyContent: 'center', ...WEB_SURFACE_HOST }}>
-      {doc && !error && <WebSurface id={doc} slot={slot} />}
-      {error && <Label color="rgba(255, 255, 255, 0.8)" size={12}>{error}</Label>}
-    </div>
+  return <div testId="thread-video-inline" ref={box} style={{ width: '100%', height: '100%', backgroundColor: '#000', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 10, ...WEB_SURFACE_HOST }}>
+    {doc && !error && <WebSurface id={doc} slot={slot} />}
+    {error && <Label color="rgba(255, 255, 255, 0.8)" size={12} lineHeight={16} style={{ textAlign: 'center', paddingLeft: 20, paddingRight: 20 }}>{error}</Label>}
+    {error && <Button size="sm" testId="thread-video-inline-retry" onClick={() => { setDoc(null); setAttempt(attempt + 1) }}>Retry</Button>}
   </div>
 }
 

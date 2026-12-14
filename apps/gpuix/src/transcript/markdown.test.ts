@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from 'bun:test'
-import { collectReferenceDefinitions, lineChunks, markdownParts, referenceDefinitionText, resolveCrossBlockFootnotes, splitImages, textChunks, withReferenceDefinitions } from './markdown.tsx'
+import { collectReferenceDefinitions, lineChunks, linkedVideos, markdownParts, referenceDefinitionText, resolveCrossBlockFootnotes, splitImages, textChunks, withReferenceDefinitions } from './markdown.tsx'
 import { videoReference } from '../../../../packages/koko-client/src/responseImages.ts'
 import { splitSpecialBlocks, splitStreamingSettledTail } from '../../../../packages/koko-client/src/specialFences.ts'
 import { releaseMermaid, renderMermaid } from './mermaid.ts'
@@ -165,6 +165,42 @@ describe('bounded transcript Markdown', () => {
     expect(videoReference('.screenshots/shot.png')).toBeNull()
   })
 
+  // #417: an ordinary link to a local clip (not only the embed syntax) gets the player below it in a reply.
+  test('linked local videos are found in prose, lists, and reference links', () => {
+    const text = 'Rendered [the demo](out/demo.mp4) for you.\n\n- [walkthrough](<clips/my walk.webm> "Walk")\n- [again](out/demo.mp4)\n\nSee [the take][take] and [shortcut].\n\n[take]: out/take.mov\n[shortcut]: out/short.m4v'
+    expect(linkedVideos(text, collectReferenceDefinitions(text))).toEqual([
+      { source: 'out/demo.mp4', alt: 'the demo' },
+      { source: 'clips/my walk.webm', alt: 'walkthrough' },
+      { source: 'out/take.mov', alt: 'the take' },
+      { source: 'out/short.m4v', alt: 'shortcut' },
+    ])
+    // A standalone local link keeps its link line for the reply row; a remote one keeps today's card only.
+    expect(splitImages('[clip.mp4](out/clip.mp4)')).toEqual([
+      { kind: 'image', source: 'out/clip.mp4', alt: 'clip.mp4', isVideo: true, link: '[clip.mp4](out/clip.mp4)' },
+    ])
+    expect(splitImages('[clip](https://example.com/clip.mp4)')).toEqual([
+      { kind: 'image', source: 'https://example.com/clip.mp4', alt: 'clip', isVideo: true },
+    ])
+    expect(markdownParts('Done:\n\n[clip.mp4](out/clip.mp4)')[1]).toMatchObject({ kind: 'image', isVideo: true, link: '[clip.mp4](out/clip.mp4)' })
+  })
+  test('external, embedded, fenced, code-span, and unsupported video links stay as they are', () => {
+    const text = [
+      'Watch [online](https://example.com/clip.mp4), ![embed](out/embed.mp4), [movie](out/movie.mkv), and `[span](out/span.mp4)`.',
+      '',
+      '```md',
+      '[fenced](out/fenced.mp4)',
+      '```',
+      '',
+      '[unused]: out/unused.mp4',
+    ].join('\n')
+    expect(linkedVideos(text, collectReferenceDefinitions(text))).toEqual([])
+  })
+  test('a resolved inline file reference to a clip gets a player; an unresolved one does not', () => {
+    const text = 'Saved to `out/demo.mp4` and `out/missing.mp4`.'
+    const resolved = (path: string) => path === 'out/demo.mp4' ? 'out/demo.mp4' : null
+    expect(linkedVideos(text, undefined, resolved)).toEqual([{ source: 'out/demo.mp4', alt: 'demo.mp4' }])
+    expect(linkedVideos(text)).toEqual([])
+  })
   test('a bare image path with spaces still counts as an image line', () => {
     expect(splitImages('![Booking form, outside](/tmp/out/Booking form spät.png)')).toEqual([{ kind: 'image', alt: 'Booking form, outside', source: '/tmp/out/Booking form spät.png' }])
     expect(splitImages('![x](shots/a (1).png "Title")')).toEqual([{ kind: 'image', alt: 'x', source: 'shots/a (1).png' }])
@@ -269,7 +305,7 @@ describe('bounded transcript Markdown', () => {
     const imgs = splitImages('Intro\r\n\r\n![Shot](a.png)\r\n\r\n[clip](out/clip.mp4)\r\n')
     expect(imgs.filter(s => s.kind === 'image')).toEqual([
       { kind: 'image', alt: 'Shot', source: 'a.png' },
-      { kind: 'image', alt: 'clip', source: 'out/clip.mp4', isVideo: true },
+      { kind: 'image', alt: 'clip', source: 'out/clip.mp4', isVideo: true, link: '[clip](out/clip.mp4)' },
     ])
     const parts = markdownParts(doc)
     expect(parts.filter(p => p.kind === 'code')[0]?.closed).toBe(true)

@@ -503,6 +503,7 @@ pub(crate) fn parse_pr(v: &Value) -> Option<PullRequest> {
         mergeable: None,
         merge_state_status: None,
         auto_merge: None,
+        merge_queue: None,
         labels: Vec::new(),
         checks_summary: None,
         repo: None,
