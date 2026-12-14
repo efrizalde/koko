@@ -153,7 +153,7 @@ export function partsToDraft(parts: readonly ContentPart[]): PromptDraft {
   const tokens = attachmentTokens(text)
   const taken = new Set<string>()
   const attachments: AttachmentSeed[] = seeds.map((seed) => {
-    const prefix = seed.media_type.startsWith('image/') ? 'image' : 'file'
+    const prefix = seed.media_type.startsWith('image/') ? 'image' : seed.media_type.startsWith('audio/') ? 'audio' : 'file'
     const token = tokens.find((t) => t.startsWith(prefix) && !taken.has(t))
     const label = token ?? nextAttachmentLabel(seed.media_type, taken)
     taken.add(label)

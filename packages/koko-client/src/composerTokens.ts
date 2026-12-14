@@ -245,11 +245,11 @@ export function partToken(part: ContentPart): string | null {
 
 /**
  * The next free inline label for a new attachment: `image1`, `image2`, … for
- * images and `file1`, … for everything else. A label stays fixed while its
+ * images, `audio1`, … for recordings, and `file1`, … for everything else. A label stays fixed while its
  * attachment is in the draft, so removing one never renumbers the others.
  */
 export function nextAttachmentLabel(mediaType: string, taken: Iterable<string>): string {
-  const prefix = mediaType.startsWith("image/") ? "image" : "file"
+  const prefix = mediaType.startsWith("image/") ? "image" : mediaType.startsWith("audio/") ? "audio" : "file"
   const used = new Set(taken)
   let index = 1
   while (used.has(`${prefix}${index}`)) index++

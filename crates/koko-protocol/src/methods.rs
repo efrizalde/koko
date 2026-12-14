@@ -3175,6 +3175,9 @@ pub struct AcpAgentCapabilities {
     /// `session/fork`.
     pub fork: bool,
     pub images: bool,
+    /// `promptCapabilities.audio`: audio blocks can be sent in a prompt.
+    #[serde(default)]
+    pub audio: bool,
     pub mcp_http: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub auth_methods: Vec<AcpAuthMethod>,

@@ -303,6 +303,7 @@ fn parse_model(model: &Value, default_model: Option<&str>, configured_effort: Op
         parameters: Vec::new(),
         variants: Vec::new(),
         image_input: crate::models::image_input_from(model),
+        audio_input: crate::models::audio_input_from(model),
         id,
         resolved_id: None,
         description: None,

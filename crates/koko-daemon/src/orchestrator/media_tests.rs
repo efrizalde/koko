@@ -97,7 +97,7 @@ async fn an_attached_document_reaches_the_agent_as_a_readable_file_and_stays_a_c
     std::fs::write(assets.join(id.to_string()), "# Handoff\n").unwrap();
     let info = methods::AssetInfo { id, name: "HANDOFF.md".into(), media_type: "text/markdown".into(), size: 10, created_at: chrono::Utc::now() };
     fixture.store.asset_insert(&info).unwrap();
-    let attachment = ContentPart::Attachment { asset_id: id, name: info.name.clone(), media_type: info.media_type.clone(), size: info.size };
+    let attachment = ContentPart::Attachment { asset_id: id, name: info.name.clone(), media_type: info.media_type.clone(), size: info.size, duration_ms: None };
     let message = UserMessage { parts: vec![ContentPart::Text { text: "continue from this".into() }, attachment.clone()] };
     fixture
         .orchestrator
@@ -130,7 +130,7 @@ async fn a_new_chat_naming_an_upload_another_machine_holds_is_refused_in_words_a
     let fixture = Fixture::new();
     let thread_id = Uuid::now_v7();
     let mut params = client_create(&fixture, thread_id, Some(Uuid::now_v7()), "what's wrong here?");
-    let attachment = ContentPart::Attachment { asset_id: Uuid::now_v7(), name: "clipboard.png".into(), media_type: "image/png".into(), size: 297_753 };
+    let attachment = ContentPart::Attachment { asset_id: Uuid::now_v7(), name: "clipboard.png".into(), media_type: "image/png".into(), size: 297_753, duration_ms: None };
     params.message.as_mut().unwrap().parts.push(attachment);
     let error = fixture.orchestrator.create_thread(params).await.unwrap_err();
     let problem = crate::problem::problem_from(&error);

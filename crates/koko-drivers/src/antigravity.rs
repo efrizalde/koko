@@ -443,6 +443,7 @@ pub fn parse_models(text: &str) -> Vec<ProviderModel> {
             parameters: vec![],
             variants: Vec::new(),
             image_input: None,
+            audio_input: None,
         });
     }
     models
@@ -1152,6 +1153,32 @@ fn prompt_text(message: &UserMessage, scratch: &Scratch) -> String {
                 match saved {
                     Some(path) => out.push_str(&format!("[image {images}: {}]", path.display())),
                     None => out.push_str("[image]"),
+                }
+            }
+            ContentPart::Audio { media_type, data, name, .. } => {
+                // No audio block on this path: save the recording beside
+                // the images and name its path, like an image.
+                let extension = match media_type.as_str() {
+                    "audio/wav" => "wav",
+                    "audio/mpeg" => "mp3",
+                    "audio/mp4" => "m4a",
+                    "audio/ogg" => "ogg",
+                    "audio/webm" => "webm",
+                    _ => "audio",
+                };
+                let saved =
+                    base64::engine::general_purpose::STANDARD.decode(data).ok().filter(|bytes| bytes.len() <= 25 * 1024 * 1024).and_then(
+                        |bytes| {
+                            let dir = scratch.image_dir();
+                            std::fs::create_dir_all(&dir).ok()?;
+                            let path = dir.join(format!("audio-{}.{extension}", uuid::Uuid::new_v4()));
+                            std::fs::write(&path, bytes).ok()?;
+                            Some(path)
+                        },
+                    );
+                match saved {
+                    Some(path) => out.push_str(&format!("[audio {}: {}]", name.as_deref().unwrap_or("recording"), path.display())),
+                    None => out.push_str(&format!("[attached audio: {}]", name.as_deref().unwrap_or("recording"))),
                 }
             }
             ContentPart::Attachment { name, .. } => {
