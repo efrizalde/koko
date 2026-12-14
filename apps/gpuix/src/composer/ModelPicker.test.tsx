@@ -270,6 +270,51 @@ test('refreshing a browsed catalog keeps the hovered key but picks the new effor
   ])
 })
 
+test('Favorites keeps the same model separate for the CLI and an added account', async () => {
+  const { favorites, recents } = getData()
+  const h = harness()
+  const accounts = ['default', 'work'].map((instance) => ({
+    provider: { kind: 'codex' as const, instance }, name: instance, status: 'signed_in' as const,
+    is_default: instance === 'default', projects: [], managed: true, can_sign_out: true,
+  }))
+  const providers: ProviderStatus[] = [{
+    kind: 'codex', display_name: 'Codex', available: true, supported_permission_modes: [], supports_fork: false,
+    supports_model_switch: true, instances: ['default', 'work'], models: [{ id: 'sol', display_name: 'Sol', efforts: ['low', 'high'] }],
+  }]
+  const picks: Parameters<ModelPickerProps['onProviderChange']>[] = []
+  const work = { kind: 'codex', instance: 'work', id: 'sol', effort: 'high' }
+  try {
+    patch({ favorites: [{ kind: 'codex', id: 'sol', effort: 'low' }], recents: {} })
+    const renderAccount = (instance: string, effort: string) => h.render(
+      <ThemeProvider>
+        <ModelPicker provider={{ kind: 'codex', instance }} providers={providers} model="sol" effort={effort}
+          canPickModel canPickProvider canReload={false} loading={false} busy={false} accounts={accounts}
+          onModelChange={async () => false} onEffortChange={async () => true}
+          onProviderChange={async (...choice) => { picks.push(choice); return true }} onReload={() => {}} label={() => null} />
+      </ThemeProvider>,
+    )
+    const toggleStar = () => h.fire(h.find('model-search')!, { eventType: 'keyDown', key: 'd', modifiers: process.platform === 'darwin' ? { cmd: true } : { ctrl: true } })
+    renderAccount('work', 'high')
+    h.fire(h.find('model-picker')!, { eventType: 'mouseDown' })
+    h.fire(h.find('model-picker')!, { eventType: 'click' })
+    toggleStar()
+    expect(getData().favorites).toContainEqual(work)
+    renderAccount('default', 'low')
+    h.fire(h.find('model-tab-starred')!, { eventType: 'click' })
+    expect(h.text()).toContain('Codex · work')
+    expect(h.text()).toContain('High')
+    toggleStar()
+    expect(getData().favorites).toEqual([work])
+    h.fire(h.find('model-row-sol')!, { eventType: 'click' })
+    await Promise.resolve()
+    expect(picks).toEqual([[accounts[1]!.provider, { model: 'sol', effort: 'high', pinAccount: true }]])
+    expect(getData().recents).toEqual({ 'codex:work': ['sol'] })
+  } finally {
+    h.render(null)
+    patch({ favorites, recents })
+  }
+})
+
 test('removing a searched variant favorite restores its recent row without touching another account', () => {
   const { favorites, recents } = getData()
   const models = catalog(21)
