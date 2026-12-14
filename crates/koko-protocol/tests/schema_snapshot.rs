@@ -566,7 +566,7 @@ fn an_older_daemon_info_and_project_still_parse_and_the_network_defaults_to_off(
         }
     );
     assert_eq!(NETWORK_PROTOCOL, 1);
-    assert_eq!(features::ALL.len(), 40);
+    assert_eq!(features::ALL.len(), 41);
 }
 
 #[test]

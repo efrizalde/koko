@@ -316,7 +316,8 @@ async fn pass(state: &AppState, hub: &Arc<dyn RemoteHub>, in_flight: &InFlight) 
 
 async fn deliver(state: &AppState, item: &OutboxItem) -> Delivery {
     // A queued send names uploads by asset id; stage the ones this machine holds on the target first, so the
-    // send is not refused for an attachment that never travelled.
+    // send is not refused for an attachment that never travelled. A target on an older version cannot take
+    // staging: the message still goes, without those attachments and naming them, rather than failing.
     if matches!(item.kind, OutboxKind::ThreadCreate | OutboxKind::ThreadSend) {
         let message = match item.kind {
             OutboxKind::ThreadCreate => {
@@ -328,9 +329,10 @@ async fn deliver(state: &AppState, item: &OutboxItem) -> Delivery {
             let Some(hub) = state.orchestrator.remote_hub().cloned() else {
                 return Delivery::Failed("The machine network is not available on this machine.".into());
             };
-            if let Err(delivery) = super::assets_push::push_message_assets(&state.paths, &state.store, &*hub, &item.target, &message).await
-            {
-                return delivery;
+            match super::assets_push::push_message_assets(&state.paths, &state.store, &*hub, &item.target, &message).await {
+                Ok(unstaged) if unstaged.is_empty() => {}
+                Ok(unstaged) => return deliver_without_unstaged(state, item, &message, &unstaged).await,
+                Err(delivery) => return delivery,
             }
         }
     }
@@ -351,6 +353,41 @@ async fn deliver(state: &AppState, item: &OutboxItem) -> Delivery {
     }
 }
 
+/// Deliver a queued send to a target that cannot take attachment staging: this attempt's payload leaves
+/// the un-staged attachments out and names them in the message, and a delivered outcome carries the same
+/// note on the item. The queued payload itself is unchanged, so a retry after the target updates stages
+/// the attachments and delivers the message whole.
+async fn deliver_without_unstaged(
+    state: &AppState,
+    item: &OutboxItem,
+    message: &UserMessage,
+    unstaged: &[super::assets_push::Unstaged],
+) -> Delivery {
+    let degraded = super::assets_push::without_unstaged(message, unstaged);
+    let mut attempt = item.clone();
+    let payload = match item.kind {
+        OutboxKind::ThreadCreate => {
+            serde_json::from_value::<ThreadsCreateParams>(item.payload.clone()).map_err(|_| ()).and_then(|mut create| {
+                create.message = Some(degraded);
+                serde_json::to_value(create).map_err(|_| ())
+            })
+        }
+        _ => serde_json::from_value::<ThreadsSendParams>(item.payload.clone()).map_err(|_| ()).and_then(|mut send| {
+            send.message = degraded;
+            serde_json::to_value(send).map_err(|_| ())
+        }),
+    };
+    match payload {
+        Ok(payload) => attempt.payload = payload,
+        Err(()) => return Delivery::Failed("the queued send is unreadable".into()),
+    }
+    let method = if item.kind == OutboxKind::ThreadCreate { PeerThreadCreate::NAME } else { PeerThreadSend::NAME };
+    match state.orchestrator.remote_deliver_call(&attempt, method).await {
+        Delivery::Delivered(result) => Delivery::DeliveredWithNote(result, super::assets_push::unstaged_note(unstaged)),
+        other => other,
+    }
+}
+
 /// Record how a delivery ended.
 fn finish(state: &AppState, mut item: OutboxItem, delivery: Delivery) {
     let now = Utc::now();
@@ -360,6 +397,11 @@ fn finish(state: &AppState, mut item: OutboxItem, delivery: Delivery) {
             item.state = OutboxState::Delivered;
             item.result = Some(result);
             item.last_error = None;
+        }
+        Delivery::DeliveredWithNote(result, note) => {
+            item.state = OutboxState::Delivered;
+            item.result = Some(result);
+            item.last_error = Some(note);
         }
         Delivery::Retry(reason) => {
             item.state = OutboxState::Queued;
