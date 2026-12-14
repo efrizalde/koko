@@ -10,14 +10,13 @@ import { Chevron } from '../motion/Chevron.tsx'
 import { Collapse, Swap } from '../motion/kit.tsx'
 import { DESKTOP_MATERIAL } from '../platform/desktopMaterial.ts'
 import { useAccessibilityDisplay } from '../platform/material.ts'
-import { DEFAULT_VARIANT_MATERIAL, SURFACE_DEFAULT, type ThemeVariant, type VariantMaterial } from '../platform/translucency.ts'
+import { DEFAULT_VARIANT_MATERIAL, OPACITY_MIN, SURFACE_DEFAULT, type ThemeVariant, type VariantMaterial } from '../platform/translucency.ts'
 import { previewWindowMaterial, setWindowMaterial, useAppearance } from '../settings/appearance.ts'
 import { toast } from '../shell/toasts.tsx'
-import { opacityMinimums } from '../theme.ts'
 import { Label, REDUCED_MOTION, ink, useTheme } from '../ui.tsx'
 import { CardGroup, type CardOption } from './AppearancePicker.tsx'
-import { MATERIAL_CAPTION, MATERIAL_LABEL, blurFromPercent, blurPercent, materialPatch, materialSummary, optionOf, type MaterialOption } from './model.ts'
-import { contentPatch, glideSteps, PREVIEW_RADIUS, SLIDER_KEYS, SLIDER_LABEL, type SliderKey, type SliderValues } from './prefsLayout.ts'
+import { MATERIAL_CAPTION, MATERIAL_LABEL, blurFromPercent, blurPercent, contentSlider, materialPatch, materialSummary, optionOf, type MaterialOption } from './model.ts'
+import { glideSteps, PREVIEW_RADIUS, SLIDER_KEYS, SLIDER_LABEL, type SliderKey, type SliderValues } from './prefsLayout.ts'
 import { applyMaterialPatch } from './prefsModel.ts'
 import { Roll } from './motion.tsx'
 
@@ -32,17 +31,16 @@ let openedOnce = false
 
 // ─── What the sliders mean ────────────────────────────────────────────────
 
-const elementsOf = (variant: ThemeVariant, surface: number | null) => Math.max(opacityMinimums(variant).surface, surface ?? SURFACE_DEFAULT[variant])
+const elementsOf = (variant: ThemeVariant, surface: number | null) => surface ?? SURFACE_DEFAULT[variant]
 
 function valuesOf(variant: ThemeVariant, m: VariantMaterial): SliderValues {
-  const { coat } = opacityMinimums(variant)
-  return { sidebar: Math.max(coat, m.sidebarOpacity), content: Math.max(coat, m.contentOpacity), elements: elementsOf(variant, m.surfaceOpacity), blur: blurPercent(m.blur) }
+  return { sidebar: m.sidebarOpacity, content: m.contentOpacity, elements: elementsOf(variant, m.surfaceOpacity), blur: blurPercent(m.blur) }
 }
 
 function patchFor(key: SliderKey, value: number): Partial<VariantMaterial> {
   switch (key) {
     case 'sidebar': return { sidebarOpacity: value }
-    case 'content': return contentPatch(value)
+    case 'content': return contentSlider(value).patch
     case 'elements': return { surfaceOpacity: value }
     case 'blur': return { blur: blurFromPercent(value) }
   }
@@ -98,8 +96,8 @@ const WindowMini = memo(function WindowMini({ variant, width, height, sidebar, c
 
 // ─── One slider ───────────────────────────────────────────────────────────
 
-const SliderRow = memo(function SliderRow({ name, value, min, active, onChange, onCommit }: {
-  name: SliderKey; value: number; min: number
+const SliderRow = memo(function SliderRow({ name, value, min, active, disabled, onChange, onCommit }: {
+  name: SliderKey; value: number; min: number; disabled: boolean
   /** Dragging or gliding: the number follows quickly instead of rolling for 700 ms. */
   active: boolean
   onChange: (key: SliderKey, value: number) => void
@@ -117,6 +115,7 @@ const SliderRow = memo(function SliderRow({ name, value, min, active, onChange, 
           ariaValueText={`${value} percent`}
           value={value}
           min={min}
+          disabled={disabled}
           max={100}
           valueLabel={' '}
           onChange={(v) => onChange(name, v)}
@@ -124,8 +123,8 @@ const SliderRow = memo(function SliderRow({ name, value, min, active, onChange, 
         />
         {/* The kit slider writes its number as plain text; the rolling one is laid over its value column. */}
         <div style={{ position: 'absolute', right: 0, top: 5, width: 40, display: 'flex', flexDirection: 'row', justifyContent: 'flex-end', pointerEvents: 'none' }}>
-          <Roll value={value} size={13} lineHeight={18} color={t.textTertiary} duration={active || REDUCED_MOTION ? 0.1 : 0.7} />
-          <Label color={t.textTertiary} size={13} lineHeight={18}>%</Label>
+          <Roll value={value} size={13} lineHeight={18} color={t.textSecondary} duration={active || REDUCED_MOTION ? 0.1 : 0.7} />
+          <Label color={t.textSecondary} size={13} lineHeight={18}>%</Label>
         </div>
       </div>
     </div>
@@ -168,9 +167,10 @@ export const WindowMaterialPicker = memo(function WindowMaterialPicker({ column,
     for (const key of SLIDER_KEYS) { const value = batch[key]; if (value !== undefined) write(() => previewWindowMaterial(v, patchFor(key, value))) }
   }
   const onChange = (key: SliderKey, value: number) => {
+    const interrupted = phase.current === 'glide'
     stopGlide()
     phase.current = 'drag'
-    setLive((old) => ({ ...old, [key]: value }))
+    setLive((old) => interrupted ? { [key]: value } : { ...old, [key]: value })
     pending.current[key] = value
     timers.current.preview ??= setTimeout(flush, THROTTLE_MS)
   }
@@ -217,16 +217,15 @@ export const WindowMaterialPicker = memo(function WindowMaterialPicker({ column,
   const flat = { variant, width: previewWidth, height: previewHeight, edge, bar }
   const full = 100
   const optionValues = useMemo(() => {
-    const elements = elementsOf(variant, 60)
     return {
       solid: { sidebar: full, content: full, elements: full },
-      sidebar: { sidebar: DEFAULT_VARIANT_MATERIAL.sidebarOpacity, content: full, elements: elementsOf(variant, DEFAULT_VARIANT_MATERIAL.surfaceOpacity) },
-      full: { sidebar: 85, content: 85, elements },
+      sidebar: { sidebar: DEFAULT_VARIANT_MATERIAL.sidebarOpacity, content: full, elements: full },
+      full: { sidebar: 85, content: 85, elements: 60 },
     } satisfies Record<MaterialOption, { sidebar: number; content: number; elements: number }>
-  }, [variant])
+  }, [])
   const previews = OPTIONS.map((o) => {
     const v = o.value === option && o.value !== 'solid' ? { sidebar: shown.sidebar, content: shown.content, elements: shown.elements } : optionValues[o.value]
-    const alpha = solid ? { sidebar: 100, content: 100, elements: 100 } : v
+    const alpha = solid ? optionValues.solid : o.value === 'sidebar' ? { ...v, elements: 100 } : v
     return { Preview: WindowMini, props: { ...flat, ...alpha } satisfies WindowMiniProps }
   })
 
@@ -236,8 +235,7 @@ export const WindowMaterialPicker = memo(function WindowMaterialPicker({ column,
   const summary = materialSummary({ sidebarOpacity: shown.sidebar, contentOpacity: shown.content, blur: blurAuto ? null : blurFromPercent(shown.blur) }, elementsAuto ? null : shown.elements, showBlur)
   const keys: readonly SliderKey[] = showBlur ? SLIDER_KEYS : SLIDER_KEYS.filter((key) => key !== 'blur')
   const busy = phase.current !== 'idle'
-  const minimums = opacityMinimums(variant)
-  const minOf = (key: SliderKey) => (key === 'elements' ? minimums.surface : key === 'blur' ? 1 : minimums.coat)
+  const minOf = (key: SliderKey) => key === 'blur' ? 1 : OPACITY_MIN
   const innerHeight = keys.length * SLIDER_ROW + 6
 
   return (
@@ -245,7 +243,7 @@ export const WindowMaterialPicker = memo(function WindowMaterialPicker({ column,
       <CardGroup label="Window material" options={OPTIONS} value={option} card={card} previewHeight={previewHeight} previews={previews} onPick={(v) => pick(v, true)} />
       <div style={{ display: 'flex', width: column, minHeight: 32, marginTop: 10, paddingLeft: 4, paddingRight: 4 }}>
         <Swap active={option} kind="text" blur={false} style={{ width: column - 8, alignItems: 'flex-start', justifyContent: 'flex-start' }} innerStyle={{ width: column - 8, alignItems: 'flex-start', justifyContent: 'flex-start' }}>
-          <Label color={t.textTertiary} size={12} lineHeight={16} style={{ width: '100%' }}>{MATERIAL_CAPTION[option]}</Label>
+          <Label color={t.textSecondary} size={12} lineHeight={16} style={{ width: '100%' }}>{MATERIAL_CAPTION[option]}</Label>
         </Swap>
       </div>
       <Collapse open={option !== 'solid'}>
@@ -266,13 +264,13 @@ export const WindowMaterialPicker = memo(function WindowMaterialPicker({ column,
             <Chevron open={open} size={12} color={t.iconSecondary} />
             <Label color={t.text} size={13} lineHeight={18} weight={600} style={{ pointerEvents: 'none' }}>Adjust</Label>
             <div style={{ display: 'flex', flexGrow: 1, flexShrink: 1, minWidth: 0, justifyContent: 'flex-end', pointerEvents: 'none' }}>
-              {!open && <Label color={t.textTertiary} size={12} lineHeight={16} truncate style={{ fontVariantNumeric: 'tabular-nums' } as never}>{summary}</Label>}
+              {!open && <Label color={t.textSecondary} size={12} lineHeight={16} truncate style={{ fontVariantNumeric: 'tabular-nums' } as never}>{summary}</Label>}
             </div>
           </div>
           <Collapse open={open} height={innerHeight}>
             <div role="group" aria-label="Window material values" style={{ display: 'flex', flexDirection: 'column', paddingTop: 4, paddingBottom: 2, paddingLeft: 4 }}>
               {keys.map((key) => (
-                <SliderRow key={key} name={key} value={shown[key]} min={minOf(key)} active={busy} onChange={onChange} onCommit={onCommit} />
+                <SliderRow key={key} name={key} value={shown[key]} min={minOf(key)} active={busy} disabled={key === 'elements' && option === 'sidebar'} onChange={onChange} onCommit={onCommit} />
               ))}
             </div>
           </Collapse>

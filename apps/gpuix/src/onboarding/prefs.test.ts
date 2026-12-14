@@ -1,7 +1,6 @@
 import { describe, expect, test } from 'bun:test'
-import { BLUR_MAX } from '../platform/translucency.ts'
 import {
-  arrowTarget, cardHeight, cardX, contentPatch, glideSteps, labelLines, modeRowHeight, modeY, prefsLayout, splitStop, warningHeight, warningLines, type SliderValues,
+  arrowTarget, cardHeight, cardX, glideSteps, labelLines, modeRowHeight, modeY, prefsLayout, splitStop, warningHeight, warningLines, type SliderValues,
 } from './prefsLayout.ts'
 
 describe('prefsLayout', () => {
@@ -64,17 +63,6 @@ describe('glideSteps', () => {
   })
   test('nothing to move is one frame on the target', () => {
     expect(glideSteps(to, to, 10)).toEqual([to])
-  })
-})
-
-describe('contentPatch', () => {
-  test('below 100 is whole-window translucency, 100 is sidebar only', () => {
-    expect(contentPatch(85, 'darwin')).toEqual({ material: 'translucent', contentOpacity: 85 })
-    expect(contentPatch(100, 'darwin')).toEqual({ material: 'translucent', contentOpacity: 100 })
-  })
-  test('on Windows the whole window is Acrylic (a number) and the sidebar alone keeps Mica (null)', () => {
-    expect(contentPatch(85, 'win32').blur).toBe(BLUR_MAX)
-    expect(contentPatch(100, 'win32').blur).toBeNull()
   })
 })
 

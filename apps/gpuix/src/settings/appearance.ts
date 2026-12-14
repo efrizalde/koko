@@ -20,7 +20,10 @@ const file = () => path.join(gpuixConfigDir(), `appearance-${createHash('sha1').
  */
 export function migrate(saved: unknown): AppearancePrefs {
   const theme = typeof saved === 'object' && saved !== null ? (saved as { theme?: unknown }).theme : undefined
-  return { theme: theme === 'light' || theme === 'dark' || theme === 'system' ? theme : 'system', window: migrateWindow(saved) }
+  return {
+    theme: theme === 'light' || theme === 'dark' ? theme : 'system',
+    window: migrateWindow(saved),
+  }
 }
 
 function load(): AppearancePrefs {
@@ -46,6 +49,7 @@ function readPin(): Partial<VariantMaterial> | null {
   const blur = process.env.KOKO_WINDOW_BLUR
   if (blur === 'auto') pin.blur = null
   else if (blur && Number.isFinite(Number(blur))) pin.blur = Math.round(Math.min(BLUR_MAX, Math.max(BLUR_MIN, Number(blur))))
+  if (pin.blur !== undefined) pin.clearBackdrop = false
   const surface = pinnedOpacity('KOKO_WINDOW_SURFACE_OPACITY')
   if (surface !== undefined) pin.surfaceOpacity = surface
   return Object.keys(pin).length ? pin : null
@@ -66,7 +70,7 @@ function apply(next: AppearancePrefs, persist: boolean) {
   if (persist) {
     try {
       mkdirSync(path.dirname(file()), { recursive: true })
-      writeFileSync(file(), JSON.stringify({ version: 3, theme: next.theme, window: next.window }))
+      writeFileSync(file(), JSON.stringify({ version: 3, ...next }))
     } catch (error) {
       // Show what is saved, not a dragged value that would be lost on relaunch; the caller reports the error.
       prefs = pinned(stored)
@@ -86,7 +90,7 @@ export function setAppearance(patch: { theme?: Appearance }) {
   const next = { ...draft(), ...(patch.theme ? { theme: patch.theme } : {}) }
   // `motion/themeFade.tsx`: hold the old frame so the new theme cross-fades in.
   if (next.theme !== prefs.theme && resolve(next.theme) !== resolve(prefs.theme)) snapshotBeforeThemeChange()
-  apply({ ...next, window: draft().window }, true)
+  apply(next, true)
 }
 
 /**
@@ -96,6 +100,8 @@ export function setAppearance(patch: { theme?: Appearance }) {
 export function resolveMaterialPatch(current: VariantMaterial, patch: Partial<VariantMaterial> & { sidebarOnly?: boolean }): Partial<VariantMaterial> {
   const { sidebarOnly, ...rest } = patch
   const next: Partial<VariantMaterial> = { ...rest }
+  // An explicit blur selection (including an onboarding preset) replaces Clear.
+  if (rest.blur !== undefined && rest.clearBackdrop === undefined && current.clearBackdrop) next.clearBackdrop = false
   if (sidebarOnly !== undefined && rest.contentOpacity === undefined) {
     if (sidebarOnly && !isSidebarOnly(current)) Object.assign(next, { contentOpacity: 100, lastContentOpacity: current.contentOpacity })
     else if (!sidebarOnly && isSidebarOnly(current)) next.contentOpacity = Math.min(99, current.lastContentOpacity)
