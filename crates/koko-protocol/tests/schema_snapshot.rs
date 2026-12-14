@@ -28,6 +28,15 @@ fn secrets_add_is_registered_with_its_scope() {
 }
 
 #[test]
+fn peer_assets_are_registered_with_their_scope() {
+    // Defined but missing from METHODS, staging was refused as an unknown method even by a current
+    // machine; pin the registration so a capable target can actually be staged on.
+    for method in ["peer.assets.begin", "peer.assets.chunk", "peer.assets.finish"] {
+        assert_eq!(scope_for(method), Some(Some(Scope::MachineDelegate)), "{method}");
+    }
+}
+
+#[test]
 fn method_scopes_are_stable() {
     let scopes: Vec<(String, Option<String>)> = METHODS.iter().map(|m| (m.name.to_string(), m.scope.map(|s| s.to_string()))).collect();
     insta::assert_yaml_snapshot!(scopes);
