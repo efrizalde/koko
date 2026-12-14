@@ -165,3 +165,84 @@ test("picked thread, pull, project and model references send as their parts", ()
   const other = pullReferencePart({ number: 42, title: "Other", url: "https://github.com/acme/web/pull/42" });
   assert.equal(pickedToken(other, selected), "#42 · web");
 });
+
+import { partTokenKind, partTokenLabel } from "../src/state/inlineMessage.ts";
+import { noteMentionPart, taskMentionPart } from "../../../packages/koko-client/src/userInput.ts";
+
+test("token runs carry the glyph kind and label without the marker", () => {
+  const note = noteMentionPart({ id: "n1", title: "Release notes" });
+  const task = taskMentionPart({ id: "t1", key: "ADE-14", title: "Fix login" });
+  const pull = pullReferencePart(
+    { number: 42, title: "Fix login", url: "https://github.com/acme/app/pull/42" },
+    "project-1",
+  );
+  const runs = inlineTextRuns([
+    { type: "text", text: "Use " },
+    skill,
+    { type: "text", text: " with " },
+    plugin,
+    { type: "text", text: ", " },
+    note,
+    { type: "text", text: " and " },
+    task,
+    { type: "text", text: " in " },
+    file,
+    { type: "text", text: " for " },
+    pull,
+    { type: "text", text: "." },
+  ]);
+  assert.deepEqual(
+    runs.filter((r) => r.highlighted).map((r) => [r.kind, r.label]),
+    [
+      ["skill", "better-ui"],
+      ["plugin", "Figma Design"],
+      ["note", "Release notes"],
+      ["task", "ADE-14 Fix login"],
+      ["file", "src/My App.tsx"],
+      ["pull", "#42"],
+    ],
+  );
+  // Copy keeps the literal token text, marker included.
+  assert.equal(
+    runs.map((r) => r.text).join(""),
+    "Use $better-ui with @Figma Design, @Release notes and @ADE-14 Fix login in @src/My App.tsx for #42.",
+  );
+  assert.equal(partTokenKind(threadReference), "thread");
+  assert.equal(partTokenLabel(threadReference, '@"Release review"'), "Release review");
+  assert.equal(
+    partTokenKind({ type: "attachment", asset_id: "a", name: "shot.png", media_type: "image/png", size: 1 }),
+    "photo",
+  );
+  assert.equal(
+    partTokenKind({ type: "attachment", asset_id: "b", name: "log.txt", media_type: "text/plain", size: 1 }),
+    "document",
+  );
+});
+
+test("@image1 is a token only when the message carries attachments", () => {
+  const image = {
+    type: "attachment",
+    asset_id: "a",
+    name: "shot.png",
+    media_type: "image/png",
+    size: 1,
+  };
+  const text = [{ type: "text", text: "Compare @image1 with @file2, not email@image1 or @image1x." }];
+  const withAttachments = inlineTextRuns(text, [...text, image]);
+  assert.deepEqual(
+    withAttachments.filter((r) => r.highlighted).map((r) => [r.kind, r.label, r.text]),
+    [
+      ["photo", "image1", "@image1"],
+      ["document", "file2", "@file2"],
+    ],
+  );
+  assert.equal(withAttachments.map((r) => r.text).join(""), text[0].text);
+  // The same words without attachments stay plain text.
+  const without = inlineTextRuns(text, text);
+  assert.deepEqual(without, [{ text: text[0].text, highlighted: false }]);
+  // An attachment riding in the parts themselves also counts.
+  assert.equal(
+    inlineTextRuns([...text, image]).filter((r) => r.highlighted).length,
+    2,
+  );
+});
