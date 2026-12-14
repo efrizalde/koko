@@ -685,7 +685,7 @@ export function machineConnection(machineId?: MachineId): MachineConnectionState
     const name = (primaryId && hub ? hub.set.displayName(primaryId) : undefined) || activeEnvironment()?.name || "your computer";
     // The set owns the phase model for the primary too: its raw socket status stays the truth for
     // actions, while the phase decides what a drop shows.
-    const phase: ReconnectPhase = (primaryId ? hub.set.connection(primaryId)?.phase : undefined)
+    const phase: ReconnectPhase = (primaryId && hub ? hub.set.connection(primaryId)?.phase : undefined)
       ?? (state.status === "open" ? "live" : state.status === "failed" || state.status === "closed" ? "final" : "offline");
     return { ...(primaryId ? { machineId: primaryId } : {}), name, status: state.status, phase, open: state.status === "open", remote: false };
   }
