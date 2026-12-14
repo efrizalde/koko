@@ -49,6 +49,7 @@ import { ProblemRow } from "../ui/Problem";
 import { Button, ErrorBanner, Icon, T, Tap, type IconName } from "../ui/primitives";
 import { haptics } from "../ui/haptics";
 import { MONO, radius, space, useType, useTheme } from "../ui/theme";
+import { AttentionDot } from "../ui/TaskGlyphs";
 
 /** The harness's short name in card copy ("Decline and tell Claude …"). */
 const AGENT_NAMES: Record<string, string> = { "claude-code": "Claude", codex: "Codex", opencode: "OpenCode", pi: "Pi", omp: "Pi", cursor: "Cursor" };
@@ -89,15 +90,18 @@ export function RequestCardShell({ children, label, live = true }: { children: R
   );
 }
 
-/** Icon tile, title and an optional chip ("gh", "macOS"), then the meta line. */
+/** Icon tile, title and an optional chip ("gh", "macOS"), then the meta line. With `attention`, the amber dot
+ *  stands in for the tile: an approval waiting on you reads as the dot plus its question headline. */
 export function RequestHeader({
   icon,
+  attention = false,
   title,
   chip,
   meta,
   tone = "ink",
 }: {
-  icon: IconName;
+  icon?: IconName;
+  attention?: boolean;
   title: string;
   chip?: { label: string; mono?: boolean };
   meta?: string;
@@ -105,19 +109,25 @@ export function RequestHeader({
 }) {
   const { colors } = useTheme();
   return (
-    <View style={{ flexDirection: "row", alignItems: "flex-start", gap: space.md }}>
-      <View
-        style={{
-          width: 32,
-          height: 32,
-          borderRadius: radius.sm,
-          backgroundColor: colors.raised,
-          alignItems: "center",
-          justifyContent: "center",
-        }}
-      >
-        <Icon name={icon} size={17} color={tone === "positive" ? colors.positive : colors.secondary} />
-      </View>
+    <View style={{ flexDirection: "row", alignItems: "flex-start", gap: attention ? space.sm : space.md }}>
+      {attention ? (
+        <View style={{ height: 22, justifyContent: "center" }}>
+          <AttentionDot />
+        </View>
+      ) : (
+        <View
+          style={{
+            width: 32,
+            height: 32,
+            borderRadius: radius.sm,
+            backgroundColor: colors.raised,
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
+          <Icon name={icon!} size={17} color={tone === "positive" ? colors.positive : colors.secondary} />
+        </View>
+      )}
       <View style={{ flex: 1, gap: space["2xs"] }}>
         <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm, flexWrap: "wrap" }}>
           <T variant="headline" style={{ flexShrink: 1 }}>

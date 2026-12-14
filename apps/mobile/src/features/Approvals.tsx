@@ -405,7 +405,7 @@ function DecisionPanel({ approval }: { approval: ApprovalRequest }) {
     : approvalHeadline({ id: approval.id, name: approval.tool_name, input: approval.input }, connector);
   return (
     <RequestCardShell label={headline}>
-      <RequestHeader icon={userInput ? "text.bubble" : "hand.raised"} title={headline} />
+      {userInput ? <RequestHeader icon="text.bubble" title={headline} /> : <RequestHeader attention title={headline} />}
       {(connector || approval.summary !== approval.tool_name) && (
         <T>
           {connector

@@ -53,7 +53,7 @@ export const androidIcons = {
   gearshape: "settings",
   globe: "language",
   hammer: "construction",
-  "hand.raised": "pan_tool",
+  bell: "notifications",
   iphone: "smartphone",
   italic: "format_italic",
   key: "key",
