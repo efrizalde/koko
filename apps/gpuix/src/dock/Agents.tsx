@@ -262,7 +262,7 @@ const AgentRow = memo(function AgentRow({ row, fresh, last, rails, detailOpen, o
       {info?.error && <Label color={t.red} size={12}>{info.error}</Label>}
       {result ? <>
         <Label color={muted(t, 0.65)} size={11}>Result</Label>
-        <FencedMarkdown style={{ userSelect: 'text' }} source={clamp && !expanded ? graphemePrefix(result.split('\n').slice(0, 8).join('\n'), 720) : result} theme={cachedMarkdownTheme(t)} />
+        <FencedMarkdown threadId={owner.id} style={{ userSelect: 'text' }} source={clamp && !expanded ? graphemePrefix(result.split('\n').slice(0, 8).join('\n'), 720) : result} theme={cachedMarkdownTheme(t)} />
         {clamp && <Button variant="ghost" size="sm" style={{ alignSelf: 'flex-start' }} onClick={() => setExpanded(!expanded)}>{expanded ? 'Show less' : 'Show more'}</Button>}
       </> : <Label color={muted(t, 0.8)} size={12}>{state.phase === 'working' || state.phase === 'waiting' ? 'The result comes back to this thread when the agent finishes.' : 'Open the thread to see its work.'}</Label>}
       {info?.branch && <Label color={muted(t, 0.8)} size={11}>{`Branch · ${info.branch}`}</Label>}

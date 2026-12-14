@@ -300,22 +300,24 @@ const SlotContext = createContext<Slot | null>(null)
  * extra flex level around Markdown multiplies its measuring (a three-level wrapper cost a 12 s first layout). `anchor` is
  * the y of the row's icon centre; prose rows join as `pass` (the stem runs past them).
  */
-export function TreeItem({ joint, last, index, count, anchor, tickEnd, fresh = true, children }: { joint: Joint; last: boolean; index: number; count: number; anchor: number; tickEnd?: number; /** False: the row is history (remounted, or older than a live arrival), so it never animates in. */ fresh?: boolean; children: ReactNode }) {
+export const TreeItem = memo(function TreeItem({ joint, last, index, count, anchor, tickEnd, fresh = true, children }: { joint: Joint; last: boolean; index: number; count: number; anchor: number; tickEnd?: number; /** False: the row is history (remounted, or older than a live arrival), so it never animates in. */ fresh?: boolean; children: ReactNode }) {
   const group = useContext(Group)
   // A row that mounts well after its group is a new arrival (a live tool call): it draws in alone.
   const [arrived] = useState(() => !!group && fresh && performance.now() - group.mountedAt > 100)
   const [delay] = useState(() => (arrived && group?.arrive ? group.arrive() : null))
+  const edgeIndex = index === 0 ? 0 : 1
+  const leaveCount = group?.mode === 'leave' ? count : 1
   const slot = useMemo<Slot | null>(() => {
     if (!group) return null
-    const shape: TreeShape = { branch: { x: group.x, joint, last, tickEnd: tickEnd ?? group.tickEnd }, anchor, top: index === 0 ? -group.inset : 0, overlap: group.gap }
+    const shape: TreeShape = { branch: { x: group.x, joint, last, tickEnd: tickEnd ?? group.tickEnd }, anchor, top: edgeIndex === 0 ? -group.inset : 0, overlap: group.gap }
     // Only its connectors draw on arrival: a live row brings its own entrance (`Rise`).
-    const motion: TreeMotionState | null = group.mode === 'leave' ? { mode: 'leave', index, count, rise: group.rise }
+    const motion: TreeMotionState | null = group.mode === 'leave' ? { mode: 'leave', index, count: leaveCount, rise: group.rise }
       : arrived ? (delay !== null ? { mode: 'enter', index: 0, count: 1, lead: delay, arrival: true } : { mode: 'enter', index: 0, count: 1, rise: 0, lead: ARRIVAL_LEAD })
-      : group.mode === 'enter' ? { mode: 'enter', index, count, rise: group.rise } : null
+      : group.mode === 'enter' ? { mode: 'enter', index, count: 1, rise: group.rise } : null
     return { shape, motion }
-  }, [group, joint, last, index, count, anchor, tickEnd, arrived, delay])
+  }, [group, joint, last, index, edgeIndex, leaveCount, anchor, tickEnd, arrived, delay])
   return <SlotContext.Provider value={slot}>{children}</SlotContext.Provider>
-}
+})
 
 /** The rest of a row after its head (prose under a "Thought" line): the stem only runs past it. */
 function restOf(shape: TreeShape): TreeShape {

@@ -27,7 +27,8 @@ import { arrivalTransform, ARRIVAL, markTreeOpen, TICK_GAP, TreeGroup, TreeItem,
 import { Chevron, destructive, fg, muted, TEXT } from './kit.tsx'
 import { Shimmer, SwapOnChange, useFresh } from './motion.tsx'
 import { isTaskActive, ToolPanel, toolView, WorkRow, type RowContext } from './rows.tsx'
-import { reportError, useRowState, type ToolBlock } from './store.ts'
+import { reportError, usePacedAssistant, useRowState, type ToolBlock } from './store.ts'
+import { BoundedMarkdown } from './markdown.tsx'
 import { useFindInside, useFindMark, useFindTarget, useOpenForFind } from '../find/mark.ts'
 import { useTranscriptDensity, visibleMembers } from './density.ts'
 import { basename, runSummary } from '../../../../packages/koko-client/src/workRun.ts'
@@ -160,7 +161,21 @@ const ToolChipRow = memo(function ToolChipRow({ block, ctx }: { block: ToolBlock
   return (
     <div paintTransform={tree.rise} style={{ position: 'relative', display: 'flex', flexDirection: 'column', paddingTop: 1, paddingBottom: 1, minWidth: 0 }}>
       <div ref={inputMark.ref} highlight={inputMark.highlight} testId={`tool-row-${block.call.id}`} style={{ display: 'flex', alignItems: 'center', gap: 6, height: MEMBER_LINE, minWidth: 0 }}>
-        <div onClick={toggle} style={{ display: 'flex', flexShrink: target ? 0 : 1, minWidth: 0, cursor: toggle ? 'pointer' : 'default' }}>
+        <div
+          role={toggle ? 'button' : undefined}
+          tabIndex={toggle ? 0 : undefined}
+          aria-expanded={toggle ? open : undefined}
+          aria-label={toggle ? verb : undefined}
+          onClick={toggle}
+          onKeyDown={toggle ? (e) => {
+            const k = e.key?.toLowerCase()
+            if (k === 'enter' || k === 'space' || e.key === ' ') {
+              e.preventDefault?.()
+              toggle()
+            }
+          } : undefined}
+          style={{ display: 'flex', flexShrink: target ? 0 : 1, minWidth: 0, cursor: toggle ? 'pointer' : 'default' }}
+        >
           {running ? <Shimmer text={verb} color={tone} size={13} lineHeight={MEMBER_LINE} /> : <Label color={tone} size={13} lineHeight={MEMBER_LINE} truncate style={{ hover: { color: block.isError ? tone : t.text } }}>{verb}</Label>}
         </div>
         {target?.kind === 'files' && <FileChips paths={target.paths} threadId={ctx.threadId} failed={block.isError} />}
@@ -229,7 +244,21 @@ function FileChip({ path, threadId, failed }: { path: string; threadId: ThreadId
   }
   return (
     <>
-    <div testId={`file-chip-${path}`} onClick={() => void open()} style={{ display: 'flex', alignItems: 'center', gap: 6, height: 22, paddingLeft: 1, paddingRight: 6, borderRadius: 5, backgroundColor: ink(t, 0.06), flexShrink: 1, minWidth: 0, cursor: 'pointer', hover: { backgroundColor: ink(t, 0.1) } }}>
+    <div
+      testId={`file-chip-${path}`}
+      role="link"
+      tabIndex={0}
+      aria-label={`Open ${basename(path)}`}
+      onClick={() => void open()}
+      onKeyDown={(e) => {
+        const k = e.key?.toLowerCase()
+        if (k === 'enter' || k === 'space' || e.key === ' ') {
+          e.preventDefault?.()
+          void open()
+        }
+      }}
+      style={{ display: 'flex', alignItems: 'center', gap: 6, height: 22, paddingLeft: 1, paddingRight: 6, borderRadius: 5, backgroundColor: ink(t, 0.06), flexShrink: 1, minWidth: 0, cursor: 'pointer', hover: { backgroundColor: ink(t, 0.1) } }}
+    >
       <div style={{ display: 'flex', width: 20, height: 20, borderRadius: 4, alignItems: 'center', justifyContent: 'center', backgroundColor: well, flexShrink: 0 }}>
         <Icon source={menuFileIcons[kind] ?? menuFileIcons['code-brackets']!} size={14} color={color} />
       </div>
@@ -244,7 +273,21 @@ function FileChip({ path, threadId, failed }: { path: string; threadId: ThreadId
 function Chip({ text, mono = false, failed, onClick, testId }: { text: string; mono?: boolean; failed: boolean; onClick?: () => void; testId: string }) {
   const t = useTheme()
   return (
-    <div testId={testId} onClick={onClick} style={{ display: 'flex', alignItems: 'center', height: 22, paddingLeft: 6, paddingRight: 6, borderRadius: 5, backgroundColor: ink(t, 0.06), flexShrink: 1, minWidth: 0, cursor: onClick ? 'pointer' : 'default', ...(onClick ? { hover: { backgroundColor: ink(t, 0.1) } } : {}) }}>
+    <div
+      testId={testId}
+      role={onClick ? 'button' : undefined}
+      tabIndex={onClick ? 0 : undefined}
+      aria-label={onClick ? text : undefined}
+      onClick={onClick}
+      onKeyDown={onClick ? (e) => {
+        const k = e.key?.toLowerCase()
+        if (k === 'enter' || k === 'space' || e.key === ' ') {
+          e.preventDefault?.()
+          onClick()
+        }
+      } : undefined}
+      style={{ display: 'flex', alignItems: 'center', height: 22, paddingLeft: 6, paddingRight: 6, borderRadius: 5, backgroundColor: ink(t, 0.06), flexShrink: 1, minWidth: 0, cursor: onClick ? 'pointer' : 'default', ...(onClick ? { hover: { backgroundColor: ink(t, 0.1) } } : {}) }}
+    >
       <Label color={failed ? destructive(t, 0.85) : fg(t, 0.85)} size={12} lineHeight={18} font={mono ? FONT_MONO : undefined} truncate>{text}</Label>
     </div>
   )
@@ -252,21 +295,32 @@ function Chip({ text, mono = false, failed, onClick, testId }: { text: string; m
 
 /** Reasoning inside a run: "Thought" (or "Thinking" while it streams); the text opens below. */
 const ThoughtRow = memo(function ThoughtRow({ block, live }: { block: Extract<Block, { kind: 'assistant' }>; live: boolean }) {
+  block = usePacedAssistant(block)
   const t = useTheme()
   const [open, setOpen] = useRowState(`thinking:${block.id}`, false)
   const target = useFindTarget(block.seq, 'reasoning')
   useOpenForFind(target?.generation ?? 0, open, setOpen)
   const mark = useFindMark(target, target?.occurrence ?? null)
   const tree = useTreeSlot()
+  const toggle = () => setOpen(!open)
   return (
     <div paintTransform={tree.rise} style={{ position: 'relative', display: 'flex', flexDirection: 'column', paddingTop: 1, paddingBottom: 1, minWidth: 0 }}>
-      <div testId={`thought-${block.id}`} onClick={() => setOpen(!open)} style={{ display: 'flex', alignItems: 'center', gap: 6, height: MEMBER_LINE, cursor: 'pointer' }}>
+      <div
+        testId={`thought-${block.id}`}
+        role="button"
+        tabIndex={0}
+        aria-expanded={open}
+        aria-label={live ? 'Thinking' : 'Thought'}
+        onClick={toggle}
+        onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') { e.preventDefault?.(); toggle() } }}
+        style={{ display: 'flex', alignItems: 'center', gap: 6, height: MEMBER_LINE, cursor: 'pointer' }}
+      >
         {live ? <Shimmer text="Thinking" color={muted(t)} size={13} lineHeight={MEMBER_LINE} /> : <Label color={muted(t)} size={13} lineHeight={MEMBER_LINE} style={{ hover: { color: t.text } }}>Thought</Label>}
         <Chevron open={open} size={12} color={muted(t, 0.55)} />
       </div>
       <Collapse open={open}>
         <div ref={mark.ref} highlight={mark.highlight} style={{ display: 'flex', flexDirection: 'column', minWidth: 0, paddingTop: 4, paddingBottom: 4 }}>
-          <text style={{ color: muted(t), fontSize: 13, lineHeight: TEXT.lineHeight - 1.5, fontFamily: FONT_UI, userSelect: 'text' }}>{block.thinking}</text>
+          <BoundedMarkdown text={block.thinking} tone="muted" at={block.at} />
         </div>
       </Collapse>
       {tree.lines}

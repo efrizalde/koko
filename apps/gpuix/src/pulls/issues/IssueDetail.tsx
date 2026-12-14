@@ -42,6 +42,7 @@ const ICONS = { open: glyph(Target01Icon), done: glyph(CheckmarkCircle02Icon), m
 const COLUMN = 780
 const READING = 680
 const noop = () => {}
+const noSelection: string[] = []
 
 function StatePill({ word }: { word: IssueStateWord }) {
   const t = useTheme()
@@ -128,7 +129,7 @@ export function IssueDetail({ project, number, repo, onBack, showBack = true, wi
   const t = useTheme()
   const machine = usePullMachine(project.id)
   const { detail, loading, error, refresh, update } = useIssue(project.id, number, repo)
-  const target = useMemo<GithubImageContext>(() => ({ projectId: project.id, number, ...(repo ? { repo } : {}) }), [project.id, number, repo])
+  const target = useMemo<GithubImageContext>(() => ({ projectId: project.id, number, ...(detail?.issue.url ? { url: detail.issue.url } : {}), ...(repo ? { repo } : {}) }), [project.id, number, detail?.issue.url, repo])
   // A comment posted from the box: shown at once, then GitHub's copy; one that failed goes back to the box.
   const onPending = useCallback((comment: IssueComment) => update(d => ({ ...d, comments: [...d.comments, comment], comment_count: d.comment_count + 1 })), [update])
   // A refresh may have landed meanwhile: it dropped the pending comment, or already brings GitHub's copy.
@@ -158,7 +159,7 @@ export function IssueDetail({ project, number, repo, onBack, showBack = true, wi
   }, [detail, starting, project, repo, repoName, machine])
   const side: ReactNode = detail && <Sidebar detail={detail} project={project} compact={compact} {...(repo ? { repo } : {})} />
   const rows = detail && <>
-    {items.map((item, i) => <TimelineRow key={item.id} item={item} last={i === items.length - 1 && unread <= 0} inline={false} selectable={false} selected={[]} onToggle={noop} />)}
+    {items.map((item, i) => <TimelineRow key={item.id} item={item} last={i === items.length - 1 && unread <= 0} inline={false} selectable={false} selected={noSelection} onToggle={noop} />)}
     {unread > 0 && issue && <div key="more" style={{ ...row, justifyContent: 'center', paddingLeft: 24, paddingRight: 24, paddingBottom: 24, paddingTop: 4 }}>
       <Button size="sm" variant="ghost" testId="issue-more-comments" onClick={() => openUrl(issue.url)}>Open on GitHub to read the rest</Button>
     </div>}

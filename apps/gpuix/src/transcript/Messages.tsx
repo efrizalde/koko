@@ -5,7 +5,7 @@ import { delegationState, messageSenderName, plainLine, purposeLabel, resultNeed
 import { liveSend } from '../../../../packages/koko-client/src/messageStates.ts'
 import { parseSendInput, parseSendResult } from '../../../../packages/koko-client/src/orchestrationTools.ts'
 import { clockTime } from './clock.ts'
-import { useApp } from '../state.ts'
+import { useApp, usePaneAccess } from '../state.ts'
 import { openThread } from '../nav/history.ts'
 import { useNav } from '../nav/store.ts'
 import { useMessages } from '../requests/messages.ts'
@@ -69,9 +69,10 @@ function purposeIcon(purpose: string) { return purpose === 'question' ? T.questi
 export const InboundMessage = memo(function InboundMessage({ part, at }: { part: ThreadMessagePart; at: string }) {
   const t = useTheme()
   const g = useGlass()
-  const openBlocks = useApp(s => s.open.blocks)
+  const pane = usePaneAccess()
   const sender = useApp(s => s.threads.find(th => th.id === part.from_thread_id))
   const [quoted] = useState(() => {
+    const openBlocks = pane.get().open.blocks
     const block = openBlocks.find(b => b.kind === 'tool' && b.complete && parseSendResult(b.output)?.messageId === part.reply_to)
     return block?.kind === 'tool' ? plainLine(parseSendInput(block.call.input).body, 80) : null
   })

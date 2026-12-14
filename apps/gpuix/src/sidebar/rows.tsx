@@ -337,7 +337,7 @@ export const SectionLabel = memo(function SectionLabel({ text, project, onReturn
       <div style={{ position: 'relative', display: 'flex', alignItems: 'center', height: 28, paddingLeft: rowIndent(0), paddingRight: actionInset(2), gap: iconGap }}>
         <Menu testId="sidebar-view" minWidth={164} rootStyle={{ flexShrink: 0 }}
           trigger={open => (
-            <div role="button" aria-label="Sidebar view" style={{ display: 'flex', alignItems: 'center', gap: iconGap, height: 26, cursor: 'pointer', borderRadius: 5, hover: { backgroundColor: accent(t) }, backgroundColor: open ? accent(t) : undefined }}>
+            <div role="button" tabIndex={0} aria-label="Sidebar view" style={{ display: 'flex', alignItems: 'center', gap: iconGap, height: 26, cursor: 'pointer', borderRadius: 5, hover: { backgroundColor: accent(t) }, backgroundColor: open ? accent(t) : undefined }}>
               <Label color={ink(t, 0.78)} weight={500}>{view === 'activity' ? 'Activity' : 'Projects'}</Label>
               <Icon source={N.chevronDown} size={12} color={ink(t, 0.65)} />
             </div>
@@ -566,9 +566,22 @@ export const ProjectHeader = memo(function ProjectHeader({
             <SidebarIconButton icon={coordinatorIcon.source} size="sm" glyph={coordinatorIcon.size} label="Create coordinator" tooltip="Create coordinator" onClick={() => newThread(project.id, 'coordinator')} testId={`create-coordinator-${project.id}`} />
           )}
           <SidebarIconButton icon={N.newThread} size="sm" glyph={15} label="New thread" tooltip="New thread" onClick={() => newThread(project.id)} testId={`project-new-${project.id}`} />
-          <div testId={`project-toggle-${project.id}`} role="button" aria-label={open ? 'Collapse' : 'Expand'}
+          <div
+            testId={`project-toggle-${project.id}`}
+            role="button"
+            tabIndex={0}
+            aria-expanded={open}
+            aria-label={open ? 'Collapse project' : 'Expand project'}
             onClick={() => toggleProject(project.id)}
-            style={{ width: CONTROL.sm.height, height: CONTROL.sm.height, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}>
+            onKeyDown={(e) => {
+              const k = e.key?.toLowerCase()
+              if (k === 'enter' || k === 'space' || e.key === ' ') {
+                e.preventDefault?.()
+                toggleProject(project.id)
+              }
+            }}
+            style={{ width: CONTROL.sm.height, height: CONTROL.sm.height, display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer' }}
+          >
             <Chevron open={open} color={ink(t, hover ? 0.9 : 0.55)} />
           </div>
         </div>
@@ -1250,7 +1263,18 @@ export const RecentsHeader = memo(function RecentsHeader({ open }: { open: boole
     <div style={{ paddingTop: 12, ...INSET }}>
       <div
         testId="recents"
+        role="button"
+        tabIndex={0}
+        aria-expanded={open}
+        aria-label="Recents"
         onClick={() => toggleProject(FREE_CHAT_PROJECT_ID)}
+        onKeyDown={(e) => {
+          const k = e.key?.toLowerCase()
+          if (k === 'enter' || k === 'space' || e.key === ' ') {
+            e.preventDefault?.()
+            toggleProject(FREE_CHAT_PROJECT_ID)
+          }
+        }}
         style={{ display: 'flex', alignItems: 'center', gap: iconGap, height: 28, paddingLeft: rowIndent(0), paddingRight: 8, borderRadius: 8, cursor: 'pointer', hover: { backgroundColor: accent(t) }, ...pressRow(t, accent(t)) }}
       >
         <Label color={muted(t, 0.58)}>Recents</Label>

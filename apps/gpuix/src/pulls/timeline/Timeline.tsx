@@ -6,7 +6,7 @@ import {
   CheckmarkCircle02Icon, Comment01Icon, File01Icon, GitCommitIcon, GitMergeIcon, GitPullRequestClosedIcon, GitPullRequestDraftIcon,
   GitPullRequestIcon, Message01Icon, MessageEdit01Icon, Refresh01Icon, UserAdd01Icon,
 } from '@hugeicons/core-free-icons'
-import { memo, useCallback, useEffect, useMemo, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { relativeTime } from '@/lib/format'
 import { toggleReviewFinding } from '@/state/prReviewModel'
 import type { IssueComment, PrTimelineEvent } from '../../../../../packages/koko-client/src/types.ts'
@@ -33,7 +33,6 @@ import { isGitLabMergeRequest } from "../../../../../packages/koko-client/src/pu
 import { commentEvents } from '../issues/model.ts'
 import { GithubImages, GithubMarkdown } from '../markdown/GithubMarkdown.tsx'
 import { withoutFootnotes } from '../markdown/footnotes.ts'
-import { githubSegments } from '../markdown/segments.ts'
 
 const DOT = {
   opened: glyph(GitPullRequestIcon), comment: glyph(Message01Icon), commented: glyph(Comment01Icon), approved: glyph(CheckmarkCircle02Icon), changes: glyph(MessageEdit01Icon),
@@ -83,15 +82,21 @@ export function Timeline({ projectId, number, repo, review, onSend, viewKey }: {
   const items = useMemo(() => timelineItems(all, filter), [all, filter])
   const held = filterCounts(loaded, review.detail?.timeline_counts)
   const counts = extra.length ? { ...held, all: held.all + extra.length, comments: held.comments + extra.length } : held
-  const target = useMemo(() => ({ projectId, number, ...(repo ? { repo } : {}) }), [projectId, number, repo])
+  const target = useMemo(() => ({ projectId, number, ...(pr?.url ? { url: pr.url } : {}), ...(repo ? { repo } : {}) }), [projectId, number, pr?.url, repo])
   const selected = review.draft.selected
-  const toggle = (finding: Finding) => review.saveDraft(toggleReviewFinding(review.draft, finding.id, finding.entry))
-  const select = (findings: Finding[]) => {
-    let draft = review.draft
+  const reviewRef = useRef(review)
+  reviewRef.current = review
+  const toggle = useCallback((finding: Finding) => {
+    const current = reviewRef.current
+    current.saveDraft(toggleReviewFinding(current.draft, finding.id, finding.entry))
+  }, [])
+  const select = useCallback((findings: Finding[]) => {
+    const current = reviewRef.current
+    let draft = current.draft
     for (const f of findings) if (!draft.selected.includes(f.id)) draft = toggleReviewFinding(draft, f.id, f.entry)
-    review.saveDraft(draft)
+    current.saveDraft(draft)
     onSend()
-  }
+  }, [onSend])
   return <GithubImages value={target}><div testId="pr-timeline" style={{ ...column, flexGrow: 1, minHeight: 0 }}>
     <div style={{ ...row, gap: 8, paddingLeft: 24, paddingRight: 24, paddingTop: 16, paddingBottom: 10, flexShrink: 0 }}>
       <Segmented size="sm" aria-label="Timeline filter" value={filter} options={TIMELINE_FILTERS.map(f => ({ value: f.value, label: f.label, ...(review.detail?.timeline_counts || loaded.length ? { count: counts[f.value] } : {}) }))} onChange={v => { setFilter(v as TimelineFilter); if (viewKey) saveView(viewKey, { filter: v }) }} tone="neutral" testId="pr-timeline-filter" />
@@ -202,15 +207,12 @@ function Body({ text }: { text: string }) {
   const lines = text.split('\n'); const tall = lines.length > 16
   const preview = useMemo(() => withoutFootnotes(text).split('\n').slice(0, 16).join('\n'), [text])
   return <div style={{ ...column, gap: 4, marginTop: 6, paddingLeft: 12, paddingRight: 12, paddingTop: 8, paddingBottom: tall ? 6 : 8, borderRadius: RADIUS.lg, backgroundColor: ink(t, .035), borderWidth: 1, borderColor: t.cardEdge }}>
-    <GithubMarkdown source={tall && clamped ? preview : text} theme={markdownTheme(t)} onLinkClick={e => e.value && openUrl(e.value)} style={{ userSelect: 'text', color: t.text, fontSize: 14 }} />
+    <GithubMarkdown hardBreaks source={tall && clamped ? preview : text} theme={markdownTheme(t)} onLinkClick={e => e.value && openUrl(e.value)} style={{ userSelect: 'text', color: t.text, fontSize: 14 }} />
     {tall && <Button variant="ghost" size="sm" style={{ alignSelf: 'flex-start' }} onClick={() => setClamped(!clamped)}>{clamped ? 'Show more' : 'Show less'}</Button>}
   </div>
 }
 
-/** An inline comment is plain text unless it holds an image, which then draws (`GithubMarkdown`). */
-const hasImage = (body: string) => /!\[|<img\b/i.test(body) && githubSegments(body).some(s => s.kind === 'image')
-
-/** One inline comment of a review: the file and line it is on, then what was said. */
+/** One inline comment of a review: the file and line it is on, then what was said (always rich Markdown). */
 function InlineComment({ path, line, body, finding, selected, onToggle }: { path: string; line?: number; body: string; finding: Finding | null; selected: string[]; onToggle: (finding: Finding) => void }) {
   const t = useTheme()
   return <div style={{ ...column, marginTop: 6, borderRadius: RADIUS.md, borderWidth: 1, borderColor: t.border, overflow: 'hidden' }}>
@@ -220,8 +222,8 @@ function InlineComment({ path, line, body, finding, selected, onToggle }: { path
       {line ? <Label color={t.textTertiary} size={12} lineHeight={16}>{`line ${line}`}</Label> : <Label color={t.textTertiary} size={12} lineHeight={16}>outdated</Label>}
       {finding && <Checkbox testId="pr-select-inline" aria-label="Select inline comment for agent" tone="neutral" checked={selected.includes(finding.id)} onCheckedChange={() => onToggle(finding)} />}
     </div>
-    <div style={{ paddingLeft: 10, paddingRight: 10, paddingTop: 6, paddingBottom: 6 }}>{hasImage(body)
-      ? <GithubMarkdown source={body} theme={markdownTheme(t)} onLinkClick={e => e.value && openUrl(e.value)} style={{ userSelect: 'text', color: t.text, fontSize: 13 }} />
-      : <Label color={t.text} size={13} lineHeight={20} style={{ userSelect: 'text' }}>{body}</Label>}</div>
+    <div style={{ paddingLeft: 10, paddingRight: 10, paddingTop: 6, paddingBottom: 6 }}>
+      <GithubMarkdown hardBreaks source={body} theme={markdownTheme(t)} onLinkClick={e => e.value && openUrl(e.value)} style={{ userSelect: 'text', color: t.text, fontSize: 13 }} />
+    </div>
   </div>
 }

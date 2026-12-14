@@ -4,7 +4,8 @@
 // `QuestionSteps`) and non-blocking async questions (`AsyncQuestionPanel`).
 // Copy, choices and the RPCs (`approvals.respond`, `threads.answer`,
 // `threads.interrupt`) are the desktop's.
-import { useEffect, type ReactNode } from 'react'
+import { useEffect, useMemo, type ReactNode } from 'react'
+import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
 import { expiredQuestion, questionDeadline } from '../../../../packages/koko-client/src/requestCards.ts'
 import { isUserInput, connectorApproval } from '../../../../packages/koko-client/src/userInput.ts'
 import { isElementPick, pickRequestInput } from '../../../../packages/koko-client/src/pickRequest.ts'
@@ -106,15 +107,36 @@ function RequestStack({ threadId }: { threadId: string }) {
   const [tidy, setTidy] = useTidyOffer(projectId)
   const showTidy = !!projectId && !!tidy?.offer && !request && !held
   // Questions a restart cut off, in transcript order; saved typed answers get one restore notice.
-  const blocks = useApp((s) => s.open.blocks)
-  const expiredKeys = blocks.flatMap((block) => (block.kind === 'approval' && expiredQuestion(block.approval, block.decision) ? [block.approval.id] : []))
+  const selectApprovals = useMemo(() => {
+    let seenBlocks: readonly Block[] | undefined
+    let seenSig = ''
+    let seenValue: { expiredKeys: string[]; clearIds: string[] } = { expiredKeys: [], clearIds: [] }
+    return (s: { open: { blocks: Block[] } }) => {
+      const blocks = s.open.blocks
+      if (blocks === seenBlocks) return seenValue
+      seenBlocks = blocks
+      const expiredKeys: string[] = []
+      const clearIds: string[] = []
+      for (const block of blocks) {
+        if (block.kind !== 'approval') continue
+        if (expiredQuestion(block.approval, block.decision)) expiredKeys.push(block.approval.id)
+        else if (block.decision) clearIds.push(block.approval.id)
+      }
+      const sig = `${expiredKeys.join(',')}|${clearIds.join(',')}`
+      if (sig === seenSig) return seenValue
+      seenSig = sig
+      seenValue = { expiredKeys, clearIds }
+      return seenValue
+    }
+  }, [])
+  const { expiredKeys, clearIds } = useApp(selectApprovals)
   const drafts = useQuestionDrafts()
   // A question resolved any other way (answered elsewhere, auto-answered, turn ended) leaves no restore behind.
   useEffect(() => {
-    for (const block of blocks) {
-      if (block.kind === 'approval' && block.decision && !expiredQuestion(block.approval, block.decision) && drafts[block.approval.id]?.threadId === threadId) clearQuestionDraft(block.approval.id)
+    for (const id of clearIds) {
+      if (drafts[id]?.threadId === threadId) clearQuestionDraft(id)
     }
-  }, [blocks, drafts, threadId])
+  }, [clearIds, drafts, threadId])
   const showExpired = expiredKeys.some((key) => drafts[key]?.threadId === threadId)
   const visible = !!(request || held || activity.visible || showTray || showTidy || showExpired)
   const closed = !!approval && takesComposer(approval, phase) && !collapsed

@@ -360,7 +360,18 @@ function RowLine({
       ref={markRef}
       highlight={highlight}
       testId={testId}
+      role={onClick ? 'button' : undefined}
+      tabIndex={onClick ? 0 : undefined}
+      aria-label={onClick ? label : undefined}
+      aria-expanded={chevron === 'open' ? true : chevron === 'closed' ? false : undefined}
       onClick={onClick}
+      onKeyDown={onClick ? (e) => {
+        const k = e.key?.toLowerCase()
+        if (k === 'enter' || k === 'space' || e.key === ' ') {
+          e.preventDefault?.()
+          onClick()
+        }
+      } : undefined}
       style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, cursor: onClick ? 'pointer' : 'default' }}
     >
       {stem && <TreeLines shape={HEADER_STEM} />}
@@ -687,7 +698,18 @@ function ToolResult({ block, threadId, surface, item, screenshots }: { block: To
           {(hidden > 0 || out.length > TOOL_RESULT_CHAR_LIMIT) && (
             <div
               testId="tool-result-more"
+              role="button"
+              tabIndex={0}
+              aria-expanded={all}
+              aria-label="Show full tool output"
               onClick={() => setAll(!all)}
+              onKeyDown={(e) => {
+                const k = e.key?.toLowerCase()
+                if (k === 'enter' || k === 'space' || e.key === ' ') {
+                  e.preventDefault?.()
+                  setAll(!all)
+                }
+              }}
               style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 12, paddingRight: 12, paddingTop: 4, paddingBottom: 8, cursor: 'pointer' }}
             >
               <Chevron open={all} color={muted(t, 0.7)} size={12} />
@@ -734,7 +756,16 @@ const AssistantWorkRow = memo(function AssistantWorkRow({ block, tone, live, thi
     <>
       {hasThinking && (
         <div paintTransform={head.rise} style={{ position: 'relative', display: 'flex', flexDirection: 'column', paddingTop: 4, paddingBottom: 4 }}>
-          <div testId={`thought-${block.id}`} onClick={() => setOpen(!open)} style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
+          <div
+            testId={`thought-${block.id}`}
+            role="button"
+            tabIndex={0}
+            aria-expanded={open}
+            aria-label={thinkingLive ? 'Thinking' : 'Thought'}
+            onClick={() => setOpen(!open)}
+            onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') { e.preventDefault?.(); setOpen(!open) } }}
+            style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}
+          >
             {/* `IconSwap` spinner → brain and `TextSwap` "Thinking" → "Thought". */}
             <SwapOnChange kind="icon" active={thinkingLive ? 'live' : 'done'} style={{ flexShrink: 0 }}>
               {thinkingLive ? (
@@ -753,7 +784,7 @@ const AssistantWorkRow = memo(function AssistantWorkRow({ block, tone, live, thi
           <Collapse open={open}>
             {/* A column, so the text takes the row's width and wraps (desktop: `min-w-0 whitespace-pre-wrap`). */}
             <div ref={thoughtMark.ref} highlight={thoughtMark.highlight} style={{ display: 'flex', flexDirection: 'column', minWidth: 0, paddingTop: 8, marginLeft: 28 }}>
-              <text style={{ color: muted(t), fontSize: TEXT.size, lineHeight: TEXT.lineHeight, fontFamily: FONT_UI, userSelect: 'text' }}>{block.thinking}</text>
+              <BoundedMarkdown text={block.thinking} tone="muted" at={block.at} />
             </div>
           </Collapse>
           {head.lines}
@@ -842,7 +873,23 @@ const LaunchGroupRow = memo(function LaunchGroupRow({ kind, blocks, ctx }: { kin
   const tree = useTreeSlot()
   return (
     <div paintTransform={tree.rise} style={{ position: 'relative', display: 'flex', flexDirection: 'column', marginTop: 4, marginBottom: 4 }}>
-      <div testId={`launch-group-${blocks[0]!.id}`} onClick={() => { if (!expanded) markTreeOpen(); setChosen(!expanded) }} style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 10, paddingTop: 6, paddingBottom: 6, paddingRight: 6, cursor: 'pointer' }}>
+      <div
+        testId={`launch-group-${blocks[0]!.id}`}
+        role="button"
+        tabIndex={0}
+        aria-expanded={expanded}
+        aria-label={title}
+        onClick={() => { if (!expanded) markTreeOpen(); setChosen(!expanded) }}
+        onKeyDown={(e) => {
+          const k = e.key?.toLowerCase()
+          if (k === 'enter' || k === 'space' || e.key === ' ') {
+            e.preventDefault?.()
+            if (!expanded) markTreeOpen()
+            setChosen(!expanded)
+          }
+        }}
+        style={{ position: 'relative', display: 'flex', alignItems: 'center', gap: 10, paddingTop: 6, paddingBottom: 6, paddingRight: 6, cursor: 'pointer' }}
+      >
         {kind === 'delegations'
           ? <HarnessMarks kinds={members.map((m) => m.harness)} />
           : <div style={{ display: 'flex', width: 24, height: 24, borderRadius: 12, alignItems: 'center', justifyContent: 'center', backgroundColor: t.buttonSecondary, flexShrink: 0 }}>

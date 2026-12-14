@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react'
 import { delegationRoleLabel, launchGroupTitle, plainLine } from '../../../../packages/koko-client/src/delegations.ts'
 import { subagentDetail, subagentGroupTitle } from '../../../../packages/koko-client/src/subagents.ts'
+import type { Block } from '../../../../packages/koko-client/src/transcript.ts'
 import type { RuntimeTask, Thread } from '../../../../packages/koko-client/src/types.ts'
 import { Icon } from '../icons.tsx'
 import { Button } from '../kit/Button.tsx'
@@ -20,7 +21,24 @@ type Owner = { id: string; machineId?: string }
 
 export function Workflow({ owner, agents, tasks }: { owner: Owner; agents: readonly Thread[]; tasks: readonly RuntimeTask[] }) {
   const t = useTheme()
-  const blocks = useApp(s => s.open.thread?.id === owner.id ? s.open.blocks : null)
+  const selectBlocks = useMemo(() => {
+    let seenBlocks: readonly Block[] | undefined
+    let seenRelevant: Block[] = []
+    return (s: { open: { thread?: { id: string } | null; blocks: Block[] } }) => {
+      if (s.open.thread?.id !== owner.id) {
+        if (seenRelevant.length) seenRelevant = []
+        return null
+      }
+      const blocks = s.open.blocks
+      if (blocks === seenBlocks) return seenRelevant
+      seenBlocks = blocks
+      const next = blocks.filter((b) => b.kind === 'runtime_task' || b.kind === 'tool')
+      if (next.length === seenRelevant.length && next.every((b, i) => b === seenRelevant[i])) return seenRelevant
+      seenRelevant = next
+      return seenRelevant
+    }
+  }, [owner.id])
+  const blocks = useApp(selectBlocks)
   const { launches, total, done, failed, stopped, waitingForAgents } = useMemo(() => agentWorkflow(owner.id, agents, tasks, blocks ?? []), [owner.id, agents, tasks, blocks])
   const summary = [`${done} of ${total} done`, failed && `${failed} failed`, stopped && `${stopped} stopped`].filter(Boolean).join(' · ')
   return <div {...FILL_ISLAND} testId="dock-workflow" style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>

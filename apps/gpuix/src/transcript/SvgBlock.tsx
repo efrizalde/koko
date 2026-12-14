@@ -19,7 +19,6 @@ import { svgLabel, svgNote, svgStatus } from './svgFallback.ts'
 
 /** The diagram canvas rhythm: padding .5rem 1rem 1rem; the picture is at most 24rem tall. */
 const CANVAS = { top: 8, side: 16, bottom: 16, maxHeight: 384 }
-let lastWidth = 640
 
 function Segment({ source, onChange }: { source: boolean; onChange: (source: boolean) => void }) {
   return <Segmented testId="svg" aria-label="SVG view" size="sm" value={source ? 'source' : 'preview'} onChange={value => onChange(value === 'source')} options={[{ value: 'preview', label: 'Preview' }, { value: 'source', label: 'Source' }]} />
@@ -32,12 +31,17 @@ export const SvgBlock = memo(function SvgBlock({ code, source, onSource }: { cod
   const { result, image } = useMemo(() => svgImage(code, dark, t.text), [code, dark, t.text])
   const status = svgStatus(result)
   const pane = usePaneAccess()
-  const [width, setWidth] = useState(lastWidth)
-  const node = useRef<PublicInstance | null>(null)
+  const [width, setWidth] = useState(640)
+  const widthRef = useRef(640)
   const [mounted, setMounted] = useState<PublicInstance | null>(null)
   useEffect(() => {
     if (!mounted) return
-    return observeElementBounds(renderer, mounted.id, event => { if (event.rect && Math.abs(event.rect.width - lastWidth) >= 1) { lastWidth = event.rect.width; setWidth(event.rect.width) } })
+    return observeElementBounds(renderer, mounted.id, event => {
+      if (event.rect && Math.abs(event.rect.width - widthRef.current) >= 1) {
+        widthRef.current = event.rect.width
+        setWidth(event.rect.width)
+      }
+    })
   }, [renderer, mounted])
   const showImage = !!image && !source
   const inner = Math.max(40, width - 2 * CANVAS.side)
@@ -48,7 +52,7 @@ export const SvgBlock = memo(function SvgBlock({ code, source, onSource }: { cod
   const lightCanvas = dark && image && !image.themeFollowing
   const chunks = lineChunks(code)
   const note = svgNote(result)
-  return <div ref={el => { node.current = el; setMounted(el) }} testId="svg-block" data-state={status} style={{ display: 'flex', flexDirection: 'column', borderRadius: CODE.radius, overflow: 'hidden', backgroundColor: t.codeSurface }}>
+  return <div ref={setMounted} testId="svg-block" data-state={status} style={{ display: 'flex', flexDirection: 'column', borderRadius: CODE.radius, overflow: 'hidden', backgroundColor: t.codeSurface }}>
     <div testId="code-header" style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 40, paddingTop: 6, paddingBottom: 6, paddingLeft: 8, paddingRight: 8 }}>
       <div style={{ display: 'flex', flexGrow: 1, minWidth: 0, alignItems: 'center' }}>
         {image ? <Segment source={source} onChange={onSource} /> : <Label color={muted(t)} style={{ paddingLeft: 4 }}>{svgLabel(status)}</Label>}
@@ -57,7 +61,7 @@ export const SvgBlock = memo(function SvgBlock({ code, source, onSource }: { cod
       <CopyAction text={code} testId="code-copy" />
     </div>
     {showImage
-      ? <div testId="svg-canvas" role="region" aria-label="SVG picture" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', paddingTop: CANVAS.top, paddingLeft: CANVAS.side, paddingRight: CANVAS.side, paddingBottom: CANVAS.bottom }}>
+      ? <div testId="svg-canvas" role="img" aria-label="SVG picture" style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', paddingTop: CANVAS.top, paddingLeft: CANVAS.side, paddingRight: CANVAS.side, paddingBottom: CANVAS.bottom }}>
         <img testId="svg-image" src={image!.path} alt="SVG picture" objectFit="contain" style={{ width: displayWidth, height: displayHeight, borderRadius: 6, borderWidth: 1, borderColor: outline, ...(lightCanvas ? { backgroundColor: '#ffffff' } : {}) }} />
       </div>
       : chunks.slice(0, 1).map((chunk, i) => <CodeChunk key={i} text={chunk} language="svg" wrap={false} />)}

@@ -12,6 +12,7 @@ import { useLoaderTime, easeInOut, NATIVE_PAINT_ANIMATIONS, NATIVE_TEXT_PAINT } 
 import { REDUCED_MOTION, Label } from '../ui.tsx'
 import { alpha, ROW_LINE } from './kit.tsx'
 import { PACE_MS } from './store.ts'
+import { MARKDOWN_STREAM } from '../native/local-build.ts'
 import type { MarkdownStream } from '../native/markdown.ts'
 import { useTheme } from '../ui.tsx'
 
@@ -125,7 +126,7 @@ export function useStreamEffects(text: string, live: boolean, visible = true): M
   const seen = useRef<{ count: number; born: number[] } | null>(null)
   const [phase, setPhase] = useState(true)
   useEffect(() => {
-    if (!live || !visible || REDUCED_MOTION || !STREAM_EFFECTS) return
+    if (!live || !visible || REDUCED_MOTION || !STREAM_EFFECTS || MARKDOWN_STREAM) { setPhase(true); return }
     let timer: ReturnType<typeof setInterval> | undefined
     const sync = () => {
       if (timer) clearInterval(timer)
@@ -147,5 +148,12 @@ export function useStreamEffects(text: string, live: boolean, visible = true): M
     state.count = count
     if (state.born.length > 24) state.born.splice(0, state.born.length - 24)
   }
-  return { caret: true, caretColor: t.text, caretVisible: REDUCED_MOTION || phase, born: REDUCED_MOTION || !STREAM_FADE ? [] : [...state.born], fadeMs: 350 }
+  return {
+    caret: true,
+    caretColor: t.text,
+    caretVisible: REDUCED_MOTION || phase,
+    ...(MARKDOWN_STREAM ? { caretBlink: !REDUCED_MOTION && visible } : {}),
+    born: REDUCED_MOTION || !STREAM_FADE ? [] : [...state.born],
+    fadeMs: 350,
+  }
 }

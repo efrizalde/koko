@@ -9,7 +9,7 @@ import { createRequire } from 'node:module'
 import { render, useGpuixRequired } from '@gpuix/react'
 import { useEffect, useState, type ReactNode } from 'react'
 import { onWindowKeyDown } from './nav/keys.ts'
-import { clearQuoteSelection } from './transcript/quoteSelection.ts'
+import { clearQuoteSelection, noteWindowSelectionChange } from './transcript/quoteSelection.ts'
 import { installSelectionKeys } from './transcript/selectionActions.ts'
 import { markUserInput } from './platform/userInput.ts'
 import { appearance } from './settings/appearance.ts'
@@ -164,7 +164,10 @@ render(
     // Window shortcuts (⌘N, ⌘B, ⌘K, ⌘[ ⌘], ⌘↑, ⌘,): `nav/keys.ts`.
     onKeyDown: (event) => { markUserInput(); onWindowKeyDown(event) },
     // A collapsed text selection takes its selection toolbar with it (`transcript/quoteSelection.ts`).
-    onSelectionChange: (event) => { if (!event.value) clearQuoteSelection() },
+    onSelectionChange: (event) => {
+      noteWindowSelectionChange(!!event.value)
+      if (!event.value) clearQuoteSelection()
+    },
     onEvent: handbackOnFocus,
   },
 )

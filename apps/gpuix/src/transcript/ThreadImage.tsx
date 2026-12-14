@@ -108,9 +108,9 @@ export function useThreadImage(threadId: string | null, source: string) {
   return { ...current, retry: () => setState({ key, attempt: current.attempt + 1 }) }
 }
 
-export function ThreadImage({ threadId, source, alt, at }: { threadId: string | null; source: string; alt: string; at?: string }) {
-  // The same syntax names a video (`![Demo](out/demo.mp4)`): its own card.
-  if (videoReference(source)) return <ThreadVideo threadId={threadId} source={source} alt={alt} />
+export function ThreadImage({ threadId, source, alt, at, poster, isVideo }: { threadId: string | null; source: string; alt: string; at?: string; poster?: string; isVideo?: boolean }) {
+  // The same syntax names a video (`![Demo](out/demo.mp4)` or `<video>`): its own card / inline player.
+  if (isVideo || videoReference(source)) return <ThreadVideo threadId={threadId} source={source} alt={alt} poster={poster} isVideo={isVideo} />
   const target = imageSource(reference(source))
   const label = alt || 'Agent image'
   if (!target) return <ImageCard label={label} reason="This image source cannot be shown." />

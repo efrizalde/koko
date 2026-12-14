@@ -109,9 +109,42 @@ export function useFrozenPane() { return !!useContext(PaneContext)?.snapshot }
 export const getFocusedPaneId = () => focusedPaneId
 export const getPane = (id: string) => panes.get(id)
 export const getPaneIds = () => [...panes.keys()]
+type CachedPaneState = {
+  global: typeof state
+  hasPane: boolean
+  snapshot: Record<string, unknown> | null
+  result: AppState
+}
+const paneStateCache = new Map<string, CachedPaneState>()
+
+function sameShallowProps(a: Record<string, unknown>, b: object): boolean {
+  const rec = b as Record<string, unknown>
+  let count = 0
+  for (const k in rec) {
+    if (!Object.prototype.hasOwnProperty.call(rec, k)) continue
+    count++
+    if (!Object.prototype.hasOwnProperty.call(a, k) || a[k] !== rec[k]) return false
+  }
+  return count === Object.keys(a).length
+}
+
 export function getPaneState(id: string): AppState {
   const pane = panes.get(id)
-  return pane ? { ...state, ...pane, selectedMachineId: pane.machineId } : { ...state, selectedId: null, selectedMachineId: undefined, open: emptyThreadState(), draft: {} }
+  const cached = paneStateCache.get(id)
+  if (cached && cached.global === state) {
+    if (!pane && !cached.hasPane) return cached.result
+    if (pane && cached.hasPane && cached.snapshot && sameShallowProps(cached.snapshot, pane)) return cached.result
+  }
+  const result: AppState = pane
+    ? { ...state, ...pane, selectedMachineId: pane.machineId }
+    : { ...state, selectedId: null, selectedMachineId: undefined, open: emptyThreadState(), draft: {} }
+  paneStateCache.set(id, {
+    global: state,
+    hasPane: !!pane,
+    snapshot: pane ? { ...pane } : null,
+    result,
+  })
+  return result
 }
 /** Capture the pane at render time; async callbacks never retarget on focus changes. */
 export function usePaneAccess() {
