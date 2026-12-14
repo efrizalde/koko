@@ -28,7 +28,7 @@ import { ownProjectId, requireClient, requireThreadClient, threadSyncKey, useApp
 import { FONT_MONO } from '../theme.ts'
 import { runInFreshTerminal } from '../transcript/runInTerminal.ts'
 import { Label, useTheme } from '../ui.tsx'
-import { DetailRow, DetailSection } from './detailParts.tsx'
+import { DetailRow, DetailSection, EmptyDetail } from './detailParts.tsx'
 import { readProjectScripts, scriptIssue, type ProjectScript } from './projectScripts.ts'
 import { closeEnvironmentPanel } from './store.ts'
 
@@ -40,7 +40,7 @@ function useOnline({ thread, machineId }: Props) {
   return machineId ? reachable : connected
 }
 
-function ToolRow({ row, label, testId, children, icon = N.ellipsis }: {
+export function ToolRow({ row, label, testId, children, icon = N.ellipsis }: {
   row: ReactNode; label: string; testId: string; children: ReactNode; icon?: string
 }) {
   return <div style={{ display: 'flex', alignItems: 'center', minWidth: 0 }}>
@@ -56,7 +56,7 @@ type ScriptDialog = { kind: 'edit' | 'delete' | 'run'; script: ProjectScript } |
 
 export function ScriptsDetails(props: Props) {
   const project = ownProjectId(props.thread)
-  if (isFreeChatProject(project)) return null
+  if (isFreeChatProject(project)) return <EmptyDetail id="scripts" message="Scripts require a project" />
   const storage = `koko.env.projectScripts.${threadSyncKey(project, props.machineId)}`
   return <ProjectScripts key={storage} {...props} storage={storage} />
 }
@@ -177,7 +177,7 @@ export function ServersDetails(props: Props & { showEmpty: boolean }) {
   const result = results[0]
   const discovered = discoveredServers(results)
   const servers = props.showEmpty ? discovered : discovered.filter(server => server.in_project)
-  if (!props.showEmpty && (!online || !servers.length)) return null
+  if (!props.showEmpty && (!online || !servers.length)) return <EmptyDetail id="servers" />
   const Rows = machineId && activeEnvironment().local ? RemoteServers : ServerList
   return <DetailSection id="servers" title="Servers" scope={props.scope} summary={servers.length ? String(servers.length) : undefined} defaultOpen={false}>
     {!online ? <DetailRow icon={N.laptop} label={`${name} is offline`} />
@@ -240,7 +240,7 @@ export function AutomationDetails(props: Props & { showEmpty: boolean }) {
   const matching = Object.values(schedules).filter((s) => belongsToThread(s, thread.id, machineId, localId))
   const failure = (machineId && holderErrors[machineId]) || error
   const pending = !loaded || (machineId && !(machineId in holderErrors))
-  if (!props.showEmpty && !matching.length) return null
+  if (!props.showEmpty && !matching.length) return <EmptyDetail id="automations" />
   const canCreate = online && !thread.read_only && !thread.moved && thread.status !== 'archived' && !isFreeChatProject(ownProjectId(thread))
   const create = () => {
     newSchedule('', ownProjectId(thread), { target: { thread, holder: machineId ?? '' } })

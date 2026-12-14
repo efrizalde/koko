@@ -1,7 +1,6 @@
 // Pinned messages (#282) in the environment panel, beside the thread's
 // notes: transcript order, one row per pin, click lands on the exact
-// message. The section exists only while pins do, so an unpinned thread's
-// panel is unchanged. A pin whose turn was rewound away stays listed,
+// message. A pin whose turn was rewound away stays listed,
 // marked, and still jumps to the message as it reads now.
 import { useMemo, useState } from 'react'
 import { messagePinReverted } from '../../../../packages/koko-client/src/messagePins.ts'
@@ -13,7 +12,7 @@ import { requireThreadClient, useApp, usePaneId } from '../state.ts'
 import { clockTime } from '../transcript/clock.ts'
 import { requestPinJump } from '../transcript/pinJump.ts'
 import { Label, useTheme } from '../ui.tsx'
-import { DetailRow, DetailSection } from './detailParts.tsx'
+import { DetailRow, DetailSection, EmptyDetail } from './detailParts.tsx'
 import { closeEnvironmentPanel } from './store.ts'
 
 export function PinnedMessages({ threadId, scope }: { threadId: string; scope: string }) {
@@ -38,7 +37,7 @@ export function PinnedMessages({ threadId, scope }: { threadId: string; scope: s
   }, [])
   const rewound = useApp(selectRewound)
   const [all, setAll] = useState(false)
-  if (!pins.length) return null
+  if (!pins.length) return <EmptyDetail id="pinned" message="No pinned messages" />
   return <DetailSection id="pins" title="Pinned messages" summary={String(pins.length)} scope={scope}>
     {(all ? pins : pins.slice(0, 3)).map((pin) => <PinRow key={pin.message_id} threadId={threadId} pin={pin} reverted={messagePinReverted(pin, rewound)} onJump={() => { closeEnvironmentPanel(); requestPinJump(paneId, threadId, pin) }} />)}
     {pins.length > 3 && <DetailRow label={all ? 'Show less' : `Show ${pins.length - 3} more`} onClick={() => setAll(!all)} />}

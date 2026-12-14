@@ -3,7 +3,7 @@ import { afterAll, expect, test } from 'bun:test'
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { detectEditors, editorUrl } from './editors.ts'
+import { detectEditors, editorUrl, folderEditorOptions } from './editors.ts'
 
 const root = mkdtempSync(path.join(tmpdir(), 'koko-editors-'))
 afterAll(() => rmSync(root, { recursive: true, force: true }))
@@ -34,6 +34,16 @@ test('Windows editors are found by their install location; the .cmd shims on PAT
   // An unset ProgramFiles or LOCALAPPDATA skips its candidates instead of probing a malformed path.
   expect(names(detectEditors('win32', {}, [], () => true))).toEqual(['default'])
 })
+test('folder actions respect Explorer and the chosen editor without offering file-only handlers', () => {
+  const editors = detectEditors('linux', {}, ['/bin'], file => ['zed', 'code'].includes(path.basename(file)))
+  const [code, zed, system] = editors
+  const textEdit = { id: 'textedit', name: 'TextEdit', app: '/System/Applications/TextEdit.app' }
+  expect(folderEditorOptions(editors, zed!, false).selected).toBe(zed!)
+  expect(folderEditorOptions(editors, zed!, true).selected).toBeNull()
+  expect(folderEditorOptions(editors, system!, false).selected).toBe(code!)
+  expect(folderEditorOptions([textEdit, system!], zed!, false)).toEqual({ choices: [], selected: null })
+})
+
 test('the VS Code family opens through its URL scheme with the Windows path in URL form', () => {
   expect(editorUrl('vscode', 'C:\\Users\\ada\\my proj\\a.ts', 12, 'win32')).toBe('vscode://file/C:/Users/ada/my%20proj/a.ts:12:1')
   expect(editorUrl('cursor', 'D:\\x.ts', 1, 'win32')).toBe('cursor://file/D:/x.ts:1:1')

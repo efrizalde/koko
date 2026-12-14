@@ -1,6 +1,5 @@
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useGpuixRequired, type PublicInstance } from '@gpuix/react'
-import type { Project } from '../../../../packages/koko-client/src/types.ts'
 import { observeElementBounds } from '../native/layout.ts'
 import { listScrollTop, OBSERVED_SCROLL } from '../native/listScroll.ts'
 import { startupMark } from '../perf/startup.ts'
@@ -19,20 +18,20 @@ export interface SidebarWindowEntry {
   key: string
   height: number | null
   pinned?: boolean
-  project?: Project
+  headerKey?: string
   render: (firstMount: boolean) => ReactNode
 }
 
 /** Sparse hosts share stable logical metadata with the native height summary.
  * Geometry is observed, never polled; leased owners stay mounted offscreen. */
-export function SidebarWindow({ entries, list, box, setList, onVisible, onProject }: {
+export function SidebarWindow({ entries, list, box, setList, onVisible, onSticky }: {
   entries: SidebarWindowEntry[]
   list: PublicInstance | null
   box: PublicInstance | null
   setList: (node: PublicInstance | null) => void
   /** The keys of the rows in the viewport, top first (thread prefetch, #248); called when they change. */
   onVisible?: (keys: readonly string[]) => void
-  onProject?: (project: Project | null) => void
+  onSticky?: (headerKey: string | null) => void
 }) {
   const renderer = useGpuixRequired()
   const live = useRef({ entries, list, viewport: 820 })
@@ -44,7 +43,7 @@ export function SidebarWindow({ entries, list, box, setList, onVisible, onProjec
   const frameSeen = useRef(-1)
   const observedTop = useRef<readonly number[] | null>(null)
   const atTop = useRef(true)
-  const sticky = useRef<Project | null>(null)
+  const sticky = useRef<string | null>(null)
   // Off macOS the list's own observation carries the anchor it painted (a waited read can time out behind a modal OS dialog).
   const sync = useCallback((frame?: number, observed?: readonly number[] | null) => {
     const { list, entries, viewport } = live.current
@@ -57,11 +56,11 @@ export function SidebarWindow({ entries, list, box, setList, onVisible, onProjec
     // Follow the painted top, not the overscanned window. Keep the toolbar in
     // place so the sticky title never covers a clickable or focused row.
     const first = entries[top[0] ?? 0]
-    const project = first?.project && (first.key !== first.project.id || (top[1] ?? 0) > (first.height ?? 28) - 14)
-      ? first.project : null
-    if (project !== sticky.current) {
-      sticky.current = project
-      onProject?.(project)
+    const headerKey = first?.headerKey && (first.key !== first.headerKey || (top[1] ?? 0) > (first.height ?? 28) - 14)
+      ? first.headerKey : null
+    if (headerKey !== sticky.current) {
+      sticky.current = headerKey
+      onSticky?.(headerKey)
     }
     // Include the preceding row: List can normalize a partial boundary after paint.
     const index = Math.max(0, (top[0] ?? 0) - 1), offset = top[1] ?? 0
@@ -70,7 +69,7 @@ export function SidebarWindow({ entries, list, box, setList, onVisible, onProjec
     if (process.env.KOKO_DEBUG_SIDEBAR === '1') console.error('[sidebar-window]', JSON.stringify({ top, needed, mounted: range.current, frame }))
     const key = entries[index]?.key ?? ''
     setAnchor(old => old.key === key && old.index === index && Math.abs(old.offset - offset) < 0.5 ? old : { key, index, offset })
-  }, [renderer, onProject])
+  }, [renderer, onSticky])
   useEffect(() => {
     if (!box) return
     return observeElementBounds(renderer, box.id, ({ rect }) => { if (rect) setViewport(rect.height) })

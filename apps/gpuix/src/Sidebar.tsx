@@ -49,7 +49,7 @@ import { machineHub, useMachines } from './machines/index.ts'
 import { useCurrentSpace, useCurrentSpaceId } from './spaces/current.ts'
 import { inSpace } from '../../../packages/koko-client/src/spaces.ts'
 import { useSpaces } from './spaces/store.ts'
-import { isFreeChatProject, type Project } from '../../../packages/koko-client/src/types.ts'
+import { isFreeChatProject } from '../../../packages/koko-client/src/types.ts'
 import { Label, useTheme } from './ui.tsx'
 import type { Theme } from './theme.ts'
 
@@ -191,8 +191,8 @@ export function Sidebar() {
   const effectiveSelectedId = onHome ? selectedId : null
   const [listNode, setListNode] = useState<PublicInstance | null>(null)
   const [boxNode, setBoxNode] = useState<PublicInstance | null>(null)
-  const [stickyProject, setStickyProject] = useState<Project | null>(null)
-  useEffect(() => { if (sidebarView === 'activity') setStickyProject(null) }, [sidebarView])
+  const [stickyKey, setStickyKey] = useState<string | null>(null)
+  useEffect(() => { setStickyKey(null) }, [sidebarView])
   setReorderContext(rows, listNode, boxNode)
   // The keyboard cursor (F6 lands here; ↑/↓ move without opening, Enter opens,
   // ←/→ fold and unfold, F2 and Shift+F10 live on the rows). The focused row
@@ -271,14 +271,14 @@ export function Sidebar() {
   const entries = useMemo<SidebarWindowEntry[]>(() => {
     const items = withGroups(rows, groups)
     const keep = new Set<string>()
-    let project: Project | undefined
+    let headerKey: string | undefined
     const next: SidebarWindowEntry[] = items.map((item) => {
       if (item.kind === 'group') {
         const key = `group:${item.group.id}`
         keep.add(key)
         return {
           key,
-          project,
+          headerKey,
           height: item.group.height,
           pinned: true,
           render: () => <DisclosureGroup mode={item.group.mode} height={item.group.height} onDone={() => finish(item.group.id)}>
@@ -292,8 +292,8 @@ export function Sidebar() {
         }
       }
       const row = item.row
-      if (row.kind === 'project') project = row.project
-      else if (row.kind === 'recents') project = undefined
+      if (row.kind === 'project' || row.kind === 'section') headerKey = row.open ? row.key : undefined
+      else if (row.kind === 'recents' || (row.kind === 'more' && row.projectName !== undefined)) headerKey = undefined
       const key = row.key
       keep.add(key)
       const height = rowHeight(row)
@@ -306,7 +306,7 @@ export function Sidebar() {
       const cached = entryCache.current.get(key)
       if (
         cached &&
-        cached.entry.project === project &&
+        cached.entry.headerKey === headerKey &&
         cached.height === height &&
         cached.pinned === pinned &&
         cached.isRisen === isRisen &&
@@ -336,7 +336,7 @@ export function Sidebar() {
       }
       const entry: SidebarWindowEntry = {
         key,
-        project,
+        headerKey,
         height,
         pinned,
         render: (firstMount) => isRisen
@@ -365,8 +365,9 @@ export function Sidebar() {
     next.push(END_ENTRY)
     return next
   }, [rows, groups, effectiveSelectedId, cursorKey, unread, composerDrafts, risen, kb, toggleChildren, toggleMore, toggleOlder, loadOlder, finish])
-  const returnToProject = useCallback((id: string) => {
-    const index = entries.findIndex(entry => entry.key === id)
+  const sticky = stickyKey ? entryCache.current.get(stickyKey)?.row : undefined
+  const returnToHeader = useCallback((key: string) => {
+    const index = entries.findIndex(entry => entry.key === key)
     if (listNode && index >= 0) renderer?.scrollToItem?.(listNode.id, index)
   }, [entries, listNode, renderer])
   const activeRegion = useActiveRegion()
@@ -404,10 +405,10 @@ export function Sidebar() {
         />
         <PrimaryAction icon={N.clock} label="Resume session" onClick={openCurrentSessions} testId="resume-session" />
       </div>
-      <SectionLabel text={space && spaceCount >= 2 ? space.name : undefined} project={sidebarView === 'projects' ? stickyProject : null} onReturn={returnToProject} />
+      <SectionLabel text={space && spaceCount >= 2 ? space.name : undefined} sticky={sticky?.kind === 'project' || sticky?.kind === 'section' ? sticky : null} onReturn={returnToHeader} />
       <div testId="sidebar-viewport" ref={setBoxNode} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
         <SidebarMachines.Provider value={machineNames}>
-          <SidebarWindow key={sidebarView} list={listNode} box={boxNode} setList={setListNode} onVisible={onVisibleRows} onProject={setStickyProject} entries={entries} />
+          <SidebarWindow key={sidebarView} list={listNode} box={boxNode} setList={setListNode} onVisible={onVisibleRows} onSticky={setStickyKey} entries={entries} />
         </SidebarMachines.Provider>
       </div>
       </Rise>

@@ -36,13 +36,13 @@ test('sidebar bounds follow jumps with bounded bodies, sparse slots and overlay/
     return <text>{`Body ${index}`}</text>
   }
   let entries: SidebarWindowEntry[] = Array.from({ length: 3000 }, (_, index) => ({ key: String(index), height: index % 16 === 0 ? 40 : 30, render: (first: boolean) => <Body index={index} first={first} /> }))
-  const project = { id: '1000', name: 'Atlas' } as NonNullable<SidebarWindowEntry['project']>
-  entries[1000]!.project = entries[1001]!.project = project
+  entries[1000]!.key = entries[1000]!.headerKey = entries[1001]!.headerKey = 'Atlas'
+  entries[1002]!.key = entries[1002]!.headerKey = entries[1003]!.headerKey = 'activity:working'
   const headings: (string | null)[] = []
-  const onProject = (current: SidebarWindowEntry['project'] | null) => { headings.push(current?.name ?? null) }
+  const onSticky = (key: string | null) => { headings.push(key) }
   function List() {
     const [list, setList] = useState<PublicInstance | null>(null)
-    return <SidebarWindow entries={entries} list={list} box={null} setList={setList} onProject={onProject} />
+    return <SidebarWindow entries={entries} list={list} box={null} setList={setList} onSticky={onSticky} />
   }
   const root = createRoot(renderer)
   const settle = async () => { await Bun.sleep(1); flushSync(() => {}); await Bun.sleep(1) }
@@ -78,9 +78,14 @@ test('sidebar bounds follow jumps with bounded bodies, sparse slots and overlay/
     // Cached replay can deliver older frame numbers after newer ones.
     await move(1500, 9); expect(mounted.has(1000)).toBe(true); expect(mounted.has(1500)).toBe(false)
     expect(headings).toEqual(['Atlas'])
-    await move(2000, 12); expect(mounted.has(2000)).toBe(true); expect(mounted.has(1000)).toBe(false)
+    await move(1002, 12)
     expect(headings).toEqual(['Atlas', null])
-    await move(0, 13); expect(mounted.has(0)).toBe(true); expect(firstMounts.get(0)).toBe(false)
+    await move(1003, 13)
+    expect(headings.at(-1)).toBe('activity:working')
+    await move(1002, 14)
+    expect(headings.at(-1)).toBeNull()
+    await move(2000, 15); expect(mounted.has(2000)).toBe(true); expect(mounted.has(1000)).toBe(false)
+    await move(0, 16); expect(mounted.has(0)).toBe(true); expect(firstMounts.get(0)).toBe(false)
     expect(mounted.size).toBeLessThan(140); expect(observers.size).toBeLessThan(140)
     expect(hosts.size).toBeLessThan(300)
   } finally { root.unmount() }
