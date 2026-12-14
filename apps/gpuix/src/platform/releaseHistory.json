@@ -1,5 +1,21 @@
 [
   {
+    "version": "0.2.1",
+    "channel": "Stable",
+    "date": "2026-12-14",
+    "summary": "A hotfix for translucent windows. Your own messages no longer turn grey: on whole-window glass the fade meant for very long, collapsed messages was applied to every message, so a one-line message faded out completely and short ones lost their last lines. It now appears only on messages that are actually collapsed behind Show more. The Queue and Steer control beside the stop button rests as its icon again; hovering slides the mode name and chevron out beside it without moving the icon, and clicking anywhere on it opens the Queue and Steer menu. Enter and Cmd or Ctrl+Enter still send.",
+    "links": [
+      {
+        "label": "Stop fading user messages on glass; steer pill rests as an icon",
+        "url": "https://github.com/efrizalde/koko/pull/488"
+      },
+      {
+        "label": "Published macOS, Windows, Linux, and Android assets",
+        "url": "https://github.com/efrizalde/koko/releases/tag/release-v0.2.1"
+      }
+    ]
+  },
+  {
     "version": "0.2.0",
     "channel": "Stable",
     "date": "2026-12-14",
