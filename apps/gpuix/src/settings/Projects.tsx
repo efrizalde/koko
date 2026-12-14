@@ -45,7 +45,7 @@ export function Projects() {
     void updateSettings({ thread_cleanup: { ...current, [project.id]: { ...current[project.id], ...patch } } })
   }
   return <>
-    <Section title="When a thread settles">
+    <Section id="project-settle" title="When a thread settles">
       {projects.length > 1 && <Row title="Project"><Select label="Project" testId="projects-select" value={project.id} onChange={setProjectId} options={projects.map((p) => ({ value: p.id, label: p.name }))} /></Row>}
       <Row title="Settle threads" description="A thread settles when you archive it, or after it sits idle this long. Finishing a turn never settles it.">
         <Select label="Settle threads" testId="projects-settle-after" value={cleanup.settle_after ?? 'never'} onChange={(value) => change({ settle_after: value as SettleAfter })} options={SETTLE_CHOICES} />
@@ -81,10 +81,10 @@ function FolderRow({ cleanup, onSave }: { cleanup: ThreadCleanupSettings; onSave
 function Worktrees({ projectId }: { projectId: string }) {
   const list = useResource('cleanup.worktrees', { project_id: projectId })
   const worktrees = list.data?.worktrees ?? []
-  if (list.error) return <Section title="Worktrees"><Row title="Koko couldn’t list this project’s worktrees" description="Reopen this page to try again." /></Section>
-  if (!list.data) return <Section title="Worktrees"><Row title="Reading worktrees…" /></Section>
-  if (worktrees.length === 0) return <Section title="Worktrees"><Row title="No worktrees" description="Threads that use a worktree show here with the space they take." /></Section>
-  return <Section title="Worktrees">{worktrees.map((worktree) => <WorktreeRow key={worktree.path} worktree={worktree} />)}</Section>
+  if (list.error) return <Section id="project-worktrees" title="Worktrees"><Row title="Koko couldn’t list this project’s worktrees" description="Reopen this page to try again." /></Section>
+  if (!list.data) return <Section id="project-worktrees" title="Worktrees"><Row title="Reading worktrees…" /></Section>
+  if (worktrees.length === 0) return <Section id="project-worktrees" title="Worktrees"><Row title="No worktrees" description="Threads that use a worktree show here with the space they take." /></Section>
+  return <Section id="project-worktrees" title="Worktrees">{worktrees.map((worktree) => <WorktreeRow key={worktree.path} worktree={worktree} />)}</Section>
 }
 
 /** The last path component, for a worktree with no thread. */
