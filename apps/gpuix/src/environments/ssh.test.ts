@@ -30,7 +30,7 @@ describe('SSH setup process boundary', () => {
   })
   test('installs a missing daemon and waits for a reachable daemon before pairing', async () => {
     const f = fixture(); let probes = 0, checks = 0
-    f.deps.info = async () => { if (++checks === 1) throw Error('not started'); return {version:'0.9.1',hostname:'scratch',environment_id:'fixture-environment'} }
+    f.deps.info = async () => { if (++checks <= 2) throw Error('not started'); return {version:'0.9.1',hostname:'scratch',environment_id:'fixture-environment'} } // both loopback families miss before the start
     f.deps.run = async plan => { f.plans.push(plan); if (plan.stdin?.includes('printf')) return ++probes === 1 ? 'os=Linux\narch=aarch64\ncurl=1\n' : machine; return '' }
     await bootstrapSsh({ name:'Fixture', target:'fixture' }, f.report, f.deps)
     expect(f.plans.some(p => p.stdin?.includes("curl --proto '=https'"))).toBe(true)
@@ -130,5 +130,39 @@ describe('trusted network SSH setup', () => {
   test('a pre-aborted SSH process does not wait or throw a timer initialization error', async () => {
     const abort = new AbortController(); abort.abort()
     await expect(runSsh({ command: 'ssh', args: [], timeoutMs: 100 }, abort.signal)).rejects.toThrow('canceled')
+  })
+})
+
+describe('SSH adoption by bound address', () => {
+  test('a daemon bound only to IPv6 loopback is adopted through that address', async () => {
+    const f = fixture(), hosts: (string | null | undefined)[] = []
+    f.deps.run = async plan => { f.plans.push(plan); return machine.replace('port=4173', 'port=4173\nlisten=[::1]:4173') }
+    f.deps.tunnel = async (_id, ssh) => { hosts.push(ssh.remote_host); return 12345 }
+    await bootstrapSsh({ id: 'fixture-id', name: 'Fixture', target: 'deploy@[2001:db8::1]:2222' }, f.report, f.deps)
+    expect(hosts).toEqual(['::1', '::1'])
+    expect(f.paired[0]).toEqual([12345, 'fixture-bootstrap', expect.anything(), expect.objectContaining({ target: 'deploy@[2001:db8::1]', remote_host: '::1', remote_port: 4173 }), 'fixture-environment'])
+  })
+  test('a daemon bound to one specific address is probed at that address', async () => {
+    const f = fixture(), hosts: (string | null | undefined)[] = []
+    f.deps.run = async plan => { f.plans.push(plan); return machine.replace('port=4173', 'port=4173\nlisten=192.168.1.2:4173') }
+    f.deps.tunnel = async (_id, ssh) => { hosts.push(ssh.remote_host); return 12345 }
+    await bootstrapSsh({ name: 'Fixture', target: 'fixture' }, f.report, f.deps)
+    expect(hosts).toEqual(['192.168.1.2', '192.168.1.2'])
+    expect(f.paired).toHaveLength(1)
+  })
+  test('without a recorded listen address both loopbacks are probed in order', async () => {
+    const f = fixture(), hosts: (string | null | undefined)[] = []
+    let checks = 0
+    f.deps.tunnel = async (_id, ssh) => { hosts.push(ssh.remote_host); return 12345 }
+    f.deps.info = async () => { if (++checks === 1) throw Error('refused'); return { version: '0.9.1', hostname: 'scratch', environment_id: 'fixture-environment' } }
+    await bootstrapSsh({ name: 'Fixture', target: 'fixture' }, f.report, f.deps)
+    expect(hosts).toEqual(['127.0.0.1', '::1', '::1'])
+    expect(f.paired[0]).toEqual([12345, 'fixture-bootstrap', expect.anything(), expect.objectContaining({ remote_host: '::1' }), 'fixture-environment'])
+  })
+  test('a daemon that never answers names the families tried', async () => {
+    const f = fixture()
+    f.deps.info = async () => { throw Error('refused') }
+    await expect(bootstrapSsh({ name: 'Fixture', target: 'fixture' }, f.report, f.deps)).rejects.toThrow('tried IPv4 127.0.0.1:4173, IPv6 [::1]:4173')
+    expect(f.paired).toHaveLength(0)
   })
 })
