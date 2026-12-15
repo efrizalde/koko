@@ -240,7 +240,9 @@ impl AppState {
                 daemon_updates,
                 app_updates: Default::default(),
                 cursor_setup: Default::default(),
-                account_identities: Default::default(),
+                account_identities: crate::account_identity::AccountIdentities::with_disk(
+                    paths.root.join("cache").join("provider-account-status.json"),
+                ),
                 account_logins: Default::default(),
                 session_imports: Default::default(),
                 session_picker: Default::default(),

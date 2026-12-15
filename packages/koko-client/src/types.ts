@@ -4461,6 +4461,8 @@ export interface AccountSummary {
   key?: string | null;
   /** The agent's own login in the shell (instance `default`). Absent on older daemons. */
   terminal?: boolean;
+  /** When this status was last checked; a seeded last-known status keeps its original time. */
+  checked_at?: string;
 }
 export type AccountLoginMode = "browser" | "paste" | "device_code" | "terminal";
 export type AccountLoginPhase = "starting" | "waiting" | "verifying" | "signed_in" | "failed" | "canceled";
