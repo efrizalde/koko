@@ -88,6 +88,10 @@ async fn plan_mode_refuses_approval_gated_mutations_even_in_full_access() {
     let fixture = Fixture::new();
     let (thread, live, responses) = full_access_turn(&fixture, ProviderKind::ClaudeCode, PermissionMode::FullAccess).await;
     fixture.store.thread_set_interaction_mode(thread.id, InteractionMode::Plan).unwrap();
+    // The fixture's turn started before the mode was set; pin it as a send
+    // in Plan mode would, since a mid-turn change steers the next turn only.
+    let turn_id = live.turn.lock().await.as_ref().unwrap().id;
+    fixture.store.meta_set(&format!("turn_interaction:{turn_id}"), InteractionMode::Plan.as_str()).unwrap();
 
     fixture.orchestrator.handle_driver_event(thread.id, &live, permission_request("p1", "Bash")).await.unwrap();
 
