@@ -87,6 +87,10 @@ function QuoteChip({ quote, paneId, editing, onEdit, onComment, onRemove, onSend
             placeholder="Your comment on this quote…"
             value={quote.comment}
             onChange={onComment}
+            // Escape closes the editor like Save (#39): the comment is held
+            // in the draft as it is typed, so closing never discards it and
+            // it stays readable under the chip, ready to reopen.
+            onKeyDown={(event) => { if (event.key === 'escape') { event.preventDefault?.(); onEdit() } }}
             onSubmit={(event) => { if (isPrimary(event.modifiers) && onSend) onSend(); else onEdit() }}
             autoFocus
             width="100%"
