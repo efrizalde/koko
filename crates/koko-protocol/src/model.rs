@@ -363,6 +363,68 @@ impl PermissionMode {
         [PermissionMode::Supervised, PermissionMode::AcceptEdits, PermissionMode::Auto, PermissionMode::FullAccess];
 }
 
+/// How a turn itself should work, orthogonal to [`PermissionMode`] (#111):
+/// `default` is today's behavior, `plan` inspects and proposes without
+/// mutating, and `debug` follows an evidence-first loop. The mode never
+/// grants permission; it only steers the turn and, for `plan`, refuses
+/// approval-gated mutations. Persisted per thread, overridable per turn, and
+/// recorded on `turn_started` so transcripts explain themselves.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum InteractionMode {
+    #[default]
+    Default,
+    Plan,
+    Debug,
+}
+
+impl InteractionMode {
+    pub const ALL: [InteractionMode; 3] = [InteractionMode::Default, InteractionMode::Plan, InteractionMode::Debug];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            InteractionMode::Default => "default",
+            InteractionMode::Plan => "plan",
+            InteractionMode::Debug => "debug",
+        }
+    }
+
+    /// A stored value this build does not know reads as `default`, never an error.
+    pub fn from_stored(value: Option<&str>) -> Self {
+        match value {
+            Some("plan") => InteractionMode::Plan,
+            Some("debug") => InteractionMode::Debug,
+            _ => InteractionMode::Default,
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == InteractionMode::Default
+    }
+
+    /// Whether this mode may mutate files or run mutating commands. Only
+    /// `plan` forbids it; `debug` fixes like a default turn, just
+    /// evidence-first, and neither mode grants extra permission.
+    pub fn allows_mutation(self) -> bool {
+        self != InteractionMode::Plan
+    }
+
+    /// Koko's own steering text for the mode, prepended to the provider's
+    /// copy of the message (never the transcript's). `None` for `default`:
+    /// today's behavior carries no extra instruction.
+    pub fn instruction(self) -> Option<&'static str> {
+        match self {
+            InteractionMode::Default => None,
+            InteractionMode::Plan => Some(
+                "[Koko interaction mode: plan] This turn is for planning only. Inspect the relevant code and state,                  and ask questions when something is genuinely ambiguous, but do not edit, create, or delete files,                  and do not run commands that change files, git state, installed packages, or external systems.                  Read-only inspection is welcome. Approval-gated mutations are refused automatically in this mode,                  so do not attempt them. End the turn with a concrete proposed plan: the goal, the steps in order,                  the files or areas each step touches, how each step is verified, and the risks or open questions.                  Do not start implementing the plan in this turn.",
+            ),
+            InteractionMode::Debug => Some(
+                "[Koko interaction mode: debug] Debug evidence-first. First inspect the current state and reproduce                  the problem, or state plainly why it cannot be reproduced here. Form testable hypotheses and check                  them against evidence before changing anything. Fix the smallest root cause the evidence supports,                  then verify against the original symptom, not only against a new test. End with what you inspected,                  the evidence you found, what you changed (if anything), how the original symptom was verified, and                  any remaining uncertainty. If you are blocked, report the evidence so far and the exact next step                  instead of guessing. This mode grants no extra permission.",
+            ),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Project {
     pub id: ProjectId,
@@ -733,6 +795,12 @@ pub struct Thread {
     /// a thread upsert never touches it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff_layout: Option<DiffLayout>,
+    /// The interaction mode chosen for this thread (#111): `plan` or `debug`
+    /// steer every turn until changed; absent on the wire means `default`.
+    /// Only `threads.update` writes it; a thread upsert never touches it, and
+    /// a single turn may override it through `threads.send`.
+    #[serde(default, skip_serializing_if = "InteractionMode::is_default")]
+    pub interaction_mode: InteractionMode,
     /// The branch the checkout was on when this thread last ran, for a local
     /// (non-worktree, single-repository) thread: clients compare it with the
     /// checkout's current branch and warn before a send resumes the thread
@@ -865,6 +933,42 @@ impl std::fmt::Display for DelegationStatus {
     }
 }
 
+/// Why a delegated child ended, when Koko can name it. Kept on the delegation
+/// while a quota recovery wait holds its receipt, so the classification
+/// survives the wait, a restart, and the trip back from another machine
+/// instead of collapsing into a generic failure.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DelegationTerminalReason {
+    /// The child's model could not be used (unknown, unsupported, or no access).
+    ModelUnavailable,
+    /// The child's account ran out of quota or hit its usage limit.
+    QuotaExhausted,
+}
+
+impl DelegationTerminalReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DelegationTerminalReason::ModelUnavailable => "model_unavailable",
+            DelegationTerminalReason::QuotaExhausted => "quota_exhausted",
+        }
+    }
+
+    /// The words a receipt shows for this reason.
+    pub fn label(self) -> &'static str {
+        match self {
+            DelegationTerminalReason::ModelUnavailable => "model unavailable",
+            DelegationTerminalReason::QuotaExhausted => "quota exhausted",
+        }
+    }
+}
+
+impl std::fmt::Display for DelegationTerminalReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 /// State of a delegated child's own worktree (`DelegationWorkspace::Worktree`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -936,6 +1040,10 @@ pub struct DelegationInfo {
     pub result: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The named reason the child ended (or, while `status` is still running,
+    /// the reason its receipt is held by a quota recovery wait).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_reason: Option<DelegationTerminalReason>,
     /// Repo-relative paths the child edited, deduplicated, at most 200.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files_touched: Vec<String>,
@@ -1105,6 +1213,9 @@ pub struct AgentResultItem {
     pub result: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// The named reason the child ended, when Koko can name it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal_reason: Option<DelegationTerminalReason>,
     #[serde(default)]
     pub workspace: DelegationWorkspace,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1557,6 +1668,9 @@ fn agent_results_text_with(items: &[AgentResultItem], cap: Option<usize>) -> Str
         }
         for conflict in &item.conflicts {
             out.push_str(&format!("\n  conflict: edited {} owned by thread {}", conflict.path, conflict.owner_thread_id));
+        }
+        if let Some(reason) = item.terminal_reason {
+            out.push_str(&format!("\n  Terminal reason: {} ({})", reason.label(), reason.as_str()));
         }
         if item.status != DelegationStatus::Completed
             && let Some(error) = &item.error
@@ -3193,6 +3307,10 @@ pub enum TranscriptEntry {
         files_restored: bool,
         #[serde(default)]
         conversation: RewindConversation,
+        /// Turns this rewind removed; see the rewind event. Absent on
+        /// entries projected from rewinds recorded before the ids were kept.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        removed_turn_ids: Vec<TurnId>,
         at: DateTime<Utc>,
     },
     /// This thread forked from another thread after `source_turn_id`: the
@@ -3360,6 +3478,9 @@ pub struct Settings {
     pub providers: std::collections::BTreeMap<ProviderKind, ProviderSettings>,
     /// Show OS notifications when a turn ends or needs approval.
     pub notifications: bool,
+    /// Show OS notifications when a terminal command finishes or fails, or
+    /// a terminal's program exits (#115). Independent of `notifications`.
+    pub terminal_notifications: bool,
     /// Check installed harnesses daily and update them when idle. Opt-in per environment.
     pub auto_update_harnesses: bool,
     /// Ask each harness's release feed once a day whether a newer version is out. Sends only the
@@ -3454,6 +3575,9 @@ pub enum WritingStyle {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct UsageSettings {
+    /// Providers excluded from usage tracking.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub untracked_providers: std::collections::BTreeSet<ProviderKind>,
     /// Custom prices by model id, USD per million tokens.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub model_prices: Vec<ModelPrice>,
@@ -3465,7 +3589,7 @@ pub struct UsageSettings {
 
 impl UsageSettings {
     pub fn is_empty(&self) -> bool {
-        self.model_prices.is_empty() && self.model_mappings.is_empty()
+        self.untracked_providers.is_empty() && self.model_prices.is_empty() && self.model_mappings.is_empty()
     }
 
     /// The model whose totals `model` counts toward, following mappings
@@ -4156,6 +4280,7 @@ impl Default for Settings {
             title_provider: None,
             providers: Default::default(),
             notifications: true,
+            terminal_notifications: true,
             auto_update_harnesses: false,
             check_harness_versions: true,
             auto_update_daemon: false,
@@ -4337,6 +4462,9 @@ pub struct ForkLineage {
     pub title: String,
     pub conversation: ForkConversation,
     pub environment: ForkEnvironment,
+    /// Whether the fork was created as a side chat. Older forks have no marker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side_chat: Option<bool>,
 }
 
 /// Git snapshots bracketing one turn. `after` is absent while the turn runs.
@@ -4854,6 +4982,7 @@ mod orchestration_tests {
             status: DelegationStatus::Completed,
             result: Some("Done. Tests pass.".into()),
             error: None,
+            terminal_reason: None,
             workspace,
             branch: Some("koko/abc".into()),
             head_commit: Some("1234567".into()),
@@ -4891,6 +5020,28 @@ mod orchestration_tests {
         assert!(text.contains(&format!("conflict: edited src/x.rs owned by thread {}", id(5))));
         assert!(text.contains("Error: boom"));
         assert!(text.ends_with("Integrate these results. For another round, delegate again with a full brief."));
+    }
+
+    #[test]
+    fn a_named_terminal_reason_rides_the_receipt_text() {
+        let mut quota = item(DelegationWorkspace::Shared);
+        quota.status = DelegationStatus::Failed;
+        quota.result = None;
+        quota.error = Some("You've hit your usage limit.".into());
+        quota.terminal_reason = Some(DelegationTerminalReason::QuotaExhausted);
+        let mut model = item(DelegationWorkspace::Shared);
+        model.status = DelegationStatus::Cancelled;
+        model.result = None;
+        model.error = Some("stopped while waiting".into());
+        model.terminal_reason = Some(DelegationTerminalReason::ModelUnavailable);
+        let text = agent_results_text(&[quota, model]);
+        assert!(text.contains("Terminal reason: quota exhausted (quota_exhausted)"), "{text}");
+        assert!(text.contains("Terminal reason: model unavailable (model_unavailable)"), "{text}");
+        // Old payloads without the field still parse, and absence stays off the wire.
+        let wire = serde_json::to_value(item(DelegationWorkspace::Shared)).unwrap();
+        assert!(wire.get("terminal_reason").is_none());
+        let restored: AgentResultItem = serde_json::from_value(wire).unwrap();
+        assert_eq!(restored.terminal_reason, None);
     }
 
     #[test]
@@ -5377,6 +5528,24 @@ mod compaction_settings_tests {
             background_compaction_discarded_text(BackgroundCompactionDiscard::Reverted),
             "Background compaction not used: the conversation was rewound"
         );
+    }
+
+    #[test]
+    fn interaction_modes_steer_without_granting_permission() {
+        assert_eq!(InteractionMode::default(), InteractionMode::Default);
+        assert!(InteractionMode::Default.instruction().is_none(), "default is today's behavior, unsteered");
+        assert!(InteractionMode::Default.allows_mutation() && InteractionMode::Debug.allows_mutation());
+        assert!(!InteractionMode::Plan.allows_mutation(), "only Plan forbids mutation");
+        let plan = InteractionMode::Plan.instruction().unwrap();
+        assert!(plan.contains("planning only") && plan.contains("proposed plan"));
+        let debug = InteractionMode::Debug.instruction().unwrap();
+        assert!(debug.contains("reproduce") && debug.contains("original symptom") && debug.contains("no extra permission"));
+        for mode in InteractionMode::ALL {
+            assert_eq!(InteractionMode::from_stored(Some(mode.as_str())), mode);
+            assert_eq!(serde_json::to_value(mode).unwrap(), serde_json::json!(mode.as_str()));
+        }
+        assert_eq!(InteractionMode::from_stored(None), InteractionMode::Default);
+        assert_eq!(InteractionMode::from_stored(Some("from-a-newer-koko")), InteractionMode::Default, "unknown reads as default");
     }
 
     #[test]

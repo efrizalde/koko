@@ -1232,6 +1232,31 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             let pins = state.orchestrator.set_message_pin(p.thread_id, p.message_id, p.pinned).map_err(bad)?;
             ok(pins)
         }
+        ThreadsUnreadList::NAME => {
+            let marks = state.manual_unread.list().map_err(internal)?;
+            // A client restricted to some projects only sees those threads' marks.
+            let marks = if ctx.principal.allowed_projects.is_some() {
+                marks
+                    .into_iter()
+                    .filter(|mark| {
+                        state
+                            .store
+                            .thread_get(mark.thread_id)
+                            .ok()
+                            .flatten()
+                            .is_some_and(|thread| ctx.principal.allows_project(thread.project_id))
+                    })
+                    .collect()
+            } else {
+                marks
+            };
+            ok(marks)
+        }
+        ThreadsUnreadSet::NAME => {
+            let p: ThreadsUnreadSetParams = parse(params)?;
+            require_thread_project(state, &ctx.principal, p.thread_id)?;
+            ok(state.manual_unread.set(&p).map_err(bad)?)
+        }
         ThreadsRelease::NAME => {
             let p: ThreadsInterruptParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
@@ -1420,6 +1445,7 @@ async fn dispatch_part_9(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                     diff_layout: None,
                     tags: None,
                     move_out_of_older: false,
+                    interaction_mode: None,
                 })
                 .map_err(bad)?;
             ok(thread)
@@ -2237,6 +2263,68 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             let cwd = std::path::PathBuf::from(&t.cwd);
             ok(crate::github::push_branch(&cwd, p.force, p.confirm_branch.as_deref(), p.confirm_remote.as_deref()).await.map_err(bad)?)
         }
+
+        GitStage::NAME | GitUnstage::NAME | GitDiscard::NAME => {
+            let p: GitPathsParams = parse(params)?;
+            let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            if matches!(t.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
+                return Err(RpcError::invalid_params("An agent run is in progress. Staging pauses until it finishes."));
+            }
+            if !t.members.is_empty() {
+                return Err(RpcError::invalid_params(
+                    "This chat spans several repositories. Stage, unstage and discard work per repository and are not available here yet.",
+                ));
+            }
+            let cwd = std::path::PathBuf::from(&t.cwd);
+            let result = match method {
+                GitStage::NAME => crate::github::stage_paths(&cwd, &p.paths).await,
+                GitUnstage::NAME => crate::github::unstage_paths(&cwd, &p.paths).await,
+                _ => crate::github::discard_paths(&cwd, &p.paths).await,
+            };
+            ok(result.map_err(bad)?)
+        }
+        GitStashCreate::NAME => {
+            let p: GitStashCreateParams = parse(params)?;
+            let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            if matches!(t.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
+                return Err(RpcError::invalid_params("An agent run is in progress. Stashing pauses until it finishes."));
+            }
+            if !t.members.is_empty() {
+                return Err(RpcError::invalid_params(
+                    "This chat spans several repositories. Stash works per repository and is not available here yet.",
+                ));
+            }
+            let cwd = std::path::PathBuf::from(&t.cwd);
+            ok(crate::github::stash_create(&cwd, p.message.as_deref(), p.include_untracked).await.map_err(bad)?)
+        }
+        GitStashList::NAME => {
+            let p: GitStashListParams = parse(params)?;
+            let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            if !t.members.is_empty() {
+                return ok(GitStashListResult { stashes: Vec::new() });
+            }
+            let cwd = std::path::PathBuf::from(&t.cwd);
+            ok(GitStashListResult { stashes: crate::github::stash_list(&cwd).await.map_err(bad)? })
+        }
+        GitStashApply::NAME | GitStashPop::NAME | GitStashDrop::NAME => {
+            let p: GitStashActionParams = parse(params)?;
+            let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            if matches!(t.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
+                return Err(RpcError::invalid_params("An agent run is in progress. Stash actions pause until it finishes."));
+            }
+            if !t.members.is_empty() {
+                return Err(RpcError::invalid_params(
+                    "This chat spans several repositories. Stash works per repository and is not available here yet.",
+                ));
+            }
+            let cwd = std::path::PathBuf::from(&t.cwd);
+            let action = match method {
+                GitStashApply::NAME => "apply",
+                GitStashPop::NAME => "pop",
+                _ => "drop",
+            };
+            ok(crate::github::stash_action(&cwd, action, p.index).await.map_err(bad)?)
+        }
         PrCreate::NAME => {
             let p: PrCreateParams = parse(params)?;
             let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
@@ -2246,8 +2334,8 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
                 ));
             }
             let cwd = std::path::PathBuf::from(&t.cwd);
-            let is_gitlab = crate::gitlab::is_remote(&cwd).await;
-            if !is_gitlab && !crate::github::gh_available().await {
+            let forge = crate::forge::Forge::detect(&cwd).await.map_err(bad)?;
+            if matches!(forge, crate::forge::Forge::Github) && !crate::github::gh_available().await {
                 return Err(gh_missing());
             }
             if p.commit_first && crate::github::has_changes(&cwd).await {
@@ -2256,7 +2344,7 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             }
             let base = match p.base {
                 Some(b) => b,
-                None => crate::github::default_base(&cwd).await,
+                None => forge.base(&cwd, "gh").await,
             };
             crate::github::push_current(&cwd).await.map_err(bad)?;
             let (title, body) = match (p.title, p.body) {
@@ -2266,20 +2354,13 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
                     (title.unwrap_or(gt), body.unwrap_or(gb))
                 }
             };
-            let pr = if is_gitlab {
-                crate::gitlab::pr_create(&cwd, &title, &body, &base, p.draft).await.map_err(gh_bad)?
-            } else {
-                crate::github::pr_create(&cwd, &title, &body, &base, p.draft).await.map_err(gh_bad)?
-            };
+            let pr = forge.create(&cwd, "gh", &title, &body, &base, p.draft).await.map_err(gh_bad)?;
             state.orchestrator.link_created_pull_request(t.id, &pr);
             ok(pr)
         }
         PrCreateGroup::NAME => {
             let p: PrCreateGroupParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
-            if !crate::github::gh_available().await {
-                return Err(gh_missing());
-            }
             ok(state.orchestrator.pr_create_group(p, "gh").await.map_err(bad)?)
         }
         PrList::NAME => {
@@ -2289,16 +2370,9 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             if project.kind == ProjectKind::Group {
                 return ok(state.orchestrator.group_pr_list(&project, &p.state, p.limit, "gh").await);
             }
-            if crate::gitlab::is_remote(std::path::Path::new(&project.path)).await {
-                return ok(PrListResult {
-                    pull_requests: crate::gitlab::pr_list(std::path::Path::new(&project.path), &p.state, p.limit).await.map_err(gh_bad)?,
-                    repos: Vec::new(),
-                });
-            }
-            ok(PrListResult {
-                pull_requests: crate::github::pr_list(std::path::Path::new(&project.path), &p.state, p.limit).await.map_err(gh_bad)?,
-                repos: Vec::new(),
-            })
+            let dir = std::path::Path::new(&project.path);
+            let forge = crate::forge::Forge::detect(dir).await.map_err(bad)?;
+            ok(PrListResult { pull_requests: forge.list(dir, "gh", &p.state, p.limit).await.map_err(gh_bad)?, repos: Vec::new() })
         }
         _ => {
             *slot = Some(params);
@@ -2315,11 +2389,7 @@ async fn dispatch_part_15(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             require_project(&ctx.principal, p.project_id)?;
             let project = state.store.project_get(p.project_id).map_err(internal)?.ok_or_else(|| RpcError::not_found("project"))?;
             let dir = pr_dir(&project, p.repo.as_deref())?;
-            let mut detail = if crate::gitlab::is_remote(&dir).await {
-                crate::gitlab::pr_detail(&dir, p.number).await.map_err(gh_bad)?
-            } else {
-                crate::github_review::detail(&dir, p.number).await.map_err(gh_bad)?
-            };
+            let mut detail = crate::forge::Forge::detect(&dir).await.map_err(bad)?.detail(&dir, p.number).await.map_err(gh_bad)?;
             // Group calls always name their member (`pr_dir`); single projects stay untagged.
             detail.pull_request.repo = p.repo;
             ok(detail)
@@ -2329,10 +2399,11 @@ async fn dispatch_part_15(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             require_project(&ctx.principal, p.project_id)?;
             let project = state.store.project_get(p.project_id).map_err(internal)?.ok_or_else(|| RpcError::not_found("project"))?;
             let dir = pr_dir(&project, p.repo.as_deref())?;
-            ok(if crate::gitlab::is_remote(&dir).await {
-                crate::gitlab::pr_page(&dir, &p).await.map_err(gh_bad)?
-            } else {
-                crate::github_review::page(&dir, &p).await.map_err(gh_bad)?
+            use crate::forge::Forge;
+            ok(match Forge::detect(&dir).await.map_err(bad)? {
+                Forge::Gitlab(remote) => crate::gitlab::pr_page(&dir, remote, &p).await.map_err(bad)?,
+                Forge::Bitbucket(repo) => repo.page(&p).await.map_err(bad)?,
+                Forge::Github => crate::github_review::page(&dir, &p).await.map_err(gh_bad)?,
             })
         }
         PrAction::NAME => {
@@ -2340,15 +2411,19 @@ async fn dispatch_part_15(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             require_project(&ctx.principal, p.project_id)?;
             let project = state.store.project_get(p.project_id).map_err(internal)?.ok_or_else(|| RpcError::not_found("project"))?;
             let dir = pr_dir(&project, p.repo.as_deref())?;
-            if matches!(p.action, PrActionKind::Checkout) {
+            use crate::forge::Forge;
+            let forge = Forge::detect(&dir).await.map_err(bad)?;
+            if matches!(p.action, PrActionKind::Checkout) && matches!(forge, Forge::Github) {
                 if p.repo.is_some() {
                     return Err(RpcError::invalid_params(
                         "A pull request of a group project can't be checked out into a chat yet. Open that repository as its own project.",
                     ));
                 }
                 state.orchestrator.pr_checkout(&p).await.map_err(bad)?;
-            } else if crate::gitlab::is_remote(&dir).await {
-                crate::gitlab::pr_action(&dir, &p).await.map_err(gh_bad)?;
+            } else if let Forge::Gitlab(remote) = forge {
+                crate::gitlab::pr_action(&dir, remote, &p).await.map_err(bad)?;
+            } else if let Forge::Bitbucket(repo) = forge {
+                repo.action(&p).await.map_err(bad)?;
             } else {
                 crate::github_review::action(&dir, &p).await.map_err(gh_bad)?;
             }
@@ -2674,8 +2749,18 @@ async fn dispatch_part_16(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         MachinesInfo::NAME => ok(crate::network::machine_info::info(state).await),
         MachinesLoad::NAME => {
             let p: MachinesLoadParams = parse(params)?;
-            let thread = require_thread_project(state, &ctx.principal, p.thread_id)?;
-            ok(tokio::task::spawn_blocking(move || crate::machine_load::sample(&thread.cwd)).await.map_err(internal)?)
+            // A thread names the workspace volume and proves project access. The
+            // machine-wide reading (the low-memory warning) names neither, so it
+            // is only for an unrestricted caller; a restricted one still gets the
+            // breakdown through a thread it may read, with other projects unnamed.
+            let cwd = match p.thread_id {
+                Some(thread_id) => Some(require_thread_project(state, &ctx.principal, thread_id)?.cwd),
+                None if ctx.principal.allowed_projects.is_none() && ctx.principal.allowed_machines.is_none() => None,
+                None => return Err(RpcError::forbidden("machine access restricted")),
+            };
+            let mut load = tokio::task::spawn_blocking(move || crate::machine_load::sample(cwd.as_deref())).await.map_err(internal)?;
+            load.memory = Some(crate::memory_pressure::report(state, &ctx.principal, load.memory_total_bytes, p.memory_detail).await);
+            ok(load)
         }
         // Daemon-to-daemon methods are answered on a session (`network::peers::dispatch`), never here.
         PeerOpsSync::NAME
@@ -3140,7 +3225,7 @@ pub(crate) async fn thread_snapshot(state: &AppState, p: ThreadsGetParams) -> Re
     state.store.fill_reply_previews(std::slice::from_mut(&mut thread)).map_err(internal)?;
     let id = p.thread_id;
     let projection = state.thread_projections.transcript(state.store.clone(), id, through_seq).await.map_err(internal)?;
-    let (mut transcript, next_before_seq) = match p.page_budget {
+    let (transcript, next_before_seq) = match p.page_budget {
         Some(budget) => koko_store::transcript_page_budget_ref(
             projection.transcript.rows(),
             TranscriptPageBudget {
@@ -3157,6 +3242,13 @@ pub(crate) async fn thread_snapshot(state: &AppState, p: ThreadsGetParams) -> Re
             p.whole_turns.unwrap_or(false),
         ),
     };
+    // An opening page holding only the tail of one long turn also carries its
+    // starting message and the gap between (#532); older pages never do.
+    let (mut transcript, opening_gap) = if p.before_seq.is_none() {
+        koko_store::with_opening_prompt(projection.transcript.rows(), transcript, next_before_seq)
+    } else {
+        (transcript, None)
+    };
     if p.defer_tool_stream.unwrap_or(false) {
         projection.transcript.mark_tool_streams_omitted(&mut transcript);
     }
@@ -3172,6 +3264,7 @@ pub(crate) async fn thread_snapshot(state: &AppState, p: ThreadsGetParams) -> Re
             thread,
             transcript,
             next_before_seq,
+            opening_gap,
             pending_approvals: Vec::new(),
             runtime_tasks: Vec::new(),
             provider_usage: Default::default(),
@@ -3188,6 +3281,7 @@ pub(crate) async fn thread_snapshot(state: &AppState, p: ThreadsGetParams) -> Re
         thread,
         transcript,
         next_before_seq,
+        opening_gap,
         pending_approvals,
         runtime_tasks: side.runtime_tasks.clone(),
         provider_usage: side.provider_usage.clone(),
@@ -3202,25 +3296,40 @@ pub(crate) async fn thread_snapshot(state: &AppState, p: ThreadsGetParams) -> Re
 pub(crate) async fn thread_find(state: &AppState, p: ThreadsFindParams) -> Result<ThreadsFindResult, RpcError> {
     if p.query.chars().count() > koko_store::FIND_MAX_QUERY_CHARS
         || p.limit.is_some_and(|limit| !(1..=koko_store::FIND_MAX_LIMIT as u32).contains(&limit))
+        || matches!((p.from_at, p.to_at), (Some(from), Some(to)) if from >= to)
     {
-        return Err(RpcError::invalid_params("use a query of at most 1000 characters and a limit of 1..1000"));
+        return Err(RpcError::invalid_params(
+            "use a query of at most 1000 characters, a limit of 1..1000, and a date range that starts before it ends",
+        ));
     }
-    let Some(query) = koko_store::FindQuery::new(&p.query, p.case_sensitive.unwrap_or(false)) else {
-        return Err(RpcError::invalid_params("use a query of one line with at least one character"));
+    // An empty query is a date-only search; with no range either there is nothing to search for.
+    let query = if p.query.is_empty() {
+        if p.from_at.is_none() && p.to_at.is_none() {
+            return Err(RpcError::invalid_params("use a query of one line with at least one character, or a date range"));
+        }
+        None
+    } else {
+        Some(
+            koko_store::FindQuery::new(&p.query, p.case_sensitive.unwrap_or(false))
+                .ok_or_else(|| RpcError::invalid_params("use a query of one line with at least one character, or a date range"))?,
+        )
     };
     let thread = state.store.thread_get(p.thread_id).map_err(internal)?.ok_or_else(|| RpcError::not_found("thread"))?;
     let through_seq = thread.last_seq.max(state.store.thread_head_seq(thread.id).map_err(internal)?);
     let projection = state.thread_projections.transcript(state.store.clone(), thread.id, through_seq).await.map_err(internal)?;
     let store = state.store.clone();
     let limit = p.limit.map_or(koko_store::FIND_DEFAULT_LIMIT, |limit| limit as usize);
+    let offset = p.offset.unwrap_or(0) as usize;
+    let (from_at, to_at) = (p.from_at, p.to_at);
     let started = std::time::Instant::now();
-    let found =
-        tokio::task::spawn_blocking(move || store.find_in_transcript(thread.id, projection.transcript.rows(), through_seq, &query, limit))
-            .await
-            .map_err(internal)?
-            .map_err(internal)?;
-    tracing::debug!(thread = %p.thread_id, hits = found.hits.len(), truncated = found.truncated, elapsed_ms = started.elapsed().as_millis() as u64, "threads.find");
-    Ok(ThreadsFindResult { hits: found.hits, truncated: found.truncated, through_seq })
+    let found = tokio::task::spawn_blocking(move || {
+        store.find_in_transcript(thread.id, projection.transcript.rows(), through_seq, query.as_ref(), from_at, to_at, offset, limit)
+    })
+    .await
+    .map_err(internal)?
+    .map_err(internal)?;
+    tracing::debug!(thread = %p.thread_id, hits = found.hits.len(), total = found.total, truncated = found.truncated, elapsed_ms = started.elapsed().as_millis() as u64, "threads.find");
+    Ok(ThreadsFindResult { hits: found.hits, truncated: found.truncated, total: Some(found.total), through_seq })
 }
 
 fn pending_request_kinds(store: &koko_store::Store) -> anyhow::Result<(PendingKinds, PendingKinds)> {

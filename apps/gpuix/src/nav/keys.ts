@@ -3,7 +3,8 @@ import { paneRects } from '../split/Workspace.tsx'
 // Window shortcuts (`App.tsx` `useHotkey` + `state/navigation.ts`): F6 / Shift+F6 cycle the workspace's
 // focus areas (sidebar, conversation, composer, dock; Settings: section list, content), ⌘N new chat,
 // ⌘B thread panel, ⌘K search, ⌘[ / ⌘] back and forward, ⌘↑ a subagent's
-// parent, ⌘, Settings, ⌘⇧U mark the open thread unread, ⌘⇧A the next thread
+// parent, ⌘, Settings, ⌘O the recent-thread switcher (tap for the previous thread, hold ⌘ to preview the
+// most-recently-used list, release to open; rebindable, `nav/threadSwitcher.ts`), ⌘⇧U mark the open thread unread, ⌘⇧A the next thread
 // needing attention (`nav/attention.ts`), ⌘⇧C copy the active surface's link
 // or path (#332, `nav/copySurface.ts`: a text selection wins, then the dock
 // or pulls page when they hold focus, else the focused tab). In-thread tabs (ADE-54): ⌘1 the chat, ⌘2–⌘9 the tabs (⌘9 the
@@ -15,7 +16,8 @@ import { paneRects } from '../split/Workspace.tsx'
 //
 // Off macOS ⌘ is Ctrl (`platform/keys.ts`), with these exceptions: back and forward are Alt+← / Alt+→ (Ctrl+[ is Escape
 // in a terminal), a subagent's parent is Alt+↑. While a terminal has focus there, Ctrl+key without Shift and Alt+key
-// belong to its shell (Ctrl+C, Ctrl+K, Ctrl+W, Alt+← word left…), so no window shortcut or handler takes them; Ctrl+Tab,
+// belong to its shell (Ctrl+C, Ctrl+K, Ctrl+W, Alt+← word left…), so no window shortcut or handler takes them, except the
+// recent-thread switcher chord itself; Ctrl+Tab,
 // Alt+Shift+arrows and the Ctrl+Shift shortcuts still work there.
 //
 // Interface size (#292, `shell/uiZoom.ts`): ⌘+ (⌘= and ⌘⇧=), ⌘−, ⌘0 zoom in, out and to actual size, everywhere, also
@@ -42,6 +44,7 @@ import { terminalHasFocus } from '../terminal/focus.ts'
 import { kitOverlayOpen } from '../kit/AlertDialog.tsx'
 import { cycleFocusRegion } from './focusRegions.ts'
 import { copyActiveSurface } from './copySurfaceAction.ts'
+import { handleSwitcherKeyDown, handleSwitcherKeyUp, isSwitcherChord, switcherActive } from './threadSwitcher.ts'
 import { resetZoom, zoomIn, zoomKey, zoomOut } from '../shell/uiZoom.ts'
 
 type Handler = (event: EventPayload) => boolean | void
@@ -113,6 +116,9 @@ function zoomShortcut(event: EventPayload): boolean {
 
 /** Off macOS, while a terminal has focus: Ctrl+key without Shift (but not Ctrl+Tab or a zoom chord) and Alt+key are the shell's. */
 function terminalOwns(event: EventPayload): boolean {
+  // The switcher chord itself is the window's even in a terminal (#553), and
+  // so are the keys that walk or settle its preview while it is up.
+  if (switcherActive() || isSwitcherChord(event)) return false
   if (isMacKeys() || !terminalHasFocus()) return false
   const m = event.modifiers
   return (isPrimaryChord(m) && event.key !== 'tab' && !zoomKey(event)) || isAltOnly(m)
@@ -168,8 +174,11 @@ function shortcut(event: EventPayload): boolean {
 }
 
 export function onWindowKeyDown(event: EventPayload) {
-  if (event.isHeld || terminalOwns(event)) return
+  if (terminalOwns(event)) return
+  // An auto-repeating switcher chord walks the preview; every other held key is one press.
+  if (event.isHeld) { if (switcherActive()) handleSwitcherKeyDown(event); return }
   for (const handler of handlers) if (handler(event)) return
+  if (handleSwitcherKeyDown(event)) return
   // Mark the change as keyboard-driven before it lands, so nothing it opens animates.
   const before = getNav().keyboardNav
   if (isShortcut(event)) setNav({ keyboardNav: true })
@@ -183,5 +192,11 @@ const isShortcut = (event: EventPayload) => {
   if (isFocusGroupModifier(m, 'any') && ARROWS.has(event.key ?? '')) return true
   if (isBackKey(event) || isForwardKey(event) || isOpenParentKey(event)) return true
   if (zoomKey(event)) return true
+  if (isSwitcherChord(event)) return true
   return isPrimaryChord(m, { shift: 'any' }) && (!m?.shift || event.key === '\\' || event.key === 't' || event.key === 'w' || event.key === 'u' || event.key === 'a' || event.key === 'c')
+}
+
+/** Window key-up: only the switcher's hold release needs it (`main.tsx` passes this to `render()`). */
+export function onWindowKeyUp(event: EventPayload) {
+  handleSwitcherKeyUp(event)
 }

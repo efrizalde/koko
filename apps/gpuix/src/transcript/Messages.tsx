@@ -1,7 +1,7 @@
 import { useTreeSlot } from '../tree/Tree.tsx'
 import { memo, useMemo, useState, type ReactNode } from 'react'
 import type { AgentResultItem, ThreadMessagePart } from '../../../../packages/koko-client/src/types.ts'
-import { delegationState, messageSenderName, plainLine, purposeLabel, resultNeedsClamp, resultPreview } from '../../../../packages/koko-client/src/delegations.ts'
+import { delegationState, messageSenderName, plainLine, purposeLabel, resultNeedsClamp, resultPreview, terminalReasonLabel } from '../../../../packages/koko-client/src/delegations.ts'
 import { liveSend } from '../../../../packages/koko-client/src/messageStates.ts'
 import { parseSendInput, parseSendResult } from '../../../../packages/koko-client/src/orchestrationTools.ts'
 import { clockTime } from './clock.ts'
@@ -109,7 +109,7 @@ function ResultRow({ item }: { item: AgentResultItem }) {
     <div testId={`result-toggle-${item.task_id}`} role="button" tabIndex={0} onKeyDown={e => { if (e.key === 'enter' || e.key === 'space') { keyboardAnswer(); setExpanded(!expanded) } }} onClick={() => setExpanded(!expanded)} style={{ display: 'flex', gap: 8, alignItems: 'center', minHeight: 28, cursor: 'pointer' }}>
       <ProviderMark kind={item.provider} size={14} /><Label color={t.text} size={13} truncate style={{ flexGrow: 1 }}>{item.title}</Label><SwapOnChange active={phase.word} style={{ flexShrink: 0 }}><Label color={item.status === 'failed' ? t.red : muted(t)} size={12}>{phase.word}</Label></SwapOnChange><Chevron open={expanded} color={muted(t)} />
     </div>
-    <Para color={muted(t)} size={11}>{[item.role, item.model, item.workspace === 'worktree' ? 'Worktree' : 'Shared workspace', item.conflicts?.length ? `${item.conflicts.length} ${item.conflicts.length === 1 ? 'conflict' : 'conflicts'}` : ''].filter(Boolean).join(' · ')}</Para>
+    <Para color={muted(t)} size={11}>{[item.role, item.model, terminalReasonLabel(item.terminal_reason), item.workspace === 'worktree' ? 'Worktree' : 'Shared workspace', item.conflicts?.length ? `${item.conflicts.length} ${item.conflicts.length === 1 ? 'conflict' : 'conflicts'}` : ''].filter(Boolean).join(' · ')}</Para>
     {!expanded && <Para color={muted(t)} size={12} style={{ lineClamp: 2 }}>{resultPreview(item)}</Para>}
     <PanelPresence show={expanded}><PanelEnter><div style={{ display: 'flex', flexDirection: 'column', gap: 10, paddingTop: 8 }}>
       {(item.result || item.error) && <ClampedMarkdown id={`result:${item.task_id}`} text={item.result || item.error || ''} fade={over(card(t), t.v('--app-opaque-content-surface'))} />}

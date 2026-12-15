@@ -18,7 +18,7 @@ import { refreshNetwork } from './network.ts'
 const card = (machine_id: string, name: string, os: string, self = false): MachineCard => ({ machine_id, name, os, status: 'online', is_self: self, version: '0.19.0' } as MachineCard)
 const SELF = card('intro-fixture-mac', 'MacBook Pro', 'macos', true)
 let enabled = false
-let tailscale = { installed: true, running: true }
+let tailscale: NetworkStatus['tailscale'] = { installed: true, running: true }
 let members: MachineCard[] = [SELF]
 const status = (): NetworkStatus => ({ enabled, self_machine: SELF, members: enabled ? members : [SELF], found: [], outbox: { queued: 0, failed: 0 }, tailscale } as NetworkStatus)
 
@@ -49,12 +49,14 @@ connect()
 /** Each mode sets what the daemon answers, then opens the surface it shows. */
 const MODES: Record<string, () => void> = {
   intro: () => { enabled = false; tailscale = { installed: true, running: true }; openIntro(false) },
-  'intro-stopped': () => { enabled = false; tailscale = { installed: true, running: false }; openIntro(false) },
+  'intro-stopped': () => { enabled = false; tailscale = { installed: true, running: false, issue: 'stopped' }; openIntro(false) },
   'intro-missing': () => { enabled = false; tailscale = { installed: false, running: false }; openIntro(false) },
-  on: () => { enabled = true; members = [SELF]; openIntro(false, 'on') },
+  on: () => { enabled = true; members = [SELF]; tailscale = { installed: true, running: true }; openIntro(false, 'on') },
   'on-joined': () => { enabled = true; members = [SELF, card('intro-fixture-win', 'Windows PC', 'windows'), card('intro-fixture-kdi', 'os-kdi', 'linux')]; openIntro(false, 'on') },
   settings: () => { enabled = false; tailscale = { installed: true, running: true } },
   'settings-missing': () => { enabled = false; tailscale = { installed: false, running: false } },
+  'settings-offline': () => { enabled = true; members = [SELF]; tailscale = { installed: true, running: false, issue: 'offline' } },
+  'settings-legacy': () => { enabled = true; members = [SELF]; tailscale = { installed: true, running: false, detail: 'Tailscale is NoState' } },
   'settings-on': () => { enabled = true; members = [SELF]; tailscale = { installed: true, running: true } },
 }
 

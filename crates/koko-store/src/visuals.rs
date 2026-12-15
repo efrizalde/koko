@@ -102,7 +102,11 @@ mod tests {
             .event_append(
                 thread,
                 Some(turn),
-                EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("Show a chart") },
+                EventPayload::TurnStarted {
+                    message_id: Uuid::now_v7(),
+                    message: UserMessage::text("Show a chart"),
+                    interaction_mode: Default::default(),
+                },
             )
             .unwrap();
         let visual = HtmlVisual { id: Uuid::now_v7(), title: "Usage chart".into(), height: 420, heights: vec![], ask: None };
@@ -204,7 +208,11 @@ mod tests {
                 .event_append(
                     thread,
                     Some(turn),
-                    EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("A request") },
+                    EventPayload::TurnStarted {
+                        message_id: Uuid::now_v7(),
+                        message: UserMessage::text("A request"),
+                        interaction_mode: Default::default(),
+                    },
                 )
                 .unwrap();
         }

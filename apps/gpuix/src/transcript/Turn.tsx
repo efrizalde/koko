@@ -38,7 +38,7 @@ import { responseImages } from '../../../../packages/koko-client/src/responseIma
 import { chunkRuns, isAgentLaunchBlock, isDelegationLaunchBlock, isOrchestrationBlock } from '../shared/lib/workChunks.ts'
 import { buildWorkHierarchy, shouldRevealLiveText, type Block, type TurnGroup } from '../../../../packages/koko-client/src/transcript.ts'
 import type { ContentPart, Diff, Problem, RuntimeTask, ThreadId } from '../../../../packages/koko-client/src/types.ts'
-import { removePending, usePendingSend } from '../composer/pending.ts'
+import { removePending, updatePending, usePendingSend } from '../composer/pending.ts'
 import { machineName } from '../composer/outbox.ts'
 import { updateWaitingLabel, waitingLabel } from '../../../../packages/koko-client/src/pendingSends.ts'
 import { useNewChat } from '../composer/newChats.ts'
@@ -58,6 +58,9 @@ import { CopyAction, messageText, SaveToNoteAction, UserBubble } from './bubble.
 import { ShareImageAction } from './ShareImageDialog.tsx'
 import { PinAction } from './PinAction.tsx'
 import { T } from './glyphs.ts'
+import { DiffCommentBar, DiffCommentCards, DiffCommentEditor, type CommentDraft } from '../dock/DiffComments.tsx'
+import { staleDiffComments } from '../dock/diffCommentQueue.ts'
+import { firstChangedLine } from '../dock/diffComments.ts'
 import { ThreadImage } from './ThreadImage.tsx'
 import { ImageGallery } from './ImageGallery.tsx'
 import { galleryEligible, groupImageRuns } from './imageGallery.ts'
@@ -145,7 +148,7 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
   const firstUserId = useApp(s => (subagent ? s.open.blocks.find(b => b.kind === 'user')?.id : undefined))
   // An optimistic send the daemon rejected (`composer/pending.ts`): its bubble stays, with Retry and Edit, and no turn runs.
   const send = usePendingSend(threadId, group.user?.id)
-  const failed = send?.state === 'failed'
+  const failed = send?.state === 'failed' && !send.dismissed
   // A new chat in worktree mode: its first turn starts once the daemon has made the worktree (`composer/newChats.ts`).
   const chat = useNewChat(threadId)
   const preparing = !!chat && chat.worktree && chat.state === 'creating' && chat.messageId === group.user?.id
@@ -237,8 +240,8 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
       {subagentThread && group.user?.id === firstUserId && <SubagentDivider thread={subagentThread} />}
       {group.user && (
         <div ref={promptRef} highlight={promptMark.highlight} testId={`turn-user:${group.user.id}`} style={{ paddingBottom: running ? 20 : 16 }}>
-          <UserBubble parts={group.user.message.parts} at={group.user.at} id={group.user.id} seq={group.user.seq} source={group.user.seq != null && !send ? { threadId, seq: group.user.seq } : undefined} clampLines={subagent ? SUBAGENT_PROMPT_CLAMP_LINES : undefined} clampLabel={subagent ? 'Show full prompt' : undefined} clampTestId={subagent ? 'subagent-prompt-toggle' : undefined} edit={!subagent && !send && !preparing ? { threadId, turnId: group.turnId, disabled: threadRunning || running } : undefined} pinThreadId={subagent ? undefined : threadId} threadId={threadId} />
-          {failed && <SendFailed threadId={threadId} id={send.id} error={send.error} parts={group.user.message.parts} />}
+          <UserBubble parts={group.user.message.parts} at={group.user.at} id={group.user.id} seq={group.user.seq} source={group.user.seq != null && !send ? { threadId, seq: group.user.seq } : undefined} clampLines={subagent ? SUBAGENT_PROMPT_CLAMP_LINES : undefined} clampLabel={subagent ? 'Show full prompt' : undefined} clampTestId={subagent ? 'subagent-prompt-toggle' : undefined} edit={!subagent && !send && !preparing ? { threadId, turnId: group.turnId, disabled: threadRunning || running } : undefined} pinThreadId={subagent ? undefined : threadId} threadId={threadId} interactionMode={group.user.interactionMode} />
+          {failed && <SendFailed threadId={threadId} id={send.id} error={send.error} parts={group.user.message.parts} newChat={chat?.state === 'failed' && chat.messageId === send.id} />}
           {waiting && !running && <div testId={`send-waiting:${send!.id}`} style={{ display: 'flex', justifyContent: 'flex-end', paddingTop: 6 }}><Label color={muted(t)} size={12} lineHeight={16}>{waiting}</Label></div>}
         </div>
       )}
@@ -493,6 +496,8 @@ function EditedFilesCard({ diff, threadId, turnId, canUndo, discarded }: { diff:
   })
   const border = t.variant === 'dark' ? alpha(t.borderLight, 0.55) : t.borderLight
   const radius = 10.4
+  // A reverted turn's queued comments refer to code that is gone: stale, not silently current (#105).
+  useEffect(() => { if (discarded) staleDiffComments(threadId, `turn:${turnId}`) }, [discarded, threadId, turnId])
   const undo = async () => {
     setReverting(true)
     try {
@@ -581,6 +586,7 @@ function EditedFilesCard({ diff, threadId, turnId, canUndo, discarded }: { diff:
             </div>
           )}
       </Collapse>
+      <DiffCommentBar threadId={threadId} />
     </div>
   )
 }
@@ -631,6 +637,19 @@ function EditedFileRow({ file, threadId, turnId, first, border, repo, discarded 
     return () => clearTimeout(id)
   }, [state])
   const ready = !!patch || !!file.binary || state === 'failed' || slow
+  // Line comments on the turn diff (#105), sharing the thread queue with the diff panel.
+  const [draft, setDraft] = useState<CommentDraft | null>(null)
+  const pickLine = (side: 'new' | 'old', line: number) => {
+    if (!line || line < 1) return
+    setDraft((current) => current && current.side === side
+      ? { ...current, endLine: line }
+      : { path: file.path, side, startLine: line, endLine: line })
+  }
+  const startComment = () => {
+    if (!patch) return
+    const first = firstChangedLine(patch.text, file.path)
+    if (first) setDraft({ path: file.path, side: first.side, startLine: first.line, endLine: first.line })
+  }
   return (
     <div style={{ display: 'flex', flexDirection: 'column', ...(first ? {} : { borderTopWidth: 1, borderColor: border }) }}>
       <div
@@ -702,9 +721,18 @@ function EditedFileRow({ file, threadId, turnId, first, border, repo, discarded 
           ) : patch ? (
             <>
               <div style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden', minWidth: 0 }}>
-                <diff patch={patch.text} scroll={file.additions + file.deletions > 200} theme={desktopDiffTheme(t, false, 13, { glass: g.on })} style={{ userSelect: 'text', minWidth: 0, ...(file.additions + file.deletions > 200 ? { height: 360 } : {}) }} />
+                <diff patch={patch.text} onLineClick={(e: { oldLine?: number; newLine?: number }) => { if (e.newLine && e.newLine > 0) pickLine('new', e.newLine); else if (e.oldLine) pickLine('old', e.oldLine) }} scroll={file.additions + file.deletions > 200} theme={desktopDiffTheme(t, false, 13, { glass: g.on })} style={{ userSelect: 'text', minWidth: 0, ...(file.additions + file.deletions > 200 ? { height: 360 } : {}) }} />
               </div>
               {patch.truncated && <Para color={muted(t, 0.75)} size={11} style={{ paddingLeft: 12, paddingTop: 6, paddingBottom: 8 }}>The patch was truncated.</Para>}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingLeft: 12, paddingRight: 12, paddingTop: 6, paddingBottom: 10 }}>
+                <DiffCommentCards threadId={threadId} path={file.path} />
+                {draft
+                  ? <DiffCommentEditor threadId={threadId} source={`turn:${turnId}`} patch={patch.text} draft={draft} onDraft={setDraft} onClose={() => setDraft(null)} />
+                  : <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <Para color={muted(t, 0.75)} size={11} style={{ flexGrow: 1 }}>Click a line to comment on it.</Para>
+                    <Button size="sm" variant="ghost" testId={`turn-diff-comment-start-${file.path}`} label={`Comment on a line in ${file.path}`} onClick={startComment}>Comment</Button>
+                  </div>}
+              </div>
             </>
           ) : null}
         </div>
@@ -725,15 +753,19 @@ function FailedTurn({ threadId, error, problem, parts, projectId }: { threadId: 
   return <TurnTextProblem error={error} projectId={projectId} />
 }
 
-/** Under a rejected send: what went wrong, Retry (same message id, so a send the daemon did take is not doubled) and Edit
- * (back into the composer). */
-function SendFailed({ threadId, id, error, parts }: { threadId: ThreadId; id: string; error?: string; parts: ContentPart[] }) {
+/** Under a rejected send: a label naming the failure, its detail, Retry (same message id, so a send the daemon
+ * did take is not doubled), Edit (back into the composer) and Dismiss (the prompt stays, this row goes). */
+function SendFailed({ threadId, id, error, parts, newChat = false }: { threadId: ThreadId; id: string; error?: string; parts: ContentPart[]; newChat?: boolean }) {
   const t = useTheme()
   return (
     <Rise kind="row" style={{ alignItems: 'flex-end', width: '100%' }}>
       {/* Below the bubble's hover footer (Copy, Save to note), which reaches 28 px under it. */}
-      {/* The reason wraps instead of truncating: its last clause is usually what to do next. */}
-      <div testId="send-failed" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6, paddingTop: 30, maxWidth: '80%' }}>
+      {/* Label plus detail: the label names the failure, the detail says what to do next and wraps
+          instead of truncating, since its last clause is usually the actionable part. */}
+      <div testId="send-failed" role="alert" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6, paddingTop: 30, maxWidth: '80%' }}>
+        <Label color={t.v('--destructive')} size={META.size} lineHeight={META.lineHeight} weight={600} style={{ textAlign: 'right' }}>
+          {newChat ? 'This chat could not start' : 'Not sent'}
+        </Label>
         <Label color={t.v('--destructive')} size={META.size} lineHeight={META.lineHeight} style={{ textAlign: 'right' }}>
           {/* `composer/failure.ts` wrote the reason: what happened, what to do, and that the text is saved. */}
           {error ?? "Koko didn’t answer. Try again. Your message is saved."}
@@ -743,6 +775,9 @@ function SendFailed({ threadId, id, error, parts }: { threadId: ThreadId; id: st
           <Button variant="ghost" size="sm" testId="send-edit" onClick={() => {
             if (restoreToComposer(`thread:${threadId}`, parts, messageText(parts))) removePending(threadId, id)
           }}>Edit</Button>
+          {/* Dismiss hides only this row: the prompt bubble above stays readable and copyable, and
+              sending from the composer still retries the chat first (`composer/store.ts`). */}
+          <Button variant="ghost" size="sm" testId="send-dismiss" onClick={() => updatePending(threadId, id, { dismissed: true })}>Dismiss</Button>
         </div>
       </div>
     </Rise>

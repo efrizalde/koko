@@ -537,6 +537,7 @@ mod tests {
             broker: None,
             key: None,
             terminal: false,
+            checked_at: None,
         };
         publish_holdings(&state, &[acp]);
         let text = serde_json::to_string(&own_holdings(&state)).unwrap();

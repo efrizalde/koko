@@ -2,7 +2,7 @@ import { readClipboardText } from '../platform/os.ts'
 import { shellExecutableLabel } from './title.ts'
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useGpuix, type PublicInstance, type EventPayload } from '@gpuix/react'
-import type { CommandHistoryEntry, TerminalInfo, TerminalOutputNotification, TerminalExitedNotification, ProviderStatus } from '../../../../packages/koko-client/src/types.ts'
+import type { CommandHistoryEntry, TerminalInfo, TerminalOutputNotification, TerminalExitedNotification, ProviderStatus, ThreadId } from '../../../../packages/koko-client/src/types.ts'
 import { exitBadge, historyMeta, insertText, runText } from './history.ts'
 import { localClient, requireThreadClient, threadClientOrNull, useApp, useThreadLive } from '../state.ts'
 import { clientFor, glyphOfMachine, useMachines } from '../machines/index.ts'
@@ -16,6 +16,10 @@ import { Button } from '../kit/Button.tsx'
 import { TextField } from '../kit/Field.tsx'
 import { copyText } from '../transcript/store.ts'
 import { publishTerminalSelection } from '../nav/copySurface.ts'
+import { makeTerminalQuote } from '../composer/quotes.ts'
+import { insertQuoteIntoComposer } from '../composer/store.ts'
+import { findSecret } from '../composer/secretCatcher.ts'
+import { toast } from '../shell/toasts.tsx'
 import { N } from '../nav/glyphs.ts'
 import { Icon } from '../icons.tsx'
 import { DOCK_ICONS } from '../dock/icons.ts'
@@ -31,6 +35,8 @@ import { fadeTo } from '../shell/motion.ts'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { noteTerminalFocus } from './focus.ts'
 import { createInputStream, type InputStream } from './inputStream.ts'
+import { createWriteNotice, type WriteNotice } from './writeNotice.ts'
+import { toastProblem } from '../problems/toast.ts'
 import { VT, cellWidth, type Line, type Pen } from './vt.ts'
 import { glyphRects, isCustomGlyph } from './glyphs.ts'
 import { allRange, lineRange, selectedText, selectionByIndex, selectionColumns, wordRange, type TerminalSelection } from './selection.ts'
@@ -248,6 +254,8 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
   const host = useRef<PublicInstance | null>(null), list = useRef<PublicInstance | null>(null)
   // Keystrokes, pastes and the program's own query replies share one ordered stream (see inputStream.ts).
   const input = useRef<InputStream | null>(null)
+  // A failed write toasts once per outage (#495), not once per keystroke; see writeNotice.ts.
+  const writeNotice = useRef<WriteNotice | null>(null)
   const model = useMemo(() => new VT(info.cols, info.rows, 24_000, 6_000_000, response => { input.current?.push(Buffer.from(response)) }), [info.id])
   model.colors = terminalColors(t.variant, t.surface)
   model.blinkOption = true // the desktop terminal sets `cursorBlink: true`
@@ -290,6 +298,8 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
   const [historyError, setHistoryError] = useState<Error | null>(null)
   const [historyTotal, setHistoryTotal] = useState<{ total: number; cap: number } | null>(null)
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null)
+  // A selection that looks like it holds a secret (#104): held here, not staged, until the person says so.
+  const [secretHold, setSecretHold] = useState<{ intent: 'explain' | 'fix'; text: string; provider: string } | null>(null)
   const [match, setMatch] = useState(-1)
   const find = (query: string, backwards = false, from = match) => {
     setSearch(query)
@@ -335,9 +345,17 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
     closeHistory()
   }
   useEffect(() => {
-    const stream = createInputStream(data => { const client = clientOf(); return client ? client.call('terminals.input', { terminal_id: info.id, data }) : Promise.reject(awayError()) }, e => setError(asError(e)))
+    // A fresh notice per terminal: switching tabs starts a new outage budget. The toast names the
+    // failure; it replaces the inline error line for writes, so the failure is never shown twice.
+    const notice = createWriteNotice(e => toastProblem(e, { action: 'send that input to the terminal' }))
+    writeNotice.current = notice
+    const stream = createInputStream(data => {
+      const client = clientOf()
+      if (!client) return Promise.reject(awayError())
+      return client.call('terminals.input', { terminal_id: info.id, data }).then(result => { notice.recovered(); return result })
+    }, e => notice.failed(e))
     input.current = stream
-    return () => { stream.close(); if (input.current === stream) input.current = null }
+    return () => { stream.close(); if (input.current === stream) input.current = null; if (writeNotice.current === notice) writeNotice.current = null }
   }, [info.id, machineId, threadId])
   /** Fits the model and the pty to the pane; resolves when the daemon has the new size. */
   const fit = (): Promise<void> => {
@@ -377,7 +395,7 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
     // The daemon keeps a terminal's subscription per connection: after a reconnect a screen that stays mounted (the sign-in sheets'),
     // would get no more output and look dead. Subscribe again from the replay, as after a lag.
     let dropped = false
-    const status = client.onStatus(s => { if (s !== 'open') dropped = true; else if (dropped) { dropped = false; model.write('\x1bc'); void attach() } })
+    const status = client.onStatus(s => { if (s !== 'open') dropped = true; else if (dropped) { dropped = false; writeNotice.current?.recovered(); model.write('\x1bc'); void attach() } })
     const visibility = onWindowVisibility(shown => { if (shown) { update(v => v + 1); fit() } else { clearTimeout(timer); timer = undefined } })
     void attach()
     return () => { live = false; clearTimeout(timer); clearTimeout(syncGuard); clearTimeout(closing); output(); exited(); lagged(); status(); visibility(); void client.call('terminals.unsubscribe', { terminal_id: info.id }).catch(() => {}) }
@@ -409,6 +427,30 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
   const machines = useMachines()
   const pasteFrom = (source: SendTarget) => void readClipboardFrom(source).then((text) => { if (text !== null) { follow.current = true; send(terminalPaste(text.replace(/\r?\n/g, '\r'), model.bracketedPaste)) } })
   const copy = () => { const text = selectedText(model.lines(), selection, model.cols); if (text) copyText(text) }
+  // Explain / fix (#104): stage the selection as a chip in this thread's draft with the ask preset.
+  // Nothing is sent and nothing runs; the person reviews the exact chip (it expands) and sends it.
+  const stageAsk = async (intent: 'explain' | 'fix', text: string) => {
+    if (!threadId) return
+    let command: string | undefined, exitCode: number | null | undefined, cwd = info.cwd
+    try {
+      const client = clientOf()
+      const result = client ? await client.call('terminals.history.list', { thread_id: threadId, failures_only: false, limit: 100 }) : null
+      const latest = result?.entries.find(entry => entry.terminal_id === info.id)
+      if (latest) { command = latest.display_command; exitCode = latest.exit_code; cwd = latest.cwd || cwd }
+    } catch { /* history is context, not a requirement */ }
+    const chip = makeTerminalQuote(crypto.randomUUID(), threadId as ThreadId, { intent, cwd, command, exitCode }, text)
+    if (!chip) return
+    insertQuoteIntoComposer(`thread:${threadId}`, chip)
+    toast(`${intent === 'explain' ? 'Explain' : 'Fix'} added to the draft${chip.truncated ? ` (truncated, ${chip.terminal!.omittedChars} characters omitted)` : ''} — review and send when ready`)
+  }
+  const ask = (intent: 'explain' | 'fix') => {
+    if (!threadId) return
+    const text = selectedText(model.lines(), selection, model.cols)
+    if (!text.trim()) return
+    const secret = findSecret(text)
+    if (secret) { setSecretHold({ intent, text, provider: secret.provider }); return }
+    void stageAsk(intent, text)
+  }
   // ⌘⇧C (#332) reads the focused terminal's selection from here: native text selection never sees terminal cells.
   useEffect(() => {
     if (focused) publishTerminalSelection(selection ? selectedText(model.lines(), selection, model.cols) : null)
@@ -481,6 +523,11 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
         </div>}
       <Label color={t.textTertiary} size={10}>Enter inserts without running · Shift+Enter or Run runs it{historyTotal ? ` · ${historyTotal.total} of ${historyTotal.cap} kept on this machine` : ''}</Label>
     </div>}
+    {secretHold && <div testId="terminal-secret-hold" style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 8, paddingRight: 8, paddingTop: 6, paddingBottom: 6, flexShrink: 0, borderBottomWidth: 1, borderColor: t.border }}>
+      <Label color={t.text} size={12} style={{ flexGrow: 1 }}>This selection looks like it contains {secretHold.provider === 'a key' || secretHold.provider === 'a private key' || secretHold.provider === 'a JWT' || secretHold.provider === 'a service URL' ? secretHold.provider : `a ${secretHold.provider} key`}. It has not been added to the draft or sent anywhere.</Label>
+      <Button testId="terminal-secret-cancel" variant="ghost" size="sm" onClick={() => setSecretHold(null)}>Cancel</Button>
+      <Button testId="terminal-secret-anyway" variant="primary" size="sm" onClick={() => { const hold = secretHold; setSecretHold(null); void stageAsk(hold.intent, hold.text) }}>Add to draft anyway</Button>
+    </div>}
     {search !== null && <div style={{ display: 'flex', alignItems: 'center', height: 32, gap: 4, paddingLeft: 8 }}>
       <TextField testId="terminal-search" autoFocus label="Search terminal scrollback" value={search} placeholder="Search scrollback…" onChange={v => { find(v, false, -1) }} onSubmit={() => find(search)} onKeyDown={e => { if (e.key === 'escape') { setSearch(null); if (host.current) renderer?.focusElement?.(host.current.id) } }} shell={{ flexGrow: 1 }} />
       <Label color={t.textSecondary} size={10}>{match < 0 ? 'No match' : `Line ${match + 1}`}</Label><Button variant="ghost" size="sm" label="Previous match" onClick={() => find(search, true)}>↑</Button><Button variant="ghost" size="sm" label="Next match" onClick={() => find(search)}>↓</Button><Button variant="ghost" size="sm" onClick={() => setSearch(null)}>Close</Button>
@@ -496,7 +543,7 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
         if (action === 'selectall') { setSelection(allRange(model.lines(), model.cols)); return }
         if (action === 'pageup' || action === 'pagedown') { follow.current = false; const at = Math.max(0, Math.min(lines.length - 1, (range.start + (action === 'pageup' ? -model.rows : model.rows)))); if (list.current) renderer?.scrollToItem?.(list.current.id, at); return }
         const command = terminalCommand(e)
-        if (command === 'copy') copy(); else if (command === 'paste') paste(); else if (command === 'find') setSearch(''); else if (command === 'history') openHistory(); else if (command === 'latest') { follow.current = true; update(v => v + 1) }
+        if (command === 'copy') copy(); else if (command === 'paste') paste(); else if (command === 'find') setSearch(''); else if (command === 'history') openHistory(); else if (command === 'explain') ask('explain'); else if (command === 'fix') ask('fix'); else if (command === 'latest') { follow.current = true; update(v => v + 1) }
         // ⌘ never reaches the shell (off macOS that is the Windows / Super key).
         if (command || e.modifiers?.cmd) return
         const text = terminalKey(e, model.applicationCursor)
@@ -511,6 +558,8 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
       <MenuItem id="find" testId="terminal-find" label="Find" shortcut={SHORTCUT.terminalFind} onSelect={() => setSearch('')} />
       <MenuItem id="history" testId="terminal-history-menu" label="Command history" shortcut={SHORTCUT.terminalHistory} onSelect={openHistory} />
       <MenuItem id="copy" testId="terminal-copy" label="Copy" shortcut={SHORTCUT.terminalCopy} onSelect={copy} />
+      <MenuItem id="explain" testId="terminal-explain" label="Explain this" shortcut={SHORTCUT.terminalExplain} disabled={!threadId || !selectedText(model.lines(), selection, model.cols).trim()} onSelect={() => ask('explain')} />
+      <MenuItem id="fix" testId="terminal-fix" label="Fix this command" shortcut={SHORTCUT.terminalFix} disabled={!threadId || !selectedText(model.lines(), selection, model.cols).trim()} onSelect={() => ask('fix')} />
       <MenuItem id="paste" label="Paste" shortcut={SHORTCUT.terminalPaste} disabled={exit !== null} onSelect={paste} />
       {clipboardSources(machines).length > 0 && <MenuSub id="paste-from" label="Paste from…" testId="terminal-paste-from" width={216} disabled={exit !== null}>
         {clipboardSources(machines).map((source) => <MenuItem key={source.machineId} id={`paste-from-${source.machineId}`} testId={`terminal-paste-from-${source.machineId}`} iconNode={<MachineBadge glyph={glyphOfMachine(source.machineId)} size={16} />} label={source.name} disabled={exit !== null} onSelect={() => pasteFrom(source)} />)}

@@ -15,7 +15,7 @@ import Animated, { FadeIn } from "react-native-reanimated";
 import { displayCommand } from "../../../../packages/koko-client/src/displayCommand";
 import { commandOf } from "../../../../packages/koko-client/src/signIn";
 import { responseImages } from "../../../../packages/koko-client/src/responseImages";
-import { agentImageSource } from "../state/machineRequests";
+import { agentImageSource, agentImageThumbnailSource } from "../state/machineRequests";
 import { AuthedImage } from "../ui/AuthedImage";
 import { signInRequestMessage, type LoginRecipe } from "../../../../packages/koko-client/src/loginRecipes";
 import { toolLine, toolLineCounts, unwrapShellCommand } from "../../../../packages/koko-client/src/toolActivity";
@@ -248,7 +248,8 @@ export const ToolWorkRow = memo(function ToolWorkRow({
         <Animated.View entering={FadeIn.duration(160)} style={{ paddingStart: 22, paddingTop: space.xs, paddingBottom: space.sm, gap: space.sm }}>
           {images.map((image) => (
             <Tap key={image.source} label={`Expand ${image.label}`} onPress={() => setImageSource(image.source)}><AuthedImage
-              source={image.source.startsWith("data:") ? { uri: image.source } : agentImageSource(threadId, image.source)}
+              source={image.source.startsWith("data:") ? { uri: image.source } : (agentImageThumbnailSource(threadId, image.source) ?? agentImageSource(threadId, image.source))}
+              fallbackSource={image.source.startsWith("data:") ? undefined : agentImageSource(threadId, image.source)}
               accessibilityLabel={image.label}
               style={{ width: "100%", height: 200, borderRadius: radius.md, backgroundColor: colors.card }}
               resizeMode="contain"

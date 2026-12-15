@@ -17,6 +17,13 @@ function initial(): Environment {
 }
 const active = initial()
 export const activeEnvironment = () => active
+/**
+ * Before the window is created (`main.tsx`, and again harmlessly in `connect()`): on a cold local start (no daemon
+ * running, no other window starting) start the login-shell PATH lookup so it runs during window setup, and report
+ * the cold hint the cached-chat resume keys on. A configured or remote environment is never a cold local start.
+ */
+export const prepareLocalDaemonStartup = (): { cold: boolean } =>
+  active.id === 'local' && !process.env.KOKO_URL ? resolveLocalDaemon.prepare() : { cold: false }
 export const environmentKey = () => active.id === 'local' ? process.env.KOKO_URL || active.dataDir : active.id
 export const environmentEndpoint = () => {
   const profile = profileById(active.id)

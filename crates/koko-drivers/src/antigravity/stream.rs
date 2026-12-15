@@ -422,7 +422,7 @@ pub(crate) fn failed(raw: &str, reached_model: bool) -> DriverEvent {
         }
         None
     });
-    DriverEvent::TurnFailed { error: friendly_error(raw), problem }
+    DriverEvent::TurnFailed { error: friendly_error(raw), problem, accounting: None }
 }
 
 /// A sentence that says what to do next, whatever `agy` printed.
