@@ -256,6 +256,8 @@ pub struct OlderRow {
     pub active_at: DateTime<Utc>,
     /// Something waits on it: a queued message, a held or queued thread message, or an unanswered request.
     pub waiting: bool,
+    /// The person settled it by hand: it stays settled whatever the auto-settle setting says.
+    pub settled_manually: bool,
     /// A scheduled check with no reply settled it quietly (`quiet_settled:` meta): it belongs in
     /// Older/Settled at once, not after the inactivity period, until a safeguard lifts it out.
     pub quiet_settled: bool,
@@ -1142,7 +1144,7 @@ impl Store {
     pub fn older_candidates(&self) -> Result<Vec<OlderRow>> {
         self.with(|c| {
             let mut st = c.prepare(
-                "SELECT t.id, t.pinned, t.status, t.keep_out_of_older, t.older_at, t.older_reset_at, t.created_at,
+                "SELECT t.id, t.pinned, t.status, t.keep_out_of_older, t.older_at, t.older_reset_at, t.created_at, t.settled_manually,
                         (SELECT e.at FROM events e WHERE e.thread_id = t.id AND e.kind = 'turn_started' ORDER BY e.seq DESC LIMIT 1),
                         EXISTS (SELECT 1 FROM queued_messages q WHERE q.thread_id = t.id AND q.pending = 1)
                           OR EXISTS (SELECT 1 FROM thread_messages m WHERE m.to_thread_id = t.id AND m.state IN ('held', 'queued', 'steered'))
@@ -1155,7 +1157,7 @@ impl Store {
             let rows = st.query_map([], |r| {
                 let status: String = r.get(2)?;
                 let created_at = parse_time(r.get(6)?)?;
-                let last_turn = r.get::<_, Option<String>>(7)?.map(parse_time).transpose()?;
+                let last_turn = r.get::<_, Option<String>>(8)?.map(parse_time).transpose()?;
                 let reset = r.get::<_, Option<String>>(5)?.map(parse_time).transpose()?;
                 Ok(OlderRow {
                     thread_id: parse_uuid(r.get::<_, String>(0)?)?,
@@ -1164,8 +1166,9 @@ impl Store {
                     keep_out_of_older: r.get(3)?,
                     older_at: r.get::<_, Option<String>>(4)?.map(parse_time).transpose()?,
                     active_at: [Some(created_at), last_turn, reset].into_iter().flatten().max().unwrap_or(created_at),
-                    waiting: r.get(8)?,
-                    quiet_settled: r.get(9)?,
+                    waiting: r.get(9)?,
+                    settled_manually: r.get(7)?,
+                    quiet_settled: r.get(10)?,
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -1220,28 +1223,46 @@ impl Store {
         })
     }
 
-    /// Move a thread into Older (`Some`) or out of it (`None`) without restarting its inactivity clock. Returns
-    /// the thread as it is afterwards.
+    /// Auto-settle a thread (`Some`) or reopen it (`None`) without restarting its inactivity clock.
+    /// Either way it is no longer settled by hand. Returns the thread as it is afterwards.
     pub fn thread_set_older(&self, id: ThreadId, older_at: Option<DateTime<Utc>>) -> Result<Option<Thread>> {
         self.with(|c| {
-            c.execute("UPDATE threads SET older_at = ?2 WHERE id = ?1", params![id.to_string(), older_at.map(|at| at.to_rfc3339())])?;
+            c.execute(
+                "UPDATE threads SET older_at = ?2, settled_manually = 0 WHERE id = ?1",
+                params![id.to_string(), older_at.map(|at| at.to_rfc3339())],
+            )?;
             Ok(c.query_row(&format!("{THREAD_SELECT} WHERE id = ?1"), [id.to_string()], row_to_thread).optional()?)
         })
     }
 
-    /// Take a thread out of Older and restart its inactivity clock at `now`, as a turn would ("Move out of Older").
-    pub fn thread_restart_older_clock(&self, id: ThreadId, now: DateTime<Utc>) -> Result<()> {
+    /// Settle a thread by hand at `now`: settled until a new turn or reopening, whatever the
+    /// auto-settle setting says, with any "Never auto-settle" exemption cleared.
+    pub fn thread_settle_manually(&self, id: ThreadId, now: DateTime<Utc>) -> Result<()> {
         self.with(|c| {
-            c.execute("UPDATE threads SET older_at = NULL, older_reset_at = ?2 WHERE id = ?1", params![id.to_string(), now.to_rfc3339()])?;
+            c.execute(
+                "UPDATE threads SET older_at = ?2, settled_manually = 1, keep_out_of_older = 0 WHERE id = ?1",
+                params![id.to_string(), now.to_rfc3339()],
+            )?;
             Ok(())
         })
     }
 
-    /// "Never move to Older" for one thread. Turning it on takes the thread out of Older.
+    /// Reopen a settled thread and restart its inactivity clock at `now`, as a turn would.
+    pub fn thread_restart_older_clock(&self, id: ThreadId, now: DateTime<Utc>) -> Result<()> {
+        self.with(|c| {
+            c.execute(
+                "UPDATE threads SET older_at = NULL, settled_manually = 0, older_reset_at = ?2 WHERE id = ?1",
+                params![id.to_string(), now.to_rfc3339()],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// "Never auto-settle" for one thread. Turning it on reopens a settled thread.
     pub fn thread_set_keep_out_of_older(&self, id: ThreadId, keep: bool) -> Result<()> {
         self.with(|c| {
             c.execute(
-                "UPDATE threads SET keep_out_of_older = ?2, older_at = CASE WHEN ?2 THEN NULL ELSE older_at END WHERE id = ?1",
+                "UPDATE threads SET keep_out_of_older = ?2, older_at = CASE WHEN ?2 THEN NULL ELSE older_at END, settled_manually = CASE WHEN ?2 THEN 0 ELSE settled_manually END WHERE id = ?1",
                 params![id.to_string(), keep],
             )?;
             Ok(())
@@ -1343,12 +1364,12 @@ impl Store {
         })
     }
 
-    /// Bring an archived thread back as idle, out of Older with its inactivity clock restarted at `now`. Returns
+    /// Bring an archived thread back as idle, reopened with its inactivity clock restarted at `now`. Returns
     /// whether it was archived.
     pub fn thread_unarchive(&self, id: ThreadId, now: DateTime<Utc>) -> Result<bool> {
         self.with(|c| {
             Ok(c.execute(
-                "UPDATE threads SET status = 'idle', older_at = NULL, older_reset_at = ?2 WHERE id = ?1 AND status = 'archived'",
+                "UPDATE threads SET status = 'idle', older_at = NULL, settled_manually = 0, older_reset_at = ?2 WHERE id = ?1 AND status = 'archived'",
                 params![id.to_string(), now.to_rfc3339()],
             )? > 0)
         })
@@ -5170,6 +5191,14 @@ mod orchestration_tests {
         assert_eq!(store.older_candidates().unwrap()[0].active_at, moved_at);
         store.thread_set_keep_out_of_older(id, true).unwrap();
         assert!(store.thread_get(id).unwrap().unwrap().keep_out_of_older);
+
+        // Settling by hand clears the exemption and is marked manual for the sweep; reopening clears both.
+        store.thread_settle_manually(id, Utc::now()).unwrap();
+        let settled = store.thread_get(id).unwrap().unwrap();
+        assert!(settled.older_at.is_some() && !settled.keep_out_of_older);
+        assert!(store.older_candidates().unwrap()[0].settled_manually);
+        store.thread_restart_older_clock(id, Utc::now()).unwrap();
+        assert!(!store.older_candidates().unwrap()[0].settled_manually);
 
         assert_eq!(store.thread_get(id).unwrap().unwrap().diff_layout, None, "no layout choice yet");
         store.thread_set_diff_layout(id, Some(DiffLayout::Split)).unwrap();

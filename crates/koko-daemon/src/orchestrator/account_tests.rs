@@ -318,8 +318,9 @@ async fn permission_request_is_pending_during_active_turn_and_applies_at_idle() 
         snoozed_until: None,
         snooze_indefinitely: None,
         move_out_of_older: false,
+        settle: false,
         interaction_mode: None,
-    })
+})
         .await
         .unwrap();
     assert_eq!(result.permission_mode, PermissionMode::Supervised);
@@ -491,8 +492,9 @@ async fn rejected_native_permissions_do_not_persist_or_display_requested_authori
         snoozed_until: None,
         snooze_indefinitely: None,
         move_out_of_older: false,
+        settle: false,
         interaction_mode: None,
-    })
+})
         .await;
     assert!(rejected.is_err());
     let state = fixture.orchestrator.thread_target(thread.id).unwrap();
@@ -618,8 +620,9 @@ async fn receiving_modes_are_explicit_target_bound_and_queued_without_reconfigur
                 snoozed_until: None,
                 snooze_indefinitely: None,
                 move_out_of_older: false,
-        interaction_mode: None,
-    })
+                settle: false,
+                interaction_mode: None,
+})
                 .await
                 .unwrap();
             assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().permission_mode, old_mode);
@@ -743,8 +746,9 @@ async fn returning_cursor_account_exposes_compatible_legacy_id_and_accepts_its_e
         snoozed_until: None,
         snooze_indefinitely: None,
         move_out_of_older: false,
+        settle: false,
         interaction_mode: None,
-    })
+})
         .await
         .unwrap();
     assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().permission_mode, PermissionMode::Auto);

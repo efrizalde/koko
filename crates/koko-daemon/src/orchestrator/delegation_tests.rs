@@ -411,6 +411,7 @@ async fn update_thread_fields_refuses_unsupported_driver_modes() {
         snoozed_until: None,
         snooze_indefinitely: None,
         move_out_of_older: false,
+        settle: false,
         interaction_mode: None,
     };
 

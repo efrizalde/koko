@@ -393,6 +393,7 @@ mod schedule_tests {
             move_out_of_older: false,
             diff_layout: None,
             tags: None,
+            settle: false,
             interaction_mode: None,
             snoozed_until: None,
             snooze_indefinitely: None,

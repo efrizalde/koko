@@ -1026,11 +1026,8 @@ function ThreadRowContextMenu({
           onSelect={() => markThreadUnread(thread.id)}
         />
       )}
-      {thread.older_at && !thread.pinned && (
-        <MenuItem id="move-out-of-older" testId="thread-menu-move-out-of-older" icon={N.arrowUp} label="Move out of Older" onSelect={() => void updateThread(thread.id, { move_out_of_older: true }).catch((e) => toastProblem(e, { action: 'move the thread out of Older', projectId: thread.project_id }))} />
-      )}
       {!thread.coordinator_project_id && (
-        <MenuItem id="keep-out-of-older" testId="thread-menu-keep-out-of-older" label="Never move to Older" checked={!!thread.keep_out_of_older} onSelect={() => void updateThread(thread.id, { keep_out_of_older: !thread.keep_out_of_older }).catch((e) => toastProblem(e, { action: 'update the thread', projectId: thread.project_id }))} />
+        <MenuItem id="keep-out-of-older" testId="thread-menu-keep-out-of-older" label="Never auto-settle" checked={!!thread.keep_out_of_older} onSelect={() => void updateThread(thread.id, { keep_out_of_older: !thread.keep_out_of_older }).catch((e) => toastProblem(e, { action: 'update the thread', projectId: thread.project_id }))} />
       )}
       <MenuItem id="copy-reference" testId="thread-menu-copy-reference" icon={N.copy} label="Copy reference" onSelect={() => copyText(threadCopyReference(thread, remote.machineId))} />
       <MenuItem id="export" testId="thread-menu-export" icon={N.download} label="Export thread…" onSelect={() => showDialog({ kind: 'export', threadId: thread.id, ...(remote.machineId ? { machineId: remote.machineId } : {}) })} />
@@ -1268,7 +1265,7 @@ export const GoneCopyRow = memo(function GoneCopyRow({ project, copy }: { projec
   )
 })
 
-/** The Older group's disclosure: the project's inactive threads, collapsed until opened (remembered per project). */
+/** The Settled group's disclosure: the project's settled threads, collapsed until opened (remembered per project). */
 export const OlderRow = memo(function OlderRow({ projectId, open, onToggle, kb, cursorFocused }: { projectId: string; open: boolean; onToggle: (id: string) => void; kb?: RowKeyboard; cursorFocused?: boolean }) {
   const t = useTheme()
   const rowFocus = useRowFocus(kb, `${projectId}:older`, {}, cursorFocused)
@@ -1285,7 +1282,7 @@ export const OlderRow = memo(function OlderRow({ projectId, open, onToggle, kb, 
           <Chevron open={open} size={12} color={muted(t, 0.65)} />
         </div>
         <Label color={muted(t, 0.58)} truncate>
-          Older
+          Settled
         </Label>
       </div>
     </div>

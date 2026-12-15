@@ -264,7 +264,7 @@ expression: schema_for!(Settings)
       }
     },
     "older_after": {
-      "description": "How long a thread goes without a turn before it moves to its project's Older group.",
+      "description": "How long a thread goes without a turn before it auto-settles.",
       "$ref": "#/$defs/OlderAfter",
       "default": "seven_days"
     },
@@ -1020,10 +1020,13 @@ expression: schema_for!(Settings)
       }
     },
     "OlderAfter": {
-      "description": "\"Move inactive threads to Older\": how long a top-level thread goes without a turn before the daemon moves it to\nits project's Older group. Moving never archives a thread or touches its worktree.",
+      "description": "Auto-settle: how long a top-level thread goes without a turn before the daemon settles it.\nSettling never archives a thread or touches its worktree.",
       "type": "string",
       "enum": [
         "never",
+        "thirty_minutes",
+        "two_hours",
+        "one_day",
         "three_days",
         "seven_days",
         "thirty_days"
