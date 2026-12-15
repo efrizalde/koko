@@ -455,13 +455,18 @@ pub async fn status(cwd: &Path) -> Result<GitStatus> {
             upstream: None,
             remote_url: None,
             pull_request: None,
+            files: Vec::new(),
             repos: Vec::new(),
         });
     }
     let repo = Repo::new(cwd);
     let branch = repo.current_branch().await;
-    let porcelain = run(cwd, "git", &["status", "--porcelain"]).await.unwrap_or_default();
-    let (dirty_files, staged_files, unstaged_files, conflicted_files) = porcelain_counts(&porcelain);
+    let porcelain = run(cwd, "git", &["status", "--porcelain=v1", "-z", "--untracked-files=all"]).await.unwrap_or_default();
+    let files = parse_porcelain_z(&porcelain);
+    let dirty_files = files.len() as u32;
+    let staged_files = files.iter().filter(|f| f.staged).count() as u32;
+    let unstaged_files = files.iter().filter(|f| f.unstaged || f.untracked).count() as u32;
+    let conflicted_files = files.iter().filter(|f| f.conflicted).count() as u32;
     let operation = operation_in_progress(cwd).await;
     let remote = push_remote(cwd).await;
     let upstream = run(cwd, "git", &["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"]).await.ok();
@@ -503,6 +508,7 @@ pub async fn status(cwd: &Path) -> Result<GitStatus> {
         upstream,
         remote_url,
         pull_request,
+        files,
         repos: Vec::new(),
     })
 }
@@ -656,27 +662,6 @@ pub async fn commit_all_excluding(cwd: &Path, message: &str, exclude: &[String])
     run(cwd, "git", &["rev-parse", "HEAD"]).await
 }
 
-/// (dirty, staged, unstaged, conflicted) from `git status --porcelain` lines.
-/// Untracked (`??`) counts as unstaged; unmerged pairs count as conflicted.
-pub(crate) fn porcelain_counts(porcelain: &str) -> (u32, u32, u32, u32) {
-    let (mut staged, mut unstaged, mut conflicted) = (0, 0, 0);
-    for line in porcelain.lines() {
-        let mut chars = line.chars();
-        let (x, y) = (chars.next().unwrap_or(' '), chars.next().unwrap_or(' '));
-        if x == 'U' || y == 'U' || (x == 'A' && y == 'A') || (x == 'D' && y == 'D') {
-            conflicted += 1;
-        } else {
-            if x != ' ' && x != '?' {
-                staged += 1;
-            }
-            if y != ' ' {
-                unstaged += 1;
-            }
-        }
-    }
-    (porcelain.lines().count() as u32, staged, unstaged, conflicted)
-}
-
 /// A git operation in progress in this repository, by its marker in the git dir.
 pub async fn operation_in_progress(cwd: &Path) -> Option<String> {
     let git_dir = run(cwd, "git", &["rev-parse", "--absolute-git-dir"]).await.ok()?;
@@ -754,6 +739,217 @@ pub async fn commit_changes(cwd: &Path, message: &str, include_unstaged: bool, e
     }
     run(cwd, "git", &["commit", "-q", "-m", message]).await?;
     run(cwd, "git", &["rev-parse", "HEAD"]).await
+}
+
+/// Parse `git status --porcelain=v1 -z` into per-file staged/unstaged state.
+/// The `-z` form keeps paths with spaces or quotes literal, and a staged
+/// rename/copy carries its original path as the following NUL field.
+pub(crate) fn parse_porcelain_z(porcelain: &str) -> Vec<GitFileStatus> {
+    let mut files = Vec::new();
+    let mut fields = porcelain.split('\0');
+    while let Some(entry) = fields.next() {
+        let mut chars = entry.chars();
+        let (Some(x), Some(y), Some(' ')) = (chars.next(), chars.next(), chars.next()) else { continue };
+        let path = chars.as_str().to_string();
+        if path.is_empty() {
+            continue;
+        }
+        let old_path = if x == 'R' || x == 'C' { fields.next().map(str::to_string) } else { None };
+        let conflicted = x == 'U' || y == 'U' || (x == 'A' && y == 'A') || (x == 'D' && y == 'D');
+        files.push(GitFileStatus {
+            path,
+            old_path,
+            staged: !conflicted && x != ' ' && x != '?',
+            unstaged: !conflicted && y != ' ' && y != '?',
+            untracked: x == '?' && y == '?',
+            conflicted,
+        });
+    }
+    files
+}
+
+/// A client-supplied path must stay inside the checkout: relative, no `..`,
+/// no `.git` segment, no pathspec magic of its own (callers add `:(literal)`).
+fn safe_paths(paths: &[String]) -> Result<Vec<String>> {
+    if paths.is_empty() {
+        bail!("No files were named.");
+    }
+    let mut out: Vec<String> = Vec::new();
+    for path in paths {
+        let bad = path.is_empty()
+            || path.starts_with('/')
+            || path.contains('\0')
+            || path.split('/').any(|part| part.is_empty() || part == "." || part == ".." || part == ".git");
+        if bad {
+            bail!("{path:?} is not a file inside this repository.");
+        }
+        if !out.contains(path) {
+            out.push(path.clone());
+        }
+    }
+    Ok(out)
+}
+
+fn literal(path: &str) -> String {
+    format!(":(literal){path}")
+}
+
+/// Why staging writes pause here. Unlike committing, staging a conflict
+/// resolution and working on a detached HEAD are ordinary, so only a missing
+/// repository blocks stage/unstage; discard and stash also pause while a git
+/// operation is in progress.
+async fn staging_blocker(cwd: &Path, destructive: bool) -> Option<String> {
+    let status = status(cwd).await.ok()?;
+    if !status.is_git {
+        return Some("This folder is not a git repository.".to_string());
+    }
+    if destructive && let Some(operation) = &status.operation {
+        return Some(format!("A git {operation} is in progress. Finish or abort it first."));
+    }
+    None
+}
+
+/// Stage whole files (`git add -A`, so deletions and renames stage too).
+/// Staging deliberately uses the real index; checkpoint snapshots keep their
+/// own temporary index and still capture the full working tree.
+pub async fn stage_paths(cwd: &Path, paths: &[String]) -> Result<GitStatus> {
+    let paths = safe_paths(paths)?;
+    if let Some(blocker) = staging_blocker(cwd, false).await {
+        bail!(blocker);
+    }
+    let specs: Vec<String> = paths.iter().map(|p| literal(p)).collect();
+    let mut args = vec!["add", "-A", "--"];
+    args.extend(specs.iter().map(String::as_str));
+    run(cwd, "git", &args).await?;
+    status(cwd).await
+}
+
+/// Unstage whole files, leaving the working tree as it is. Before the first
+/// commit there is no HEAD to restore the index from, so the entry is
+/// removed from the index instead.
+pub async fn unstage_paths(cwd: &Path, paths: &[String]) -> Result<GitStatus> {
+    let paths = safe_paths(paths)?;
+    if let Some(blocker) = staging_blocker(cwd, false).await {
+        bail!(blocker);
+    }
+    let specs: Vec<String> = paths.iter().map(|p| literal(p)).collect();
+    let has_head = run(cwd, "git", &["rev-parse", "--verify", "-q", "HEAD"]).await.is_ok();
+    let mut args = if has_head { vec!["restore", "--staged", "--"] } else { vec!["rm", "-q", "--cached", "-r", "--"] };
+    args.extend(specs.iter().map(String::as_str));
+    run(cwd, "git", &args).await?;
+    status(cwd).await
+}
+
+/// Discard whole files. A tracked file returns to HEAD, staged and unstaged
+/// changes both; a file only staged (never committed) and an untracked file
+/// are deleted. A staged rename restores the original and removes the new
+/// name. The client has already confirmed, naming each file.
+pub async fn discard_paths(cwd: &Path, paths: &[String]) -> Result<GitStatus> {
+    let paths = safe_paths(paths)?;
+    if let Some(blocker) = staging_blocker(cwd, true).await {
+        bail!(blocker);
+    }
+    let before = status(cwd).await?;
+    for path in &paths {
+        let entry = before.files.iter().find(|f| &f.path == path);
+        match entry {
+            Some(entry) if entry.untracked => {
+                let full = cwd.join(path);
+                if full.is_dir() && !full.is_symlink() {
+                    std::fs::remove_dir_all(&full).with_context(|| format!("delete {path}"))?;
+                } else if full.exists() || full.is_symlink() {
+                    std::fs::remove_file(&full).with_context(|| format!("delete {path}"))?;
+                }
+            }
+            Some(entry) => {
+                if let Some(old) = &entry.old_path {
+                    // A staged rename: bring the original back, drop the new name.
+                    run(cwd, "git", &["restore", "--source=HEAD", "--staged", "--worktree", "--", &literal(old)]).await?;
+                    let _ = run(cwd, "git", &["rm", "-q", "-f", "--cached", "--", &literal(path)]).await;
+                    let full = cwd.join(path);
+                    if full.exists() || full.is_symlink() {
+                        std::fs::remove_file(&full).with_context(|| format!("delete {path}"))?;
+                    }
+                } else if run(cwd, "git", &["cat-file", "-e", &format!("HEAD:{path}")]).await.is_ok() {
+                    run(cwd, "git", &["restore", "--source=HEAD", "--staged", "--worktree", "--", &literal(path)]).await?;
+                } else {
+                    // Staged but never committed: removing it is the discard.
+                    run(cwd, "git", &["rm", "-q", "-f", "--", &literal(path)]).await?;
+                }
+            }
+            None => bail!("{path} has no changes to discard."),
+        }
+    }
+    status(cwd).await
+}
+
+/// Stash the working tree (staged and unstaged), optionally with untracked
+/// files. Nothing to stash is named, not a silent success.
+pub async fn stash_create(cwd: &Path, message: Option<&str>, include_untracked: bool) -> Result<GitStatus> {
+    if let Some(blocker) = staging_blocker(cwd, true).await {
+        bail!(blocker);
+    }
+    let mut args = vec!["stash", "push"];
+    if include_untracked {
+        args.push("--include-untracked");
+    }
+    if let Some(message) = message.map(str::trim).filter(|m| !m.is_empty()) {
+        args.extend(["-m", message]);
+    }
+    let out = run(cwd, "git", &args).await?;
+    if out.contains("No local changes to save") {
+        bail!("Nothing to stash. The working tree is clean{}.", if include_untracked { "" } else { " (untracked files are not included)" });
+    }
+    status(cwd).await
+}
+
+/// Stash entries, newest first, with messages and creation times.
+pub async fn stash_list(cwd: &Path) -> Result<Vec<GitStash>> {
+    if let Some(blocker) = staging_blocker(cwd, false).await {
+        bail!(blocker);
+    }
+    let out = run(cwd, "git", &["stash", "list", "--format=%gd%x1f%ct%x1f%gs"]).await?;
+    Ok(parse_stash_list(&out))
+}
+
+pub(crate) fn parse_stash_list(out: &str) -> Vec<GitStash> {
+    out.lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, '\u{1f}');
+            let reference = parts.next()?;
+            let index: u32 = reference.strip_prefix("stash@{")?.strip_suffix('}')?.parse().ok()?;
+            let created_at: i64 = parts.next()?.parse().ok()?;
+            let message = parts.next().unwrap_or_default().to_string();
+            Some(GitStash { index, message, created_at })
+        })
+        .collect()
+}
+
+/// Apply, pop or drop one stash. A conflicted apply/pop is reported in plain
+/// language with the conflicted files named, and the entry is kept (git
+/// keeps it on a conflicted pop too), so nothing is lost silently.
+pub async fn stash_action(cwd: &Path, action: &str, index: u32) -> Result<GitStatus> {
+    if let Some(blocker) = staging_blocker(cwd, true).await {
+        bail!(blocker);
+    }
+    let reference = format!("stash@{{{index}}}");
+    if !stash_list(cwd).await?.iter().any(|stash| stash.index == index) {
+        bail!("There is no {reference}. It may already have been dropped or popped.");
+    }
+    if let Err(error) = run(cwd, "git", &["stash", action, &reference]).await {
+        let after = status(cwd).await.ok();
+        let conflicted: Vec<String> =
+            after.as_ref().map(|s| s.files.iter().filter(|f| f.conflicted).map(|f| f.path.clone()).collect()).unwrap_or_default();
+        if !conflicted.is_empty() {
+            bail!(
+                "{} {reference} conflicted in {}. Resolve the conflicts, then stage those files. The stash entry was kept.",
+                if action == "pop" { "Popping" } else { "Applying" },
+                conflicted.join(", ")
+            );
+        }
+        return Err(error);
+    }
+    status(cwd).await
 }
 
 /// Push the current branch as its own action. A force push uses
@@ -1394,12 +1590,6 @@ mod commit_push_tests {
         dir
     }
 
-    #[test]
-    fn porcelain_counts_split_staged_unstaged_and_conflicted() {
-        assert_eq!(porcelain_counts("M  a\n M b\n?? c\nMM d\nUU e\n"), (5, 2, 3, 1));
-        assert_eq!(porcelain_counts(""), (0, 0, 0, 0));
-    }
-
     #[tokio::test]
     async fn staged_only_commit_uses_the_exact_message_and_leaves_unstaged_behind() {
         let dir = repo("staged");
@@ -1428,6 +1618,99 @@ mod commit_push_tests {
         assert!(write_blocker(&dir).await.unwrap().contains("merge is in progress"));
         std::fs::remove_file(dir.join(".git/MERGE_HEAD")).unwrap();
         assert_eq!(write_blocker(&dir).await, None);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn porcelain_z_keeps_spaced_paths_and_rename_origins() {
+        let files = parse_porcelain_z("M  staged.txt\0 M both words.txt\0?? new file.txt\0R  renamed.txt\0old.txt\0UU clash.txt\0");
+        assert_eq!(files.len(), 5);
+        assert!(files[0].staged && !files[0].unstaged);
+        assert_eq!(files[1].path, "both words.txt");
+        assert!(files[1].unstaged);
+        assert!(files[2].untracked);
+        assert_eq!(files[3].old_path.as_deref(), Some("old.txt"));
+        assert!(files[4].conflicted && !files[4].staged);
+        assert_eq!(
+            parse_stash_list("stash@{0}\u{1f}1700000000\u{1f}On main: work\nstash@{2}\u{1f}1699999999\u{1f}WIP on main: abc init\n").len(),
+            2
+        );
+    }
+
+    #[tokio::test]
+    async fn stage_unstage_and_discard_work_per_file() {
+        let dir = repo("staging");
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "new\n").unwrap();
+        let status = stage_paths(&dir, &["a.txt".into()]).await.unwrap();
+        assert_eq!((status.staged_files, status.unstaged_files), (1, 1));
+        assert!(status.files.iter().find(|f| f.path == "a.txt").unwrap().staged);
+        assert!(status.files.iter().find(|f| f.path == "b.txt").unwrap().untracked);
+        // Unstage leaves the working tree alone.
+        let status = unstage_paths(&dir, &["a.txt".into()]).await.unwrap();
+        assert_eq!(status.staged_files, 0);
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "two\n");
+        // Stage both, then change a.txt again: discard removes staged and
+        // unstaged changes together, and deletes the staged new file.
+        stage_paths(&dir, &["a.txt".into(), "b.txt".into()]).await.unwrap();
+        std::fs::write(dir.join("a.txt"), "three\n").unwrap();
+        let status = discard_paths(&dir, &["a.txt".into(), "b.txt".into()]).await.unwrap();
+        assert_eq!(status.dirty_files, 0);
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "one\n");
+        assert!(!dir.join("b.txt").exists());
+        // Untracked discard deletes; escaping paths are refused.
+        std::fs::write(dir.join("c.txt"), "scratch\n").unwrap();
+        discard_paths(&dir, &["c.txt".into()]).await.unwrap();
+        assert!(!dir.join("c.txt").exists());
+        for bad in ["../outside.txt", "/etc/passwd", ".git/config", ""] {
+            assert!(stage_paths(&dir, &[bad.into()]).await.is_err(), "{bad}");
+        }
+        let error = discard_paths(&dir, &["a.txt".into()]).await.unwrap_err().to_string();
+        assert!(error.contains("no changes to discard"), "{error}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn stash_create_list_apply_pop_and_drop() {
+        let dir = repo("stash");
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        std::fs::write(dir.join("b.txt"), "untracked\n").unwrap();
+        // Without the untracked option b.txt stays; with a message it is listed.
+        let status = stash_create(&dir, Some("work in progress"), false).await.unwrap();
+        assert_eq!(status.dirty_files, 1);
+        let stashes = stash_list(&dir).await.unwrap();
+        assert_eq!(stashes.len(), 1);
+        assert!(stashes[0].message.contains("work in progress"), "{}", stashes[0].message);
+        assert!(stashes[0].created_at > 0);
+        // Apply keeps the entry; dropping then removes it.
+        stash_action(&dir, "apply", 0).await.unwrap();
+        assert_eq!(std::fs::read_to_string(dir.join("a.txt")).unwrap(), "two\n");
+        assert_eq!(stash_list(&dir).await.unwrap().len(), 1);
+        stash_action(&dir, "drop", 0).await.unwrap();
+        assert!(stash_list(&dir).await.unwrap().is_empty());
+        // Including untracked takes b.txt too; pop restores and drops.
+        stash_create(&dir, None, true).await.unwrap();
+        assert!(!dir.join("b.txt").exists());
+        stash_action(&dir, "pop", 0).await.unwrap();
+        assert!(dir.join("b.txt").exists());
+        assert!(stash_list(&dir).await.unwrap().is_empty());
+        // Clean tree and a missing entry are named, not silent.
+        let error = stash_action(&dir, "apply", 0).await.unwrap_err().to_string();
+        assert!(error.contains("no stash@{0}"), "{error}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_conflicted_pop_names_the_files_and_keeps_the_entry() {
+        let dir = repo("stash-conflict");
+        std::fs::write(dir.join("a.txt"), "stashed\n").unwrap();
+        stash_create(&dir, Some("clash"), false).await.unwrap();
+        std::fs::write(dir.join("a.txt"), "committed\n").unwrap();
+        git(&dir, &["add", "."]);
+        git(&dir, &["commit", "-q", "-m", "other"]);
+        let error = stash_action(&dir, "pop", 0).await.unwrap_err().to_string();
+        assert!(error.contains("conflicted in a.txt") && error.contains("kept"), "{error}");
+        assert_eq!(stash_list(&dir).await.unwrap().len(), 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

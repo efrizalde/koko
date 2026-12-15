@@ -2237,6 +2237,68 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             let cwd = std::path::PathBuf::from(&t.cwd);
             ok(crate::github::push_branch(&cwd, p.force, p.confirm_branch.as_deref(), p.confirm_remote.as_deref()).await.map_err(bad)?)
         }
+
+        GitStage::NAME | GitUnstage::NAME | GitDiscard::NAME => {
+            let p: GitPathsParams = parse(params)?;
+            let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            if matches!(t.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
+                return Err(RpcError::invalid_params("An agent run is in progress. Staging pauses until it finishes."));
+            }
+            if !t.members.is_empty() {
+                return Err(RpcError::invalid_params(
+                    "This chat spans several repositories. Stage, unstage and discard work per repository and are not available here yet.",
+                ));
+            }
+            let cwd = std::path::PathBuf::from(&t.cwd);
+            let result = match method {
+                GitStage::NAME => crate::github::stage_paths(&cwd, &p.paths).await,
+                GitUnstage::NAME => crate::github::unstage_paths(&cwd, &p.paths).await,
+                _ => crate::github::discard_paths(&cwd, &p.paths).await,
+            };
+            ok(result.map_err(bad)?)
+        }
+        GitStashCreate::NAME => {
+            let p: GitStashCreateParams = parse(params)?;
+            let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            if matches!(t.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
+                return Err(RpcError::invalid_params("An agent run is in progress. Stashing pauses until it finishes."));
+            }
+            if !t.members.is_empty() {
+                return Err(RpcError::invalid_params(
+                    "This chat spans several repositories. Stash works per repository and is not available here yet.",
+                ));
+            }
+            let cwd = std::path::PathBuf::from(&t.cwd);
+            ok(crate::github::stash_create(&cwd, p.message.as_deref(), p.include_untracked).await.map_err(bad)?)
+        }
+        GitStashList::NAME => {
+            let p: GitStashListParams = parse(params)?;
+            let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            if !t.members.is_empty() {
+                return ok(GitStashListResult { stashes: Vec::new() });
+            }
+            let cwd = std::path::PathBuf::from(&t.cwd);
+            ok(GitStashListResult { stashes: crate::github::stash_list(&cwd).await.map_err(bad)? })
+        }
+        GitStashApply::NAME | GitStashPop::NAME | GitStashDrop::NAME => {
+            let p: GitStashActionParams = parse(params)?;
+            let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            if matches!(t.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
+                return Err(RpcError::invalid_params("An agent run is in progress. Stash actions pause until it finishes."));
+            }
+            if !t.members.is_empty() {
+                return Err(RpcError::invalid_params(
+                    "This chat spans several repositories. Stash works per repository and is not available here yet.",
+                ));
+            }
+            let cwd = std::path::PathBuf::from(&t.cwd);
+            let action = match method {
+                GitStashApply::NAME => "apply",
+                GitStashPop::NAME => "pop",
+                _ => "drop",
+            };
+            ok(crate::github::stash_action(&cwd, action, p.index).await.map_err(bad)?)
+        }
         PrCreate::NAME => {
             let p: PrCreateParams = parse(params)?;
             let t = require_thread_project(state, &ctx.principal, p.thread_id)?;

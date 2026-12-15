@@ -4497,8 +4497,21 @@ export interface GitStatus {
   pull_request?: PullRequest | null;
   /** Why a folder that is a repository reads as not git, e.g. git refusing a folder another user owns. */
   issue?: string | null;
+  /** Every changed file with its staged/unstaged state. Absent from an older daemon. */
+  files?: GitFileStatus[];
   /** Group threads: one entry per member in project order, excluded ones too. The fields above are the primary's. */
   repos?: RepoGitStatus[];
+}
+
+/** One changed file: which side of the index its change sits on. */
+export interface GitFileStatus {
+  path: string;
+  /** A staged rename/copy's original path. */
+  old_path?: string;
+  staged?: boolean;
+  unstaged?: boolean;
+  untracked?: boolean;
+  conflicted?: boolean;
 }
 
 /** One member's git state in a group thread (the `GitStatus` fields are flattened in). */
@@ -4565,6 +4578,39 @@ export interface RepoPush {
   repo: string;
   branch: string;
   remote: string;
+}
+
+/** Stage, unstage or discard whole files by repository-relative path. The reply is the fresh status. */
+export interface GitPathsParams {
+  thread_id: ThreadId;
+  paths: string[];
+}
+
+export interface GitStashCreateParams {
+  thread_id: ThreadId;
+  message?: string;
+  include_untracked?: boolean;
+}
+
+export interface GitStashListParams {
+  thread_id: ThreadId;
+}
+
+/** One stash entry, newest first in the list. */
+export interface GitStash {
+  index: number;
+  message: string;
+  /** Unix seconds. */
+  created_at: number;
+}
+
+export interface GitStashListResult {
+  stashes: GitStash[];
+}
+
+export interface GitStashActionParams {
+  thread_id: ThreadId;
+  index: number;
 }
 
 export interface GitPushResult {
@@ -6695,6 +6741,14 @@ export interface Methods {
   "git.commit": [GitCommitParams, GitCommitResult];
   "git.commit_draft": [GitCommitDraftParams, GitCommitDraftResult];
   "git.push": [GitPushParams, GitPushResult];
+  "git.stage": [GitPathsParams, GitStatus];
+  "git.unstage": [GitPathsParams, GitStatus];
+  "git.discard": [GitPathsParams, GitStatus];
+  "git.stash_create": [GitStashCreateParams, GitStatus];
+  "git.stash_list": [GitStashListParams, GitStashListResult];
+  "git.stash_apply": [GitStashActionParams, GitStatus];
+  "git.stash_pop": [GitStashActionParams, GitStatus];
+  "git.stash_drop": [GitStashActionParams, GitStatus];
   "github.pr.create": [PrCreateParams, PullRequest];
   "github.pr.create_group": [PrCreateGroupParams, PrCreateGroupResult];
   "github.pr.list": [PrListParams, PrListResult];
