@@ -2097,6 +2097,14 @@ expression: schema_for!(EventsSubscribeResult)
               "$ref": "#/$defs/RewindConversation",
               "default": "forked"
             },
+            "removed_turn_ids": {
+              "description": "Turns this rewind removed; see the rewind event. Absent on\nentries projected from rewinds recorded before the ids were kept.",
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              }
+            },
             "at": {
               "type": "string",
               "format": "date-time"

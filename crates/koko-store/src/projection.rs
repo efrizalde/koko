@@ -134,6 +134,7 @@ pub fn should_omit_tool_output(output: &Value) -> bool {
 #[derive(Default, Clone)]
 struct TranscriptLookup {
     omit_tool_outputs: bool,
+    rewind: RewindState,
     users: std::collections::HashSet<MessageId>,
     assistants: std::collections::HashMap<MessageId, Vec<usize>>,
     turns: std::collections::HashMap<TurnId, Vec<usize>>,
@@ -173,7 +174,6 @@ pub struct TranscriptFold {
     unscoped_assistant_message: Option<(TurnId, MessageId)>,
     roots: std::collections::HashSet<(ThreadId, String)>,
     streams: ToolStreams,
-    rewind: RewindState,
 }
 
 /// Turns a rewind removed, as the fold has seen them so far. Assistant text
@@ -248,9 +248,8 @@ impl TranscriptFold {
             &mut self.last_turn_id,
             &mut self.unscoped_assistant_message,
             &mut self.roots,
-            &mut self.rewind,
             ev,
-            &self.lookup,
+            &mut self.lookup,
         );
         // Recovery can replace rows without changing length; resume/binding
         // only remove rows. Repeated root bindings need no full reindex.
@@ -536,9 +535,8 @@ fn apply_transcript_event(
     last_turn_id: &mut Option<TurnId>,
     unscoped_assistant_message: &mut Option<(TurnId, MessageId)>,
     roots: &mut std::collections::HashSet<(ThreadId, String)>,
-    rewind: &mut RewindState,
     ev: &ThreadEvent,
-    lookup: &TranscriptLookup,
+    lookup: &mut TranscriptLookup,
 ) {
     let mut last_turn_id_value = *last_turn_id;
     let mut unscoped_assistant_message_value = *unscoped_assistant_message;
@@ -546,9 +544,9 @@ fn apply_transcript_event(
         let turn_id = ev.turn_id;
         if matches!(ev.payload, EventPayload::TurnStarted { .. })
             && let Some(turn_id) = turn_id
-            && !rewind.order.contains(&turn_id)
+            && !lookup.rewind.order.contains(&turn_id)
         {
-            rewind.order.push(turn_id);
+            lookup.rewind.order.push(turn_id);
         }
         // Obsolete assistant output for a rewound turn, recorded after the
         // rewind: skip only the text and completions. Everything else (the
@@ -561,7 +559,7 @@ fn apply_transcript_event(
                 | EventPayload::AssistantThinkingCompleted { .. }
                 | EventPayload::AssistantMessageCompleted { .. }
                 | EventPayload::AssistantMessageBlocksRecovered { .. }
-        ) && rewind.is_removed(turn_id, last_turn_id_value)
+        ) && lookup.rewind.is_removed(turn_id, last_turn_id_value)
         {
             continue;
         }
@@ -1047,7 +1045,7 @@ fn apply_transcript_event(
             }
             EventPayload::WorkspaceReverted { to_turn_id, commit, files_restored, conversation, removed_turn_ids } => {
                 let Some(turn_id) = turn_id else { continue };
-                let removed_turn_ids = rewind.record(*to_turn_id, removed_turn_ids);
+                let removed_turn_ids = lookup.rewind.record(*to_turn_id, removed_turn_ids);
                 out.push(TranscriptEntry::Reverted {
                     turn_id,
                     seq: ev.seq,

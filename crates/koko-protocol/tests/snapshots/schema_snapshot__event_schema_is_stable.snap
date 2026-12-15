@@ -1571,6 +1571,14 @@ expression: schema_for!(ThreadEvent)
           "$ref": "#/$defs/RewindConversation",
           "default": "forked"
         },
+        "removed_turn_ids": {
+          "description": "Every turn the rewind removed (the target and later live turns),\nrecorded in the same append as the rewind itself so a late delta\nor completion for one of them can be recognised after a restart.\nAbsent on rewinds recorded before the ids were kept.",
+          "type": "array",
+          "items": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
         "kind": {
           "type": "string",
           "const": "workspace_reverted"
