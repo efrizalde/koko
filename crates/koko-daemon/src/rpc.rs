@@ -2749,8 +2749,18 @@ async fn dispatch_part_16(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         MachinesInfo::NAME => ok(crate::network::machine_info::info(state).await),
         MachinesLoad::NAME => {
             let p: MachinesLoadParams = parse(params)?;
-            let thread = require_thread_project(state, &ctx.principal, p.thread_id)?;
-            ok(tokio::task::spawn_blocking(move || crate::machine_load::sample(&thread.cwd)).await.map_err(internal)?)
+            // A thread names the workspace volume and proves project access. The
+            // machine-wide reading (the low-memory warning) names neither, so it
+            // is only for an unrestricted caller; a restricted one still gets the
+            // breakdown through a thread it may read, with other projects unnamed.
+            let cwd = match p.thread_id {
+                Some(thread_id) => Some(require_thread_project(state, &ctx.principal, thread_id)?.cwd),
+                None if ctx.principal.allowed_projects.is_none() && ctx.principal.allowed_machines.is_none() => None,
+                None => return Err(RpcError::forbidden("machine access restricted")),
+            };
+            let mut load = tokio::task::spawn_blocking(move || crate::machine_load::sample(cwd.as_deref())).await.map_err(internal)?;
+            load.memory = Some(crate::memory_pressure::report(state, &ctx.principal, load.memory_total_bytes, p.memory_detail).await);
+            ok(load)
         }
         // Daemon-to-daemon methods are answered on a session (`network::peers::dispatch`), never here.
         PeerOpsSync::NAME

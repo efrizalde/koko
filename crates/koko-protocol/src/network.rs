@@ -934,9 +934,73 @@ pub struct DoctorReport {
     pub generated_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct MachinesLoadParams {
-    pub thread_id: ThreadId,
+    /// The thread whose workspace volume the disk figures describe. Absent for a
+    /// machine-wide reading (the low-memory warning), which reports no disk figures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<ThreadId>,
+    /// Measure the per-process memory breakdown even at normal pressure. The
+    /// diagnostics panel asks for it; the warning poll leaves it off so an idle
+    /// machine never pays for a process-table walk.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub memory_detail: bool,
+}
+
+/// The operating system's memory-pressure level, where it reports one (macOS).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MemoryPressure {
+    Normal,
+    Warning,
+    Critical,
+    /// The system does not report a comparable level.
+    Unknown,
+}
+
+/// One agent's estimated share of the combined footprint: a thread's harness and
+/// the processes it started, or a server several threads share, grouped by provider.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MemoryContributor {
+    /// The thread to open to stop this agent. Absent for a shared server and for
+    /// processes whose thread is gone or not the caller's to see.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<ThreadId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<ProviderKind>,
+    /// One process serving several threads, counted once under its provider.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub shared: bool,
+    pub bytes: u64,
+    pub processes: u32,
+}
+
+/// What Koko itself is using, estimated per process and counted once each: the
+/// desktop app, the daemon, agents and terminals with their child processes.
+/// The byte figures are absent when nothing measured them (a warning poll at
+/// normal pressure, or a system whose process table cannot be read).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct MachineMemory {
+    pub pressure: MemoryPressure,
+    /// Show the low-memory warning: pressure is warning or critical and the
+    /// combined footprint passed `threshold_bytes`, held through short dips.
+    pub warning: bool,
+    pub threshold_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daemon_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agents_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminals_bytes: Option<u64>,
+    /// The largest agents first.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub contributors: Vec<MemoryContributor>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
@@ -947,6 +1011,8 @@ pub struct MachineLoad {
     pub memory_available_bytes: u64,
     pub disk_total_bytes: Option<u64>,
     pub disk_free_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<MachineMemory>,
 }
 
 // ---- machines.info ----
