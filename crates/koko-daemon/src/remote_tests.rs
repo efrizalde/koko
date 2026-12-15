@@ -88,6 +88,7 @@ impl Host {
             tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: None,
+            comparison_group_id: None,
             read_only: false,
             subagent: None,
             delegation: None,
@@ -317,6 +318,7 @@ async fn ordinary_worktree_cleanup_rpc_retains_thread_and_source_association() {
             members: None,
             base_branches: None,
             quoted_from: None,
+            comparison_group_id: None,
         })
         .await
         .unwrap();
@@ -3260,6 +3262,7 @@ async fn project_scoped_token_isolates_rpc_http_and_wildcard_ws_broadcasts() {
             tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: None,
+            comparison_group_id: None,
             read_only: false,
             subagent: None,
             delegation: None,

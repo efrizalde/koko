@@ -747,6 +747,12 @@ pub struct Thread {
     /// agent. Bounded by [`normalize_thread_tags`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// Set when this thread is one run of a model comparison (#42): every
+    /// sibling started from the same prompt carries the same group id, so
+    /// clients can cross-link them. Written once at creation; settling or
+    /// archiving one sibling never touches the others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comparison_group_id: Option<String>,
 }
 
 /// The most tags one thread carries: enough to organize, few enough that a

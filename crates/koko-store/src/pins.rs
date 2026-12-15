@@ -259,6 +259,7 @@ mod tests {
             branch: None,
             tags: Vec::new(),
             quoted_from: None,
+            comparison_group_id: None,
         };
         store.thread_upsert(&thread).unwrap();
         thread

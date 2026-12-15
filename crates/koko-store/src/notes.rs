@@ -839,6 +839,7 @@ mod tests {
             tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: None,
+            comparison_group_id: None,
             read_only: false,
             subagent: None,
             delegation: None,

@@ -256,6 +256,7 @@ impl Orchestrator {
             // The fork starts with a copy of the source's tags, then edits its own.
             tags: source.tags.clone(),
             quoted_from: None,
+            comparison_group_id: None,
         };
         self.inner.store.thread_upsert(&thread)?;
         self.inner.store.thread_set_tags(thread.id, &thread.tags)?;

@@ -56,7 +56,7 @@ function restoreChat(item: OutboxItem) {
   const listed = logical ? logical.instances.find((i) => i.machineId === local)?.project.id ?? logical.primary.project.id : FREE_CHAT_PROJECT_ID
   const messageId = params.message_id
   const thread = {
-    ...optimisticThread({ id: threadId, projectId: listed, provider: params.provider, model: params.model ?? null, effort: params.effort ?? null, permissionMode: params.permission_mode ?? 'supervised', message: params.message, now: new Date(item.created_at) }),
+    ...optimisticThread({ id: threadId, projectId: listed, provider: params.provider, model: params.model ?? null, effort: params.effort ?? null, permissionMode: params.permission_mode ?? 'supervised', message: params.message, comparisonGroupId: params.comparison_group_id ?? null, now: new Date(item.created_at) }),
     title: params.title ?? titleFromMessage(params.message),
     machineId: item.target,
     offline: true,

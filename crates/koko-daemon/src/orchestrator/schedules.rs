@@ -1813,6 +1813,7 @@ impl Orchestrator {
                 members: None,
                 base_branches: None,
                 quoted_from: None,
+                comparison_group_id: None,
             })
             .await?;
         Ok(ScheduleLaunchResult::Started { thread_id: thread.id, check_output })
