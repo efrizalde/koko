@@ -4430,6 +4430,7 @@ impl Orchestrator {
             if !self.commit_resent_turn(turn_id, &live, resend.as_ref()).await {
                 return Ok(());
             }
+            live.session.set_acp_idle_limit(self.inner.settings.get().acp_idle_limit);
             live.session.compact().await
         } else {
             match self.portable_message(&thread, &message).and_then(|portable| self.workspace_transition_message(&thread, &portable)) {
@@ -4508,6 +4509,8 @@ impl Orchestrator {
                     if !self.commit_resent_turn(turn_id, &live, resend.as_ref()).await {
                         return Ok(());
                     }
+                    // The idle bound in force as this turn is sent; a later change is the next turn's.
+                    live.session.set_acp_idle_limit(self.inner.settings.get().acp_idle_limit);
                     let sent = live.session.send_message(&message_id.to_string(), &provider_message).await;
                     if sent.is_ok() {
                         if let Some((revision, _)) = brief_update {
