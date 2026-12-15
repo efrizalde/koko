@@ -117,9 +117,11 @@ mod schedule_remote_tests {
 
         /// Run now on b, and the agent b started for it.
         async fn run(&self) -> (ScheduleRun, ScheduleChild) {
+            // The agent b starts for this run, not one an earlier run left in the list.
+            let before = self.spawned.lock().unwrap().len();
             let run = self.a.state.orchestrator.schedule_run_now(self.schedule.id).await.unwrap();
             assert_eq!((run.outcome, run.machine_id.clone()), (ScheduleRunOutcome::Started, self.b.id()), "{:?}", run.reason);
-            let agent = eventually(|| async { self.spawned.lock().unwrap().last().cloned() }).await;
+            let agent = eventually(|| async { self.spawned.lock().unwrap().get(before).cloned() }).await;
             eventually(|| async { agent.transcript().await.contains("Check the nightly build").then_some(()) }).await;
             (run, ScheduleChild(agent))
         }
