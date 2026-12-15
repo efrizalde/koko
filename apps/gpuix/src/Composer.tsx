@@ -135,6 +135,7 @@ import { budgetLabel, budgetUsage, checkBudget } from '../../../packages/koko-cl
 import { pastedTextName, scanLargePaste, withPasteInline, withoutPaste, type LargePaste } from './composer/largePaste.ts'
 import { PasteNotice } from './composer/PasteNotice.tsx'
 import { BranchNotice } from './composer/BranchNotice.tsx'
+import { SnoozeStrip } from './composer/SnoozeStrip.tsx'
 import { secretMentionPart, type MentionPart } from '../../../packages/koko-client/src/userInput.ts'
 import { PanelEnter, PanelPresence } from './requests/Panel.tsx'
 import { useThreadCommands } from './composer/commands.ts'
@@ -161,6 +162,7 @@ import type { PaintTransformProps } from '@gpuix/native/host'
 import { hoverPressTransform } from './motion/press.ts'
 import { describe, machineNameOf, problemLine } from './problems/describe.ts'
 import { toastProblem } from './problems/toast.ts'
+import { undoToast } from './nav/undo.ts'
 import {
   launchNewChat,
   ensureLoaded,
@@ -355,7 +357,7 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
         provider: next, project_id: ownProjectId(thread), force_refresh: force,
       })}
       placeholderEnter={placeholderEnter}
-      above={<>{armed && <ArmedSwitch thread={thread} target={armed} onCancel={() => chooseTarget(thread.provider, thread.model ?? undefined, thread.effort ?? undefined, true)} />}<BranchNotice thread={thread} active={running} /></>}
+      above={<>{armed && <ArmedSwitch thread={thread} target={armed} onCancel={() => chooseTarget(thread.provider, thread.model ?? undefined, thread.effort ?? undefined, true)} />}<BranchNotice thread={thread} active={running} /><SnoozeStrip thread={thread} /></>}
       machinePicker={thread.machineId ? <ThreadMachine machineId={thread.machineId} testId="composer-machine" /> : undefined}
       remoteMachineName={thread.machineId && thread.machineId !== machineHub().localMachineId ? machineNameOf(thread.machineId) ?? 'another machine' : undefined}
     />
@@ -1835,7 +1837,7 @@ export function ComposerView(input: ComposerViewProps) {
                       </Label>
                     </div>
                     <Button variant="ghost" size="sm" testId={`stash-restore-${entry.id}`} onClick={() => restoreStash(entry)}>Restore</Button>
-                    <IconButton testId={`stash-delete-${entry.id}`} label="Delete stashed prompt" icon={G.x} glyph={12} size="sm" onClick={() => stashes.remove(entry.id)} />
+                    <IconButton testId={`stash-delete-${entry.id}`} label="Delete stashed prompt" icon={G.x} glyph={12} size="sm" onClick={() => { stashes.remove(entry.id); undoToast('Draft discarded', () => { stashes.add(entry) }) }} />
                   </div>
                 ))}
               </div>

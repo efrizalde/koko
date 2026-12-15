@@ -105,3 +105,13 @@ test("attention items keep fresh failures and drop expired ones together", () =>
   const items = attentionItems([stale, fresh], { now: FAILED_AT + FAILED_ATTENTION_TTL_MS });
   expect(items.map((i) => i.thread.id)).toEqual(["fresh"]);
 });
+
+test("a snoozed thread claims no attention until it wakes, except when blocked", () => {
+  const snoozed = thread({ id: "s", status: "failed", snoozed_indefinitely: true });
+  expect(attentionKind(snoozed, { now: FAILED_AT })).toBeNull();
+  expect(threadAttention(snoozed, { now: FAILED_AT, unread: { s: true } }).unread).toBe(false);
+  const blocked = thread({ id: "b", status: "awaiting-approval", snoozed_indefinitely: true });
+  expect(attentionKind(blocked, { now: FAILED_AT })).toBe("blocked");
+  const expired = thread({ id: "e", status: "failed", snoozed_until: new Date(FAILED_AT - 1000).toISOString() });
+  expect(attentionKind(expired, { now: FAILED_AT })).toBe("failed");
+});

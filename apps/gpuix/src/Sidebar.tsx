@@ -38,6 +38,7 @@ import {
   NoThreadsRow,
   GoneCopyRow,
   OlderRow,
+  SnoozedRow,
   ArchivedRow,
   ProjectHeader,
   RecentsHeader,
@@ -110,6 +111,7 @@ export function Sidebar() {
   const projectOrder = useNav((s) => s.projectOrder)
   const composerDrafts = useNav((s) => s.composerDrafts)
   const olderOpen = useNav((s) => s.olderOpen)
+  const snoozedOpen = useNav((s) => s.snoozedOpen)
   // Advances at each failed-attention expiry so rows rebuild and markers clear live.
   const attentionNow = useNav((s) => s.attentionNow)
   const archivedCounts = useApp((s) => s.archivedCounts)
@@ -131,13 +133,13 @@ export function Sidebar() {
         showAll,
         omitted,
         expanded,
-        nav: { children, activity, unread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, sidebarView, activityCollapsed, settled, pending },
+        nav: { children, activity, unread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, snoozedOpen, sidebarView, activityCollapsed, settled, pending },
         archivedCounts,
         goneCopies: goneCopiesOf,
         now: Date.now(),
         space: { id: space?.id ?? null, count: spaceCount },
       }),
-    [space, spaceCount, projects, threads, selectedId, draft, onHome, collapsed, showAll, omitted, expanded, children, activity, unread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, archivedCounts, attentionNow, sidebarView, activityCollapsed, settled, pending],
+    [space, spaceCount, projects, threads, selectedId, draft, onHome, collapsed, showAll, omitted, expanded, children, activity, unread, dismissed, filter, attentionFilter, projectOrder, composerDrafts, attentionDismissals, mentionReminders, olderOpen, snoozedOpen, archivedCounts, attentionNow, sidebarView, activityCollapsed, settled, pending],
   )
   const toggleChildren = useCallback((id: string, open: boolean) => {
     markDisclosure()
@@ -149,6 +151,13 @@ export function Sidebar() {
     if (open[id]) delete open[id]
     else open[id] = true
     setNav({ olderOpen: open })
+  }, [])
+  const toggleSnoozed = useCallback((id: string) => {
+    markDisclosure()
+    const open = { ...getNav().snoozedOpen }
+    if (open[id]) delete open[id]
+    else open[id] = true
+    setNav({ snoozedOpen: open })
   }, [])
   const loadOlder = useCallback((id: string) => {
     void loadMoreThreads(id).catch((e) => console.error('[sidebar] Unable to load more threads:', e))
@@ -238,6 +247,7 @@ export function Sidebar() {
         else if (row.kind === 'section') toggleActivitySection(row)
         else if (row.kind === 'more') (row.older ? loadOlder : toggleMore)(row.projectId)
         else if (row.kind === 'older') toggleOlder(row.projectId)
+        else if (row.kind === 'snoozed') toggleSnoozed(row.projectId)
         else if (row.kind === 'archived') setNav({ archived: { projectId: row.projectId } })
         return
       case 'right':
@@ -245,15 +255,17 @@ export function Sidebar() {
         else if (row.kind === 'section' && !row.open) toggleActivitySection(row)
         else if ((row.kind === 'thread' || row.kind === 'child') && row.childCount > 0 && !row.childrenOpen) toggleChildren(row.thread.id, true)
         else if (row.kind === 'older' && !row.open) toggleOlder(row.projectId)
+        else if (row.kind === 'snoozed' && !row.open) toggleSnoozed(row.projectId)
         return
       case 'left':
         if (row.kind === 'project' && row.open) toggleProjectRow(row.project.id)
         else if (row.kind === 'section' && row.open) toggleActivitySection(row)
         else if ((row.kind === 'thread' || row.kind === 'child') && row.childrenOpen) toggleChildren(row.thread.id, false)
         else if (row.kind === 'older' && row.open) toggleOlder(row.projectId)
+        else if (row.kind === 'snoozed' && row.open) toggleSnoozed(row.projectId)
         return
     }
-  }, [moveCursor, toggleChildren, toggleMore, toggleOlder, loadOlder])
+  }, [moveCursor, toggleChildren, toggleMore, toggleOlder, toggleSnoozed, loadOlder])
   const kb = useMemo<RowKeyboard>(() => ({
     onFocus: (key) => { setCursorKey(key); noteRegionFocus('sidebar') },
     onKey: onCursorKey,
@@ -269,7 +281,7 @@ export function Sidebar() {
     },
     visible: () => getState().sidebarOpen && getNav().page === 'home' && !getNav().settingsOpen,
   }), [focusRow])
-  const ctx: RowContext = { selectedId: effectiveSelectedId, cursorKey, unread, composerDrafts, toggleChildren, toggleMore, toggleOlder, loadOlder, kb }
+  const ctx: RowContext = { selectedId: effectiveSelectedId, cursorKey, unread, composerDrafts, toggleChildren, toggleMore, toggleOlder, toggleSnoozed, loadOlder, kb }
   const entryCache = useRef(new Map<string, CachedRowEntry>())
   const entries = useMemo<SidebarWindowEntry[]>(() => {
     const items = withGroups(rows, groups)
@@ -320,7 +332,7 @@ export function Sidebar() {
         cached.kb === kb &&
         cached.toggleChildren === toggleChildren &&
         cached.toggleMore === toggleMore &&
-        cached.toggleOlder === toggleOlder &&
+        cached.toggleOlder === toggleOlder && cached.toggleSnoozed === toggleSnoozed &&
         cached.loadOlder === loadOlder &&
         sameSidebarRow(cached.row, row)
       ) {
@@ -334,6 +346,7 @@ export function Sidebar() {
         toggleChildren,
         toggleMore,
         toggleOlder,
+        toggleSnoozed,
         loadOlder,
         kb,
       }
@@ -359,6 +372,7 @@ export function Sidebar() {
         toggleChildren,
         toggleMore,
         toggleOlder,
+        toggleSnoozed,
         loadOlder,
         entry,
       })
@@ -367,7 +381,7 @@ export function Sidebar() {
     for (const k of entryCache.current.keys()) if (!keep.has(k)) entryCache.current.delete(k)
     next.push(END_ENTRY)
     return next
-  }, [rows, groups, effectiveSelectedId, cursorKey, unread, composerDrafts, risen, kb, toggleChildren, toggleMore, toggleOlder, loadOlder, finish])
+  }, [rows, groups, effectiveSelectedId, cursorKey, unread, composerDrafts, risen, kb, toggleChildren, toggleMore, toggleOlder, toggleSnoozed, loadOlder, finish])
   const sticky = stickyKey ? entryCache.current.get(stickyKey)?.row : undefined
   const returnToHeader = useCallback((key: string) => {
     const index = entries.findIndex(entry => entry.key === key)
@@ -439,6 +453,7 @@ type RowContext = {
   toggleChildren: (id: string, open: boolean) => void
   toggleMore: (id: string) => void
   toggleOlder: (id: string) => void
+  toggleSnoozed: (id: string) => void
   loadOlder: (id: string) => void
   kb?: RowKeyboard
 }
@@ -456,6 +471,7 @@ type CachedRowEntry = {
   toggleChildren: (id: string, open: boolean) => void
   toggleMore: (id: string) => void
   toggleOlder: (id: string) => void
+  toggleSnoozed: (id: string) => void
   loadOlder: (id: string) => void
   entry: SidebarWindowEntry
 }
@@ -499,6 +515,7 @@ function sameSidebarRow(a: Row, b: Row): boolean {
       return a.projectId === o.projectId && a.projectName === o.projectName && a.count === o.count && a.showAll === o.showAll && a.older === o.older
     }
     case 'older': return a.projectId === (b as typeof a).projectId && a.open === (b as typeof a).open
+    case 'snoozed': return a.projectId === (b as typeof a).projectId && a.open === (b as typeof a).open
     case 'archived': return a.projectId === (b as typeof a).projectId
     case 'no-threads': return true
     case 'empty-space': return a.onlySpace === (b as typeof a).onlySpace
@@ -578,6 +595,8 @@ function renderRow(row: Row, ctx: RowContext) {
       return <MoreRow key={row.key} projectId={row.projectId} projectName={row.projectName} count={row.count} showAll={row.showAll} older={row.older} onToggle={row.older ? ctx.loadOlder : ctx.toggleMore} kb={ctx.kb} cursorFocused={focused} />
     case 'older':
       return <OlderRow key={row.key} projectId={row.projectId} open={row.open} onToggle={ctx.toggleOlder} kb={ctx.kb} cursorFocused={focused} />
+    case 'snoozed':
+      return <SnoozedRow key={row.key} projectId={row.projectId} open={row.open} onToggle={ctx.toggleSnoozed} kb={ctx.kb} cursorFocused={focused} />
     case 'archived':
       return <ArchivedRow key={row.key} projectId={row.projectId} kb={ctx.kb} cursorFocused={focused} />
     case 'no-threads':

@@ -1,5 +1,6 @@
 // What makes a thread row ask for the reader: a waiting request, a failed turn, a finished one not yet seen.
 // The rules the desktop and GPUIX sidebars share (`threadAttentionKind`), over plain records so the mobile list uses them too.
+import { isSnoozed } from "./snooze.ts";
 import type { PendingRequestKind, Thread, ThreadActivitySummary } from "./types.ts";
 
 export type AttentionKind = "blocked" | "failed" | "done";
@@ -74,6 +75,10 @@ export function attentionKind(thread: Thread, signals: AttentionSignals): Attent
           ? "done"
           : null;
   if (!kind) return null;
+  // A snoozed thread claims no attention until it wakes; a blocked one still
+  // does, since the daemon wakes it for the request and it must never wait
+  // silently behind the snooze in the meantime.
+  if (kind !== "blocked" && isSnoozed(thread, signals.now ?? Date.now())) return null;
   // A failure nobody acted on for the whole bound has been triaged by neglect: its claim expires, quietly. Blocked
   // and finished-unseen claims never expire, and an unreadable timestamp keeps the claim rather than dropping it.
   if (kind === "failed") {
@@ -104,7 +109,7 @@ export function threadAttention(thread: Thread, signals: AttentionSignals): Thre
   return {
     kind: attentionKind(thread, signals),
     badge: pendingBadge(thread.status, signals.pending?.[thread.id]),
-    unread: thread.status !== "archived" && !!signals.unread?.[thread.id],
+    unread: thread.status !== "archived" && !!signals.unread?.[thread.id] && !isSnoozed(thread, signals.now ?? Date.now()),
   };
 }
 

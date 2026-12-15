@@ -43,7 +43,7 @@ export interface SidebarFilter {
   tag: string | null
 }
 
-export type ActivitySection = 'pinned' | 'active' | 'working' | 'settled'
+export type ActivitySection = 'pinned' | 'active' | 'working' | 'snoozed' | 'settled'
 
 export interface NavState {
   page: Page
@@ -63,6 +63,10 @@ export interface NavState {
   archived: { projectId: string } | null
   /** Projects whose Older group the reader opened. Kept with the panel's other preferences. */
   olderOpen: Record<string, true>
+  /** Projects whose Snoozed group the reader opened. Kept with the panel's other preferences. */
+  snoozedOpen: Record<string, true>
+  /** The last deadline wake each thread reminded about (`snooze_woke_at`), so a reminder fires at most once per snooze. */
+  snoozeWokeSeen: Record<string, string>
   sidebarView: 'projects' | 'activity'
   activityCollapsed: Partial<Record<ActivitySection, boolean>>
   settled: Record<string, { seq: number; at: number }>
@@ -122,6 +126,8 @@ const initialNav: NavState = {
   sessions: null,
   archived: null,
   olderOpen: {},
+  snoozedOpen: {},
+  snoozeWokeSeen: {},
   sidebarView: 'projects',
   activityCollapsed: {},
   settled: {},

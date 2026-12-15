@@ -115,7 +115,9 @@ pub fn classify(tool: &str) -> ToolClass {
         "koko_list_terminals" | "koko_read_terminal" => ToolClass::TerminalRead,
         "koko_run_in_terminal" => ToolClass::TerminalRun,
         "koko_note_create" | "koko_note_append" | "koko_note_update" | "koko_task_create" | "koko_task_update" => ToolClass::NoteWrite,
-        "koko_thread_send" | "koko_thread_interrupt" | "koko_thread_rename" | "koko_preview_open" => ToolClass::Operate,
+        "koko_thread_send" | "koko_thread_interrupt" | "koko_thread_rename" | "koko_thread_snooze" | "koko_preview_open" => {
+            ToolClass::Operate
+        }
         MACHINES_TOOL => ToolClass::Machines,
         "koko_agent_delegate" | "koko_agent_status" | "koko_agent_cancel" | "koko_agent_wait" => ToolClass::Delegation,
         name if name.starts_with("koko_computer_") => ToolClass::Computer,
@@ -183,7 +185,9 @@ pub fn fenced(cap: PermissionMode) -> bool {
 /// machine's work created.
 pub fn changes_thread(tool: &str, args: &Value) -> Option<ThreadId> {
     match tool {
-        "koko_thread_send" | "koko_thread_interrupt" | "koko_thread_rename" => args.get("thread_id")?.as_str()?.parse().ok(),
+        "koko_thread_send" | "koko_thread_interrupt" | "koko_thread_rename" | "koko_thread_snooze" => {
+            args.get("thread_id")?.as_str()?.parse().ok()
+        }
         _ => None,
     }
 }
@@ -224,7 +228,7 @@ pub fn offer_machine_args(tools: &mut [NativeToolDefinition]) {
             MACHINE_ARG_HELP
         };
         properties.entry(MACHINE_ARG).or_insert_with(|| json!({"type": ["string", "null"], "description": help}));
-        if tool.name == "koko_thread_rename" {
+        if tool.name == "koko_thread_rename" || tool.name == "koko_thread_snooze" {
             // Locally the tool renames the caller's own thread and takes no
             // identifier; only a forwarded call names its thread (#416).
             properties.entry("thread_id").or_insert_with(|| {

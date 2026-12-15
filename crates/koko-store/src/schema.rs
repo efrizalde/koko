@@ -1015,6 +1015,16 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE threads ADD COLUMN branch TEXT;
     COMMIT;
     ",
+    // Snooze (#47): a deadline or an indefinite flag on the thread itself, plus when
+    // the last timed snooze woke it. Only `threads.update` and the wake paths write
+    // them; a thread upsert never touches them.
+    "
+    BEGIN;
+    ALTER TABLE threads ADD COLUMN snoozed_until TEXT;
+    ALTER TABLE threads ADD COLUMN snoozed_indefinitely INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE threads ADD COLUMN snooze_woke_at TEXT;
+    COMMIT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {

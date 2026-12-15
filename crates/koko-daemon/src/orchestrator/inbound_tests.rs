@@ -267,6 +267,9 @@ async fn below_full_access_a_call_may_change_only_threads_the_calling_machine_st
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            snoozed_until: None,
+            snoozed_indefinitely: false,
+            snooze_woke_at: None,
             diff_layout: None,
             branch: None,
             tags: Vec::new(),
@@ -828,6 +831,9 @@ async fn restart_closes_open_record_turns_declines_cards_and_archives_listing_on
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            snoozed_until: None,
+            snoozed_indefinitely: false,
+            snooze_woke_at: None,
             diff_layout: None,
             branch: None,
             tags: Vec::new(),
@@ -937,6 +943,8 @@ async fn writes_to_a_record_thread_are_refused_with_the_typed_problem() {
             keep_out_of_older: None,
             diff_layout: None,
             tags: None,
+            snoozed_until: None,
+            snooze_indefinitely: None,
             move_out_of_older: false,
         })
         .unwrap_err();
@@ -952,6 +960,8 @@ async fn writes_to_a_record_thread_are_refused_with_the_typed_problem() {
             keep_out_of_older: None,
             diff_layout: None,
             tags: None,
+            snoozed_until: None,
+            snooze_indefinitely: None,
             move_out_of_older: false,
         })
         .await

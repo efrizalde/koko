@@ -3,7 +3,7 @@ import { paneRects } from '../split/Workspace.tsx'
 // Window shortcuts (`App.tsx` `useHotkey` + `state/navigation.ts`): F6 / Shift+F6 cycle the workspace's
 // focus areas (sidebar, conversation, composer, dock; Settings: section list, content), ⌘N new chat,
 // ⌘B thread panel, ⌘K search, ⌘[ / ⌘] back and forward, ⌘↑ a subagent's
-// parent, ⌘, Settings, ⌘⇧U mark the open thread unread, ⌘⇧A the next thread
+// parent, ⌘, Settings, ⌘⇧U mark the open thread unread, ⌘⇧Z snooze the open thread, ⌘Z undo the newest sidebar action (outside text editing), ⌘⇧A the next thread
 // needing attention (`nav/attention.ts`), ⌘⇧C copy the active surface's link
 // or path (#332, `nav/copySurface.ts`: a text selection wins, then the dock
 // or pulls page when they hold focus, else the focused tab). In-thread tabs (ADE-54): ⌘1 the chat, ⌘2–⌘9 the tabs (⌘9 the
@@ -42,6 +42,9 @@ import { terminalHasFocus } from '../terminal/focus.ts'
 import { kitOverlayOpen } from '../kit/AlertDialog.tsx'
 import { cycleFocusRegion } from './focusRegions.ts'
 import { copyActiveSurface } from './copySurfaceAction.ts'
+import { showDialog } from '../dialogs/store.ts'
+import { editableHasFocus } from '../platform/editableFocus.ts'
+import { runLatestUndo } from './undo.ts'
 import { resetZoom, zoomIn, zoomKey, zoomOut } from '../shell/uiZoom.ts'
 
 type Handler = (event: EventPayload) => boolean | void
@@ -134,6 +137,15 @@ function shortcut(event: EventPayload): boolean {
     return true
   }
   if (key === 'a' && m?.shift && home && !nav.paletteOpen) return goToNextAttention()
+  // ⌘⇧Z snoozes the open thread (the preset/custom dialog); ⌘Z outside text
+  // editing undoes the newest sidebar action (#47).
+  if (key === 'z' && m?.shift && home && !nav.paletteOpen) {
+    const id = getState().selectedId
+    if (!id) return false
+    showDialog({ kind: 'snooze', threadId: id })
+    return true
+  }
+  if (key === 'z' && !m?.shift && home && !nav.paletteOpen && !editableHasFocus()) return runLatestUndo()
   // ⌘⇧C (#332): the palette and open dialogs keep their keys; everywhere else the chord is consumed,
   // with a quiet word when the active surface has no reference.
   if (key === 'c' && m?.shift && !nav.paletteOpen && !kitOverlayOpen()) { void copyActiveSurface(); return true }
@@ -183,5 +195,5 @@ const isShortcut = (event: EventPayload) => {
   if (isFocusGroupModifier(m, 'any') && ARROWS.has(event.key ?? '')) return true
   if (isBackKey(event) || isForwardKey(event) || isOpenParentKey(event)) return true
   if (zoomKey(event)) return true
-  return isPrimaryChord(m, { shift: 'any' }) && (!m?.shift || event.key === '\\' || event.key === 't' || event.key === 'w' || event.key === 'u' || event.key === 'a' || event.key === 'c')
+  return isPrimaryChord(m, { shift: 'any' }) && (!m?.shift || event.key === '\\' || event.key === 't' || event.key === 'w' || event.key === 'u' || event.key === 'a' || event.key === 'c' || event.key === 'z')
 }

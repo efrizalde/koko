@@ -54,6 +54,7 @@ export const androidIcons = {
   globe: "language",
   hammer: "construction",
   bell: "notifications",
+  moon: "dark_mode",
   iphone: "smartphone",
   italic: "format_italic",
   key: "key",

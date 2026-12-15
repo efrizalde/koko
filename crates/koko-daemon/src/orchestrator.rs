@@ -79,6 +79,7 @@ pub use schedules::ScheduleError;
 mod secret_request;
 mod session_clear;
 mod settle;
+mod snooze;
 mod spaces;
 mod subagent_messaging;
 pub(crate) mod subagents;
@@ -499,6 +500,9 @@ impl Orchestrator {
             }
             if name == thread_rename::TOOL {
                 return self.execute_thread_rename(thread, arguments);
+            }
+            if name == snooze::TOOL {
+                return self.execute_thread_snooze(thread, arguments);
             }
             let mut value = self.inner.app_tools.execute(thread_id, name, arguments).await?;
             if name == "koko_thread_context" {
@@ -2161,6 +2165,9 @@ impl Orchestrator {
         ) {
             self.track_child_question(&ev);
         }
+        // A snoozed thread wakes at once for an approval, a question, a failure
+        // or a new message: it never silently blocks behind the snooze.
+        self.wake_on_event(thread_id, &ev.payload);
         if task_order.is_some() {
             self.track_task_run(&ev);
         }
@@ -2214,6 +2221,10 @@ impl Orchestrator {
             thread.branch = current.branch;
             // Only `threads.update`'s tag edit changes them; a stale copy must not undo it.
             thread.tags = current.tags;
+            // Only the snooze paths (`snooze.rs`) change these; a stale copy must not undo them.
+            thread.snoozed_until = current.snoozed_until;
+            thread.snoozed_indefinitely = current.snoozed_indefinitely;
+            thread.snooze_woke_at = current.snooze_woke_at;
         }
         thread.updated_at = Utc::now();
         self.inner.store.thread_upsert(&thread)?;
@@ -2537,6 +2548,9 @@ impl Orchestrator {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            snoozed_until: None,
+            snoozed_indefinitely: false,
+            snooze_woke_at: None,
             diff_layout: None,
             branch: None,
             tags: Vec::new(),
@@ -2783,6 +2797,9 @@ impl Orchestrator {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            snoozed_until: None,
+            snoozed_indefinitely: false,
+            snooze_woke_at: None,
             diff_layout: None,
             branch,
             tags: Vec::new(),
@@ -2912,9 +2929,10 @@ impl Orchestrator {
         if t.inbound.is_some() {
             return Err(inbound::record_thread_refused(&t));
         }
-        let only_quiet = (params.diff_layout.is_some() || params.tags.is_some())
-            && params.title.is_none()
-            && params.pinned.is_none()
+        // Pinning, snoozing and waking are organizing like a tag edit: they
+        // publish quietly, keeping `updated_at`, so Undo restores the exact
+        // prior place in the lists.
+        let only_quiet = params.title.is_none()
             && params.permission_mode.is_none()
             && params.model.is_none()
             && params.effort.is_none()
@@ -2926,6 +2944,11 @@ impl Orchestrator {
         }
         if let Some(p) = params.pinned {
             t.pinned = p;
+            // The quiet publish re-reads the row, so the pin lands in the store
+            // first (a thread upsert writes `pinned` and nothing organizing).
+            if only_quiet {
+                self.inner.store.thread_upsert(&t)?;
+            }
         }
         self.update_older_fields(&t, params.keep_out_of_older, params.move_out_of_older)?;
         if let Some(m) = params.permission_mode {
@@ -2943,6 +2966,7 @@ impl Orchestrator {
         if let Some(tags) = params.tags {
             self.inner.store.thread_set_tags(t.id, &normalize_thread_tags(&tags))?;
         }
+        self.update_snooze_fields(&t, params.snoozed_until, params.snooze_indefinitely)?;
         // A layout choice or a tag edit alone is organizing, not activity: publish it
         // without bringing the thread to the top of its list or restarting its
         // Older clock (the Older sweep's quiet publish, `older.rs`).
@@ -3001,6 +3025,8 @@ impl Orchestrator {
         }
         {
             let _command = self.inner.commands.lock().map_err(|_| anyhow!("command lock poisoned"))?;
+            // Archiving ends any snooze: an unarchived thread comes back awake.
+            self.inner.store.thread_wake_snooze(thread_id, None)?;
             let mut t = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread not found"))?;
             // Archiving a project's Coordinator frees its slot: a new one can be created.
             t.coordinator_project_id = None;
@@ -9394,6 +9420,9 @@ mod tests {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            snoozed_until: None,
+            snoozed_indefinitely: false,
+            snooze_woke_at: None,
             diff_layout: None,
             branch: None,
             tags: Vec::new(),
@@ -9821,6 +9850,9 @@ mod tests {
                 moved: None,
                 older_at: None,
                 keep_out_of_older: false,
+                snoozed_until: None,
+                snoozed_indefinitely: false,
+                snooze_woke_at: None,
                 diff_layout: None,
                 branch: None,
                 tags: Vec::new(),
@@ -13975,6 +14007,8 @@ for line in sys.stdin:
                 keep_out_of_older: None,
                 diff_layout: None,
                 tags: None,
+                snoozed_until: None,
+                snooze_indefinitely: None,
                 move_out_of_older: false,
             })
             .is_err()
@@ -14251,6 +14285,7 @@ for line in sys.stdin:
     include!("orchestrator/schedules_tests.rs");
     include!("orchestrator/schedules_remote_tests.rs");
     include!("orchestrator/older_tests.rs");
+    include!("orchestrator/snooze_tests.rs");
     include!("orchestrator/diff_layout_tests.rs");
     include!("orchestrator/branch_notice_tests.rs");
     include!("orchestrator/tags_tests.rs");

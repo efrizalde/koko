@@ -30,12 +30,13 @@ import {
   type ThreadId,
   type UsageLimitsResult,
 } from '../../../../packages/koko-client/src/types.ts'
-import { forgetOriginChild, forgetThreadTranscript, getClient, getState, noteOriginChild, onThreadActivity, refreshListActivity, set, subscribe } from '../state.ts'
+import { forgetOriginChild, forgetThreadTranscript, getClient, getState, noteOriginChild, onThreadActivity, refreshListActivity, selectThread, set, subscribe } from '../state.ts'
 import { DEFAULT_FILTER, getNav, setNav, subscribeNav, type NavState } from './store.ts'
 import { followSpaces, loadSpaces } from '../spaces/store.ts'
 import { followWorkspaceProgress } from '../groups/store.ts'
 import { gpuixConfigDir } from '../platform/os.ts'
 import { rememberedActivitySections } from '../sidebar/activity.ts'
+import { toast } from '../shell/toasts.tsx'
 import { machineHub } from '../machines/index.ts'
 import { startAttentionClock } from './attentionClock.ts'
 import { noteMentionEvent } from './mentions.ts'
@@ -59,7 +60,7 @@ const childKey = (t: Thread) =>
 
 /** Fields the panel, title bar and palette show for a top-level thread. */
 const threadKey = (t: Thread) =>
-  `${t.title}|${t.status}|${t.pinned}|${(t.tags ?? []).join(',')}|${t.older_at ?? ''}|${!!t.keep_out_of_older}|${t.updated_at}|${t.project_id}|${t.coordinator_project_id ?? ''}|${t.worktree?.branch ?? ''}|${t.provider.kind}|${t.model ?? ''}|${t.effort ?? ''}|${t.permission_mode}`
+  `${t.title}|${t.status}|${t.pinned}|${(t.tags ?? []).join(',')}|${t.older_at ?? ''}|${!!t.keep_out_of_older}|${t.snoozed_until ?? ''}|${!!t.snoozed_indefinitely}|${t.snooze_woke_at ?? ''}|${t.updated_at}|${t.project_id}|${t.coordinator_project_id ?? ''}|${t.worktree?.branch ?? ''}|${t.provider.kind}|${t.model ?? ''}|${t.effort ?? ''}|${t.permission_mode}`
 
 /** Threads archived here or by an event, with the event's sequence (Infinity until it arrives): a late `thread_updated`
  *  must not bring their rows back. Only an update after the archive (`threads.unarchive`) does. */
@@ -70,6 +71,23 @@ export function markArchived(id: ThreadId) {
 /** The thread came back (`threads.unarchive`): its rows may return. */
 export function markUnarchived(id: ThreadId) {
   archived.delete(id)
+}
+
+/** A deadline wake (`snooze_woke_at`): resurface as unread with at most one
+ * reminder per snooze, however many restarts or list reads see the marker. */
+export function noteSnoozeWake(thread: Thread) {
+  if (!thread.snooze_woke_at || getNav().snoozeWokeSeen[thread.id] === thread.snooze_woke_at) return
+  const nav = getNav()
+  const selected = getState().selectedId === thread.id && !getState().selectedMachineId
+  setNav({
+    snoozeWokeSeen: { ...nav.snoozeWokeSeen, [thread.id]: thread.snooze_woke_at },
+    ...(selected ? {} : { unread: { ...nav.unread, [thread.id]: true as const } }),
+  })
+  if (!selected) toast(`Snooze ended: ${thread.title || 'Untitled'}`, {
+    id: `snooze-woke:${thread.id}:${thread.snooze_woke_at}`,
+    duration: 8000,
+    action: { label: 'Open', onClick: () => void selectThread(thread.id) },
+  })
 }
 
 /** Exported for tests: folds one `thread_created`/`thread_updated` event's thread into the lists. */
@@ -125,6 +143,7 @@ export function upsertThread(thread: Thread) {
     delete next[thread.id]
     setNav({ settled: next })
   }
+  noteSnoozeWake(thread)
   // An update that changes nothing the lists show keeps the same array: no commit, no layout.
   if (index >= 0 && threadKey(threads[index]!) === threadKey(thread)) return
   if (thread.status === 'archived') {
@@ -319,6 +338,8 @@ interface Prefs {
   mentionReminders?: NavState['mentionReminders']
   attentionDismissals?: NavState['attentionDismissals']
   olderOpen?: NavState['olderOpen']
+  snoozedOpen?: NavState['snoozedOpen']
+  snoozeWokeSeen?: NavState['snoozeWokeSeen']
   sidebarView?: NavState['sidebarView']
   activityCollapsed?: NavState['activityCollapsed']
   settled?: NavState['settled']
@@ -350,6 +371,8 @@ function persistPrefs() {
     mentionReminders: getNav().mentionReminders,
     attentionDismissals: getNav().attentionDismissals,
     olderOpen: getNav().olderOpen,
+    snoozedOpen: getNav().snoozedOpen,
+    snoozeWokeSeen: getNav().snoozeWokeSeen,
     sidebarView: getNav().sidebarView,
     activityCollapsed: getNav().activityCollapsed,
     settled: getNav().settled,
@@ -402,12 +425,16 @@ export function startLive() {
   set({ collapsed: prefs.collapsed ?? {}, ...(prefs.sidebarOpen === undefined ? {} : { sidebarOpen: prefs.sidebarOpen }) })
   setNav({
     projectOrder: prefs.projectOrder ?? [], machineFilter: prefs.machineFilter ?? null, filter: prefs.filter ?? DEFAULT_FILTER,
-    unread: prefs.unread ?? {}, mentionReminders: parseMentionReminders(prefs.mentionReminders), attentionDismissals: prefs.attentionDismissals ?? {}, olderOpen: prefs.olderOpen ?? {},
+    unread: prefs.unread ?? {}, mentionReminders: parseMentionReminders(prefs.mentionReminders), attentionDismissals: prefs.attentionDismissals ?? {}, olderOpen: prefs.olderOpen ?? {}, snoozedOpen: prefs.snoozedOpen ?? {}, snoozeWokeSeen: prefs.snoozeWokeSeen ?? {},
     sidebarView: prefs.sidebarView === 'activity' ? 'activity' : 'projects',
     activityCollapsed: rememberedActivitySections(prefs.activityCollapsed ?? {}), settled: prefs.settled ?? {},
     spaceId: prefs.spaceId ?? null, spaceViews: prefs.spaceViews ?? {},
   })
   stops.push(subscribe(persistPrefs), subscribeNav(persistPrefs))
+  // A snooze that woke while the app was closed surfaces on the first list read.
+  const scanWakes = () => { for (const thread of getState().threads) if (thread.snooze_woke_at) noteSnoozeWake(thread) }
+  scanWakes()
+  stops.push(subscribe(scanWakes))
 
   const events = client.subscribeEvents({ include_tool_output: false }, (event) => { if (getClient() === client) onEvent(event) })
   stops.push(() => events.unsubscribe())

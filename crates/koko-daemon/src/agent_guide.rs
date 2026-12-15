@@ -10,7 +10,7 @@
 use std::collections::BTreeSet;
 
 /// Bumped with every wording change so a changed guide is a deliberate act.
-pub(crate) const GUIDE_VERSION: u32 = 29;
+pub(crate) const GUIDE_VERSION: u32 = 30;
 
 /// Hard ceiling for the rendered guide (about 1.5k tokens at 4 bytes a token).
 #[cfg(test)]
@@ -51,11 +51,12 @@ fn describe(tools: &[(&str, &str)]) -> String {
     }
 }
 
-const THREAD_TOOLS: [(&str, &str); 4] = [
+const THREAD_TOOLS: [(&str, &str); 5] = [
     ("koko_threads_search", "find threads"),
     ("koko_thread_read", "read a thread"),
     ("koko_thread_send", "message a thread"),
     ("koko_thread_rename", "rename yours"),
+    ("koko_thread_snooze", "snooze yours"),
 ];
 
 const INSPECT_TOOLS: [(&str, &str); 4] = [
@@ -244,7 +245,7 @@ mod tests {
             include_str!("agent_guide_full.golden.txt").replace("\r\n", "\n"),
             "guide wording changed: bump GUIDE_VERSION and update the golden file (KOKO_UPDATE_GOLDEN=1)"
         );
-        assert_eq!(GUIDE_VERSION, 29);
+        assert_eq!(GUIDE_VERSION, 30);
     }
 
     #[test]
