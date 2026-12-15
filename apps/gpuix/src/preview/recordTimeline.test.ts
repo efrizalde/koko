@@ -8,9 +8,12 @@ const frame = (t: number, file = `frame-${t}.png`): RecordFrame => ({ t, file, w
 
 describe('recordSettings', () => {
   test('defaults and clamps unknown values', () => {
-    expect(recordSettings(null)).toEqual({ fps: 15, cursor: true, rings: true, keys: true })
-    expect(recordSettings({ fps: 30, cursor: false })).toEqual({ fps: 30, cursor: false, rings: true, keys: true })
-    expect(recordSettings({ fps: 24 })).toEqual({ fps: 15, cursor: true, rings: true, keys: true })
+    expect(recordSettings(null)).toEqual({ fps: 15, cursor: true, rings: true, keys: false })
+    expect(recordSettings({ fps: 30, cursor: false })).toEqual({ fps: 30, cursor: false, rings: true, keys: false })
+    expect(recordSettings({ fps: 24 })).toEqual({ fps: 15, cursor: true, rings: true, keys: false })
+    // Key-press overlays are opt-in: only an explicit true turns them on.
+    expect(recordSettings({ keys: true }).keys).toBe(true)
+    expect(recordSettings({ keys: 'yes' }).keys).toBe(false)
   })
 })
 

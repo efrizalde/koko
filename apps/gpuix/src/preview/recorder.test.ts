@@ -133,4 +133,26 @@ describe('recorder lifecycle', () => {
     expect(startRecording(THREAD)).toBe(false)
     await stopRecording(THREAD)
   })
+
+  test('only one preview tab may record at a time, with a clear conflict', async () => {
+    const other = 'thread-recorder-other'
+    host.docs.add(`preview:${other}`)
+    expect(startRecording(THREAD)).toBe(true)
+    expect(startRecording(other)).toBe(false)
+    const conflicted = recordState(other)
+    expect(conflicted.phase).toBe('failed')
+    expect(conflicted.failure).toBe('conflict')
+    expect(conflicted.error).toContain('already recording')
+    expect(recordState(THREAD).phase).toBe('recording')
+    await stopRecording(THREAD)
+    dismissRecording(other)
+  })
+
+  test('arming a page that is not running is an honest unavailable', () => {
+    const missing = 'thread-recorder-missing'
+    expect(startRecording(missing)).toBe(false)
+    expect(recordState(missing).phase).toBe('failed')
+    expect(recordState(missing).failure).toBe('unavailable')
+    dismissRecording(missing)
+  })
 })
