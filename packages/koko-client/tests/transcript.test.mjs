@@ -1159,3 +1159,113 @@ test("a send's agent-update wait is never a transcript row, even replayed from h
   assert.deepEqual(state.blocks.map((block) => block.kind), ["user", "turn_end"]);
   assert.equal(state.lastSeq, 4);
 });
+
+test("unmarked consecutive tail assistant messages merge into one delivered answer", async () => {
+  const main = "Inspected production state — **no data was modified**.";
+  const tail = "\n\nBackground `git log` check finished (`f52b70fb33`).";
+  const events = [
+    start,
+    { kind: "tool_call_started", call: readTool("inspect-1"), origin: ROOT },
+    { kind: "tool_call_completed", tool_call_id: "inspect-1", output: "ok", is_error: false },
+    { kind: "assistant_thinking_delta", message_id: "m1", delta: "Checking SQL safety.", origin: ROOT },
+    { kind: "assistant_text_delta", message_id: "m1", delta: main, origin: ROOT },
+    { kind: "assistant_text_delta", message_id: "m2", delta: tail, origin: ROOT },
+    { ...done, terminal_message_id: null },
+  ];
+  const live = fold(events);
+  const reloaded = seedFromGet({
+    thread: { id: "t", last_seq: 7 },
+    transcript: [
+      { role: "user", id: "u1", turn_id: T, seq: 1, message: start.message, at: AT },
+      { role: "tool_call", turn_id: T, seq: 2, origin: ROOT, call: readTool("inspect-1"), output: "ok", is_error: false, complete: true, at: AT },
+      { role: "assistant", id: "m1", turn_id: T, seq: 4, origin: ROOT, segment: 0, text: main, thinking: "Checking SQL safety.", complete: true, at: AT },
+      { role: "assistant", id: "m2", turn_id: T, seq: 6, origin: ROOT, segment: 0, text: tail, thinking: null, complete: true, at: AT },
+      { role: "turn_summary", turn_id: T, seq: 7, stop_reason: "completed", usage: USAGE, cost_usd: null, duration_ms: 5, terminal_message_id: null, at: AT, error: null },
+    ],
+    pending_approvals: [],
+  });
+  for (const state of [live, reloaded]) {
+    for (const [group] of [groupTurns(state.blocks), createTurnGrouper()(state.blocks)]) {
+      assert.equal(group.answer?.text, `${main}${tail}`);
+      assert.equal(group.answer?.thinking, "");
+      assert.deepEqual(
+        group.work.map((b) => (b.kind === "tool" ? `tool:${b.call.id}` : `${b.kind}:${b.thinking}:${b.text}`)),
+        ["tool:inspect-1", "assistant:Checking SQL safety.:"],
+      );
+    }
+  }
+  const { createTurnRows } = await import("../../../apps/mobile/src/state/turnRows.ts");
+  const rows = createTurnRows("t")(live.blocks, new Set());
+  const mobileAnswer = rows.find((row) => row.kind === "block" && row.block.kind === "assistant");
+  assert.equal(mobileAnswer?.block.text, `${main}${tail}`);
+  const expanded = createTurnRows("t")(live.blocks, new Set([T]));
+  assert.equal(
+    expanded.filter((row) => row.kind === "block" && row.block.kind === "assistant" && row.block.text.trim()).length,
+    1,
+    "no chat text remains folded inside mobile's work disclosure",
+  );
+});
+
+test("unmarked tail join inserts paragraph separation and keeps intermediate thinking in work", () => {
+  const state = fold([
+    start,
+    { kind: "assistant_text_delta", message_id: "m1", delta: "First paragraph.", origin: ROOT },
+    { kind: "assistant_thinking_delta", message_id: "m-think", delta: "Reviewing wakeup.", origin: ROOT },
+    { kind: "assistant_text_delta", message_id: "m2", delta: "Second paragraph.", origin: ROOT },
+    { ...done, terminal_message_id: null },
+  ]);
+  const [group] = groupTurns(state.blocks);
+  assert.equal(group.answer?.text, "First paragraph.\n\nSecond paragraph.");
+  assert.deepEqual(
+    group.work.map((b) => (b.kind === "assistant" ? `thinking:${b.thinking}:text:${b.text}` : b.kind)),
+    ["thinking:Reviewing wakeup.:text:"],
+  );
+});
+
+test("tail merge guards keep root tools, explicit terminal ids, and post-turn continuations separate", () => {
+  // 1. A root tool call between two unmarked assistant messages keeps the first in work.
+  const withTool = fold([
+    start,
+    { kind: "assistant_text_delta", message_id: "m1", delta: "Checking files.", origin: ROOT },
+    { kind: "tool_call_started", call: readTool("r1"), origin: ROOT },
+    { kind: "tool_call_completed", tool_call_id: "r1", output: null, is_error: false },
+    { kind: "assistant_text_delta", message_id: "m2", delta: "Found it.", origin: ROOT },
+    { ...done, terminal_message_id: null },
+  ]);
+  const [toolGroup] = groupTurns(withTool.blocks);
+  assert.equal(toolGroup.answer?.text, "Found it.");
+  assert.deepEqual(
+    toolGroup.work.map((b) => (b.kind === "assistant" ? `assistant:${b.text}` : `tool:${b.call.id}`)),
+    ["assistant:Checking files.", "tool:r1"],
+  );
+
+  // 2. An explicit terminal_message_id keeps an earlier adjacent message in work.
+  const explicit = fold([
+    start,
+    { kind: "assistant_text_delta", message_id: "m1", delta: "Interim note.", origin: ROOT },
+    { kind: "assistant_message_completed", message_id: "m1", text: "Interim note.", thinking: null, origin: ROOT },
+    { kind: "assistant_text_delta", message_id: "m2", delta: "Final answer.", origin: ROOT },
+    { kind: "assistant_message_completed", message_id: "m2", text: "Final answer.", thinking: null, origin: ROOT },
+    { ...done, terminal_message_id: "m2" },
+  ]);
+  const [explicitGroup] = groupTurns(explicit.blocks);
+  assert.equal(explicitGroup.answer?.text, "Final answer.");
+  assert.deepEqual(
+    explicitGroup.work.filter((b) => b.kind === "assistant").map((b) => b.text),
+    ["Interim note."],
+  );
+
+  // 3. An unscoped post-turn continuation (seq > end.seq) replaces the pre-turn provisional answer.
+  const postTurn = fold([
+    start,
+    { kind: "assistant_text_delta", message_id: "waiting", delta: "Waiting for task.", origin: ROOT },
+    { ...done, terminal_message_id: null },
+    { kind: "assistant_message_completed", turn_id: null, message_id: "follow-up", text: "Final result.", thinking: null, origin: ROOT },
+  ]);
+  const [postGroup] = groupTurns(postTurn.blocks);
+  assert.equal(postGroup.answer?.text, "Final result.");
+  assert.deepEqual(
+    postGroup.work.filter((b) => b.kind === "assistant").map((b) => b.text),
+    ["Waiting for task."],
+  );
+});

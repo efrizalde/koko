@@ -113,7 +113,7 @@ test("pull request button, caption and toast name every repository", () => {
   assert.equal(prButtonLabel(2), "Create 2 pull requests");
   assert.equal(prButtonLabel(1), "Create pull request");
   assert.equal(prCaption(["api", "web"], ["infra"]), "One in each changed repository (api and web), each linking to the other. infra has no changes.");
-  assert.equal(prCaption(["api"], [], ["web"]), "One in api. web has no GitHub remote, so it’s skipped.");
+  assert.equal(prCaption(["api"], [], ["web"]), "One in api. web has no Git remote, so it’s skipped.");
   assert.equal(prResultToast(2, []), "2 pull requests opened");
   assert.equal(prResultToast(1, [{ path: "web", reason: "No GitHub remote" }]), "Opened 1 of 2 pull requests. web: No GitHub remote");
 });

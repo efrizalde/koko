@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { INTRO_FILE, introAction, introChoice, recordIntroChoice, tailscaleNote } from './intro.ts'
+import { INTRO_FILE, introAction, introChoice, recordIntroChoice, tailscaleGuide, tailscaleNote } from './intro.ts'
 
 let dir = ''
 beforeEach(() => { dir = mkdtempSync(path.join(tmpdir(), 'koko-intro-')) })
@@ -36,9 +36,19 @@ test('a missing folder or a damaged file reads as not answered', () => {
   writeFileSync(path.join(dir, INTRO_FILE), 'not json')
   expect(introChoice(dir)).toBeNull()
 })
-test('the requirement line reads Tailscale', () => {
-  expect(tailscaleNote(undefined)).toBe('unknown')
+test('Tailscale setup follows this computer and supports older daemons', () => {
+  const idle = { installed: true, running: false }
+  expect(tailscaleNote(undefined)).toBe('checking')
+  expect(tailscaleNote({ ...idle, running: true }, true)).toBe('failed')
   expect(tailscaleNote({ installed: false, running: false })).toBe('missing')
-  expect(tailscaleNote({ installed: true, running: false })).toBe('stopped')
-  expect(tailscaleNote({ installed: true, running: true })).toBe('running')
+  expect(tailscaleNote({ ...idle, running: true })).toBe('connected')
+  for (const issue of ['missing', 'unresponsive', 'stopped', 'sign_in', 'approval', 'starting', 'offline', 'unknown'] as const) {
+    expect(tailscaleNote({ ...idle, issue })).toBe(issue)
+    expect(tailscaleGuide[issue].action.length).toBeGreaterThan(0)
+  }
+  expect(tailscaleNote({ ...idle, detail: 'Tailscale is not installed on this machine' })).toBe('missing')
+  expect(tailscaleNote({ ...idle, detail: 'Tailscale needs you to sign in' })).toBe('sign_in')
+  expect(tailscaleNote({ ...idle, detail: 'Tailscale is turned off' })).toBe('stopped')
+  expect(tailscaleNote({ ...idle, detail: 'Tailscale is NoState' })).toBe('unknown')
+  expect(tailscaleNote({ ...idle, issue: 'offline', detail: 'Tailscale is NoState' })).toBe('offline')
 })

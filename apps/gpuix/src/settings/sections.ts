@@ -85,7 +85,7 @@ export const SETTINGS_SECTIONS = [
   section('machines-new-threads', 'machines', 'New threads', 'balance across machines load balance new threads'),
   section('name-your-machines', 'machines', 'Name your machines', 'machine names glyphs rename'),
   section('connect-machines', 'machines', 'Connect your other machines', 'connect setup discover other machines check again'),
-  section('found-on-tailnet', 'machines', 'Found on your tailnet', 'tailscale found add machines tailnet'),
+  section('found-on-tailnet', 'machines', 'Computers found on Tailscale', 'tailscale found add machines tailnet'),
   section('add-by-code', 'machines', 'Add by code', 'add machine pair code ssh address show a code join'),
   section('outbox', 'machines', 'Outbox', 'waiting queued messages sync pending'),
   section('machine-updates', 'machines', 'Updates', 'update all machines version follow updates'),

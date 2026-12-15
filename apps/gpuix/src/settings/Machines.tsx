@@ -16,7 +16,7 @@ import { problemLine } from '../problems/describe.ts'
 import { toast } from '../shell/toasts.tsx'
 import { footerText } from '../machines/format.ts'
 import { machineHub, useMachines } from '../machines/index.ts'
-import { addFound, doctor, joinByCode, cancelOutbox, loadMachineInfo, mergeFound, pauseMachine, removeFromNetwork, renameMachine, retryOutbox, setFollowUpdates, setKeepReachable, setNetworkEnabled, showCode, updateAllMachines, useNetwork } from '../machines/network.ts'
+import { addFound, doctor, joinByCode, cancelOutbox, loadMachineInfo, mergeFound, pauseMachine, refreshNetwork, removeFromNetwork, renameMachine, retryOutbox, setFollowUpdates, setKeepReachable, setNetworkEnabled, showCode, updateAllMachines, useNetwork, useTailscaleSetup } from '../machines/network.ts'
 import { showEnvironmentDialog } from '../environments/Dialogs.tsx'
 import { stopSshTunnel } from '../environments/ssh.ts'
 import { MachineBadge } from '../sidebar/MachineBadge.tsx'
@@ -40,7 +40,7 @@ import { buildCards, doctorRows, doctorSummary, outboxRows, reachableRow, unname
 import { dismissNamesHint, namesHintDismissed } from '../machines/notice.ts'
 import { configDir } from '../environments/registry.ts'
 import { machineGlyph } from '../../../../packages/koko-client/src/machineMerge.ts'
-import { openIntro, tailscaleNote } from '../machines/intro.ts'
+import { openIntro, tailscaleGuide, tailscaleNote } from '../machines/intro.ts'
 import { TAILSCALE_DOWNLOAD } from '../machines/NetworkIntro.tsx'
 import { openUrl } from '../pulls/PrStates.tsx'
 import { MachineSetupSection } from '../machines/MachineSetup.tsx'
@@ -48,6 +48,7 @@ import { MachineSetupSection } from '../machines/MachineSetup.tsx'
 export function Machines() {
   const t = useTheme()
   const net = useNetwork()
+  useTailscaleSetup(net)
   const updateRun = useUpdateRun()
   const settingsState = useSettings()
   const machines = useMachines()
@@ -71,10 +72,14 @@ export function Machines() {
     }
   }, [reaching])
   const found = (status?.found ?? []).filter((item) => !item.machine_id || !machines.some((machine) => machine.machineId === item.machine_id))
+  const setup = <TailscaleSetup status={status} failed={!!net.statusFailed} hasOther={machines.length > 1 || found.length > 0} />
   const waiting = status?.outbox.queued ?? 0
   // Off (the default): say what it is and offer to turn it on, instead of an empty list. Saved machines still show.
   if (status && !status.enabled && !net.unavailable) return <>
-    <NetworkOff tailscale={status.tailscale} busy={net.busy === 'enabled'} />
+    <Section id="your-network" title="Your network">
+      {setup}
+      <NetworkOff busy={net.busy === 'enabled'} />
+    </Section>
     {cards.length > 1 && <Section id="saved-machines" title="Saved machines">
       {cards.filter((card) => !card.row.isLocal).map((card) => <MachineCardRow key={card.machineId} card={card} busy={net.busy === card.machineId} onRemove={() => setRemoving(card)} />)}
     </Section>}
@@ -85,13 +90,13 @@ export function Machines() {
     <NameYourMachines cards={cards} />
     <Section id="machines-list" title="Machines" accessory={machines.length > 1 ? <Label color={t.textSecondary} size={13} lineHeight={19.5}>{footerText(cards.map((card) => card.row), waiting)}</Label> : undefined}>
       {cards.map((card) => <MachineCardRow key={card.machineId} card={card} busy={net.busy === card.machineId} onRemove={() => setRemoving(card)} />)}
-      {machines.length < 2 && <Row title="" description={<Hint>This is your only machine. Machines on your Tailscale network show up below, and you can add one with a code.</Hint>} />}
+      {!net.unavailable && setup}
     </Section>
     {!net.unavailable && machines.length > 1 && <ClipboardAuto machineId={machines.find((machine) => machine.isLocal)?.machineId} />}
     {machines.length > 1 && <Balancing cards={cards} />}
     {net.unavailable && <Section id="your-network" title="Your network"><Row title="Update this machine's daemon" description="It is older than your network features, so other machines can't be found from here yet. Update Koko, then come back." /></Section>}
+    {!net.unavailable && !net.statusFailed && status?.tailscale?.running && found.length > 0 && <TailnetSection found={found} busy={net.busy} />}
     {!net.unavailable && status?.enabled && <MachineSetupSection />}
-    {!net.unavailable && <TailnetSection found={found} tailscale={status?.tailscale} busy={net.busy} />}
     {!net.unavailable && <AddByCode busy={net.busy === 'join'} />}
     {!net.unavailable && <Outbox items={net.outbox} machines={cards} />}
     {!net.unavailable && <Updates busy={net.busy === 'update'} following={status ? !!status.follow_updates : undefined} machines={cards} />}
@@ -111,28 +116,20 @@ export function Machines() {
 }
 
 /** The network is off: the intro's one line, Turn on, and the way back to the intro. */
-function NetworkOff({ tailscale, busy }: { tailscale: { installed: boolean; running: boolean }; busy: boolean }) {
+function NetworkOff({ busy }: { busy: boolean }) {
   const t = useTheme()
-  const note = tailscaleNote(tailscale)
   const turnOn = () => void setNetworkEnabled(true).then(() => openIntro(true, 'on'), (e) => toastProblem(e, { action: 'turn on the network' }))
-  return <Section id="your-network" title="Your network">
-    <div testId="machines-off" style={{ display: 'flex', alignItems: 'flex-start', gap: 16, paddingLeft: 18, paddingRight: 18, paddingTop: 18, paddingBottom: 18 }}>
-      <BadgeStack />
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 4, flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
-        <Label color={t.text} size={14} lineHeight={21} weight={500}>Use all your computers from one window</Label>
-        <Label color={t.textSecondary} size={14} lineHeight={21.7} style={{ maxWidth: 451 }}>Join your computers into one private network over Tailscale: one sidebar, and agents, terminals and previews on any of them.</Label>
-        {note !== 'running' && <div style={{ display: 'flex', alignItems: 'center', gap: 6, paddingTop: 4 }}>
-          <StatusDot tone="warn" />
-          <Label color={t.textSecondary} size={13} lineHeight={20}>{note === 'missing' ? 'Needs Tailscale, which isn’t installed on this computer.' : 'Needs Tailscale, which isn’t running on this computer.'}</Label>
-        </div>}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 12 }}>
-          <Button testId="machines-turn-on" variant="primary" size="sm" busy={busy} onClick={turnOn}>Turn on</Button>
-          <Button testId="machines-intro" variant="ghost" size="sm" onClick={() => openIntro(true)}>What is this?</Button>
-          {note === 'missing' && <Button testId="machines-tailscale" variant="ghost" size="sm" iconAfter={S.externalLink} onClick={() => openUrl(TAILSCALE_DOWNLOAD)}>Get Tailscale</Button>}
-        </div>
+  return <div testId="machines-off" style={{ display: 'flex', alignItems: 'flex-start', gap: 16, paddingLeft: 18, paddingRight: 18, paddingTop: 18, paddingBottom: 18 }}>
+    <BadgeStack />
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 4, flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
+      <Label color={t.text} size={14} lineHeight={21} weight={500}>Use all your computers from one window</Label>
+      <Label color={t.textSecondary} size={14} lineHeight={21.7} style={{ maxWidth: 451 }}>Turn on the Koko network to use agents, terminals and previews on your other computers from this sidebar.</Label>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingTop: 12 }}>
+        <Button testId="machines-turn-on" variant="primary" size="sm" busy={busy} onClick={turnOn}>Turn on Koko network</Button>
+        <Button testId="machines-intro" variant="ghost" size="sm" onClick={() => openIntro(true)}>What is this?</Button>
       </div>
     </div>
-  </Section>
+  </div>
 }
 
 /** Three machine badges in a small cluster: this computer and two others. */
@@ -273,17 +270,43 @@ export function MachineCardRow({ card, busy, onRemove }: { card: MachineCardMode
   </div>
 }
 
-function TailnetSection({ found, tailscale, busy }: { found: FoundMachine[]; tailscale: { installed: boolean; running: boolean; detail?: string | null } | undefined; busy: string | null }) {
+function TailscaleMark() {
   const t = useTheme()
-  const away = tailscale && (!tailscale.installed || !tailscale.running)
-  if (!found.length && !away) return null
-  return <Section id="found-on-tailnet" title="Found on your tailnet">
+  return <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+    {[0, 1, 2].map(y => <div key={y} style={{ display: 'flex', gap: 2 }}>
+      {[0, 1, 2].map(x => <div key={x} style={{ width: 5, height: 5, borderRadius: 3, backgroundColor: y === 1 || (x === 1 && y === 2) ? t.text : ink(t, 0.22) }} />)}
+    </div>)}
+  </div>
+}
+
+function TailscaleSetup({ status, failed, hasOther }: { status: NetworkStatus | null; failed: boolean; hasOther: boolean }) {
+  const [checking, setChecking] = useState(false)
+  const note = tailscaleNote(status?.tailscale, failed)
+  const connected = note === 'connected'
+  const guide = tailscaleGuide[note] ?? tailscaleGuide.unknown
+  const check = async () => {
+    setChecking(true)
+    try { await refreshNetwork() } finally { setChecking(false) }
+  }
+  const description = !connected ? guide.action
+    : !status?.enabled ? 'Turn on the Koko network to find your other computers.'
+    : !hasOther ? 'On your other computer, sign in to Tailscale with the same account and turn on the Koko network.' : undefined
+  return <Row key={note} testId={`machines-tailscale-${note}`} lead={<TailscaleMark />} title={guide.title} description={description}>
+    {note === 'missing' && <Button testId="machines-tailscale" variant="primary" size="sm" iconAfter={S.externalLink} onClick={() => openUrl(TAILSCALE_DOWNLOAD)}>Get Tailscale</Button>}
+    {note === 'missing' || connected
+      ? <IconButton testId="machines-tailscale-check" label="Check Tailscale" icon={S.refresh} size="sm" disabled={checking} onClick={() => void check()} />
+      : <Button testId="machines-tailscale-check" size="sm" icon={S.refresh} busy={checking} onClick={() => void check()}>Check status</Button>}
+  </Row>
+}
+
+function TailnetSection({ found, busy }: { found: FoundMachine[]; busy: string | null }) {
+  const t = useTheme()
+  return <Section id="found-on-tailnet" title="Computers found on Tailscale">
     {found.map((item) => <Row key={item.found_id} title={item.name} description={[item.os, item.ts_name, item.version ? `Version ${item.version}` : null].filter(Boolean).join(' · ') || 'Running Koko'}>
       {item.action === 'code'
         ? <Label color={ink(t, 0.6)} size={13} lineHeight={20}>Enter the code shown on {item.name} below</Label>
         : <Button testId={`found-${item.found_id}`} variant="primary" size="sm" busy={busy === `found:${item.found_id}`} onClick={() => void (item.action === 'merge' ? mergeFound(item.found_id) : addFound(item.found_id).then((r) => { if (r.needs_code) toast.info(`Enter the code shown on ${item.name}`, { description: 'It could not be verified from here. Use Add by code.' }) })).catch((e) => toastProblem(e, { action: `add ${item.name}`, machine: item.name }))}>{item.action === 'merge' ? 'Merge' : 'Add'}</Button>}
     </Row>)}
-    {away && <Row title="" description={<Hint>{!tailscale!.installed ? "Tailscale isn't installed on this computer, so other machines can't be found. Add one with a code instead." : tailscale!.detail || "Tailscale isn't running. Start it to find your other machines."}</Hint>} />}
   </Section>
 }
 

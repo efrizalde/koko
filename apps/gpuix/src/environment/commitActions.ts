@@ -1,4 +1,4 @@
-import type { GitStatus } from '../../../../packages/koko-client/src/types.ts'
+import type { GitFileStatus, GitStatus } from '../../../../packages/koko-client/src/types.ts'
 
 /**
  * Why commit and push pause, named rather than silent (#303): an agent run,
@@ -49,4 +49,29 @@ export function pushRemote(git: GitStatus | null): string {
 /** "3 ahead" wording for a commit left unpushed. */
 export function aheadLabel(ahead: number): string {
   return ahead > 0 ? `↑${ahead} unpushed` : ''
+}
+
+/** Paths a Stage all / Unstage all would touch, from the per-file status. */
+export function stageablePaths(files: GitFileStatus[] | undefined): string[] {
+  return (files ?? []).filter(file => file.unstaged || file.untracked).map(file => file.path)
+}
+export function unstageablePaths(files: GitFileStatus[] | undefined): string[] {
+  return (files ?? []).filter(file => file.staged).map(file => file.path)
+}
+
+/** What discarding one file loses, named for the confirmation. */
+export function discardWarning(file: GitFileStatus): string {
+  if (file.untracked) return `Delete untracked ${file.path}? It is not in git and cannot be recovered from there.`
+  if (file.staged && !file.unstaged) return `Discard ${file.path}? Its changes are staged only; discarding removes them and returns the file to HEAD.`
+  if (file.staged) return `Discard ${file.path}? Both its staged and unstaged changes are lost and the file returns to HEAD.`
+  return `Discard ${file.path}? Its unstaged changes are lost and the file returns to HEAD.`
+}
+
+/** "3h ago" for a stash entry's creation time (unix seconds). */
+export function stashAgeLabel(createdAt: number, nowMs: number): string {
+  const seconds = Math.max(0, Math.floor(nowMs / 1000) - createdAt)
+  if (seconds < 60) return 'just now'
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`
+  return `${Math.floor(seconds / 86400)}d ago`
 }

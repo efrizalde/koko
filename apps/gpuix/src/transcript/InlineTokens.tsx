@@ -22,6 +22,7 @@ import { Icon } from '../icons.tsx'
 import { Tip } from '../nav/overlay.tsx'
 import { openNote } from '../notes/store.ts'
 import { knownPullTarget } from '../pulls/OpenPullRequest.tsx'
+import { reviewLink } from '../pulls/tabTargets.ts'
 import { openPullTab } from '../pulls/openTab.ts'
 import { openUrl } from '../pulls/PrStates.tsx'
 import { goPage, openThread } from '../nav/history.ts'
@@ -37,14 +38,32 @@ import { isAgentProvidedSkill, openSkillFile, resolveSkillChip, skillChipLabel, 
 import { reportError } from './store.ts'
 import { LONG_WORD, wordPieces } from './wordPieces.ts'
 
-type Segment = { text: string } | { token: string; kind: InlineTokenKind; label: string; open?: () => void; skill?: SkillChipTarget }
+type Press = { modifiers?: { ctrl?: boolean; cmd?: boolean } }
+function openReview(url: string, event?: Press) {
+  if (event?.modifiers?.ctrl || event?.modifiers?.cmd) return openUrl(url)
+  void knownPullTarget(url).then(target => target ? openPullTab(target) : openUrl(url)).catch(() => openUrl(url))
+}
+
+type Segment = { text: string; url?: string } | { token: string; kind: InlineTokenKind; label: string; open?: (event?: Press) => void; skill?: SkillChipTarget }
 const WORD_LIMIT = 400
 /** The sentence as text and token segments, as `UserBubble` builds it; null when there is no token to draw. */
 export function tokenSegments(parts: readonly ContentPart[]): Segment[] | null {
   const segments: Segment[] = []
   let text = ''
-  const flush = () => { if (text) { segments.push({ text }); text = '' } }
   let any = false
+  const flush = () => {
+    let start = 0
+    for (const match of text.matchAll(/\bhttps:\/\/[^\s<>"\x60]+/gi)) {
+      const url = match[0].replace(/[.,;:!?)\]}]+$/, '')
+      if (!reviewLink(url)) continue
+      if (match.index > start) segments.push({ text: text.slice(start, match.index) })
+      segments.push({ text: url, url })
+      start = match.index + url.length
+      any = true
+    }
+    if (start < text.length) segments.push({ text: text.slice(start) })
+    text = ''
+  }
   for (const part of parts) {
     if (part.type === 'text') { text += part.text; continue }
     if (part.type === 'attachment' || part.type === 'image' || part.type === 'media') {
@@ -65,7 +84,7 @@ export function tokenSegments(parts: readonly ContentPart[]): Segment[] | null {
       token,
       kind: 'pull',
       label: `#${part.number} ${part.title}`,
-      open: () => { void knownPullTarget(part.url).then((target) => target ? openPullTab(target) : openUrl(part.url)).catch(() => openUrl(part.url)) },
+      open: event => openReview(part.url, event),
     })
     else if (part.type === 'skill') segments.push({ token, kind: 'skill', label: skillChipLabel(part.name), skill: { name: part.name, path: part.path } })
     else if (part.type === 'mention') {
@@ -203,6 +222,13 @@ export const TokenText = memo(function TokenText({ segments, threadId }: { segme
   const t = useTheme()
   const body = useMemo(() => segments, [segments])
   return <div testId="token-text" style={{ display: 'flex', flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center' }}>
-    {body.map((segment, i) => 'text' in segment ? <Words key={i} text={segment.text} color={t.text} /> : <Token key={i} segment={segment} threadId={threadId} />)}
+    {body.map((segment, i) => {
+      if (!('text' in segment)) return <Token key={i} segment={segment} threadId={threadId} />
+      const { url } = segment
+      if (!url) return <Words key={i} text={segment.text} color={t.text} />
+      return wordPieces(url).map((piece, j) => <div key={i + '.' + j} role="link" onClick={e => openReview(url, e)} style={{ cursor: 'pointer' }}>
+        <Word text={piece} color={t.link} />
+      </div>)
+    })}
   </div>
 })

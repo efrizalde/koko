@@ -17,17 +17,16 @@ test('a pull request per changed repository with a remote; the rest are named', 
   const plan = prPlan(repoRows([member('api'), member('web'), member('infra')], diff, status))
   expect(plan?.repos).toEqual(['api'])
   expect(plan?.label).toBe('Create pull request')
-  expect(plan?.caption).toContain('infra has no GitHub remote')
+  expect(plan?.caption).toContain('infra has no Git remote')
   expect(plan?.caption).toContain('web has no changes')
   expect(prPlan(repoRows([member('web')], { files: [], repos: [] }, status))).toBeNull()
 })
 
-test('a remote off GitHub gets no pull request, as the daemon skips it', () => {
+test('mixed GitHub and GitLab groups include both changed repositories', () => {
   const status = { repos: [git('api'), git('web', { remote_url: 'git@gitlab.com:acme/web.git' })] } as Pick<GitStatus, 'repos'>
   const diff = { files: [], repos: [{ repo: 'api', from: '', to: '', files: 1, additions: 1, deletions: 0 }, { repo: 'web', from: '', to: '', files: 1, additions: 1, deletions: 0 }] }
   const plan = prPlan(repoRows([member('api'), member('web')], diff, status))
-  expect(plan?.repos).toEqual(['api'])
-  expect(plan?.caption).toContain('web has no GitHub remote')
+  expect(plan?.repos).toEqual(['api', 'web'])
 })
 
 test('dirty totals across repositories', () => {

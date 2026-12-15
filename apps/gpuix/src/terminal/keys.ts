@@ -13,10 +13,12 @@ export function terminalViewportKey(event: Pick<EventPayload, 'key' | 'modifiers
  * The terminal's own commands: ⌘C ⌘V ⌘F ⌘End on macOS. Elsewhere Ctrl+C, Ctrl+V and Ctrl+F belong to the shell
  * (`terminalKey` sends their control bytes), so these take Shift, as in Windows Terminal and GNOME Terminal.
  */
-export function terminalCommand(event: Pick<EventPayload, 'key' | 'modifiers'>): 'copy' | 'paste' | 'find' | 'latest' | 'history' | null {
+export function terminalCommand(event: Pick<EventPayload, 'key' | 'modifiers'>): 'copy' | 'paste' | 'find' | 'latest' | 'history' | 'explain' | 'fix' | null {
   const key = event.key ?? '', m = event.modifiers
   // History takes Shift on macOS too: plain ⌘H is the system's Hide.
   if (key === 'h' && (isMacKeys() ? m?.cmd && m.shift && !m.alt && !m.ctrl : isPrimaryChord(m, { shift: true }))) return 'history'
+  // Explain / fix the selection (#104) take Shift on macOS too, like history.
+  if ((key === 'i' || key === 'x') && (isMacKeys() ? m?.cmd && m.shift && !m.alt && !m.ctrl : isPrimaryChord(m, { shift: true }))) return key === 'i' ? 'explain' : 'fix'
   if (!(isMacKeys() ? m?.cmd : isPrimaryChord(m, { shift: true }))) return null
   return key === 'c' ? 'copy' : key === 'v' ? 'paste' : key === 'f' ? 'find' : key === 'end' ? 'latest' : null
 }
