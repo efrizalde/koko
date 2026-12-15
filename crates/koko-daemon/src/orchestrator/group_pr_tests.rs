@@ -177,7 +177,7 @@ async fn group_pull_requests_skip_repos_without_a_remote_and_cross_link_the_rest
     let created: Vec<_> = result.pull_requests.iter().map(|p| (p.repo.as_str(), p.pull_request.number)).collect();
     assert_eq!(created, [("api", 128), ("web", 77)]);
     let skipped: Vec<_> = result.skipped.iter().map(|s| (s.path.as_str(), s.reason.as_str())).collect();
-    assert_eq!(skipped, [("infra", "No GitHub remote"), ("site", "site is on main. Create a branch first")]);
+    assert_eq!(skipped, [("infra", "No git remotes"), ("site", "site is on main. Create a branch first")]);
     assert_eq!(git_in(&folder.join("ops"), &["status", "--porcelain"]), "M a.txt", "an untouched repository is never committed");
     let ops = fixture.root.join("github.com/acme/ops.git");
     assert_eq!(git_in(&ops, &["rev-parse", "main"]), git_in(&folder.join("ops"), &["rev-parse", "HEAD~1"]), "nor pushed");
@@ -243,14 +243,14 @@ async fn group_pull_request_list_tags_members_and_keeps_going_past_a_failing_one
     let fixture = Fixture::new();
     let folder = fixture.root.join("acme");
     // api answers, ops answers through a remote named `upstream`, web's `gh` fails,
-    // infra has no remote, lab is on GitLab, quiet fails silently, docs was deleted.
+    // infra has no remote, lab simulates an unrecognized host, quiet fails silently, docs was deleted.
     for (name, remote) in
         [("api", Some("origin")), ("web", Some("origin")), ("infra", None), ("ops", Some("upstream")), ("lab", Some("origin")), ("quiet", Some("origin"))]
     {
         let dir = folder.join(name);
         pr_init_member(&dir, "a.txt");
         if let Some(remote) = remote {
-            let host = if name == "lab" { "gitlab.com" } else { "github.com" };
+            let host = "github.com";
             git_in(&dir, &["remote", "add", remote, &format!("https://{host}/acme/{name}.git")]);
         }
     }
@@ -272,7 +272,7 @@ async fn group_pull_request_list_tags_members_and_keeps_going_past_a_failing_one
         [
             ("api", None, false),
             ("web", Some("gh isn't signed in. Run gh auth login and try again. (HTTP 401: Bad credentials)"), false),
-            ("infra", Some("No GitHub remote"), true),
+            ("infra", Some("No git remotes"), true),
             ("ops", None, false),
             ("lab", Some("No GitHub remote"), true),
             ("quiet", Some("gh exited with an error. Run gh auth status in that repository to see why."), false),

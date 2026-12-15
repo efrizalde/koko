@@ -61,9 +61,10 @@ export function Timeline({ projectId, number, repo, review, onSend, viewKey }: {
   useEffect(() => { if (viewKey && page > readView(viewKey).timelinePages) saveView(viewKey, { timelinePages: page }) }, [viewKey, page])
   const scroll = useReadingPosition(viewKey, `timeline:${filter}`, (loaded.length > 0 || !loading) && !restoring)
   // Send to agent checks the pull request out into a chat, which member pull requests can't do yet.
-  const selectable = !repo
   const pr = review.detail?.pull_request
   const gitlab = isGitLabMergeRequest(pr?.url)
+  const bitbucket = pr?.url.startsWith('https://bitbucket.org/')
+  const selectable = !repo && !bitbucket && !gitlab
   const requestName = gitlab ? 'merge request' : 'pull request'
   // The pull request's own opening is not a timeline item on GitHub; it leads the history.
   const events = useMemo<PrTimelineEvent[]>(() => pr?.created_at ? [{ id: `opened:${pr.number}`, kind: 'ready_for_review', created_at: pr.created_at, author: pr.author, ...(pr.author_avatar_url ? { avatar_url: pr.author_avatar_url } : {}), ...(pr.author_is_bot ? { author_is_bot: true } : {}) }, ...loaded] : loaded, [pr, loaded])
@@ -108,11 +109,16 @@ export function Timeline({ projectId, number, repo, review, onSend, viewKey }: {
       {pr && <div key="more" style={{ ...row, gap: 8, paddingLeft: 24, paddingRight: 24, paddingBottom: 24, paddingTop: 4 }}>
         {error && <Label color={t.warning} size={12}>{problemSentence(error, { action: 'load more of the timeline' })}</Label>}
         {hasMore && <Button testId="pr-timeline-more" size="sm" busy={loading} disabled={loading} onClick={more}>{loading ? 'Loading…' : 'Load more'}</Button>}
-        {full && <Button size="sm" variant="ghost" onClick={() => openUrl(pr.url)}>Open on {gitlab ? 'GitLab' : 'GitHub'} to read the rest</Button>}
+        {full && <Button size="sm" variant="ghost" onClick={() => openUrl(pr.url)}>Open on {gitlab ? 'GitLab' : bitbucket ? 'Bitbucket' : 'GitHub'} to read the rest</Button>}
       </div>}
-      {pr && <CommentBox key="comment" target={target} testId="pr-comment"
+      {pr && <CommentBox key="comment" target={target} testId="pr-comment" pullHead={gitlab || bitbucket ? review.detail?.head_sha : undefined}
         onPending={comment => change(held => [...held, comment])}
-        onPosted={(id, comment) => change(held => held.map(c => c.id === id ? comment : c))}
+        onPosted={(id, comment) => {
+          if (gitlab || bitbucket) {
+            change(held => held.filter(c => c.id !== id))
+            review.refresh()
+          } else change(held => held.map(c => c.id === id ? comment : c))
+        }}
         onFailed={id => change(held => held.filter(c => c.id !== id))} />}
       {pr && <div key="end" style={{ height: 32 }} />}
     </virtual-list>}

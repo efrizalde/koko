@@ -8,6 +8,27 @@ export function githubRepo(value: string | null | undefined): string | null {
   const m = /^(?:(?:https?:\/\/|ssh:\/\/)(?:[^/@]+@)?github\.com[/:]|git@github\.com:|github\.com\/)([^/]+\/[^/]+)$/i.exec(clean)
   return m ? m[1]!.toLowerCase() : null
 }
+/** Keep legacy GitHub keys. Other hosts include the authority to distinguish self-hosted instances. */
+export function reviewRepo(value: string | null | undefined): string | null {
+  if (!value) return null
+  const github = githubRepo(value)
+  if (github) return github
+  const remote = value.trim().replace(/^git@([^:]+):/, '$1/').replace(/^ssh:\/\/git@([^/:]+)(?::\d+)?\//, '$1/').replace(/^https:\/\/(?:[^/@]+@)?/, '').replace(/\/$/, '').replace(/\.git$/, '')
+  return /^[\w.-]+(?::\d+)?(?:\/[\w.-]+){2,}$/.test(remote) && !remote.split('/').some(s => s === '.' || s === '..') ? remote.toLowerCase() : null
+}
+
+export function reviewLink(value: string): { remote: string; number: number } | null {
+  const github = githubPull(value)
+  if (github) return github
+  const match = /^https:\/\/([\w.-]+(?::\d+)?(?:\/[\w.-]+){2,})\/(-\/merge_requests|pull-requests)\/([1-9]\d*)(?:[/?#].*)?$/i.exec(value.trim())
+  if (!match) return null
+  const remote = reviewRepo(match[1])
+  const number = Number(match[3])
+  if (!remote || remote.split('/').length < 3 || !Number.isSafeInteger(number)) return null
+  if ((match[2] === 'pull-requests') !== remote.startsWith('bitbucket.org/')) return null
+  return { remote, number }
+}
+
 export function githubPull(value: string): { remote: string; number: number } | null {
   const m = /^https:\/\/github\.com\/([^/]+\/[^/]+)\/pull\/([1-9]\d*)(?:[/?#].*)?$/i.exec(value.trim())
   const number = m ? Number(m[2]) : 0
@@ -52,12 +73,12 @@ export function resolveIssue(value: string, repos: readonly KnownRepo[]): IssueT
   return known && issue ? { projectId: known.projectId, number: issue.number, ...(known.repo ? { repo: known.repo } : {}) } : null
 }
 export function resolvePull(value: string, repos: readonly KnownRepo[]): PrTarget | null {
-  const pull = githubPull(value)
+  const pull = reviewLink(value)
   const known = pull && repos.find(r => r.remote === pull.remote)
   return known && pull ? { projectId: known.projectId, number: pull.number, ...(known.repo ? { repo: known.repo } : {}) } : null
 }
 export const targetOf = (project: Project, pr: PullRequest): PrTarget => ({ projectId: project.id, number: pr.number, title: pr.title, ...(pr.repo ? { repo: pr.repo } : {}) })
 export function matchingPulls(rows: readonly {project: Project; pr: PullRequest}[], query: string) {
-  const q = query.trim().toLowerCase().replace(/^#/, '')
+  const q = query.trim().toLowerCase().replace(/^[#!]/, '')
   return rows.filter(({project,pr}) => !q || `${project.name} ${pr.repo ?? ''} ${pr.number} ${pr.title} ${pr.head}`.toLowerCase().includes(q))
 }
