@@ -90,6 +90,17 @@ expression: schema_for!(EventsSubscribeResult)
           ],
           "format": "int64"
         },
+        "opening_gap": {
+          "description": "Present only on an opening page whose one turn outgrew the page (#532).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TranscriptOpeningGap"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "pending_approvals": {
           "type": "array",
           "items": {
@@ -4232,6 +4243,38 @@ expression: schema_for!(EventsSubscribeResult)
           "type": "string",
           "const": "notice"
         }
+      ]
+    },
+    "TranscriptOpeningGap": {
+      "description": "The skipped middle of a turn too long for the opening page (#532): the page\ncarries the turn's starting message, then this gap, then its latest rows.\n`next_before_seq` still points at the first loaded row after the gap, so\nordinary older paging fills the gap (deduplicating the starting message)\nand then continues into earlier history.",
+      "type": "object",
+      "properties": {
+        "turn_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "after_seq": {
+          "description": "Sequence of the starting message the page pulled in.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "before_seq": {
+          "description": "Sequence of the first loaded row after the gap.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "skipped_rows": {
+          "description": "Rows between the starting message and the loaded tail.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "turn_id",
+        "after_seq",
+        "before_seq",
+        "skipped_rows"
       ]
     }
   }
