@@ -676,6 +676,9 @@ pub(crate) async fn pr_detail(cwd: &Path, remote: Remote, number: u64) -> Result
             can_enable_auto_merge: can_merge && open,
             can_disable_auto_merge: armed && can_merge,
             can_mark_ready: true,
+            // No finer edit signal is read yet: merge access is the rename gate,
+            // so a read-only viewer never sees the pencil.
+            can_rename: can_merge,
             merge_methods: merge_methods(&settings, &value),
             // Approval is not exposed for merge requests yet: no header action.
             login: None,
@@ -1087,6 +1090,19 @@ pub(crate) async fn pr_action(cwd: &Path, remote: Remote, p: &PrActionParams) ->
                     Some(serde_json::json!({ "state_event": "close" })),
                 )
                 .await?;
+        }
+        PrActionKind::Rename => {
+            // GitLab's title limit is 255 characters; the title rides in the
+            // request body and a refusal must not quote it back.
+            let title = crate::forge::rename_title(p.title.as_deref(), 255, "merge request")?;
+            client
+                .json(
+                    Method::PUT,
+                    client.project_endpoint(&format!("merge_requests/{}", p.number)),
+                    Some(serde_json::json!({ "title": title })),
+                )
+                .await
+                .map_err(|error| anyhow::anyhow!(crate::forge::without_title(&error.to_string(), &title)))?;
         }
         PrActionKind::MarkReady => {
             let endpoint = client.project_endpoint(&format!("merge_requests/{}", p.number));

@@ -5080,6 +5080,10 @@ pub struct PrViewer {
     pub can_disable_auto_merge: bool,
     /// May edit the pull request, so may take it out of draft.
     pub can_mark_ready: bool,
+    /// May rename the pull request title. Absent from older daemons and from
+    /// hosts without a permission signal: show no rename pencil.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_rename: bool,
     /// Merge methods the repository allows, in the order squash, merge, rebase.
     pub merge_methods: Vec<String>,
     /// The signed-in account's login, when the host said.
@@ -5286,6 +5290,8 @@ pub enum PrActionKind {
     UpdateBranch,
     /// Take a draft out of draft.
     MarkReady,
+    /// Rename the title to `title`, sent in a request body, never in argv.
+    Rename,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PrInlineComment {
@@ -5324,6 +5330,9 @@ pub struct PrActionParams {
     /// signed-in account may.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub admin: bool,
+    /// `rename`: the new title, trimmed by the daemon and capped at the host limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 method!(PrAction, "github.pr.action", Some(Scope::OrchestrationOperate), PrActionParams, Empty);
 

@@ -1323,6 +1323,7 @@ async fn pr_simple_action(
             repo,
             merge_method,
             admin,
+            title: None,
         })
         .await?;
     Ok(())
