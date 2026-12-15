@@ -1,4 +1,4 @@
-// The last notes and tasks lists of each machine, kept on the phone (#245, #248), beside the
+// The last notes, tasks and schedules lists of each machine, kept on the phone (#245, #248), beside the
 // machine set's own cache of projects and threads (`machines/cacheFile.ts`). A machine that is
 // away, or has not answered yet after a cold start, shows them read-only. Bounded: the newest
 // lists per machine only, a few machines, and a size cap; losing the file only costs the cache.
@@ -9,7 +9,7 @@ const MAX_MACHINES = 8;
 const MAX_ITEMS = 500;
 const MAX_BYTES = 1024 * 1024;
 
-export type ListKind = "notes" | "tasks";
+export type ListKind = "notes" | "tasks" | "schedules";
 
 export interface ListCacheStorage {
   read(): string | null;
