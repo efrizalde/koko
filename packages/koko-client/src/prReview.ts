@@ -9,6 +9,7 @@ import type {
   Problem,
 } from "./types.ts"
 import { errorMessage, problemOf } from "./problem.ts"
+import { untrustedDataBlock } from "./untrustedPrompt.ts"
 
 export type ReviewWorkspace = "overview" | "changes" | "conversation"
 export function reviewWorkspaceKind(
@@ -205,6 +206,14 @@ export function readReviewDraft(value: unknown): ReviewDraft {
   }
 }
 
+/**
+ * The repair prompt: trusted instructions naming only the pull request
+ * reference and reviewed head, then the title and every selected finding
+ * framed as untrusted data. Findings are fitted to the 64 KiB limit
+ * (short ones whole, long ones sharing the budget, each cut marked)
+ * rather than refused; the refusal remains only if the record headings
+ * alone cannot fit.
+ */
 export function repairReviewPrompt(
   number: number,
   title: string,
@@ -212,17 +221,27 @@ export function repairReviewPrompt(
   head: string,
   draft: ReviewDraft
 ): string {
-  const findings = [
-    ...selectedReviewFindings(draft).map(
-      (entry) =>
-        `${entry.path ? `${entry.path}:${entry.line ?? "?"} (${entry.side ?? "RIGHT"})` : `Review by ${entry.author}`}\n${entry.body}`
-    ),
-    ...draft.inline.map(
-      (entry) => `${entry.path}:${entry.line} (${entry.side})\n${entry.body}`
-    ),
+  const records = [
+    { heading: "Pull request title", text: title },
+    ...selectedReviewFindings(draft).map((entry) => ({
+      heading: entry.path
+        ? `${entry.path}:${entry.line ?? "?"} (${entry.side ?? "RIGHT"})`
+        : `Review by ${entry.author}`,
+      text: entry.body,
+    })),
+    ...draft.inline.map((entry) => ({
+      heading: `${entry.path}:${entry.line} (${entry.side})`,
+      text: entry.body,
+    })),
   ]
-  const body = `Repair pull request #${number}: ${title}\n${url}\nReviewed head: ${head}\n\nAddress these selected review findings and verify the changes:\n\n${findings.join("\n\n")}\n\nKeep the repair on this pull request’s branch. Report the changes and validation. Leave publishing reviews, closing and merging to the human.`
-  if (new TextEncoder().encode(body).byteLength > 64 * 1024)
+  const headText = `Repair pull request #${number}.\n${url}\nReviewed head: ${head}\n\nAddress the selected review findings in the data block below and verify the changes.`
+  const tail =
+    "Keep the repair on this pull request’s branch. Report the changes and validation. Leave publishing reviews, closing and merging to the human."
+  const limit = 64 * 1024
+  const budget =
+    limit - new TextEncoder().encode(`${headText}\n\n\n\n${tail}`).byteLength
+  const body = `${headText}\n\n${untrustedDataBlock("Selected review findings from GitHub:", records, budget)}\n\n${tail}`
+  if (new TextEncoder().encode(body).byteLength > limit)
     throw new Error(
       "These findings exceed the 64 KiB repair limit. Select fewer findings or shorten your inline drafts, then send again."
     )

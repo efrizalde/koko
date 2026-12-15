@@ -2,6 +2,7 @@
 // how, and the prompts the "agent" buttons send. `assessPullRequest` and `groupChecks` (packages/koko-client) decide the facts;
 // this file only maps them to the sidebar.
 import { checkBucket, type CheckGroup, type PrMenuAction, type PrPrimaryAction } from '../../../../../packages/koko-client/src/pullRequests.ts'
+import { untrustedDataBlock } from '../../../../../packages/koko-client/src/untrustedPrompt.ts'
 import type { MergeMethod, PrActionKind, PrChecksSummary, PrDetailResult, PrReviewer } from '../../../../../packages/koko-client/src/types.ts'
 
 /** What a verdict button asks for. `agent` has no GitHub call: it opens a conversation. */
@@ -167,15 +168,27 @@ export function labelColor(color: string): string | null {
 
 export interface PromptContext { number: number; title: string; url: string; head: string; base: string; sha: string }
 
-/** What the agent is asked in the conversation the "Fix with agent", "Address feedback" and "Resolve in conversation" buttons open. */
+/**
+ * What the agent is asked in the conversation the "Fix with agent", "Address
+ * feedback" and "Resolve in conversation" buttons open. Trusted instructions
+ * name only the pull request reference and commit; the title, branch names,
+ * check names and reviewer logins are framed as untrusted data.
+ */
 export function agentPrompt(topic: 'conflicts' | 'checks' | 'feedback', ctx: PromptContext, subject: string[] = []): string {
-  const intro = `Pull request #${ctx.number} "${ctx.title}" (${ctx.url}), branch ${ctx.head} into ${ctx.base}, at commit ${ctx.sha.slice(0, 8)}.`
+  const intro = `Pull request #${ctx.number} (${ctx.url}), at commit ${ctx.sha.slice(0, 8)}.`
+  const records = [
+    { heading: 'Pull request title', text: ctx.title },
+    { heading: 'Head branch', text: ctx.head },
+    { heading: 'Base branch', text: ctx.base },
+    ...subject.map(name => ({ heading: topic === 'checks' ? 'Failing check' : 'Reviewer who requested changes', text: name })),
+  ]
+  const block = untrustedDataBlock('Pull request details from GitHub:', records, 4_000)
   switch (topic) {
     case 'conflicts':
-      return `${intro}\n\nThe branch conflicts with ${ctx.base}. Merge ${ctx.base} into ${ctx.head} (or rebase, if the history is clean), resolve every conflict keeping the intent of both sides, run the relevant tests and tell me what you changed. Do not push or merge without asking.`
+      return `${intro}\n\n${block}\n\nThe head branch named in the data block conflicts with the base branch named there. Merge the base branch into the head branch (or rebase, if the history is clean), resolve every conflict keeping the intent of both sides, run the relevant tests and tell me what you changed. Do not push or merge without asking.`
     case 'checks':
-      return `${intro}\n\n${subject.length === 1 ? `The check "${subject[0]}" is failing.` : `These checks are failing: ${subject.map(s => `"${s}"`).join(', ')}.`} Read the failing job logs with \`gh pr checks ${ctx.number}\` and \`gh run view --log-failed\`, find the cause, fix it on this branch and run the same checks locally if you can. Do not push without asking.`
+      return `${intro}\n\n${block}\n\n${subject.length === 1 ? 'The check named in the data block is failing.' : 'The checks named in the data block are failing.'} Read the failing job logs with \`gh pr checks ${ctx.number}\` and \`gh run view --log-failed\`, find the cause, fix it on this branch and run the same checks locally if you can. Do not push without asking.`
     case 'feedback':
-      return `${intro}\n\n${subject.length ? `${subject.join(', ')} requested changes.` : 'A reviewer requested changes.'} Read the review comments with \`gh pr view ${ctx.number} --comments\` and \`gh api repos/{owner}/{repo}/pulls/${ctx.number}/comments\`, address each one on this branch and summarize what you changed. Do not push or resolve threads without asking.`
+      return `${intro}\n\n${block}\n\n${subject.length ? 'The reviewers named in the data block requested changes.' : 'A reviewer requested changes.'} Read the review comments with \`gh pr view ${ctx.number} --comments\` and \`gh api repos/{owner}/{repo}/pulls/${ctx.number}/comments\`, address each one on this branch and summarize what you changed. Do not push or resolve threads without asking.`
   }
 }
