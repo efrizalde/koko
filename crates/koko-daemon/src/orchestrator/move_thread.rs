@@ -1126,6 +1126,7 @@ impl Orchestrator {
             keep_out_of_older: false,
             archived_with: None,
             diff_layout: None,
+            interaction_mode: Default::default(),
             branch: None,
             tags: normalize_thread_tags(&params.tags),
             latest_reply_preview: None,

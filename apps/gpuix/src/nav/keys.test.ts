@@ -6,6 +6,7 @@ import { noteTerminalFocus, terminalHasFocus } from '../terminal/focus.ts'
 import { addWindowKeyHandler, onWindowKeyDown } from './keys.ts'
 import { getActiveRegion, noteRegionFocus, registerFocusRegion } from './focusRegions.ts'
 import { getNav, setNav } from './store.ts'
+import { cancelSwitcher, getSwitcherSession, recordThreadUse } from './threadSwitcher.ts'
 
 const press = (key: string, modifiers: Partial<NonNullable<EventPayload['modifiers']>>) => onWindowKeyDown({ key, modifiers: { cmd: false, ctrl: false, alt: false, shift: false, ...modifiers } } as unknown as EventPayload)
 
@@ -15,6 +16,7 @@ beforeEach(() => {
   set({ sidebarOpen: true })
 })
 afterEach(() => {
+  cancelSwitcher()
   restore?.(); restore = null
   while (terminalHasFocus()) noteTerminalFocus(false)
 })
@@ -124,5 +126,24 @@ describe('F6 focus regions', () => {
       off()
       setNav({ paletteOpen: false })
     }
+  })
+})
+
+describe('recent-thread switcher keys', () => {
+  test('Ctrl+O reaches the switcher from a focused terminal; Ctrl+K stays the shell\'s', () => {
+    restore = setKeyPlatform('linux')
+    const thread = (id: string) => ({ id, status: 'idle', title: id, project_id: 'p', provider: { kind: 'codex' } }) as never
+    set({ threads: [thread('keys-a'), thread('keys-b')], selectedId: 'keys-a', selectedMachineId: undefined })
+    recordThreadUse({ id: 'keys-b' })
+    recordThreadUse({ id: 'keys-a' })
+    noteTerminalFocus(true)
+    press('k', { ctrl: true })
+    expect(getNav().paletteOpen).toBe(false)
+    press('o', { ctrl: true })
+    expect(getSwitcherSession()?.index).toBe(1)
+    press('escape', { ctrl: true })
+    expect(getSwitcherSession()).toBeNull()
+    expect(getState().selectedId).toBe('keys-a')
+    noteTerminalFocus(false)
   })
 })

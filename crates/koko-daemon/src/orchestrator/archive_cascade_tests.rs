@@ -25,6 +25,7 @@ fn cascade_child(fixture: &Fixture, parent: ThreadId, status: DelegationStatus) 
         started_at: chrono::Utc::now(),
         completed_at: (status != DelegationStatus::Running).then(chrono::Utc::now),
         parent_notified: true,
+        terminal_reason: None,
     });
     fixture.store.thread_upsert(&child).unwrap();
     child

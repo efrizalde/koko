@@ -32,6 +32,19 @@ describe('file tree', () => {
     expect(names(rows)).toEqual(['src/components/legal/', ' CookieBanner.tsx'])
   })
 
+  test('equivalent Unicode spellings match in the filter, originals and order kept', () => {
+    const composed = file('src/caf\u00e9.ts')
+    const decomposed = file('src/cafe\u0301.ts')
+    const other = file('src/plain.ts')
+    // Decomposed query finds the composed name, and back.
+    expect(filterFiles([composed, other], 'cafe\u0301').map(f => f.path)).toEqual([composed.path])
+    expect(filterFiles([decomposed, other], 'caf\u00e9').map(f => f.path)).toEqual([decomposed.path])
+    // A normalization collision keeps both entries in their original order and spelling.
+    expect(filterFiles([decomposed, composed], 'caf\u00e9.ts').map(f => f.path)).toEqual([decomposed.path, composed.path])
+    // The old path of a rename matches the same way.
+    expect(filterFiles([file('src/new.ts', { old_path: 'src/cafe\u0301.ts' })], 'caf\u00e9').length).toBe(1)
+  })
+
   test('folder rows count the files below them', () => {
     const rows = flattenTree(files, new Set())
     expect(rows.find(r => r.kind === 'dir' && r.key === 'docs')).toMatchObject({ files: 3 })

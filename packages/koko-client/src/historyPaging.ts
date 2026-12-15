@@ -45,3 +45,30 @@ export function createHistoryPagingGate() {
     reset() { attempted = null; },
   };
 }
+
+/** Where a thread opens (#532). A saved scrolled-up place always wins; a
+ * notification-driven open behaves as today; the opt-in setting anchors on
+ * the reader's last message only when the reply below it is taller than the
+ * viewport, so a short reply stays at the end and keeps following. */
+export type OpenAnchor = "restore" | "last-message" | "tail";
+export function openAnchor(input: {
+  enabled: boolean;
+  restored: boolean;
+  notification?: boolean;
+  replyHeight: number;
+  viewportHeight: number;
+}): OpenAnchor {
+  if (input.restored) return "restore";
+  if (!input.enabled || input.notification) return "tail";
+  if (input.viewportHeight <= 0 || input.replyHeight <= input.viewportHeight) return "tail";
+  return "last-message";
+}
+
+/** True once older paging has reached the gap's starting message, so the
+ * skipped middle is loaded and the gap row goes away. */
+export function openingGapFilled(
+  gap: { after_seq: number } | null | undefined,
+  nextBeforeSeq: number | null | undefined,
+): boolean {
+  return !!gap && (nextBeforeSeq === null || nextBeforeSeq === undefined || nextBeforeSeq <= gap.after_seq);
+}

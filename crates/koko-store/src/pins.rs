@@ -257,6 +257,7 @@ mod tests {
             members: Vec::new(),
             forked_from: None,
             diff_layout: None,
+            interaction_mode: Default::default(),
             branch: None,
             tags: Vec::new(),
             quoted_from: None,
@@ -330,6 +331,7 @@ mod tests {
                     commit: "abc".into(),
                     files_restored: true,
                     conversation: RewindConversation::Forked,
+                    removed_turn_ids: Vec::new(),
                 },
             )
             .unwrap();

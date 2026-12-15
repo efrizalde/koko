@@ -21,16 +21,26 @@ import { readMachine, useAccountsEverywhere } from '../accounts/store.ts'
 import { switchChoices, type AccountAway, type SwitchChoice } from '../accounts/limit.ts'
 import { signInOn } from '../accounts/actions.ts'
 
-function AccountCard({ testId, title, children }: { testId: string; title: string; children: ReactNode }) {
+function AccountCard({ testId, title, reason, onDismiss, children }: { testId: string; title: string; reason?: string; onDismiss?: () => void; children: ReactNode }) {
   const t = useTheme()
+  const [expanded, setExpanded] = useState(false)
   return <div testId={testId} style={{ display: 'flex', flexDirection: 'column', padding: 8, paddingLeft: 14, paddingRight: 14, borderBottomWidth: 1, borderColor: t.borderLight, minWidth: 0 }}>
     <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
       <Icon source={N.alert} size={14} color={t.warning} />
       <Para color={t.text} size={12} weight={500} style={{ flexGrow: 1, flexShrink: 1, minWidth: 0 }}>{title}</Para>
       <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, flexShrink: 0 }}>{children}</div>
+      {onDismiss && <Button size="sm" variant="ghost" testId={`${testId}-dismiss`} onClick={onDismiss}>Dismiss</Button>}
     </div>
+    {reason && <div testId={`${testId}-reason`} onClick={() => setExpanded(!expanded)} style={{ paddingLeft: 24, paddingTop: 2, cursor: 'pointer', minWidth: 0 }}>
+      <Para color={t.textSecondary} size={12} style={{ lineClamp: expanded ? 8 : 2 }}>{reason}</Para>
+    </div>}
   </div>
 }
+
+/** Banners dismissed this session, by thread, account and the check that raised them: a later
+ *  signed-out episode (a newer checked-at) shows again. The sign-in dialog itself lives in the
+ *  dialog store, so it survives the banner going away when the status turns ready. */
+const dismissedAway = new Set<string>()
 
 /** The thread's machine, as the cards name it. */
 function useThreadMachine(thread: StateThread) {
@@ -102,13 +112,16 @@ export function AccountAwayCard({ thread, away }: { thread: StateThread; away: A
   const choice = suggested ?? choices[0]
   const account = away.account
   const where = several ? ` on ${target.name}` : ''
+  const dismissKey = `${thread.id}:${away.provider.kind}:${away.provider.instance}:${away.checkedAt ?? ''}`
+  const [, setDismissed] = useState(0)
+  if (dismissedAway.has(dismissKey)) return null
   const use = (next: SwitchChoice) => {
     setBusy(true)
     void moveThreadTo(thread, { kind: away.provider.kind, instance: next.instance })
       .catch((error) => toastProblem(error, { action: `use ${next.account.name}` }))
       .finally(() => setBusy(false))
   }
-  return <AccountCard testId="account-away" title={`${away.name ?? 'This thread’s account'} isn’t signed in${where}`}>
+  return <AccountCard testId="account-away" title={`${away.name ?? 'This thread’s account'} isn’t signed in${where}`} reason={away.reason} onDismiss={() => { dismissedAway.add(dismissKey); setDismissed((n) => n + 1) }}>
     <Button size="sm" variant={choice ? 'secondary' : 'primary'} testId="account-away-sign-in" onClick={() => (account ? signInOn(account, target) : showDialog({ kind: 'account', provider: away.provider.kind }))}>Sign in</Button>
     {choice && <Button size="sm" variant="primary" testId="account-away-use" busy={busy} disabled={busy} onClick={() => use(choice)}>{`Use ${choice.account.name}${several ? ' here' : ''}`}</Button>}
   </AccountCard>

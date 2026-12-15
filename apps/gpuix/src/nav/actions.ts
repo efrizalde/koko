@@ -61,11 +61,11 @@ export async function setThreadSettled(thread: StateThread, settle: boolean) {
   if (!current || current.pinned || current.status !== thread.status || current.status === 'running' || current.status === 'awaiting-approval' || getNav().pending[current.id] || getNav().activity[current.id]) return
   const mark = { seq: current.last_seq, at: Date.now() }
   const nav = getNav()
-  const unread = { ...nav.unread }
+  const unread = { ...nav.automaticUnread }
   delete unread[thread.id]
   setNav({
     settled: { ...nav.settled, [key]: mark },
-    unread,
+    automaticUnread: unread,
     ...(current.status === 'failed' ? { attentionDismissals: { ...nav.attentionDismissals, [thread.id]: mark.seq } } : {}),
   })
   toast('Thread settled', {
@@ -81,7 +81,7 @@ export async function setThreadSettled(thread: StateThread, settle: boolean) {
         if (previous === undefined) delete attentionDismissals[thread.id]
         else attentionDismissals[thread.id] = previous
       }
-      setNav({ settled, attentionDismissals, ...(nav.unread[thread.id] ? { unread: { ...live.unread, [thread.id]: true } } : {}) })
+      setNav({ settled, attentionDismissals, ...(nav.automaticUnread[thread.id] ? { automaticUnread: { ...live.automaticUnread, [thread.id]: true } } : {}) })
       if (thread.pinned) void updateThread(thread.id, { pinned: true }).catch(e => toastProblem(e, { action: 'pin the thread', projectId: thread.project_id }))
     } },
   })

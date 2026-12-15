@@ -2,6 +2,12 @@
 // projects and the newest thread summaries, never transcripts. The cache is
 // storage-agnostic: GPUIX hands it a file in the client config dir, mobile a
 // file from expo-file-system. A machine's entry is always replaced whole.
+// A failed or unreadable saved file is never treated as an empty cache
+// (#475): persisting is held until a later read succeeds (fresh entries stay
+// in memory and merge over the recovered file), so a transient storage
+// hiccup cannot overwrite every other machine's lists. A parseable file of
+// another version is a deliberate format change and still starts empty;
+// `clear()` is the bounded manual reset.
 import type { Project, Thread } from "./types.ts";
 
 export interface CacheStorage {
@@ -50,12 +56,29 @@ function newestFirst(a: Thread, b: Thread): number {
   return (b.updated_at ?? "").localeCompare(a.updated_at ?? "");
 }
 
+export interface MachineCacheHealth {
+  /** Consecutive failed reads of the saved file since the last successful one. */
+  failures: number;
+  /** True while persisting is held because the saved file could not be read (#475). */
+  blocked: boolean;
+  /** True once failures reach 3: diagnosable instead of a silent repeated skip. */
+  persistent: boolean;
+  lastError?: string;
+}
+
 export class MachineCache {
   private readonly limits: CacheLimits;
   private readonly entries = new Map<string, MachineSnapshot>();
   private writing: Promise<void> = Promise.resolve();
   private dirty = false;
   private gen = 0;
+  /** The saved file could not be read: hold persists so it is never overwritten blind (#475). */
+  private blocked = false;
+  private failures = 0;
+  private lastError: string | undefined;
+  private loading: Promise<void> | undefined;
+  /** Machines deleted while blocked, so the recovered file cannot resurrect them. */
+  private readonly deletedWhileBlocked = new Set<string>();
 
   private readonly storage: CacheStorage | undefined;
 
@@ -64,37 +87,93 @@ export class MachineCache {
     this.limits = { ...DEFAULT_CACHE_LIMITS, ...limits };
   }
 
-  /** Read what was saved. A damaged or unknown-version file is ignored, never thrown. */
-  async load(): Promise<void> {
+  /** Read health for diagnostics; a persistent failure surfaces here, `clear()` resets. */
+  health(): MachineCacheHealth {
+    return {
+      failures: this.failures,
+      blocked: this.blocked,
+      persistent: this.failures >= 3,
+      ...(this.lastError !== undefined ? { lastError: this.lastError } : {}),
+    };
+  }
+
+  private noteFailure(error: unknown) {
+    this.blocked = true;
+    this.failures++;
+    this.lastError = error instanceof Error ? error.message : String(error);
+  }
+
+  private noteSuccess() {
+    const wasBlocked = this.blocked;
+    this.blocked = false;
+    this.failures = 0;
+    this.lastError = undefined;
+    // Entries put while blocked merge over the recovered file; persist them now.
+    if (wasBlocked) {
+      this.persist();
+      this.deletedWhileBlocked.clear();
+    }
+  }
+
+  /**
+   * Read what was saved, never thrown. An absent file and a parseable
+   * other-version file start empty; a read failure or unreadable contents
+   * hold persisting (#475) until a later `load()` succeeds, so the saved
+   * lists of every other machine survive the hiccup.
+   */
+  load(): Promise<void> {
+    this.loading ??= this.readSaved().finally(() => {
+      this.loading = undefined;
+    });
+    return this.loading;
+  }
+
+  private async readSaved(): Promise<void> {
     const gen = this.gen;
     let text: string | null | undefined;
     try {
       text = await this.storage?.read();
-    } catch {
+    } catch (error) {
+      if (this.gen === gen) this.noteFailure(error);
       return;
     }
-    if (this.gen !== gen || !text) return;
-    try {
-      const data: unknown = JSON.parse(text);
-      if (!isRecord(data) || data.v !== VERSION || !Array.isArray(data.machines)) return;
-      for (const raw of data.machines) {
-        if (!isRecord(raw) || typeof raw.machineId !== "string" || typeof raw.savedAt !== "number") continue;
-        // A fresher put() made before load finished wins.
-        if (this.entries.has(raw.machineId)) continue;
-        this.entries.set(
-          raw.machineId,
-          this.bounded({
-            machineId: raw.machineId,
-            savedAt: raw.savedAt,
-            projects: rows<Project>(raw.projects),
-            threads: rows<Thread>(raw.threads),
-          }),
-        );
-      }
-      this.evict();
-    } catch {
-      // Damaged file: start empty.
+    if (this.gen !== gen) return;
+    if (!text) {
+      this.noteSuccess();
+      return;
     }
+    let data: unknown;
+    try {
+      data = JSON.parse(text);
+    } catch (error) {
+      this.noteFailure(error);
+      return;
+    }
+    if (!isRecord(data) || !Array.isArray(data.machines)) {
+      this.noteFailure(new Error("Saved machine cache is not a readable cache file"));
+      return;
+    }
+    if (data.v !== VERSION) {
+      // A deliberate format change, not a transient failure: start empty.
+      this.noteSuccess();
+      return;
+    }
+    for (const raw of data.machines) {
+      if (!isRecord(raw) || typeof raw.machineId !== "string" || typeof raw.savedAt !== "number") continue;
+      // A fresher put() made before load finished wins; a delete while blocked stays deleted.
+      if (this.entries.has(raw.machineId) || this.deletedWhileBlocked.has(raw.machineId)) continue;
+      this.entries.set(
+        raw.machineId,
+        this.bounded({
+          machineId: raw.machineId,
+          savedAt: raw.savedAt,
+          projects: rows<Project>(raw.projects),
+          threads: rows<Thread>(raw.threads),
+        }),
+      );
+    }
+    this.evict();
+    this.noteSuccess();
   }
 
   get(machineId: string): MachineSnapshot | undefined {
@@ -115,18 +194,25 @@ export class MachineCache {
     });
     this.entries.delete(machineId);
     this.entries.set(machineId, snapshot);
+    this.deletedWhileBlocked.delete(machineId);
     this.evict();
     this.persist();
     return snapshot;
   }
 
   delete(machineId: string): void {
-    if (this.entries.delete(machineId)) this.persist();
+    const had = this.entries.delete(machineId);
+    if (this.blocked) this.deletedWhileBlocked.add(machineId);
+    if (had || this.blocked) this.persist();
   }
 
+  /** The bounded manual reset: overwrites even a file that could not be read. */
   clear(): void {
     this.gen++;
     this.entries.clear();
+    this.blocked = false;
+    this.failures = 0;
+    this.lastError = undefined;
     this.persist();
   }
 
@@ -163,6 +249,12 @@ export class MachineCache {
   /** Writes are serialized and coalesced: several puts in a row write once. */
   private persist() {
     if (!this.storage || this.dirty) return;
+    if (this.blocked) {
+      // Never overwrite a saved file we could not read (#475). Retry the
+      // read; a success merges and persists, a failure keeps holding.
+      void this.load();
+      return;
+    }
     this.dirty = true;
     this.writing = this.writing.then(async () => {
       this.dirty = false;

@@ -981,6 +981,35 @@ test("patchThread never lists a record thread, and removes one somehow listed", 
   set.dispose();
 });
 
+test("patchThread keeps the listed reply preview when a live update carries none", async () => {
+  const { world, set } = setup({ records: [rec("b", [tailnet(T)], { signingKey: "key-b" })], credentials: { b: "tok-b" } });
+  world.host(T, "b");
+  world.lists("b", [], []);
+  await set.ensureAll();
+  const listed = { ...thread("t", "p", "2026-10-28T10:00:00Z"), status: "idle", last_seq: 5, latest_reply_preview: "Fixed the parser" };
+  set.ingest("b", { threads: [listed] });
+  const row = () => set.merged().threads.byKey.get(scopedKey("b", "t")).thread;
+  // An event thread carries no preview (absent, or null): the listed preview stays, the rest updates.
+  assert.equal(set.patchThread("b", { ...thread("t", "p", "2026-10-28T10:05:00Z"), title: "Renamed", status: "running", last_seq: 6 }), true);
+  assert.equal(row().title, "Renamed");
+  assert.equal(row().latest_reply_preview, "Fixed the parser");
+  assert.equal(set.patchThread("b", { ...row(), status: "idle", last_seq: 7, latest_reply_preview: null }), true);
+  assert.equal(row().latest_reply_preview, "Fixed the parser");
+  // An incoming preview always wins.
+  assert.equal(set.patchThread("b", { ...row(), last_seq: 8, latest_reply_preview: "Shipped it" }), true);
+  assert.equal(row().latest_reply_preview, "Shipped it");
+  // A stale update changes nothing, preview included.
+  assert.equal(set.patchThread("b", { ...row(), title: "Stale", last_seq: 7, latest_reply_preview: "Old news" }), false);
+  assert.equal(row().title, "Renamed");
+  assert.equal(row().latest_reply_preview, "Shipped it");
+  // A brand-new row is added as it arrives, and an archived update still leaves the list.
+  assert.equal(set.patchThread("b", { ...thread("n", "p", "2026-10-28T11:00:00Z"), last_seq: 1 }), true);
+  assert.equal(set.merged().threads.byKey.get(scopedKey("b", "n")).thread.latest_reply_preview, undefined);
+  assert.equal(set.patchThread("b", { ...row(), status: "archived", last_seq: 9, latest_reply_preview: null }), true);
+  assert.deepEqual(set.merged().threads.all.map((t) => t.thread.id), ["n"]);
+  set.dispose();
+});
+
 test("adding and removing a machine updates the store, credentials and cache", async () => {
   const { world, set, store, creds, cache } = setup();
   world.host(T, "b");

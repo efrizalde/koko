@@ -1,0 +1,59 @@
+import { describe, expect, test } from 'bun:test'
+import type { McpGatewayServerView } from '../../../../packages/koko-client/src/types.ts'
+import { emptyForm, formFromServer, nameProblem, scopeSummary, serverFromForm, serverOrder, serverStatus, transportSummary } from './toolsModel.ts'
+
+const view = (name: string, state: McpGatewayServerView['status']['state'], extra: Partial<McpGatewayServerView['status']> = {}): McpGatewayServerView => ({
+  server: { name, enabled: true, transport: { kind: 'stdio', command: 'npx', args: ['-y', name] } },
+  status: { state, ...extra },
+})
+
+describe('serverOrder', () => {
+  test('servers that need the person lead, then by name', () => {
+    const order = serverOrder([view('b', 'connected'), view('z', 'failed'), view('a', 'connected'), view('y', 'needs_sign_in'), view('c', 'not_running', { missing_secrets: ['TOKEN'] })])
+    expect(order.map((entry) => entry.server.name)).toEqual(['c', 'y', 'z', 'a', 'b'])
+  })
+})
+
+describe('serverStatus', () => {
+  test('words each state with its fix', () => {
+    expect(serverStatus(view('a', 'connected', { tools: ['x', 'y'], omitted_tools: ['bad'] }), true)).toEqual({ line: 'Running, 2 tools. 1 left out of agents’ lists.', tone: 'normal', fix: null })
+    expect(serverStatus(view('a', 'failed', { problem: 'Koko can’t find npx.' }), true)).toEqual({ line: 'Koko can’t find npx.', tone: 'danger', fix: 'check' })
+    expect(serverStatus(view('a', 'needs_sign_in'), true).fix).toBe('add_token')
+    expect(serverStatus(view('a', 'not_running', { missing_secrets: ['TOKEN'] }), true).line).toBe('Needs TOKEN. Edit it to enter the value.')
+    expect(serverStatus(view('a', 'connected', { tools: ['x'] }), false).line).toBe('Off while the gateway is off.')
+  })
+})
+
+describe('summaries', () => {
+  test('transport and scope read plainly', () => {
+    const server = view('github', 'connected').server
+    expect(transportSummary(server)).toBe('npx -y github')
+    expect(scopeSummary(server, () => undefined)).toBe('Every project and agent')
+    expect(scopeSummary({ ...server, scope: { projects: ['p1'], harnesses: ['claude-code', 'codex'] } }, (id) => id === 'p1' ? 'Koko' : undefined)).toBe('Only Koko · Claude Code, Codex')
+  })
+})
+
+describe('forms', () => {
+  test('names follow the daemon’s rule', () => {
+    expect(nameProblem('github')).toBeNull()
+    expect(nameProblem('GitHub')).not.toBeNull()
+    expect(nameProblem('koko-x')).not.toBeNull()
+    expect(nameProblem('a__b')).not.toBeNull()
+    expect(nameProblem('')).not.toBeNull()
+  })
+
+  test('a saved secret round-trips as kept, a new one carries its value', () => {
+    const form = formFromServer({ name: 'gh', transport: { kind: 'stdio', command: 'gh-mcp', env: { TOKEN: { secret: true }, MODE: { value: 'ro' } } } })
+    expect(form.values).toEqual([{ key: 'TOKEN', value: '', secret: true, saved: true }, { key: 'MODE', value: 'ro', secret: false, saved: false }])
+    const saved = serverFromForm(form)
+    expect(saved).toEqual({ server: { name: 'gh', enabled: true, transport: { kind: 'stdio', command: 'gh-mcp', env: { TOKEN: { secret: true }, MODE: { value: 'ro' } } }, scope: {} } })
+  })
+
+  test('refuses what the daemon would', () => {
+    expect(serverFromForm({ ...emptyForm(), name: 'x' })).toEqual({ problem: 'Enter the command that starts the server.' })
+    expect(serverFromForm({ ...emptyForm(), name: 'x', kind: 'http', url: 'http://example.com' })).toHaveProperty('problem')
+    expect(serverFromForm({ ...emptyForm(), name: 'x', command: 'run', values: [{ key: 'T', value: '', secret: true, saved: false }] })).toEqual({ problem: 'Enter the secret value for T.' })
+    const local = serverFromForm({ ...emptyForm(), name: 'x', kind: 'http', url: 'http://127.0.0.1:9000/mcp', projects: ['p'] })
+    expect(local).toEqual({ server: { name: 'x', enabled: true, transport: { kind: 'http', url: 'http://127.0.0.1:9000/mcp' }, scope: { projects: ['p'] } } })
+  })
+})

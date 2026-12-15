@@ -1124,6 +1124,24 @@ impl TerminalManager {
             .collect()
     }
 
+    /// Every live terminal's shell, with the thread it belongs to when it has one.
+    pub fn all_shell_pids(&self) -> Vec<(Option<ThreadId>, u32)> {
+        let terminals: Vec<Arc<Terminal>> = self.terminals.lock().unwrap().values().cloned().collect();
+        terminals
+            .into_iter()
+            .filter_map(|terminal| {
+                let thread_id = {
+                    let info = terminal.info.lock().unwrap();
+                    if !info.alive {
+                        return None;
+                    }
+                    info.thread_id
+                };
+                terminal.child.lock().unwrap().process_id().map(|pid| (thread_id, pid))
+            })
+            .collect()
+    }
+
     pub fn list(&self, thread_id: Option<ThreadId>) -> Vec<TerminalInfo> {
         let map = self.terminals.lock().unwrap();
         let mut out: Vec<TerminalInfo> =

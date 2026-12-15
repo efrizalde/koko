@@ -19,6 +19,15 @@ describe('page payloads are untrusted data', () => {
     expect(cleanPayload({ selector: 'a', box: { x: 0, y: 0, width: 0, height: 10 } })!.box).toBeUndefined()
     expect(cleanPayload({ selector: 'a', box: { x: NaN, y: 0, width: 5, height: 10 } })!.box).toBeUndefined()
   })
+  test('viewport and the style readout are bounded, unknown style keys dropped', () => {
+    const payload = cleanPayload({ selector: 'h1', viewport: { width: 1280.4, height: 800 }, styles: { color: 'rgb(1, 2, 3)', font: 'x'.repeat(500), evil: 'drop' } })!
+    expect(payload.viewport).toEqual({ width: 1280, height: 800 })
+    expect(payload.styles!.color).toBe('rgb(1, 2, 3)')
+    expect(payload.styles!.font!.length).toBe(120)
+    expect('evil' in payload.styles!).toBe(false)
+    expect(cleanPayload({ selector: 'h1', viewport: { width: 0, height: 800 } })!.viewport).toBeUndefined()
+    expect(cleanPayload({ selector: 'h1', styles: 'nope' })!.styles).toBeUndefined()
+  })
   test('anchor labels name the element', () => {
     expect(anchorLabel({ selector: 'x', tag: 'button', text: 'Pay $48.00' })).toBe('button “Pay $48.00”')
     expect(anchorLabel({ selector: 'x', tag: 'button', text: 'Pay', id: 'pay' })).toBe('pay')
@@ -57,10 +66,30 @@ describe('the picker script', () => {
     fire('mousemove', { isTrusted: true, target: button })
     fire('click', { isTrusted: true, target: button })
     expect(posted.map(m => m.event)).toEqual(['picked'])
+    expect(posted[0]!.payload.viewport).toEqual({ width: 1000, height: 800 })
+    expect(posted[0]!.payload.styles).toMatchObject({ color: 'rgb(1, 2, 3)', radius: '6px' })
     posted.length = 0
     picker().start('Pick')
     fire('keydown', { isTrusted: true, key: 'Escape' })
     expect(posted.map(m => m.event)).toEqual(['cancelled'])
+  })
+  test('Tab steps through visible elements, Enter picks, Shift and IME never do', () => {
+    const first = element('h1'), second = element('button')
+    const { fire, posted, picker } = runPicker([first, second])
+    picker().start('Pick')
+    fire('keydown', { isTrusted: true, key: 'Tab' })
+    fire('keydown', { isTrusted: true, key: 'Enter', shiftKey: true })
+    fire('keydown', { isTrusted: true, key: 'Enter', isComposing: true })
+    expect(posted).toEqual([])
+    fire('keydown', { isTrusted: true, key: 'Tab' })
+    fire('keydown', { isTrusted: true, key: 'Enter' })
+    expect(posted.map(m => m.event)).toEqual(['picked'])
+    expect(posted[0]!.payload.tag).toBe('button')
+    posted.length = 0
+    picker().start('Pick')
+    fire('keydown', { isTrusted: true, key: 'Tab', shiftKey: true })
+    fire('keydown', { isTrusted: true, key: 'Enter' })
+    expect(posted[0]!.payload.tag).toBe('button')
   })
 })
 
@@ -73,7 +102,7 @@ function element(tag: string): any {
 }
 
 /** The picker source run against a stub window and document; `fire` calls its capture listeners like the DOM would. */
-function runPicker() {
+function runPicker(elements: any[] = []) {
   const listeners = new Map<string, ((event: any) => void)[]>()
   const target = () => ({
     addEventListener: (type: string, listener: (event: any) => void) => listeners.set(type, [...listeners.get(type) ?? [], listener]),
@@ -81,8 +110,8 @@ function runPicker() {
   })
   const posted: { kind: string; event: string; payload: any }[] = []
   const node = (): any => ({ style: {}, className: '', textContent: '', appendChild: () => {}, addEventListener: () => {}, remove: () => {}, attachShadow: () => node() })
-  const document = { ...target(), querySelectorAll: () => ({ length: 1 }), documentElement: { appendChild: () => {} }, createElement: node, createTextNode: () => ({}) }
-  const window: any = { ...target(), innerHeight: 800, innerWidth: 1000, focus: () => {}, webkit: { messageHandlers: { kokoFrame: { postMessage: (m: any) => posted.push(m) } } } }
+  const document = { ...target(), querySelectorAll: (selector: string) => selector === 'body *' ? elements : ({ length: 1 }), documentElement: { appendChild: () => {} }, createElement: node, createTextNode: () => ({}) }
+  const window: any = { ...target(), innerHeight: 800, innerWidth: 1000, focus: () => {}, getComputedStyle: () => ({ color: 'rgb(1, 2, 3)', backgroundColor: 'rgb(4, 5, 6)', fontWeight: '600', fontSize: '14px', fontFamily: 'system-ui', padding: '4px 8px', margin: '0px', borderRadius: '6px' }), webkit: { messageHandlers: { kokoFrame: { postMessage: (m: any) => posted.push(m) } } } }
   const location = { href: 'http://localhost:5173/' }
   new Function('window', 'document', 'location', 'requestAnimationFrame', 'CSS', `return ${PICKER_SOURCE}`)(window, document, location, () => {}, undefined)
   const fire = (type: string, init: Record<string, unknown>) => {

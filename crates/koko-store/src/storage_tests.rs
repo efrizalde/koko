@@ -60,6 +60,7 @@ fn fixture(store: &Store) -> Thread {
         keep_out_of_older: false,
         archived_with: None,
         diff_layout: None,
+        interaction_mode: Default::default(),
         branch: None,
         tags: Vec::new(),
         latest_reply_preview: None,
@@ -97,7 +98,8 @@ fn started(id: &str) -> EventPayload {
 
 fn call(store: &Store, thread: ThreadId, id: &str, output: Value) -> i64 {
     let turn = Some(Uuid::now_v7());
-    let message = EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("go") };
+    let message =
+        EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("go"), interaction_mode: Default::default() };
     store.event_append(thread, turn, message).unwrap();
     store.event_append(thread, turn, started(id)).unwrap();
     store.event_append(thread, turn, completed(id, output, false)).unwrap().seq
@@ -266,7 +268,7 @@ fn projections_read_inline_and_referenced_shapes_alike() {
     let data = png(30_000, 3);
     let turn = Uuid::now_v7();
     let inline = UserMessage { parts: vec![ContentPart::Image { media_type: "image/png".into(), data: data.clone() }] };
-    let old = EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: inline.clone() };
+    let old = EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: inline.clone(), interaction_mode: Default::default() };
     store
         .with(|c| {
             c.execute(
@@ -279,7 +281,13 @@ fn projections_read_inline_and_referenced_shapes_alike() {
     let image = |id: &str, source: String| EventPayload::ImageReceived { id: id.into(), origin: EventOrigin::Root, source, media: None };
     store.event_append(thread.id, Some(turn), image("old", "https://example.com/a.png".into())).unwrap();
     store.event_append(thread.id, Some(turn), image("new", format!("data:image/png;base64,{data}"))).unwrap();
-    store.event_append(thread.id, Some(turn), EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: inline }).unwrap();
+    store
+        .event_append(
+            thread.id,
+            Some(turn),
+            EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: inline, interaction_mode: Default::default() },
+        )
+        .unwrap();
     let entries = store.project_transcript_through(thread.id, i64::MAX).unwrap();
     let users: Vec<_> = entries
         .iter()
@@ -534,7 +542,16 @@ fn generate_legacy_database() {
     };
     let heavy = fixture(&store);
     let turn = Uuid::now_v7();
-    insert(&store, heavy.id, turn, &EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("read the scans") });
+    insert(
+        &store,
+        heavy.id,
+        turn,
+        &EventPayload::TurnStarted {
+            message_id: Uuid::now_v7(),
+            message: UserMessage::text("read the scans"),
+            interaction_mode: Default::default(),
+        },
+    );
     for i in 0..8u64 {
         insert(&store, heavy.id, turn, &started(&format!("h{i}")));
         let png = B64.encode(random_bytes(6_000_000, 90_000 + i, b"\x89PNG\r\n\x1a\n"));
@@ -550,7 +567,16 @@ fn generate_legacy_database() {
     for t in 0..threads {
         let thread = fixture(&store);
         let turn = Uuid::now_v7();
-        insert(&store, thread.id, turn, &EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("go") });
+        insert(
+            &store,
+            thread.id,
+            turn,
+            &EventPayload::TurnStarted {
+                message_id: Uuid::now_v7(),
+                message: UserMessage::text("go"),
+                interaction_mode: Default::default(),
+            },
+        );
         insert(&store, thread.id, turn, &EventPayload::ProviderCommandsUpdated { commands: commands.clone() });
         for i in 0..images {
             let id = format!("t{t}i{i}");
@@ -725,7 +751,11 @@ fn uploads_referenced_by_messages_queues_and_logos_survive() {
     let thread = fixture(&store);
     let sent = upload(&dir, &store, b"sent", DAY * 3);
     store
-        .event_append(thread.id, Some(Uuid::now_v7()), EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: attachment(sent) })
+        .event_append(
+            thread.id,
+            Some(Uuid::now_v7()),
+            EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: attachment(sent), interaction_mode: Default::default() },
+        )
         .unwrap();
     store.event_append(thread.id, None, EventPayload::ThreadArchived).unwrap();
 
@@ -768,7 +798,7 @@ fn a_shared_upload_stays_until_the_last_thread_that_uses_it_is_deleted() {
             .event_append(
                 thread.id,
                 Some(Uuid::now_v7()),
-                EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: attachment(id) },
+                EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: attachment(id), interaction_mode: Default::default() },
             )
             .unwrap();
     }

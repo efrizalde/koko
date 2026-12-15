@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use axum::body::Body;
 use axum::extract::{Path as UrlPath, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Response, StatusCode, header};
-use futures::{StreamExt, stream};
+use futures::stream;
 use tokio::io::{AsyncReadExt, AsyncSeekExt};
 
 use super::mime;
@@ -144,11 +144,13 @@ async fn respond_bounded(
         Err(_) => return text(StatusCode::NOT_FOUND, "Not found", policy, cors.as_ref()),
     };
     let mut file = tokio::fs::File::from_std(std_file);
-    let len = match tokio::time::timeout(remaining(), file.metadata()).await {
-        Ok(Ok(meta)) => meta.len(),
+    let meta = match tokio::time::timeout(remaining(), file.metadata()).await {
+        Ok(Ok(meta)) => meta,
         Ok(Err(_)) => return text(StatusCode::NOT_FOUND, "Not found", policy, cors.as_ref()),
         Err(_) => return not_responding(&name, policy, cors.as_ref()),
     };
+    let len = meta.len();
+    let validator = range_validator(&meta);
     if len > max_bytes {
         return text(StatusCode::PAYLOAD_TOO_LARGE, "That file is too large to preview.", policy, cors.as_ref());
     }
@@ -181,11 +183,19 @@ async fn respond_bounded(
         .body(Body::from(body))
         .unwrap_or_default();
     }
-    let range = match headers.get(header::RANGE).and_then(|value| value.to_str().ok()).map(|value| parse_range(value, len)) {
+    // A range is only partial against the version the client already holds: a stale or weak
+    // `If-Range` validator ignores `Range` and restarts from the full current file (#471).
+    let range = match if_range_allows(headers, &validator)
+        .then(|| headers.get(header::RANGE).and_then(|value| value.to_str().ok()).map(|value| parse_range(value, len)))
+        .flatten()
+    {
         Some(RangeOutcome::Unsatisfiable) => {
             let mut response = text(StatusCode::RANGE_NOT_SATISFIABLE, "Range not satisfiable", policy, cors.as_ref());
             if let Ok(value) = HeaderValue::from_str(&format!("bytes */{len}")) {
                 response.headers_mut().insert(header::CONTENT_RANGE, value);
+            }
+            if let Ok(value) = HeaderValue::from_str(&validator) {
+                response.headers_mut().insert(header::ETAG, value);
             }
             return response;
         }
@@ -215,27 +225,12 @@ async fn respond_bounded(
     first.truncate(first_read);
     let status = if range.is_some() { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK };
     let mut builder = with_headers(Response::builder().status(status), content_type, policy.as_deref(), Some(count), cors.as_ref());
-    builder = builder.header(header::ACCEPT_RANGES, "bytes");
+    builder = builder.header(header::ACCEPT_RANGES, "bytes").header(header::ETAG, &validator);
     if range.is_some() {
         builder = builder.header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{len}"));
     }
     let rest = count - first_read as u64;
-    let body = Body::from_stream(stream::once(async move { Ok::<_, std::io::Error>(axum::body::Bytes::from(first)) }).chain(
-        stream::unfold((file, rest), |(mut file, remaining)| async move {
-            if remaining == 0 {
-                return None;
-            }
-            let mut buffer = vec![0u8; CHUNK.min(remaining as usize)];
-            match file.read(&mut buffer).await {
-                Ok(0) => None,
-                Ok(read) => {
-                    buffer.truncate(read);
-                    Some((Ok::<_, std::io::Error>(axum::body::Bytes::from(buffer)), (file, remaining - read as u64)))
-                }
-                Err(error) => Some((Err(error), (file, 0))),
-            }
-        }),
-    ));
+    let body = guarded_body(file, Some(axum::body::Bytes::from(first)), rest, target.clone(), validator);
     builder.body(body).unwrap_or_default()
 }
 
@@ -264,7 +259,9 @@ fn with_headers(
         .header(HeaderName::from_static("cross-origin-resource-policy"), "cross-origin")
         .header(header::VARY, "Origin");
     if let Some(origin) = cors_origin {
-        builder = builder.header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin.clone());
+        builder = builder
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin.clone())
+            .header(header::ACCESS_CONTROL_EXPOSE_HEADERS, "accept-ranges, content-range, etag");
     }
     if let Some(policy) = policy {
         builder = builder.header(header::CONTENT_SECURITY_POLICY, policy);
@@ -378,6 +375,77 @@ pub(crate) fn parse_range(value: &str, len: u64) -> RangeOutcome {
         }
     };
     if start >= len || start > end { RangeOutcome::Unsatisfiable } else { RangeOutcome::Range(start, end) }
+}
+
+/// A strong validator for one opened file version (#471): a hash of the identity metadata
+/// already on the handle (size, timestamps, and on Unix the inode and change time), so it
+/// names no path and reveals no content, yet an atomic replace or an in-place rewrite
+/// changes it. Quoted, never weak: a player may present it back as `If-Range`.
+pub(crate) fn range_validator(meta: &std::fs::Metadata) -> String {
+    use sha2::Digest;
+    let digest = sha2::Sha256::digest(crate::files::file_version(meta).as_bytes());
+    let hex: String = digest[..16].iter().map(|byte| format!("{byte:02x}")).collect();
+    format!("\"{hex}\"")
+}
+
+/// Whether a `Range` may be answered partially: no `If-Range` always may; a present one
+/// must be exactly the current strong validator. A stale, weak (`W/…`), or date validator
+/// never matches, so the caller serves the full current file instead of a partial range
+/// spliced onto bytes of another version.
+pub(crate) fn if_range_allows(headers: &HeaderMap, validator: &str) -> bool {
+    match headers.get(header::IF_RANGE) {
+        None => true,
+        Some(value) => value.to_str().is_ok_and(|value| value.trim() == validator),
+    }
+}
+
+/// Whether `path` still names the version `validator` was minted from.
+async fn validator_unchanged(path: &Path, validator: &str) -> bool {
+    tokio::fs::metadata(path).await.is_ok_and(|meta| range_validator(&meta) == validator)
+}
+
+/// The body of a ranged (or whole-file) response, guarded against the file changing
+/// mid-stream (#471): before every chunk the path is revalidated, and a replacement or
+/// in-place rewrite aborts the stream with an error instead of finishing with bytes mixed
+/// from two versions. `first` is a chunk already read under a deadline; `remaining` counts
+/// the bytes still to read from `file`, already seeked to the range start.
+pub(crate) fn guarded_body(
+    file: tokio::fs::File,
+    first: Option<axum::body::Bytes>,
+    remaining: u64,
+    path: PathBuf,
+    validator: String,
+) -> Body {
+    Body::from_stream(stream::unfold(
+        (file, first, remaining, path, validator, false),
+        |(mut file, first, remaining, path, validator, done)| async move {
+            if done || (first.is_none() && remaining == 0) {
+                return None;
+            }
+            if !validator_unchanged(&path, &validator).await {
+                let error = std::io::Error::other("the file changed while it was streaming");
+                return Some((Err(error), (file, None, 0, path, validator, true)));
+            }
+            if let Some(first) = first {
+                if first.is_empty() && remaining == 0 {
+                    return None;
+                }
+                return Some((Ok(first), (file, None, remaining, path, validator, false)));
+            }
+            let mut buffer = vec![0u8; CHUNK.min(remaining as usize)];
+            match file.read(&mut buffer).await {
+                Ok(0) => {
+                    let error = std::io::Error::other("the file shrank while it was streaming");
+                    Some((Err(error), (file, None, 0, path, validator, true)))
+                }
+                Ok(read) => {
+                    buffer.truncate(read);
+                    Some((Ok(axum::body::Bytes::from(buffer)), (file, None, remaining - read as u64, path, validator, false)))
+                }
+                Err(error) => Some((Err(error), (file, None, 0, path, validator, true))),
+            }
+        },
+    ))
 }
 
 /// Insert the navigation bridge once, as the first child of `<head>`; when
@@ -661,6 +729,67 @@ mod tests {
         let r = respond(&tickets, 1, &ranged("bytes=0-1,4-5"), &ticket, "v.mp4", MAX_FILE_BYTES).await;
         assert_eq!(r.status(), StatusCode::OK, "multiple ranges fall back to the whole file");
         assert_eq!(body(r).await, "0123456789");
+    }
+
+    #[tokio::test]
+    async fn a_replaced_file_restarts_a_seek_from_one_consistent_version() {
+        let (dir, tickets, ticket) = fixture();
+        dir.write("clip.mp4", b"0123456789");
+        let seek = |validator: Option<String>| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::RANGE, HeaderValue::from_static("bytes=2-5"));
+            if let Some(validator) = validator {
+                headers.insert(header::IF_RANGE, HeaderValue::from_str(&validator).unwrap());
+            }
+            headers
+        };
+        // The first range carries a strong validator; presenting it back keeps fast seeks partial.
+        let first = respond(&tickets, 1, &seek(None), &ticket, "clip.mp4", MAX_FILE_BYTES).await;
+        assert_eq!(first.status(), StatusCode::PARTIAL_CONTENT);
+        let validator = first.headers()[header::ETAG].to_str().unwrap().to_string();
+        assert!(validator.starts_with('"') && !validator.starts_with("W/"), "strong validator: {validator}");
+        assert_eq!(body(first).await, "2345");
+        let again = respond(&tickets, 1, &seek(Some(validator.clone())), &ticket, "clip.mp4", MAX_FILE_BYTES).await;
+        assert_eq!(again.status(), StatusCode::PARTIAL_CONTENT, "unchanged file keeps fast range seeks");
+        assert_eq!(body(again).await, "2345");
+        // A weak form of the same validator never authorizes a partial range.
+        let weak = respond(&tickets, 1, &seek(Some(format!("W/{validator}"))), &ticket, "clip.mp4", MAX_FILE_BYTES).await;
+        assert_eq!(weak.status(), StatusCode::OK);
+        assert!(weak.headers().get(header::CONTENT_RANGE).is_none());
+        assert_eq!(body(weak).await, "0123456789");
+        // Replaced between requests (same length, new inode): the stale validator gets the
+        // full current file with its new validator, no partial-range header.
+        dir.write("clip.mp4.new", b"ABCDEFGHIJ");
+        std::fs::rename(dir.0.join("clip.mp4.new"), dir.0.join("clip.mp4")).unwrap();
+        let stale = respond(&tickets, 1, &seek(Some(validator.clone())), &ticket, "clip.mp4", MAX_FILE_BYTES).await;
+        assert_eq!(stale.status(), StatusCode::OK, "a seek after replacement restarts from one consistent version");
+        assert!(stale.headers().get(header::CONTENT_RANGE).is_none());
+        let current = stale.headers()[header::ETAG].to_str().unwrap().to_string();
+        assert_ne!(current, validator);
+        assert_eq!(body(stale).await, "ABCDEFGHIJ");
+        // And the new validator authorizes partial seeks against the new version.
+        let seeked = respond(&tickets, 1, &seek(Some(current)), &ticket, "clip.mp4", MAX_FILE_BYTES).await;
+        assert_eq!(seeked.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(body(seeked).await, "CDEF");
+    }
+
+    #[tokio::test]
+    async fn replacing_a_file_mid_stream_aborts_the_response() {
+        use futures::StreamExt;
+        let (dir, tickets, ticket) = fixture();
+        dir.write("big.mp4", &vec![b'a'; CHUNK * 4]);
+        let mut headers = HeaderMap::new();
+        headers.insert(header::RANGE, HeaderValue::from_static("bytes=0-"));
+        let response = respond(&tickets, 1, &headers, &ticket, "big.mp4", MAX_FILE_BYTES).await;
+        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+        let mut stream = response.into_body().into_data_stream();
+        let first = stream.next().await.expect("first chunk").expect("first chunk reads");
+        assert_eq!(first.len(), CHUNK);
+        // The agent re-renders in place while the player is mid-range.
+        dir.write("big.mp4.new", &vec![b'b'; CHUNK * 4]);
+        std::fs::rename(dir.0.join("big.mp4.new"), dir.0.join("big.mp4")).unwrap();
+        let next = stream.next().await.expect("the stream answers");
+        assert!(next.is_err(), "replacement mid-stream aborts instead of mixing versions");
     }
 
     #[tokio::test]

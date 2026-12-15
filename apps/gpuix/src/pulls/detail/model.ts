@@ -1,7 +1,7 @@
 // The pull request page's view logic, with no UI: what a verdict button does, how the checks fold into rows, which reviewers show and
 // how, and the prompts the "agent" buttons send. `assessPullRequest` and `groupChecks` (packages/koko-client) decide the facts;
 // this file only maps them to the sidebar.
-import { checkBucket, type CheckGroup, type PrMenuAction, type PrPrimaryAction } from '../../../../../packages/koko-client/src/pullRequests.ts'
+import { checkBucket, isGitLabMergeRequest, type CheckGroup, type PrMenuAction, type PrPrimaryAction } from '../../../../../packages/koko-client/src/pullRequests.ts'
 import { untrustedDataBlock } from '../../../../../packages/koko-client/src/untrustedPrompt.ts'
 import type { MergeMethod, PrActionKind, PrChecksSummary, PrDetailResult, PrReviewer } from '../../../../../packages/koko-client/src/types.ts'
 
@@ -191,4 +191,23 @@ export function agentPrompt(topic: 'conflicts' | 'checks' | 'feedback', ctx: Pro
     case 'feedback':
       return `${intro}\n\n${block}\n\n${subject.length ? 'The reviewers named in the data block requested changes.' : 'A reviewer requested changes.'} Read the review comments with \`gh pr view ${ctx.number} --comments\` and \`gh api repos/{owner}/{repo}/pulls/${ctx.number}/comments\`, address each one on this branch and summarize what you changed. Do not push or resolve threads without asking.`
   }
+}
+
+// ---- rename ----
+
+/** The host's title limit in characters: GitLab merge requests take 255, GitHub pull requests 256. */
+export const titleLimit = (url: string): number => isGitLabMergeRequest(url) ? 255 : 256
+
+/** The pencil shows only when the daemon said this account may rename: a read-only viewer sees none. */
+export const canRenameTitle = (detail: Pick<PrDetailResult, 'viewer'>): boolean => detail.viewer?.can_rename === true
+
+export type TitleCheck = { ok: true; title: string } | { ok: false; error: string }
+
+/** A rename as it will be sent: trimmed, non-empty, one line, within the host limit. Refused here, no request. */
+export function checkTitle(raw: string, limit: number, noun = 'pull request'): TitleCheck {
+  const title = raw.trim()
+  if (!title) return { ok: false, error: 'Write a title before saving.' }
+  if (/[\n\r]/.test(title)) return { ok: false, error: `Keep the ${noun} title on one line.` }
+  if ([...title].length > limit) return { ok: false, error: `Keep the ${noun} title to ${limit} characters or fewer.` }
+  return { ok: true, title }
 }

@@ -1,6 +1,10 @@
 import { expect, test } from "bun:test";
 import {
   attentionItems,
+  belowFoldAttention,
+  canMarkUnread,
+  mergeUnread,
+  ownManualMark,
   attentionKind,
   FAILED_ATTENTION_TTL_MS,
   nextFailedAttentionExpiry,
@@ -104,4 +108,52 @@ test("attention items keep fresh failures and drop expired ones together", () =>
   const stale = failed("stale", FAILED_AT);
   const items = attentionItems([stale, fresh], { now: FAILED_AT + FAILED_ATTENTION_TTL_MS });
   expect(items.map((i) => i.thread.id)).toEqual(["fresh"]);
+});
+
+
+test("manual marks merge into unread without dropping finished-unseen marks", () => {
+  const manual = [
+    { thread_id: "b", device_id: "phone-1", token: "t1" },
+    { thread_id: "b", device_id: "desktop-1", token: "t2" },
+    { thread_id: "c", device_id: "phone-1", token: "t3" },
+  ];
+  expect(mergeUnread({ a: true }, manual)).toEqual({ a: true, b: true, c: true });
+  expect(mergeUnread(undefined, undefined)).toEqual({});
+  expect(ownManualMark(manual, "b", "desktop-1")?.token).toBe("t2");
+  expect(ownManualMark(manual, "b", "tablet-1")).toBeUndefined();
+});
+
+test("mark unread is hidden while a thread waits or errored", () => {
+  expect(canMarkUnread(thread({ id: "a", status: "idle" }))).toBe(true);
+  expect(canMarkUnread(thread({ id: "a", status: "running" }))).toBe(true);
+  expect(canMarkUnread(thread({ id: "a", status: "awaiting-approval" }))).toBe(false);
+  expect(canMarkUnread(thread({ id: "a", status: "failed" }))).toBe(false);
+  expect(canMarkUnread(thread({ id: "a", status: "archived" }))).toBe(false);
+  expect(canMarkUnread(thread({ id: "a", status: "idle" }), { pending: { a: { child: "question" } } })).toBe(false);
+});
+
+test("the below-fold pill names waiting threads before unread ones, once each", () => {
+  const rows = [
+    { thread: thread({ id: "seen", status: "idle" }), visible: true },
+    { thread: thread({ id: "u1", status: "idle", title: "Unread one" }), visible: false },
+    { thread: thread({ id: "w1", status: "awaiting-approval", title: "Waiting one" }), visible: false },
+    { thread: thread({ id: "w1", status: "awaiting-approval", title: "Waiting one" }), visible: false },
+    { thread: thread({ id: "w2", status: "idle", title: "Child waits" }), visible: false },
+  ];
+  const signals: AttentionSignals = { unread: { u1: true, w1: true }, pending: { w2: { child: "approval" } } };
+  expect(belowFoldAttention(rows, signals)).toEqual({ kind: "waiting", count: 2, threadId: "w1", title: "Waiting one" });
+  // Waiting dealt with: the unread thread below the fold is named.
+  expect(belowFoldAttention(rows.slice(0, 2), signals)).toEqual({ kind: "unread", count: 1, threadId: "u1", title: "Unread one" });
+  // Nothing below, or no visible anchor: no pill, so it cannot stick.
+  expect(belowFoldAttention(rows.map((row) => ({ ...row, visible: true })), signals)).toBeNull();
+  expect(belowFoldAttention(rows.map((row) => ({ ...row, visible: false })), signals)).toBeNull();
+  expect(belowFoldAttention([], signals)).toBeNull();
+});
+
+test("dismissed waiting threads do not raise the pill", () => {
+  const rows = [
+    { thread: thread({ id: "seen", status: "idle" }), visible: true },
+    { thread: thread({ id: "w", status: "awaiting-approval" }), visible: false },
+  ];
+  expect(belowFoldAttention(rows, { attentionDismissals: { w: 10 } })).toBeNull();
 });

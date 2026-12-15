@@ -47,6 +47,7 @@ fn summary(id: &str, email: &str) -> AccountSummary {
         broker: None,
         key: Some(crate::accounts_shared::key(ProviderKind::ClaudeCode, email)),
         terminal: false,
+        checked_at: None,
     }
 }
 
