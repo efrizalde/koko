@@ -1,7 +1,7 @@
 import { DOCK_ICONS } from './icons.ts'
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useGpuix, type PublicInstance } from '@gpuix/react'
-import type { BranchInfo, Checkpoint, Diff as ThreadDiff, DiffSource, FileChange, GitLogEntry, GitStatus, Thread } from '../../../../packages/koko-client/src/types.ts'
+import type { BranchInfo, Checkpoint, Diff as ThreadDiff, DiffSource, FileChange, GitFileStatus, GitLogEntry, GitStatus, Thread } from '../../../../packages/koko-client/src/types.ts'
 import { Menu, MenuCheckboxItem, MenuItem, MenuLabel, MenuSeparator } from '../nav/overlay.tsx'
 import { Segmented } from '../kit/Segmented.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
@@ -36,7 +36,7 @@ import { openQuietly } from '../platform/os.ts'
 import { publishSurfaceReference } from '../nav/copySurface.ts'
 import { changedFileFor, clearDiffFocus, focusedOpenFiles, useDiffFocusRequest } from './diffFocus.ts'
 import { toast } from '../shell/toasts.tsx'
-import { aheadLabel, gitWriteBlocker, hasRemote } from '../environment/commitActions.ts'
+import { aheadLabel, discardWarning, gitWriteBlocker, hasRemote } from '../environment/commitActions.ts'
 import { copyText } from '../transcript/store.ts'
 import { DiffCommentBar, DiffCommentCards, DiffCommentEditor, type CommentDraft } from './DiffComments.tsx'
 import { revalidateDiffComments, staleDiffComments } from './diffCommentQueue.ts'
@@ -111,6 +111,7 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
   const [git, setGit] = useState<GitStatus | null>(null)
   const [error, setError] = useState<unknown>(null)
   const [busy, setBusy] = useState<string | null>(null)
+  const [confirmingDiscard, setConfirmingDiscard] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [generation, setGeneration] = useState(0)
   const [loaded, setLoaded] = useState(false)
@@ -218,6 +219,24 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
       refresh()
     } catch (e) { toastProblem(e, kind === 'commit' ? { action: 'commit', projectId: thread.project_id } : kind === 'push' ? { action: 'push', projectId: thread.project_id } : { action: 'create the pull request', goal: 'create pull requests', projectId: thread.project_id }) } finally { setBusy(null) }
   }
+  // Per-file staging (#109): only the uncommitted/staged sources describe the
+  // index truthfully, and group threads stage per repository (not here yet).
+  const fileStatus = new Map((git?.files ?? []).map((file) => [file.path, file]))
+  const staging = !group && (source.kind === 'uncommitted' || source.kind === 'staged')
+  const actOnFile = async (kind: 'stage' | 'unstage' | 'discard', filePath: string) => {
+    if (busy) return
+    setBusy(kind)
+    try {
+      const status = await callThread(thread.id, kind === 'stage' ? 'git.stage' : kind === 'unstage' ? 'git.unstage' : 'git.discard', { thread_id: thread.id, paths: [filePath] })
+      setGit(status)
+      setConfirmingDiscard(null)
+      setNotice(kind === 'stage' ? `Staged ${filePath}` : kind === 'unstage' ? `Unstaged ${filePath}` : `Discarded ${filePath}`)
+      refresh()
+    } catch (e) { toastProblem(e, { action: `${kind} ${filePath}`, projectId: thread.project_id }) } finally { setBusy(null) }
+  }
+  const fileActions = (file: FileChange) => staging && fileStatus.get(file.path)
+    ? { status: fileStatus.get(file.path)!, busy: !!busy, confirming: confirmingDiscard === file.path, onAct: actOnFile, onConfirmDiscard: () => setConfirmingDiscard(file.path), onCancelDiscard: () => setConfirmingDiscard(null) }
+    : undefined
   const allFiles = (diff?.files ?? []).filter((file) => !path || file.path === path)
   // Hand-written files first, generated files last (group rows order within each repository).
   const files = orderFilesGeneratedLast(repoFilter ? allFiles.filter((file) => (file.repo ?? '') === repoFilter) : allFiles)
@@ -418,14 +437,44 @@ export function DiffPane({ thread, onStats, mode = 'list', path, acceptDiffFocus
               ? <ChangeRow key={row.file.path} file={row.file} threadId={thread.id} repo={row.repo} />
               : <FileDiff key={`${diff?.to}:${generation}:${row.file.path}`} file={row.file} threadId={thread.id} source={source} open={fileOpen(row.file)} onToggle={() => toggleFile(row.file)} layout={layout} patchOverride={findPatches.get(row.file.path)} match={matches.get(row.file.path)} query={searching ? findQuery : ''} />)
           : files.map((file) => mode === 'list'
-            ? <ChangeRow key={file.path} file={file} threadId={thread.id} />
-            : <FileDiff key={`${diff?.to}:${generation}:${file.path}`} file={file} threadId={thread.id} source={source} open={fileOpen(file)} onToggle={() => toggleFile(file)} layout={layout} patchOverride={findPatches.get(file.path)} match={matches.get(file.path)} query={searching ? findQuery : ''} />)}
+            ? <ChangeRow key={file.path} file={file} threadId={thread.id} actions={fileActions(file)} />
+            : <FileDiff key={`${diff?.to}:${generation}:${file.path}`} file={file} threadId={thread.id} source={source} open={fileOpen(file)} onToggle={() => toggleFile(file)} layout={layout} patchOverride={findPatches.get(file.path)} match={matches.get(file.path)} query={searching ? findQuery : ''} actions={fileActions(file)} />)}
       </virtual-list>
     </>}
   </>
 }
 
-export const FileDiff = memo(function FileDiff({ file, threadId, source, open, onToggle, layout, patchOverride, match, query }: { file: FileChange; threadId: string; source: DiffSource; open: boolean; onToggle: () => void; layout: DiffLayout; patchOverride?: string; match?: ReturnType<typeof findInPatch>; query: string }) {
+export interface FileGitActions {
+  status: GitFileStatus
+  busy: boolean
+  confirming: boolean
+  onAct: (kind: 'stage' | 'unstage' | 'discard', path: string) => void
+  onConfirmDiscard: () => void
+  onCancelDiscard: () => void
+}
+
+/** Stage / Unstage / Discard for one file, with the discard confirmation naming what is lost. Short labels at rest; the consequence lives in the confirmation. */
+export function FileGitActionRow({ file, actions }: { file: FileChange; actions: FileGitActions }) {
+  const t = useTheme()
+  const { status, busy, confirming } = actions
+  if (confirming) return <div testId={`discard-confirm-${file.path}`} style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingLeft: 10, paddingRight: 10, paddingTop: 6, paddingBottom: 6 }}>
+    <Label size={12} color={t.text}>{discardWarning(status)}</Label>
+    <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 4 }}>
+      <Button size="sm" variant="ghost" disabled={busy} onClick={actions.onCancelDiscard}>Cancel</Button>
+      <Button size="sm" variant="destructive" disabled={busy} testId={`discard-yes-${file.path}`} onClick={() => actions.onAct('discard', file.path)}>{status.untracked ? 'Delete' : 'Discard'}</Button>
+    </div>
+  </div>
+  return <div style={{ display: 'flex', alignItems: 'center', gap: 4, paddingLeft: 10, paddingRight: 6, paddingTop: 4, paddingBottom: 4 }}
+    onMouseDown={(e) => (e as { stopPropagation?: () => void }).stopPropagation?.()}
+    onClick={(e) => (e as { stopPropagation?: () => void }).stopPropagation?.()}>
+    <Label size={11} color={t.textTertiary} style={{ flexGrow: 1 }}>{status.conflicted ? 'Conflicted' : status.untracked ? 'Untracked' : status.staged && status.unstaged ? 'Staged + unstaged' : status.staged ? 'Staged' : 'Unstaged'}</Label>
+    {(status.unstaged || status.untracked) && <Button size="sm" variant="ghost" disabled={busy} testId={`stage-${file.path}`} onClick={() => actions.onAct('stage', file.path)}>Stage</Button>}
+    {status.staged && <Button size="sm" variant="ghost" disabled={busy} testId={`unstage-${file.path}`} onClick={() => actions.onAct('unstage', file.path)}>Unstage</Button>}
+    <Button size="sm" variant="ghost" danger disabled={busy} testId={`discard-${file.path}`} onClick={actions.onConfirmDiscard}>Discard</Button>
+  </div>
+}
+
+export const FileDiff = memo(function FileDiff({ file, threadId, source, open, onToggle, layout, patchOverride, match, query, actions }: { file: FileChange; threadId: string; source: DiffSource; open: boolean; onToggle: () => void; layout: DiffLayout; patchOverride?: string; match?: ReturnType<typeof findInPatch>; query: string; actions?: FileGitActions }) {
   const t = useTheme()
   const settings = useDiffSettings()
   const [patch, setPatch] = useState<string | null>(null)
@@ -465,6 +514,7 @@ export const FileDiff = memo(function FileDiff({ file, threadId, source, open, o
   return <div style={{ paddingLeft: 8, paddingRight: 8, paddingBottom: 6 }}>
     <div style={{ display: 'flex', flexDirection: 'column', borderWidth: 1, borderColor: t.border, borderRadius: 6, overflow: 'hidden' }}>
       <NativeDiffHeader file={{ ...file, oldPath: file.old_path }} open={open} onToggle={onToggle} testId={`dock-file-diff-${file.path}`} />
+      {actions && <FileGitActionRow file={file} actions={actions} />}
       {open && <>
         {error != null && <div style={{ padding: 8 }}><ProblemRow {...problemProps(describe(error, { action: 'load this diff' }), { retry: () => setReload((n) => n + 1) }, `dock-diff-problem-${file.path}`)} /></div>}
         {match && match.count > 0 && <div style={{ display: 'flex', flexDirection: 'column', gap: 1, paddingLeft: 10, paddingRight: 10, paddingTop: 6 }}>
@@ -500,10 +550,10 @@ function EnvironmentRow({ icon, label, trailing, detail, onClick, disabled, busy
 }
 
 /** A changed file in the dock: one click opens its diff as the preview tab, a double click keeps it. */
-const ChangeRow = memo(function ChangeRow({ file, threadId, repo }: { file: FileChange; threadId: string; /** Under a repository header: the folder is shown inside that repository. */ repo?: string }) {
+const ChangeRow = memo(function ChangeRow({ file, threadId, repo, actions }: { file: FileChange; threadId: string; /** Under a repository header: the folder is shown inside that repository. */ repo?: string; actions?: FileGitActions }) {
   const t = useTheme()
   const { name, folder } = fileParts(file, repo ?? '')
-  return <div testId={`dock-change-${file.path}`} role="button" tabIndex={0}
+  return <div style={{ display: 'flex', flexDirection: 'column' }}><div testId={`dock-change-${file.path}`} role="button" tabIndex={0}
     onClick={(e) => openDockFile(threadId, `diff:${file.path}`, (e.clickCount ?? 1) < 2)}
     onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') openDockFile(threadId, `diff:${file.path}`) }}
     style={{ display: 'flex', alignItems: 'center', gap: 8, height: 30, marginLeft: 6, marginRight: 6, paddingLeft: 8, paddingRight: 8, borderRadius: 6, cursor: 'pointer', hover: { backgroundColor: t.buttonSecondaryHover } }}>
@@ -514,5 +564,7 @@ const ChangeRow = memo(function ChangeRow({ file, threadId, repo }: { file: File
     <div style={{ flexGrow: 1 }} />
     {file.additions > 0 && <Label color={t.green} size={11}>{`+${file.additions}`}</Label>}
     {file.deletions > 0 && <Label color={t.red} size={11}>{`−${file.deletions}`}</Label>}
+  </div>
+  {actions && <div style={{ marginLeft: 6, marginRight: 6 }}><FileGitActionRow file={file} actions={actions} /></div>}
   </div>
 })

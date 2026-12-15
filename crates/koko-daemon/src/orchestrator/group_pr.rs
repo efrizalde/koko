@@ -26,6 +26,7 @@ fn no_repository() -> GitStatus {
         remote_url: None,
         pull_request: None,
         issue: None,
+        files: Vec::new(),
         repos: Vec::new(),
     }
 }
