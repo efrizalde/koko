@@ -2,7 +2,8 @@
 // (`packages/koko-client/src/machineTarget.ts`): the last machine used for the project, else the machine the phone is at
 // (the paired member). With balancing on (`state/balancePrefs.ts`), a manual pick still wins; otherwise the shared
 // balancer picks by weight, model eligibility and load, and the chip names the pick as automatic. With one machine
-// nothing here shows. The pick is kept across launches, per logical project.
+// nothing here shows. The pick is kept across launches, per logical project. While the paired computer is away, a new
+// chat follows the member standing in for it (`machines/standIn.ts`, #246) unless a machine was picked by hand this session.
 import { File, Paths } from "expo-file-system";
 import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { Platform } from "react-native";
@@ -17,8 +18,9 @@ import {
 import { isFreeChatProject, type MachineId, type Project } from "../../../../packages/koko-client/src/types";
 import { useBalancePrefs } from "./balancePrefs";
 import { useDraft } from "./draft";
+import { rememberedForDraft } from "../machines/standIn";
 import { loadProviders, providersList, useProvidersVersion } from "./providerLists";
-import { useMachineView } from "./runtime";
+import { useMachineView, useStandIn } from "./runtime";
 
 export interface MachineTarget {
   /** Show the chip: there is a real choice. */
@@ -58,6 +60,8 @@ function readPicks(): Picks {
 let picks: Picks = readPicks();
 /** Machines picked by hand for the current draft, by logical project: they win over balancing until the send. */
 let manual: Picks = {};
+/** Logical projects whose machine was picked by hand since the app started: their pick outranks a stand-in (#246). */
+let pickedThisSession = new Set<string>();
 const listeners = new Set<() => void>();
 let writeTimer: ReturnType<typeof setTimeout> | undefined;
 const emit = () => listeners.forEach((fn) => fn());
@@ -81,6 +85,7 @@ function remember(key: string, machineId: MachineId) {
 /** Pick (and so remember) the machine for a project's next threads: a manual pick, winning over balancing. */
 export function pickMachine(key: string, machineId: MachineId) {
   manual = { ...manual, [key]: machineId };
+  if (!pickedThisSession.has(key)) pickedThisSession = new Set(pickedThisSession).add(key);
   remember(key, machineId);
   emit();
 }
@@ -119,6 +124,7 @@ export function useMachineTarget(project: Project | undefined): MachineTarget {
   const prefs = useBalancePrefs();
   const draft = useDraft();
   const providersVersion = useProvidersVersion();
+  const standIn = useStandIn();
   const target = useMemo(() => {
     if (view.machines.length < 2) return SOLO;
     const isFree = !project || isFreeChatProject(project.id);
@@ -145,9 +151,17 @@ export function useMachineTarget(project: Project | undefined): MachineTarget {
         model: draft.model || null,
       }));
     }
+    // While the paired computer is away, a new chat follows the member standing in for it, unless a machine was
+    // picked by hand in this session (#246).
+    const remembered = rememberedForDraft({
+      remembered: picked[key] ?? null,
+      pickedThisSession: pickedThisSession.has(key),
+      standIn,
+      usable: choices.filter((choice) => choice.selectable && choice.state === "online").map((choice) => choice.machineId),
+    });
     const resolved = resolveTarget(choices, {
       manual: manualPicks[key] ?? null,
-      remembered: picked[key] ?? null,
+      remembered: remembered ?? null,
       ...(prefs.enabled ? { balance: { prefs, eligibility, load } } : {}),
     });
     const chosen = resolved.choice;
@@ -162,7 +176,7 @@ export function useMachineTarget(project: Project | undefined): MachineTarget {
       ...(prefs.enabled ? { balancing: true } : {}),
       key,
     };
-  }, [view, project?.id, picked, manualPicks, prefs, draft.provider, draft.model, providersVersion]);
+  }, [view, project?.id, picked, manualPicks, prefs, draft.provider, draft.model, providersVersion, standIn]);
   // Balancing weighs machines whose providers it has not read as unknown: read every reachable
   // candidate's list once, so the pick settles on knowledge instead of staying a guess.
   const candidates = prefs.enabled ? target.choices.filter((choice) => choice.selectable && choice.state === "online").map((choice) => choice.machineId).join(",") : "";

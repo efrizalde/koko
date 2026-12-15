@@ -16,6 +16,7 @@ import {
   densityTaskFailed,
   type TranscriptDensity,
 } from "./transcriptDensityModel.ts";
+import type { TranscriptOpeningGap } from "../../../../packages/koko-client/src/types.ts";
 
 type RuntimeTaskBlock = Extract<Block, { kind: "runtime_task" }>;
 
@@ -76,6 +77,13 @@ export type TurnRow =
       threadId: string;
       launches: Block[];
       expanded: boolean;
+    }
+  | {
+      /** The skipped middle of a turn too long for the opening page (#532). */
+      kind: "gap";
+      key: string;
+      turnId: string;
+      skippedRows: number;
     }
   | {
       kind: "processes";
@@ -153,7 +161,7 @@ export function createTurnRows(threadId: string) {
   const groupTurns = createTurnGrouper();
   let cache = new Map<
     string,
-    { group: TurnGroup; expanded: ReadonlySet<string>; density: TranscriptDensity; rows: TurnRow[] }
+    { group: TurnGroup; expanded: ReadonlySet<string>; density: TranscriptDensity; gap: string; rows: TurnRow[] }
   >();
   // Expansion keys of one turn: its own id and its running groups' keys.
   const turnKeys = (turnId: string, all: ReadonlySet<string>) =>
@@ -164,16 +172,24 @@ export function createTurnRows(threadId: string) {
     blocks: Block[],
     expandedTurns: ReadonlySet<string>,
     density: TranscriptDensity = "all",
+    openingGap?: TranscriptOpeningGap | null,
   ): TurnRow[] => {
     const next = new Map<
       string,
-      { group: TurnGroup; expanded: ReadonlySet<string>; density: TranscriptDensity; rows: TurnRow[] }
+      { group: TurnGroup; expanded: ReadonlySet<string>; density: TranscriptDensity; gap: string; rows: TurnRow[] }
     >();
     const result: TurnRow[] = [];
     for (const grouped of groupTurns(blocks)) {
       const expanded = turnKeys(grouped.turnId, expandedTurns);
       const previous = cache.get(grouped.turnId);
-      if (grouped.end && previous?.group === grouped && previous.density === density && sameKeys(previous.expanded, expanded)) {
+      const gapKey = openingGap && openingGap.turn_id === grouped.turnId ? `${openingGap.after_seq}:${openingGap.before_seq}:${openingGap.skipped_rows}` : "";
+      if (
+        grouped.end &&
+        previous?.group === grouped &&
+        previous.density === density &&
+        previous.gap === gapKey &&
+        sameKeys(previous.expanded, expanded)
+      ) {
         next.set(grouped.turnId, previous);
         result.push(...previous.rows);
         continue;
@@ -182,7 +198,7 @@ export function createTurnRows(threadId: string) {
       const idle = grouped.work.find((block) => block.kind === "idle_compaction");
       if (idle) {
         const rows: TurnRow[] = [{ kind: "block", key: `${grouped.turnId}:${idle.kind}:${idle.id}`, block: idle, nested: false, thinking: false }];
-        next.set(grouped.turnId, { group: grouped, expanded, density, rows });
+        next.set(grouped.turnId, { group: grouped, expanded, density, gap: gapKey, rows });
         result.push(...rows);
         continue;
       }
@@ -256,6 +272,8 @@ export function createTurnRows(threadId: string) {
         if (open) launches.forEach((launch) => add(launch, true));
       };
       if (group.user) add(group.user);
+      if (gapKey && openingGap)
+        rows.push({ kind: "gap", key: `${group.turnId}:gap`, turnId: group.turnId, skippedRows: openingGap.skipped_rows });
       // A paginated running turn may not have its user message loaded yet.
       // Settled steps fold into groups in place; narration and unfinished work stay visible.
       if (!group.end) {
@@ -332,7 +350,7 @@ export function createTurnRows(threadId: string) {
       rotations.forEach((block) => add(block));
       // `/clear` ("New session") and model/effort changes: lines between this turn and the next.
       group.markers?.forEach((block) => add(block));
-      next.set(group.turnId, { group: grouped, expanded, density, rows });
+      next.set(group.turnId, { group: grouped, expanded, density, gap: gapKey, rows });
       result.push(...rows);
     }
     cache = next;

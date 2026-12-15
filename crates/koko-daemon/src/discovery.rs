@@ -42,12 +42,15 @@ pub(crate) async fn output_within(program: &str, args: &[&str], timeout: Duratio
 /// Like [`output_within`] but also returns the stdout of a command that exited
 /// non-zero (`lsof` exits 1 when it finds nothing). `None` if it could not run or timed out.
 pub(crate) async fn run_within(program: &str, args: &[&str], timeout: Duration) -> Option<(bool, String)> {
-    let output =
-        tokio::time::timeout(timeout, Command::new(program).no_window().args(args).kill_on_drop(true).output()).await.ok()?.ok()?;
-    Some((output.status.success(), String::from_utf8_lossy(&output.stdout).into_owned()))
+    try_run_within(program, args, timeout).await.ok()
 }
 
-fn tailscale_candidates() -> Vec<PathBuf> {
+pub(crate) async fn try_run_within(program: &str, args: &[&str], timeout: Duration) -> std::io::Result<(bool, String)> {
+    let output = tokio::time::timeout(timeout, Command::new(program).no_window().args(args).kill_on_drop(true).output()).await??;
+    Ok((output.status.success(), String::from_utf8_lossy(&output.stdout).into_owned()))
+}
+
+pub(crate) fn tailscale_candidates() -> Vec<PathBuf> {
     let mut list = vec![PathBuf::from(if cfg!(windows) { "tailscale.exe" } else { "tailscale" })];
     if cfg!(target_os = "macos") {
         list.extend(
@@ -160,12 +163,22 @@ fn ifconfig_addresses(text: &str) -> Vec<IpAddr> {
     addresses
 }
 
+/// The 198.18.0.0/15 benchmarking range, which TUN-mode proxy and VPN clients
+/// commonly use as a fake-IP pool. Such an address belongs to the tunnel, not
+/// to a network another device can reach this machine on, so discovery never
+/// advertises it. An address the user explicitly configured is handled by the
+/// caller, not here.
+pub(crate) fn is_tunnel_fake_ip(ip: std::net::Ipv4Addr) -> bool {
+    let o = ip.octets();
+    o[0] == 198 && (o[1] & 0xfe) == 18
+}
+
 fn usable(ip: IpAddr) -> bool {
     if ip.is_unspecified() || ip.is_multicast() {
         return false;
     }
     match ip {
-        IpAddr::V4(ip) => !ip.is_link_local() && !ip.is_broadcast() && ip.octets()[0] != 0,
+        IpAddr::V4(ip) => !ip.is_link_local() && !ip.is_broadcast() && !is_tunnel_fake_ip(ip) && ip.octets()[0] != 0,
         IpAddr::V6(ip) => !ip.is_unicast_link_local() && ip.to_ipv4_mapped().is_none(),
     }
 }
@@ -305,6 +318,34 @@ pub async fn endpoints(bounds: &[SocketAddr]) -> Vec<String> {
     out
 }
 
+/// Called only when this device is not online. Never forward raw health messages or login URLs.
+pub(crate) fn tailscale_problem(status: &Value) -> (koko_protocol::TailscaleIssue, &'static str) {
+    use koko_protocol::TailscaleIssue::*;
+    match status["BackendState"].as_str().unwrap_or_default() {
+        "" => (Unresponsive, "Tailscale did not answer"),
+        "NeedsLogin" => (SignIn, "Tailscale needs you to sign in"),
+        "NeedsMachineAuth" => (Approval, "This computer needs approval from a Tailscale administrator"),
+        "Stopped" => (Stopped, "Tailscale is turned off"),
+        "Running" => (Offline, "Tailscale is connecting or offline"),
+        "NoState" | "Starting" => {
+            let unreachable = status["Health"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .any(|message| message.contains("Unable to connect to the Tailscale coordination server"));
+            if unreachable {
+                (Offline, "Tailscale cannot reach its server")
+            } else if status["BackendState"] == "Starting" {
+                (Starting, "Tailscale is starting")
+            } else {
+                (Unknown, "Tailscale is not ready yet")
+            }
+        }
+        _ => (Unknown, "Koko could not confirm the Tailscale connection"),
+    }
+}
+
 /// Inspect local Tailscale installation, sign-in, MagicDNS, HTTPS cert readiness, and Serve status.
 pub fn parse_tailscale_access_info(
     installed: bool,
@@ -325,13 +366,7 @@ pub fn parse_tailscale_access_info(
     let backend_state = status["BackendState"].as_str().unwrap_or_default();
     let self_online = status["Self"]["Online"].as_bool().unwrap_or(false);
     let running = backend_state == "Running" && self_online;
-    let detail = (!running).then(|| match backend_state {
-        "" => "Tailscale did not answer".to_string(),
-        "NeedsLogin" => "Tailscale needs you to sign in".to_string(),
-        "Stopped" => "Tailscale is turned off".to_string(),
-        "Running" => "Tailscale is connecting or offline".to_string(),
-        other => format!("Tailscale is {other}"),
-    });
+    let detail = (!running).then(|| tailscale_problem(status).1.to_string());
     let dns_name = status["Self"]["DNSName"].as_str().map(|s| s.trim_end_matches('.')).filter(|s| !s.is_empty()).map(str::to_string);
     let magic_dns_enabled = match status["CurrentTailnet"]["MagicDNSEnabled"].as_bool() {
         Some(enabled) => enabled && dns_name.is_some(),
@@ -669,6 +704,26 @@ mod tests {
                 "ws://127.0.0.1:4199/ws",
             ]
         );
+    }
+    #[test]
+    fn tunnel_fake_ip_addresses_are_never_discovered() {
+        // Alongside LAN and tailnet interfaces, the invitation leads with a
+        // reachable address and never lists the tunnel address.
+        let ips = ["198.18.0.1", "198.19.255.254", "192.168.1.2", "100.101.102.103"].map(|ip| ip.parse().unwrap()).to_vec();
+        assert_eq!(
+            collect("0.0.0.0:4199".parse().unwrap(), ips, &status(), &Value::Null),
+            ["ws://vps.example.ts.net:4199/ws", "ws://100.101.102.103:4199/ws", "ws://192.168.1.2:4199/ws", "ws://127.0.0.1:4199/ws",]
+        );
+        // With only a tunnel address besides loopback, nothing in the range
+        // is advertised; the remaining reachable address is loopback.
+        let ips = vec!["198.18.4.5".parse().unwrap()];
+        assert_eq!(collect("0.0.0.0:4199".parse().unwrap(), ips, &Value::Null, &Value::Null), ["ws://127.0.0.1:4199/ws"]);
+        // Even a listener bound to the tunnel address itself is not
+        // advertised by discovery; only explicit configuration may name it.
+        assert!(collect("198.18.4.5:4199".parse().unwrap(), vec![], &Value::Null, &Value::Null).is_empty());
+        // The neighbouring addresses outside /15 stay usable.
+        assert!(usable("198.17.0.1".parse().unwrap()));
+        assert!(usable("198.20.0.1".parse().unwrap()));
     }
     #[test]
     fn specific_binding_and_ipv6_are_preserved() {

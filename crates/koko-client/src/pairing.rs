@@ -53,6 +53,9 @@ fn kind(url: &Url) -> &'static str {
     match host.parse::<IpAddr>() {
         Ok(IpAddr::V4(ip)) if ip.octets()[0] == 100 && (64..128).contains(&ip.octets()[1]) => "Private overlay (Tailscale / CGNAT)",
         Ok(IpAddr::V4(ip)) if ip.is_private() => "Private network",
+        // Discovery never advertises the tunnel fake-IP range, so one here
+        // was explicitly configured as the advertised address.
+        Ok(IpAddr::V4(ip)) if ip.octets()[0] == 198 && (ip.octets()[1] & 0xfe) == 18 => "Configured tunnel address",
         Ok(IpAddr::V6(ip)) if ip.segments()[0] == 0xfd7a && ip.segments()[1] == 0x115c && ip.segments()[2] == 0xa1e0 => "Tailscale",
         Ok(IpAddr::V6(ip)) if ip.is_unique_local() => "Private network",
         Ok(_) => "Public interface — use HTTPS or an encrypted tunnel",

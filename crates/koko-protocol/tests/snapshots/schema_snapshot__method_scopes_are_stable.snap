@@ -260,6 +260,10 @@ expression: scopes
   - "orchestration:operate"
 - - threads.pins.set
   - "orchestration:operate"
+- - threads.unread.list
+  - "orchestration:read"
+- - threads.unread.set
+  - "orchestration:operate"
 - - threads.release
   - "orchestration:operate"
 - - threads.compact
@@ -411,6 +415,22 @@ expression: scopes
 - - git.commit_draft
   - "orchestration:operate"
 - - git.push
+  - "orchestration:operate"
+- - git.stage
+  - "orchestration:operate"
+- - git.unstage
+  - "orchestration:operate"
+- - git.discard
+  - "orchestration:operate"
+- - git.stash_create
+  - "orchestration:operate"
+- - git.stash_list
+  - "orchestration:read"
+- - git.stash_apply
+  - "orchestration:operate"
+- - git.stash_pop
+  - "orchestration:operate"
+- - git.stash_drop
   - "orchestration:operate"
 - - github.pr.create
   - "orchestration:operate"

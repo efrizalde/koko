@@ -760,7 +760,7 @@ mod tests {
     fn a_run_that_needs_a_sign_in_fails_with_a_signed_out_problem() {
         let mut stream = started();
         let events = stream.handle(&json!({"type":"run_failed","runId":"r1","error":"Authentication required"}));
-        let Some(DriverEvent::TurnFailed { error, problem }) = events.last() else { panic!("{events:?}") };
+        let Some(DriverEvent::TurnFailed { error, problem, .. }) = events.last() else { panic!("{events:?}") };
         assert_eq!(error, "Authentication required");
         let problem = problem.as_ref().expect("a signed-out problem");
         assert_eq!((problem.kind, problem.subject.as_deref()), (koko_protocol::rpc::ProblemKind::SignedOut, Some("cursor")));

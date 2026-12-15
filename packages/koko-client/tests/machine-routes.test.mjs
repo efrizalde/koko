@@ -61,6 +61,10 @@ test("hosts are classified as loopback, tailnet, private or public", () => {
     "172.16.0.1": "private",
     "172.32.0.1": "public",
     "192.168.1.10": "private",
+    "198.18.0.1": "private",
+    "198.19.255.254": "private",
+    "198.17.0.1": "public",
+    "198.20.0.1": "public",
     satyamas: "private",
     "box.local": "private",
     "example.com": "public",
@@ -77,6 +81,10 @@ test("cleartext local network routes need consent except on loopback; public add
   }
   assert.equal(refused("https://machine.example.ts.net", "direct_tailnet"), undefined);
   assert.match(refused("ws://192.168.1.4:4173"), /opt-in/i);
+  // An explicitly configured tunnel fake-IP address is usable with the same
+  // cleartext consent as a LAN address, never silently.
+  assert.match(refused("ws://198.18.0.1:4173"), /opt-in/i);
+  assert.equal(refused("ws://198.18.0.1:4173", "direct_advertised", { allowLanCleartext: true }), undefined);
   assert.equal(refused("ws://192.168.1.4:4173", "direct_advertised", { allowLanCleartext: true }), undefined);
   assert.equal(refused("http://localhost:4173"), undefined);
   assert.equal(refused("https://example.com"), undefined);

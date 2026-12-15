@@ -31,6 +31,7 @@ export function useReview(projectId: string, number: number, repo?: string) {
   const [busy, setBusy] = useState(false)
   const submitting = useRef(false)
   const [actionError, setActionError] = useState<string | null>(null)
+  const [renameError, setRenameError] = useState<string | null>(null)
   const alive = useRef(true)
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   const save = useCallback((next: ReviewDraft) => {
@@ -105,7 +106,28 @@ export function useReview(projectId: string, number: number, repo?: string) {
     } catch (e) { if (alive.current) setActionError(problemLine(e, { action: 'start the repair' })); return false }
     finally { submitting.current = false; if (alive.current) setBusy(false) }
   }
-  return { detail, loading, error, refresh: () => refresh(n => n + 1), revision, draft, updateDraft, saveDraft: save, busy, actionError, submit, repair }
+  /**
+   * Rename in place: the new title shows at once, the detail refetches after
+   * the host accepts (another client may have renamed meanwhile), and a
+   * refusal rolls back to the old title with the reason in `renameError`.
+   */
+  const rename = async (title: string): Promise<boolean> => {
+    if (!detail || submitting.current || !prClient(projectId, machine)) return false
+    const previous = detail
+    submitting.current = true; setRenameError(null)
+    const optimistic = { ...detail, pull_request: { ...detail.pull_request, title } }
+    details.set(detailKey, optimistic); if (alive.current) setDetail(optimistic)
+    try {
+      await prCall(projectId, 'github.pr.action', { project_id: projectId, number, action: 'rename', title, ...member }, machine)
+      if (alive.current) refresh(n => n + 1)
+      return true
+    } catch (e) {
+      details.set(detailKey, previous)
+      if (alive.current) { setDetail(previous); setRenameError(problemLine(e, { action: 'rename the pull request' })) }
+      return false
+    } finally { submitting.current = false }
+  }
+  return { detail, loading, error, refresh: () => refresh(n => n + 1), revision, draft, updateDraft, saveDraft: save, busy, actionError, renameError, submit, repair, rename }
 }
 
 /** Page data is tagged by source and page so stale replies cannot replace a tab. */

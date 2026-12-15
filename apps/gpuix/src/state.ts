@@ -411,10 +411,13 @@ function scheduleCacheWrite(key: string, session: Session) {
 }
 /** Write pending cache records now (the window closing). */
 export function flushTranscriptCache() { return cache().flush() }
-/** The kept copy of a thread's transcript blocks, for a snapshot while its machine is away. */
+/** The kept copy of a thread's transcript blocks, for a snapshot while its machine is away.
+ *  `complete` is false when the kept copy is only the newest page (`nextBeforeSeq` still
+ *  points at older history): a snapshot from it would miss the beginning. */
 export async function cachedThreadBlocks(id: ThreadId, machineId?: MachineId) {
   const warm = await cache().load(cacheMachine(machineId), id)
-  return warm?.data.blocks ?? null
+  if (!warm) return null
+  return { blocks: warm.data.blocks, complete: warm.data.nextBeforeSeq == null }
 }
 /** An archived thread of the machine the user is at: its cached copy is never drawn again. */
 export function forgetThreadTranscript(id: ThreadId) {

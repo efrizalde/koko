@@ -96,6 +96,13 @@ expression: schema_for!(GitStatus)
         "null"
       ]
     },
+    "files": {
+      "description": "Every changed file with its staged/unstaged state, so the changes view\ncan offer stage, unstage and discard per file truthfully.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/GitFileStatus"
+      }
+    },
     "repos": {
       "description": "Group threads: one entry per member in project order, excluded members\nincluded (`included: false`). The fields above are the primary's.",
       "type": "array",
@@ -363,6 +370,42 @@ expression: schema_for!(GitStatus)
         "skipped"
       ]
     },
+    "GitFileStatus": {
+      "description": "One changed file in `git status`: which side of the index its change sits on.",
+      "type": "object",
+      "properties": {
+        "path": {
+          "description": "Path relative to the repository root.",
+          "type": "string"
+        },
+        "old_path": {
+          "description": "A staged rename/copy's original path.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "staged": {
+          "description": "The index differs from HEAD for this file.",
+          "type": "boolean"
+        },
+        "unstaged": {
+          "description": "The working tree differs from the index for this file.",
+          "type": "boolean"
+        },
+        "untracked": {
+          "description": "Not tracked by git yet.",
+          "type": "boolean"
+        },
+        "conflicted": {
+          "description": "Unmerged: a conflict to resolve.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path"
+      ]
+    },
     "RepoGitStatus": {
       "description": "One member's git state in a group thread.",
       "type": "object",
@@ -467,6 +510,13 @@ expression: schema_for!(GitStatus)
             "string",
             "null"
           ]
+        },
+        "files": {
+          "description": "Every changed file with its staged/unstaged state, so the changes view\ncan offer stage, unstage and discard per file truthfully.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/GitFileStatus"
+          }
         },
         "repos": {
           "description": "Group threads: one entry per member in project order, excluded members\nincluded (`included: false`). The fields above are the primary's.",

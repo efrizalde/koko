@@ -35,6 +35,8 @@ export function useGroups() { return useSyncExternalStore(listenTabs, getGroups)
 export const subscribeTabs = listenTabs
 /** What a thread remembers (its tabs while it is off screen). */
 export const getMemory = (threadId: string): Group | undefined => memory.get(threadId)
+/** Every remembered group, for following terminals in threads that are off screen (#115). */
+export const rememberedGroups = (): [string, Group][] => [...memory]
 /** Whether a tab (by `tabKey`) of the thread is open: in its groups while it is on screen, else in what it remembers. */
 export function threadHasTab(threadId: string, key: string): boolean {
   const own = Object.values(groups).filter((group) => group.threadId === threadId)

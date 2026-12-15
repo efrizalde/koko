@@ -29,6 +29,11 @@ describe('splitMath display blocks', () => {
   test('a multiline block keeps its TeX lines', () => {
     expect(kinds('$$\n\\frac{a}{b}\n$$\n')).toEqual(['math:\n\\frac{a}{b}\n'])
   })
+  test('a footnote definition starting with inline double-dollar math stays a footnote, even quoted', () => {
+    expect(kinds('Text[^1].\n\n[^1]: $$x$$ note')).toEqual(['md:Text[^1].\n\n[^1]: $$x$$ note'])
+    expect(kinds('> Text[^1].\n>\n> [^1]: $$x$$ note')).toEqual(['md:> Text[^1].\n>\n> [^1]: $$x$$ note'])
+    expect(kinds('[^1]: \\[x\\] note')).toEqual(['md:[^1]: \\[x\\] note'])
+  })
   test('an unclosed block (still streaming) stays prose', () => {
     expect(kinds('The result:\n\n$$x^2 +')).toEqual(['md:The result:\n\n$$x^2 +'])
   })
@@ -141,6 +146,21 @@ describe('rewriteInlineMath formulas', () => {
   })
   test('a backtick inside a candidate ends it', () => {
     expect(rewriteInlineMath('$x`y$ and $z$')).toBe('$x`y$ and `z`')
+  })
+  test('Markdown-escaped parentheses around a word are not a formula', () => {
+    expect(rewriteInlineMath('test\\(machines\\): wait')).toBe('test\\(machines\\): wait')
+    expect(rewriteInlineMath('a \\(x\\) b')).toBe('a `x` b')
+  })
+})
+
+describe('splitMath escaped bracket labels', () => {
+  test('GitHub-escaped `\\[label\\]` prose stays Markdown; short or TeX bodies stay math', () => {
+    for (const source of ['- \\[mobile\\] test\\(machines\\): wait', '\\[Release\\] Bump version to 0.2.3', 'see \\[desktop\\] and \\[daemon\\]']) {
+      expect(splitMath(source)).toEqual([{ kind: 'markdown', text: source }])
+    }
+    expect(kinds('\\[x^2\\]')).toEqual(['math:x^2'])
+    expect(kinds('so \\[\\alpha\\] holds')).toEqual(['md:so ', 'math:\\alpha', 'md: holds'])
+    expect(kinds('\\[ab\\]')).toEqual(['math:ab'])
   })
 })
 

@@ -23,6 +23,23 @@ pub(crate) const LOAD_TIMEOUT: Duration = Duration::from_secs(90);
 /// How long the agent has to answer a Stop or Close before the turn ends as interrupted without it.
 pub(crate) const CANCEL_GRACE: Duration = Duration::from_secs(5);
 
+/// How long a prompt may make no real progress before it fails: no assistant output, no tool
+/// activity and nothing waiting on the user. Generous, so a slow model thinking in silence is
+/// not killed; housekeeping updates do not count as progress (see the update handler).
+pub(crate) const DEFAULT_INACTIVITY: Duration = Duration::from_secs(15 * 60);
+/// Overrides [`DEFAULT_INACTIVITY`] in seconds, for slow local models and field diagnosis.
+/// `0` turns the watchdog off; an unreadable value keeps the default.
+pub(crate) const INACTIVITY_ENV: &str = "KOKO_TURN_IDLE_TIMEOUT_SECS";
+
+/// The watchdog limit `raw` asks for, over a flavor's `default`.
+fn inactivity_override(raw: Option<&str>, default: Option<Duration>) -> Option<Duration> {
+    match raw.map(str::trim).filter(|raw| !raw.is_empty()).map(str::parse::<u64>) {
+        Some(Ok(0)) => None,
+        Some(Ok(secs)) => Some(Duration::from_secs(secs)),
+        _ => default,
+    }
+}
+
 /// A session's waits. Tests shorten them through the session's env (`KOKO_TEST_ACP_*_MS`), since a
 /// real agent child runs on real time.
 #[derive(Debug, Clone, Copy)]
@@ -32,6 +49,8 @@ pub(crate) struct Timings {
     /// The longest wait for `session/load`; `None` waits as long as the agent takes.
     pub(crate) load_timeout: Option<Duration>,
     pub(crate) cancel_grace: Duration,
+    /// Fail a prompt that makes no real progress for this long; `None` never fails it for silence.
+    pub(crate) inactivity: Option<Duration>,
 }
 
 #[cfg(test)]
@@ -41,7 +60,15 @@ pub(crate) const TEST_CANCEL_GRACE_MS: &str = "KOKO_TEST_ACP_CANCEL_GRACE_MS";
 
 impl Timings {
     pub(crate) fn for_session<F: crate::acp::AcpFlavor>(config: &SessionConfig) -> Self {
-        let timings = Self { replay_idle: F::REPLAY_IDLE, load_timeout: F::LOAD_TIMEOUT, cancel_grace: CANCEL_GRACE };
+        // The session's own environment wins over the daemon's, so one account can carry a
+        // longer budget for a slow local model without changing every session.
+        let idle = config.env.get(INACTIVITY_ENV).cloned().or_else(|| std::env::var(INACTIVITY_ENV).ok());
+        let timings = Self {
+            replay_idle: F::REPLAY_IDLE,
+            load_timeout: F::LOAD_TIMEOUT,
+            cancel_grace: CANCEL_GRACE,
+            inactivity: inactivity_override(idle.as_deref(), F::INACTIVITY_LIMIT),
+        };
         #[cfg(test)]
         let timings = {
             let ms = |key: &str| config.env.get(key).and_then(|ms| ms.parse().ok()).map(Duration::from_millis);
@@ -50,10 +77,9 @@ impl Timings {
                 replay_idle: timings.replay_idle.map(|idle| ms(TEST_REPLAY_IDLE_MS).unwrap_or(idle)),
                 load_timeout: timings.load_timeout,
                 cancel_grace: ms(TEST_CANCEL_GRACE_MS).unwrap_or(timings.cancel_grace),
+                inactivity: timings.inactivity,
             }
         };
-        #[cfg(not(test))]
-        let _ = config;
         timings
     }
 }
@@ -84,9 +110,10 @@ pub(crate) struct Activity {
     pub(crate) reply_open: bool,
     /// Cards waiting for the user.
     pub(crate) cards: usize,
-    /// The agent's last update, or the last moment waiting on a tool or a card counted as progress.
+    /// The agent's last real progress, or the last moment waiting on a tool or a card counted as
+    /// progress. Housekeeping updates (mode, commands, usage, session info) never move this.
     pub(crate) last_progress: tokio::time::Instant,
-    /// The agent's last update or answered card: only the agent moves this.
+    /// The agent's last real progress or answered card: only the agent moves this.
     pub(crate) last_heard: tokio::time::Instant,
 }
 
@@ -101,6 +128,12 @@ impl Activity {
             last_progress: tokio::time::Instant::now(),
             last_heard: tokio::time::Instant::now(),
         }
+    }
+
+    /// The agent made real progress: output, a plan, or tool activity.
+    pub(crate) fn progressed(&mut self) {
+        self.last_progress = tokio::time::Instant::now();
+        self.last_heard = self.last_progress;
     }
 
     fn outliving(&self) -> bool {
@@ -330,6 +363,7 @@ pub(crate) async fn settle_watched<'a, C: Completion>(
                     && now.saturating_duration_since(activity.last_progress) >= limit
                 {
                     drop(activity);
+                    tracing::warn!(idle_secs = limit.as_secs(), "failing a turn that made no progress");
                     control.cancel();
                     return Settled { event: (watch.silent)(), close, next: None };
                 }
@@ -710,5 +744,17 @@ mod tests {
         let settled = wait.await;
         assert!(matches!(&settled.event, DriverEvent::TurnFailed { error, .. } if error == "silent"));
         assert_eq!(cancels.get(), 1);
+    }
+
+    #[test]
+    fn the_idle_budget_can_be_raised_or_turned_off_but_not_broken_by_a_bad_value() {
+        let default = Some(DEFAULT_INACTIVITY);
+        assert_eq!(inactivity_override(None, default), default);
+        assert_eq!(inactivity_override(Some(""), default), default);
+        assert_eq!(inactivity_override(Some("soon"), default), default);
+        assert_eq!(inactivity_override(Some("-5"), default), default);
+        assert_eq!(inactivity_override(Some(" 3600 "), default), Some(Duration::from_secs(3600)));
+        assert_eq!(inactivity_override(Some("0"), default), None, "zero turns the watchdog off");
+        assert_eq!(inactivity_override(Some("60"), None), Some(Duration::from_secs(60)), "and can turn one on");
     }
 }

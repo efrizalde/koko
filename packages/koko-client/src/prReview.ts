@@ -251,13 +251,16 @@ export function repairReviewPrompt(
 export type PrErrorClass = "gh-missing" | "gh-auth" | "no-remote" | "other"
 /** Sorts a daemon error into the recovery the user needs. */
 export function classifyPrError(text: string): PrErrorClass {
+  if (/\b(GitLab|glab|Bitbucket)\b/i.test(text)) return "other"
+  if (/no git remotes|not a git repository|no such remote|no GitHub remote/i.test(text)) return "no-remote"
+  // Generic HTTP and process failures do not identify the provider. The legacy
+  // RPC name github.pr.list is used by every provider.
+  if (!/\bgh\b|GitHub (?:CLI|hosts?)/i.test(text)) return "other"
   // `run gh` alone is what daemons before 0.21.2 said when gh wasn't on their PATH.
   if (/command not found|No such file|program not found|gh: not found|GitHub CLI \(gh\) isn['’]t installed|(^|: )run gh$/im.test(text))
     return "gh-missing"
   if (/gh auth login|not logged in|authentication required|HTTP 401|gh isn['’]t signed in/i.test(text))
     return "gh-auth"
-  if (/no git remotes|not a git repository|could not find|no such remote|no GitHub remote/i.test(text))
-    return "no-remote"
   return "other"
 }
 
@@ -278,6 +281,7 @@ export function ghProblem(error: unknown): Problem {
     case "no-remote":
       return { kind: "not_found", subject: "github_remote", detail: text, retryable: true }
     default:
+      if (!/\bgh\b/i.test(text) || /\b(GitLab|glab|Bitbucket)\b/i.test(text)) return { kind: "internal", detail: text, retryable: true }
       if (/HTTP 403/i.test(text)) return { kind: "permission", subject: "gh", detail: text, retryable: true }
       if (/HTTP 404/i.test(text)) return { kind: "not_found", subject: "gh", detail: text, retryable: true }
       return { kind: "internal", detail: text, retryable: true }

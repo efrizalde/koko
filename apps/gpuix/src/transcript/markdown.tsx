@@ -4,6 +4,7 @@ import { actOnThreadFile } from './threadFiles.ts'
 import { ShowInExplorerItem } from './ShowInExplorerItem.tsx'
 import { osLabels } from '../platform/os.ts'
 import { ContextMenu, MenuItem } from '../nav/overlay.tsx'
+import { browserClick, linkClicks } from './linkClick.ts'
 import { knownPullTarget } from '../pulls/OpenPullRequest.tsx'
 import { knownRunTarget, openRunTarget } from '../pulls/openRun.ts'
 import { knownIssueTarget, openIssueTarget } from '../pulls/openIssue.ts'
@@ -34,7 +35,7 @@ import { IconButton } from '../kit/IconButton.tsx'
 import { T } from './glyphs.ts'
 import { reportError, useRowState } from './store.ts'
 import { chipifyKokoRefs } from './refs.ts'
-import { repairTables, resolveWikiLinks, splitAlerts, wikiKey, wikiTargets } from './mdDialects.ts'
+import { linkifyBareUrls, repairTables, resolveWikiLinks, splitAlerts, wikiKey, wikiTargets } from './mdDialects.ts'
 import { AlertCallout } from './AlertCallout.tsx'
 import { useFileRefs } from './fileRefs.ts'
 import { useNotes, openNote } from '../notes/store.ts'
@@ -616,6 +617,8 @@ function useWikiResolver(text: string, threadId: string | null, resolveFiles = t
   }, [wanted, notes, tasks, fileOf])
 }
 
+type LinkEvent = { value?: string; modifiers?: { ctrl?: boolean; cmd?: boolean } }
+
 type FilePreview = { title: string; text: string; code: boolean; line?: number; whole?: boolean; markdown?: boolean; raw?: boolean }
 
 /** Opens an external, pull/issue/run, `koko://`, image, or file link cleanly across any Markdown surface. */
@@ -625,11 +628,16 @@ export async function openMarkdownHref(
     threadId?: string | null
     machineId?: string
     paneId?: string
+    browser?: boolean
     onImage?: (source: string) => void
     onPreview?: (preview: FilePreview) => void
   },
 ): Promise<void> {
   const link = chatLink(href)
+  if (opts?.browser && link.kind === 'external') {
+    await openTarget(link.url).catch(e => reportError('Unable to open link', e))
+    return
+  }
   if (opts?.onImage && (localImageLink(href) || (link.kind === 'file' && isImageFile(link.path)))) {
     opts.onImage(href)
     return
@@ -691,9 +699,10 @@ function useChatLinkHandler() {
   const [fileMenu, setFileMenu] = useState<{ path: string; at: { x: number; y: number }; diffPath?: string | null; diffThreadId?: string } | null>(null)
   const fileMenuCheck = useRef(0)
   const [image, setImage] = useState<string | null>(null)
-  const open = useCallback((href: string) => {
+  const open = useCallback((href: string, browser = false) => {
     const snap = pane.get()
     return openMarkdownHref(href, {
+      browser,
       threadId: snap.selectedId,
       machineId: snap.selectedMachineId,
       paneId: pane.id,
@@ -701,7 +710,7 @@ function useChatLinkHandler() {
       onPreview: setPreview,
     })
   }, [pane])
-  const onLinkClick = useCallback((e: { value?: string }) => { if (e.value) void open(e.value) }, [open])
+  const { onMouseDown, onLinkClick } = useMemo(() => linkClicks(open), [open])
   const onLinkContextMenu = useCallback((e: { value?: string; x?: number; y?: number }) => {
     if (!e.value) return
     const target = chatLink(e.value)
@@ -754,17 +763,17 @@ function useChatLinkHandler() {
           {preview.markdown && <Button testId="chat-link-markdown-source" variant="ghost" size="sm" onClick={() => setPreview({ ...preview, raw: !preview.raw })}>{preview.raw ? 'Show preview' : 'Show source'}</Button>}
         </div>}
         <virtual-list style={{ height: 480 }} estimatedItemHeight={300} overdraw={240}>
-          {(preview.code && !rendered ? lineChunks(shown.text) : textChunks(shown.text)).map((chunk, i) => <div key={i} style={{ padding: 16 }}>{preview.code && !rendered ? <CodeChunk text={chunk} wrap={true} /> : <FencedMarkdown source={chunk} definitions={previewDefinitions} theme={cachedMarkdownTheme(t)} {...linkProps} style={{ color: t.text, userSelect: 'text' }} />}</div>)}
+          {(preview.code && !rendered ? lineChunks(shown.text) : textChunks(shown.text)).map((chunk, i) => <div key={i} onMouseDown={onMouseDown} style={{ padding: 16 }}>{preview.code && !rendered ? <CodeChunk text={chunk} wrap={true} /> : <FencedMarkdown source={chunk} definitions={previewDefinitions} theme={cachedMarkdownTheme(t)} {...linkProps} style={{ color: t.text, userSelect: 'text' }} />}</div>)}
         </virtual-list>
       </Dialog>}
     </>
   )
-  return { threadId, pane, linkProps, overlays }
+  return { threadId, pane, linkProps, onMouseDown, overlays }
 }
 
 export const Prose = memo(function Prose({ text, definitions, linkedVideos: showLinkedVideos = true }: { text: string; definitions?: string; linkedVideos?: boolean }) {
   const t = useTheme()
-  const { threadId, pane, linkProps, overlays } = useChatLinkHandler()
+  const { threadId, pane, linkProps, onMouseDown, overlays } = useChatLinkHandler()
   const refs = text.includes('koko://')
   const notes = useNotes(s => (refs ? s.notes : NO_NOTES))
   const tasks = useTasks(s => (refs ? s.tasks : NO_TASKS))
@@ -783,7 +792,7 @@ export const Prose = memo(function Prose({ text, definitions, linkedVideos: show
     const wiki = wikiResolve ? resolveWikiLinks(repaired, wikiResolve) : repaired
     const chips = refs || wiki !== repaired ? chipifyKokoRefs(wiki, id => notes.find(n => n.id === id), id => tasks[id]) : wiki
     const linked = chips.includes('`') ? linkifyFileRefs(chips, fileOf) : chips
-    const unlinked = unlinkFileLinks(linked, refused)
+    const unlinked = linkifyBareUrls(unlinkFileLinks(linked, refused))
     return mathOn ? rewriteInlineMath(unlinked) : unlinked
   }, [refs, notes, tasks, fileOf, refused, wikiResolve, mathOn])
   // Display formulas split out first (#75); alerts split inside each prose segment.
@@ -812,6 +821,7 @@ export const Prose = memo(function Prose({ text, definitions, linkedVideos: show
     ? linkedVideos(text, collectReferenceDefinitions(`${definitions ?? ''}\n${text}`), fileOf)
     : [], [showLinkedVideos, text, definitions, fileOf])
   return <>
+    <div onMouseDown={onMouseDown} style={{ display: 'flex', flexDirection: 'column' }}>
     {mathSegments?.some(segment => segment.kind === 'math')
       ? <div testId="reply-prose" style={{ display: 'flex', flexDirection: 'column', gap: BLOCK_MARGIN }}>
         {mathSegments.map((segment, i) => segment.kind === 'math'
@@ -819,6 +829,7 @@ export const Prose = memo(function Prose({ text, definitions, linkedVideos: show
           : <div key={i} style={{ display: 'flex', flexDirection: 'column' }}>{alertNode(segment.text)}</div>)}
       </div>
       : alertNode(text)}
+    </div>
     {players.map(video => <ThreadImage key={video.source} threadId={threadId} source={video.source} alt={video.alt} isVideo />)}
     {overlays}
   </>
@@ -1055,11 +1066,11 @@ export function resolveCrossBlockFootnotes(text: string, definedLabels: Readonly
  * `mermaid`, `svg`, `suggestion`, `<details>` blocks, tables, alerts, and typeset math (#75) across every Markdown surface.
  */
 export const FencedMarkdown = memo(function FencedMarkdown({ document = false, definitions, skipRepair = false, skipAlerts = false, threadId, ...props }: MarkdownProps & { document?: boolean; definitions?: string; skipRepair?: boolean; skipAlerts?: boolean; threadId?: string | null }) {
-  const defaultLinkClick = useCallback((e: { value?: string }) => {
-    if (e.value) void openMarkdownHref(e.value, { threadId })
+  const defaultLinkClick = useCallback((e: LinkEvent) => {
+    if (e.value) void openMarkdownHref(e.value, { threadId, browser: browserClick(e) })
   }, [threadId])
   const hostProps = props.onLinkClick ? props : { ...props, onLinkClick: defaultLinkClick }
-  const source = useMemo(() => (skipRepair ? (props.source ?? '') : repairTables(props.source ?? '')), [props.source, skipRepair])
+  const source = useMemo(() => (skipRepair ? (props.source ?? '') : linkifyBareUrls(repairTables(props.source ?? ''))), [props.source, skipRepair])
   const mathOn = useMathEnabled()
   const blocks = useMemo((): FencedBlock[] | null => {
     const special = splitSpecialBlocks(source)
@@ -1154,7 +1165,7 @@ function splitBoxStyle(style: MarkdownProps['style']): [Record<string, unknown>,
  *  agent-to-agent messages), never a cut here. */
 export const BoundedMarkdown = memo(function BoundedMarkdown({ text, tone = 'bright', stream, at, linkedVideos: showLinkedVideos = false }: { text: string; tone?: 'bright' | 'muted'; stream?: MarkdownStream; at?: string; linkedVideos?: boolean }) {
   const t = useTheme()
-  const { threadId, linkProps: linkHandlers, overlays } = useChatLinkHandler()
+  const { threadId, linkProps: linkHandlers, onMouseDown, overlays } = useChatLinkHandler()
   // The reply's reference definitions, carried into every piece so a definition resolves uses in earlier pieces
   // too. The carried text changes only when the definitions do, so settled pieces keep their identity while streaming.
   const definitions = useMemo(() => collectReferenceDefinitions(text), [text])
@@ -1167,7 +1178,8 @@ export const BoundedMarkdown = memo(function BoundedMarkdown({ text, tone = 'bri
   const transform = useCallback((segment: string) => {
     const repaired = repairTables(segment)
     const wiki = wikiResolve ? resolveWikiLinks(repaired, wikiResolve) : repaired
-    return showLinkedVideos && !stream && wiki.includes('`') ? linkifyFileRefs(wiki, fileOf) : wiki
+    const linked = showLinkedVideos && !stream && wiki.includes('`') ? linkifyFileRefs(wiki, fileOf) : wiki
+    return linkifyBareUrls(linked)
   }, [wikiResolve, showLinkedVideos, stream, fileOf])
   // Text pieces, the images that stand on their own lines between them, and alert callouts, in order.
   const pieces = useMemo(() => splitImages(text, definitions).flatMap((segment): Piece[] =>
@@ -1220,7 +1232,7 @@ export const BoundedMarkdown = memo(function BoundedMarkdown({ text, tone = 'bri
     recompute()
   }, [recompute])
   return <>
-    <div ref={column} style={{ display: 'flex', flexDirection: 'column' }}>
+    <div ref={column} onMouseDown={onMouseDown} style={{ display: 'flex', flexDirection: 'column' }}>
       {pieces.map((piece, i) => {
         const last = i === pieces.length - 1, gap = gaps[i]!
         const spacer = cull && culled.set.has(i) ? heights.current.get(i) : undefined

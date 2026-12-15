@@ -196,6 +196,27 @@ fn pins_wire_shape_is_stable() {
 }
 
 #[test]
+fn manual_unread_wire_shape_is_stable() {
+    insta::assert_json_snapshot!("manual_unread_mark_schema", schema_for!(ManualUnreadMark));
+    insta::assert_json_snapshot!("threads_unread_set_params", schema_for!(ThreadsUnreadSetParams));
+    insta::assert_json_snapshot!("threads_unread_changed_notification", schema_for!(ThreadsUnreadChangedNotification));
+    assert_eq!(scope_for("threads.unread.list"), Some(Some(Scope::OrchestrationRead)));
+    assert_eq!(scope_for("threads.unread.set"), Some(Some(Scope::OrchestrationOperate)));
+    let mark = ManualUnreadMark {
+        thread_id: uuid::Uuid::nil(),
+        device_id: "phone-1".into(),
+        token: "mark-1".into(),
+        marked_at: chrono::DateTime::parse_from_rfc3339("2026-12-12T00:00:00Z").unwrap().into(),
+    };
+    let json = serde_json::to_value(&mark).unwrap();
+    assert_eq!(serde_json::from_value::<ManualUnreadMark>(json).unwrap(), mark);
+    // A tokenless read receipt parses: the daemon, not the wire, refuses it.
+    let clear: ThreadsUnreadSetParams =
+        serde_json::from_value(serde_json::json!({"thread_id": uuid::Uuid::nil(), "device_id": "phone-1", "unread": false})).unwrap();
+    assert!(clear.token.is_none());
+}
+
+#[test]
 fn schedules_wire_shape_is_stable() {
     insta::assert_json_snapshot!("schedule_schema", schema_for!(Schedule));
     insta::assert_json_snapshot!("schedule_run_schema", schema_for!(ScheduleRun));

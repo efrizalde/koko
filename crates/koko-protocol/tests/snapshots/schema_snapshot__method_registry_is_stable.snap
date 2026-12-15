@@ -131,6 +131,8 @@ expression: names
 - queue.move
 - queue.merge
 - threads.pins.set
+- threads.unread.list
+- threads.unread.set
 - threads.release
 - threads.compact
 - threads.answer
@@ -207,6 +209,14 @@ expression: names
 - git.commit
 - git.commit_draft
 - git.push
+- git.stage
+- git.unstage
+- git.discard
+- git.stash_create
+- git.stash_list
+- git.stash_apply
+- git.stash_pop
+- git.stash_drop
 - github.pr.create
 - github.pr.create_group
 - github.pr.list

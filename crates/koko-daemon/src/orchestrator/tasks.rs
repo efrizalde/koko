@@ -357,7 +357,7 @@ impl Orchestrator {
         };
 
         let retryable = message_id.is_some();
-        if let Err(error) = self.send_with_id(thread.id, message_id.unwrap_or_else(Uuid::now_v7), message, false, retryable).await {
+        if let Err(error) = self.send_with_id(thread.id, message_id.unwrap_or_else(Uuid::now_v7), message, false, retryable, None).await {
             self.rollback_task_run(&started, thread.id, previous_status);
             if client_thread.is_none() {
                 let _ = self.archive_thread(thread.id).await;
@@ -1173,6 +1173,11 @@ impl Orchestrator {
                     facts.push(format!("{} into {}", pr.head, pr.base));
                 }
                 let details = facts.join(" \u{b7} ");
+                if !pr.url.starts_with("https://github.com/") {
+                    let request = if pr.url.contains("/-/merge_requests/") { "Merge request !" } else { "Pull request #" };
+                    let content = untrusted_data_block("Review details from the Git host:", &[("Title", &pr.title), ("Details", &details)]);
+                    return format!("{request}{} ({owner}/{repo})\nURL: {}\n{content}", pr.number, pr.url);
+                }
                 format!(
                     "Pull request #{} ({owner}/{repo})\nURL: {}\n{}\nRead it with `gh pr view {}` in {}; its diff and review comments are there.",
                     pr.number,
@@ -1192,7 +1197,9 @@ impl Orchestrator {
                     &[("Pull request title", title), ("Problem", &pull_problem_reason(&error))]
                 )
             ),
-            Err(_) => format!("{head} could not be reached from this machine: GitHub did not answer in time.\nURL: {url}\n{title_block}"),
+            Err(_) => {
+                format!("{head} could not be reached from this machine: The Git host did not answer in time.\nURL: {url}\n{title_block}")
+            }
         }
     }
 
@@ -1465,6 +1472,9 @@ fn untrusted_data_block(label: &str, records: &[(&str, &str)]) -> String {
 fn pull_problem_reason(error: &anyhow::Error) -> String {
     let text = format!("{error:#}");
     let lower = text.to_lowercase();
+    if lower.starts_with("gitlab ") || lower.starts_with("bitbucket ") {
+        return text.lines().next().unwrap_or_default().chars().take(300).collect();
+    }
     if lower.contains("gh auth login") || lower.contains("not logged") || lower.contains("authentication") {
         return "GitHub CLI is not signed in on this machine".into();
     }
@@ -1739,6 +1749,7 @@ mod tests {
                 older_at: None,
                 keep_out_of_older: false,
                 diff_layout: None,
+                interaction_mode: Default::default(),
                 branch: None,
                 tags: Vec::new(),
                 latest_reply_preview: None,
@@ -1793,11 +1804,18 @@ mod tests {
     }
 
     fn turn_started() -> EventPayload {
-        EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("go") }
+        EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("go"), interaction_mode: Default::default() }
     }
 
     fn turn_completed(stop_reason: StopReason) -> EventPayload {
-        EventPayload::TurnCompleted { stop_reason, usage: Usage::default(), cost_usd: None, duration_ms: 1, terminal_message_id: None }
+        EventPayload::TurnCompleted {
+            stop_reason,
+            usage: Usage::default(),
+            cost_usd: None,
+            duration_ms: 1,
+            terminal_message_id: None,
+            quiet: false,
+        }
     }
 
     fn tool(name: &str, input: serde_json::Value) -> EventPayload {

@@ -75,6 +75,7 @@ classify!(SETTINGS_FIELDS, every_settings_field_is_classified, Settings, {
     title_provider => Shared,
     providers => PerProvider,
     notifications => Shared,
+    terminal_notifications => Shared,
     auto_update_harnesses => Shared,
     check_harness_versions => Shared,
     auto_update_daemon => Shared,
@@ -566,6 +567,7 @@ mod tests {
             },
             thread_cleanup: [("p".to_string(), koko_protocol::ThreadCleanupSettings::default())].into(),
             usage: koko_protocol::UsageSettings {
+                untracked_providers: Default::default(),
                 model_prices: vec![koko_protocol::ModelPrice {
                     model: "m".into(),
                     input_per_million: 1.0,

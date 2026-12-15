@@ -5,6 +5,7 @@ import path from 'node:path'
 import type { ChildProcess } from 'node:child_process'
 import type { DaemonInfo } from '../../../../packages/koko-client/src/types.ts'
 import { bundledCommand, createLocalDaemonResolver, daemonLaunchEnv, daemonNeedsRestart, daemonPlan, daemonRpc, mayRestartDaemon, preferredDaemonPort, type DaemonDependencies } from './daemon.ts'
+import { settingsRejection, setSettingsRejection } from './settingsRecovery.ts'
 
 const info = { version: '0.9.1', protocol_version: 1, started_at: '2099-01-01T00:00:00Z' } as DaemonInfo
 const fakeChild = () => ({ exitCode: null, signalCode: null }) as ChildProcess
@@ -206,6 +207,22 @@ test('early daemon exit fails instead of reusing a dead startup endpoint', () =>
     launch: async () => ({ exitCode: 1, signalCode: null }) as ChildProcess,
   })
   await expect(resolver()).rejects.toThrow('exited before announcing')
+}))
+
+test('a startup exit over a rejected settings file names the file and keeps the diagnosis for recovery', () => fixture(async (root, binary) => {
+  setSettingsRejection(null)
+  const diagnosis = { path: `${root}/settings.json`, status: 'rejected', kind: 'validation', field: 'network', reason: 'The setting `network` is invalid: bind address is not valid.' }
+  const calls: string[][] = []
+  const resolver = createLocalDaemonResolver({ root, binary, version: '0.9.1' }, {
+    launch: async () => ({ exitCode: 1, signalCode: null }) as ChildProcess,
+    settings: async (_binary, args) => { calls.push(args); return { code: 1, stdout: JSON.stringify(diagnosis), stderr: '' } },
+  })
+  await expect(resolver()).rejects.toThrow('settings file')
+  await expect(resolver()).rejects.toThrow('`network` is invalid')
+  expect(calls).toEqual([['--check-settings', '--json', '--data-dir', root], ['--check-settings', '--json', '--data-dir', root]])
+  expect(settingsRejection()?.diagnosis.field).toBe('network')
+  expect(settingsRejection()?.binary).toBe(binary)
+  setSettingsRejection(null)
 }))
 
 test('separate window resolvers share the announcement while daemon recovery is pending', () => fixture(async (root, binary) => {

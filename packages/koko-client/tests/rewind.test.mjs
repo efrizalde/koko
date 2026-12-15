@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { folderSharedWithRunningThread, rewindOutcomeText } from "../src/rewind.ts";
-import { discardedTurnIds, rewoundTurnIds } from "../src/transcript.ts";
+import { applyEvent, discardedTurnIds, emptyThreadState, rewoundTurnIds } from "../src/transcript.ts";
 
 const thread = (id, cwd, status) => ({ id, cwd, status });
 
@@ -55,4 +55,29 @@ test("a file-restoring rewind discards the target and later turns that already r
   const blocks = [user("t1", 1), user("t2", 2), reverted("t1", 3, true), user("t3", 4)];
   assert.deepEqual([...discardedTurnIds(blocks)].sort(), ["t1", "t2"]);
   assert.deepEqual([...rewoundTurnIds(blocks)].sort(), ["t1", "t2"]);
+});
+
+test("assistant output recorded after a rewind for a removed turn never reappears", () => {
+  const at = "2026-09-03T00:00:00Z";
+  const root = { kind: "root" };
+  const events = [
+    { seq: 1, turn_id: "t1", at, kind: "turn_started", message_id: "u1", message: { parts: [{ type: "text", text: "one" }] } },
+    { seq: 2, turn_id: "t1", at, kind: "assistant_message_completed", message_id: "m1", origin: root, text: "kept", thinking: null },
+    { seq: 3, turn_id: "t2", at, kind: "turn_started", message_id: "u2", message: { parts: [{ type: "text", text: "two" }] } },
+    { seq: 4, turn_id: "t2", at, kind: "assistant_text_delta", message_id: "m2", origin: root, delta: "rolled back" },
+    { seq: 5, turn_id: "t2", at, kind: "workspace_reverted", to_turn_id: "t2", commit: "", files_restored: false, conversation: "forked", removed_turn_ids: ["t2"] },
+    // In flight when the rewind committed, written after it: explicit,
+    // unscoped, and a completion reusing the replacement's message id.
+    { seq: 6, turn_id: "t2", at, kind: "assistant_text_delta", message_id: "m2", origin: root, delta: " resurrect" },
+    { seq: 7, turn_id: null, at, kind: "assistant_text_delta", message_id: "m2", origin: root, delta: " unscoped" },
+    { seq: 8, turn_id: "t3", at, kind: "turn_started", message_id: "u3", message: { parts: [{ type: "text", text: "two, edited" }] } },
+    { seq: 9, turn_id: "t3", at, kind: "assistant_text_delta", message_id: "m2", origin: root, delta: "replacement" },
+    { seq: 10, turn_id: "t2", at, kind: "assistant_message_completed", message_id: "m2", origin: root, text: "", thinking: null },
+    { seq: 11, turn_id: "t3", at, kind: "assistant_message_completed", message_id: "m2", origin: root, text: "replacement", thinking: null },
+  ];
+  let state = emptyThreadState();
+  for (const event of events) state = applyEvent(state, event);
+  assert.equal(state.lastSeq, 11, "the cursor advances past skipped events");
+  const texts = state.blocks.filter((block) => block.kind === "assistant").map((block) => [block.turnId, block.text]);
+  assert.deepEqual(texts, [["t1", "kept"], ["t2", "rolled back"], ["t3", "replacement"]]);
 });

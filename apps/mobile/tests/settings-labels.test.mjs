@@ -38,15 +38,15 @@ test("the route comes from the address", () => {
   assert.equal(shortAddress("ws://192.168.1.4:4199/ws"), "192.168.1.4:4199");
 });
 
-test("limit windows use each vendor's words", () => {
+test("limit windows use plain words", () => {
   const session = { name: "five_hour", used_percent: 40, window_minutes: 300, resets_at: null };
-  assert.equal(limitLabel(session, "claude-code"), "Current session");
-  assert.equal(limitLabel(session, "codex"), "5-hour");
+  assert.equal(limitLabel(session), "Session");
+  assert.equal(limitLabel(session), "Session");
   assert.equal(limitLabel({ name: "monthlyCredits", used_percent: 1, window_minutes: null, resets_at: null }), "Monthly Credits");
   // Antigravity names the models a limit covers; the row keeps them.
   const covered = { name: "Claude and GPT models · 5-hour", used_percent: 0, window_minutes: 300, resets_at: null };
-  assert.equal(limitLabel(covered, "antigravity"), "Claude and GPT models · 5-hour");
-  assert.equal(limitLabel({ ...covered, name: "Gemini Models · Weekly", window_minutes: 10080 }, "antigravity"), "Gemini Models · Weekly");
+  assert.equal(limitLabel(covered), "Claude and GPT models · Session");
+  assert.equal(limitLabel({ ...covered, name: "Gemini Models · Weekly", window_minutes: 10080 }), "Gemini Models");
   assert.equal(limitTone(50), "accent");
   assert.equal(limitTone(80), "warning");
   assert.equal(limitTone(95), "negative");

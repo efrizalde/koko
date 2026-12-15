@@ -72,7 +72,8 @@ export function Detail({ project, number, repo, onBack, width, onChanged, showBa
   const linked = repo ? undefined : threads.find(th => th.machineId === machine && ownProjectId(th) === project.id && th.worktree?.branch === detail?.pull_request.head && !th.subagent && !th.delegation)
   const pr = detail?.pull_request
   const gitlab = isGitLabMergeRequest(pr?.url)
-  const forge = gitlab ? 'GitLab' : 'GitHub'
+  const bitbucket = !!review.detail?.pull_request.url.startsWith('https://bitbucket.org/')
+  const forge = gitlab ? 'GitLab' : bitbucket ? 'Bitbucket' : 'GitHub'
   const requestName = gitlab ? 'merge request' : 'pull request'
   // The Timeline is one history of comments, reviews and commits: its badge is their total (the comment count when GitHub gave no totals).
   const counts = detail?.timeline_counts
@@ -118,7 +119,7 @@ export function Detail({ project, number, repo, onBack, width, onChanged, showBa
     // Against the shown head: the daemon refuses if the head moved meanwhile.
     void review.submit('approve', detail.head_sha).then(ok => { setApproveFailed(!ok); if (ok) onChanged() })
   }
-  const side = detail && assessment && <Sidebar detail={detail} assessment={assessment} groups={groups} compact={width < SIDEBAR_BREAKPOINT} pending={pending} error={cardFailed && !confirmation ? `${actionFailure(review.actionError ?? 'The action failed')} Check the ${requestName} on ${forge} and try again.` : null} canAgent={!repo && !busyThread && !!settings}
+  const side = detail && assessment && <Sidebar detail={detail} assessment={assessment} groups={groups} compact={width < SIDEBAR_BREAKPOINT} pending={pending} error={cardFailed && !confirmation ? `${actionFailure(review.actionError ?? 'The action failed')} Check the ${requestName} on ${forge} and try again.` : null} canAgent={!gitlab && !bitbucket && !repo && !busyThread && !!settings}
     onRequest={request} onFixChecks={() => startAgent('checks', failingNames(groups))} onFixGroup={(group: CheckGroup) => startAgent('checks', [group.label])} onAddressFeedback={() => startAgent('feedback', requestChanges)} onTimeline={() => go('timeline')}
     onOpenCheck={pr ? async url => {
       // Only this pull request's own repository: a check that points elsewhere keeps its browser link.
@@ -128,7 +129,7 @@ export function Detail({ project, number, repo, onBack, width, onChanged, showBa
       if (run) openRunTarget(run)
       return !!run
     } : undefined}
-    onOpenActions={pr && !gitlab ? () => { goPage('pulls'); focusActions({ projectId: project.id, ...(repo ? { repo } : {}), branch: pr.head }) } : undefined} />
+    onOpenActions={pr && !bitbucket && !gitlab ? () => { goPage('pulls'); focusActions({ projectId: project.id, ...(repo ? { repo } : {}), branch: pr.head }) } : undefined} />
   return <div testId="pr-detail" style={{ ...column, flexGrow: 1, minHeight: 0 }}>
     <div style={{ ...row, flexWrap: 'wrap', gap: 6, minHeight: 46, paddingLeft: 12, paddingRight: 12, paddingTop: 4, paddingBottom: 4, borderBottomWidth: 1, borderColor: t.border }}>
       {showBack && <IconButton icon={N.arrowLeft} label="Back to pull requests" testId="pr-back" onClick={onBack} />}
@@ -143,26 +144,26 @@ export function Detail({ project, number, repo, onBack, width, onChanged, showBa
       </div>
       <div style={{ flexGrow: 1 }} />
       {loading && <SpinIcon testId="pr-detail-spinner" source={N.refresh} size={14} color={t.iconSecondary} />}
-      {/* The three bare icon buttons are one menu; Merge lives in the verdict card. */}
+      {pr && <IconButton icon={N.external} label="Open in browser" testId="pr-open-browser" onClick={() => openUrl(pr.url)} />}
       <div style={{ position: 'relative', display: 'flex' }}>
         <Menu testId="pr-more" align="end" trigger={() => <IconButton icon={N.ellipsis} label="More actions" testId="pr-more-trigger" />}>
           <MenuItem id="refresh" testId="pr-refresh-detail" label="Refresh" disabled={loading} onSelect={review.refresh} />
           <MenuItem id="copy" testId="pr-copy-link" label="Copy link" disabled={!pr} onSelect={() => pr && copy(pr.url)} />
           <MenuItem id="github" testId="pr-open-github" label={`Open on ${forge}`} disabled={!pr} onSelect={() => pr && openUrl(pr.url)} />
-          {detail && !repo && <MenuSeparator />}
-          {detail && !repo && <MenuItem id="send" testId="pr-send" label="Send to agent…" onSelect={() => { setSendOpen(true); setReviewOpen(false) }} />}
-          {detail && !repo && !gitlab && pr?.state === 'OPEN' && <MenuItem id="checkout" testId="pr-checkout" label="Check out in conversation" disabled={review.busy || !linked || busyThread} onSelect={() => openConfirmation({ kind: 'checkout' })} />}
+          {detail && !repo && !gitlab && !bitbucket && <MenuSeparator />}
+          {detail && !repo && !gitlab && !bitbucket && <MenuItem id="send" testId="pr-send" label="Send to agent…" onSelect={() => { setSendOpen(true); setReviewOpen(false) }} />}
+          {detail && !repo && !bitbucket && !gitlab && pr?.state === 'OPEN' && <MenuItem id="checkout" testId="pr-checkout" label="Check out in conversation" disabled={review.busy || !linked || busyThread} onSelect={() => openConfirmation({ kind: 'checkout' })} />}
         </Menu>
         {sendOpen && detail && <SendPopover projectId={project.id} review={review} close={() => setSendOpen(false)} onTimeline={() => go('timeline')} onChanges={() => go('changes')} />}
       </div>
       {detail && <>
-        {approve.kind === 'approve' && (() => {
+        {!gitlab && !bitbucket && approve.kind === 'approve' && (() => {
           const button = <div style={{ display: 'flex' }}><Button label={approveArmedNow ? 'Confirm approve?' : 'Approve'} testId="pr-approve" variant={assessment?.primary.kind === 'merge' ? 'secondary' : 'primary'} busy={review.busy} onBlur={() => setApproveArmed(null)} onClick={clickApprove}>{review.busy ? 'Approving…' : approveArmedNow ? 'Confirm approve?' : 'Approve'}</Button></div>
           return approve.note ? <Tip label={approve.note} side="bottom">{button}</Tip> : button
         })()}
-        {approve.kind === 'finish' && <Button label="Finish review" testId="pr-approve-finish" variant={assessment?.primary.kind === 'merge' ? 'secondary' : 'primary'} onClick={() => { setReviewOpen(true); setSendOpen(false) }}>Finish review</Button>}
-        {approve.kind === 'approved' && <StatusChip tone="success" icon={G.reviewOk} testId="pr-approved">Approved</StatusChip>}
-        {approve.kind === 'you-approved' && <Tip label={approve.note} side="bottom"><div testId="pr-you-approved" tabIndex={0} role="status" aria-label={`You approved. ${approve.note}`} style={{ display: 'flex', borderRadius: 6 }}><StatusChip tone="neutral" icon={G.reviewOk}>You approved</StatusChip></div></Tip>}
+        {!gitlab && !bitbucket && approve.kind === 'finish' && <Button label="Finish review" testId="pr-approve-finish" variant={assessment?.primary.kind === 'merge' ? 'secondary' : 'primary'} onClick={() => { setReviewOpen(true); setSendOpen(false) }}>Finish review</Button>}
+        {!gitlab && !bitbucket && approve.kind === 'approved' && <StatusChip tone="success" icon={G.reviewOk} testId="pr-approved">Approved</StatusChip>}
+        {!gitlab && !bitbucket && approve.kind === 'you-approved' && <Tip label={approve.note} side="bottom"><div testId="pr-you-approved" tabIndex={0} role="status" aria-label={`You approved. ${approve.note}`} style={{ display: 'flex', borderRadius: 6 }}><StatusChip tone="neutral" icon={G.reviewOk}>You approved</StatusChip></div></Tip>}
         {approveFailed && review.actionError && <div testId="pr-approve-error"><Label color={t.red} size={12}>{actionFailure(review.actionError)}</Label></div>}
         <div style={{ position: 'relative', display: 'flex' }}>{approve.kind !== 'finish' && <Button label="Review" testId="pr-review" icon={N.pencil} chevron={width >= 672} onClick={() => { setReviewOpen(!reviewOpen); setSendOpen(false) }}>{width < 672 ? undefined : review.draft.inline.length ? `Review ${review.draft.inline.length}` : 'Review'}</Button>}{reviewOpen && <ReviewPopover review={review} close={() => setReviewOpen(false)} onChanged={onChanged} />}</div>
         {merged && <div testId="pr-merged" style={{ ...row, gap: 6, height: 28, paddingLeft: 10, paddingRight: 10 }}><SuccessCheck size={16} color={t.green} /><Label color={t.green} size={14}>Merged</Label></div>}
@@ -170,7 +171,7 @@ export function Detail({ project, number, repo, onBack, width, onChanged, showBa
     </div>
     {error && <div style={{ padding: 24 }}><Problem error={error} projectId={project.id} noun="this pull request" refresh={review.refresh} /></div>}
     {!detail && !error && <div style={{ padding: 24 }}><PrLoading label={`Loading ${requestName}…`} /></div>}
-    {detail && <Rise key={tab} kind="pane" play={paneIn} style={{ flexGrow: 1, minHeight: 0 }}>{tab === 'summary' ? <Summary viewKey={viewKey} detail={detail} projectId={project.id} {...(repo ? { repo } : {})} repoName={memberName ?? project.name} width={width} side={side} /> : tab === 'changes' ? <Changes viewKey={viewKey} projectId={project.id} number={number} repo={repo} review={review} compact={width < 700} /> : <Timeline viewKey={viewKey} projectId={project.id} number={number} repo={repo} review={review} onSend={() => { setSendOpen(true); setReviewOpen(false) }} />}</Rise>}
+    {detail && <Rise key={tab} kind="pane" play={paneIn} style={{ flexGrow: 1, minHeight: 0 }}>{tab === 'summary' ? <Summary viewKey={viewKey} detail={detail} projectId={project.id} {...(repo ? { repo } : {})} repoName={memberName ?? project.name} width={width} side={side} renameError={review.renameError} onRename={async title => { const ok = await review.rename(title); if (ok) onChanged(); return ok }} /> : tab === 'changes' ? <Changes viewKey={viewKey} projectId={project.id} number={number} repo={repo} review={review} compact={width < 700} /> : <Timeline viewKey={viewKey} projectId={project.id} number={number} repo={repo} review={review} onSend={() => { setSendOpen(true); setReviewOpen(false) }} />}</Rise>}
     {confirmation && detail && <ConfirmDialog confirmation={confirmation} number={number} base={pr?.base} linkedTitle={linked?.title} review={review} close={() => setConfirmation(null)} onDone={(request) => { if (request.kind === 'merge') flashMerged(); setConfirmation(null); onChanged() }} linkedId={linked?.id} />}
   </div>
 }
@@ -181,7 +182,8 @@ function ConfirmDialog({ confirmation, number, base, linkedTitle, linkedId, revi
   const r = confirmation.request
   const gitlab = isGitLabMergeRequest(review.detail?.pull_request.url)
   const requestName = gitlab ? 'merge request' : 'pull request'
-  const forge = gitlab ? 'GitLab' : 'GitHub'
+  const bitbucket = !!review.detail?.pull_request.url.startsWith('https://bitbucket.org/')
+  const forge = gitlab ? 'GitLab' : bitbucket ? 'Bitbucket' : 'GitHub'
   const admin = r.kind === 'merge' && r.admin
   const anyway = admin || (r.kind === 'merge' && !!r.anyway)
   const label = r.kind === 'merge' && anyway ? 'Merge anyway' : (r.kind === 'merge' ? 'Merge ' : r.kind === 'close' ? 'Close ' : 'Check out ') + requestName
@@ -199,20 +201,24 @@ function ReviewPopover({ review, close, onChanged }: { review: Review; close: ()
   const { draft, detail, busy } = review
   const stale = detail ? reviewDraftIsStale(draft, detail.head_sha) : false
   const empty = !draft.body.trim() && !draft.inline.length
+  const gitlab = isGitLabMergeRequest(detail?.pull_request.url)
+  const bitbucket = detail?.pull_request.url.startsWith('https://bitbucket.org/')
   const isOpen = detail?.pull_request.state === 'OPEN'
-  const effective = verdict !== 'comment' && (!isOpen || stale || (verdict === 'request_changes' && empty)) ? 'comment' : verdict
+  const unavailable = (value: typeof verdict) => value !== 'comment' &&
+    (gitlab || (bitbucket && !empty) || !isOpen || stale || (value === 'request_changes' && !bitbucket && empty))
+  const effective = unavailable(verdict) ? 'comment' : verdict
   const submitLabel = effective === 'approve' ? 'Approve' : effective === 'request_changes' ? 'Request changes' : `Post comment${draft.inline.length ? ` and ${draft.inline.length} inline ${draft.inline.length === 1 ? 'draft' : 'drafts'}` : ''}`
   return <PopupLayer still={getNav().keyboardNav || REDUCED_MOTION} testId="pr-review-popover" side="bottom" align="end" sideOffset={6} tabIndex={0} onMouseDownOutside={close} onKeyDown={e => { if (e.key === 'escape') close() }} style={{ ...popoverStyle(t), ...column, width: 416, padding: 16, gap: 8 }}>
-    <div style={column}><Label color={t.text} size={14} lineHeight={21} weight={500}>Review</Label><Label color={t.textSecondary} size={13} lineHeight={19.5}>Drafts stay here until {isGitLabMergeRequest(detail?.pull_request.url) ? 'GitLab' : 'GitHub'} accepts them.</Label></div>
+    <div style={column}><Label color={t.text} size={14} lineHeight={21} weight={500}>Review</Label><Label color={t.textSecondary} size={13} lineHeight={19.5}>Drafts stay here until {gitlab ? 'GitLab' : bitbucket ? 'Bitbucket' : 'GitHub'} accepts them.</Label></div>
     {stale && detail && <div style={{ ...column, gap: 8 }}><Label color={t.warning} size={14}>{`This draft refers to commit ${draft.sourceHead?.slice(0, 8) ?? 'unknown'}. The current commit is ${detail.head_sha.slice(0, 8)}. Review its changes before reusing your text. Inline comments need new line anchors.`}</Label><Button size="sm" disabled={busy || !!draft.inline.length || !!draft.pendingInline} onClick={() => review.saveDraft(reuseReviewDraftText(draft, detail.head_sha))}>Use draft text for current commit</Button><Button size="sm" disabled={busy} onClick={() => review.saveDraft(clearReviewDraft(draft))}>Clear review draft</Button></div>}
     {draft.inline.length > 0 && <div style={{ ...column, gap: 4 }}><Label color={t.textSecondary} size={13}>{`${draft.inline.length} inline ${draft.inline.length === 1 ? 'comment' : 'comments'}`}</Label><virtual-list estimatedItemHeight={48} style={{ height: Math.min(144, draft.inline.length * 48) }}>{draft.inline.map((c, i) => <div key={`${i}:${c.path}`} style={{ ...row, paddingTop: 4, paddingBottom: 4 }}><Label color={t.textSecondary} size={13} truncate style={{ flexGrow: 1 }}>{`${c.path}:${c.line} · ${withoutFootnotes(c.body)}`}</Label><Button variant="ghost" size="sm" onClick={() => review.updateDraft({ inline: draft.inline.filter((_, j) => i !== j) })}>Remove draft</Button></div>)}</virtual-list></div>}
     <Label color={t.textSecondary} size={13}>Summary</Label><TextArea label="Review summary" testId="pr-review-body" value={draft.body} onChange={v => review.updateDraft({ body: v.slice(0, 65536) })} minRows={4} maxRows={6} />
     <div role="radiogroup" aria-label="Review type" style={{ ...column, gap: 2 }}>{([['comment', 'Comment', 'Post feedback without a verdict.'], ['approve', 'Approve', 'Approve these changes.'], ['request_changes', 'Request changes', 'Block merging until these are addressed.']] as const).map(([value, label, hint]) => {
-      const disabled = value !== 'comment' && (!isOpen || stale || (value === 'request_changes' && empty))
+      const disabled = unavailable(value)
       return <RadioRow key={value} testId={`pr-verdict-${value}`} checked={effective === value} title={label} description={hint} disabled={disabled} onSelect={() => setVerdict(value)} />
     })}</div>
     {approvalNote(detail) && <div testId="pr-approval-note"><Label color={t.textSecondary} size={13}>{approvalNote(detail)}</Label></div>}
     {review.actionError && <Label color={t.red} size={14}>{`${review.actionError} Your draft is kept.`}</Label>}
-    <div style={{ ...row, justifyContent: 'flex-end', gap: 8 }}><Button variant="ghost" onClick={close}>Cancel</Button><Button testId="pr-review-submit" variant="primary" disabled={busy || stale || (effective !== 'approve' && empty)} onClick={() => { void review.submit(effective).then(ok => { if (ok) { close(); onChanged() } }) }}>{busy ? 'Submitting…' : submitLabel}</Button></div>
+    <div style={{ ...row, justifyContent: 'flex-end', gap: 8 }}><Button variant="ghost" onClick={close}>Cancel</Button><Button testId="pr-review-submit" variant="primary" disabled={busy || stale || (effective !== 'approve' && !(bitbucket && effective === 'request_changes') && empty)} onClick={() => { void review.submit(effective).then(ok => { if (ok) { close(); onChanged() } }) }}>{busy ? 'Submitting…' : submitLabel}</Button></div>
   </PopupLayer>
 }
