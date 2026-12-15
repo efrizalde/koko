@@ -21,6 +21,7 @@ fn older_update(thread: &Thread, keep_out_of_older: Option<bool>, move_out_of_ol
         model: None,
         effort: None,
         keep_out_of_older,
+        settle: false,
         move_out_of_older,
         diff_layout: None,
         tags: None,
@@ -28,6 +29,10 @@ fn older_update(thread: &Thread, keep_out_of_older: Option<bool>, move_out_of_ol
         snooze_indefinitely: None,
         interaction_mode: None,
     }
+}
+
+fn settle_update(thread: &Thread) -> methods::ThreadsUpdateParams {
+    methods::ThreadsUpdateParams { settle: true, ..older_update(thread, None, false) }
 }
 
 const OLDER_WEEK: Option<chrono::Duration> = Some(chrono::Duration::days(7));
@@ -91,6 +96,41 @@ async fn move_out_of_older_restarts_the_clock_and_the_opt_out_keeps_a_thread_out
     o.update_thread_fields(older_update(&kept, Some(false), false)).unwrap();
     o.apply_older(OLDER_WEEK, chrono::Utc::now()).unwrap();
     assert!(fixture.store.thread_get(kept.id).unwrap().unwrap().older_at.is_some(), "turning the opt-out off lets it move again");
+}
+
+#[tokio::test]
+async fn settling_by_hand_sticks_until_reopened_and_refuses_work_that_needs_the_person() {
+    let fixture = Fixture::new();
+    let o = &fixture.orchestrator;
+    let thread = idle_for_days(&fixture, 0);
+    // An exemption does not block settling by hand; settling clears it.
+    o.update_thread_fields(older_update(&thread, Some(true), false)).unwrap();
+    let settled = o.update_thread_fields(settle_update(&thread)).unwrap();
+    assert!(settled.older_at.is_some() && !settled.keep_out_of_older);
+    assert_eq!(o.apply_older(None, chrono::Utc::now()).unwrap(), 0, "auto-settle off does not reopen it");
+    assert!(fixture.store.thread_get(thread.id).unwrap().unwrap().older_at.is_some());
+
+    o.update_thread_fields(older_update(&thread, None, true)).unwrap();
+    assert!(fixture.store.thread_get(thread.id).unwrap().unwrap().older_at.is_none(), "reopening takes it back out");
+    assert_eq!(o.apply_older(None, chrono::Utc::now()).unwrap(), 0);
+
+    // Running, pinned and waiting threads are refused, and stay unsettled.
+    let mut running = idle_for_days(&fixture, 0);
+    running.status = ThreadStatus::Running;
+    fixture.store.thread_upsert(&running).unwrap();
+    assert!(o.update_thread_fields(settle_update(&running)).is_err());
+    let mut pinned = idle_for_days(&fixture, 0);
+    pinned.pinned = true;
+    fixture.store.thread_upsert(&pinned).unwrap();
+    assert!(o.update_thread_fields(settle_update(&pinned)).is_err());
+    // Unpinning in the same call settles.
+    let unpin_and_settle = methods::ThreadsUpdateParams { pinned: Some(false), ..settle_update(&pinned) };
+    let settled = o.update_thread_fields(unpin_and_settle).unwrap();
+    assert!(!settled.pinned && settled.older_at.is_some());
+    let queued = idle_for_days(&fixture, 0);
+    o.enqueue(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: queued.id, message: UserMessage::text("later") }).unwrap();
+    assert!(o.update_thread_fields(settle_update(&queued)).is_err());
+    assert!(fixture.store.thread_get(queued.id).unwrap().unwrap().older_at.is_none());
 }
 
 #[tokio::test]

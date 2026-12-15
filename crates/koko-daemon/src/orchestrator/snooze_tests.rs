@@ -9,6 +9,7 @@ fn snooze_update(thread: &Thread, snoozed_until: Option<Option<chrono::DateTime<
         model: None,
         effort: None,
         keep_out_of_older: None,
+        settle: false,
         move_out_of_older: false,
         diff_layout: None,
         tags: None,

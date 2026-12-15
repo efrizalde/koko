@@ -771,12 +771,12 @@ pub struct Thread {
     /// a native fork falls back to reconstruction at the first send.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forked_from: Option<ForkLineage>,
-    /// Set while the thread sits in its project's Older group: no turn ran for the `older_after` setting's time.
-    /// Only the daemon moves a thread there (never a pinned, busy, child or opted-out one); a new turn, "Move out of
-    /// Older" and unarchiving take it out. Older threads are listed like any other; clients group them.
+    /// Set while the thread is settled: the person settled it, or no turn ran for the `older_after`
+    /// auto-settle setting's time. A new turn, reopening and unarchiving take it out; pinned, busy, waiting,
+    /// child and opted-out threads never auto-settle. Settled threads are listed like any other; clients group them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub older_at: Option<DateTime<Utc>>,
-    /// The person chose "Never move to Older" for this thread.
+    /// The person chose "Never auto-settle" for this thread.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_out_of_older: bool,
     /// Set while the thread is snoozed until a deadline: it leaves the active and
@@ -3541,7 +3541,7 @@ pub struct Settings {
     pub network: NetworkSettings,
     /// When long threads are compacted.
     pub compaction: CompactionSettings,
-    /// How long a thread goes without a turn before it moves to its project's Older group.
+    /// How long a thread goes without a turn before it auto-settles.
     pub older_after: OlderAfter,
     /// How long an ACP agent may go without turn progress before Koko fails the turn as
     /// stopped responding. Applies to turns started after the change.
@@ -3794,12 +3794,15 @@ pub struct OfferDismissal {
     pub fingerprint: String,
 }
 
-/// "Move inactive threads to Older": how long a top-level thread goes without a turn before the daemon moves it to
-/// its project's Older group. Moving never archives a thread or touches its worktree.
+/// Auto-settle: how long a top-level thread goes without a turn before the daemon settles it.
+/// Settling never archives a thread or touches its worktree.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OlderAfter {
     Never,
+    ThirtyMinutes,
+    TwoHours,
+    OneDay,
     ThreeDays,
     #[default]
     SevenDays,
@@ -3811,6 +3814,9 @@ impl OlderAfter {
     pub fn duration(self) -> Option<chrono::Duration> {
         match self {
             Self::Never => None,
+            Self::ThirtyMinutes => Some(chrono::Duration::minutes(30)),
+            Self::TwoHours => Some(chrono::Duration::hours(2)),
+            Self::OneDay => Some(chrono::Duration::days(1)),
             Self::ThreeDays => Some(chrono::Duration::days(3)),
             Self::SevenDays => Some(chrono::Duration::days(7)),
             Self::ThirtyDays => Some(chrono::Duration::days(30)),

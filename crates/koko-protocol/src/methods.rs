@@ -2327,11 +2327,16 @@ pub struct ThreadsUpdateParams {
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effort: Option<String>,
-    /// "Never move to Older" (`true`) or its reversal. Setting it takes the thread out of Older.
+    /// "Never auto-settle" (`true`) or its reversal. Setting it reopens a settled thread.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keep_out_of_older: Option<bool>,
-    /// "Move out of Older": the thread goes back to the top of its project's list and its inactivity
-    /// clock starts again. Ignored when the thread is not in Older.
+    /// Settle the thread now: it joins the Settled group until a new turn or reopening, whatever the
+    /// auto-settle setting says, and any "Never auto-settle" exemption is cleared. Running, waiting,
+    /// archived and Coordinator threads are refused.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub settle: bool,
+    /// Reopen a settled thread: it goes back to the top of its project's list and its inactivity
+    /// clock starts again. Ignored when the thread is not settled.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub move_out_of_older: bool,
     /// The thread's own diff layout. Absent leaves it as it is; `null` resets

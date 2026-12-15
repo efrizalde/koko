@@ -468,9 +468,9 @@ export interface Thread {
   inbound?: InboundInfo | null;
   /** Set while "Continue on…" moves this thread (`departing`: it takes no messages) and after it moved (`departed`: read-only, with a link). */
   moved?: MoveInfo | null;
-  /** Set while the thread sits in its project's Older group (no turn for the `older_after` setting's time). Only the daemon sets it; group with `splitOlder`. */
+  /** Set while the thread is settled, by hand or after the `older_after` auto-settle time. Only the daemon sets it; group with `splitOlder`. */
   older_at?: string | null;
-  /** The person chose "Never move to Older" for this thread. */
+  /** The person chose "Never auto-settle" for this thread. */
   keep_out_of_older?: boolean;
   /** Set while snoozed until a deadline (#47): out of the active and needs-attention lists until it wakes. */
   snoozed_until?: string | null;
@@ -3376,9 +3376,11 @@ export interface ThreadsUpdateParams {
   permission_mode?: PermissionMode;
   model?: string;
   effort?: string;
-  /** "Never move to Older" (`true`) or its reversal. Setting it takes the thread out of Older. */
+  /** "Never auto-settle" (`true`) or its reversal. Setting it reopens a settled thread. */
   keep_out_of_older?: boolean;
-  /** "Move out of Older": back to the top of its list, with its inactivity clock started again. */
+  /** Settle the thread now, whatever the auto-settle setting says; clears any exemption. */
+  settle?: boolean;
+  /** Reopen a settled thread: back to the top of its list, with its inactivity clock started again. */
   move_out_of_older?: boolean;
   /**
    * The thread's own diff layout. Absent leaves it as it is; null resets the
@@ -3906,7 +3908,7 @@ export interface Settings {
   network?: NetworkSettings;
   /** When long threads are compacted. Absent from a daemon older than 0.24 (When you return, harness thresholds). */
   compaction?: CompactionSettings;
-  /** "Move inactive threads to Older". Absent from a daemon older than 0.25 (no Older group). */
+  /** "Auto-settle inactive threads". Absent from a daemon older than 0.25 (no Settled group). */
   older_after?: OlderAfter;
   /** How long an ACP agent may go without turn progress before its turn fails as stopped
    * responding. Absent: each agent's own default bound. Applies to new turns only. */
@@ -3952,8 +3954,8 @@ export interface UsageSettings {
   model_mappings?: ModelMapping[];
 }
 
-/** How long a top-level thread goes without a turn before it moves to its project's Older group. */
-export type OlderAfter = "never" | "three_days" | "seven_days" | "thirty_days";
+/** How long a top-level thread goes without a turn before it auto-settles. */
+export type OlderAfter = "never" | "thirty_minutes" | "two_hours" | "one_day" | "three_days" | "seven_days" | "thirty_days";
 
 /** The ACP idle-progress watchdog bound: each agent's own default, a fixed number of
  * minutes without progress, or off (a wedged agent then holds its turn until stopped). */

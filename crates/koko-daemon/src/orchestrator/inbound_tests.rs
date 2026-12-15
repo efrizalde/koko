@@ -951,8 +951,9 @@ async fn writes_to_a_record_thread_are_refused_with_the_typed_problem() {
             snoozed_until: None,
             snooze_indefinitely: None,
             move_out_of_older: false,
-        interaction_mode: None,
-    })
+            settle: false,
+            interaction_mode: None,
+})
         .unwrap_err();
     typed(&error);
     let error = orchestrator
@@ -969,8 +970,9 @@ async fn writes_to_a_record_thread_are_refused_with_the_typed_problem() {
             snoozed_until: None,
             snooze_indefinitely: None,
             move_out_of_older: false,
-        interaction_mode: None,
-    })
+            settle: false,
+            interaction_mode: None,
+})
         .await
         .unwrap_err();
     typed(&error);
