@@ -3146,7 +3146,19 @@ impl Orchestrator {
         // An account that is not usable on this machine fails before anything starts, naming one to use instead. A
         // borrowed account whose last borrow failed borrows once more first, so a stale failure never refuses it.
         self.retry_borrow_before_send(params.thread_id).await;
-        self.ensure_account_available(params.thread_id)?;
+        // A pending next-turn pick that died since it was chosen queues the
+        // message with guidance instead of failing it (#496); that decision
+        // sits in `send_with_id`, so the fast account refusal stands aside.
+        let pending_pick = self
+            .inner
+            .store
+            .thread_get(params.thread_id)
+            .ok()
+            .flatten()
+            .is_some_and(|thread| thread.coordinator_project_id.is_none() && self.has_pending_next_turn(&thread).unwrap_or(false));
+        if !pending_pick {
+            self.ensure_account_available(params.thread_id)?;
+        }
         self.ensure_attachments_here(&params.message)?;
         let (turn_id, message_id, admission) =
             self.send_with_id(params.thread_id, message_id, params.message, false, retryable, params.interaction_mode).await?;
@@ -3209,7 +3221,7 @@ impl Orchestrator {
         let harness_deadline = tokio::time::Instant::now()
             + std::time::Duration::from_millis(self.inner.harness_wait_ms.load(std::sync::atomic::Ordering::Relaxed));
         let mut wait_announcer = AgentUpdateWaitAnnouncer { orchestrator: self.clone(), thread_id, message_id, waiting: None };
-        let (_admission, current, mut selected_target, selected_mode, _harness) = loop {
+        let (_admission, current, mut selected_target, mut selected_mode, _harness) = loop {
             let admission = self.session_admission(thread_id).await.lock_owned().await;
             let current = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("Thread not found."))?;
             let current = self.migrate_cursor_model(current)?;
@@ -3301,6 +3313,55 @@ impl Orchestrator {
                 }
             }
         };
+        // Revalidate the target at send time (#496): a pick that died since
+        // it was chosen (provider disabled, account deleted, signed out or
+        // disconnected, effort no longer offered) sends nothing and leaves
+        // the thread on its current model. A queued message held by a dead
+        // queued target retries against the thread's current target, so
+        // picking another model or account releases it in place; a direct
+        // send with a pending pick queues with guidance instead of failing.
+        if let Err(unavailable) = self.send_target_usable(&current, &selected_target).await {
+            let mut released = false;
+            if queued
+                && let Ok(state) = self.thread_target(thread_id)
+                && state.target != selected_target
+                && !self.harness_updating(state.target.provider.kind)
+                && self.send_target_usable(&current, &state.target).await.is_ok()
+            {
+                selected_mode = self.pending_permission_for(&current, &state.target.provider)?;
+                selected_target = state.target;
+                released = true;
+            }
+            if !released {
+                let queue_instead = !queued
+                    && !is_compact_message(&message)
+                    && current.coordinator_project_id.is_none()
+                    && self.has_pending_next_turn(&current).unwrap_or(false);
+                if !queue_instead {
+                    return Err(unavailable.into());
+                }
+                self.inner.drain.admit(drain_epoch)?;
+                self.resolve_attachments(&mut message);
+                if let Some((stored_thread_id, turn_id, stored_message)) = self.inner.store.turn_started_receipt(thread_id, message_id)? {
+                    if stored_thread_id != thread_id || stored_message != self.stored_shape(&message)? {
+                        return Err(anyhow!("message_id already belongs to a different thread or message"));
+                    }
+                    return Ok((turn_id, message_id, Admission::Replayed));
+                }
+                if let Some(waiting) = self.inner.store.queue_receipt(message_id)? {
+                    anyhow::ensure!(
+                        waiting.thread_id == thread_id
+                            && serde_json::to_value(&waiting.message)? == serde_json::to_value(self.stored_shape(&message)?)?,
+                        "message_id already belongs to a different thread or message"
+                    );
+                    if self.inner.store.queue_is_pending(message_id)? {
+                        return Ok((Uuid::nil(), message_id, Admission::Queued));
+                    }
+                }
+                self.enqueue(methods::QueuedMessage { id: message_id, thread_id, message })?;
+                return Ok((Uuid::nil(), message_id, Admission::Queued));
+            }
+        }
         // Image capability of the selected target, resolved before the
         // command gate: the catalog read is async, the gate is not. A queued
         // message held by a text-only queued target retries against the
@@ -3481,7 +3542,7 @@ impl Orchestrator {
         if let Some(mode) = selected_mode {
             thread.permission_mode = mode;
         }
-        self.admit_target(&mut thread, selected_target)?;
+        self.admit_target(&mut thread, selected_target.clone())?;
         let turn_id = Uuid::now_v7();
         self.inner.store.meta_set(&format!("turn_target:{turn_id}"), &serde_json::to_string(&thread.provider)?)?;
         self.record_turn_settings(&thread, turn_id)?;
@@ -3508,6 +3569,9 @@ impl Orchestrator {
         let interaction_mode = interaction_override.unwrap_or(thread.interaction_mode);
         self.inner.store.meta_set(&format!("turn_interaction:{turn_id}"), interaction_mode.as_str())?;
         self.emit(thread.id, Some(turn_id), EventPayload::TurnStarted { message_id, message: message.clone(), interaction_mode })?;
+        // This send used the pending next-turn pick, so its record is spent
+        // (#496); a newer pick made while the message waited stays stored.
+        self.consume_pending_target(thread_id, &selected_target)?;
         // The user is back (or Koko compacts now): a compaction planned for the idle thread is moot.
         self.inner.idle_compactions.cancel(thread_id);
         if selected_mode.is_some() && self.pending_permission_for(&thread, &thread.provider)? == selected_mode {
@@ -4323,11 +4387,13 @@ impl Orchestrator {
             };
             self.schedule_before_queued_send(thread.id, claimed).await;
             if let Err(error) = self.send_with_id(thread.id, claimed, queued.message, true, false, None).await {
-                // Held at the head because its model cannot see its images:
-                // keep checking back so a model switch or a settings
+                // Held at the head because its model cannot see its images,
+                // or because its target died since the pick (#496): keep
+                // checking back so a model switch, a reconnect, or a settings
                 // declaration releases it without a resend.
                 if error.downcast_ref::<image_capability::ImageInputRefused>().is_some()
                     || error.downcast_ref::<audio_capability::AudioInputRefused>().is_some()
+                    || error.downcast_ref::<accounts::TargetUnavailable>().is_some()
                 {
                     waiting = true;
                 } else {

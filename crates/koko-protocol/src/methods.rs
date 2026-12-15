@@ -1153,6 +1153,13 @@ pub struct ThreadTargetParams {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadTargetState {
     pub target: SessionTarget,
+    /// A manually chosen next-turn target is stored and differs from what the
+    /// thread runs now (#496): the composer shows current and next distinctly,
+    /// and the send that uses it consumes the record. Absent on older daemons
+    /// and when the target is simply what the thread already runs (including
+    /// an account that only follows project or global defaults).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pending_next_turn: bool,
     /// Only the native session owned by this resolved account/configuration.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_session_id: Option<String>,

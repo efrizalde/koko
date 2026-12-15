@@ -208,7 +208,7 @@ import { statSync } from 'node:fs'
 import { MAX_QUOTES, mergeQuote, quoteFitsDraft, quoteParts, type Quote } from './composer/quotes.ts'
 import { QuoteChips } from './composer/QuoteChips.tsx'
 import { isGroupProject } from '../../../packages/koko-client/src/groups.ts'
-import { armedHarnessSwitch } from '../../../packages/koko-client/src/harnessSwitch.ts'
+import { pendingNextTurn } from '../../../packages/koko-client/src/harnessSwitch.ts'
 import { ArmedSwitch } from './composer/ArmedSwitch.tsx'
 import { canSteer } from '../../../packages/koko-client/src/steering.ts'
 import { choiceFor, groupCreateParams, mappedGroupChoice } from './groups/tray.ts'
@@ -273,9 +273,10 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
   const targetChanged = !!target && (target.target.provider.kind !== thread.provider.kind || target.target.provider.instance !== thread.provider.instance)
   const mode = targetChanged ? target?.pending_permission_mode ?? thread.permission_mode : thread.permission_mode
   const coordinator = !!thread.coordinator_project_id
-  // Picking another harness arms the switch for the next send (#218); the row
-  // above the composer names it, and Cancel picks the current harness back.
-  const armed = armedHarnessSwitch(thread, target?.target)
+  // Picking another model, account or harness arms it for the next send
+  // (#496, #218); the row above the composer names current and next, and
+  // Cancel picks what the thread runs back.
+  const armed = pendingNextTurn(thread, target)
   const handoffSelected =
     !!target && (targetChanged || (target.target.model ?? null) !== (thread.model ?? null) || (target.target.effort ?? null) !== (thread.effort ?? null))
   const chooseTarget = async (next: ProviderInstance, model?: string, effort?: string, inherit = !target?.account_override) => {
