@@ -531,7 +531,7 @@ impl History {
         }
         self.end(StopReason::Completed);
         self.turn = Some(Uuid::new_v4());
-        self.push(at, EventPayload::TurnStarted { message_id: Uuid::new_v4(), message });
+        self.push(at, EventPayload::TurnStarted { message_id: Uuid::new_v4(), message, interaction_mode: Default::default() });
     }
 
     fn assistant(&mut self, at: DateTime<Utc>, text: String, thinking: Option<String>) {
@@ -599,6 +599,7 @@ impl History {
                 cost_usd: None,
                 duration_ms: 0,
                 terminal_message_id,
+                quiet: false,
             },
         );
         self.turn = None;

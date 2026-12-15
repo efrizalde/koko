@@ -389,6 +389,7 @@ async fn update_thread_fields_refuses_unsupported_driver_modes() {
         diff_layout: None,
         tags: None,
         move_out_of_older: false,
+        interaction_mode: None,
     };
 
     // Cursor SDK refuses Supervised and AcceptEdits through direct update_thread_fields calls.
@@ -466,7 +467,7 @@ async fn delegate_shared_creates_a_one_shot_child_with_only_the_brief() {
         .unwrap()
         .into_iter()
         .find_map(|event| match event.payload {
-            EventPayload::TurnStarted { message_id, message } => Some((message_id, message)),
+            EventPayload::TurnStarted { message_id, message, .. } => Some((message_id, message)),
             _ => None,
         })
         .expect("the child's first turn started");
@@ -853,7 +854,7 @@ async fn failed_children_report_their_error_to_the_parent() {
     let result = t.delegate(json!({"task": "doomed job"})).await;
     t.end_parent_turn().await;
     let agent = t.agent("doomed job").await;
-    agent.tx.send(DriverEvent::TurnFailed { error: "rate limited".into(), problem: None }).await.unwrap();
+    agent.tx.send(DriverEvent::TurnFailed { error: "rate limited".into(), problem: None, accounting: None }).await.unwrap();
     let items = eventually(|| async { t.queued_results().into_iter().next() }).await;
     assert_eq!((items[0].status, items[0].error.as_deref()), (DelegationStatus::Failed, Some("rate limited")));
     assert_eq!(t.delegation(&result["task_id"]).delegation.unwrap().status, DelegationStatus::Failed);
@@ -1406,6 +1407,7 @@ fn long_errors_and_result_batches_are_capped() {
         status: DelegationStatus::Completed,
         result: Some(result),
         error: None,
+        terminal_reason: None,
         workspace: DelegationWorkspace::Shared,
         branch: None,
         head_commit: None,
@@ -1429,7 +1431,7 @@ fn long_errors_and_result_batches_are_capped() {
 async fn a_failed_turn_error_is_capped_on_the_delegation() {
     let t = Delegating::new().await;
     let result = t.delegate(json!({"task": "noisy failure"})).await;
-    t.agent("noisy failure").await.tx.send(DriverEvent::TurnFailed { error: "x".repeat(20_000), problem: None }).await.unwrap();
+    t.agent("noisy failure").await.tx.send(DriverEvent::TurnFailed { error: "x".repeat(20_000), problem: None, accounting: None }).await.unwrap();
     let info = eventually(|| async {
         let info = t.delegation(&result["task_id"]).delegation.unwrap();
         (info.status == DelegationStatus::Failed).then_some(info)
@@ -1655,7 +1657,7 @@ async fn a_child_out_of_limit_waits_for_its_own_reset_and_says_so() {
         &[UsageLimit { name: "5 hours".into(), used_percent: 100.0, window_minutes: Some(300), resets_at: Some(chrono::Utc::now().timestamp() + 3600) }],
     );
     let agent = t.agent("limited job").await;
-    agent.tx.send(DriverEvent::TurnFailed { error: "You've hit your usage limit for the 5-hour window.".into(), problem: None }).await.unwrap();
+    agent.tx.send(DriverEvent::TurnFailed { error: "You've hit your usage limit for the 5-hour window.".into(), problem: None, accounting: None }).await.unwrap();
     let info = eventually(|| async {
         let info = t.fixture.store.thread_get(child.id).unwrap().unwrap().delegation.unwrap();
         info.error.as_deref().is_some_and(|error| error.contains("waits for its reset")).then_some(info)
@@ -1665,6 +1667,136 @@ async fn a_child_out_of_limit_waits_for_its_own_reset_and_says_so() {
     assert!(t.queued_results().is_empty(), "no failure was reported");
     let wait = eventually(|| async { t.fixture.orchestrator.pending_wait(child.id).unwrap() }).await;
     assert_eq!(wait.account, default, "never another account");
+}
+
+
+/// A delegated Codex child held by a quota recovery wait, with its wait armed.
+async fn held_quota_child(task: &str) -> (Delegating, Thread, serde_json::Value) {
+    let t = Delegating::new().await;
+    add_named_account(&t, ProviderKind::Codex, "spare", "Spare");
+    let result = t.delegate(json!({"task": task, "provider": "codex"})).await;
+    t.end_parent_turn().await;
+    let child = t.delegation(&result["task_id"]);
+    let default = ProviderInstance { kind: ProviderKind::Codex, instance: "default".into() };
+    t.fixture.orchestrator.inner.usage.observe_account(
+        &default,
+        &[UsageLimit { name: "5 hours".into(), used_percent: 100.0, window_minutes: Some(300), resets_at: Some(chrono::Utc::now().timestamp() + 3600) }],
+    );
+    let agent = t.agent(task).await;
+    agent.tx.send(DriverEvent::TurnFailed { error: "You've hit your usage limit for the 5-hour window.".into(), problem: None }).await.unwrap();
+    let info = eventually(|| async {
+        let info = t.fixture.store.thread_get(child.id).unwrap().unwrap().delegation.unwrap();
+        (info.terminal_reason == Some(DelegationTerminalReason::QuotaExhausted)).then_some(info)
+    })
+    .await;
+    assert_eq!(info.status, DelegationStatus::Running, "the receipt is held, not delivered");
+    eventually(|| async { t.fixture.orchestrator.pending_wait(child.id).unwrap() }).await;
+    assert!(t.queued_results().is_empty(), "no receipt while recovery waits");
+    (t, child, result)
+}
+
+#[tokio::test]
+async fn model_unavailable_and_quota_endings_receipt_their_reason_once() {
+    let t = Delegating::new().await;
+    let model = t.delegate(json!({"task": "model job"})).await;
+    let quota = t.delegate(json!({"task": "quota job"})).await;
+    t.end_parent_turn().await;
+    t.agent("model job")
+        .await
+        .tx
+        .send(DriverEvent::TurnFailed { error: "API Error: 404 model not found: gpt-9".into(), problem: None })
+        .await
+        .unwrap();
+    t.agent("quota job")
+        .await
+        .tx
+        .send(DriverEvent::TurnFailed { error: "Quota exhausted for this model.".into(), problem: None })
+        .await
+        .unwrap();
+    let items = eventually(|| async {
+        let batches = t.queued_results();
+        let items: Vec<AgentResultItem> = batches.into_iter().flatten().collect();
+        (items.len() == 2).then_some(items)
+    })
+    .await;
+    let by_task = |result: &serde_json::Value| {
+        let task_id = Uuid::parse_str(result["task_id"].as_str().unwrap()).unwrap();
+        items.iter().find(|item| item.task_id == task_id).unwrap().clone()
+    };
+    assert_eq!(by_task(&model).terminal_reason, Some(DelegationTerminalReason::ModelUnavailable));
+    assert_eq!(by_task(&quota).terminal_reason, Some(DelegationTerminalReason::QuotaExhausted));
+    assert!(agent_results_text(&items).contains("Terminal reason: model unavailable (model_unavailable)"));
+    assert!(agent_results_text(&items).contains("Terminal reason: quota exhausted (quota_exhausted)"));
+    // The stored records carry the same classification the status view reads.
+    assert_eq!(t.delegation(&model["task_id"]).delegation.unwrap().terminal_reason, Some(DelegationTerminalReason::ModelUnavailable));
+    assert_eq!(t.delegation(&quota["task_id"]).delegation.unwrap().terminal_reason, Some(DelegationTerminalReason::QuotaExhausted));
+    // Settling again delivers nothing more.
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(t.queued_results().into_iter().flatten().count(), 2);
+}
+
+#[tokio::test]
+async fn stopping_a_child_in_its_quota_wait_delivers_the_held_receipt_once() {
+    let (t, child, _result) = held_quota_child("stopped limited job").await;
+    t.fixture.orchestrator.stop_thread(child.id, "test").await.unwrap();
+    assert!(t.fixture.orchestrator.pending_wait(child.id).unwrap().is_none(), "the wait is cancelled");
+    let info = t.fixture.store.thread_get(child.id).unwrap().unwrap().delegation.unwrap();
+    assert_eq!(info.status, DelegationStatus::Cancelled);
+    assert_eq!(info.terminal_reason, Some(DelegationTerminalReason::QuotaExhausted), "the classification survives the cancel");
+    let items = eventually(|| async { t.queued_results().into_iter().next() }).await;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].status, DelegationStatus::Cancelled);
+    assert_eq!(items[0].terminal_reason, Some(DelegationTerminalReason::QuotaExhausted));
+    // A late recovery failure or timer cannot duplicate the receipt.
+    assert!(!t.fixture.orchestrator.delegation_settle_recovery_failure(child.id, "late recovery"));
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(t.queued_results().into_iter().flatten().count(), 1);
+}
+
+#[tokio::test]
+async fn a_quota_recovery_that_cannot_schedule_delivers_the_held_receipt_once() {
+    let (t, child, _result) = held_quota_child("unschedulable limited job").await;
+    // Recovery resolves by failing: the wait is gone and no reset is known.
+    assert!(t.fixture.orchestrator.cancel_account_wait(child.id, "test").unwrap());
+    let default = ProviderInstance { kind: ProviderKind::Codex, instance: "default".into() };
+    // A second full window with no known reset: observing a reset-less
+    // reading of the first window would keep its known reset.
+    t.fixture.orchestrator.inner.usage.observe_account(
+        &default,
+        &[UsageLimit { name: "weekly".into(), used_percent: 100.0, window_minutes: Some(10080), resets_at: None }],
+    );
+    t.fixture.orchestrator.recover_limited_turn(child.id).await.unwrap();
+    // A recovery pass spawned earlier may be the one that settles it.
+    let info = eventually(|| async {
+        let info = t.fixture.store.thread_get(child.id).unwrap().unwrap().delegation.unwrap();
+        (info.status == DelegationStatus::Failed).then_some(info)
+    })
+    .await;
+    assert_eq!(info.terminal_reason, Some(DelegationTerminalReason::QuotaExhausted));
+    assert!(info.error.as_deref().is_some_and(|error| error.starts_with("Quota exhausted.")), "{info:?}");
+    let items = eventually(|| async { t.queued_results().into_iter().next() }).await;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].terminal_reason, Some(DelegationTerminalReason::QuotaExhausted));
+    // Deciding again does not duplicate it.
+    t.fixture.orchestrator.recover_limited_turn(child.id).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(t.queued_results().into_iter().flatten().count(), 1);
+}
+
+#[tokio::test]
+async fn a_resumed_quota_child_completes_with_one_unclassified_receipt() {
+    let (t, child, _result) = held_quota_child("resumed limited job").await;
+    assert!(t.fixture.orchestrator.continue_account_wait_now(child.id).await.unwrap());
+    let agent = t.agent("resumed limited job").await;
+    eventually(|| async { agent.transcript().await.contains("Continue the interrupted task").then_some(()) }).await;
+    agent.finish("resumed and done").await;
+    let items = eventually(|| async { t.queued_results().into_iter().next() }).await;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0].status, DelegationStatus::Completed, "{items:?}");
+    assert_eq!(items[0].result.as_deref(), Some("resumed and done"));
+    assert_eq!(items[0].terminal_reason, None, "a recovered child does not keep the quota ending");
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(t.queued_results().into_iter().flatten().count(), 1);
 }
 
 /// A driver whose first `failures` starts die before a session exists, or

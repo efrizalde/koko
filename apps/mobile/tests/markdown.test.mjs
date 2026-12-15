@@ -11,6 +11,7 @@ import {
   tableCells,
   tableColumnWidths,
 } from "../src/ui/markdownModel.ts";
+import { linkifyBareUrls, repairTables, resolveWikiLinks, splitAlerts } from "../../../packages/koko-client/src/mdDialects.ts";
 
 test("a paragraph that is one image matches with its caption and path", () => {
   assert.deepEqual(matchImageParagraph("![Caption](shots/a.png)"), { alt: "Caption", target: "shots/a.png" });
@@ -101,4 +102,17 @@ test("columns keep a readable minimum and widen only for long words", () => {
   assert.equal(widths[0], 180);
   assert.ok(widths[1] > 180 && widths[1] <= 260);
   assert.equal(tableColumnWidths([["a", "b"], ["c"]]).length, 2);
+});
+
+
+test("mobile transcript dialects: alerts, repaired tables, wiki links, bare URLs (#55)", () => {
+  const segments = splitAlerts("> [!WARNING]\n> Watch out");
+  assert.deepEqual(segments, [{ kind: "alert", alert: "warning", body: "Watch out" }]);
+  assert.equal(repairTables("| A | B | C |\n| --- |\n| 1 | 2 | 3 |\n"), "| A | B | C |\n| --- | --- | --- |\n| 1 | 2 | 3 |\n");
+  const resolve = (target) => (target === "Release Notes" ? "koko://note/abc" : null);
+  assert.equal(
+    resolveWikiLinks("[[Release Notes]] and [[Missing]]", resolve, { unknown: "plain" }),
+    "[Release Notes](<koko://note/abc>) and Missing",
+  );
+  assert.equal(linkifyBareUrls("See https://example.com/path。", { all: true }), "See [https://example.com/path](https://example.com/path)。");
 });

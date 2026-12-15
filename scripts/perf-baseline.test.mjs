@@ -1,0 +1,105 @@
+import assert from 'node:assert/strict'
+import net from 'node:net'
+import { test } from 'node:test'
+import {
+  buildReport,
+  evaluateThresholds,
+  measureConnect,
+  measureExec,
+  measureSimulatedAgents,
+  parseArgs,
+  parseFrameTimes,
+  parseHistoryBench,
+  summarize,
+} from './perf-baseline.mjs'
+
+test('summarize reports nearest-rank percentiles and variance', () => {
+  const summary = summarize([10, 20, 30, 40, 100])
+  assert.equal(summary.count, 5)
+  assert.equal(summary.median, 30)
+  assert.equal(summary.p95, 100)
+  assert.equal(summary.p99, 100)
+  assert.equal(summary.min, 10)
+  assert.equal(summary.max, 100)
+  assert.ok(summary.stdev > 0)
+  assert.ok(summary.cv_percent > 0)
+  assert.equal(summarize([]), null)
+})
+
+test('thresholds flag overruns and missing workloads, pass within limits', () => {
+  const workloads = { 'frame-ms': { summary: summarize([10, 12, 40]) } }
+  assert.deepEqual(evaluateThresholds(workloads, { 'frame-ms': { median_max: 20 } }), [])
+  const violations = evaluateThresholds(workloads, {
+    'frame-ms': { p95_max: 33 },
+    'app-cold-startup-ms': { median_max: 1000 },
+  })
+  assert.equal(violations.length, 2)
+  assert.equal(violations[0].check, 'p95_max')
+  assert.equal(violations[1].check, 'present')
+})
+
+test('frame times parse plain and JSON lines, skipping log chatter', () => {
+  assert.deepEqual(parseFrameTimes('16.7\n{"frame_ms": 33.4}\nnoise\n{"ms": 8}\n'), [16.7, 33.4, 8])
+})
+
+test('history bench lines group by workload through runner chatter', () => {
+  const grouped = parseHistoryBench(
+    [
+      'running 1 test',
+      '{"workload":"recent-warm","rpc_ms":32.5,"response_bytes":393770,"entries":60}',
+      '{"workload":"recent-warm","rpc_ms":31.0,"response_bytes":393770,"entries":60}',
+      '{"workload":"full-warm","rpc_ms":1059.1,"response_bytes":13103669,"entries":2000}',
+    ].join('\n'),
+  )
+  assert.equal(grouped['recent-warm'].length, 2)
+  assert.equal(grouped['full-warm'][0].entries, 2000)
+})
+
+test('simulated agents measure aggregate cost and clean up', async () => {
+  const result = await measureSimulatedAgents(2, 0.3)
+  assert.equal(result.agents, 2)
+  assert.ok(result.startup_ms > 0)
+  assert.ok(result.aggregate_rss_bytes > 0)
+  assert.equal(result.orphaned, 0)
+})
+
+test('exec measurement times readiness, idle, and verified cleanup', async () => {
+  const result = await measureExec({
+    command: process.execPath,
+    args: ['-e', "console.log('ready'); setInterval(() => {}, 1000)"],
+    readyPattern: /ready/,
+    idleSeconds: 0.3,
+  })
+  assert.ok(result.startup_ms > 0)
+  assert.ok(result.idle.rss_bytes > 0)
+  assert.equal(result.orphaned, false)
+})
+
+test('connect latency measures a listening endpoint', async () => {
+  const server = net.createServer(socket => socket.end())
+  await new Promise(resolvePromise => server.listen(0, '127.0.0.1', resolvePromise))
+  try {
+    const samples = await measureConnect('127.0.0.1', server.address().port, 3)
+    assert.equal(samples.length, 3)
+    assert.ok(samples.every(sample => sample >= 0))
+  } finally {
+    await new Promise(resolvePromise => server.close(resolvePromise))
+  }
+})
+
+test('report carries provenance, raw samples, and honest limitations', async () => {
+  const report = await buildReport({
+    ...parseArgs(['--runs', '1', '--agents', '1', '--agent-seconds', '0.2', '--label', 'test']),
+  })
+  assert.equal(report.label, 'test')
+  assert.ok(report.environment.platform)
+  assert.equal(report.fixtures.repetitions, 1)
+  assert.ok(report.workloads['simulated-agents-1-rss-bytes'].raw.length === 1)
+  assert.ok(report.workloads['transcript-full-ms'].summary.median >= 0)
+  assert.ok(report.limitations.some(line => line.includes('Simulated agents')))
+})
+
+test('parseArgs rejects unknown flags and bad repetitions', () => {
+  assert.throws(() => parseArgs(['--nope']), /unknown argument/)
+  assert.throws(() => parseArgs(['--runs', '0']), /positive integer/)
+})

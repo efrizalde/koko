@@ -39,6 +39,8 @@ import { isMermaidLanguage, isSuggestionLanguage, parseSuggestionTag } from '../
 import { MathBlock } from './transcript/MathBlock.tsx'
 import { isMathLanguage } from './transcript/mathText.ts'
 import { useMathEnabled } from './transcript/mathSetting.ts'
+import { takeNotificationOpen, useOpenAtLastMessage } from './transcript/openAtLast.ts'
+import { openAnchor } from '../../../packages/koko-client/src/historyPaging.ts'
 import { MessageRail, type RailItem } from './transcript/rail.tsx'
 import { createTranscriptNavigation } from './shared/lib/transcriptNavigation.ts'
 import { T } from './transcript/glyphs.ts'
@@ -128,6 +130,9 @@ export function Transcript({ onOpenMain }: { onOpenMain?: () => void }) {
   const loadingEarlier = useApp((s) => !!s.open.loadingEarlier)
   const threadRunning = useApp((s) => s.open.thread?.status === 'running' || s.open.thread?.status === 'awaiting-approval')
   const earlierError = useEarlierError()
+  const openAtLast = useOpenAtLastMessage()
+  const openingGap = useApp((s) => s.open.openingGap ?? null)
+  const [aligning, setAligning] = useState(false)
   const groupTurns = useMemo(() => createTurnGrouper(), [threadId])
   const turns = useMemo(() => groupTurns(blocks), [blocks, groupTurns])
   const rowStateScope = useMemo(() => new Map<string, unknown>(), [threadId])
@@ -268,7 +273,7 @@ export function Transcript({ onOpenMain }: { onOpenMain?: () => void }) {
     for (let i = 0; i < slice.length; i++) if (next[slice[i]![0]] !== slice[i]![1]) return false
     return true
   }
-  const rowCache = useMemo(() => new Map<string, {turn: TurnGroup; date: string | null; isLast: boolean; running: boolean; codeSlice: CodeSlice; math: boolean; rows: RenderRow[]}>(), [threadId])
+  const rowCache = useMemo(() => new Map<string, {turn: TurnGroup; date: string | null; isLast: boolean; running: boolean; codeSlice: CodeSlice; math: boolean; gap: string; rows: RenderRow[]}>(), [threadId])
   const keyOf = useMemo(() => keyTurns(new Map()), [threadId])
   const rows = useMemo(() => {
     const keep = new Set<string>()
@@ -280,17 +285,28 @@ export function Transcript({ onOpenMain }: { onOpenMain?: () => void }) {
       const date = startsDay ? at : null, isLast = i === turns.length - 1
       keep.add(key)
       const cached = rowCache.get(key)
-      if(cached && cached.turn === turn && cached.date === date && cached.isLast === isLast && cached.running === running && cached.math === mathOn && sameCodeSlice(cached.codeSlice, codeState)) return cached.rows
+      const gapKey = openingGap && openingGap.turn_id === turn.turnId ? `${openingGap.after_seq}:${openingGap.before_seq}:${openingGap.skipped_rows}:${loadingEarlier}` : ''
+      if(cached && cached.turn === turn && cached.date === date && cached.isLast === isLast && cached.running === running && cached.math === mathOn && cached.gap === gapKey && sameCodeSlice(cached.codeSlice, codeState)) return cached.rows
       // Koko's compaction of an idle thread is one notice row: no message, work or footer of its own.
       const idle = turn.work.find((block): block is Extract<typeof block, { kind: 'idle_compaction' }> => block.kind === 'idle_compaction')
       if (idle) {
         const rows: RenderRow[] = [{ key, turn, estimate: 34, node: <Row><IdleCompactionRow block={idle} /></Row> }]
-        rowCache.set(key, { turn, date, isLast, running, codeSlice: EMPTY_CODE_SLICE, math: mathOn, rows })
+        rowCache.set(key, { turn, date, isLast, running, codeSlice: EMPTY_CODE_SLICE, math: mathOn, gap: gapKey, rows })
         return rows
       }
       const result: RenderRow[] = [{ key, turn, main: true, estimate: (turn.user ? 52 : 0) + (turn.work.length ? 36 : 0) + (startsDay ? 44 : 0), node: <TurnItem nodes={turnNodes.current} turn={turn} threadId={threadId!} isLast={i === turns.length - 1} threadRunning={i === turns.length - 1 && threadRunning} dateAt={startsDay ? at : null} /> }]
       let codeSlice: CodeSlice = EMPTY_CODE_SLICE
-      const remember = () => { rowCache.set(key, {turn, date, isLast, running, codeSlice, math:mathOn, rows:result}); return result }
+      const remember = () => { rowCache.set(key, {turn, date, isLast, running, codeSlice, math:mathOn, gap: gapKey, rows:result}); return result }
+      // The skipped middle of a turn too long for the opening page (#532): a clear gap
+      // between its starting message and the loaded tail, paging in on request.
+      if (gapKey && openingGap) result.push({ key: `${key}:gap`, turn, estimate: 44, node: <Row><div testId="opening-gap" style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 32, paddingTop: 8, paddingBottom: 8 }}>
+        <Label color={muted(t)} truncate style={{ flexShrink: 1 }}>{`${openingGap.skipped_rows} earlier ${openingGap.skipped_rows === 1 ? 'row' : 'rows'} in this turn ${openingGap.skipped_rows === 1 ? "isn't" : "aren't"} loaded`}</Label>
+        <div role="button" tabIndex={0} aria-label="Load the skipped part of this turn" onClick={() => void loadEarlier(pane.id)}
+          onKeyDown={(e) => { const k = e.key?.toLowerCase(); if (k === 'enter' || k === 'space' || e.key === ' ') { e.preventDefault?.(); void loadEarlier(pane.id) } }}
+          style={{ paddingLeft: 8, paddingRight: 8, paddingTop: 6, paddingBottom: 6, borderRadius: 6, backgroundColor: t.buttonSecondary, cursor: 'pointer', hover: { backgroundColor: t.buttonSecondaryHover } }}>
+          <Label color={t.text} weight={500}>{loadingEarlier ? 'Loading…' : 'Load'}</Label>
+        </div>
+      </div></Row> })
       if (running) return remember()
       if (hasAnswerImages(turn)) result.push({ key: `${key}:images`, turn, estimate: galleryEstimate(turn.images.length), node: <Row><AnswerImages group={turn} threadId={threadId!} /></Row> })
       const answerText = turn.answer?.text ?? ''
@@ -395,7 +411,7 @@ export function Transcript({ onOpenMain }: { onOpenMain?: () => void }) {
     })
     for(const key of rowCache.keys()) if(!keep.has(key)) rowCache.delete(key)
     return next
-  }, [turns, hasEarlier, threadId, threadRunning, codeState, mathOn, rowCache])
+  }, [turns, hasEarlier, threadId, threadRunning, codeState, mathOn, rowCache, openingGap, loadingEarlier])
   // A top spacer is present even without earlier history.
   const lead = 1
   const count = lead + rows.length + 1
@@ -469,19 +485,56 @@ export function Transcript({ onOpenMain }: { onOpenMain?: () => void }) {
       if (anchor) scrollAnchors.set(`${pane.id}:${current.threadId}`, { key: current.rowKeys[Math.max(0, anchor[0]! - 1)] ?? current.rowKeys[0]!, offset: anchor[1]!, tail: current.atTail, code: current.codeState })
     }
   }, [renderer, pane, loaded])
+  const notificationOpen = useRef<{ threadId: string; value: boolean } | null>(null)
+  const anchorPages = useRef(0)
+  const alignUserScrolled = useRef(false)
+  useEffect(() => { anchorPages.current = 0; alignUserScrolled.current = false }, [threadId])
+  // Never hide the transcript for long: if alignment cannot decide, show the tail.
+  useEffect(() => {
+    if (!aligning) return
+    const timer = setTimeout(() => { if (threadId) restored.current = threadId; setAligning(false) }, 1500)
+    return () => clearTimeout(timer)
+  }, [aligning, threadId])
   useLayoutEffect(() => {
     if (!threadId || !loaded || !list.current || restored.current === threadId) return
     const saved = scrollAnchors.get(`${pane.id}:${threadId}`)
-    if (!saved || saved.tail) { restored.current = threadId; return }
-    if (codeState !== saved.code) return
-    const index = rowKeys.indexOf(saved.key)
-    if (!pane.frozen && index < 0 && hasEarlier && !loadingEarlier && !earlierError) { void loadEarlier(pane.id); return }
+    if (saved && !saved.tail) {
+      if (codeState !== saved.code) return
+      const index = rowKeys.indexOf(saved.key)
+      if (!pane.frozen && index < 0 && hasEarlier && !loadingEarlier && !earlierError) { void loadEarlier(pane.id); return }
+      restored.current = threadId
+      setAligning(false)
+      mountWindow.reveal(Math.max(0, index))
+      renderer.scrollToItem?.(list.current.id, Math.max(0, index) + 1, saved.offset)
+      setAtTail(false)
+      setActiveId(rows[Math.max(0, index)]?.turn.user?.id ?? null)
+      return
+    }
+    // No scrolled-up place to restore: the opt-in setting (#532) may anchor on
+    // the reader's last message. Notification opens land at the tail as today.
+    if (notificationOpen.current?.threadId !== threadId)
+      notificationOpen.current = { threadId, value: takeNotificationOpen(threadId) }
+    if (!openAtLast || notificationOpen.current.value || alignUserScrolled.current) { restored.current = threadId; setAligning(false); return }
+    let index = -1
+    for (let i = rows.length - 1; i >= 0; i--) if (rows[i]!.main && rows[i]!.turn.user) { index = i; break }
+    if (index < 0 && hasEarlier && !earlierError && anchorPages.current < 8) {
+      // The last message itself is still in unloaded history: page it in hidden.
+      setAligning(true)
+      if (!loadingEarlier && !pane.frozen) { anchorPages.current++; void loadEarlier(pane.id) }
+      return
+    }
+    if (index < 0) { restored.current = threadId; setAligning(false); return }
+    if (!paneHeight) { setAligning(true); return }
+    const replyHeight = rows.slice(index).reduce((sum, row) => sum + mountWindow.height(row.key, row.estimate), 0) + OVERLAY_GAP
+    const decision = openAnchor({ enabled: true, restored: false, replyHeight, viewportHeight: paneHeight })
     restored.current = threadId
-    mountWindow.reveal(Math.max(0, index))
-    renderer.scrollToItem?.(list.current.id, Math.max(0, index) + 1, saved.offset)
+    setAligning(false)
+    if (decision !== 'last-message') return
+    mountWindow.reveal(index)
+    renderer.scrollToItem?.(list.current.id, index + 1, 0)
     setAtTail(false)
-    setActiveId(rows[Math.max(0, index)]?.turn.user?.id ?? null)
-  }, [threadId, loaded, rowKeys, codeState, hasEarlier, loadingEarlier, earlierError, renderer])
+    setActiveId(rows[index]!.turn.user?.id ?? null)
+  }, [threadId, loaded, rowKeys, codeState, hasEarlier, loadingEarlier, earlierError, renderer, openAtLast, paneHeight])
 
   // Keep the reader's place when an older page is inserted above: read the list's
   // anchor before the commit, then shift it by the number of new turns.
@@ -531,12 +584,21 @@ export function Transcript({ onOpenMain }: { onOpenMain?: () => void }) {
     const fresh = seenUser.current !== null
     seenUser.current = latestUser
     if (fresh && list.current) {
-      mountWindow.reveal(rows.length)
-      renderer.scrollToItem?.(list.current.id, count)
-      setAtTail(true)
+      // With the setting on, sending moves the anchor to the new message (#532).
+      let index = -1
+      if (openAtLast) for (let i = rows.length - 1; i >= 0; i--) if (rows[i]!.main && rows[i]!.turn.user?.id === latestUser) { index = i; break }
+      if (index >= 0) {
+        mountWindow.reveal(index)
+        renderer.scrollToItem?.(list.current.id, index + 1, 0)
+        setAtTail(false)
+      } else {
+        mountWindow.reveal(rows.length)
+        renderer.scrollToItem?.(list.current.id, count)
+        setAtTail(true)
+      }
       setActiveId(turns.at(-1)?.user?.id ?? null)
     }
-  }, [latestUser, count, renderer, threadId])
+  }, [latestUser, count, renderer, threadId, openAtLast])
 
   // The destination body now mounts asynchronously. Bind observers after that
   // commit, by instance id (split/frozen panes may repeat message test ids).
@@ -624,12 +686,13 @@ export function Transcript({ onOpenMain }: { onOpenMain?: () => void }) {
     <TranscriptTail.Provider value={tailRef}><TranscriptFocusRestoration.Provider value={restoreFocus}><TranscriptRowStateScope.Provider value={rowStateScope}><SparseRetention.Provider value={nativeWindow.context}><div ref={surfaceRef} testId="transcript-surface" tabIndex={0} highlight={surfaceWash} onMouseDown={() => noteRegionFocus('conversation')} onFocus={() => noteRegionFocus('conversation')} onKeyDown={(event: { key?: string }) => { if (event.key) scrollByKey(event.key) }}
       onScroll={(event: { deltaY?: number }) => {
         if (event.deltaY) {
+          alignUserScrolled.current = true
           showScrollbar()
           find.noteScroll()
         }
         wheelAtTop(event)
       }}
-      style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, position: 'relative', ...(activeRegion === 'conversation' && keyboardNav ? { boxShadow: [{ offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 1, color: t.v('--ring'), inset: true }] } : {}) }}>
+      style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, position: 'relative', opacity: aligning ? 0 : 1, ...(activeRegion === 'conversation' && keyboardNav ? { boxShadow: [{ offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 1, color: t.v('--ring'), inset: true }] } : {}) }}>
       <virtual-list
         {...TRANSCRIPT_SCROLL_LAYOUT}
         {...(sparse ? { estimatedItemHeight: 160, itemCount: count, windowStart: windowIndices?.[0] ?? 0, windowIndices, ...nativeWindow.props } : { estimatedItemHeight: 160 })}

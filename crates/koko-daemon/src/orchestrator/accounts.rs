@@ -64,6 +64,18 @@ impl Orchestrator {
             || self.pending_permission_for(thread, &thread.provider)? == Some(PermissionMode::FullAccess))
     }
 
+    /// The interaction mode one turn runs in (#111): the mode pinned when
+    /// the turn started (a per-turn override, or the thread's mode then), so
+    /// changing the thread's mode mid-turn steers the next turn only. Turns
+    /// with nothing pinned (recorded before modes, or a fixture) follow the
+    /// thread's current mode.
+    pub(super) fn turn_interaction_mode(&self, turn_id: TurnId, thread: &Thread) -> InteractionMode {
+        match self.inner.store.meta_get(&format!("turn_interaction:{turn_id}")) {
+            Ok(Some(saved)) if !saved.is_empty() => InteractionMode::from_stored(Some(&saved)),
+            _ => thread.interaction_mode,
+        }
+    }
+
     pub(super) fn pending_permission_for(&self, thread: &Thread, provider: &ProviderInstance) -> Result<Option<PermissionMode>> {
         let owner = self
             .inner

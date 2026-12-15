@@ -57,9 +57,19 @@ impl Orchestrator {
     /// This machine's usage picture for a pooling peer.
     pub async fn peer_usage_snapshot(&self, params: PeerUsageSnapshotParams) -> Result<PeerUsageSnapshot> {
         let (machine_id, machine_name) = self.self_machine();
-        let mut limits = self.usage().limits(UsageLimitsParams { cached: true, all_accounts: true, ..Default::default() }).await;
+        let mut limits = self
+            .usage()
+            .limits(UsageLimitsParams {
+                cached: true,
+                all_accounts: true,
+                untracked_providers: params.untracked_providers.clone(),
+                ..Default::default()
+            })
+            .await;
         self.enrich_local_limits(&mut limits);
-        let detailed = self.inner.store.usage_detail(params.since)?;
+        let excluded = self.inner.settings.get().usage.untracked_providers;
+        let mut detailed = self.inner.store.usage_detail(params.since)?;
+        detailed.retain(|row| !excluded.contains(&row.provider) && !params.untracked_providers.contains(&row.provider));
         Ok(PeerUsageSnapshot { machine_id, machine_name, limits, detailed })
     }
 
@@ -69,11 +79,13 @@ impl Orchestrator {
         target_id: &str,
         target_name: &str,
         online: bool,
+        excluded: &std::collections::BTreeSet<ProviderKind>,
         since: Option<chrono::DateTime<Utc>>,
     ) -> Option<(MachineUsageStatus, PeerUsageSnapshot)> {
         let monitor: &UsageMonitor = self.usage();
         if online && let Some(hub) = self.remote_hub() {
-            let params = serde_json::to_value(PeerUsageSnapshotParams { since }).unwrap_or_else(|_| json!({}));
+            let params = serde_json::to_value(PeerUsageSnapshotParams { since, untracked_providers: excluded.clone() })
+                .unwrap_or_else(|_| json!({}));
             let answer =
                 tokio::time::timeout(PEER_WAIT, hub.call(target_id, koko_protocol::methods::PeerUsageSnapshotMethod::NAME, params)).await;
             if let Ok(Ok(value)) = answer
@@ -106,8 +118,12 @@ impl Orchestrator {
 
     /// Every machine's snapshot: this one first, then peers (fresh when
     /// reachable, kept-and-stale when not).
-    async fn all_snapshots(&self, since: Option<chrono::DateTime<Utc>>) -> Vec<(MachineUsageStatus, PeerUsageSnapshot)> {
-        let local = self.peer_usage_snapshot(PeerUsageSnapshotParams { since }).await.ok();
+    async fn all_snapshots(
+        &self,
+        excluded: &std::collections::BTreeSet<ProviderKind>,
+        since: Option<chrono::DateTime<Utc>>,
+    ) -> Vec<(MachineUsageStatus, PeerUsageSnapshot)> {
+        let local = self.peer_usage_snapshot(PeerUsageSnapshotParams { since, untracked_providers: excluded.clone() }).await.ok();
         let mut out = Vec::new();
         if let Some(snapshot) = local {
             out.push((
@@ -126,7 +142,7 @@ impl Orchestrator {
             let name = target.name.clone();
             let id = target.id.clone();
             let online = target.online && !target.paused;
-            async move { self.peer_snapshot(&id, &name, online, since).await }
+            async move { self.peer_snapshot(&id, &name, online, excluded, since).await }
         });
         out.extend(futures::future::join_all(asks).await.into_iter().flatten());
         out
@@ -136,11 +152,14 @@ impl Orchestrator {
     /// accounts attached.
     pub async fn usage_limits(&self, params: UsageLimitsParams) -> UsageLimitsResult {
         let mut result = if params.pooled {
-            let snapshots = self.all_snapshots(None).await;
+            let mut excluded = self.inner.settings.get().usage.untracked_providers;
+            excluded.extend(params.untracked_providers);
+            let snapshots = self.all_snapshots(&excluded, None).await;
             let sources: Vec<MachineLimits> =
                 snapshots.into_iter().map(|(status, snapshot)| MachineLimits { status, result: snapshot.limits }).collect();
             let mut pooled = pool_limits(sources);
             pooled.quota_sources = self.usage().quota_status();
+            pooled.exclude_providers(&excluded);
             pooled
         } else {
             let mut result = self.usage().limits(params).await;
@@ -167,7 +186,7 @@ impl Orchestrator {
             let (rows, total) = summarize_in(&detail, &pricing, &params);
             return Ok(UsageSummaryResult { rows, total, machines: Vec::new() });
         }
-        let snapshots = self.all_snapshots(params.since).await;
+        let snapshots = self.all_snapshots(&pricing.untracked_providers, params.since).await;
         let mut detail = Vec::new();
         let mut machines = Vec::new();
         for (status, snapshot) in snapshots {

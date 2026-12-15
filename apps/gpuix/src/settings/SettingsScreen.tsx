@@ -25,6 +25,7 @@ import { General, Agents } from './primary.tsx'
 import { Accounts, Integrations, Computer, Background } from './secondary.tsx'
 import { Appearance } from './Appearance.tsx'
 import { Notifications } from './Notifications.tsx'
+import { Keyboard } from './Keyboard.tsx'
 import { About } from './About.tsx'
 import { Storage } from './Storage.tsx'
 import { Projects } from './Projects.tsx'
@@ -39,6 +40,7 @@ export const TABS = [
   ['general', 'General', 'Defaults for new threads and workspace behavior.', N.settings, 'defaults workspace behavior'],
   ['appearance', 'Appearance', 'Make Koko feel at home on your desktop.', N.sun, 'look feel'],
   ['notifications', 'Notifications', 'Choose when Koko gets your attention.', N.bell, ''],
+  ['keyboard', 'Keyboard', 'Record, unassign, and reset keyboard shortcuts.', N.command, 'shortcuts keybindings hotkeys'],
   ['agents', 'Agent providers', 'Manage the coding agents on your connected machine.', S.terminal, 'providers'],
   ['accounts', 'Accounts', '', N.users, 'login sign in out email plan default project color work personal machines limit switch automatically share'],
   ['integrations', 'Integrations', 'Plugins and connectors for your agents.', S.plugin, 'tools mcp skills authentication'],
@@ -66,7 +68,7 @@ export function openSettings({ tab, section }: { tab: Tab; section?: SettingsSec
  if (!getNav().settingsOpen) setNav({ settingsOpen: true })
 }
 export const openSettingsTab = (tab: Tab) => openSettings({ tab })
-const GROUPS = [{ label: 'Personal', ids: ['general', 'appearance', 'notifications'] }, { label: 'Coding', ids: ['agents', 'accounts', 'integrations', 'tools', 'skills', 'plugins', 'projects', 'computer'] }, { label: 'System', ids: ['machines', 'devices', 'background', 'storage', 'about'] }]
+const GROUPS = [{ label: 'Personal', ids: ['general', 'appearance', 'notifications', 'keyboard'] }, { label: 'Coding', ids: ['agents', 'accounts', 'integrations', 'tools', 'skills', 'plugins', 'projects', 'computer'] }, { label: 'System', ids: ['machines', 'devices', 'background', 'storage', 'about'] }]
 
 export function SettingsScreen() {
   const environment = useEnvironment()
@@ -157,7 +159,7 @@ export function SettingsScreen() {
     if ('group' in row) offset += (offset ? 12 : 0) + 33
     else { if (row.item[0] === tab) pillTop = offset; offset += 30 }
   }
-  const content = tab === 'general' ? <General /> : tab === 'appearance' ? <Appearance /> : tab === 'agents' ? <Agents /> : tab === 'about' ? <About /> : tab === 'notifications' ? <Notifications /> : tab === 'background' ? <Background /> : tab === 'storage' ? <Storage /> : tab === 'projects' ? <Projects /> : tab === 'accounts' ? <Accounts /> : tab === 'machines' ? <Machines /> : tab === 'devices' ? <PairedDevices /> : tab === 'integrations' ? <Integrations /> : tab === 'tools' ? <Tools /> : tab === 'plugins' ? <Plugins /> : tab === 'skills' ? <Skills /> : <Computer />
+  const content = tab === 'general' ? <General /> : tab === 'appearance' ? <Appearance /> : tab === 'agents' ? <Agents /> : tab === 'about' ? <About /> : tab === 'notifications' ? <Notifications /> : tab === 'keyboard' ? <Keyboard /> : tab === 'background' ? <Background /> : tab === 'storage' ? <Storage /> : tab === 'projects' ? <Projects /> : tab === 'accounts' ? <Accounts /> : tab === 'machines' ? <Machines /> : tab === 'devices' ? <PairedDevices /> : tab === 'integrations' ? <Integrations /> : tab === 'tools' ? <Tools /> : tab === 'plugins' ? <Plugins /> : tab === 'skills' ? <Skills /> : <Computer />
   return <div testId="page-settings" onKeyDown={(e) => { if (e.key === 'tab' && settingsOverlayOwnsEscape()) e.preventDefault() /* Tab navigation is the window default; an open overlay keeps it */; if (e.key === 'escape' && !settingsOverlayOwnsEscape()) { if (query) setQuery(''); else close(true) } }} style={{ display: 'flex', flexGrow: 1, minHeight: 0 }}>
     <div onMouseDown={() => noteRegionFocus('settings-sections')} style={{ display: 'flex', flexDirection: 'column', width: 256, flexShrink: 0, paddingLeft: 6, paddingRight: 6, paddingTop: 8, paddingBottom: 12, backgroundColor: fills.panel, borderTopLeftRadius: 12, borderBottomLeftRadius: 12, ...ring('settings-sections') }}>
       <div testId="settings-back" tabIndex={0} autoFocus onClick={() => close()} onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') close(true) }} style={{ display: 'flex', alignItems: 'center', height: 28, gap: 8, paddingLeft: 8, borderRadius: 8, hover: { backgroundColor: t.hover } }}><Icon source={N.arrowLeft} size={16} color={t.iconSecondary} /><Label color={t.text} size={14} lineHeight={21}>Back to workspace</Label></div>

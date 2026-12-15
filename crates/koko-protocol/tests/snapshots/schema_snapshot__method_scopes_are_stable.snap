@@ -260,6 +260,10 @@ expression: scopes
   - "orchestration:operate"
 - - threads.pins.set
   - "orchestration:operate"
+- - threads.unread.list
+  - "orchestration:read"
+- - threads.unread.set
+  - "orchestration:operate"
 - - threads.release
   - "orchestration:operate"
 - - threads.compact

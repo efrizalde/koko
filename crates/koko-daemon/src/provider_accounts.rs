@@ -321,13 +321,17 @@ fn summarize(
     settings: &Settings,
     kind: ProviderKind,
     instance: &str,
-    probed: (AccountStatus, Option<AccountIdentity>),
+    probed: crate::account_identity::Readiness,
 ) -> AccountSummary {
     let provider = settings.providers.get(&kind).cloned().unwrap_or_default();
     let account = provider.accounts.get(instance);
-    let (status, mut identity) = probed;
-    // A signed-out or unreadable account still shows the identity it last had.
+    let crate::account_identity::Readiness { status, identity: probed_identity, checked_at, identity_unconfirmed } = probed;
+    let mut identity = probed_identity;
+    // A signed-out or unreadable account still shows the identity it last had,
+    // unless the status is held after a transient probe failure (#478): then
+    // the label that probe could not confirm stays dropped.
     if identity.is_none()
+        && !identity_unconfirmed
         && let Some(account) = account
         && (account.email.is_some() || account.plan.is_some())
     {
@@ -336,6 +340,7 @@ fn summarize(
     // A signed-out terminal login (or a Claude login read without running it, #107) still shows the email
     // it was last seen with, so it stays on its account's row.
     if instance == "default"
+        && !identity_unconfirmed
         && identity.as_ref().is_none_or(|identity| identity.email.is_none())
         && let Some(email) = crate::accounts_shared::terminal_email(&state.store, kind)
     {
@@ -368,6 +373,7 @@ fn summarize(
         broker: None,
         key,
         terminal: instance == "default",
+        checked_at,
     }
 }
 
@@ -393,7 +399,7 @@ fn through_broker(state: &AppState, summary: &mut AccountSummary) {
 
 async fn summary_for(state: &AppState, kind: ProviderKind, instance: &str, refresh: bool) -> AccountSummary {
     let provider_instance = ProviderInstance { kind, instance: instance.to_string() };
-    let probed = state.account_identities.probe(state, &provider_instance, refresh).await;
+    let probed = state.account_identities.probe_detailed(state, &provider_instance, refresh).await;
     let mut summary = summarize(state, &state.settings.get(), kind, instance, probed);
     through_broker(state, &mut summary);
     summary
@@ -518,7 +524,7 @@ async fn harness_sign_out(state: &AppState, instance: &ProviderInstance) -> Resu
 fn signed_out_now(state: &AppState, instance: &ProviderInstance, summary: &AccountSummary) -> Result<()> {
     state.orchestrator.mark_account_signed_out(instance, true)?;
     if let Ok(context) = context(state, instance) {
-        let digest = crate::account_identity::digest(&context.env);
+        let digest = crate::account_identity::context_digest(&context);
         state.account_identities.remember(instance, digest, (AccountStatus::SignedOut, summary.identity.clone()));
     }
     Ok(())
