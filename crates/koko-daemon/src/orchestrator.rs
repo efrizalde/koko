@@ -3184,13 +3184,13 @@ impl Orchestrator {
         // queued target retries against the thread's current target, so
         // picking another model or account releases it in place; a direct
         // send with a pending pick queues with guidance instead of failing.
-        if let Err(unavailable) = self.revalidate_target(&current, &selected_target).await {
+        if let Err(unavailable) = self.send_target_usable(&current, &selected_target).await {
             let mut released = false;
             if queued
                 && let Ok(state) = self.thread_target(thread_id)
                 && state.target != selected_target
                 && !self.harness_updating(state.target.provider.kind)
-                && self.revalidate_target(&current, &state.target).await.is_ok()
+                && self.send_target_usable(&current, &state.target).await.is_ok()
             {
                 selected_mode = self.pending_permission_for(&current, &state.target.provider)?;
                 selected_target = state.target;

@@ -166,7 +166,11 @@ impl Delegating {
             .unwrap();
         let parent = t.fixture.store.thread_get(t.parent.id).unwrap().unwrap();
         assert_eq!((parent.model.as_deref(), parent.status), (Some("claude-opus-5-5"), ThreadStatus::Running));
-        assert_eq!(t.fixture.orchestrator.thread_target(t.parent.id).unwrap().target.model.as_deref(), Some("opus"));
+        // The first send consumed the stored alias pick (#496); the target now
+        // reads as the canonical model the thread runs, and is not pending.
+        let state = t.fixture.orchestrator.thread_target(t.parent.id).unwrap();
+        assert_eq!(state.target.model.as_deref(), Some("claude-opus-5-5"));
+        assert!(!state.pending_next_turn);
         t
     }
 

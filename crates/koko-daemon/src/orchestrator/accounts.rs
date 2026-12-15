@@ -145,6 +145,17 @@ impl Orchestrator {
             .map_err(|error| TargetUnavailable { reason: error.to_string() })
     }
 
+    /// Whether a send may proceed on `target`: what the thread already runs
+    /// is never refused here (a held borrowed login keeps working while its
+    /// lender is offline, for one); only a target that differs from the
+    /// running one is revalidated (#496).
+    pub(super) async fn send_target_usable(&self, thread: &Thread, target: &SessionTarget) -> Result<(), TargetUnavailable> {
+        if !self.target_differs(thread, target).unwrap_or(true) {
+            return Ok(());
+        }
+        self.revalidate_target(thread, target).await
+    }
+
     /// The send that used the pending pick consumes it exactly once (#496):
     /// clear the stored record when it is still the selection this send
     /// admitted. A newer pick made while this message waited (a different

@@ -191,13 +191,13 @@ impl Orchestrator {
             // A dead queued target holds the message with guidance, unless
             // the person already picked a live target dispatch can use.
             if let Some(target) = queued_target.clone().or_else(|| current_target.clone())
-                && let Err(unavailable) = self.revalidate_target(&thread, &target).await
+                && let Err(unavailable) = self.send_target_usable(&thread, &target).await
             {
                 let mut released = false;
                 if let Some(current) = &current_target
                     && *current != target
                 {
-                    released = self.revalidate_target(&thread, current).await.is_ok();
+                    released = self.send_target_usable(&thread, current).await.is_ok();
                 }
                 if !released {
                     blocked.push(methods::QueueBlocked { message_id: queued.id, reason: unavailable.guidance() });
