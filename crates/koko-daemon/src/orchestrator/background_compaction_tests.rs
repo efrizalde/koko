@@ -26,6 +26,8 @@ fn facts(used: u64) -> StartFacts {
         start_percent: DEFAULT_BACKGROUND_START_PERCENT,
         copy_pending: false,
         last_attempt: None,
+        harness: Some(BackgroundCompaction::Koko),
+        adopted: None,
     }
 }
 
@@ -97,6 +99,48 @@ fn one_copy_at_a_time_and_no_retry_until_the_context_grew() {
     let mut new_session = facts(160_000);
     new_session.last_attempt = Some(Attempt { session_id: "older-session".into(), context_tokens: 150_000 });
     assert!(start(&new_session).is_ok(), "an attempt on another session does not count");
+}
+
+#[test]
+fn no_copy_when_the_harness_writes_its_own_summary_or_the_person_turned_those_off() {
+    let mut native = facts(190_000);
+    native.harness = Some(BackgroundCompaction::Native);
+    assert_eq!(start(&native).unwrap_err(), Skip::Native);
+    let mut opted_out = facts(190_000);
+    opted_out.harness = Some(BackgroundCompaction::OptedOut);
+    assert_eq!(start(&opted_out).unwrap_err(), Skip::OptedOut);
+
+    let mut codex = facts(190_000);
+    codex.kind = ProviderKind::Codex;
+    codex.anchor = Some(anchor_before("source", Uuid::now_v7(), true));
+    codex.harness = None;
+    assert_eq!(start(&codex).unwrap_err(), Skip::Native, "Codex compacts itself when the switch is on");
+    codex.harness = Some(BackgroundCompaction::Koko);
+    assert!(start(&codex).is_ok(), "a Codex process started before the switch was turned on gets a copy");
+    let mut claude = facts(190_000);
+    claude.harness = None;
+    assert!(start(&claude).is_ok());
+}
+
+#[test]
+fn after_a_switch_the_next_copy_is_measured_from_what_the_summary_kept() {
+    let adopted = |retained| Some(Adopted { session_id: "source".into(), retained_tokens: retained });
+    // A summary kept 80k of a 200k limit: the next copy starts at 80k + 75% of the other 120k.
+    let mut kept = facts(169_999);
+    kept.adopted = adopted(Some(80_000));
+    assert_eq!(start(&kept).unwrap_err(), Skip::Small);
+    kept.context = Some(ContextUsage { used_tokens: 170_000, window_tokens: 200_000 });
+    assert!(start(&kept).is_ok());
+
+    let mut unmeasured = facts(150_000);
+    unmeasured.adopted = adopted(None);
+    assert!(start(&unmeasured).is_ok(), "before the copy's first report it counts from zero");
+    let mut other = facts(150_000);
+    other.adopted = Some(Adopted { session_id: "older-session".into(), retained_tokens: Some(80_000) });
+    assert!(start(&other).is_ok(), "a switch to another session does not count");
+    let mut nonsense = facts(150_000);
+    nonsense.adopted = adopted(Some(250_000));
+    assert!(start(&nonsense).is_ok(), "a kept size at or past the limit is ignored");
 }
 
 fn plan() -> StartPlan {

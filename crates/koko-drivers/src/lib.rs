@@ -221,6 +221,24 @@ pub struct CompactionLaunch {
     /// Answer Claude Code's "compact when you return" offer with "Don't ask
     /// again" instead of asking the user ("Compact idle threads: Never").
     pub decline_resume_prompt: bool,
+    /// Labs, "Compact in the background" is on for this harness. Codex and
+    /// OpenCode 2.3.1+ then compact beside the turn by themselves; Claude Code
+    /// stops writing its own background summary while Koko prepares one.
+    pub background: bool,
+}
+
+/// Who prepares a compaction in the background for a live session.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum BackgroundCompaction {
+    /// Koko prepares a compacted copy of the session and switches to it.
+    #[default]
+    Koko,
+    /// The harness compacts beside the turn and swaps the result in itself
+    /// (Codex's async compaction, OpenCode 2.3.1+), so Koko prepares no copy.
+    Native,
+    /// The user's own harness settings turn background summaries off
+    /// (Claude Code's `precomputeCompactionEnabled: false`), so Koko prepares none.
+    OptedOut,
 }
 
 /// A provider-neutral description of tools that the daemon is willing to
@@ -629,6 +647,10 @@ pub trait AgentSession: Send + Sync {
     /// Deliver explicit user input to the current turn without interrupting it.
     async fn steer(&self, _message_id: &str, _message: &UserMessage) -> Result<()> {
         Err(DriverError::Unsupported(NO_STEERING.into()))
+    }
+    /// Who prepares this session's background compaction.
+    fn background_compaction(&self) -> BackgroundCompaction {
+        BackgroundCompaction::Koko
     }
     /// Initiate native compaction; report completion through the usual turn events.
     async fn compact(&self) -> Result<()> {
