@@ -3,7 +3,7 @@
 // agent · state, time), the latest reply's preview under the subtitle, and
 // its attention (a waiting request badge, an unread dot), plus nested
 // delegated/subagent children and their disclosure.
-import { threadAttention } from "../../../../packages/koko-client/src/threadAttention";
+import { canMarkUnread, threadAttention } from "../../../../packages/koko-client/src/threadAttention";
 import { searchSegments, searchTextMatch } from "../../../../packages/koko-client/src/searchText";
 import { childState, delegationRoleLabel } from "../../../../packages/koko-client/src/delegations";
 import { router } from "expo-router";
@@ -359,10 +359,11 @@ function ThreadListRowView({
       .join(", ");
 
     menu.push(...threadMenuItems(thread, { refresh: () => refresh(home?.machineId), onError: ctx.onError, older }));
-    if (thread.status !== "archived")
-      menu.splice(1, 0, attention.unread
-        ? { title: "Mark as read", icon: "checkmark.circle", onPress: () => markRead(thread.id) }
-        : { title: "Mark as unread", icon: "circle", onPress: () => markUnread(thread.id) });
+    // Mark unread is hidden while the thread waits or errored: it already asks for the reader.
+    if (attention.unread)
+      menu.splice(1, 0, { title: "Mark as read", icon: "checkmark.circle", onPress: () => markRead(thread.id) });
+    else if (canMarkUnread(thread, attentionSignals()))
+      menu.splice(1, 0, { title: "Mark as unread", icon: "circle", onPress: () => markUnread(thread.id) });
     if (attention.kind === "blocked" || attention.kind === "failed")
       menu.splice(2, 0, { title: "Dismiss", icon: "xmark.circle", onPress: () => dismissAttention([thread]) });
 

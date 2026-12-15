@@ -82,7 +82,7 @@ fn recap_settled_turn(fixture: &Fixture, thread: &Thread, request: &str, reply: 
     let turn_id = Uuid::now_v7();
     let orchestrator = &fixture.orchestrator;
     orchestrator
-        .emit(thread.id, Some(turn_id), EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text(request) })
+        .emit(thread.id, Some(turn_id), EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text(request), interaction_mode: Default::default() })
         .unwrap();
     orchestrator
         .emit(
@@ -106,6 +106,7 @@ fn recap_settled_turn(fixture: &Fixture, thread: &Thread, request: &str, reply: 
                 cost_usd: None,
                 duration_ms: 1,
                 terminal_message_id: None,
+                quiet: false,
             },
         )
         .unwrap();
@@ -283,7 +284,7 @@ async fn recap_covers_only_settled_turns_while_one_runs() {
         .emit(
             thread.id,
             Some(running),
-            EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("Unsettled request") },
+            EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("Unsettled request"), interaction_mode: Default::default() },
         )
         .unwrap();
 

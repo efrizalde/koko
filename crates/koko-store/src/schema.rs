@@ -1015,6 +1015,14 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE threads ADD COLUMN branch TEXT;
     COMMIT;
     ",
+    // The interaction mode chosen for one thread (#111): 'plan' or 'debug';
+    // NULL is the default behavior. Only `threads.update` writes it; a thread
+    // upsert never touches it.
+    "
+    BEGIN;
+    ALTER TABLE threads ADD COLUMN interaction_mode TEXT;
+    COMMIT;
+    ",
     // Manual settling (#1): 1 while `older_at` was set by the person settling
     // the thread, so the auto-settle sweep keeps it settled whatever the
     // inactivity setting says. A new turn, reopening, unarchiving and the

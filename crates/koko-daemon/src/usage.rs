@@ -170,7 +170,7 @@ struct State {
     /// The global account each identity above was taken for.
     global_accounts: BTreeMap<ProviderKind, String>,
     providers: BTreeMap<ProviderKind, Entry>,
-    last_interest: Option<Instant>,
+    last_interest: HashMap<ProviderKind, Instant>,
     refreshing: HashSet<ProviderKind>,
     after_turn: HashSet<ProviderKind>,
     /// Last usage snapshot per peer machine, for pooled answers.
@@ -497,14 +497,20 @@ impl UsageMonitor {
     }
 
     /// Answer `usage.limits`.
-    pub async fn limits(&self, params: UsageLimitsParams) -> UsageLimitsResult {
+    pub async fn limits(&self, mut params: UsageLimitsParams) -> UsageLimitsResult {
         self.sync_accounts();
         self.seed();
+        params.untracked_providers.extend(self.inner.settings.get().usage.untracked_providers);
         let due = {
             let mut state = self.lock();
-            state.last_interest = Some(Instant::now());
+            for kind in LIVE {
+                if !params.untracked_providers.contains(&kind) {
+                    state.last_interest.insert(kind, Instant::now());
+                }
+            }
             let due = LIVE
                 .into_iter()
+                .filter(|kind| !params.untracked_providers.contains(kind))
                 .filter(|kind| match state.providers.get(kind) {
                     // A forced read runs unless one just did; a background one backs off while reads fail.
                     Some(entry) if params.refresh => entry.attempted.is_none_or(|at| at.elapsed() >= MIN_SPACING),
@@ -541,11 +547,14 @@ impl UsageMonitor {
         if params.cached {
             let monitor = self.clone();
             let force = params.refresh;
-            tokio::spawn(async move { monitor.refresh_quota_sources(force).await });
+            let excluded = params.untracked_providers.clone();
+            tokio::spawn(async move { monitor.refresh_tracked_quota_sources(force, &excluded).await });
         } else {
-            self.refresh_quota_sources(params.refresh).await;
+            self.refresh_tracked_quota_sources(params.refresh, &params.untracked_providers).await;
         }
-        self.snapshot()
+        let mut result = self.snapshot();
+        result.exclude_providers(&params.untracked_providers);
+        result
     }
 
     /// The named accounts (and the CLI account, when another account is the
@@ -574,6 +583,9 @@ impl UsageMonitor {
         let mut state = self.lock();
         let mut due = Vec::new();
         for key in wanted {
+            if params.untracked_providers.contains(&key.0) {
+                continue;
+            }
             let raw = settings.providers.get(&key.0).cloned().unwrap_or_default();
             let known = key.1 == "default" || raw.accounts.contains_key(&key.1);
             if !LIVE.contains(&key.0) || !known || key.1 == crate::provider_accounts::resolve(&raw, None, None) || due.contains(&key) {
@@ -669,7 +681,7 @@ impl UsageMonitor {
         let gate = self.inner.account_gates.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).entry(key.clone()).or_default().clone();
         let _gate = gate.lock().await;
         let recent = self.lock().accounts.get(&key).and_then(|entry| entry.attempted).is_some_and(|at| at.elapsed() < spacing);
-        if !recent {
+        if !recent && !self.inner.settings.get().usage.untracked_providers.contains(&key.0) {
             self.lock().accounts_refreshing.insert(key.clone());
             let read = self.read_account(&key.0, &key.1).await;
             if let Err(unread) = &read {
@@ -756,12 +768,12 @@ impl UsageMonitor {
     /// A turn ended on `kind`. Re-read its limits once the provider settles,
     /// if a client is watching. Several turns ending together share one read.
     pub fn turn_finished(&self, kind: ProviderKind) {
-        if !LIVE.contains(&kind) {
+        if !LIVE.contains(&kind) || self.inner.settings.get().usage.untracked_providers.contains(&kind) {
             return;
         }
         {
             let mut state = self.lock();
-            if state.last_interest.is_none_or(|at| at.elapsed() > INTEREST) || !state.after_turn.insert(kind) {
+            if state.last_interest.get(&kind).is_none_or(|at| at.elapsed() > INTEREST) || !state.after_turn.insert(kind) {
                 return;
             }
         }
@@ -846,7 +858,7 @@ impl UsageMonitor {
         self.sync_accounts();
         let identity = self.identity(kind);
         let recent = self.lock().providers.get(&kind).and_then(|entry| entry.attempted).is_some_and(|at| at.elapsed() < spacing);
-        if !recent {
+        if !recent && !self.inner.settings.get().usage.untracked_providers.contains(&kind) {
             self.lock().refreshing.insert(kind);
             let read = self.read_default(kind).await;
             self.sync_accounts();
@@ -1085,7 +1097,9 @@ impl UsageMonitor {
         let mut refreshing = state.refreshing.iter().copied().collect::<Vec<_>>();
         refreshing.sort_by_key(|kind| provider_order(*kind));
         let quota_sources = state.quota_status.values().cloned().collect();
-        UsageLimitsResult { providers, refreshing, accounts, machines: Vec::new(), quota_sources, forecast: None }
+        let mut result = UsageLimitsResult { providers, refreshing, accounts, machines: Vec::new(), quota_sources, forecast: None };
+        result.exclude_providers(&settings.usage.untracked_providers);
+        result
     }
 
     // ---- peer snapshots (pooled answers) ----
@@ -1135,6 +1149,10 @@ impl UsageMonitor {
     /// accounts. A failed fetch keeps the last windows and records why on
     /// the source's status row.
     pub async fn refresh_quota_sources(&self, force: bool) {
+        self.refresh_tracked_quota_sources(force, &self.inner.settings.get().usage.untracked_providers).await;
+    }
+
+    async fn refresh_tracked_quota_sources(&self, force: bool, excluded: &std::collections::BTreeSet<ProviderKind>) {
         let sources = self.quota_sources();
         if sources.is_empty() {
             return;
@@ -1143,6 +1161,9 @@ impl UsageMonitor {
             let mut state = self.lock();
             let mut due = Vec::new();
             for source in sources {
+                if excluded.contains(&source.provider) {
+                    continue;
+                }
                 let attempted = state.quota_attempted.get(&source.id);
                 if force || attempted.is_none_or(|at| at.elapsed() >= QUOTA_FRESH) {
                     state.quota_attempted.insert(source.id.clone(), Instant::now());
@@ -1343,7 +1364,7 @@ mod tests {
         let monitor = monitor();
         monitor.turn_finished(ProviderKind::Codex);
         assert!(monitor.lock().after_turn.is_empty(), "no client asked yet");
-        monitor.lock().last_interest = Some(Instant::now());
+        monitor.lock().last_interest.insert(ProviderKind::Codex, Instant::now());
         monitor.turn_finished(ProviderKind::Codex);
         monitor.turn_finished(ProviderKind::Codex);
         assert_eq!(monitor.lock().after_turn.len(), 1, "turns ending together share a read");
@@ -1407,6 +1428,30 @@ mod named_account_tests {
         );
         monitor.inner.settings.set(settings).unwrap();
         monitor
+    }
+
+    #[tokio::test]
+    async fn tracking_opt_out_skips_even_forced_reads_and_hides_cached_windows() {
+        let monitor = with_accounts();
+        let kind = ProviderKind::ClaudeCode;
+        let window = UsageLimit { name: "Weekly".into(), used_percent: 17.0, window_minutes: Some(10080), resets_at: None };
+        monitor.observe(kind, std::slice::from_ref(&window));
+        monitor.observe_account(&ProviderInstance { kind, instance: "work".into() }, &[window]);
+        let mut settings = monitor.inner.settings.get();
+        settings.usage.untracked_providers.insert(kind);
+        monitor.inner.settings.set(settings).unwrap();
+        let params = UsageLimitsParams {
+            cached: true,
+            refresh: true,
+            all_accounts: true,
+            untracked_providers: LIVE.into_iter().filter(|k| *k != kind).collect(),
+            ..Default::default()
+        };
+        let result = monitor.limits(params).await;
+        monitor.turn_finished(kind);
+        assert!(result.providers.is_empty() && result.accounts.is_empty() && result.refreshing.is_empty());
+        let state = monitor.lock();
+        assert!(state.last_interest.is_empty() && state.accounts_refreshing.is_empty() && state.after_turn.is_empty());
     }
 
     #[test]

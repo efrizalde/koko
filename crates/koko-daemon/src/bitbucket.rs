@@ -188,6 +188,8 @@ impl Repo {
                 can_enable_auto_merge: false,
                 can_disable_auto_merge: false,
                 can_mark_ready: false,
+                // No permission signal is read for Bitbucket yet: no pencil.
+                can_rename: false,
                 merge_methods: vec![],
                 login: None,
                 is_author: false,

@@ -64,6 +64,18 @@ const zoomRect = (rect: LayoutRect, z: number): LayoutRect => (z === 1 ? rect : 
 type PlaceArgs = Parameters<typeof webHost.place>
 /** Each placed document's last placement, sent again when the zoom changes. */
 const placements = new Map<string, PlaceArgs>()
+/**
+ * Whether each document is laid out in the preview panel (`place`'s `panel`), the only state in which its page may
+ * stay fullscreen (#476). Sent to the wrapper on change and again when it loads, since a placement can land first.
+ */
+const panel = new Map<string, boolean>()
+function sendPanel(id: string) {
+  if (bridge) command({ op: 'post', id, script: `window.kokoPanel?.(${panel.get(id) === true})` })
+}
+function setPanel(id: string, value: boolean) {
+  if (panel.get(id) === value) return
+  panel.set(id, value); sendPanel(id)
+}
 
 /** Test seam: with `KOKO_WEBVIEW_PLACE_LOG` set, every placement and hide is appended to that file as one JSON line,
  * so an on-screen check can prove a document's last placement matches its slot (`scripts/visual-send-check.ts`). */
@@ -111,6 +123,7 @@ function initialize() {
       const event = JSON.parse(String(raw)) as WebEvent
       if (event.type === 'outsidePress' && IN_OS_POINTS) { const z = getUiZoom(); if (event.x !== undefined) event.x /= z; if (event.y !== undefined) event.y /= z }
       if (event.type === 'frameResult' || event.type === 'snapshotRect') settle(event)
+      if (event.type === 'loaded' && panel.has(event.id)) sendPanel(event.id)
       for (const listener of listeners) { try { listener(event) } catch (e) { console.error('[webview]', e) } }
     }
   }, { args: [], returns: FFIType.void, threadsafe: true })
@@ -156,8 +169,15 @@ export function webDocument(url: string, kind: 'file' | 'server' | 'visual', pla
   const value = JSON.stringify(url).replaceAll('<', '\\u003c')
   return `<!doctype html><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width, initial-scale=1"><style>html,body{margin:0;width:100%;height:100%;overflow:hidden;background:transparent}iframe{border:0;position:absolute;transform-origin:0 0;width:100%;height:100%}</style><iframe sandbox="${sandbox}" referrerpolicy="no-referrer"${fullscreen}></iframe><script>
   const frame=document.querySelector('iframe'), send=data=>window.webkit.messageHandlers.koko.postMessage(data);
-  let visible=true, theme, last='';
+  let visible=true, theme, last='', panel=false;
   function post(force=false){const data={kind:'koko-visual-host',visible,theme};const key=JSON.stringify(data);if(force||key!==last){last=key;frame.contentWindow?.postMessage(data,'*');frame.contentWindow?.postMessage({type:'koko-preview-visibility',visible},'*')}}
+  // Fullscreen belongs to the tab laid out in the panel (#476): a hidden, floating or never-shown page that enters
+  // it (an agent clicking its fullscreen button) is put straight back, and leaving the panel exits it too. The
+  // wrapper starts off-panel, so a background tab is guarded before its first placement ever arrives.
+  const leaveFullscreen=()=>{if(!(document.fullscreenElement||document.webkitFullscreenElement))return;const done=document.exitFullscreen?document.exitFullscreen():document.webkitExitFullscreen();if(done&&done.catch)done.catch(()=>{})};
+  window.kokoPanel=value=>{panel=!!value;if(!panel)leaveFullscreen()};
+  document.addEventListener('fullscreenchange',()=>{if(!panel)leaveFullscreen()});
+  document.addEventListener('webkitfullscreenchange',()=>{if(!panel)leaveFullscreen()});
   window.kokoVisible=value=>{visible=value;post()};window.kokoTheme=value=>{theme=value;document.documentElement.style.background=value.variables?.['--background']||'transparent';document.documentElement.style.colorScheme=value.appearance==='light'?'light':'dark';post()};
   window.kokoLayout=(w,h,scale,left,top)=>{Object.assign(frame.style,{width:w+'px',height:h+'px',transform:'translate('+left+'px,'+top+'px) scale('+scale+')'})};
   window.kokoSend=data=>frame.contentWindow?.postMessage(data,'*');
@@ -219,6 +239,7 @@ export const webHost = {
    *  every other TLS error fails. */
   create(id: string, url: string, kind: 'file' | 'server' | 'visual' | 'mcp', trust?: { sha256: string; pem: string }, allow?: string) {
     const generation = ++nextGeneration
+    panel.set(id, false)
     if (!SUPPORT.available) return generation
     const origin = new URL(url), pinned = trust && origin.protocol === 'https:' && ['localhost', '127.0.0.1'].includes(origin.hostname)
     command({ op: 'create', id, category: kind === 'visual' || kind === 'mcp' ? 'visual' : 'preview', generation, allowedOrigins: [origin.origin], html: kind === 'mcp' ? mcpDocument(url, allow) : webDocument(url, kind),
@@ -231,8 +252,11 @@ export const webHost = {
    * painted by that placeholder's `<websurface slot>` at `rect` relative to it, so it follows the placeholder in the
    * same frame while scrolling, under GPUI's own clips and popups.
    */
-  place(id: string, rect: LayoutRect, clip: LayoutRect, logical: { width: number; height: number; scale: number; left: number; top: number; radius?: number; roundedClips?: RoundedLayoutClip[] | null; slot?: string; slotRect?: LayoutRect }, visible = true, layer = 0) {
+  place(id: string, rect: LayoutRect, clip: LayoutRect, logical: { width: number; height: number; scale: number; left: number; top: number; radius?: number; roundedClips?: RoundedLayoutClip[] | null; slot?: string; slotRect?: LayoutRect; panel?: boolean }, visible = true, layer = 0) {
     placeLog({ op: 'place', id, rect, clip, visible, slot: logical.slot ?? '' })
+    // `panel`: laid out in the preview panel, so the page may stay fullscreen (#476). A floating mini, a clipped-out
+    // slot and every non-preview document leave it unset, and their pages are put out of fullscreen at once.
+    setPanel(id, visible && logical.panel === true && clip.width > 0 && clip.height > 0)
     if (!bridge) return
     placed.set(id, rect)
     placements.set(id, [id, rect, clip, logical, visible, layer])
@@ -243,7 +267,7 @@ export const webHost = {
       layer, radius: (logical.radius ?? 0) * z, roundedClips: z === 1 ? logical.roundedClips ?? [] : (logical.roundedClips ?? []).map(shape => shape.map(value => value * z)), layout: `window.kokoLayout?.(${[logical.width, logical.height, logical.scale, logical.left, logical.top].join(',')})`,
       slot: logical.slot ?? '', frameX: rect.x - slot.x, frameY: rect.y - slot.y })
   },
-  hide(id: string) { placeLog({ op: 'hide', id }); const last = placements.get(id); if (last) last[4] = false; if (bridge) command({ op: 'hide', id }) },
+  hide(id: string) { placeLog({ op: 'hide', id }); setPanel(id, false); const last = placements.get(id); if (last) last[4] = false; if (bridge) command({ op: 'hide', id }) },
   mute(id: string, muted: boolean) { if (bridge) command({ op: 'mute', id, muted }) },
   /** Appearance override for one document's page only (#439): macOS sets the web view's `NSAppearance`,
    *  Windows emulates the media feature; Linux has no host override and the caller's `color-scheme`
@@ -276,7 +300,7 @@ export const webHost = {
   theme(id: string, theme: unknown) { command({ op: 'post', id, script: `window.kokoTheme?.(${JSON.stringify(theme)})` }) },
   navigate(id: string, url: string) { command({ op: 'navigate', id, url }) },
   action(id: string, action: 'reload' | 'back' | 'forward' | 'stop') { command({ op: 'action', id, action }) },
-  destroy(id: string) { live.delete(id); placed.delete(id); placements.delete(id); if (bridge) command({ op: 'destroy', id }) },
+  destroy(id: string) { live.delete(id); placed.delete(id); placements.delete(id); panel.delete(id); if (bridge) command({ op: 'destroy', id }) },
   /** Linux: answer a page's `<select>` (`optionMenu` event) with an item index, or -1 to dismiss. */
   optionMenu(id: string, index: number) { if (bridge) command({ op: 'optionMenu', id, index }) },
   /** Linux: run a context menu item (`contextMenu` event) by its `index`, or -1 to dismiss. */

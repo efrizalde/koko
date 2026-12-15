@@ -73,14 +73,14 @@ export async function setThreadSettled(thread: StateThread, settle: boolean) {
   const daemonSettled = !!updated.older_at
   const mark = { seq: current.last_seq, at: Date.now() }
   const nav = getNav()
-  const unread = { ...nav.unread }
+  const unread = { ...nav.automaticUnread }
   delete unread[thread.id]
   const settled = { ...nav.settled }
   if (daemonSettled) delete settled[key]
   else settled[key] = mark
   setNav({
     settled,
-    unread,
+    automaticUnread: unread,
     ...(current.status === 'failed' ? { attentionDismissals: { ...nav.attentionDismissals, [thread.id]: mark.seq } } : {}),
   })
   if (getState().selectedId === thread.id) {
@@ -100,7 +100,7 @@ export async function setThreadSettled(thread: StateThread, settle: boolean) {
         if (previous === undefined) delete attentionDismissals[thread.id]
         else attentionDismissals[thread.id] = previous
       }
-      setNav({ settled, attentionDismissals, ...(nav.unread[thread.id] ? { unread: { ...live.unread, [thread.id]: true } } : {}) })
+      setNav({ settled, attentionDismissals, ...(nav.automaticUnread[thread.id] ? { automaticUnread: { ...live.automaticUnread, [thread.id]: true } } : {}) })
       const reopen = daemonSettled && getState().threads.find(t => settlementKey(t) === key)?.older_at
         ? updateThread(thread.id, { move_out_of_older: true, ...(thread.pinned ? { pinned: true } : {}) })
         : thread.pinned ? updateThread(thread.id, { pinned: true }) : Promise.resolve()

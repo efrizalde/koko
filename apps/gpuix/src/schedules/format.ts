@@ -145,8 +145,10 @@ export function listLine(schedule: Schedule, names: { machine?: string; project?
   if (names.away) return { text: fitWords(`${names.away} is offline`, max), tone: 'muted' }
   // Due, but held (wake confirmation, or a free run slot): say so instead of the timing it missed.
   if (schedule.waiting_reason) return { text: fitWords(waitingTitle(schedule.waiting_reason), max), tone: 'muted' }
+  // A daemon pause outranks the failed run that caused it: the pause is what needs a person.
+  if (!schedule.enabled && schedule.paused_reason) return { text: pausedTitle(schedule.paused_reason), tone: 'danger' }
   if (schedule.last_run?.outcome === 'failed') return { text: schedule.last_run.thread_id ? 'Last run failed' : 'Last run didn’t start', tone: 'danger' }
-  if (!schedule.enabled) return { text: schedule.paused_reason ? 'Paused · its thread moved' : 'Paused', tone: 'muted' }
+  if (!schedule.enabled) return { text: 'Paused', tone: 'muted' }
   if (schedule.timing.kind === 'once' && !schedule.next_run_at) return { text: 'Done', tone: 'muted' }
   const where = schedule.machine.kind === 'fixed' ? (names.machine ?? schedule.machine.name) : schedule.machine.kind === 'any' ? 'any computer' : ''
   const line = (project?: string) => [timingShort(schedule.timing), project, where].filter(Boolean).join(' · ')
@@ -156,6 +158,14 @@ export function listLine(schedule: Schedule, names: { machine?: string; project?
   const room = max - line().length - 3
   if (room > names.project.split(/[ -]/)[0]!.length) return { text: line(fitWords(names.project, room)), tone: 'normal' }
   return { text: fitWords([timingShort(schedule.timing), names.project].join(' · '), max), tone: 'normal' }
+}
+
+/**
+ * The short name of a daemon pause, from its reason: repeated permission blocks, or the kept thread moving.
+ * The full reason, with the way out, is on the schedule's page.
+ */
+export function pausedTitle(reason: string): string {
+  return reason.startsWith('Paused after') ? 'Paused · needs permission' : 'Paused · its thread moved'
 }
 
 /** The short name of a wait, from the daemon's reason: a run slot, or the wake after sleep. */
