@@ -124,7 +124,7 @@ mod tests {
     }
 
     fn started(seq: i64, turn_id: TurnId) -> ThreadEvent {
-        event(seq, turn_id, EventPayload::TurnStarted { message_id: MessageId::now_v7(), message: UserMessage::text("prompt") })
+        event(seq, turn_id, EventPayload::TurnStarted { message_id: MessageId::now_v7(), message: UserMessage::text("prompt"), interaction_mode: Default::default() })
     }
 
     fn reverted(seq: i64, to_turn_id: TurnId, removed_turn_ids: Vec<TurnId>) -> ThreadEvent {

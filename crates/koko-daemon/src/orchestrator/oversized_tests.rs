@@ -16,7 +16,7 @@ fn oversized_thread(fixture: &Fixture) -> Thread {
     };
     fixture
         .orchestrator
-        .emit(thread.id, Some(turn), EventPayload::TurnStarted { message_id: Uuid::now_v7(), message })
+        .emit(thread.id, Some(turn), EventPayload::TurnStarted { message_id: Uuid::now_v7(), message, interaction_mode: Default::default() })
         .unwrap();
     fixture
         .orchestrator
@@ -91,7 +91,7 @@ async fn a_normal_or_unrelatedly_failed_thread_resumes_its_session() {
         let turn = Uuid::now_v7();
         fixture
             .orchestrator
-            .emit(thread.id, Some(turn), EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("one") })
+            .emit(thread.id, Some(turn), EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("one"), interaction_mode: Default::default() })
             .unwrap();
         let _ = match error {
             Some(error) => fixture
@@ -109,6 +109,7 @@ async fn a_normal_or_unrelatedly_failed_thread_resumes_its_session() {
                         cost_usd: None,
                         duration_ms: 1,
                         terminal_message_id: None,
+                        quiet: false,
                     },
                 )
                 .unwrap(),
@@ -136,7 +137,7 @@ async fn a_newer_successful_reply_ends_the_recovery() {
     let turn = Uuid::now_v7();
     fixture
         .orchestrator
-        .emit(thread.id, Some(turn), EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("again") })
+        .emit(thread.id, Some(turn), EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("again"), interaction_mode: Default::default() })
         .unwrap();
     fixture
         .orchestrator
@@ -149,6 +150,7 @@ async fn a_newer_successful_reply_ends_the_recovery() {
                 cost_usd: None,
                 duration_ms: 1,
                 terminal_message_id: None,
+                quiet: false,
             },
         )
         .unwrap();
