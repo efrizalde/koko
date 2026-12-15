@@ -90,6 +90,7 @@ test('network failures become words, and an older daemon is told by its error ki
     failure = new RpcCallError({ code: -32003, message: 'not found: machine' })
     await refreshNetwork()
     expect(getNetwork().unavailable).toBe(false)
+    expect(getNetwork().statusFailed).toBe(true)
     expect(getNetwork().error).toMatch(/^Couldn't read the network\./)
 
     resetNetwork()

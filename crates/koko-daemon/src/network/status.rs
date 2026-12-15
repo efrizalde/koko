@@ -98,7 +98,8 @@ fn tailscale_state(state: &AppState, status: &anyhow::Result<TsStatus>) -> Tails
     let listening_port = network.listening_port();
     match status {
         Ok(status) => TailscaleState {
-            installed: true,
+            installed: status.issue != Some(koko_protocol::TailscaleIssue::Missing),
+            issue: status.issue,
             running: status.running,
             self_ip: status.self_node.as_ref().and_then(|node| node.ip()).map(|ip| ip.to_string()),
             self_name: status.self_node.as_ref().map(|node| if node.dns_name.is_empty() { node.name() } else { node.dns_name.clone() }),
@@ -110,6 +111,7 @@ fn tailscale_state(state: &AppState, status: &anyhow::Result<TsStatus>) -> Tails
         },
         Err(error) => TailscaleState {
             installed: false,
+            issue: None,
             running: false,
             self_ip: None,
             self_name: None,
