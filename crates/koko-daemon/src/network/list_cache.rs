@@ -60,6 +60,7 @@ fn bounded(mut value: NetworkListSnapshot) -> NetworkListSnapshot {
             // The quoted source stays on its own machine: peers get no linkage
             // to a thread they cannot open.
             quoted_from: None,
+            comparison_group_id: None,
         })
         .collect();
     value.threads.sort_by_key(|t| std::cmp::Reverse(t.updated_at));

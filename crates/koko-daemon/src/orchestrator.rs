@@ -2670,6 +2670,7 @@ impl Orchestrator {
             tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: None,
+            comparison_group_id: None,
             read_only: false,
             subagent: None,
             delegation: None,
@@ -2920,6 +2921,12 @@ impl Orchestrator {
             tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: params.quoted_from.clone(),
+            comparison_group_id: params
+                .comparison_group_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|id| !id.is_empty() && id.chars().count() <= 64)
+                .map(str::to_string),
             read_only: false,
             subagent: None,
             delegation: None,
@@ -9503,6 +9510,7 @@ mod tests {
                 members: None,
                 base_branches: None,
                 quoted_from: None,
+                comparison_group_id: None,
             })
             .await
             .unwrap();
@@ -9534,6 +9542,7 @@ mod tests {
                 members: None,
                 base_branches: None,
                 quoted_from: None,
+                comparison_group_id: None,
             })
             .await
             .unwrap();
@@ -9577,6 +9586,7 @@ mod tests {
                 members: None,
                 base_branches: None,
                 quoted_from: None,
+                comparison_group_id: None,
             })
             .await;
         assert!(rejected.is_err());
@@ -9605,6 +9615,7 @@ mod tests {
             members: None,
             base_branches: None,
             quoted_from: None,
+            comparison_group_id: None,
         }
     }
 
@@ -9928,6 +9939,7 @@ mod tests {
             tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: None,
+            comparison_group_id: None,
             read_only: false,
             subagent: None,
             delegation: None,
@@ -10370,6 +10382,7 @@ mod tests {
                 tags: Vec::new(),
                 latest_reply_preview: None,
                 quoted_from: None,
+                comparison_group_id: None,
                 read_only: false,
                 subagent: None,
                 delegation: None,

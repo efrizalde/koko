@@ -95,6 +95,7 @@ impl Group {
             members: members.map(|m| m.iter().map(|p| p.to_string()).collect()),
             base_branches: None,
             quoted_from: None,
+            comparison_group_id: None,
         }
     }
 

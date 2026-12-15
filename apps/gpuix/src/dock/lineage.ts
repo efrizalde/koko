@@ -23,9 +23,15 @@ export function lineageThreads(threads: readonly Thread[], ownerId: string) {
 
   const branches: Thread[] = []
   const agents: Thread[] = []
+  // Model-comparison siblings (#42): same group id, neither parent nor child.
+  // Archiving one leaves the others listed and untouched.
+  const owner = threads.find((thread) => thread.id === ownerId)
+  const siblings: Thread[] = []
   for (const thread of byId.values()) {
-    if (thread.parent_thread_id) agents.push(thread)
+    if (owner?.comparison_group_id && thread.comparison_group_id === owner.comparison_group_id) siblings.push(thread)
+    else if (thread.parent_thread_id) agents.push(thread)
     else if (parentId(thread) === ownerId) branches.push(thread)
   }
-  return { ancestors, branches, agents: descendantsOf(agents, ownerId) }
+  siblings.sort((a, b) => a.created_at.localeCompare(b.created_at))
+  return { ancestors, branches, siblings, agents: descendantsOf(agents, ownerId) }
 }

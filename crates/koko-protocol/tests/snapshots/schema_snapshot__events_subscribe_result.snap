@@ -629,6 +629,13 @@ expression: schema_for!(EventsSubscribeResult)
           "items": {
             "type": "string"
           }
+        },
+        "comparison_group_id": {
+          "description": "Set when this thread is one run of a model comparison (#42): every\nsibling started from the same prompt carries the same group id, so\nclients can cross-link them. Written once at creation; settling or\narchiving one sibling never touches the others.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [

@@ -1053,6 +1053,13 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE threads ADD COLUMN snooze_woke_at TEXT;
     COMMIT;
     ",
+    // The model-comparison group a thread belongs to (#42): siblings started
+    // from one prompt on several models share the id. NULL for ordinary threads.
+    "
+    BEGIN;
+    ALTER TABLE threads ADD COLUMN comparison_group_id TEXT;
+    COMMIT;
+    ",
     // Agent-proposed schedules (#106): `proposal` is the `ScheduleProposal` as JSON; such a schedule's `runnable` is 0
     // until a person approves its current content. `seen_at` is when a person last opened the schedule, so failed runs
     // after it count as unseen. A thread whose proposal a person discarded is remembered, so its agent asks no more.

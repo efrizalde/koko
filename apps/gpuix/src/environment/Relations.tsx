@@ -150,7 +150,7 @@ function Agent({ owner, agent, depth, toggle, open }: { owner: Props; agent: Wor
 export function LineageDetails(props: Props) {
   const t = useTheme()
   const { thread, machineId, scope } = props
-  const { ancestors, branches, agents, client, loaded, error, retry } = useLineage(thread.id, ownProjectId(thread), machineId)
+  const { ancestors, branches, siblings, agents, client, loaded, error, retry } = useLineage(thread.id, ownProjectId(thread), machineId)
   const runtime = useRuntimeTasks(thread.id, machineId ?? machineHub().localMachineId)
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const workflow = useMemo(() => agentWorkflow(thread.id, agents, runtime.tasks, []), [thread.id, agents, runtime.tasks])
@@ -168,7 +168,7 @@ export function LineageDetails(props: Props) {
   const rows = useMemo(() => lineageRows(tree, thread.id, { expanded, maxDepth: Infinity }), [tree, thread.id, expanded])
   const { done, total, failed, stopped } = workflow
   const ready = loaded && runtime.loaded
-  const related = ancestors.length + branches.length
+  const related = ancestors.length + branches.length + siblings.length
   const active = total - done - failed - stopped
   const progress = total ? `${done} of ${total} done` : undefined
   if (!rows.length && !related && !error && !runtime.error) return <EmptyDetail id="lineage" message={!client ? 'Reconnect to see related threads' : ready ? 'No related threads' : 'Loading related threads…'} />
@@ -176,8 +176,8 @@ export function LineageDetails(props: Props) {
     {!client ? <DetailRow icon={N.laptop} label="Reconnect to see related threads" /> : !ready ? <DetailRow label="Loading related threads…" spinning /> : <>
       <ErrorLine error={error} action="load related threads" retry={retry} testId="environment-lineage-error" />
       <ErrorLine error={runtime.error} action="load agent tasks" retry={runtime.retry} testId="environment-agent-error" />
-      {!!related && <CompactList id="lineage" items={ancestors.concat(branches)} render={(target, index) => <Related key={target.id} thread={target} owner={props}
-        relation={index === 0 && ancestors.length ? 'Parent' : index < ancestors.length ? 'Ancestor' : target.forked_from ? 'Fork' : 'From a quote'} />} />}
+      {!!related && <CompactList id="lineage" items={ancestors.concat(branches, siblings)} render={(target, index) => <Related key={target.id} thread={target} owner={props}
+        relation={index === 0 && ancestors.length ? 'Parent' : index < ancestors.length ? 'Ancestor' : index < ancestors.length + branches.length ? (target.forked_from ? 'Fork' : 'From a quote') : 'Compare'} />} />}
       {total > 0 && <DetailRow label="Agent workflow" icon={N.users} testId="environment-workflow" onClick={() => { closeEnvironmentPanel(); openAgentWorkflow(thread.id, machineId) }}
         trailing={<Label color={t.textSecondary} size={12}>{[active > 0 && `${active} active`, failed && `${failed} failed`, stopped && `${stopped} stopped`].filter(Boolean).join(' · ')}</Label>} />}
       <CompactList id="agents" items={rows} render={({ thread: node, childCount, depth, open }) => <Agent key={node.id} owner={props} agent={node.agent} depth={depth} open={open}
