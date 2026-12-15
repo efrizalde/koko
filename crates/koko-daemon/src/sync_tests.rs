@@ -200,10 +200,14 @@ async fn page_budgets_take_whole_turns_cap_rows_and_bytes_and_page_back_with_bef
         .call::<ThreadsGet>(get(TranscriptPageBudget { turns: 10, max_rows: 500, max_bytes: newest_three as u32 }, None))
         .await
         .unwrap();
-    assert_eq!(bytes.transcript.len(), 3);
-    // A budget smaller than one row still returns the newest row.
+    // The byte cap leaves one turn's tail, so its prompt rides along with a gap (#532).
+    assert_eq!(bytes.transcript.len(), 4);
+    assert!(matches!(bytes.transcript.first(), Some(TranscriptEntry::User { .. })), "starts at the prompt");
+    assert!(bytes.opening_gap.is_some_and(|gap| gap.skipped_rows > 0));
+    // A budget smaller than one row still returns the newest row, plus that prompt and gap.
     let tiny = client.call::<ThreadsGet>(get(TranscriptPageBudget { turns: 1, max_rows: 1, max_bytes: 1 }, None)).await.unwrap();
-    assert_eq!(tiny.transcript.len(), 1);
+    assert_eq!(tiny.transcript.len(), 2);
+    assert!(tiny.opening_gap.is_some());
 
     // before_seq pages walk back two turns at a time and add up to the whole history.
     let full = client.call::<ThreadsGet>(ThreadsGetParams { thread_id: thread.id, ..Default::default() }).await.unwrap();
