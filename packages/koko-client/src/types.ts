@@ -2950,6 +2950,8 @@ export type ScheduleId = string;
 export type ScheduleTiming =
   | { kind: "once"; at: string }
   | { kind: "every_hours"; hours: number; from: string }
+  /** Due `minutes` after the previous run finishes. */
+  | { kind: "after_finish"; minutes: number }
   | { kind: "daily"; time: string }
   /** `days`: 0 is Sunday. */
   | { kind: "weekly"; days: number[]; time: string }
@@ -3046,7 +3048,7 @@ export interface Schedule extends ScheduleDraft {
   home_machine_id?: string;
   /** Why the daemon paused it on its own (the kept thread moved), worded for a person. */
   paused_reason?: string | null;
-  /** Why a due run is waiting before it starts (a confirmed wake after sleep), worded for a person. Set by the home daemon while the wait lasts. */
+  /** Why a due run is waiting before it starts (a confirmed wake after sleep, or a free run slot), worded for a person. Set by the home daemon while the wait lasts. */
   waiting_reason?: string | null;
   /** Where the kept thread went, when the schedule is paused because it moved. */
   moved_thread?: MovedThreadTarget | null;
@@ -3194,6 +3196,7 @@ export type DiffSource =
   | { kind: "thread" }
   | { kind: "turn"; turn_id: TurnId }
   | { kind: "uncommitted" }
+  | { kind: "staged" }
   | { kind: "branch"; base?: string | null }
   | { kind: "commit"; commit: string };
 
@@ -6413,6 +6416,7 @@ export interface Methods {
   "harness_updates.list": [Empty, { updates: HarnessUpdate[] }];
   "harness_updates.run": [{ kind: ProviderKind }, HarnessUpdate];
   "harness_updates.run_all": [HarnessUpdatesRunAllParams, HarnessUpdatesRunAllResult];
+  "helper_models.health": [Empty, HelperHealthResult];
   "daemon_update.status": [Empty, DaemonUpdate];
   "daemon_update.check": [Empty, DaemonUpdate];
   "daemon_update.run": [Empty, DaemonUpdate];
@@ -6946,6 +6950,37 @@ export type HarnessInstall = "native" | "standalone" | "script" | "npm" | "homeb
 
 /** `harness_updates.changed`: the whole list, after any record changed. */
 export const HARNESS_UPDATES_CHANGED_NOTIFICATION = "harness_updates.changed";
+
+/** A feature a one-shot helper model generates text for. */
+export type HelperTextFeature = "thread_titles" | "thread_recaps" | "commit_messages" | "pull_request_text";
+
+/** Why a helper candidate failed, which decides how fast the failure surfaces. */
+export type HelperFailureKind = "configuration" | "deterministic" | "runtime";
+
+/** One helper candidate whose failures have surfaced; a single transient failure never appears. */
+export interface HelperCandidateHealth {
+  kind: ProviderKind;
+  failure: HelperFailureKind;
+  /** The most recent reason, in the provider's own words where it gave any. */
+  reason: string;
+  consecutive_failures: number;
+  /** Failures among the candidate's last ten real requests. */
+  failures_in_window: number;
+  /** Skipped for this long; the next real request after that is its retry. Absent when not paused. */
+  paused_for_ms?: number;
+  /** Features this candidate was generating for when it failed. */
+  features: HelperTextFeature[];
+  /** The candidate that generated the text instead, when a fallback succeeded. */
+  substitute?: ProviderKind;
+}
+
+/** `helper_models.health`: from real requests only, held in memory; reading it never probes a provider. */
+export interface HelperHealthResult {
+  candidates: HelperCandidateHealth[];
+}
+
+/** `helper_models.health_changed`: the whole list, whenever a failure surfaces, clears, or pauses. */
+export const HELPER_HEALTH_CHANGED_NOTIFICATION = "helper_models.health_changed";
 
 /** `harness_updates.run_all`. Empty `kinds`: on each machine, the harnesses its own version check found a newer version for. */
 export interface HarnessUpdatesRunAllParams {

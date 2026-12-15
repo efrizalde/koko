@@ -354,6 +354,7 @@ async fn dispatch_part_3(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             ok(state.orchestrator.switch_continue(p).await.map_err(provider_err)?)
         }
         HarnessUpdatesList::NAME => ok(HarnessUpdatesResult { updates: state.harness_updates.list() }),
+        HelperModelsHealth::NAME => ok(state.orchestrator.helper_health().snapshot()),
         HarnessUpdatesRun::NAME => {
             let p: HarnessUpdateParams = parse(params)?;
             // A disabled or unconfigured agent is refused here, and again

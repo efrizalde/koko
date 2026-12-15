@@ -37,12 +37,26 @@ pub enum ScheduleTiming {
     Once { at: DateTime<Utc> },
     /// Every `hours` hours of elapsed time, counted from `from`.
     EveryHours { hours: u32, from: DateTime<Utc> },
+    /// `minutes` after the previous run finishes (#299): the next due time is computed from that run's end,
+    /// however it ended, so a long run pushes the next one out instead of overlapping it. The first run is
+    /// `minutes` after the schedule is created or resumed.
+    AfterFinish { minutes: u32 },
     /// Every day at `time` (`HH:MM`).
     Daily { time: String },
     /// On the chosen weekdays (0 is Sunday) at `time` (`HH:MM`).
     Weekly { days: Vec<u8>, time: String },
     /// A five-field cron line: minute, hour, day of month, month, day of week.
     Cron { expr: String },
+}
+
+impl ScheduleTiming {
+    /// The finish-relative interval in minutes, when this timing is `after_finish` (#299).
+    pub fn after_finish_minutes(&self) -> Option<u32> {
+        match self {
+            ScheduleTiming::AfterFinish { minutes } => Some(*minutes),
+            _ => None,
+        }
+    }
 }
 
 /// Which machine a run starts on.
@@ -175,8 +189,8 @@ pub struct Schedule {
     /// for a person. Set only while `enabled` is false for that reason; resuming or re-pointing clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused_reason: Option<String>,
-    /// Why a due run is waiting before it starts (a confirmed wake after sleep, #419), worded for a
-    /// person. Set by the home daemon while the wait lasts; never stored.
+    /// Why a due run is waiting before it starts (a confirmed wake after sleep, #419, or a free run slot,
+    /// #299), worded for a person. Set by the home daemon while the wait lasts; never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_reason: Option<String>,
     /// Where the kept thread went, when the schedule is paused because it moved: the thread to point the

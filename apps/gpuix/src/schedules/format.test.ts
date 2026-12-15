@@ -69,6 +69,9 @@ describe('timing words', () => {
     expect(presetOf({ kind: 'weekly', days: [1, 3], time: '18:00' })).toBe('days')
     expect(timingPhrase({ kind: 'weekly', days: [5, 1], time: '18:00' })).toBe(`every Monday and Friday at ${six}`)
     expect(timingPhrase({ kind: 'every_hours', hours: 1, from: '' })).toBe('every hour')
+    expect(timingPhrase({ kind: 'after_finish', minutes: 30 })).toBe('30 minutes after each run finishes')
+    expect(timingShort({ kind: 'after_finish', minutes: 30 })).toBe('30 min after it finishes')
+    expect(presetOf({ kind: 'after_finish', minutes: 30 })).toBe('after_finish')
   })
   test('a day-and-time cron line reads in words, long and short', () => {
     const halfEight = clockLabel('08:30')
@@ -110,6 +113,7 @@ describe('timing words', () => {
     expect(listLine({ ...base, enabled: false, paused_reason: 'The thread this schedule continues moved to fedora.' }).text).toBe('Paused · its thread moved')
     expect(listLine({ ...base, enabled: false }).text).toBe('Paused')
     expect(listLine({ ...base, waiting_reason: 'Waiting for a confirmed wake after sleep.' }, { project: 'acme-web' })).toEqual({ text: 'Waiting for this computer to wake', tone: 'muted' })
+    expect(listLine({ ...base, waiting_reason: 'Waiting for a slot: 8 schedule runs are already going.' }, { project: 'acme-web' })).toEqual({ text: 'Waiting for a slot', tone: 'muted' })
     expect(listLine({ ...base, last_run: { outcome: 'failed' } as Schedule['last_run'] })).toEqual({ text: 'Last run didn’t start', tone: 'danger' })
     // A run whose turn failed has a thread to open; one that never started has none.
     expect(listLine({ ...base, last_run: { outcome: 'failed', thread_id: 't' } as Schedule['last_run'] })).toEqual({ text: 'Last run failed', tone: 'danger' })

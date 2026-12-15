@@ -168,3 +168,18 @@ export function toggleDiffFileOpen(
 ): Map<string, boolean> {
   return new Map(overrides).set(key, !diffFileOpen(overrides, key, generated, defaultOpen));
 }
+
+/**
+ * Expand or collapse every listed file at once. Each file gets its own
+ * explicit entry, so a later per-file toggle still wins for that file and
+ * entries for files outside the list are left untouched.
+ */
+export function setAllDiffFilesOpen(
+  overrides: ReadonlyMap<string, boolean>,
+  keys: readonly string[],
+  open: boolean,
+): Map<string, boolean> {
+  const next = new Map(overrides);
+  for (const key of keys) next.set(key, open);
+  return next;
+}

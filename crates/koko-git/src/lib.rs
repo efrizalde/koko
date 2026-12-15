@@ -405,6 +405,15 @@ impl Repo {
         self.git(&["rev-parse", "--verify", "HEAD"]).await.ok()
     }
 
+    /// The tree the index would commit (`git write-tree`): the staged state,
+    /// exactly. Fails while the index holds unmerged entries.
+    pub async fn index_tree(&self) -> Result<String> {
+        self.git(&["write-tree"])
+            .await
+            .map(|tree| tree.trim().to_string())
+            .map_err(|error| anyhow!("cannot read the staged changes (unmerged index?): {error}"))
+    }
+
     pub async fn current_branch(&self) -> Option<String> {
         self.git(&["symbolic-ref", "--short", "-q", "HEAD"]).await.ok().filter(|s| !s.is_empty())
     }
