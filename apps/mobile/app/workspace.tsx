@@ -228,7 +228,7 @@ export default function Workspace() {
                           onConfirm: () =>
                             void run(async () => {
                               const result = await rpc("threads.archive", { thread_id: thread.id });
-                              showArchivedToast(thread.id, result?.archived_child_thread_ids?.length ?? 0);
+                              showArchivedToast(thread.id, thread.updated_at, result?.archived_child_thread_ids?.length ?? 0);
                               router.dismissTo("/library");
                             }),
                         });
