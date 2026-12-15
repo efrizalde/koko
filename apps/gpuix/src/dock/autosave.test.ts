@@ -111,6 +111,21 @@ describe('autosave scheduler', () => {
     expect(buffer.base).toBe('mine')
   })
 
+  test('a buffer whose file the checkout deleted is never autosaved over the move (#591)', async () => {
+    const h = harness()
+    h.open('a'); h.type('a', 'mine')
+    h.buffers.get('a')!.gone = true
+    h.autosaver.stateChanged('a')
+    await h.tick(10_000)
+    expect(h.saves).toEqual([])
+    expect(h.buffers.get('a')!.dirty).toBe(true)
+    // The file returns with the same base: gone clears and the pending edits save again.
+    h.buffers.get('a')!.gone = false
+    h.autosaver.stateChanged('a')
+    await h.tick(2000)
+    expect(h.saves).toEqual(['a'])
+  })
+
   test('a save that meets a changed file becomes the conflict state, with no failure notice', async () => {
     const h = harness()
     h.setOutcome('conflict')

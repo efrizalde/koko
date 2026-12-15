@@ -657,6 +657,11 @@ pub fn store_of(state: &crate::state::AppState) -> Result<SecretStore> {
     SecretStore::open(state.store.clone(), &state.paths.root.join(keys::NETWORK_DIR))
 }
 
+/// The store [`install`] set, for readers outside a request (the MCP gateway starting a server).
+pub fn installed() -> Option<SecretStore> {
+    current()
+}
+
 fn current() -> Option<SecretStore> {
     CURRENT.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
 }

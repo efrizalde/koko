@@ -3,8 +3,9 @@ import { MarkdownPreview } from './MarkdownPreview.tsx'
 import { SvgFilePreview, TablePreview } from './FilePreview.tsx'
 import { previewKind } from './previewFiles.ts'
 import { VirtualCode, type SyntaxDocument } from '../native/syntax.tsx'
-import { acquireSyntax, cachedRead, peekSyntax, rememberRead } from './fileCache.ts'
-import { adoptRead, bufferKey, EDITABLE_BYTES, getBuffer, openBuffer, overwriteBuffer, readFile, releaseBuffer, reloadBuffer, saveBuffer, setBufferText, useBufferState, type FileRoot } from './fileBuffers.ts'
+import { acquireSyntax, cachedRead, forgetRead, peekSyntax, rememberRead } from './fileCache.ts'
+import { adoptRead, bufferKey, discardBuffer, EDITABLE_BYTES, getBuffer, noteGone, openBuffer, overwriteBuffer, readFile, releaseBuffer, reloadBuffer, saveBuffer, setBufferText, useBufferState, type FileRoot } from './fileBuffers.ts'
+import { DISK_POLL_MS, DISK_POLL_SEARCH_TICKS, refreshDirs, sameEntries, samePaths } from './diskRefresh.ts'
 import { leaveNotice } from './leaveGuard.ts'
 import { flushAutosaves, setFileViewVisible } from './autosave.ts'
 import { FileEditor, type FileEditorHandle } from './FileEditor.tsx'
@@ -20,7 +21,7 @@ import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } f
 import type { FileEntry, FilesReadResult } from '../../../../packages/koko-client/src/types.ts'
 
 import { ISLAND } from '../MatrixLoader.tsx'
-import { asError } from '../../../../packages/koko-client/src/problem.ts'
+import { asError, problemOf } from '../../../../packages/koko-client/src/problem.ts'
 import { directoryMissKey, permanentMissKind, sharedNegativeCache } from '../../../../packages/koko-client/src/negativeCache.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { toast } from '../shell/toasts.tsx'
@@ -114,6 +115,55 @@ export function Explorer({ projectId, thread, rootKind = 'project', width }: { p
     void fetchDir(dir, retry).catch(() => {})
   }, [fetchDir])
   useEffect(() => { load('') }, [load])
+  // Follow the checkout on disk (#591): re-list the root and the expanded folders on the file
+  // editor's cadence, so a tag hop, a same-branch reset or a pull re-lists the tree without typing.
+  // Listings compare by identity first, so an unchanged checkout re-renders nothing and focus,
+  // selection and scroll stay; a failed re-list keeps the old rows quietly for the next tick.
+  // Search results follow on a slower tick (search rebuilds the daemon's file index).
+  const diskState = useRef({ listings, expanded, pinned, query, results })
+  diskState.current = { listings, expanded, pinned, query, results }
+  useEffect(() => {
+    let busy = false, ticks = 0
+    const timer = setInterval(() => {
+      if (busy || !live.current || !isWindowVisible()) return
+      busy = true
+      ticks++
+      const { listings: current, expanded: open, pinned: pins, query: searching, results: found } = diskState.current
+      const dirs = refreshDirs(current, open, new Set(Object.keys(pins)))
+      void (async () => {
+        const changed: Record<string, FileEntry[]> = {}
+        for (const dir of dirs) {
+          const account = activeEnvironment().id
+          const root = rootKind === 'thread' ? `${ownProjectId(thread)}/${thread.id}` : ownProjectId(thread)
+          const missKey = directoryMissKey(machineOfThreadId(thread.id) ?? 'local', `${root}/${dir}`)
+          if (sharedNegativeCache.lookup(account, missKey)) continue
+          const probe = sharedNegativeCache.begin(account)
+          try {
+            const result = await callThread(thread.id, 'files.list', { project_id: ownProjectId(thread), path: dir, ...(rootKind === 'thread' ? { thread_id: thread.id } : {}) })
+            sharedNegativeCache.forget(account, missKey)
+            const before = diskState.current.listings[dir]
+            if (!Array.isArray(before) || !sameEntries(before, result.entries)) changed[dir] = result.entries
+          } catch (e) {
+            const miss = permanentMissKind(e)
+            if (miss) sharedNegativeCache.record(probe, missKey, miss)
+            /* keep the old rows; the next tick retries */
+          }
+          if (!live.current) return
+        }
+        if (Object.keys(changed).length) {
+          setListings((previous) => ({ ...previous, ...changed }))
+          if (changed[''] && diskState.current.listings[''] === 'error') setError(null)
+        }
+        if (searching.trim() && found && ticks % DISK_POLL_SEARCH_TICKS === 0) {
+          try {
+            const result = await callThread(thread.id, 'files.search', { project_id: ownProjectId(thread), query: searching.trim(), limit: 80, ...(rootKind === 'thread' ? { thread_id: thread.id } : {}) })
+            if (live.current && diskState.current.query === searching && !samePaths(diskState.current.results ?? [], result.files)) setResults(result.files)
+          } catch { /* keep the old results */ }
+        }
+      })().finally(() => { busy = false })
+    }, DISK_POLL_MS)
+    return () => clearInterval(timer)
+  }, [thread.id, ownProjectId(thread), rootKind])
   useEffect(() => {
     if (!selectionRequest || !threadId) return
     const request = takeExplorerSelection(threadId, projectId)
@@ -270,7 +320,8 @@ export function Explorer({ projectId, thread, rootKind = 'project', width }: { p
  * A file tab's body (ADE-54, editable since ADE-61): a project file (`projectId`, `files.read` / `files.write`) or a path a chat
  * names (`threadId`, `threads.files.*`, relative to the thread's folder). A text file up to 2 MB opens in the editor; larger,
  * truncated or binary files are read-only. `line` brings that line into view. The file is checked for changes on disk every
- * 2 s while the tab shows: a clean buffer follows it, a dirty one shows "Changed on disk." with Overwrite / Reload.
+ * 2 s while the tab shows, read-only files included (#591): a clean buffer follows the checkout, a dirty one shows
+ * "Changed on disk." with Overwrite / Reload, and a deleted file shows as gone.
  */
 export const FileViewer = memo(function FileViewer({ projectId, threadId, path, line, instant = false }: { projectId?: string; threadId?: string; path: string; line?: number; instant?: boolean }) {
   const t = useTheme()
@@ -288,14 +339,16 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
   // syntax document is not rebuilt.
   const [file, setFile] = useState<FilesReadResult | null>(() => cachedRead(owner, path) ?? null)
   const [error, setError] = useState<Error | null>(null)
+  const errorRef = useRef(error)
+  errorRef.current = error
   const [preview, setPreview] = useState(() => !!kind)
   useEffect(() => { setPreview(!!previewKind(path)) }, [path])
   const [reload, setReload] = useState(0)
   const editable = !!file && !file.binary && !file.truncated && !file.read_only && file.size <= EDITABLE_BYTES
-  const buffer = useBufferState(editable ? key : null)
+  const buffer = useBufferState(key)
   // Reload discards the draft: the first click arms its confirmation, the second reloads (#296).
   const [confirmReload, setConfirmReload] = useState(false)
-  useEffect(() => { if (!buffer?.conflict) setConfirmReload(false) }, [buffer?.conflict])
+  useEffect(() => { if (!buffer?.conflict && !buffer?.gone) setConfirmReload(false) }, [buffer?.conflict, buffer?.gone])
   const editor = useRef<FileEditorHandle | null>(null)
   const wrap = useWrapLines()
   // A line selection in the editor or read-only preview offers Quote / Comment (#411).
@@ -318,25 +371,58 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
       const before = getBuffer(key)
       openBuffer(root, path, result)
       if (before) { const shown = adoptRead(key, result); if (shown != null) editor.current?.replace(shown) }
-    }, (e) => { if (current) setError(asError(e)) })
+    }, (e) => {
+      if (!current) return
+      // The checkout deleted this file: forget the cached text so it cannot show again, keep any
+      // dirty edits behind the gone notice, and say so instead of showing the old commit's text.
+      if (problemOf(e)?.kind === 'not_found') { forgetRead(owner, path); noteGone(key); if (!getBuffer(key)?.dirty) setFile(null) }
+      setError(asError(e))
+    })
     return () => { current = false }
   }, [owner, root, key, path, reload])
-  // Changes on disk (an agent edited the file): a cheap version check every 2 s while this tab shows and the window is visible.
+  // Changes on disk (an agent edited the file, or the checkout moved, #591): a cheap version check
+  // every 2 s while this tab shows and the window is visible, for read-only and binary files too.
+  // A clean buffer follows the disk, a dirty one keeps its edits and shows the conflict, and a file
+  // the checkout deleted shows as gone instead of the old commit's text; an unchanged version is a
+  // no-op, so the caret and scroll never move when the commit does not change.
+  const fileRef = useRef(file)
+  fileRef.current = file
   useEffect(() => {
-    if (!root || !key || !editable) return
+    if (!root || !key) return
     let current = true, busy = false
     const timer = setInterval(() => {
-      const known = getBuffer(key)
-      if (busy || !known || known.saving || !isWindowVisible()) return
+      const known = getBuffer(key), shownFile = fileRef.current
+      if (busy || known?.saving || !isWindowVisible() || (!known && !shownFile && problemOf(errorRef.current)?.kind !== 'not_found')) return
       busy = true
-      void readFile(root, path, known.version).then((result) => {
+      void readFile(root, path, known?.version ?? shownFile?.version).then((result) => {
         if (!current || result.unchanged) return
-        const shown = adoptRead(key, result)
-        if (shown != null) { editor.current?.replace(shown); rememberRead(owner, path, result) }
-      }, () => {}).finally(() => { busy = false })
-    }, 2000)
+        const editableNow = !result.binary && !result.truncated && !result.read_only && result.size <= EDITABLE_BYTES
+        const beforeFile = fileRef.current
+        const sameShown = beforeFile && beforeFile.content === result.content && beforeFile.binary === result.binary && beforeFile.truncated === result.truncated && beforeFile.size === result.size && beforeFile.read_only === result.read_only
+        if (editableNow) {
+          const before = getBuffer(key)
+          openBuffer(root, path, result)
+          if (before) { const shown = adoptRead(key, result); if (shown != null) editor.current?.replace(shown) }
+          rememberRead(owner, path, result)
+          if (!sameShown) setFile(result)
+          setError(null)
+        } else if (!getBuffer(key)?.dirty) {
+          // Became binary, truncated or read-only in the new checkout: show that, not the old text.
+          rememberRead(owner, path, result)
+          if (!sameShown) setFile(result)
+          setError(null)
+        }
+        // Dirty edits against a now-binary file stay in the editor; saving is version-guarded and
+        // meets the conflict there, never overwriting the checkout silently.
+      }, (e) => {
+        if (!current || problemOf(e)?.kind !== 'not_found') return
+        forgetRead(owner, path)
+        noteGone(key)
+        if (!getBuffer(key)?.dirty) { setFile(null); setError(asError(e)) }
+      }).finally(() => { busy = false })
+    }, DISK_POLL_MS)
     return () => { current = false; clearInterval(timer) }
-  }, [root, key, editable, path, owner])
+  }, [root, key, path, owner])
   // A clean buffer goes with its tab; unsaved edits stay until saved or discarded. Leaving the file view (another
   // tab, thread, or project) flushes a pending autosave now instead of waiting out its delay (#336). While the
   // view is mounted its error line is the autosave failure notice, so the toast stays quiet.
@@ -398,17 +484,18 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
         <MenuItem id="contents" label="Copy contents" disabled={!file || file.binary} onSelect={() => { const text = key ? getBuffer(key)?.text : undefined; if (text != null) copyText(text); else if (file && !file.binary) copyText(file.content) }} />
       </Menu>
     </div>
-    {buffer?.conflict && <div testId="file-conflict" style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 40, paddingLeft: 12, paddingRight: 8, flexShrink: 0, backgroundColor: t.variant === 'dark' ? 'rgba(255, 186, 73, 0.10)' : 'rgba(186, 120, 0, 0.08)', borderBottomWidth: 0.6, borderColor: t.borderLight }}>
-      {/* One notice (#296): a refused save and the external change never stack; Overwrite and Reload decide. */}
-      <Label color={t.text} size={12} style={{ flexGrow: 1 }}>{confirmReload ? 'Reloading discards your edits.' : `${leaveNotice(buffer, path.split('/').pop() || path).title}. ${leaveNotice(buffer, path.split('/').pop() || path).detail}`}</Label>
+    {(buffer?.conflict || (buffer?.gone && buffer.dirty)) && <div testId="file-conflict" style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 40, paddingLeft: 12, paddingRight: 8, flexShrink: 0, backgroundColor: t.variant === 'dark' ? 'rgba(255, 186, 73, 0.10)' : 'rgba(186, 120, 0, 0.08)', borderBottomWidth: 0.6, borderColor: t.borderLight }}>
+      {/* One notice (#296): a refused save and the external change never stack; Overwrite and Reload decide.
+          A file the checkout deleted (#591) cannot be overwritten back; Reload discards the edits. */}
+      <Label color={t.text} size={12} style={{ flexGrow: 1 }}>{confirmReload ? 'Reloading discards your edits.' : buffer.gone && !buffer.conflict ? `${path.split('/').pop() || path} was deleted on disk. Your edits are kept here and are not saved over the checkout; reload to discard them.` : `${leaveNotice(buffer, path.split('/').pop() || path).title}. ${leaveNotice(buffer, path.split('/').pop() || path).detail}`}</Label>
       {confirmReload
         ? <><Button size="sm" testId="file-conflict-reload-cancel" onClick={() => setConfirmReload(false)}>Keep editing</Button>
-          <Button size="sm" variant="secondary" danger testId="file-conflict-reload" onClick={() => { if (!key) return; const shown = reloadBuffer(key); if (shown != null) editor.current?.replace(shown) }}>Discard edits</Button></>
-        : <><Button size="sm" testId="file-conflict-keep" onClick={() => { if (key) void overwriteBuffer(key) }}>Overwrite</Button>
+          <Button size="sm" variant="secondary" danger testId="file-conflict-reload" onClick={() => { if (!key) return; if (buffer.gone && !buffer.conflict) { discardBuffer(key); forgetRead(owner, path); setFile(null); setReload((n) => n + 1) } else { const shown = reloadBuffer(key); if (shown != null) editor.current?.replace(shown) } }}>Discard edits</Button></>
+        : <>{!buffer.gone && <Button size="sm" testId="file-conflict-keep" onClick={() => { if (key) void overwriteBuffer(key) }}>Overwrite</Button>}
           <Button size="sm" variant="primary" testId="file-conflict-reload" onClick={() => setConfirmReload(true)}>Reload</Button></>}
     </div>}
     {/* The conflict bar is the failure notice while it shows; the error line never duplicates it. */}
-    <ErrorLine error={error ?? (buffer?.conflict ? null : buffer?.error ?? null)} action={error ? 'open the file' : `save ${path.split('/').pop()}`} retry={error ? () => setReload((n) => n + 1) : save} />
+    <ErrorLine error={error ?? (buffer?.conflict || (buffer?.gone && buffer.dirty) ? null : buffer?.error ?? null)} action={error ? 'open the file' : `save ${path.split('/').pop()}`} retry={error ? () => setReload((n) => n + 1) : save} />
     {file ? <Rise kind="pane" play={play} style={{ flexGrow: 1, minHeight: 0, minWidth: 0 }}>{file.binary ? <DockEmpty icon={N.note} title="Binary file" body="Open this file in your editor to view it." /> : <>
       {!editable && <ReadOnlyNote size={file.size} outside={file.read_only} />}
       {showPreview ? kind === 'table' ? <TablePreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} path={path} />
