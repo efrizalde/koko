@@ -3067,6 +3067,20 @@ export interface McpGatewayOperation {
   problem?: string | null;
 }
 
+/** Adding a server found in an agent's own settings copies its secret values inside the daemon. */
+export interface McpGatewayFoundRef {
+  harness: ProviderKind;
+  name: string;
+}
+
+/** A server an agent's own settings name. Literal header and environment values come back as secrets with no value. */
+export interface McpGatewayFoundServer {
+  harness: ProviderKind;
+  name: string;
+  server: McpGatewayServer;
+  added?: boolean;
+}
+
 // ---- schedules ("schedules.*", #297) ----
 
 export const SCHEDULES_CHANGED_NOTIFICATION = "schedules.changed";
@@ -6574,13 +6588,17 @@ export interface Methods {
   "notes.tidy_start": [{ project_id: ProjectId }, { thread_id: ThreadId; notes: number }];
   "mcp_gateway.get": [Empty, McpGatewayView];
   "mcp_gateway.set_enabled": [{ enabled: boolean }, McpGatewayView];
-  "mcp_gateway.save_server": [{ server: McpGatewayServer; previous_name?: string | null }, McpGatewayView];
+  "mcp_gateway.save_server": [
+    { server: McpGatewayServer; previous_name?: string | null; found?: McpGatewayFoundRef | null },
+    McpGatewayView,
+  ];
   "mcp_gateway.remove_server": [{ name: string }, McpGatewayView];
   "mcp_gateway.check": [{ name: string }, McpGatewayServerView];
   "mcp_gateway.operations": [
     { server?: string | null; thread_id?: ThreadId | null; limit?: number | null },
     { operations: McpGatewayOperation[] },
   ];
+  "mcp_gateway.found": [Empty, { servers: McpGatewayFoundServer[] }];
   "schedules.list": [{ project_id?: ProjectId | null }, { schedules: Schedule[]; time_zone: string; repo_problems?: RepoScheduleProblem[] }];
   "schedules.get": [{ id: ScheduleId; run_limit?: number | null }, { schedule: Schedule; runs: ScheduleRun[] }];
   "schedules.create": [ScheduleDraft, Schedule];

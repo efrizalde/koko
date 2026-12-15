@@ -327,6 +327,7 @@ expression: names
 - mcp_gateway.remove_server
 - mcp_gateway.check
 - mcp_gateway.operations
+- mcp_gateway.found
 - schedules.list
 - schedules.get
 - schedules.create

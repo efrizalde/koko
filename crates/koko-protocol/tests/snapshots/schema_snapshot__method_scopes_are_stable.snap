@@ -652,6 +652,8 @@ expression: scopes
   - "orchestration:operate"
 - - mcp_gateway.operations
   - "orchestration:read"
+- - mcp_gateway.found
+  - "orchestration:read"
 - - schedules.list
   - "orchestration:read"
 - - schedules.get

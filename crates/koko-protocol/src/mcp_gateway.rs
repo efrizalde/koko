@@ -189,6 +189,37 @@ pub struct McpGatewaySaveServerParams {
     pub server: McpGatewayServer,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub previous_name: Option<String>,
+    /// Adding a server found in an agent's own settings: a secret value left empty is copied from
+    /// that agent's config, which no client ever reads.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub found: Option<McpGatewayFoundRef>,
+}
+
+/// A server found in an agent's own settings on this machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct McpGatewayFoundRef {
+    pub harness: ProviderKind,
+    pub name: String,
+}
+
+/// A server named in an agent's own settings, read without starting it. Every header and environment
+/// value that is not a `${NAME}` reference comes back as a secret with no value; adding the server
+/// with [`McpGatewaySaveServerParams::found`] copies those values inside the daemon.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct McpGatewayFoundServer {
+    pub harness: ProviderKind,
+    /// The name the agent's settings use, which may not be a valid gateway name.
+    pub name: String,
+    /// A ready-to-review server: a valid name, switched off, open to every thread.
+    pub server: McpGatewayServer,
+    /// A server with the same name or the same command or address is already set up.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub added: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Default)]
+pub struct McpGatewayFoundResult {
+    pub servers: Vec<McpGatewayFoundServer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
