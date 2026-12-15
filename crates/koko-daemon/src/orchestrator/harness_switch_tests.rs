@@ -43,7 +43,9 @@ fn conversation(fixture: &Fixture, thread: &Thread) {
 #[tokio::test]
 async fn an_empty_thread_switches_immediately_with_no_record() {
     let fixture = Fixture::new();
-    let thread = fixture.thread(ThreadStatus::Idle);
+    let mut thread = fixture.thread(ThreadStatus::Idle);
+    thread.provider_session_id = None;
+    fixture.store.thread_upsert(&thread).unwrap();
     let state = fixture
         .orchestrator
         .set_thread_target(methods::ThreadTargetParams {
@@ -112,6 +114,7 @@ async fn a_send_executes_the_switch_with_a_transcript_summary_when_signed_out() 
     // write the handoff, so Koko derives one and the record says so.
     thread.provider.instance = "work".into();
     fixture.store.thread_upsert(&thread).unwrap();
+    add_test_account(&fixture, ProviderKind::ClaudeCode, "work");
     conversation(&fixture, &thread);
     fixture.orchestrator.mark_account_signed_out(&thread.provider, true).unwrap();
     fixture
@@ -184,7 +187,7 @@ async fn a_superseded_preparation_never_reports_its_summary() {
         facts: String::new(),
     };
     fixture.store.meta_set(&format!("switch_handoff:{}", thread.id), &serde_json::to_string(&prepared).unwrap()).unwrap();
-    fixture.orchestrator.admit_target(&mut thread, switch_target(ProviderKind::Cursor)).unwrap();
+    fixture.orchestrator.admit_target(&mut thread, switch_target(ProviderKind::Pi)).unwrap();
     let record = fixture.store.events_for_thread(thread.id).unwrap().into_iter().rev().find_map(|event| match event.payload {
         EventPayload::SessionTransitioned { handoff_summary, .. } => Some(handoff_summary),
         _ => None,

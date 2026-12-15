@@ -184,6 +184,7 @@ impl Orchestrator {
         // so the person can change the mode before sending.
         let immediate = thread.coordinator_project_id.is_none()
             && !matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval)
+            && thread.provider_session_id.is_none()
             && !self.thread_has_conversation(thread.id)?
             && self.validate_mode(&params.target.provider, None, thread.permission_mode).is_ok();
         {
