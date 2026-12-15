@@ -397,6 +397,7 @@ fn result_item(thread_id: ThreadId, result: &str) -> AgentResultItem {
         status: DelegationStatus::Completed,
         result: Some(result.into()),
         error: None,
+        terminal_reason: None,
         workspace: DelegationWorkspace::Worktree,
         branch: Some("koko/child".into()),
         head_commit: Some("abc1234def".into()),

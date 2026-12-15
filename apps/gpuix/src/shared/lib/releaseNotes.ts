@@ -25,6 +25,8 @@ function plainText(markdown: string) {
     .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
     .replace(/<https?:\/\/[^>]+>/g, "")
     .replace(/<[^>]+>/g, "")
+    // GitHub's generated notes escape punctuation (`\[desktop\] fix\(chat\)`).
+    .replace(/\\([!-/:-@[-`{-~])/g, "$1")
     .replace(/[`*_~]/g, "")
     .replace(/^\s{0,3}(?:#{1,6}\s+|[-+*]\s+|\d+[.)]\s+)/, "")
     .replace(/\s+/g, " ")
@@ -50,8 +52,32 @@ function contentLines(notes: string) {
     .filter(Boolean)
 }
 
+/**
+ * The notes without their download sections: the updater installs the release itself, and the
+ * full page (Read release notes) keeps the installers, checksums and CLI archives. A section runs
+ * from its heading to the next heading of the same or a higher level.
+ */
 function displayNotes(notes: string) {
-  return notes.replace(/<!--[\s\S]*?-->/g, "").trim() || null
+  const kept: string[] = []
+  let skipLevel = 0
+  let fence = ""
+  for (const line of notes.replace(/<!--[\s\S]*?-->/g, "").split(/\r?\n/)) {
+    const marker = /^\s{0,3}(`{3,}|~{3,})/.exec(line)?.[1]
+    if (fence) {
+      if (marker && marker[0] === fence[0] && marker.length >= fence.length) fence = ""
+    } else if (marker) {
+      fence = marker
+    } else {
+      const heading = /^\s{0,3}(#{1,6})\s+(.*)$/.exec(line)
+      if (heading) {
+        const level = heading[1]!.length
+        if (skipLevel && level <= skipLevel) skipLevel = 0
+        if (!skipLevel && isDistributionHeading(plainText(heading[2]!))) skipLevel = level
+      }
+    }
+    if (!skipLevel) kept.push(line)
+  }
+  return kept.join("\n").trim() || null
 }
 
 function isGenericHeading(value: string) {
@@ -61,7 +87,7 @@ function isGenericHeading(value: string) {
 }
 
 function isDistributionHeading(value: string) {
-  return /^(?:(?:install|download) (?:koko|koko)\b|install prebuilt binaries\b|android preview$)/i.test(
+  return /^(?:(?:install|download) koko\b|install prebuilt binaries\b|downloads?$|android preview$)/i.test(
     value
   )
 }

@@ -33,24 +33,26 @@ export const SessionClearedRow = memo(function SessionClearedRow({ block }: { bl
 /** The fork boundary (#277): where this thread branched off its source.
  *  Quiet like the session line, but it names the source and links back, so
  *  copied history never reads as this thread's own. */
-export const ForkedRow = memo(function ForkedRow({ block }: { block: Extract<Block, { kind: 'forked' }> }) {
+export const ForkedRow = memo(function ForkedRow({ block, onOpenMain }: { block: Extract<Block, { kind: 'forked' }>; onOpenMain?: () => void }) {
   const t = useTheme()
+  const prefix = onOpenMain ? 'Side chat from' : 'Forked from'
+  const open = onOpenMain ?? (() => openThread(block.sourceThreadId))
   const fresh = useFresh(block.at)
   const arrival = useMemo(() => fresh ? { left: lineEnterTransform([1, 0.5]), label: enterTransform('label'), right: lineEnterTransform([0, 0.5]) } : null, [fresh])
   return (
-    <div testId="thread-forked" role="separator" aria-label={`Forked from ${block.sourceTitle}`} style={{ display: 'flex', alignItems: 'center', gap: 12, paddingTop: 11, paddingBottom: 11 }}>
+    <div testId="thread-forked" role="separator" aria-label={`${prefix} ${block.sourceTitle}`} style={{ display: 'flex', alignItems: 'center', gap: 12, paddingTop: 11, paddingBottom: 11 }}>
       <div paintTransform={arrival?.left} style={{ height: 1, flexGrow: 1, backgroundColor: t.border }} />
       <div paintTransform={arrival?.label} style={{ display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 8, paddingRight: 8, flexShrink: 1, minWidth: 0 }}>
         <Label color={muted(t)} size={LABEL.size} lineHeight={LABEL.lineHeight} truncate style={{ flexShrink: 1, minWidth: 0 }}>
-          {`Forked from “${block.sourceTitle}”`}
+          {`${prefix} “${block.sourceTitle}”`}
         </Label>
         <div
           testId="thread-forked-open"
           role="button"
           aria-label="Open the original thread"
           tabIndex={0}
-          onClick={() => openThread(block.sourceThreadId)}
-          onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') openThread(block.sourceThreadId) }}
+          onClick={open}
+          onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') open() }}
           style={{ flexShrink: 0, cursor: 'pointer', borderRadius: 4, hover: { opacity: 0.75 }, focusVisible: { outlineWidth: 2, outlineColor: t.link, outlineOffset: 1 } }}
         >
           <Label color={t.link} size={LABEL.size} lineHeight={LABEL.lineHeight}>Open</Label>

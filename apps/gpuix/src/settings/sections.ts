@@ -8,7 +8,7 @@
 import { foldSearchText, matchSearchText, prepareSearchQuery, prepareSearchText } from '../../../../packages/koko-client/src/searchText.ts'
 
 export type SettingsTabId =
-  | 'general' | 'appearance' | 'notifications' | 'agents' | 'accounts' | 'integrations'
+  | 'general' | 'appearance' | 'notifications' | 'keyboard' | 'agents' | 'accounts' | 'integrations'
   | 'skills' | 'plugins' | 'projects' | 'computer' | 'machines' | 'devices'
   | 'background' | 'storage' | 'about'
 
@@ -46,6 +46,9 @@ export const SETTINGS_SECTIONS = [
   // Notifications
   section('agent-activity', 'notifications', 'Agent activity', 'show agent notifications badge count finishes fails input alerts sound'),
   section('system-notifications', 'notifications', 'System notifications', 'notification access permission enable send test'),
+  // Keyboard
+  section('keyboard-shortcuts', 'keyboard', 'Shortcuts', 'keyboard shortcuts keybindings hotkeys record rebind unassign reset chord quote selection save selection side chat unassigned'),
+  section('keyboard-builtins', 'keyboard', 'Built-in shortcuts', 'keyboard shortcuts reference cheatsheet built-in fixed chords'),
   // Agent providers
   section('agent-updates', 'agents', 'Updates', 'update harnesses automatically harness new version daemon automatically check for updates'),
   section('omp-profiles', 'agents', 'OMP profiles', 'default profile project overrides profile name'),
@@ -82,7 +85,7 @@ export const SETTINGS_SECTIONS = [
   section('machines-new-threads', 'machines', 'New threads', 'balance across machines load balance new threads'),
   section('name-your-machines', 'machines', 'Name your machines', 'machine names glyphs rename'),
   section('connect-machines', 'machines', 'Connect your other machines', 'connect setup discover other machines check again'),
-  section('found-on-tailnet', 'machines', 'Found on your tailnet', 'tailscale found add machines tailnet'),
+  section('found-on-tailnet', 'machines', 'Computers found on Tailscale', 'tailscale found add machines tailnet'),
   section('add-by-code', 'machines', 'Add by code', 'add machine pair code ssh address show a code join'),
   section('outbox', 'machines', 'Outbox', 'waiting queued messages sync pending'),
   section('machine-updates', 'machines', 'Updates', 'update all machines version follow updates'),

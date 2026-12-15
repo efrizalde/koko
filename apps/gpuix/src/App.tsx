@@ -62,10 +62,12 @@ import { PATCHED_NATIVE } from './native/local-build.ts'
 import { TitleBar, usePanelOpen } from './nav/TitleBar.tsx'
 import { Sidebar } from './Sidebar.tsx'
 import { startAgentToasts } from './shell/agentToasts.ts'
+import { startTerminalNotifications } from './terminal/notify.ts'
 import { startProactivePanels } from './dock/proactive.ts'
 import { startOsBadge } from './shell/osBadge.ts'
 import { startRequestProgress } from './requests/progress.ts'
 import { ConnectionBanner, useWelcome, Welcome, type WelcomeKind } from './shell/Connection.tsx'
+import { MemoryBanner } from './shell/MemoryBanner.tsx'
 import { ErrorBoundary } from './shell/ErrorBoundary.tsx'
 import { useSidebarDragging, useSidebarWidth } from './shell/layout.ts'
 import { SidebarDragLayer, SidebarResizeHandle } from './shell/ResizeHandle.tsx'
@@ -200,6 +202,7 @@ function Workspace() {
   useEffect(() => {
     startLive()
     startAgentToasts()
+    startTerminalNotifications()
     startProactivePanels()
     startOsBadge()
     startRequestProgress()
@@ -286,6 +289,7 @@ function Workspace() {
             <div style={{ display: 'flex', flexGrow: 1, minHeight: 0, minWidth: 0, position: 'relative' }}>
             <div style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minWidth: 0, minHeight: 0, position: 'relative' }}>
             <PageArea page={page} settingsOpen={settingsOpen} welcome={welcome} />
+            <MemoryBanner />
             <ConnectionBanner />
             </div>
             {/* Settings covers the workspace, dock included, as on the desktop. */}

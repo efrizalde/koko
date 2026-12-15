@@ -5,7 +5,7 @@ import { mapWithConcurrency } from '@/lib/workload'
 import type { Project } from '../../../../packages/koko-client/src/types.ts'
 import type { prCall } from './client.ts'
 import { hasPullRequests, type Row } from './list/model.ts'
-import { githubActions, githubIssue, githubPull, githubRepo, resolveActions, type ActionsTarget, type IssueTarget, type KnownRepo, type PrTarget } from './tabTargets.ts'
+import { githubActions, githubIssue, reviewLink, reviewRepo, resolveActions, type ActionsTarget, type IssueTarget, type KnownRepo, type PrTarget } from './tabTargets.ts'
 
 /** All known network projects, independently of the active Space. Partial failures keep usable results. */
 export async function loadKnownPulls(projects: readonly Project[], call: typeof prCall) {
@@ -14,7 +14,7 @@ export async function loadKnownPulls(projects: readonly Project[], call: typeof 
     const rows: Row[] = []
     const errors: string[] = []
     const add = (remote: string | null | undefined, repo?: string) => {
-      const identity = githubRepo(remote)
+      const identity = reviewRepo(remote)
       if (identity) repos.push({ projectId: project.id, ...(repo ? { repo } : {}), remote: identity })
     }
     if (project.kind !== 'group') add(project.repo?.remote)
@@ -22,8 +22,8 @@ export async function loadKnownPulls(projects: readonly Project[], call: typeof 
       call(project.id, 'github.pr.list', { project_id: project.id, state: 'all', limit: 100 }).then(result => {
         for (const pr of result.pull_requests) {
           rows.push({ project, pr })
-          const identity = githubPull(pr.url)
-          if (identity) add(`github.com/${identity.remote}`, pr.repo)
+          const identity = reviewLink(pr.url)
+          if (identity) repos.push({ projectId: project.id, remote: identity.remote, ...(pr.repo ? { repo: pr.repo } : {}) })
         }
         for (const member of result.repos ?? []) {
           if (member.error && !member.skipped) errors.push(`${project.name} / ${member.name}: ${member.error}`)
@@ -45,25 +45,36 @@ export async function loadKnownPulls(projects: readonly Project[], call: typeof 
 
 /** A repository identity usually resolves from the projects' own remotes without listing GitHub PRs across the network. */
 export async function resolveKnownRepo(remote: string, projects: readonly Project[], call: typeof prCall): Promise<KnownRepo | null> {
-  const direct = projects.find(project => project.kind !== 'group' && githubRepo(project.repo?.remote) === remote)
+  const direct = projects.find(project => project.kind !== 'group' && reviewRepo(project.repo?.remote) === remote)
   if (direct) return { projectId: direct.id, remote }
-  const groups = projects.filter(project => project.kind === 'group' && [project.repo, ...(project.repos ?? [])].some(repo => githubRepo(repo?.remote) === remote))
+  // Network identities omit transport ports. Confirm custom HTTPS ports against
+  // the member's actual URL or a listed request before routing to that project.
+  const withoutPort = remote.replace(/^([^/]+):\d+\//, '$1/')
+  const groups = projects.filter(project => project.kind === 'group' && (!project.repos?.length ||
+    [project.repo, ...project.repos].some(repo => {
+      const key = reviewRepo(repo?.remote)
+      return key === remote || key === withoutPort
+    })))
   if (groups.length) {
     const found = await mapWithConcurrency(groups, 3, async project => {
       try {
         const result = await call(project.id, 'projects.members.status', { project_id: project.id })
-        return result.members.flatMap(member => member.status === 'ok' && githubRepo(member.remote_url) === remote ? [{ projectId: project.id, repo: member.path, remote }] : [])
+        return result.members.flatMap(member => member.status === 'ok' && reviewRepo(member.remote_url) === remote ? [{ projectId: project.id, repo: member.path, remote }] : [])
       } catch { return [] }
     })
-    return found.flat()[0] ?? null
+    const member = found.flat()[0]
+    if (member) return member
   }
   // Older daemons may not have populated project identities yet. Listed URLs and member remotes remain registered targets.
-  return (await loadKnownPulls(projects, call)).repos.find(repo => repo.remote === remote) ?? null
+  const candidates = projects.filter(p => p.kind !== 'group' && (!p.repo?.remote ||
+    (withoutPort !== remote && reviewRepo(p.repo.remote) === withoutPort)))
+  if (!candidates.length) return null
+  return (await loadKnownPulls(candidates, call)).repos.find(repo => repo.remote === remote) ?? null
 }
 
 /** A transcript URL resolves to its owning project like the picker's known network does. */
 export async function resolveKnownPull(url: string, projects: readonly Project[], call: typeof prCall): Promise<PrTarget | null> {
-  const pull = githubPull(url)
+  const pull = reviewLink(url)
   const known = pull && await resolveKnownRepo(pull.remote, projects, call)
   return known && pull ? { projectId: known.projectId, number: pull.number, ...(known.repo ? { repo: known.repo } : {}) } : null
 }

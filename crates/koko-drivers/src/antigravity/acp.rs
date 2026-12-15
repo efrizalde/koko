@@ -60,8 +60,6 @@ const ERROR_STEP: i64 = 17;
 const PLANNER_RESPONSE_STEP: i64 = 15;
 /// How much of an error step is read: the harness's text leads it, a Go stack trace follows.
 const ERROR_PAYLOAD_BYTES: i64 = 16_384;
-/// agy can leave a prompt open without updates; long tools and approvals pause this (T3 Code).
-const INACTIVITY: Duration = Duration::from_secs(15 * 60);
 
 /// Antigravity as an ACP flavor.
 pub(crate) struct AgyAcp {
@@ -284,7 +282,7 @@ impl AcpFlavor for AgyAcp {
     // As on `-p`, a model or effort picked during a turn applies to the next one.
     const CONFIG_AT_NEXT_PROMPT: bool = true;
     const BACKGROUND_REPLIES: bool = true;
-    const INACTIVITY_LIMIT: Option<Duration> = Some(INACTIVITY);
+    const MERGE_CONSECUTIVE_V1_MESSAGES: bool = true;
     // A crashed agy ends the session; the daemon resumes the conversation in a new one.
     const ENDS_WITH_PROCESS: bool = true;
 
@@ -434,12 +432,16 @@ impl AcpFlavor for AgyAcp {
     }
 
     fn silent_failure(&self, silent_for: Duration) -> DriverEvent {
-        let detail = format!("agy acp sent nothing for {} minutes while a prompt was open", silent_for.as_secs() / 60);
+        let detail = format!("agy acp made no progress for {} while a prompt was open", crate::acp::idle_words(silent_for));
         let problem = Problem::new(ProblemKind::Internal, detail)
             .with_subject("antigravity")
             .with_copy("Antigravity stopped responding", "Send your message again to continue.")
             .with_action(ProblemAction::retry("Try again"));
-        DriverEvent::TurnFailed { error: "Antigravity stopped responding. Send your message again.".into(), problem: Some(problem) }
+        DriverEvent::TurnFailed {
+            error: "Antigravity stopped responding. Send your message again.".into(),
+            problem: Some(problem),
+            accounting: None,
+        }
     }
 
     fn prompt_mark(&self, session_id: &str) -> Option<i64> {
@@ -477,6 +479,7 @@ impl AcpFlavor for AgyAcp {
                 DriverEvent::TurnFailed {
                     error: "You have reached your Antigravity quota for this period.".into(),
                     problem: Some(crate::failure::rate_limited_problem(ProviderKind::Antigravity, &detail)),
+                    accounting: None,
                 }
             }
             _ => event,
@@ -725,6 +728,7 @@ fn prompt_failure(error: &agent_client_protocol::Error) -> DriverEvent {
         return DriverEvent::TurnFailed {
             error: "Antigravity stopped unexpectedly. Send your message again.".into(),
             problem: Some(problem),
+            accounting: None,
         };
     }
     failed(&text, false)

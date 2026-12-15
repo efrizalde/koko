@@ -106,3 +106,33 @@ test('backticks in the excerpt cannot close the fence early', () => {
 test('a blank file selection makes no quote', () => {
   expect(makeFileQuote('q1', 'thread-1' as never, { path: 'a.ts', startLine: 1, endLine: 2, root: 'thread' }, '  \n ')).toBeNull()
 })
+
+import { makeTerminalQuote } from './quotes.ts'
+test('a terminal quote carries cwd, last command and exit code, blockquoted, ask as comment', () => {
+  const quote = makeTerminalQuote('q1', 'thread-1' as never, { intent: 'explain', cwd: '/work/app', command: 'bun test', exitCode: 1 }, 'error: boom\n  at x')!
+  expect(quoteSourceLabel(quote)).toBe('Terminal · exit 1')
+  expect(serializeQuote(quote)).toBe([
+    'Terminal output I selected:',
+    'Working directory: /work/app',
+    'Last recorded command in that terminal: bun test',
+    'Exit code: 1',
+    '',
+    '> error: boom',
+    '>   at x',
+    '',
+    'Explain this terminal output: what happened, and what I should do next.',
+  ].join('\n'))
+})
+test('an oversized terminal selection is capped and names how much was omitted', () => {
+  const quote = makeTerminalQuote('q1', 'thread-1' as never, { intent: 'fix', cwd: '/w' }, 'y'.repeat(MAX_QUOTE_CHARS + 250))!
+  expect(quote.truncated).toBe(true)
+  expect(quote.terminal!.omittedChars).toBe(250)
+  expect(serializeQuote(quote)).toContain('Selection truncated: 250 characters omitted.')
+  expect(quote.comment).toContain('corrected command')
+  expect(quoteSourceLabel(quote)).toBe('Terminal · truncated')
+})
+test('a blank terminal selection makes no quote; unknown exit stays out', () => {
+  expect(makeTerminalQuote('q1', 'thread-1' as never, { intent: 'explain', cwd: '/w' }, '  \n ')).toBeNull()
+  const quote = makeTerminalQuote('q1', 'thread-1' as never, { intent: 'explain', cwd: '/w', exitCode: null }, 'hi')!
+  expect(serializeQuote(quote)).not.toContain('Exit code')
+})

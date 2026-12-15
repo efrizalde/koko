@@ -16,7 +16,7 @@ const DEL = { default: undefined as string | undefined, colorblind: '#D55E00' }
 
 const ROW_CAP = 600
 
-export const SplitDiff = memo(function SplitDiff({ patch, palette, query }: { patch: string; palette: DiffSettings['palette']; query?: string }) {
+export const SplitDiff = memo(function SplitDiff({ patch, palette, query, onLineClick }: { patch: string; palette: DiffSettings['palette']; query?: string; /** A row click starts or extends a line comment (#105), same contract as the native diff. */ onLineClick?: (side: 'new' | 'old', line: number) => void }) {
   const t = useTheme()
   const [expanded, setExpanded] = useState(false)
   const file = useMemo(() => parseUnifiedDiff(patch)[0], [patch])
@@ -27,8 +27,9 @@ export const SplitDiff = memo(function SplitDiff({ patch, palette, query }: { pa
   const cell = (line: DiffLine | null, side: 'left' | 'right') => {
     const matched = !!line && !!needle && line.text.toLowerCase().includes(needle)
     const bg = matched ? t.v('--color-background-elevated-secondary') : line?.kind === 'add' ? over(alpha(add, 0.08), t.v('--background')) : line?.kind === 'del' ? over(alpha(del, 0.08), t.v('--background')) : undefined
+    const lineNo = line ? (side === 'left' ? line.oldNo : line.newNo) : null
     return (
-      <div style={{ display: 'flex', flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0, backgroundColor: bg, borderLeftWidth: side === 'right' ? 1 : 0, borderColor: t.borderLight }}>
+      <div onClick={onLineClick && lineNo ? () => onLineClick(side === 'left' ? 'old' : 'new', lineNo) : undefined} style={{ display: 'flex', flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0, backgroundColor: bg, borderLeftWidth: side === 'right' ? 1 : 0, borderColor: t.borderLight, cursor: onLineClick && lineNo ? 'pointer' : undefined }}>
         <Label color={t.textTertiary} size={11} style={{ width: 36, flexShrink: 0, textAlign: 'right', paddingRight: 6, fontVariantNumeric: 'tabular-nums' } as never}>{line ? (side === 'left' ? line.oldNo : line.newNo) ?? '' : ''}</Label>
         <Label color={line?.kind === 'add' ? add : line?.kind === 'del' ? del : t.textTertiary} size={12} style={{ width: 12, flexShrink: 0 }}>{line ? (line.kind === 'add' ? '+' : line.kind === 'del' ? '−' : ' ') : ''}</Label>
         <div style={{ flexGrow: 1, minWidth: 0, overflow: 'hidden' }}>

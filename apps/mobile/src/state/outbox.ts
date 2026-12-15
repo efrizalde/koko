@@ -34,7 +34,7 @@ export function watchOutbox(client: KokoClient) {
     .call("outbox.list", {})
     .then(({ items }) => {
       for (const item of items) {
-        if (item.state === "queued" || item.state === "sending") restore(item);
+        if (item.state === "queued" || item.state === "sending") restore(item, client);
         apply(item);
       }
     })
@@ -81,7 +81,7 @@ export async function queueSend(machineId: MachineId, params: ThreadsSendParams 
 }
 
 /** A chat still waiting from before the app started: shown again with its first message. */
-function restore(item: OutboxItem) {
+function restore(item: OutboxItem, holder: KokoClient) {
   const params = item.payload as ThreadsCreateParams | null;
   const threadId = outboxThreadId(item);
   if (item.kind !== "thread_create" || !params?.message || !params.message_id || !threadId || newChats.get(threadId)) return;
@@ -97,7 +97,15 @@ function restore(item: OutboxItem) {
   };
   newChats.restore(
     { threadId, messageId: params.message_id, message: params.message, worktree: !!params.use_worktree, thread, machineId: item.target, machineName: machineName(item.target), outboxId: item.id },
-    (first, messageId) => queueNewChat(item.target, { ...params, message: first, message_id: messageId, thread_id: threadId }),
+    async (first, messageId) => {
+      // An unedited retry re-queues the original record itself, so restart recovery never rewrites
+      // the creation it found; only an edited first message is a new queued create.
+      if (messageId === params.message_id && first === params.message) {
+        const queued = await holder.call("outbox.retry", { id: item.id });
+        return { queued: { outboxId: queued.id } };
+      }
+      return queueNewChat(item.target, { ...params, message: first, message_id: messageId, thread_id: threadId });
+    },
   );
 }
 

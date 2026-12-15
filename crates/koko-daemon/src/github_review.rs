@@ -88,6 +88,7 @@ fn parse_detail_page(root: &Value) -> Option<DetailPage> {
         can_enable_auto_merge: flag(pr, "viewerCanEnableAutoMerge"),
         can_disable_auto_merge: flag(pr, "viewerCanDisableAutoMerge"),
         can_mark_ready: flag(pr, "viewerCanUpdate") && flag(pr, "isDraft"),
+        can_rename: flag(pr, "viewerCanUpdate"),
         merge_methods,
         login: root.pointer("/data/viewer/login").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned),
         is_author,
@@ -599,22 +600,40 @@ fn parse_checks(checks: &Value, statuses: &Value, page: u32) -> Result<PrPageRes
     Ok(result)
 }
 
+/// The `gh api` arguments for a write: the endpoint and method only. The body
+/// (a review, a new title) travels on stdin, so it never appears in process
+/// arguments or a process listing.
+fn write_api_args<'a>(endpoint: &'a str, method: &'a str) -> [&'a str; 6] {
+    ["api", endpoint, "--method", method, "--input", "-"]
+}
+
 async fn write_api(cwd: &Path, endpoint: &str, method: &str, value: Value) -> Result<()> {
-    let mut child = crate::github::spawn(cwd, "gh", &["api", endpoint, "--method", method, "--input", "-"], std::process::Stdio::piped())?;
+    write_api_redacted(cwd, endpoint, method, value, "").await
+}
+
+/// `redact`: text (a new title) a refusal must not quote back in the error.
+async fn write_api_redacted(cwd: &Path, endpoint: &str, method: &str, value: Value, redact: &str) -> Result<()> {
+    let mut child = crate::github::spawn(cwd, "gh", &write_api_args(endpoint, method), std::process::Stdio::piped())?;
     child.stdin.take().ok_or_else(|| anyhow!("Unable to send the GitHub request."))?.write_all(&serde_json::to_vec(&value)?).await?;
     let output = child.wait_with_output().await?;
     ensure!(
         output.status.success(),
         "GitHub rejected this action: {}. Your draft is kept; refresh and try again.",
-        String::from_utf8_lossy(&output.stderr).trim()
+        crate::forge::without_title(String::from_utf8_lossy(&output.stderr).trim(), redact)
     );
     if let Ok(response) = serde_json::from_slice::<Value>(&output.stdout)
         && response.get("merged").is_some_and(|v| v.as_bool() == Some(false))
     {
-        return Err(anyhow!("{}. Refresh the pull request and try again.", text(&response, "message")));
+        return Err(anyhow!(
+            "{}. Refresh the pull request and try again.",
+            crate::forge::without_title(&text(&response, "message"), redact)
+        ));
     }
     Ok(())
 }
+
+/// GitHub's title limit, in characters.
+const TITLE_LIMIT: usize = 256;
 
 /// `squash` (the default), `merge` or `rebase`.
 fn merge_method(method: Option<&str>) -> Result<&'static str> {
@@ -778,6 +797,10 @@ pub async fn action(cwd: &Path, p: &PrActionParams) -> Result<()> {
         PrActionKind::MarkReady => {
             run(cwd, "gh", &["pr", "ready", &p.number.to_string()]).await?;
         }
+        PrActionKind::Rename => {
+            let title = crate::forge::rename_title(p.title.as_deref(), TITLE_LIMIT, "pull request")?;
+            write_api_redacted(cwd, &pull, "PATCH", json!({ "title": title }), &title).await?;
+        }
         PrActionKind::Comment if p.inline_comments.is_empty() => {
             ensure!(!p.body.trim().is_empty(), "Write a comment before posting.");
             write_api(cwd, &format!("repos/{{owner}}/{{repo}}/issues/{}/comments", p.number), "POST", json!({"body":p.body})).await?;
@@ -893,11 +916,24 @@ mod tests {
     }
 
     #[test]
+    fn a_rename_title_travels_on_stdin_never_in_argv() {
+        // The process listing shows exactly these arguments; the title is only
+        // in the JSON body written to stdin.
+        let title = "A title nobody should see in ps";
+        let args = write_api_args("repos/{owner}/{repo}/pulls/7", "PATCH");
+        assert_eq!(args, ["api", "repos/{owner}/{repo}/pulls/7", "--method", "PATCH", "--input", "-"]);
+        assert!(!args.iter().any(|arg| arg.contains(title)));
+        let body = serde_json::to_string(&json!({ "title": title })).unwrap();
+        assert!(body.contains(title));
+    }
+
+    #[test]
     fn detail_page_reads_abilities_checks_and_counts() {
         let page = parse_detail_page(&detail_fixture("WRITE", false)).unwrap();
         assert!(page.viewer.can_merge && page.viewer.can_merge_as_admin && page.viewer.can_update_branch);
         assert!(page.viewer.can_enable_auto_merge && !page.viewer.can_disable_auto_merge);
         assert!(page.viewer.can_mark_ready, "a draft the viewer may edit can be marked ready");
+        assert!(page.viewer.can_rename, "viewerCanUpdate is the rename permission");
         assert_eq!(page.viewer.merge_methods, ["squash", "rebase"]);
         assert_eq!(page.viewer.login.as_deref(), Some("ana"));
         assert!(!page.viewer.is_author && page.viewer.can_approve && page.viewer.approval_counts);

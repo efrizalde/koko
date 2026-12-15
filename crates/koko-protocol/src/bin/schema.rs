@@ -56,6 +56,7 @@ fn main() {
     add::<PullRequest>(&mut types, "PullRequest");
     add::<TerminalOutputNotification>(&mut types, "TerminalOutputNotification");
     add::<TerminalExitedNotification>(&mut types, "TerminalExitedNotification");
+    add::<TerminalActivityNotification>(&mut types, "TerminalActivityNotification");
     add::<RuntimeTask>(&mut types, "RuntimeTask");
     add::<ThreadActivitySummary>(&mut types, "ThreadActivitySummary");
     add::<TranscriptPageBudget>(&mut types, "TranscriptPageBudget");
@@ -67,6 +68,8 @@ fn main() {
     add::<NoteSummary>(&mut types, "NoteSummary");
     add::<NotesChangedNotification>(&mut types, "NotesChangedNotification");
     add::<MessagePin>(&mut types, "MessagePin");
+    add::<ManualUnreadMark>(&mut types, "ManualUnreadMark");
+    add::<ThreadsUnreadChangedNotification>(&mut types, "ThreadsUnreadChangedNotification");
     add::<TaskItem>(&mut types, "TaskItem");
     add::<TaskItemsChangedNotification>(&mut types, "TaskItemsChangedNotification");
     add::<Schedule>(&mut types, "Schedule");
@@ -305,6 +308,14 @@ fn main() {
     method::<GitCommit>(&mut methods);
     method::<GitCommitDraft>(&mut methods);
     method::<GitPush>(&mut methods);
+    method::<GitStage>(&mut methods);
+    method::<GitUnstage>(&mut methods);
+    method::<GitDiscard>(&mut methods);
+    method::<GitStashCreate>(&mut methods);
+    method::<GitStashList>(&mut methods);
+    method::<GitStashApply>(&mut methods);
+    method::<GitStashPop>(&mut methods);
+    method::<GitStashDrop>(&mut methods);
     method::<PrCreate>(&mut methods);
     method::<PrCreateGroup>(&mut methods);
     method::<PrList>(&mut methods);

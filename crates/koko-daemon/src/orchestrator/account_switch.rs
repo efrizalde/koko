@@ -424,6 +424,9 @@ impl Orchestrator {
             this.inner.account_switch.waits.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&thread_id);
             if let Err(error) = this.resume_wait(thread_id).await {
                 tracing::warn!(%thread_id, error = format!("{error:#}"), "could not continue a thread after its limit reset");
+                // Recovery resolved by failing: a delegated child's held
+                // quota receipt is delivered now, exactly once.
+                this.delegation_settle_recovery_failure(thread_id, &format!("Koko could not continue it after the limit reset: {error}."));
                 let _ = this.emit(
                     thread_id,
                     None,
@@ -490,8 +493,12 @@ impl Orchestrator {
                     let text = format!("{name} is out of limit. This thread continues on it when the limit resets.");
                     self.emit(thread_id, None, EventPayload::AccountWait { until: wait.until, account: Some(wait.account.clone()), text })?;
                     self.arm_wait(thread_id, wait);
+                    return Err(error);
                 }
             }
+            // No wait was restored, so recovery is over: deliver a held
+            // quota receipt instead of leaving the source waiting.
+            self.delegation_settle_recovery_failure(thread_id, &format!("Koko could not continue it after the limit reset: {error}."));
             return Err(error);
         }
         Ok(true)
@@ -499,6 +506,12 @@ impl Orchestrator {
 
     async fn resume_taken_wait(&self, thread_id: ThreadId, wait: PendingWait, text: String) -> Result<()> {
         let Some(thread) = self.inner.store.thread_get(thread_id)? else { return Ok(()) };
+        // A delegation that already settled (a stop cancelled its wait, a
+        // recovery failure delivered its receipt) is never resurrected by
+        // a late timer: its receipt went out exactly once.
+        if thread.delegation.as_ref().is_some_and(|info| info.status != DelegationStatus::Running) {
+            return Ok(());
+        }
         if thread.status == ThreadStatus::Archived || matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
             return Ok(());
         }
@@ -539,10 +552,34 @@ impl Orchestrator {
         if thread.subagent.is_some() || thread.inbound.is_some() || thread.moved.is_some() || thread.status == ThreadStatus::Archived {
             return Ok(());
         }
-        if !self.thread_quota_limited(&thread)? || self.pending_wait(thread_id)?.is_some() {
+        if self.pending_wait(thread_id)?.is_some() {
+            return Ok(());
+        }
+        if !self.thread_quota_limited(&thread)? {
+            // The limit reading no longer names this thread, so no wait
+            // will be scheduled. A held quota receipt still goes out
+            // instead of leaving the source waiting on a running child.
+            self.delegation_settle_recovery_failure(thread_id, "No limit reset could be scheduled for it to continue.");
             return Ok(());
         }
         if !self.inner.account_switch.deciding.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(thread_id) {
+            // Another pass is deciding. It may have started before a held
+            // quota receipt was recorded, so its decision cannot settle
+            // that receipt: decide again once it finishes, while the
+            // child is still held with no wait armed.
+            let held = thread.delegation.as_ref().is_some_and(|info| {
+                info.status == DelegationStatus::Running
+                    && info.terminal_reason == Some(koko_protocol::DelegationTerminalReason::QuotaExhausted)
+            });
+            if held {
+                let this = self.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    if this.pending_wait(thread_id).ok().flatten().is_none() {
+                        this.after_settled_turn(thread_id);
+                    }
+                });
+            }
             return Ok(());
         }
         let result = async {
@@ -553,11 +590,18 @@ impl Orchestrator {
                 && let Some(until) = DateTime::from_timestamp(ready, 0)
             {
                 self.schedule_wait(&thread, thread.provider.clone(), until).await?;
+                return Ok(());
             }
+            // Quota with no known reset: there is no recovery wait to
+            // hold the receipt behind, so it is delivered now.
+            self.delegation_settle_recovery_failure(thread_id, "No limit reset is known for it to continue after.");
             Ok(())
         }
         .await;
         self.inner.account_switch.deciding.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&thread_id);
+        if let Err(error) = &result {
+            self.delegation_settle_recovery_failure(thread_id, &format!("Koko could not schedule its limit recovery: {error}."));
+        }
         result
     }
 
@@ -744,7 +788,12 @@ impl Orchestrator {
             "Continue the interrupted task from the saved conversation. Honor the user's existing instructions, inspect completed work before acting, and do not repeat completed mutations.",
         );
         let result = self
-            .send_client_message(methods::ThreadsSendParams { thread_id: thread.id, message, message_id: Some(params.message_id) })
+            .send_client_message(methods::ThreadsSendParams {
+                thread_id: thread.id,
+                message,
+                message_id: Some(params.message_id),
+                interaction_mode: None,
+            })
             .await;
         if switching
             && result.is_err()

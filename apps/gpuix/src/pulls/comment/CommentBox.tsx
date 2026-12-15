@@ -30,6 +30,7 @@ let pendingIds = 0
 export interface CommentBoxProps {
   /** The issue or pull request commented on. */
   target: GithubImageContext
+  pullHead?: string
   /** The comment as typed, shown until GitHub answers (`id` starts with `pending:`). */
   onPending: (comment: IssueComment) => void
   /** GitHub's copy of the pending comment. */
@@ -39,9 +40,9 @@ export interface CommentBoxProps {
   testId?: string
 }
 
-export function CommentBox({ target, onPending, onPosted, onFailed, testId = 'comment-box' }: CommentBoxProps) {
+export function CommentBox({ target, pullHead, onPending, onPosted, onFailed, testId = 'comment-box' }: CommentBoxProps) {
   const machine = usePullMachine(target.projectId)
-  const key = draftKey(pullProjectKey(target.projectId, machine), target.number, target.repo)
+  const key = draftKey((pullHead == null ? "" : "pr:") + pullProjectKey(target.projectId, machine), target.number, target.repo)
   const [draft, setDraft] = useState(() => ({ key, text: readDraft(key) }))
   const text = draft.key === key ? draft.text : readDraft(key)
   const [blocked, setBlocked] = useState<{ key: string; error: Error } | null>(null)
@@ -58,7 +59,11 @@ export function CommentBox({ target, onPending, onPosted, onFailed, testId = 'co
     const { projectId, number, repo } = target
     change('')
     onPending(pending)
-    void prCall(projectId, 'github.issue.comment', { project_id: projectId, number, body, ...(repo ? { repo } : {}) }, machine).then(
+    const params = { project_id: projectId, number, body, ...(repo ? { repo } : {}) }
+    const posting = pullHead == null
+      ? prCall(projectId, 'github.issue.comment', params, machine)
+      : prCall(projectId, 'github.pr.action', { ...params, action: 'comment', head_sha: pullHead, inline_comments: [] }, machine).then(() => pending)
+    void posting.then(
       comment => onPosted(pending.id, comment),
       error => {
         onFailed(pending.id)

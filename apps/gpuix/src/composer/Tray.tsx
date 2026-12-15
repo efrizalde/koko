@@ -3,7 +3,7 @@
 // `views/Draft.tsx`): an attached Up next task, Checkout / New worktree, and
 // the branch to start from. The project is picked by the new chat's headline
 // (ADE-62), so it has no chip here. Menus open upward, 8px from the chip.
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Presence } from '../motion/Presence.tsx'
 import { popTransform } from '../kit/Pop.tsx'
 import { EASE } from '../motion/tokens.ts'
@@ -21,7 +21,7 @@ import type { GitBranchesResult, MachineId, Project, ProjectId, TaskItem } from 
 import type { ReactNode } from 'react'
 import { useApp } from '../state.ts'
 import { PickerChip } from '../kit/PickerChip.tsx'
-import { prepareSearchQuery, rankSearchMatches } from '../../../../packages/koko-client/src/searchText.ts'
+import { foldSearchText, prepareSearchQuery, searchTextMatch } from '../../../../packages/koko-client/src/searchText.ts'
 import { HighlightedLabel } from '../kit/HighlightedLabel.tsx'
 import { SearchField } from '../kit/SearchField.tsx'
 import { G } from './glyphs.ts'
@@ -207,6 +207,7 @@ function BranchChip({ projectId, machineId, useWorktree }: { projectId: ProjectI
 
 /** The branch list never grows past this; it scrolls inside the menu instead. */
 const LIST_HEIGHT = 280
+const PAGE_SIZE = 32
 
 /** `BranchTrayChip`: the branch to start from, and a worktree toggle. `branches` is null while they load; `fetching`
  *  while the remotes are fetched behind the list. Remote-tracking branches come after the local ones. */
@@ -231,9 +232,25 @@ export function BranchTrayChip({
   const t = useTheme()
   const [query, setQuery] = useState('')
   const shown = baseBranch ?? branches?.current ?? 'Current branch'
-  const ranked = query.trim() ? rankSearchMatches(branches?.branches ?? [], (b) => b.name, prepareSearchQuery(query)) : null
-  const rangesByBranch = new Map(ranked?.map((entry) => [entry.item.name, entry.match.ranges]))
-  const matches = ranked ? ranked.map((entry) => entry.item) : (branches?.branches ?? [])
+  const [page, setPage] = useState(0)
+  const searchable = !!query.trim()
+  const index = useMemo(() => searchable ? branches?.branches.map(branch => ({
+    branch, folded: foldSearchText(branch.name), exact: branch.name.normalize('NFC').toLowerCase(),
+  })) : undefined, [branches, searchable])
+  const matches = useMemo(() => {
+    if (!index) return branches?.branches ?? []
+    const needle = prepareSearchQuery(query)
+    if (!needle.folded) return []
+    const exact = []
+    const folded = []
+    for (const entry of index) {
+      if (!entry.folded.includes(needle.folded)) continue
+      if (entry.exact.includes(needle.exact)) exact.push(entry.branch)
+      else folded.push(entry.branch)
+    }
+    return exact.concat(folded)
+  }, [branches, index, query])
+  const start = Math.min(page, Math.max(0, Math.ceil(matches.length / PAGE_SIZE) - 1)) * PAGE_SIZE
   return (
     <PickerMenu
       testId="tray-branch"
@@ -242,6 +259,7 @@ export function BranchTrayChip({
       sideOffset={8}
       width={288}
       onOpenChange={(open) => {
+        setPage(0)
         setQuery('')
         if (open) onOpen()
       }}
@@ -258,8 +276,8 @@ export function BranchTrayChip({
       </div>
       {branches !== null && branches.branches.length > 0 && (
         <div style={{ display: 'flex', paddingLeft: 4, paddingRight: 4, paddingBottom: 4 }}>
-          <SearchField testId="tray-branch-search" label="Search branches" placeholder="Search branches" autoFocus width="100%" value={query} onChange={setQuery}
-            onSubmit={() => { const first = matches[0]; if (first) onBranch(first.name === branches.current ? null : first.name) }} />
+          <SearchField testId="tray-branch-search" label="Search branches" placeholder="Search branches" autoFocus width="100%" value={query} onChange={value => { setPage(0); setQuery(value) }}
+            onSubmit={() => { const first = matches[start]; if (first) onBranch(first.name === branches.current ? null : first.name) }} />
         </div>
       )}
       {branches === null ? (
@@ -275,12 +293,12 @@ export function BranchTrayChip({
           <Label color={t.textSecondary} truncate>{`No branches match “${query.trim()}”`}</Label>
         </PickerItem>
       ) : (
-        // A repository can have hundreds of branches: the list scrolls inside the menu instead of growing past the window.
-        <div style={{ display: 'flex', flexDirection: 'column', maxHeight: LIST_HEIGHT, overflowY: 'scroll' }}>
-          {matches.map((b) => (
-            <PickerItem key={b.name} id={`branch:${b.name}`} onSelect={() => onBranch(b.name === branches.current ? null : b.name)}>
+        // Only the current page registers menu items, regardless of repository size.
+        <div key={start} style={{ display: 'flex', flexDirection: 'column', maxHeight: LIST_HEIGHT, overflowY: 'scroll' }}>
+          {matches.slice(start, start + PAGE_SIZE).map((b) => (
+            <PickerItem key={b.name} testId={`tray-branch-item-${b.name}`} id={`branch:${b.name}`} onSelect={() => onBranch(b.name === branches.current ? null : b.name)}>
               <Icon source={G.branch} size={14} color={t.text} />
-              <HighlightedLabel text={b.name} ranges={rangesByBranch.get(b.name)} color={t.text} style={{ flexGrow: 1 }} />
+              <HighlightedLabel text={b.name} ranges={searchable ? searchTextMatch(b.name, query)?.ranges : undefined} color={t.text} style={{ flexGrow: 1 }} />
               {(b.is_current || b.remote) && (
                 <Label color={muted(t, 0.7)} style={{ flexShrink: 0 }}>
                   {b.is_current ? 'current' : 'remote'}
@@ -291,6 +309,11 @@ export function BranchTrayChip({
           ))}
         </div>
       )}
+      {matches.length > PAGE_SIZE && <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <PickerItem id="__prev" keepOpen disabled={start === 0} onSelect={() => setPage(start / PAGE_SIZE - 1)}><Label color={t.text}>Previous</Label></PickerItem>
+        <Label color={t.textSecondary} size={12}>{`${start + 1}–${Math.min(start + PAGE_SIZE, matches.length)} of ${matches.length}`}</Label>
+        <PickerItem testId="tray-branch-next" id="__next" keepOpen disabled={start + PAGE_SIZE >= matches.length} onSelect={() => setPage(start / PAGE_SIZE + 1)}><Label color={t.text}>Next</Label></PickerItem>
+      </div>}
       <PickerSeparator />
       <PickerItem id="__worktree" keepOpen onSelect={() => onWorktree(!useWorktree)} style={{ paddingLeft: 10, paddingRight: 10 }}>
         <Icon source={G.worktree} size={14} color={t.text} />

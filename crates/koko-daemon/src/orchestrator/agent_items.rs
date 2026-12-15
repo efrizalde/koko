@@ -751,11 +751,14 @@ impl Orchestrator {
                 self.inner.agent_items.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).allowed_threads.insert(thread.id);
                 Ok(None)
             }
-            DaemonAnswer::Decided(ApprovalDecision::Deny { reason }) => Err(anyhow!(
-                "The user declined: {}{}. Do not retry; continue without it or ask the user.",
-                write.summary,
-                reason.map(|reason| format!(" ({reason})")).unwrap_or_default()
-            )),
+            DaemonAnswer::Decided(ApprovalDecision::Deny { reason }) => Err(match koko_drivers::approval_end_message(reason.as_deref()) {
+                Some(message) => anyhow!("{message} ({}) Continue without it or ask the user.", write.summary),
+                None => anyhow!(
+                    "The user declined: {}{}. Do not retry; continue without it or ask the user.",
+                    write.summary,
+                    reason.map(|reason| format!(" ({reason})")).unwrap_or_default()
+                ),
+            }),
             DaemonAnswer::Decided(_) => Ok(Some(card)),
             DaemonAnswer::TurnEnded => bail!("The turn ended before the user answered. Nothing was saved."),
             DaemonAnswer::Pending => bail!(

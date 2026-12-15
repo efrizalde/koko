@@ -548,6 +548,8 @@ impl Orchestrator {
                 pending_completion: None,
                 internal: Some(InternalTurn { messages: Vec::new(), partial: String::new(), done: Some(done) }),
                 rotation_seed: None,
+                login_recovery: None,
+                login_recovery_attempted: false,
             });
         }
         live.touch();

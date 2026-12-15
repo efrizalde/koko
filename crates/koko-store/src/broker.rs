@@ -184,7 +184,7 @@ impl Store {
                 )
                 .optional()?;
             Ok(match payload.map(|text| serde_json::from_str::<EventPayload>(&text)).transpose()? {
-                Some(EventPayload::TurnStarted { message_id, message }) => Some((message_id, message)),
+                Some(EventPayload::TurnStarted { message_id, message, .. }) => Some((message_id, message)),
                 _ => None,
             })
         })

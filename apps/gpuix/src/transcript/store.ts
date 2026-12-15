@@ -257,7 +257,7 @@ export async function regenerateReply(threadId: ThreadId) {
  *  is null) into a new thread; the source is never changed. Returns the
  *  fork so the caller can open it. */
 export async function forkThread(threadId: ThreadId, turnId: TurnId | null, environment: ForkEnvironment) {
-  return rpc(threadId).call('threads.fork', { thread_id: threadId, turn_id: turnId, environment, operation_id: crypto.randomUUID() })
+  return rpc(threadId).call('threads.fork', { thread_id: threadId, turn_id: turnId, environment, side_chat: false, operation_id: crypto.randomUUID() })
 }
 
 // ---- earlier history (`loadEarlier`) ----

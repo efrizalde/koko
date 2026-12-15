@@ -12,7 +12,7 @@ use tokio::process::Command;
 use super::{AcpFlavor, Startup};
 use crate::{DriverError, DriverEvent, SessionConfig, SpawnedSession};
 
-/// A plain ACP flavor with a test-sized idle bound (the default is 30 minutes).
+/// A plain ACP flavor with a test-sized idle bound instead of the default budget.
 struct Wedge;
 
 impl AcpFlavor for Wedge {
@@ -150,7 +150,7 @@ async fn a_silent_agent_fails_its_turn_and_the_next_message_works() {
     let (_root, SpawnedSession { session, mut events }) = start("silent").await;
     session.send_message("m1", &UserMessage::text("Go")).await.unwrap();
     let failed = turn_end(&mut events, Duration::from_secs(10)).await.expect("the watchdog fails the silent turn");
-    let DriverEvent::TurnFailed { error, problem } = &failed else { panic!("{failed:?}") };
+    let DriverEvent::TurnFailed { error, problem, .. } = &failed else { panic!("{failed:?}") };
     assert!(error.contains("stopped responding"), "{error}");
     let problem = problem.as_ref().expect("a typed problem");
     assert_eq!(problem.action.as_ref().map(|action| action.id.as_str()), Some("retry"));
