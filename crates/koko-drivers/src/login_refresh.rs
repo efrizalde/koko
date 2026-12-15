@@ -104,7 +104,18 @@ async fn stored_expiry(context: &ProbeContext) -> Option<u64> {
     refreshable.then(|| oauth.get("expiresAt").and_then(Value::as_u64)).flatten()
 }
 
-fn direct_credential(context: &ProbeContext) -> bool {
+/// Whether `error` could be an expired stored login at all: expired-token
+/// wording, or a generic authentication failure an expired token also
+/// produces. Revoked and invalid credentials are never candidates, so the
+/// caller can fail those fast without holding the turn open.
+pub fn is_recovery_candidate(error: &str) -> bool {
+    let lower = error.to_ascii_lowercase();
+    !lower.contains("revoked") && !lower.contains("invalid api key") && (is_expired_token_failure(error) || is_generic_auth_failure(&lower))
+}
+
+/// Whether the turn runs on a direct credential instead of the stored
+/// OAuth login, in which case it is never recovered.
+pub fn has_direct_credential(context: &ProbeContext) -> bool {
     DIRECT_CREDENTIALS.iter().any(|key| {
         // An empty override suppresses the inherited value for named accounts.
         match context.env.get(*key) {
@@ -118,15 +129,11 @@ fn direct_credential(context: &ProbeContext) -> bool {
 /// `error`, when that failure is an expired token on a refreshable login.
 /// See the module docs for what never triggers a refresh.
 pub async fn refresh_claude_login(context: &ProbeContext, error: &str) -> LoginRefresh {
-    let lower = error.to_ascii_lowercase();
-    if lower.contains("revoked") || lower.contains("invalid api key") {
+    if !is_recovery_candidate(error) {
         return LoginRefresh::NotRefreshable;
     }
     let explicit = is_expired_token_failure(error);
-    if !explicit && !is_generic_auth_failure(&lower) {
-        return LoginRefresh::NotRefreshable;
-    }
-    if direct_credential(context) {
+    if has_direct_credential(context) {
         return LoginRefresh::NotRefreshable;
     }
     let lock = refresh_lock(context);

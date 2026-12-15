@@ -13,7 +13,7 @@
 //! (`login_borrow.rs` owns those).
 
 use super::*;
-use koko_drivers::login_refresh::{LoginRefresh, refresh_claude_login};
+use koko_drivers::login_refresh::{LoginRefresh, has_direct_credential, is_recovery_candidate, refresh_claude_login};
 
 /// The continuation sent when no real input arrived during the wait.
 const CONTINUATION: &str = "Your previous request failed because the login token had expired, before any response arrived. \
@@ -57,7 +57,9 @@ impl Orchestrator {
             koko_drivers::failure::classify(ProviderKind::ClaudeCode, error)
                 .is_some_and(|problem| problem.kind == koko_protocol::rpc::ProblemKind::SignedOut)
         });
-        if !signed_out {
+        // Revoked, invalid, and other non-expiry failures fail fast here
+        // instead of holding the turn open for a refresh that cannot help.
+        if !signed_out || !is_recovery_candidate(error) {
             return false;
         }
         let Some(thread) = self.inner.store.thread_get(thread_id).ok().flatten() else { return false };
@@ -73,6 +75,9 @@ impl Orchestrator {
         let settings = self.inner.settings.get();
         let binary = settings.providers.get(&ProviderKind::ClaudeCode).and_then(|provider| provider.binary.clone()).map(PathBuf::from);
         let context = koko_drivers::ProbeContext { binary, cwd: Some(PathBuf::from(&thread.cwd)), env };
+        if has_direct_credential(&context) {
+            return false;
+        }
         turn.login_recovery_attempted = true;
         // The failed attempt's accounting settles with the turn's end.
         if let Some(accounting) = accounting {
