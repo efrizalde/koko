@@ -135,6 +135,7 @@ export const SHARED_SETTINGS = [
   "tell_agents_about_koko",
   "ask_deadlines",
   "older_after",
+  "acp_idle_limit",
   "usage",
   "source_control",
 ] as const;

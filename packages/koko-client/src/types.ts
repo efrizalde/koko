@@ -3854,6 +3854,9 @@ export interface Settings {
   compaction?: CompactionSettings;
   /** "Move inactive threads to Older". Absent from a daemon older than 0.25 (no Older group). */
   older_after?: OlderAfter;
+  /** How long an ACP agent may go without turn progress before its turn fails as stopped
+   * responding. Absent: each agent's own default bound. Applies to new turns only. */
+  acp_idle_limit?: AcpIdleLimit;
   /** What happens when a thread settles, by project id. Absent: everything off. */
   thread_cleanup?: Record<string, ThreadCleanupSettings>;
   /** Per-model prices and model mappings for usage cost totals. Absent: agent-reported costs only. */
@@ -3897,6 +3900,19 @@ export interface UsageSettings {
 
 /** How long a top-level thread goes without a turn before it moves to its project's Older group. */
 export type OlderAfter = "never" | "three_days" | "seven_days" | "thirty_days";
+
+/** The ACP idle-progress watchdog bound: each agent's own default, a fixed number of
+ * minutes without progress, or off (a wedged agent then holds its turn until stopped). */
+export type AcpIdleLimit =
+  | "provider_default"
+  | "five_minutes"
+  | "ten_minutes"
+  | "fifteen_minutes"
+  | "twenty_minutes"
+  | "thirty_minutes"
+  | "sixty_minutes"
+  | "two_hours"
+  | "off";
 
 /** Limits for `koko_agent_delegate`, read each time an agent delegates. */
 export interface OrchestrationSettings {
