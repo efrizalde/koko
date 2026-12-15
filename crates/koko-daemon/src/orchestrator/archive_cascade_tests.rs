@@ -87,11 +87,19 @@ async fn pinned_running_waiting_and_other_project_children_stay_active() {
     fixture.store.thread_upsert(&awaiting).unwrap();
 
     let mut other_project = cascade_child(&fixture, parent.id, DelegationStatus::Completed);
+    let other_project_original = other_project.id;
     other_project.project_id = Uuid::now_v7();
-    // A new row, so the project change lands (an upsert keeps project_id).
+    // A new row, so the project change lands (an upsert keeps project_id);
+    // a fresh delegation identity too, or the task index rejects the copy.
     other_project.id = Uuid::now_v7();
+    if let Some(delegation) = other_project.delegation.as_mut() {
+        delegation.task_id = Uuid::now_v7();
+        delegation.operation_id = Uuid::now_v7();
+    }
     fixture.store.thread_upsert(&other_project).unwrap();
-
+    // Drop the same-project original cascade_child inserted; only the
+    // other-project copy should exist.
+    fixture.store.thread_delete(other_project_original).unwrap();
     let queued = cascade_child(&fixture, parent.id, DelegationStatus::Completed);
     o.enqueue(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: queued.id, message: UserMessage::text("later") }).unwrap();
 

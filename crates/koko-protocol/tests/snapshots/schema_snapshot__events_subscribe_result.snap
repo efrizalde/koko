@@ -588,6 +588,14 @@ expression: schema_for!(EventsSubscribeResult)
             "null"
           ]
         },
+        "archived_with": {
+          "description": "Set while this thread is archived because the thread named here was\narchived and this finished child went with it (#457). Restoring that\nthread brings back exactly the children carrying its id; archiving or\nrestoring this thread on its own clears it. Only the archive cascade\nwrites it; a thread upsert never touches it.",
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "uuid"
+        },
         "tags": {
           "description": "The person's own labels for organizing the sidebar (urgent, waiting,\nexperiment). Only `threads.update` writes them; they never reach the\nagent. Bounded by [`normalize_thread_tags`].",
           "type": "array",
