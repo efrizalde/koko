@@ -167,9 +167,27 @@ impl Connection {
         tokio::time::sleep(Duration::from_millis(100)).await;
         let tail = stdio.stderr.lock().await.clone();
         stdio.kill().await;
-        let line = tail.lines().rev().find(|line| !line.trim().is_empty()).map(str::trim).unwrap_or("");
-        if line.is_empty() { error } else { anyhow!("{error} It said: {}", bounded(line, 300)) }
+        let said = last_words(&tail);
+        if said.is_empty() { error } else { anyhow!("{error} It said: {said}") }
     }
+}
+
+/// The last few lines a failing server wrote, joined: a message such as cmd.exe's "'…' is not
+/// recognized as an internal or external command, operable program or batch file." spans two lines,
+/// and only the first names what is broken.
+pub(crate) fn last_words(stderr: &str) -> String {
+    let lines: Vec<&str> = stderr.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
+    let mut picked: Vec<&str> = Vec::new();
+    let mut length = 0;
+    for line in lines.iter().rev().take(3) {
+        if !picked.is_empty() && length + line.len() > 400 {
+            break;
+        }
+        length += line.len() + 1;
+        picked.push(line);
+    }
+    picked.reverse();
+    bounded(&picked.join(" "), 500)
 }
 
 pub(crate) fn bounded(text: &str, max: usize) -> String {
@@ -187,6 +205,9 @@ type Pending = Arc<std::sync::Mutex<HashMap<u64, oneshot::Sender<Value>>>>;
 
 struct Stdio {
     child: Mutex<Option<tokio::process::Child>>,
+    /// Everything the server started: a `.cmd` launcher's `node`, a `npx` child. Stopping the root
+    /// alone leaves those running, on Windows above all, where killing `cmd.exe` keeps its children.
+    tree: std::sync::Mutex<Option<koko_drivers::process_tree::ProcessTree>>,
     stdin: Arc<Mutex<tokio::process::ChildStdin>>,
     pending: Pending,
     closed: Arc<AtomicBool>,
@@ -195,7 +216,7 @@ struct Stdio {
 
 impl Stdio {
     fn spawn(program: &std::path::Path, args: &[String], cwd: Option<&str>, env: &BTreeMap<String, String>) -> Result<Self> {
-        let mut command = launch_command(program, args).no_window();
+        let mut command = launch_command(program, args)?.no_window();
         command
             .envs(env)
             .stdin(std::process::Stdio::piped())
@@ -205,7 +226,11 @@ impl Stdio {
         if let Some(cwd) = cwd {
             command.current_dir(cwd);
         }
+        // Its own process group, so a stop reaches every process the server started.
+        #[cfg(unix)]
+        command.process_group(0);
         let mut child = command.spawn().with_context(|| format!("Koko couldn't start {}.", program.display()))?;
+        let tree = child.id().map(koko_drivers::process_tree::ProcessTree::new);
         let stdin = child.stdin.take().context("the server's input is unavailable")?;
         let stdout = child.stdout.take().context("the server's output is unavailable")?;
         let stderr_pipe = child.stderr.take();
@@ -263,7 +288,7 @@ impl Stdio {
                 }
             }
         });
-        Ok(Self { child: Mutex::new(Some(child)), stdin, pending, closed, stderr })
+        Ok(Self { child: Mutex::new(Some(child)), tree: std::sync::Mutex::new(tree), stdin, pending, closed, stderr })
     }
 
     async fn send(&self, message: &Value) -> Result<()> {
@@ -285,8 +310,15 @@ impl Stdio {
         reply
     }
 
+    /// Stop the server and everything it started.
     async fn kill(&self) {
-        if let Some(mut child) = self.child.lock().await.take() {
+        let tree = self.tree.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let child = self.child.lock().await.take();
+        // The whole group or job first: on Windows the root's children can't be found once it is gone.
+        if let Some(tree) = tree {
+            tree.kill_now();
+        }
+        if let Some(mut child) = child {
             let _ = child.start_kill();
             let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
         }
@@ -295,19 +327,74 @@ impl Stdio {
 }
 
 /// The program as the operating system starts it. A Windows `.cmd` or `.bat` (such as `npx`) needs
-/// `cmd.exe` to run.
-fn launch_command(program: &std::path::Path, args: &[String]) -> tokio::process::Command {
-    let script = cfg!(windows)
-        && matches!(program.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref(), Some("cmd" | "bat"));
-    if script {
+/// `cmd.exe` to run, with a command line Koko writes itself: see [`batch_command_line`].
+fn launch_command(program: &std::path::Path, args: &[String]) -> Result<tokio::process::Command> {
+    #[cfg(windows)]
+    if is_batch(program) {
+        let program = program.to_str().context("The server's path isn't valid text.")?;
         let mut command = tokio::process::Command::new("cmd.exe");
-        command.arg("/d").arg("/c").arg(program).args(args);
-        command
-    } else {
-        let mut command = tokio::process::Command::new(program);
-        command.args(args);
-        command
+        command.raw_arg(batch_command_line(program, args)?);
+        return Ok(command);
     }
+    let mut command = tokio::process::Command::new(program);
+    command.args(args);
+    Ok(command)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn is_batch(program: &std::path::Path) -> bool {
+    matches!(program.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).as_deref(), Some("cmd" | "bat"))
+}
+
+/// What follows `cmd.exe` to run a batch file with `args` passed through as they are:
+/// `/e:ON /v:OFF /d /c ""<script>" <arg> ..."`. cmd.exe removes the outer pair of quotes, so a
+/// script path with spaces stays one word even when an argument has spaces too. An argument with a
+/// space or a character cmd.exe treats specially is quoted, a `"` in it is doubled, and each `%` is
+/// written as `%%cd:~,%`, which cmd.exe turns back into `%` without expanding a variable, so
+/// `%USERNAME%` reaches the server as typed. Line breaks and NUL can't be passed safely and are refused.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn batch_command_line(script: &str, args: &[String]) -> Result<String> {
+    if script.contains(['"', '\r', '\n', '\0']) {
+        bail!("The server's path can't contain quotes or line breaks.");
+    }
+    let mut line = String::from("/e:ON /v:OFF /d /c \"\"");
+    line.push_str(script);
+    line.push('"');
+    for arg in args {
+        if arg.contains(['\r', '\n', '\0']) {
+            bail!("An argument can't contain a line break when the server is a .cmd or .bat file.");
+        }
+        line.push(' ');
+        let quote = arg.is_empty() || arg.contains(|c: char| c.is_whitespace() || "&|<>^()!\"%,;=".contains(c));
+        if quote {
+            line.push('"');
+        }
+        let mut backslashes = 0;
+        for c in arg.chars() {
+            match c {
+                '\\' => {
+                    backslashes += 1;
+                    line.push(c);
+                    continue;
+                }
+                '"' => {
+                    // Backslashes before a quote are doubled, then the quote is doubled.
+                    line.extend(std::iter::repeat_n('\\', backslashes));
+                    line.push_str("\"\"");
+                }
+                '%' => line.push_str("%%cd:~,%"),
+                c => line.push(c),
+            }
+            backslashes = 0;
+        }
+        if quote {
+            // Trailing backslashes would escape the closing quote.
+            line.extend(std::iter::repeat_n('\\', backslashes));
+            line.push('"');
+        }
+    }
+    line.push('"');
+    Ok(line)
 }
 
 /// Deliver a reply to its waiting request, or answer a request the server sent.

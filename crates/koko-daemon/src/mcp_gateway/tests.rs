@@ -260,3 +260,103 @@ fn tool_names_and_expansion() {
     assert_eq!(expand("${KOKO_GATEWAY_MISSING:-dflt}/${KOKO_GATEWAY_MISSING}"), "dflt/");
     assert_eq!(expand("keep ${not valid} and ${open"), "keep ${not valid} and ${open");
 }
+
+/// Whether `pid` still runs (a zombie waiting for its reaper counts as stopped).
+#[cfg(unix)]
+fn running(pid: u32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat"))
+        .map(|stat| stat.rsplit(')').next().and_then(|rest| rest.split_whitespace().next()) != Some("Z"))
+        .unwrap_or(false)
+}
+
+#[cfg(unix)]
+async fn stopped(pid: u32) -> bool {
+    for _ in 0..60 {
+        if !running(pid) {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    false
+}
+
+/// A launcher that starts a child and then the real server, like a `.cmd` starting `node`: a stop or
+/// restart must end the child too, not only the launcher.
+#[cfg(unix)]
+#[tokio::test]
+async fn stopping_a_server_stops_everything_it_started() {
+    let Some(python) = python() else { return };
+    if !std::path::Path::new("/proc/self/stat").exists() {
+        return;
+    }
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway");
+    let (gateway, _, _) = gateway(dir.path());
+    let script = dir.path().join("fake_server.py");
+    std::fs::write(&script, FAKE_SERVER).unwrap();
+    let pidfile = dir.path().join("child.pid");
+    let launcher = format!("sleep 300 & echo $! > '{}'; '{}' '{}'", pidfile.display(), python.display(), script.display());
+    gateway
+        .save_server(McpGatewaySaveServerParams {
+            server: McpGatewayServer {
+                name: "launched".into(),
+                enabled: true,
+                transport: McpGatewayTransport::Stdio {
+                    command: "sh".into(),
+                    args: vec!["-c".into(), launcher],
+                    cwd: None,
+                    env: BTreeMap::new(),
+                },
+                scope: McpGatewayScope::default(),
+            },
+            previous_name: None,
+        })
+        .await
+        .unwrap();
+    gateway.set_enabled(true).await.unwrap();
+    let child = |gateway: &McpGateway| {
+        let gateway = gateway.clone();
+        let pidfile = pidfile.clone();
+        async move {
+            let view = gateway.check("launched").await.unwrap();
+            assert_eq!(view.status.state, McpGatewayServerState::Connected, "{:?}", view.status.problem);
+            std::fs::read_to_string(&pidfile).unwrap().trim().parse::<u32>().unwrap()
+        }
+    };
+    let first = child(&gateway).await;
+    assert!(running(first));
+    // A restart stops the old launcher's child before starting a new one.
+    let second = child(&gateway).await;
+    assert_ne!(first, second);
+    assert!(stopped(first).await, "a restart left the old server's child running");
+    gateway.remove_server("launched").await.unwrap();
+    assert!(stopped(second).await, "removing the server left its child running");
+}
+
+#[test]
+fn batch_files_get_a_command_line_cmd_exe_cannot_misread() {
+    let args = |list: &[&str]| list.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    // A script path with spaces and an argument with spaces: the outer pair is cmd.exe's to remove.
+    assert_eq!(
+        client::batch_command_line(r"C:\Program Files\nodejs\npx.cmd", &args(&["-y", r"C:\My Docs"])).unwrap(),
+        r#"/e:ON /v:OFF /d /c ""C:\Program Files\nodejs\npx.cmd" -y "C:\My Docs"""#
+    );
+    // `%` never expands a variable; metacharacters stay inside quotes; quotes are doubled.
+    assert_eq!(
+        client::batch_command_line(r"C:\x.cmd", &args(&["%USERNAME%", "a&b", r#"say "hi""#, ""])).unwrap(),
+        r#"/e:ON /v:OFF /d /c ""C:\x.cmd" "%%cd:~,%USERNAME%%cd:~,%" "a&b" "say ""hi""" """"#
+    );
+    // Trailing backslashes can't escape the closing quote.
+    assert_eq!(client::batch_command_line(r"C:\x.cmd", &args(&[r"C:\a b\"])).unwrap(), r#"/e:ON /v:OFF /d /c ""C:\x.cmd" "C:\a b\\"""#);
+    assert!(client::batch_command_line(r"C:\x.cmd", &args(&["a\nb"])).is_err());
+    assert!(client::batch_command_line("C:\\x\".cmd", &[]).is_err());
+}
+
+#[test]
+fn a_start_error_keeps_the_line_that_names_the_problem() {
+    let said = client::last_words(
+        "noise\r\n'C:\\Program' is not recognized as an internal or external command,\r\noperable program or batch file.\r\n\r\n",
+    );
+    assert!(said.contains("'C:\\Program' is not recognized"), "{said}");
+    assert!(said.ends_with("operable program or batch file."), "{said}");
+    assert_eq!(client::last_words("\n \n"), "");
+}
