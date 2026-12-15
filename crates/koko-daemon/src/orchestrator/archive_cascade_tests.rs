@@ -88,7 +88,11 @@ async fn pinned_running_waiting_and_other_project_children_stay_active() {
 
     let mut other_project = cascade_child(&fixture, parent.id, DelegationStatus::Completed);
     let other_project_original = other_project.id;
-    other_project.project_id = Uuid::now_v7();
+    let mut elsewhere = fixture.project.clone();
+    elsewhere.id = Uuid::now_v7();
+    elsewhere.name = "elsewhere".into();
+    fixture.store.project_insert(&elsewhere).unwrap();
+    other_project.project_id = elsewhere.id;
     // A new row, so the project change lands (an upsert keeps project_id);
     // a fresh delegation identity too, or the task index rejects the copy.
     other_project.id = Uuid::now_v7();
