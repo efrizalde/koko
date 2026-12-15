@@ -864,9 +864,10 @@ mod schedule_tests {
         assert_eq!(t.fixture.store.schedule_get(schedule.id).unwrap().unwrap().next_run_at, None, "no due time while it runs");
         t.finish_turn().await;
         let ended = eventually(|| async { t.runs(schedule.id)[0].ended_at }).await;
+        // Stored due times keep millisecond precision; the run's end keeps more.
         assert_eq!(
-            t.fixture.store.schedule_get(schedule.id).unwrap().unwrap().next_run_at,
-            Some(ended + chrono::Duration::minutes(30)),
+            t.fixture.store.schedule_get(schedule.id).unwrap().unwrap().next_run_at.map(|next| next.timestamp_millis()),
+            Some((ended + chrono::Duration::minutes(30)).timestamp_millis()),
             "the interval counts from the run's end"
         );
 
