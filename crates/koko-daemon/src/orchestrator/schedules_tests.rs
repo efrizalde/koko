@@ -371,9 +371,8 @@ mod schedule_tests {
         assert_eq!(schedule.delivery, ScheduleDelivery::SteerOrStart);
         let first = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
         let thread_id = first.thread_id.unwrap();
-        // Wait until the agent actually has the prompt, so its live session can take a steer.
-        let agent = eventually(|| async { t.drivers.lock().unwrap().last().cloned() }).await;
-        eventually(|| async { agent.transcript().await.contains("nightly build").then_some(()) }).await;
+        // Wait until the live session exists, so steering is not refused while the agent starts.
+        eventually(|| async { t.fixture.orchestrator.inner.sessions.lock().await.get(&thread_id).cloned() }).await;
         // The turn is still running: the next run steers into it instead of waiting behind it.
         let steered = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
         assert_eq!(
