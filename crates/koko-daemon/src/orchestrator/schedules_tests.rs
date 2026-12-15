@@ -390,6 +390,7 @@ mod schedule_tests {
             move_out_of_older: false,
             diff_layout: None,
             tags: None,
+            interaction_mode: None,
         };
         t.fixture.orchestrator.update_thread_fields(pin(true)).unwrap();
         agent.finish("").await;

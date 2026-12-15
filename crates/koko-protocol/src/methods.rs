@@ -15,6 +15,7 @@ use crate::event::ThreadEvent;
 use crate::fork::*;
 use crate::forward::*;
 use crate::login_broker::*;
+use crate::mcp_gateway::*;
 use crate::model::*;
 use crate::move_thread::*;
 use crate::network::*;
@@ -7154,6 +7155,25 @@ pub struct NotesChangedNotification {
     pub purged_id: Option<NoteId>,
 }
 
+// ---- MCP gateway (#201) ----
+
+method!(McpGatewayGet, "mcp_gateway.get", Some(Scope::OrchestrationRead), Empty, McpGatewayView);
+// Configuring the gateway decides which programs this machine starts, so every change asks a step-up of a paired device.
+method!(McpGatewaySetEnabled, "mcp_gateway.set_enabled", Some(Scope::OrchestrationOperate), McpGatewaySetEnabledParams, McpGatewayView);
+method!(McpGatewaySaveServer, "mcp_gateway.save_server", Some(Scope::OrchestrationOperate), McpGatewaySaveServerParams, McpGatewayView);
+method!(McpGatewayRemoveServer, "mcp_gateway.remove_server", Some(Scope::OrchestrationOperate), McpGatewayServerRef, McpGatewayView);
+// Start (or restart) one server now and list its tools.
+method!(McpGatewayCheck, "mcp_gateway.check", Some(Scope::OrchestrationOperate), McpGatewayServerRef, McpGatewayServerView);
+method!(
+    McpGatewayOperations,
+    "mcp_gateway.operations",
+    Some(Scope::OrchestrationRead),
+    McpGatewayOperationsParams,
+    McpGatewayOperationsResult
+);
+// Servers named in the agents' own settings on this machine, read without starting any.
+method!(McpGatewayFound, "mcp_gateway.found", Some(Scope::OrchestrationRead), Empty, McpGatewayFoundResult);
+
 // ---- schedules (#297) ----
 
 method!(SchedulesList, "schedules.list", Some(Scope::OrchestrationRead), SchedulesListParams, SchedulesListResult);
@@ -8166,6 +8186,13 @@ registry!(
     PeerAccountsList,
     PeerThreadCreate,
     PeerThreadSend,
+    McpGatewayGet,
+    McpGatewaySetEnabled,
+    McpGatewaySaveServer,
+    McpGatewayRemoveServer,
+    McpGatewayCheck,
+    McpGatewayOperations,
+    McpGatewayFound,
     SchedulesList,
     SchedulesGet,
     SchedulesCreate,

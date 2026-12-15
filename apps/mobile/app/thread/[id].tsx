@@ -64,6 +64,7 @@ import {
   createTurnRows,
   type TurnRow,
 } from "../../src/state/turnRows";
+import { useTranscriptDensity } from "../../src/state/transcriptDensity";
 import { clearPinJump, pendingPinJump, pinNeedsExpand, pinRowIndex, subscribePinJump } from "../../src/state/pins";
 import { flushReadingPositions, readReadingPosition, rememberReadingPosition } from "../../src/state/readingPosition";
 import { planRestore, restoreOffset, scrollSample } from "../../src/state/readingPositionModel";
@@ -99,15 +100,29 @@ const messageAttachments = (message: UserMessage) => message.parts.filter((part)
 
 /** A new chat whose create failed: the message stays above, with Try again (same thread id) and Edit. */
 function NewChatFailed({ chat, onEdit }: { chat: NewChat; onEdit: () => void }) {
+  // Dismissed for this failure only: a new failure (another message id or error) shows again.
+  // The prompt above stays readable and copyable either way, and sending from the composer
+  // still retries the chat first, with the first prompt unchanged.
+  const [dismissedFor, setDismissedFor] = useState<string | null>(null);
+  const failure = `${chat.messageId}:${chat.error ?? ""}`;
+  if (dismissedFor === failure) return null;
   return (
     <View>
+      <T variant="footnote" tone="negative" style={{ paddingHorizontal: 16, fontWeight: "600" }}>
+        This chat could not start
+      </T>
       <ErrorBanner
         error={chat.error || NEW_CHAT_FAILED}
         onRetry={() => void newChats.retry(chat.threadId)}
       />
-      <Tap label="Edit message" onPress={onEdit} style={{ alignSelf: "flex-start", paddingVertical: 8, paddingHorizontal: 16 }}>
-        <T variant="label" tone="secondary">Edit message</T>
-      </Tap>
+      <View style={{ flexDirection: "row" }}>
+        <Tap label="Edit message" onPress={onEdit} style={{ alignSelf: "flex-start", paddingVertical: 8, paddingHorizontal: 16 }}>
+          <T variant="label" tone="secondary">Edit message</T>
+        </Tap>
+        <Tap label="Dismiss" onPress={() => setDismissedFor(failure)} style={{ alignSelf: "flex-start", paddingVertical: 8, paddingHorizontal: 16 }}>
+          <T variant="label" tone="secondary">Dismiss</T>
+        </Tap>
+      </View>
     </View>
   );
 }
@@ -302,13 +317,16 @@ function ThreadScreenBody() {
     [app.error, app.activeId],
   );
   const projectRows = useMemo(() => createTurnRows(id), [id]);
+  // Transcript density (#38): this device's choice applies to the row
+  // projection at once; the list keeps its place through its row keys.
+  const { density } = useTranscriptDensity();
   // Failed follow-ups stay as bubbles with Retry and Edit until the real message arrives.
   const pendingSent = usePendingSends(id);
   const transcriptBlocks = useMemo(() => withPending(snapshot.blocks, pendingSent), [snapshot.blocks, pendingSent]);
   useEffect(() => settlePending(id, snapshot.blocks), [id, snapshot.blocks]);
   const baseRows = useMemo(
-    () => projectRows(transcriptBlocks, expandedTurns, snapshot.openingGap),
-    [projectRows, transcriptBlocks, expandedTurns, snapshot.openingGap],
+    () => projectRows(transcriptBlocks, expandedTurns, density, snapshot.openingGap),
+    [projectRows, transcriptBlocks, expandedTurns, density, snapshot.openingGap],
   );
   const projectOutgoing = useMemo(() => createOutgoingProjection(), [id]);
   const outgoingRows = useMemo(
@@ -622,6 +640,9 @@ function ThreadScreenBody() {
   }, [id, snapshot.loaded, snapshot.blocks.length]);
   const chat = useNewChat(id);
   const [editPrompt, setEditPrompt] = useState("");
+  // The composer holds an edited first message (Edit on the failed banner): its next send replaces
+  // the first prompt. Any other send is a follow-up and must keep the first prompt ahead of it.
+  const editingFirst = useRef(false);
   const [restoreLines, setRestoreLines] = useState<string[] | undefined>(undefined);
   const [editAttachments, setEditAttachments] = useState<ContentPart[] | undefined>(undefined);
   // The daemon made this chat under its own id (an older daemon ignores ours): follow it.
@@ -759,11 +780,19 @@ function ThreadScreenBody() {
       // A new chat the daemon has not made yet: an edited first message goes through its create
       // again (same thread id), and a follow-up waits for the create to finish first.
       if (newChats.uncreated(id)) {
-        if (newChats.get(id)!.state === "failed") {
+        if (newChats.get(id)!.state === "failed" && editingFirst.current) {
+          editingFirst.current = false;
           const messageId = newThreadId();
           const done = await newChats.retry(id, { message, messageId });
           if (done?.state === "failed") throw new Error(done.error);
           return { threadId: id, messageId };
+        }
+        if (newChats.get(id)!.state === "failed") {
+          // A follow-up typed while the failure showed: the first prompt retries first, unchanged,
+          // then this message sends behind it below. It never replaces the first prompt.
+          const done = await newChats.retry(id);
+          if (done?.state === "failed") throw new Error(done.error);
+          if (done?.state === "waiting") throw new Error(`${waitingLabel(done.machineName ?? "that machine")}. You can send again once it has the chat.`);
         }
         // Queued for a machine that is away: there is no thread to send into until it takes the chat.
         if (newChats.get(id)!.state === "waiting") throw new Error(`${waitingLabel(newChats.get(id)!.machineName ?? "that machine")}. You can send again once it has the chat.`);
@@ -954,7 +983,7 @@ function ThreadScreenBody() {
               <View style={{ gap: 16 }}>
                 {subagent && thread && <SubagentEndRow thread={thread} />}
                 {chat?.state === "failed" && (
-                  <NewChatFailed chat={chat} onEdit={() => { setEditPrompt(messageText(chat.message)); setEditAttachments(messageAttachments(chat.message)); }} />
+                  <NewChatFailed chat={chat} onEdit={() => { editingFirst.current = true; setEditPrompt(messageText(chat.message)); setEditAttachments(messageAttachments(chat.message)); }} />
                 )}
                 <ErrorBanner
                   error={error}
@@ -1061,10 +1090,13 @@ function ThreadScreenBody() {
                   thread?.status === "archived" ||
                   !!thread?.moved ||
                   !!thread?.inbound ||
+                  !!thread?.read_only ||
                   (subagent && !subagentWorking)
                 }
                 placeholder={
-                  thread?.inbound
+                  thread?.read_only && !thread?.subagent
+                    ? "This thread is read-only. It can no longer be continued."
+                    : thread?.inbound
                     ? "This thread only records tool calls from another machine"
                     : thread?.moved
                     ? "This thread is moving or has moved to another machine"

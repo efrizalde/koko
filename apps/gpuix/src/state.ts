@@ -1,6 +1,6 @@
 import { problemSentence } from './problems/sentence.ts'
 import { threadLeaveBlocked } from './dock/leaveGuard.ts'
-import { activeEnvironment, environmentEndpoint } from './shell/environment.ts'
+import { activeEnvironment, environmentEndpoint, prepareLocalDaemonStartup } from './shell/environment.ts'
 import { machineHub } from './machines/index.ts'
 import { orNullWhenAway, useMachineLive } from './machines/away.ts'
 import { OfflineError } from '../../../packages/koko-client/src/machineClient.ts'
@@ -20,7 +20,7 @@ import { environmentKey } from './shell/environment.ts'
 import { gpuixConfigDir } from './platform/os.ts'
 import { backgroundTimers, cacheableState, transcriptCache } from './transcript/diskCache.ts'
 import { openThreadStream, type OpenStream } from './transcript/openFlow.ts'
-import { disposeSyncing, forgetWarm, isCapable, learnCapable, noteCachedSeq, startSyncing, stopSyncing, takePrefetched } from './transcript/warm.ts'
+import { clearStartupIndex, disposeSyncing, forgetWarm, isCapable, learnCapable, noteCachedSeq, registerStartupIndex, settleStartupIndex, startSyncing, startupIndexFor, stopSyncing, takePrefetched } from './transcript/warm.ts'
 import { createThreadPrefetch, keepsRunningInBackground, sessionsToDrop } from './transcript/warmPolicy.ts'
 import { createLinger } from '../../../packages/koko-client/src/threadWarmth.ts'
 import { applyThreadList, hasListCursor, moreParams, refreshParams, FIRST_LIST_SETTLED_LIMIT, type ThreadListState } from '../../../packages/koko-client/src/threadListCursor.ts'
@@ -501,6 +501,7 @@ export function resetClient() {
   for (const [id, pane] of panes) panes.set(id, { ...pane, open: emptyThreadState(), generation: pane.generation + 1 })
   mirrorFocus(); emit()
   const previous = client
+  if (previous) clearStartupIndex(previous)
   client = null
   machineHub().releasePrimary()
   clearTimeout(retryTimer); refreshing = null; refreshAgain = false
@@ -508,8 +509,15 @@ export function resetClient() {
   previous?.close()
 }
 
+/** A cold local start not yet consumed by the first connection: its restored chats may verify against the startup index (#530). */
+let coldStartPending = false
+let coldStartConsumed = false
+
 export async function connect() {
   if (client) return
+  // Before the endpoint (and, from `main.tsx`, before the window): a cold local start begins its login-shell
+  // PATH lookup here so it overlaps window setup, and carries the cold hint to the first restore.
+  if (!coldStartConsumed && prepareLocalDaemonStartup().cold) coldStartPending = true
   const attempt = ++connectionAttempt
   startupMark('endpoint-start')
   let ep
@@ -535,8 +543,14 @@ export async function connect() {
     if (status === 'open') {
       // Queue the inexpensive navigation index first, then hydrate saved chats
       // concurrently. Git probes refresh after the index is already usable.
+      // Only a cold local start registers that index for the restore decision; a warm restore's page fetch
+      // and the index stay parallel, so the index never delays it (#530).
+      const coldRestore = coldStartPending && activeEnvironment().local
+      if (coldRestore) registerStartupIndex(owner, true)
+      coldStartPending = false
+      coldStartConsumed = true
       void refreshLists()
-      reloadOpenTranscripts()
+      reloadOpenTranscripts(coldRestore)
       // Joins the machine set under the daemon's id; a failure there never touches this connection.
       void machineHub().primaryOpened(owner).then(() => watchMachines()).catch(() => {})
       // This machine's daemon may ask this window to install an update (ADE-125); it forgets the window when the
@@ -769,6 +783,7 @@ async function loadLists() {
     // after launch, not on every thread change: with a list cursor the thread side of a refresh costs milliseconds.
     owner.call('projects.list', initial || !(takeGitRefresh() || !hasListCursor(previous)) ? { refresh_git: false } : {}),
     owner.call('threads.list', request).then(result => {
+      settleStartupIndex(owner, { capable: result.head_seq !== undefined, threads: result.threads })
       if (owner !== client) return result
       learnCapable(owner, result.head_seq !== undefined)
       listState = applyThreadList(listOwner === owner ? listState : undefined, request, result)
@@ -779,7 +794,7 @@ async function loadLists() {
       for (const listener of activityListeners) listener(lastActivity.activity)
       return { ...result, threads: listState.threads, activity: listState.activity }
     }),
-  ])
+  ]).catch(error => { settleStartupIndex(owner, null); throw error })
   if (owner !== client) return
   startupMark('lists-ready', { projects: p.projects.length, threads: t.threads.length })
   listedThreads = t.threads
@@ -843,13 +858,13 @@ export function onOpenEvent(listener: (event: ThreadEvent) => void): () => void 
 
 export function selectThread(id: ThreadId | null, machineId?: MachineId) { return selectPaneThread(focusedPaneId, id, false, machineId) }
 /** `machineId` names the owner of a thread another machine listed; without it the owner is looked up (`machineOfThreadId`). */
-export async function selectPaneThread(paneId: string, id: ThreadId | null, keepOpen = false, machineId?: MachineId) {
+export async function selectPaneThread(paneId: string, id: ThreadId | null, keepOpen = false, machineId?: MachineId, startupRestore = false) {
   const pane = panes.get(paneId)
   if (!pane) return
   // Leaving a thread whose editor draft failed to save (or conflicted) blocks until it is saved or
   // discarded (#296); the dialog re-runs this switch. Same-thread refresh and rehydration never block.
   if (id !== pane.selectedId && threadLeaveBlocked(pane.selectedId, () => {
-    if (panes.get(paneId)?.selectedId === pane.selectedId) void selectPaneThread(paneId, id, keepOpen, machineId)
+    if (panes.get(paneId)?.selectedId === pane.selectedId) void selectPaneThread(paneId, id, keepOpen, machineId, startupRestore)
   })) return
   const generation = pane.generation + 1
   const machine = id ? machineOfThreadId(id, machineId) : undefined
@@ -907,11 +922,15 @@ export async function selectPaneThread(paneId: string, id: ThreadId | null, keep
   session.ready = (async () => {
     startupMark('thread-start', { id })
     // A first page fetched ahead of the click, else the disk copy: either is drawn before any round trip.
-    const warm = refresh ? undefined : takePrefetched(key) ?? await cache().load(cacheMachine(machine), id)
+    const prefetched = refresh ? undefined : takePrefetched(key)
+    const warm = prefetched ?? (refresh ? undefined : await cache().load(cacheMachine(machine), id))
+    // A cold restore verifies its disk copy against the in-flight index; a prefetched page, a warm restore,
+    // a manual selection and another machine's chat all open at once (#530).
+    const startupIndex = startupRestore && !prefetched && !machine ? startupIndexFor(owner) : undefined
     if (!valid()) return
     if (warm) noteCachedSeq(key, warm.lastSeq)
     else startSyncing(key)
-    const stream = openThreadStream(owner, { threadId: id, ...(warm ? { cached: warm } : {}), capable: isCapable(owner) }, {
+    const stream = openThreadStream(owner, { threadId: id, ...(warm ? { cached: warm } : {}), capable: isCapable(owner), ...(startupIndex ? { startupIndex: { index: startupIndex } } : {}) }, {
       get: () => session.open,
       learned: value => learnCapable(owner, value),
       set: (next, source, event) => {
@@ -959,8 +978,8 @@ export function releaseOpenTranscripts() {
   mirrorFocus(); emit()
 }
 /** Showing the window again rehydrates each pane's thread (the desktop's `loadOpenThreads`). */
-export function reloadOpenTranscripts() {
-  for (const [id, pane] of panes) if (pane.selectedId && !pane.open.loaded) void selectPaneThread(id, pane.selectedId, true).catch(error => console.error('[pane] Unable to reload thread:', error))
+export function reloadOpenTranscripts(startupRestore = false) {
+  for (const [id, pane] of panes) if (pane.selectedId && !pane.open.loaded) void selectPaneThread(id, pane.selectedId, true, pane.machineId, startupRestore).catch(error => console.error('[pane] Unable to reload thread:', error))
 }
 const threadEventListeners = new Set<(id: string, event: ThreadEvent) => void>()
 export function onThreadEvent(listener: (id: string, event: ThreadEvent) => void) {

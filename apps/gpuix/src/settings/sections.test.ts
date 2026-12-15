@@ -17,6 +17,7 @@ const TABS: SettingsTabEntry[] = [
   { id: 'agents', label: 'Agent providers', description: 'Manage the coding agents on your connected machine.', keywords: 'providers' },
   { id: 'accounts', label: 'Accounts', description: '', keywords: 'login sign in out email plan' },
   { id: 'integrations', label: 'Integrations', description: 'Plugins and connectors for your agents.', keywords: 'tools mcp skills authentication' },
+  { id: 'tools', label: 'Tools', description: 'MCP servers set up once on this machine and offered to the threads you choose.', keywords: 'mcp gateway servers connectors' },
   { id: 'skills', label: 'Skills', description: 'Your skills on every machine.', keywords: '' },
   { id: 'plugins', label: 'Plugins', description: 'Your agents’ plugins and marketplaces across machines.', keywords: '' },
   { id: 'projects', label: 'Projects', description: 'What happens when a project’s threads settle.', keywords: '' },

@@ -49,6 +49,8 @@ import { startSpaceKeys } from './spaces/keys.ts'
 import { startLive } from './nav/live.ts'
 import { NavRail } from './nav/NavRail.tsx'
 import { Palette } from './nav/Palette.tsx'
+import { ThreadSwitcher } from './nav/ThreadSwitcher.tsx'
+import { startRecentThreadTracking } from './nav/threadSwitcher.ts'
 import { NewChatFromSelectionOverlay } from './transcript/newChatFromSelection.tsx'
 import { SessionsDialog } from './nav/Sessions.tsx'
 import { ArchivedDialog } from './nav/Archived.tsx'
@@ -188,6 +190,7 @@ function Workspace() {
   useEffect(() => {
     startSplitView()
     startNavHistory()
+    startRecentThreadTracking()
     startSpaces()
     startPreview()
     startStarPrompt()
@@ -305,6 +308,7 @@ function Workspace() {
       <OnboardingLayer show={onboarding} />
       <HandoffController />
       <Palette />
+      <ThreadSwitcher />
       <NewChatFromSelectionOverlay />
       <HandoffDialog />
       <SessionsDialog />

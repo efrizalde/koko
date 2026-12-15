@@ -8,6 +8,7 @@ mod command_history;
 mod find;
 mod groups;
 mod mcp_app_context;
+mod mcp_gateway;
 mod media;
 mod network;
 mod notes;
@@ -34,6 +35,7 @@ pub use command_history::{COMMAND_HISTORY_CAP, COMMAND_HISTORY_MAX_LIMIT, Comman
 pub use find::{FIND_DEFAULT_LIMIT, FIND_MAX_LIMIT, FIND_MAX_QUERY_CHARS, FindOutcome, FindQuery};
 pub use groups::{GROUP_FOLDER_MEMBER, folder_name, member_display_names};
 pub use mcp_app_context::McpAppNote;
+pub use mcp_gateway::McpGatewayClaim;
 pub use media::{MediaDir, hex_sha256, inline_message, inline_value, is_hash as is_media_hash, payload_refs};
 pub use network::{NetworkOpRecord, TokenOrigin, TokenRevoked};
 pub use notes::{
@@ -4886,7 +4888,11 @@ mod orchestration_tests {
         let thread_id = Uuid::now_v7();
         let (t1, t2, t3) = (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
         let (m1, m2) = (Uuid::now_v7(), Uuid::now_v7());
-        let started = |text: &str| EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text(text) };
+        let started = |text: &str| EventPayload::TurnStarted {
+            message_id: Uuid::now_v7(),
+            message: UserMessage::text(text),
+            interaction_mode: Default::default(),
+        };
         let delta = |message_id, text: &str| EventPayload::AssistantTextDelta { message_id, origin: EventOrigin::Root, delta: text.into() };
         let completed = |message_id, text: &str| EventPayload::AssistantMessageCompleted {
             message_id,

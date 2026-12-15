@@ -8,7 +8,7 @@
 import { foldSearchText, matchSearchText, prepareSearchQuery, prepareSearchText } from '../../../../packages/koko-client/src/searchText.ts'
 
 export type SettingsTabId =
-  | 'general' | 'appearance' | 'notifications' | 'keyboard' | 'agents' | 'accounts' | 'integrations'
+  | 'general' | 'appearance' | 'notifications' | 'keyboard' | 'agents' | 'accounts' | 'integrations' | 'tools'
   | 'skills' | 'plugins' | 'projects' | 'computer' | 'machines' | 'devices'
   | 'background' | 'storage' | 'about'
 
@@ -63,6 +63,10 @@ export const SETTINGS_SECTIONS = [
   section('acp-agents', 'agents', 'More agents', 'acp registry agent client protocol add agents local command api key goose gemini'),
   section('cursor-account', 'agents', 'Cursor account', 'cursor sign in login sdk'),
   section('antigravity', 'agents', 'Antigravity', 'antigravity sign in login account'),
+  // Tools
+  section('tools-gateway', 'tools', 'MCP gateway', 'mcp gateway offer servers to agents turn on off'),
+  section('tools-servers', 'tools', 'Servers', 'mcp servers add server command address token secret header environment remove scope projects agents'),
+  section('tools-found', 'tools', 'Found in your agents’ settings', 'mcp servers found claude code codex opencode import add existing config'),
   // Skills and plugins
   section('skills-machines', 'skills', 'Machines', 'skills machines copy sync different missing'),
   section('skills-list', 'skills', 'Skills', 'skill.md copy sync replace missing different'),

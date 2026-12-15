@@ -171,6 +171,7 @@ import {
   onComposerEditFromHere,
   type EditFromHereDraft,
   onComposerRestore,
+  onComposerDraftTake,
   onComposerRestoreAnswers,
   onComposerInsertChip,
   onComposerInsertQuote,
@@ -1481,6 +1482,19 @@ export function ComposerView(input: ComposerViewProps) {
       }),
     }
   }
+
+  // Hand the unsent draft over when this chat is retried under another thread id (`composer/store.ts`):
+  // what was typed while the failure showed moves to the retried chat's composer, and this one clears.
+  useEffect(() => onComposerDraftTake(props.draftKey, () => {
+    const draft = { text: textNow.current, attachments: attachmentsNow.current, references: completion.snapshot(), quotes: quotesNow.current }
+    if (!draft.text.trim() && !draft.attachments.length && !draft.quotes.length) return null
+    setText('')
+    textNow.current = ''
+    setAttachments([])
+    setQuotes([])
+    drafts.drop(props.draftKey)
+    return draft
+  }), [props.draftKey])
 
   useEffect(() => onComposerRestore(props.draftKey, (draft) => {
     // A label the draft's own attachments took meanwhile is renumbered, in the restored text too.

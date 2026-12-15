@@ -37,8 +37,20 @@ export const SELECTION_COMMANDS: readonly BindableCommand[] = [
   { id: 'start-side-chat-from-selection', label: 'Start side chat from selection', defaultChord: 'mod+shift+j', context: 'Text selected', when: 'selection' },
 ]
 
+/**
+ * Navigation commands with a shipped chord (#553). The recent-thread
+ * switcher's default is ⌘O (Ctrl+O elsewhere): free on every platform, and
+ * clear of ⌃Tab, which cycles the open thread's tabs. Rebinding it here is
+ * what makes the chord configurable like the selection commands; a binding
+ * with no hold modifier (a bare key, or Shift alone) switches at once
+ * instead of holding to preview (`nav/threadSwitcher.ts`).
+ */
+export const NAV_COMMANDS: readonly BindableCommand[] = [
+  { id: 'recent-thread-switcher', label: 'Switch to recent thread', defaultChord: 'mod+o', context: 'Everywhere' },
+]
+
 /** Every command Settings › Keyboard lists, unassigned ones included (#35). */
-export const BINDABLE_COMMANDS: readonly BindableCommand[] = SELECTION_COMMANDS
+export const BINDABLE_COMMANDS: readonly BindableCommand[] = [...SELECTION_COMMANDS, ...NAV_COMMANDS]
 
 const COMMANDS = new Map(BINDABLE_COMMANDS.map((command) => [command.id, command]))
 
