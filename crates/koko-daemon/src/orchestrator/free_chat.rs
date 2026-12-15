@@ -289,11 +289,11 @@ mod tests {
         let outside = scratch.0.join("elsewhere");
         std::fs::create_dir_all(&outside).unwrap();
 
-        assert_eq!(classify(&root, &[root.clone()]).unwrap(), Some(FreeChatFolder::Legacy));
-        assert_eq!(classify(&chat, &[root.clone()]).unwrap(), Some(FreeChatFolder::PerChat));
-        assert_eq!(classify(&outside, &[root.clone()]).unwrap(), None);
+        assert_eq!(classify(&root, std::slice::from_ref(&root)).unwrap(), Some(FreeChatFolder::Legacy));
+        assert_eq!(classify(&chat, std::slice::from_ref(&root)).unwrap(), Some(FreeChatFolder::PerChat));
+        assert_eq!(classify(&outside, std::slice::from_ref(&root)).unwrap(), None);
         // A missing per-chat folder still classifies by spelling.
-        assert_eq!(classify(&root.join("chat-b"), &[root]).unwrap(), Some(FreeChatFolder::PerChat));
+        assert_eq!(classify(&root.join("chat-b"), std::slice::from_ref(&root)).unwrap(), Some(FreeChatFolder::PerChat));
     }
 
     #[test]
@@ -304,10 +304,10 @@ mod tests {
         std::fs::create_dir_all(scratch.0.join("elsewhere")).unwrap();
 
         let climbed = root.join("chat-a/../../elsewhere");
-        let error = classify(&climbed, &[root.clone()]).unwrap_err().to_string();
+        let error = classify(&climbed, std::slice::from_ref(&root)).unwrap_err().to_string();
         assert!(error.contains("escapes"), "{error}");
         let deeper = root.join("chat-a/nested");
-        let error = classify(&deeper, &[root]).unwrap_err().to_string();
+        let error = classify(&deeper, std::slice::from_ref(&root)).unwrap_err().to_string();
         assert!(error.contains("not a chat folder"), "{error}");
     }
 
@@ -321,7 +321,7 @@ mod tests {
         std::fs::write(outside.join("keep.txt"), "keep").unwrap();
         std::os::unix::fs::symlink(&outside, root.join("escape")).unwrap();
 
-        let error = classify(&root.join("escape"), &[root.clone()]).unwrap_err().to_string();
+        let error = classify(&root.join("escape"), std::slice::from_ref(&root)).unwrap_err().to_string();
         assert!(error.contains("escapes"), "{error}");
 
         // Deleting a chat folder removes a link inside it as a link.
