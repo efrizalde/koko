@@ -513,6 +513,9 @@ impl Orchestrator {
             if name == thread_rename::TOOL {
                 return self.execute_thread_rename(thread, arguments);
             }
+            if name == schedules::SCHEDULE_PROPOSE_TOOL {
+                return self.execute_schedule_propose(thread, arguments);
+            }
             if name == snooze::TOOL {
                 return self.execute_thread_snooze(thread, arguments);
             }

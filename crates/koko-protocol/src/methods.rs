@@ -7236,6 +7236,8 @@ method!(
 // Shared schedules (#300): approve a repository's schedule on this machine, or write one made here into the repository.
 method!(SchedulesApprove, "schedules.approve", Some(Scope::OrchestrationOperate), SchedulesApproveParams, Schedule);
 method!(SchedulesShare, "schedules.share", Some(Scope::OrchestrationOperate), SchedulesShareParams, Schedule);
+// Opening a schedule clears its count of failed runs nobody has seen yet (#106).
+method!(SchedulesMarkSeen, "schedules.mark_seen", Some(Scope::OrchestrationOperate), ScheduleRef, Schedule);
 
 // ---- user tasks ----
 
@@ -8239,6 +8241,7 @@ registry!(
     PeerSchedulesSessions,
     SchedulesApprove,
     SchedulesShare,
+    SchedulesMarkSeen,
     ThreadsForkNote,
     ThreadsForkToMachine,
     PeerFork,
