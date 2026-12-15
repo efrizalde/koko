@@ -75,15 +75,16 @@ impl Orchestrator {
             project.members.iter().map(|member| (member.clone(), super::groups::pr_repo_dir(project, Some(&member.path)))).collect();
         let rows: Vec<(methods::PrListRepo, Vec<PullRequest>)> = stream::iter(work)
             .map(|(member, dir)| async move {
-                // `gh` picks the GitHub remote itself (any name, Enterprise hosts): only a
-                // member with no remote at all is skipped before it runs.
                 let listed = match dir {
                     Err(reason) => Err((reason, false)),
-                    Ok(dir) if !github::has_any_remote(&dir).await => Err(("No GitHub remote".to_string(), true)),
-                    Ok(dir) => github::pr_list_with(gh, &dir, state, limit).await.map_err(|error| {
-                        let reason = failure_reason(&error);
-                        if not_on_github(&reason) { ("No GitHub remote".to_string(), true) } else { (reason, false) }
-                    }),
+                    Ok(dir) => match crate::forge::Forge::detect(&dir).await {
+                        Err(error) => Err((error.to_string(), error.to_string() == "No git remotes")),
+                        Ok(forge) => forge.list(&dir, gh, state, limit).await.map_err(|error| {
+                            let reason = failure_reason(&error);
+                            let skipped = not_on_github(&reason);
+                            if skipped { ("No GitHub remote".into(), true) } else { (reason, false) }
+                        }),
+                    },
                 };
                 // A `gh` failure gets `friendly`'s words and the kind clients recover by.
                 let listed = listed.map_err(|(reason, skipped)| match github::friendly_problem(anyhow::anyhow!("{reason}")) {
@@ -434,6 +435,9 @@ impl Orchestrator {
                 created.iter().map(|(_, pr, _)| github::pr_reference(&pr.url).unwrap_or_else(|| pr.url.clone())).collect();
             let block = github::cross_link_block(&thread.title, &references);
             for (target, pr, body) in &created {
+                if !pr.url.starts_with("https://github.com/") {
+                    continue;
+                }
                 let body = if body.trim().is_empty() { block.clone() } else { format!("{}\n\n{block}", body.trim_end()) };
                 if let Err(error) = github::pr_edit_body(gh, &target.dir, pr.number, &body).await {
                     tracing::warn!(repo = target.repo_path(), number = pr.number, %error, "could not cross-link the pull request");
@@ -466,11 +470,12 @@ impl Orchestrator {
         if !target.present() {
             return Err(format!("{} is missing or is no longer a git repository", target.name));
         }
-        if !github::has_github_remote(dir).await {
-            return Err("No GitHub remote".into());
+        let forge = crate::forge::Forge::detect(dir).await.map_err(|e| e.to_string())?;
+        if matches!(forge, crate::forge::Forge::Github) && gh == "gh" && !github::gh_available().await {
+            return Err(github::GH_MISSING.into());
         }
         let dirty = github::has_changes_excluding(dir, &target.exclude).await;
-        let base = github::default_base_with(gh, dir).await;
+        let base = forge.base(dir, gh).await;
         // Never commit to or push the base branch: the pull request needs its own.
         if target.git().current_branch().await.as_deref() == Some(base.as_str()) {
             return Err(format!("{} is on {base}. Create a branch first", target.name));
@@ -490,7 +495,7 @@ impl Orchestrator {
             tracing::debug!(repo = target.repo_path(), %error, "pull request text not generated");
             (thread.title.clone(), String::new())
         });
-        let pr = github::pr_create_with(gh, dir, &title, &body, &base, p.draft).await.map_err(|e| e.to_string())?;
+        let pr = forge.create(dir, gh, &title, &body, &base, p.draft).await.map_err(|e| e.to_string())?;
         Ok((pr, body))
     }
 }

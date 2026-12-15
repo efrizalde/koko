@@ -23,6 +23,7 @@ export function prFileDiff(file: PrFile): FileDiff {
 
 /** GitHub anchors each file in a pull request's Files tab by the SHA-256 of its path. */
 export async function prFileUrl(prUrl: string, path: string): Promise<string> {
+  if (prUrl.startsWith("https://bitbucket.org/")) return prUrl + "/diff"
   const gitlab = isGitLabMergeRequest(prUrl)
   const changes = gitlab ? prUrl.replace(/\/$/, "") + "/diffs" : prUrl + "/files"
   try {

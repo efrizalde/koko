@@ -281,6 +281,9 @@ pub(crate) const GH_MISSING: &str =
 /// of the cases Koko knows. A known case with no client recovery has no kind.
 pub(crate) fn classify(raw: &str) -> Option<(Option<GhErrorKind>, &'static str)> {
     let lower = raw.to_ascii_lowercase();
+    if lower.starts_with("gitlab ") || lower.starts_with("bitbucket ") {
+        return None;
+    }
     Some(if lower.contains("program not found") || lower.contains("no such file") || lower.contains("run gh:") {
         (Some(GhErrorKind::GhMissing), GH_MISSING)
     } else if lower.contains("gh auth login") || lower.contains("not logged in") || lower.contains("http 401") {
@@ -478,14 +481,20 @@ pub async fn status(cwd: &Path) -> Result<GitStatus> {
         None => (0, 0),
     };
     let remote_url = run(cwd, "git", &["remote", "get-url", "origin"]).await.ok();
-    let pull_request = match (&branch, remote_url.as_deref().is_some_and(|u| u.contains("github.com")), gh_available().await) {
-        (Some(_), true, true) => {
-            run(cwd, "gh", &["pr", "view", "--json", "number,title,url,state,headRefName,baseRefName,isDraft,author,updatedAt"])
-                .await
-                .ok()
-                .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-                .and_then(|v| parse_pr(&v))
-        }
+    use crate::forge::Forge;
+    let pull_request = match (&branch, remote_url.as_deref()) {
+        (Some(branch), Some(url)) => match Forge::from_url(cwd, url).await {
+            Ok(Forge::Gitlab(remote)) => crate::gitlab::branch_pr(cwd, remote, branch).await.ok().flatten(),
+            Ok(Forge::Bitbucket(repo)) => repo.list("open", 1, Some(branch)).await.ok().and_then(|rows| rows.into_iter().next()),
+            Ok(Forge::Github) if gh_available().await => {
+                run(cwd, "gh", &["pr", "view", "--json", "number,title,url,state,headRefName,baseRefName,isDraft,author,updatedAt"])
+                    .await
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+                    .and_then(|v| parse_pr(&v))
+            }
+            _ => None,
+        },
         _ => None,
     };
     Ok(GitStatus {
@@ -821,16 +830,16 @@ pub async fn diff_against_base(cwd: &Path, base: &str) -> Result<String> {
     run(cwd, "git", &["diff", "--no-color", "--stat", "-p", &merge_base]).await
 }
 
-pub async fn default_base(cwd: &Path) -> String {
-    default_base_with("gh", cwd).await
-}
-
 pub async fn default_base_with(gh: &str, cwd: &Path) -> String {
     if let Ok(s) = run(cwd, gh, &["repo", "view", "--json", "defaultBranchRef", "-q", ".defaultBranchRef.name"]).await
         && !s.is_empty()
     {
         return s;
     }
+    local_base(cwd).await
+}
+
+pub async fn local_base(cwd: &Path) -> String {
     if let Ok(s) = run(cwd, "git", &["symbolic-ref", "refs/remotes/origin/HEAD"]).await
         && let Some(b) = s.rsplit('/').next()
     {
@@ -842,10 +851,6 @@ pub async fn default_base_with(gh: &str, cwd: &Path) -> String {
 pub async fn push_current(cwd: &Path) -> Result<()> {
     let branch = run(cwd, "git", &["symbolic-ref", "--short", "HEAD"]).await?;
     run(cwd, "git", &["push", "-u", "origin", &branch]).await.map(|_| ())
-}
-
-pub async fn pr_create(cwd: &Path, title: &str, body: &str, base: &str, draft: bool) -> Result<PullRequest> {
-    pr_create_with("gh", cwd, title, body, base, draft).await
 }
 
 pub async fn pr_create_with(gh: &str, cwd: &Path, title: &str, body: &str, base: &str, draft: bool) -> Result<PullRequest> {
@@ -880,14 +885,15 @@ pub fn cross_link_block(chat_title: &str, references: &[String]) -> String {
     block
 }
 
-pub async fn pr_list(cwd: &Path, state: &str, limit: u32) -> Result<Vec<PullRequest>> {
-    pr_list_with("gh", cwd, state, limit).await
-}
-
 /// One pull request by number, read on this machine: how a `#<number>`
 /// reference in a prompt resolves at send time.
 pub async fn pr_view(cwd: &Path, number: u64) -> Result<PullRequest> {
-    pr_view_with("gh", cwd, number).await
+    let forge = crate::forge::Forge::detect(cwd).await?;
+    if matches!(forge, crate::forge::Forge::Github) {
+        pr_view_with("gh", cwd, number).await
+    } else {
+        Ok(forge.detail(cwd, number).await?.pull_request)
+    }
 }
 
 pub async fn pr_view_with(gh: &str, cwd: &Path, number: u64) -> Result<PullRequest> {

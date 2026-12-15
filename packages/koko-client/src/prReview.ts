@@ -251,6 +251,7 @@ export function repairReviewPrompt(
 export type PrErrorClass = "gh-missing" | "gh-auth" | "no-remote" | "other"
 /** Sorts a daemon error into the recovery the user needs. */
 export function classifyPrError(text: string): PrErrorClass {
+  if (/\b(GitLab|glab|Bitbucket)\b/i.test(text)) return "other"
   // `run gh` alone is what daemons before 0.21.2 said when gh wasn't on their PATH.
   if (/command not found|No such file|program not found|gh: not found|GitHub CLI \(gh\) isn['’]t installed|(^|: )run gh$/im.test(text))
     return "gh-missing"

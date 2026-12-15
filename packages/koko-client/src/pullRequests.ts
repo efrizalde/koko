@@ -560,6 +560,14 @@ export function assessPullRequest(input: AssessInput, now: number = Date.now()):
     return finished("closed", "Closed without merging", "Nobody merged this " + request + ".");
   }
 
+  if (pr.url.startsWith("https://bitbucket.org/")) {
+    return {
+      tone: pr.is_draft ? "draft" : "unknown", severity: "neutral", title: pr.is_draft ? "Draft" : "Open",
+      detail: "Open Bitbucket in the browser to check merge rules and merge.",
+      blockers: [], next: null, primary: NONE(""), menu: [close], refetch: false,
+    };
+  }
+
   const mss = (input.merge_state_status ?? pr.merge_state_status ?? "").toUpperCase();
   const auto = pr.auto_merge ?? null;
   const facts = checkFacts(input);
