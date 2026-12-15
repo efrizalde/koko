@@ -24,7 +24,9 @@ import {
   tableColumnWidths,
   type MarkdownImage,
 } from "./markdownModel";
-import { MONO, radius, useTextScale, useTheme } from "./theme";
+import { MONO, radius, space, useMathEnabled, useTextScale, useTheme } from "./theme";
+import { hasMath, rewriteInlineMath, splitMath, texToUnicode } from "../../../../packages/koko-client/src/mathText";
+import { Segmented } from "./Segmented";
 import { scaleFont, scaleLine } from "./textScale";
 import { MermaidBlock } from "./Mermaid";
 import { SvgBlock } from "./Svg";
@@ -69,10 +71,14 @@ function RefText({ text, checklist }: { text: string; checklist?: boolean }) {
     </>
   );
 }
-function Inline({ text, checklist }: { text: string; checklist?: boolean }) {
+function Inline({ text: written, checklist }: { text: string; checklist?: boolean }) {
   const { colors } = useTheme();
   const { textScale } = useTextScale();
+  const mathOn = useMathEnabled();
   const fileContext = useContext(ChatFileContext);
+  // Inline formulas read as Unicode math in a code span (#75), the desktop's
+  // reading; the currency guard and code-span exemption live in the rewrite.
+  const text = mathOn ? rewriteInlineMath(written) : written;
   return (
     <>
       {text
@@ -307,6 +313,74 @@ export const Code = memo(function Code({
     </View>
   );
 });
+/**
+ * A display formula (`$$...$$`, `\[...\]`, or a math fence, #75): the code
+ * block's anatomy, a Preview/Source switch and a copy that reads the TeX
+ * source as written. The preview is the formula as Unicode math, drawn
+ * locally with no network fetch; a formula that does not read that way
+ * (`\begin{...}` environments) stays source with the switch still offered.
+ */
+const MathBlock = memo(function MathBlock({ tex, source }: { tex: string; source: string }) {
+  const { colors } = useTheme();
+  const [view, setView] = useState<"preview" | "source">("preview");
+  const preview = useMemo(() => {
+    if (tex.includes("\\begin{")) return "";
+    return tex
+      .split("\n")
+      .map((line) => texToUnicode(line.replace(/\\\\\s*$/, "")))
+      .filter(Boolean)
+      .join("\n");
+  }, [tex]);
+  const showPreview = view === "preview" && !!preview;
+  return (
+    <View
+      style={{
+        backgroundColor: colors.code,
+        borderRadius: radius.md,
+        borderCurve: "continuous",
+        overflow: "hidden",
+      }}
+    >
+      <View style={[styles.spread, { paddingStart: 15, paddingEnd: 4, gap: space.sm }]}>
+        <T variant="footnote" tone="secondary">
+          Math
+        </T>
+        <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
+          <View style={{ width: 168 }}>
+            <Segmented
+              compact
+              label="Formula view"
+              value={view}
+              onChange={setView}
+              options={[
+                { value: "preview", label: "Preview" },
+                { value: "source", label: "Source" },
+              ]}
+            />
+          </View>
+          <IconButton
+            name="doc.on.doc"
+            label="Copy formula"
+            onPress={() => void Clipboard.setStringAsync(source)}
+          />
+        </View>
+      </View>
+      {showPreview ? (
+        <View
+          accessible
+          accessibilityLabel={`Math formula: ${tex.length > 200 ? `${tex.slice(0, 200)}…` : tex}`}
+          style={{ paddingHorizontal: space.lg, paddingTop: space.sm, paddingBottom: space.lg }}
+        >
+          <T variant="prose" style={{ textAlign: "center" }}>
+            {preview}
+          </T>
+        </View>
+      ) : (
+        <CodeBody text={source} />
+      )}
+    </View>
+  );
+});
 export const Markdown = memo(function Markdown({
   text,
   chat = false,
@@ -318,55 +392,71 @@ export const Markdown = memo(function Markdown({
   /** False while the reply still streams: the last paragraph may still grow, so its table offers no copy yet. */
   settled?: boolean;
 }) {
-  const sections = useMemo(() => text.split(/(```[\s\S]*?(?:```|$))/g), [text]);
-  const visible = sections.filter(Boolean);
+  const mathOn = useMathEnabled();
+  // Display formulas split out first (#75), before paragraphs, so a formula
+  // spanning blank lines stays one block; off, the text reads exactly as before.
+  const segments = useMemo(
+    () => (mathOn && hasMath(text) ? splitMath(text) : [{ kind: "markdown" as const, text }]),
+    [text, mathOn],
+  );
+  const renderMarkdown = (source: string, keyPrefix: string, settledHere: boolean) => {
+    const sections = source.split(/(```[\s\S]*?(?:```|$))/g);
+    const visible = sections.filter(Boolean);
+    return visible.flatMap((section, s) => {
+      if (section.startsWith("```")) {
+        const first = section.indexOf("\n");
+        const language = section.slice(3, first < 0 ? undefined : first).trim();
+        // A finished mermaid fence is drawn; one still streaming stays code.
+        if (language === "mermaid" && first >= 0 && section.trimEnd().endsWith("```")) {
+          const code = section.slice(first + 1).replace(/```\s*$/, "").trim();
+          return [<MermaidBlock key={`${keyPrefix}-mermaid:${s}`} source={code} code={<Code text={code} language="mermaid" />} />];
+        }
+        // A finished svg fence is drawn as a picture; one still streaming stays code (#338).
+        if (isSvgLanguage(language) && first >= 0 && section.trimEnd().endsWith("```")) {
+          const code = section.slice(first + 1).replace(/```\s*$/, "").trim();
+          return [<SvgBlock key={`${keyPrefix}-svg:${s}`} source={code} code={<Code text={code} language="svg" />} />];
+        }
+        return [
+          <Code
+            key={`${keyPrefix}-code:${s}`}
+            language={language}
+            diff={isDiffLanguage(language)}
+            runText={fenceRunText(section) ?? undefined}
+            text={
+              first < 0
+                ? ""
+                : section
+                    .slice(first + 1)
+                    .replace(/```$/, "")
+                    .trimEnd()
+            }
+          />,
+        ];
+      }
+      const paras = section
+        .replace(/^(#{1,6} .+)$/gm, "\n\n$1\n\n")
+        .trim()
+        .split(/\n\s*\n/)
+        .filter(Boolean);
+      return paras.map((para, p) => (
+        <MarkdownParagraph
+          key={`${keyPrefix}-${s}-${p}`}
+          para={para}
+          settled={settledHere || s < visible.length - 1 || p < paras.length - 1}
+        />
+      ));
+    });
+  };
   return (
     <ChatRefs value={chat}>
       <View style={{ gap: 10 }}>
-        {visible.map((section, s) => {
-          if (section.startsWith("```")) {
-            const first = section.indexOf("\n");
-            const language = section.slice(3, first < 0 ? undefined : first).trim();
-            // A finished mermaid fence is drawn; one still streaming stays code.
-            if (language === "mermaid" && first >= 0 && section.trimEnd().endsWith("```")) {
-              const source = section.slice(first + 1).replace(/```\s*$/, "").trim();
-              return <MermaidBlock key={`mermaid:${s}`} source={source} code={<Code text={source} language="mermaid" />} />;
-            }
-            // A finished svg fence is drawn as a picture; one still streaming stays code (#338).
-            if (isSvgLanguage(language) && first >= 0 && section.trimEnd().endsWith("```")) {
-              const source = section.slice(first + 1).replace(/```\s*$/, "").trim();
-              return <SvgBlock key={`svg:${s}`} source={source} code={<Code text={source} language="svg" />} />;
-            }
-            return (
-              <Code
-                key={`code:${s}`}
-                language={language}
-                diff={isDiffLanguage(language)}
-                runText={fenceRunText(section) ?? undefined}
-                text={
-                  first < 0
-                    ? ""
-                    : section
-                        .slice(first + 1)
-                        .replace(/```$/, "")
-                        .trimEnd()
-                }
-              />
-            );
-          }
-          const paras = section
-            .replace(/^(#{1,6} .+)$/gm, "\n\n$1\n\n")
-            .trim()
-            .split(/\n\s*\n/)
-            .filter(Boolean);
-          return paras.map((para, p) => (
-            <MarkdownParagraph
-              key={`${s}-${p}`}
-              para={para}
-              settled={settled || s < visible.length - 1 || p < paras.length - 1}
-            />
-          ));
-        })}
+        {segments.flatMap((segment, i) =>
+          segment.kind === "math" ? (
+            [<MathBlock key={`math:${i}`} tex={segment.tex} source={segment.source} />]
+          ) : (
+            renderMarkdown(segment.text, `md:${i}`, settled || i < segments.length - 1)
+          ),
+        )}
       </View>
     </ChatRefs>
   );
