@@ -3481,6 +3481,8 @@ export interface ThreadsForkParams {
   environment: ForkEnvironment;
   /** Absent names the fork after the source. */
   title?: string | null;
+  /** Absent inherits the source's mode. Side chats pass `supervised`. */
+  permission_mode?: PermissionMode | null;
   /** Repeating a call with the same id returns the fork it already made. */
   operation_id?: string | null;
 }
