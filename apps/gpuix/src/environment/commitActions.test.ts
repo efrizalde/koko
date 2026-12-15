@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { GitStatus } from '../../../../packages/koko-client/src/types.ts'
-import { aheadLabel, gitWriteBlocker, hasRemote, stagedFiles } from './commitActions.ts'
+import { aheadLabel, discardWarning, gitWriteBlocker, hasRemote, stageablePaths, stagedFiles, stashAgeLabel, unstageablePaths } from './commitActions.ts'
 
 const git = (over: Partial<GitStatus> = {}): GitStatus => ({ is_git: true, branch: 'feat', dirty_files: 1, ahead: 0, behind: 0, ...over })
 
@@ -25,6 +25,23 @@ describe('gitWriteBlocker', () => {
     expect(stagedFiles(git({ repos: [{ repo: 'api', name: 'api', included: true, status: 'ok', ...git({ staged_files: 2 }) }] }), true)).toBe(2)
     expect(hasRemote(grouped, true)).toBe(false)
     expect(hasRemote(git({ remote: 'origin' }), false)).toBe(true)
+  })
+
+  test('stageable paths and discard warnings name what is lost', () => {
+    const files = [
+      { path: 'a.txt', staged: true },
+      { path: 'b.txt', unstaged: true },
+      { path: 'c.txt', untracked: true },
+      { path: 'd.txt', staged: true, unstaged: true },
+    ]
+    expect(stageablePaths(files)).toEqual(['b.txt', 'c.txt', 'd.txt'])
+    expect(unstageablePaths(files)).toEqual(['a.txt', 'd.txt'])
+    expect(discardWarning(files[0]!)).toContain('staged only')
+    expect(discardWarning(files[2]!)).toContain('Delete untracked c.txt')
+    expect(discardWarning(files[3]!)).toContain('staged and unstaged')
+    expect(stashAgeLabel(1000, 1000_000)).toBe('just now')
+    expect(stashAgeLabel(1000, (1000 + 7200) * 1000)).toBe('2h ago')
+    expect(stashAgeLabel(1000, (1000 + 172800) * 1000)).toBe('2d ago')
   })
 
   test('ahead label only when unpushed', () => {

@@ -17,7 +17,7 @@ import { problemLine } from '../problems/describe.ts'
 import { prCall } from '../pulls/client.ts'
 import { hasPullRequests } from '../pulls/list/model.ts'
 import { openUrl } from '../pulls/PrStates.tsx'
-import { githubIssue, githubPull, githubRepo } from '../pulls/tabTargets.ts'
+import { githubIssue, reviewLink, reviewRepo } from '../pulls/tabTargets.ts'
 import { load, save } from '../shell/persist.ts'
 import { getFocusedPaneId, ownProjectId, threadClientOrNull, useApp, useMachineView, useThreadLive } from '../state.ts'
 import { openTabFromPane } from '../tabs/open.ts'
@@ -157,7 +157,11 @@ interface Detail { repo?: string; title: string; meta: string }
 type LinkPrefs = { added: string[]; hidden: string[] }
 
 function parseLink(url: string): Link | null {
-  const pull = githubPull(url)
+  const pull = reviewLink(url)
+  if (pull && pull.remote.split('/').length > 2) {
+    const suffix = pull.remote.startsWith('bitbucket.org/') ? 'pull-requests' : '-/merge_requests'
+    return { ...pull, kind: 'pulls', url: 'https://' + [pull.remote, suffix, pull.number].join('/') }
+  }
   const link = pull ?? githubIssue(url)
   if (!link || !/^[\w.-]+\/[\w.-]+$/.test(link.remote)) return null
   return { ...link, kind: pull ? 'pulls' : 'issues', url: `https://github.com/${link.remote}/${pull ? 'pull' : 'issues'}/${link.number}` }
@@ -172,7 +176,7 @@ function transcriptLinks(blocks: Block[]) {
     if (block.kind !== 'user') continue
     for (const part of block.message.parts) {
       if (part.type === 'pull_request_reference') add(part.url)
-      if (part.type === 'text') for (const match of part.text.matchAll(/https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/(?:pull|issues)\/[1-9]\d*\b/gi)) add(match[0])
+      if (part.type === 'text') for (const match of part.text.matchAll(/https:\/\/[\w.-]+(?::\d+)?(?:\/[\w.-]+){2,}\/(?:pull|issues|-\/merge_requests|pull-requests)\/[1-9]\d*\b/gi)) add(match[0])
     }
   }
   return links
@@ -182,9 +186,9 @@ async function lookup(project: Project, machine: string | undefined, link: Link)
   let repo: string | undefined
   if (project.kind === 'group') {
     const { members } = await prCall(project.id, 'projects.members.status', { project_id: project.id }, machine)
-    repo = members.find(member => member.status === 'ok' && githubRepo(member.remote_url) === link.remote)?.path
+    repo = members.find(member => member.status === 'ok' && reviewRepo(member.remote_url) === link.remote)?.path
     if (!repo) return null
-  } else if (project.repo?.remote && githubRepo(project.repo.remote) !== link.remote) return null
+  } else if (project.repo?.remote && reviewRepo(project.repo.remote) !== link.remote) return null
   const params = { project_id: project.id, number: link.number, repo }
   const result = link.kind === 'pulls' ? await prCall(project.id, 'github.pr.detail', params, machine) : await prCall(project.id, 'github.issue.detail', params, machine)
   const item = 'pull_request' in result ? result.pull_request : result.issue
@@ -285,15 +289,15 @@ function LinkForm({ project, machine, urls, add, cancel }: { project: Project; m
   const submit = () => {
     if (pending) return
     const link = parseLink(text)
-    if (!link) return setError('Paste a GitHub pull request or issue URL.')
+    if (!link) return setError('Paste a PR, MR or GitHub issue URL.')
     if (urls.includes(link.url)) return setError('This item is already linked.')
     setError(undefined)
     setPending(link)
   }
   return <div style={{ ...column, padding: 6, gap: 4 }}>
-    <Label size={12} color={t.textSecondary}>GitHub pull request or issue URL</Label>
+    <Label size={12} color={t.textSecondary}>PR, MR or GitHub issue URL</Label>
     <div style={{ ...row, gap: 4 }}>
-      <TextField testId="environment-link-url" autoFocus size="sm" label="GitHub pull request or issue URL" value={text} onChange={value => { setText(value); setError(undefined) }} shell={{ flexGrow: 1, minWidth: 0 }} disabled={!!pending} invalid={!!error} onSubmit={submit} onKeyDown={e => { if (e.key === 'escape') cancel() }} />
+      <TextField testId="environment-link-url" autoFocus size="sm" label="PR, MR or GitHub issue URL" value={text} onChange={value => { setText(value); setError(undefined) }} shell={{ flexGrow: 1, minWidth: 0 }} disabled={!!pending} invalid={!!error} onSubmit={submit} onKeyDown={e => { if (e.key === 'escape') cancel() }} />
       <Tip label="Cancel linking"><IconButton size="sm" label="Cancel linking" testId="environment-link-cancel" icon={N.x} onClick={cancel} /></Tip>
       <Button testId="environment-link-submit" size="sm" busy={!!pending} disabled={!text.trim() || !!pending} onClick={submit}>Link</Button>
     </div>
@@ -314,7 +318,7 @@ function LinkedRow({ thread, machineId, project, link, initial, unlink }: Props 
   const pull = link.kind === 'pulls'
   const name = `${pull ? 'Pull request' : 'Issue'} #${link.number}`
   const title = detail ? `#${link.number} ${detail.title}` : name
-  const meta = !project ? `${link.remote} · Offline` : error ?? detail?.meta ?? (detail === null ? `${link.remote} · Open on GitHub` : 'Loading details…')
+  const meta = !project ? `${link.remote} · Offline` : error ?? detail?.meta ?? (detail === null ? `${link.remote} · Open in browser` : 'Loading details…')
   const open = () => {
     if (!project || !detail) return openUrl(link.url)
     closeEnvironmentPanel()

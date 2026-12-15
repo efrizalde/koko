@@ -412,6 +412,22 @@ expression: scopes
   - "orchestration:operate"
 - - git.push
   - "orchestration:operate"
+- - git.stage
+  - "orchestration:operate"
+- - git.unstage
+  - "orchestration:operate"
+- - git.discard
+  - "orchestration:operate"
+- - git.stash_create
+  - "orchestration:operate"
+- - git.stash_list
+  - "orchestration:read"
+- - git.stash_apply
+  - "orchestration:operate"
+- - git.stash_pop
+  - "orchestration:operate"
+- - git.stash_drop
+  - "orchestration:operate"
 - - github.pr.create
   - "orchestration:operate"
 - - github.pr.create_group

@@ -150,6 +150,9 @@ pub struct ThreadsForkParams {
     /// Where the fork runs: its own worktree at the boundary checkpoint, or
     /// the source's current folder.
     pub environment: ForkEnvironment,
+    /// Create a side chat that stays under the source thread in the desktop UI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side_chat: Option<bool>,
     /// Title of the new thread; defaults to the source's title with a
     /// "(fork)" suffix.
     #[serde(default, skip_serializing_if = "Option::is_none")]

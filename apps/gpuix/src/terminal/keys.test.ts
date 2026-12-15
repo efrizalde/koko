@@ -86,3 +86,17 @@ test('Ctrl+= Ctrl+− Ctrl+0 send nothing to the shell: they zoom the interface 
     } finally { restore() }
   }
 })
+
+test('explain and fix take Shift with the primary modifier on every platform', () => {
+  for (const platform of ['darwin', 'win32', 'linux'] as const) {
+    const restore = setKeyPlatform(platform)
+    try {
+      const primary = platform === 'darwin' ? { cmd: true } : { ctrl: true }
+      expect(terminalCommand(key('i', { ...primary, shift: true }))).toBe('explain')
+      expect(terminalCommand(key('x', { ...primary, shift: true }))).toBe('fix')
+      // Without Shift both keys still belong to the shell / app as before.
+      expect(terminalCommand(key('i', primary))).toBeNull()
+      expect(terminalCommand(key('x', primary))).toBeNull()
+    } finally { restore() }
+  }
+})

@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow};
 use async_trait::async_trait;
+use koko_protocol::TailscaleIssue;
 use koko_protocol::process::SpawnError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -74,6 +75,7 @@ pub struct TsUser {
 #[derive(Debug, Clone, Default)]
 pub struct TsStatus {
     pub running: bool,
+    pub issue: Option<TailscaleIssue>,
     pub backend_state: String,
     pub self_node: Option<TsNode>,
     pub peers: Vec<TsNode>,
@@ -183,22 +185,6 @@ pub fn plain_http_allowed(ip: IpAddr, fake: bool) -> bool {
 
 // ---- the command line ----
 
-/// Candidate locations of the CLI, after `tailscale` on `PATH` (§3.1, §10.1).
-fn candidates() -> Vec<PathBuf> {
-    let mut list = vec![PathBuf::from(if cfg!(windows) { "tailscale.exe" } else { "tailscale" })];
-    if cfg!(target_os = "macos") {
-        list.extend(
-            ["/Applications/Tailscale.app/Contents/MacOS/Tailscale", "/opt/homebrew/bin/tailscale", "/usr/local/bin/tailscale"]
-                .map(PathBuf::from),
-        );
-    } else if cfg!(windows) {
-        list.extend([r"C:\Program Files\Tailscale\tailscale.exe", r"C:\Program Files (x86)\Tailscale\tailscale.exe"].map(PathBuf::from));
-    } else {
-        list.extend(["/usr/bin/tailscale", "/usr/sbin/tailscale", "/usr/local/bin/tailscale"].map(PathBuf::from));
-    }
-    list
-}
-
 /// The real CLI. Every call is a child process with no console window.
 #[derive(Default)]
 pub struct Cli {
@@ -237,23 +223,31 @@ impl WhoisFailure {
 }
 
 impl Cli {
-    async fn run(&self, args: &[&str]) -> Option<(bool, String)> {
+    async fn run(&self, args: &[&str]) -> std::io::Result<(bool, String)> {
+        use crate::discovery::{tailscale_candidates, try_run_within};
         let known = self.binary.lock().unwrap_or_else(|p| p.into_inner()).clone();
         if let Some(binary) = known {
-            return crate::discovery::run_within(&binary, args, CLI_TIMEOUT).await;
+            let result = try_run_within(&binary, args, CLI_TIMEOUT).await;
+            if !matches!(&result, Err(error) if error.kind() == std::io::ErrorKind::NotFound) {
+                return result;
+            }
+            *self.binary.lock().unwrap_or_else(|p| p.into_inner()) = None;
         }
-        for candidate in candidates() {
+        for candidate in tailscale_candidates() {
             let Some(path) = candidate.to_str() else { continue };
-            // A bare name is resolved through PATH; an absolute candidate must exist.
             if candidate.is_absolute() && !candidate.exists() {
                 continue;
             }
-            if let Some(result) = crate::discovery::run_within(path, args, CLI_TIMEOUT).await {
-                *self.binary.lock().unwrap_or_else(|p| p.into_inner()) = Some(path.to_string());
-                return Some(result);
+            match try_run_within(path, args, CLI_TIMEOUT).await {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+                Ok(result) => {
+                    *self.binary.lock().unwrap_or_else(|p| p.into_inner()) = Some(path.to_string());
+                    return Ok(result);
+                }
             }
         }
-        None
+        Err(std::io::ErrorKind::NotFound.into())
     }
 }
 
@@ -292,13 +286,9 @@ pub fn parse_status(value: &Value) -> TsStatus {
         })
         .collect();
     let tailnet = value["CurrentTailnet"]["Name"].as_str().map(str::to_string);
-    let detail = (!running).then(|| match backend_state.as_str() {
-        "" => "Tailscale did not answer".to_string(),
-        "NeedsLogin" => "Tailscale needs you to sign in".to_string(),
-        "Stopped" => "Tailscale is turned off".to_string(),
-        other => format!("Tailscale is {other}"),
-    });
-    TsStatus { running, backend_state, self_node, peers, tailnet, users, lock_enabled: None, detail }
+    let (issue, detail) = (!running).then(|| crate::discovery::tailscale_problem(value)).unzip();
+    let detail = detail.map(str::to_string);
+    TsStatus { running, issue, backend_state, self_node, peers, tailnet, users, lock_enabled: None, detail }
 }
 
 /// Parse the output of `tailscale whois --json`.
@@ -358,23 +348,32 @@ impl Tailscale for Cli {
     }
 }
 
+fn status_from_output(output: std::io::Result<(bool, String)>) -> TsStatus {
+    match output {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => TsStatus {
+            issue: Some(TailscaleIssue::Missing),
+            detail: Some("Tailscale is not installed on this machine".into()),
+            ..Default::default()
+        },
+        // A stopped backend still returns valid JSON with exit code 1.
+        Ok((_, text)) => parse_status(&serde_json::from_str(&text).unwrap_or(Value::Null)),
+        Err(_) => parse_status(&Value::Null),
+    }
+}
+
 impl Cli {
     async fn status_now(&self) -> TsStatus {
-        let status = match self.run(&["status", "--json"]).await {
-            None => TsStatus { detail: Some("Tailscale is not installed on this machine".into()), ..Default::default() },
-            // `tailscale status` exits 1 when the backend is stopped but still prints the JSON.
-            Some((_, text)) => match serde_json::from_str::<Value>(&text) {
-                Ok(value) => parse_status(&value),
-                Err(_) => TsStatus { detail: Some("Tailscale did not answer".into()), ..Default::default() },
-            },
-        };
+        let status = status_from_output(self.run(&["status", "--json"]).await);
         *self.status.lock().unwrap_or_else(|p| p.into_inner()) = Some((Instant::now(), status.clone()));
         status
     }
 
     async fn whois_now(&self, addr: IpAddr) -> std::result::Result<Whois, WhoisFailure> {
         let address = addr.to_string();
-        let Some((ok, text)) = self.run(&["whois", "--json", &address]).await else { return Err(WhoisFailure::Missing) };
+        let (ok, text) = self.run(&["whois", "--json", &address]).await.map_err(|error| match error.kind() {
+            std::io::ErrorKind::NotFound => WhoisFailure::Missing,
+            _ => WhoisFailure::Other(error.to_string()),
+        })?;
         let not_a_node = || WhoisFailure::Other(format!("{addr} is not a node on this tailnet"));
         if !ok {
             return Err(not_a_node());
@@ -490,6 +489,7 @@ impl Tailscale for Fake {
         Ok(TsStatus {
             // A node that lost its coordination server is "Running" but not online, as the real thing says.
             running: me.online,
+            issue: (!me.online).then_some(TailscaleIssue::Offline),
             backend_state: "Running".into(),
             self_node: Some(me.ts_node()),
             peers: fixture.nodes.iter().filter(|node| node.name != me.name).map(FakeNode::ts_node).collect(),
@@ -545,6 +545,37 @@ pub fn from_env() -> std::sync::Arc<dyn Tailscale> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn onboarding_distinguishes_missing_unresponsive_and_disconnected() {
+        use TailscaleIssue::*;
+        for (kind, issue) in [
+            (std::io::ErrorKind::NotFound, Missing),
+            (std::io::ErrorKind::TimedOut, Unresponsive),
+            (std::io::ErrorKind::PermissionDenied, Unresponsive),
+        ] {
+            assert_eq!(status_from_output(Err(kind.into())).issue, Some(issue));
+        }
+        assert_eq!(status_from_output(Ok((false, "invalid".into()))).issue, Some(Unresponsive));
+        for (state, issue) in [
+            ("Stopped", Stopped),
+            ("NeedsLogin", SignIn),
+            ("NeedsMachineAuth", Approval),
+            ("Starting", Starting),
+            ("Running", Offline),
+            ("NoState", Unknown),
+            ("FutureState", Unknown),
+        ] {
+            let status = status_from_output(Ok((false, json!({"BackendState": state}).to_string())));
+            assert_eq!(status.issue, Some(issue));
+            assert!(!status.running);
+        }
+        let status = parse_status(
+            &json!({"BackendState":"NoState","Health":["Unable to connect to the Tailscale coordination server to synchronize"]}),
+        );
+        assert_eq!(status.issue, Some(Offline));
+        assert_eq!(parse_status(&status_json()).issue, None);
+    }
 
     #[test]
     fn a_missing_tailscale_is_a_typed_tool_missing_with_the_readable_sentence() {

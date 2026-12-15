@@ -3,7 +3,7 @@
 // fixture from `session_clear_tests.rs`.
 
 fn fork_params(thread_id: ThreadId, turn_id: Option<TurnId>, environment: ForkEnvironment) -> ThreadsForkParams {
-    ThreadsForkParams { thread_id, turn_id, environment, title: None, operation_id: None }
+    ThreadsForkParams { thread_id, turn_id, environment, side_chat: None, title: None, operation_id: None }
 }
 
 fn user_texts(fixture: &Fixture, thread_id: ThreadId) -> Vec<String> {
@@ -326,9 +326,11 @@ async fn a_repeated_operation_id_returns_the_same_fork() {
     let t1 = settled_turn(&fixture, &thread, "first prompt").await;
 
     let mut params = fork_params(thread.id, Some(t1), ForkEnvironment::Local);
+    params.side_chat = Some(true);
     params.operation_id = Some(Uuid::now_v7());
     let first = fixture.orchestrator.fork_thread(params.clone()).await.unwrap();
     let second = fixture.orchestrator.fork_thread(params).await.unwrap();
     assert_eq!(first.thread.id, second.thread.id);
+    assert_eq!(second.thread.forked_from.unwrap().side_chat, Some(true));
     assert_eq!(forked_events(&fixture, first.thread.id).len(), 1, "the fork was created once");
 }

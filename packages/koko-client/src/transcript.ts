@@ -1417,6 +1417,83 @@ function joinSegments(segs: AssistantBlock[]): AssistantBlock {
   }
 }
 
+/** Join adjacent unmarked tail assistant answers into one delivered reply. */
+function joinAdjacentAnswers(parts: readonly AssistantBlock[]): AssistantBlock {
+  const last = parts[parts.length - 1]!
+  let text = ""
+  for (const part of parts) {
+    if (!text || part.text.startsWith("\n") || text.endsWith("\n\n")) text += part.text
+    else if (text.endsWith("\n")) text += `\n${part.text}`
+    else text += `\n\n${part.text}`
+  }
+  return {
+    ...last,
+    id: `answer:${last.messageId}`,
+    text,
+    thinking: "",
+    complete: parts.every((part) => part.complete),
+  }
+}
+
+/**
+ * Collect contiguous trailing root assistant message ids that form one reply when
+ * `turn_end.terminalMessageId` is null (e.g. ACP V1 turns split by a background
+ * wakeup with no intervening tool call). Never crosses `endSeq` or any visible
+ * non-assistant block.
+ */
+function trailingUnmarkedAnswerIds(
+  work: readonly Block[],
+  endSeq: number,
+  images: readonly Block[] = [],
+  apps: readonly Block[] = [],
+): string[] {
+  let lastIdx = -1
+  let lastBlock: AssistantBlock | null = null
+  for (let i = work.length - 1; i >= 0; i--) {
+    const w = work[i]!
+    if (w.kind === "assistant" && w.text.trim()) {
+      lastIdx = i
+      lastBlock = w
+      break
+    }
+  }
+  if (!lastBlock) return []
+  const afterEnd = lastBlock.seq > endSeq
+  let floorSeq = Number.NEGATIVE_INFINITY
+  for (const sep of images) {
+    if ((sep.seq > endSeq) === afterEnd && sep.seq < lastBlock.seq && sep.seq > floorSeq) floorSeq = sep.seq
+  }
+  for (const sep of apps) {
+    if ((sep.seq > endSeq) === afterEnd && sep.seq < lastBlock.seq && sep.seq > floorSeq) floorSeq = sep.seq
+  }
+  const ids = [lastBlock.messageId]
+  const seen = new Set(ids)
+  let toolIds: Set<string> | null = null
+  let taskIds: Set<string> | null = null
+  const hasTool = (id: string) => {
+    toolIds ??= new Set(work.flatMap((block) => (block.kind === "tool" ? [block.call.id] : [])))
+    return toolIds.has(id)
+  }
+  const hasTask = (id: string) => {
+    taskIds ??= new Set(work.flatMap((block) => (block.kind === "runtime_task" ? [block.task.id] : [])))
+    return taskIds.has(id)
+  }
+  for (let i = lastIdx - 1; i >= 0; i--) {
+    const w = work[i]!
+    if ((w.seq > endSeq) !== afterEnd || w.seq <= floorSeq) break
+    if (w.kind === "assistant") {
+      if (w.text.trim() && !seen.has(w.messageId)) {
+        seen.add(w.messageId)
+        ids.push(w.messageId)
+      }
+      continue
+    }
+    if (!isHiddenBetweenText(w, hasTool, hasTask)) break
+  }
+  ids.reverse()
+  return ids
+}
+
 const joinedSegments = new WeakMap<AssistantBlock, { parts: readonly AssistantBlock[]; joined: AssistantBlock }>()
 
 /**
@@ -1724,14 +1801,12 @@ export function groupTurns(blocks: Block[]): TurnGroup[] {
     // assistant message happened to arrive last. Until TurnCompleted, every
     // root message remains chronological narration in `work`.
     let termId = g.end?.terminalMessageId ?? null
-    if (termId === null) {
-      for (let i = g.work.length - 1; i >= 0 && g.end; i--) {
-        const w = g.work[i]!
-        if (w.kind === "assistant" && w.text.trim()) {
-          termId = w.messageId
-          break
-        }
-      }
+    let answerIds: string[] = []
+    if (termId !== null) {
+      answerIds = [termId]
+    } else if (g.end) {
+      answerIds = trailingUnmarkedAnswerIds(g.work, g.end.seq, g.images, g.apps ?? [])
+      if (answerIds.length === 1) termId = answerIds[0]!
     }
     if (termId !== null) {
       const segs = g.work.filter((w): w is AssistantBlock => w.kind === "assistant" && w.messageId === termId)
@@ -1746,6 +1821,26 @@ export function groupTurns(blocks: Block[]): TurnGroup[] {
       g.work = g.work.flatMap((w, i) =>
         w.kind === "assistant" && w.messageId === termId ? (i === firstIdx && reasoning ? [reasoning] : []) : [w],
       )
+    } else if (answerIds.length > 1) {
+      const idSet = new Set(answerIds)
+      const parts: AssistantBlock[] = []
+      const reasoningAt = new Map<number, AssistantBlock>()
+      for (const id of answerIds) {
+        const segs = g.work.filter((w): w is AssistantBlock => w.kind === "assistant" && w.messageId === id)
+        if (!segs.length) continue
+        const { answer, reasoning } = splitAssistantForPresentation(joinSegments(segs))
+        if (answer) parts.push(answer)
+        if (reasoning) {
+          const firstIdx = g.work.findIndex((w) => w.kind === "assistant" && w.messageId === id)
+          if (firstIdx >= 0) reasoningAt.set(firstIdx, reasoning)
+        }
+      }
+      if (parts.length > 0) {
+        g.answer = joinAdjacentAnswers(parts)
+        g.work = g.work.flatMap((w, i) =>
+          w.kind === "assistant" && idSet.has(w.messageId) ? (reasoningAt.has(i) ? [reasoningAt.get(i)!] : []) : [w],
+        )
+      }
     }
     if (g.running) Object.assign(g, liveTailIds(g.work))
   }
