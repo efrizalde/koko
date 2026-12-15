@@ -60,8 +60,6 @@ const ERROR_STEP: i64 = 17;
 const PLANNER_RESPONSE_STEP: i64 = 15;
 /// How much of an error step is read: the harness's text leads it, a Go stack trace follows.
 const ERROR_PAYLOAD_BYTES: i64 = 16_384;
-/// agy can leave a prompt open without updates; long tools and approvals pause this (T3 Code).
-const INACTIVITY: Duration = Duration::from_secs(15 * 60);
 
 /// Antigravity as an ACP flavor.
 pub(crate) struct AgyAcp {
@@ -285,7 +283,6 @@ impl AcpFlavor for AgyAcp {
     const CONFIG_AT_NEXT_PROMPT: bool = true;
     const BACKGROUND_REPLIES: bool = true;
     const MERGE_CONSECUTIVE_V1_MESSAGES: bool = true;
-    const INACTIVITY_LIMIT: Option<Duration> = Some(INACTIVITY);
     // A crashed agy ends the session; the daemon resumes the conversation in a new one.
     const ENDS_WITH_PROCESS: bool = true;
 
@@ -434,8 +431,8 @@ impl AcpFlavor for AgyAcp {
         outlives_prompt(call)
     }
 
-    fn silent_failure(&self) -> DriverEvent {
-        let detail = format!("agy acp sent nothing for {} minutes while a prompt was open", INACTIVITY.as_secs() / 60);
+    fn silent_failure(&self, limit: Duration) -> DriverEvent {
+        let detail = format!("agy acp made no progress for {} while a prompt was open", crate::acp::idle_words(limit));
         let problem = Problem::new(ProblemKind::Internal, detail)
             .with_subject("antigravity")
             .with_copy("Antigravity stopped responding", "Send your message again to continue.")

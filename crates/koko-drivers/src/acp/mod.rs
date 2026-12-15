@@ -31,6 +31,8 @@ mod mcp_skip_tests;
 pub(crate) mod permission;
 mod startup;
 mod turn;
+#[cfg(all(test, unix))]
+mod watchdog_tests;
 pub(crate) mod wire;
 
 use std::collections::HashMap;
@@ -74,6 +76,35 @@ pub(crate) use turn::{TEST_CANCEL_GRACE_MS, TEST_REPLAY_IDLE_MS};
 
 /// ACP's "authentication required" error code.
 const AUTH_REQUIRED: i32 = -32000;
+
+/// A silence budget as a person reads it ("15 minutes", "90 seconds", "1 second").
+pub(crate) fn idle_words(limit: Duration) -> String {
+    let secs = limit.as_secs();
+    if secs >= 120 && secs.is_multiple_of(60) {
+        format!("{} minutes", secs / 60)
+    } else if secs == 60 {
+        "1 minute".into()
+    } else if secs == 1 {
+        "1 second".into()
+    } else {
+        format!("{secs} seconds")
+    }
+}
+
+/// Whether an update is real progress (assistant output, a plan, tool activity) rather than
+/// housekeeping (mode, command list, usage counters, session info, a replayed user chunk).
+/// Only progress moves the no-progress watchdog: an agent alive on the wire but wedged, sending
+/// nothing but housekeeping, still fails at the budget.
+fn is_progress(update: &SessionUpdate) -> bool {
+    matches!(
+        update,
+        SessionUpdate::AgentMessageChunk(_)
+            | SessionUpdate::AgentThoughtChunk(_)
+            | SessionUpdate::ToolCall(_)
+            | SessionUpdate::ToolCallUpdate(_)
+            | SessionUpdate::Plan(_)
+    )
+}
 
 /// A tool call as Koko names it: the name, and the arguments when the call is really an MCP tool's.
 pub(crate) struct ToolIdentity {
@@ -169,8 +200,10 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
     /// `whole` messages). Other flavors keep each agent `messageId` as its own block (T3 Code's
     /// `appendText`).
     const MERGE_CONSECUTIVE_V1_MESSAGES: bool = false;
-    /// Fail a prompt whose agent says nothing, runs no tool and asks nothing for this long.
-    const INACTIVITY_LIMIT: Option<Duration> = None;
+    /// Fail a prompt whose agent makes no real progress, runs no tool and asks nothing for this
+    /// long. Every flavor gets the watchdog by default; a flavor whose agent legitimately stays
+    /// silent longer names its own budget, and `KOKO_TURN_IDLE_TIMEOUT_SECS` overrides either.
+    const INACTIVITY_LIMIT: Option<Duration> = Some(turn::DEFAULT_INACTIVITY);
     /// End the session as soon as the agent's process is gone (its stderr closed), so the daemon starts
     /// a new one for the next message instead of sending it to a dead connection.
     const ENDS_WITH_PROCESS: bool = false;
@@ -234,9 +267,12 @@ pub(crate) trait AcpFlavor: Send + Sync + Sized + 'static {
     fn tool_outlives_prompt(&self, _call: &AcpToolCall) -> bool {
         false
     }
-    /// The turn's end for a prompt whose agent went silent (see `INACTIVITY_LIMIT`).
-    fn silent_failure(&self) -> DriverEvent {
-        DriverEvent::turn_failed(Self::KIND, format!("{} stopped responding. Send your message again.", self.name()))
+    /// The turn's end for a prompt that made no progress for `limit` (see `INACTIVITY_LIMIT`).
+    fn silent_failure(&self, limit: Duration) -> DriverEvent {
+        DriverEvent::turn_failed(
+            Self::KIND,
+            format!("{} made no progress for {} and was stopped. Send your message again.", self.name(), idle_words(limit)),
+        )
     }
     /// Where the agent's own record of the session stands before a prompt, for [`AcpFlavor::prompt_outcome`].
     fn prompt_mark(&self, _session_id: &str) -> Option<i64> {
@@ -990,8 +1026,9 @@ impl<F: AcpFlavor> Connection<F> {
                 );
                 {
                     let mut activity = shared.lock_activity();
-                    activity.last_progress = tokio::time::Instant::now();
-                    activity.last_heard = activity.last_progress;
+                    if is_progress(&n.update) {
+                        activity.progressed();
+                    }
                     match &n.update {
                         SessionUpdate::ToolCall(call) if !matches!(call.status, ToolCallStatus::Completed | ToolCallStatus::Failed) => {
                             activity.tools.insert(call.tool_call_id.to_string(), flavor.tool_outlives_prompt(call));
@@ -1310,12 +1347,12 @@ impl<F: AcpFlavor> Connection<F> {
                     shared.events.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: None });
                 }
 
-                let silent = || flavor.silent_failure();
+                let silent = || flavor.silent_failure(timings.inactivity.unwrap_or(turn::DEFAULT_INACTIVITY));
                 let watch = |held: Option<DriverEvent>| {
-                    (F::BACKGROUND_REPLIES || F::INACTIVITY_LIMIT.is_some()).then(|| turn::Watch {
+                    (F::BACKGROUND_REPLIES || timings.inactivity.is_some()).then(|| turn::Watch {
                         activity: &shared.activity,
                         holds: F::BACKGROUND_REPLIES,
-                        inactivity: F::INACTIVITY_LIMIT,
+                        inactivity: timings.inactivity,
                         silent: &silent,
                         held,
                     })
