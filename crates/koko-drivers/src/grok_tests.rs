@@ -251,11 +251,11 @@ fn notice(prompt_id: Option<&str>, stop: &str) -> PromptComplete {
 
 #[tokio::test(start_paused = true)]
 async fn a_prompt_settles_only_on_its_own_completion_notice() {
-    let (completions_tx, mut completions) = mpsc::unbounded_channel();
+    let (completions_tx, mut completions) = mpsc::channel(64);
     let (_commands_tx, mut commands) = mpsc::channel::<SessionCommand>(4);
     // A notice without a prompt id, a late one for the previous prompt, and background tasks' wakes.
     for stray in [notice(None, "error"), notice(Some("koko-previous"), "error"), notice(Some("task-completed-1"), "error")] {
-        completions_tx.send(stray).unwrap();
+        completions_tx.try_send(stray).unwrap();
     }
     let started = std::time::Instant::now();
     let waiting =
@@ -264,14 +264,14 @@ async fn a_prompt_settles_only_on_its_own_completion_notice() {
     assert!(completions.is_empty(), "every stray notice was read");
 
     // Its own notice does.
-    completions_tx.send(notice(Some("koko-now"), "end_turn")).unwrap();
+    completions_tx.try_send(notice(Some("koko-now"), "end_turn")).unwrap();
     let settled =
         settle_prompt(std::future::pending(), "koko-now", started, &mut completions, &mut commands, CANCEL_GRACE, || panic!("no cancel"))
             .await;
     assert!(matches!(settled.event, DriverEvent::TurnCompleted { stop_reason: StopReason::Completed, .. }) && !settled.close);
 
     // So does the prompt's own answer.
-    completions_tx.send(notice(None, "error")).unwrap();
+    completions_tx.try_send(notice(None, "error")).unwrap();
     let settled =
         settle_prompt(async { turn_end(6) }, "koko-now", started, &mut completions, &mut commands, CANCEL_GRACE, || panic!("no cancel"))
             .await;
@@ -280,7 +280,7 @@ async fn a_prompt_settles_only_on_its_own_completion_notice() {
 
 #[tokio::test(start_paused = true)]
 async fn a_closed_session_cancels_its_prompt_once_and_stops_after_it() {
-    let (_completions_tx, mut completions) = mpsc::unbounded_channel::<PromptComplete>();
+    let (_completions_tx, mut completions) = mpsc::channel::<PromptComplete>(64);
     let started = std::time::Instant::now();
 
     // Close: cancel once; Grok's answer within the grace still ends the turn, then the session stops.
@@ -335,7 +335,7 @@ fn interrupted(settled: &Settled) -> bool {
 
 #[tokio::test(start_paused = true)]
 async fn a_stop_grok_never_answers_ends_the_turn_after_the_grace() {
-    let (_completions_tx, mut completions) = mpsc::unbounded_channel::<PromptComplete>();
+    let (_completions_tx, mut completions) = mpsc::channel::<PromptComplete>(64);
     let (commands_tx, mut commands) = mpsc::channel::<SessionCommand>(4);
     let started = std::time::Instant::now();
     commands_tx.send(SessionCommand::Cancel).await.unwrap();
@@ -363,7 +363,7 @@ async fn a_stop_grok_never_answers_ends_the_turn_after_the_grace() {
 
 #[tokio::test(start_paused = true)]
 async fn a_close_grok_never_answers_ends_the_turn_and_the_session() {
-    let (_completions_tx, mut completions) = mpsc::unbounded_channel::<PromptComplete>();
+    let (_completions_tx, mut completions) = mpsc::channel::<PromptComplete>(64);
     let started = std::time::Instant::now();
     for dropped in [false, true] {
         let (commands_tx, mut commands) = mpsc::channel::<SessionCommand>(4);
@@ -552,7 +552,12 @@ while True:
             send({"method": "_x.ai/session/prompt_complete", "params": {"sessionId": sid, "promptId": "koko-previous", "stopReason": "error"}})
             send({"method": "_x.ai/session/prompt_complete", "params": {"sessionId": sid, "promptId": "task-completed-3", "stopReason": "end_turn"}})
             send({"method": "_x.ai/session_notification", "params": {"sessionId": sid, "update": {"sessionUpdate": "turn_completed", "prompt_id": "task-completed-3"}}})
-        if scenario in ("permission", "stray_completions", "permission_no_once", "permission_inside", "permission_sneaky"):
+        if scenario == "flood":
+            # Far more output than any bounded backlog holds, then a permission request.
+            chunk = "x" * 8192
+            for _ in range(3000):
+                update(sid, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": chunk}})
+        if scenario in ("permission", "stray_completions", "permission_no_once", "permission_inside", "permission_sneaky", "flood"):
             options = [
                 {"optionId": "allow-once", "name": "Yes", "kind": "allow_once"},
                 {"optionId": "allow-edits-session", "name": "Yes, and allow all edits this session", "kind": "allow_always"},
@@ -884,4 +889,56 @@ async fn a_grok_that_ignores_stop_and_close_still_ends_its_turn_and_its_process(
 
     let received = std::fs::read_to_string(root.path().join("received.jsonl")).unwrap();
     assert_eq!(received.matches("\"session/cancel\"").count(), 2, "{received}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_flooded_backlog_never_stalls_permission_answers_or_cancellation() {
+    let root = tempfile::tempdir().unwrap();
+    let fake = Fake { scenario: "flood", mode: PermissionMode::FullAccess, resume: None, env: &[], model: None };
+    let SpawnedSession { session, mut events } = spawn_fake(root.path(), &fake).await.unwrap();
+    session.send_message("m1", &UserMessage::text("Go")).await.unwrap();
+
+    // The consumer deliberately never receives: the backlog fills and sheds, yet the permission
+    // request after the flood is still answered and a cancellation still reaches the agent.
+    let received = root.path().join("received.jsonl");
+    let wait_for = |needle: &'static str| {
+        let received = received.clone();
+        async move {
+            let deadline = std::time::Instant::now() + Duration::from_secs(20);
+            loop {
+                if std::fs::read_to_string(&received).is_ok_and(|log| log.contains(needle)) {
+                    return;
+                }
+                assert!(std::time::Instant::now() < deadline, "{needle} never reached the agent");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    };
+    wait_for("grok-1").await;
+    session.interrupt().await.unwrap();
+    wait_for("session/cancel").await;
+
+    // Once the consumer resumes, the overflow was reported loudly and the turn's end survived.
+    let drain = async {
+        let mut seen = Vec::new();
+        while let Some(event) = events.recv().await {
+            let done = matches!(event, DriverEvent::TurnCompleted { .. } | DriverEvent::TurnFailed { .. });
+            seen.push(event);
+            if done {
+                break;
+            }
+        }
+        seen
+    };
+    let seen = tokio::time::timeout(Duration::from_secs(20), drain).await.expect("the turn ends");
+    let notice = seen.iter().find_map(|event| match event {
+        DriverEvent::Notice { level: NoticeLevel::Error, text, data } => Some((text.clone(), data.clone())),
+        _ => None,
+    });
+    let (text, data) = notice.expect("the overflow is reported, not silent");
+    assert!(text.contains("backlog is full"), "{text}");
+    assert!(data.unwrap()["acpIngress"]["dropped"].as_u64().unwrap() > 0);
+    assert!(matches!(seen.last(), Some(DriverEvent::TurnCompleted { .. })), "{:?}", seen.last());
+    session.close().await.unwrap();
 }

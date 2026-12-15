@@ -8,6 +8,8 @@
 //! prompt), permission requests (Koko's own answers, cards and the Accept edits path check), the
 //! agent's extension requests as cards, session updates as driver events, and startup failures.
 //!
+//! - `ingress`: the bounded queue producers admit events into synchronously, so a stalled
+//!   consumer never stalls protocol reads; terminal events have reserved capacity.
 //! - `startup`: the steps a start can fail at, stderr, and handing the failure to `spawn`'s caller.
 //! - `turn`: commands to the worker, how a prompt settles, the replay wait.
 //! - `permission`: Koko's own answers, the Accept edits path check, option picking.
@@ -23,6 +25,7 @@
 mod code_span;
 mod content;
 pub(crate) mod diff;
+mod ingress;
 #[cfg(all(test, unix))]
 mod mcp_skip_tests;
 pub(crate) mod permission;
@@ -359,7 +362,11 @@ pub(crate) async fn spawn<F: AcpFlavor>(flavor: F, config: SessionConfig) -> Res
     // Checked before the agent starts, so a refused bridge costs no process.
     let mcp_servers = flavor.mcp_servers(config.native_tool_bridge.as_ref())?;
     let mcp_fallback = flavor.mcp_stdio_fallback(config.native_tool_bridge.as_ref());
-    let (events_tx, events_rx) = mpsc::channel(1024);
+    // Producers admit into the bounded ingress queue synchronously; its forwarder is the only
+    // task that waits on the consumer, through this small channel.
+    let (events_tx, events_rx) = mpsc::channel(16);
+    let ingress = ingress::Ingress::new(ingress::Limits::default());
+    ingress.forward(events_tx);
     let (cmd_tx, cmd_rx) = mpsc::channel::<SessionCommand>(64);
     let (bound_tx, bound_rx) = oneshot::channel::<Result<Bound>>();
 
@@ -374,7 +381,7 @@ pub(crate) async fn spawn<F: AcpFlavor>(flavor: F, config: SessionConfig) -> Res
     let flavor = Arc::new(flavor);
     let stderr_tail = Arc::new(std::sync::Mutex::new(String::new()));
     let (stderr_closed_tx, mut stderr_closed) = tokio::sync::watch::channel(false);
-    let shared = Arc::new(Shared::new(events_tx.clone(), config.permission_mode, config.cwd.clone()));
+    let shared = Arc::new(Shared::new(ingress.clone(), config.permission_mode, config.cwd.clone()));
     *shared.lock_config() = Config { model: config.model.clone(), effort: config.effort.clone(), ..Config::default() };
     let (finished, closed) = tokio::sync::watch::channel(());
     let connection = Connection {
@@ -392,7 +399,21 @@ pub(crate) async fn spawn<F: AcpFlavor>(flavor: F, config: SessionConfig) -> Res
         let _finished = finished;
         let outcome = connection.run(cmd_rx, bound_tx).await;
         let error = outcome.err().map(|e| e.to_string());
-        let _ = events_tx.send(DriverEvent::Exited { code: None, error }).await;
+        ingress.emit(DriverEvent::Exited { code: None, error });
+        let snapshot = ingress.snapshot();
+        if snapshot.dropped > 0 || snapshot.evicted > 0 || snapshot.terminal_overflow > 0 {
+            tracing::info!(
+                queued = snapshot.queued,
+                queued_bytes = snapshot.queued_bytes,
+                dropped = snapshot.dropped,
+                evicted = snapshot.evicted,
+                coalesced = snapshot.coalesced,
+                terminal_overflow = snapshot.terminal_overflow,
+                peak_queued = snapshot.peak_queued,
+                peak_bytes = snapshot.peak_bytes,
+                "ACP session exited after event backlog overflow"
+            );
+        }
     }));
 
     let bound = match bound_rx.await {
@@ -431,7 +452,7 @@ struct Config {
 }
 
 struct Shared {
-    events: mpsc::Sender<DriverEvent>,
+    events: ingress::Ingress,
     /// Open cards: Koko's request id -> what it asks and where the answer goes.
     pending: Mutex<HashMap<String, (Ask, oneshot::Sender<ApprovalDecision>)>>,
     /// The mode Koko's own permission answers follow.
@@ -446,7 +467,7 @@ struct Shared {
 }
 
 impl Shared {
-    fn new(events: mpsc::Sender<DriverEvent>, mode: PermissionMode, cwd: PathBuf) -> Self {
+    fn new(events: ingress::Ingress, mode: PermissionMode, cwd: PathBuf) -> Self {
         Self {
             events,
             pending: Mutex::new(HashMap::new()),
@@ -477,7 +498,7 @@ impl Shared {
         let (tx, rx) = oneshot::channel();
         self.pending.lock().await.insert(request_id.clone(), (kind, tx));
         self.lock_activity().cards += 1;
-        let _ = self.events.send(event(request_id)).await;
+        self.events.emit(event(request_id));
         rx
     }
 
@@ -493,7 +514,7 @@ impl Shared {
     async fn withdraw_all(&self) {
         let open: Vec<String> = self.pending.lock().await.drain().map(|(id, _)| id).collect();
         for request_id in open {
-            let _ = self.events.send(DriverEvent::PermissionWithdrawn { request_id }).await;
+            self.events.emit(DriverEvent::PermissionWithdrawn { request_id });
         }
     }
 
@@ -902,7 +923,7 @@ impl<F: AcpFlavor> Connection<F> {
         let loading = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let last_replay: Arc<std::sync::Mutex<Option<tokio::time::Instant>>> = Arc::new(std::sync::Mutex::new(None));
         // The agent's own "this prompt is done" notices, for a prompt whose RPC never answers.
-        let (completions_tx, mut completions) = mpsc::unbounded_channel::<F::Completion>();
+        let (completions_tx, mut completions) = mpsc::channel::<F::Completion>(64);
 
         let on_update = {
             let (flavor, shared, events, messages, loading, last_replay, wire) = (
@@ -958,7 +979,7 @@ impl<F: AcpFlavor> Connection<F> {
                 }
                 // A reply the agent starts by itself, with no prompt open, is a turn of its own.
                 if F::BACKGROUND_REPLIES && output && shared.open_background_turn() {
-                    let _ = events.send(DriverEvent::ResponseStarted).await;
+                    events.emit(DriverEvent::ResponseStarted);
                 }
                 let event = match n.update {
                     SessionUpdate::AgentMessageChunk(c) => {
@@ -968,7 +989,7 @@ impl<F: AcpFlavor> Connection<F> {
                             let source = format!("data:{};base64,{}", image.mime_type, image.data);
                             let image =
                                 DriverEvent::ImageReceived { id: uuid::Uuid::new_v4().to_string(), origin: EventOrigin::Root, source };
-                            let _ = events.send(image).await;
+                            events.emit(image);
                         }
                         let (source, whole) = chunk_source(&c, v2);
                         // An image Koko shows needs no placeholder; any other block that is not text
@@ -1026,9 +1047,9 @@ impl<F: AcpFlavor> Connection<F> {
                 if let Some(event) = event {
                     // A new message of the agent's is a new block, not more of the one before.
                     if messages.lock().await.take_split() {
-                        let _ = events.send(DriverEvent::ResponseBoundary).await;
+                        events.emit(DriverEvent::ResponseBoundary);
                     }
-                    let _ = events.send(event).await;
+                    events.emit(event);
                 }
                 Ok(())
             }
@@ -1038,7 +1059,7 @@ impl<F: AcpFlavor> Connection<F> {
             let flavor = flavor.clone();
             async move |n: UntypedMessage, _cx| {
                 if let Some(complete) = flavor.completion(&n.method, &n.params) {
-                    let _ = completions_tx.send(complete);
+                    let _ = completions_tx.try_send(complete);
                 }
                 // Other extension notices (setup phases, MCP status, background tasks) are not used yet.
                 Ok(())
@@ -1049,7 +1070,7 @@ impl<F: AcpFlavor> Connection<F> {
             let (flavor, shared) = (flavor.clone(), shared.clone());
             async move |req: RequestPermissionRequest, responder: Responder<RequestPermissionResponse>, cx: ConnectionTo<Agent>| {
                 if F::BACKGROUND_REPLIES && shared.open_background_turn() {
-                    let _ = shared.events.send(DriverEvent::ResponseStarted).await;
+                    shared.events.emit(DriverEvent::ResponseStarted);
                 }
                 if let Some(ask) = flavor.permission_question(&req) {
                     let rx = shared.ask(ask.kind(), |request_id| ask.card(request_id)).await;
@@ -1084,7 +1105,7 @@ impl<F: AcpFlavor> Connection<F> {
                     shared.card_closed();
                     let (response, notice) = flavor.permission_answer(&options, decision.as_ref());
                     if let Some(text) = notice {
-                        let _ = events.send(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: None }).await;
+                        events.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: None });
                     }
                     let _ = responder.respond(response);
                     Ok(())
@@ -1247,12 +1268,12 @@ impl<F: AcpFlavor> Connection<F> {
                 if let Some(b) = bound.take() {
                     let _ = b.send(Ok(Bound { steers: flavor.steers_with_prompt(&init), guide_in_system_prompt }));
                 }
-                let _ = shared.events.send(DriverEvent::SessionBound { session_id: session_id.to_string(), model }).await;
+                shared.events.emit(DriverEvent::SessionBound { session_id: session_id.to_string(), model });
                 if let Some(text) = model_notice {
-                    let _ = shared.events.send(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: None }).await;
+                    shared.events.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: None });
                 }
                 if let Some(text) = mcp_notice {
-                    let _ = shared.events.send(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: None }).await;
+                    shared.events.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: None });
                 }
 
                 let silent = || flavor.silent_failure();
@@ -1276,7 +1297,7 @@ impl<F: AcpFlavor> Connection<F> {
                         activity.tools.clear();
                     }
                     shared.withdraw_all().await;
-                    let _ = shared.events.send(event).await;
+                    shared.events.emit(event);
                     messages.lock().await.open = false;
                 };
                 let mut next_command: Option<SessionCommand> = None;
@@ -1344,9 +1365,9 @@ impl<F: AcpFlavor> Connection<F> {
                                         Ok(model) => (model, None),
                                         Err((model, notice)) => (model, Some(notice)),
                                     };
-                                let _ = shared.events.send(DriverEvent::SessionBound { session_id: session_id.to_string(), model }).await;
+                                shared.events.emit(DriverEvent::SessionBound { session_id: session_id.to_string(), model });
                                 if let Some(text) = notice {
-                                    let _ = shared.events.send(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: None }).await;
+                                    shared.events.emit(DriverEvent::Notice { level: NoticeLevel::Warning, text, data: None });
                                 }
                             }
                             let mark = flavor.prompt_mark(&session_id.0);
@@ -1375,7 +1396,7 @@ impl<F: AcpFlavor> Connection<F> {
                             let event = flavor.prompt_outcome(&session_id.0, mark, settled.event);
                             if let Some(delta) = flavor.released_text() {
                                 let message_id = messages.lock().await.current();
-                                let _ = shared.events.send(DriverEvent::TextDelta { message_id, origin: EventOrigin::Root, delta }).await;
+                                shared.events.emit(DriverEvent::TextDelta { message_id, origin: EventOrigin::Root, delta });
                             }
                             turn_ended(event).await;
                             if settled.close {
@@ -1459,7 +1480,7 @@ impl<F: AcpFlavor> Handle<F> {
     #[cfg(test)]
     pub(crate) fn detached(flavor: F) -> Self {
         let (commands, _) = mpsc::channel(1);
-        let (events, _) = mpsc::channel(1);
+        let events = ingress::Ingress::new(ingress::Limits::default());
         let (_finished, closed) = tokio::sync::watch::channel(());
         let shared = Arc::new(Shared::new(events, PermissionMode::Auto, PathBuf::new()));
         let worker = crate::process_tree::SessionTask(tokio::spawn(async {}));
