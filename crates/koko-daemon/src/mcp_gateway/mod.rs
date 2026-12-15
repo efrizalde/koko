@@ -1,0 +1,771 @@
+//! The MCP gateway (#201): MCP servers configured once on this machine and brokered to its threads'
+//! agents through the session-scoped `koko` server (`native_tools_mcp.rs`). See
+//! `koko_protocol::mcp_gateway` for the trust model.
+//!
+//! - **Configuration** lives in `mcp_gateway.json` in the data folder, never in Settings, so it is
+//!   never shared with other machines and an older client can't write over it. Secret values are in
+//!   the secret store under `mcp-gateway.<server>.<env|header>.<NAME>`; the file only marks them.
+//! - **Scope** decides the tools a session lists, at its start. The thread's session identity
+//!   carries a digest of its in-scope servers, so a change applies from the next turn and never
+//!   reaches a turn already running. Each call is checked against the scope again.
+//! - **One process per stdio server**, shared by every thread that uses it.
+//! - **Operations** are journaled in the store before they are sent (`koko_store::mcp_gateway`).
+
+mod client;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeMap, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use chrono::Utc;
+use koko_drivers::NativeToolDefinition;
+use koko_protocol::*;
+use koko_store::{McpGatewayClaim, Store};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use client::{ClientError, Connection, Endpoint, ServerTool};
+
+const FILE_NAME: &str = "mcp_gateway.json";
+/// How long a session start waits for one server (it is tried twice).
+const SESSION_START_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a check, or a call that has to start its server, waits for it.
+const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long one tool call may take. The `koko` endpoint bounds the whole request a little above this.
+pub(crate) const CALL_TIMEOUT: Duration = Duration::from_secs(60);
+/// The longest tool name an agent can be given. Claude Code names it `mcp__koko__<name>`, and model
+/// APIs take at most 64 characters.
+const MAX_AGENT_TOOL_NAME: usize = 53;
+const MAX_DESCRIPTION: usize = 2048;
+/// Operations kept in the journal.
+const JOURNAL_KEEP: usize = 2000;
+/// Total tools one session may list, the bridge's limit.
+pub(crate) const MAX_SESSION_TOOLS: usize = 64;
+
+/// Where secret values come from. The daemon's secret store in production.
+pub(crate) trait Secrets: Send + Sync {
+    fn get(&self, name: &str) -> Result<Option<String>>;
+    fn put(&self, name: &str, value: &str) -> Result<()>;
+    fn delete(&self, name: &str) -> Result<()>;
+}
+
+struct InstalledSecrets;
+
+impl Secrets for InstalledSecrets {
+    fn get(&self, name: &str) -> Result<Option<String>> {
+        let store = crate::secret_store::installed().context("The secret store is unavailable on this machine.")?;
+        Ok(store.get(name)?.map(|value| value.expose().to_owned()))
+    }
+
+    fn put(&self, name: &str, value: &str) -> Result<()> {
+        let store = crate::secret_store::installed().context("The secret store is unavailable on this machine.")?;
+        store.put(name, value, &crate::secret_store::SecretSource::Local)
+    }
+
+    fn delete(&self, name: &str) -> Result<()> {
+        if let Some(store) = crate::secret_store::installed() {
+            store.delete(name)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+struct GatewayFile {
+    #[serde(default)]
+    enabled: bool,
+    #[serde(default)]
+    servers: Vec<McpGatewayServer>,
+}
+
+struct Running {
+    fingerprint: String,
+    connection: Connection,
+    tools: Vec<ServerTool>,
+}
+
+#[derive(Clone)]
+pub(crate) struct McpGateway {
+    inner: Arc<Inner>,
+}
+
+struct Inner {
+    path: PathBuf,
+    store: Store,
+    secrets: Box<dyn Secrets>,
+    config: std::sync::RwLock<GatewayFile>,
+    /// Saves, one at a time.
+    writes: tokio::sync::Mutex<()>,
+    running: tokio::sync::Mutex<HashMap<String, Arc<Running>>>,
+    starts: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    statuses: std::sync::Mutex<HashMap<String, McpGatewayServerStatus>>,
+}
+
+impl McpGateway {
+    pub(crate) fn open(store: Store, data_dir: &Path) -> Self {
+        Self::open_with(store, data_dir, Box::new(InstalledSecrets))
+    }
+
+    pub(crate) fn open_with(store: Store, data_dir: &Path, secrets: Box<dyn Secrets>) -> Self {
+        let path = data_dir.join(FILE_NAME);
+        let config = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice::<GatewayFile>(&bytes).unwrap_or_else(|error| {
+                // Never start servers from a file this build can't read; leave it for the person to fix.
+                tracing::warn!(%error, "the MCP gateway's configuration could not be read; the gateway stays off");
+                GatewayFile::default()
+            }),
+            Err(_) => GatewayFile::default(),
+        };
+        match store.mcp_gateway_interrupt_running() {
+            Ok(0) => {}
+            Ok(count) => tracing::info!(count, "marked MCP gateway calls cut off by the last stop as interrupted"),
+            Err(error) => tracing::warn!(%error, "could not mark interrupted MCP gateway calls"),
+        }
+        let _ = store.mcp_gateway_prune(JOURNAL_KEEP);
+        Self {
+            inner: Arc::new(Inner {
+                path,
+                store,
+                secrets,
+                config: std::sync::RwLock::new(config),
+                writes: tokio::sync::Mutex::new(()),
+                running: tokio::sync::Mutex::new(HashMap::new()),
+                starts: std::sync::Mutex::new(HashMap::new()),
+                statuses: std::sync::Mutex::new(HashMap::new()),
+            }),
+        }
+    }
+
+    fn config(&self) -> GatewayFile {
+        self.inner.config.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn server(&self, name: &str) -> Option<McpGatewayServer> {
+        self.inner.config.read().unwrap_or_else(|e| e.into_inner()).servers.iter().find(|s| s.name == name).cloned()
+    }
+
+    // ---- what clients see ----
+
+    pub(crate) fn view(&self) -> McpGatewayView {
+        let config = self.config();
+        let servers = config.servers.iter().map(|server| self.server_view(&config, server)).collect();
+        McpGatewayView { enabled: config.enabled, servers, max_servers: MCP_GATEWAY_MAX_SERVERS as u32 }
+    }
+
+    fn server_view(&self, config: &GatewayFile, server: &McpGatewayServer) -> McpGatewayServerView {
+        let mut status = self.inner.statuses.lock().unwrap_or_else(|e| e.into_inner()).get(&server.name).cloned().unwrap_or_default();
+        if !config.enabled || !server.enabled {
+            status = McpGatewayServerStatus { state: McpGatewayServerState::Off, checked_at: status.checked_at, ..Default::default() };
+        } else if status.state == McpGatewayServerState::Unknown || status.state == McpGatewayServerState::Off {
+            status.state = McpGatewayServerState::NotRunning;
+        }
+        status.missing_secrets = self.missing_secrets(server);
+        McpGatewayServerView { server: redacted(server), status }
+    }
+
+    fn missing_secrets(&self, server: &McpGatewayServer) -> Vec<String> {
+        secret_values(server).filter(|(secret, _)| !matches!(self.inner.secrets.get(secret), Ok(Some(_)))).map(|(_, label)| label).collect()
+    }
+
+    pub(crate) fn operations(&self, params: McpGatewayOperationsParams) -> Result<McpGatewayOperationsResult> {
+        let limit = params.limit.unwrap_or(50).clamp(1, 500) as usize;
+        Ok(McpGatewayOperationsResult {
+            operations: self.inner.store.mcp_gateway_operations(params.server.as_deref(), params.thread_id, limit)?,
+        })
+    }
+
+    // ---- changes ----
+
+    pub(crate) async fn set_enabled(&self, enabled: bool) -> Result<McpGatewayView> {
+        let _write = self.inner.writes.lock().await;
+        let mut config = self.config();
+        config.enabled = enabled;
+        self.persist(config)?;
+        if !enabled {
+            self.stop_all().await;
+        }
+        Ok(self.view())
+    }
+
+    pub(crate) async fn save_server(&self, params: McpGatewaySaveServerParams) -> Result<McpGatewayView> {
+        let _write = self.inner.writes.lock().await;
+        let McpGatewaySaveServerParams { mut server, previous_name } = params;
+        server.name = server.name.trim().to_owned();
+        validate(&server)?;
+        let mut config = self.config();
+        let replaced_name = previous_name.as_deref().unwrap_or(&server.name).to_owned();
+        let previous = config.servers.iter().find(|s| s.name == replaced_name).cloned();
+        ensure!(previous_name.is_none() || previous.is_some(), "There is no server named {replaced_name} to rename.");
+        ensure!(
+            replaced_name == server.name || !config.servers.iter().any(|s| s.name == server.name),
+            "A server named {} already exists. Choose another name.",
+            server.name
+        );
+        ensure!(
+            previous.is_some() || config.servers.len() < MCP_GATEWAY_MAX_SERVERS,
+            "This machine already has {MCP_GATEWAY_MAX_SERVERS} servers. Remove one first."
+        );
+        // Secrets: a typed value goes to the secret store; an empty one keeps the stored value, which
+        // moves with a rename. Values that are no longer named are deleted afterwards.
+        let mut written: Vec<String> = Vec::new();
+        let mut kept: Vec<String> = Vec::new();
+        let new_name = server.name.clone();
+        let result = (|| -> Result<()> {
+            for (kind, key, value) in values_mut(&mut server) {
+                if !value.secret {
+                    ensure!(value.value.is_some(), "Enter a value for {key}, or mark it secret.");
+                    continue;
+                }
+                let target = secret_name(&new_name, kind.label(), &key);
+                match value.value.take().filter(|v| !v.is_empty()) {
+                    Some(text) => {
+                        ensure!(!text.contains("${"), "A secret value can't read the environment. Enter the value itself for {key}.");
+                        self.inner.secrets.put(&target, &text)?;
+                        written.push(target.clone());
+                    }
+                    None => {
+                        let source = secret_name(&replaced_name, kind.label(), &key);
+                        let stored = self.inner.secrets.get(&source)?.ok_or_else(|| anyhow!("Enter the secret value for {key}."))?;
+                        if source != target {
+                            self.inner.secrets.put(&target, &stored)?;
+                            written.push(target.clone());
+                        }
+                    }
+                }
+                kept.push(target);
+            }
+            Ok(())
+        })();
+        if let Err(error) = result {
+            for name in written.iter().filter(|name| !previous.as_ref().is_some_and(|p| secret_names(p).any(|old| &old == *name))) {
+                let _ = self.inner.secrets.delete(name);
+            }
+            return Err(error);
+        }
+        match config.servers.iter_mut().find(|s| s.name == replaced_name) {
+            Some(slot) => *slot = server.clone(),
+            None => config.servers.push(server.clone()),
+        }
+        self.persist(config)?;
+        if let Some(previous) = &previous {
+            for name in secret_names(previous).filter(|name| !kept.contains(name)) {
+                let _ = self.inner.secrets.delete(&name);
+            }
+        }
+        // A changed server starts again from its new settings when it is next needed.
+        self.stop(&replaced_name).await;
+        if replaced_name != server.name {
+            self.inner.statuses.lock().unwrap_or_else(|e| e.into_inner()).remove(&replaced_name);
+        }
+        self.set_status(&server.name, McpGatewayServerStatus { state: McpGatewayServerState::NotRunning, ..Default::default() });
+        Ok(self.view())
+    }
+
+    pub(crate) async fn remove_server(&self, name: &str) -> Result<McpGatewayView> {
+        let _write = self.inner.writes.lock().await;
+        let mut config = self.config();
+        let Some(index) = config.servers.iter().position(|s| s.name == name) else { bail!("There is no server named {name}.") };
+        let removed = config.servers.remove(index);
+        self.persist(config)?;
+        self.stop(name).await;
+        for secret in secret_names(&removed) {
+            let _ = self.inner.secrets.delete(&secret);
+        }
+        self.inner.statuses.lock().unwrap_or_else(|e| e.into_inner()).remove(name);
+        Ok(self.view())
+    }
+
+    /// Start the server again now and list its tools.
+    pub(crate) async fn check(&self, name: &str) -> Result<McpGatewayServerView> {
+        let server = self.server(name).ok_or_else(|| anyhow!("There is no server named {name}."))?;
+        let config = self.config();
+        if config.enabled && server.enabled {
+            self.stop(name).await;
+            let _ = self.ensure(&server, CHECK_TIMEOUT).await;
+        }
+        Ok(self.server_view(&config, &server))
+    }
+
+    fn persist(&self, config: GatewayFile) -> Result<()> {
+        let bytes = serde_json::to_vec_pretty(&config)?;
+        write_private(&self.inner.path, &bytes).context("Koko couldn't save the MCP gateway's settings.")?;
+        *self.inner.config.write().unwrap_or_else(|e| e.into_inner()) = config;
+        Ok(())
+    }
+
+    // ---- sessions ----
+
+    /// The servers a session of `thread` may list, by name, when the gateway gives it any.
+    fn servers_for(&self, thread: &Thread) -> Vec<McpGatewayServer> {
+        let config = self.config();
+        if !config.enabled || !eligible(thread) {
+            return Vec::new();
+        }
+        let mut servers: Vec<_> = config
+            .servers
+            .into_iter()
+            .filter(|s| s.enabled && s.scope.includes(thread.project_id, thread.id, thread.provider.kind))
+            .collect();
+        servers.sort_by(|a, b| a.name.cmp(&b.name));
+        servers
+    }
+
+    /// What the thread's session identity carries, so a session restarts when its servers change.
+    /// `None` when the gateway gives the thread nothing, which leaves existing identities unchanged.
+    pub(crate) fn scope_digest(&self, thread: &Thread) -> Option<String> {
+        let servers = self.servers_for(thread);
+        if servers.is_empty() {
+            return None;
+        }
+        let parts: Vec<(String, String)> = servers.iter().map(|s| (s.name.clone(), fingerprint(s))).collect();
+        let digest = Sha256::digest(serde_json::to_vec(&parts).unwrap_or_default());
+        Some(digest.iter().map(|b| format!("{b:02x}")).collect())
+    }
+
+    /// The tools a new session of `thread` lists, at most `room` of them. A server that does not
+    /// start is tried once more, then left out: the session starts without it.
+    pub(crate) async fn session_tools(&self, thread: &Thread, room: usize) -> Vec<NativeToolDefinition> {
+        let servers = self.servers_for(thread);
+        if servers.is_empty() || room == 0 {
+            return Vec::new();
+        }
+        let started = futures::future::join_all(servers.iter().map(|server| async move {
+            match self.ensure(server, SESSION_START_TIMEOUT).await {
+                Ok(running) => Some(running),
+                Err(_) => self.ensure(server, SESSION_START_TIMEOUT).await.ok(),
+            }
+        }))
+        .await;
+        let mut tools = Vec::new();
+        for (server, running) in servers.iter().zip(started) {
+            let Some(running) = running else {
+                tracing::info!(server = %server.name, thread_id = %thread.id, "an MCP gateway server did not start; the session starts without it");
+                continue;
+            };
+            for tool in &running.tools {
+                let Some(definition) = agent_tool(&server.name, tool) else { continue };
+                if tools.len() >= room {
+                    tracing::info!(server = %server.name, tool = %tool.name, "left out of a session: the session lists as many tools as it can");
+                    continue;
+                }
+                tools.push(definition);
+            }
+        }
+        tools
+    }
+
+    /// Run one tool call for `thread`'s session. Journaled before it is sent; a call id this session
+    /// already sent is never sent again.
+    pub(crate) async fn call(&self, thread: &Thread, session_id: &str, call_id: &str, agent_name: &str, arguments: Value) -> Result<Value> {
+        let (server_name, tool) = split_tool_name(agent_name).ok_or_else(|| anyhow!("{agent_name} is not a gateway tool."))?;
+        // The scope is read again: a server turned off or narrowed away since the session started is refused.
+        let server = self
+            .servers_for(thread)
+            .into_iter()
+            .find(|s| s.name == server_name)
+            .ok_or_else(|| anyhow!("The {server_name} server is no longer available to this thread."))?;
+        let operation = match self.inner.store.mcp_gateway_claim(session_id, call_id, thread.id, server_name, tool)? {
+            McpGatewayClaim::Started(id) => id,
+            McpGatewayClaim::Seen(seen) => bail!(
+                "This call was already sent (operation {}, {}). Koko never sends a call twice; check the server's state, then make a new call if needed.",
+                seen.id,
+                seen.state.as_str()
+            ),
+        };
+        let outcome = async {
+            let running = self.ensure(&server, CHECK_TIMEOUT).await?;
+            match tokio::time::timeout(CALL_TIMEOUT, running.connection.call_tool(tool, arguments)).await {
+                Ok(Ok(result)) => Ok(result),
+                Ok(Err(error)) => {
+                    if !running.connection.alive() {
+                        self.forget(&server.name, &running, &error).await;
+                    }
+                    Err(error)
+                }
+                Err(_) => Err(anyhow!("The {server_name} server didn't answer within {} seconds.", CALL_TIMEOUT.as_secs())),
+            }
+        }
+        .await;
+        match outcome {
+            Ok(result) => {
+                let is_error = result.get("isError").and_then(Value::as_bool).unwrap_or(false);
+                let blocks = content_of(&result);
+                let state = if is_error { McpGatewayOperationState::Failed } else { McpGatewayOperationState::Completed };
+                let problem = is_error.then(|| client::bounded(&text_of(&blocks), 500));
+                let _ = self.inner.store.mcp_gateway_finish(operation, state, problem.as_deref());
+                if is_error {
+                    bail!("{}", text_of(&blocks));
+                }
+                Ok(json!({ crate::computer::CONTENT_KEY: blocks }))
+            }
+            Err(error) => {
+                let _ = self.inner.store.mcp_gateway_finish(operation, McpGatewayOperationState::Failed, Some(&error.to_string()));
+                Err(error)
+            }
+        }
+    }
+
+    // ---- processes ----
+
+    fn start_lock(&self, name: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.inner.starts.lock().unwrap_or_else(|e| e.into_inner()).entry(name.to_owned()).or_default().clone()
+    }
+
+    async fn ensure(&self, server: &McpGatewayServer, timeout: Duration) -> Result<Arc<Running>> {
+        let lock = self.start_lock(&server.name);
+        let _starting = lock.lock().await;
+        let fingerprint = fingerprint(server);
+        let existing = self.inner.running.lock().await.get(&server.name).cloned();
+        if let Some(running) = existing {
+            if running.fingerprint == fingerprint && running.connection.alive() {
+                return Ok(running);
+            }
+            self.stop(&server.name).await;
+        }
+        let missing = self.missing_secrets(server);
+        if !missing.is_empty() {
+            let problem = format!("Enter the secret value for {} and save the server again.", missing.join(", "));
+            self.set_status(&server.name, failed(McpGatewayServerState::Failed, problem.clone()));
+            bail!(problem);
+        }
+        let opened = async {
+            let connection = Connection::open(self.endpoint(server)?, timeout).await?;
+            match tokio::time::timeout(timeout, connection.list_tools()).await {
+                Ok(Ok(tools)) => Ok((connection, tools)),
+                Ok(Err(error)) => {
+                    connection.close().await;
+                    Err(error)
+                }
+                Err(_) => {
+                    connection.close().await;
+                    Err(anyhow!("The server didn't list its tools within {} seconds.", timeout.as_secs()))
+                }
+            }
+        }
+        .await;
+        match opened {
+            Ok((connection, tools)) => {
+                let omitted: Vec<String> = tools.iter().filter(|t| agent_tool(&server.name, t).is_none()).map(|t| t.name.clone()).collect();
+                self.set_status(
+                    &server.name,
+                    McpGatewayServerStatus {
+                        state: McpGatewayServerState::Connected,
+                        tools: tools.iter().map(|t| t.name.clone()).collect(),
+                        omitted_tools: omitted,
+                        checked_at: Some(Utc::now()),
+                        ..Default::default()
+                    },
+                );
+                let running = Arc::new(Running { fingerprint, connection, tools });
+                self.inner.running.lock().await.insert(server.name.clone(), running.clone());
+                Ok(running)
+            }
+            Err(error) => {
+                let state = if error.downcast_ref::<ClientError>().is_some() {
+                    McpGatewayServerState::NeedsSignIn
+                } else {
+                    McpGatewayServerState::Failed
+                };
+                self.set_status(&server.name, failed(state, error.to_string()));
+                Err(error)
+            }
+        }
+    }
+
+    /// Resolve a server's values: secrets from the store, `${NAME}` reads from this daemon's environment.
+    fn endpoint(&self, server: &McpGatewayServer) -> Result<Endpoint> {
+        let resolve = |kind: ValueKind, key: &str, value: &McpGatewayValue| -> Result<String> {
+            if value.secret {
+                return self
+                    .inner
+                    .secrets
+                    .get(&secret_name(&server.name, kind.label(), key))?
+                    .ok_or_else(|| anyhow!("Enter the secret value for {key}."));
+            }
+            Ok(expand(value.value.as_deref().unwrap_or_default()))
+        };
+        Ok(match &server.transport {
+            McpGatewayTransport::Stdio { command, args, cwd, env } => {
+                let command = expand(command);
+                let program = Path::new(&command);
+                let program = if program.is_absolute() {
+                    ensure!(program.is_file(), "Koko can't find {command}. Check the path.");
+                    program.to_path_buf()
+                } else {
+                    which::which(&command)
+                        .map_err(|_| anyhow!("Koko can't find {command} on this computer's PATH. Enter its full path."))?
+                };
+                let mut resolved = BTreeMap::new();
+                for (key, value) in env {
+                    resolved.insert(key.clone(), resolve(ValueKind::Env, key, value)?);
+                }
+                Endpoint::Stdio { program, args: args.iter().map(|a| expand(a)).collect(), cwd: cwd.as_deref().map(expand), env: resolved }
+            }
+            McpGatewayTransport::Http { url, headers } => {
+                let mut resolved = BTreeMap::new();
+                for (key, value) in headers {
+                    resolved.insert(key.clone(), resolve(ValueKind::Header, key, value)?);
+                }
+                Endpoint::Http { url: expand(url), headers: resolved }
+            }
+        })
+    }
+
+    async fn forget(&self, name: &str, running: &Arc<Running>, error: &anyhow::Error) {
+        let mut map = self.inner.running.lock().await;
+        if map.get(name).is_some_and(|current| Arc::ptr_eq(current, running)) {
+            map.remove(name);
+        }
+        drop(map);
+        running.connection.close().await;
+        self.set_status(name, failed(McpGatewayServerState::Failed, format!("The server stopped: {error}")));
+    }
+
+    async fn stop(&self, name: &str) {
+        let running = self.inner.running.lock().await.remove(name);
+        if let Some(running) = running {
+            running.connection.close().await;
+        }
+    }
+
+    async fn stop_all(&self) {
+        let all: Vec<_> = self.inner.running.lock().await.drain().map(|(_, running)| running).collect();
+        for running in all {
+            running.connection.close().await;
+        }
+    }
+
+    /// Stop every server process (daemon shutdown).
+    pub(crate) async fn shutdown(&self) {
+        self.stop_all().await;
+    }
+
+    fn set_status(&self, name: &str, status: McpGatewayServerStatus) {
+        self.inner.statuses.lock().unwrap_or_else(|e| e.into_inner()).insert(name.to_owned(), status);
+    }
+}
+
+fn failed(state: McpGatewayServerState, problem: String) -> McpGatewayServerStatus {
+    McpGatewayServerStatus { state, problem: Some(client::bounded(&problem, 600)), checked_at: Some(Utc::now()), ..Default::default() }
+}
+
+/// Project Coordinators keep their own MCP allow list, a thread another machine started runs with that
+/// machine's tools, and Pi's extension lists only Koko's own tools.
+pub(crate) fn eligible(thread: &Thread) -> bool {
+    thread.coordinator_project_id.is_none() && thread.inbound.is_none() && thread.provider.kind != ProviderKind::Pi
+}
+
+/// How long the `koko` endpoint lets a gateway tool call run: starting its server, then the call.
+pub(crate) fn call_budget(name: &str) -> Option<Duration> {
+    is_gateway_tool(name).then_some(CHECK_TIMEOUT + CALL_TIMEOUT + Duration::from_secs(5))
+}
+
+/// Whether an agent-facing tool name is a gateway tool (`<server>__<tool>`). Koko's own tools all
+/// start with `koko_`, a prefix no server name may take.
+pub(crate) fn is_gateway_tool(name: &str) -> bool {
+    !name.starts_with("koko") && split_tool_name(name).is_some()
+}
+
+fn split_tool_name(name: &str) -> Option<(&str, &str)> {
+    let (server, tool) = name.split_once(MCP_GATEWAY_TOOL_SEPARATOR)?;
+    (mcp_gateway_valid_server_name(server) && !tool.is_empty()).then_some((server, tool))
+}
+
+/// The definition an agent gets for a server's tool, or `None` when the tool can't be offered.
+fn agent_tool(server: &str, tool: &ServerTool) -> Option<NativeToolDefinition> {
+    let name = format!("{server}{MCP_GATEWAY_TOOL_SEPARATOR}{}", tool.name);
+    let valid = name.len() <= MAX_AGENT_TOOL_NAME && tool.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    let mut schema = tool.input_schema.clone();
+    let object = schema.as_object_mut()?;
+    if object.get("type").is_some_and(|t| t != "object") {
+        return None;
+    }
+    object.insert("type".into(), json!("object"));
+    if !valid {
+        return None;
+    }
+    let summary = tool.description.trim();
+    let description = if summary.is_empty() {
+        format!("A tool of the {server} MCP server.")
+    } else {
+        format!("{} (from the {server} MCP server)", client::bounded(summary, MAX_DESCRIPTION))
+    };
+    Some(NativeToolDefinition { name, description, input_schema: schema })
+}
+
+fn content_of(result: &Value) -> Vec<Value> {
+    let blocks: Vec<Value> = result.get("content").and_then(Value::as_array).cloned().unwrap_or_default();
+    if blocks.is_empty() {
+        let text = result.get("structuredContent").map(Value::to_string).unwrap_or_else(|| "The tool returned nothing.".into());
+        return vec![json!({ "type": "text", "text": text })];
+    }
+    blocks
+}
+
+fn text_of(blocks: &[Value]) -> String {
+    let text: Vec<&str> = blocks.iter().filter_map(|b| b.get("text").and_then(Value::as_str)).collect();
+    if text.is_empty() { "The tool reported an error.".into() } else { text.join("\n") }
+}
+
+/// `${NAME}`, `${NAME:-default}` and `${env:NAME}` read this daemon's environment. Anything else is kept.
+pub(crate) fn expand(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("${") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        let Some(end) = after.find('}') else {
+            out.push_str(&rest[start..]);
+            return out;
+        };
+        let inner = &after[..end];
+        let inner = inner.strip_prefix("env:").unwrap_or(inner);
+        let (name, default) = match inner.split_once(":-") {
+            Some((name, default)) => (name, Some(default)),
+            None => (inner, None),
+        };
+        let valid = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if valid {
+            match std::env::var(name).ok().filter(|v| !v.is_empty()) {
+                Some(value) => out.push_str(&value),
+                None => out.push_str(default.unwrap_or_default()),
+            }
+        } else {
+            out.push_str(&rest[start..start + 3 + end]);
+        }
+        rest = &after[end + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+#[derive(Clone, Copy)]
+enum ValueKind {
+    Env,
+    Header,
+}
+
+impl ValueKind {
+    fn label(self) -> &'static str {
+        match self {
+            ValueKind::Env => "env",
+            ValueKind::Header => "header",
+        }
+    }
+}
+
+fn values_mut(server: &mut McpGatewayServer) -> Vec<(ValueKind, String, &mut McpGatewayValue)> {
+    match &mut server.transport {
+        McpGatewayTransport::Stdio { env, .. } => env.iter_mut().map(|(k, v)| (ValueKind::Env, k.clone(), v)).collect(),
+        McpGatewayTransport::Http { headers, .. } => headers.iter_mut().map(|(k, v)| (ValueKind::Header, k.clone(), v)).collect(),
+    }
+}
+
+/// `(secret store name, label)` of every secret value.
+fn secret_values(server: &McpGatewayServer) -> impl Iterator<Item = (String, String)> + '_ {
+    let (kind, values) = match &server.transport {
+        McpGatewayTransport::Stdio { env, .. } => (ValueKind::Env, env),
+        McpGatewayTransport::Http { headers, .. } => (ValueKind::Header, headers),
+    };
+    values.iter().filter(|(_, v)| v.secret).map(move |(key, _)| (secret_name(&server.name, kind.label(), key), key.clone()))
+}
+
+fn secret_names(server: &McpGatewayServer) -> impl Iterator<Item = String> + '_ {
+    secret_values(server).map(|(name, _)| name)
+}
+
+fn secret_name(server: &str, kind: &str, key: &str) -> String {
+    format!("mcp-gateway.{server}.{kind}.{key}")
+}
+
+/// What a server is, for "did it change": its transport and nothing else.
+fn fingerprint(server: &McpGatewayServer) -> String {
+    let digest = Sha256::digest(serde_json::to_vec(&server.transport).unwrap_or_default());
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A server as a client sees it: secret values carry no value.
+fn redacted(server: &McpGatewayServer) -> McpGatewayServer {
+    let mut server = server.clone();
+    for (_, _, value) in values_mut(&mut server) {
+        if value.secret {
+            value.value = None;
+        }
+    }
+    server
+}
+
+fn validate(server: &McpGatewayServer) -> Result<()> {
+    ensure!(
+        mcp_gateway_valid_server_name(&server.name),
+        "Name the server with a lowercase letter, then lowercase letters, digits, '-' or '_' (at most {MCP_GATEWAY_MAX_NAME_LEN}); names starting with \"koko\" are Koko's own."
+    );
+    match &server.transport {
+        McpGatewayTransport::Stdio { command, args, cwd, env } => {
+            ensure!(!command.trim().is_empty(), "Enter the command that starts the server.");
+            ensure!(args.len() <= 64 && args.iter().all(|a| a.len() <= 4096), "The server has too many or too long arguments.");
+            ensure!(cwd.as_ref().is_none_or(|cwd| Path::new(cwd).is_absolute()), "Give the working folder as a full path.");
+            ensure!(env.len() <= 64, "The server has too many environment values.");
+            for key in env.keys() {
+                ensure!(
+                    !key.is_empty()
+                        && key.len() <= 128
+                        && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                        && !key.starts_with(|c: char| c.is_ascii_digit()),
+                    "{key} is not a valid environment variable name."
+                );
+            }
+        }
+        McpGatewayTransport::Http { url, headers } => {
+            let parsed = url::Url::parse(&expand(url)).map_err(|_| anyhow!("Enter the server's full address, starting with https://."))?;
+            let loopback = matches!(parsed.host_str(), Some("localhost" | "127.0.0.1" | "[::1]" | "::1"));
+            ensure!(
+                parsed.scheme() == "https" || (parsed.scheme() == "http" && loopback),
+                "Use an https:// address. Plain http:// is only for a server on this computer."
+            );
+            ensure!(parsed.username().is_empty() && parsed.password().is_none(), "Put credentials in a secret header, not in the address.");
+            ensure!(headers.len() <= 32, "The server has too many headers.");
+            for key in headers.keys() {
+                ensure!(
+                    !key.is_empty() && key.len() <= 128 && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'),
+                    "{key} is not a valid header name."
+                );
+                ensure!(
+                    !matches!(
+                        key.to_ascii_lowercase().as_str(),
+                        "content-type" | "accept" | "mcp-session-id" | "mcp-protocol-version" | "host"
+                    ),
+                    "Koko sets the {key} header itself."
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Write the configuration where only this user can read it, replacing it in one step.
+fn write_private(path: &Path, bytes: &[u8]) -> Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let temp = path.with_extension("json.tmp");
+    {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&temp)?;
+        std::io::Write::write_all(&mut file, bytes)?;
+        file.sync_all()?;
+    }
+    std::fs::rename(&temp, path)?;
+    Ok(())
+}

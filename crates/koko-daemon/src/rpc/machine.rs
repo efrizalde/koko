@@ -97,6 +97,39 @@ pub(super) async fn dispatch_part_utilities(
             }
             ok(crate::settle::clean(state, &p.path).await.map_err(bad)?)
         }
+        // The MCP gateway (#201) is this machine's own: a token limited to some projects or machines
+        // can neither read nor change it.
+        McpGatewayGet::NAME
+        | McpGatewaySetEnabled::NAME
+        | McpGatewaySaveServer::NAME
+        | McpGatewayRemoveServer::NAME
+        | McpGatewayCheck::NAME
+        | McpGatewayOperations::NAME
+            if ctx.principal.allowed_projects.is_some() || ctx.principal.allowed_machines.is_some() =>
+        {
+            Err(RpcError::forbidden("the MCP gateway needs full access to this machine"))
+        }
+        McpGatewayGet::NAME => ok(state.orchestrator.mcp_gateway().view()),
+        McpGatewaySetEnabled::NAME => {
+            let p: McpGatewaySetEnabledParams = parse(params)?;
+            ok(state.orchestrator.mcp_gateway().set_enabled(p.enabled).await.map_err(bad)?)
+        }
+        McpGatewaySaveServer::NAME => {
+            let p: McpGatewaySaveServerParams = parse(params)?;
+            ok(state.orchestrator.mcp_gateway().save_server(p).await.map_err(bad)?)
+        }
+        McpGatewayRemoveServer::NAME => {
+            let p: McpGatewayServerRef = parse(params)?;
+            ok(state.orchestrator.mcp_gateway().remove_server(&p.name).await.map_err(bad)?)
+        }
+        McpGatewayCheck::NAME => {
+            let p: McpGatewayServerRef = parse(params)?;
+            ok(state.orchestrator.mcp_gateway().check(&p.name).await.map_err(bad)?)
+        }
+        McpGatewayOperations::NAME => {
+            let p: McpGatewayOperationsParams = parse_or_default(params)?;
+            ok(state.orchestrator.mcp_gateway().operations(p).map_err(bad)?)
+        }
         _ => {
             *slot = Some(params);
             Err(RpcError::method_not_found(method))

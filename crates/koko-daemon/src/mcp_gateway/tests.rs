@@ -1,0 +1,262 @@
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Mutex;
+
+use koko_protocol::*;
+use koko_store::Store;
+use serde_json::json;
+use uuid::Uuid;
+
+use super::*;
+
+/// A stdio MCP server: `echo` returns its text, `fail` reports a tool error, `secret` returns the
+/// `TOKEN` it was started with.
+const FAKE_SERVER: &str = r#"
+import json, os, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    if "id" not in msg:
+        continue
+    method = msg.get("method")
+    if method == "initialize":
+        result = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "fake", "version": "1"}}
+    elif method == "tools/list":
+        result = {"tools": [
+            {"name": "echo", "description": "Echo text", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}}}},
+            {"name": "fail", "inputSchema": {"type": "object"}},
+            {"name": "secret", "inputSchema": {"type": "object"}},
+            {"name": "bad name!", "inputSchema": {"type": "object"}},
+        ]}
+    elif method == "tools/call":
+        name = msg["params"]["name"]
+        args = msg["params"].get("arguments") or {}
+        if name == "echo":
+            result = {"content": [{"type": "text", "text": args.get("text", "")}]}
+        elif name == "secret":
+            result = {"content": [{"type": "text", "text": os.environ.get("TOKEN", "")}]}
+        else:
+            result = {"content": [{"type": "text", "text": "it broke"}], "isError": True}
+    else:
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "error": {"code": -32601, "message": "no"}}) + "\n")
+        sys.stdout.flush()
+        continue
+    sys.stdout.write(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}) + "\n")
+    sys.stdout.flush()
+"#;
+
+#[derive(Default)]
+struct MemorySecrets(Mutex<BTreeMap<String, String>>);
+
+impl Secrets for std::sync::Arc<MemorySecrets> {
+    fn get(&self, name: &str) -> Result<Option<String>> {
+        Ok(self.0.lock().unwrap().get(name).cloned())
+    }
+    fn put(&self, name: &str, value: &str) -> Result<()> {
+        self.0.lock().unwrap().insert(name.into(), value.into());
+        Ok(())
+    }
+    fn delete(&self, name: &str) -> Result<()> {
+        self.0.lock().unwrap().remove(name);
+        Ok(())
+    }
+}
+
+fn python() -> Option<std::path::PathBuf> {
+    which::which("python3").or_else(|_| which::which("python")).ok()
+}
+
+fn gateway(dir: &Path) -> (McpGateway, std::sync::Arc<MemorySecrets>, Store) {
+    let store = Store::open_in_memory().unwrap();
+    let secrets = std::sync::Arc::new(MemorySecrets::default());
+    (McpGateway::open_with(store.clone(), dir, Box::new(secrets.clone())), secrets, store)
+}
+
+fn thread(project_id: ProjectId) -> Thread {
+    serde_json::from_value(json!({
+        "id": Uuid::now_v7(),
+        "project_id": project_id,
+        "title": "t",
+        "provider": ProviderInstance::default_for(ProviderKind::ClaudeCode),
+        "permission_mode": PermissionMode::Supervised,
+        "status": ThreadStatus::Idle,
+        "cwd": "/tmp",
+        "created_at": chrono::Utc::now(),
+        "updated_at": chrono::Utc::now(),
+        "last_seq": 0,
+        "pinned": false,
+    }))
+    .unwrap()
+}
+
+fn fake(dir: &Path, python: &Path, name: &str, scope: McpGatewayScope, token: Option<&str>) -> McpGatewaySaveServerParams {
+    let script = dir.join("fake_server.py");
+    std::fs::write(&script, FAKE_SERVER).unwrap();
+    let mut env = BTreeMap::new();
+    if let Some(token) = token {
+        env.insert("TOKEN".to_owned(), McpGatewayValue::secret(token));
+    }
+    McpGatewaySaveServerParams {
+        server: McpGatewayServer {
+            name: name.into(),
+            enabled: true,
+            transport: McpGatewayTransport::Stdio {
+                command: python.to_string_lossy().into_owned(),
+                args: vec![script.to_string_lossy().into_owned()],
+                cwd: None,
+                env,
+            },
+            scope,
+        },
+        previous_name: None,
+    }
+}
+
+#[tokio::test]
+async fn off_by_default_and_gives_no_tools() {
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway");
+    let (gateway, _, _) = gateway(dir.path());
+    let view = gateway.view();
+    assert!(!view.enabled);
+    assert!(view.servers.is_empty());
+    let thread = thread(Uuid::now_v7());
+    assert!(gateway.scope_digest(&thread).is_none(), "no gateway, no change to session identities");
+    assert!(gateway.session_tools(&thread, MAX_SESSION_TOOLS).await.is_empty());
+}
+
+#[tokio::test]
+async fn lists_calls_and_journals_an_in_scope_server() {
+    let Some(python) = python() else { return };
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway");
+    let (gateway, secrets, _) = gateway(dir.path());
+    gateway.set_enabled(true).await.unwrap();
+    let view = gateway.save_server(fake(dir.path(), &python, "fake", McpGatewayScope::default(), Some("s3cret"))).await.unwrap();
+
+    // The secret is in the secret store, not the file or the view.
+    let file = std::fs::read_to_string(dir.path().join(FILE_NAME)).unwrap();
+    assert!(!file.contains("s3cret"));
+    assert!(!serde_json::to_string(&view).unwrap().contains("s3cret"));
+    assert_eq!(secrets.0.lock().unwrap().get("mcp-gateway.fake.env.TOKEN").map(String::as_str), Some("s3cret"));
+
+    let thread = thread(Uuid::now_v7());
+    let tools = gateway.session_tools(&thread, MAX_SESSION_TOOLS).await;
+    let names: Vec<_> = tools.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["fake__echo", "fake__fail", "fake__secret"], "an invalid tool name is left out");
+    let status = &gateway.view().servers[0].status;
+    assert_eq!(status.state, McpGatewayServerState::Connected);
+    assert_eq!(status.omitted_tools, ["bad name!"]);
+
+    let session = Uuid::now_v7().to_string();
+    let echoed = gateway.call(&thread, &session, "c1", "fake__echo", json!({ "text": "hi" })).await.unwrap();
+    assert_eq!(echoed, json!({ crate::computer::CONTENT_KEY: [{ "type": "text", "text": "hi" }] }));
+    let secret = gateway.call(&thread, &session, "c2", "fake__secret", json!({})).await.unwrap();
+    assert_eq!(secret[crate::computer::CONTENT_KEY][0]["text"], "s3cret");
+    let error = gateway.call(&thread, &session, "c3", "fake__fail", json!({})).await.unwrap_err();
+    assert!(error.to_string().contains("it broke"));
+    let again = gateway.call(&thread, &session, "c1", "fake__echo", json!({ "text": "hi" })).await.unwrap_err();
+    assert!(again.to_string().contains("already sent"), "a call id is never sent twice: {again}");
+
+    let operations = gateway.operations(McpGatewayOperationsParams::default()).unwrap().operations;
+    let states: Vec<_> = operations.iter().map(|o| (o.tool.as_str(), o.state)).collect();
+    assert_eq!(
+        states,
+        [
+            ("fail", McpGatewayOperationState::Failed),
+            ("secret", McpGatewayOperationState::Completed),
+            ("echo", McpGatewayOperationState::Completed)
+        ]
+    );
+    gateway.shutdown().await;
+}
+
+#[tokio::test]
+async fn out_of_scope_servers_are_invisible_and_refused() {
+    let Some(python) = python() else { return };
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway");
+    let (gateway, _, _) = gateway(dir.path());
+    gateway.set_enabled(true).await.unwrap();
+    let project = Uuid::now_v7();
+    let scope = McpGatewayScope { projects: Some(vec![project]), ..Default::default() };
+    gateway.save_server(fake(dir.path(), &python, "narrow", scope, None)).await.unwrap();
+
+    let inside = thread(project);
+    let outside = thread(Uuid::now_v7());
+    assert!(gateway.scope_digest(&inside).is_some());
+    assert!(gateway.scope_digest(&outside).is_none());
+    assert!(gateway.session_tools(&outside, MAX_SESSION_TOOLS).await.is_empty());
+    let refused = gateway.call(&outside, "s", "c", "narrow__echo", json!({})).await.unwrap_err();
+    assert!(refused.to_string().contains("no longer available"));
+
+    // A coordinator never gets gateway tools, whatever the scope says.
+    let mut coordinator = thread(project);
+    coordinator.coordinator_project_id = Some(project);
+    assert!(gateway.scope_digest(&coordinator).is_none());
+
+    // Narrowing the scope changes the digest, so the session restarts on the next turn.
+    let before = gateway.scope_digest(&inside).unwrap();
+    gateway.set_enabled(false).await.unwrap();
+    assert!(gateway.scope_digest(&inside).is_none());
+    gateway.set_enabled(true).await.unwrap();
+    assert_eq!(gateway.scope_digest(&inside).unwrap(), before);
+    let refused = gateway.call(&outside, "s", "c2", "narrow__echo", json!({})).await.unwrap_err();
+    assert!(refused.to_string().contains("no longer available"));
+    gateway.shutdown().await;
+}
+
+#[tokio::test]
+async fn rename_moves_secrets_and_remove_deletes_them() {
+    let Some(python) = python() else { return };
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway");
+    let (gateway, secrets, _) = gateway(dir.path());
+    gateway.save_server(fake(dir.path(), &python, "one", McpGatewayScope::default(), Some("v1"))).await.unwrap();
+
+    // Saved again under a new name, with the secret left empty: the stored value moves with it.
+    let mut renamed = fake(dir.path(), &python, "two", McpGatewayScope::default(), None);
+    if let McpGatewayTransport::Stdio { env, .. } = &mut renamed.server.transport {
+        env.insert("TOKEN".into(), McpGatewayValue { value: None, secret: true });
+    }
+    renamed.previous_name = Some("one".into());
+    gateway.save_server(renamed).await.unwrap();
+    {
+        let stored = secrets.0.lock().unwrap();
+        assert_eq!(stored.get("mcp-gateway.two.env.TOKEN").map(String::as_str), Some("v1"));
+        assert!(!stored.contains_key("mcp-gateway.one.env.TOKEN"));
+    }
+
+    gateway.remove_server("two").await.unwrap();
+    assert!(secrets.0.lock().unwrap().is_empty());
+    assert!(gateway.view().servers.is_empty());
+}
+
+#[tokio::test]
+async fn refuses_bad_names_and_insecure_addresses() {
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway");
+    let (gateway, _, _) = gateway(dir.path());
+    let server = |name: &str, url: &str| McpGatewaySaveServerParams {
+        server: McpGatewayServer {
+            name: name.into(),
+            enabled: true,
+            transport: McpGatewayTransport::Http { url: url.into(), headers: BTreeMap::new() },
+            scope: McpGatewayScope::default(),
+        },
+        previous_name: None,
+    };
+    assert!(gateway.save_server(server("koko-tools", "https://example.com/mcp")).await.is_err());
+    assert!(gateway.save_server(server("a__b", "https://example.com/mcp")).await.is_err());
+    assert!(gateway.save_server(server("web", "http://example.com/mcp")).await.is_err());
+    assert!(gateway.save_server(server("web", "https://user:pw@example.com/mcp")).await.is_err());
+    assert!(gateway.save_server(server("web", "http://127.0.0.1:9000/mcp")).await.is_ok());
+    assert!(gateway.save_server(server("web2", "https://example.com/mcp")).await.is_ok());
+}
+
+#[test]
+fn tool_names_and_expansion() {
+    assert!(is_gateway_tool("github__create_issue"));
+    assert!(!is_gateway_tool("koko_notes_read"));
+    assert!(!is_gateway_tool("plain"));
+    assert!(!is_gateway_tool("Bad__x"));
+    // SAFETY: the test sets a variable only it reads.
+    unsafe { std::env::set_var("KOKO_GATEWAY_TEST_VAR", "abc") };
+    assert_eq!(expand("x-${KOKO_GATEWAY_TEST_VAR}-${env:KOKO_GATEWAY_TEST_VAR}"), "x-abc-abc");
+    assert_eq!(expand("${KOKO_GATEWAY_MISSING:-dflt}/${KOKO_GATEWAY_MISSING}"), "dflt/");
+    assert_eq!(expand("keep ${not valid} and ${open"), "keep ${not valid} and ${open");
+}

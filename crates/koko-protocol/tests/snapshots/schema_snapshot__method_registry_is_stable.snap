@@ -321,6 +321,12 @@ expression: names
 - peer.accounts.list
 - peer.thread.create
 - peer.thread.send
+- mcp_gateway.get
+- mcp_gateway.set_enabled
+- mcp_gateway.save_server
+- mcp_gateway.remove_server
+- mcp_gateway.check
+- mcp_gateway.operations
 - schedules.list
 - schedules.get
 - schedules.create
