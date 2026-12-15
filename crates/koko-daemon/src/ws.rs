@@ -1812,12 +1812,11 @@ mod resource_budget_tests {
         // serde_json's recursion limit must turn nesting bombs into parse errors.
         let nested = format!("{}{}", "[".repeat(10_000), "]".repeat(10_000));
         assert!(serde_json::from_str::<ClientFrame>(&nested).is_err());
-        let nested_params =
-            format!(r#"{{"jsonrpc":"2.0","id":1,"method":"x","params":{}}}"#, format!("{}{}", "[".repeat(1_000), "]".repeat(1_000)));
+        let nested_params = format!(r#"{{"jsonrpc":"2.0","id":1,"method":"x","params":{}{}}}"#, "[".repeat(1_000), "]".repeat(1_000));
         assert!(serde_json::from_str::<ClientFrame>(&nested_params).is_err());
         // A frame at the inbound cap is the transport's to refuse; the parser only ever
         // sees frames at or under it, and a large-but-legal string field still parses.
-        assert!(MAX_INBOUND_FRAME_BYTES <= MAX_INBOUND_MESSAGE_BYTES);
+        const { assert!(MAX_INBOUND_FRAME_BYTES <= MAX_INBOUND_MESSAGE_BYTES) };
         let large = format!(r#"{{"jsonrpc":"2.0","id":1,"method":"threads.send","params":{{"text":"{}"}}}}"#, "x".repeat(1024 * 1024));
         assert!(large.len() < MAX_INBOUND_FRAME_BYTES);
         assert!(serde_json::from_str::<ClientFrame>(&large).is_ok());
