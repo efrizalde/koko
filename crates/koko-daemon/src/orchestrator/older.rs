@@ -117,6 +117,7 @@ impl Orchestrator {
     /// `threads.unarchive`: the thread is idle again, at the top of its project's list, out of Older with its
     /// inactivity clock restarted. A worktree that cleanup removed comes back with the next message
     /// (`restore_worktree_if_cleaned`). Delegated agents and subagent threads it had stay archived.
+    #[cfg(test)]
     pub fn unarchive_thread(&self, thread_id: ThreadId) -> Result<Thread> {
         self.unarchive_thread_restoring(thread_id, None)
     }
@@ -162,9 +163,6 @@ mod tests {
             pinned: false,
             status: ThreadStatus::Idle,
             keep_out_of_older: false,
-            snoozed_until: None,
-            snoozed_indefinitely: false,
-            snooze_woke_at: None,
             older_at: None,
             active_at: now - chrono::Duration::days(days_idle),
             waiting: false,
