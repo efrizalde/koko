@@ -307,6 +307,45 @@ pub struct TurnUsageRow {
     pub at: DateTime<Utc>,
 }
 
+/// Backoff between `event_append` attempts: three retries, bounded so a
+/// locked database delays one event by well under a second before the
+/// caller quarantines it (#149). The connection's own busy timeout
+/// already absorbs most contention; this covers what outlives it.
+const EVENT_APPEND_BACKOFF: [std::time::Duration; 3] =
+    [std::time::Duration::from_millis(15), std::time::Duration::from_millis(60), std::time::Duration::from_millis(240)];
+
+/// Whether a write failure is worth retrying: another connection holds
+/// the database. Constraint, schema and corruption failures are
+/// permanent for this payload and must surface immediately.
+fn is_transient_write_error(error: &anyhow::Error) -> bool {
+    error.chain().any(|cause| {
+        matches!(
+            cause.downcast_ref::<rusqlite::Error>(),
+            Some(rusqlite::Error::SqliteFailure(failure, _))
+                if matches!(failure.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+        )
+    })
+}
+
+/// Run `write` until it succeeds, fails permanently, or the bounded
+/// backoff schedule is exhausted. The last error is returned as-is.
+fn retry_transient_write<T>(
+    backoff: &[std::time::Duration],
+    is_transient: impl Fn(&anyhow::Error) -> bool,
+    mut write: impl FnMut() -> Result<T>,
+) -> Result<T> {
+    let mut delays = backoff.iter();
+    loop {
+        match write() {
+            Ok(value) => return Ok(value),
+            Err(error) => match delays.next() {
+                Some(delay) if is_transient(&error) => std::thread::sleep(*delay),
+                _ => return Err(error),
+            },
+        }
+    }
+}
+
 fn prepare_connection(conn: &Connection) -> Result<()> {
     conn.pragma_update(None, "journal_mode", "WAL")?;
     conn.pragma_update(None, "synchronous", "NORMAL")?;
@@ -1452,15 +1491,24 @@ impl Store {
     // ---- events ----
 
     /// Append an event, assigning its `seq`. Also bumps the thread's `last_seq`.
+    ///
+    /// A transient write failure (the database busy or locked by another
+    /// connection) is retried with bounded backoff over the identical
+    /// payload (#149). Each attempt is its own transaction, so a failed
+    /// attempt wrote nothing and a retry can neither duplicate nor
+    /// mutate the event. Permanent failures return at once.
     pub fn event_append(&self, thread_id: ThreadId, turn_id: Option<TurnId>, mut payload: EventPayload) -> Result<ThreadEvent> {
         // Large media goes to `assets/` before the connection is taken: hashing
         // and flushing a 14 MB PDF must not hold up every other read and write.
         self.externalize(&mut payload)?;
-        self.with(|c| {
-            let tx = c.unchecked_transaction()?;
-            let event = append_event_in_transaction(&tx, thread_id, turn_id, payload)?;
-            tx.commit()?;
-            Ok(event)
+        retry_transient_write(&EVENT_APPEND_BACKOFF, is_transient_write_error, || {
+            let payload = payload.clone();
+            self.with(|c| {
+                let tx = c.unchecked_transaction()?;
+                let event = append_event_in_transaction(&tx, thread_id, turn_id, payload)?;
+                tx.commit()?;
+                Ok(event)
+            })
         })
     }
 
@@ -3083,6 +3131,73 @@ fn write_thread(c: &Connection, t: &Thread) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sqlite_error(code: i32) -> anyhow::Error {
+        rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None).into()
+    }
+
+    #[test]
+    fn only_busy_and_locked_write_failures_are_transient() {
+        // SQLITE_BUSY and SQLITE_LOCKED retry; a constraint violation
+        // would fail identically forever and must surface at once.
+        assert!(is_transient_write_error(&sqlite_error(5)));
+        assert!(is_transient_write_error(&sqlite_error(6)));
+        assert!(!is_transient_write_error(&sqlite_error(19)));
+        assert!(!is_transient_write_error(&anyhow::anyhow!("thread vanished")));
+        let wrapped = sqlite_error(5).context("append event");
+        assert!(is_transient_write_error(&wrapped));
+    }
+
+    #[test]
+    fn a_transiently_failing_write_retries_the_identical_payload_without_duplication() {
+        let (store, thread) = thread_fixture();
+        let notice = |text: &str| EventPayload::ProviderNotice { level: NoticeLevel::Info, text: text.into(), data: None, problem: None };
+        store.event_append(thread.id, None, notice("before")).unwrap();
+        // Fault injection: the middle write fails transiently twice,
+        // then lands through the real append. Order is preserved and
+        // the retried event appears exactly once.
+        let mut attempts = 0;
+        let appended = retry_transient_write(&[std::time::Duration::ZERO; 3], is_transient_write_error, || {
+            attempts += 1;
+            if attempts <= 2 {
+                return Err(sqlite_error(5));
+            }
+            store.event_append(thread.id, None, notice("middle"))
+        })
+        .unwrap();
+        assert_eq!(attempts, 3);
+        store.event_append(thread.id, None, notice("after")).unwrap();
+        let texts: Vec<String> = store
+            .events_for_thread(thread.id)
+            .unwrap()
+            .into_iter()
+            .filter_map(|event| match event.payload {
+                EventPayload::ProviderNotice { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts, ["before", "middle", "after"]);
+        assert!(appended.seq > 0);
+    }
+
+    #[test]
+    fn permanent_and_exhausted_write_failures_return_without_extra_attempts() {
+        let mut attempts = 0;
+        let permanent: Result<()> = retry_transient_write(&[std::time::Duration::ZERO; 3], is_transient_write_error, || {
+            attempts += 1;
+            Err(sqlite_error(19))
+        });
+        assert!(permanent.is_err());
+        assert_eq!(attempts, 1);
+
+        let mut attempts = 0;
+        let exhausted: Result<()> = retry_transient_write(&[std::time::Duration::ZERO; 2], is_transient_write_error, || {
+            attempts += 1;
+            Err(sqlite_error(6))
+        });
+        assert!(exhausted.is_err());
+        assert_eq!(attempts, 3, "first attempt plus the bounded retries");
+    }
 
     #[test]
     fn events_for_thread_reads_every_event_in_order_across_bounded_batches() {
