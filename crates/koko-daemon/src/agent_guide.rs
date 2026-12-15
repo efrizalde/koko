@@ -280,9 +280,9 @@ mod tests {
         assert!(!guide_for(&["koko_note_read"]).contains("As of `abc1234`"), "read-only agents need no claim format");
 
         let threads = guide_for(&["koko_thread_read"]);
-        assert!(threads.contains("`koko_thread_read` (read a thread)") && !threads.contains("koko_thread_send"));
+        assert!(threads.contains("`koko_thread_read` (read)") && !threads.contains("koko_thread_send"));
         assert!(!threads.contains("koko_thread_rename"));
-        assert!(guide_for(&["koko_thread_rename"]).contains("`koko_thread_rename` (rename yours)"));
+        assert!(guide_for(&["koko_thread_rename"]).contains("`koko_thread_rename` (rename)"));
 
         let reading = guide_for(&["koko_thread_read", "koko_note_read"]);
         assert!(!reading.contains("## Helpers") && !reading.contains("The user's computer"));
