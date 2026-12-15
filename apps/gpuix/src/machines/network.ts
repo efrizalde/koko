@@ -17,6 +17,8 @@ export interface NetworkState {
   status: NetworkStatus | null
   /** This daemon does not know the network (older than 0.19) or refused the read. */
   unavailable: boolean
+  /** Previous status may still be visible after a failed read. */
+  statusFailed?: boolean
   error: string
   /** Each machine's own report of its hardware and harnesses. `false` while it cannot answer. */
   infos: Record<MachineId, MachineInfo | false>
@@ -52,7 +54,7 @@ export function applyNetworkChanged(client: unknown, params: unknown): boolean {
   if (!isNetworkStatus(params)) return false
   if (getClient() !== client) return true
   pushes++
-  emit({ status: params, unavailable: false, error: '' })
+  emit({ status: params, statusFailed: false, unavailable: false, error: '' })
   return true
 }
 /** Read `network.status` from the machine the user is at. Reads that arrive during a read fold into one rerun. */
@@ -67,13 +69,13 @@ export async function refreshNetwork(): Promise<void> {
         const seen = pushes
         const status = await client.call('network.status', {})
         if (getClient() !== client) { again = true; continue }
-        if (pushes === seen) emit({ status, unavailable: false, error: '' })
+        if (pushes === seen) emit({ status, statusFailed: false, unavailable: false, error: '' })
       } catch (error) {
         if (getClient() !== client) { again = true; continue }
         // Method not found: a daemon older than the network.
         // An RPC the daemon doesn't have is a daemon older than the network (`update_needed`): the page says so, not a failure.
         const unavailable = describe(error, { action: 'read the network' }).kind === 'update_needed'
-        emit({ unavailable, error: problemLine(error, { action: 'read the network' }) })
+        emit({ unavailable, statusFailed: true, error: problemLine(error, { action: 'read the network' }) })
       }
     } while (again)
   })()
@@ -119,6 +121,17 @@ export function useNetwork(): NetworkState {
     return () => { clearTimeout(timer); clearTimeout(outboxTimer); off(); for (const stop of stops) stop() }
   }, [])
   return value
+}
+
+/** Watch Tailscale only while setup is visible. Leave action errors in place until a manual retry. */
+export function useTailscaleSetup(net: NetworkState) {
+  const connected = net.status?.tailscale?.running
+  const paused = net.unavailable || !!net.error || !!net.busy
+  useEffect(() => {
+    if (paused) return
+    const timer = setInterval(() => void refreshNetwork(), connected ? 30000 : 6000)
+    return () => clearInterval(timer)
+  }, [connected, paused])
 }
 
 // ---- actions: each runs on the machine the user is at (a member), then reads the network again ----

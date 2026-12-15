@@ -33,6 +33,23 @@ describe('buildRows in a space', () => {
   })
   const kinds = (rows: Row[]) => rows.map((row) => (row.kind === 'project' ? `project:${row.project.id}` : row.kind === 'thread' ? `thread:${row.thread.id}` : row.kind))
 
+  test('side chats stay in the dock across renames while regular forks keep their sidebar rows', () => {
+    const source = { thread_id: 'ta', turn_id: 't', title: 'Before rename', environment: 'local', conversation: 'native' } as const
+    const title = `Side chat · ${source.title}`
+    const legacy = { ...thread('legacy', 'a'), title, forked_from: source }
+    const renamed = { ...thread('renamed', 'a'), title: 'Follow-up', pinned: true, forked_from: { ...source, side_chat: true } }
+    const ordinary = { ...thread('fork', 'a'), title, forked_from: { ...source, side_chat: false } }
+    const similar = { ...thread('similar', 'a'), title }
+    const base = { ...input('s1'), selectedId: renamed.id, threads: [renamed, legacy, threads[0]!, ordinary, similar] }
+    for (const sidebarView of ['projects', 'activity'] as const) {
+      const rows = buildRows({ ...base, nav: { ...nav, sidebarView } })
+      expect(rows.filter(row => row.kind === 'thread').map(row => row.key)).toEqual(['ta', 'fork', 'similar'])
+      if (sidebarView === 'activity') expect(rows[0]).toMatchObject({ section: 'active', count: 3 })
+      const alerts = buildRows({ ...base, nav: { ...nav, sidebarView, attentionFilter: true, unread: { renamed: true } } })
+      expect(alerts.some(row => row.key === renamed.id)).toBe(true)
+    }
+  })
+
   test('Activity combines the current space and free chats without leaking hidden projects or their paging controls', () => {
     const base = { ...input('s1'), nav: { ...nav, sidebarView: 'activity' as const }, collapsed: { a: true }, omitted: { a: 3, b: 9 } }
     const folded = buildRows(base)

@@ -1,5 +1,54 @@
 # Versions and what shipped
 
+### Stable 0.2.4 · 2026-12-15
+
+Side chats now stay separate from main history and sidebar lists, diff lines can be commented on and queued for the composer, and the changes view gains per-file staging, discard, and stash. Terminal commands announce when they finish or fail, a terminal selection can be explained or fixed from the draft, and PowerShell exit codes land in command history. Pull request reviews route by Git host, chat links open in tabs, Tailscale setup is guided by this computer's connection status, and What's new renders GitHub's escaped release notes correctly. Consecutive ACP V1 replies no longer fold into work, ACP event ingress is bounded so a stalled consumer cannot stall protocol reads, and unrecognized provider events are captured as bounded redacted diagnostics. A harness switch can be armed to execute on send with a handoff, Markdown previews gain an outline with heading-depth control, composer tokens inside fenced code stay literal, report screenshots stage in the dialog, and provider event-pump failures are isolated with health, quarantine, and write retry. Folder mentions, thread tags, branch-resume warnings, per-chat folders, send-time note mentions, and untrusted framing for GitHub content round out the composer and sidebar. Schedules gain starter templates, day-and-time wording, finish-relative intervals, and pre-run checks; commit and push split into separate editable actions; and mobile gains pinned-note galleries, attachment mentions, and glyph-led tokens.
+
+- [Keep side chats separate from main history and sidebar lists](https://github.com/efrizalde/koko/pull/610)
+- [Comment on diff lines and queue them for the composer](https://github.com/efrizalde/koko/pull/616)
+- [Per-file staging, discard, and stash in the changes view](https://github.com/efrizalde/koko/pull/617)
+- [Notify when a terminal command finishes or fails](https://github.com/efrizalde/koko/pull/613)
+- [Explain or fix a terminal selection from the draft](https://github.com/efrizalde/koko/pull/618)
+- [Report PowerShell exit codes in terminal command history](https://github.com/efrizalde/koko/pull/615)
+- [Route reviews by Git host and open chat links in tabs](https://github.com/efrizalde/koko/pull/612)
+- [Guide Tailscale setup using this computer's connection status](https://github.com/efrizalde/koko/pull/608)
+- [Render GitHub's escaped release notes in What's new](https://github.com/efrizalde/koko/pull/607)
+- [Keep consecutive ACP V1 replies from folding into work](https://github.com/efrizalde/koko/pull/614)
+- [Bound ACP event ingress so a stalled consumer cannot stall reads](https://github.com/efrizalde/koko/pull/609)
+- [Capture unrecognized provider events as bounded redacted diagnostics](https://github.com/efrizalde/koko/pull/611)
+- [Arm a harness switch that executes on send with a handoff](https://github.com/efrizalde/koko/pull/602)
+- [Markdown outline with heading-depth control](https://github.com/efrizalde/koko/pull/603)
+- [Keep composer tokens inside fenced code blocks as literal text](https://github.com/efrizalde/koko/pull/604)
+- [Stage screenshots in the report dialog](https://github.com/efrizalde/koko/pull/605)
+- [Isolate provider event-pump failures with health and quarantine](https://github.com/efrizalde/koko/pull/606)
+- [Add folder mentions with a directory picker](https://github.com/efrizalde/koko/pull/589)
+- [Thread tags for organizing the sidebar](https://github.com/efrizalde/koko/pull/586)
+- [Warn when a send resumes a thread on another branch](https://github.com/efrizalde/koko/pull/588)
+- [Give each project-less chat its own folder](https://github.com/efrizalde/koko/pull/585)
+- [Read mentioned notes as of send time](https://github.com/efrizalde/koko/pull/584)
+- [Frame GitHub content as untrusted data in agent prompts](https://github.com/efrizalde/koko/pull/583)
+- [Adopt a remote daemon bound to IPv6 loopback or one address over SSH](https://github.com/efrizalde/koko/pull/587)
+- [Starter schedule templates and suggested automations](https://github.com/efrizalde/koko/pull/580)
+- [Read day-and-time cron schedule timings in words](https://github.com/efrizalde/koko/pull/567)
+- [Finish-relative schedule intervals and bounded parallel runs](https://github.com/efrizalde/koko/pull/579)
+- [Gate schedule runs with a pre-run check and run scripts](https://github.com/efrizalde/koko/pull/576)
+- [Commit and push as separate, editable actions](https://github.com/efrizalde/koko/pull/578)
+- [Drain in-flight work before restart or update](https://github.com/efrizalde/koko/pull/581)
+- [Surface helper-model failures instead of dropping generated text](https://github.com/efrizalde/koko/pull/577)
+- [Stable terminal command for each provider account](https://github.com/efrizalde/koko/pull/568)
+- [Readiness command that verifies daemon identity](https://github.com/efrizalde/koko/pull/566)
+- [Staged diff source, compare-base picker, expand-all, copy patch](https://github.com/efrizalde/koko/pull/575)
+- [Mute hidden preview pages and bound crash reloads](https://github.com/efrizalde/koko/pull/582)
+- [Amber attention dot and padlocks replace the raised hand](https://github.com/efrizalde/koko/pull/570)
+- [Name the away machine in the remaining actions](https://github.com/efrizalde/koko/pull/569)
+- [Block leaving a draft whose save failed](https://github.com/efrizalde/koko/pull/574)
+- [Plain pencil for Changes](https://github.com/efrizalde/koko/pull/564)
+- [Mobile pinned notes as a gallery with project chips](https://github.com/efrizalde/koko/pull/565)
+- [Mobile @image attachment mentions](https://github.com/efrizalde/koko/pull/572)
+- [Mobile tokens as glyph-led accent text](https://github.com/efrizalde/koko/pull/573)
+- [Mobile one running row per command](https://github.com/efrizalde/koko/pull/571)
+- [Published macOS, Windows, Linux, and Android assets](https://github.com/efrizalde/koko/releases/tag/release-v0.2.4)
+
 ### Stable 0.2.3 · 2026-12-14
 
 Settings can now reset Koko to a fresh install, appearance gains per-theme contrast with full opacity ranges and Clear on Windows, and a crash writes a crash file that offers a redacted report on the next start. Scheduled runs wait for a confirmed wake after sleep instead of firing into a brief background wake, and scheduled-run prompts collapse into a quiet source caption. Activity gains a New thread action in its header with a folder icon for Add project, and its Show more controls move into Settled. Working rows show structured tool previews on desktop and mobile, the chat PR card can choose the merge method and approve from its header, merge queues show position and allow removal, and adjacent queued follow-ups merge into one message while queued sends to older machines drop their attachments. The composer shows model favorites from added accounts, audio attachments go to models that accept audio, image attachments stop before a text-only model, and a failed provider start no longer quarantines the thread. Project scripts import kk.json and expand inline, the transcript scrollbar hides when idle, linked local videos play inline, diagrams pan and zoom in the expanded tab, file links open in the thread diff, selected file lines quote into the composer, skill chips open their skill file, and agents can rename their own thread. Settings search lands on the matching section, the palette gains Active, Archived and All status tabs, and personal mention reminders arrive in group threads. On mobile, approvals ask the question in the card headline, brief reconnect drops no longer read as offline, home gains overview counts and inbox shelves, reading position restores when returning to a thread, and attachments pre-upload concurrently, survive backgrounding, and retry per file.

@@ -2239,6 +2239,68 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             let cwd = std::path::PathBuf::from(&t.cwd);
             ok(crate::github::push_branch(&cwd, p.force, p.confirm_branch.as_deref(), p.confirm_remote.as_deref()).await.map_err(bad)?)
         }
+
+        GitStage::NAME | GitUnstage::NAME | GitDiscard::NAME => {
+            let p: GitPathsParams = parse(params)?;
+            let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            if matches!(t.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
+                return Err(RpcError::invalid_params("An agent run is in progress. Staging pauses until it finishes."));
+            }
+            if !t.members.is_empty() {
+                return Err(RpcError::invalid_params(
+                    "This chat spans several repositories. Stage, unstage and discard work per repository and are not available here yet.",
+                ));
+            }
+            let cwd = std::path::PathBuf::from(&t.cwd);
+            let result = match method {
+                GitStage::NAME => crate::github::stage_paths(&cwd, &p.paths).await,
+                GitUnstage::NAME => crate::github::unstage_paths(&cwd, &p.paths).await,
+                _ => crate::github::discard_paths(&cwd, &p.paths).await,
+            };
+            ok(result.map_err(bad)?)
+        }
+        GitStashCreate::NAME => {
+            let p: GitStashCreateParams = parse(params)?;
+            let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            if matches!(t.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
+                return Err(RpcError::invalid_params("An agent run is in progress. Stashing pauses until it finishes."));
+            }
+            if !t.members.is_empty() {
+                return Err(RpcError::invalid_params(
+                    "This chat spans several repositories. Stash works per repository and is not available here yet.",
+                ));
+            }
+            let cwd = std::path::PathBuf::from(&t.cwd);
+            ok(crate::github::stash_create(&cwd, p.message.as_deref(), p.include_untracked).await.map_err(bad)?)
+        }
+        GitStashList::NAME => {
+            let p: GitStashListParams = parse(params)?;
+            let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            if !t.members.is_empty() {
+                return ok(GitStashListResult { stashes: Vec::new() });
+            }
+            let cwd = std::path::PathBuf::from(&t.cwd);
+            ok(GitStashListResult { stashes: crate::github::stash_list(&cwd).await.map_err(bad)? })
+        }
+        GitStashApply::NAME | GitStashPop::NAME | GitStashDrop::NAME => {
+            let p: GitStashActionParams = parse(params)?;
+            let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            if matches!(t.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
+                return Err(RpcError::invalid_params("An agent run is in progress. Stash actions pause until it finishes."));
+            }
+            if !t.members.is_empty() {
+                return Err(RpcError::invalid_params(
+                    "This chat spans several repositories. Stash works per repository and is not available here yet.",
+                ));
+            }
+            let cwd = std::path::PathBuf::from(&t.cwd);
+            let action = match method {
+                GitStashApply::NAME => "apply",
+                GitStashPop::NAME => "pop",
+                _ => "drop",
+            };
+            ok(crate::github::stash_action(&cwd, action, p.index).await.map_err(bad)?)
+        }
         PrCreate::NAME => {
             let p: PrCreateParams = parse(params)?;
             let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
@@ -2248,8 +2310,8 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
                 ));
             }
             let cwd = std::path::PathBuf::from(&t.cwd);
-            let is_gitlab = crate::gitlab::is_remote(&cwd).await;
-            if !is_gitlab && !crate::github::gh_available().await {
+            let forge = crate::forge::Forge::detect(&cwd).await.map_err(bad)?;
+            if matches!(forge, crate::forge::Forge::Github) && !crate::github::gh_available().await {
                 return Err(gh_missing());
             }
             if p.commit_first && crate::github::has_changes(&cwd).await {
@@ -2258,7 +2320,7 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             }
             let base = match p.base {
                 Some(b) => b,
-                None => crate::github::default_base(&cwd).await,
+                None => forge.base(&cwd, "gh").await,
             };
             crate::github::push_current(&cwd).await.map_err(bad)?;
             let (title, body) = match (p.title, p.body) {
@@ -2268,20 +2330,13 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
                     (title.unwrap_or(gt), body.unwrap_or(gb))
                 }
             };
-            let pr = if is_gitlab {
-                crate::gitlab::pr_create(&cwd, &title, &body, &base, p.draft).await.map_err(gh_bad)?
-            } else {
-                crate::github::pr_create(&cwd, &title, &body, &base, p.draft).await.map_err(gh_bad)?
-            };
+            let pr = forge.create(&cwd, "gh", &title, &body, &base, p.draft).await.map_err(gh_bad)?;
             state.orchestrator.link_created_pull_request(t.id, &pr);
             ok(pr)
         }
         PrCreateGroup::NAME => {
             let p: PrCreateGroupParams = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
-            if !crate::github::gh_available().await {
-                return Err(gh_missing());
-            }
             ok(state.orchestrator.pr_create_group(p, "gh").await.map_err(bad)?)
         }
         PrList::NAME => {
@@ -2291,16 +2346,9 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             if project.kind == ProjectKind::Group {
                 return ok(state.orchestrator.group_pr_list(&project, &p.state, p.limit, "gh").await);
             }
-            if crate::gitlab::is_remote(std::path::Path::new(&project.path)).await {
-                return ok(PrListResult {
-                    pull_requests: crate::gitlab::pr_list(std::path::Path::new(&project.path), &p.state, p.limit).await.map_err(gh_bad)?,
-                    repos: Vec::new(),
-                });
-            }
-            ok(PrListResult {
-                pull_requests: crate::github::pr_list(std::path::Path::new(&project.path), &p.state, p.limit).await.map_err(gh_bad)?,
-                repos: Vec::new(),
-            })
+            let dir = std::path::Path::new(&project.path);
+            let forge = crate::forge::Forge::detect(dir).await.map_err(bad)?;
+            ok(PrListResult { pull_requests: forge.list(dir, "gh", &p.state, p.limit).await.map_err(gh_bad)?, repos: Vec::new() })
         }
         _ => {
             *slot = Some(params);
@@ -2317,11 +2365,7 @@ async fn dispatch_part_15(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             require_project(&ctx.principal, p.project_id)?;
             let project = state.store.project_get(p.project_id).map_err(internal)?.ok_or_else(|| RpcError::not_found("project"))?;
             let dir = pr_dir(&project, p.repo.as_deref())?;
-            let mut detail = if crate::gitlab::is_remote(&dir).await {
-                crate::gitlab::pr_detail(&dir, p.number).await.map_err(gh_bad)?
-            } else {
-                crate::github_review::detail(&dir, p.number).await.map_err(gh_bad)?
-            };
+            let mut detail = crate::forge::Forge::detect(&dir).await.map_err(bad)?.detail(&dir, p.number).await.map_err(gh_bad)?;
             // Group calls always name their member (`pr_dir`); single projects stay untagged.
             detail.pull_request.repo = p.repo;
             ok(detail)
@@ -2331,10 +2375,11 @@ async fn dispatch_part_15(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             require_project(&ctx.principal, p.project_id)?;
             let project = state.store.project_get(p.project_id).map_err(internal)?.ok_or_else(|| RpcError::not_found("project"))?;
             let dir = pr_dir(&project, p.repo.as_deref())?;
-            ok(if crate::gitlab::is_remote(&dir).await {
-                crate::gitlab::pr_page(&dir, &p).await.map_err(gh_bad)?
-            } else {
-                crate::github_review::page(&dir, &p).await.map_err(gh_bad)?
+            use crate::forge::Forge;
+            ok(match Forge::detect(&dir).await.map_err(bad)? {
+                Forge::Gitlab(remote) => crate::gitlab::pr_page(&dir, remote, &p).await.map_err(bad)?,
+                Forge::Bitbucket(repo) => repo.page(&p).await.map_err(bad)?,
+                Forge::Github => crate::github_review::page(&dir, &p).await.map_err(gh_bad)?,
             })
         }
         PrAction::NAME => {
@@ -2342,15 +2387,19 @@ async fn dispatch_part_15(state: &AppState, ctx: &ConnectionCtx, method: &str, s
             require_project(&ctx.principal, p.project_id)?;
             let project = state.store.project_get(p.project_id).map_err(internal)?.ok_or_else(|| RpcError::not_found("project"))?;
             let dir = pr_dir(&project, p.repo.as_deref())?;
-            if matches!(p.action, PrActionKind::Checkout) {
+            use crate::forge::Forge;
+            let forge = Forge::detect(&dir).await.map_err(bad)?;
+            if matches!(p.action, PrActionKind::Checkout) && matches!(forge, Forge::Github) {
                 if p.repo.is_some() {
                     return Err(RpcError::invalid_params(
                         "A pull request of a group project can't be checked out into a chat yet. Open that repository as its own project.",
                     ));
                 }
                 state.orchestrator.pr_checkout(&p).await.map_err(bad)?;
-            } else if crate::gitlab::is_remote(&dir).await {
-                crate::gitlab::pr_action(&dir, &p).await.map_err(gh_bad)?;
+            } else if let Forge::Gitlab(remote) = forge {
+                crate::gitlab::pr_action(&dir, remote, &p).await.map_err(bad)?;
+            } else if let Forge::Bitbucket(repo) = forge {
+                repo.action(&p).await.map_err(bad)?;
             } else {
                 crate::github_review::action(&dir, &p).await.map_err(gh_bad)?;
             }

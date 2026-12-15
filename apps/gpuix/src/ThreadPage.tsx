@@ -14,7 +14,7 @@ import { SubagentBar } from './subagents/Page.tsx'
 import { COLUMN, GUTTER, Transcript } from './Transcript.tsx'
 import { ThreadRequests, useBlockingRequest } from './transcript/Requests.tsx'
 
-export function ThreadPage({ selectedId }: { selectedId: string }) {
+export function ThreadPage({ selectedId, onOpenMain }: { selectedId: string; onOpenMain?: () => void }) {
   const gutter = usePaneCompact() ? 20 : GUTTER
   const measureComposerOverlay = useMeasureComposerOverlay(1)
   const thread = useApp((s) => s.open.thread)
@@ -30,7 +30,7 @@ export function ThreadPage({ selectedId }: { selectedId: string }) {
     <>
       {released ? <TranscriptReleased /> : (
         <ErrorBoundary label="the transcript">
-          <Transcript />
+          <Transcript onOpenMain={onOpenMain} />
         </ErrorBoundary>
       )}
       {motion.under}

@@ -26,8 +26,8 @@ import { useApp, getClient } from '../state.ts'
 import { configDir } from '../environments/registry.ts'
 import { MachineBadge } from '../sidebar/MachineBadge.tsx'
 import { StatusDot } from '../sidebar/MachineFilter.tsx'
-import { closeIntro, intro, introAction, introChoice, openIntro, recordIntroChoice, tailscaleNote, useIntro, type IntroStep } from './intro.ts'
-import { setNetworkEnabled, useNetwork } from './network.ts'
+import { closeIntro, intro, introAction, introChoice, openIntro, recordIntroChoice, tailscaleGuide, tailscaleNote, useIntro, type IntroStep } from './intro.ts'
+import { setNetworkEnabled, useNetwork, useTailscaleSetup } from './network.ts'
 
 const ICON = { arrowUp: glyph(ArrowUp01Icon), arrowRight: glyph(ArrowRight02Icon), arrowUpRight: glyph(ArrowUpRight01Icon), terminal: glyph(ComputerTerminal01Icon), fork: glyph(GitForkIcon) }
 export const TAILSCALE_DOWNLOAD = 'https://tailscale.com/download'
@@ -100,6 +100,7 @@ function NetworkIntro() {
 function Hero({ step }: { step: IntroStep }) {
   const t = useTheme()
   const net = useNetwork()
+  useTailscaleSetup(net)
   const self = net.status?.self_machine
   const selfGlyph = self ? machineGlyph({ machineId: self.machine_id, name: self.name }) : EXAMPLE.laptop.glyph
   const others = (net.status?.members ?? []).filter((member) => !member.is_self)
@@ -109,7 +110,7 @@ function Hero({ step }: { step: IntroStep }) {
     rows.push(<MachineLine key="s" glyph={EXAMPLE.server.glyph} name={EXAMPLE.server.name} note="Online" tone="good" />)
   } else if (others.length) {
     for (const member of others.slice(0, 3)) rows.push(<MachineLine key={member.machine_id} glyph={machineGlyph({ machineId: member.machine_id, name: member.name })} name={member.name} note="Joined" tone="good" />)
-  } else {
+  } else if (!net.statusFailed && net.status?.tailscale?.running) {
     rows.push(<div key="wait" testId="network-intro-waiting" style={{ display: 'flex', alignItems: 'center', gap: 10, height: 34, paddingLeft: 10, paddingRight: 12 }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', width: 18, height: 18 }}><Spinner size={14} color={muted(t, 1)} /></div>
       <Label color={muted(t, 1)} size={13} lineHeight={18}>Looking for your other machines</Label>
@@ -177,7 +178,7 @@ function IntroStepView({ onDismiss }: { onDismiss: () => void }) {
   const net = useNetwork()
   const fromSettings = useIntro((s) => s.fromSettings)
   const busy = net.busy === 'enabled'
-  const note = tailscaleNote(net.status?.tailscale)
+  const note = tailscaleNote(net.status?.tailscale, net.statusFailed)
   const turnOn = () => void setNetworkEnabled(true).then(() => {
     if (!intro.get().fromSettings) recordIntroChoice(configDir(), 'on')
     intro.set({ step: 'on' })
@@ -187,7 +188,7 @@ function IntroStepView({ onDismiss }: { onDismiss: () => void }) {
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
         <Label color={muted(t, 1)} size={12} lineHeight={16} weight={500}>New · Machines</Label>
         <Label color={t.text} size={20} lineHeight={26} weight={500}>Use all your computers from one window</Label>
-        <Label color={muted(t, 1)} size={14} lineHeight={22}>Koko on each of your computers joins one private network over Tailscale, with one sidebar for all of them. Nothing passes through a cloud.</Label>
+        <Label color={muted(t, 1)} size={14} lineHeight={22}>Tailscale creates a private connection between your computers. Turn on the Koko network to see them together in one sidebar.</Label>
       </div>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
         <div style={{ display: 'flex', gap: 8 }}>{FEATURES.slice(0, 2).map((f, i) => <Feature key={f.id} title={f.title} description={f.description} piece={f.piece()} index={i} />)}</div>
@@ -200,7 +201,7 @@ function IntroStepView({ onDismiss }: { onDismiss: () => void }) {
         ? <Button size="lg" variant="primary" testId="network-intro-done" onClick={closeIntro}>Done</Button>
         : <>
           <Button size="lg" variant="ghost" testId="network-intro-later" onClick={onDismiss}>{fromSettings ? 'Close' : 'Not now'}</Button>
-          <Button size="lg" variant="primary" testId="network-intro-on" busy={busy} onClick={turnOn}>Turn on</Button>
+          <Button size="lg" variant="primary" testId="network-intro-on" busy={busy} onClick={turnOn}>Turn on Koko network</Button>
         </>}
     </div>
   </>
@@ -209,17 +210,13 @@ function IntroStepView({ onDismiss }: { onDismiss: () => void }) {
 /** The one requirement, and what this computer has of it. */
 function Requirement({ note }: { note: ReturnType<typeof tailscaleNote> }) {
   const t = useTheme()
-  const here = note === 'running' ? 'Tailscale is running on this computer.'
-    : note === 'stopped' ? 'Tailscale isn’t running on this computer. Open it and sign in.'
-    : note === 'missing' ? 'Tailscale isn’t installed on this computer yet.'
-    : null
+  const guide = tailscaleGuide[note] ?? tailscaleGuide.unknown
+  const here = note === 'connected' ? 'Use the same Tailscale account on each computer.' : guide.action
   return <div testId="network-intro-requirement" style={{ display: 'flex', alignItems: 'center', gap: 12, paddingLeft: 14, paddingRight: 10, paddingTop: 10, paddingBottom: 10, borderRadius: 13, borderWidth: 1, borderColor: ink(t, 0.08) }}>
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 2, flexGrow: 1, flexShrink: 1, minWidth: 0 }}>
-      <Label color={t.text} size={13} lineHeight={18} weight={500}>Needs Tailscale on each machine, signed in to one account</Label>
-      {here && <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-        <StatusDot tone={note === 'running' ? 'good' : 'warn'} />
-        <Label color={muted(t, 1)} size={12} lineHeight={17}>{here}</Label>
-      </div>}
+    <StatusDot tone={note === 'connected' ? 'good' : note === 'checking' ? 'idle' : 'warn'} />
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 2, flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: 0 }}>
+      <Label color={t.text} size={13} lineHeight={18} weight={500}>{guide.title}</Label>
+      <Label color={muted(t, 1)} size={12} lineHeight={17} style={{ width: '100%' }}>{here}</Label>
     </div>
     {note === 'missing' && <Button size="sm" variant="secondary" iconAfter={ICON.arrowUpRight} testId="network-intro-tailscale" onClick={() => openUrl(TAILSCALE_DOWNLOAD)}>Get Tailscale</Button>}
   </div>
@@ -228,13 +225,15 @@ function Requirement({ note }: { note: ReturnType<typeof tailscaleNote> }) {
 function OnStepView() {
   const t = useTheme()
   const net = useNetwork()
+  const note = tailscaleNote(net.status?.tailscale, net.statusFailed)
+  const guide = tailscaleGuide[note] ?? tailscaleGuide.unknown
   const joined = (net.status?.members ?? []).filter((member) => !member.is_self).length
   const openMachines = () => { closeIntro(); void import('../settings/SettingsScreen.tsx').then((m) => m.openSettingsTab('machines')) }
   return <>
     <div paintTransform={riseTransform({ y: 8, duration: 0.4 })} style={{ display: 'flex', flexDirection: 'column', gap: 8, paddingLeft: 24, paddingRight: 24, paddingTop: 20, paddingBottom: 4 }}>
       <Label color={muted(t, 1)} size={12} lineHeight={16} weight={500}>Machines</Label>
       <Label color={t.text} size={20} lineHeight={26} weight={500}>{joined ? `${joined + 1} machines are connected` : 'Your network is on'}</Label>
-      <Label color={muted(t, 1)} size={14} lineHeight={22}>{'Koko checks your saved pairing and SSH connections. Machines that have never been configured turn on and join over Tailscale; machines you switched off stay off. Open Machines to install Koko where it is missing or retry a connection.'}</Label>
+      <Label color={muted(t, 1)} size={14} lineHeight={22}>{note !== 'connected' ? guide.action : joined ? 'Open Machines to manage your computers or add another one.' : `Next, set up your other computer. ${guide.action}`}</Label>
     </div>
     <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, paddingLeft: 24, paddingRight: 24, paddingTop: 20, paddingBottom: 20, flexShrink: 0 }}>
       <Button size="lg" variant="ghost" testId="network-intro-settings" onClick={openMachines}>Open Machines</Button>

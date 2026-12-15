@@ -3376,6 +3376,9 @@ pub struct Settings {
     pub providers: std::collections::BTreeMap<ProviderKind, ProviderSettings>,
     /// Show OS notifications when a turn ends or needs approval.
     pub notifications: bool,
+    /// Show OS notifications when a terminal command finishes or fails, or
+    /// a terminal's program exits (#115). Independent of `notifications`.
+    pub terminal_notifications: bool,
     /// Check installed harnesses daily and update them when idle. Opt-in per environment.
     pub auto_update_harnesses: bool,
     /// Ask each harness's release feed once a day whether a newer version is out. Sends only the
@@ -4172,6 +4175,7 @@ impl Default for Settings {
             title_provider: None,
             providers: Default::default(),
             notifications: true,
+            terminal_notifications: true,
             auto_update_harnesses: false,
             check_harness_versions: true,
             auto_update_daemon: false,
@@ -4353,6 +4357,9 @@ pub struct ForkLineage {
     pub title: String,
     pub conversation: ForkConversation,
     pub environment: ForkEnvironment,
+    /// Whether the fork was created as a side chat. Older forks have no marker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub side_chat: Option<bool>,
 }
 
 /// Git snapshots bracketing one turn. `after` is absent while the turn runs.

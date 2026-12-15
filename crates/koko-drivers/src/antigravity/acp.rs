@@ -284,6 +284,7 @@ impl AcpFlavor for AgyAcp {
     // As on `-p`, a model or effort picked during a turn applies to the next one.
     const CONFIG_AT_NEXT_PROMPT: bool = true;
     const BACKGROUND_REPLIES: bool = true;
+    const MERGE_CONSECUTIVE_V1_MESSAGES: bool = true;
     const INACTIVITY_LIMIT: Option<Duration> = Some(INACTIVITY);
     // A crashed agy ends the session; the daemon resumes the conversation in a new one.
     const ENDS_WITH_PROCESS: bool = true;

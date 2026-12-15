@@ -39,3 +39,10 @@ test("older daemons' messages still sort into a problem", () => {
   assert.equal(classifyPrError("gh pr list: run gh fast"), "other");
   assert.equal(isGhSetup(ghProblem(new Error("boom"))), false);
 });
+
+test("provider errors never offer GitHub setup or hide an inaccessible GitLab project", () => {
+  for (const text of ["GitLab could not find this project or resource.", "GitLab authentication required", "Bitbucket returned HTTP 401.", "glab: program not found"]) {
+    assert.equal(classifyPrError(text), "other");
+    assert.equal(isGhSetup(ghProblem(text)), false);
+  }
+});

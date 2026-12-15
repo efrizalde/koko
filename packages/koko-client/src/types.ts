@@ -522,6 +522,7 @@ export type ForkConversation = "native" | "reconstructed";
 export type ForkEnvironment = "worktree" | "local";
 
 export interface ForkLineage {
+  side_chat?: boolean | null;
   thread_id: ThreadId;
   turn_id: TurnId;
   title: string;
@@ -3318,6 +3319,7 @@ export interface ThreadsRevertResult {
 }
 
 export interface ThreadsForkParams {
+  side_chat?: boolean | null;
   thread_id: ThreadId;
   /** The settled turn to fork from; absent forks the whole thread through its last settled turn. */
   turn_id?: TurnId | null;
@@ -3438,6 +3440,24 @@ export interface TerminalExitedNotification {
 
 export const TERMINAL_OUTPUT_NOTIFICATION = "terminal.output";
 export const TERMINAL_EXITED_NOTIFICATION = "terminal.exited";
+
+/** What a `terminal.activity` notification reports. It never carries output text. */
+export type TerminalActivityKind = "output" | "command_finished" | "exited";
+
+export interface TerminalActivityNotification {
+  terminal_id: TerminalId;
+  thread_id?: ThreadId | null;
+  /** The program's name as the daemon knows it; a tab's own title wins. */
+  title: string;
+  kind: TerminalActivityKind;
+  exit_code?: number | null;
+  /** How long the finished command ran (`command_finished` only). */
+  duration_ms?: number | null;
+  /** Bytes written since the previous report (`output` only, at most once a second). */
+  output_bytes?: number | null;
+}
+
+export const TERMINAL_ACTIVITY_NOTIFICATION = "terminal.activity";
 
 /** `decision` is `#[serde(flatten)]`ed next to `approval_id`. */
 export type ApprovalsRespondParams = {
@@ -3666,6 +3686,8 @@ export interface Settings {
   title_provider?: ProviderKind | null;
   providers: Partial<Record<ProviderKind, ProviderSettings>>;
   notifications: boolean;
+  /** Terminal command finished/failed alerts, independent of `notifications`. Absent from an older daemon (on). */
+  terminal_notifications?: boolean;
   auto_update_harnesses: boolean;
   /** Ask each harness's release feed once a day whether a newer version is out. Absent from older daemons (which never check). */
   check_harness_versions?: boolean;
@@ -4509,8 +4531,21 @@ export interface GitStatus {
   pull_request?: PullRequest | null;
   /** Why a folder that is a repository reads as not git, e.g. git refusing a folder another user owns. */
   issue?: string | null;
+  /** Every changed file with its staged/unstaged state. Absent from an older daemon. */
+  files?: GitFileStatus[];
   /** Group threads: one entry per member in project order, excluded ones too. The fields above are the primary's. */
   repos?: RepoGitStatus[];
+}
+
+/** One changed file: which side of the index its change sits on. */
+export interface GitFileStatus {
+  path: string;
+  /** A staged rename/copy's original path. */
+  old_path?: string;
+  staged?: boolean;
+  unstaged?: boolean;
+  untracked?: boolean;
+  conflicted?: boolean;
 }
 
 /** One member's git state in a group thread (the `GitStatus` fields are flattened in). */
@@ -4577,6 +4612,39 @@ export interface RepoPush {
   repo: string;
   branch: string;
   remote: string;
+}
+
+/** Stage, unstage or discard whole files by repository-relative path. The reply is the fresh status. */
+export interface GitPathsParams {
+  thread_id: ThreadId;
+  paths: string[];
+}
+
+export interface GitStashCreateParams {
+  thread_id: ThreadId;
+  message?: string;
+  include_untracked?: boolean;
+}
+
+export interface GitStashListParams {
+  thread_id: ThreadId;
+}
+
+/** One stash entry, newest first in the list. */
+export interface GitStash {
+  index: number;
+  message: string;
+  /** Unix seconds. */
+  created_at: number;
+}
+
+export interface GitStashListResult {
+  stashes: GitStash[];
+}
+
+export interface GitStashActionParams {
+  thread_id: ThreadId;
+  index: number;
 }
 
 export interface GitPushResult {
@@ -5511,6 +5579,7 @@ export interface FoundMachine {
 export interface TailscaleState {
   installed: boolean;
   running: boolean;
+  issue?: 'missing' | 'unresponsive' | 'stopped' | 'sign_in' | 'approval' | 'starting' | 'offline' | 'unknown' | null;
   self_ip?: string | null;
   self_name?: string | null;
   tailnet?: string | null;
@@ -6707,6 +6776,14 @@ export interface Methods {
   "git.commit": [GitCommitParams, GitCommitResult];
   "git.commit_draft": [GitCommitDraftParams, GitCommitDraftResult];
   "git.push": [GitPushParams, GitPushResult];
+  "git.stage": [GitPathsParams, GitStatus];
+  "git.unstage": [GitPathsParams, GitStatus];
+  "git.discard": [GitPathsParams, GitStatus];
+  "git.stash_create": [GitStashCreateParams, GitStatus];
+  "git.stash_list": [GitStashListParams, GitStashListResult];
+  "git.stash_apply": [GitStashActionParams, GitStatus];
+  "git.stash_pop": [GitStashActionParams, GitStatus];
+  "git.stash_drop": [GitStashActionParams, GitStatus];
   "github.pr.create": [PrCreateParams, PullRequest];
   "github.pr.create_group": [PrCreateGroupParams, PrCreateGroupResult];
   "github.pr.list": [PrListParams, PrListResult];
