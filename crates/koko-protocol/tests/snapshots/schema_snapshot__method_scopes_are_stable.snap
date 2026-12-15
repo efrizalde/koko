@@ -692,6 +692,8 @@ expression: scopes
   - "orchestration:operate"
 - - schedules.share
   - "orchestration:operate"
+- - schedules.mark_seen
+  - "orchestration:operate"
 - - threads.fork_note
   - "orchestration:read"
 - - threads.fork_to_machine

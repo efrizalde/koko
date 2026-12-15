@@ -1,7 +1,7 @@
 // Words for schedules: when one runs, where, what happens when it can't, and how a run went. The editor's summary card and
 // the list's second line are built here, so both say the same thing in the same words.
 import { cronDayAndTime } from '../../../../packages/koko-client/src/cronTiming.ts'
-import { REPO_SCHEDULES_FILE, type Schedule, type ScheduleDraft, type ScheduleRun, type ScheduleTiming } from '../../../../packages/koko-client/src/types.ts'
+import { REPO_SCHEDULES_FILE, proposalApproved, type Schedule, type ScheduleDraft, type ScheduleRun, type ScheduleTiming } from '../../../../packages/koko-client/src/types.ts'
 
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
 const WEEKDAYS = '1,2,3,4,5'
@@ -145,6 +145,10 @@ export function listLine(schedule: Schedule, names: { machine?: string; project?
   if (names.away) return { text: fitWords(`${names.away} is offline`, max), tone: 'muted' }
   // Due, but held (wake confirmation, or a free run slot): say so instead of the timing it missed.
   if (schedule.waiting_reason) return { text: fitWords(waitingTitle(schedule.waiting_reason), max), tone: 'muted' }
+  // An agent proposed it (#106): nothing else about it matters until a person approves it.
+  if (schedule.proposal && !proposalApproved(schedule.proposal)) return { text: 'Needs your approval', tone: 'danger' }
+  const unseen = schedule.unseen_failed_runs ?? 0
+  if (unseen > 1) return { text: `${unseen} failed runs since you looked`, tone: 'danger' }
   // A daemon pause outranks the failed run that caused it: the pause is what needs a person.
   if (!schedule.enabled && schedule.paused_reason) return { text: pausedTitle(schedule.paused_reason), tone: 'danger' }
   if (schedule.last_run?.queued) return { text: 'Queued behind the running turn', tone: 'muted' }
@@ -294,6 +298,23 @@ export function repoReview(schedule: Schedule, agent: string): { tone: 'info' | 
     tone: schedule.permission_mode === 'full-access' ? 'danger' : 'warning',
     title: repo.approved_hash ? 'A shared schedule changed' : 'A schedule shared in this repository',
     body: `${changed}${what} Anyone who can change ${file} wrote this, so read it before you approve.`,
+    approve: true,
+  }
+}
+
+/**
+ * An agent's proposed schedule (#106) while it waits for approval: what approving lets it do, like a shared schedule's review.
+ * Null once approved, and for a schedule nobody proposed.
+ */
+export function proposalReview(schedule: Schedule, agent: string): { tone: 'warning' | 'danger'; title: string; body: string; approve: true } | null {
+  const proposal = schedule.proposal
+  if (!proposal || proposalApproved(proposal)) return null
+  const permission = PERMISSION_WORDS[schedule.permission_mode ?? 'supervised']
+  const changed = proposal.approved_hash ? 'It changed since you approved it, so it’s paused. ' : ''
+  return {
+    tone: schedule.permission_mode === 'full-access' ? 'danger' : 'warning',
+    title: proposal.revision > 1 ? 'An agent revised this schedule' : 'An agent proposed this schedule',
+    body: `${changed}If you approve, ${agent} runs the prompt below in this project ${timingPhrase(schedule.timing)}, and ${permission}. It won’t run until you approve it.`,
     approve: true,
   }
 }

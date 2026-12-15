@@ -1069,6 +1069,19 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE threads ADD COLUMN settled_manually INTEGER NOT NULL DEFAULT 0;
     COMMIT;
     ",
+    // Agent-proposed schedules (#106): `proposal` is the `ScheduleProposal` as JSON; such a schedule's `runnable` is 0
+    // until a person approves its current content. `seen_at` is when a person last opened the schedule, so failed runs
+    // after it count as unseen. A thread whose proposal a person discarded is remembered, so its agent asks no more.
+    "
+    BEGIN;
+    ALTER TABLE schedules ADD COLUMN proposal TEXT;
+    ALTER TABLE schedules ADD COLUMN seen_at TEXT;
+    CREATE TABLE schedule_proposal_declines (
+        thread_id TEXT PRIMARY KEY,
+        declined_at TEXT NOT NULL
+    );
+    COMMIT;
+    ",
     // The thread a finished child was archived with (#457): set only by the
     // archive cascade, cleared by restoring or archiving the child on its
     // own, so restoring a parent returns exactly the set that went with it.

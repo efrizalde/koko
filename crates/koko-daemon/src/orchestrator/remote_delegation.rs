@@ -1295,25 +1295,26 @@ impl Orchestrator {
 
     // ---- the target machine ----
 
-    /// Serve one daemon-to-daemon delegation request from machine `from`.
+    /// Serve one daemon-to-daemon delegation request from machine `from`. Each handler's future is boxed, so this
+    /// one stays small instead of holding the largest of them inline (a debug build overflowed a 2 MB stack).
     pub async fn peer_dispatch(&self, from: &str, method: &str, params: Value) -> Result<Value, RpcError> {
         match method {
-            PeerDelegate::NAME => to_value(self.accept_delegate(from, from_value(params)?).await),
-            PeerDelegationGet::NAME => to_value(self.serve_delegation_get(from, from_value(params)?).await),
-            PeerDelegationCancel::NAME => to_value(self.serve_delegation_cancel(from, from_value(params)?).await),
+            PeerDelegate::NAME => to_value(Box::pin(self.accept_delegate(from, from_value(params)?)).await),
+            PeerDelegationGet::NAME => to_value(Box::pin(self.serve_delegation_get(from, from_value(params)?)).await),
+            PeerDelegationCancel::NAME => to_value(Box::pin(self.serve_delegation_cancel(from, from_value(params)?)).await),
             PeerGitBundle::NAME => to_value(self.accept_bundle_chunk(from_value(params)?)),
-            PeerGitImport::NAME => to_value(self.accept_bundle_import(from_value(params)?).await),
-            PeerThreadCreate::NAME => to_value(self.create_thread(from_value(params)?).await.map_err(thread_error)),
-            PeerThreadSend::NAME => to_value(self.send_client_message(from_value(params)?).await.map_err(thread_error)),
-            methods::PeerSchedulesStart::NAME => to_value(self.peer_schedules_start(from, from_value(params)?).await),
+            PeerGitImport::NAME => to_value(Box::pin(self.accept_bundle_import(from_value(params)?)).await),
+            PeerThreadCreate::NAME => to_value(Box::pin(self.create_thread(from_value(params)?)).await.map_err(thread_error)),
+            PeerThreadSend::NAME => to_value(Box::pin(self.send_client_message(from_value(params)?)).await.map_err(thread_error)),
+            methods::PeerSchedulesStart::NAME => to_value(Box::pin(self.peer_schedules_start(from, from_value(params)?)).await),
             methods::PeerSchedulesReport::NAME => to_value(self.peer_schedules_report(from, from_value(params)?)),
-            methods::PeerSchedulesAdopt::NAME => to_value(self.peer_schedules_adopt(from, from_value(params)?).await),
-            methods::PeerSchedulesSessions::NAME => to_value(self.peer_schedules_sessions(from_value(params)?).await),
-            PeerFork::NAME => to_value(self.accept_fork(from, from_value(params)?).await),
-            PeerMovePrepare::NAME => to_value(self.accept_move_prepare(from, from_value(params)?).await),
-            PeerMoveCommit::NAME => to_value(self.accept_move_commit(from, from_value(params)?).await),
-            PeerMoveGet::NAME => to_value(self.accept_move_status(from, from_value(params)?, false).await),
-            PeerMoveAbort::NAME => to_value(self.accept_move_status(from, from_value(params)?, true).await),
+            methods::PeerSchedulesAdopt::NAME => to_value(Box::pin(self.peer_schedules_adopt(from, from_value(params)?)).await),
+            methods::PeerSchedulesSessions::NAME => to_value(Box::pin(self.peer_schedules_sessions(from_value(params)?)).await),
+            PeerFork::NAME => to_value(Box::pin(self.accept_fork(from, from_value(params)?)).await),
+            PeerMovePrepare::NAME => to_value(Box::pin(self.accept_move_prepare(from, from_value(params)?)).await),
+            PeerMoveCommit::NAME => to_value(Box::pin(self.accept_move_commit(from, from_value(params)?)).await),
+            PeerMoveGet::NAME => to_value(Box::pin(self.accept_move_status(from, from_value(params)?, false)).await),
+            PeerMoveAbort::NAME => to_value(Box::pin(self.accept_move_status(from, from_value(params)?, true)).await),
             methods::PeerAccountsList::NAME => {
                 to_value(Ok::<_, RpcError>(methods::PeerAccountsListResult { accounts: self.delegation_accounts().await }))
             }

@@ -3290,6 +3290,30 @@ export interface Schedule extends ScheduleDraft {
   /** Set when it comes from the repository's `.koko/schedules.json` (#300): its settings follow the file, and it runs
    * only while approved on this machine. */
   repo?: ScheduleRepoSource | null;
+  /** Set when an agent proposed it (#106). It runs only while a person approved its current content; an agent's
+   * revision or an edit of what it runs or when changes that content, so it waits for approval again. */
+  proposal?: ScheduleProposal | null;
+  /** Failed runs since a person last opened it (#106); `schedules.mark_seen` clears the count. Absent: none. */
+  unseen_failed_runs?: number;
+}
+
+/** An agent's proposal behind a schedule (#106), and whether a person approved its current content. */
+export interface ScheduleProposal {
+  /** The thread whose agent proposed it. */
+  thread_id: ThreadId;
+  /** When the latest revision was proposed. */
+  proposed_at: string;
+  /** 1 for the first proposal; each change to what it runs or when adds one. */
+  revision: number;
+  /** SHA-256 (hex) of what it runs and when, as it is now. Pass it to `schedules.approve`. */
+  content_hash: string;
+  /** The content hash a person approved. It runs only while this equals `content_hash`. */
+  approved_hash?: string | null;
+}
+
+/** Approved for exactly what it runs now (#106). */
+export function proposalApproved(proposal: ScheduleProposal): boolean {
+  return proposal.content_hash !== "" && proposal.approved_hash === proposal.content_hash;
 }
 
 /** Where a repository keeps its shared schedules, relative to the project folder (#300). */
@@ -6785,6 +6809,7 @@ export interface Methods {
   "schedules.approve": [{ id: ScheduleId; content_hash: string }, Schedule];
   /** Write a schedule made on this machine into its project's `.koko/schedules.json`; it stays approved here. */
   "schedules.share": [{ id: ScheduleId; key?: string }, Schedule];
+  "schedules.mark_seen": [{ id: ScheduleId }, Schedule];
   "schedules.preview": [{ timing: ScheduleTiming; time_zone?: string; count?: number | null }, SchedulesPreviewResult];
   "tasks.items.list": [TaskItemsListParams, { tasks: TaskItem[]; federation?: Federation | null }];
   "tasks.items.get": [{ id?: TaskItemId | null; key?: string | null }, { task?: TaskItem | null }];
