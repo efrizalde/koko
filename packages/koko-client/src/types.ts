@@ -3106,7 +3106,7 @@ export interface Schedule extends ScheduleDraft {
   updated_at: string;
   /** The machine that keeps it (stores it and fires its timer). Empty outside a network and from older daemons. */
   home_machine_id?: string;
-  /** Why the daemon paused it on its own (the kept thread moved), worded for a person. */
+  /** Why the daemon paused it on its own (the kept thread moved, or repeated permission blocks), worded for a person. */
   paused_reason?: string | null;
   /** Why a due run is waiting before it starts (a confirmed wake after sleep, or a free run slot), worded for a person. Set by the home daemon while the wait lasts. */
   waiting_reason?: string | null;
@@ -3154,6 +3154,8 @@ export interface RepoScheduleProblem {
 export interface SchedulesChangedNotification {
   schedule?: Schedule | null;
   deleted_id?: ScheduleId | null;
+  /** A block or pause to surface at once, even when the schedule is otherwise quiet. */
+  attention?: string | null;
 }
 
 export interface SchedulesPreviewResult {
