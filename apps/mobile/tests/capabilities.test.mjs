@@ -109,3 +109,22 @@ test("connector login links wait for complete lines and reject credential-bearin
   assert.equal(connectorLoginOutput()(btoa("https://user:secret@example.test/\n")), null);
   assert.equal(connectorLoginOutput()(btoa("javascript:alert(1)\n")), null);
 });
+
+import { insertComposerPart } from "../src/state/capabilities.ts";
+
+test("picking a chip inside a fenced block inserts it after the closing fence", () => {
+  const skill = { type: "skill", name: "review", path: "/skills/review/SKILL.md" };
+  const text = "```\ncode $re\n```";
+  const caret = text.indexOf("$re") + 3;
+  const next = insertComposerPart(text, { start: caret, end: caret }, skill, true);
+  assert.equal(next.text, "```\ncode \n```\n$review ");
+  assert.equal(next.caret, next.text.length);
+  // Directly after the closing fence, the chip opens a new line.
+  const closed = "```\ncode\n```";
+  const after = insertComposerPart(closed, { start: closed.length, end: closed.length }, skill, false);
+  assert.equal(after.text, "```\ncode\n```\n$review ");
+  // An unclosed fence is closed first.
+  const open = "~~~\ncode";
+  const closedFirst = insertComposerPart(open, { start: open.length, end: open.length }, skill, false);
+  assert.equal(closedFirst.text, "~~~\ncode\n~~~\n$review ");
+});

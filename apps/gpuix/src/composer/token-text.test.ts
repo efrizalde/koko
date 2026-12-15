@@ -30,3 +30,17 @@ test('a struck label strikes every character but spaces, and the chip still maps
   expect(doc.text).toBe(`see ${struckLabel('Plan')} now`)
   expect(doc.spans).toEqual([{ sourceStart: 4, sourceEnd: 9, start: 4, end: 4 + struckLabel('Plan').length, token: '@Plan' }])
 })
+
+test('no chip is painted inside a fenced block, and the same token paints outside it', () => {
+  const source = '```\n@a.ts $review\n```\n@a.ts ($review)'
+  const doc = tokenText(source, [{ token: '@a.ts', label: 'a.ts' }, { token: '$review', label: 'review' }])
+  expect(doc.spans.map(span => span.token)).toEqual(['@a.ts', '$review'])
+  expect(doc.text).toBe('```\n@a.ts $review\n```\na.ts (review)')
+})
+
+test('an unclosed fence paints no chips to the end of the input', () => {
+  const source = '@a.ts\n~~~\n@a.ts'
+  const doc = tokenText(source, [{ token: '@a.ts', label: 'a.ts' }])
+  expect(doc.spans).toHaveLength(1)
+  expect(doc.text).toBe('a.ts\n~~~\n@a.ts')
+})
