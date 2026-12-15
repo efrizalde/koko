@@ -52,11 +52,11 @@ fn describe(tools: &[(&str, &str)]) -> String {
 }
 
 const THREAD_TOOLS: [(&str, &str); 5] = [
-    ("koko_threads_search", "find threads"),
-    ("koko_thread_read", "read a thread"),
-    ("koko_thread_send", "message a thread"),
-    ("koko_thread_rename", "rename yours"),
-    ("koko_thread_snooze", "snooze yours"),
+    ("koko_threads_search", "find"),
+    ("koko_thread_read", "read"),
+    ("koko_thread_send", "message"),
+    ("koko_thread_rename", "rename"),
+    ("koko_thread_snooze", "snooze"),
 ];
 
 const INSPECT_TOOLS: [(&str, &str); 4] = [
