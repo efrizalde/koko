@@ -127,7 +127,7 @@ import { useCompletion, type AttachmentView } from './composer/Completion.tsx'
 import { findSecret, insertedRange, scanInsert, type SecretMatch } from './composer/secretCatcher.ts'
 import { threadLinksInText } from '../../../packages/koko-client/src/threadReferences.ts'
 import { registerComposerDrop, unregisterComposerDrop, useComposerDropHover } from './composer/threadDrop.ts'
-import { collectThreadSnapshotMarkdown, SNAPSHOT_PAGE_ROWS, threadSnapshotMarkdown, threadSnapshotName } from './composer/threadSnapshot.ts'
+import { collectThreadSnapshotMarkdown, SnapshotHistoryError, SNAPSHOT_PAGE_ROWS, threadSnapshotMarkdown, threadSnapshotName } from './composer/threadSnapshot.ts'
 import { seedFromGet } from '../../../packages/koko-client/src/transcript.ts'
 import { isSummonedCard } from './shell/waitingLine.ts'
 import { SecretDetected, SecretNameForm, type SecretWorkspace, type StoredSecret } from './composer/SecretCatch.tsx'
@@ -1601,8 +1601,8 @@ export function ComposerView(input: ComposerViewProps) {
         })
         if (!markdown) failure = `“${thread.title || 'Untitled thread'}” has no messages to snapshot yet.`
       } catch (e) {
-        failure = e instanceof Error && e.message.includes('nothing was attached')
-          ? e.message
+        failure = e instanceof SnapshotHistoryError
+          ? e.userText
           : cached?.blocks.length
             ? `“${thread.title || 'Untitled thread'}” is on ${machineName ?? 'another machine'}, which is away, and only a partial copy of it is kept here, so a snapshot would miss its beginning.`
             : `“${thread.title || 'Untitled thread'}” is on ${machineName ?? 'another machine'}, which is away, and no copy of it is kept here.`

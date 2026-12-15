@@ -92,6 +92,16 @@ export function threadSnapshotMarkdown(thread: Thread, blocks: readonly Block[],
  *  cursor to the next older page. `nextBeforeSeq` is `null` at the start of
  *  the thread; `undefined` means the peer did not say, which only counts as
  *  the start when the page came back short of a full page. */
+/** A history that cannot be paged to its beginning; `userText` is the
+ *  sentence the composer shows, and nothing is attached. */
+export class SnapshotHistoryError extends Error {
+  readonly userText: string
+  constructor(userText: string) {
+    super(userText)
+    this.userText = userText
+  }
+}
+
 export interface SnapshotHistoryPage {
   blocks: readonly Block[]
   nextBeforeSeq: number | null | undefined
@@ -120,18 +130,18 @@ export async function collectThreadSnapshotMarkdown(
   let blocks = 0
   for (let page = 0; ; page++) {
     if (page >= SNAPSHOT_MAX_PAGES) {
-      throw Error(`“${thread.title || 'Untitled thread'}” has more history than a snapshot can page through, so nothing was attached.`)
+      throw new SnapshotHistoryError(`“${thread.title || 'Untitled thread'}” has more history than a snapshot can page through, so nothing was attached.`)
     }
     const current = await fetchPage(cursor)
     let next = current.nextBeforeSeq
     if (next === undefined) {
       if ((current.rowCount ?? current.blocks.length) >= SNAPSHOT_PAGE_ROWS) {
-        throw Error(`The history of “${thread.title || 'Untitled thread'}” came back trimmed without a cursor to its beginning, so nothing was attached.`)
+        throw new SnapshotHistoryError(`The history of “${thread.title || 'Untitled thread'}” came back trimmed without a cursor to its beginning, so nothing was attached.`)
       }
       next = null
     }
     if (next !== null && (!Number.isInteger(next) || next <= 0 || (cursor !== null && next >= cursor) || seenCursors.has(next))) {
-      throw Error(`The history of “${thread.title || 'Untitled thread'}” did not page back cleanly, so nothing was attached.`)
+      throw new SnapshotHistoryError(`The history of “${thread.title || 'Untitled thread'}” did not page back cleanly, so nothing was attached.`)
     }
     // Rows outside this page's window are duplicates of another page's: the
     // first page also carries unfinished older rows, and a boundary row can
