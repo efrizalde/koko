@@ -33,7 +33,7 @@ export function ArmedSwitch({ thread, target, onCancel }: {
             setBusy(true)
             setError('')
             void onCancel()
-              .catch((e) => setError(e instanceof Error ? e.message : 'Could not cancel the switch.'))
+              .catch(() => setError('Could not cancel the switch. Try again.'))
               .finally(() => setBusy(false))
           }}
         >
