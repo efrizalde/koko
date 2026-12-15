@@ -331,6 +331,13 @@ describe('the limit card’s choices', () => {
     expect(accountAway(machines, groups, 'fedora', { kind: 'claude-code', instance: 'b' }, true)?.name).toBe('Side')
     expect(accountAway(out, unifyAccounts(out), 'fedora', { kind: 'claude-code', instance: 'b' }, false)).toBeNull()
   })
+  test('carries the reason and checked-at time for the banner', () => {
+    const broker = { machine_id: 'mac', machine_name: 'MacBook', broker_account: 'b', state: 'broker_offline' as const, message: 'MacBook is offline' }
+    const out = [{ ...machines[1]!, accounts: [named('b', 'Side', 's@x.com', { status: 'needs_sign_in', broker, checked_at: '2026-12-15T00:00:00Z' })] }]
+    const away = accountAway(out, unifyAccounts(out), 'fedora', { kind: 'claude-code', instance: 'b' })
+    expect(away?.reason).toBe('MacBook is offline')
+    expect(away?.checkedAt).toBe('2026-12-15T00:00:00Z')
+  })
 })
 
 describe('a thread on another machine', () => {

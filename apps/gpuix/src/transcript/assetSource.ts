@@ -6,6 +6,7 @@
 // give (an older daemon, a format with no static thumbnail); opening the image loads the original (`loadFull`).
 import { useEffect, useState } from 'react'
 import { assetFetchPlan } from '../../../../packages/koko-client/src/responseImages.ts'
+import { mediaMissKey, permanentMissKind, sharedNegativeCache } from '../../../../packages/koko-client/src/negativeCache.ts'
 import { threadClientOrNull, usePaneAccess, useThreadLive } from '../state.ts'
 import { useEnvironment } from '../shell/environment.ts'
 
@@ -29,7 +30,8 @@ function remember(key: string, source: string, size: number) {
 
 async function fetchImage(owner: NonNullable<ReturnType<typeof threadClientOrNull>>, path: string, signal: AbortSignal): Promise<string> {
   const response = await owner.fetch(path, { signal })
-  if (!response.ok) throw Error('Image unavailable')
+  // The status rides along so a permanent miss (404/403) can be told from a transient failure (#479).
+  if (!response.ok) throw Object.assign(Error('Image unavailable'), { status: response.status })
   const media = response.headers.get('content-type')?.split(';')[0]
   if (!media?.startsWith('image/')) throw Error('Image unavailable')
   const data = await response.arrayBuffer()
@@ -45,10 +47,15 @@ export function useAssetSource(path: string): { source?: string; failed?: boolea
   // An away machine leaves the image loading; it is fetched once the machine is back.
   const live = useThreadLive(selectedId, selectedMachineId)
   const key = `${environment.revision}:${selectedMachineId ?? ''}:${path}`
+  // A permanently missing asset is remembered for a short window (#479): remounts, focus and reconnects
+  // serve the not-found result instead of re-fetching, until the window expires or the user opens it.
+  const account = environment.id, missKey = mediaMissKey(selectedMachineId ?? 'local', path.replace(/^\/assets\//, ''))
   const [image, setImage] = useState<{ key: string; source?: string; failed?: boolean }>(() => ({ key, source: cache.get(key)?.source }))
   useEffect(() => {
     const cached = cache.get(key)
     if (cached) { setImage({ key, source: cached.source }); return }
+    if (sharedNegativeCache.lookup(account, missKey)) { setImage({ key, failed: true }); return }
+    const probe = sharedNegativeCache.begin(account)
     const owner = threadClientOrNull(selectedId, selectedMachineId), abort = new AbortController()
     setImage({ key })
     if (!owner) return
@@ -58,11 +65,15 @@ export function useAssetSource(path: string): { source?: string; failed?: boolea
         try {
           const source = await fetchImage(owner, candidate, abort.signal)
           if (abort.signal.aborted) return
+          sharedNegativeCache.forget(account, missKey)
           remember(key, source, source.length)
           setImage({ key, source })
           return
         } catch (error) { lastError = error; if (abort.signal.aborted) return }
       }
+      // Only the original's answer is a permanent miss: a thumbnail 404 just means "no thumbnail".
+      const miss = permanentMissKind(lastError)
+      if (miss) sharedNegativeCache.record(probe, missKey, miss)
       throw lastError ?? Error('Image unavailable')
     })().catch(() => { if (!abort.signal.aborted) setImage({ key, failed: true }) })
     return () => abort.abort()
@@ -73,11 +84,18 @@ export function useAssetSource(path: string): { source?: string; failed?: boolea
     if (cached) return cached.source
     const owner = threadClientOrNull(selectedId, selectedMachineId)
     if (!owner) return null
+    // Opening the image is an explicit user action: it bypasses the negative cache (#479).
+    const probe = sharedNegativeCache.begin(account)
     try {
       const source = await fetchImage(owner, path, new AbortController().signal)
+      sharedNegativeCache.forget(account, missKey)
       remember(fullKey, source, source.length)
       return source
-    } catch { return null }
+    } catch (error) {
+      const miss = permanentMissKind(error)
+      if (miss) sharedNegativeCache.record(probe, missKey, miss)
+      return null
+    }
   }
   return image.key === key ? { ...image, loadFull } : { loadFull }
 }

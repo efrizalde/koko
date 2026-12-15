@@ -12,6 +12,7 @@ fn tags_update(thread: &Thread, tags: Option<Vec<String>>) -> methods::ThreadsUp
         move_out_of_older: false,
         diff_layout: None,
         tags,
+        interaction_mode: None,
     }
 }
 

@@ -45,5 +45,9 @@ pub fn for_agent(registry_id: Option<&str>, program: &str) -> &'static dyn Quirk
 
 /// A usage limit, worded and classified like every harness's (the reset time from the text when it gives one).
 pub(super) fn usage_limit(text: &str) -> DriverEvent {
-    DriverEvent::TurnFailed { error: text.to_owned(), problem: Some(crate::failure::rate_limited_problem(ProviderKind::Acp, text)) }
+    DriverEvent::TurnFailed {
+        error: text.to_owned(),
+        problem: Some(crate::failure::rate_limited_problem(ProviderKind::Acp, text)),
+        accounting: None,
+    }
 }

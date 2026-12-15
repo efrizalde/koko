@@ -36,6 +36,9 @@ pub struct Proc {
     pub marker: Option<String>,
     /// Whether its environment could be read at all. When it couldn't, only the parent walk can attribute it.
     pub environ_read: bool,
+    /// Estimated footprint: the physical footprint on macOS, resident memory on
+    /// Linux. Zero when the system would not say.
+    pub memory_bytes: u64,
 }
 
 /// What is never attributed, whatever its environment says.
@@ -85,7 +88,7 @@ fn descends_from(pid: u32, parent: &HashMap<u32, u32>, roots: &HashSet<u32>) -> 
 }
 
 /// The desktop app, should someone start it from a thread's terminal.
-fn is_desktop_app(proc: &Proc) -> bool {
+pub fn is_desktop_app(proc: &Proc) -> bool {
     proc.name.to_ascii_lowercase().starts_with("koko-gpuix")
         || proc
             .command
@@ -281,9 +284,19 @@ mod linux {
         })
     }
 
-    fn uid_of(pid: u32) -> Option<u32> {
+    /// The owner and resident memory from `/proc/<pid>/status`, in one read.
+    fn status_of(pid: u32) -> Option<(u32, u64)> {
         let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
-        status.lines().find_map(|line| line.strip_prefix("Uid:")).and_then(|ids| ids.split_whitespace().next()?.parse().ok())
+        let mut uid = None;
+        let mut rss_bytes = 0;
+        for line in status.lines() {
+            if let Some(ids) = line.strip_prefix("Uid:") {
+                uid = ids.split_whitespace().next().and_then(|id| id.parse().ok());
+            } else if let Some(kib) = line.strip_prefix("VmRSS:") {
+                rss_bytes = kib.split_whitespace().next().and_then(|value| value.parse::<u64>().ok()).unwrap_or(0) * 1024;
+            }
+        }
+        Some((uid?, rss_bytes))
     }
 
     pub fn snapshot() -> Option<Vec<Proc>> {
@@ -292,9 +305,7 @@ mod linux {
         let mut out = Vec::new();
         for entry in std::fs::read_dir("/proc").ok()?.flatten() {
             let Some(pid) = entry.file_name().to_str().and_then(|name| name.parse::<u32>().ok()) else { continue };
-            if uid_of(pid) != Some(me) {
-                continue;
-            }
+            let Some((_, memory_bytes)) = status_of(pid).filter(|(uid, _)| *uid == me) else { continue };
             let Some(stat) = read_stat(pid).filter(|stat| stat.state != 'Z') else { continue };
             let environ = std::fs::read(format!("/proc/{pid}/environ")).ok();
             let cmdline = std::fs::read(format!("/proc/{pid}/cmdline")).unwrap_or_default();
@@ -309,6 +320,7 @@ mod linux {
                 cwd: std::fs::read_link(format!("/proc/{pid}/cwd")).ok().map(|path| path.display().to_string()),
                 marker: environ.as_deref().and_then(marker_in),
                 environ_read: environ.is_some(),
+                memory_bytes,
             });
         }
         Some(out)
@@ -362,6 +374,15 @@ mod macos {
         Some(buffer)
     }
 
+    /// The physical footprint the system charges to `pid`, the figure Activity
+    /// Monitor shows. Zero when the kernel will not say (a process on its way out).
+    fn footprint(pid: u32) -> u64 {
+        let mut info: libc::rusage_info_v2 = unsafe { std::mem::zeroed() };
+        // SAFETY: the buffer is a zeroed rusage_info_v2, the flavor asked for.
+        let read = unsafe { libc::proc_pid_rusage(pid as libc::c_int, libc::RUSAGE_INFO_V2, (&raw mut info).cast()) };
+        if read == 0 { info.ri_phys_footprint } else { 0 }
+    }
+
     pub fn snapshot() -> Option<Vec<Proc>> {
         // SAFETY: getuid has no arguments and cannot fail.
         let me = unsafe { libc::getuid() };
@@ -399,6 +420,7 @@ mod macos {
                 cwd: cwd(pid),
                 marker: environ.as_deref().and_then(marker_in),
                 environ_read: environ.is_some(),
+                memory_bytes: footprint(pid),
             });
         }
         Some(out)
@@ -420,6 +442,7 @@ mod tests {
             cwd: None,
             marker: marker.map(str::to_string),
             environ_read: true,
+            memory_bytes: 0,
         }
     }
 

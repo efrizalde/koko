@@ -24,6 +24,7 @@ import {
   requestRecord,
 } from "../../../../packages/koko-client/src/requestCards";
 import { pickRecordText, pickRequestInput } from "../../../../packages/koko-client/src/pickRequest";
+import { approvalEndLabel } from "../../../../packages/koko-client/src/approvalOutcome";
 import { answerRowText, visualAnswerInput } from "../../../../packages/koko-client/src/visualAnswer";
 import { questionsFor } from "../../../../packages/koko-client/src/userInput";
 import { toolLine } from "../../../../packages/koko-client/src/toolActivity";
@@ -37,7 +38,7 @@ import { newChatFromMessage, quoteMessage } from "../state/quote";
 import { isMessagePinned, setMessagePin } from "../state/pins";
 import { type ApprovalDecision, type ApprovalRequest } from "../state/protocol";
 import { errorText, getState, problemFor, rpc, threadSupports, useThreadValue } from "../state/runtime";
-import { agentImageSource } from "../state/machineRequests";
+import { agentImageSource, agentImageThumbnailSource } from "../state/machineRequests";
 import { type Block, type ThreadState } from "../state/transcript";
 import type { TurnRow } from "../state/turnRows";
 import { turnFooterText } from "../state/format";
@@ -225,12 +226,14 @@ export const TranscriptRow = memo(function TranscriptRow({
   focused,
   expansions,
   onToggleWork,
+  onLoadGap,
 }: {
   row: TurnRow;
   threadId: string;
   focused: boolean;
   expansions: Map<string, boolean>;
   onToggleWork: (turnId: string) => void;
+  onLoadGap?: () => void;
 }) {
   const { colors } = useTheme();
   const [visible, setVisible] = useState(false);
@@ -238,6 +241,17 @@ export const TranscriptRow = memo(function TranscriptRow({
     useCallback((token) => setVisible(token.isViewable), []),
     "transcript",
   );
+  if (row.kind === "gap")
+    return (
+      <View style={{ paddingTop: space.md, flexDirection: "row", alignItems: "center", gap: space.sm }}>
+        <T variant="footnote" tone="secondary" style={{ flexShrink: 1 }}>
+          {`${row.skippedRows} earlier ${row.skippedRows === 1 ? "row" : "rows"} in this turn ${row.skippedRows === 1 ? "isn't" : "aren't"} loaded`}
+        </T>
+        <Tap label="Load the skipped part of this turn" onPress={onLoadGap} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+          <T variant="footnote" style={{ fontWeight: "600" }}>Load</T>
+        </Tap>
+      </View>
+    );
   if (row.kind === "work")
     return (
       <View style={{ paddingTop: space.md }}>
@@ -327,8 +341,9 @@ function SettledApproval({
   const chosen = chosenAnswers(approval, decision);
   if (chosen.length)
     return <SettledLine icon="checkmark.circle" tone="positive" text={`You chose ${chosen.map((answer) => `“${answer}”`).join(", ")}`} />;
+  const ended = approvalEndLabel(decision);
   if (questionsFor(approval).length)
-    return <SettledLine icon={denied ? "xmark.circle" : "checkmark.circle"} text={denied ? "You declined the question" : "You answered the question"} />;
+    return <SettledLine icon={denied ? "xmark.circle" : "checkmark.circle"} text={ended ? `${ended} question` : denied ? "You declined the question" : "You answered the question"} />;
   const activity = toolLine({ id: approval.id, name: approval.tool_name, input: approval.input }, true);
   const target = activity.kind === "command" ? displayCommand(commandOf(approval.input) || activity.detail, { max: 120 }).text : activity.detail;
   const what = `${activity.verb.toLowerCase()}${target ? ` ${target}` : ""}`;
@@ -336,7 +351,7 @@ function SettledApproval({
     <SettledLine
       icon={denied ? "xmark.circle" : "checkmark.circle"}
       tone={denied ? "secondary" : "positive"}
-      text={denied ? `Declined: ${what}` : auto ? `Allowed automatically: ${what}` : `Allowed: ${what}`}
+      text={ended ? `${ended} ${what}` : denied ? `Declined: ${what}` : auto ? `Allowed automatically: ${what}` : `Allowed: ${what}`}
     />
   );
 }
@@ -476,17 +491,19 @@ function AgentImage({ block, threadId }: { block: Extract<Block, { kind: "image"
   const { colors } = useTheme();
   const [open, setOpen] = useState(false);
   const source = agentImageSource(threadId, block.source);
+  const thumb = agentImageThumbnailSource(threadId, block.source);
   return (
     <>
       <Tap label="Image from the agent. Open full screen" onPress={() => setOpen(true)} feedback="none">
         <AuthedImage
-          source={source}
+          source={thumb ?? source}
+          fallbackSource={thumb ? source : undefined}
           accessibilityIgnoresInvertColors
           style={{ width: "100%", height: 240, borderRadius: radius.md, backgroundColor: colors.card }}
           resizeMode="contain"
         />
       </Tap>
-      {open && <Lightbox source={source} label="Image from the agent" onClose={() => setOpen(false)} />}
+      {open && <Lightbox source={source} thumbnailSource={thumb} label="Image from the agent" onClose={() => setOpen(false)} />}
     </>
   );
 }
