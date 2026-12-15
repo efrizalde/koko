@@ -3187,7 +3187,9 @@ impl Orchestrator {
         // request is not a switch send, and a message the target cannot take
         // (an image for a text-only model) refuses before any handoff turn.
         if !is_compact_message(&message) && !held_by(image_capability, audio_capability, &message) {
-            self.prepare_harness_switch(&current, &selected_target, selected_mode).await?;
+            // Boxed: the send future is already deep (schedules and relays
+            // recurse through it), and the handoff future must not grow it.
+            Box::pin(self.prepare_harness_switch(&current, &selected_target, selected_mode)).await?;
         }
         self.restore_worktree_if_cleaned(&current).await?;
         // The branch this send resumes on, read before the command gate (the

@@ -136,7 +136,7 @@ impl Orchestrator {
         if live.turn.lock().await.is_some() {
             return Err("The previous session was busy.".into());
         }
-        let text = self.internal_turn(&live, thread.provider.kind, SWITCH_HANDOFF_PROMPT).await?;
+        let text = Box::pin(self.internal_turn(&live, thread.provider.kind, SWITCH_HANDOFF_PROMPT)).await?;
         let mut summary = text.trim().to_owned();
         if summary.is_empty() {
             return Err("The previous harness wrote an empty handoff.".into());
