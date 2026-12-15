@@ -263,6 +263,13 @@ impl Orchestrator {
                 "Renaming a thread on {machine} needs its thread_id. Leave out `machine` and `thread_id` to rename your own thread."
             );
         }
+        if name == super::snooze::TOOL
+            && arguments.get("thread_id").and_then(Value::as_str).and_then(|id| Uuid::parse_str(id).ok()).is_none()
+        {
+            anyhow::bail!(
+                "Snoozing a thread on {machine} needs its thread_id. Leave out `machine` and `thread_id` to snooze your own thread."
+            );
+        }
         // Work another machine started here may not reach a third machine (§6.3: hops == 1).
         anyhow::ensure!(
             !super::fork_machine::second_hop(thread) && thread.inbound.is_none(),
@@ -483,6 +490,9 @@ impl Orchestrator {
         if tool == super::thread_rename::TOOL && forward::changes_thread(&tool, &args).is_none() {
             return Err(RpcError::invalid_params("thread_id is required to rename a thread on another machine"));
         }
+        if tool == super::snooze::TOOL && forward::changes_thread(&tool, &args).is_none() {
+            return Err(RpcError::invalid_params("thread_id is required to snooze a thread on another machine"));
+        }
         // A machines listing only reads what this machine says about itself: answer it directly,
         // without a record thread, session or turn (and without the result cache: a listing is
         // only true now).
@@ -619,7 +629,17 @@ impl Orchestrator {
                         )));
                     }
                 }
-                super::DaemonAnswer::Decided(_) | super::DaemonAnswer::TurnEnded => {
+                super::DaemonAnswer::Decided(ApprovalDecision::Deny { reason })
+                    if koko_drivers::approval_end_message(reason.as_deref()).is_some() =>
+                {
+                    return Err(tool_error(koko_drivers::approval_end_message(reason.as_deref()).expect("checked above").to_string()));
+                }
+                super::DaemonAnswer::TurnEnded => {
+                    return Err(tool_error(
+                        koko_drivers::approval_end_message(Some("turn ended")).expect("turn ended is a fixed cause").to_string(),
+                    ));
+                }
+                super::DaemonAnswer::Decided(_) => {
                     return Err(tool_error(format!("The user on {this_machine} declined this call.")));
                 }
                 super::DaemonAnswer::Pending => {
@@ -735,7 +755,11 @@ impl Orchestrator {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            snoozed_until: None,
+            snoozed_indefinitely: false,
+            snooze_woke_at: None,
             diff_layout: None,
+            interaction_mode: Default::default(),
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
@@ -775,6 +799,7 @@ impl Orchestrator {
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
             released: std::sync::atomic::AtomicBool::new(false),
             retained: std::sync::atomic::AtomicBool::new(false),
+            catalog_broken: std::sync::atomic::AtomicBool::new(false),
             stop_cleanup: std::sync::atomic::AtomicBool::new(false),
             turn: AsyncMutex::new(Some(ActiveTurn {
                 response_id: Uuid::now_v7(),
@@ -791,6 +816,8 @@ impl Orchestrator {
                 pending_completion: None,
                 internal: None,
                 rotation_seed: None,
+                login_recovery: None,
+                login_recovery_attempted: false,
             })),
             continuation: AsyncMutex::new(None),
             turn_ready: tokio::sync::Notify::new(),
@@ -811,7 +838,11 @@ impl Orchestrator {
             pump_health: Default::default(),
         });
         let message = UserMessage::text(format!("Tool calls from {from_name} · {}", display_title(&thread.title)));
-        self.emit(thread.id, Some(turn_id), EventPayload::TurnStarted { message_id: Uuid::now_v7(), message })?;
+        self.emit(
+            thread.id,
+            Some(turn_id),
+            EventPayload::TurnStarted { message_id: Uuid::now_v7(), message, interaction_mode: Default::default() },
+        )?;
         self.inner.sessions.lock().await.insert(thread.id, live.clone());
         self.inner
             .inbound
@@ -969,6 +1000,7 @@ impl Orchestrator {
                 cost_usd: None,
                 duration_ms: session.started.elapsed().as_millis() as u64,
                 terminal_message_id: None,
+                quiet: false,
             },
         );
         if let Ok(Some(mut thread)) = self.inner.store.thread_get(thread_id)
@@ -998,8 +1030,9 @@ impl Orchestrator {
         let threads = self.inner.store.threads_list(None, true)?;
         for mut thread in threads.into_iter().filter(|thread| thread.inbound.is_some() && thread.status != ThreadStatus::Archived) {
             let events = self.inner.store.events_for_thread(thread.id)?;
+            let removed = super::rewind_guard::removed_turn_ids(&events);
             let open_turn = events.iter().rev().find_map(|event| match &event.payload {
-                EventPayload::TurnStarted { .. } => event.turn_id,
+                EventPayload::TurnStarted { .. } => event.turn_id.filter(|turn_id| !removed.contains(turn_id)),
                 _ => None,
             });
             let open_turn = open_turn.filter(|turn_id| {
@@ -1027,6 +1060,7 @@ impl Orchestrator {
                         cost_usd: None,
                         duration_ms: 0,
                         terminal_message_id: None,
+                        quiet: false,
                     },
                 )?;
                 if matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
@@ -1137,6 +1171,7 @@ fn operate_summary(tool: &str, args: &Value) -> String {
         "koko_thread_send" => format!("send a message to a thread: {}", text("body")),
         "koko_thread_interrupt" => "interrupt a thread".to_string(),
         "koko_thread_rename" => format!("rename a thread to \"{}\"", text("title")),
+        "koko_thread_snooze" => "snooze a thread".to_string(),
         "koko_preview_open" => format!("show {} in Preview", text("target")),
         other => format!("run {other}"),
     }

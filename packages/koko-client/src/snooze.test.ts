@@ -1,0 +1,67 @@
+import { describe, expect, test } from "bun:test";
+import { compareSnoozed, isSnoozed, morningAfter, parseCustomSnooze, SNOOZE_PRESETS, snoozePatch, wakeCountdown, wakeLabel } from "./snooze.ts";
+import type { Thread } from "./types.ts";
+
+const thread = (patch: Partial<Thread>): Thread => ({ id: "t", updated_at: "2026-12-15T00:00:00Z", ...patch }) as Thread;
+
+describe("snooze presets", () => {
+  const now = new Date(2026, 11, 15, 22, 30); // local Dec 15, 10:30pm
+  test("minute presets are elapsed time", () => {
+    const choice = SNOOZE_PRESETS[0]!.choice(now);
+    expect("until" in choice && choice.until.getTime() - now.getTime()).toBe(30 * 60_000);
+  });
+  test("tomorrow morning is 9am on the next local calendar day", () => {
+    const at = morningAfter(now, 1);
+    expect([at.getDate(), at.getHours(), at.getMinutes()]).toEqual([16, 9, 0]);
+  });
+  test("next week is 9am seven calendar days out, indefinite has no deadline", () => {
+    const week = SNOOZE_PRESETS.find((p) => p.id === "next-week")!.choice(now);
+    expect("until" in week && week.until.getDate()).toBe(22);
+    expect(snoozePatch({ indefinitely: true })).toEqual({ snooze_indefinitely: true });
+  });
+});
+
+describe("isSnoozed and ordering", () => {
+  const now = Date.parse("2026-12-15T12:00:00Z");
+  test("a past deadline is already awake", () => {
+    expect(isSnoozed(thread({ snoozed_until: "2026-12-15T11:00:00Z" }), now)).toBe(false);
+    expect(isSnoozed(thread({ snoozed_until: "2026-12-15T13:00:00Z" }), now)).toBe(true);
+    expect(isSnoozed(thread({ snoozed_indefinitely: true }), now)).toBe(true);
+    expect(isSnoozed(thread({}), now)).toBe(false);
+  });
+  test("soonest wake first, indefinite last", () => {
+    const rows = [
+      thread({ id: "forever", snoozed_indefinitely: true }),
+      thread({ id: "later", snoozed_until: "2026-12-16T09:00:00Z" }),
+      thread({ id: "sooner", snoozed_until: "2026-12-15T13:00:00Z" }),
+    ].sort(compareSnoozed);
+    expect(rows.map((t) => t.id)).toEqual(["sooner", "later", "forever"]);
+  });
+});
+
+describe("custom snooze parsing", () => {
+  const now = new Date(2026, 11, 15, 12, 0);
+  test("durations, tomorrow, indefinite", () => {
+    const at = parseCustomSnooze("45m", now);
+    expect(at && "until" in at && at.until.getTime() - now.getTime()).toBe(45 * 60_000);
+    expect(parseCustomSnooze("2 hours", now)).not.toBeNull();
+    expect(parseCustomSnooze("indefinitely", now)).toEqual({ indefinitely: true });
+    const tomorrow = parseCustomSnooze("tomorrow 9am", now);
+    expect(tomorrow && "until" in tomorrow && tomorrow.until.getHours()).toBe(9);
+  });
+  test("unreadable or past input snoozes nothing", () => {
+    expect(parseCustomSnooze("whenever lol", now)).toBeNull();
+    expect(parseCustomSnooze("", now)).toBeNull();
+    expect(parseCustomSnooze("0m", now)).toBeNull();
+    expect(parseCustomSnooze("2020-01-01", now)).toBeNull();
+  });
+});
+
+describe("wake labels", () => {
+  test("countdown and indefinite", () => {
+    const now = Date.parse("2026-12-15T12:00:00Z");
+    expect(wakeCountdown(thread({ snoozed_until: "2026-12-15T12:25:00Z" }), now)).toBe("in 25m");
+    expect(wakeCountdown(thread({ snoozed_indefinitely: true }), now)).toBe("indefinitely");
+    expect(wakeLabel(thread({ snoozed_indefinitely: true }))).toBe("indefinitely");
+  });
+});

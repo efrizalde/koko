@@ -10,7 +10,7 @@
 use std::collections::BTreeSet;
 
 /// Bumped with every wording change so a changed guide is a deliberate act.
-pub(crate) const GUIDE_VERSION: u32 = 29;
+pub(crate) const GUIDE_VERSION: u32 = 30;
 
 /// Hard ceiling for the rendered guide (about 1.5k tokens at 4 bytes a token).
 #[cfg(test)]
@@ -51,11 +51,12 @@ fn describe(tools: &[(&str, &str)]) -> String {
     }
 }
 
-const THREAD_TOOLS: [(&str, &str); 4] = [
-    ("koko_threads_search", "find threads"),
-    ("koko_thread_read", "read a thread"),
-    ("koko_thread_send", "message a thread"),
-    ("koko_thread_rename", "rename yours"),
+const THREAD_TOOLS: [(&str, &str); 5] = [
+    ("koko_threads_search", "find"),
+    ("koko_thread_read", "read"),
+    ("koko_thread_send", "message"),
+    ("koko_thread_rename", "rename"),
+    ("koko_thread_snooze", "snooze"),
 ];
 
 const INSPECT_TOOLS: [(&str, &str); 4] = [
@@ -244,7 +245,7 @@ mod tests {
             include_str!("agent_guide_full.golden.txt").replace("\r\n", "\n"),
             "guide wording changed: bump GUIDE_VERSION and update the golden file (KOKO_UPDATE_GOLDEN=1)"
         );
-        assert_eq!(GUIDE_VERSION, 29);
+        assert_eq!(GUIDE_VERSION, 30);
     }
 
     #[test]
@@ -279,9 +280,9 @@ mod tests {
         assert!(!guide_for(&["koko_note_read"]).contains("As of `abc1234`"), "read-only agents need no claim format");
 
         let threads = guide_for(&["koko_thread_read"]);
-        assert!(threads.contains("`koko_thread_read` (read a thread)") && !threads.contains("koko_thread_send"));
+        assert!(threads.contains("`koko_thread_read` (read)") && !threads.contains("koko_thread_send"));
         assert!(!threads.contains("koko_thread_rename"));
-        assert!(guide_for(&["koko_thread_rename"]).contains("`koko_thread_rename` (rename yours)"));
+        assert!(guide_for(&["koko_thread_rename"]).contains("`koko_thread_rename` (rename)"));
 
         let reading = guide_for(&["koko_thread_read", "koko_note_read"]);
         assert!(!reading.contains("## Helpers") && !reading.contains("The user's computer"));

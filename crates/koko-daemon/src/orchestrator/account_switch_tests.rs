@@ -29,7 +29,7 @@ fn codex_accounts(fixture: &Fixture) -> Thread {
     let turn = Uuid::now_v7();
     fixture
         .orchestrator
-        .emit(thread.id, Some(turn), EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("task") })
+        .emit(thread.id, Some(turn), EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("task"), interaction_mode: Default::default() })
         .unwrap();
     fixture
         .orchestrator
@@ -239,7 +239,7 @@ async fn a_new_message_ends_the_wait() {
     assert!(fixture.orchestrator.pending_wait(thread.id).unwrap().is_some());
     fixture
         .orchestrator
-        .send_client_message(methods::ThreadsSendParams { thread_id: thread.id, message: UserMessage::text("something else"), message_id: None })
+        .send_client_message(methods::ThreadsSendParams { thread_id: thread.id, message: UserMessage::text("something else"), message_id: None,  interaction_mode: None, })
         .await
         .unwrap();
     assert!(fixture.orchestrator.pending_wait(thread.id).unwrap().is_none());
@@ -259,13 +259,20 @@ async fn an_account_missing_here_is_offered_never_replaced() {
     assert!(state.account_unavailable);
     assert_eq!(state.target.provider, codex("work"));
     assert_eq!(state.suggested_account.as_deref(), Some("spare"));
-    let error = fixture
+    // The pending pick died (signed out), so the send queues with guidance
+    // and sends nothing (#496); the offer above still names Spare.
+    let result = fixture
         .orchestrator
-        .send_client_message(methods::ThreadsSendParams { thread_id: thread.id, message: UserMessage::text("hi"), message_id: None })
+        .send_client_message(methods::ThreadsSendParams { thread_id: thread.id, message: UserMessage::text("hi"), message_id: None,  interaction_mode: None, })
         .await
-        .unwrap_err()
-        .to_string();
-    assert!(error.contains("Work is signed out on this machine") && error.contains("Use Spare here"), "{error}");
+        .unwrap();
+    assert!(result.queued, "the message stays queued behind the dead pick");
+    let queued = fixture.store.queue_list(Some(thread.id)).unwrap();
+    assert_eq!(queued.len(), 1);
+    let blocked = fixture.orchestrator.queue_blocked(&queued).await;
+    assert_eq!(blocked.len(), 1);
+    assert!(blocked[0].reason.contains("signed out on this machine"), "{}", blocked[0].reason);
+    assert!(blocked[0].reason.contains("pick another model or account"), "{}", blocked[0].reason);
     assert_eq!(fixture.orchestrator.thread_target(thread.id).unwrap().target.provider, codex("work"), "never switched by itself");
     assert_eq!(count(&fixture, thread.id, |p| matches!(p, EventPayload::AccountSwitched { .. })), 0);
 

@@ -35,6 +35,8 @@ import { fadeTo } from '../shell/motion.ts'
 import { PATCHED_NATIVE } from '../native/local-build.ts'
 import { noteTerminalFocus } from './focus.ts'
 import { createInputStream, type InputStream } from './inputStream.ts'
+import { createWriteNotice, type WriteNotice } from './writeNotice.ts'
+import { toastProblem } from '../problems/toast.ts'
 import { VT, cellWidth, type Line, type Pen } from './vt.ts'
 import { glyphRects, isCustomGlyph } from './glyphs.ts'
 import { allRange, lineRange, selectedText, selectionByIndex, selectionColumns, wordRange, type TerminalSelection } from './selection.ts'
@@ -252,6 +254,8 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
   const host = useRef<PublicInstance | null>(null), list = useRef<PublicInstance | null>(null)
   // Keystrokes, pastes and the program's own query replies share one ordered stream (see inputStream.ts).
   const input = useRef<InputStream | null>(null)
+  // A failed write toasts once per outage (#495), not once per keystroke; see writeNotice.ts.
+  const writeNotice = useRef<WriteNotice | null>(null)
   const model = useMemo(() => new VT(info.cols, info.rows, 24_000, 6_000_000, response => { input.current?.push(Buffer.from(response)) }), [info.id])
   model.colors = terminalColors(t.variant, t.surface)
   model.blinkOption = true // the desktop terminal sets `cursorBlink: true`
@@ -341,9 +345,17 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
     closeHistory()
   }
   useEffect(() => {
-    const stream = createInputStream(data => { const client = clientOf(); return client ? client.call('terminals.input', { terminal_id: info.id, data }) : Promise.reject(awayError()) }, e => setError(asError(e)))
+    // A fresh notice per terminal: switching tabs starts a new outage budget. The toast names the
+    // failure; it replaces the inline error line for writes, so the failure is never shown twice.
+    const notice = createWriteNotice(e => toastProblem(e, { action: 'send that input to the terminal' }))
+    writeNotice.current = notice
+    const stream = createInputStream(data => {
+      const client = clientOf()
+      if (!client) return Promise.reject(awayError())
+      return client.call('terminals.input', { terminal_id: info.id, data }).then(result => { notice.recovered(); return result })
+    }, e => notice.failed(e))
     input.current = stream
-    return () => { stream.close(); if (input.current === stream) input.current = null }
+    return () => { stream.close(); if (input.current === stream) input.current = null; if (writeNotice.current === notice) writeNotice.current = null }
   }, [info.id, machineId, threadId])
   /** Fits the model and the pty to the pane; resolves when the daemon has the new size. */
   const fit = (): Promise<void> => {
@@ -383,7 +395,7 @@ export function Screen({ info, threadId, machineId, width, historySignal = 0, on
     // The daemon keeps a terminal's subscription per connection: after a reconnect a screen that stays mounted (the sign-in sheets'),
     // would get no more output and look dead. Subscribe again from the replay, as after a lag.
     let dropped = false
-    const status = client.onStatus(s => { if (s !== 'open') dropped = true; else if (dropped) { dropped = false; model.write('\x1bc'); void attach() } })
+    const status = client.onStatus(s => { if (s !== 'open') dropped = true; else if (dropped) { dropped = false; writeNotice.current?.recovered(); model.write('\x1bc'); void attach() } })
     const visibility = onWindowVisibility(shown => { if (shown) { update(v => v + 1); fit() } else { clearTimeout(timer); timer = undefined } })
     void attach()
     return () => { live = false; clearTimeout(timer); clearTimeout(syncGuard); clearTimeout(closing); output(); exited(); lagged(); status(); visibility(); void client.call('terminals.unsubscribe', { terminal_id: info.id }).catch(() => {}) }

@@ -1,16 +1,18 @@
-// The armed harness switch (#218): picking another harness on an ordinary
-// thread changes nothing yet. This row above the composer names the pending
-// target and what the next send does, with Cancel leaving everything as it
-// was. Compact at rest like the other composer trays; the detail is one line.
+// The pending next-turn pick (#496, armed harness switch #218): picking
+// another model, account or harness on an ordinary thread changes nothing
+// yet. This row above the composer names current and next distinctly (and,
+// for another harness, what the next send does), with Cancel leaving
+// everything as it was. Compact at rest like the other composer trays; the
+// detail is one line.
 import { useState } from 'react'
-import { armedHarnessSwitchLabel } from '../../../../packages/koko-client/src/harnessSwitch.ts'
+import { armedHarnessSwitchLabel, pendingNextTurnLabel } from '../../../../packages/koko-client/src/harnessSwitch.ts'
 import type { SessionTarget, Thread } from '../../../../packages/koko-client/src/types.ts'
 import { Button } from '../kit/Button.tsx'
 import { Label, ProviderMark, useTheme } from '../ui.tsx'
 import { TrayFrame } from './Tray.tsx'
 
 export function ArmedSwitch({ thread, target, onCancel }: {
-  thread: Pick<Thread, 'provider'>
+  thread: Pick<Thread, 'provider' | 'model' | 'effort'>
   target: SessionTarget
   onCancel: () => Promise<void>
 }) {
@@ -22,7 +24,7 @@ export function ArmedSwitch({ thread, target, onCancel }: {
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flexGrow: 1, paddingLeft: 4, paddingRight: 2, minHeight: 28 }}>
         <ProviderMark kind={target.provider.kind} size={13} />
         <Label color={error ? t.red : t.textSecondary} size={12.5} lineHeight={17} truncate style={{ flexGrow: 1, minWidth: 0 }}>
-          {error || armedHarnessSwitchLabel(thread, target)}
+          {error || (target.provider.kind !== thread.provider.kind ? armedHarnessSwitchLabel(thread, target) : pendingNextTurnLabel(thread, target))}
         </Label>
         <Button
           variant="ghost"
@@ -33,7 +35,7 @@ export function ArmedSwitch({ thread, target, onCancel }: {
             setBusy(true)
             setError('')
             void onCancel()
-              .catch(() => setError('Could not cancel the switch. Try again.'))
+              .catch(() => setError('Could not cancel that pick. Try again.'))
               .finally(() => setBusy(false))
           }}
         >

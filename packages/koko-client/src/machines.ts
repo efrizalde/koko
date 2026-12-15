@@ -1044,7 +1044,8 @@ export class MachineSet {
    * A live event changed one thread of a machine (`thread_created`, `thread_updated`): replace its row in the
    * machine's list, or add it, without another `threads.list`. An archived thread leaves the list. Stale events
    * (an older `last_seq` than the listed row) and machines without lists yet change nothing. Not cached: the
-   * next list read is.
+   * next list read is. Events carry no latest reply preview, so a listed row's preview survives a replacement
+   * that has none; an incoming preview always wins.
    */
   patchThread(machineId: MachineId, thread: Thread): boolean {
     const slot = this.slots.get(machineId);
@@ -1056,7 +1057,12 @@ export class MachineSet {
     // and a live event must never surface it either.
     if (thread.inbound) return this.removeThread(machineId, thread.id);
     if (thread.status === "archived") return this.removeThread(machineId, thread.id);
-    const next = index >= 0 ? threads.map((t, at) => (at === index ? thread : t)) : [thread, ...threads];
+    const listed = index >= 0 ? threads[index]! : undefined;
+    const row =
+      listed && thread.latest_reply_preview == null && listed.latest_reply_preview != null
+        ? { ...thread, latest_reply_preview: listed.latest_reply_preview }
+        : thread;
+    const next = index >= 0 ? threads.map((t, at) => (at === index ? row : t)) : [row, ...threads];
     slot.lists = { ...slot.lists, threads: next };
     this.touch(slot, "lists");
     return true;

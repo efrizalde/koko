@@ -28,13 +28,11 @@ export function machineCacheFile(name = "koko-machine-cache.json"): CacheStorage
     }
   };
   return {
+    // Absent is null; a present-but-unreadable file throws, so the cache
+    // never treats a transient failure as empty and overwrites it (#475).
     read: () => {
-      try {
-        const target = file();
-        return target.exists ? target.textSync() : null;
-      } catch {
-        return null;
-      }
+      const target = file();
+      return target.exists ? target.textSync() : null;
     },
     write: (text) => {
       pending = text;

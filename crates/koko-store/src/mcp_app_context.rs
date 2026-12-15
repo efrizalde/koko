@@ -166,7 +166,11 @@ mod tests {
                 .event_append(
                     thread,
                     Some(turn),
-                    EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("show") },
+                    EventPayload::TurnStarted {
+                        message_id: Uuid::now_v7(),
+                        message: UserMessage::text("show"),
+                        interaction_mode: Default::default(),
+                    },
                 )
                 .unwrap();
             if let Some(call) = call {
@@ -186,6 +190,7 @@ mod tests {
                         commit: "c".into(),
                         files_restored: true,
                         conversation: koko_protocol::RewindConversation::Forked,
+                        removed_turn_ids: Vec::new(),
                     },
                 )
                 .unwrap();

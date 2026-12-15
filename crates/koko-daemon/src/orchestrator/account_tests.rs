@@ -14,7 +14,7 @@ fn quota_recovery_requires_the_latest_interrupted_turn_and_its_own_report() {
     use chrono::Utc;
     let now = 1_800_000_000;
     let turn = Uuid::now_v7();
-    let start = EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("task") };
+    let start = EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("task"), interaction_mode: Default::default() };
     let report = EventPayload::ProviderUsageUpdated {
         usage: ProviderUsage {
             context: None,
@@ -34,6 +34,7 @@ fn quota_recovery_requires_the_latest_interrupted_turn_and_its_own_report() {
         cost_usd: None,
         duration_ms: 0,
         terminal_message_id: None,
+        quiet: false,
     };
     let events = |payloads: Vec<EventPayload>| {
         payloads
@@ -103,7 +104,7 @@ fn target_quota_evidence_matches_full_history_after_each_transition() {
     let thread = fixture.thread(ThreadStatus::Idle);
     let turn = Uuid::now_v7();
     let other_turn = Uuid::now_v7();
-    let start = || EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("task") };
+    let start = || EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("task"), interaction_mode: Default::default() };
     for (owner, payload) in [
         (turn, start()),
         (turn, EventPayload::TurnFailed { error: "5-hour usage limit reached".into(), problem: None }),
@@ -132,7 +133,7 @@ async fn successful_quota_report_does_not_authorize_switch_continue() {
     add_test_account(&fixture, thread.provider.kind, "work");
     let turn = Uuid::now_v7();
     for payload in [
-        EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("finished task") },
+        EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("finished task"), interaction_mode: Default::default() },
         EventPayload::ProviderUsageUpdated {
             usage: ProviderUsage {
                 context: None,
@@ -146,6 +147,7 @@ async fn successful_quota_report_does_not_authorize_switch_continue() {
             cost_usd: None,
             duration_ms: 0,
             terminal_message_id: None,
+            quiet: false,
         },
     ] {
         fixture.orchestrator.emit(thread.id, Some(turn), payload).unwrap();
@@ -313,8 +315,11 @@ async fn permission_request_is_pending_during_active_turn_and_applies_at_idle() 
         keep_out_of_older: None,
         diff_layout: None,
         tags: None,
+        snoozed_until: None,
+        snooze_indefinitely: None,
         move_out_of_older: false,
-        })
+        interaction_mode: None,
+    })
         .await
         .unwrap();
     assert_eq!(result.permission_mode, PermissionMode::Supervised);
@@ -334,7 +339,7 @@ async fn quota_continuation_retry_uses_existing_admission_receipt_without_switch
     let turn_id = Uuid::now_v7();
     fixture
         .orchestrator
-        .emit(thread.id, Some(turn_id), EventPayload::TurnStarted { message_id, message: UserMessage::text("continuation") })
+        .emit(thread.id, Some(turn_id), EventPayload::TurnStarted { message_id, message: UserMessage::text("continuation"), interaction_mode: Default::default() })
         .unwrap();
     fixture
         .store
@@ -483,8 +488,11 @@ async fn rejected_native_permissions_do_not_persist_or_display_requested_authori
         keep_out_of_older: None,
         diff_layout: None,
         tags: None,
+        snoozed_until: None,
+        snooze_indefinitely: None,
         move_out_of_older: false,
-        })
+        interaction_mode: None,
+    })
         .await;
     assert!(rejected.is_err());
     let state = fixture.orchestrator.thread_target(thread.id).unwrap();
@@ -537,7 +545,7 @@ async fn stale_quota_failure_cannot_switch_a_newer_turn() {
         .emit(
             thread.id,
             Some(failed_turn),
-            EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("old task") },
+            EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("old task"), interaction_mode: Default::default() },
         )
         .unwrap();
     fixture
@@ -549,7 +557,7 @@ async fn stale_quota_failure_cannot_switch_a_newer_turn() {
         .emit(
             thread.id,
             Some(Uuid::now_v7()),
-            EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("new task") },
+            EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("new task"), interaction_mode: Default::default() },
         )
         .unwrap();
     let request = methods::ThreadsSwitchContinueParams {
@@ -607,8 +615,11 @@ async fn receiving_modes_are_explicit_target_bound_and_queued_without_reconfigur
                 keep_out_of_older: None,
                 diff_layout: None,
                 tags: None,
+                snoozed_until: None,
+                snooze_indefinitely: None,
                 move_out_of_older: false,
-                })
+        interaction_mode: None,
+    })
                 .await
                 .unwrap();
             assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().permission_mode, old_mode);
@@ -729,8 +740,11 @@ async fn returning_cursor_account_exposes_compatible_legacy_id_and_accepts_its_e
         keep_out_of_older: None,
         diff_layout: None,
         tags: None,
+        snoozed_until: None,
+        snooze_indefinitely: None,
         move_out_of_older: false,
-        })
+        interaction_mode: None,
+    })
         .await
         .unwrap();
     assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().permission_mode, PermissionMode::Auto);
@@ -954,4 +968,104 @@ fn a_one_shot_helper_runs_with_the_threads_account_never_the_machines_login() {
     assert!(fixture.orchestrator.one_shot_env(&thread, ProviderKind::Codex).is_some());
     assert!(fixture.orchestrator.one_shot_env(&thread, ProviderKind::ClaudeCode).is_some());
     std::fs::remove_dir_all(&fixture.root).ok();
+}
+
+#[tokio::test]
+async fn a_pending_next_turn_pick_is_stored_shown_and_consumed_once() {
+    let fixture = Fixture::new();
+    let mut thread = fixture.thread(ThreadStatus::Idle);
+    thread.model = Some("opus".into());
+    fixture.store.thread_upsert(&thread).unwrap();
+    // Nothing picked: the target is what the thread runs, not pending.
+    assert!(!fixture.orchestrator.thread_target(thread.id).unwrap().pending_next_turn);
+    let pick = SessionTarget { provider: thread.provider.clone(), model: Some("sonnet".into()), effort: None };
+    let state = fixture
+        .orchestrator
+        .set_thread_target(methods::ThreadTargetParams { thread_id: thread.id, target: pick.clone(), inherit_account: true })
+        .await
+        .unwrap();
+    assert!(state.pending_next_turn, "a same-harness model pick is pending");
+    assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().model.as_deref(), Some("opus"), "current model untouched");
+    // The record is in the store, so it survives a restart and is restored.
+    assert!(fixture.store.meta_get(&format!("target:{}", thread.id)).unwrap().is_some_and(|saved| !saved.is_empty()));
+    assert_eq!(fixture.orchestrator.thread_target(thread.id).unwrap().target, pick);
+
+    fixture
+        .orchestrator
+        .send_client_message(methods::ThreadsSendParams {
+            thread_id: thread.id,
+            message: UserMessage::text("use it"),
+            message_id: None,
+            interaction_mode: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().model.as_deref(), Some("sonnet"));
+    assert!(
+        fixture.store.meta_get(&format!("target:{}", thread.id)).unwrap().is_none_or(|saved| saved.is_empty()),
+        "the send consumed the pending record"
+    );
+    assert!(!fixture.orchestrator.thread_target(thread.id).unwrap().pending_next_turn);
+}
+
+#[tokio::test]
+async fn a_dead_pending_pick_queues_with_guidance_and_a_new_pick_releases_it() {
+    let fixture = Fixture::new();
+    let mut thread = fixture.thread(ThreadStatus::Idle);
+    thread.model = Some("opus".into());
+    fixture.store.thread_upsert(&thread).unwrap();
+    fixture
+        .orchestrator
+        .set_thread_target(methods::ThreadTargetParams {
+            thread_id: thread.id,
+            target: SessionTarget { provider: thread.provider.clone(), model: Some("sonnet".into()), effort: None },
+            inherit_account: true,
+        })
+        .await
+        .unwrap();
+    // The target dies before sending: its provider is disabled.
+    let mut settings = fixture.orchestrator.inner.settings.get();
+    settings.disabled_providers.insert(thread.provider.kind);
+    fixture.orchestrator.inner.settings.set(settings).unwrap();
+
+    let result = fixture
+        .orchestrator
+        .send_client_message(methods::ThreadsSendParams {
+            thread_id: thread.id,
+            message: UserMessage::text("held"),
+            message_id: None,
+            interaction_mode: None,
+        })
+        .await
+        .unwrap();
+    assert!(result.queued, "the message stays queued");
+    let queued = fixture.store.queue_list(Some(thread.id)).unwrap();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(count(&fixture, thread.id, |p| matches!(p, EventPayload::TurnStarted { .. })), 0, "nothing was sent");
+    assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().model.as_deref(), Some("opus"), "current model kept");
+    let blocked = fixture.orchestrator.queue_blocked(&queued).await;
+    assert_eq!(blocked.len(), 1);
+    assert!(blocked[0].reason.contains("disabled"), "{}", blocked[0].reason);
+    assert!(blocked[0].reason.contains("pick another model or account"), "{}", blocked[0].reason);
+    // Dispatch holds it too, and reports waiting so the worker retries.
+    assert!(fixture.orchestrator.drain_queues().await.unwrap());
+    assert_eq!(fixture.store.queue_list(Some(thread.id)).unwrap().len(), 1);
+
+    // Picking another harness releases the queued message onto that target.
+    fixture
+        .orchestrator
+        .set_thread_target(methods::ThreadTargetParams {
+            thread_id: thread.id,
+            target: SessionTarget { provider: ProviderInstance::default_for(ProviderKind::Codex), model: None, effort: None },
+            inherit_account: false,
+        })
+        .await
+        .unwrap();
+    fixture.orchestrator.drain_queues().await.unwrap();
+    assert!(fixture.store.queue_list(Some(thread.id)).unwrap().is_empty(), "the held message dispatched");
+    assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().provider.kind, ProviderKind::Codex);
+    assert!(
+        fixture.store.meta_get(&format!("target:{}", thread.id)).unwrap().is_none_or(|saved| saved.is_empty()),
+        "the releasing send consumed the new pick"
+    );
 }

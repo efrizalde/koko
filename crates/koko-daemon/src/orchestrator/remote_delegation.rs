@@ -433,6 +433,7 @@ impl Orchestrator {
                 status: DelegationStatus::Running,
                 result: None,
                 error: None,
+                terminal_reason: None,
                 files_touched: Vec::new(),
                 conflicts: Vec::new(),
                 base_commit,
@@ -564,6 +565,9 @@ impl Orchestrator {
         if let Some(error) = &info.error {
             object.insert("error".into(), json!(error));
         }
+        if let Some(reason) = info.terminal_reason {
+            object.insert("terminal_reason".into(), json!(reason));
+        }
         if let Some(at) = info.completed_at {
             object.insert("completed_at".into(), json!(at));
         }
@@ -654,6 +658,7 @@ impl Orchestrator {
             status: info.status,
             result: info.result.clone(),
             error: info.error.clone().map(cap_error),
+            terminal_reason: info.terminal_reason,
             workspace: info.workspace,
             branch: info.branch.clone(),
             head_commit: info.head_commit.clone(),
@@ -976,7 +981,10 @@ impl Orchestrator {
             OutboxState::Failed => {
                 let reason = item.last_error.clone().unwrap_or_else(|| "delivery failed".into());
                 let removed = self.remote_hub().is_some_and(|hub| hub.target(&item.target).is_none());
+                let terminal_reason =
+                    child.provider.and_then(|kind| koko_drivers::failure::terminal_reason(kind, &reason)).or(child.info.terminal_reason);
                 self.remote_settle(child.task_id, true, |child| {
+                    child.info.terminal_reason = terminal_reason;
                     if removed {
                         ended(child, RemoteChildState::Unreachable);
                         child.info.error =
@@ -1012,6 +1020,7 @@ impl Orchestrator {
                     child.state = RemoteChildState::Pending;
                     child.info.status = DelegationStatus::Running;
                     child.info.error = None;
+                    child.info.terminal_reason = None;
                     child.info.completed_at = None;
                     child.completed_at_from_target = false;
                     child.info.parent_notified = true;
@@ -1076,6 +1085,7 @@ impl Orchestrator {
                     current.info.status = DelegationStatus::Running;
                     current.info.result = None;
                     current.info.error = None;
+                    current.info.terminal_reason = None;
                     current.info.completed_at = None;
                     current.info.parent_notified = true;
                     current.completed_at_from_target = false;
@@ -1220,6 +1230,7 @@ impl Orchestrator {
             let info = &mut child.info;
             info.result = view.result.clone();
             info.error = view.error.clone();
+            info.terminal_reason = view.terminal_reason;
             info.files_touched = view.files_touched.clone();
             info.base_commit = view.base_commit.clone().or(info.base_commit.take());
             info.branch = view.branch.clone();
@@ -1451,6 +1462,7 @@ impl Orchestrator {
             status: DelegationStatus::Running,
             result: None,
             error: None,
+            terminal_reason: None,
             files_touched: Vec::new(),
             conflicts: Vec::new(),
             base_commit,
@@ -1485,7 +1497,11 @@ impl Orchestrator {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            snoozed_until: None,
+            snoozed_indefinitely: false,
+            snooze_woke_at: None,
             diff_layout: None,
+            interaction_mode: Default::default(),
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
@@ -1532,11 +1548,13 @@ impl Orchestrator {
                 body: brief,
             }],
         };
-        if let Err(error) = self.send_with_id(child_id, message_id, message, false, false).await {
+        if let Err(error) = self.send_with_id(child_id, message_id, message, false, false, None).await {
             let reason = cap_error(format!("The agent could not start: {error}"));
+            let terminal_reason = koko_drivers::failure::terminal_reason(thread.provider.kind, &reason);
             let _ = self.delegation_update(child_id, |info| {
                 info.status = DelegationStatus::Failed;
                 info.error = Some(reason.clone());
+                info.terminal_reason = terminal_reason;
                 info.completed_at = Some(Utc::now());
                 true
             });
@@ -1788,6 +1806,7 @@ fn delegation_view(thread: &Thread) -> PeerDelegationView {
         status: info.status,
         result: info.result,
         error: info.error,
+        terminal_reason: info.terminal_reason,
         files_touched: info.files_touched,
         base_commit: info.base_commit,
         branch: info.branch,

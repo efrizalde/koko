@@ -132,7 +132,7 @@ impl AgentSession for LentSession {
                     })
                     .await;
             } else {
-                let _ = tx.send(DriverEvent::TurnFailed { error: REVOKED.into(), problem: None }).await;
+                let _ = tx.send(DriverEvent::TurnFailed { error: REVOKED.into(), problem: None, accounting: None }).await;
             }
         });
         Ok(())
@@ -1136,7 +1136,12 @@ fn email_of(node: &Node, kind: ProviderKind, instance: &str) -> Option<String> {
 async fn send_from_client(l: &Lending, thread: ThreadId, text: &str) -> anyhow::Result<ThreadsSendResult> {
     l.b.state
         .orchestrator
-        .send_client_message(ThreadsSendParams { thread_id: thread, message: UserMessage::text(text), message_id: None })
+        .send_client_message(ThreadsSendParams {
+            thread_id: thread,
+            message: UserMessage::text(text),
+            message_id: None,
+            interaction_mode: None,
+        })
         .await
 }
 

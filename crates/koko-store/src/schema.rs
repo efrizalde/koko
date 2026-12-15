@@ -1015,6 +1015,44 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE threads ADD COLUMN branch TEXT;
     COMMIT;
     ",
+    // The interaction mode chosen for one thread (#111): 'plan' or 'debug';
+    // NULL is the default behavior. Only `threads.update` writes it; a thread
+    // upsert never touches it.
+    "
+    BEGIN;
+    ALTER TABLE threads ADD COLUMN interaction_mode TEXT;
+    COMMIT;
+    ",
+    // The MCP gateway's tool calls (#201): one row per call, written before the call is sent and
+    // finished after it, so a restart can tell which calls it interrupted. No arguments or results.
+    "
+    BEGIN;
+    CREATE TABLE mcp_gateway_operations (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        call_id TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        server TEXT NOT NULL,
+        tool TEXT NOT NULL,
+        state TEXT NOT NULL,
+        started_at TEXT NOT NULL,
+        finished_at TEXT,
+        problem TEXT,
+        UNIQUE(session_id, call_id)
+    );
+    CREATE INDEX mcp_gateway_operations_started ON mcp_gateway_operations(started_at);
+    COMMIT;
+    ",
+    // Snooze (#47): a deadline or an indefinite flag on the thread itself, plus when
+    // the last timed snooze woke it. Only `threads.update` and the wake paths write
+    // them; a thread upsert never touches them.
+    "
+    BEGIN;
+    ALTER TABLE threads ADD COLUMN snoozed_until TEXT;
+    ALTER TABLE threads ADD COLUMN snoozed_indefinitely INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE threads ADD COLUMN snooze_woke_at TEXT;
+    COMMIT;
+    ",
     // The model-comparison group a thread belongs to (#42): siblings started
     // from one prompt on several models share the id. NULL for ordinary threads.
     "

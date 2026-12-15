@@ -13,9 +13,11 @@ const TABS: SettingsTabEntry[] = [
   { id: 'general', label: 'General', description: 'Defaults for new threads and workspace behavior.', keywords: 'defaults workspace behavior' },
   { id: 'appearance', label: 'Appearance', description: 'Make Koko feel at home on your desktop.', keywords: 'look feel' },
   { id: 'notifications', label: 'Notifications', description: 'Choose when Koko gets your attention.', keywords: '' },
+  { id: 'keyboard', label: 'Keyboard', description: 'Record, unassign, and reset keyboard shortcuts.', keywords: 'shortcuts keybindings hotkeys' },
   { id: 'agents', label: 'Agent providers', description: 'Manage the coding agents on your connected machine.', keywords: 'providers' },
   { id: 'accounts', label: 'Accounts', description: '', keywords: 'login sign in out email plan' },
   { id: 'integrations', label: 'Integrations', description: 'Plugins and connectors for your agents.', keywords: 'tools mcp skills authentication' },
+  { id: 'tools', label: 'Tools', description: 'MCP servers set up once on this machine and offered to the threads you choose.', keywords: 'mcp gateway servers connectors' },
   { id: 'skills', label: 'Skills', description: 'Your skills on every machine.', keywords: '' },
   { id: 'plugins', label: 'Plugins', description: 'Your agents’ plugins and marketplaces across machines.', keywords: '' },
   { id: 'projects', label: 'Projects', description: 'What happens when a project’s threads settle.', keywords: '' },
@@ -35,6 +37,7 @@ describe('searchSettings', () => {
     expect(top('wrap lines')).toMatchObject({ kind: 'section', tab: 'general', section: 'files' })
     expect(top('theme')).toMatchObject({ kind: 'section', tab: 'appearance', section: 'theme' })
     expect(top('worktree')).toMatchObject({ kind: 'section', tab: 'general', section: 'general-worktrees' })
+    expect(top('unassigned')).toMatchObject({ kind: 'section', tab: 'keyboard', section: 'keyboard-shortcuts' })
   })
 
   test('a former name lands on the setting’s new home', () => {

@@ -10,11 +10,14 @@ import { pendingFor, removePending } from '../composer/pending.ts'
 import { machineHub } from '../machines/index.ts'
 import { getPane, getPaneIds, getState, localClient, projectClient, refreshLists, selectDraft, selectPaneThread, selectThread, set, threadClient, type StateThread } from '../state.ts'
 import { markArchived, markUnarchived } from './live.ts'
-import { toast } from '../shell/toasts.tsx'
 import { toastProblem } from '../problems/toast.ts'
 import { getNav, setNav, type NavState } from './store.ts'
 import { addProjectToCurrentSpace } from '../spaces/add.ts'
 import { settlementKey } from '../sidebar/activity.ts'
+import { isSnoozed, snoozePatch, wakeLabel, WAKE_PATCH, type SnoozeChoice } from '../../../../packages/koko-client/src/snooze.ts'
+import { undoToast } from './undo.ts'
+import { visibleSidebarRows } from '../sidebar/visibleRows.ts'
+import { openThread } from './history.ts'
 import { sessionClient, sessionProjectId } from './sessionSource.ts'
 
 function rpc(owner: { thread?: ThreadId; project?: string }) {
@@ -35,7 +38,7 @@ function replaceThread(thread: Thread) {
 }
 
 /** Rename, pin, move out of Older, or remember a diff layout (`updateThread`; `diff_layout: null` resets to the default). */
-export async function updateThread(threadId: ThreadId, patch: { title?: string; pinned?: boolean; keep_out_of_older?: boolean; move_out_of_older?: boolean; diff_layout?: DiffLayout | null; tags?: string[] }) {
+export async function updateThread(threadId: ThreadId, patch: { title?: string; pinned?: boolean; keep_out_of_older?: boolean; move_out_of_older?: boolean; diff_layout?: DiffLayout | null; tags?: string[]; snoozed_until?: string | null; snooze_indefinitely?: boolean }) {
   const thread = await rpc({ thread: threadId }).call('threads.update', { thread_id: threadId, ...patch })
   replaceThread(thread)
   // Pinned threads sort first; keep the list in the desktop's order.
@@ -61,16 +64,14 @@ export async function setThreadSettled(thread: StateThread, settle: boolean) {
   if (!current || current.pinned || current.status !== thread.status || current.status === 'running' || current.status === 'awaiting-approval' || getNav().pending[current.id] || getNav().activity[current.id]) return
   const mark = { seq: current.last_seq, at: Date.now() }
   const nav = getNav()
-  const unread = { ...nav.unread }
+  const unread = { ...nav.automaticUnread }
   delete unread[thread.id]
   setNav({
     settled: { ...nav.settled, [key]: mark },
-    unread,
+    automaticUnread: unread,
     ...(current.status === 'failed' ? { attentionDismissals: { ...nav.attentionDismissals, [thread.id]: mark.seq } } : {}),
   })
-  toast('Thread settled', {
-    id: `settled:${key}`, duration: 5000,
-    action: { label: 'Undo', onClick: () => {
+  undoToast('Thread settled', () => {
       const live = getNav()
       if (live.settled[key] !== mark) return
       const settled = { ...live.settled }
@@ -81,9 +82,8 @@ export async function setThreadSettled(thread: StateThread, settle: boolean) {
         if (previous === undefined) delete attentionDismissals[thread.id]
         else attentionDismissals[thread.id] = previous
       }
-      setNav({ settled, attentionDismissals, ...(nav.unread[thread.id] ? { unread: { ...live.unread, [thread.id]: true } } : {}) })
+      setNav({ settled, attentionDismissals, ...(nav.automaticUnread[thread.id] ? { automaticUnread: { ...live.automaticUnread, [thread.id]: true } } : {}) })
       if (thread.pinned) void updateThread(thread.id, { pinned: true }).catch(e => toastProblem(e, { action: 'pin the thread', projectId: thread.project_id }))
-    } },
   })
 }
 
@@ -118,14 +118,11 @@ export async function archiveThread(threadId: ThreadId) {
   markArchived(threadId)
   if (listed && !listed.machineId && !listed.parent_thread_id) countArchived(listed.project_id, 1)
   if (!listed?.parent_thread_id) {
-    toast('Thread archived', {
-      id: `archived:${threadId}`,
-      duration: 5000,
-      action: {
-        label: 'Undo',
-        onClick: () => void unarchiveThread(threadId, owner).catch((e) => toastProblem(e, { action: 'bring the thread back', ...(listed ? { projectId: listed.project_id } : {}) })),
-      },
-    })
+    // Undo restores the pre-archive updated_at, so the thread keeps its exact
+    // place in the lists instead of jumping to the top.
+    undoToast('Thread archived', () =>
+      void unarchiveThread(threadId, owner, listed?.updated_at).catch((e) => toastProblem(e, { action: 'bring the thread back', ...(listed ? { projectId: listed.project_id } : {}) })),
+    )
   }
   set({ threads: getState().threads.filter((t) => t.id !== threadId) })
   if (getNav().children[threadId]) {
@@ -138,8 +135,8 @@ export async function archiveThread(threadId: ThreadId) {
 
 /** Bring an archived thread back (`threads.unarchive`): idle, at the top of its list, ready to continue. `owner` is the
  *  machine it is on when that is not the one the user is at. */
-export async function unarchiveThread(threadId: ThreadId, owner: ReturnType<typeof rpc> = rpc({ thread: threadId })): Promise<Thread> {
-  const thread = await owner.call('threads.unarchive', { thread_id: threadId })
+export async function unarchiveThread(threadId: ThreadId, owner: ReturnType<typeof rpc> = rpc({ thread: threadId }), restoreUpdatedAt?: string): Promise<Thread> {
+  const thread = await owner.call('threads.unarchive', { thread_id: threadId, ...(restoreUpdatedAt ? { restore_updated_at: restoreUpdatedAt } : {}) })
   markUnarchived(threadId)
   const local = owner === threadClient(null)
   if (local && !thread.parent_thread_id) {
@@ -150,6 +147,61 @@ export async function unarchiveThread(threadId: ThreadId, owner: ReturnType<type
     void refreshLists()
   }
   return thread
+}
+
+/** Pin or unpin with Undo (#47). The daemon publishes pins quietly, so Undo
+ * restores the exact prior place, pin order included. */
+export async function togglePin(thread: Thread) {
+  const pinned = !thread.pinned
+  await updateThread(thread.id, { pinned })
+  undoToast(pinned ? 'Thread pinned' : 'Thread unpinned', () =>
+    void updateThread(thread.id, { pinned: !pinned }).catch((e) => toastProblem(e, { action: pinned ? 'unpin the thread' : 'pin the thread', projectId: thread.project_id })),
+  )
+}
+
+/** The patch that restores a thread's prior snooze state (Undo). */
+function priorSnoozePatch(thread: Thread) {
+  if (thread.snoozed_indefinitely) return { snooze_indefinitely: true }
+  if (thread.snoozed_until && isSnoozed(thread)) return { snoozed_until: thread.snoozed_until }
+  return { ...WAKE_PATCH }
+}
+
+/** The next active (not snoozed) thread after this one in visible sidebar order. */
+function nextActiveThreadId(currentId: ThreadId): ThreadId | null {
+  const rows = visibleSidebarRows().filter((row) => row.kind === 'thread' && !isSnoozed(row.thread))
+  const ids = rows.map((row) => (row as Extract<typeof row, { kind: 'thread' }>).thread.id)
+  const at = ids.indexOf(currentId)
+  return at >= 0 ? (ids[at + 1] ?? null) : (ids[0] ?? null)
+}
+
+/**
+ * Snooze a thread (#47): it leaves the active list for the Snoozed section,
+ * keeps working in the background, and wakes at its deadline or early on an
+ * approval, question, failure or new message. Snoozing the open thread
+ * advances to the next active one. Undo restores the prior snooze state.
+ */
+export async function snoozeThread(thread: Thread, choice: SnoozeChoice) {
+  const prior = priorSnoozePatch(thread)
+  const wasOpen = getState().selectedId === thread.id
+  const next = wasOpen ? nextActiveThreadId(thread.id) : null
+  await updateThread(thread.id, snoozePatch(choice))
+  const label = 'indefinitely' in choice ? 'Snoozed indefinitely' : `Snoozed ${wakeLabel({ snoozed_until: choice.until.toISOString() })}`
+  undoToast(label, () =>
+    void updateThread(thread.id, prior).catch((e) => toastProblem(e, { action: 'undo the snooze', projectId: thread.project_id })),
+  )
+  if (wasOpen && next && getState().selectedId === thread.id) {
+    const target = getState().threads.find((t) => t.id === next)
+    openThread(next, target?.machineId)
+  }
+}
+
+/** Wake a snoozed thread now, with Undo back to its prior snooze. */
+export async function wakeThread(thread: Thread) {
+  const prior = priorSnoozePatch(thread)
+  await updateThread(thread.id, { ...WAKE_PATCH })
+  undoToast('Thread woken', () =>
+    void updateThread(thread.id, prior).catch((e) => toastProblem(e, { action: 'snooze the thread again', projectId: thread.project_id })),
+  )
 }
 
 /** Start a new thread with another agent, seeded with the conversation so far (`handOff`). */
