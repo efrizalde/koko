@@ -555,9 +555,12 @@ fn failed(state: McpGatewayServerState, problem: String) -> McpGatewayServerStat
 }
 
 /// Project Coordinators keep their own MCP allow list, a thread another machine started runs with that
-/// machine's tools, and Pi's extension lists only Koko's own tools.
+/// machine's tools, Pi's extension lists only Koko's own tools, and Antigravity reaches Koko through a
+/// global entry that is not tied to one session's list.
 pub(crate) fn eligible(thread: &Thread) -> bool {
-    thread.coordinator_project_id.is_none() && thread.inbound.is_none() && thread.provider.kind != ProviderKind::Pi
+    thread.coordinator_project_id.is_none()
+        && thread.inbound.is_none()
+        && !matches!(thread.provider.kind, ProviderKind::Pi | ProviderKind::Antigravity)
 }
 
 /// How long the `koko` endpoint lets a gateway tool call run: starting its server, then the call.
