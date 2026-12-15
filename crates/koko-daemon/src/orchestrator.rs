@@ -3358,8 +3358,7 @@ impl Orchestrator {
             if thread.provider_session_id.is_none() {
                 return Err(anyhow!("Send a message before compacting this conversation."));
             }
-            if koko_store::project_runtime_tasks(&self.inner.store.events_for_thread(thread_id)?).iter().any(|task| task.status.is_active())
-            {
+            if self.inner.store.runtime_tasks_for_thread(thread_id)?.iter().any(|task| task.status.is_active()) {
                 return Err(anyhow!("Wait for agents and background tasks to finish before compacting."));
             }
         }
@@ -13303,6 +13302,50 @@ mod tests {
             fixture.orchestrator.send(thread.id, UserMessage::text("/compact")).await.unwrap_err().to_string().contains("Send a message")
         );
         assert!(fixture.store.events_for_thread(thread.id).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn persisted_active_task_without_a_live_session_blocks_manual_compaction() {
+        let fixture = Fixture::new();
+        let thread = fixture.thread(ThreadStatus::Idle);
+        assert!(!fixture.has_session(&thread).await);
+        let now = chrono::Utc::now();
+        fixture
+            .orchestrator
+            .emit(
+                thread.id,
+                None,
+                EventPayload::RuntimeTaskStarted {
+                    task: RuntimeTask {
+                        id: "persisted-agent".into(),
+                        thread_id: thread.id,
+                        origin_turn_id: Uuid::now_v7(),
+                        started_seq: 0,
+                        updated_seq: 0,
+                        kind: RuntimeTaskKind::Agent,
+                        status: RuntimeTaskStatus::Running,
+                        title: "Persisted agent".into(),
+                        detail: None,
+                        provider_type: None,
+                        parent_id: None,
+                        tool_call_id: None,
+                        provider_thread_id: None,
+                        model: None,
+                        effort: None,
+                        backgrounded: true,
+                        last_tool_name: None,
+                        usage: None,
+                        stats: RuntimeTaskStats::default(),
+                        capabilities: RuntimeTaskCapabilities::default(),
+                        started_at: now,
+                        updated_at: now,
+                        completed_at: None,
+                    },
+                },
+            )
+            .unwrap();
+        let error = fixture.orchestrator.send(thread.id, UserMessage::text("/compact")).await.unwrap_err();
+        assert!(error.to_string().contains("Wait for agents and background tasks"), "{error}");
     }
 
     #[tokio::test]
