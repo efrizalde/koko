@@ -1053,6 +1053,13 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE threads ADD COLUMN snooze_woke_at TEXT;
     COMMIT;
     ",
+    // The model-comparison group a thread belongs to (#42): siblings started
+    // from one prompt on several models share the id. NULL for ordinary threads.
+    "
+    BEGIN;
+    ALTER TABLE threads ADD COLUMN comparison_group_id TEXT;
+    COMMIT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {
