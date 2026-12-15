@@ -3225,7 +3225,7 @@ pub(crate) async fn thread_snapshot(state: &AppState, p: ThreadsGetParams) -> Re
     state.store.fill_reply_previews(std::slice::from_mut(&mut thread)).map_err(internal)?;
     let id = p.thread_id;
     let projection = state.thread_projections.transcript(state.store.clone(), id, through_seq).await.map_err(internal)?;
-    let (mut transcript, next_before_seq) = match p.page_budget {
+    let (transcript, next_before_seq) = match p.page_budget {
         Some(budget) => koko_store::transcript_page_budget_ref(
             projection.transcript.rows(),
             TranscriptPageBudget {
@@ -3242,6 +3242,13 @@ pub(crate) async fn thread_snapshot(state: &AppState, p: ThreadsGetParams) -> Re
             p.whole_turns.unwrap_or(false),
         ),
     };
+    // An opening page holding only the tail of one long turn also carries its
+    // starting message and the gap between (#532); older pages never do.
+    let (mut transcript, opening_gap) = if p.before_seq.is_none() {
+        koko_store::with_opening_prompt(projection.transcript.rows(), transcript, next_before_seq)
+    } else {
+        (transcript, None)
+    };
     if p.defer_tool_stream.unwrap_or(false) {
         projection.transcript.mark_tool_streams_omitted(&mut transcript);
     }
@@ -3257,6 +3264,7 @@ pub(crate) async fn thread_snapshot(state: &AppState, p: ThreadsGetParams) -> Re
             thread,
             transcript,
             next_before_seq,
+            opening_gap,
             pending_approvals: Vec::new(),
             runtime_tasks: Vec::new(),
             provider_usage: Default::default(),
@@ -3273,6 +3281,7 @@ pub(crate) async fn thread_snapshot(state: &AppState, p: ThreadsGetParams) -> Re
         thread,
         transcript,
         next_before_seq,
+        opening_gap,
         pending_approvals,
         runtime_tasks: side.runtime_tasks.clone(),
         provider_usage: side.provider_usage.clone(),

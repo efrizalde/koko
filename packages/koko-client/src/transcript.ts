@@ -4,6 +4,7 @@ import { backgroundCompactionDiscardedText, backgroundCompactionText } from "./c
 import { hookWarningOf, hookWarningTitle, type HookWarning } from "./hookWarnings.ts"
 import { appendAccountNotice, foldAccountNotices } from "./accountNotices.ts"
 import { applyMessagePinEvent, sortMessagePins } from "./messagePins.ts"
+import { openingGapFilled } from "./historyPaging.ts"
 // Client-side transcript projection. Seeds from `threads.get`, then folds live
 // `ThreadEvent`s into blocks the views render directly.
 
@@ -34,6 +35,7 @@ import type {
   ThreadEvent,
   ThreadId,
   ThreadsGetResult,
+  TranscriptOpeningGap,
   ToolCall,
   TranscriptEntry,
   TurnId,
@@ -197,6 +199,8 @@ export interface ThreadState {
   loaded: boolean
   nextBeforeSeq?: number | null
   loadingEarlier?: boolean
+  /** The skipped middle of an opening page's one long turn (#532), until paging fills it. */
+  openingGap?: TranscriptOpeningGap | null
 }
 
 export const emptyThreadState = (): ThreadState => ({
@@ -228,6 +232,7 @@ export function seedFromGet(res: ThreadsGetResult, prev?: ThreadState): ThreadSt
     loaded: true,
     nextBeforeSeq: res.next_before_seq ?? null,
     loadingEarlier: false,
+    openingGap: res.opening_gap ?? null,
   }
 }
 
@@ -240,8 +245,9 @@ export function prependThreadHistory(base: ThreadState, page: ThreadsGetResult, 
     // A previously unloaded beginning repairs a partial live row.
     if (!current || current.seq > block.seq) byId.set(key(block), block)
   }
-  let next = { ...base, blocks: [...byId.values()].sort((a, b) => a.seq - b.seq), nextBeforeSeq: page.next_before_seq ?? null, loadingEarlier: false }
-  for (const event of events) next = { ...applyEvent(next, event), nextBeforeSeq: next.nextBeforeSeq, loadingEarlier: false }
+  const gap = base.openingGap ?? null
+  let next = { ...base, blocks: [...byId.values()].sort((a, b) => a.seq - b.seq), nextBeforeSeq: page.next_before_seq ?? null, loadingEarlier: false, openingGap: openingGapFilled(gap, page.next_before_seq) ? null : gap ?? null }
+  for (const event of events) next = { ...applyEvent(next, event), nextBeforeSeq: next.nextBeforeSeq, loadingEarlier: false, openingGap: next.openingGap }
   // A wait on the older page and its end on the newer one are one line.
   next.blocks = foldAccountNotices(next.blocks)
   const currentById = new Map(visible.blocks.map((block) => [key(block), block]))

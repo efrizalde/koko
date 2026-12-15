@@ -2639,6 +2639,12 @@ export interface ThreadsExportResult {
 
 export interface AsyncQuestionRequest { id: string; questions: { title: string; options: string[] }[] }
 export interface ThreadsAnswerParams { thread_id: ThreadId; request_id: string; answers: string[] }
+export interface TranscriptOpeningGap {
+  turn_id: TurnId;
+  after_seq: EventSeq;
+  before_seq: EventSeq;
+  skipped_rows: number;
+}
 export interface ThreadsGetResult {
   notes?: ThreadNotes;
   /** Pinned messages in transcript order. Empty on transcript-only pages and older daemons. */
@@ -2649,6 +2655,8 @@ export interface ThreadsGetResult {
   thread: Thread;
   transcript: TranscriptEntry[];
   next_before_seq?: EventSeq | null;
+  /** Opening page of one turn too long for the page: its prompt, then this gap, then the tail (#532). */
+  opening_gap?: TranscriptOpeningGap | null;
   pending_approvals: ApprovalRequest[];
   runtime_tasks?: RuntimeTask[];
   /**
