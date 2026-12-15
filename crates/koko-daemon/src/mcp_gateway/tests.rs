@@ -323,20 +323,24 @@ async fn stopping_a_server_stops_everything_it_started() {
     let pidfile = dir.path().join("child.pid");
     let launcher = format!("sleep 300 & echo $! > '{}'; '{}' '{}'", pidfile.display(), python.display(), script.display());
     gateway
-        .save_server(McpGatewaySaveServerParams {
-            server: McpGatewayServer {
-                name: "launched".into(),
-                enabled: true,
-                transport: McpGatewayTransport::Stdio {
-                    command: "sh".into(),
-                    args: vec!["-c".into(), launcher],
-                    cwd: None,
-                    env: BTreeMap::new(),
+        .save_server(
+            McpGatewaySaveServerParams {
+                server: McpGatewayServer {
+                    name: "launched".into(),
+                    enabled: true,
+                    transport: McpGatewayTransport::Stdio {
+                        command: "sh".into(),
+                        args: vec!["-c".into(), launcher],
+                        cwd: None,
+                        env: BTreeMap::new(),
+                    },
+                    scope: McpGatewayScope::default(),
                 },
-                scope: McpGatewayScope::default(),
+                previous_name: None,
+                found: None,
             },
-            previous_name: None,
-        })
+            None,
+        )
         .await
         .unwrap();
     gateway.set_enabled(true).await.unwrap();
