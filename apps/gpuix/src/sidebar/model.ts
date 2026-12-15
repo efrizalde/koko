@@ -147,8 +147,17 @@ export function threadAgents(threads: readonly Thread[], filter: SidebarFilter):
   return [...kinds].sort((a, b) => providerLabel(a).localeCompare(providerLabel(b)))
 }
 
+function isSideChat(thread: Thread) {
+  const fork = thread.forked_from
+  if (!fork) return false
+  // Older daemons only recorded the source title and the launcher's generated name.
+  return fork.side_chat ?? (fork.environment === 'local' && thread.title === `Side chat · ${fork.title}`)
+}
+
 export function buildRows(input: SidebarInput): Row[] {
   const { nav } = input
+  // Keep requests reachable from the bell even when their chat lives in the dock.
+  const roots = nav.attentionFilter ? input.threads : input.threads.filter(thread => !isSideChat(thread))
   const filtering = isFiltering(nav.filter)
   const rows: Row[] = []
 
@@ -160,7 +169,7 @@ export function buildRows(input: SidebarInput): Row[] {
   if (nav.attentionFilter || filtering) {
     const attention = nav.attentionFilter ? new Set([...attentionItems(input.threads, signals).map((i) => i.thread.id), ...(nav.mentionReminders ?? []).map((r) => r.group_id)]) : null
     shown = new Set()
-    for (const thread of input.threads) {
+    for (const thread of roots) {
       if (attention && !attention.has(thread.id)) continue
       if (filtering && !threadMatchesFilter(thread, nav.filter, nav.activity[thread.id])) continue
       shown.add(thread.id)
@@ -168,7 +177,7 @@ export function buildRows(input: SidebarInput): Row[] {
   }
 
   if (nav.sidebarView === 'activity') {
-    const activity = activityRows(input, shown, dismissedChildren(nav, input.selectedId))
+    const activity = activityRows({ ...input, threads: roots }, shown, dismissedChildren(nav, input.selectedId))
     if (activity.length) return withTree(activity)
     const text = filtering ? filterEmptyText(nav.filter) : nav.attentionFilter ? "You're all caught up. No threads need attention." : 'No activity yet'
     return [{ kind: 'message', key: '__activity-empty', text, clearFilter: filtering }]
@@ -176,7 +185,7 @@ export function buildRows(input: SidebarInput): Row[] {
 
   const byProject = new Map<string, Thread[]>()
   const free: Thread[] = []
-  for (const thread of input.threads) {
+  for (const thread of roots) {
     if (isFreeChatProject(thread.project_id)) {
       if (!shown || shown.has(thread.id)) free.push(thread)
       continue

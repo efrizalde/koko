@@ -247,9 +247,23 @@ async fn is_default_branch(cwd: &Path, remote: &str, branch: &str) -> bool {
 }
 
 /// The GitHub owner and name of the repository a remote (a name or a URL) points at.
-async fn remote_repo(cwd: &Path, remote: &str) -> Option<(String, String)> {
-    let url = git(cwd, &["remote", "get-url", "--push", remote]).await.unwrap_or_else(|| remote.to_owned());
-    github_repo(&url)
+// Keep the host in the owner key for providers whose repository names may overlap.
+fn review_link(pr: &methods::PullRequest, reason: PullRequestLinkReason) -> Option<PullRequestLink> {
+    if let Some((owner, repo, number)) = pull_urls(&pr.url).into_iter().next() {
+        return Some(link(owner, repo, number, reason));
+    }
+    let url = url::Url::parse(&pr.url).ok()?;
+    if url.scheme() != "https" {
+        return None;
+    }
+    let suffix = if url.host_str() == Some("bitbucket.org") { "/pull-requests/" } else { "/-/merge_requests/" };
+    let (path, id) = url.path().trim_end_matches('/').rsplit_once(suffix)?;
+    if id.parse::<u64>().ok()? != pr.number {
+        return None;
+    }
+    let (group, repo) = path.rsplit_once('/')?;
+    let owner = format!("{}{}", &url[url::Position::BeforeHost..url::Position::AfterPort], group);
+    Some(PullRequestLink { owner, repo: repo.into(), number: pr.number, url: pr.url.clone(), reason })
 }
 
 /// `owner`, `repo` from `git@github.com:owner/repo.git`, `https://github.com/owner/repo` and the like.
@@ -264,7 +278,22 @@ fn github_repo(url: &str) -> Option<(String, String)> {
 
 /// The open pull request for a pushed branch, from `gh`.
 async fn open_pull_for(gh: &str, cwd: &Path, pushed: &Pushed) -> Option<PullRequestLink> {
-    let pushed_to = remote_repo(cwd, &pushed.remote).await;
+    use crate::forge::Forge;
+    let url = git(cwd, &["remote", "get-url", "--push", &pushed.remote]).await.unwrap_or_else(|| pushed.remote.clone());
+    let pushed_to = github_repo(&url);
+    if pushed_to.is_none() {
+        let pr = match Forge::from_url(cwd, &url).await {
+            Ok(Forge::Gitlab(remote)) => crate::gitlab::branch_pr(cwd, remote, &pushed.branch).await.ok().flatten(),
+            Ok(Forge::Bitbucket(repo)) => repo.list("open", 1, Some(&pushed.branch)).await.ok()?.into_iter().next(),
+            _ => None,
+        };
+        if let Some(pr) = pr {
+            return review_link(&pr, PullRequestLinkReason::Pushed);
+        }
+        if url.contains("://") || url.starts_with("git@") {
+            return None;
+        }
+    }
     let fields = "number,url,headRefName,isCrossRepository,headRepositoryOwner,headRepository";
     let out = crate::github::run(cwd, gh, &["pr", "list", "--head", &pushed.branch, "--state", "open", "--limit", "20", "--json", fields])
         .await
@@ -380,10 +409,10 @@ impl Orchestrator {
 
     /// Koko's own Create pull request: link it to the thread's latest turn.
     pub(crate) fn link_created_pull_request(&self, thread_id: ThreadId, pr: &methods::PullRequest) {
-        let Some((owner, repo, number)) = pull_urls(&pr.url).into_iter().next() else { return };
+        let Some(created) = review_link(pr, PullRequestLinkReason::Created) else { return };
         let Ok(Some(turn_id)) = self.inner.store.latest_turn_id(thread_id) else { return };
         let Ok((_, mut linked)) = self.inner.store.turn_tool_calls_and_links(thread_id, turn_id) else { return };
-        self.record_pull_link(thread_id, turn_id, link(owner, repo, number, PullRequestLinkReason::Created), &mut linked);
+        self.record_pull_link(thread_id, turn_id, created, &mut linked);
     }
 
     /// One event per pull request per turn: a push after `gh pr create` keeps the "created" link.

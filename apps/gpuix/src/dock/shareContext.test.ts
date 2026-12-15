@@ -4,6 +4,7 @@ import type { Thread } from '../../../../packages/koko-client/src/types.ts'
 import { makeQuote, MAX_QUOTE_CHARS, mergeQuote, quoteFitsDraft, serializeQuote, type Quote } from '../composer/quotes.ts'
 import { onComposerInsertQuote } from '../composer/store.ts'
 import { closePaneState, createPane, setPane } from '../state.ts'
+import { sideHistory } from '../transcript/sideHistory.ts'
 import { addSideContext, addSideSnapshot, canShareSideContext } from './shareContext.ts'
 
 const at = '2026-01-01T00:00:00Z'
@@ -20,6 +21,17 @@ const answer: Extract<Block, { kind: 'assistant' }> = {
   text: 'Run the parser tests.\nUse the local runner.', thinking: 'Private reasoning', complete: true,
 }
 const transcript = (blocks: Block[], thread = side): ThreadState => ({ ...emptyThreadState(), loaded: true, thread, blocks })
+
+test('side chat starts at its own marker and keeps only new messages as history loads', () => {
+  const inherited = { ...answer, turnId: 'old', seq: 1 }
+  const ancestor = { ...fork, sourceThreadId: 'ancestor' }
+  const copied = [ancestor, inherited, fork]
+  expect(sideHistory(copied, side.forked_from)).toEqual({ marker: fork, blocks: [] })
+  expect(sideHistory([answer], side.forked_from)).toEqual({ marker: null, blocks: [answer] })
+  const full = [...copied, answer]
+  expect(sideHistory(full, side.forked_from)).toEqual({ marker: fork, blocks: [answer] })
+  expect(sideHistory(full).blocks).toBe(full)
+})
 
 test('only settled messages after the direct fork qualify, including a paged tail without its marker', () => {
   const inherited = { ...answer, turnId: 'old', seq: 1 }

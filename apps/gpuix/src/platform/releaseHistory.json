@@ -1,5 +1,189 @@
 [
   {
+    "version": "0.2.4",
+    "channel": "Stable",
+    "date": "2026-12-15",
+    "summary": "Side chats now stay separate from main history and sidebar lists, diff lines can be commented on and queued for the composer, and the changes view gains per-file staging, discard, and stash. Terminal commands announce when they finish or fail, a terminal selection can be explained or fixed from the draft, and PowerShell exit codes land in command history. Pull request reviews route by Git host, chat links open in tabs, Tailscale setup is guided by this computer's connection status, and What's new renders GitHub's escaped release notes correctly. Consecutive ACP V1 replies no longer fold into work, ACP event ingress is bounded so a stalled consumer cannot stall protocol reads, and unrecognized provider events are captured as bounded redacted diagnostics. A harness switch can be armed to execute on send with a handoff, Markdown previews gain an outline with heading-depth control, composer tokens inside fenced code stay literal, report screenshots stage in the dialog, and provider event-pump failures are isolated with health, quarantine, and write retry. Folder mentions, thread tags, branch-resume warnings, per-chat folders, send-time note mentions, and untrusted framing for GitHub content round out the composer and sidebar. Schedules gain starter templates, day-and-time wording, finish-relative intervals, and pre-run checks; commit and push split into separate editable actions; and mobile gains pinned-note galleries, attachment mentions, and glyph-led tokens.",
+    "links": [
+      {
+        "label": "Keep side chats separate from main history and sidebar lists",
+        "url": "https://github.com/efrizalde/koko/pull/610"
+      },
+      {
+        "label": "Comment on diff lines and queue them for the composer",
+        "url": "https://github.com/efrizalde/koko/pull/616"
+      },
+      {
+        "label": "Per-file staging, discard, and stash in the changes view",
+        "url": "https://github.com/efrizalde/koko/pull/617"
+      },
+      {
+        "label": "Notify when a terminal command finishes or fails",
+        "url": "https://github.com/efrizalde/koko/pull/613"
+      },
+      {
+        "label": "Explain or fix a terminal selection from the draft",
+        "url": "https://github.com/efrizalde/koko/pull/618"
+      },
+      {
+        "label": "Report PowerShell exit codes in terminal command history",
+        "url": "https://github.com/efrizalde/koko/pull/615"
+      },
+      {
+        "label": "Route reviews by Git host and open chat links in tabs",
+        "url": "https://github.com/efrizalde/koko/pull/612"
+      },
+      {
+        "label": "Guide Tailscale setup using this computer's connection status",
+        "url": "https://github.com/efrizalde/koko/pull/608"
+      },
+      {
+        "label": "Render GitHub's escaped release notes in What's new",
+        "url": "https://github.com/efrizalde/koko/pull/607"
+      },
+      {
+        "label": "Keep consecutive ACP V1 replies from folding into work",
+        "url": "https://github.com/efrizalde/koko/pull/614"
+      },
+      {
+        "label": "Bound ACP event ingress so a stalled consumer cannot stall reads",
+        "url": "https://github.com/efrizalde/koko/pull/609"
+      },
+      {
+        "label": "Capture unrecognized provider events as bounded redacted diagnostics",
+        "url": "https://github.com/efrizalde/koko/pull/611"
+      },
+      {
+        "label": "Arm a harness switch that executes on send with a handoff",
+        "url": "https://github.com/efrizalde/koko/pull/602"
+      },
+      {
+        "label": "Markdown outline with heading-depth control",
+        "url": "https://github.com/efrizalde/koko/pull/603"
+      },
+      {
+        "label": "Keep composer tokens inside fenced code blocks as literal text",
+        "url": "https://github.com/efrizalde/koko/pull/604"
+      },
+      {
+        "label": "Stage screenshots in the report dialog",
+        "url": "https://github.com/efrizalde/koko/pull/605"
+      },
+      {
+        "label": "Isolate provider event-pump failures with health and quarantine",
+        "url": "https://github.com/efrizalde/koko/pull/606"
+      },
+      {
+        "label": "Add folder mentions with a directory picker",
+        "url": "https://github.com/efrizalde/koko/pull/589"
+      },
+      {
+        "label": "Thread tags for organizing the sidebar",
+        "url": "https://github.com/efrizalde/koko/pull/586"
+      },
+      {
+        "label": "Warn when a send resumes a thread on another branch",
+        "url": "https://github.com/efrizalde/koko/pull/588"
+      },
+      {
+        "label": "Give each project-less chat its own folder",
+        "url": "https://github.com/efrizalde/koko/pull/585"
+      },
+      {
+        "label": "Read mentioned notes as of send time",
+        "url": "https://github.com/efrizalde/koko/pull/584"
+      },
+      {
+        "label": "Frame GitHub content as untrusted data in agent prompts",
+        "url": "https://github.com/efrizalde/koko/pull/583"
+      },
+      {
+        "label": "Adopt a remote daemon bound to IPv6 loopback or one address over SSH",
+        "url": "https://github.com/efrizalde/koko/pull/587"
+      },
+      {
+        "label": "Starter schedule templates and suggested automations",
+        "url": "https://github.com/efrizalde/koko/pull/580"
+      },
+      {
+        "label": "Read day-and-time cron schedule timings in words",
+        "url": "https://github.com/efrizalde/koko/pull/567"
+      },
+      {
+        "label": "Finish-relative schedule intervals and bounded parallel runs",
+        "url": "https://github.com/efrizalde/koko/pull/579"
+      },
+      {
+        "label": "Gate schedule runs with a pre-run check and run scripts",
+        "url": "https://github.com/efrizalde/koko/pull/576"
+      },
+      {
+        "label": "Commit and push as separate, editable actions",
+        "url": "https://github.com/efrizalde/koko/pull/578"
+      },
+      {
+        "label": "Drain in-flight work before restart or update",
+        "url": "https://github.com/efrizalde/koko/pull/581"
+      },
+      {
+        "label": "Surface helper-model failures instead of dropping generated text",
+        "url": "https://github.com/efrizalde/koko/pull/577"
+      },
+      {
+        "label": "Stable terminal command for each provider account",
+        "url": "https://github.com/efrizalde/koko/pull/568"
+      },
+      {
+        "label": "Readiness command that verifies daemon identity",
+        "url": "https://github.com/efrizalde/koko/pull/566"
+      },
+      {
+        "label": "Staged diff source, compare-base picker, expand-all, copy patch",
+        "url": "https://github.com/efrizalde/koko/pull/575"
+      },
+      {
+        "label": "Mute hidden preview pages and bound crash reloads",
+        "url": "https://github.com/efrizalde/koko/pull/582"
+      },
+      {
+        "label": "Amber attention dot and padlocks replace the raised hand",
+        "url": "https://github.com/efrizalde/koko/pull/570"
+      },
+      {
+        "label": "Name the away machine in the remaining actions",
+        "url": "https://github.com/efrizalde/koko/pull/569"
+      },
+      {
+        "label": "Block leaving a draft whose save failed",
+        "url": "https://github.com/efrizalde/koko/pull/574"
+      },
+      {
+        "label": "Plain pencil for Changes",
+        "url": "https://github.com/efrizalde/koko/pull/564"
+      },
+      {
+        "label": "Mobile pinned notes as a gallery with project chips",
+        "url": "https://github.com/efrizalde/koko/pull/565"
+      },
+      {
+        "label": "Mobile @image attachment mentions",
+        "url": "https://github.com/efrizalde/koko/pull/572"
+      },
+      {
+        "label": "Mobile tokens as glyph-led accent text",
+        "url": "https://github.com/efrizalde/koko/pull/573"
+      },
+      {
+        "label": "Mobile one running row per command",
+        "url": "https://github.com/efrizalde/koko/pull/571"
+      },
+      {
+        "label": "Published macOS, Windows, Linux, and Android assets",
+        "url": "https://github.com/efrizalde/koko/releases/tag/release-v0.2.4"
+      }
+    ]
+  },
+  {
     "version": "0.2.3",
     "channel": "Stable",
     "date": "2026-12-14",
