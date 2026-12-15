@@ -7,6 +7,8 @@ import {
 import { useLists } from "../state/useLists";
 import { threadReferenceLabel } from "../../../../packages/koko-client/src/threadReferences";
 import * as DocumentPicker from "expo-document-picker";
+import { randomUUID } from "expo-crypto";
+import { File } from "expo-file-system";
 import * as ImagePicker from "expo-image-picker";
 import { ComposerCamera } from "./ComposerCamera";
 import * as Haptics from "expo-haptics";
@@ -63,9 +65,26 @@ import {
   useThreadValue,
 } from "../state/runtime";
 import type { ErrorValue } from "../ui/Problem";
-import type { RequestOwner } from "../state/machineRequests";
+import {
+  assetExists,
+  resolvedOwnerMachine,
+  transferAsset,
+  uploadAsset,
+  type RequestOwner,
+} from "../state/machineRequests";
+import {
+  addPromptStash,
+  PROMPT_STASH_LIMIT,
+  removePromptStash,
+  stashAttachmentAction,
+  stashPreview,
+  usePromptStash,
+  type PromptStashEntry,
+} from "../state/promptStash";
+import { showToast } from "../ui/Toast";
 import {
   attachmentQueue,
+  MAX_ATTACHMENT_BYTES,
   stageAttachment,
   sweepStagedAttachments,
   useAttachmentUploads,
@@ -542,6 +561,13 @@ export const Composer = memo(function Composer({
   const [previewingAttachment, setPreviewingAttachment] = useState<number | null>(null);
   const [previewingUpload, setPreviewingUpload] = useState<string | null>(null);
   const [selectedParts, setSelectedParts] = useState<ContentPart[]>([]);
+  // The prompt stash (#40): entries from the composer menu, restored into
+  // this composer. A restored attachment whose upload expired (or could not
+  // move machines) is flagged by asset id until it is re-attached or removed.
+  const stashEntries = usePromptStash();
+  const [stashOpen, setStashOpen] = useState(false);
+  const [stashBusy, setStashBusy] = useState(false);
+  const [staleAssets, setStaleAssets] = useState<ReadonlySet<string>>(new Set());
   const [skillCatalog, setSkillCatalog] = useState<SkillInfo[]>([]);
   const tokenSources = useMemo(
     () => inlineTokenSources(selectedParts),
@@ -758,6 +784,15 @@ export const Composer = memo(function Composer({
     thread?.status === "running" || thread?.status === "awaiting-approval";
   const steering = running && !!onSteer && promptMode === "steer";
   async function send() {
+    if (stashBusy) return;
+    if (
+      attachments.some(
+        (entry) => entry.part.type === "attachment" && staleAssets.has(entry.part.asset_id),
+      )
+    ) {
+      setError("Re-attach or remove the expired attachment first.");
+      return;
+    }
     if (
       sendLock.current ||
       disabled ||
@@ -920,6 +955,7 @@ export const Composer = memo(function Composer({
         setPasteNoticeId(null);
       }
       setSelectedParts([]);
+      setStaleAssets(new Set());
       attachmentQueue(queueKey).forgetDone(sentUploadIds);
       attachmentUris.current.clear();
       lastPrompt.current = "";
@@ -1001,6 +1037,173 @@ export const Composer = memo(function Composer({
       }
     } catch (e) {
       setError(problemFor(e, "attach that file", { params: thread ? { thread_id: thread.id } : { project_id: draft.projectId } }));
+    }
+  }
+  const draftEmpty =
+    !text.trim() && !attachments.length && !uploads.length && !selectedParts.length;
+  /**
+   * Stash the current draft and clear the composer (#40). Attachments ride
+   * as their uploaded parts with their labels, mention chips as the parts
+   * the text's tokens stand for, and the entry names the machine the
+   * uploads live on. A file still uploading refuses the stash rather than
+   * being left behind; a full stash refuses instead of dropping the oldest.
+   */
+  function stashCurrent(): boolean {
+    if (busy || stashBusy) return false;
+    if (draftEmpty) {
+      showToast("Nothing to stash yet");
+      return false;
+    }
+    if (uploads.some((entry) => entry.state !== "done" || !entry.result)) {
+      setError("Wait for attachments to finish uploading, then stash.");
+      return false;
+    }
+    const machineId = resolvedOwnerMachine(uploadOwner);
+    const entry: PromptStashEntry = {
+      id: randomUUID(),
+      at: new Date().toISOString(),
+      text,
+      attachments: [
+        ...attachments,
+        ...uploads.map((upload) => ({ part: upload.result!, label: upload.meta.label })),
+      ],
+      selectedParts,
+      owner: uploadOwner,
+      ...(machineId ? { machineId } : {}),
+      ...(thread ? { threadId: thread.id } : {}),
+    };
+    if (!addPromptStash(entry)) {
+      setError(
+        stashEntries.length >= PROMPT_STASH_LIMIT
+          ? `The stash is full (${PROMPT_STASH_LIMIT} prompts). Restore or delete one, then stash again.`
+          : "That prompt could not be stashed on this phone. Your draft is still here.",
+      );
+      return false;
+    }
+    attachmentQueue(queueKey).forgetDone(uploads.map((upload) => upload.id));
+    setText("");
+    setAttachments([]);
+    setSelectedParts([]);
+    setStaleAssets(new Set());
+    setError("");
+    moveCaret(0);
+    showToast("Prompt stashed");
+    input.current?.focus();
+    return true;
+  }
+  /**
+   * Restore a stash entry (it leaves the stash). A draft in the way is
+   * stashed first, so nothing is lost. Attachments are verified on the
+   * machine this composer sends to, or transferred there when the entry
+   * was stashed against another machine; one that cannot be found or moved
+   * is flagged expired for re-attach instead of sending without it.
+   */
+  async function restoreStash(entry: PromptStashEntry) {
+    if (busy || stashBusy) return;
+    if (!draftEmpty && !stashCurrent()) return;
+    if (!removePromptStash(entry.id)) {
+      setError("That stashed prompt could not be restored. It is still in the stash.");
+      return;
+    }
+    setStashOpen(false);
+    setStashBusy(true);
+    setError("");
+    setText(entry.text);
+    setSelectedParts(entry.selectedParts);
+    setAttachments(entry.attachments);
+    setStaleAssets(new Set());
+    moveCaret(entry.text.length);
+    input.current?.focus();
+    try {
+      const action = stashAttachmentAction(entry.machineId, resolvedOwnerMachine(uploadOwner));
+      const from: RequestOwner = entry.machineId ? { machineId: entry.machineId } : entry.owner;
+      const stale = new Set<string>();
+      const moved = new Map<string, ContentPart>();
+      for (const held of entry.attachments) {
+        if (held.part.type !== "attachment") continue;
+        if (action === "transfer") {
+          const result = await transferAsset(held.part, from, uploadOwner);
+          if (result)
+            moved.set(held.part.asset_id, {
+              type: "attachment",
+              asset_id: result.id,
+              name: result.name,
+              media_type: result.media_type,
+              size: result.size,
+            });
+          else stale.add(held.part.asset_id);
+        } else if (!(await assetExists(held.part.asset_id, uploadOwner))) {
+          stale.add(held.part.asset_id);
+        }
+      }
+      if (moved.size)
+        setAttachments((current) =>
+          current.map((held) =>
+            held.part.type === "attachment" && moved.has(held.part.asset_id)
+              ? { ...held, part: moved.get(held.part.asset_id)! }
+              : held,
+          ),
+        );
+      setStaleAssets(stale);
+      if (stale.size)
+        setError(
+          stale.size === 1
+            ? "An attachment's upload has expired. Tap it to re-attach it, or long-press to remove it before sending."
+            : "Some attachments' uploads have expired. Tap each one to re-attach it, or long-press to remove it before sending.",
+        );
+      else showToast("Stashed prompt restored");
+    } finally {
+      setStashBusy(false);
+    }
+  }
+  /** A stale attachment's file, picked again: the new upload takes its place under the same label. */
+  async function reattachStale(index: number) {
+    const held = attachments[index];
+    if (!held || held.part.type !== "attachment" || stashBusy) return;
+    const staleId = held.part.asset_id;
+    try {
+      const picked = await DocumentPicker.getDocumentAsync({
+        multiple: false,
+        copyToCacheDirectory: true,
+      });
+      if (picked.canceled) return;
+      const asset = picked.assets[0]!;
+      if ((asset.size ?? 0) > MAX_ATTACHMENT_BYTES) {
+        setError("Choose a file smaller than 25 MB.");
+        return;
+      }
+      setStashBusy(true);
+      const uploaded = await uploadAsset(
+        new File(asset.uri),
+        { name: asset.name, mimeType: asset.mimeType },
+        uploadOwner,
+      );
+      setAttachments((current) =>
+        current.map((entry, at) =>
+          at === index && entry.part.type === "attachment" && entry.part.asset_id === staleId
+            ? {
+                ...entry,
+                part: {
+                  type: "attachment" as const,
+                  asset_id: uploaded.id,
+                  name: uploaded.name,
+                  media_type: uploaded.media_type,
+                  size: uploaded.size,
+                },
+              }
+            : entry,
+        ),
+      );
+      setStaleAssets((current) => {
+        const next = new Set(current);
+        next.delete(staleId);
+        return next;
+      });
+      setError("");
+    } catch (e) {
+      setError(problemFor(e, "attach that file", { params: thread ? { thread_id: thread.id } : { project_id: draft.projectId } }));
+    } finally {
+      setStashBusy(false);
     }
   }
   function openCapabilities(category = "Skills", fromTrigger = false) {
@@ -1158,6 +1361,24 @@ export const Composer = memo(function Composer({
         { title: "Skills and plugins", icon: "puzzlepiece.extension", onPress: () => openCapabilities("Skills") },
       ],
     },
+    {
+      title: "Prompt",
+      inline: true,
+      children: [
+        {
+          title: "Stash prompt",
+          icon: "archivebox",
+          disabled: draftEmpty || busy || stashBusy,
+          onPress: () => stashCurrent(),
+        },
+        {
+          title: stashEntries.length ? `Stashed prompts (${stashEntries.length})` : "Stashed prompts",
+          icon: "tray.and.arrow.up",
+          disabled: !stashEntries.length || busy || stashBusy,
+          onPress: () => setStashOpen(true),
+        },
+      ],
+    },
   ];
   const modeItems: MenuItem[] = [
     ...(onSteer
@@ -1212,6 +1433,97 @@ export const Composer = memo(function Composer({
     >
       <ErrorBanner error={error} />
       <BranchNotice thread={thread} />
+      {stashOpen && (
+        <View
+          style={{
+            borderRadius: 20,
+            backgroundColor: colors.surface,
+            borderWidth: 1,
+            borderColor: colors.line,
+            padding: 12,
+            gap: 4,
+          }}
+        >
+          <View style={[styles.line, { gap: 8 }]}>
+            <T variant="label">Stashed prompts</T>
+            <T variant="footnote" tone="secondary">
+              {stashEntries.length}
+            </T>
+            <View style={{ flex: 1 }} />
+            <IconButton
+              name="xmark"
+              label="Close stashed prompts"
+              onPress={() => {
+                setStashOpen(false);
+                input.current?.focus();
+              }}
+            />
+          </View>
+          {stashEntries.length ? (
+            <ScrollView
+              keyboardShouldPersistTaps="always"
+              style={{ maxHeight: 240, flexGrow: 0 }}
+            >
+              {stashEntries.map((entry) => {
+                const when = new Date(entry.at);
+                const meta = [
+                  Number.isNaN(when.getTime())
+                    ? null
+                    : when.toLocaleString(undefined, {
+                        month: "short",
+                        day: "numeric",
+                        hour: "numeric",
+                        minute: "2-digit",
+                      }),
+                  entry.attachments.length
+                    ? `${entry.attachments.length} attachment${entry.attachments.length === 1 ? "" : "s"}`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ");
+                return (
+                  <View
+                    key={entry.id}
+                    style={[styles.line, { gap: 8, minHeight: 44, paddingVertical: 4 }]}
+                  >
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <T variant="subhead" numberOfLines={2}>
+                        {stashPreview(entry)}
+                      </T>
+                      {!!meta && (
+                        <T variant="footnote" tone="secondary">
+                          {meta}
+                        </T>
+                      )}
+                    </View>
+                    <Button
+                      size="small"
+                      label={`Restore stashed prompt: ${stashPreview(entry)}`}
+                      disabled={busy || stashBusy}
+                      onPress={() => void restoreStash(entry)}
+                    >
+                      Restore
+                    </Button>
+                    <IconButton
+                      name="trash"
+                      label={`Delete stashed prompt: ${stashPreview(entry)}`}
+                      disabled={stashBusy}
+                      onPress={() => {
+                        if (!removePromptStash(entry.id))
+                          setError("That stashed prompt could not be deleted.");
+                      }}
+                    />
+                  </View>
+                );
+              })}
+            </ScrollView>
+          ) : (
+            <T variant="footnote" tone="secondary">
+              No stashed prompts. Stash a draft from the + menu to set it aside.
+            </T>
+          )}
+        </View>
+      )}
       {cameraOrigin && (
         <ComposerCamera
           origin={cameraOrigin}
@@ -1355,6 +1667,8 @@ export const Composer = memo(function Composer({
               {attachments.map((entry, index) => {
                 const part = entry.part;
                 const mention = entry.label ? `@${entry.label}` : null;
+                const stale =
+                  part.type === "attachment" && staleAssets.has(part.asset_id);
                 const key = sendPartKey(part, index);
                 const localUri =
                   part.type === "attachment"
@@ -1384,12 +1698,20 @@ export const Composer = memo(function Composer({
                   >
                     <Tap
                       label={
-                        part.type === "attachment" && isTextAttachment(part.name, part.media_type)
-                          ? `Preview ${part.name}${mention ? ` (${mention})` : ""}`
-                          : `Remove ${contextLabel(part)}${mention ? ` (${mention})` : ""}`
+                        stale && part.type === "attachment"
+                          ? `Re-attach ${part.name}${mention ? ` (${mention})` : ""}. Its upload has expired`
+                          : part.type === "attachment" && isTextAttachment(part.name, part.media_type)
+                            ? `Preview ${part.name}${mention ? ` (${mention})` : ""}`
+                            : `Remove ${contextLabel(part)}${mention ? ` (${mention})` : ""}`
                       }
-                      disabled={busy}
+                      hint={stale ? "Long press to remove it instead" : undefined}
+                      disabled={busy || stashBusy}
                       onPress={() => {
+                        // An expired upload re-attaches in place; long press removes it.
+                        if (stale) {
+                          void reattachStale(index);
+                          return;
+                        }
                         // A text attachment previews; removal lives in the preview. Other chips remove on tap, as before.
                         if (part.type === "attachment" && isTextAttachment(part.name, part.media_type)) {
                           setPreviewingAttachment(index);
@@ -1399,9 +1721,19 @@ export const Composer = memo(function Composer({
                           previous.filter((_, i) => i !== index),
                         );
                       }}
+                      onLongPress={
+                        stale
+                          ? () =>
+                              setAttachments((previous) =>
+                                previous.filter((_, i) => i !== index),
+                              )
+                          : undefined
+                      }
                       style={{
                         borderRadius: 16,
-                        backgroundColor: colors.raised,
+                        backgroundColor: stale ? colors.negativeSoft : colors.raised,
+                        borderWidth: stale ? 1 : 0,
+                        borderColor: colors.negative,
                         overflow: "hidden",
                       }}
                     >
@@ -1437,16 +1769,19 @@ export const Composer = memo(function Composer({
                         ) : (
                           <>
                             <Icon
+                              color={stale ? colors.negative : undefined}
                               name={
-                                part.type === "thread_reference"
-                                  ? "text.bubble"
-                                  : part.type === "pull_request_reference"
-                                    ? "arrow.triangle.pull"
-                                    : part.type === "skill"
-                                      ? "sparkles"
-                                      : part.type === "file_mention"
-                                        ? "doc.text"
-                                        : "paperclip"
+                                stale
+                                  ? "exclamationmark.triangle"
+                                  : part.type === "thread_reference"
+                                    ? "text.bubble"
+                                    : part.type === "pull_request_reference"
+                                      ? "arrow.triangle.pull"
+                                      : part.type === "skill"
+                                        ? "sparkles"
+                                        : part.type === "file_mention"
+                                          ? "doc.text"
+                                          : "paperclip"
                               }
                               size={14}
                             />
@@ -1462,10 +1797,15 @@ export const Composer = memo(function Composer({
                                 {mention}
                               </T>
                             )}
+                            {stale && (
+                              <T variant="footnote" tone="negative" numberOfLines={1}>
+                                Upload expired
+                              </T>
+                            )}
                           </>
                         )}
                       </View>
-                      {source && mention && (
+                      {source && (mention || stale) && (
                         <View
                           pointerEvents="none"
                           style={{
@@ -1475,10 +1815,12 @@ export const Composer = memo(function Composer({
                             borderRadius: 999,
                             paddingHorizontal: 6,
                             paddingVertical: 2,
-                            backgroundColor: colors.surface,
+                            backgroundColor: stale ? colors.negative : colors.surface,
                           }}
                         >
-                          <T variant="caption">{mention}</T>
+                          <T variant="caption" tone={stale ? "onAccent" : undefined}>
+                            {stale ? "expired · re-attach" : mention}
+                          </T>
                         </View>
                       )}
                       <View
@@ -1498,10 +1840,13 @@ export const Composer = memo(function Composer({
                       >
                         <Icon
                           name={
-                            part.type === "attachment" && isTextAttachment(part.name, part.media_type)
-                              ? "doc.text"
-                              : "xmark"
+                            stale
+                              ? "arrow.clockwise"
+                              : part.type === "attachment" && isTextAttachment(part.name, part.media_type)
+                                ? "doc.text"
+                                : "xmark"
                           }
+                          color={stale ? colors.negative : undefined}
                           size={11}
                         />
                       </View>
@@ -1889,12 +2234,17 @@ export const Composer = memo(function Composer({
                   if (running && onStop && empty) onStop();
                   else void send();
                 }}
-                disabled={disabled || busy || (empty && !(running && onStop))}
+                disabled={disabled || busy || stashBusy || (empty && !(running && onStop))}
               />
             </View>
           }
         />
       </Animated.View>
+      {stashBusy && (
+        <T variant="footnote" tone="secondary">
+          Checking stashed attachments…
+        </T>
+      )}
       {(busy || uploads.some((entry) => entry.state === "queued" || entry.state === "uploading")) && (
         <T variant="footnote" tone="secondary">
           {busy && running

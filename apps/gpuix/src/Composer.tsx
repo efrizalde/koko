@@ -84,7 +84,6 @@ import { cardHasFocus, cardKeyHandler, focusCard, setComposerEmpty } from './req
 import { noteKeystroke, openHeldCard } from './requests/typingGuard.ts'
 import { createDraftStore } from './composer/drafts.ts'
 import {
-  draftHasContent,
   draftReferences,
   idleRecall,
   partsToDraft,
@@ -851,7 +850,7 @@ export function ComposerView(input: ComposerViewProps) {
     void props.loadPickerRefusals(props.provider).then(setModeRefusals)
   }, [props.loadPickerRefusals, props.provider])
   const currentQueue = () => props.currentThreadId ? getData(pane.id).queued[props.currentThreadId] : undefined
-  const [recall, setRecall] = useState<RecallState & { history?: HistoryPrompt[] }>(idleRecall)
+  const [recall, setRecall] = useState<RecallState & { history?: HistoryPrompt[]; savedAttachments?: Attachment[] }>(idleRecall)
   const [editingQueued, setEditingQueued] = useState<{ id: string } | null>(null)
   const [stashOpen, setStashOpen] = useState(false)
   const editingQueuedRef = useRef(editingQueued)
@@ -1074,8 +1073,14 @@ export function ComposerView(input: ComposerViewProps) {
     }
   }
 
-  /** Loads a prompt into the composer, replacing what is there: text, chips, attachments (verified), inline images. */
-  const loadPromptDraft = (draft: PromptDraft, restored: Attachment[]) => {
+  /**
+   * Loads a prompt into the composer, replacing what is there: text, chips,
+   * attachments, inline images. `verify` is the subset whose uploads are
+   * checked for expiry; attachments that were already in the draft (kept
+   * through a recall browse, or restored exactly at its end) are not
+   * re-verified or relabeled.
+   */
+  const loadPromptDraft = (draft: PromptDraft, restored: Attachment[], verify: Attachment[] = restored) => {
     setText(draft.text)
     textNow.current = draft.text
     setAttachments(restored)
@@ -1083,7 +1088,7 @@ export function ComposerView(input: ComposerViewProps) {
     completion.restore(draftReferences(draft.references))
     focusEditor()
     if (draft.images.length) void uploadImageSeeds(draft.images)
-    if (restored.length) void verifyAttachments(restored)
+    if (verify.length) void verifyAttachments(verify)
   }
 
   const seedAttachments = (seeds: AttachmentSeed[]): Attachment[] =>
@@ -1130,22 +1135,46 @@ export function ComposerView(input: ComposerViewProps) {
     setFeedback('Stashed prompt restored')
   }
 
-  /** ↑/↓ recall: shows the history entry, or the draft browsing started from. */
+  /**
+   * ↑/↓ recall: shows the history entry, or the draft browsing started from.
+   * Browsing can start with attachments and no text: those attachments stay
+   * attached beside the recalled prompt (relabeled only where a label would
+   * collide with the recalled prompt's own) instead of being stripped, and
+   * walking past the newest entry restores the starting draft exactly, text
+   * and attachments together. ↑ on the oldest entry is consumed without
+   * moving the caret.
+   */
   const recallStep = (direction: 'up' | 'down'): boolean => {
     const threadId = props.currentThreadId
     if (!threadId || props.readOnly || secretCatchRef.current || editingQueuedRef.current) return false
     // Freeze the history for one walk. Streaming blocks and pending sends can change between arrow presses.
     let history = recall.history
+    const starting = !history
     if (!history) {
-      if (direction === 'down' || text.trim() || attachments.length) return false
+      if (direction === 'down' || text.trim()) return false
       const { open } = pane.get()
       const pending = pendingFor(threadId).filter((p) => p.state !== 'failed').map((p) => ({ id: p.id, parts: p.message.parts }))
       history = recallHistory(open.thread?.id === threadId ? open.blocks : [], pending)
     }
+    const savedAttachments = starting ? attachments : recall.savedAttachments ?? []
     const step = direction === 'up' ? recallUp(recall, history, recall.saved ?? currentPrompt()) : recallDown(recall, history)
     if (step.kind === 'none') return false
-    setRecall(step.kind === 'show' ? { ...step.state, history } : step.state)
-    loadPromptDraft(step.draft, seedAttachments(step.draft.attachments))
+    if (step.kind === 'stay') return true
+    if (step.kind === 'restore') {
+      setRecall(step.state)
+      loadPromptDraft(step.draft, savedAttachments, [])
+      return true
+    }
+    setRecall({ ...step.state, history, savedAttachments })
+    const recalled = seedAttachments(step.draft.attachments)
+    const taken = new Set(recalled.map((a) => a.label))
+    const kept = savedAttachments.map((a) => {
+      if (!taken.has(a.label)) { taken.add(a.label); return a }
+      const label = nextAttachmentLabel(a.media_type, taken)
+      taken.add(label)
+      return { ...a, label }
+    })
+    loadPromptDraft(step.draft, [...recalled, ...kept], recalled)
     return true
   }
 
