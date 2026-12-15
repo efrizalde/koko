@@ -33,12 +33,12 @@ import {
 } from '../shared/views/composerMentions.ts'
 import { noteScopeLabel, noteTitle } from '@/state/notesModel'
 import { keyMatchesQuery, PRIORITY_LABEL, STATUS_LABEL } from '@/state/tasksModel'
-import { COMPUTER_MENTION_PATH, modelMentionPart, noteMentionPart, projectMentionPart, taskMentionPart, type ModelReference } from '../../../../packages/koko-client/src/userInput.ts'
+import { COMPUTER_MENTION_PATH, modelMentionPart, noteMentionPart, parseKokoMention, projectMentionPart, taskMentionPart, type ModelReference } from '../../../../packages/koko-client/src/userInput.ts'
 import { sharesHome } from '../notes/home.ts'
 import { isMacKeys } from '../platform/keys.ts'
 import { MentionChips } from './MentionChips.tsx'
 import { tokenIcon } from './token-icons.ts'
-import type { TokenReference } from './token-text.ts'
+import { struckLabel, type TokenReference } from './token-text.ts'
 import { getAttachmentIconName, getFileIconName } from '../shared/lib/kit/fileIcons.ts'
 import { menuFileIcons } from '../native/diff-file-icons.ts'
 import { fileIconColors } from '../native/file-icon-colors.ts'
@@ -109,7 +109,7 @@ type Item =
 
 // The chip each picked token renders as. A pick passes its chip to the edit that inserts it, and `tokens` lists the same
 // chips for later renders, so both read from these.
-const mentionReference = (r: { token: string; part: { path: string } }): TokenReference => { const kind = mentionTokenKind(r.part.path); return { token: r.token, label: inlineTokenLabel(kind, r.token), icon: tokenIcon(kind, r.token) } }
+const mentionReference = (r: { token: string; part: { path: string } }, struck = false): TokenReference => { const kind = mentionTokenKind(r.part.path); const label = inlineTokenLabel(kind, r.token); return { token: r.token, label: struck ? struckLabel(label) : label, icon: tokenIcon(kind, r.token) } }
 const threadReference = (r: { token: string }): TokenReference => ({ token: r.token, label: inlineTokenLabel('thread', r.token), icon: tokenIcon('thread', r.token) })
 const pullReference = (r: ComposerPullReference): TokenReference => ({ token: r.token, label: r.token, icon: tokenIcon('pull', r.token) })
 const fileReference = (path: string): TokenReference => ({ token: `@${path}`, label: path, icon: tokenIcon('file', `@${path}`) })
@@ -236,7 +236,11 @@ export function useCompletion({
   const mentionKey = mention ? `@${mention.start}` : null
   const filter: MentionFilter = scope?.kind ?? (chip.key === mentionKey ? chip.filter : 'all')
   // Notes and tasks are read only while the @ picker is up, so their changes never re-render an idle composer.
-  const noteFeed = useNotes(s => (mention ? s.notes : NO_NOTES))
+  // A draft already carrying a note chip is the exception: its pill must strike
+  // through if that note is deleted before sending, so the feed stays live then.
+  const hasNoteMention = mentionRefs.some(r => parseKokoMention(r.part.path)?.kind === 'note')
+  const noteFeed = useNotes(s => (mention || hasNoteMention ? s.notes : NO_NOTES))
+  const deletedNoteIds = useMemo(() => new Set((noteFeed ?? []).filter(note => note.deleted_at).map(note => note.id)), [noteFeed])
   const taskFeed = useTasks(s => (mention ? s.tasks : NO_TASKS))
   const slash = useMemo(() => {
     const start = text.lastIndexOf('/', caret - 1)
@@ -359,7 +363,7 @@ export function useCompletion({
 
   const catalogKey = provider ? `${listMachine ?? ''}:${skillsProject}:${provider.kind}:${provider.instance}` : ''
   const needsSkills = !!skill || !!slash || !!mention
-  useEffect(() => { if (mentionsOpen && localClient()) { void refreshNotes(); void refreshTasks() } }, [mentionsOpen])
+  useEffect(() => { if ((mentionsOpen || hasNoteMention) && localClient()) { void refreshNotes(); if (mentionsOpen) void refreshTasks() } }, [mentionsOpen, hasNoteMention])
   useEffect(() => {
     if (!needsSkills || !provider) return
     let live = true
@@ -758,13 +762,13 @@ export function useCompletion({
   const references = useMemo(() => {
     if (mentionRefs.length === 0 && threadRefs.length === 0 && pullRefs.length === 0 && mentioned.size === 0 && picked.size === 0) return NO_TOKENS
     return [
-      ...mentionRefs.map(mentionReference),
+      ...mentionRefs.map(r => { const ref = parseKokoMention(r.part.path); return mentionReference(r, ref?.kind === 'note' && deletedNoteIds.has(ref.id)) }),
       ...threadRefs.map(threadReference),
       ...pullRefs.map(pullReference),
       ...[...mentioned].map(fileReference),
       ...[...picked.values()].map(skillReference),
     ]
-  }, [mentionRefs, threadRefs, pullRefs, mentioned, picked])
+  }, [mentionRefs, threadRefs, pullRefs, mentioned, picked, deletedNoteIds])
   const tokens = useMemo(() => references.length ? references.filter(r => text.includes(r.token)) : NO_TOKENS, [references, text])
   return { menu, onKey, buildParts, reset, snapshot, restore, addChip, insertThreadChip, tokens, open: open && items.length > 0 }
 }
