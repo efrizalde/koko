@@ -4,7 +4,7 @@
 
 #[tokio::test]
 async fn a_broken_model_catalog_rebuilds_bounded_and_manual_retry_starts_fresh() {
-    let catalog_failure = || vec![DriverEvent::TurnFailed { error: "model not found: example-model".into(), problem: None }];
+    let catalog_failure = || vec![DriverEvent::TurnFailed { error: "model not found: example-model".into(), problem: None, accounting: None }];
     let answer = |id: &str, text: &str| {
         vec![
             DriverEvent::SessionBound { session_id: id.into(), model: None },

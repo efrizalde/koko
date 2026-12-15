@@ -1683,7 +1683,7 @@ async fn held_quota_child(task: &str) -> (Delegating, Thread, serde_json::Value)
         &[UsageLimit { name: "5 hours".into(), used_percent: 100.0, window_minutes: Some(300), resets_at: Some(chrono::Utc::now().timestamp() + 3600) }],
     );
     let agent = t.agent(task).await;
-    agent.tx.send(DriverEvent::TurnFailed { error: "You've hit your usage limit for the 5-hour window.".into(), problem: None }).await.unwrap();
+    agent.tx.send(DriverEvent::TurnFailed { error: "You've hit your usage limit for the 5-hour window.".into(), problem: None, accounting: None }).await.unwrap();
     let info = eventually(|| async {
         let info = t.fixture.store.thread_get(child.id).unwrap().unwrap().delegation.unwrap();
         (info.terminal_reason == Some(DelegationTerminalReason::QuotaExhausted)).then_some(info)
@@ -1704,13 +1704,13 @@ async fn model_unavailable_and_quota_endings_receipt_their_reason_once() {
     t.agent("model job")
         .await
         .tx
-        .send(DriverEvent::TurnFailed { error: "API Error: 404 model not found: gpt-9".into(), problem: None })
+        .send(DriverEvent::TurnFailed { error: "API Error: 404 model not found: gpt-9".into(), problem: None, accounting: None })
         .await
         .unwrap();
     t.agent("quota job")
         .await
         .tx
-        .send(DriverEvent::TurnFailed { error: "Quota exhausted for this model.".into(), problem: None })
+        .send(DriverEvent::TurnFailed { error: "Quota exhausted for this model.".into(), problem: None, accounting: None })
         .await
         .unwrap();
     let items = eventually(|| async {

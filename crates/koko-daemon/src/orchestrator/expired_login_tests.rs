@@ -78,7 +78,7 @@ async fn expired_login_fixture(refresh: bool, delay_secs: &str) -> ExpiredLoginF
         .emit(
             thread.id,
             Some(turn_id),
-            EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("do the thing") },
+            EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("do the thing"), interaction_mode: Default::default() },
         )
         .unwrap();
     ExpiredLoginFixture { fixture, thread, live, messages, config_dir, turn_id }
