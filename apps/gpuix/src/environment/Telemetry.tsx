@@ -117,7 +117,7 @@ function Limits({ thread, machineId }: Props) {
     : <DetailRow testId="environment-usage-open" label="Open Usage" detail="No limits reported for this account." onClick={open} />
   return <>
     {limits.map((limit, index) => {
-      const name = limitLabel(limit, kind)
+      const name = limitLabel(limit)
       const used = limitUsed(limit, now)
       const fill = limitFillPercent(used, mode)
       const pace = limitPace(limit, now)

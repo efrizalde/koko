@@ -49,7 +49,7 @@ export function PooledDialog({ entry, accountName, machines, onClose }: { entry:
 /** Spend one banked reset credit. The confirm names the account and the window; the provider's answer shows verbatim. */
 export function RedeemDialog({ entry, accountName, onDone, onClose }: { entry: ProviderLimits; accountName: string; onDone: () => void; onClose: () => void }) {
   const t = useTheme()
-  const windows = entry.limits.map((limit) => ({ name: limit.name ?? limitLabel(limit, entry.provider), label: limitLabel(limit, entry.provider) }))
+  const windows = entry.limits.map((limit) => ({ name: limit.name ?? limitLabel(limit), label: limitLabel(limit) }))
   const [windowName, setWindowName] = useState(windows[0]?.name ?? '')
   const [busy, setBusy] = useState(false)
   const [answer, setAnswer] = useState<string | null>(null)

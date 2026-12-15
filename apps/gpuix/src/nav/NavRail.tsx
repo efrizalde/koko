@@ -356,13 +356,13 @@ function UsageCard({ rail, view }: { rail: RailEntry; view: UnifiedView }) {
           <div key={`${limit.window_minutes ?? ''}-${limit.name}`} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
             <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 12 }}>
               <Label color={t.text} truncate>
-                {limitLabel(limit, entry.provider)}
+                {limitLabel(limit)}
               </Label>
               <Label color={small}>{limitUsageLabel(limit, now)}</Label>
             </div>
             {fill !== null && (
               // `LimitMeter`: a 4px track filled by the chosen direction, and a tick where even spending would leave it.
-              <div role="meter" aria-label={limitLabel(limit, entry.provider)} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(fill)} aria-valuetext={limitUsageScreenReaderText(limit, now)} style={{ position: 'relative', paddingTop: 3, paddingBottom: 3 }}>
+              <div role="meter" aria-label={limitLabel(limit)} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(fill)} aria-valuetext={limitUsageScreenReaderText(limit, now)} style={{ position: 'relative', paddingTop: 3, paddingBottom: 3 }}>
                 <div style={{ height: 4, borderRadius: 2, overflow: 'hidden', backgroundColor: ink(t, 0.1), display: 'flex' }}>
                   <div
                     style={{

@@ -63,7 +63,7 @@ test("model views split only where the daemon found the readings differ", () => 
 
 test("the headline names the pool with the most left and its next wave", () => {
   const headline = { provider: "antigravity", window: "Claude · Weekly", window_minutes: 10080, scope: "Claude", remaining_percent: 60, estimated: true, accounts: 2, pools_compared: 2, waves: [{ at: inHours(3), accounts: ["a"], remaining_before: 60, remaining_after: 95 }] };
-  assert.equal(headlineLabel(headline), "Most left: Claude · Weekly, about 60% across 2 accounts");
+  assert.equal(headlineLabel(headline), "Most left: Claude, about 60% across 2 accounts");
   assert.equal(headlineNextLabel(headline, now), "In 3h 0m, 1 account resets: about 60% → about 95%");
   const [only] = forecastProviders({ pools: [], headlines: [headline, { ...headline, provider: "codex", accounts: 1, pools_compared: 1 }] });
   assert.equal(only.provider, "antigravity", "one pool on one account needs no headline");
