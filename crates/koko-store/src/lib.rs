@@ -1180,6 +1180,16 @@ impl Store {
         })
     }
 
+    /// Replace this thread's tags (already normalized by the caller); an
+    /// empty list clears them back to no tags.
+    pub fn thread_set_tags(&self, id: ThreadId, tags: &[String]) -> Result<()> {
+        let stored = if tags.is_empty() { None } else { Some(serde_json::to_string(tags)?) };
+        self.with(|c| {
+            c.execute("UPDATE threads SET tags = ?2 WHERE id = ?1", params![id.to_string(), stored])?;
+            Ok(())
+        })
+    }
+
     /// Whether the person set this thread's title by hand. An agent renaming
     /// its own thread checks this before replacing the title.
     pub fn thread_title_set_by_hand(&self, id: ThreadId) -> Result<bool> {
@@ -2625,7 +2635,7 @@ fn stamp_runtime_task_sequence(payload: &mut EventPayload, seq: EventSeq) -> boo
 
 const THREAD_SELECT: &str = "SELECT id, project_id, title, provider_kind, provider_instance, model, effort, permission_mode, status,
     worktree_path, worktree_branch, cwd, provider_session_id, pinned, created_at, updated_at, last_seq,
-    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, moved, older_at, keep_out_of_older, forked_from, diff_layout, quoted_from FROM threads";
+    parent_thread_id, coordinator_project_id, subagent, delegation, members, origin, inbound, moved, older_at, keep_out_of_older, forked_from, diff_layout, quoted_from, tags FROM threads";
 
 const THREAD_MESSAGE_SELECT: &str = "SELECT id, operation_id, from_thread_id, to_thread_id, purpose, reply_to, body, delivery, state,
     held_reason, created_at, updated_at FROM thread_messages";
@@ -2780,6 +2790,12 @@ fn row_to_thread(r: &rusqlite::Row<'_>) -> rusqlite::Result<Thread> {
         latest_reply_preview: None,
         diff_layout: DiffLayout::from_stored(r.get::<_, Option<String>>(28)?.as_deref()),
         quoted_from: r.get::<_, Option<String>>(29)?.map(|json| serde_json::from_str(&json).map_err(other)).transpose()?,
+        // A stored list this build cannot read is no tags, never a lost row.
+        tags: r
+            .get::<_, Option<String>>(30)?
+            .and_then(|json| serde_json::from_str::<Vec<String>>(&json).ok())
+            .map(|tags| normalize_thread_tags(&tags))
+            .unwrap_or_default(),
     })
 }
 
@@ -3333,6 +3349,7 @@ mod tests {
             older_at: None,
             keep_out_of_older: false,
             diff_layout: None,
+            tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: None,
             read_only: false,
@@ -3410,6 +3427,7 @@ mod tests {
             older_at: None,
             keep_out_of_older: false,
             diff_layout: None,
+            tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: None,
             read_only: false,
@@ -3545,6 +3563,7 @@ mod tests {
             older_at: None,
             keep_out_of_older: false,
             diff_layout: None,
+            tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: None,
             read_only: false,
@@ -3659,6 +3678,7 @@ mod tests {
             older_at: None,
             keep_out_of_older: false,
             diff_layout: None,
+            tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: None,
             read_only: false,
@@ -4423,6 +4443,7 @@ mod orchestration_tests {
             older_at: None,
             keep_out_of_older: false,
             diff_layout: None,
+            tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: None,
             read_only: false,
@@ -4577,6 +4598,14 @@ mod orchestration_tests {
         );
         store.thread_set_diff_layout(id, None).unwrap();
         assert_eq!(store.thread_get(id).unwrap().unwrap().diff_layout, None, "reset to the default");
+
+        assert!(store.thread_get(id).unwrap().unwrap().tags.is_empty(), "untagged yet");
+        store.thread_set_tags(id, &["urgent".into(), "waiting".into()]).unwrap();
+        assert_eq!(store.thread_get(id).unwrap().unwrap().tags, ["urgent", "waiting"]);
+        store.thread_upsert(&thread).unwrap();
+        assert_eq!(store.thread_get(id).unwrap().unwrap().tags, ["urgent", "waiting"], "an upsert of a stale copy keeps the tags");
+        store.thread_set_tags(id, &[]).unwrap();
+        assert!(store.thread_get(id).unwrap().unwrap().tags.is_empty(), "cleared");
 
         assert!(!store.thread_title_set_by_hand(id).unwrap(), "no hand-set title yet");
         store.thread_set_title_by_hand(id, true).unwrap();
@@ -5055,6 +5084,7 @@ mod coordinator_upgrade_tests {
             older_at: None,
             keep_out_of_older: false,
             diff_layout: None,
+            tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: None,
             read_only: false,

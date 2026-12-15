@@ -144,7 +144,7 @@ describe('the Older group and the Archived row', () => {
 
   test('Settled stays folded under an agent filter even for the selected thread, until explicitly opened', () => {
     const threads = [old('done'), thread('recent')]
-    const filtered = { ...activity, filter: { threads: 'all' as const, agent: 'claude-code' as const } }
+    const filtered = { ...activity, filter: { threads: 'all' as const, agent: 'claude-code' as const, tag: null } }
     const selected = { selectedId: 'done', nav: filtered }
     expect(keys(buildRows(input(threads, selected)))).toEqual(['activity:active', 'recent', 'activity:settled'])
     const activityCollapsed = { active: true, settled: false }
@@ -172,7 +172,7 @@ describe('the Older group and the Archived row', () => {
     const rows = buildRows(input(threads, { nav: { ...nav, olderOpen: { p: true } } }))
     expect(keys(rows)).toEqual(['lead', 'pin', 'p:older', 'other'])
     expect(buildRows(input(threads, { collapsed: { p: true } }))[0]).toMatchObject({ hasCoordinator: true, open: false })
-    const pinned = buildRows(input(threads, { nav: { ...nav, filter: { threads: 'pinned', agent: null } } }))
+    const pinned = buildRows(input(threads, { nav: { ...nav, filter: { threads: 'pinned' as const, agent: null, tag: null } } }))
     expect(keys(pinned)).toEqual(['pin'])
     expect(pinned[0]).toMatchObject({ hasCoordinator: true })
   })
@@ -199,8 +199,13 @@ describe('the Older group and the Archived row', () => {
     expect(keys(buildRows(input([thread('a')], { omitted: { p: 30 } })))).toEqual(['a', 'p:more'])
   })
 
+  test('a tag filter lists only the threads carrying it, Older included', () => {
+    const rows = buildRows(input([thread('a', { tags: ['Urgent'] }), old('b', { tags: ['urgent', 'waiting'] }), thread('c', { tags: ['waiting'] }), thread('d')], { nav: { ...nav, filter: { threads: 'all' as const, agent: null, tag: 'urgent' } } }))
+    expect(keys(rows)).toEqual(['a', 'b'])
+  })
+
   test('a filter lists every match together', () => {
-    const rows = buildRows(input([thread('a', { pinned: true }), old('b', { pinned: false })], { nav: { ...nav, filter: { threads: 'all', agent: 'claude-code' } } }))
+    const rows = buildRows(input([thread('a', { pinned: true }), old('b', { pinned: false })], { nav: { ...nav, filter: { threads: 'all' as const, agent: 'claude-code' as const, tag: null } } }))
     expect(rows.some((row) => row.kind === 'older')).toBe(false)
   })
 

@@ -92,6 +92,10 @@ pub struct PeerForkParams {
     pub origin: Origin,
     /// The source thread's title, for the new thread's first message and default title.
     pub source_title: String,
+    /// The person's tags on the source thread; the fork starts with a copy it
+    /// can then edit independently. Absent from an older daemon.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     /// The hand-off note, which becomes the new thread's first message together with the link back.
     pub handoff_note: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

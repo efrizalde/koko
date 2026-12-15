@@ -39,6 +39,8 @@ export interface NavHistory {
 export interface SidebarFilter {
   threads: 'all' | 'pinned' | 'working'
   agent: ProviderKind | null
+  /** Show only threads carrying this tag (#307). */
+  tag: string | null
 }
 
 export type ActivitySection = 'pinned' | 'active' | 'working' | 'settled'
@@ -107,7 +109,7 @@ export interface NavState {
   spaceViews: Record<string, NavEntry>
 }
 
-export const DEFAULT_FILTER: SidebarFilter = { threads: 'all', agent: null }
+export const DEFAULT_FILTER: SidebarFilter = { threads: 'all', agent: null, tag: null }
 
 const initialNav: NavState = {
   page: 'home',

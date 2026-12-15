@@ -252,9 +252,12 @@ impl Orchestrator {
             members,
             forked_from: Some(lineage),
             diff_layout: None,
+            // The fork starts with a copy of the source's tags, then edits its own.
+            tags: source.tags.clone(),
             quoted_from: None,
         };
         self.inner.store.thread_upsert(&thread)?;
+        self.inner.store.thread_set_tags(thread.id, &thread.tags)?;
         if target.provider.instance != "default" {
             self.inner.store.meta_set(&format!("account_override:{}", thread.id), &target.provider.instance)?;
         }
