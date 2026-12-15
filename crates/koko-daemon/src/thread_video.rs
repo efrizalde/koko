@@ -13,9 +13,9 @@ use axum::http::{HeaderMap, HeaderName, Response, StatusCode, header};
 use koko_protocol::codes;
 use koko_protocol::methods::{ThreadVideoParams, ThreadVideoResult};
 use koko_protocol::rpc::{Problem, ProblemKind, RpcError};
-use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::io::AsyncSeekExt;
 
-use crate::previews::files::{RangeOutcome, host_for_csp, parse_range};
+use crate::previews::files::{RangeOutcome, guarded_body, host_for_csp, if_range_allows, parse_range, range_validator};
 use crate::previews::tickets::{PreviewTickets, TicketKind};
 use crate::state::AppState;
 
@@ -44,12 +44,13 @@ pub(crate) struct Video {
 pub(crate) fn find(root: &Path, home: Option<&Path>, reference: &str) -> Result<Video, VideoError> {
     let (path, meta) = crate::thread_image::resolve(root, home, reference).ok_or(VideoError::NotFound)?;
     let mime = video_mime(&path).ok_or(VideoError::NotVideo)?;
-    let (_, size) = open_video(&path, &meta, mime)?;
+    let (_, meta) = open_video(&path, &meta, mime)?;
+    let size = meta.len();
     let name = path.file_name().map(|name| name.to_string_lossy().into_owned()).unwrap_or_default();
     Ok(Video { name, size, mime, path })
 }
 
-fn open_video(path: &Path, meta: &std::fs::Metadata, mime: &str) -> Result<(std::fs::File, u64), VideoError> {
+fn open_video(path: &Path, meta: &std::fs::Metadata, mime: &str) -> Result<(std::fs::File, std::fs::Metadata), VideoError> {
     use std::io::{Read, Seek};
     let mut file = crate::thread_image::open_regular(path, meta).map_err(|_| VideoError::NotFound)?;
     let mut header = [0; 8];
@@ -59,8 +60,8 @@ fn open_video(path: &Path, meta: &std::fs::Metadata, mime: &str) -> Result<(std:
         return Err(VideoError::NotVideo);
     }
     file.rewind().map_err(|_| VideoError::NotFound)?;
-    let len = file.metadata().map_err(|_| VideoError::NotFound)?.len();
-    Ok((file, len))
+    let meta = file.metadata().map_err(|_| VideoError::NotFound)?;
+    Ok((file, meta))
 }
 
 /// The media type a video's extension names: the formats the embedded web views play.
@@ -188,6 +189,7 @@ pub(crate) async fn media(tickets: &PreviewTickets, headers: &HeaderMap, ticket:
     let Some(TicketKind::Video { path, mime }) = tickets.lookup(ticket).map(|info| info.kind) else {
         return plain(StatusCode::NOT_FOUND, EXPIRED);
     };
+    let guard_path = path.clone();
     let opened = tokio::task::spawn_blocking(move || {
         let (resolved, meta) = crate::thread_image::resolve_local_file(&path).ok_or(VideoError::NotFound)?;
         if resolved != path {
@@ -195,16 +197,24 @@ pub(crate) async fn media(tickets: &PreviewTickets, headers: &HeaderMap, ticket:
         }
         open_video(&path, &meta, mime)
     });
-    let (file, len) = match tokio::time::timeout(READ_TIMEOUT, opened).await {
+    let (file, meta) = match tokio::time::timeout(READ_TIMEOUT, opened).await {
         Ok(Ok(Ok(opened))) => opened,
         Ok(Ok(Err(_))) => return plain(StatusCode::NOT_FOUND, "The video was moved or deleted."),
         _ => return plain(StatusCode::GATEWAY_TIMEOUT, "Reading the video took too long. Check that its disk is connected, then retry."),
     };
-    let range = match headers.get(header::RANGE).and_then(|value| value.to_str().ok()).map(|value| parse_range(value, len)) {
+    let len = meta.len();
+    let validator = range_validator(&meta);
+    // A stale or weak `If-Range` restarts from the full current file, never a partial
+    // range spliced onto the previous version's bytes (#471).
+    let range = match if_range_allows(headers, &validator)
+        .then(|| headers.get(header::RANGE).and_then(|value| value.to_str().ok()).map(|value| parse_range(value, len)))
+        .flatten()
+    {
         Some(RangeOutcome::Unsatisfiable) => {
             return Response::builder()
                 .status(StatusCode::RANGE_NOT_SATISFIABLE)
                 .header(header::CONTENT_RANGE, format!("bytes */{len}"))
+                .header(header::ETAG, &validator)
                 .body(Body::empty())
                 .unwrap_or_default();
         }
@@ -222,6 +232,7 @@ pub(crate) async fn media(tickets: &PreviewTickets, headers: &HeaderMap, ticket:
         .header(header::CONTENT_TYPE, mime)
         .header(header::CONTENT_LENGTH, count)
         .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::ETAG, &validator)
         .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
         .header(header::CACHE_CONTROL, "no-store")
         .header(header::REFERRER_POLICY, "no-referrer")
@@ -229,7 +240,7 @@ pub(crate) async fn media(tickets: &PreviewTickets, headers: &HeaderMap, ticket:
     if range.is_some() {
         builder = builder.header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{len}"));
     }
-    builder.body(Body::from_stream(tokio_util::io::ReaderStream::with_capacity(file.take(count), 64 * 1024))).unwrap_or_default()
+    builder.body(guarded_body(file, None, count, guard_path, validator)).unwrap_or_default()
 }
 
 fn plain(status: StatusCode, message: &'static str) -> Response<Body> {
@@ -341,6 +352,53 @@ mod tests {
         // A file deleted since the ticket was minted.
         std::fs::remove_file(&path).unwrap();
         assert_eq!(media(&tickets, &HeaderMap::new(), &ticket).await.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn a_replaced_video_restarts_a_seek_and_aborts_mid_stream() {
+        use futures::StreamExt;
+        let dir = dir();
+        let path = dir.0.join("demo.mp4");
+        let movie = [MP4, &[7u8; 200_000][..]].concat();
+        std::fs::write(&path, &movie).unwrap();
+        let tickets = PreviewTickets::new();
+        let ticket = tickets.mint(TicketKind::Video { path: path.clone(), mime: "video/mp4" }, uuid::Uuid::new_v4(), None);
+        let seek = |validator: Option<String>| {
+            let mut headers = HeaderMap::new();
+            headers.insert(header::RANGE, HeaderValue::from_static("bytes=4-11"));
+            if let Some(validator) = validator {
+                headers.insert(header::IF_RANGE, HeaderValue::from_str(&validator).unwrap());
+            }
+            headers
+        };
+        let first = media(&tickets, &seek(None), &ticket).await;
+        assert_eq!(first.status(), StatusCode::PARTIAL_CONTENT);
+        let validator = first.headers()[header::ETAG].to_str().unwrap().to_string();
+        assert!(validator.starts_with('"') && !validator.starts_with("W/"), "strong validator: {validator}");
+        assert_eq!(body(first).await, b"ftypisom");
+        let again = media(&tickets, &seek(Some(validator.clone())), &ticket).await;
+        assert_eq!(again.status(), StatusCode::PARTIAL_CONTENT, "unchanged video keeps fast seeks");
+        // Re-rendered between seeks: the stale validator gets the full current file.
+        let rerendered = [MP4, &[9u8; 200_000][..]].concat();
+        std::fs::write(dir.0.join("demo.mp4.new"), &rerendered).unwrap();
+        std::fs::rename(dir.0.join("demo.mp4.new"), &path).unwrap();
+        let stale = media(&tickets, &seek(Some(validator.clone())), &ticket).await;
+        assert_eq!(stale.status(), StatusCode::OK);
+        assert!(stale.headers().get(header::CONTENT_RANGE).is_none(), "no partial-range header on the restart");
+        assert_ne!(stale.headers()[header::ETAG].to_str().unwrap(), validator);
+        assert_eq!(body(stale).await, rerendered);
+        let weak = media(&tickets, &seek(Some(format!("W/{validator}"))), &ticket).await;
+        assert_eq!(weak.status(), StatusCode::OK, "a weak validator never authorizes a partial range");
+        // Replaced while a range is streaming: the response aborts.
+        let mut headers = HeaderMap::new();
+        headers.insert(header::RANGE, HeaderValue::from_static("bytes=0-"));
+        let response = media(&tickets, &headers, &ticket).await;
+        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+        let mut stream = response.into_body().into_data_stream();
+        assert!(stream.next().await.expect("first chunk").is_ok());
+        std::fs::write(dir.0.join("demo.mp4.new"), &movie).unwrap();
+        std::fs::rename(dir.0.join("demo.mp4.new"), &path).unwrap();
+        assert!(stream.next().await.expect("the stream answers").is_err(), "replacement mid-stream aborts");
     }
 
     #[tokio::test]

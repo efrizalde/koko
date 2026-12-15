@@ -4,6 +4,7 @@ import { OLDER_AFTER_CHOICES, olderAfter } from "../../../../../packages/koko-cl
 import { providerDisplayName, type Settings } from "../../state/protocol";
 import { useSettingsProviders } from "../../state/machineProviders";
 import { saveSettings, useSettings } from "../../state/settings";
+import { setOpenAtLastMessage, useOpenAtLastMessage } from "../../state/openAtLast";
 import { ListRow } from "../../ui/List";
 import { ProviderMark } from "../../ui/ProviderMark";
 import { Section, ToggleRow, WithSettings } from "./common";
@@ -22,6 +23,7 @@ function GeneralBody() {
   const { settings: current } = useSettings();
   const settings = current!;
   const set = (patch: Partial<Settings>) => void saveSettings({ ...settings, ...patch });
+  const openAtLast = useOpenAtLastMessage();
   const provider = providers.find((p) => p.kind === settings.default_provider);
   const modes = provider?.supported_permission_modes?.length
     ? provider.supported_permission_modes
@@ -123,6 +125,14 @@ function GeneralBody() {
             }))}
           />
         ) : null}
+      </Section>
+      <Section title="Reading" footer="On this phone only. A place you scrolled to still wins, and short replies open at the end.">
+        <ToggleRow
+          title="Open at your last message"
+          subtitle="A long reply reads from its start."
+          value={openAtLast}
+          onChange={setOpenAtLastMessage}
+        />
       </Section>
       <Section title="Notifications" footer="Notifications on this phone aren't available yet.">
         <ToggleRow

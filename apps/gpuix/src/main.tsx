@@ -16,6 +16,7 @@ import { installSelectionKeys } from './transcript/selectionActions.ts'
 import { markUserInput } from './platform/userInput.ts'
 import { appearance } from './settings/appearance.ts'
 import { connect } from './state.ts'
+import { prepareLocalDaemonStartup } from './shell/environment.ts'
 import { startSplitView } from './split/store.ts'
 import { ThemeProvider, VARIANT } from './ui.tsx'
 import { startPerfProbe } from './perf/probe.ts'
@@ -109,6 +110,9 @@ if (process.env.KOKO_GPUIX_SMOKE === '1') {
   }
   process.exit(0)
 }
+// A cold local start begins its login-shell PATH lookup now, before the window is created, so it runs during
+// window setup instead of after it; the startup lock and authenticated probes still decide who launches (#530).
+prepareLocalDaemonStartup()
 // Restore selection before the socket opens, so its content can hydrate while
 // the workspace modules and native window initialize.
 startSplitView()

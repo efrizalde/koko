@@ -1,4 +1,4 @@
-// Bindable commands and their chords (#290, ahead of the recorder in #35).
+// Bindable commands and their chords (#290; the recorder is Settings › Keyboard, #35).
 // A command may ship without a default chord; the person's own binding then
 // is the only one, and while the command's surface is showing it shadows any
 // built-in chord it collides with (the window handler runs before the
@@ -25,12 +25,16 @@ export interface BindableCommand {
   label: string
   /** The shipped chord, or null when the command is unbound until the person binds it. */
   defaultChord: string | null
+  /** Where the command acts, shown beside it in Settings › Keyboard. */
+  context: string
+  /** Context clause (`evaluateWhen`); the binding only fires while it holds. */
+  when?: string
 }
 
 export const SELECTION_COMMANDS: readonly BindableCommand[] = [
-  { id: 'cite-selection', label: 'Quote selection', defaultChord: null },
-  { id: 'save-selection-to-note', label: 'Save selection to note', defaultChord: null },
-  { id: 'start-side-chat-from-selection', label: 'Start side chat from selection', defaultChord: 'mod+shift+j' },
+  { id: 'cite-selection', label: 'Quote selection', defaultChord: null, context: 'Text selected', when: 'selection' },
+  { id: 'save-selection-to-note', label: 'Save selection to note', defaultChord: null, context: 'Text selected', when: 'selection' },
+  { id: 'start-side-chat-from-selection', label: 'Start side chat from selection', defaultChord: 'mod+shift+j', context: 'Text selected', when: 'selection' },
 ]
 
 /**
@@ -42,10 +46,13 @@ export const SELECTION_COMMANDS: readonly BindableCommand[] = [
  * instead of holding to preview (`nav/threadSwitcher.ts`).
  */
 export const NAV_COMMANDS: readonly BindableCommand[] = [
-  { id: 'recent-thread-switcher', label: 'Switch to recent thread', defaultChord: 'mod+o' },
+  { id: 'recent-thread-switcher', label: 'Switch to recent thread', defaultChord: 'mod+o', context: 'Everywhere' },
 ]
 
-const COMMANDS = new Map([...SELECTION_COMMANDS, ...NAV_COMMANDS].map((command) => [command.id, command]))
+/** Every command Settings › Keyboard lists, unassigned ones included (#35). */
+export const BINDABLE_COMMANDS: readonly BindableCommand[] = [...SELECTION_COMMANDS, ...NAV_COMMANDS]
+
+const COMMANDS = new Map(BINDABLE_COMMANDS.map((command) => [command.id, command]))
 
 /** Parse `mod+shift+q` / `alt+q` / `q`; null when the string names no chord. */
 export function parseChord(text: string | null | undefined): Chord | null {
@@ -104,7 +111,6 @@ export const BUILTIN_CHORDS: readonly { chord: string; label: string }[] = [
   { chord: 'mod+shift+u', label: 'Mark unread' },
   { chord: 'mod+shift+a', label: 'Next thread needing attention' },
   { chord: 'mod+shift+c', label: 'Copy link or path' },
-  { chord: 'mod+o', label: 'Switch to recent thread' },
   { chord: 'mod+\\', label: 'Split' },
   { chord: 'mod+shift+\\', label: 'Split vertically' },
   { chord: 'mod+[', label: 'Back' },
@@ -127,10 +133,98 @@ export function builtinCollision(chord: Chord): string | null {
   return BUILTIN_CHORDS.find((builtin) => builtin.chord === text)?.label ?? null
 }
 
+const FUNCTION_KEY = /^f([1-9]|1[0-9]|2[0-4])$/
+const MODIFIER_KEYS = new Set(['shift', 'alt', 'ctrl', 'control', 'cmd', 'command', 'meta', 'super', 'win'])
+
+export interface ChordVerdict {
+  ok: boolean
+  /** Why the chord cannot be saved, when `ok` is false. */
+  error?: string
+  /** A saveable chord that still deserves a warning before it lands. */
+  warning?: string
+}
+
+/**
+ * Whether a recorded chord may be saved (#35): a modifier is required except
+ * for function keys, so a binding can never silently stop a character from
+ * typing. Alt alone over a printable key can compose text on some layouts,
+ * so it saves only after its warning.
+ */
+export function validateChord(chord: Chord): ChordVerdict {
+  if (MODIFIER_KEYS.has(chord.key)) return { ok: false, error: 'Press a key with the modifier, not the modifier alone.' }
+  if (!chord.mod && !chord.alt && !FUNCTION_KEY.test(chord.key)) {
+    return { ok: false, error: chord.key.length === 1
+      ? `That would stop “${chord.key.toUpperCase()}” from typing. Add a modifier, or use a function key.`
+      : 'Add a modifier, or use a function key.' }
+  }
+  if (!chord.mod && chord.alt && chord.key.length === 1) {
+    return { ok: true, warning: `Alt+${chord.key.toUpperCase()} types a character on some keyboard layouts. This binding would take that keystroke instead.` }
+  }
+  return { ok: true }
+}
+
+/** The chord a key event records, or null for a modifier press or the other command key. */
+export function chordFromEvent(event: { key?: string | null; modifiers?: KeyMods }): Chord | null {
+  const key = (event.key ?? '').toLowerCase()
+  if (!key || MODIFIER_KEYS.has(key) || isOtherCommand(event.modifiers)) return null
+  return { key, mod: isPrimary(event.modifiers), alt: !!event.modifiers?.alt, shift: !!event.modifiers?.shift }
+}
+
+/**
+ * A `when` context clause: keys combined with `!`, `&&`, `||` and
+ * parentheses (`terminalFocused && !paletteOpen`). Unknown keys and a
+ * malformed clause evaluate false, never throw (#35).
+ */
+export function evaluateWhen(clause: string | undefined, context: Record<string, boolean>): boolean {
+  if (!clause?.trim()) return true
+  const matched = clause.match(/&&|\|\||!|\(|\)|[A-Za-z][\w.-]*/g)
+  if (!matched || matched.join('') !== clause.replace(/\s+/g, '')) return false
+  const tokens: string[] = matched
+  let at = 0
+  const peek = () => tokens[at]
+  function primary(): boolean | null {
+    const token = tokens[at++]
+    if (token === '!') { const inner = primary(); return inner === null ? null : !inner }
+    if (token === '(') { const inner = or(); if (inner === null || tokens[at++] !== ')') return null; return inner }
+    if (token && /^[A-Za-z]/.test(token)) return context[token] ?? false
+    return null
+  }
+  function and(): boolean | null {
+    let value = primary()
+    while (value !== null && peek() === '&&') { at++; const next = primary(); value = next === null ? null : value && next }
+    return value
+  }
+  function or(): boolean | null {
+    let value = and()
+    while (value !== null && peek() === '||') { at++; const next = and(); value = next === null ? null : value || next }
+    return value
+  }
+  const value = or()
+  return value !== null && at === tokens.length ? value : false
+}
+
 // ---- the persisted bindings ----
 
 type Bindings = Record<string, string | null>
-let bindings: Bindings = load<Bindings>('koko.keybindings', {})
+
+/**
+ * Keep only usable saved entries: a chord string that parses, or null for
+ * explicitly unbound. Anything else (a hand-edited typo, a value of the
+ * wrong type) is dropped so that command falls back to its shipped default
+ * instead of breaking startup. Entries for commands this build does not
+ * know yet are kept, so a newer default never overwrites a customization.
+ */
+export function sanitizeBindings(raw: unknown): Bindings {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const clean: Bindings = {}
+  for (const [id, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (value === null) clean[id] = null
+    else if (typeof value === 'string' && parseChord(value)) clean[id] = formatChord(parseChord(value)!)
+  }
+  return clean
+}
+
+let bindings: Bindings = sanitizeBindings(load<unknown>('koko.keybindings', {}))
 const listeners = new Set<() => void>()
 const emit = () => { for (const listener of [...listeners]) listener() }
 
@@ -160,5 +254,61 @@ export function useCommandChord(id: string): Chord | null {
   return useSyncExternalStore(
     (listener) => { listeners.add(listener); return () => { listeners.delete(listener) } },
     () => commandChord(id),
+  )
+}
+
+/** Whether the person has changed this command from its shipped default. */
+export const isCustomized = (id: string): boolean => bindings[id] !== undefined
+
+/** Forget one customization; the shipped default (or unassigned) returns. */
+export function resetCommandBinding(id: string) {
+  if (bindings[id] === undefined) return
+  const next = { ...bindings }
+  delete next[id]
+  bindings = next
+  save('koko.keybindings', bindings)
+  emit()
+}
+
+/** Forget every customization at once. */
+export function resetAllBindings() {
+  if (!Object.keys(bindings).length) return
+  bindings = {}
+  save('koko.keybindings', bindings)
+  emit()
+}
+
+/** Another bindable command already holding this chord, if any. */
+export function conflictingCommand(id: string, chord: Chord): BindableCommand | null {
+  const text = formatChord(chord)
+  return BINDABLE_COMMANDS.find((command) => command.id !== id && commandChord(command.id) && formatChord(commandChord(command.id)!) === text) ?? null
+}
+
+/** Move a chord to `id`: the command that held it becomes unassigned. */
+export function moveBinding(id: string, chord: Chord) {
+  const other = conflictingCommand(id, chord)
+  if (other) setCommandBinding(other.id, null)
+  setCommandBinding(id, formatChord(chord))
+}
+
+/**
+ * Commands matching a settings search, unassigned ones included: label,
+ * context, the chord in force, or the word "unassigned" all find a row.
+ */
+export function searchCommands(query: string): BindableCommand[] {
+  const needle = query.trim().toLowerCase()
+  if (!needle) return [...BINDABLE_COMMANDS]
+  return BINDABLE_COMMANDS.filter((command) => {
+    const chord = commandChord(command.id)
+    const haystack = [command.label, command.context, chord ? formatChord(chord) : 'unassigned'].join(' ').toLowerCase()
+    return needle.split(/\s+/).every((word) => haystack.includes(word))
+  })
+}
+
+/** Re-render when any binding changes (the settings page lists them all). */
+export function useKeybindings(): Bindings {
+  return useSyncExternalStore(
+    (listener) => { listeners.add(listener); return () => { listeners.delete(listener) } },
+    () => bindings,
   )
 }

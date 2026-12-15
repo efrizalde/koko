@@ -366,6 +366,25 @@ describe('specialFences & worker diagrams/math', () => {
     // Unclosed tail stays markdown
     expect(blocks?.at(-1)).toMatchObject({ kind: 'markdown' })
   })
+  test('a details or div block opened mid-line keeps its enclosed text, streamed chunk by chunk', () => {
+    const chunks = ['Here is the result <details><summary>More</summary>', 'hidden ', 'text</details> done']
+    let streamed = ''
+    for (const chunk of chunks) {
+      streamed += chunk
+      const blocks = splitSpecialBlocks(streamed)
+      const visible = blocks ? blocks.map(b => b.kind === 'details' ? `${b.summary} ${b.body}` : 'text' in b ? b.text : '').join(' ') : streamed
+      if (streamed.includes('hidden')) expect(visible).toContain('hidden')
+    }
+    const blocks = splitSpecialBlocks(streamed)
+    expect(blocks?.map(b => b.kind)).toEqual(['markdown', 'details', 'markdown'])
+    const det = blocks?.find(b => b.kind === 'details')
+    expect(det && det.kind === 'details' ? det.body : '').toContain('hidden text')
+    expect(splitStreamingSettledTail(`${streamed}\n\nNext`)).not.toBeNull()
+    const div = splitSpecialBlocks('Result <div>inner **text**</div> done')
+    expect(div?.map(b => b.kind)).toEqual(['markdown'])
+    expect(div?.[0] && 'text' in div[0] ? div[0].text : '').toBe('Result inner **text** done')
+    expect(splitSpecialBlocks('Use `<details><summary>x</summary>y</details>` literally')).toBeNull()
+  })
   test('splitStreamingSettledTail splits only past the last already-closed special block', () => {
     expect(splitStreamingSettledTail('Plain prose streaming')).toBeNull()
     expect(splitStreamingSettledTail('```mermaid\ngraph TD\nA-->B')).toBeNull()

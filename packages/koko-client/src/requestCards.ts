@@ -3,6 +3,7 @@
 // Contract: the doc comments on `LOGIN_REQUEST_TOOL`, `PROMPT_REQUEST_TOOL`, `PERMISSION_REQUEST_TOOL`, `QuestionDeadline` and
 // `RequestProgress` in `types.ts`. A secret never passes through here; records show the command, never a value.
 import { DAEMON_RESTARTED, questionsFor } from "./userInput.ts"
+import { approvalEndKind } from "./approvalOutcome.ts"
 import { describeProblem, LOGIN_REQUEST_SUBJECT, type ProblemView } from "./problems.ts"
 import {
   CURSOR_QUESTION_TOOL,
@@ -407,7 +408,7 @@ function loginRecord(input: LoginRequestInput, decision: ApprovalDecision | null
   }
   const reason = endedReason(decision)
   if (decision?.decision === "deny" && reason === TIMED_OUT) return { glyph: "clock", parts: [{ text: "The sign-in to " }, service, { text: " timed out." }], tone: "ended" }
-  if ((decision?.decision === "deny" && reason === TURN_ENDED) || (!decision && !live)) return { glyph: "cross", parts: [{ text: "The sign-in to " }, service, { text: " ended with the turn." }], tone: "ended" }
+  if ((decision?.decision === "deny" && approvalEndKind(decision)) || (!decision && !live)) return { glyph: "cross", parts: [{ text: "The sign-in to " }, service, { text: reason === TURN_ENDED ? " ended with the turn." : " ended before you answered." }], tone: "ended" }
   if (decision?.decision === "deny") return { glyph: "cross", parts: [{ text: "You declined to sign in to " }, service], tone: "declined" }
   return { glyph: "service", parts: [{ text: "Waiting for you to sign in to " }, service], tone: "pending" }
 }
@@ -432,8 +433,8 @@ function promptRecord(input: PromptRequestInput, decision: ApprovalDecision | nu
   const prompt = purpose === "ssh_passphrase" ? "passphrase prompt" : purpose === "ssh_host_key" ? "host key question" : purpose === "other" ? "prompt" : "password prompt"
   if (decision?.decision === "deny" && reason === TIMED_OUT)
     return { glyph: "clock", parts: [{ text: `Nobody answered the ${prompt} in ${waitText(input.wait_seconds)}.` }, ...failed], tone: "ended" }
-  if ((decision?.decision === "deny" && reason === TURN_ENDED) || (!decision && !live))
-    return { glyph: "cross", parts: [{ text: `The ${prompt} closed when the turn ended.` }], tone: "ended" }
+  if ((decision?.decision === "deny" && approvalEndKind(decision)) || (!decision && !live))
+    return { glyph: "cross", parts: [{ text: reason === TURN_ENDED ? `The ${prompt} closed when the turn ended.` : `The ${prompt} closed before you answered.` }], tone: "ended" }
   if (decision?.decision === "deny") return { glyph: "cross", parts: [{ text: `You cancelled the ${prompt}.` }, ...failed], tone: "declined" }
   return { glyph: copy.glyph === "shield" ? "shield" : "lock", parts: [{ text: `Waiting for your ${copy.noun} for ` }, ...command], tone: "pending" }
 }
@@ -446,8 +447,7 @@ function permissionRecord(input: PermissionRequestInput, decision: ApprovalDecis
     if (status === "stopped") return { glyph: "cross", parts: [{ text: "Stopped waiting for " }, app, { text: ` to get ${pane.name}` }], tone: "ended" }
     return { glyph: "app", parts: [app, { text: ` can ${pane.verb}` }], detail: status === "user_confirmed" ? "you turned it on in System Settings" : "turned on in System Settings", tone: "done" }
   }
-  const reason = endedReason(decision)
-  if ((decision?.decision === "deny" && (reason === TURN_ENDED || reason === TIMED_OUT)) || (!decision && !live))
+  if ((decision?.decision === "deny" && approvalEndKind(decision)) || (!decision && !live))
     return { glyph: "cross", parts: [{ text: "The request for " }, app, { text: ` to ${pane.verb} ended.` }], tone: "ended" }
   if (decision?.decision === "deny") return { glyph: "cross", parts: [{ text: "Declined to let " }, app, { text: ` ${pane.verb}` }], tone: "declined" }
   return { glyph: "app", parts: [{ text: "Waiting for " }, app, { text: ` to get ${pane.name}` }], tone: "pending" }

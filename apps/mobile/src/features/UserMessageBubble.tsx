@@ -3,7 +3,6 @@ import { LinearGradient } from "expo-linear-gradient";
 import { router } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
-  Image,
   ScrollView,
   View,
   useWindowDimensions,
@@ -35,7 +34,7 @@ import type { ThreadState } from "../state/transcript";
 import { confirmEditFromHere } from "./EditedFiles";
 import { Lightbox } from "./Lightbox";
 import { LongPressArea } from "./LongPressArea";
-import { editPending, retryPending, usePendingSend } from "../state/pendingSends";
+import { dismissPending, editPending, retryPending, usePendingSend } from "../state/pendingSends";
 import { machineName } from "../state/outbox";
 import { updateWaitingLabel, waitingLabel } from "../../../../packages/koko-client/src/pendingSends";
 import {
@@ -43,6 +42,7 @@ import {
   clampLinesOverflow,
 } from "../../../../packages/koko-client/src/messageClamp";
 import { MessagePart, imageSource, thumbnailSource } from "./MessagePart";
+import { AuthedImage } from "../ui/AuthedImage";
 
 /** The message as text: its words and mentions, in order. */
 const messageText = (parts: Extract<Block, { kind: "user" }>["message"]["parts"]) =>
@@ -147,8 +147,19 @@ function ImagesRow({
               backgroundColor: colors.raised,
             }}
           >
-            <Image
-              source={imageSource(part, localUris.current.get(index), { threadId })}
+            {/* A tile loads the daemon's thumbnail, falling back to the original; opening it loads the original. */}
+            <AuthedImage
+              source={
+                localUris.current.get(index)
+                  ? imageSource(part, localUris.current.get(index), { threadId })
+                  : (thumbnailSource(part, { threadId }) ??
+                    imageSource(part, undefined, { threadId }))
+              }
+              fallbackSource={
+                localUris.current.get(index)
+                  ? undefined
+                  : imageSource(part, undefined, { threadId })
+              }
               fadeDuration={0}
               resizeMode="cover"
               style={{ width: "100%", height: "100%" }}
@@ -406,12 +417,18 @@ export function UserMessageBubble({
             )}
           </ContextMenu>
         )}
-        {failed?.state === "failed" && (
+        {failed?.state === "failed" && !failed.dismissed && (
           <View style={{ alignItems: "flex-end", gap: space.xs }} accessibilityLiveRegion="polite">
+            <T variant="footnote" tone="negative" style={{ textAlign: "right", fontWeight: "600" }}>
+              Not sent
+            </T>
             <T variant="footnote" tone="negative" style={{ textAlign: "right" }}>
               {failed.error ?? "Couldn't send your message. Check the connection and try again."}
             </T>
             <View style={{ flexDirection: "row", gap: space.sm }}>
+              <Button size="medium" role="plain" onPress={() => dismissPending(failed)}>
+                Dismiss
+              </Button>
               <Button size="medium" role="plain" onPress={() => editPending(failed)}>
                 Edit
               </Button>

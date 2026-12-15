@@ -163,12 +163,22 @@ fn ifconfig_addresses(text: &str) -> Vec<IpAddr> {
     addresses
 }
 
+/// The 198.18.0.0/15 benchmarking range, which TUN-mode proxy and VPN clients
+/// commonly use as a fake-IP pool. Such an address belongs to the tunnel, not
+/// to a network another device can reach this machine on, so discovery never
+/// advertises it. An address the user explicitly configured is handled by the
+/// caller, not here.
+pub(crate) fn is_tunnel_fake_ip(ip: std::net::Ipv4Addr) -> bool {
+    let o = ip.octets();
+    o[0] == 198 && (o[1] & 0xfe) == 18
+}
+
 fn usable(ip: IpAddr) -> bool {
     if ip.is_unspecified() || ip.is_multicast() {
         return false;
     }
     match ip {
-        IpAddr::V4(ip) => !ip.is_link_local() && !ip.is_broadcast() && ip.octets()[0] != 0,
+        IpAddr::V4(ip) => !ip.is_link_local() && !ip.is_broadcast() && !is_tunnel_fake_ip(ip) && ip.octets()[0] != 0,
         IpAddr::V6(ip) => !ip.is_unicast_link_local() && ip.to_ipv4_mapped().is_none(),
     }
 }
@@ -694,6 +704,26 @@ mod tests {
                 "ws://127.0.0.1:4199/ws",
             ]
         );
+    }
+    #[test]
+    fn tunnel_fake_ip_addresses_are_never_discovered() {
+        // Alongside LAN and tailnet interfaces, the invitation leads with a
+        // reachable address and never lists the tunnel address.
+        let ips = ["198.18.0.1", "198.19.255.254", "192.168.1.2", "100.101.102.103"].map(|ip| ip.parse().unwrap()).to_vec();
+        assert_eq!(
+            collect("0.0.0.0:4199".parse().unwrap(), ips, &status(), &Value::Null),
+            ["ws://vps.example.ts.net:4199/ws", "ws://100.101.102.103:4199/ws", "ws://192.168.1.2:4199/ws", "ws://127.0.0.1:4199/ws",]
+        );
+        // With only a tunnel address besides loopback, nothing in the range
+        // is advertised; the remaining reachable address is loopback.
+        let ips = vec!["198.18.4.5".parse().unwrap()];
+        assert_eq!(collect("0.0.0.0:4199".parse().unwrap(), ips, &Value::Null, &Value::Null), ["ws://127.0.0.1:4199/ws"]);
+        // Even a listener bound to the tunnel address itself is not
+        // advertised by discovery; only explicit configuration may name it.
+        assert!(collect("198.18.4.5:4199".parse().unwrap(), vec![], &Value::Null, &Value::Null).is_empty());
+        // The neighbouring addresses outside /15 stay usable.
+        assert!(usable("198.17.0.1".parse().unwrap()));
+        assert!(usable("198.20.0.1".parse().unwrap()));
     }
     #[test]
     fn specific_binding_and_ipv6_are_preserved() {

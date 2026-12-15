@@ -10,6 +10,7 @@ Pick a workload that puts pressure on the part you are editing. Keep the addon, 
 | What survives a close or idle period? | [Native memory](memory/README.md), [live-session logs](memlog/README.md), [autorelease investigation](ramfix/README.md) |
 | How much work reaches the GPU? | [Submission](gpu/README.md), [filter](backdrop/README.md), [high-speed fling](flick/README.md) |
 | Need a common comparison protocol? | [Benchmark suite](bench/README.md) and [Tauri archives](tauri/README.md) |
+| Need a reproducible baseline report across desktop, mobile, and tailnet conditions? | [Performance baselines](baselines/README.md) |
 
 ## Read the October 14, 2026 baseline in context
 

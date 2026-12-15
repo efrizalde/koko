@@ -7,13 +7,14 @@ import {
 import { useLists } from "../state/useLists";
 import { threadReferenceLabel } from "../../../../packages/koko-client/src/threadReferences";
 import * as DocumentPicker from "expo-document-picker";
+import { randomUUID } from "expo-crypto";
+import { File } from "expo-file-system";
 import * as ImagePicker from "expo-image-picker";
 import { ComposerCamera } from "./ComposerCamera";
 import * as Haptics from "expo-haptics";
 import { router } from "expo-router";
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Image,
   Keyboard,
   Platform,
   ScrollView,
@@ -64,9 +65,26 @@ import {
   useThreadValue,
 } from "../state/runtime";
 import type { ErrorValue } from "../ui/Problem";
-import type { RequestOwner } from "../state/machineRequests";
+import {
+  assetExists,
+  resolvedOwnerMachine,
+  transferAsset,
+  uploadAsset,
+  type RequestOwner,
+} from "../state/machineRequests";
+import {
+  addPromptStash,
+  PROMPT_STASH_LIMIT,
+  removePromptStash,
+  stashAttachmentAction,
+  stashPreview,
+  usePromptStash,
+  type PromptStashEntry,
+} from "../state/promptStash";
+import { showToast } from "../ui/Toast";
 import {
   attachmentQueue,
+  MAX_ATTACHMENT_BYTES,
   stageAttachment,
   sweepStagedAttachments,
   useAttachmentUploads,
@@ -76,6 +94,7 @@ import { UploadFailedError } from "../state/attachmentUploadsModel";
 import { Busy } from "../ui/Busy";
 import { useMachineTarget } from "../state/machineTarget";
 import {
+  Button,
   ErrorBanner,
   Icon,
   IconButton,
@@ -83,6 +102,17 @@ import {
   T,
   Tap,
 } from "../ui/primitives";
+import {
+  adjustFoldedPastes,
+  draftWithPasteSentinels,
+  expandFoldedPastes,
+  pastePreview,
+  pastedTextName,
+  scanLargePaste,
+  withPasteInline,
+  type FoldedPaste,
+} from "../state/largePaste";
+import { formatBytes } from "../../../../packages/koko-client/src/textPreview";
 import { gutter, radius, useTextScale, useTheme, useType } from "../ui/theme";
 import { MenuPanel, type MenuItem } from "../ui/ActionMenu";
 import { measureTrigger } from "../ui/measure";
@@ -110,7 +140,10 @@ import {
   type SendReceipt,
   type SendSource,
 } from "../state/sendTransition";
-import { imageSource } from "./MessagePart";
+import { imageSource, thumbnailSource } from "./MessagePart";
+import { AuthedImage } from "../ui/AuthedImage";
+import { budgetLabel } from "../../../../packages/koko-client/src/attachmentBudget";
+import { admitFiles, draftBudgetUsage } from "../state/attachmentBudgetModel";
 import { AttachmentTextPreview } from "./AttachmentTextPreview";
 import { isTextAttachment } from "../../../../packages/koko-client/src/mediaTypes";
 import { mergeRestoreText } from "../../../../packages/koko-client/src/questionDrafts";
@@ -251,10 +284,11 @@ function UploadChip({
           style={isImage ? { width: 72, height: 72 } : { paddingLeft: 12, paddingRight: 28, paddingVertical: 8 }}
         >
           {isImage ? (
-            <Image
+            <AuthedImage
               // The staged copy is deleted once the upload lands; the chip
-              // then shows the asset itself.
-              source={entry.state === "done" && entry.result ? imageSource(entry.result, undefined, entry.meta.owner) : { uri: entry.meta.uri }}
+              // then shows the asset's thumbnail, falling back to the asset.
+              source={entry.state === "done" && entry.result ? (thumbnailSource(entry.result, entry.meta.owner) ?? imageSource(entry.result, undefined, entry.meta.owner)) : { uri: entry.meta.uri }}
+              fallbackSource={entry.state === "done" && entry.result ? imageSource(entry.result, undefined, entry.meta.owner) : undefined}
               accessibilityLabel={entry.meta.name}
               style={{ width: 72, height: 72, borderRadius: 16, opacity: entry.state === "failed" ? 0.55 : 1 }}
               resizeMode="cover"
@@ -421,6 +455,14 @@ export const Composer = memo(function Composer({
     if (rect) setCameraOrigin(rect);
   }
   async function landPhoto(uri: string): Promise<SendRect | null> {
+    const admission = admitFiles(
+      draftBudgetUsage(
+        attachments.map((entry) => entry.part),
+        uploads.map((entry) => ({ size: entry.result?.size ?? entry.meta.size })),
+      ),
+      [{ name: "Photo" }],
+    );
+    if (admission.refused.length) throw new Error(admission.refused[0]!.reason);
     const entry = await stageAttachment(
       queueKey,
       { uri, name: `Photo-${Date.now()}.jpg`, mimeType: "image/jpeg" },
@@ -510,9 +552,21 @@ export const Composer = memo(function Composer({
   // Draft attachments carry their stable `@image1` label with them (#244);
   // pre-uploads carry theirs in the queue manifest, across remounts.
   const [attachments, setAttachments] = useState<DraftAttachment[]>([]);
+  // Very large pastes folded out of the draft (#41): each chip is anchored
+  // where it was pasted and sends as pasted text content from there. The
+  // notice names the newest fold until it is kept or put back inline.
+  const [foldedPastes, setFoldedPastes] = useState<FoldedPaste[]>([]);
+  const [pasteNoticeId, setPasteNoticeId] = useState<string | null>(null);
   const [previewingAttachment, setPreviewingAttachment] = useState<number | null>(null);
   const [previewingUpload, setPreviewingUpload] = useState<string | null>(null);
   const [selectedParts, setSelectedParts] = useState<ContentPart[]>([]);
+  // The prompt stash (#40): entries from the composer menu, restored into
+  // this composer. A restored attachment whose upload expired (or could not
+  // move machines) is flagged by asset id until it is re-attached or removed.
+  const stashEntries = usePromptStash();
+  const [stashOpen, setStashOpen] = useState(false);
+  const [stashBusy, setStashBusy] = useState(false);
+  const [staleAssets, setStaleAssets] = useState<ReadonlySet<string>>(new Set());
   const [skillCatalog, setSkillCatalog] = useState<SkillInfo[]>([]);
   const tokenSources = useMemo(
     () => inlineTokenSources(selectedParts),
@@ -554,6 +608,16 @@ export const Composer = memo(function Composer({
             } as ContentPart),
         })),
       ]),
+    [attachments, uploads],
+  );
+  // The per-message attachment budget, shown beside the chips and enforced
+  // when files are added (the shared numbers the desktop composer uses).
+  const budget = useMemo(
+    () =>
+      draftBudgetUsage(
+        attachments.map((entry) => entry.part),
+        uploads.map((entry) => ({ size: entry.result?.size ?? entry.meta.size })),
+      ),
     [attachments, uploads],
   );
   const segments = useMemo(
@@ -654,6 +718,7 @@ export const Composer = memo(function Composer({
       );
     }
     if (inline.length) {
+      setFoldedPastes((prev) => adjustFoldedPastes(prev, text, next.text));
       setText(next.text);
       moveCaret(next.caret);
     }
@@ -670,6 +735,8 @@ export const Composer = memo(function Composer({
   useEffect(() => {
     if (!seed) return;
     clearComposerSeed(thread?.id ?? "new");
+    // The seed lands above the draft, so folded pastes shift down with it.
+    setFoldedPastes((prev) => prev.map((paste) => ({ ...paste, at: paste.at + seed.length + 2 })));
     setText((current) => (current.trim() ? `${seed}\n\n${current}` : `${seed}\n\n`));
     input.current?.focus();
   }, [seed, thread?.id]);
@@ -678,7 +745,16 @@ export const Composer = memo(function Composer({
   useEffect(() => {
     if (prompt && prompt !== lastPrompt.current) {
       lastPrompt.current = prompt;
-      setText(prompt);
+      // An edited failed message comes back without overwriting what was typed meanwhile:
+      // it appends after the draft, the way the desktop restore does, so folded
+      // pastes anchored in that draft stay put. When it replaces the draft
+      // whole instead, its folded pastes go with the draft they anchored in.
+      const next = text.trim() && !text.includes(prompt) ? `${text}\n\n${prompt}` : prompt;
+      if (next === prompt) {
+        setFoldedPastes([]);
+        setPasteNoticeId(null);
+      }
+      setText(next);
       input.current?.focus();
     }
   }, [prompt]);
@@ -712,11 +788,20 @@ export const Composer = memo(function Composer({
     thread?.status === "running" || thread?.status === "awaiting-approval";
   const steering = running && !!onSteer && promptMode === "steer";
   async function send() {
+    if (stashBusy) return;
+    if (
+      attachments.some(
+        (entry) => entry.part.type === "attachment" && staleAssets.has(entry.part.asset_id),
+      )
+    ) {
+      setError("Re-attach or remove the expired attachment first.");
+      return;
+    }
     if (
       sendLock.current ||
       disabled ||
       busy ||
-      (!text.trim() && !attachments.length && !uploads.length)
+      (!text.trim() && !attachments.length && !uploads.length && !foldedPastes.length)
     )
       return;
     sendLock.current = true;
@@ -725,6 +810,8 @@ export const Composer = memo(function Composer({
     setError("");
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     const sentText = text;
+    const sentPastes = foldedPastes;
+    const sentNoticeId = pasteNoticeId;
     const baseAttachments = attachments;
     const sentUploadIds = uploads.map((entry) => entry.id);
     // Send adopts the in-flight pre-uploads instead of restarting them; a
@@ -755,25 +842,32 @@ export const Composer = memo(function Composer({
       })),
     ];
     const sentRefs = attachmentReferences(sentDraft);
-    const visualMessage: UserMessage = {
+    // Folded pastes ride through the token builder as sentinels at their
+    // anchors and expand into pasted text parts, so a paste sends as text
+    // content where it was pasted and its own tokens stay literal (#41).
+    const buildMessage = (skillItems: SkillInfo[]): UserMessage => ({
       parts: assembleMessageParts(
         sentDraft,
-        convertTypedSlashSkills(
-          buildStructuredTextParts(
-            sentText,
-            tokenSources.mentions,
-            [...skillCatalog, ...tokenSources.skills],
-            tokenSources.threads,
-            sentRefs,
-            tokenSources.mentionRefs,
-            tokenSources.pulls,
+        expandFoldedPastes(
+          convertTypedSlashSkills(
+            buildStructuredTextParts(
+              draftWithPasteSentinels(sentText, sentPastes),
+              tokenSources.mentions,
+              [...skillItems, ...tokenSources.skills],
+              tokenSources.threads,
+              sentRefs,
+              tokenSources.mentionRefs,
+              tokenSources.pulls,
+            ),
+            skillItems,
           ),
-          skillCatalog,
+          sentPastes,
         ),
         sentText,
         sentRefs,
       ),
-    };
+    });
+    const visualMessage = buildMessage(skillCatalog);
     // `$skill`, `@mention` and a typed `/skill` all need the computer's skill list.
     const structured = /(?:^|\s)[$@/#]/.test(sentText) || selectedParts.length > 0;
     let outgoingId: number | undefined;
@@ -831,6 +925,8 @@ export const Composer = memo(function Composer({
         setDeparted(true);
         setText("");
         setAttachments([]);
+        setFoldedPastes([]);
+        setPasteNoticeId(null);
         // The flight dismisses the keyboard when its destination is ready,
         // so detachment and keyboard movement begin together.
         if (!reduced)
@@ -850,25 +946,7 @@ export const Composer = memo(function Composer({
             })
           ).skills
         : [];
-      const message: UserMessage = {
-        parts: assembleMessageParts(
-          sentDraft,
-          convertTypedSlashSkills(
-            buildStructuredTextParts(
-              sentText,
-              tokenSources.mentions,
-              [...skillItems, ...tokenSources.skills],
-              tokenSources.threads,
-              sentRefs,
-              tokenSources.mentionRefs,
-              tokenSources.pulls,
-            ),
-            skillItems,
-          ),
-          sentText,
-          sentRefs,
-        ),
-      };
+      const message = buildMessage(skillItems);
       const receipt = await (steering ? onSteer! : onSend)(message);
       if (outgoingId !== undefined) {
         if (receipt) sendTransition.confirm(outgoingId, receipt, message);
@@ -877,8 +955,11 @@ export const Composer = memo(function Composer({
         if (receipt) sendTransition.start(receipt, message, sources);
         setText("");
         setAttachments([]);
+        setFoldedPastes([]);
+        setPasteNoticeId(null);
       }
       setSelectedParts([]);
+      setStaleAssets(new Set());
       attachmentQueue(queueKey).forgetDone(sentUploadIds);
       attachmentUris.current.clear();
       lastPrompt.current = "";
@@ -888,6 +969,8 @@ export const Composer = memo(function Composer({
         sendTransition.cancel(outgoingId);
         setText(sentText);
         setAttachments(baseAttachments);
+        setFoldedPastes(sentPastes);
+        setPasteNoticeId(sentNoticeId);
         moveCaret(sentText.length);
       }
       setError(problemFor(e, { action: "send your message", note: "Your message is still here." }, { params: thread ? { thread_id: thread.id } : { project_id: draft.projectId } }));
@@ -911,26 +994,43 @@ export const Composer = memo(function Composer({
           });
       if (picked.canceled) return;
       setError("");
+      // The budget is checked before anything stages: files that fit are
+      // added, the rest are refused by name with the reason.
+      const named = picked.assets.map((asset) => ({
+        asset,
+        name:
+          "name" in asset
+            ? asset.name
+            : (asset.fileName ?? `Photo-${Date.now()}.jpg`),
+        size:
+          "size" in asset
+            ? asset.size
+            : "fileSize" in asset
+              ? asset.fileSize
+              : undefined,
+      }));
+      const admission = admitFiles(budget, named);
+      const accepted = new Set(admission.accepted);
+      if (admission.refused.length)
+        setError(
+          admission.refused
+            .map((refused) => `${refused.name}: ${refused.reason}`)
+            .join("\n"),
+        );
       // Each file stages and pre-uploads on its own (bounded in the queue);
       // one bad file does not stop the rest, and a failed upload retries
       // alone from its chip.
-      for (const asset of picked.assets) {
+      for (const { asset, name, size } of named.filter((entry) =>
+        accepted.has(entry),
+      )) {
         try {
           await stageAttachment(
             queueKey,
             {
               uri: asset.uri,
-              name:
-                "name" in asset
-                  ? asset.name
-                  : (asset.fileName ?? `Photo-${Date.now()}.jpg`),
+              name,
               mimeType: asset.mimeType,
-              size:
-                "size" in asset
-                  ? asset.size
-                  : "fileSize" in asset
-                    ? asset.fileSize
-                    : undefined,
+              size,
             },
             uploadOwner,
             attachments.flatMap((entry) => (entry.label ? [entry.label] : [])),
@@ -941,6 +1041,173 @@ export const Composer = memo(function Composer({
       }
     } catch (e) {
       setError(problemFor(e, "attach that file", { params: thread ? { thread_id: thread.id } : { project_id: draft.projectId } }));
+    }
+  }
+  const draftEmpty =
+    !text.trim() && !attachments.length && !uploads.length && !selectedParts.length;
+  /**
+   * Stash the current draft and clear the composer (#40). Attachments ride
+   * as their uploaded parts with their labels, mention chips as the parts
+   * the text's tokens stand for, and the entry names the machine the
+   * uploads live on. A file still uploading refuses the stash rather than
+   * being left behind; a full stash refuses instead of dropping the oldest.
+   */
+  function stashCurrent(): boolean {
+    if (busy || stashBusy) return false;
+    if (draftEmpty) {
+      showToast("Nothing to stash yet");
+      return false;
+    }
+    if (uploads.some((entry) => entry.state !== "done" || !entry.result)) {
+      setError("Wait for attachments to finish uploading, then stash.");
+      return false;
+    }
+    const machineId = resolvedOwnerMachine(uploadOwner);
+    const entry: PromptStashEntry = {
+      id: randomUUID(),
+      at: new Date().toISOString(),
+      text,
+      attachments: [
+        ...attachments,
+        ...uploads.map((upload) => ({ part: upload.result!, label: upload.meta.label })),
+      ],
+      selectedParts,
+      owner: uploadOwner,
+      ...(machineId ? { machineId } : {}),
+      ...(thread ? { threadId: thread.id } : {}),
+    };
+    if (!addPromptStash(entry)) {
+      setError(
+        stashEntries.length >= PROMPT_STASH_LIMIT
+          ? `The stash is full (${PROMPT_STASH_LIMIT} prompts). Restore or delete one, then stash again.`
+          : "That prompt could not be stashed on this phone. Your draft is still here.",
+      );
+      return false;
+    }
+    attachmentQueue(queueKey).forgetDone(uploads.map((upload) => upload.id));
+    setText("");
+    setAttachments([]);
+    setSelectedParts([]);
+    setStaleAssets(new Set());
+    setError("");
+    moveCaret(0);
+    showToast("Prompt stashed");
+    input.current?.focus();
+    return true;
+  }
+  /**
+   * Restore a stash entry (it leaves the stash). A draft in the way is
+   * stashed first, so nothing is lost. Attachments are verified on the
+   * machine this composer sends to, or transferred there when the entry
+   * was stashed against another machine; one that cannot be found or moved
+   * is flagged expired for re-attach instead of sending without it.
+   */
+  async function restoreStash(entry: PromptStashEntry) {
+    if (busy || stashBusy) return;
+    if (!draftEmpty && !stashCurrent()) return;
+    if (!removePromptStash(entry.id)) {
+      setError("That stashed prompt could not be restored. It is still in the stash.");
+      return;
+    }
+    setStashOpen(false);
+    setStashBusy(true);
+    setError("");
+    setText(entry.text);
+    setSelectedParts(entry.selectedParts);
+    setAttachments(entry.attachments);
+    setStaleAssets(new Set());
+    moveCaret(entry.text.length);
+    input.current?.focus();
+    try {
+      const action = stashAttachmentAction(entry.machineId, resolvedOwnerMachine(uploadOwner));
+      const from: RequestOwner = entry.machineId ? { machineId: entry.machineId } : entry.owner;
+      const stale = new Set<string>();
+      const moved = new Map<string, ContentPart>();
+      for (const held of entry.attachments) {
+        if (held.part.type !== "attachment") continue;
+        if (action === "transfer") {
+          const result = await transferAsset(held.part, from, uploadOwner);
+          if (result)
+            moved.set(held.part.asset_id, {
+              type: "attachment",
+              asset_id: result.id,
+              name: result.name,
+              media_type: result.media_type,
+              size: result.size,
+            });
+          else stale.add(held.part.asset_id);
+        } else if (!(await assetExists(held.part.asset_id, uploadOwner))) {
+          stale.add(held.part.asset_id);
+        }
+      }
+      if (moved.size)
+        setAttachments((current) =>
+          current.map((held) =>
+            held.part.type === "attachment" && moved.has(held.part.asset_id)
+              ? { ...held, part: moved.get(held.part.asset_id)! }
+              : held,
+          ),
+        );
+      setStaleAssets(stale);
+      if (stale.size)
+        setError(
+          stale.size === 1
+            ? "An attachment's upload has expired. Tap it to re-attach it, or long-press to remove it before sending."
+            : "Some attachments' uploads have expired. Tap each one to re-attach it, or long-press to remove it before sending.",
+        );
+      else showToast("Stashed prompt restored");
+    } finally {
+      setStashBusy(false);
+    }
+  }
+  /** A stale attachment's file, picked again: the new upload takes its place under the same label. */
+  async function reattachStale(index: number) {
+    const held = attachments[index];
+    if (!held || held.part.type !== "attachment" || stashBusy) return;
+    const staleId = held.part.asset_id;
+    try {
+      const picked = await DocumentPicker.getDocumentAsync({
+        multiple: false,
+        copyToCacheDirectory: true,
+      });
+      if (picked.canceled) return;
+      const asset = picked.assets[0]!;
+      if ((asset.size ?? 0) > MAX_ATTACHMENT_BYTES) {
+        setError("Choose a file smaller than 25 MB.");
+        return;
+      }
+      setStashBusy(true);
+      const uploaded = await uploadAsset(
+        new File(asset.uri),
+        { name: asset.name, mimeType: asset.mimeType },
+        uploadOwner,
+      );
+      setAttachments((current) =>
+        current.map((entry, at) =>
+          at === index && entry.part.type === "attachment" && entry.part.asset_id === staleId
+            ? {
+                ...entry,
+                part: {
+                  type: "attachment" as const,
+                  asset_id: uploaded.id,
+                  name: uploaded.name,
+                  media_type: uploaded.media_type,
+                  size: uploaded.size,
+                },
+              }
+            : entry,
+        ),
+      );
+      setStaleAssets((current) => {
+        const next = new Set(current);
+        next.delete(staleId);
+        return next;
+      });
+      setError("");
+    } catch (e) {
+      setError(problemFor(e, "attach that file", { params: thread ? { thread_id: thread.id } : { project_id: draft.projectId } }));
+    } finally {
+      setStashBusy(false);
     }
   }
   function openCapabilities(category = "Skills", fromTrigger = false) {
@@ -994,6 +1261,7 @@ export const Composer = memo(function Composer({
   function runAction(name: string) {
     if (trigger) {
       const next = replaceComposerTrigger(text, trigger);
+      setFoldedPastes((prev) => adjustFoldedPastes(prev, text, next.text));
       setText(next.text);
       moveCaret(next.caret);
     }
@@ -1097,6 +1365,24 @@ export const Composer = memo(function Composer({
         { title: "Skills and plugins", icon: "puzzlepiece.extension", onPress: () => openCapabilities("Skills") },
       ],
     },
+    {
+      title: "Prompt",
+      inline: true,
+      children: [
+        {
+          title: "Stash prompt",
+          icon: "archivebox",
+          disabled: draftEmpty || busy || stashBusy,
+          onPress: () => stashCurrent(),
+        },
+        {
+          title: stashEntries.length ? `Stashed prompts (${stashEntries.length})` : "Stashed prompts",
+          icon: "tray.and.arrow.up",
+          disabled: !stashEntries.length || busy || stashBusy,
+          onPress: () => setStashOpen(true),
+        },
+      ],
+    },
   ];
   const modeItems: MenuItem[] = [
     ...(onSteer
@@ -1119,7 +1405,24 @@ export const Composer = memo(function Composer({
     },
     ...(onStop ? [{ title: "Stop agent", icon: "stop.fill" as const, destructive: true, onPress: onStop }] : []),
   ];
-  const empty = !text.trim() && !attachments.length && !uploads.length;
+  const empty = !text.trim() && !attachments.length && !uploads.length && !foldedPastes.length;
+  const pasteNotice = foldedPastes.find((paste) => paste.id === pasteNoticeId) ?? null;
+  // The inline undo: the chip goes away and the text returns to where it
+  // was pasted, anchored pastes after it shifting with the restored text.
+  const pasteInline = (paste: FoldedPaste) => {
+    const restored = withPasteInline(text, paste);
+    setFoldedPastes((prev) =>
+      adjustFoldedPastes(prev.filter((entry) => entry.id !== paste.id), text, restored.text),
+    );
+    if (pasteNoticeId === paste.id) setPasteNoticeId(null);
+    setText(restored.text);
+    moveCaret(restored.caret);
+    input.current?.focus();
+  };
+  const removeFoldedPaste = (paste: FoldedPaste) => {
+    setFoldedPastes((prev) => prev.filter((entry) => entry.id !== paste.id));
+    if (pasteNoticeId === paste.id) setPasteNoticeId(null);
+  };
   return (
     <View
       style={{
@@ -1134,6 +1437,97 @@ export const Composer = memo(function Composer({
     >
       <ErrorBanner error={error} />
       <BranchNotice thread={thread} />
+      {stashOpen && (
+        <View
+          style={{
+            borderRadius: 20,
+            backgroundColor: colors.surface,
+            borderWidth: 1,
+            borderColor: colors.line,
+            padding: 12,
+            gap: 4,
+          }}
+        >
+          <View style={[styles.line, { gap: 8 }]}>
+            <T variant="label">Stashed prompts</T>
+            <T variant="footnote" tone="secondary">
+              {stashEntries.length}
+            </T>
+            <View style={{ flex: 1 }} />
+            <IconButton
+              name="xmark"
+              label="Close stashed prompts"
+              onPress={() => {
+                setStashOpen(false);
+                input.current?.focus();
+              }}
+            />
+          </View>
+          {stashEntries.length ? (
+            <ScrollView
+              keyboardShouldPersistTaps="always"
+              style={{ maxHeight: 240, flexGrow: 0 }}
+            >
+              {stashEntries.map((entry) => {
+                const when = new Date(entry.at);
+                const meta = [
+                  Number.isNaN(when.getTime())
+                    ? null
+                    : when.toLocaleString(undefined, {
+                        month: "short",
+                        day: "numeric",
+                        hour: "numeric",
+                        minute: "2-digit",
+                      }),
+                  entry.attachments.length
+                    ? `${entry.attachments.length} attachment${entry.attachments.length === 1 ? "" : "s"}`
+                    : null,
+                ]
+                  .filter(Boolean)
+                  .join(" · ");
+                return (
+                  <View
+                    key={entry.id}
+                    style={[styles.line, { gap: 8, minHeight: 44, paddingVertical: 4 }]}
+                  >
+                    <View style={{ flex: 1, minWidth: 0 }}>
+                      <T variant="subhead" numberOfLines={2}>
+                        {stashPreview(entry)}
+                      </T>
+                      {!!meta && (
+                        <T variant="footnote" tone="secondary">
+                          {meta}
+                        </T>
+                      )}
+                    </View>
+                    <Button
+                      size="small"
+                      label={`Restore stashed prompt: ${stashPreview(entry)}`}
+                      disabled={busy || stashBusy}
+                      onPress={() => void restoreStash(entry)}
+                    >
+                      Restore
+                    </Button>
+                    <IconButton
+                      name="trash"
+                      label={`Delete stashed prompt: ${stashPreview(entry)}`}
+                      disabled={stashBusy}
+                      onPress={() => {
+                        if (!removePromptStash(entry.id))
+                          setError("That stashed prompt could not be deleted.");
+                      }}
+                    />
+                  </View>
+                );
+              })}
+            </ScrollView>
+          ) : (
+            <T variant="footnote" tone="secondary">
+              No stashed prompts. Stash a draft from the + menu to set it aside.
+            </T>
+          )}
+        </View>
+      )}
       {cameraOrigin && (
         <ComposerCamera
           origin={cameraOrigin}
@@ -1197,6 +1591,7 @@ export const Composer = memo(function Composer({
               { type: "text", text: `@${label}` },
               true,
             );
+            setFoldedPastes((prev) => adjustFoldedPastes(prev, text, next.text));
             setText(next.text);
             moveCaret(next.caret);
             input.current?.focus();
@@ -1205,8 +1600,21 @@ export const Composer = memo(function Composer({
           onCatalog={setSkillCatalog}
           onDismiss={() => setDismissed(triggerKey)}
           onPick={(part) => {
+            // An attachment picked from the menu counts against the same budget.
+            if (part.type === "attachment" && partToken(part) === null) {
+              const admission = admitFiles(budget, [
+                { name: part.name, size: part.size },
+              ]);
+              if (admission.refused.length) {
+                setError(
+                  `${part.name}: ${admission.refused[0]!.reason}`,
+                );
+                return;
+              }
+            }
             const literal = pickedToken(part, selectedParts) ?? undefined;
             const next = insertComposerPart(text, selection, part, true, literal);
+            setFoldedPastes((prev) => adjustFoldedPastes(prev, text, next.text));
             setText(next.text);
             moveCaret(next.caret);
             if (partToken(part) !== null)
@@ -1238,7 +1646,7 @@ export const Composer = memo(function Composer({
           },
         ]}
       >
-        {!departed && (attachments.length > 0 || uploads.length > 0) && (
+        {!departed && (attachments.length > 0 || uploads.length > 0 || foldedPastes.length > 0) && (
           <View>
             <ScrollView
               ref={attachmentScroll}
@@ -1263,13 +1671,17 @@ export const Composer = memo(function Composer({
               {attachments.map((entry, index) => {
                 const part = entry.part;
                 const mention = entry.label ? `@${entry.label}` : null;
+                const stale =
+                  part.type === "attachment" && staleAssets.has(part.asset_id);
                 const key = sendPartKey(part, index);
-                const source = imageSource(
-                  part,
+                const localUri =
                   part.type === "attachment"
                     ? attachmentUris.current.get(part.asset_id)
-                    : undefined,
-                );
+                    : undefined;
+                const original = imageSource(part, localUri);
+                // A chip loads the thumbnail, falling back to the original.
+                const thumb = localUri ? undefined : thumbnailSource(part);
+                const source = thumb ?? original;
                 return (
                   <Animated.View
                     key={key}
@@ -1290,12 +1702,20 @@ export const Composer = memo(function Composer({
                   >
                     <Tap
                       label={
-                        part.type === "attachment" && isTextAttachment(part.name, part.media_type)
-                          ? `Preview ${part.name}${mention ? ` (${mention})` : ""}`
-                          : `Remove ${contextLabel(part)}${mention ? ` (${mention})` : ""}`
+                        stale && part.type === "attachment"
+                          ? `Re-attach ${part.name}${mention ? ` (${mention})` : ""}. Its upload has expired`
+                          : part.type === "attachment" && isTextAttachment(part.name, part.media_type)
+                            ? `Preview ${part.name}${mention ? ` (${mention})` : ""}`
+                            : `Remove ${contextLabel(part)}${mention ? ` (${mention})` : ""}`
                       }
-                      disabled={busy}
+                      hint={stale ? "Long press to remove it instead" : undefined}
+                      disabled={busy || stashBusy}
                       onPress={() => {
+                        // An expired upload re-attaches in place; long press removes it.
+                        if (stale) {
+                          void reattachStale(index);
+                          return;
+                        }
                         // A text attachment previews; removal lives in the preview. Other chips remove on tap, as before.
                         if (part.type === "attachment" && isTextAttachment(part.name, part.media_type)) {
                           setPreviewingAttachment(index);
@@ -1305,9 +1725,19 @@ export const Composer = memo(function Composer({
                           previous.filter((_, i) => i !== index),
                         );
                       }}
+                      onLongPress={
+                        stale
+                          ? () =>
+                              setAttachments((previous) =>
+                                previous.filter((_, i) => i !== index),
+                              )
+                          : undefined
+                      }
                       style={{
                         borderRadius: 16,
-                        backgroundColor: colors.raised,
+                        backgroundColor: stale ? colors.negativeSoft : colors.raised,
+                        borderWidth: stale ? 1 : 0,
+                        borderColor: colors.negative,
                         overflow: "hidden",
                       }}
                     >
@@ -1329,8 +1759,9 @@ export const Composer = memo(function Composer({
                         }
                       >
                         {source ? (
-                          <Image
+                          <AuthedImage
                             source={source}
+                            fallbackSource={thumb ? original : undefined}
                             accessibilityLabel={contextLabel(part)}
                             style={{
                               width: 72,
@@ -1342,16 +1773,19 @@ export const Composer = memo(function Composer({
                         ) : (
                           <>
                             <Icon
+                              color={stale ? colors.negative : undefined}
                               name={
-                                part.type === "thread_reference"
-                                  ? "text.bubble"
-                                  : part.type === "pull_request_reference"
-                                    ? "arrow.triangle.pull"
-                                    : part.type === "skill"
-                                      ? "sparkles"
-                                      : part.type === "file_mention"
-                                        ? "doc.text"
-                                        : "paperclip"
+                                stale
+                                  ? "exclamationmark.triangle"
+                                  : part.type === "thread_reference"
+                                    ? "text.bubble"
+                                    : part.type === "pull_request_reference"
+                                      ? "arrow.triangle.pull"
+                                      : part.type === "skill"
+                                        ? "sparkles"
+                                        : part.type === "file_mention"
+                                          ? "doc.text"
+                                          : "paperclip"
                               }
                               size={14}
                             />
@@ -1367,10 +1801,15 @@ export const Composer = memo(function Composer({
                                 {mention}
                               </T>
                             )}
+                            {stale && (
+                              <T variant="footnote" tone="negative" numberOfLines={1}>
+                                Upload expired
+                              </T>
+                            )}
                           </>
                         )}
                       </View>
-                      {source && mention && (
+                      {source && (mention || stale) && (
                         <View
                           pointerEvents="none"
                           style={{
@@ -1380,10 +1819,12 @@ export const Composer = memo(function Composer({
                             borderRadius: 999,
                             paddingHorizontal: 6,
                             paddingVertical: 2,
-                            backgroundColor: colors.surface,
+                            backgroundColor: stale ? colors.negative : colors.surface,
                           }}
                         >
-                          <T variant="caption">{mention}</T>
+                          <T variant="caption" tone={stale ? "onAccent" : undefined}>
+                            {stale ? "expired · re-attach" : mention}
+                          </T>
                         </View>
                       )}
                       <View
@@ -1403,10 +1844,13 @@ export const Composer = memo(function Composer({
                       >
                         <Icon
                           name={
-                            part.type === "attachment" && isTextAttachment(part.name, part.media_type)
-                              ? "doc.text"
-                              : "xmark"
+                            stale
+                              ? "arrow.clockwise"
+                              : part.type === "attachment" && isTextAttachment(part.name, part.media_type)
+                                ? "doc.text"
+                                : "xmark"
                           }
+                          color={stale ? colors.negative : undefined}
                           size={11}
                         />
                       </View>
@@ -1432,7 +1876,58 @@ export const Composer = memo(function Composer({
                   onPreview={() => setPreviewingUpload(entry.id)}
                 />
               ))}
+              {foldedPastes.map((paste) => (
+                <Animated.View
+                  key={`paste:${paste.id}`}
+                  layout={reduced || busy ? undefined : COMPOSER_REFLOW}
+                  entering={ATTACH_ENTER}
+                  exiting={busy ? undefined : ATTACH_EXIT}
+                >
+                  <View
+                    style={{
+                      borderRadius: 16,
+                      backgroundColor: colors.raised,
+                      overflow: "hidden",
+                      maxWidth: Math.min(300, windowWidth - 72),
+                    }}
+                  >
+                    <Tap
+                      label={`Preview folded paste ${paste.name}, ${formatBytes(paste.bytes)}`}
+                      disabled={busy}
+                      onPress={() => setPasteNoticeId(paste.id)}
+                      style={{ paddingLeft: 12, paddingRight: 28, paddingVertical: 8 }}
+                    >
+                      <View style={styles.line}>
+                        <Icon name="doc.text" size={14} />
+                        <T variant="footnote" numberOfLines={1} style={{ flexShrink: 1 }}>
+                          {paste.name}
+                        </T>
+                        <T variant="footnote" tone="secondary">
+                          {formatBytes(paste.bytes)}
+                        </T>
+                      </View>
+                    </Tap>
+                    <Tap
+                      label={`Remove folded paste ${paste.name}`}
+                      disabled={busy}
+                      onPress={() => removeFoldedPaste(paste)}
+                      hitSlop={10}
+                      style={{ position: "absolute", right: 3, top: 3, borderRadius: 12, padding: 5 }}
+                    >
+                      <Icon name="xmark" size={11} />
+                    </Tap>
+                  </View>
+                </Animated.View>
+              ))}
             </ScrollView>
+            <T
+              variant="caption"
+              tone="muted"
+              accessibilityLabel={`Attachments ${budgetLabel(budget)}`}
+              style={{ paddingHorizontal: 4, paddingTop: 2 }}
+            >
+              {`Attachments ${budgetLabel(budget)}`}
+            </T>
           </View>
         )}
 
@@ -1468,6 +1963,60 @@ export const Composer = memo(function Composer({
             />
           )}
 
+        {!departed && pasteNotice && (
+          <View
+            style={{
+              borderRadius: 16,
+              backgroundColor: colors.raised,
+              paddingHorizontal: 12,
+              paddingVertical: 8,
+              gap: 4,
+              marginHorizontal: 4,
+              marginBottom: 4,
+            }}
+          >
+            <View style={styles.line}>
+              <Icon name="doc.text" size={14} />
+              <T variant="footnote" style={{ flexShrink: 1 }}>
+                {`Folded as ${pasteNotice.name} · ${formatBytes(pasteNotice.bytes)} · ${pasteNotice.lines.toLocaleString()} lines`}
+              </T>
+            </View>
+            <T variant="footnote" tone="secondary" numberOfLines={2}>
+              {pastePreview(pasteNotice.text)}
+            </T>
+            <View style={[styles.line, { gap: 16, flexWrap: "wrap" }]}>
+              <Button
+                role="plain"
+                size="small"
+                label={`Paste ${pasteNotice.name} inline instead`}
+                disabled={busy}
+                onPress={() => pasteInline(pasteNotice)}
+              >
+                Paste inline instead
+              </Button>
+              <Button
+                role="plain"
+                size="small"
+                label={`Remove folded paste ${pasteNotice.name}`}
+                disabled={busy}
+                onPress={() => removeFoldedPaste(pasteNotice)}
+              >
+                Remove
+              </Button>
+              <View style={{ flex: 1 }} />
+              <Button
+                role="tinted"
+                size="small"
+                label={`Keep ${pasteNotice.name} folded`}
+                disabled={busy}
+                onPress={() => setPasteNoticeId(null)}
+              >
+                Keep folded
+              </Button>
+            </View>
+          </View>
+        )}
+
         <View
           ref={inputBounds}
           collapsable={false}
@@ -1498,13 +2047,48 @@ export const Composer = memo(function Composer({
             onChangeText={(value) => {
               if (sendLock.current) return;
               setRequestedSelection(undefined);
+              // A very large paste folds into a chip instead of landing
+              // inline (#41); the notice names its size and offers the
+              // inline undo, so nothing converts silently. Clipboard
+              // pastes come through here, so the scan reads what was
+              // inserted, the same insert the thread-link scan reads.
+              const folded = scanLargePaste(text, value);
+              if (folded) {
+                const paste: FoldedPaste = {
+                  id: randomUUID(),
+                  name: pastedTextName([
+                    ...attachments.flatMap((entry) =>
+                      entry.part.type === "attachment" ? [entry.part.name] : [],
+                    ),
+                    ...uploads.map((entry) => entry.meta.name),
+                    ...foldedPastes.map((entry) => entry.name),
+                  ]),
+                  text: folded.text,
+                  bytes: folded.bytes,
+                  lines: folded.lines,
+                  at: folded.at,
+                };
+                setFoldedPastes((prev) => [
+                  ...adjustFoldedPastes(prev, text, folded.draft),
+                  paste,
+                ]);
+                setPasteNoticeId(paste.id);
+                setText(folded.draft);
+                moveCaret(folded.at);
+                setDismissed("");
+                return;
+              }
               // A pasted thread link (or copied reference) becomes a thread chip; typed text never converts.
               const converted = convertPastedThreadLinks(text, value, selectedParts);
               if (converted) {
+                setFoldedPastes((prev) => adjustFoldedPastes(prev, text, converted.text));
                 setText(converted.text);
                 setSelectedParts(converted.parts);
                 moveCaret(converted.caret);
-              } else setText(value);
+              } else {
+                setFoldedPastes((prev) => adjustFoldedPastes(prev, text, value));
+                setText(value);
+              }
               setDismissed("");
             }}
             onSelectionChange={(event) => {
@@ -1654,12 +2238,17 @@ export const Composer = memo(function Composer({
                   if (running && onStop && empty) onStop();
                   else void send();
                 }}
-                disabled={disabled || busy || (empty && !(running && onStop))}
+                disabled={disabled || busy || stashBusy || (empty && !(running && onStop))}
               />
             </View>
           }
         />
       </Animated.View>
+      {stashBusy && (
+        <T variant="footnote" tone="secondary">
+          Checking stashed attachments…
+        </T>
+      )}
       {(busy || uploads.some((entry) => entry.state === "queued" || entry.state === "uploading")) && (
         <T variant="footnote" tone="secondary">
           {busy && running

@@ -107,6 +107,10 @@ pub enum EventPayload {
     TurnStarted {
         message_id: MessageId,
         message: UserMessage,
+        /// The interaction mode this turn ran in (#111); absent means
+        /// `default`, including turns recorded before modes existed.
+        #[serde(default, skip_serializing_if = "InteractionMode::is_default")]
+        interaction_mode: InteractionMode,
     },
     /// Native provider output resumed a settled turn without a new user message.
     /// Its next completion replaces the summary with cumulative accounting.
@@ -268,6 +272,10 @@ pub enum EventPayload {
         /// Durable identity of the terminal non-empty root assistant message.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         terminal_message_id: Option<MessageId>,
+        /// A scheduled check that succeeded with no reply and settled quietly: clients leave no
+        /// done marker and send no completion notification for this turn.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        quiet: bool,
     },
     TurnFailed {
         error: String,
@@ -448,6 +456,12 @@ pub enum EventPayload {
         files_restored: bool,
         #[serde(default)]
         conversation: RewindConversation,
+        /// Every turn the rewind removed (the target and later live turns),
+        /// recorded in the same append as the rewind itself so a late delta
+        /// or completion for one of them can be recognised after a restart.
+        /// Absent on rewinds recorded before the ids were kept.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        removed_turn_ids: Vec<TurnId>,
     },
     /// This thread forked from another thread: the copied history ends at
     /// `source_turn_id`, and this event is the visible boundary. Emitted
@@ -708,6 +722,7 @@ mod kind_tests {
                 commit: "abc".into(),
                 files_restored: true,
                 conversation: RewindConversation::Forked,
+                removed_turn_ids: Vec::new(),
             },
             EventPayload::OutsideRepoChanged {
                 repos: vec![OutsideRepoChange {

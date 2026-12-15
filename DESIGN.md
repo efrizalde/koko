@@ -613,7 +613,12 @@ and picking one remembers it for that thread only, on the thread itself
 so it follows across machines. Settings › Appearance holds the default
 for threads without their own choice; changing it never overwrites a
 thread's choice. The menu stays quiet at rest behind the display-options
-button; no badge announces a remembered layout.
+button; no badge announces a remembered layout. Palette and whitespace
+are per-device reader choices on both platforms: mobile Settings ›
+Appearance › Diffs offers the colorblind palette (blue additions,
+vermillion removals, a solid edge bar for additions and a dashed one for
+removals, so they differ by more than hue) and hiding whitespace-only
+hunks, applied to every mobile diff as soon as they change.
 
 **Recap.** A thread's recap is a generated summary that lives beside the
 chat (a desktop tab, a mobile inspector pane), never inside the transcript
@@ -648,6 +653,16 @@ bundled at build time; the dialog never waits on the network and never
 blocks startup work. Settings › About carries the full release history
 offline: one row per version with its date, the running version marked,
 notes on demand.
+
+**Failed starts and read-only threads.** A new chat whose agent fails to start keeps its tab and
+its prompt bubble, with a failure row naming it as label plus detail ("This chat could not
+start", then what to do) and short Retry / Edit / Dismiss actions. Retry reuses the same chat;
+text typed while the failure showed is never dropped or substituted for the first prompt: it
+carries into the retried chat's composer, and a follow-up sent from that composer goes behind
+the retried first prompt. Dismiss hides only the failure row; the prompt stays readable and
+copyable. A thread that can no longer be continued (archived, moved, inbound, a subagent
+record, or daemon-marked read-only) opens with the composer replaced or disabled and a plain
+explanation, decided from the thread's durable state, never from a transient load failure.
 
 **Problems.** Three registers: page (`ProblemState`), section
 (`ProblemRow`), background (toast). Tone icon, plain headline, one
@@ -847,7 +862,15 @@ the same values on both platforms.
   badge, banner, or animation marks the moment, and the thread's
   failed state stays visible in the thread itself. Blocked and
   finished-unseen claims never expire by age. Expiry never touches the
-  thread, its failure record, or its history.
+  thread, its failure record, or its history. A manual "mark unread" is
+  the daemon's, scoped to the device that made it and reflected on every
+  client of the thread's machine; it is hidden while a thread waits or
+  errored, and only a read receipt carrying that mark's token clears it,
+  so another device's viewing never clears it. When waiting or unread
+  threads sit below the sidebar's fold, one small pill floats over the
+  list naming the count (waiting before unread, one mark per thread)
+  and scrolls to the first; it tracks rows entering and leaving live
+  and disappears when none remain below.
 
 Deliberately diverged (recorded, not drift): mobile radii and control
 heights are larger for touch (48/36/32 vs desktop 24/28/32); mobile's

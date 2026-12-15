@@ -619,7 +619,17 @@ impl Orchestrator {
                         )));
                     }
                 }
-                super::DaemonAnswer::Decided(_) | super::DaemonAnswer::TurnEnded => {
+                super::DaemonAnswer::Decided(ApprovalDecision::Deny { reason })
+                    if koko_drivers::approval_end_message(reason.as_deref()).is_some() =>
+                {
+                    return Err(tool_error(koko_drivers::approval_end_message(reason.as_deref()).expect("checked above").to_string()));
+                }
+                super::DaemonAnswer::TurnEnded => {
+                    return Err(tool_error(
+                        koko_drivers::approval_end_message(Some("turn ended")).expect("turn ended is a fixed cause").to_string(),
+                    ));
+                }
+                super::DaemonAnswer::Decided(_) => {
                     return Err(tool_error(format!("The user on {this_machine} declined this call.")));
                 }
                 super::DaemonAnswer::Pending => {
@@ -736,6 +746,7 @@ impl Orchestrator {
             older_at: None,
             keep_out_of_older: false,
             diff_layout: None,
+            interaction_mode: Default::default(),
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
@@ -790,6 +801,8 @@ impl Orchestrator {
                 pending_completion: None,
                 internal: None,
                 rotation_seed: None,
+                login_recovery: None,
+                login_recovery_attempted: false,
             })),
             continuation: AsyncMutex::new(None),
             turn_ready: tokio::sync::Notify::new(),
@@ -810,7 +823,11 @@ impl Orchestrator {
             pump_health: Default::default(),
         });
         let message = UserMessage::text(format!("Tool calls from {from_name} · {}", display_title(&thread.title)));
-        self.emit(thread.id, Some(turn_id), EventPayload::TurnStarted { message_id: Uuid::now_v7(), message })?;
+        self.emit(
+            thread.id,
+            Some(turn_id),
+            EventPayload::TurnStarted { message_id: Uuid::now_v7(), message, interaction_mode: Default::default() },
+        )?;
         self.inner.sessions.lock().await.insert(thread.id, live.clone());
         self.inner
             .inbound
@@ -968,6 +985,7 @@ impl Orchestrator {
                 cost_usd: None,
                 duration_ms: session.started.elapsed().as_millis() as u64,
                 terminal_message_id: None,
+                quiet: false,
             },
         );
         if let Ok(Some(mut thread)) = self.inner.store.thread_get(thread_id)
@@ -997,8 +1015,9 @@ impl Orchestrator {
         let threads = self.inner.store.threads_list(None, true)?;
         for mut thread in threads.into_iter().filter(|thread| thread.inbound.is_some() && thread.status != ThreadStatus::Archived) {
             let events = self.inner.store.events_for_thread(thread.id)?;
+            let removed = super::rewind_guard::removed_turn_ids(&events);
             let open_turn = events.iter().rev().find_map(|event| match &event.payload {
-                EventPayload::TurnStarted { .. } => event.turn_id,
+                EventPayload::TurnStarted { .. } => event.turn_id.filter(|turn_id| !removed.contains(turn_id)),
                 _ => None,
             });
             let open_turn = open_turn.filter(|turn_id| {
@@ -1026,6 +1045,7 @@ impl Orchestrator {
                         cost_usd: None,
                         duration_ms: 0,
                         terminal_message_id: None,
+                        quiet: false,
                     },
                 )?;
                 if matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
