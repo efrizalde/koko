@@ -2888,6 +2888,13 @@ expression: schema_for!(ThreadEvent)
         },
         "environment": {
           "$ref": "#/$defs/ForkEnvironment"
+        },
+        "side_chat": {
+          "description": "Whether the fork was created as a side chat. Older forks have no marker.",
+          "type": [
+            "boolean",
+            "null"
+          ]
         }
       },
       "required": [

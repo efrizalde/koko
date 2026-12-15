@@ -47,7 +47,7 @@ export function useSideChatLauncher(thread: Thread, machine?: string, onStarted?
     setError(null)
     try {
       const result = await callThread(thread.id, 'threads.fork', {
-        thread_id: thread.id, environment: 'local', title: `Side chat · ${thread.title}`,
+        thread_id: thread.id, environment: 'local', side_chat: true, title: `Side chat · ${thread.title}`,
         operation_id: operation.current ??= request?.quote.id ?? crypto.randomUUID(),
       }, ownerMachine)
       if (request) finishSelectedSideChat(request, result.thread)
