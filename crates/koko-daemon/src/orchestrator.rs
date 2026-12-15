@@ -57,6 +57,7 @@ mod login_borrow;
 mod login_request;
 mod mcp_apps;
 mod messaging;
+mod model_catalog;
 pub(crate) mod move_thread;
 mod note_claims;
 mod note_staleness;
@@ -762,6 +763,9 @@ struct LiveSession {
     released: AtomicBool,
     /// Owns outgoing background services; root responses cannot re-enter the thread.
     retained: AtomicBool,
+    /// This process failed on a broken or stale model catalog: it may finish
+    /// background work as a retained session, but no turn is sent to it again.
+    catalog_broken: AtomicBool,
     /// Forced stop owns cleanup and discards late provider events.
     stop_cleanup: AtomicBool,
     /// The MCP App notes (tool call id, digest) the current turn's messages carried; recorded as delivered only if the
@@ -4431,6 +4435,7 @@ impl Orchestrator {
             if !self.commit_resent_turn(turn_id, &live, resend.as_ref()).await {
                 return Ok(());
             }
+            live.session.set_acp_idle_limit(self.inner.settings.get().acp_idle_limit);
             live.session.compact().await
         } else {
             match self.portable_message(&thread, &message).and_then(|portable| self.workspace_transition_message(&thread, &portable)) {
@@ -4509,6 +4514,8 @@ impl Orchestrator {
                     if !self.commit_resent_turn(turn_id, &live, resend.as_ref()).await {
                         return Ok(());
                     }
+                    // The idle bound in force as this turn is sent; a later change is the next turn's.
+                    live.session.set_acp_idle_limit(self.inner.settings.get().acp_idle_limit);
                     let sent = live.session.send_message(&message_id.to_string(), &provider_message).await;
                     if sent.is_ok() {
                         if let Some((revision, _)) = brief_update {
@@ -4557,12 +4564,17 @@ impl Orchestrator {
                 return Ok(());
             }
             let (text, problem) = crate::problem::driver_failure(thread.provider.kind, &e);
+            *live.turn.lock().await = None;
+            // The message could not even be delivered on a broken model
+            // catalog: retire that process so a manual retry rebuilds.
+            if model_catalog::is_catalog_failure(thread.provider.kind, &text, problem.as_ref()) {
+                self.retire_catalog_broken(thread.id, &live).await;
+            }
             self.emit(thread.id, Some(turn_id), EventPayload::TurnFailed { error: text.clone(), problem })?;
             let thread_id = thread.id;
             let mut t = thread;
             t.status = ThreadStatus::Failed;
             self.update_thread(t)?;
-            *live.turn.lock().await = None;
             self.delegation_turn_finished(thread_id, turn_id, delegation::TurnOutcome::Failed(text));
             return Err(e.into());
         }
@@ -6221,15 +6233,27 @@ impl Orchestrator {
         };
         if let Some(live) = current {
             let identity = self.inner.store.meta_get(&format!("live_identity:{}", thread.id))?;
-            if identity.as_deref().is_none_or(|identity| identity == expected) {
-                return Ok((live, true));
-            }
-            if self.switch_live_target(thread, &live, identity.as_deref()).await? {
-                return Ok((live, true));
+            // A process on a broken model catalog fails every turn the same
+            // way: retire it (background work keeps it retained) and rebuild.
+            if !live.catalog_broken.load(Ordering::Relaxed) {
+                if identity.as_deref().is_none_or(|identity| identity == expected) {
+                    return Ok((live, true));
+                }
+                if self.switch_live_target(thread, &live, identity.as_deref()).await? {
+                    return Ok((live, true));
+                }
             }
             self.retire_or_close_session(thread.id, live, identity.unwrap_or_default()).await?;
         }
-        let retained = self.inner.retained_sessions.lock().await.remove(&(thread.id, expected.clone()));
+        // A retained process on a broken catalog stays retained for its
+        // background work; it is never handed a turn again.
+        let retained = {
+            let mut retained = self.inner.retained_sessions.lock().await;
+            match retained.get(&(thread.id, expected.clone())) {
+                Some((_, live)) if live.catalog_broken.load(Ordering::Relaxed) => None,
+                _ => retained.remove(&(thread.id, expected.clone())),
+            }
+        };
         if let Some((owner, live)) = retained {
             if owner == thread.provider && !live.is_released() {
                 live.retained.store(false, Ordering::Relaxed);
@@ -6568,6 +6592,7 @@ impl Orchestrator {
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
             released: AtomicBool::new(false),
             retained: AtomicBool::new(false),
+            catalog_broken: AtomicBool::new(false),
             stop_cleanup: AtomicBool::new(false),
             turn: Mutex::new(None),
             continuation: Mutex::new(None),
@@ -7899,6 +7924,7 @@ impl Orchestrator {
                             })
                             .flatten()
                             .or_else(|| self.plan_antigravity_signature(thread_id, live, turn.id, retiring, &error, problem.as_ref()))
+                            .or_else(|| self.plan_catalog_rebuild(thread_id, live, turn.id, retiring, &error, problem.as_ref()))
                     })
                     .flatten();
                 if let Some(plan) = resend {
@@ -7914,6 +7940,21 @@ impl Orchestrator {
                 let carried = turn.pending_completion.take();
                 *turn_guard = None;
                 drop(turn_guard);
+                // A catalog failure that stands (rebuilds spent) retires the
+                // broken process, so a manual retry or follow-up rebuilds
+                // instead of failing instantly on the same process.
+                let catalog_broken = !retiring
+                    && !live.is_released()
+                    && self
+                        .inner
+                        .store
+                        .thread_get(thread_id)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|thread| model_catalog::is_catalog_failure(thread.provider.kind, &error, problem.as_ref()));
+                if catalog_broken {
+                    self.retire_catalog_broken(thread_id, live).await;
+                }
                 self.resolve_finished_requests(thread_id, turn_id, live).await?;
                 let mut t = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread vanished"))?;
                 let has_active_tasks =
@@ -7963,7 +8004,11 @@ impl Orchestrator {
                 }
                 // A driver that couldn't name the cause (or an event from a harness that doesn't try) gets a second reading
                 // by the thread's own harness.
-                let problem = problem.or_else(|| koko_drivers::failure::classify(t.provider.kind, &error));
+                let problem = if catalog_broken {
+                    Some(koko_drivers::failure::model_catalog_problem(t.provider.kind, &error))
+                } else {
+                    problem.or_else(|| koko_drivers::failure::classify(t.provider.kind, &error))
+                };
                 self.record_failed_accounting(thread_id, turn_id, carried, accounting);
                 self.mcp_context_turn_ended(&t, live, false);
                 self.emit(thread_id, Some(turn_id), EventPayload::TurnFailed { error: error.clone(), problem })?;
@@ -9771,6 +9816,7 @@ mod tests {
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
             released: AtomicBool::new(false),
             retained: AtomicBool::new(false),
+            catalog_broken: AtomicBool::new(false),
             stop_cleanup: AtomicBool::new(false),
             turn: Mutex::new(Some(ActiveTurn {
                 response_id: Uuid::now_v7(),
@@ -10186,6 +10232,7 @@ mod tests {
                 last_activity: std::sync::Mutex::new(SessionActivityTime { monotonic: last_activity, wall: SystemTime::now() }),
                 released: AtomicBool::new(false),
                 retained: AtomicBool::new(false),
+                catalog_broken: AtomicBool::new(false),
                 stop_cleanup: AtomicBool::new(false),
                 turn: Mutex::new(None),
                 continuation: Mutex::new(None),
@@ -10225,6 +10272,7 @@ mod tests {
                 last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
                 released: AtomicBool::new(false),
                 retained: AtomicBool::new(false),
+                catalog_broken: AtomicBool::new(false),
                 stop_cleanup: AtomicBool::new(false),
                 turn: Mutex::new(None),
                 continuation: Mutex::new(None),
@@ -11718,6 +11766,7 @@ mod tests {
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
             released: AtomicBool::new(false),
             retained: AtomicBool::new(false),
+            catalog_broken: AtomicBool::new(false),
             stop_cleanup: AtomicBool::new(false),
             turn: Mutex::new(None),
             continuation: Mutex::new(None),
@@ -11806,6 +11855,7 @@ mod tests {
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
             released: AtomicBool::new(false),
             retained: AtomicBool::new(false),
+            catalog_broken: AtomicBool::new(false),
             stop_cleanup: AtomicBool::new(false),
             turn: Mutex::new(None),
             continuation: Mutex::new(None),
@@ -14540,6 +14590,7 @@ for line in sys.stdin:
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
             released: AtomicBool::new(false),
             retained: AtomicBool::new(false),
+            catalog_broken: AtomicBool::new(false),
             stop_cleanup: AtomicBool::new(false),
             turn: Mutex::new(None),
             continuation: Mutex::new(None),
@@ -14611,6 +14662,7 @@ for line in sys.stdin:
     }
 
     include!("orchestrator/antigravity_tests.rs");
+    include!("orchestrator/model_catalog_tests.rs");
     include!("orchestrator/acp_agent_tests.rs");
     include!("orchestrator/delegation_tests.rs");
     include!("orchestrator/remote_delegation_tests.rs");

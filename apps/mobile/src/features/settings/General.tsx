@@ -1,6 +1,7 @@
 // General: what a new thread starts with, and how agents behave on this computer.
 import { ASK_DEADLINE_DEFAULTS, askDeadlineOptions } from "../../../../../packages/koko-client/src/requestCards";
 import { OLDER_AFTER_CHOICES, olderAfter } from "../../../../../packages/koko-client/src/older";
+import { ACP_IDLE_LIMIT_CHOICES, acpIdleLimit, acpIdleLimitHint } from "../../../../../packages/koko-client/src/acpIdleLimit";
 import { providerDisplayName, type Settings } from "../../state/protocol";
 import { useSettingsProviders } from "../../state/machineProviders";
 import { saveSettings, useSettings } from "../../state/settings";
@@ -99,6 +100,16 @@ function GeneralBody() {
           title="Tell agents about Koko"
           value={settings.tell_agents_about_koko}
           onChange={(value) => set({ tell_agents_about_koko: value })}
+        />
+        <ListRow
+          title="Stop silent ACP agents"
+          subtitle={acpIdleLimitHint(acpIdleLimit(settings))}
+          value={ACP_IDLE_LIMIT_CHOICES.find((choice) => choice.value === acpIdleLimit(settings))?.label}
+          valueMenu={ACP_IDLE_LIMIT_CHOICES.map((choice) => ({
+            title: choice.label,
+            checked: choice.value === acpIdleLimit(settings),
+            onPress: () => set({ acp_idle_limit: choice.value }),
+          }))}
         />
       </Section>
       <Section
