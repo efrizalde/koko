@@ -1147,7 +1147,7 @@ impl Store {
             let rows = st.query_map([], |r| {
                 let status: String = r.get(2)?;
                 let created_at = parse_time(r.get(6)?)?;
-                let last_turn = r.get::<_, Option<String>>(7)?.map(parse_time).transpose()?;
+                let last_turn = r.get::<_, Option<String>>(8)?.map(parse_time).transpose()?;
                 let reset = r.get::<_, Option<String>>(5)?.map(parse_time).transpose()?;
                 Ok(OlderRow {
                     thread_id: parse_uuid(r.get::<_, String>(0)?)?,
@@ -1157,7 +1157,7 @@ impl Store {
                     older_at: r.get::<_, Option<String>>(4)?.map(parse_time).transpose()?,
                     active_at: [Some(created_at), last_turn, reset].into_iter().flatten().max().unwrap_or(created_at),
                     waiting: r.get(9)?,
-                    settled_manually: r.get(8)?,
+                    settled_manually: r.get(7)?,
                 })
             })?;
             Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
