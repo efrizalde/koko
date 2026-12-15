@@ -42,12 +42,15 @@ pub(crate) async fn output_within(program: &str, args: &[&str], timeout: Duratio
 /// Like [`output_within`] but also returns the stdout of a command that exited
 /// non-zero (`lsof` exits 1 when it finds nothing). `None` if it could not run or timed out.
 pub(crate) async fn run_within(program: &str, args: &[&str], timeout: Duration) -> Option<(bool, String)> {
-    let output =
-        tokio::time::timeout(timeout, Command::new(program).no_window().args(args).kill_on_drop(true).output()).await.ok()?.ok()?;
-    Some((output.status.success(), String::from_utf8_lossy(&output.stdout).into_owned()))
+    try_run_within(program, args, timeout).await.ok()
 }
 
-fn tailscale_candidates() -> Vec<PathBuf> {
+pub(crate) async fn try_run_within(program: &str, args: &[&str], timeout: Duration) -> std::io::Result<(bool, String)> {
+    let output = tokio::time::timeout(timeout, Command::new(program).no_window().args(args).kill_on_drop(true).output()).await??;
+    Ok((output.status.success(), String::from_utf8_lossy(&output.stdout).into_owned()))
+}
+
+pub(crate) fn tailscale_candidates() -> Vec<PathBuf> {
     let mut list = vec![PathBuf::from(if cfg!(windows) { "tailscale.exe" } else { "tailscale" })];
     if cfg!(target_os = "macos") {
         list.extend(
@@ -305,6 +308,34 @@ pub async fn endpoints(bounds: &[SocketAddr]) -> Vec<String> {
     out
 }
 
+/// Called only when this device is not online. Never forward raw health messages or login URLs.
+pub(crate) fn tailscale_problem(status: &Value) -> (koko_protocol::TailscaleIssue, &'static str) {
+    use koko_protocol::TailscaleIssue::*;
+    match status["BackendState"].as_str().unwrap_or_default() {
+        "" => (Unresponsive, "Tailscale did not answer"),
+        "NeedsLogin" => (SignIn, "Tailscale needs you to sign in"),
+        "NeedsMachineAuth" => (Approval, "This computer needs approval from a Tailscale administrator"),
+        "Stopped" => (Stopped, "Tailscale is turned off"),
+        "Running" => (Offline, "Tailscale is connecting or offline"),
+        "NoState" | "Starting" => {
+            let unreachable = status["Health"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .any(|message| message.contains("Unable to connect to the Tailscale coordination server"));
+            if unreachable {
+                (Offline, "Tailscale cannot reach its server")
+            } else if status["BackendState"] == "Starting" {
+                (Starting, "Tailscale is starting")
+            } else {
+                (Unknown, "Tailscale is not ready yet")
+            }
+        }
+        _ => (Unknown, "Koko could not confirm the Tailscale connection"),
+    }
+}
+
 /// Inspect local Tailscale installation, sign-in, MagicDNS, HTTPS cert readiness, and Serve status.
 pub fn parse_tailscale_access_info(
     installed: bool,
@@ -325,13 +356,7 @@ pub fn parse_tailscale_access_info(
     let backend_state = status["BackendState"].as_str().unwrap_or_default();
     let self_online = status["Self"]["Online"].as_bool().unwrap_or(false);
     let running = backend_state == "Running" && self_online;
-    let detail = (!running).then(|| match backend_state {
-        "" => "Tailscale did not answer".to_string(),
-        "NeedsLogin" => "Tailscale needs you to sign in".to_string(),
-        "Stopped" => "Tailscale is turned off".to_string(),
-        "Running" => "Tailscale is connecting or offline".to_string(),
-        other => format!("Tailscale is {other}"),
-    });
+    let detail = (!running).then(|| tailscale_problem(status).1.to_string());
     let dns_name = status["Self"]["DNSName"].as_str().map(|s| s.trim_end_matches('.')).filter(|s| !s.is_empty()).map(str::to_string);
     let magic_dns_enabled = match status["CurrentTailnet"]["MagicDNSEnabled"].as_bool() {
         Some(enabled) => enabled && dns_name.is_some(),

@@ -5478,6 +5478,7 @@ export interface FoundMachine {
 export interface TailscaleState {
   installed: boolean;
   running: boolean;
+  issue?: 'missing' | 'unresponsive' | 'stopped' | 'sign_in' | 'approval' | 'starting' | 'offline' | 'unknown' | null;
   self_ip?: string | null;
   self_name?: string | null;
   tailnet?: string | null;
