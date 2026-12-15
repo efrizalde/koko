@@ -80,6 +80,7 @@ fn main() {
     add::<SessionsScanChanged>(&mut types, "SessionsScanChanged");
     add::<SessionsImportProgress>(&mut types, "SessionsImportProgress");
     add::<StorageReclaimStatus>(&mut types, "StorageReclaimStatus");
+    add::<UnrecognizedEvents>(&mut types, "UnrecognizedEvents");
     add::<MediaRef>(&mut types, "MediaRef");
     add::<SessionsImportFinished>(&mut types, "SessionsImportFinished");
     add::<OpEnvelope>(&mut types, "OpEnvelope");
@@ -108,6 +109,8 @@ fn main() {
     method::<DaemonDrainCancel>(&mut methods);
     method::<StorageStatsGet>(&mut methods);
     method::<StorageReclaim>(&mut methods);
+    method::<DiagnosticsUnrecognized>(&mut methods);
+    method::<DiagnosticsClear>(&mut methods);
     method::<SessionsList>(&mut methods);
     method::<SessionsResume>(&mut methods);
     method::<SessionsScanProjects>(&mut methods);

@@ -1700,7 +1700,7 @@ impl ClaudeSession {
                 }
             }
             "rate_limit_event" => self.handle_rate_limit(&v["rate_limit_info"]).await,
-            _ => tracing::trace!(frame = %ty, "ignored claude frame"),
+            _ => crate::diagnostics::record_unrecognized("claude-code", ty, &v),
         }
     }
 

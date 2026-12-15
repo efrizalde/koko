@@ -2169,7 +2169,7 @@ impl CodexSession {
                     }
                 }
             }
-            _ => tracing::trace!(method, "ignored codex notification"),
+            _ => crate::diagnostics::record_unrecognized("codex", method, p),
         }
     }
 

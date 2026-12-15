@@ -53,6 +53,7 @@ mod claude_plugin;
 pub mod codex;
 pub mod codex_integrations;
 pub mod cursor;
+pub mod diagnostics;
 pub mod edit_paths;
 pub mod failure;
 pub mod grok;

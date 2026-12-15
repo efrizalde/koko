@@ -2015,6 +2015,25 @@ export type StorageReclaimStatus =
 
 export const STORAGE_RECLAIM_PROGRESS_NOTIFICATION = "storage.reclaim.progress";
 
+/** One provider event type Koko does not map, captured as bounded, redacted diagnostics on the daemon's machine only. */
+export interface UnrecognizedEventEntry {
+  /** The harness kind, as `ProviderKind` spells it. */
+  harness: string;
+  /** The native frame, notification or event type name. */
+  native_type: string;
+  count: number;
+  /** Unix seconds. */
+  first_seen: number;
+  /** Unix seconds. */
+  last_seen: number;
+  /** At most a few redacted, size-capped structural previews. */
+  samples?: unknown[];
+}
+
+export interface UnrecognizedEvents {
+  entries?: UnrecognizedEventEntry[];
+}
+
 /** What the daemon is holding open right now. */
 export interface DaemonActivity {
   connections: number;
@@ -6466,6 +6485,8 @@ export interface Methods {
   "daemon.drain_cancel": [Empty, DaemonDrainReport];
   "storage.stats": [Empty, StorageStats];
   "storage.reclaim": [Empty, StorageReclaimStatus];
+  "diagnostics.unrecognized": [Empty, UnrecognizedEvents];
+  "diagnostics.clear": [Empty, Empty];
   "sessions.list": [{ provider: ProviderKind; query?: string; project_id?: ProjectId | null; cursor?: string | null }, SessionsListResult];
   "sessions.resume": [{ provider: ProviderKind; session_id: string; project_id?: ProjectId | null }, Thread];
   "sessions.scan_projects": [{ providers?: ProviderKind[] | null }, SessionsScan];
