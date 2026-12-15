@@ -2019,6 +2019,30 @@ export interface DaemonActivity {
   keep_awake?: KeepAwakeStatus;
 }
 
+/** One category of in-flight work that can hold a restart or update back. */
+export type DaemonDrainCategory = "turns" | "queue_writes" | "interactions" | "scheduler" | "terminals" | "background" | "remote";
+
+/** How much of one category is still in flight; absent count means unknown, never zero. */
+export interface DaemonDrainBlocker {
+  category: DaemonDrainCategory;
+  count?: number | null;
+  detail: string;
+}
+
+export interface DaemonDrainParams {
+  timeout_ms?: number | null;
+  reason?: string | null;
+}
+
+/** Exactly one of settled, deferred, and cancelled holds. */
+export interface DaemonDrainReport {
+  epoch: number;
+  settled: boolean;
+  deferred: boolean;
+  cancelled: boolean;
+  blockers: DaemonDrainBlocker[];
+}
+
 /** Whether the daemon is holding the host awake for running agent work. */
 export type KeepAwakeStatus = "released" | "held" | "unsupported";
 
@@ -6418,6 +6442,8 @@ export interface Methods {
   ];
   "daemon.info": [Empty, DaemonInfo];
   "daemon.activity": [Empty, DaemonActivity];
+  "daemon.drain": [DaemonDrainParams, DaemonDrainReport];
+  "daemon.drain_cancel": [Empty, DaemonDrainReport];
   "storage.stats": [Empty, StorageStats];
   "storage.reclaim": [Empty, StorageReclaimStatus];
   "sessions.list": [{ provider: ProviderKind; query?: string; project_id?: ProjectId | null; cursor?: string | null }, SessionsListResult];

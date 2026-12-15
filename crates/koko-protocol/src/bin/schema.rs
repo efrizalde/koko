@@ -104,6 +104,8 @@ fn main() {
     method::<DaemonInfoMethod>(&mut methods);
     method::<DaemonShutdown>(&mut methods);
     method::<DaemonActivityMethod>(&mut methods);
+    method::<DaemonDrain>(&mut methods);
+    method::<DaemonDrainCancel>(&mut methods);
     method::<StorageStatsGet>(&mut methods);
     method::<StorageReclaim>(&mut methods);
     method::<SessionsList>(&mut methods);

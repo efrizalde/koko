@@ -244,7 +244,7 @@ export function navigatePreview(id: string, direction: number) {
 export function closePreview(id: string) {
   generations.set(id, ++nextGeneration)
   previewState(id).entries.forEach(release)
-  setPreview(id, { entries: [], load: { phase: 'idle' }, loading: false, index: -1, floating: false, opened: false, busy: false, error: null, attemptedAddress: undefined, attemptedMachine: undefined, permission: undefined, bridge: undefined, pagePath: undefined, pageTitle: undefined, findOpen: false, findActive: 0, findTotal: 0 })
+  setPreview(id, { entries: [], load: { phase: 'idle' }, loading: false, index: -1, floating: false, opened: false, busy: false, error: null, attemptedAddress: undefined, attemptedMachine: undefined, permission: undefined, bridge: undefined, pagePath: undefined, pageTitle: undefined, muted: undefined, findOpen: false, findActive: 0, findTotal: 0 })
 }
 
 /** The thread's last browser tab closed (ADE-128): its page, history, relays, tickets and choices (Fast, device, servers

@@ -26,6 +26,9 @@ import {
 
 export type RecordPhase = 'idle' | 'recording' | 'exporting' | 'ready' | 'failed'
 
+/** Why a capture failed, typed and honest: never a silent empty recording. */
+export type RecordFailureKind = 'conflict' | 'unavailable' | 'timeout' | 'renderer-gone' | 'export'
+
 export interface RecordResult {
   /** The exported clip on this machine. */
   path: string
@@ -45,6 +48,8 @@ export interface RecordState {
   maskedKeys: number
   result?: RecordResult
   error?: string
+  /** The typed reason behind `error` when the phase is `failed`. */
+  failure?: RecordFailureKind
   /** The export needs ffmpeg, which is not installed yet. */
   needsFfmpeg?: boolean
   settings: RecordSettings
@@ -112,6 +117,9 @@ interface Session {
   inFlightAt: number
   lastHash: string
   missingTicks: number
+  /** Consecutive snapshot failures / unanswered snapshots (`timeout`). */
+  failedSnapshots: number
+  staleSnapshots: number
   timer: ReturnType<typeof setTimeout> | undefined
   manifestTimer: ReturnType<typeof setInterval> | undefined
   unsubscribe: () => void
@@ -149,8 +157,22 @@ function readManifest(dir: string): Manifest | null {
   } catch { return null }
 }
 
+/**
+ * Arm a recording. Only one preview tab may record at a time, and only the
+ * person arms it: nothing a page does can start capture. A second arm gets
+ * a clear conflict, and an unavailable page an honest unavailable, never a
+ * silent no-op that looks like recording.
+ */
 export function startRecording(threadId: string): boolean {
-  if (sessions.has(threadId) || !host.available) return false
+  if (sessions.has(threadId)) return false
+  if (sessions.size > 0) {
+    patch(threadId, { phase: 'failed', failure: 'conflict', error: 'Another preview tab is already recording. Stop that recording first, then record this tab.', result: undefined, needsFfmpeg: undefined })
+    return false
+  }
+  if (!host.available || !host.documents().includes(previewDocumentId(threadId))) {
+    patch(threadId, { phase: 'failed', failure: 'unavailable', error: 'This page is not running in the preview, so there is nothing to record.', result: undefined, needsFfmpeg: undefined })
+    return false
+  }
   const settings = currentSettings()
   const epoch = Date.now()
   const dir = sessionDir(threadId, epoch)
@@ -158,11 +180,11 @@ export function startRecording(threadId: string): boolean {
   const documentId = previewDocumentId(threadId)
   const session: Session = {
     threadId, documentId, dir, epoch, settings,
-    frames: [], events: [], token: 0, inFlight: 0, inFlightAt: 0, lastHash: '', missingTicks: 0,
+    frames: [], events: [], token: 0, inFlight: 0, inFlightAt: 0, lastHash: '', missingTicks: 0, failedSnapshots: 0, staleSnapshots: 0,
     timer: undefined, manifestTimer: undefined, unsubscribe: () => {}, stopping: false,
   }
   sessions.set(threadId, session)
-  patch(threadId, { phase: 'recording', startedAt: epoch, frames: 0, events: 0, maskedKeys: 0, result: undefined, error: undefined, needsFfmpeg: undefined, settings })
+  patch(threadId, { phase: 'recording', startedAt: epoch, frames: 0, events: 0, maskedKeys: 0, result: undefined, error: undefined, failure: undefined, needsFfmpeg: undefined, settings })
   writeManifest(session.dir, sessionManifest(session, 'recording'))
   session.unsubscribe = host.subscribe(event => onHostEvent(session, event))
   installScript(session)
@@ -185,7 +207,7 @@ function onHostEvent(session: Session, event: WebEvent) {
     return
   }
   if (event.type === 'terminated' || event.type === 'failed') {
-    void stopRecording(session.threadId, 'The page stopped, so the recording ends there.')
+    void stopRecording(session.threadId, 'The page stopped, so the recording ends there.', 'renderer-gone')
     return
   }
   if (event.type !== 'frameMessage' || event.data?.kind !== 'record') return
@@ -222,7 +244,13 @@ function tick(session: Session) {
     if (++session.missingTicks >= 3) { void stopRecording(session.threadId, 'The tab closed, so the recording ends where the page went away.'); return }
   } else session.missingTicks = 0
   const interval = Math.round(1000 / session.settings.fps)
-  if (!session.inFlight || Date.now() - session.inFlightAt > interval * 3) {
+  if (session.inFlight && Date.now() - session.inFlightAt > interval * 3) {
+    // Capture requests the page never answers are a typed timeout, not a
+    // recording that silently holds nothing.
+    if (++session.staleSnapshots >= 20) { void stopRecording(session.threadId, 'The page stopped answering capture requests, so the recording ends there.', 'timeout'); return }
+    session.inFlight = 0
+  }
+  if (!session.inFlight) {
     session.inFlight = ++session.token
     session.inFlightAt = Date.now()
     host.snapshot(session.documentId, path.join(session.dir, 'scratch.png'), session.inFlight)
@@ -234,7 +262,11 @@ function onSnapshot(session: Session, event: WebEvent) {
   if (event.token !== session.inFlight) return
   session.inFlight = 0
   const scratch = path.join(session.dir, 'scratch.png')
-  if (!event.ok || !existsSync(scratch)) return
+  if (!event.ok || !existsSync(scratch)) {
+    if (++session.failedSnapshots >= 30) void stopRecording(session.threadId, 'The page could not be captured, so the recording ends there.', 'unavailable')
+    return
+  }
+  session.failedSnapshots = 0; session.staleSnapshots = 0
   let hash: string
   try { hash = createHash('sha1').update(readFileSync(scratch)).digest('hex') } catch { return }
   if (hash === session.lastHash) { rmSync(scratch, { force: true }); return }
@@ -245,7 +277,7 @@ function onSnapshot(session: Session, event: WebEvent) {
   patch(session.threadId, { frames: session.frames.length })
 }
 
-export async function stopRecording(threadId: string, notice?: string): Promise<void> {
+export async function stopRecording(threadId: string, notice?: string, failure?: RecordFailureKind): Promise<void> {
   const session = sessions.get(threadId)
   if (!session || session.stopping) return
   session.stopping = true
@@ -257,16 +289,16 @@ export async function stopRecording(threadId: string, notice?: string): Promise<
   const durationMs = Math.max(0, Date.now() - session.epoch)
   writeManifest(session.dir, sessionManifest(session, 'stopped', durationMs))
   patch(threadId, { phase: 'exporting' })
-  await exportSession(session.dir, { threadId, epoch: session.epoch, settings: session.settings, state: 'stopped', frames: session.frames, events: session.events, durationMs }, notice)
+  await exportSession(session.dir, { threadId, epoch: session.epoch, settings: session.settings, state: 'stopped', frames: session.frames, events: session.events, durationMs }, notice, failure)
 }
 
 /** Export a stopped session's frames into a clip and attach it. Shared by the
  *  stop path, the ffmpeg retry, and crash recovery. */
-export async function exportSession(dir: string, manifest: Manifest, notice?: string): Promise<void> {
+export async function exportSession(dir: string, manifest: Manifest, notice?: string, failure?: RecordFailureKind): Promise<void> {
   const { threadId } = manifest
   const frames = manifest.frames.filter(frame => existsSync(path.join(dir, frame.file)))
   if (!frames.length) {
-    patch(threadId, { phase: 'failed', error: 'Nothing was captured, so there is no recording to attach.', needsFfmpeg: undefined })
+    patch(threadId, { phase: 'failed', failure: failure ?? 'unavailable', error: failure === 'timeout' ? 'The page did not answer capture requests, so nothing was recorded.' : failure === 'renderer-gone' ? 'The page stopped before anything was captured, so there is no recording to attach.' : 'Nothing was captured, so there is no recording to attach.', needsFfmpeg: undefined })
     rmSync(dir, { recursive: true, force: true })
     return
   }
@@ -275,7 +307,7 @@ export async function exportSession(dir: string, manifest: Manifest, notice?: st
   const ranges = keepRanges(durationMs, activity)
   const output: OutputFrame[] = outputFrames(frames, durationMs, ranges).map(frame => ({ ...frame, file: path.join(dir, frame.file) }))
   if (!output.length) {
-    patch(threadId, { phase: 'failed', error: 'The recording held no moments to keep, so nothing was attached.', needsFfmpeg: undefined })
+    patch(threadId, { phase: 'failed', failure: failure ?? 'unavailable', error: 'The recording held no moments to keep, so nothing was attached.', needsFfmpeg: undefined })
     rmSync(dir, { recursive: true, force: true })
     return
   }
@@ -295,6 +327,7 @@ export async function exportSession(dir: string, manifest: Manifest, notice?: st
     const missing = (error as NodeJS.ErrnoException).code === 'ENOENT' || /not found|No such file|Unknown encoder/i.test(errorMessage(error))
     patch(threadId, {
       phase: 'failed',
+      failure: missing ? 'unavailable' : 'export',
       needsFfmpeg: missing || undefined,
       error: missing
         ? 'The recording is saved, but turning it into a video needs ffmpeg, which is not installed yet.'
@@ -322,12 +355,12 @@ export async function retryExport(threadId: string): Promise<void> {
   for (const dir of dirs) {
     const manifest = readManifest(dir)
     if (manifest?.threadId === threadId && manifest.state === 'stopped') {
-      patch(threadId, { phase: 'exporting', error: undefined, needsFfmpeg: undefined })
+      patch(threadId, { phase: 'exporting', error: undefined, failure: undefined, needsFfmpeg: undefined })
       await exportSession(dir, manifest)
       return
     }
   }
-  patch(threadId, { phase: 'failed', error: 'The saved recording could not be found, so there is nothing to export.', needsFfmpeg: undefined })
+  patch(threadId, { phase: 'failed', failure: 'unavailable', error: 'The saved recording could not be found, so there is nothing to export.', needsFfmpeg: undefined })
 }
 
 /** Throw a finished or failed recording away: the strip clears and any saved
@@ -336,7 +369,7 @@ export async function retryExport(threadId: string): Promise<void> {
 export function dismissRecording(threadId: string) {
   const state = recordState(threadId)
   if (state.phase === 'recording' || state.phase === 'exporting') return
-  patch(threadId, { phase: 'idle', result: undefined, error: undefined, needsFfmpeg: undefined, frames: 0, events: 0, maskedKeys: 0 })
+  patch(threadId, { phase: 'idle', result: undefined, error: undefined, failure: undefined, needsFfmpeg: undefined, frames: 0, events: 0, maskedKeys: 0 })
   for (const name of readdirSync(scratchDir())) {
     if (!name.startsWith(SESSION_PREFIX)) continue
     const dir = path.join(scratchDir(), name)
@@ -369,7 +402,7 @@ export async function recoverRecordings(): Promise<void> {
     if (manifest.state === 'exported' || sessions.has(manifest.threadId)) { rmSync(dir, { recursive: true, force: true }); continue }
     const frames = manifest.frames.filter(frame => existsSync(path.join(dir, frame.file)))
     if (frames.length < 2) {
-      patch(manifest.threadId, { phase: 'failed', error: 'A recording from before Koko closed held too little to keep, so it was discarded.' })
+      patch(manifest.threadId, { phase: 'failed', failure: 'unavailable', error: 'A recording from before Koko closed held too little to keep, so it was discarded.' })
       rmSync(dir, { recursive: true, force: true })
       continue
     }

@@ -5,6 +5,8 @@ expression: names
 - daemon.info
 - daemon.shutdown
 - daemon.activity
+- daemon.drain
+- daemon.drain_cancel
 - storage.stats
 - storage.reclaim
 - sessions.list
