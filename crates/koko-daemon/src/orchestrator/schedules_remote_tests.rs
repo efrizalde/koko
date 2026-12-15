@@ -96,6 +96,7 @@ mod schedule_remote_tests {
                     timing: ScheduleTiming::EveryHours { hours: 1, from: chrono::Utc::now() },
                     time_zone: "UTC".into(),
                     thread_policy: ScheduleThreadPolicy::NewEach,
+                    delivery: ScheduleDelivery::Queue,
                     missed: ScheduleMissed::RunOnce,
                     enabled: true,
                 })
@@ -264,6 +265,7 @@ mod schedule_remote_tests {
                 message_id: Uuid::now_v7(),
                 continue_thread: None,
                 fresh_session: false,
+                delivery: ScheduleDelivery::Queue,
                 run_id: None,
                 unattended: false,
             },
@@ -419,6 +421,7 @@ mod schedule_home_tests {
                 timing: ScheduleTiming::EveryHours { hours: 1, from: chrono::Utc::now() },
                 time_zone: "UTC".into(),
                 thread_policy: ScheduleThreadPolicy::NewEach,
+                delivery: ScheduleDelivery::Queue,
                 missed: ScheduleMissed::RunOnce,
                 enabled: true,
             }
@@ -480,6 +483,7 @@ mod schedule_home_tests {
             machine_name: "a".into(),
             thread_id: None,
             outcome: ScheduleRunOutcome::Skipped,
+            queued: false,
             reason: Some("skipped".into()),
             ended_at: None,
             check_output: None,

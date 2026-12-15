@@ -445,19 +445,31 @@ export function rewriteInlineMath(text: string): string {
   return out.join('\n')
 }
 
-function rewriteLine(line: string): string {
-  let out = ''
+type InlinePiece =
+  | { kind: 'text'; start: number; end: number }
+  | { kind: 'formula'; start: number; end: number; tex: string }
+
+/** One reading of a line: plain runs and the inline formulas found in it, by source range. */
+function scanLine(line: string): InlinePiece[] {
+  const pieces: InlinePiece[] = []
+  let textStart = 0
+  const flushText = (end: number) => {
+    if (end > textStart) pieces.push({ kind: 'text', start: textStart, end })
+  }
+  const pushFormula = (start: number, end: number, tex: string) => {
+    flushText(start)
+    pieces.push({ kind: 'formula', start, end, tex })
+    textStart = end
+  }
   let i = 0
   while (i < line.length) {
     const ch = line[i]!
     if (ch === '\\' && (line[i + 1] === '$' || line[i + 1] === '`')) {
-      out += line.slice(i, i + 2)
       i += 2
       continue
     }
     // Escaped `\\(` is literal `\` + `(`, not LaTeX inline math.
     if (ch === '\\' && line[i + 1] === '\\' && line[i + 2] === '(') {
-      out += line.slice(i, i + 3)
       i += 3
       continue
     }
@@ -466,12 +478,11 @@ function rewriteLine(line: string): string {
       if (close > i + 2 && close - (i + 2) <= INLINE_TEX_LIMIT) {
         const inner = line.slice(i + 2, close)
         if (inner.trim() && !inner.includes('\n') && !isEscapedLabel(inner)) {
-          out += wrapCodeSpan(texToUnicode(inner) || inner)
+          pushFormula(i, close + 2, inner)
           i = close + 2
           continue
         }
       }
-      out += '\\('
       i += 2
       continue
     }
@@ -479,16 +490,12 @@ function rewriteLine(line: string): string {
       let run = 0
       while (line[i + run] === '`') run++
       const close = codeSpanClose(line, i + run, run)
-      const end = close < 0 ? i + run : close + run
-      out += line.slice(i, end)
-      i = end
+      i = close < 0 ? i + run : close + run
       continue
     }
     if (ch === ']' && line[i + 1] === '(') {
       const end = line.indexOf(')', i + 2)
-      const stop = end < 0 ? line.length : end + 1
-      out += line.slice(i, stop)
-      i = stop
+      i = end < 0 ? line.length : end + 1
       continue
     }
     if (ch === '$' && line[i + 1] === '`') {
@@ -496,30 +503,120 @@ function rewriteLine(line: string): string {
       if (close > i + 2 && close - (i + 2) <= INLINE_TEX_LIMIT) {
         const inner = line.slice(i + 2, close)
         if (inner.trim()) {
-          out += wrapCodeSpan(texToUnicode(inner) || inner)
+          pushFormula(i, close + 2, inner)
           i = close + 2
           continue
         }
       }
     }
     if (ch === '$' && line[i + 1] === '$') {
-      out += '$$'
       i += 2
       continue
     }
     if (ch === '$' && opensInline(line, i)) {
       const close = inlineClose(line, i + 1)
       if (close > 0) {
-        const raw = line.slice(i + 1, close)
-        out += wrapCodeSpan(texToUnicode(raw) || raw)
+        pushFormula(i, close + 1, line.slice(i + 1, close))
         i = close + 1
         continue
       }
     }
-    out += ch
     i++
   }
-  return out
+  flushText(line.length)
+  return pieces
+}
+
+/** A reading drawn back out: text from the original line, formulas as Unicode code spans. */
+function drawLine(line: string, pieces: InlinePiece[]): string {
+  return pieces
+    .map(piece => (piece.kind === 'text' ? line.slice(piece.start, piece.end) : wrapCodeSpan(texToUnicode(piece.tex) || piece.tex)))
+    .join('')
+}
+
+/** Wrapping markers a formula may sit inside: parentheses and brackets, emphasis, strikethrough. */
+const WRAPPERS: readonly (readonly [string, string])[] = [
+  ['**', '**'],
+  ['__', '__'],
+  ['~~', '~~'],
+  ['(', ')'],
+  ['[', ']'],
+  ['{', '}'],
+  ['*', '*'],
+  ['_', '_'],
+]
+
+interface WrappedFormula {
+  /** The opening `$` and the closing `$`, by index. */
+  open: number
+  close: number
+  /** The wrapping markers' ranges, set aside (blanked) for the re-read. */
+  marks: { start: number; end: number }[]
+}
+
+/** Every `$...$` on the line that sits directly inside wrapping markers, as in `($x$)` or `**$x$**`. */
+function wrappedFormulas(line: string): WrappedFormula[] {
+  const found: WrappedFormula[] = []
+  for (let i = 0; i < line.length; i++) {
+    for (const [openMark, closeMark] of WRAPPERS) {
+      if (!line.startsWith(openMark, i)) continue
+      const open = i + openMark.length
+      if (line[open] !== '$' || line[open + 1] === '$' || line[open + 1] === '`') continue
+      if (!opensInline(line, open)) continue
+      const close = inlineClose(line, open + 1)
+      if (close < 0 || !line.startsWith(closeMark, close + 1)) continue
+      found.push({
+        open,
+        close,
+        marks: [
+          { start: i, end: open },
+          { start: close + 1, end: close + 1 + closeMark.length },
+        ],
+      })
+      break
+    }
+  }
+  return found
+}
+
+/**
+ * The composer-side guard (#75): a dollar amount or a `$skill` earlier on a line must not pair with
+ * the opening marker of a parenthesized or styled formula later on the line (`paid $5, see @a.ts
+ * and ($x$)`), swallowing the file and skill chips between them into a false formula. When the
+ * first reading closes a formula exactly at such a wrapped opening, re-read the line with the
+ * wrapping markers set aside (blanked, so every index still lines up) and keep that reading only
+ * when every formula before the false pairing survives it and each wrapped marker then opens a
+ * real formula. The markers themselves ride back in from the original text either way.
+ */
+function rewriteLine(line: string): string {
+  const pieces = scanLine(line)
+  const formulas = pieces.filter((piece): piece is Extract<InlinePiece, { kind: 'formula' }> => piece.kind === 'formula')
+  if (!formulas.length) return line
+  const wrapped = wrappedFormulas(line).filter(candidate =>
+    formulas.some(formula => formula.end === candidate.open + 1 && formula.start < candidate.open),
+  )
+  if (!wrapped.length) return drawLine(line, pieces)
+  const chars = [...line]
+  for (const candidate of wrapped) {
+    for (const mark of candidate.marks) {
+      for (let i = mark.start; i < mark.end; i++) chars[i] = ' '
+    }
+  }
+  const reread = scanLine(chars.join(''))
+  const rereadFormulas = reread.filter(
+    (piece): piece is Extract<InlinePiece, { kind: 'formula' }> => piece.kind === 'formula',
+  )
+  const falseStarts = wrapped.map(candidate =>
+    Math.min(...formulas.filter(formula => formula.end === candidate.open + 1).map(formula => formula.start)),
+  )
+  const earlier = formulas.filter(formula => formula.end <= Math.min(...falseStarts))
+  const survives = earlier.every(formula =>
+    rereadFormulas.some(other => other.start === formula.start && other.end === formula.end && other.tex === formula.tex),
+  )
+  const opens = wrapped.every(candidate =>
+    rereadFormulas.some(formula => formula.start === candidate.open && formula.end === candidate.close + 1),
+  )
+  return survives && opens ? drawLine(line, reread) : drawLine(line, pieces)
 }
 
 function codeSpanClose(line: string, from: number, run: number): number {

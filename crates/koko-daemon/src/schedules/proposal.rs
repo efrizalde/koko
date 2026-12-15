@@ -41,6 +41,7 @@ mod tests {
             timing: ScheduleTiming::Daily { time: "09:00".into() },
             time_zone: "Asia/Jakarta".into(),
             thread_policy: ScheduleThreadPolicy::NewEach,
+            delivery: ScheduleDelivery::Queue,
             missed: ScheduleMissed::default(),
             enabled: false,
         }

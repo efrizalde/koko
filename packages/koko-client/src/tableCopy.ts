@@ -153,9 +153,37 @@ function destinationAt(text: string, pos: number): { destination: string; end: n
 interface InlinePiece { text: string; code?: boolean; href?: string; strong?: boolean; emphasis?: boolean; deleted?: boolean }
 
 /**
- * A cell's inline Markdown as pieces: code spans keep their text, links keep
- * label and destination, images keep their alt text, emphasis keeps its
- * words, HTML tags drop to their inner text (`<br>` becomes a space).
+ * A formula in a cell, as written, or null: `$...$`, `$$...$$`, the backtick
+ * form, and `\(...\)` / `\[...\]` (#75). Exporting a table preserves the raw
+ * TeX, delimiters included, so the piece is the source slice itself and no
+ * emphasis or escape inside it is resolved. The currency guard matches the
+ * renderer's: a closing dollar preceded by a space or followed by a digit
+ * does not close, so prices stay prose.
+ */
+function mathAt(cell: string, i: number): string | null {
+  const rest = cell.slice(i);
+  const bracket = /^\\([[(])([\s\S]*?)\\([\])])/.exec(rest);
+  if (bracket && ((bracket[1] === "(" && bracket[3] === ")") || (bracket[1] === "[" && bracket[3] === "]")) && bracket[2]!.trim())
+    return bracket[0];
+  if (cell[i] !== "$") return null;
+  const before = cell[i - 1];
+  if (before !== undefined && /[0-9A-Za-z$\\]/.test(before)) return null;
+  const ticked = /^\$`([^`]+)`\$/.exec(rest);
+  if (ticked && ticked[1]!.trim()) return ticked[0];
+  const display = /^\$\$([^$]+)\$\$/.exec(rest);
+  if (display && display[1]!.trim() && !/^\s|\s$/.test(display[1]!)) return display[0];
+  const inline = /^\$([^$`]+)\$/.exec(rest);
+  if (!inline || !inline[1]!.trim() || /^\s|\s$/.test(inline[1]!)) return null;
+  const after = cell[i + inline[0].length];
+  if (after !== undefined && /[0-9]/.test(after)) return null;
+  return inline[0];
+}
+
+/**
+ * A cell's inline Markdown as pieces: code spans keep their text, formulas
+ * keep their raw TeX, links keep label and destination, images keep their
+ * alt text, emphasis keeps its words, HTML tags drop to their inner text
+ * (`<br>` becomes a space).
  */
 function inlinePieces(cell: string): InlinePiece[] {
   const pieces: InlinePiece[] = [];
@@ -170,6 +198,12 @@ function inlinePieces(cell: string): InlinePiece[] {
       if (text.length > 1 && text.startsWith(" ") && text.endsWith(" ") && text.trim()) text = text.slice(1, -1);
       push(text, { code: true });
       i += code[0].length;
+      continue;
+    }
+    const math = mathAt(cell, i);
+    if (math) {
+      push(math);
+      i += math.length;
       continue;
     }
     const image = /^!\[([^\]]*)\]\((?:<([^>\n]+)>|([^()\s](?:[^()\n]*?(?:\([^()\n]*\))?)*?))(?:\s+"[^"\n]*")?\s*\)/.exec(rest);
@@ -200,7 +234,13 @@ function inlinePieces(cell: string): InlinePiece[] {
     if (tag) { if (/^<br\s*\/?>$/i.test(tag[0])) push(" "); i += tag[0].length; continue; }
     // Plain run up to the next construct opener.
     let end = i + 1;
-    while (end < cell.length && !"![<*~`".includes(cell[end]!) && cell[end] !== "_") end++;
+    while (
+      end < cell.length &&
+      !"![<*~`$".includes(cell[end]!) &&
+      cell[end] !== "_" &&
+      !(cell[end] === "\\" && (cell[end + 1] === "(" || cell[end + 1] === "["))
+    )
+      end++;
     push(unescapePunctuation(cell.slice(i, end)));
     i = end;
   }

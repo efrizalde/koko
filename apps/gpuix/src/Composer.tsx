@@ -135,6 +135,7 @@ import { budgetLabel, budgetUsage, checkBudget } from '../../../packages/koko-cl
 import { pastedTextName, scanLargePaste, withPasteInline, withoutPaste, type LargePaste } from './composer/largePaste.ts'
 import { PasteNotice } from './composer/PasteNotice.tsx'
 import { BranchNotice } from './composer/BranchNotice.tsx'
+import { SnoozeStrip } from './composer/SnoozeStrip.tsx'
 import { secretMentionPart, type MentionPart } from '../../../packages/koko-client/src/userInput.ts'
 import { PanelEnter, PanelPresence } from './requests/Panel.tsx'
 import { useThreadCommands } from './composer/commands.ts'
@@ -162,6 +163,7 @@ import type { PaintTransformProps } from '@gpuix/native/host'
 import { hoverPressTransform } from './motion/press.ts'
 import { describe, machineNameOf, problemLine } from './problems/describe.ts'
 import { toastProblem } from './problems/toast.ts'
+import { undoToast } from './nav/undo.ts'
 import {
   launchNewChat,
   ensureLoaded,
@@ -208,7 +210,7 @@ import { statSync } from 'node:fs'
 import { MAX_QUOTES, mergeQuote, quoteFitsDraft, quoteParts, type Quote } from './composer/quotes.ts'
 import { QuoteChips } from './composer/QuoteChips.tsx'
 import { isGroupProject } from '../../../packages/koko-client/src/groups.ts'
-import { armedHarnessSwitch } from '../../../packages/koko-client/src/harnessSwitch.ts'
+import { pendingNextTurn } from '../../../packages/koko-client/src/harnessSwitch.ts'
 import { ArmedSwitch } from './composer/ArmedSwitch.tsx'
 import { canSteer } from '../../../packages/koko-client/src/steering.ts'
 import { choiceFor, groupCreateParams, mappedGroupChoice } from './groups/tray.ts'
@@ -273,9 +275,10 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
   const targetChanged = !!target && (target.target.provider.kind !== thread.provider.kind || target.target.provider.instance !== thread.provider.instance)
   const mode = targetChanged ? target?.pending_permission_mode ?? thread.permission_mode : thread.permission_mode
   const coordinator = !!thread.coordinator_project_id
-  // Picking another harness arms the switch for the next send (#218); the row
-  // above the composer names it, and Cancel picks the current harness back.
-  const armed = armedHarnessSwitch(thread, target?.target)
+  // Picking another model, account or harness arms it for the next send
+  // (#496, #218); the row above the composer names current and next, and
+  // Cancel picks what the thread runs back.
+  const armed = pendingNextTurn(thread, target)
   const handoffSelected =
     !!target && (targetChanged || (target.target.model ?? null) !== (thread.model ?? null) || (target.target.effort ?? null) !== (thread.effort ?? null))
   const chooseTarget = async (next: ProviderInstance, model?: string, effort?: string, inherit = !target?.account_override) => {
@@ -360,7 +363,7 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
         provider: next, project_id: ownProjectId(thread), force_refresh: force,
       })}
       placeholderEnter={placeholderEnter}
-      above={<>{armed && <ArmedSwitch thread={thread} target={armed} onCancel={() => chooseTarget(thread.provider, thread.model ?? undefined, thread.effort ?? undefined, true)} />}<BranchNotice thread={thread} active={running} /></>}
+      above={<>{armed && <ArmedSwitch thread={thread} target={armed} onCancel={() => chooseTarget(thread.provider, thread.model ?? undefined, thread.effort ?? undefined, true)} />}<BranchNotice thread={thread} active={running} /><SnoozeStrip thread={thread} /></>}
       machinePicker={thread.machineId ? <ThreadMachine machineId={thread.machineId} testId="composer-machine" /> : undefined}
       remoteMachineName={thread.machineId && thread.machineId !== machineHub().localMachineId ? machineNameOf(thread.machineId) ?? 'another machine' : undefined}
     />
@@ -1921,7 +1924,7 @@ export function ComposerView(input: ComposerViewProps) {
                       </Label>
                     </div>
                     <Button variant="ghost" size="sm" testId={`stash-restore-${entry.id}`} onClick={() => restoreStash(entry)}>Restore</Button>
-                    <IconButton testId={`stash-delete-${entry.id}`} label="Delete stashed prompt" icon={G.x} glyph={12} size="sm" onClick={() => stashes.remove(entry.id)} />
+                    <IconButton testId={`stash-delete-${entry.id}`} label="Delete stashed prompt" icon={G.x} glyph={12} size="sm" onClick={() => { stashes.remove(entry.id); undoToast('Draft discarded', () => { stashes.add(entry) }) }} />
                   </div>
                 ))}
               </div>

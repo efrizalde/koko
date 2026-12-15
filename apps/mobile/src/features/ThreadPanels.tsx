@@ -6,7 +6,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import type { AccountSummary, Thread, ThreadTargetState } from "../state/protocol";
 import { hasSignIn } from "../../../../packages/koko-client/src/machineAgents";
-import { armedHarnessSwitch, armedHarnessSwitchLabel } from "../../../../packages/koko-client/src/harnessSwitch";
+import { armedHarnessSwitchLabel, pendingNextTurn, pendingNextTurnLabel } from "../../../../packages/koko-client/src/harnessSwitch";
 import { errorText, loadThread, rpc, threadMachine } from "../state/runtime";
 import { MenuButton } from "../ui/ActionMenu";
 import { Button, ErrorBanner, Icon, T } from "../ui/primitives";
@@ -60,14 +60,14 @@ export function ThreadPanels({ thread }: { thread: Thread | null | undefined }) 
   if (!thread || !target) return null;
   return (
     <>
-      {!!armedHarnessSwitch(thread, target.target) && <ArmedSwitch thread={thread} target={target} onApplied={setTarget} />}
+      {!!pendingNextTurn(thread, target) && <ArmedSwitch thread={thread} target={target} onApplied={setTarget} />}
       {!!target.pending_permission_mode && <PermissionChange thread={thread} target={target} onApplied={setTarget} />}
       {target.quota_limited && <LimitRecovery thread={thread} />}
     </>
   );
 }
 
-/** The armed harness switch (#218): nothing has changed yet; the next send switches, Cancel leaves it untouched. */
+/** The pending next-turn pick (#496, armed harness switch #218): nothing has changed yet; the next send uses it, Cancel leaves it untouched. */
 function ArmedSwitch({ thread, target, onApplied }: { thread: Thread; target: ThreadTargetState; onApplied: (next: ThreadTargetState | null) => void }) {
   const { colors } = useTheme();
   const [busy, setBusy] = useState(false);
@@ -77,7 +77,7 @@ function ArmedSwitch({ thread, target, onApplied }: { thread: Thread; target: Th
       <View style={{ flexDirection: "row", gap: space.sm, alignItems: "center" }}>
         <Icon name="arrow.triangle.swap" size={16} color={colors.secondary} />
         <T variant="footnote" tone="secondary" style={{ flex: 1 }}>
-          {armedHarnessSwitchLabel(thread, target.target)}
+          {target.target.provider.kind !== thread.provider.kind ? armedHarnessSwitchLabel(thread, target.target) : pendingNextTurnLabel(thread, target.target)}
         </T>
         <Button
           size="medium"

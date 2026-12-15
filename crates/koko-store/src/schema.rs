@@ -1043,6 +1043,16 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX mcp_gateway_operations_started ON mcp_gateway_operations(started_at);
     COMMIT;
     ",
+    // Snooze (#47): a deadline or an indefinite flag on the thread itself, plus when
+    // the last timed snooze woke it. Only `threads.update` and the wake paths write
+    // them; a thread upsert never touches them.
+    "
+    BEGIN;
+    ALTER TABLE threads ADD COLUMN snoozed_until TEXT;
+    ALTER TABLE threads ADD COLUMN snoozed_indefinitely INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE threads ADD COLUMN snooze_woke_at TEXT;
+    COMMIT;
+    ",
     // Agent-proposed schedules (#106): `proposal` is the `ScheduleProposal` as JSON; such a schedule's `runnable` is 0
     // until a person approves its current content. `seen_at` is when a person last opened the schedule, so failed runs
     // after it count as unseen. A thread whose proposal a person discarded is remembered, so its agent asks no more.
