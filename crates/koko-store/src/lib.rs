@@ -84,6 +84,10 @@ pub struct SavedToolResult {
 /// A turn's tool calls with the sequence each started at, and the pull requests already linked to it.
 pub type TurnToolCallsAndLinks = (Vec<(EventSeq, ToolCall)>, Vec<PullRequestLink>);
 
+/// One bounded batch of provider-notice `(seq, data)` pairs, newest first,
+/// with the cursor for the next older batch (`None` when exhausted).
+pub type ProviderNoticeBatch = (Vec<(EventSeq, Option<serde_json::Value>)>, Option<EventSeq>);
+
 /// A token's stored scopes. A name this build doesn't know (written by a newer daemon, or one an older
 /// build used) is skipped, never an error: one unknown scope must not stop the daemon from starting or
 /// a client from connecting. Run an older daemon on a newer data folder and it simply lacks that scope.
@@ -2060,12 +2064,7 @@ impl Store {
     /// between batches instead of scanning its whole history under the lock.
     /// The second value is the next `before`, or `None` when the range is
     /// exhausted.
-    pub fn provider_notice_data_batch(
-        &self,
-        thread_id: ThreadId,
-        after: EventSeq,
-        before: EventSeq,
-    ) -> Result<(Vec<(EventSeq, Option<serde_json::Value>)>, Option<EventSeq>)> {
+    pub fn provider_notice_data_batch(&self, thread_id: ThreadId, after: EventSeq, before: EventSeq) -> Result<ProviderNoticeBatch> {
         const BATCH: i64 = 1024;
         let thread = thread_id.to_string();
         let (rows, next) = self.with(|c| {
