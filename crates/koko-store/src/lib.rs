@@ -1855,7 +1855,9 @@ impl Store {
                   'async_questions_requested','browser_open_requested')
                  ORDER BY seq LIMIT 20000",
             )?;
-            Ok(statement.query_map(params![thread_id.to_string(), turn_id.to_string()], row_to_event)?.collect::<rusqlite::Result<Vec<_>>>()?)
+            Ok(statement
+                .query_map(params![thread_id.to_string(), turn_id.to_string()], row_to_event)?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
         })
     }
 

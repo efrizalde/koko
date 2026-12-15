@@ -786,7 +786,7 @@ fn apply_transcript_event(
                     *complete = true;
                 }
             }
-            EventPayload::TurnCompleted { stop_reason, usage, cost_usd, duration_ms, terminal_message_id } => {
+            EventPayload::TurnCompleted { stop_reason, usage, cost_usd, duration_ms, terminal_message_id, quiet: _ } => {
                 let Some(turn_id) = turn_id else { continue };
                 last_turn_id_value = Some(turn_id);
                 mark_turn_complete(out, turn_id, lookup);
