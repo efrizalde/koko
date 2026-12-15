@@ -933,6 +933,7 @@ mod tests {
                             folder: None,
                         }],
                     },
+                    interaction_mode: Default::default(),
                 },
             )
             .unwrap();

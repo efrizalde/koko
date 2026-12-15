@@ -4481,7 +4481,14 @@ mod transcript_scan_allocation_tests {
         );
         for i in 0..260 {
             let turn = TurnId::new_v4();
-            push(turn, EventPayload::TurnStarted { message_id: MessageId::new_v4(), message: UserMessage::text(format!("turn {i}")) });
+            push(
+                turn,
+                EventPayload::TurnStarted {
+                    message_id: MessageId::new_v4(),
+                    message: UserMessage::text(format!("turn {i}")),
+                    interaction_mode: Default::default(),
+                },
+            );
             push(
                 turn,
                 EventPayload::ToolCallStarted {
