@@ -166,7 +166,11 @@ impl Delegating {
             .unwrap();
         let parent = t.fixture.store.thread_get(t.parent.id).unwrap().unwrap();
         assert_eq!((parent.model.as_deref(), parent.status), (Some("claude-opus-5-5"), ThreadStatus::Running));
-        assert_eq!(t.fixture.orchestrator.thread_target(t.parent.id).unwrap().target.model.as_deref(), Some("opus"));
+        // The first send consumed the stored alias pick (#496); the target now
+        // reads as the canonical model the thread runs, and is not pending.
+        let state = t.fixture.orchestrator.thread_target(t.parent.id).unwrap();
+        assert_eq!(state.target.model.as_deref(), Some("claude-opus-5-5"));
+        assert!(!state.pending_next_turn);
         t
     }
 
@@ -210,6 +214,22 @@ impl Delegating {
                 }
             }
             None
+        })
+        .await
+    }
+
+    /// The `attempt`-th scripted agent (0-based) whose brief mentions
+    /// `needle`: a rebuilt process is a new agent sent the same brief.
+    async fn agent_attempt(&self, needle: &str, attempt: usize) -> ScriptedChild {
+        eventually(|| async {
+            let candidates: Vec<ScriptedChild> = self.spawned.lock().unwrap().clone();
+            let mut matching = Vec::new();
+            for candidate in candidates {
+                if candidate.transcript().await.contains(needle) {
+                    matching.push(candidate);
+                }
+            }
+            matching.into_iter().nth(attempt)
         })
         .await
     }
@@ -388,7 +408,10 @@ async fn update_thread_fields_refuses_unsupported_driver_modes() {
         keep_out_of_older: None,
         diff_layout: None,
         tags: None,
+        snoozed_until: None,
+        snooze_indefinitely: None,
         move_out_of_older: false,
+        settle: false,
         interaction_mode: None,
     };
 
@@ -1704,12 +1727,16 @@ async fn model_unavailable_and_quota_endings_receipt_their_reason_once() {
     let model = t.delegate(json!({"task": "model job"})).await;
     let quota = t.delegate(json!({"task": "quota job"})).await;
     t.end_parent_turn().await;
-    t.agent("model job")
-        .await
-        .tx
-        .send(DriverEvent::TurnFailed { error: "API Error: 404 model not found: gpt-9".into(), problem: None, accounting: None })
-        .await
-        .unwrap();
+    // A model-not-found failure first rebuilds the process and resends,
+    // bounded; only the last attempt's failure is terminal.
+    for attempt in 0..super::SPAWN_ATTEMPTS {
+        t.agent_attempt("model job", attempt)
+            .await
+            .tx
+            .send(DriverEvent::TurnFailed { error: "API Error: 404 model not found: gpt-9".into(), problem: None, accounting: None })
+            .await
+            .unwrap();
+    }
     t.agent("quota job")
         .await
         .tx

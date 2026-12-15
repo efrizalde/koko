@@ -287,37 +287,80 @@ impl Orchestrator {
         }
     }
 
-    /// Provider-only context. Keep the human’s original message and the native
-    /// conversation identity; clear this durable marker only after delivery.
-    pub(super) fn workspace_transition_message(&self, thread: &Thread, message: &UserMessage) -> Result<(UserMessage, Option<EventSeq>)> {
-        let events = self.inner.store.events_for_thread(thread.id)?;
-        let mut delivered = None;
-        for event in events.iter().rev() {
-            if let EventPayload::ProviderNotice { data: Some(data), .. } = &event.payload {
+    /// How far a successful send has already checked this thread for an
+    /// undelivered checkout notice, as an event sequence. Threads from
+    /// before this was recorded have no saved position and check their
+    /// whole notice history once, on their first send.
+    fn workspace_transition_checked(&self, id: ThreadId) -> Result<EventSeq> {
+        Ok(self.inner.store.meta_get(&format!("workspace_transition_checked:{id}"))?.and_then(|saved| saved.parse().ok()).unwrap_or(0))
+    }
+
+    /// Remember that no checkout was pending through `through`. Call only
+    /// after a successful send, with the thread snapshot taken before
+    /// delivery: a checkout notice appended while the provider started has
+    /// a higher sequence and is still seen by the next send.
+    pub(super) fn mark_workspace_transition_checked(&self, id: ThreadId, through: EventSeq) -> Result<()> {
+        if through > self.workspace_transition_checked(id)? {
+            self.inner.store.meta_set(&format!("workspace_transition_checked:{id}"), &through.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// The newest checkout notice in the thread, with its sequence, reading
+    /// only provider notices in bounded batches. `after` bounds the scan
+    /// below; a delivery receipt for that checkout is reported beside it
+    /// when one sits above it, however many batches separate the two.
+    fn latest_workspace_transition(&self, id: ThreadId, after: EventSeq) -> Result<Option<(EventSeq, serde_json::Value, bool)>> {
+        let mut before = i64::MAX;
+        let mut delivered: Option<EventSeq> = None;
+        loop {
+            let (notices, next) = self.inner.store.provider_notice_data_batch(id, after, before)?;
+            for (seq, data) in notices {
+                let Some(data) = data else { continue };
                 if let Some(sequence) = data.get("workspace_transition_delivered").and_then(serde_json::Value::as_i64) {
-                    delivered = Some(sequence);
+                    delivered = Some(delivered.map_or(sequence, |seen| seen.max(sequence)));
                 }
                 if let Some(change) = data.get("workspace_transition") {
-                    if delivered.is_some_and(|sequence| sequence >= event.seq) {
-                        break;
-                    }
-                    let checkout = if change["verified"].as_bool() == Some(false) {
-                        "attempted checkout (PR identity was not verified) for"
-                    } else {
-                        "checked out"
-                    };
-                    let mut text = format!(
-                        "Koko workspace update requested by the human: {checkout} pull request #{} on branch {} at {}. This is the same conversation and working directory. Earlier discussion may describe the previous checkout; inspect the current branch and files before editing.\n\n",
-                        change["number"],
-                        change["branch"].as_str().unwrap_or("unknown"),
-                        change["head"].as_str().unwrap_or("unknown")
-                    );
-                    truncate_utf8(&mut text, 4096);
-                    let mut message = message.clone();
-                    message.parts.insert(0, ContentPart::Text { text });
-                    return Ok((message, Some(event.seq)));
+                    let is_delivered = delivered.is_some_and(|sequence| sequence >= seq);
+                    return Ok(Some((seq, change.clone(), is_delivered)));
                 }
             }
+            match next {
+                Some(next) if next > after => {
+                    before = next;
+                    // The store mutex is not fair: re-locking at once would
+                    // win against a waiting thread nearly every time.
+                    std::thread::yield_now();
+                }
+                _ => return Ok(None),
+            }
+        }
+    }
+
+    /// Provider-only context. Keep the human’s original message and the native
+    /// conversation identity; clear this durable marker only after delivery.
+    /// Only notices newer than the last successful send's checked position
+    /// are read, so a long thread's history costs nothing per send.
+    pub(super) fn workspace_transition_message(&self, thread: &Thread, message: &UserMessage) -> Result<(UserMessage, Option<EventSeq>)> {
+        let checked = self.workspace_transition_checked(thread.id)?;
+        if let Some((seq, change, delivered)) = self.latest_workspace_transition(thread.id, checked)?
+            && !delivered
+        {
+            let checkout = if change["verified"].as_bool() == Some(false) {
+                "attempted checkout (PR identity was not verified) for"
+            } else {
+                "checked out"
+            };
+            let mut text = format!(
+                "Koko workspace update requested by the human: {checkout} pull request #{} on branch {} at {}. This is the same conversation and working directory. Earlier discussion may describe the previous checkout; inspect the current branch and files before editing.\n\n",
+                change["number"],
+                change["branch"].as_str().unwrap_or("unknown"),
+                change["head"].as_str().unwrap_or("unknown")
+            );
+            truncate_utf8(&mut text, 4096);
+            let mut message = message.clone();
+            message.parts.insert(0, ContentPart::Text { text });
+            return Ok((message, Some(seq)));
         }
         Ok((message.clone(), None))
     }
@@ -437,12 +480,10 @@ impl Orchestrator {
     }
 
     pub(super) async fn pr_repair_receipt_matches(&self, thread: &Thread, p: &PrActionParams) -> Result<bool> {
-        let events = self.inner.store.events_for_thread(thread.id)?;
-        let receipt = events.iter().rev().find_map(|event| match &event.payload {
-            EventPayload::ProviderNotice { data: Some(data), .. } => data.get("workspace_transition"),
-            _ => None,
-        });
-        let Some(receipt) = receipt else { return Ok(false) };
+        // Repair matches the latest checkout even after its context was
+        // delivered and later sends checked past it, so this scan ignores
+        // the checked position and the delivery receipt alike.
+        let Some((_, receipt, _)) = self.latest_workspace_transition(thread.id, 0)? else { return Ok(false) };
         let repo = Repo::new(&thread.cwd);
         let branch = repo.current_branch().await;
         Ok(receipt["number"].as_u64() == Some(p.number)

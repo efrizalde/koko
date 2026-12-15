@@ -237,6 +237,13 @@ fn schedules_wire_shape_is_stable() {
     .unwrap();
     assert!(draft.enabled);
     assert_eq!((draft.thread_policy, draft.missed), (ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce));
+    // Delivery (#531) defaults to queue and is omitted at the default, so older paired machines
+    // still decode every schedule row; steer-or-start is the only value that travels.
+    assert_eq!(draft.delivery, ScheduleDelivery::Queue);
+    assert!(serde_json::to_value(&draft).unwrap().get("delivery").is_none());
+    let mut steering = draft.clone();
+    steering.delivery = ScheduleDelivery::SteerOrStart;
+    assert_eq!(serde_json::to_value(&steering).unwrap()["delivery"], "steer_or_start");
     assert_eq!(serde_json::to_value(SystemRowKind::Schedule).unwrap(), "schedule");
     assert_eq!(SCHEDULES_CHANGED_NOTIFICATION, "schedules.changed");
 }

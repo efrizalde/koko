@@ -264,9 +264,14 @@ expression: schema_for!(Settings)
       }
     },
     "older_after": {
-      "description": "How long a thread goes without a turn before it moves to its project's Older group.",
+      "description": "How long a thread goes without a turn before it auto-settles.",
       "$ref": "#/$defs/OlderAfter",
       "default": "seven_days"
+    },
+    "acp_idle_limit": {
+      "description": "How long an ACP agent may go without turn progress before Koko fails the turn as\nstopped responding. Applies to turns started after the change.",
+      "$ref": "#/$defs/AcpIdleLimit",
+      "default": "provider_default"
     },
     "accounts_shared": {
       "description": "Accounts across machines: the same on every machine of the network, kept in step by the\ndaemons themselves (`peer.accounts.sync`). Each daemon maps a key to its own login by email.",
@@ -1015,13 +1020,31 @@ expression: schema_for!(Settings)
       }
     },
     "OlderAfter": {
-      "description": "\"Move inactive threads to Older\": how long a top-level thread goes without a turn before the daemon moves it to\nits project's Older group. Moving never archives a thread or touches its worktree.",
+      "description": "Auto-settle: how long a top-level thread goes without a turn before the daemon settles it.\nSettling never archives a thread or touches its worktree.",
       "type": "string",
       "enum": [
         "never",
+        "thirty_minutes",
+        "two_hours",
+        "one_day",
         "three_days",
         "seven_days",
         "thirty_days"
+      ]
+    },
+    "AcpIdleLimit": {
+      "description": "The idle-progress watchdog for ACP turns: an agent that stays alive but makes no turn\nprogress (content, tool calls, plan updates) for this long has its turn failed as\nstopped responding, instead of showing \"Working\" forever. Waiting on the user or on a\nrunning tool, and host sleep, never count. `ProviderDefault` keeps each ACP flavor's\nown generous bound; a fixed choice replaces it for every flavor; `Off` removes the\nbackstop, so a wedged agent can hold its turn (and the messages queued behind it)\nuntil the user interrupts it.",
+      "type": "string",
+      "enum": [
+        "provider_default",
+        "five_minutes",
+        "ten_minutes",
+        "fifteen_minutes",
+        "twenty_minutes",
+        "thirty_minutes",
+        "sixty_minutes",
+        "two_hours",
+        "off"
       ]
     },
     "AccountsShared": {

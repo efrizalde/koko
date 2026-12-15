@@ -58,6 +58,8 @@ import { G } from '../composer/glyphs.ts'
 import { N } from './glyphs.ts'
 import { canMoveNavHistory, goBack, goForward, goPage, isNavEntryValid, newThread, openThread } from './history.ts'
 import { goToNextAttention, markThreadUnread } from './attention.ts'
+import { setThreadSettled } from './actions.ts'
+import { toastProblem } from '../problems/toast.ts'
 import { chordCaps, commandChord } from './keybindings.ts'
 import { SWITCHER_COMMAND, switchToPreviousThread, switcherList } from './threadSwitcher.ts'
 import { canMarkUnread } from '../../../../packages/koko-client/src/threadAttention.ts'
@@ -115,6 +117,7 @@ function PaletteDialog() {
   const selectedId = useApp((s) => s.selectedId)
   const pending = useNav((s) => s.pending)
   const selectedThread = selectedId ? threads.find((thread) => thread.id === selectedId) : undefined
+  const selectedSettled = useNav((s) => !!(selectedId && (selectedThread?.older_at || s.settled[selectedId] || Object.keys(s.settled).some((key) => key.endsWith(`:${selectedId}`)))))
   const canMark = !!selectedThread && canMarkUnread(selectedThread, { pending })
   // Where "Add a secret" writes: the open thread's workspace, or the draft project's folder.
   const secretProjectId = useApp((s) => (!s.selectedId && s.draft.projectId && !isFreeChatProject(s.draft.projectId) ? s.draft.projectId : null))
@@ -242,6 +245,16 @@ function PaletteDialog() {
         : []),
       ...(!settingsOpen && canMoveNavHistory(history, 1, isNavEntryValid)
         ? [{ id: 'go-forward', label: 'Go forward', keywords: 'forward next history navigate', group: 'Suggested' as const, icon: <Icon source={N.arrowRight} size={15} color={muted(t, 1)} />, meta: kbd(shortcutCaps(SHORTCUT.forward)), run: () => void goForward() }]
+        : []),
+      ...(selectedThread && page === 'home' && !selectedThread.coordinator_project_id && selectedThread.status !== 'running' && selectedThread.status !== 'awaiting-approval' && selectedThread.status !== 'archived'
+        ? [{
+            id: 'settle-thread',
+            label: selectedSettled ? 'Reopen thread' : 'Settle thread',
+            keywords: 'settle reopen done shelf inactive thread',
+            group: 'Suggested' as const,
+            icon: <Icon source={selectedSettled ? N.backToParent : N.circleCheck} size={15} color={muted(t, 1)} />,
+            run: () => void setThreadSettled(selectedThread, !selectedSettled).catch((e) => toastProblem(e, { action: selectedSettled ? 'reopen the thread' : 'settle the thread', projectId: selectedThread.project_id })),
+          }]
         : []),
       ...(selectedId && canMark && page === 'home'
         ? [{ id: 'mark-unread', label: 'Mark thread unread', keywords: 'unread mark flag later revisit attention', group: 'Suggested' as const, icon: <Icon source={N.bell} size={15} color={muted(t, 1)} />, meta: kbd(shortcutCaps(SHORTCUT.markUnread)), run: () => markThreadUnread(selectedId) }]
@@ -434,7 +447,7 @@ function PaletteDialog() {
       return { groups: grouped([...rest, ...threadRows]), counts, archivedLoaded }
     }
     return { groups: grouped(activeMatched), counts, archivedLoaded }
-  }, [archived, notes, threads, projects, taskMap, spaceId, spaces, spacesOn, selectedId, canMark, secretProjectId, inSplit, history, settingsOpen, page, query, tab, t, renamable, groupsOn, renderer])
+  }, [archived, notes, threads, projects, taskMap, spaceId, spaces, spacesOn, selectedId, selectedThread, selectedSettled, canMark, secretProjectId, inSplit, history, settingsOpen, page, query, tab, t, renamable, groupsOn, renderer])
 
   const flat = groups.flatMap((g) => g.items)
   const active = Math.min(highlight, Math.max(0, flat.length - 1))

@@ -1,11 +1,12 @@
-// The Older group at the bottom of each project's thread list. The daemon decides which threads are inactive
-// (`Thread.older_at`, `crates/koko-daemon/src/orchestrator/older.rs`); a client only knows what its reader has seen,
-// so a thread that asks for the reader (unread, failed, waiting) stays in the main list until that is dealt with.
-// GPUIX and mobile both group with these rules.
+// The Settled group at the bottom of each project's thread list. The daemon decides which threads are settled
+// (`Thread.older_at`, `crates/koko-daemon/src/orchestrator/older.rs`): settled by hand, or auto-settled after
+// the inactivity setting. A client only knows what its reader has seen, so a thread that asks for the reader
+// (unread, failed, waiting) stays in the main list until that is dealt with. GPUIX and mobile both group
+// with these rules.
 import { attentionKind, type AttentionSignals } from "./threadAttention.ts";
 import type { OlderAfter, Thread } from "./types.ts";
 
-/** Whether a listed thread belongs in its project's Older group. */
+/** Whether a listed thread belongs in its project's Settled group. */
 export function inOlder(thread: Thread, signals: AttentionSignals = {}): boolean {
   if (!thread.older_at || thread.pinned || thread.keep_out_of_older) return false;
   if (thread.status !== "idle" && thread.status !== "failed") return false;
@@ -13,7 +14,7 @@ export function inOlder(thread: Thread, signals: AttentionSignals = {}): boolean
   return attentionKind(thread, signals) === null;
 }
 
-/** A project's threads split into the main list and the Older group, each in the order given. */
+/** A project's threads split into the main list and the Settled group, each in the order given. */
 export function splitOlder<T extends Thread>(threads: readonly T[], signals: AttentionSignals = {}): { recent: T[]; older: T[] } {
   const recent: T[] = [];
   const older: T[] = [];
@@ -21,9 +22,12 @@ export function splitOlder<T extends Thread>(threads: readonly T[], signals: Att
   return { recent, older };
 }
 
-/** The choices of "Move inactive threads to Older", in menu order. */
+/** The choices of "Auto-settle inactive threads", in menu order. */
 export const OLDER_AFTER_CHOICES: readonly { value: OlderAfter; label: string }[] = [
   { value: "never", label: "Never" },
+  { value: "thirty_minutes", label: "30 minutes" },
+  { value: "two_hours", label: "2 hours" },
+  { value: "one_day", label: "1 day" },
   { value: "three_days", label: "3 days" },
   { value: "seven_days", label: "7 days" },
   { value: "thirty_days", label: "30 days" },

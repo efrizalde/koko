@@ -197,6 +197,22 @@ impl Pair {
         .await
     }
 
+    /// The `attempt`-th scripted agent (0-based) whose brief mentions
+    /// `needle`: a rebuilt process is a new agent sent the same brief.
+    async fn agent_attempt(&self, needle: &str, attempt: usize) -> ScriptedChild {
+        eventually(|| async {
+            let candidates: Vec<ScriptedChild> = self.spawned.lock().unwrap().clone();
+            let mut matching = Vec::new();
+            for candidate in candidates {
+                if candidate.transcript().await.contains(needle) {
+                    matching.push(candidate);
+                }
+            }
+            matching.into_iter().nth(attempt)
+        })
+        .await
+    }
+
     /// End the parent's turn so results queue instead of steering.
     async fn end_parent_turn(&self) {
         self.fixture
@@ -373,13 +389,18 @@ async fn a_remote_model_unavailable_ending_receipts_its_reason_once() {
     let Some(p) = Pair::new().await else { return };
     let started = p.delegate(json!({"task": "Use the missing model"})).await;
     let task_id = task_id_of(&started);
-    let agent = p.agent("Use the missing model").await;
+    p.agent("Use the missing model").await;
     p.end_parent_turn().await;
-    agent
-        .tx
-        .send(DriverEvent::TurnFailed { error: "API Error: 404 model not found: gpt-9".into(), problem: None, accounting: None })
-        .await
-        .unwrap();
+    // A model-not-found failure first rebuilds the process and resends,
+    // bounded; only the last attempt's failure is terminal.
+    for attempt in 0..super::SPAWN_ATTEMPTS {
+        p.agent_attempt("Use the missing model", attempt)
+            .await
+            .tx
+            .send(DriverEvent::TurnFailed { error: "API Error: 404 model not found: gpt-9".into(), problem: None, accounting: None })
+            .await
+            .unwrap();
+    }
     eventually(|| async { Some(p.results()).filter(|items| !items.is_empty()) }).await;
     tokio::time::sleep(Duration::from_millis(400)).await;
     let items = p.results();

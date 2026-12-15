@@ -28,6 +28,8 @@ type Dialog =
   | { kind: 'crash'; draft: ProblemReport }
   /** Add a workspace secret through the masked prompt (`dialogs/AddSecret.tsx`); the thread's workspace, or the project's. */
   | { kind: 'secret'; threadId?: string; projectId?: string }
+  /** Snooze a thread: presets plus a custom time (`dialogs/Snooze.tsx`). */
+  | { kind: 'snooze'; threadId: string }
 let dialog: Dialog | null = null
 const listeners = new Set<() => void>()
 export type WorkspaceDialog = NonNullable<typeof dialog>

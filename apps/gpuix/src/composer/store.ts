@@ -49,6 +49,7 @@ import type {
   ContentPart,
 } from '../../../../packages/koko-client/src/types.ts'
 import type { DraftReferences } from './Completion.tsx'
+import type { CompareSelection } from './compare.ts'
 import type { Quote } from './quotes.ts'
 import type { FavoriteModel } from '../../../../packages/koko-client/src/models.ts'
 import { gpuixCacheDir } from '../platform/os.ts'
@@ -74,6 +75,10 @@ export interface DraftChoices {
   /** The selection this new chat was started from (#290), recorded on the thread at create. One chat only:
    *  never saved as a standing choice, cleared once the chat is sent. */
   quotedFrom?: QuotedFrom | null
+  /** The model-comparison routes picked by shift-clicking models (#42). Part of the draft: moving the
+   *  draft to another machine's project keeps the set (routes resolve there at send), and a sent
+   *  comparison clears it like `quotedFrom`. One route or none is an ordinary send. */
+  compare?: CompareSelection[] | null
 }
 
 /** What the composer reads from another machine: its agents, accounts and settings (the local ones are `ComposerData`'s own). */
@@ -157,7 +162,8 @@ export function patch(next: Partial<ComposerData> | ((d: ComposerData) => Partia
 }
 
 /** What survives a restart: a group chat's repositories and branches, and a quoted selection's source, are
- *  picked for one chat, never remembered for the next. */
+ *  picked for one chat, never remembered for the next. Comparison routes survive too: they are the
+ *  draft's own state until it sends. */
 const savedDraft = ({ group: _group, quotedFrom: _quotedFrom, ...draft }: DraftChoices): DraftChoices => draft
 
 export function patchDraft(next: Partial<DraftChoices>, paneId = getFocusedPaneId()) {
@@ -880,6 +886,8 @@ export function launchNewChat(opts: {
   messageId?: string
   /** The chat is made on another machine (`thread.machineId`); its name says who a waiting send waits for. */
   machine?: { id: MachineId; name: string }
+  /** Switch the pane to the new thread (the default). A comparison's other runs start without stealing the page. */
+  select?: boolean
 }): ThreadId {
   const paneId = opts.paneId ?? getFocusedPaneId()
   const client = rpc()
@@ -895,7 +903,7 @@ export function launchNewChat(opts: {
     // The list catches up behind the page; nothing waits for it.
     if (localClient() === client) void refreshLists()
   }))
-  void selectPaneThread(paneId, opts.threadId)
+  if (opts.select !== false) void selectPaneThread(paneId, opts.threadId)
   return opts.threadId
 }
 

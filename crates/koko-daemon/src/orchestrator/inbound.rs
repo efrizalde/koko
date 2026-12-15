@@ -263,6 +263,13 @@ impl Orchestrator {
                 "Renaming a thread on {machine} needs its thread_id. Leave out `machine` and `thread_id` to rename your own thread."
             );
         }
+        if name == super::snooze::TOOL
+            && arguments.get("thread_id").and_then(Value::as_str).and_then(|id| Uuid::parse_str(id).ok()).is_none()
+        {
+            anyhow::bail!(
+                "Snoozing a thread on {machine} needs its thread_id. Leave out `machine` and `thread_id` to snooze your own thread."
+            );
+        }
         // Work another machine started here may not reach a third machine (§6.3: hops == 1).
         anyhow::ensure!(
             !super::fork_machine::second_hop(thread) && thread.inbound.is_none(),
@@ -482,6 +489,9 @@ impl Orchestrator {
         // would land on the inbound record thread (#416).
         if tool == super::thread_rename::TOOL && forward::changes_thread(&tool, &args).is_none() {
             return Err(RpcError::invalid_params("thread_id is required to rename a thread on another machine"));
+        }
+        if tool == super::snooze::TOOL && forward::changes_thread(&tool, &args).is_none() {
+            return Err(RpcError::invalid_params("thread_id is required to snooze a thread on another machine"));
         }
         // A machines listing only reads what this machine says about itself: answer it directly,
         // without a record thread, session or turn (and without the result cache: a listing is
@@ -745,6 +755,9 @@ impl Orchestrator {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            snoozed_until: None,
+            snoozed_indefinitely: false,
+            snooze_woke_at: None,
             archived_with: None,
             diff_layout: None,
             interaction_mode: Default::default(),
@@ -752,6 +765,7 @@ impl Orchestrator {
             tags: Vec::new(),
             latest_reply_preview: None,
             quoted_from: None,
+            comparison_group_id: None,
             read_only: false,
             subagent: None,
             delegation: None,
@@ -786,6 +800,7 @@ impl Orchestrator {
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
             released: std::sync::atomic::AtomicBool::new(false),
             retained: std::sync::atomic::AtomicBool::new(false),
+            catalog_broken: std::sync::atomic::AtomicBool::new(false),
             stop_cleanup: std::sync::atomic::AtomicBool::new(false),
             turn: AsyncMutex::new(Some(ActiveTurn {
                 response_id: Uuid::now_v7(),
@@ -1157,6 +1172,7 @@ fn operate_summary(tool: &str, args: &Value) -> String {
         "koko_thread_send" => format!("send a message to a thread: {}", text("body")),
         "koko_thread_interrupt" => "interrupt a thread".to_string(),
         "koko_thread_rename" => format!("rename a thread to \"{}\"", text("title")),
+        "koko_thread_snooze" => "snooze a thread".to_string(),
         "koko_preview_open" => format!("show {} in Preview", text("target")),
         other => format!("run {other}"),
     }

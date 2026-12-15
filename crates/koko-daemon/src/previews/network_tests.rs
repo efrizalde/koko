@@ -164,6 +164,7 @@ async fn run_server_preview() {
             members: None,
             base_branches: None,
             quoted_from: None,
+            comparison_group_id: None,
             pin_account: false,
         })
         .await

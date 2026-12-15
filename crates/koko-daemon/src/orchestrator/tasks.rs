@@ -315,6 +315,7 @@ impl Orchestrator {
                         members: None,
                         base_branches: None,
                         quoted_from: None,
+                        comparison_group_id: None,
                     },
                     client_thread.unwrap_or_else(Uuid::now_v7),
                 )
@@ -579,6 +580,7 @@ impl Orchestrator {
                     members: None,
                     base_branches: None,
                     quoted_from: None,
+                    comparison_group_id: None,
                 },
                 Uuid::now_v7(),
             )
@@ -1748,6 +1750,9 @@ mod tests {
                 moved: None,
                 older_at: None,
                 keep_out_of_older: false,
+                snoozed_until: None,
+                snoozed_indefinitely: false,
+                snooze_woke_at: None,
                 archived_with: None,
                 diff_layout: None,
                 interaction_mode: Default::default(),
@@ -1755,6 +1760,7 @@ mod tests {
                 tags: Vec::new(),
                 latest_reply_preview: None,
                 quoted_from: None,
+                comparison_group_id: None,
                 read_only: false,
                 subagent: None,
                 delegation: None,

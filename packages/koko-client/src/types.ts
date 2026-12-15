@@ -235,6 +235,8 @@ export interface AcpAgent {
 export interface SessionTarget { provider: ProviderInstance; model?: string | null; effort?: string | null }
 export interface ThreadTargetState {
   target: SessionTarget;
+  /** A manually chosen next-turn target is stored and differs from what the thread runs now. Absent on older daemons. */
+  pending_next_turn?: boolean;
   native_session_id?: string | null;
   account_override: boolean;
   effective_permission_mode: PermissionMode;
@@ -466,10 +468,16 @@ export interface Thread {
   inbound?: InboundInfo | null;
   /** Set while "Continue on…" moves this thread (`departing`: it takes no messages) and after it moved (`departed`: read-only, with a link). */
   moved?: MoveInfo | null;
-  /** Set while the thread sits in its project's Older group (no turn for the `older_after` setting's time). Only the daemon sets it; group with `splitOlder`. */
+  /** Set while the thread is settled, by hand or after the `older_after` auto-settle time. Only the daemon sets it; group with `splitOlder`. */
   older_at?: string | null;
-  /** The person chose "Never move to Older" for this thread. */
+  /** The person chose "Never auto-settle" for this thread. */
   keep_out_of_older?: boolean;
+  /** Set while snoozed until a deadline (#47): out of the active and needs-attention lists until it wakes. */
+  snoozed_until?: string | null;
+  /** Snoozed with no deadline; only Wake or an early-wake event brings it back. Never with `snoozed_until`. */
+  snoozed_indefinitely?: boolean;
+  /** When the last timed snooze reached its deadline: clients restore unread and remind at most once per value. */
+  snooze_woke_at?: string | null;
   /**
    * Plain text of the latest completed main-agent reply, Markdown stripped and cut to about 240 characters with
    * "…". Filled on `threads.list`, `threads.get` and peer list snapshots, never on a thread inside an event: keep
@@ -515,6 +523,12 @@ export interface Thread {
    * over. Only the daemon sets it; the source thread is never changed.
    */
   forked_from?: ForkLineage | null;
+  /**
+   * Set when this thread is one run of a model comparison (#42): siblings
+   * started from the same prompt share the id, for cross-linking. Written
+   * once at creation; archiving one sibling never affects the others.
+   */
+  comparison_group_id?: string | null;
 }
 
 /** Where a thread started from a quoted selection came from (#290). */
@@ -2555,6 +2569,8 @@ export interface ThreadsCreateParams {
   base_branches?: Record<string, string>;
   /** The selection this chat was started from (#290); the quoted text travels in `message`. */
   quoted_from?: QuotedFrom;
+  /** The model-comparison group this run belongs to (#42); recorded on the thread. */
+  comparison_group_id?: string;
 }
 
 export interface ThreadsGetParams {
@@ -3188,6 +3204,8 @@ export interface SchedulesDeleteResult {
   unreachable?: string[];
 }
 export type ScheduleMissed = "run_once" | "skip";
+/** How a run for a kept thread is delivered while a turn is in progress (#531). Absent means `"queue"`. */
+export type ScheduleDelivery = "queue" | "steer_or_start";
 
 export interface ScheduleDraft {
   /** Empty: the prompt's first line. */
@@ -3208,6 +3226,8 @@ export interface ScheduleDraft {
   /** IANA name; empty for the home machine's zone. */
   time_zone: string;
   thread_policy: ScheduleThreadPolicy;
+  /** Absent from older daemons and for the default: queue behind the running turn. */
+  delivery?: ScheduleDelivery;
   missed: ScheduleMissed;
   enabled: boolean;
 }
@@ -3229,6 +3249,8 @@ export interface ScheduleRun {
   machine_name: string;
   thread_id?: ThreadId | null;
   outcome: ScheduleRunOutcome;
+  /** A steer-or-start prompt waiting in the thread's queue: outcome stays `"starting"` until delivery. */
+  queued?: boolean;
   reason?: string | null;
   /** When its turn ended, here or as the machine that ran it reported. */
   ended_at?: string | null;
@@ -3336,15 +3358,21 @@ export interface ThreadsUpdateParams {
   permission_mode?: PermissionMode;
   model?: string;
   effort?: string;
-  /** "Never move to Older" (`true`) or its reversal. Setting it takes the thread out of Older. */
+  /** "Never auto-settle" (`true`) or its reversal. Setting it reopens a settled thread. */
   keep_out_of_older?: boolean;
-  /** "Move out of Older": back to the top of its list, with its inactivity clock started again. */
+  /** Settle the thread now, whatever the auto-settle setting says; clears any exemption. */
+  settle?: boolean;
+  /** Reopen a settled thread: back to the top of its list, with its inactivity clock started again. */
   move_out_of_older?: boolean;
   /**
    * The thread's own diff layout. Absent leaves it as it is; null resets the
    * thread to the client's default; a value remembers it for this thread only.
    */
   diff_layout?: DiffLayout | null;
+  /** Snooze until this instant; absent leaves the snooze, null wakes the thread. */
+  snoozed_until?: string | null;
+  /** Snooze with no deadline (`true`) or clear an indefinite snooze (`false`). */
+  snooze_indefinitely?: boolean;
   /** The thread's tags, replaced whole; absent leaves them, `[]` clears them. */
   tags?: string[];
   /** The thread's interaction mode (#111); absent leaves it, `default` resets it. */
@@ -3367,6 +3395,8 @@ export interface ThreadsArchivePreviewParams {
 /** Bring an archived thread back as idle; its worktree returns with the next message. Children archived with it return too; separately archived children stay. */
 export interface ThreadsUnarchiveParams {
   thread_id: ThreadId;
+  /** Archive Undo: restore this pre-archive `updated_at` so the thread keeps its exact place. */
+  restore_updated_at?: string;
 }
 
 export interface ThreadsSendParams {
@@ -3482,6 +3512,8 @@ export interface ThreadsForkParams {
   environment: ForkEnvironment;
   /** Absent names the fork after the source. */
   title?: string | null;
+  /** Absent inherits the source's mode. Side chats pass `supervised`. */
+  permission_mode?: PermissionMode | null;
   /** Repeating a call with the same id returns the fork it already made. */
   operation_id?: string | null;
 }
@@ -3867,8 +3899,11 @@ export interface Settings {
   network?: NetworkSettings;
   /** When long threads are compacted. Absent from a daemon older than 0.24 (When you return, harness thresholds). */
   compaction?: CompactionSettings;
-  /** "Move inactive threads to Older". Absent from a daemon older than 0.25 (no Older group). */
+  /** "Auto-settle inactive threads". Absent from a daemon older than 0.25 (no Settled group). */
   older_after?: OlderAfter;
+  /** How long an ACP agent may go without turn progress before its turn fails as stopped
+   * responding. Absent: each agent's own default bound. Applies to new turns only. */
+  acp_idle_limit?: AcpIdleLimit;
   /** What happens when a thread settles, by project id. Absent: everything off. */
   thread_cleanup?: Record<string, ThreadCleanupSettings>;
   /** Per-model prices and model mappings for usage cost totals. Absent: agent-reported costs only. */
@@ -3910,8 +3945,21 @@ export interface UsageSettings {
   model_mappings?: ModelMapping[];
 }
 
-/** How long a top-level thread goes without a turn before it moves to its project's Older group. */
-export type OlderAfter = "never" | "three_days" | "seven_days" | "thirty_days";
+/** How long a top-level thread goes without a turn before it auto-settles. */
+export type OlderAfter = "never" | "thirty_minutes" | "two_hours" | "one_day" | "three_days" | "seven_days" | "thirty_days";
+
+/** The ACP idle-progress watchdog bound: each agent's own default, a fixed number of
+ * minutes without progress, or off (a wedged agent then holds its turn until stopped). */
+export type AcpIdleLimit =
+  | "provider_default"
+  | "five_minutes"
+  | "ten_minutes"
+  | "fifteen_minutes"
+  | "twenty_minutes"
+  | "thirty_minutes"
+  | "sixty_minutes"
+  | "two_hours"
+  | "off";
 
 /** Limits for `koko_agent_delegate`, read each time an agent delegates. */
 export interface OrchestrationSettings {

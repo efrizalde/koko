@@ -771,14 +771,30 @@ pub struct Thread {
     /// a native fork falls back to reconstruction at the first send.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forked_from: Option<ForkLineage>,
-    /// Set while the thread sits in its project's Older group: no turn ran for the `older_after` setting's time.
-    /// Only the daemon moves a thread there (never a pinned, busy, child or opted-out one); a new turn, "Move out of
-    /// Older" and unarchiving take it out. Older threads are listed like any other; clients group them.
+    /// Set while the thread is settled: the person settled it, or no turn ran for the `older_after`
+    /// auto-settle setting's time. A new turn, reopening and unarchiving take it out; pinned, busy, waiting,
+    /// child and opted-out threads never auto-settle. Settled threads are listed like any other; clients group them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub older_at: Option<DateTime<Utc>>,
-    /// The person chose "Never move to Older" for this thread.
+    /// The person chose "Never auto-settle" for this thread.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub keep_out_of_older: bool,
+    /// Set while the thread is snoozed until a deadline: it leaves the active and
+    /// needs-attention lists and wakes at this time, or earlier on an approval, a
+    /// question, a failure or a new message. Snooze is metadata on the thread,
+    /// written only by `threads.update` and the wake paths; a thread upsert never
+    /// touches it, so a stale copy cannot unsnooze it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snoozed_until: Option<DateTime<Utc>>,
+    /// Snoozed with no deadline: only a manual Wake (or an early-wake event) brings
+    /// it back. Never set together with `snoozed_until`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub snoozed_indefinitely: bool,
+    /// When the last timed snooze reached its deadline and woke the thread. Clients
+    /// compare it with what they have seen to restore unread and post at most one
+    /// reminder per snooze; a new snooze clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snooze_woke_at: Option<DateTime<Utc>>,
     /// The plain text of the latest completed main-agent reply (Markdown stripped, about 240 characters, cut on a
     /// word with "…"), for thread lists. Never tool output, reasoning or subagent prose. The daemon fills it on
     /// `threads.list`, `threads.get` and the peer list snapshot only; it is not stored with the row, so a thread
@@ -822,6 +838,12 @@ pub struct Thread {
     /// agent. Bounded by [`normalize_thread_tags`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
+    /// Set when this thread is one run of a model comparison (#42): every
+    /// sibling started from the same prompt carries the same group id, so
+    /// clients can cross-link them. Written once at creation; settling or
+    /// archiving one sibling never touches the others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comparison_group_id: Option<String>,
 }
 
 /// The most tags one thread carries: enough to organize, few enough that a
@@ -3526,8 +3548,12 @@ pub struct Settings {
     pub network: NetworkSettings,
     /// When long threads are compacted.
     pub compaction: CompactionSettings,
-    /// How long a thread goes without a turn before it moves to its project's Older group.
+    /// How long a thread goes without a turn before it auto-settles.
     pub older_after: OlderAfter,
+    /// How long an ACP agent may go without turn progress before Koko fails the turn as
+    /// stopped responding. Applies to turns started after the change.
+    #[serde(default)]
+    pub acp_idle_limit: AcpIdleLimit,
     /// Accounts across machines: the same on every machine of the network, kept in step by the
     /// daemons themselves (`peer.accounts.sync`). Each daemon maps a key to its own login by email.
     #[serde(default, skip_serializing_if = "AccountsShared::is_empty")]
@@ -3775,12 +3801,15 @@ pub struct OfferDismissal {
     pub fingerprint: String,
 }
 
-/// "Move inactive threads to Older": how long a top-level thread goes without a turn before the daemon moves it to
-/// its project's Older group. Moving never archives a thread or touches its worktree.
+/// Auto-settle: how long a top-level thread goes without a turn before the daemon settles it.
+/// Settling never archives a thread or touches its worktree.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OlderAfter {
     Never,
+    ThirtyMinutes,
+    TwoHours,
+    OneDay,
     ThreeDays,
     #[default]
     SevenDays,
@@ -3792,10 +3821,53 @@ impl OlderAfter {
     pub fn duration(self) -> Option<chrono::Duration> {
         match self {
             Self::Never => None,
+            Self::ThirtyMinutes => Some(chrono::Duration::minutes(30)),
+            Self::TwoHours => Some(chrono::Duration::hours(2)),
+            Self::OneDay => Some(chrono::Duration::days(1)),
             Self::ThreeDays => Some(chrono::Duration::days(3)),
             Self::SevenDays => Some(chrono::Duration::days(7)),
             Self::ThirtyDays => Some(chrono::Duration::days(30)),
         }
+    }
+}
+
+/// The idle-progress watchdog for ACP turns: an agent that stays alive but makes no turn
+/// progress (content, tool calls, plan updates) for this long has its turn failed as
+/// stopped responding, instead of showing "Working" forever. Waiting on the user or on a
+/// running tool, and host sleep, never count. `ProviderDefault` keeps each ACP flavor's
+/// own generous bound; a fixed choice replaces it for every flavor; `Off` removes the
+/// backstop, so a wedged agent can hold its turn (and the messages queued behind it)
+/// until the user interrupts it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AcpIdleLimit {
+    #[default]
+    ProviderDefault,
+    FiveMinutes,
+    TenMinutes,
+    FifteenMinutes,
+    TwentyMinutes,
+    ThirtyMinutes,
+    SixtyMinutes,
+    TwoHours,
+    Off,
+}
+
+impl AcpIdleLimit {
+    /// The bound for one ACP flavor: its own default, the fixed choice, or no watchdog.
+    pub fn resolve(self, provider_default: Option<std::time::Duration>) -> Option<std::time::Duration> {
+        let minutes = match self {
+            Self::ProviderDefault => return provider_default,
+            Self::Off => return None,
+            Self::FiveMinutes => 5,
+            Self::TenMinutes => 10,
+            Self::FifteenMinutes => 15,
+            Self::TwentyMinutes => 20,
+            Self::ThirtyMinutes => 30,
+            Self::SixtyMinutes => 60,
+            Self::TwoHours => 120,
+        };
+        Some(std::time::Duration::from_secs(minutes * 60))
     }
 }
 
@@ -4304,6 +4376,7 @@ impl Default for Settings {
             network: NetworkSettings::default(),
             compaction: CompactionSettings::default(),
             older_after: OlderAfter::default(),
+            acp_idle_limit: AcpIdleLimit::default(),
             accounts_shared: AccountsShared::default(),
             thread_cleanup: BTreeMap::new(),
             usage: UsageSettings::default(),
@@ -5535,6 +5608,22 @@ mod compaction_settings_tests {
             background_compaction_discarded_text(BackgroundCompactionDiscard::Reverted),
             "Background compaction not used: the conversation was rewound"
         );
+    }
+
+    #[test]
+    fn the_acp_idle_limit_resolves_per_flavor() {
+        use std::time::Duration;
+        let flavor = Some(Duration::from_secs(15 * 60));
+        assert_eq!(AcpIdleLimit::ProviderDefault.resolve(flavor), flavor, "the flavor keeps its own bound");
+        assert_eq!(AcpIdleLimit::ProviderDefault.resolve(None), None, "a flavor with no bound stays unbounded");
+        assert_eq!(AcpIdleLimit::FiveMinutes.resolve(flavor), Some(Duration::from_secs(5 * 60)));
+        assert_eq!(AcpIdleLimit::TwoHours.resolve(None), Some(Duration::from_secs(120 * 60)), "a fixed choice bounds every flavor");
+        assert_eq!(AcpIdleLimit::Off.resolve(flavor), None, "off removes the watchdog");
+        assert_eq!(serde_json::to_value(AcpIdleLimit::ProviderDefault).unwrap(), serde_json::json!("provider_default"));
+        assert_eq!(serde_json::to_value(AcpIdleLimit::Off).unwrap(), serde_json::json!("off"));
+        // A settings document from before the setting reads as the provider default.
+        let settings: Settings = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(settings.acp_idle_limit, AcpIdleLimit::ProviderDefault);
     }
 
     #[test]

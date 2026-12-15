@@ -13,7 +13,10 @@ fn interaction_update(thread: &Thread, mode: Option<InteractionMode>) -> methods
         move_out_of_older: false,
         diff_layout: None,
         tags: None,
+        settle: false,
         interaction_mode: mode,
+        snoozed_until: None,
+        snooze_indefinitely: None,
     }
 }
 

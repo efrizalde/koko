@@ -13,7 +13,7 @@ import { attentionSignals, dismissAttention, markRead, markUnread, useListState 
 import { count } from "../state/format";
 import { providerDisplayName, type Thread, type ThreadActivitySummary } from "../state/protocol";
 import type { ThreadMachine } from "../state/machineLists";
-import { errorText, isThreadCached, mutate, refresh, selectActivity, threadHasActivity, useAppValue, useThreadPreviewInputs } from "../state/runtime";
+import { errorText, isThreadCached, refresh, selectActivity, threadHasActivity, useAppValue, useThreadPreviewInputs } from "../state/runtime";
 import { rowPreview } from "../state/rowPreview";
 import { markThreadTap } from "../state/devTiming";
 import type { StatusPhase } from "../state/status";
@@ -27,7 +27,8 @@ import { StatusGlyph } from "../ui/TaskGlyphs";
 import { radius, space, useTheme } from "../ui/theme";
 import { useSettings } from "../state/settings";
 import { originLabel } from "../../../../packages/koko-client/src/forkMachine";
-import { archiveThread, threadMenuItems } from "./threadActions";
+import { archiveThread, threadMenuItems, togglePinThread } from "./threadActions";
+import { isSnoozed, wakeLabel } from "../../../../packages/koko-client/src/snooze";
 import { threadMachineWord } from "../state/threadMachineModel";
 
 const untitled = (thread: Thread) => thread.title.trim() || "Untitled thread";
@@ -189,12 +190,12 @@ function CompactDisclosure({ title, open, onToggle }: { title: string; open: boo
   );
 }
 
-/** A project's "Older" fold under its main threads: one tap opens or folds it. */
+/** A project's "Settled" fold under its main threads: one tap opens or folds it. */
 export function OlderDisclosure({ variant, open, onToggle }: { variant: ThreadRowContext["variant"]; open: boolean; onToggle: () => void }) {
-  if (variant === "sidebar") return <CompactDisclosure title="Older" open={open} onToggle={onToggle} />;
+  if (variant === "sidebar") return <CompactDisclosure title="Settled" open={open} onToggle={onToggle} />;
   return (
     <View style={{ minHeight: 44, justifyContent: "center" }}>
-      <DisclosureRow title="Older" open={open} onToggle={onToggle} />
+      <DisclosureRow title="Settled" open={open} onToggle={onToggle} />
     </View>
   );
 }
@@ -319,7 +320,7 @@ function ThreadListRowView({
     const running = threadHasActivity(thread, ctx.activity ?? appActivity);
     const waiting = attention.kind === "blocked" || thread.status === "awaiting-approval";
     const failed = attention.kind === "failed";
-    const word = waiting ? null : running ? "Working" : failed ? "Failed" : null;
+    const word = waiting ? null : isSnoozed(thread) ? `Snoozed ${wakeLabel(thread)}` : running ? "Working" : failed ? "Failed" : null;
     leading = waiting ? (
       <StatusGlyph phase="waiting" animated />
     ) : running ? (
@@ -376,7 +377,7 @@ function ThreadListRowView({
             tone: "accent",
             full: true,
             onPress: () => {
-              void mutate("threads.update", { thread_id: thread.id, pinned: !thread.pinned }).catch(fail);
+              void togglePinThread(thread).catch(fail);
             },
           },
         ],
@@ -387,7 +388,7 @@ function ThreadListRowView({
             tone: "neutral",
             full: true,
             onPress: () => {
-              void archiveThread(thread.id).catch(fail);
+              void archiveThread(thread.id, thread.updated_at).catch(fail);
             },
           },
         ],

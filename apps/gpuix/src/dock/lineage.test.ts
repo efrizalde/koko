@@ -43,3 +43,16 @@ test('cycles cannot put an ancestor back in the tree, and duplicate or hidden li
   expect(branches).toEqual([forked])
   expect(agents).toEqual([child])
 })
+
+test('model-comparison siblings cross-link by group id; archiving one leaves the others', () => {
+  const owner = thread('owner', { comparison_group_id: 'group-1', model: 'opus' })
+  const sibling = thread('sibling', { comparison_group_id: 'group-1', model: 'gpt', created_at: '2026-10-01T00:00:01Z' })
+  const archived = thread('archived', { comparison_group_id: 'group-1', status: 'archived' })
+  const other = thread('other', { comparison_group_id: 'group-2' })
+  const { siblings, branches, agents } = lineageThreads([owner, sibling, archived, other], owner.id)
+  expect(siblings).toEqual([sibling])
+  expect(branches).toEqual([])
+  expect(agents).toEqual([])
+  // From the sibling's side the owner is its compare link.
+  expect(lineageThreads([owner, sibling], sibling.id).siblings).toEqual([owner])
+})

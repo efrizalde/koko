@@ -96,6 +96,7 @@ mod schedule_remote_tests {
                     timing: ScheduleTiming::EveryHours { hours: 1, from: chrono::Utc::now() },
                     time_zone: "UTC".into(),
                     thread_policy: ScheduleThreadPolicy::NewEach,
+                    delivery: ScheduleDelivery::Queue,
                     missed: ScheduleMissed::RunOnce,
                     enabled: true,
                 })
@@ -137,6 +138,24 @@ mod schedule_remote_tests {
         }
     }
 
+    /// Run a two-daemon test on the stack the daemon's own runtime gives its threads: the
+    /// unoptimized dispatch frames under a remote schedule run do not fit a test thread's
+    /// 2 MiB, and a test must not depend on how close to the edge the dispatch happens to be.
+    fn on_daemon_stack<F, Fut>(make: F)
+    where
+        F: FnOnce() -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = ()>,
+    {
+        std::thread::Builder::new()
+            .stack_size(crate::RUNTIME_THREAD_STACK)
+            .spawn(move || {
+                tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap().block_on(make());
+            })
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
     struct ScheduleChild(ScriptedChild);
 
     impl ScheduleChild {
@@ -145,8 +164,12 @@ mod schedule_remote_tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_remote_run_that_fails_is_failed_at_home_and_one_that_completes_is_done() {
+    #[test]
+    fn a_remote_run_that_fails_is_failed_at_home_and_one_that_completes_is_done() {
+        on_daemon_stack(run_a_remote_run_that_fails_is_failed_at_home_and_one_that_completes_is_done);
+    }
+
+    async fn run_a_remote_run_that_fails_is_failed_at_home_and_one_that_completes_is_done() {
         let Some(home) = Home::new(false).await else { return };
         let (run, agent) = home.run().await;
         assert_eq!(run.reason, None, "b reports, so there is nothing to say yet");
@@ -262,6 +285,7 @@ mod schedule_remote_tests {
                 message_id: Uuid::now_v7(),
                 continue_thread: None,
                 fresh_session: false,
+                delivery: ScheduleDelivery::Queue,
                 run_id: None,
                 unattended: false,
             },
@@ -292,6 +316,7 @@ mod schedule_remote_tests {
                 members: None,
                 base_branches: None,
                 quoted_from: None,
+                comparison_group_id: None,
             })
             .await
             .unwrap()
@@ -312,8 +337,12 @@ mod schedule_remote_tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_kept_thread_that_moved_on_the_running_machine_pauses_the_schedule_at_home() {
+    #[test]
+    fn a_kept_thread_that_moved_on_the_running_machine_pauses_the_schedule_at_home() {
+        on_daemon_stack(run_a_kept_thread_that_moved_on_the_running_machine_pauses_the_schedule_at_home);
+    }
+
+    async fn run_a_kept_thread_that_moved_on_the_running_machine_pauses_the_schedule_at_home() {
         let Some(home) = Home::new(false).await else { return };
         let mut draft = home.schedule.draft();
         draft.thread_policy = ScheduleThreadPolicy::Continue;
@@ -417,6 +446,7 @@ mod schedule_home_tests {
                 timing: ScheduleTiming::EveryHours { hours: 1, from: chrono::Utc::now() },
                 time_zone: "UTC".into(),
                 thread_policy: ScheduleThreadPolicy::NewEach,
+                delivery: ScheduleDelivery::Queue,
                 missed: ScheduleMissed::RunOnce,
                 enabled: true,
             }
@@ -478,6 +508,7 @@ mod schedule_home_tests {
             machine_name: "a".into(),
             thread_id: None,
             outcome: ScheduleRunOutcome::Skipped,
+            queued: false,
             reason: Some("skipped".into()),
             ended_at: None,
             check_output: None,
@@ -553,6 +584,7 @@ mod schedule_home_tests {
                 members: None,
                 base_branches: None,
                 quoted_from: None,
+                comparison_group_id: None,
             })
             .await
             .unwrap()

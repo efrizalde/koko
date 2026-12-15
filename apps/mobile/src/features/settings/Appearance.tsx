@@ -3,7 +3,7 @@ import { InsetGroup, ListRow, SectionFooter, SectionHeader } from "../../ui/List
 import { T } from "../../ui/primitives";
 import { StepSlider } from "../../ui/StepSlider";
 import { TEXT_SCALES, textScaleLabel } from "../../ui/textScale";
-import { space, useTextScale, useTheme, type Appearance } from "../../ui/theme";
+import { space, useMathSetting, useTextScale, useTheme, type Appearance } from "../../ui/theme";
 import { useTranscriptDensity } from "../../state/transcriptDensity";
 import {
   DENSITY_DESCRIPTIONS,
@@ -29,6 +29,7 @@ export function AppearanceSettings() {
   const { appearance, setAppearance, colors } = useTheme();
   const { diffDisplay, setDiffDisplay } = useDiffDisplay();
   const { textScale, setTextScale } = useTextScale();
+  const { mathEnabled, setMathEnabled } = useMathSetting();
   const { density, setDensity } = useTranscriptDensity();
   // The end marks stay one size, so the control itself never moves under the finger.
   const mark = (fontSize: number) => (
@@ -77,6 +78,15 @@ export function AppearanceSettings() {
       <SectionFooter inset>
         Applies to conversations, lists and menus on this phone, on top of your device's text size.
       </SectionFooter>
+      <SectionHeader title="Math" inset />
+      <InsetGroup>
+        <ToggleRow
+          title="Typeset math"
+          subtitle="Render formulas in replies and Markdown previews as math. Off shows the TeX source as plain text."
+          value={mathEnabled}
+          onChange={setMathEnabled}
+        />
+      </InsetGroup>
       <SectionHeader title="Transcript" inset />
       <InsetGroup>
         {DENSITY_MODES.map((value) => (
