@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { createServer, connect } from 'node:net'
 import path from 'node:path'
-import { bootstrapPlan, networkBootstrapPlan, compareVersions, parseSshTarget, sshConfigHosts, tunnelPlan, type CommandPlan, type SshConfig } from '../shell/platform.ts'
+import { bootstrapPlan, networkBootstrapPlan, compareVersions, describeEndpoint, endpointCandidates, parseSshTarget, sshConfigHosts, tunnelPlan, type CommandPlan, type SshConfig } from '../shell/platform.ts'
 import type { EnvironmentProfile } from './registry.ts'
 
 export type BootstrapStep = 'connect' | 'install' | 'start' | 'pair'
@@ -21,7 +21,7 @@ export class MissingDaemon extends Error {
 }
 export interface BootstrapResult { machineId: string; name: string; networkEnabled?: boolean }
 export type SavedSsh = NonNullable<EnvironmentProfile['ssh']>
-export const toConfig = (ssh: SavedSsh): SshConfig => ({ target: ssh.target, port: ssh.port, remotePort: ssh.remote_port, localPort: ssh.local_port, dataDir: ssh.data_dir ?? undefined })
+export const toConfig = (ssh: SavedSsh): SshConfig => ({ target: ssh.target, port: ssh.port, remotePort: ssh.remote_port, localPort: ssh.local_port, dataDir: ssh.data_dir ?? undefined, remoteHost: ssh.remote_host ?? undefined })
 const delay = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 
 export async function listSshHosts(file = path.join(homedir(), '.ssh/config')) {
@@ -144,7 +144,7 @@ async function waitReady(tunnel: Tunnel): Promise<number> {
  * ControlMaster cannot own the forward (`tunnelPlan` turns multiplexing off for it). */
 export async function ensureSshTunnel(id: string, config: SavedSsh): Promise<number> {
   const existing = tunnels.get(id)
-  if (existing && existing.config.target === config.target && existing.config.port === config.port && existing.config.remote_port === config.remote_port) return waitReady(existing)
+  if (existing && existing.config.target === config.target && existing.config.port === config.port && existing.config.remote_port === config.remote_port && existing.config.remote_host === config.remote_host) return waitReady(existing)
   stopSshTunnel(id)
   const tunnel: Tunnel = { config, port: 0, stopped: false, status: { state: 'starting' } }
   tunnels.set(id, tunnel)
@@ -152,7 +152,7 @@ export async function ensureSshTunnel(id: string, config: SavedSsh): Promise<num
   void keepTunnel(tunnel)
   return waitReady(tunnel)
 }
-export interface Machine { os?: string; arch?: string; kokod?: string; version?: string; curl?: string; port?: string; token?: string }
+export interface Machine { os?: string; arch?: string; kokod?: string; version?: string; curl?: string; port?: string; listen?: string; token?: string }
 export const parseProbe = (output: string): Machine => Object.fromEntries(output.trim().split('\n').map(line => { const at = line.indexOf('='); return [line.slice(0, at), line.slice(at + 1).trim()] }))
 export interface BootstrapDependencies {
   run: typeof runSsh
@@ -176,6 +176,8 @@ export async function bootstrapSsh(input: BootstrapInput, report: (progress: Boo
     ? networkBootstrapPlan({ ...config(), localPort: ssh.local_port || 1 }, deps.version, deps.releaseTag)
     : bootstrapPlan({ ...config(), localPort: ssh.local_port || 1 }, process.env.KOKO_REMOTE_INSTALL_URL, deps.version, deps.releaseTag)
   const sleep = deps.sleep ?? delay
+  const tried: string[] = []
+  const noteTried = (host: string, port: number) => { const label = describeEndpoint(host, port); if (!tried.includes(label)) tried.push(label) }
   let step: BootstrapStep = 'connect'
   const progress = (state: BootstrapProgress['state'], detail?: string) => { if (state !== 'failed') deps.signal?.throwIfAborted(); report({ step, state, detail }) }
   const probe = async () => parseProbe(await deps.run(plans().probe))
@@ -196,7 +198,8 @@ export async function bootstrapSsh(input: BootstrapInput, report: (progress: Boo
       const previous = machine; machine = await probe()
       if (!machine.kokod) throw Error(`The installer finished but kokod is not on PATH for non-interactive shells on ${ssh.target}`)
       if (outdated && previous.token && previous.port) {
-        ssh.remote_port = Number(previous.port)
+        const bound = endpointCandidates(previous.listen, Number(previous.port))[0]!
+        ssh.remote_port = bound.port; ssh.remote_host = bound.host; noteTried(bound.host, bound.port)
         try {
           const port = await deps.tunnel(id, ssh)
           await deps.shutdown(port, previous.token)
@@ -211,7 +214,20 @@ export async function bootstrapSsh(input: BootstrapInput, report: (progress: Boo
     } else progress('done', `kokod ${machine.version ?? ''} is installed`.trim())
     step = 'start'; progress('running', 'Checking daemon service'); ssh.remote_port = Number(machine.port) || 4173
     // Like remote.rs, a tunnel that cannot open fails the step; only an unanswered daemon falls through to starting it.
-    const reachable = async () => { deps.signal?.throwIfAborted(); if (!machine.token || !machine.port) return null; ssh.remote_port = Number(machine.port); const port = await deps.tunnel(id, ssh); try { return await deps.info(port, machine.token) } catch { deps.stop(id); return null } }
+    // Probe the address the daemon actually bound (IPv6 loopback, one specific address, a
+    // wildcard), or both loopbacks when an older daemon recorded no listen address. A tunnel
+    // that cannot open at all is an SSH failure and fails the step; only an unanswered daemon
+    // moves on to the next candidate, then to starting the daemon.
+    const reachable = async () => {
+      deps.signal?.throwIfAborted()
+      if (!machine.token || !machine.port) return null
+      for (const candidate of endpointCandidates(machine.listen, Number(machine.port))) {
+        ssh.remote_port = candidate.port; ssh.remote_host = candidate.host; noteTried(candidate.host, candidate.port)
+        const port = await deps.tunnel(id, ssh)
+        try { return await deps.info(port, machine.token) } catch { deps.stop(id) }
+      }
+      return null
+    }
     // A newly installed daemon always gets a persistent service, even if a process
     // happened to answer during installation. Never report nohup as persistent setup.
     if (installed && input.network_setup) { progress('running'); await deps.run(plans().startIfUnreachable) }
@@ -220,7 +236,7 @@ export async function bootstrapSsh(input: BootstrapInput, report: (progress: Boo
       deps.stop(id); progress('running'); await deps.run(plans().startIfUnreachable)
       for (let attempt = 0; attempt < 30 && !info; attempt++) { await sleep(1000); deps.signal?.throwIfAborted(); machine = await probe(); info = await reachable() }
     }
-    if (!info || !machine.token) throw Error(`kokod did not start on ${ssh.target}. Check ${ssh.data_dir ?? '~/.koko'}/daemon.log there`)
+    if (!info || !machine.token) throw Error(`kokod did not start on ${ssh.target}${tried.length ? ` (tried ${tried.join(', ')})` : ''}. Check ${ssh.data_dir ?? '~/.koko'}/daemon.log there`)
     progress('done', `kokod ${info.version} on ${info.hostname}`)
     step = 'pair'; progress('running'); ssh.local_port = await deps.tunnel(id, ssh)
     deps.signal?.throwIfAborted()

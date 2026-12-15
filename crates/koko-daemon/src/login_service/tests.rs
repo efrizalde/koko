@@ -357,3 +357,15 @@ fn launch_agent_real_round_trip() {
     assert!(!loaded(), "{label} is still loaded");
     assert_eq!(manager.registration(&spec).unwrap(), Registration::Missing);
 }
+
+#[test]
+fn health_candidates_follow_the_recorded_bind() {
+    let hosts = |listen: &str| health_candidates(listen, 4173).iter().map(|addr| addr.to_string()).collect::<Vec<_>>();
+    assert_eq!(hosts("127.0.0.1:4173"), ["127.0.0.1:4173"]);
+    assert_eq!(hosts("[::1]:4173"), ["[::1]:4173"]);
+    assert_eq!(hosts("192.168.1.2:4173"), ["192.168.1.2:4173"]);
+    assert_eq!(hosts("0.0.0.0:4173"), ["127.0.0.1:4173"]);
+    assert_eq!(hosts("[::]:4173"), ["[::1]:4173", "127.0.0.1:4173"]);
+    assert_eq!(hosts("garbage"), ["127.0.0.1:4173", "[::1]:4173"]);
+    assert_eq!(hosts("[::1]:9999"), ["127.0.0.1:4173", "[::1]:4173"], "a stale record for another port");
+}
