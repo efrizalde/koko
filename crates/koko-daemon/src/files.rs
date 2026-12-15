@@ -179,17 +179,29 @@ fn walk(root: &Path) -> (Vec<String>, Vec<String>) {
     (out, repos)
 }
 
-/// Score paths against a query: file-name prefix, then file-name contains,
-/// then a subsequence match on the whole path. Shorter paths win ties.
+/// Search key: case-folded and Unicode-normalized, so a name stored composed
+/// matches a query typed decomposed (and back). Only the key is normalized;
+/// results keep their original paths, and look-alike collisions stay separate.
+fn search_key(text: &str) -> String {
+    use unicode_normalization::UnicodeNormalization;
+    text.to_lowercase().nfc().collect()
+}
+
+/// Score paths against a query across the full candidate set, then apply the
+/// cap: exact file name, then file-name prefix, then file-name contains, then
+/// a subsequence match on the whole path. Shorter paths win ties, so an exact
+/// match is never crowded out by weaker matches beyond the cap.
 pub fn rank(files: &[String], query: &str, limit: usize) -> Vec<String> {
-    let query = query.trim().to_ascii_lowercase();
+    let query = search_key(query.trim());
     let mut scored: Vec<(u32, usize, &str)> = files
         .iter()
         .filter_map(|path| {
-            let lower = path.to_ascii_lowercase();
+            let lower = search_key(path);
             let name = lower.rsplit('/').next().unwrap_or(&lower).to_string();
             let score = if query.is_empty() {
                 1
+            } else if name == query {
+                5
             } else if name.starts_with(&query) {
                 4
             } else if name.contains(&query) {
@@ -1560,6 +1572,32 @@ mod tests {
         let files = vec!["src/views/sidebar.rs".into(), "docs/side-notes.md".into(), "src/app.rs".into(), "README.md".into()];
         let ranked = rank(&files, "side", 10);
         assert_eq!(ranked, vec!["docs/side-notes.md", "src/views/sidebar.rs"]);
+    }
+
+    #[test]
+    fn exact_file_name_survives_the_cap() {
+        // More weaker prefix matches than the cap, all on shorter paths: the
+        // exact name still ranks first because scoring precedes truncation.
+        let mut files: Vec<String> = (0..100).map(|i| format!("x{i:03}/main.rs2")).collect();
+        files.push("very/deep/nested/dir/main.rs".into());
+        let ranked = rank(&files, "main.rs", 10);
+        assert_eq!(ranked.len(), 10);
+        assert_eq!(ranked[0], "very/deep/nested/dir/main.rs");
+    }
+
+    #[test]
+    fn equivalent_unicode_spellings_match_and_keep_original_paths() {
+        let composed = "src/caf\u{e9}.rs".to_string();
+        let decomposed = "src/cafe\u{301}.rs".to_string();
+        // Decomposed query finds the composed name, and back; the returned
+        // path is the original spelling either way.
+        assert_eq!(rank(std::slice::from_ref(&composed), "cafe\u{301}.rs", 10), vec![composed.clone()]);
+        assert_eq!(rank(std::slice::from_ref(&decomposed), "caf\u{e9}.rs", 10), vec![decomposed.clone()]);
+        // A normalization collision keeps both entries, independently listed.
+        let both = vec![composed.clone(), decomposed.clone()];
+        let ranked = rank(&both, "caf\u{e9}.rs", 10);
+        assert_eq!(ranked.len(), 2);
+        assert!(ranked.contains(&composed) && ranked.contains(&decomposed));
     }
 
     #[test]
