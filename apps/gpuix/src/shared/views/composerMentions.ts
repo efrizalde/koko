@@ -3,11 +3,11 @@
 
 import type { NoteId, NoteSummary, ProjectId, PullRequest, TaskItem } from "@/protocol"
 
-export type MentionKind = "thread" | "note" | "task" | "file" | "project" | "model" | "plugin"
+export type MentionKind = "thread" | "note" | "task" | "file" | "folder" | "project" | "model" | "plugin"
 export type MentionFilter = "all" | MentionKind
 
 /** Chip order, which is also the order of the sections under All. */
-export const MENTION_KINDS: readonly MentionKind[] = ["thread", "note", "task", "file", "project", "model", "plugin"]
+export const MENTION_KINDS: readonly MentionKind[] = ["thread", "note", "task", "file", "folder", "project", "model", "plugin"]
 
 export const MENTION_FILTER_LABEL: Record<MentionFilter, string> = {
   all: "All",
@@ -15,6 +15,7 @@ export const MENTION_FILTER_LABEL: Record<MentionFilter, string> = {
   note: "Notes",
   task: "Tasks",
   file: "Files",
+  folder: "Folders",
   project: "Projects",
   model: "Models",
   plugin: "Plugins",
@@ -33,6 +34,8 @@ const PREFIXES: Record<string, MentionKind> = {
   tasks: "task",
   file: "file",
   files: "file",
+  folder: "folder",
+  folders: "folder",
   project: "project",
   projects: "project",
   model: "model",

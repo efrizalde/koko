@@ -4977,6 +4977,8 @@ export interface FilesSearchParams {
 export interface FilesSearchResult {
   /** Paths relative to the project root, best match first. */
   files: string[];
+  /** Folders relative to the project root, best match first; absent from older daemons. */
+  folders?: string[];
   total: number;
 }
 

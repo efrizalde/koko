@@ -59,6 +59,10 @@ pub(crate) const PROJECT_MENTION_PREFIX: &str = "koko://project/";
 /// (`koko://model/<kind>/<instance>/<model>`, segments percent-encoded): the
 /// provider's copy names the harness and model to delegate with.
 pub(crate) const MODEL_MENTION_PREFIX: &str = "koko://model/";
+/// Path prefix of a mention that points at a folder (`koko://folder/<path>`,
+/// the whole path percent-encoded): the provider's copy names the folder, and
+/// never widens the thread's file access.
+pub(crate) const FOLDER_MENTION_PREFIX: &str = "koko://folder/";
 
 fn invalid<T>(message: &str) -> Result<T> {
     Err(TaskError::Invalid(message.into()).into())
@@ -1027,12 +1031,13 @@ impl Orchestrator {
     /// missing task becomes "Task not found"), a thread reference names the
     /// thread's agent and
     /// folder, a `koko://project/<id>` mention names the project and its
-    /// folder, and a `koko://model/…` mention names the harness and model to
+    /// folder, a `koko://folder/<path>` mention names that folder, and a
+    /// `koko://model/…` mention names the harness and model to
     /// delegate with. The stored message keeps the chips.
     pub(super) fn expand_item_mentions(&self, message: &UserMessage) -> Option<UserMessage> {
         let is_item = |part: &ContentPart| {
             matches!(part, ContentPart::ThreadReference { .. })
-                || matches!(part, ContentPart::Mention { path, .. } if item_suffix(path, NOTE_MENTION_PREFIX).is_some() || item_suffix(path, TASK_MENTION_PREFIX).is_some() || item_suffix(path, PROJECT_MENTION_PREFIX).is_some() || item_suffix(path, MODEL_MENTION_PREFIX).is_some())
+                || matches!(part, ContentPart::Mention { path, .. } if item_suffix(path, NOTE_MENTION_PREFIX).is_some() || item_suffix(path, TASK_MENTION_PREFIX).is_some() || item_suffix(path, PROJECT_MENTION_PREFIX).is_some() || item_suffix(path, MODEL_MENTION_PREFIX).is_some() || item_suffix(path, FOLDER_MENTION_PREFIX).is_some())
         };
         if !message.parts.iter().any(is_item) {
             return None;
@@ -1072,6 +1077,9 @@ impl Orchestrator {
                 }
                 ContentPart::Mention { path, .. } if item_suffix(path, MODEL_MENTION_PREFIX).is_some() => {
                     ContentPart::Text { text: model_block(item_suffix(path, MODEL_MENTION_PREFIX).unwrap()) }
+                }
+                ContentPart::Mention { path, .. } if item_suffix(path, FOLDER_MENTION_PREFIX).is_some() => {
+                    ContentPart::Text { text: folder_block(item_suffix(path, FOLDER_MENTION_PREFIX).unwrap()) }
                 }
                 ContentPart::ThreadReference { thread_id, title, agent, folder, .. } => {
                     // The live thread wins over the pick-time snapshot: its agent
@@ -1251,6 +1259,7 @@ fn followup_saved_text(message: &UserMessage) -> Result<String> {
                     || item_suffix(path, TASK_MENTION_PREFIX).is_some()
                     || item_suffix(path, PROJECT_MENTION_PREFIX).is_some()
                     || item_suffix(path, MODEL_MENTION_PREFIX).is_some()
+                    || item_suffix(path, FOLDER_MENTION_PREFIX).is_some()
                 {
                     let label = display_name.as_deref().map(str::trim).filter(|label| !label.is_empty()).unwrap_or(name);
                     text.push_str(&format!("{label} ({path})"));
@@ -1345,6 +1354,18 @@ fn project_block(project: Option<&Project>) -> String {
             project.name, project.path
         ),
         None => "Project unavailable (the referenced project no longer exists on this machine)".into(),
+    }
+}
+
+/// One folder reference as prompt text: the decoded path, intact. A relative
+/// path is inside the thread's workspace, as a file mention's is; an absolute
+/// one names a folder on this machine.
+fn folder_block(rest: &str) -> String {
+    match percent_decode(rest).filter(|path| !path.trim().is_empty() && !path.contains('\0')) {
+        Some(path) => format!(
+            "Folder: {path}\nThis reference points at that folder for context. It does not change your workspace, and file access stays under this thread's permissions."
+        ),
+        None => "Folder reference unavailable".into(),
     }
 }
 
@@ -2652,6 +2673,12 @@ mod tests {
                     display_name: Some("GPT".into()),
                 },
                 ContentPart::Mention { name: "bad".into(), path: format!("{MODEL_MENTION_PREFIX}only-two/parts"), display_name: None },
+                ContentPart::Mention {
+                    name: "My Notes (draft)".into(),
+                    path: format!("{FOLDER_MENTION_PREFIX}docs%2FMy%20Notes%20(draft)"),
+                    display_name: Some("My Notes (draft)".into()),
+                },
+                ContentPart::Mention { name: "bad".into(), path: format!("{FOLDER_MENTION_PREFIX}%zz"), display_name: None },
                 ContentPart::ThreadReference {
                     thread_id: run.id,
                     title: run.title.clone(),
@@ -2680,11 +2707,14 @@ mod tests {
         assert!(text(2).contains("Claude Code") && text(2).contains("sonnet") && text(2).contains("koko_agent_delegate"), "{}", text(2));
         assert!(text(3).contains("openai/gpt-5"), "the encoded model id decodes: {}", text(3));
         assert_eq!(text(4), "Model reference unavailable");
+        assert!(text(5).starts_with("Folder: docs/My Notes (draft)"), "the encoded folder path decodes intact: {}", text(5));
+        assert!(text(5).contains("does not change your workspace"), "{}", text(5));
+        assert_eq!(text(6), "Folder reference unavailable");
         // Live values win over the pick-time snapshot; a thread this machine
         // does not hold keeps its snapshot.
-        assert!(text(5).contains("(agent: Claude Code · opus, folder: ") && !text(5).contains("Stale"), "{}", text(5));
-        assert!(text(6).contains("(agent: Codex · gpt-5, folder: /work/elsewhere)"), "{}", text(6));
-        assert!(matches!(message.parts[5], ContentPart::ThreadReference { .. }), "the stored message keeps the chip");
+        assert!(text(7).contains("(agent: Claude Code · opus, folder: ") && !text(7).contains("Stale"), "{}", text(7));
+        assert!(text(8).contains("(agent: Codex · gpt-5, folder: /work/elsewhere)"), "{}", text(8));
+        assert!(matches!(message.parts[7], ContentPart::ThreadReference { .. }), "the stored message keeps the chip");
     }
 
     #[tokio::test]

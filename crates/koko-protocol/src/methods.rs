@@ -5644,6 +5644,10 @@ fn default_files_limit() -> u32 {
 pub struct FilesSearchResult {
     /// Paths relative to the project root, best match first.
     pub files: Vec<String>,
+    /// Folders relative to the project root, best match first, for folder
+    /// mentions. Absent from daemons that predate folder mentions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<String>,
     /// Total files considered, so clients can say "of N".
     pub total: u32,
 }
