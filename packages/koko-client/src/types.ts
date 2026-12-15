@@ -2463,7 +2463,7 @@ export interface ThreadsReadResult {
 export interface ThreadsCreateParams {
   /** Pin the selected account, including the CLI account. */
   pin_account?: boolean;
-  /** Omit to create a free chat in the daemon-owned neutral workspace. */
+  /** Omit to create a free chat in its own daemon-owned folder. */
   project_id?: ProjectId;
   provider: ProviderInstance;
   model?: string;
