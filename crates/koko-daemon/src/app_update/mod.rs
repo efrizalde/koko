@@ -431,6 +431,19 @@ async fn install_here(state: &AppState, target: &DesktopInstall, pending: &Pendi
         note(state, Status::Waiting, format!("{} is ready. Waiting for running work to finish", prepared.version));
         return Step::Wait;
     }
+    // Drain before the swap (#305): admission closes so nothing new starts
+    // between the check and the restart, and work that slipped in during the
+    // download defers the install with a blocker report instead of being
+    // interrupted. No wait: the busy check already waited.
+    let drain = crate::drain::drain(state, "an update", std::time::Duration::ZERO).await;
+    if !drain.settled {
+        note(
+            state,
+            Status::Waiting,
+            format!("{} is ready. Waiting for running work to finish ({})", prepared.version, crate::drain::summarize(&drain.blockers)),
+        );
+        return Step::Wait;
+    }
     note(state, Status::Updating, format!("Installing {}…", prepared.version));
     let version = prepared.version.clone();
     let applied = tokio::select! {
@@ -449,11 +462,17 @@ async fn install_here(state: &AppState, target: &DesktopInstall, pending: &Pendi
             Step::Installed(version)
         }
         Ok(None) => {
+            // The daemon keeps running: resume the admission the drain closed.
+            crate::drain::cancel(state).await;
             note(state, Status::Waiting, format!("Koko {version} is installed. This machine restarts on it when Koko opens"));
             state.app_updates.finish();
             Step::Installed(version)
         }
-        Err(error) => failed(state, error),
+        Err(error) => {
+            // Resume the admission the settled drain closed for the swap.
+            crate::drain::cancel(state).await;
+            failed(state, error)
+        }
     }
 }
 
