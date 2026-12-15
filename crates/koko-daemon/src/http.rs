@@ -303,6 +303,16 @@ async fn upload_asset_inner(state: &AppState, headers: &HeaderMap, body: Bytes) 
     if let Some(format) = crate::orchestrator::audio_capability::sniff_audio(&body[..body.len().min(64 * 1024)]) {
         media_type = format.media_type.into();
     }
+    // An image is classified by its bytes (#535): a JPEG saved as `.png` is
+    // stored as the JPEG it is, so previews and the model path agree. Bytes
+    // that do not decode keep the reported type here; the send path turns
+    // them into a readable error naming the file instead of inlining them.
+    if crate::orchestrator::image_validation::claims_image(&name, &media_type) {
+        let bytes = body.clone();
+        if let Ok(Ok(mime)) = tokio::task::spawn_blocking(move || crate::orchestrator::image_validation::validate(&bytes)).await {
+            media_type = mime.into();
+        }
+    }
     let id = upload_id.unwrap_or_else(Uuid::now_v7);
     if let Err(e) = std::fs::create_dir_all(&state.paths.assets) {
         return (StatusCode::INTERNAL_SERVER_ERROR, e.to_string()).into_response();
@@ -335,16 +345,37 @@ fn text_attachment_name(name: &str) -> bool {
         .is_some_and(|ext| TEXT_ATTACHMENT_EXTENSIONS.contains(&ext.to_ascii_lowercase().as_str()))
 }
 
-/// Read a whole asset file, or one span of it for a ranged request, so a
-/// bounded preview never loads a whole large file.
-async fn read_span(path: &std::path::Path, span: Option<&std::ops::RangeInclusive<u64>>) -> std::io::Result<Vec<u8>> {
+/// Read a whole asset file, or one span of it for a ranged request, from the
+/// already-opened handle the validator was minted from, so a bounded preview
+/// never loads a whole large file and the bytes always belong to that version.
+async fn read_span(file: &mut tokio::fs::File, span: Option<&std::ops::RangeInclusive<u64>>) -> std::io::Result<Vec<u8>> {
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
-    let Some(span) = span else { return tokio::fs::read(path).await };
-    let mut file = tokio::fs::File::open(path).await?;
-    file.seek(std::io::SeekFrom::Start(*span.start())).await?;
-    let mut bytes = Vec::with_capacity((span.end() - span.start() + 1) as usize);
-    file.take(span.end() - span.start() + 1).read_to_end(&mut bytes).await?;
+    file.seek(std::io::SeekFrom::Start(span.map_or(0, |span| *span.start()))).await?;
+    let mut bytes = Vec::new();
+    match span {
+        Some(span) => {
+            bytes.reserve((span.end() - span.start() + 1) as usize);
+            file.take(span.end() - span.start() + 1).read_to_end(&mut bytes).await?;
+        }
+        None => {
+            file.read_to_end(&mut bytes).await?;
+        }
+    }
     Ok(bytes)
+}
+
+/// Whether the version a buffered asset read started from is still the file at
+/// `path`, and the read got every byte it announced (#471).
+async fn asset_unchanged(
+    path: &std::path::Path,
+    validator: &str,
+    bytes: &[u8],
+    span: Option<&std::ops::RangeInclusive<u64>>,
+    size: u64,
+) -> bool {
+    let expected = span.map_or(size, |span| span.end() - span.start() + 1);
+    bytes.len() as u64 == expected
+        && tokio::fs::metadata(path).await.is_ok_and(|meta| crate::previews::files::range_validator(&meta) == validator)
 }
 
 /// One byte range from a `Range` header, resolved against the file size.
@@ -420,6 +451,9 @@ pub(crate) fn allowed_asset_origin(headers: &HeaderMap) -> Option<HeaderValue> {
 fn with_asset_cors(mut response: Response, origin: Option<HeaderValue>) -> Response {
     if let Some(origin) = origin {
         response.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+        response
+            .headers_mut()
+            .insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static("accept-ranges, content-range, etag"));
         response.headers_mut().insert(header::VARY, HeaderValue::from_static("Origin"));
     }
     response
@@ -430,6 +464,9 @@ async fn get_asset(State(state): State<AppState>, headers: HeaderMap, Path(id): 
     let mut response = get_asset_inner(state, headers, id).await;
     if let Some(origin) = origin {
         response.headers_mut().insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
+        response
+            .headers_mut()
+            .insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static("accept-ranges, content-range, etag"));
     }
     response.headers_mut().insert(header::VARY, HeaderValue::from_static("Origin"));
     response
@@ -509,14 +546,17 @@ async fn get_asset_inner(state: AppState, headers: HeaderMap, id: String) -> Res
         return *response;
     }
     if koko_store::is_media_hash(&id) {
-        return get_media(&state, &id).await;
+        return get_media(&state, &headers, &id).await;
     }
     let Ok(id) = id.parse::<Uuid>() else { return (StatusCode::NOT_FOUND, "no such asset").into_response() };
     let Ok(Some(info)) = state.store.asset_get(id) else { return (StatusCode::NOT_FOUND, "no such asset").into_response() };
     let path = state.paths.assets.join(id.to_string());
-    let Ok(meta) = tokio::fs::metadata(&path).await else { return (StatusCode::NOT_FOUND, "asset file missing").into_response() };
+    let Ok(mut file) = tokio::fs::File::open(&path).await else { return (StatusCode::NOT_FOUND, "asset file missing").into_response() };
+    let Ok(meta) = file.metadata().await else { return (StatusCode::NOT_FOUND, "asset file missing").into_response() };
     let size = meta.len();
-    let range = if size == 0 {
+    let validator = crate::previews::files::range_validator(&meta);
+    // A stale or weak `If-Range` restarts from the full current file (#471).
+    let range = if size == 0 || !crate::previews::files::if_range_allows(&headers, &validator) {
         None
     } else {
         headers.get(header::RANGE).and_then(|value| value.to_str().ok()).and_then(|value| parse_byte_range(value, size))
@@ -524,21 +564,28 @@ async fn get_asset_inner(state: AppState, headers: HeaderMap, id: String) -> Res
     let (status, span) = match range {
         Some(ByteRange::Satisfiable(span)) => (StatusCode::PARTIAL_CONTENT, Some(span)),
         Some(ByteRange::Unsatisfiable) => {
-            return (StatusCode::RANGE_NOT_SATISFIABLE, [(header::CONTENT_RANGE, format!("bytes */{size}"))], "range not satisfiable")
-                .into_response();
+            let mut response =
+                (StatusCode::RANGE_NOT_SATISFIABLE, [(header::CONTENT_RANGE, format!("bytes */{size}"))], "range not satisfiable")
+                    .into_response();
+            response.headers_mut().insert(header::ETAG, HeaderValue::from_str(&validator).unwrap());
+            return response;
         }
         None => (StatusCode::OK, None),
     };
-    let bytes = match read_span(&path, span.as_ref()).await {
+    let bytes = match read_span(&mut file, span.as_ref()).await {
         Ok(bytes) => bytes,
         Err(_) => return (StatusCode::NOT_FOUND, "asset file missing").into_response(),
     };
+    if !asset_unchanged(&path, &validator, &bytes, span.as_ref(), size).await {
+        return (StatusCode::SERVICE_UNAVAILABLE, "the asset changed while it was read; retry").into_response();
+    }
     let mut response = (
         status,
         [
             (header::CONTENT_TYPE, info.media_type),
             (header::CONTENT_DISPOSITION, format!("inline; filename=\"{}\"", info.name.replace('"', ""))),
             (header::ACCEPT_RANGES, "bytes".to_string()),
+            (header::ETAG, validator),
         ],
         bytes,
     )
@@ -658,23 +705,55 @@ fn prune_thumb_cache(dir: &std::path::Path) {
     }
 }
 
-async fn get_media(state: &AppState, hash: &str) -> Response {
+async fn get_media(state: &AppState, headers: &HeaderMap, hash: &str) -> Response {
     let Ok(Some((mime, _))) = state.store.media_get(hash) else { return (StatusCode::NOT_FOUND, "no such media").into_response() };
-    match tokio::fs::read(state.paths.assets.join(hash)).await {
-        Ok(bytes) => (
-            [
-                (header::CONTENT_TYPE, mime),
-                (header::CONTENT_DISPOSITION, "inline".to_string()),
-                // The type comes from the agent's output; never let a client guess another one.
-                (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
-                // Named by its content: it never changes.
-                (header::CACHE_CONTROL, "private, max-age=31536000, immutable".to_string()),
-            ],
-            bytes,
-        )
-            .into_response(),
-        Err(_) => (StatusCode::NOT_FOUND, "media file missing").into_response(),
+    let path = state.paths.assets.join(hash);
+    let Ok(mut file) = tokio::fs::File::open(&path).await else { return (StatusCode::NOT_FOUND, "media file missing").into_response() };
+    let Ok(meta) = file.metadata().await else { return (StatusCode::NOT_FOUND, "media file missing").into_response() };
+    let size = meta.len();
+    // Named by its content hash: the hash itself is the strong validator (#471).
+    let validator = format!("\"{hash}\"");
+    let range = if size == 0 || !crate::previews::files::if_range_allows(headers, &validator) {
+        None
+    } else {
+        headers.get(header::RANGE).and_then(|value| value.to_str().ok()).and_then(|value| parse_byte_range(value, size))
+    };
+    let (status, span) = match range {
+        Some(ByteRange::Satisfiable(span)) => (StatusCode::PARTIAL_CONTENT, Some(span)),
+        Some(ByteRange::Unsatisfiable) => {
+            let mut response =
+                (StatusCode::RANGE_NOT_SATISFIABLE, [(header::CONTENT_RANGE, format!("bytes */{size}"))], "range not satisfiable")
+                    .into_response();
+            response.headers_mut().insert(header::ETAG, HeaderValue::from_str(&validator).unwrap());
+            return response;
+        }
+        None => (StatusCode::OK, None),
+    };
+    let bytes = match read_span(&mut file, span.as_ref()).await {
+        Ok(bytes) if bytes.len() as u64 == span.as_ref().map_or(size, |span| span.end() - span.start() + 1) => bytes,
+        _ => return (StatusCode::NOT_FOUND, "media file missing").into_response(),
+    };
+    let mut response = (
+        status,
+        [
+            (header::CONTENT_TYPE, mime),
+            (header::CONTENT_DISPOSITION, "inline".to_string()),
+            // The type comes from the agent's output; never let a client guess another one.
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
+            // Named by its content: it never changes.
+            (header::CACHE_CONTROL, "private, max-age=31536000, immutable".to_string()),
+            (header::ACCEPT_RANGES, "bytes".to_string()),
+            (header::ETAG, validator),
+        ],
+        bytes,
+    )
+        .into_response();
+    if let Some(span) = span {
+        response
+            .headers_mut()
+            .insert(header::CONTENT_RANGE, HeaderValue::from_str(&format!("bytes {}-{}/{size}", span.start(), span.end())).unwrap());
     }
+    response
 }
 
 #[cfg(test)]

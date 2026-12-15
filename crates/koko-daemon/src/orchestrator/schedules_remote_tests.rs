@@ -263,6 +263,7 @@ mod schedule_remote_tests {
                 continue_thread: None,
                 fresh_session: false,
                 run_id: None,
+                unattended: false,
             },
             group: Some(home.a.state.orchestrator.group_match(&project).await),
         };

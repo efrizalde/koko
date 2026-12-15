@@ -60,6 +60,7 @@ pub mod grok;
 pub mod latest;
 pub mod login_lend;
 pub mod login_recipes;
+pub mod login_refresh;
 pub mod mcp_apps;
 pub mod models;
 mod ndjson;
@@ -147,12 +148,29 @@ pub(crate) const NO_COMPACTION: &str = "This harness does not expose manual comp
 
 pub type Result<T> = std::result::Result<T, DriverError>;
 
+/// What a failed attempt still cost, when the harness reported it. Carried
+/// with the failure so a recovery that continues the same turn settles it
+/// exactly once, with the continuation's own usage.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TurnAccounting {
+    pub usage: Usage,
+    pub cost_usd: Option<f64>,
+    pub duration_ms: u64,
+}
+
 impl DriverEvent {
     /// A failed turn of `kind` with the harness's own `error` text, classified when Koko can name the cause.
     pub fn turn_failed(kind: ProviderKind, error: impl Into<String>) -> Self {
         let error = error.into();
         let problem = failure::classify(kind, &error);
-        Self::TurnFailed { error, problem }
+        Self::TurnFailed { error, problem, accounting: None }
+    }
+
+    /// A failed turn whose attempt still reported usage and cost.
+    pub fn turn_failed_with_accounting(kind: ProviderKind, error: impl Into<String>, accounting: TurnAccounting) -> Self {
+        let error = error.into();
+        let problem = failure::classify(kind, &error);
+        Self::TurnFailed { error, problem, accounting: Some(Box::new(accounting)) }
     }
 }
 
@@ -422,6 +440,26 @@ pub enum SteerOutcome {
     RevertToFollowup,
 }
 
+/// The model-facing sentence for an approval that ended without the user, from
+/// the fixed reason the daemon records for it. `None` for the user's own
+/// decline (their note, or no note): that is a decline, and reads as one.
+/// Internal review text never passes through here; only the conclusion does.
+pub fn approval_end_message(reason: Option<&str>) -> Option<&'static str> {
+    Some(match reason?.trim() {
+        "timed out" => "The approval timed out with nobody confirming. The tool did not run. Do not retry automatically.",
+        "turn ended" | "the turn ended" => "The turn ended before the user answered. The tool did not run.",
+        "daemon restarted" => "Koko restarted before the user answered. The tool did not run.",
+        "withdrawn by provider" => "The approval was withdrawn before the user answered. The tool did not run.",
+        "no active turn" => "No confirmation surface was available for this approval. The tool did not run.",
+        "forked before it was answered" => "The approval ended when the chat was forked before the user answered. The tool did not run.",
+        "command exited" => "The command exited before the user answered. The tool did not run.",
+        "Koko is collecting a handoff; tools are not available." => {
+            "Koko is collecting a handoff; tools are not available. The tool did not run."
+        }
+        _ => return None,
+    })
+}
+
 /// Normalized stream of what a provider is doing. Ordered per session.
 #[derive(Debug, Clone)]
 pub enum DriverEvent {
@@ -538,8 +576,12 @@ pub enum DriverEvent {
         suggestions: Vec<Value>,
     },
     /// The provider withdrew a pending permission request (tool was cancelled).
+    /// `cause` is the fixed reason it ended without the user (e.g. "timed out"
+    /// when nobody confirmed in time), when the driver knows it; the recorded
+    /// decision keeps it, so the card never reads as the user declining.
     PermissionWithdrawn {
         request_id: String,
+        cause: Option<String>,
     },
     /// The provider is waiting for a result from one of Koko's internal,
     /// read-only app tools. The daemon binds the request to the live session's
@@ -560,6 +602,8 @@ pub enum DriverEvent {
         error: String,
         /// What the failure means (signed out, rate limited, offline, ...), when the driver could tell.
         problem: Option<koko_protocol::rpc::Problem>,
+        /// Usage and cost the failed attempt reported, when it reported any.
+        accounting: Option<Box<TurnAccounting>>,
     },
     SessionMetadata {
         title: Option<String>,

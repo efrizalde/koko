@@ -18,6 +18,7 @@ import { toastProblem } from '../problems/toast.ts'
 import { bufferKeysForThread, dirtyBufferKeys, getBuffer, onBufferText, saveBuffer, subscribeBuffers } from './fileBuffers.ts'
 import { leaveDecision, registerFileLeaveGuard, registerThreadLeaveGuard } from './leaveGuard.ts'
 import { requestCloseDirty } from '../tabs/closeDirtyRequest.ts'
+import './saveRetry.ts' // a connection-failed save retries on reconnect, autosave on or off (#592)
 
 export const AUTOSAVE_DEFAULT_MS = 2000
 export const AUTOSAVE_MIN_MS = 500

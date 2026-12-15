@@ -25,7 +25,8 @@ export function terminalCommand(event: Pick<EventPayload, 'key' | 'modifiers'>):
 /**
  * The bytes xterm.js 6.0.0 sends for a key press on macOS (src/common/input/Keyboard.ts with
  * macOptionIsMeta off): Option composes characters, so Option+letter sends the composed text.
- * Null means nothing is sent from the key itself.
+ * One deliberate deviation (#495): plain Shift+Enter sends a line feed, so multiline programs
+ * that submit on carriage return add a newline instead. Null means nothing is sent from the key itself.
  */
 export function terminalKey(event: Pick<EventPayload, 'key' | 'keyChar' | 'modifiers'>, application = false): string | null {
   const key = event.key ?? '', m = event.modifiers
@@ -37,7 +38,9 @@ export function terminalKey(event: Pick<EventPayload, 'key' | 'keyChar' | 'modif
   switch (key) {
     case 'backspace': return (m?.alt ? ESC : '') + (m?.ctrl ? '\b' : '\x7f')
     case 'tab': return m?.shift ? `${ESC}[Z` : '\t'
-    case 'enter': case 'return': return m?.alt ? `${ESC}\r` : '\r'
+    // Plain Shift+Enter is a line feed (#495); Alt keeps its escape prefix and Ctrl/Cmd chords keep
+    // their meaning, so only Shift alone changes what Enter sends.
+    case 'enter': case 'return': return m?.alt ? `${ESC}\r` : m?.shift && !m.ctrl ? '\n' : '\r'
     case 'escape': return m?.alt ? `${ESC}${ESC}` : ESC
     case 'left': return cursor('D')
     case 'right': return cursor('C')

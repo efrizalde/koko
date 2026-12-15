@@ -93,6 +93,16 @@ export interface ClientOptions {
   probeAuth?: () => Promise<"rejected" | "accepted" | "unknown">;
   requestTimeoutMs?: number;
   heartbeatMs?: number;
+  /** How long a heartbeat probe waits for its reply before frame activity decides (default 10s). */
+  probeTimeoutMs?: number;
+  /** A replay that delivers none of its own frames for this long is stuck (default 30s). */
+  replayProgressMs?: number;
+  /** A replay still running after this long reconnects and resumes from its advanced cursor (default 5min). */
+  replayCapMs?: number;
+  /** Where liveness bounds report which one fired; defaults to `console.warn`. */
+  log?: (message: string) => void;
+  /** Clock for liveness stamps, injectable so a test can simulate a stalled client. */
+  now?: () => number;
   /**
    * Calls this client keeps in flight at once, below what the daemon allows a connection. The rest wait their
    * turn; control calls (subscribe, interrupt, answer, approve, cancel) never wait.
@@ -155,6 +165,19 @@ interface EventSubscription {
   /** The daemon answered `gap_snapshot` with a fresh page instead of a replay. */
   onSnapshot?: SnapshotHandler;
   ready: { headSeq: number; resumed: boolean } | undefined;
+  /** The replay pass between the subscribe answer and `events.ready`, while one is running. */
+  replay: ReplayPass | undefined;
+}
+/** One subscription's replay, bounded by its own progress and by an overall cap. */
+interface ReplayPass {
+  socket: WebSocket;
+  generation: number;
+  startedAt: number;
+  lastProgressAt: number;
+  /** Frames addressed to this subscription since the pass started. */
+  frames: number;
+  progressTimer: ReturnType<typeof setTimeout>;
+  capTimer: ReturnType<typeof setTimeout>;
 }
 /** A fresh `threads.get` page as of `headSeq`; live events after it follow. */
 export type SnapshotHandler = (snapshot: ThreadsGetResult, headSeq: number) => void;
@@ -180,7 +203,14 @@ export class KokoClient {
   private attempt = 0;
   private generation = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
-  private heartbeat: ReturnType<typeof setInterval> | undefined;
+  private heartbeat: ReturnType<typeof setTimeout> | undefined;
+  /** When the next heartbeat tick was scheduled for, so a late tick reads as a client stall. */
+  private heartbeatDueAt = 0;
+  /** Inbound frames on the current socket: any of them is proof the link is alive. */
+  private inboundFrames = 0;
+  private lastInboundAt: number | undefined;
+  /** The heartbeat probe in flight, shared so a stall burst cannot stack probes. */
+  private probe: Promise<void> | undefined;
   private openTimer: ReturnType<typeof setTimeout> | undefined;
   private opening: AbortController | undefined;
   // Discovery starts provider processes. Share concurrent requests and reuse
@@ -429,6 +459,7 @@ export class KokoClient {
       onReady,
       onSnapshot,
       ready: undefined,
+      replay: undefined,
       lastSeq: params.after_seq,
       remoteId: undefined,
       generation: 0,
@@ -438,6 +469,7 @@ export class KokoClient {
     return {
       unsubscribe: () => {
         this.subscriptions.delete(sub);
+        this.endReplay(sub);
         sub.generation++;
         if (sub.remoteId) {
           this.byRemoteId.delete(sub.remoteId);
@@ -454,22 +486,76 @@ export class KokoClient {
   }
 
   /** Also used when the app returns from background or the network changes. */
-  async checkConnection(): Promise<void> {
-    if (this.stopped) return;
+  checkConnection(): Promise<void> {
+    if (this.stopped) return Promise.resolve();
     if (this._status !== "open") {
       if (!this.ws && !this.opening) {
         clearTimeout(this.reconnectTimer);
         void this.open();
       }
-      return;
+      return Promise.resolve();
     }
+    // One probe at a time: timers bursting after a stall share the probe already running.
+    this.probe ??= this.runProbe().finally(() => {
+      this.probe = undefined;
+    });
+    return this.probe;
+  }
+
+  /**
+   * A heartbeat probe. Its reply can sit queued behind replay frames on a busy socket, so a
+   * timed-out reply alone never closes the link: any inbound frame after the probe was sent is
+   * proof of life, and only silence fails. A probe whose own timeout fires far late means this
+   * client was stalled, so frames queued during the stall get a short grace to answer first.
+   */
+  private async runProbe(): Promise<void> {
     const socket = this.ws;
+    const timeoutMs = this.options.probeTimeoutMs ?? 10_000;
+    const sentAt = this.now();
+    const framesAtSend = this.inboundFrames;
     try {
-      await this.callRaw("daemon.info", {}, 10_000);
+      await this.callRaw("daemon.info", {}, timeoutMs);
+      return;
     } catch {
-      if (this.ws === socket && !this.stopped)
-        this.retry("Connection interrupted");
+      if (this.ws !== socket || this.stopped || this._status !== "open") return;
     }
+    const framesSinceProbe = () => this.inboundFrames - framesAtSend;
+    const aliveSinceProbe = () =>
+      framesSinceProbe() > 0 || (this.lastInboundAt !== undefined && this.lastInboundAt > sentAt);
+    if (!aliveSinceProbe() && this.now() - (sentAt + timeoutMs) > timeoutMs) {
+      // The timeout itself arrived far later than scheduled: this client stalled (a long
+      // render, a backgrounded tab), and frames queued meanwhile may not have run yet.
+      await new Promise((resolve) => setTimeout(resolve, Math.min(1_000, timeoutMs)));
+      if (this.ws !== socket || this.stopped || this._status !== "open") return;
+    }
+    if (aliveSinceProbe()) return; // Busy, not dead: the reply is queued behind frames.
+    this.log(
+      `koko-client: heartbeat silence bound fired after ${this.now() - sentAt}ms with 0 frames received since the probe; reconnecting`,
+    );
+    this.retry("Connection interrupted");
+  }
+
+  private now(): number {
+    return (this.options.now ?? Date.now)();
+  }
+
+  private log(message: string): void {
+    (this.options.log ?? console.warn)(message);
+  }
+
+  /** Heartbeat ticks on a timeout chain, so a tick that arrives far late is visible as a stall. */
+  private scheduleHeartbeat(): void {
+    const intervalMs = this.options.heartbeatMs ?? 20_000;
+    this.heartbeatDueAt = this.now() + intervalMs;
+    this.heartbeat = setTimeout(() => {
+      const lateMs = this.now() - this.heartbeatDueAt;
+      if (lateMs > intervalMs)
+        this.log(
+          `koko-client: heartbeat tick arrived ${lateMs}ms late, treating the gap as a client stall and probing now`,
+        );
+      void this.checkConnection();
+      if (!this.stopped && this._status === "open") this.scheduleHeartbeat();
+    }, intervalMs);
   }
 
   private async open() {
@@ -536,6 +622,8 @@ export class KokoClient {
         return;
       }
       this.ws = socket;
+      this.inboundFrames = 0;
+      this.lastInboundAt = undefined;
       socket.onmessage = (event) => {
         if (this.ws === socket) this.frame(String(event.data));
       };
@@ -586,9 +674,7 @@ export class KokoClient {
           this.attempt = 0;
           this.setStatus("open");
           for (const sub of this.subscriptions) void this.issueSubscribe(sub);
-          this.heartbeat = setInterval(() => {
-            void this.checkConnection();
-          }, this.options.heartbeatMs ?? 20_000);
+          this.scheduleHeartbeat();
         } catch {
           if (this.ws === socket && !this.stopped)
             this.retry("Unable to verify this computer; reconnecting");
@@ -608,7 +694,7 @@ export class KokoClient {
     this.opening?.abort();
     this.opening = undefined;
     clearTimeout(this.openTimer);
-    clearInterval(this.heartbeat);
+    clearTimeout(this.heartbeat);
     const socket = this.ws;
     this.ws = null;
     if (socket) {
@@ -629,6 +715,7 @@ export class KokoClient {
     this.busyRetries.clear();
     this.byRemoteId.clear();
     for (const sub of this.subscriptions) {
+      this.endReplay(sub);
       sub.remoteId = undefined;
       sub.ready = undefined;
       sub.generation++;
@@ -683,6 +770,9 @@ export class KokoClient {
     } catch {
       return;
     }
+    // Any inbound frame is proof of life for the heartbeat, whatever it carries.
+    this.inboundFrames++;
+    this.lastInboundAt = this.now();
     if ("id" in frame && typeof frame.id === "number") {
       const pending = this.pending.get(frame.id);
       if (!pending) return;
@@ -695,6 +785,9 @@ export class KokoClient {
         const params = frame.params as EventNotification;
         const sub =
           params?.event && this.byRemoteId.get(params.subscription_id);
+        // Only this subscription's own frames are its replay progress; other traffic is
+        // socket liveness and must not keep a stuck replay alive.
+        if (sub) this.replayProgress(sub);
         if (
           sub &&
           (sub.lastSeq === undefined || params.event.seq > sub.lastSeq)
@@ -708,6 +801,7 @@ export class KokoClient {
         if (sub?.ready && ready.head_seq === sub.ready.headSeq) {
           const { resumed } = sub.ready;
           sub.ready = undefined;
+          this.endReplay(sub);
           // For a filtered subscription there may be no event at the global
           // head. The barrier still advances its safe reconnect cursor.
           sub.lastSeq = Math.max(sub.lastSeq ?? 0, ready.head_seq);
@@ -722,11 +816,63 @@ export class KokoClient {
     }
   }
 
+  /**
+   * Bound one replay pass. The no-progress timer re-arms only on this subscription's own
+   * frames; the overall cap never re-arms, so one stuck or endless replay cannot hold the
+   * connection forever. Either bound reconnects, and the subscription resumes from the
+   * cursor its delivered frames already advanced.
+   */
+  private startReplay(sub: EventSubscription, socket: WebSocket, generation: number): void {
+    const startedAt = this.now();
+    const pass: ReplayPass = {
+      socket,
+      generation,
+      startedAt,
+      lastProgressAt: startedAt,
+      frames: 0,
+      progressTimer: setTimeout(() => this.replayBoundFired(sub, pass, "no-progress"), this.options.replayProgressMs ?? 30_000),
+      capTimer: setTimeout(() => this.replayBoundFired(sub, pass, "overall cap"), this.options.replayCapMs ?? 300_000),
+    };
+    sub.replay = pass;
+  }
+
+  private replayProgress(sub: EventSubscription): void {
+    const pass = sub.replay;
+    if (!pass) return;
+    pass.frames++;
+    pass.lastProgressAt = this.now();
+    clearTimeout(pass.progressTimer);
+    pass.progressTimer = setTimeout(
+      () => this.replayBoundFired(sub, pass, "no-progress"),
+      this.options.replayProgressMs ?? 30_000,
+    );
+  }
+
+  private endReplay(sub: EventSubscription): void {
+    const pass = sub.replay;
+    if (!pass) return;
+    sub.replay = undefined;
+    clearTimeout(pass.progressTimer);
+    clearTimeout(pass.capTimer);
+  }
+
+  private replayBoundFired(sub: EventSubscription, pass: ReplayPass, bound: "no-progress" | "overall cap"): void {
+    if (sub.replay !== pass || sub.generation !== pass.generation) return;
+    if (this.ws !== pass.socket || this.stopped || this._status !== "open") return;
+    const now = this.now();
+    this.log(
+      `koko-client: replay ${bound} bound fired after ${now - pass.startedAt}ms (${now - pass.lastProgressAt}ms without progress) with ${pass.frames} replay frames received; reconnecting`,
+    );
+    this.endReplay(sub);
+    this.retry("Unable to sync with this computer; retrying");
+  }
+
   private async issueSubscribe(sub: EventSubscription) {
     const generation = ++sub.generation;
     const socket = this.ws;
     const resumed = sub.lastSeq !== undefined;
     sub.ready = undefined;
+    this.endReplay(sub);
     if (sub.remoteId) {
       this.byRemoteId.delete(sub.remoteId);
       void this.call("events.unsubscribe", {
@@ -760,7 +906,15 @@ export class KokoClient {
         sub.lastSeq = Math.max(sub.lastSeq, result.head_seq);
         sub.onSnapshot?.(result.snapshot, result.head_seq);
       }
-      if (result.replay_ready) sub.ready = { headSeq: result.head_seq, resumed };
+      if (result.replay_ready) {
+        sub.ready = { headSeq: result.head_seq, resumed };
+        // A resumed subscription without a snapshot now replays; bound that pass by its
+        // own progress from here. A live-only or snapshot answer expects no replay
+        // frames, so it gets no pass: its `events.ready` may sit queued behind another
+        // subscription's replay on a busy socket. The wait for this answer itself stays
+        // on the request timeout, with the heartbeat keeping a busy socket alive.
+        if (socket && resumed && !result.snapshot) this.startReplay(sub, socket, generation);
+      }
       sub.onSubscribed?.(result.head_seq, { resumed, supported: result.replay_ready === true });
     } catch (error) {
       if (

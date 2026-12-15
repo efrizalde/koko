@@ -291,6 +291,7 @@ impl Orchestrator {
                     cost_usd: None,
                     duration_ms: 0,
                     terminal_message_id: None,
+                    quiet: false,
                 },
                 ThreadStatus::Idle,
                 delegation::TurnOutcome::Completed { stop_reason: StopReason::Interrupted, terminal_message_id: None },
@@ -323,6 +324,7 @@ impl Orchestrator {
             cost_usd: None,
             duration_ms: 0,
             terminal_message_id: None,
+            quiet: false,
         };
         if let Err(error) = self.emit(thread_id, Some(turn_id), ended) {
             tracing::warn!(%thread_id, %turn_id, %error, "could not end a superseded resend's turn");

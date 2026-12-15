@@ -9,6 +9,7 @@ import {
   resultNeedsClamp,
   resultPreview,
   shortBranch,
+  terminalReasonLabel,
 } from "../../../../packages/koko-client/src/delegations";
 import type { AgentResultItem, ThreadMessagePart } from "../state/protocol";
 import { count } from "../state/format";
@@ -113,7 +114,7 @@ function ResultRow({ item, first }: { item: AgentResultItem; first: boolean }) {
         <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2 }}>
           <StatusGlyph phase={state.phase} size={12} />
           <T variant="footnote" tone="secondary" numberOfLines={1} style={{ flexShrink: 1 }}>
-            {[state.word, where].filter(Boolean).join(" · ")}
+            {[state.word, terminalReasonLabel(item.terminal_reason), where].filter(Boolean).join(" · ")}
           </T>
         </View>
         <T variant="footnote" tone="secondary" numberOfLines={2}>

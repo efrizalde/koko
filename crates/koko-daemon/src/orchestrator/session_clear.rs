@@ -278,7 +278,15 @@ mod tests {
     }
 
     fn started(seq: EventSeq, turn: TurnId) -> ThreadEvent {
-        event(seq, Some(turn), EventPayload::TurnStarted { message_id: MessageId::now_v7(), message: UserMessage::text("hi") })
+        event(
+            seq,
+            Some(turn),
+            EventPayload::TurnStarted {
+                message_id: MessageId::now_v7(),
+                message: UserMessage::text("hi"),
+                interaction_mode: Default::default(),
+            },
+        )
     }
 
     fn cleared(seq: EventSeq, session: &str) -> ThreadEvent {
