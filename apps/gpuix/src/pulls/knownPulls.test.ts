@@ -62,3 +62,26 @@ test('an issue link of a known repository opens in Koko from the project remote,
  expect(await resolveKnownIssue('https://github.com/acme/solo/pull/217',projects,call)).toBeNull()
  expect(await resolveKnownIssue('https://example.com/acme/solo/issues/217',projects,call)).toBeNull()
 })
+
+test('PR and MR links keep their host and nested path, even without list state', async () => {
+  const projects = [
+    {id:'cloud',is_git:true,repo:{remote:'gitlab.com/acme/team/api'}},
+    {id:'internal',is_git:true,repo:{remote:'git@code.example.org:acme/team/api.git'}},
+    {id:'bb',is_git:true,repo:{remote:'bitbucket.org/acme/api'}},
+  ] as Project[]
+  const calls: string[] = []
+  const call = (async (id:string) => { calls.push(id); throw Error('unexpected lookup') }) as Parameters<typeof knownPulls>[1]
+  expect(await resolveKnownPull('https://gitlab.com/acme/team/api/-/merge_requests/51/diffs',projects,call)).toEqual({projectId:'cloud',number:51})
+  expect(await resolveKnownPull('https://code.example.org/acme/team/api/-/merge_requests/51#note_8',projects,call)).toEqual({projectId:'internal',number:51})
+  expect(await resolveKnownPull('https://bitbucket.org/acme/api/pull-requests/17?tab=files',projects,call)).toEqual({projectId:'bb',number:17})
+  for(const url of ['https://unknown.org/acme/team/api/-/merge_requests/51','https://bitbucket.org/acme/api/pull-requests/0','https://code.example.org/acme/team/api/-/merge_requests/9007199254740992'])
+    expect(await resolveKnownPull(url,projects,call)).toBeNull()
+  expect(calls).toEqual([])
+})
+
+test('a GitLab HTTPS port stripped by network identity must match the project response', async () => {
+  const projects = [{id:'group',kind:'group',repos:[{remote:'code.test/acme/api'}]}] as Project[]
+  const call = (async () => ({members:[{status:'ok',path:'api',remote_url:'https://code.test:8443/acme/api.git'}]})) as Parameters<typeof knownPulls>[1]
+  expect(await resolveKnownPull('https://code.test:8443/acme/api/-/merge_requests/3',projects,call)).toEqual({projectId:'group',repo:'api',number:3})
+  expect(await resolveKnownPull('https://code.test:4443/acme/api/-/merge_requests/3',projects,call)).toBeNull()
+})

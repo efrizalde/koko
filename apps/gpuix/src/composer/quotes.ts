@@ -16,6 +16,17 @@ export const MAX_QUOTES = 8
 
 export type QuoteRole = 'user' | 'assistant'
 
+/** A terminal selection (#104): where it ran and what the person wants from it. */
+export interface TerminalQuoteSource {
+  intent: 'explain' | 'fix'
+  cwd: string
+  /** The last recorded command in that terminal (masked display form), when history has one. It may not be the command that produced the selection. */
+  command?: string
+  exitCode?: number | null
+  /** Characters cut by the cap; 0 when the selection fit. */
+  omittedChars: number
+}
+
 export interface Quote {
   id: string
   text: string
@@ -34,6 +45,8 @@ export interface Quote {
   comment: string
   /** A file line quote (#411): the file and range the excerpt came from, instead of a message. */
   file?: FileQuoteSource & { root: 'thread' | 'project' }
+  /** A terminal selection (#104), instead of a message or file. */
+  terminal?: TerminalQuoteSource
 }
 
 export function capQuoteText(text: string): { text: string; truncated: boolean } {
@@ -46,6 +59,23 @@ export function makeQuote(id: string, selected: string, sourceThreadId: ThreadId
   const { text, truncated } = capQuoteText(selected)
   if (!text) return null
   return { id, text, role, truncated, sourceThreadId, sourceSeq, comment: '' }
+}
+
+const TERMINAL_ASK = {
+  explain: 'Explain this terminal output: what happened, and what I should do next.',
+  fix: 'Suggest a corrected command for this. Reply with the single corrected command and a one-line reason; I will review it before running anything myself.',
+} as const
+
+/** A terminal selection as a chip (#104): capped with the omitted count kept, ask preset as the comment so it can be edited before sending. */
+export function makeTerminalQuote(id: string, sourceThreadId: ThreadId, terminal: Omit<TerminalQuoteSource, 'omittedChars'>, selected: string): Quote | null {
+  const trimmed = selected.trim()
+  if (!trimmed) return null
+  const { text, truncated } = capQuoteText(selected)
+  if (!text) return null
+  return {
+    id, text, truncated, sourceThreadId, sourceSeq: 0, comment: TERMINAL_ASK[terminal.intent],
+    terminal: { ...terminal, omittedChars: truncated ? trimmed.length - text.length : 0 },
+  }
 }
 
 /** A selection of file lines as a chip: capped, range kept, no note required. */
@@ -73,7 +103,7 @@ export function mergeQuote(list: Quote[], quote: Quote): Quote[] {
 
 /** The chip's source line: whose message, and whether the selection was cut. */
 export function quoteSourceLabel(quote: Quote): string {
-  const whose = quote.file ? fileQuoteLabel(quote.file) : quote.side ? 'Side chat' : quote.role === 'user' ? 'Your message' : 'Assistant reply'
+  const whose = quote.terminal ? `Terminal${quote.terminal.exitCode != null ? ` · exit ${quote.terminal.exitCode}` : ''}` : quote.file ? fileQuoteLabel(quote.file) : quote.side ? 'Side chat' : quote.role === 'user' ? 'Your message' : 'Assistant reply'
   return quote.truncated ? `${whose} · truncated` : whose
 }
 
@@ -96,6 +126,18 @@ export function quoteJumpQuery(text: string): string {
  */
 export function serializeQuote(quote: Quote): string {
   if (quote.file) return serializeFileQuote({ ...quote.file, text: quote.text, truncated: quote.truncated, comment: quote.comment })
+  if (quote.terminal) {
+    const term = quote.terminal
+    const context = [
+      `Working directory: ${term.cwd}`,
+      ...(term.command ? [`Last recorded command in that terminal: ${term.command}`] : []),
+      ...(term.exitCode != null ? [`Exit code: ${term.exitCode}`] : []),
+      ...(term.omittedChars > 0 ? [`Selection truncated: ${term.omittedChars} characters omitted.`] : []),
+    ]
+    const parts = ['Terminal output I selected:', ...context, '', ...quote.text.split('\n').map((line) => `> ${line}`)]
+    if (quote.comment.trim()) parts.push('', quote.comment.trim())
+    return parts.join('\n')
+  }
   const lines = quote.text.split('\n').map((line) => `> ${line}`)
   const whose = quote.side ? 'the side chat' : quote.role === 'user' ? 'my own earlier message' : "the assistant's earlier reply"
   const head = quote.truncated ? `Quoting part of ${whose} (selection truncated):` : `Quoting ${whose}:`

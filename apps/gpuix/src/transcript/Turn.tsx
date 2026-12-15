@@ -58,6 +58,9 @@ import { CopyAction, messageText, SaveToNoteAction, UserBubble } from './bubble.
 import { ShareImageAction } from './ShareImageDialog.tsx'
 import { PinAction } from './PinAction.tsx'
 import { T } from './glyphs.ts'
+import { DiffCommentBar, DiffCommentCards, DiffCommentEditor, type CommentDraft } from '../dock/DiffComments.tsx'
+import { staleDiffComments } from '../dock/diffCommentQueue.ts'
+import { firstChangedLine } from '../dock/diffComments.ts'
 import { ThreadImage } from './ThreadImage.tsx'
 import { ImageGallery } from './ImageGallery.tsx'
 import { galleryEligible, groupImageRuns } from './imageGallery.ts'
@@ -493,6 +496,8 @@ function EditedFilesCard({ diff, threadId, turnId, canUndo, discarded }: { diff:
   })
   const border = t.variant === 'dark' ? alpha(t.borderLight, 0.55) : t.borderLight
   const radius = 10.4
+  // A reverted turn's queued comments refer to code that is gone: stale, not silently current (#105).
+  useEffect(() => { if (discarded) staleDiffComments(threadId, `turn:${turnId}`) }, [discarded, threadId, turnId])
   const undo = async () => {
     setReverting(true)
     try {
@@ -581,6 +586,7 @@ function EditedFilesCard({ diff, threadId, turnId, canUndo, discarded }: { diff:
             </div>
           )}
       </Collapse>
+      <DiffCommentBar threadId={threadId} />
     </div>
   )
 }
@@ -631,6 +637,19 @@ function EditedFileRow({ file, threadId, turnId, first, border, repo, discarded 
     return () => clearTimeout(id)
   }, [state])
   const ready = !!patch || !!file.binary || state === 'failed' || slow
+  // Line comments on the turn diff (#105), sharing the thread queue with the diff panel.
+  const [draft, setDraft] = useState<CommentDraft | null>(null)
+  const pickLine = (side: 'new' | 'old', line: number) => {
+    if (!line || line < 1) return
+    setDraft((current) => current && current.side === side
+      ? { ...current, endLine: line }
+      : { path: file.path, side, startLine: line, endLine: line })
+  }
+  const startComment = () => {
+    if (!patch) return
+    const first = firstChangedLine(patch.text, file.path)
+    if (first) setDraft({ path: file.path, side: first.side, startLine: first.line, endLine: first.line })
+  }
   return (
     <div style={{ display: 'flex', flexDirection: 'column', ...(first ? {} : { borderTopWidth: 1, borderColor: border }) }}>
       <div
@@ -702,9 +721,18 @@ function EditedFileRow({ file, threadId, turnId, first, border, repo, discarded 
           ) : patch ? (
             <>
               <div style={{ display: 'flex', flexDirection: 'column', overflow: 'hidden', minWidth: 0 }}>
-                <diff patch={patch.text} scroll={file.additions + file.deletions > 200} theme={desktopDiffTheme(t, false, 13, { glass: g.on })} style={{ userSelect: 'text', minWidth: 0, ...(file.additions + file.deletions > 200 ? { height: 360 } : {}) }} />
+                <diff patch={patch.text} onLineClick={(e: { oldLine?: number; newLine?: number }) => { if (e.newLine && e.newLine > 0) pickLine('new', e.newLine); else if (e.oldLine) pickLine('old', e.oldLine) }} scroll={file.additions + file.deletions > 200} theme={desktopDiffTheme(t, false, 13, { glass: g.on })} style={{ userSelect: 'text', minWidth: 0, ...(file.additions + file.deletions > 200 ? { height: 360 } : {}) }} />
               </div>
               {patch.truncated && <Para color={muted(t, 0.75)} size={11} style={{ paddingLeft: 12, paddingTop: 6, paddingBottom: 8 }}>The patch was truncated.</Para>}
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6, paddingLeft: 12, paddingRight: 12, paddingTop: 6, paddingBottom: 10 }}>
+                <DiffCommentCards threadId={threadId} path={file.path} />
+                {draft
+                  ? <DiffCommentEditor threadId={threadId} source={`turn:${turnId}`} patch={patch.text} draft={draft} onDraft={setDraft} onClose={() => setDraft(null)} />
+                  : <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <Para color={muted(t, 0.75)} size={11} style={{ flexGrow: 1 }}>Click a line to comment on it.</Para>
+                    <Button size="sm" variant="ghost" testId={`turn-diff-comment-start-${file.path}`} label={`Comment on a line in ${file.path}`} onClick={startComment}>Comment</Button>
+                  </div>}
+              </div>
             </>
           ) : null}
         </div>

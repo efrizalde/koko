@@ -535,11 +535,27 @@ pub struct FoundMachine {
     pub other_network_id: Option<String>,
 }
 
+/// Why this machine cannot use Tailscale for discovery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum TailscaleIssue {
+    Missing,
+    Unresponsive,
+    Stopped,
+    SignIn,
+    Approval,
+    Starting,
+    Offline,
+    Unknown,
+}
+
 /// What the daemon knows about Tailscale.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TailscaleState {
     pub installed: bool,
     pub running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue: Option<TailscaleIssue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub self_ip: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
