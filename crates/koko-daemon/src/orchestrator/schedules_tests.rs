@@ -880,7 +880,10 @@ mod schedule_tests {
         t.fixture.orchestrator.schedules_fire_due(now).await.unwrap();
         let runs = t.runs(skipped.id);
         assert_eq!((runs.len(), runs[0].outcome, runs[0].occurrences, runs[0].ended_at), (1, ScheduleRunOutcome::Skipped, 1, Some(now)));
-        assert_eq!(t.fixture.store.schedule_get(skipped.id).unwrap().unwrap().next_run_at, Some(now + chrono::Duration::minutes(30)));
+        assert_eq!(
+            t.fixture.store.schedule_get(skipped.id).unwrap().unwrap().next_run_at.map(|next| next.timestamp_millis()),
+            Some((now + chrono::Duration::minutes(30)).timestamp_millis())
+        );
 
         // Missed while off, run once: exactly one catch-up run, however long the gap.
         let late = t.due_at(t.draft(timing, ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce), Utc::now() - chrono::Duration::days(2));
