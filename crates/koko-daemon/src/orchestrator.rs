@@ -2165,7 +2165,13 @@ impl Orchestrator {
             self.track_task_run(&ev);
         }
         drop(task_order);
-        if matches!(ev.payload, EventPayload::TurnStarted { .. } | EventPayload::TurnCompleted { .. } | EventPayload::TurnFailed { .. }) {
+        if matches!(
+            ev.payload,
+            EventPayload::TurnStarted { .. }
+                | EventPayload::MessageSteered { .. }
+                | EventPayload::TurnCompleted { .. }
+                | EventPayload::TurnFailed { .. }
+        ) {
             self.schedule_track_turn(&ev);
         }
         Ok(ev)
