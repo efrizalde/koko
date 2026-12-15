@@ -445,6 +445,37 @@ async fn a_worktree_that_fails_half_way_can_be_created_again_with_the_same_id() 
     assert_eq!(Repo::new(&wt.path).current_branch().await, Some(format!("koko/{}", thread.id)));
 }
 
+/// Workspace creation and the first checkpoint snapshot (the first send's
+/// preparation) succeed on an empty commit and on a sparse checkout that
+/// excludes every tracked file, instead of bouncing the first message.
+#[tokio::test]
+async fn empty_and_sparse_only_worktrees_accept_the_first_snapshot() {
+    // Empty commit.
+    let mut fixture = Fixture::new();
+    std::fs::create_dir_all(&fixture.root).unwrap();
+    run_git(&fixture.root, &["init", "-q"]);
+    run_git(&fixture.root, &["config", "core.autocrlf", "false"]);
+    run_git(&fixture.root, &["commit", "-q", "--allow-empty", "-m", "empty"]);
+    fixture.project.is_git = true;
+    fixture.store.project_update(&fixture.project).unwrap();
+    let thread = fixture.thread(ThreadStatus::Idle);
+    let wt = fixture.orchestrator.create_worktree(&fixture.project, thread.id, None).await.unwrap();
+    Repo::new(&wt.path).snapshot("first").await.unwrap();
+
+    // Sparse checkout excluding every tracked file.
+    let mut fixture = Fixture::new();
+    init_project_repo(&fixture.root);
+    run_git(&fixture.root, &["config", "core.sparseCheckout", "true"]);
+    std::fs::write(fixture.root.join(".git/info/sparse-checkout"), "/*\n!/*\n").unwrap();
+    run_git(&fixture.root, &["read-tree", "-mu", "HEAD"]);
+    fixture.project.is_git = true;
+    fixture.store.project_update(&fixture.project).unwrap();
+    let thread = fixture.thread(ThreadStatus::Idle);
+    let wt = fixture.orchestrator.create_worktree(&fixture.project, thread.id, None).await.unwrap();
+    assert!(!PathBuf::from(&wt.path).join("tracked.txt").exists(), "the sparse scope holds no file");
+    Repo::new(&wt.path).snapshot("first").await.unwrap();
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn worktree_cleanup_refuses_removal_without_process_ownership_support() {
