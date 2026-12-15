@@ -322,6 +322,7 @@ async fn a_delivery_receipt_separated_from_its_checkout_by_a_scan_batch_is_honor
     fixture.orchestrator.workspace_transition_delivered(thread.id, pending).unwrap();
     let (_, pending) = fixture.orchestrator.workspace_transition_message(&thread, &message).unwrap();
     assert_eq!(pending, None, "the receipt across the batch boundary is honored");
+}
 
 fn emit_persisted_task(
     fixture: &Fixture,
