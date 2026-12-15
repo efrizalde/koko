@@ -1,8 +1,8 @@
 // PreviewChromeRow.tsx: segmented rest address, edit focus, adaptive actions.
 import { toastProblem } from '../problems/toast.ts'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react'
 import { useGpuix, motion, type PublicInstance } from '@gpuix/react'
-import { Alert02Icon, FlashIcon, LinkSquare02Icon, SmartPhone01Icon, PictureInPictureIcon } from '@hugeicons/core-free-icons'
+import { Alert02Icon, Cursor01Icon, FlashIcon, LinkSquare02Icon, SmartPhone01Icon, PictureInPictureIcon } from '@hugeicons/core-free-icons'
 import { glyph, Icon, ICONS } from '../icons.tsx'
 import { N } from '../nav/glyphs.ts'
 import { Menu, MenuItem, MenuLabel, MenuSeparator, MenuSub, Tip } from '../nav/overlay.tsx'
@@ -32,12 +32,14 @@ import { currentAddress } from './address.ts'
 import { closePreview, launchPreview, navigatePreview, openPreview, setPreview, setPreviewFast, setPreviewProxy, usePreview } from './store.ts'
 import { browserOwner } from './identity.ts'
 import { RecordButton, RecordMenuItems } from './RecordBar.tsx'
+import { isUserPicking, startUserPick, stopUserPick, subscribeUserPicks } from '../pick/hub.ts'
 import { APPEARANCES, DEFAULT_ZOOM, openPreviewFind, setPreviewAppearance, setPreviewZoom, stepZoom, zoomLabel } from './controls.ts'
 import { previewCommand, previewDocumentId } from './Surface.tsx'
-const deviceIcon = glyph(SmartPhone01Icon), floatIcon = glyph(PictureInPictureIcon), externalIcon = glyph(LinkSquare02Icon), warningIcon = glyph(Alert02Icon), fastIcon = glyph(FlashIcon)
+const deviceIcon = glyph(SmartPhone01Icon), floatIcon = glyph(PictureInPictureIcon), externalIcon = glyph(LinkSquare02Icon), warningIcon = glyph(Alert02Icon), fastIcon = glyph(FlashIcon), pickIcon = glyph(Cursor01Icon)
 
 export function PreviewChrome({ threadId }: { threadId: string }) {
   const t = useTheme(), s = usePreview(threadId), entry = s.entries[s.index], environment = activeEnvironment()
+  const picking = useSyncExternalStore(subscribeUserPicks, () => isUserPicking(threadId))
   const { renderer } = useGpuix(), input = useRef<PublicInstance | null>(null), ports = usePorts(threadId), forwardFrom = useForwardSources()
   const [editing, setEditing] = useState(!entry), [draft, setDraft] = useState(''), [focus, setFocus] = useState(0), [hover, setHover] = useState(false)
   const bounds = useElementBounds('preview-chrome')?.rect, narrow = (bounds?.width ?? 480) < 360
@@ -109,6 +111,7 @@ export function PreviewChrome({ threadId }: { threadId: string }) {
       {entry && !editing && <div paintTransform={revealTransform(hover)} style={{ ...(hover ? {} : { pointerEvents: 'none' }), ...(PATCHED_NATIVE ? {} : { opacity: hover ? 1 : 0 }) }}><div style={{ opacity: fileRemote ? 0.4 : 1 }}><IconButton testId="preview-browser" icon={externalIcon} size="sm" glyph={13} label={fileRemote ? `This file is on ${environment.name}` : 'Open in browser'} onClick={() => !fileRemote && void launchPreview(threadId)} /></div></div>}
     </div>
     <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+      {entry && embedded && entry.kind !== 'external' && <IconButton testId="preview-pick" icon={pickIcon} size="md" label={picking ? 'Stop picking' : 'Pick an element for your message'} active={picking} onClick={() => picking ? stopUserPick(threadId) : startUserPick(threadId)} />}
       {entry && embedded && entry.kind !== 'external' && <RecordButton threadId={threadId} />}
       {entry && !narrow && embedded && <><IconButton testId="preview-device" icon={deviceIcon} size="md" label={deviceLabel} active={s.device} onClick={() => setPreview(threadId, { device: !s.device })} /><IconButton testId="preview-float" icon={floatIcon} size="md" label={floatLabel} active={s.floating} onClick={() => entry.kind !== 'external' && setPreview(threadId, { floating: !s.floating })} /></>}
       <Menu align="end" testId="preview-more" minWidth={224} trigger={() => <IconButton icon={N.ellipsis} label="More" size="md" />}>

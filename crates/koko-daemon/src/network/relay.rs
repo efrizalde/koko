@@ -1636,9 +1636,14 @@ mod tests {
         headers.insert("sec-websocket-key", HeaderValue::from_static("x"));
         headers.insert("host", HeaderValue::from_static("100.64.0.1:4173"));
         headers.insert("x-forwarded-for", HeaderValue::from_static("1.2.3.4"));
+        // A media seek's validator crosses the relay, so the machine holding the file
+        // applies the same If-Range rules as a local request (#471).
+        headers.insert("range", HeaderValue::from_static("bytes=2-5"));
+        headers.insert("if-range", HeaderValue::from_static("\"abc\""));
         let forwarded: Vec<String> = forwarded_headers(&headers).into_iter().map(|(name, _)| name).collect();
         assert!(forwarded.contains(&"authorization".to_string()), "the client's own credential travels end to end");
         assert!(forwarded.contains(&"host".to_string()), "the proof covers the host the client asked for");
+        assert!(forwarded.contains(&"range".to_string()) && forwarded.contains(&"if-range".to_string()));
         assert!(!forwarded.iter().any(|name| name == RELAY_AUTH_HEADER
             || name == "connection"
             || name.starts_with("sec-websocket")

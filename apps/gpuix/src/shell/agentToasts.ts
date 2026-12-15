@@ -20,6 +20,7 @@ import { IdleCompactionTurns } from '../../../../packages/koko-client/src/compac
 import { DONE_GENERIC_BODY } from '../../../../packages/koko-client/src/notificationQuote.ts'
 import { DoneQuotes } from './doneQuote.ts'
 import { openThread } from '../nav/history.ts'
+import { markNotificationOpen } from '../transcript/openAtLast.ts'
 import { onLiveEvent } from '../nav/live.ts'
 import { getNav, subscribeNav } from '../nav/store.ts'
 import { notifications } from '../native/notifications.ts'
@@ -112,7 +113,7 @@ export function startAgentToasts() {
     const target = targets.get(id) ?? (knownThread(id) ? { environment: environmentKey(), thread: id } : undefined)
     // The native delegate activates the app/window. Never open a thread on a
     // different daemon after an environment switch.
-    if (target?.environment === environmentKey()) openThread(target.thread)
+    if (target?.environment === environmentKey()) { markNotificationOpen(target.thread); openThread(target.thread) }
   }))
   let enabled = true
 
@@ -155,7 +156,7 @@ export function startAgentToasts() {
         ? 'failed'
         : event.kind === 'approval_requested' || event.kind === 'user_input_requested'
           ? 'blocked'
-          : event.kind === 'turn_completed' && event.stop_reason === 'completed'
+          : event.kind === 'turn_completed' && event.stop_reason === 'completed' && !event.quiet
             ? 'done'
             // The limit reset and a waiting thread is going again: its own line says on which account.
             : event.kind === 'account_wait_ended' && !event.cancelled
@@ -211,7 +212,7 @@ export function startAgentToasts() {
       }
       // Visible but not focused: the system notification above says it, and a toast would only sit on the page being read.
       if (viewingNow && isWindowVisible()) return
-      const open = { label: 'Open thread', onClick: () => openThread(event.thread_id) }
+      const open = { label: 'Open thread', onClick: () => { markNotificationOpen(event.thread_id); openThread(event.thread_id) } }
       if (event.kind === 'user_input_requested' || event.kind === 'approval_requested') {
         const id = `agent-input:${event.approval.id}`
         waiting.set(event.thread_id, (waiting.get(event.thread_id) ?? new Set()).add(id))

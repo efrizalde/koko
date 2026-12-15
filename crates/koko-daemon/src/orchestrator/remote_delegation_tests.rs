@@ -367,6 +367,31 @@ async fn a_delegation_runs_on_the_other_machine_and_its_result_arrives_once() {
     eventually(|| async { (p.row(task_id).state == RemoteChildState::Completed && p.row(task_id).info.parent_notified).then_some(()) }).await;
 }
 
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_remote_model_unavailable_ending_receipts_its_reason_once() {
+    let Some(p) = Pair::new().await else { return };
+    let started = p.delegate(json!({"task": "Use the missing model"})).await;
+    let task_id = task_id_of(&started);
+    let agent = p.agent("Use the missing model").await;
+    p.end_parent_turn().await;
+    agent
+        .tx
+        .send(DriverEvent::TurnFailed { error: "API Error: 404 model not found: gpt-9".into(), problem: None })
+        .await
+        .unwrap();
+    eventually(|| async { Some(p.results()).filter(|items| !items.is_empty()) }).await;
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    let items = p.results();
+    assert_eq!(items.len(), 1, "the receipt arrives once: {items:?}");
+    assert_eq!(items[0].status, DelegationStatus::Failed);
+    assert_eq!(items[0].terminal_reason, Some(DelegationTerminalReason::ModelUnavailable));
+    // The classification is in the mirror record, not only the batch.
+    let row = p.row(task_id);
+    assert_eq!(row.info.terminal_reason, Some(DelegationTerminalReason::ModelUnavailable));
+    eventually(|| async { p.row(task_id).info.parent_notified.then_some(()) }).await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn wait_mode_and_koko_agent_wait_return_a_remote_childs_result_without_repeating_it() {
     let Some(p) = Pair::new().await else { return };

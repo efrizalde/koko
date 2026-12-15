@@ -2,7 +2,8 @@
 // answers: the composer adds a pending user block with the message id it then sends (`message_id`, or the steer `id`).
 // The daemon's `turn_started`/`message_steered` block carries that id, so the transcript swaps the pending block for the
 // real one by id, under the same row (clients key the turn by the user id): no duplicate, jump or replayed entrance. A
-// rejected send stays as a failed bubble with Retry and Edit. The model is plain data; each client owns one store.
+// rejected send stays as a failed bubble with Retry, Edit and Dismiss; dismissing hides only the failure row,
+// never the bubble, so the prompt stays readable and copyable. The model is plain data; each client owns one store.
 import type { Block } from "./transcript.ts";
 import { providerName } from "./pluginSync.ts";
 import type { MachineId, OutboxItem, ProviderKind, ThreadEvent, ThreadId, TurnId, UserMessage } from "./types.ts";
@@ -18,6 +19,8 @@ export interface PendingSend {
    *  `waiting_update`: the daemon holds the send while its agent updates (`send_waiting_for_agent_update`). */
   state: "sending" | "accepted" | "waiting" | "waiting_update" | "failed";
   error?: string;
+  /** The failure row was dismissed: the bubble stays readable and copyable, without Retry/Edit. */
+  dismissed?: boolean;
   /** The machine a `waiting` send is for. */
   machineId?: MachineId;
   /** The agent a `waiting_update` send waits on. */
@@ -34,7 +37,7 @@ export interface PendingStore {
   pendingFor(threadId: ThreadId | null | undefined): readonly PendingSend[];
   subscribe(listener: () => void): () => void;
   add(send: PendingSend): void;
-  update(threadId: ThreadId, id: string, patch: Partial<Pick<PendingSend, "state" | "error" | "machineId" | "updateAgent">>): void;
+  update(threadId: ThreadId, id: string, patch: Partial<Pick<PendingSend, "state" | "error" | "dismissed" | "machineId" | "updateAgent">>): void;
   remove(threadId: ThreadId, id: string): void;
   /** Forget everything (another daemon environment). */
   clear(): void;

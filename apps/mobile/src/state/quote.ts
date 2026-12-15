@@ -1,27 +1,43 @@
-// Quote and New chat from a long-pressed message (#290). Mobile has no text
-// selection surface in the transcript, so the long-press menu acts on the
-// whole message: Quote seeds this thread's composer with the attributed
-// quote block, New chat seeds the new-chat composer and records the source
-// on the draft so the created thread carries it (`Thread.quoted_from`).
+// Quote and New chat from a long-pressed message (#39, #290). Mobile has no
+// text selection surface in the transcript, so the long-press menu acts on
+// the whole message: Quote holds it as a citation chip above this thread's
+// composer (comment, remove, and jump back to the source on the chip), New
+// chat holds the chip in the new-chat composer and records the source on
+// the draft so the created thread carries it (`Thread.quoted_from`).
 // Nothing sends until the person sends it.
 import { router } from "expo-router";
-import { serializeQuoteText, type QuoteRole } from "../../../../packages/koko-client/src/quoteText";
 import { isFreeChatProject } from "../../../../packages/koko-client/src/types";
-import { seedComposerText, setDraft } from "./draft";
+import { showToast } from "../ui/Toast";
+import { setDraft } from "./draft";
+import {
+  addQuoteToDraft,
+  makeQuoteChip,
+  MAX_QUOTE_CHIPS,
+  type QuoteSource,
+} from "./quoteChipsModel";
 import { getState } from "./runtime";
 
-/** Quote the whole message into this thread's composer, unsent. */
-export function quoteMessage(threadId: string, text: string, role: QuoteRole) {
-  seedComposerText(threadId, serializeQuoteText(text, role));
+function holdQuote(key: string, text: string, source: QuoteSource) {
+  const chip = makeQuoteChip(text, source);
+  if (!chip) return;
+  const result = addQuoteToDraft(key, chip);
+  if (result === "full") showToast(`A draft holds at most ${MAX_QUOTE_CHIPS} quotes. Remove one first.`);
+  else if (result === "duplicate") showToast("That message is already quoted in the composer");
+  else if (chip.truncated) showToast("Quote added, truncated to fit");
 }
 
-/** Start a new chat from the message: same project, quote seeded, source recorded. */
-export function newChatFromMessage(threadId: string, seq: number, text: string, role: QuoteRole) {
-  const source = getState().threads.find((thread) => thread.id === threadId);
+/** Quote the whole message into this thread's composer as a chip, unsent. */
+export function quoteMessage(text: string, source: QuoteSource) {
+  holdQuote(source.threadId, text, source);
+}
+
+/** Start a new chat from the message: same project, quote chip held, source recorded. */
+export function newChatFromMessage(text: string, source: QuoteSource) {
+  const origin = getState().threads.find((thread) => thread.id === source.threadId);
   setDraft({
-    ...(source && !isFreeChatProject(source.project_id) ? { projectId: source.project_id } : {}),
-    quotedFrom: { thread_id: threadId, seq, role },
+    ...(origin && !isFreeChatProject(origin.project_id) ? { projectId: origin.project_id } : {}),
+    quotedFrom: { thread_id: source.threadId, seq: source.seq, role: source.role },
   });
-  seedComposerText("new", serializeQuoteText(text, role));
+  holdQuote("new", text, source);
   router.navigate("/");
 }

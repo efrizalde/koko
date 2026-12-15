@@ -38,7 +38,17 @@ export function classifyHost(hostname: string): HostClass {
     const [a, b] = v4 as [number, number];
     if (a === 127) return "loopback";
     if (a === 100 && b >= 64 && b <= 127) return "tailnet";
-    if (a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254))
+    // 198.18.0.0/15 is the benchmarking range TUN-mode clients use as a
+    // fake-IP pool. Discovery never advertises it, but an explicitly
+    // configured or manually entered address there is a local-network
+    // choice, not a public one, so cleartext needs the same consent as LAN.
+    if (
+      a === 10 ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 169 && b === 254) ||
+      (a === 198 && (b === 18 || b === 19))
+    )
       return "private";
     return "public";
   }

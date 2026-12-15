@@ -2,7 +2,15 @@
 // (unread finished turns, dismissed attention, waiting requests) and the delegated
 // and subagent children nested under their parents. Rules are the desktop's,
 // shared through `threadAttention.ts`, `subagents.ts` and `threadRows.ts`.
-import { nextFailedAttentionExpiry, pendingOf, type AttentionSignals, type ThreadPending } from "../../../../packages/koko-client/src/threadAttention";
+import {
+  canMarkUnread,
+  mergeUnread,
+  nextFailedAttentionExpiry,
+  ownManualMark,
+  pendingOf,
+  type AttentionSignals,
+  type ThreadPending,
+} from "../../../../packages/koko-client/src/threadAttention";
 import { isChildThread } from "../../../../packages/koko-client/src/subagents";
 import {
   addMentionReminder,
@@ -13,7 +21,7 @@ import {
 import { IdleCompactionTurns } from "../../../../packages/koko-client/src/compaction";
 import { useSyncExternalStore } from "react";
 import { AppState } from "react-native";
-import type { Thread, ThreadActivitySummary } from "./protocol";
+import { THREADS_UNREAD_CHANGED_NOTIFICATION, type ManualUnreadMark, type Thread, type ThreadActivitySummary, type ThreadsUnreadChangedNotification } from "./protocol";
 import { EMPTY_PREFS, readPrefs, writePrefs, type ListPrefs } from "./prefs";
 import {
   activeEnvironment,
@@ -24,10 +32,18 @@ import {
   onSubscriptionReady,
   onThreadEvent,
   onThreadOpen,
+  rpc,
   subscribeApp,
+  thisDeviceId,
 } from "./runtime";
 
-type ListState = ListPrefs & {
+type ListState = Omit<ListPrefs, "unread"> & {
+  /** Finished turns nobody saw, this phone's own marks, kept in prefs. */
+  automaticUnread: Record<string, true>;
+  /** Every device's manual "mark unread" marks from the daemon (#50). */
+  manualUnread: ManualUnreadMark[];
+  /** What rows read: automatic plus manual. Derived in `publish`. */
+  unread: Record<string, true>;
   pending: Record<string, ThreadPending>;
   /** Delegated and subagent children by id (left out of `threads.list`). */
   children: Record<string, Thread>;
@@ -35,15 +51,28 @@ type ListState = ListPrefs & {
   attentionNow: number;
 };
 
-let state: ListState = { ...EMPTY_PREFS, pending: {}, children: {}, attentionNow: Date.now() };
+const emptyState = (): ListState => ({
+  ...EMPTY_PREFS,
+  automaticUnread: {},
+  manualUnread: [],
+  unread: {},
+  pending: {},
+  children: {},
+  attentionNow: Date.now(),
+});
+let state: ListState = emptyState();
 let environmentId: string | null = null;
+let attachedClient: ReturnType<typeof currentClient> = null;
 const listeners = new Set<() => void>();
 function publish(patch: Partial<ListState>) {
-  state = { ...state, ...patch };
+  const next = { ...patch };
+  if (next.automaticUnread !== undefined || next.manualUnread !== undefined)
+    next.unread = mergeUnread(next.automaticUnread ?? state.automaticUnread, next.manualUnread ?? state.manualUnread);
+  state = { ...state, ...next };
   listeners.forEach((fn) => fn());
-  if (environmentId && ("unread" in patch || "attentionDismissals" in patch || "projectOrder" in patch || "olderOpen" in patch || "mentionReminders" in patch))
+  if (environmentId && ("automaticUnread" in patch || "attentionDismissals" in patch || "projectOrder" in patch || "olderOpen" in patch || "mentionReminders" in patch))
     writePrefs(environmentId, {
-      unread: state.unread,
+      unread: state.automaticUnread,
       attentionDismissals: state.attentionDismissals,
       projectOrder: state.projectOrder,
       olderOpen: state.olderOpen,
@@ -70,13 +99,21 @@ function hydrate() {
   const id = activeEnvironment()?.id ?? null;
   if (id === environmentId) return;
   environmentId = id;
-  state = { ...(id ? readPrefs(id) : EMPTY_PREFS), pending: {}, children: {}, attentionNow: Date.now() };
+  const prefs = id ? readPrefs(id) : EMPTY_PREFS;
+  state = {
+    ...emptyState(),
+    ...prefs,
+    automaticUnread: prefs.unread,
+    unread: mergeUnread(prefs.unread, []),
+  };
   listeners.forEach((fn) => fn());
+  void loadManualUnread();
 }
 
 onEnvironmentReset(() => {
   environmentId = null;
-  state = { ...EMPTY_PREFS, pending: {}, children: {}, attentionNow: Date.now() };
+  attachedClient = null;
+  state = emptyState();
   listeners.forEach((fn) => fn());
 });
 onSubscriptionReady(hydrate);
@@ -101,10 +138,10 @@ onThreadEvent((event) => {
       return;
     }
     case "turn_completed": {
-      if (event.stop_reason !== "completed" || isThreadOpen(event.thread_id)) return;
+      if (event.stop_reason !== "completed" || event.quiet || isThreadOpen(event.thread_id)) return;
       const thread = getState().threads.find((t) => t.id === event.thread_id);
-      if (!thread || thread.parent_thread_id || state.unread[event.thread_id]) return;
-      publish({ unread: { ...state.unread, [event.thread_id]: true } });
+      if (!thread || thread.parent_thread_id || state.automaticUnread[event.thread_id]) return;
+      publish({ automaticUnread: { ...state.automaticUnread, [event.thread_id]: true } });
       return;
     }
     case "thread_created":
@@ -124,32 +161,96 @@ onThreadEvent((event) => {
   }
 });
 
+// ---- manual unread: the daemon's per-device marks (#50) ----
+
+/** Read the daemon's manual marks and follow their changes on this connection. */
+async function loadManualUnread() {
+  const client = currentClient();
+  if (!client) return;
+  if (attachedClient !== client) {
+    attachedClient = client;
+    client.onNotification(THREADS_UNREAD_CHANGED_NOTIFICATION, (params) => {
+      if (currentClient() !== client) return;
+      const marks = (params as ThreadsUnreadChangedNotification | null)?.marks;
+      if (Array.isArray(marks)) publish({ manualUnread: marks });
+    });
+  }
+  try {
+    const marks = await client.call("threads.unread.list", {});
+    if (currentClient() === client) publish({ manualUnread: marks });
+  } catch {
+    // An older daemon has no manual marks; local unread still works.
+  }
+}
+onSubscriptionReady(() => void loadManualUnread());
+
+/** Fold a daemon answer in for one thread; other threads' marks stand. */
+function applyManualMarks(marks: readonly ManualUnreadMark[], threadId: string) {
+  publish({
+    manualUnread: [
+      ...state.manualUnread.filter((mark) => mark.thread_id !== threadId),
+      ...marks.filter((mark) => mark.thread_id === threadId),
+    ],
+  });
+}
+
+const unsupported = (error: unknown) =>
+  !!error && typeof error === "object" && "code" in error && (error as { code?: unknown }).code === -32601;
+
 onThreadOpen((id) => {
-  if (!state.unread[id]) return;
-  const unread = { ...state.unread };
-  delete unread[id];
-  publish({ unread });
+  // The read receipt: finished-unseen clears here, this phone's manual
+  // mark clears on the daemon only with the token it carried at open, so
+  // a newer mark or another device's stands.
+  if (state.automaticUnread[id]) {
+    const automaticUnread = { ...state.automaticUnread };
+    delete automaticUnread[id];
+    publish({ automaticUnread });
+  }
+  const own = ownManualMark(state.manualUnread, id, thisDeviceId());
+  if (!own) return;
+  void rpc("threads.unread.set", { thread_id: id, device_id: thisDeviceId(), unread: false, token: own.token })
+    .then((marks) => applyManualMarks(marks, id))
+    .catch(() => {});
 });
 
 /** Wave every thread that asks for attention off (until something new happens on it). */
 export function dismissAttention(threads: readonly Thread[]) {
   const attentionDismissals = { ...state.attentionDismissals };
-  const unread = { ...state.unread };
+  const automaticUnread = { ...state.automaticUnread };
   for (const thread of threads) {
     attentionDismissals[thread.id] = thread.last_seq;
-    delete unread[thread.id];
+    delete automaticUnread[thread.id];
   }
-  publish({ unread, attentionDismissals });
+  publish({ automaticUnread, attentionDismissals });
+  for (const thread of threads) clearOwnManualMark(thread.id);
 }
 
+function clearOwnManualMark(id: string) {
+  const own = ownManualMark(state.manualUnread, id, thisDeviceId());
+  if (!own) return;
+  void rpc("threads.unread.set", { thread_id: id, device_id: thisDeviceId(), unread: false, token: own.token })
+    .then((marks) => applyManualMarks(marks, id))
+    .catch(() => {});
+}
+
+/** Flag a thread for a second look; hidden while it waits or errored. */
 export function markUnread(id: string) {
-  publish({ unread: { ...state.unread, [id]: true } });
+  const thread = getState().threads.find((t) => t.id === id);
+  if (thread && !canMarkUnread(thread, { pending: state.pending })) return;
+  void rpc("threads.unread.set", { thread_id: id, device_id: thisDeviceId(), unread: true })
+    .then((marks) => applyManualMarks(marks, id))
+    .catch((error) => {
+      // An older daemon keeps the old local mark.
+      if (unsupported(error)) publish({ automaticUnread: { ...state.automaticUnread, [id]: true } });
+    });
 }
 export function markRead(id: string) {
-  if (!state.unread[id]) return;
-  const unread = { ...state.unread };
-  delete unread[id];
-  publish({ unread });
+  if (state.automaticUnread[id]) {
+    const automaticUnread = { ...state.automaticUnread };
+    delete automaticUnread[id];
+    publish({ automaticUnread });
+  }
+  clearOwnManualMark(id);
 }
 
 // ---- waiting requests and children, from `threads.list` activity ----

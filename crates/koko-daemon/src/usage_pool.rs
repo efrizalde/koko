@@ -62,6 +62,9 @@ pub fn summarize_in(detail: &[UsageDetailRow], pricing: &UsageSettings, params: 
     let mut rows: BTreeMap<(Cow<'_, str>, Option<ProviderKind>), UsageRow> = BTreeMap::new();
     let mut total = UsageRow { key: "total".into(), ..Default::default() };
     for row in detail {
+        if pricing.untracked_providers.contains(&row.provider) {
+            continue;
+        }
         let model_label = row.model.as_deref().unwrap_or("(default)");
         let mapped = pricing.mapped_model(model_label);
         // Pi accumulates a missing /cost/total as zero. For API comparisons only,
@@ -331,6 +334,7 @@ mod tests {
 
     fn pricing() -> UsageSettings {
         UsageSettings {
+            untracked_providers: Default::default(),
             model_prices: vec![ModelPrice {
                 model: "model-a".into(),
                 input_per_million: 3.0,
@@ -533,6 +537,7 @@ mod tests {
         assert!(total.unpriced && !total.cost_estimated);
         // An explicit zero price stays zero: estimated, not unpriced.
         let zero = UsageSettings {
+            untracked_providers: Default::default(),
             model_prices: vec![ModelPrice {
                 model: "gpt-y".into(),
                 input_per_million: 0.0,

@@ -37,7 +37,7 @@ const fakeSqlite = `
         throw new Error("unexpected " + sql);
       },
       async getFirstAsync(sql, params) { return rows.get(key(params[0], params[1])) ?? null; },
-      async getAllAsync() { return [...rows.values()].map(({ body, schema, last_seq, ...rest }) => rest); },
+      async getAllAsync() { return [...rows.values()].map(({ body, last_seq, ...rest }) => rest); },
     };
   }`;
 const fakeFs = `
