@@ -119,7 +119,7 @@ import { G } from './composer/glyphs.ts'
 import { muted, pickerMenuOpen, PickerItem, PickerLabel, PickerMenu } from './composer/Menu.tsx'
 import { effectiveSteer, RunningControls } from './composer/DeliveryPicker.tsx'
 import { clipboardSources, sendTargets } from '../../../packages/koko-client/src/machineUtilities.ts'
-import { glyphOfMachine, useMachines } from './machines/index.ts'
+import { glyphOfMachine, machineHub, useMachines } from './machines/index.ts'
 import { readClipboardFrom, sendClipboardTo } from './machines/clipboard.ts'
 import { MachineBadge } from './sidebar/MachineBadge.tsx'
 import { ThreadMachine } from './machines/ThreadMachine.tsx'
@@ -199,6 +199,8 @@ import {
   useComposer,
 } from './composer/store.ts'
 import { alreadyAttachedText, attachmentView, contentHash, newFiles } from './composer/attached.ts'
+import { folderReferenceAllowed, partitionDropPaths, remoteFolderExplanation } from './composer/folderDrop.ts'
+import { statSync } from 'node:fs'
 import { MAX_QUOTES, mergeQuote, quoteFitsDraft, quoteParts, type Quote } from './composer/quotes.ts'
 import { QuoteChips } from './composer/QuoteChips.tsx'
 import { isGroupProject } from '../../../packages/koko-client/src/groups.ts'
@@ -348,6 +350,7 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
       })}
       placeholderEnter={placeholderEnter}
       machinePicker={thread.machineId ? <ThreadMachine machineId={thread.machineId} testId="composer-machine" /> : undefined}
+      remoteMachineName={thread.machineId && thread.machineId !== machineHub().localMachineId ? machineNameOf(thread.machineId) ?? 'another machine' : undefined}
     />
   )
 }
@@ -467,6 +470,7 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
       uploadMachine={machine.remote ? machine.machineId : undefined}
       uploadWaits={machine.remote && !machine.reachable}
       agentsOn={machine.remote ? machine.chosen?.name : undefined}
+      remoteMachineName={machine.remote ? machine.chosen?.name ?? 'another machine' : undefined}
       listsOn={listsOn}
       sendDisabled={!provider || groupNeedsMapping || (coordinator && !projectId)}
       sendDisabledReason={groupNeedsMapping ? machine.groupPathsError ?? 'Matching repositories on the selected machine…' : !provider ? machine.remote && !machine.reachable ? `${machine.chosen?.name} is offline and its agents have not been seen yet.` : 'Choose an available agent before sending.' : coordinator && !projectId ? 'Choose a project for the Coordinator.' : undefined}
@@ -748,6 +752,9 @@ export interface ComposerViewProps {
   agentsOn?: string
   /** The machine the machine chip names for a new chat, and its own project id: `/`, `$` and `@` read that machine's lists. */
   listsOn?: { id: MachineId; projectId?: ProjectId }
+  /** The machine this chat runs on when it is not this computer, by name. A folder dropped here cannot be a path
+   *  reference then (`composer/folderDrop.ts`); unset means this computer, where it can. */
+  remoteMachineName?: string
 }
 
 /** Where the prompt was when Send was pressed (window coordinates; `ComposerViewProps.launch`). */
@@ -1613,12 +1620,27 @@ export function ComposerView(input: ComposerViewProps) {
     focusEditor()
   }
 
+  /** Folders among dropped or pasted paths: path references on this computer, an explanation on another machine. */
+  const addFolders = (folders: string[]) => {
+    if (!folders.length) return
+    if (!folderReferenceAllowed(props.remoteMachineName)) {
+      setError(remoteFolderExplanation(props.remoteMachineName!, folders.length))
+      return
+    }
+    // Nothing uploads and no size limit applies: the chip carries the path itself.
+    if (completion.insertFolderChips(folders)) setFeedback(folders.length === 1 ? `Referenced folder ${folders[0]!.split(/[\\/]/).pop() || folders[0]}` : `Referenced ${folders.length} folders`)
+  }
+
   const addFiles = async (picked?: string[]) => {
-    const paths = picked ?? (await renderer.promptForPaths?.({ files: true, multiple: true, prompt: 'Attach' }))
-    if (!paths?.length) return
+    const pickedPaths = picked ?? (await renderer.promptForPaths?.({ files: true, multiple: true, prompt: 'Attach' }))
+    if (!pickedPaths?.length) return
+    const { folders, files: paths } = partitionDropPaths(pickedPaths, (path) => { try { return statSync(path).isDirectory() } catch { return false } })
+    addFolders(folders)
+    if (!paths.length) { focusEditor(); return }
     // A file already attached (or on its way) is not attached again, however its path is spelled (`fileKey`).
     const { fresh, duplicates } = newFiles([...attachmentsNow.current, ...[...pendingPaths.current].map((path) => ({ path }))], paths)
-    setFeedback(duplicates.length ? alreadyAttachedText(duplicates.map((path) => path.split('/').pop() || path)) : null)
+    if (duplicates.length) setFeedback(alreadyAttachedText(duplicates.map((path) => path.split('/').pop() || path)))
+    else if (!folders.length) setFeedback(null)
     if (!fresh.length) { focusEditor(); return }
     // The per-message budget (`attachmentBudget.ts`): files that fit are added, the rest are refused by name.
     const usage = budgetUsage(attachmentsNow.current)
@@ -1650,6 +1672,18 @@ export function ComposerView(input: ComposerViewProps) {
         setUploading((n) => n - 1)
       }
     }
+    focusEditor()
+  }
+
+  /** Folder… from the attach menu: the native directory picker, then path references like a drop. */
+  const addFolder = async () => {
+    if (!folderReferenceAllowed(props.remoteMachineName)) {
+      setError(remoteFolderExplanation(props.remoteMachineName!, 1))
+      focusEditor()
+      return
+    }
+    const paths = await renderer.promptForPaths?.({ directories: true, files: false, multiple: true, prompt: 'Add folder' })
+    if (paths?.length) addFolders(paths)
     focusEditor()
   }
 
@@ -1697,6 +1731,7 @@ export function ComposerView(input: ComposerViewProps) {
   const footerActionsRef = useRef<ComposerFooterActions>(null as unknown as ComposerFooterActions)
   footerActionsRef.current = {
     addFiles: () => void addFiles(),
+    addFolder: () => void addFolder(),
     stashCurrent: () => stashCurrent(),
     openStash: () => setStashOpen(true),
     toggleStash: () => { if (stashEntries.length) setStashOpen((open) => !open); else setFeedback(`No stashed prompts yet — ${shortcutLabel('⌘⇧S')} stashes the current draft`) },
@@ -2044,6 +2079,7 @@ type DeliveryMode = 'queue' | 'steer'
 
 interface ComposerFooterActions {
   addFiles: () => void
+  addFolder: () => void
   stashCurrent: () => void
   openStash: () => void
   toggleStash: () => void
@@ -2173,6 +2209,10 @@ const ComposerFooter = memo(function ComposerFooter({
           <PickerItem id="files" testId="add-files" onSelect={() => actionsRef.current.addFiles()}>
             <Icon source={G.paperclip} size={16} color={t.text} style={{ opacity: 0.8 }} />
             <Label color={t.text}>Add files</Label>
+          </PickerItem>
+          <PickerItem id="folder" testId="add-folder" onSelect={() => actionsRef.current.addFolder()}>
+            <Icon source={G.folder} size={16} color={t.text} style={{ opacity: 0.8 }} />
+            <Label color={t.text}>Add folder…</Label>
           </PickerItem>
           <PickerItem id="stash" testId="stash-prompt" disabled={empty || readOnly} onSelect={() => actionsRef.current.stashCurrent()}>
             <Icon source={G.note} size={16} color={t.text} style={{ opacity: 0.8 }} />
