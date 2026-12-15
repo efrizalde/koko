@@ -154,6 +154,7 @@ fn main() {
     method::<HarnessUpdatesList>(&mut methods);
     method::<HarnessUpdatesRun>(&mut methods);
     method::<HarnessUpdatesRunAll>(&mut methods);
+    method::<HelperModelsHealth>(&mut methods);
     method::<DaemonUpdateStatusMethod>(&mut methods);
     method::<DaemonUpdateCheck>(&mut methods);
     method::<DaemonUpdateRun>(&mut methods);
@@ -299,6 +300,8 @@ fn main() {
     method::<GitLog>(&mut methods);
     method::<GitBranches>(&mut methods);
     method::<GitCommit>(&mut methods);
+    method::<GitCommitDraft>(&mut methods);
+    method::<GitPush>(&mut methods);
     method::<PrCreate>(&mut methods);
     method::<PrCreateGroup>(&mut methods);
     method::<PrList>(&mut methods);
@@ -417,6 +420,7 @@ fn main() {
     method::<PeerSchedulesReport>(&mut methods);
     method::<SchedulesMove>(&mut methods);
     method::<PeerSchedulesAdopt>(&mut methods);
+    method::<PeerSchedulesSessions>(&mut methods);
     method::<SchedulesApprove>(&mut methods);
     method::<SchedulesShare>(&mut methods);
     method::<ThreadsForkNote>(&mut methods);

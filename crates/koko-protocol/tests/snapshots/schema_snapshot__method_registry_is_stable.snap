@@ -54,6 +54,7 @@ expression: names
 - harness_updates.list
 - harness_updates.run
 - harness_updates.run_all
+- helper_models.health
 - daemon_update.status
 - daemon_update.check
 - daemon_update.run
@@ -202,6 +203,8 @@ expression: names
 - git.log
 - git.branches
 - git.commit
+- git.commit_draft
+- git.push
 - github.pr.create
 - github.pr.create_group
 - github.pr.list
@@ -321,6 +324,7 @@ expression: names
 - peer.schedules.report
 - schedules.move
 - peer.schedules.adopt
+- peer.schedules.sessions
 - schedules.approve
 - schedules.share
 - threads.fork_note

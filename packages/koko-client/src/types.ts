@@ -2974,6 +2974,8 @@ export type ScheduleId = string;
 export type ScheduleTiming =
   | { kind: "once"; at: string }
   | { kind: "every_hours"; hours: number; from: string }
+  /** Due `minutes` after the previous run finishes. */
+  | { kind: "after_finish"; minutes: number }
   | { kind: "daily"; time: string }
   /** `days`: 0 is Sunday. */
   | { kind: "weekly"; days: number[]; time: string }
@@ -2987,6 +2989,15 @@ export type ScheduleMachine =
   | { kind: "any" };
 
 export type ScheduleThreadPolicy = "continue" | "new_each" | "fresh_session";
+/** What deleting a schedule does with the threads its runs started (#301). The default keeps them. */
+export type ScheduleSessionsOnDelete = "keep" | "archive" | "delete";
+export interface SchedulesDeleteResult {
+  stopped?: number;
+  archived?: number;
+  deleted?: number;
+  /** Machines whose in-progress run could not be stopped, by name. Only with `keep`. */
+  unreachable?: string[];
+}
 export type ScheduleMissed = "run_once" | "skip";
 
 export interface ScheduleDraft {
@@ -3061,7 +3072,7 @@ export interface Schedule extends ScheduleDraft {
   home_machine_id?: string;
   /** Why the daemon paused it on its own (the kept thread moved), worded for a person. */
   paused_reason?: string | null;
-  /** Why a due run is waiting before it starts (a confirmed wake after sleep), worded for a person. Set by the home daemon while the wait lasts. */
+  /** Why a due run is waiting before it starts (a confirmed wake after sleep, or a free run slot), worded for a person. Set by the home daemon while the wait lasts. */
   waiting_reason?: string | null;
   /** Where the kept thread went, when the schedule is paused because it moved. */
   moved_thread?: MovedThreadTarget | null;
@@ -4432,6 +4443,16 @@ export interface GitStatus {
   is_git: boolean;
   branch?: string | null;
   dirty_files: number;
+  /** Files with staged changes. Absent from an older daemon. */
+  staged_files?: number;
+  /** Files with unstaged or untracked changes. Absent from an older daemon. */
+  unstaged_files?: number;
+  /** Files with merge conflicts. Absent from an older daemon. */
+  conflicted_files?: number;
+  /** A git operation in progress (`merge`, `rebase`, ...); writes pause while one runs. */
+  operation?: string | null;
+  /** The remote a push goes to (`origin` when present, else the first remote). */
+  remote?: string | null;
   ahead: number;
   behind: number;
   upstream?: string | null;
@@ -4480,7 +4501,42 @@ export interface GitBranchesResult {
 
 export interface GitCommitParams {
   thread_id: ThreadId;
+  /** Omit to generate a message. A given message is committed exactly as written. */
   message?: string;
+  /** Stage every change first. Omit or true: all changes; false: staged only. */
+  include_unstaged?: boolean;
+}
+
+export interface GitCommitDraftParams {
+  thread_id: ThreadId;
+}
+
+export interface GitCommitDraftResult {
+  /** The generated draft to prefill, editable. Empty for a group thread (each member generates its own). */
+  message: string;
+}
+
+export interface GitPushParams {
+  thread_id: ThreadId;
+  /** Force push (`--force-with-lease`); needs both confirmations naming the branch and remote. */
+  force?: boolean;
+  confirm_branch?: string;
+  confirm_remote?: string;
+}
+
+export interface RepoPush {
+  repo: string;
+  branch: string;
+  remote: string;
+}
+
+export interface GitPushResult {
+  branch: string;
+  remote: string;
+  ahead?: number;
+  forced?: boolean;
+  /** Group threads: every member pushed, in project order. */
+  repos?: RepoPush[];
 }
 
 export interface GitCommitResult {
@@ -4489,6 +4545,8 @@ export interface GitCommitResult {
   message: string;
   /** Group threads: every member committed, in project order. */
   commits?: RepoCommit[];
+  /** Commits on HEAD that no remote branch has yet. */
+  ahead?: number;
 }
 
 export interface RepoCommit {
@@ -5235,6 +5293,8 @@ export const NETWORK_FEATURES = {
   relayPage: "relay.page.v1",
   /** The machine keeps the schedules that run on it (`schedules.move`, `peer.schedules.adopt`); older ones are asked to start runs. */
   schedulesHome: "schedules.home.v1",
+  /** The home machine can ask this machine to stop, archive or delete a schedule's session threads (#301). */
+  schedulesSessions: "schedules.sessions.v1",
 } as const;
 
 /** Scopes only a daemon-to-daemon grant carries, never a device token. */
@@ -6342,7 +6402,7 @@ export interface Methods {
   "schedules.set_enabled": [{ id: ScheduleId; enabled: boolean }, Schedule];
   /** Point a schedule that keeps its thread at another thread, or at none for a new kept thread. */
   "schedules.keep_thread": [{ id: ScheduleId; thread_id?: ThreadId | null; machine_id?: string }, Schedule];
-  "schedules.delete": [{ id: ScheduleId }, Empty];
+  "schedules.delete": [{ id: ScheduleId; sessions?: ScheduleSessionsOnDelete }, SchedulesDeleteResult];
   "schedules.run": [{ id: ScheduleId }, ScheduleRun];
   /** Hand a schedule, with its run history, to the machine that should keep it; the result is its copy there. */
   "schedules.move": [{ id: ScheduleId; machine_id: string; draft?: ScheduleDraft | null }, Schedule];
@@ -6429,6 +6489,7 @@ export interface Methods {
   "harness_updates.list": [Empty, { updates: HarnessUpdate[] }];
   "harness_updates.run": [{ kind: ProviderKind }, HarnessUpdate];
   "harness_updates.run_all": [HarnessUpdatesRunAllParams, HarnessUpdatesRunAllResult];
+  "helper_models.health": [Empty, HelperHealthResult];
   "daemon_update.status": [Empty, DaemonUpdate];
   "daemon_update.check": [Empty, DaemonUpdate];
   "daemon_update.run": [Empty, DaemonUpdate];
@@ -6589,6 +6650,8 @@ export interface Methods {
   "git.log": [GitLogParams, GitLogResult];
   "git.branches": [GitBranchesParams, GitBranchesResult];
   "git.commit": [GitCommitParams, GitCommitResult];
+  "git.commit_draft": [GitCommitDraftParams, GitCommitDraftResult];
+  "git.push": [GitPushParams, GitPushResult];
   "github.pr.create": [PrCreateParams, PullRequest];
   "github.pr.create_group": [PrCreateGroupParams, PrCreateGroupResult];
   "github.pr.list": [PrListParams, PrListResult];
@@ -6962,6 +7025,37 @@ export type HarnessInstall = "native" | "standalone" | "script" | "npm" | "homeb
 
 /** `harness_updates.changed`: the whole list, after any record changed. */
 export const HARNESS_UPDATES_CHANGED_NOTIFICATION = "harness_updates.changed";
+
+/** A feature a one-shot helper model generates text for. */
+export type HelperTextFeature = "thread_titles" | "thread_recaps" | "commit_messages" | "pull_request_text";
+
+/** Why a helper candidate failed, which decides how fast the failure surfaces. */
+export type HelperFailureKind = "configuration" | "deterministic" | "runtime";
+
+/** One helper candidate whose failures have surfaced; a single transient failure never appears. */
+export interface HelperCandidateHealth {
+  kind: ProviderKind;
+  failure: HelperFailureKind;
+  /** The most recent reason, in the provider's own words where it gave any. */
+  reason: string;
+  consecutive_failures: number;
+  /** Failures among the candidate's last ten real requests. */
+  failures_in_window: number;
+  /** Skipped for this long; the next real request after that is its retry. Absent when not paused. */
+  paused_for_ms?: number;
+  /** Features this candidate was generating for when it failed. */
+  features: HelperTextFeature[];
+  /** The candidate that generated the text instead, when a fallback succeeded. */
+  substitute?: ProviderKind;
+}
+
+/** `helper_models.health`: from real requests only, held in memory; reading it never probes a provider. */
+export interface HelperHealthResult {
+  candidates: HelperCandidateHealth[];
+}
+
+/** `helper_models.health_changed`: the whole list, whenever a failure surfaces, clears, or pauses. */
+export const HELPER_HEALTH_CHANGED_NOTIFICATION = "helper_models.health_changed";
 
 /** `harness_updates.run_all`. Empty `kinds`: on each machine, the harnesses its own version check found a newer version for. */
 export interface HarnessUpdatesRunAllParams {

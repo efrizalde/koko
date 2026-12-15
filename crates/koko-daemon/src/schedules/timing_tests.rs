@@ -129,3 +129,14 @@ fn weekly_keeps_its_weekday_across_spring_forward() {
     assert_eq!(first, utc("2026-11-01T05:30:00Z"));
     assert_eq!(next_after(&repeated, &tz("America/New_York"), first).unwrap(), Some(utc("2026-11-08T06:30:00Z")));
 }
+
+#[test]
+fn after_finish_counts_from_the_previous_runs_end_and_never_coalesces() {
+    let timing = ScheduleTiming::AfterFinish { minutes: 30 };
+    assert_eq!(next(&timing, "UTC", "2026-11-29T09:00:00Z"), Some(utc("2026-11-29T09:30:00Z")));
+    // No second due time exists until that run ends, so the preview lists one.
+    assert_eq!(upcoming(&timing, &tz("UTC"), utc("2026-11-29T09:00:00Z"), 5).unwrap(), [utc("2026-11-29T09:30:00Z")]);
+    // Hours late is still the one due time it had: missed rules cannot double-fire it.
+    assert_eq!(catch_up(&timing, &tz("UTC"), utc("2026-11-29T09:30:00Z"), utc("2026-11-30T09:30:00Z"), 10_000).unwrap(), (1, None));
+    assert!(validate(&ScheduleTiming::AfterFinish { minutes: 0 }).is_err());
+}

@@ -15,6 +15,11 @@ fn no_repository() -> GitStatus {
         is_git: false,
         branch: None,
         dirty_files: 0,
+        staged_files: 0,
+        unstaged_files: 0,
+        conflicted_files: 0,
+        operation: None,
+        remote: None,
         ahead: 0,
         behind: 0,
         upstream: None,
@@ -245,24 +250,79 @@ impl Orchestrator {
     }
 
     /// `git.commit` of a group thread: every member with changes gets a commit,
-    /// with `message` or one written from that member's own diff.
-    pub async fn group_commit(&self, thread: &Thread, message: Option<String>) -> Result<methods::GitCommitResult> {
+    /// with `message` or one written from that member's own diff. Staged-only
+    /// (`include_unstaged: false`) commits each member's staged changes and
+    /// skips members with nothing staged.
+    pub async fn group_commit(&self, thread: &Thread, message: Option<String>, include_unstaged: bool) -> Result<methods::GitCommitResult> {
         let mut commits = Vec::new();
+        let mut ahead = 0;
         for target in group_git::targets(thread) {
             if !target.present() || !github::has_changes_excluding(&target.dir, &target.exclude).await {
                 continue;
+            }
+            if !include_unstaged && !github::has_staged(&target.dir).await {
+                continue;
+            }
+            if let Some(blocker) = github::write_blocker(&target.dir).await {
+                return Err(anyhow!("{}: {blocker}", target.name));
             }
             let message = match &message {
                 Some(message) => message.clone(),
                 None => self.generate_member_commit_message(thread, &target).await?,
             };
-            let commit = github::commit_all_excluding(&target.dir, &message, &target.exclude)
+            let commit = github::commit_changes(&target.dir, &message, include_unstaged, &target.exclude)
                 .await
                 .map_err(|e| anyhow!("Couldn't commit {}: {e}", target.name))?;
+            if commits.is_empty() {
+                ahead = github::unpushed_count(&target.dir).await;
+            }
             commits.push(methods::RepoCommit { repo: target.repo_path().to_string(), commit, message });
         }
-        ensure!(!commits.is_empty(), "nothing to commit");
-        Ok(methods::GitCommitResult { commit: commits[0].commit.clone(), message: commits[0].message.clone(), commits })
+        ensure!(
+            !commits.is_empty(),
+            "{}",
+            if include_unstaged {
+                "nothing to commit"
+            } else {
+                "Nothing is staged in any repository. Stage files first, or include unstaged changes."
+            }
+        );
+        Ok(methods::GitCommitResult { commit: commits[0].commit.clone(), message: commits[0].message.clone(), commits, ahead })
+    }
+
+    /// `git.push` of a group thread: each member pushes its own branch to its
+    /// own remote. One member's failure never undoes another's push; failures
+    /// are named together after every member was tried.
+    pub async fn group_push(
+        &self,
+        thread: &Thread,
+        force: bool,
+        confirm_branch: Option<&str>,
+        confirm_remote: Option<&str>,
+    ) -> Result<methods::GitPushResult> {
+        let mut repos = Vec::new();
+        let mut failures = Vec::new();
+        for target in group_git::targets(thread) {
+            if !target.present() {
+                continue;
+            }
+            match github::push_branch(&target.dir, force, confirm_branch, confirm_remote).await {
+                Ok(pushed) => {
+                    repos.push(methods::RepoPush { repo: target.repo_path().to_string(), branch: pushed.branch, remote: pushed.remote })
+                }
+                Err(error) => failures.push(format!("{}: {error}", target.name)),
+            }
+        }
+        ensure!(!repos.is_empty() || !failures.is_empty(), "no repository to push");
+        if !failures.is_empty() {
+            let pushed = if repos.is_empty() {
+                String::new()
+            } else {
+                format!(" Pushed {}.", repos.iter().map(|r| r.repo.as_str()).collect::<Vec<_>>().join(", "))
+            };
+            return Err(anyhow!("{}{pushed}", failures.join("\n")));
+        }
+        Ok(methods::GitPushResult { branch: repos[0].branch.clone(), remote: repos[0].remote.clone(), ahead: 0, forced: force, repos })
     }
 
     /// `generate_commit_message` for one member, from that member's changes only.
@@ -284,7 +344,7 @@ impl Orchestrator {
             target.name,
             diff.chars().take(20000).collect::<String>()
         );
-        let text = self.one_shot_any(thread, &prompt).await?;
+        let text = self.one_shot_any(thread, methods::HelperTextFeature::CommitMessages, &prompt).await?;
         Ok(text.trim().trim_matches('`').trim().to_string())
     }
 
@@ -319,7 +379,7 @@ impl Orchestrator {
             thread.title,
             diff.chars().take(24000).collect::<String>()
         );
-        let text = self.one_shot_any(thread, &prompt).await?;
+        let text = self.one_shot_any(thread, methods::HelperTextFeature::PullRequestText, &prompt).await?;
         Ok(parse_pr_text(&text, &thread.title))
     }
 

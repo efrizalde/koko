@@ -153,6 +153,14 @@ pub mod features {
     /// so, and the home machine pauses the schedule instead of letting a replacement thread take the runs. A
     /// home machine that doesn't list it gets the older behavior (a replacement thread on the runner).
     pub const SCHEDULES_MOVED_THREAD_V1: &str = "schedules.moved_thread.v1";
+    /// `peer.schedules.sessions`: the home machine can ask this machine to stop, archive or delete the
+    /// threads a schedule's runs started here, when the schedule is paused or deleted (#301). A machine
+    /// without it keeps those threads; deleting with archive or delete then refuses on the home machine.
+    pub const SCHEDULES_SESSIONS_V1: &str = "schedules.sessions.v1";
+    /// The machine understands the `after_finish` schedule timing (#299), so a finish-relative schedule may
+    /// be handed to it to keep. One that doesn't list it never receives such a schedule to keep; it can
+    /// still start its runs when the home machine asks.
+    pub const SCHEDULES_AFTER_FINISH_V1: &str = "schedules.after_finish.v1";
     /// `peer.schedules.start` takes `ScheduleLaunch.pre_run_check` and `.script` (#298) and can answer
     /// `CheckSkipped`, `ScriptSucceeded` or `ScriptFailed`. A schedule with either runs only on machines
     /// that list it, so an older machine never runs the prompt past its gate.

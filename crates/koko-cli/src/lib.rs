@@ -3167,7 +3167,7 @@ pub async fn run() -> Result<()> {
             }
         }
         Cmd::Commit { thread, message } => {
-            let r = client.call::<GitCommit>(GitCommitParams { thread_id: thread.parse()?, message }).await?;
+            let r = client.call::<GitCommit>(GitCommitParams { thread_id: thread.parse()?, message, include_unstaged: None }).await?;
             println!("{}  {}", &r.commit[..10], r.message.lines().next().unwrap_or(""));
         }
         Cmd::Actions { cmd } => match cmd {
