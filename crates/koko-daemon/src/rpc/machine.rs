@@ -105,6 +105,7 @@ pub(super) async fn dispatch_part_utilities(
         | McpGatewayRemoveServer::NAME
         | McpGatewayCheck::NAME
         | McpGatewayOperations::NAME
+        | McpGatewayFound::NAME
             if ctx.principal.allowed_projects.is_some() || ctx.principal.allowed_machines.is_some() =>
         {
             Err(RpcError::forbidden("the MCP gateway needs full access to this machine"))
@@ -116,7 +117,8 @@ pub(super) async fn dispatch_part_utilities(
         }
         McpGatewaySaveServer::NAME => {
             let p: McpGatewaySaveServerParams = parse(params)?;
-            ok(state.orchestrator.mcp_gateway().save_server(p).await.map_err(bad)?)
+            let found = p.found.as_ref().and_then(|r| crate::mcp_gateway::found::lookup(&state.settings.get(), r.harness, &r.name));
+            ok(state.orchestrator.mcp_gateway().save_server(p, found.as_ref()).await.map_err(bad)?)
         }
         McpGatewayRemoveServer::NAME => {
             let p: McpGatewayServerRef = parse(params)?;
@@ -125,6 +127,10 @@ pub(super) async fn dispatch_part_utilities(
         McpGatewayCheck::NAME => {
             let p: McpGatewayServerRef = parse(params)?;
             ok(state.orchestrator.mcp_gateway().check(&p.name).await.map_err(bad)?)
+        }
+        McpGatewayFound::NAME => {
+            let found = crate::mcp_gateway::found::discover(&state.settings.get());
+            ok(state.orchestrator.mcp_gateway().found(&found))
         }
         McpGatewayOperations::NAME => {
             let p: McpGatewayOperationsParams = parse_or_default(params)?;

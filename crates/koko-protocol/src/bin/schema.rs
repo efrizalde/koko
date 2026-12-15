@@ -426,6 +426,7 @@ fn main() {
     method::<McpGatewayRemoveServer>(&mut methods);
     method::<McpGatewayCheck>(&mut methods);
     method::<McpGatewayOperations>(&mut methods);
+    method::<McpGatewayFound>(&mut methods);
     method::<SchedulesList>(&mut methods);
     method::<SchedulesGet>(&mut methods);
     method::<SchedulesCreate>(&mut methods);

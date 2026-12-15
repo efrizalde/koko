@@ -7047,6 +7047,8 @@ method!(
     McpGatewayOperationsParams,
     McpGatewayOperationsResult
 );
+// Servers named in the agents' own settings on this machine, read without starting any.
+method!(McpGatewayFound, "mcp_gateway.found", Some(Scope::OrchestrationRead), Empty, McpGatewayFoundResult);
 
 // ---- schedules (#297) ----
 
@@ -8064,6 +8066,7 @@ registry!(
     McpGatewayRemoveServer,
     McpGatewayCheck,
     McpGatewayOperations,
+    McpGatewayFound,
     SchedulesList,
     SchedulesGet,
     SchedulesCreate,

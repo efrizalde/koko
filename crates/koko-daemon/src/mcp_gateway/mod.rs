@@ -12,6 +12,7 @@
 //! - **Operations** are journaled in the store before they are sent (`koko_store::mcp_gateway`).
 
 mod client;
+pub(crate) mod found;
 #[cfg(test)]
 mod tests;
 
@@ -192,9 +193,22 @@ impl McpGateway {
         Ok(self.view())
     }
 
-    pub(crate) async fn save_server(&self, params: McpGatewaySaveServerParams) -> Result<McpGatewayView> {
+    /// The servers the agents' own settings name, masked for a client.
+    pub(crate) fn found(&self, found: &[found::Found]) -> McpGatewayFoundResult {
+        let configured = self.config().servers;
+        McpGatewayFoundResult { servers: found.iter().map(|f| found::masked(f, &configured)).collect() }
+    }
+
+    /// Save a server. `found` is the real transport of the agent-config server the user is adding
+    /// ([`McpGatewaySaveServerParams::found`]): a secret left empty is copied from it.
+    pub(crate) async fn save_server(
+        &self,
+        params: McpGatewaySaveServerParams,
+        found: Option<&McpGatewayTransport>,
+    ) -> Result<McpGatewayView> {
         let _write = self.inner.writes.lock().await;
-        let McpGatewaySaveServerParams { mut server, previous_name } = params;
+        let McpGatewaySaveServerParams { mut server, previous_name, found: found_ref } = params;
+        ensure!(found_ref.is_none() || found.is_some(), "That server is no longer in the agent's settings.");
         server.name = server.name.trim().to_owned();
         validate(&server)?;
         let mut config = self.config();
@@ -230,8 +244,20 @@ impl McpGateway {
                     }
                     None => {
                         let source = secret_name(&replaced_name, kind.label(), &key);
-                        let stored = self.inner.secrets.get(&source)?.ok_or_else(|| anyhow!("Enter the secret value for {key}."))?;
-                        if source != target {
+                        let (stored, copied) = match self.inner.secrets.get(&source)? {
+                            Some(stored) => (stored, false),
+                            None => {
+                                let copied = found
+                                    .and_then(|transport| found_value(transport, kind, &key))
+                                    .ok_or_else(|| anyhow!("Enter the secret value for {key}."))?;
+                                ensure!(
+                                    !copied.contains("${"),
+                                    "A secret value can't read the environment. Enter the value itself for {key}."
+                                );
+                                (copied, true)
+                            }
+                        };
+                        if source != target || copied {
                             self.inner.secrets.put(&target, &stored)?;
                             written.push(target.clone());
                         }
@@ -660,6 +686,16 @@ impl ValueKind {
             ValueKind::Header => "header",
         }
     }
+}
+
+/// A value of the found server's real transport, by kind and key.
+fn found_value(transport: &McpGatewayTransport, kind: ValueKind, key: &str) -> Option<String> {
+    let values = match (transport, kind) {
+        (McpGatewayTransport::Stdio { env, .. }, ValueKind::Env) => env,
+        (McpGatewayTransport::Http { headers, .. }, ValueKind::Header) => headers,
+        _ => return None,
+    };
+    values.get(key)?.value.clone().filter(|v| !v.is_empty())
 }
 
 fn values_mut(server: &mut McpGatewayServer) -> Vec<(ValueKind, String, &mut McpGatewayValue)> {

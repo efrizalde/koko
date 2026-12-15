@@ -108,6 +108,7 @@ fn fake(dir: &Path, python: &Path, name: &str, scope: McpGatewayScope, token: Op
             scope,
         },
         previous_name: None,
+        found: None,
     }
 }
 
@@ -129,7 +130,7 @@ async fn lists_calls_and_journals_an_in_scope_server() {
     let dir = crate::network::testutil::TempDir::new("mcp-gateway");
     let (gateway, secrets, _) = gateway(dir.path());
     gateway.set_enabled(true).await.unwrap();
-    let view = gateway.save_server(fake(dir.path(), &python, "fake", McpGatewayScope::default(), Some("s3cret"))).await.unwrap();
+    let view = gateway.save_server(fake(dir.path(), &python, "fake", McpGatewayScope::default(), Some("s3cret")), None).await.unwrap();
 
     // The secret is in the secret store, not the file or the view.
     let file = std::fs::read_to_string(dir.path().join(FILE_NAME)).unwrap();
@@ -176,7 +177,7 @@ async fn out_of_scope_servers_are_invisible_and_refused() {
     gateway.set_enabled(true).await.unwrap();
     let project = Uuid::now_v7();
     let scope = McpGatewayScope { projects: Some(vec![project]), ..Default::default() };
-    gateway.save_server(fake(dir.path(), &python, "narrow", scope, None)).await.unwrap();
+    gateway.save_server(fake(dir.path(), &python, "narrow", scope, None), None).await.unwrap();
 
     let inside = thread(project);
     let outside = thread(Uuid::now_v7());
@@ -207,7 +208,7 @@ async fn rename_moves_secrets_and_remove_deletes_them() {
     let Some(python) = python() else { return };
     let dir = crate::network::testutil::TempDir::new("mcp-gateway");
     let (gateway, secrets, _) = gateway(dir.path());
-    gateway.save_server(fake(dir.path(), &python, "one", McpGatewayScope::default(), Some("v1"))).await.unwrap();
+    gateway.save_server(fake(dir.path(), &python, "one", McpGatewayScope::default(), Some("v1")), None).await.unwrap();
 
     // Saved again under a new name, with the secret left empty: the stored value moves with it.
     let mut renamed = fake(dir.path(), &python, "two", McpGatewayScope::default(), None);
@@ -215,7 +216,7 @@ async fn rename_moves_secrets_and_remove_deletes_them() {
         env.insert("TOKEN".into(), McpGatewayValue { value: None, secret: true });
     }
     renamed.previous_name = Some("one".into());
-    gateway.save_server(renamed).await.unwrap();
+    gateway.save_server(renamed, None).await.unwrap();
     {
         let stored = secrets.0.lock().unwrap();
         assert_eq!(stored.get("mcp-gateway.two.env.TOKEN").map(String::as_str), Some("v1"));
@@ -239,13 +240,39 @@ async fn refuses_bad_names_and_insecure_addresses() {
             scope: McpGatewayScope::default(),
         },
         previous_name: None,
+        found: None,
     };
-    assert!(gateway.save_server(server("koko-tools", "https://example.com/mcp")).await.is_err());
-    assert!(gateway.save_server(server("a__b", "https://example.com/mcp")).await.is_err());
-    assert!(gateway.save_server(server("web", "http://example.com/mcp")).await.is_err());
-    assert!(gateway.save_server(server("web", "https://user:pw@example.com/mcp")).await.is_err());
-    assert!(gateway.save_server(server("web", "http://127.0.0.1:9000/mcp")).await.is_ok());
-    assert!(gateway.save_server(server("web2", "https://example.com/mcp")).await.is_ok());
+    assert!(gateway.save_server(server("koko-tools", "https://example.com/mcp"), None).await.is_err());
+    assert!(gateway.save_server(server("a__b", "https://example.com/mcp"), None).await.is_err());
+    assert!(gateway.save_server(server("web", "http://example.com/mcp"), None).await.is_err());
+    assert!(gateway.save_server(server("web", "https://user:pw@example.com/mcp"), None).await.is_err());
+    assert!(gateway.save_server(server("web", "http://127.0.0.1:9000/mcp"), None).await.is_ok());
+    assert!(gateway.save_server(server("web2", "https://example.com/mcp"), None).await.is_ok());
+}
+
+#[tokio::test]
+async fn adding_a_found_server_copies_its_secrets_inside_the_daemon() {
+    let dir = crate::network::testutil::TempDir::new("mcp-gateway");
+    let (gateway, secrets, _) = gateway(dir.path());
+    let real = McpGatewayTransport::Http {
+        url: "https://example.com/mcp".into(),
+        headers: BTreeMap::from([("X-Api-Key".into(), McpGatewayValue::plain("literal-key"))]),
+    };
+    let found = found::Found { harness: ProviderKind::ClaudeCode, name: "Example".into(), transport: real.clone() };
+    let view = gateway.found(std::slice::from_ref(&found));
+    let offered = view.servers[0].clone();
+    assert!(!serde_json::to_string(&offered).unwrap().contains("literal-key"));
+    let params = McpGatewaySaveServerParams {
+        server: offered.server.clone(),
+        previous_name: None,
+        found: Some(McpGatewayFoundRef { harness: offered.harness, name: offered.name.clone() }),
+    };
+    // Without the agent's settings the empty secret can't be filled.
+    assert!(gateway.save_server(params.clone(), None).await.is_err());
+    let saved = gateway.save_server(params, Some(&real)).await.unwrap();
+    assert!(!saved.servers[0].server.enabled, "a found server is never switched on by adding it");
+    assert_eq!(secrets.0.lock().unwrap().get("mcp-gateway.example.header.X-Api-Key").map(String::as_str), Some("literal-key"));
+    assert!(gateway.found(std::slice::from_ref(&found)).servers[0].added);
 }
 
 #[test]
@@ -296,20 +323,24 @@ async fn stopping_a_server_stops_everything_it_started() {
     let pidfile = dir.path().join("child.pid");
     let launcher = format!("sleep 300 & echo $! > '{}'; '{}' '{}'", pidfile.display(), python.display(), script.display());
     gateway
-        .save_server(McpGatewaySaveServerParams {
-            server: McpGatewayServer {
-                name: "launched".into(),
-                enabled: true,
-                transport: McpGatewayTransport::Stdio {
-                    command: "sh".into(),
-                    args: vec!["-c".into(), launcher],
-                    cwd: None,
-                    env: BTreeMap::new(),
+        .save_server(
+            McpGatewaySaveServerParams {
+                server: McpGatewayServer {
+                    name: "launched".into(),
+                    enabled: true,
+                    transport: McpGatewayTransport::Stdio {
+                        command: "sh".into(),
+                        args: vec!["-c".into(), launcher],
+                        cwd: None,
+                        env: BTreeMap::new(),
+                    },
+                    scope: McpGatewayScope::default(),
                 },
-                scope: McpGatewayScope::default(),
+                previous_name: None,
+                found: None,
             },
-            previous_name: None,
-        })
+            None,
+        )
         .await
         .unwrap();
     gateway.set_enabled(true).await.unwrap();
