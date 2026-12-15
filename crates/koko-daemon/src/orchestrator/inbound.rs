@@ -785,6 +785,7 @@ impl Orchestrator {
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
             released: std::sync::atomic::AtomicBool::new(false),
             retained: std::sync::atomic::AtomicBool::new(false),
+            catalog_broken: std::sync::atomic::AtomicBool::new(false),
             stop_cleanup: std::sync::atomic::AtomicBool::new(false),
             turn: AsyncMutex::new(Some(ActiveTurn {
                 response_id: Uuid::now_v7(),

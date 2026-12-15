@@ -119,6 +119,12 @@ impl DriverError {
         match self {
             DriverError::ProcessExited(_) | DriverError::Protocol(_) => true,
             DriverError::Io(error) => !matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::PermissionDenied),
+            // A process that started on a broken or stale model catalog can
+            // succeed when rebuilt; the caller's attempt bound still applies,
+            // so a genuinely unknown model surfaces after it.
+            DriverError::Unsupported(text) => failure::is_model_catalog_failure(text),
+            DriverError::Problem { detail, .. } => failure::is_model_catalog_failure(detail),
+            DriverError::Other(error) => failure::is_model_catalog_failure(&format!("{error:#}")),
             _ => false,
         }
     }
