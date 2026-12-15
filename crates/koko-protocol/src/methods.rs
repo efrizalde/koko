@@ -1144,6 +1144,72 @@ pub struct HarnessUpdatesRunAllResult {
 // Fans out to members, so it needs what `network.update_all` needs.
 method!(HarnessUpdatesRunAll, "harness_updates.run_all", Some(Scope::NetworkAdmin), HarnessUpdatesRunAllParams, HarnessUpdatesRunAllResult);
 
+/// A feature a one-shot helper model generates text for (#297).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HelperTextFeature {
+    ThreadTitles,
+    ThreadRecaps,
+    CommitMessages,
+    PullRequestText,
+}
+
+impl HelperTextFeature {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ThreadTitles => "thread titles",
+            Self::ThreadRecaps => "thread recaps",
+            Self::CommitMessages => "commit messages",
+            Self::PullRequestText => "pull request text",
+        }
+    }
+}
+
+/// Why a helper candidate failed, which decides how fast the failure surfaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HelperFailureKind {
+    /// Set up wrong (disabled, missing, unsupported): surfaces on the first real request.
+    Configuration,
+    /// The provider refused for a reason retrying cannot fix (sign-in, permission, balance): pauses at once.
+    Deterministic,
+    /// Anything else: surfaces only after three consecutive failures.
+    Runtime,
+}
+
+/// One helper candidate whose failures have surfaced. Only surfaced candidates are
+/// listed; a single transient failure never appears here.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HelperCandidateHealth {
+    pub kind: ProviderKind,
+    pub failure: HelperFailureKind,
+    /// The most recent reason, in the provider's own words where it gave any.
+    pub reason: String,
+    pub consecutive_failures: u32,
+    /// Failures among the candidate's last ten real requests.
+    pub failures_in_window: u32,
+    /// The candidate is skipped until this long from now; the next real request after
+    /// that is its retry. `None` when it is not paused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub paused_for_ms: Option<u64>,
+    /// Features this candidate was generating for when it failed.
+    pub features: Vec<HelperTextFeature>,
+    /// The candidate that generated the text instead, when a fallback succeeded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub substitute: Option<ProviderKind>,
+}
+
+/// Helper-model health from real requests only, held in memory: a daemon restart
+/// starts clean, and reading this never probes a provider.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct HelperHealthResult {
+    pub candidates: Vec<HelperCandidateHealth>,
+}
+method!(HelperModelsHealth, "helper_models.health", Some(Scope::OrchestrationRead), Empty, HelperHealthResult);
+
+/// Sent with the whole health list whenever a helper failure surfaces, clears, or pauses.
+pub const HELPER_HEALTH_CHANGED_NOTIFICATION: &str = "helper_models.health_changed";
+
 // `check` asks the release feed without installing; `run` installs the newest
 // version once nothing is running, then restarts the daemon.
 method!(DaemonUpdateStatusMethod, "daemon_update.status", Some(Scope::OrchestrationRead), Empty, DaemonUpdate);
@@ -7407,6 +7473,7 @@ registry!(
     HarnessUpdatesList,
     HarnessUpdatesRun,
     HarnessUpdatesRunAll,
+    HelperModelsHealth,
     DaemonUpdateStatusMethod,
     DaemonUpdateCheck,
     DaemonUpdateRun,

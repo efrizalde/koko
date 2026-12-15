@@ -52,6 +52,7 @@ if (import.meta.main && process.argv[2] === '--proxy') {
     'skills.list': { skills: [] },
     'providers.accounts.list': { accounts: [{ provider: { kind: 'codex', instance: 'work' }, name: 'Work', color: 'blue', status: 'signed_in', is_default: true, projects: [], identity: { email: 'fixture@example.test' } }] },
     'harness_updates.list': { updates: [] },
+    'helper_models.health': { candidates: [] },
     'daemon_update.status': { status: 'not_checked', current_version: '0.9.1', message: '' },
     'cursor.status': { sdk_version: 'fixture', installed: false, installing: false, signing_in: false, account: 'signed_out' },
     'computer.status': { supported: true, installed: false, enabled: true, signed: false, ready: false, required_version: '1', accessibility: 'unknown', screen_recording: 'unknown', checks: [] },
