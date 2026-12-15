@@ -1509,7 +1509,8 @@ impl Orchestrator {
         if !claimed? {
             return Err(ScheduleError::NotFound.into());
         }
-        Ok(self.schedule_launch(&schedule, run, message_id).await)
+        // Boxed: the launch future is large enough to overflow a test thread's stack when inlined into callers.
+        Ok(Box::pin(self.schedule_launch(&schedule, run, message_id)).await)
     }
 
     /// A scheduled finish-relative run ended at `ended`: its next due time is the interval after that
@@ -1532,7 +1533,7 @@ impl Orchestrator {
         }
         // A run that waited for a confirmed wake (#419) keeps that note whatever its outcome.
         let waited = run.reason.clone().filter(|reason| reason.starts_with("Waited for a confirmed wake"));
-        let (outcome, reason) = match self.schedule_launch_inner(schedule, &mut run, message_id).await {
+        let (outcome, reason) = match Box::pin(self.schedule_launch_inner(schedule, &mut run, message_id)).await {
             // A started run may carry a note (a machine that won't report how it ends).
             Ok(LaunchOutcome::Started) => (ScheduleRunOutcome::Started, run.reason.take()),
             // Queued behind the turn in progress (#531): not started, not ended, and not a success
