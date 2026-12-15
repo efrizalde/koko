@@ -1,0 +1,206 @@
+//! Sessions against a fake ACP agent that wedges: alive, prompt accepted, then
+//! silence (or heartbeat-style updates only). The idle-progress watchdog must fail
+//! the turn, cancel the prompt, and leave the session usable for the next message;
+//! steady progress, and the user's Off choice, must never be failed by it.
+
+use std::path::Path;
+use std::time::Duration;
+
+use koko_protocol::{AcpIdleLimit, PermissionMode, ProviderKind, UserMessage};
+use tokio::process::Command;
+
+use super::{AcpFlavor, Startup};
+use crate::{DriverError, DriverEvent, SessionConfig, SpawnedSession};
+
+/// A plain ACP flavor with a test-sized idle bound instead of the default budget.
+struct Wedge;
+
+impl AcpFlavor for Wedge {
+    type Completion = std::convert::Infallible;
+    const KIND: ProviderKind = ProviderKind::Acp;
+    const REPLAY_IDLE: Option<Duration> = None;
+    const LOAD_TIMEOUT: Option<Duration> = None;
+    const INACTIVITY_LIMIT: Option<Duration> = Some(Duration::from_millis(500));
+
+    fn name(&self) -> &str {
+        "Wedge"
+    }
+
+    fn command(&self, bin: &Path, config: &SessionConfig) -> Command {
+        let mut cmd = Command::new(bin);
+        for (key, value) in &config.env {
+            cmd.env(key, value);
+        }
+        cmd
+    }
+
+    fn startup_error(&self, step: Startup, detail: &str, _stderr: &str) -> DriverError {
+        DriverError::Protocol(format!("{step:?}: {detail}"))
+    }
+
+    fn exited_during_startup(&self, _stderr: &std::sync::Mutex<String>) -> DriverError {
+        DriverError::ProcessExited("wedge quit during startup".into())
+    }
+}
+
+/// A stand-in ACP agent whose first prompt behaves per `FAKE_MODE` and whose later
+/// prompts answer at once:
+/// - `silent`: never answers; reads until the cancel arrives, then returns.
+/// - `heartbeat`: sends usage and mode updates every 100ms, never progress.
+/// - `progress`: sends a message chunk every 100ms, then answers after ~1.2s.
+const FAKE_WEDGE: &str = r##"#!/usr/bin/env python3
+import json, os, select, sys, time
+def send(msg):
+    msg["jsonrpc"] = "2.0"
+    sys.stdout.write(json.dumps(msg) + "\n")
+    sys.stdout.flush()
+def read():
+    line = sys.stdin.readline()
+    if not line:
+        sys.exit(0)
+    return json.loads(line)
+mode = os.environ.get("FAKE_MODE", "silent")
+prompts = 0
+while True:
+    msg = read()
+    method, mid, params = msg.get("method"), msg.get("id"), msg.get("params") or {}
+    if method == "initialize":
+        send({"id": mid, "result": {"protocolVersion": 1,
+            "agentCapabilities": {"loadSession": False},
+            "agentInfo": {"name": "wedge", "version": "1"}}})
+    elif method in ("session/new", "session/resume"):
+        send({"id": mid, "result": {"sessionId": "s1"}})
+    elif method == "session/prompt":
+        prompts += 1
+        sid = params["sessionId"]
+        if prompts > 1 or mode == "answer":
+            send({"method": "session/update", "params": {"sessionId": sid, "update":
+                {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "back"}}}})
+            send({"id": mid, "result": {"stopReason": "end_turn"}})
+        elif mode == "progress":
+            for _ in range(12):
+                send({"method": "session/update", "params": {"sessionId": sid, "update":
+                    {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "."}}}})
+                time.sleep(0.1)
+            send({"id": mid, "result": {"stopReason": "end_turn"}})
+        else:
+            # Wedged: heartbeat updates if asked, otherwise nothing, until cancelled.
+            while True:
+                ready, _, _ = select.select([sys.stdin], [], [], 0.1)
+                if ready:
+                    incoming = read()
+                    if incoming.get("method") == "session/cancel":
+                        break
+                elif mode == "heartbeat":
+                    send({"method": "session/update", "params": {"sessionId": sid, "update":
+                        {"sessionUpdate": "usage_update", "used": 10, "size": 100}}})
+                    send({"method": "session/update", "params": {"sessionId": sid, "update":
+                        {"sessionUpdate": "current_mode_update", "currentModeId": "default"}}})
+    elif mid is not None:
+        send({"id": mid, "result": {}})
+"##;
+
+async fn start(mode: &str) -> (tempfile::TempDir, SpawnedSession) {
+    let root = tempfile::tempdir().unwrap();
+    let binary = root.path().join("wedge");
+    koko_protocol::process::write_executable(&binary, FAKE_WEDGE).unwrap();
+    let config = SessionConfig {
+        cwd: root.path().into(),
+        model: None,
+        effort: None,
+        permission_mode: PermissionMode::Supervised,
+        native_tool_bridge: None,
+        resume_session_id: None,
+        resume_lacks_instructions: false,
+        fork: false,
+        rewind: None,
+        binary: Some(binary),
+        env: [("FAKE_MODE".to_string(), mode.to_string())].into_iter().collect(),
+        compaction: Default::default(),
+    };
+    // Another test's forked child can briefly hold the new script open (Linux ETXTBSY).
+    let mut attempts = 0;
+    let spawned = loop {
+        match tokio::time::timeout(Duration::from_secs(20), super::spawn(Wedge, config.clone())).await.expect("the session starts") {
+            Err(DriverError::Io(error)) if error.kind() == std::io::ErrorKind::ExecutableFileBusy && attempts < 50 => {
+                attempts += 1;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            result => break result.unwrap(),
+        }
+    };
+    (root, spawned)
+}
+
+/// Collect events until a turn ends; `None` when nothing ends it within `within`.
+async fn turn_end(events: &mut tokio::sync::mpsc::Receiver<DriverEvent>, within: Duration) -> Option<DriverEvent> {
+    let collect = async {
+        while let Some(event) = events.recv().await {
+            if matches!(event, DriverEvent::TurnCompleted { .. } | DriverEvent::TurnFailed { .. }) {
+                return Some(event);
+            }
+        }
+        None
+    };
+    tokio::time::timeout(within, collect).await.ok().flatten()
+}
+
+#[tokio::test]
+async fn a_silent_agent_fails_its_turn_and_the_next_message_works() {
+    let (_root, SpawnedSession { session, mut events }) = start("silent").await;
+    session.send_message("m1", &UserMessage::text("Go")).await.unwrap();
+    let failed = turn_end(&mut events, Duration::from_secs(10)).await.expect("the watchdog fails the silent turn");
+    let DriverEvent::TurnFailed { error, problem, .. } = &failed else { panic!("{failed:?}") };
+    assert!(error.contains("stopped responding"), "{error}");
+    let problem = problem.as_ref().expect("a typed problem");
+    assert_eq!(problem.action.as_ref().map(|action| action.id.as_str()), Some("retry"));
+    assert!(problem.hint.as_deref().is_some_and(|hint| hint.contains("No progress for")), "{problem:?}");
+    // The session is usable: the cancel reached the agent and the next prompt answers.
+    session.send_message("m2", &UserMessage::text("Again")).await.unwrap();
+    let done = turn_end(&mut events, Duration::from_secs(10)).await.expect("the next turn ends");
+    assert!(matches!(done, DriverEvent::TurnCompleted { .. }), "{done:?}");
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn heartbeat_updates_do_not_keep_a_wedged_turn_alive() {
+    let (_root, SpawnedSession { session, mut events }) = start("heartbeat").await;
+    session.send_message("m1", &UserMessage::text("Go")).await.unwrap();
+    let failed = turn_end(&mut events, Duration::from_secs(10)).await.expect("usage and mode updates are not progress");
+    assert!(matches!(failed, DriverEvent::TurnFailed { .. }), "{failed:?}");
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn steady_progress_is_never_failed_by_the_watchdog() {
+    let (_root, SpawnedSession { session, mut events }) = start("progress").await;
+    session.send_message("m1", &UserMessage::text("Go")).await.unwrap();
+    // ~1.2s of chunks against a 500ms bound: silence never reaches the bound.
+    let done = turn_end(&mut events, Duration::from_secs(10)).await.expect("the progressing turn ends");
+    assert!(matches!(done, DriverEvent::TurnCompleted { .. }), "{done:?}");
+    session.close().await.unwrap();
+}
+
+#[tokio::test]
+async fn turning_the_watchdog_off_applies_to_new_turns_only() {
+    let (_root, SpawnedSession { session, mut events }) = start("silent").await;
+    // Off before the turn is sent: the silent prompt is left alone.
+    session.set_acp_idle_limit(AcpIdleLimit::Off);
+    session.send_message("m1", &UserMessage::text("Go")).await.unwrap();
+    assert!(turn_end(&mut events, Duration::from_millis(1500)).await.is_none(), "off means no watchdog");
+    session.interrupt().await.unwrap();
+    let _ = turn_end(&mut events, Duration::from_secs(10)).await;
+    session.close().await.unwrap();
+
+    // A change during a turn keeps that turn's original bound.
+    let (_root, SpawnedSession { session, mut events }) = start("silent").await;
+    session.send_message("m1", &UserMessage::text("Go")).await.unwrap();
+    session.set_acp_idle_limit(AcpIdleLimit::Off);
+    let failed = turn_end(&mut events, Duration::from_secs(10)).await.expect("the running turn keeps its bound");
+    assert!(matches!(failed, DriverEvent::TurnFailed { .. }), "{failed:?}");
+    // The session still works for the next message.
+    session.send_message("m2", &UserMessage::text("Again")).await.unwrap();
+    let done = turn_end(&mut events, Duration::from_secs(10)).await.expect("the next turn ends");
+    assert!(matches!(done, DriverEvent::TurnCompleted { .. }), "{done:?}");
+    session.close().await.unwrap();
+}

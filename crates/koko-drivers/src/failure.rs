@@ -66,6 +66,9 @@ pub(crate) fn classify_at(kind: ProviderKind, text: &str, now: chrono::DateTime<
     if rate_limited(&lower) {
         return Some(rate_limited_problem_at(kind, text, now));
     }
+    if is_model_catalog_failure(text) {
+        return Some(model_catalog_problem(kind, text));
+    }
     if unreachable(kind, &lower) {
         return Some(network_problem(kind, text));
     }
@@ -215,6 +218,7 @@ pub fn classify_error(kind: ProviderKind, error: &DriverError) -> Option<Problem
                 .with_secondary(ProblemAction::retry("Check again")),
         ),
         DriverError::ProcessExited(text) | DriverError::Protocol(text) => classify(kind, text),
+        DriverError::Unsupported(text) if is_model_catalog_failure(text) => Some(model_catalog_problem(kind, text)),
         DriverError::Other(error) => classify(kind, &format!("{error:#}")),
         DriverError::Problem { problem, .. } => Some((**problem).clone()),
         _ => None,
@@ -401,6 +405,56 @@ fn cursor_transport_unreachable(lower: &str) -> bool {
         let rest = lower[idx + matched.len()..].trim_start();
         !rest.is_empty() && !rest.starts_with("[internal]")
     })
+}
+
+/// Whether `text` says the harness could not use the selected model because
+/// its model catalog is broken or stale, or the model is not in it: a
+/// model-not-found failure. A process that started on such a catalog keeps
+/// failing the same way, so the daemon treats this as transient, rebuilds the
+/// process a bounded number of times, and only then surfaces
+/// [`model_catalog_problem`], which also covers a genuinely unknown model.
+/// A missing file, conversation or session is not this.
+pub fn is_model_catalog_failure(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    const NEEDLES: &[&str] = &[
+        "model not found",
+        "model_not_found",
+        "unknown model",
+        "no such model",
+        "invalid model",
+        "model does not exist",
+        "model doesn't exist",
+        "model is not available in",
+        "not a valid model",
+    ];
+    if NEEDLES.iter().any(|needle| lower.contains(needle)) {
+        return true;
+    }
+    // `model: <name>` inside a not-found error (an API's 404 for the model),
+    // and a catalog the harness itself calls invalid or stale.
+    if lower.contains("model")
+        && (lower.contains("not_found_error")
+            || lower.contains("not found")
+            || lower.contains("does not exist")
+            || lower.contains("doesn't exist"))
+    {
+        return true;
+    }
+    (lower.contains("model catalog") || lower.contains("model catalogue"))
+        && ["invalid", "stale", "outdated", "expired", "unavailable", "not found"].iter().any(|needle| lower.contains(needle))
+}
+
+/// The problem a model-not-found failure is once rebuilding did not fix it:
+/// choose another model, or send again, which starts a fresh process rather
+/// than reusing the one whose catalog failed.
+pub fn model_catalog_problem(kind: ProviderKind, detail: &str) -> Problem {
+    Problem::new(ProblemKind::NotFound, detail)
+        .with_subject(tool_name(kind))
+        .with_copy(
+            format!("{} couldn't use this model", label(kind)),
+            "Choose another model, then send your message again. Sending again starts a fresh process.",
+        )
+        .with_action(ProblemAction::new("choose_model", "Choose another model").with_params(json!({ "provider": tool_name(kind) })))
 }
 
 fn signed_out_problem(kind: ProviderKind, detail: &str) -> Problem {
@@ -854,5 +908,26 @@ mod tests {
         let past_hint = classify_at(ProviderKind::Antigravity, past, now).unwrap().hint.unwrap();
         assert!(!past_hint.contains("Your limit resets"), "past reset time must be omitted: {past_hint}");
         assert!(past_hint.starts_with("Wait for the limit to reset"), "{past_hint}");
+    }
+    #[test]
+    fn model_catalog_failures_are_not_found_with_a_model_picker() {
+        for text in [
+            "model not found: gpt-example",
+            "Error: Unknown model 'claude-example'",
+            "The model `x` does not exist or you do not have access to it",
+            "{\"type\":\"not_found_error\",\"message\":\"model: claude-example\"}",
+            "invalid model catalog: refresh required",
+            "model catalog is stale",
+        ] {
+            assert!(is_model_catalog_failure(text), "{text}");
+            let problem = classify(ProviderKind::Codex, text).expect("a catalog problem");
+            assert_eq!((problem.kind, problem.subject.as_deref()), (ProblemKind::NotFound, Some("codex")), "{text}");
+            assert_eq!(problem.action.as_ref().map(|action| action.id.as_str()), Some("choose_model"), "{text}");
+            assert!(!problem.retryable, "a genuinely unknown model reports honestly: {text}");
+        }
+        for text in ["file not found", "No conversation found with session ID: abc", "session not found", "turn failed"] {
+            assert!(!is_model_catalog_failure(text), "{text}");
+            assert!(classify(ProviderKind::Codex, text).is_none(), "{text}");
+        }
     }
 }

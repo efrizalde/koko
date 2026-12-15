@@ -57,6 +57,7 @@ mod login_borrow;
 mod login_request;
 mod mcp_apps;
 mod messaging;
+mod model_catalog;
 pub(crate) mod move_thread;
 mod note_claims;
 mod note_staleness;
@@ -318,6 +319,13 @@ impl Orchestrator {
                 .owns_app_tool_turn(thread_id, &live, None)
                 .await
                 .ok_or_else(|| anyhow!("native tool request has no active owning turn"))?;
+            // A tool of an MCP gateway server (#201): the gateway checks the scope again and journals it.
+            if crate::mcp_gateway::is_gateway_tool(name) {
+                let thread =
+                    self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("native tool caller thread no longer exists"))?;
+                let session = session_instance_id.to_string();
+                return self.inner.mcp_gateway.call(&thread, &session, call_id, name, arguments).await;
+            }
             let operation_id =
                 crate::app_tools::prepare_native_operation(thread_id, session_instance_id, turn_id, call_id, name, &mut arguments)?;
             // `machine: "all"` reads every machine's notes and tasks (design §9.2).
@@ -638,6 +646,8 @@ struct Inner {
     provider_catalogs: Arc<crate::state::ProviderCatalogCache>,
     app_tools: crate::app_tools::AppTools,
     native_tools: Option<crate::native_tools_mcp::NativeToolsGateway>,
+    /// MCP servers configured on this machine for its threads (#201).
+    mcp_gateway: crate::mcp_gateway::McpGateway,
     computer: crate::computer::ComputerUse,
     sessions: Mutex<HashMap<ThreadId, Arc<LiveSession>>>,
     retained_sessions: Mutex<RetainedSessions>,
@@ -754,6 +764,9 @@ struct LiveSession {
     released: AtomicBool,
     /// Owns outgoing background services; root responses cannot re-enter the thread.
     retained: AtomicBool,
+    /// This process failed on a broken or stale model catalog: it may finish
+    /// background work as a retained session, but no turn is sent to it again.
+    catalog_broken: AtomicBool,
     /// Forced stop owns cleanup and discards late provider events.
     stop_cleanup: AtomicBool,
     /// The MCP App notes (tool call id, digest) the current turn's messages carried; recorded as delivered only if the
@@ -1684,6 +1697,7 @@ impl Orchestrator {
     ) -> Self {
         let app_tools = crate::app_tools::AppTools::new(store.clone(), crate::terminal::TerminalManager::default());
         let computer = crate::computer::ComputerUse::new(settings.clone());
+        let mcp_gateway = crate::mcp_gateway::McpGateway::open(store.clone(), &paths.root);
         let catalog_file = paths.root.join("cache").join("provider-catalogs.json");
         let usage = crate::usage::UsageMonitor::new(store.clone(), settings.clone());
         let task_threads = store.task_run_thread_ids().map(|ids| ids.into_iter().collect::<HashSet<_>>()).unwrap_or_else(|error| {
@@ -1708,6 +1722,7 @@ impl Orchestrator {
                 provider_catalogs: Arc::new(crate::state::ProviderCatalogCache::with_disk(catalog_file)),
                 app_tools,
                 native_tools: None,
+                mcp_gateway,
                 computer,
                 sessions: Mutex::new(HashMap::new()),
                 retained_sessions: Mutex::new(HashMap::new()),
@@ -1797,6 +1812,10 @@ impl Orchestrator {
 
     pub(crate) fn computer(&self) -> &crate::computer::ComputerUse {
         &self.inner.computer
+    }
+
+    pub(crate) fn mcp_gateway(&self) -> &crate::mcp_gateway::McpGateway {
+        &self.inner.mcp_gateway
     }
 
     pub(crate) fn usage(&self) -> &crate::usage::UsageMonitor {
@@ -2194,6 +2213,7 @@ impl Orchestrator {
         }
         let _ = futures::future::join_all(sessions.iter().map(|(_, live)| live.session.close())).await;
         self.inner.computer.shutdown().await;
+        self.inner.mcp_gateway.shutdown().await;
     }
 
     // ---- persistence helpers ----
@@ -4453,6 +4473,7 @@ impl Orchestrator {
             if !self.commit_resent_turn(turn_id, &live, resend.as_ref()).await {
                 return Ok(());
             }
+            live.session.set_acp_idle_limit(self.inner.settings.get().acp_idle_limit);
             live.session.compact().await
         } else {
             match self.portable_message(&thread, &message).and_then(|portable| self.workspace_transition_message(&thread, &portable)) {
@@ -4531,6 +4552,8 @@ impl Orchestrator {
                     if !self.commit_resent_turn(turn_id, &live, resend.as_ref()).await {
                         return Ok(());
                     }
+                    // The idle bound in force as this turn is sent; a later change is the next turn's.
+                    live.session.set_acp_idle_limit(self.inner.settings.get().acp_idle_limit);
                     let sent = live.session.send_message(&message_id.to_string(), &provider_message).await;
                     if sent.is_ok() {
                         if let Some((revision, _)) = brief_update {
@@ -4579,12 +4602,17 @@ impl Orchestrator {
                 return Ok(());
             }
             let (text, problem) = crate::problem::driver_failure(thread.provider.kind, &e);
+            *live.turn.lock().await = None;
+            // The message could not even be delivered on a broken model
+            // catalog: retire that process so a manual retry rebuilds.
+            if model_catalog::is_catalog_failure(thread.provider.kind, &text, problem.as_ref()) {
+                self.retire_catalog_broken(thread.id, &live).await;
+            }
             self.emit(thread.id, Some(turn_id), EventPayload::TurnFailed { error: text.clone(), problem })?;
             let thread_id = thread.id;
             let mut t = thread;
             t.status = ThreadStatus::Failed;
             self.update_thread(t)?;
-            *live.turn.lock().await = None;
             self.delegation_turn_finished(thread_id, turn_id, delegation::TurnOutcome::Failed(text));
             return Err(e.into());
         }
@@ -6252,15 +6280,27 @@ impl Orchestrator {
         };
         if let Some(live) = current {
             let identity = self.inner.store.meta_get(&format!("live_identity:{}", thread.id))?;
-            if identity.as_deref().is_none_or(|identity| identity == expected) {
-                return Ok((live, true));
-            }
-            if self.switch_live_target(thread, &live, identity.as_deref()).await? {
-                return Ok((live, true));
+            // A process on a broken model catalog fails every turn the same
+            // way: retire it (background work keeps it retained) and rebuild.
+            if !live.catalog_broken.load(Ordering::Relaxed) {
+                if identity.as_deref().is_none_or(|identity| identity == expected) {
+                    return Ok((live, true));
+                }
+                if self.switch_live_target(thread, &live, identity.as_deref()).await? {
+                    return Ok((live, true));
+                }
             }
             self.retire_or_close_session(thread.id, live, identity.unwrap_or_default()).await?;
         }
-        let retained = self.inner.retained_sessions.lock().await.remove(&(thread.id, expected.clone()));
+        // A retained process on a broken catalog stays retained for its
+        // background work; it is never handed a turn again.
+        let retained = {
+            let mut retained = self.inner.retained_sessions.lock().await;
+            match retained.get(&(thread.id, expected.clone())) {
+                Some((_, live)) if live.catalog_broken.load(Ordering::Relaxed) => None,
+                _ => retained.remove(&(thread.id, expected.clone())),
+            }
+        };
         if let Some((owner, live)) = retained {
             if owner == thread.provider && !live.is_released() {
                 live.retained.store(false, Ordering::Relaxed);
@@ -6447,6 +6487,13 @@ impl Orchestrator {
         } else {
             false
         };
+        // MCP gateway servers in this thread's scope (#201), started now. Their tools follow Koko's own
+        // in the session's list; a server that does not start is left out rather than delaying the turn.
+        let gateway_tools = if self.inner.native_tools.is_some() && thread.provider.kind != ProviderKind::Antigravity {
+            self.inner.mcp_gateway.session_tools(thread, crate::mcp_gateway::MAX_SESSION_TOOLS).await
+        } else {
+            Vec::new()
+        };
         let native_tool_bridge = if thread.provider.kind == ProviderKind::Antigravity && !antigravity_tools {
             let guide = self.agent_guide(&[], &restrictions);
             (guide.is_some() || coordinator_instructions.is_some()).then(|| koko_drivers::NativeToolBridge {
@@ -6479,6 +6526,8 @@ impl Orchestrator {
                     }
                     self.offer_machine_tools(thread, &mut tools);
                     let guide = self.agent_guide(&tools, &restrictions);
+                    let room = crate::mcp_gateway::MAX_SESSION_TOOLS.saturating_sub(tools.len());
+                    tools.extend(gateway_tools.into_iter().take(room));
                     gateway.register_coordinator(thread.id, session_instance_id, tools, restrictions, coordinator_instructions, guide)
                 })
                 .transpose()?
@@ -6590,6 +6639,7 @@ impl Orchestrator {
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
             released: AtomicBool::new(false),
             retained: AtomicBool::new(false),
+            catalog_broken: AtomicBool::new(false),
             stop_cleanup: AtomicBool::new(false),
             turn: Mutex::new(None),
             continuation: Mutex::new(None),
@@ -7921,6 +7971,7 @@ impl Orchestrator {
                             })
                             .flatten()
                             .or_else(|| self.plan_antigravity_signature(thread_id, live, turn.id, retiring, &error, problem.as_ref()))
+                            .or_else(|| self.plan_catalog_rebuild(thread_id, live, turn.id, retiring, &error, problem.as_ref()))
                     })
                     .flatten();
                 if let Some(plan) = resend {
@@ -7936,6 +7987,21 @@ impl Orchestrator {
                 let carried = turn.pending_completion.take();
                 *turn_guard = None;
                 drop(turn_guard);
+                // A catalog failure that stands (rebuilds spent) retires the
+                // broken process, so a manual retry or follow-up rebuilds
+                // instead of failing instantly on the same process.
+                let catalog_broken = !retiring
+                    && !live.is_released()
+                    && self
+                        .inner
+                        .store
+                        .thread_get(thread_id)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|thread| model_catalog::is_catalog_failure(thread.provider.kind, &error, problem.as_ref()));
+                if catalog_broken {
+                    self.retire_catalog_broken(thread_id, live).await;
+                }
                 self.resolve_finished_requests(thread_id, turn_id, live).await?;
                 let mut t = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread vanished"))?;
                 let has_active_tasks =
@@ -7985,7 +8051,11 @@ impl Orchestrator {
                 }
                 // A driver that couldn't name the cause (or an event from a harness that doesn't try) gets a second reading
                 // by the thread's own harness.
-                let problem = problem.or_else(|| koko_drivers::failure::classify(t.provider.kind, &error));
+                let problem = if catalog_broken {
+                    Some(koko_drivers::failure::model_catalog_problem(t.provider.kind, &error))
+                } else {
+                    problem.or_else(|| koko_drivers::failure::classify(t.provider.kind, &error))
+                };
                 self.record_failed_accounting(thread_id, turn_id, carried, accounting);
                 self.mcp_context_turn_ended(&t, live, false);
                 self.emit(thread_id, Some(turn_id), EventPayload::TurnFailed { error: error.clone(), problem })?;
@@ -9793,6 +9863,7 @@ mod tests {
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
             released: AtomicBool::new(false),
             retained: AtomicBool::new(false),
+            catalog_broken: AtomicBool::new(false),
             stop_cleanup: AtomicBool::new(false),
             turn: Mutex::new(Some(ActiveTurn {
                 response_id: Uuid::now_v7(),
@@ -10208,6 +10279,7 @@ mod tests {
                 last_activity: std::sync::Mutex::new(SessionActivityTime { monotonic: last_activity, wall: SystemTime::now() }),
                 released: AtomicBool::new(false),
                 retained: AtomicBool::new(false),
+                catalog_broken: AtomicBool::new(false),
                 stop_cleanup: AtomicBool::new(false),
                 turn: Mutex::new(None),
                 continuation: Mutex::new(None),
@@ -10247,6 +10319,7 @@ mod tests {
                 last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
                 released: AtomicBool::new(false),
                 retained: AtomicBool::new(false),
+                catalog_broken: AtomicBool::new(false),
                 stop_cleanup: AtomicBool::new(false),
                 turn: Mutex::new(None),
                 continuation: Mutex::new(None),
@@ -11740,6 +11813,7 @@ mod tests {
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
             released: AtomicBool::new(false),
             retained: AtomicBool::new(false),
+            catalog_broken: AtomicBool::new(false),
             stop_cleanup: AtomicBool::new(false),
             turn: Mutex::new(None),
             continuation: Mutex::new(None),
@@ -11828,6 +11902,7 @@ mod tests {
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
             released: AtomicBool::new(false),
             retained: AtomicBool::new(false),
+            catalog_broken: AtomicBool::new(false),
             stop_cleanup: AtomicBool::new(false),
             turn: Mutex::new(None),
             continuation: Mutex::new(None),
@@ -14561,6 +14636,7 @@ for line in sys.stdin:
             last_activity: std::sync::Mutex::new(SessionActivityTime::now()),
             released: AtomicBool::new(false),
             retained: AtomicBool::new(false),
+            catalog_broken: AtomicBool::new(false),
             stop_cleanup: AtomicBool::new(false),
             turn: Mutex::new(None),
             continuation: Mutex::new(None),
@@ -14632,6 +14708,7 @@ for line in sys.stdin:
     }
 
     include!("orchestrator/antigravity_tests.rs");
+    include!("orchestrator/model_catalog_tests.rs");
     include!("orchestrator/acp_agent_tests.rs");
     include!("orchestrator/delegation_tests.rs");
     include!("orchestrator/remote_delegation_tests.rs");

@@ -466,6 +466,11 @@ impl Orchestrator {
             let allowed = self.inner.settings.get().coordinator_mcp_servers.get(&thread.provider.kind).cloned().unwrap_or_default();
             input.extend(serde_json::to_vec(&allowed)?);
         }
+        // MCP gateway servers in scope (#201): a change starts a new session on the next turn. A thread
+        // the gateway gives nothing keeps the identity it had.
+        if let Some(digest) = self.inner.mcp_gateway.scope_digest(thread) {
+            input.extend(format!("mcp-gateway:{digest}").into_bytes());
+        }
         let bytes = Sha256::digest(input);
         Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
     }

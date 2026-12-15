@@ -430,6 +430,7 @@ async fn handle(State(state): State<AppState>, headers: HeaderMap, body: Bytes) 
                 .or_else(|| crate::lead_git::call_budget(name, &arguments))
                 .or_else(|| crate::visuals::call_budget(name, &arguments))
                 .or_else(|| crate::orchestrator::request_call_budget(name, &arguments))
+                .or_else(|| crate::mcp_gateway::call_budget(name))
                 .unwrap_or(Duration::from_secs(65));
             let response = tokio::time::timeout(
                 budget,
