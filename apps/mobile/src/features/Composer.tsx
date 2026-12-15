@@ -13,7 +13,7 @@ import * as ImagePicker from "expo-image-picker";
 import { ComposerCamera } from "./ComposerCamera";
 import * as Haptics from "expo-haptics";
 import { router } from "expo-router";
-import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import {
   Keyboard,
   Platform,
@@ -102,7 +102,6 @@ import {
   T,
   Tap,
 } from "../ui/primitives";
-import { randomUUID } from "expo-crypto";
 import {
   adjustFoldedPastes,
   draftWithPasteSentinels,
@@ -152,6 +151,19 @@ import {
   MorphingMenu,
   type MenuOrigin,
 } from "../components/liquid/MorphingMenu";
+import {
+  quoteChipLabel,
+  quoteChipPreview,
+  quoteChipsFor,
+  removeQuoteChip,
+  restoreQuoteChips,
+  serializeQuoteChips,
+  setQuoteChipComment,
+  subscribeQuoteChips,
+  takeQuoteChips,
+  type QuoteChip,
+} from "../state/quoteChipsModel";
+import { requestPinJump } from "../state/pinsModel";
 
 const COMPOSER_REFLOW = LinearTransition.springify()
   .duration(300)
@@ -380,6 +392,113 @@ function UploadChip({
         </Tap>
       </View>
     </Animated.View>
+  );
+}
+
+/**
+ * One citation chip above the composer (#39): the quote's first line and
+ * whose message it came from. Tapping the face jumps back to the source
+ * passage; the pencil opens the comment editor (the comment lives in the
+ * draft store as it is typed, so closing the editor never discards it);
+ * the x removes the chip.
+ */
+function QuoteChipRow({
+  chip,
+  draftKey,
+  currentThreadId,
+  editing,
+  onEdit,
+}: {
+  chip: QuoteChip;
+  draftKey: string;
+  currentThreadId?: string;
+  editing: boolean;
+  onEdit: () => void;
+}) {
+  const { colors } = useTheme();
+  const type = useType();
+  const jump = () => {
+    requestPinJump(chip.sourceThreadId, {
+      message_id: chip.sourceMessageId,
+      turn_id: chip.sourceTurnId,
+      seq: chip.sourceSeq,
+      role: chip.role,
+      preview: quoteChipPreview(chip.text),
+      pinned_at: "",
+    });
+    if (chip.sourceThreadId !== currentThreadId)
+      router.push({ pathname: "/thread/[id]", params: { id: chip.sourceThreadId } });
+  };
+  return (
+    <View
+      style={{
+        borderRadius: 16,
+        backgroundColor: colors.raised,
+        paddingHorizontal: 12,
+        paddingVertical: 6,
+        gap: 2,
+      }}
+    >
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        <Icon name="text.bubble" size={14} color={colors.muted} />
+        <Tap
+          label="Jump to the quoted message"
+          onPress={jump}
+          style={{ flex: 1, minHeight: 36, justifyContent: "center" }}
+        >
+          <T variant="footnote" numberOfLines={1}>
+            {quoteChipPreview(chip.text)}
+          </T>
+          <T variant="caption" tone="muted" numberOfLines={1}>
+            {quoteChipLabel(chip)}
+          </T>
+        </Tap>
+        <Tap
+          label={chip.comment ? "Edit comment on this quote" : "Add a comment on this quote"}
+          onPress={onEdit}
+          hitSlop={8}
+          style={{ padding: 6 }}
+        >
+          <Icon name="pencil" size={14} color={editing || chip.comment ? colors.accent : colors.muted} />
+        </Tap>
+        <Tap
+          label="Remove quote"
+          onPress={() => removeQuoteChip(draftKey, chip.id)}
+          hitSlop={8}
+          style={{ padding: 6 }}
+        >
+          <Icon name="xmark" size={12} color={colors.muted} />
+        </Tap>
+      </View>
+      {!!chip.comment && !editing && (
+        <T variant="footnote" tone="secondary" style={{ paddingStart: 22 }}>
+          {chip.comment}
+        </T>
+      )}
+      {editing && (
+        <View style={{ paddingStart: 22, gap: 4 }}>
+          <TextInput
+            accessibilityLabel="Comment on this quote"
+            placeholder="Your comment on this quote…"
+            placeholderTextColor={colors.muted}
+            value={chip.comment}
+            onChangeText={(value) => setQuoteChipComment(draftKey, chip.id, value)}
+            multiline
+            autoFocus
+            style={[type.body, { color: colors.ink, minHeight: 36, maxHeight: 110, paddingVertical: 6 }]}
+          />
+          <Tap
+            label="Save comment"
+            onPress={onEdit}
+            style={{ alignSelf: "flex-end", minHeight: 36, justifyContent: "center", paddingHorizontal: 8 }}
+          >
+            <T variant="footnote" tone="accent">
+              Save
+            </T>
+          </Tap>
+        </View>
+      )}
+    </View>
   );
 }
 
@@ -730,8 +849,8 @@ export const Composer = memo(function Composer({
   const [promptMode, setPromptMode] = useState<"queue" | "steer">("queue");
   const [error, setError] = useState<ErrorValue>("");
   const input = useRef<TextInput>(null);
-  // A quote seeded from a long-pressed message (#290) lands above whatever
-  // is drafted, unsent, and takes the keyboard.
+  // Text seeded from outside the composer (a file quote) lands above
+  // whatever is drafted, unsent, and takes the keyboard.
   const seed = useComposerSeed(thread?.id ?? "new");
   useEffect(() => {
     if (!seed) return;
@@ -741,16 +860,36 @@ export const Composer = memo(function Composer({
     setText((current) => (current.trim() ? `${seed}\n\n${current}` : `${seed}\n\n`));
     input.current?.focus();
   }, [seed, thread?.id]);
+  // Citation chips from long-pressed messages (#39): held in the draft
+  // store, so they survive this composer remounting; a fresh chip takes
+  // the keyboard like the seeded text used to.
+  const quoteKey = thread?.id ?? "new";
+  const quoteChips = useSyncExternalStore(
+    subscribeQuoteChips,
+    () => quoteChipsFor(quoteKey),
+    () => quoteChipsFor(quoteKey),
+  );
+  const [editingQuote, setEditingQuote] = useState<string | null>(null);
+  const heldQuotes = useRef(quoteChips.length);
+  useEffect(() => {
+    if (quoteChips.length > heldQuotes.current) input.current?.focus();
+    heldQuotes.current = quoteChips.length;
+  }, [quoteChips.length]);
 
   const lastPrompt = useRef("");
   useEffect(() => {
     if (prompt && prompt !== lastPrompt.current) {
       lastPrompt.current = prompt;
-      // An edited message replaces the draft whole; its folded pastes go
-      // with the draft they were anchored in.
-      setFoldedPastes([]);
-      setPasteNoticeId(null);
-      setText(prompt);
+      // An edited failed message comes back without overwriting what was typed meanwhile:
+      // it appends after the draft, the way the desktop restore does, so folded
+      // pastes anchored in that draft stay put. When it replaces the draft
+      // whole instead, its folded pastes go with the draft they anchored in.
+      const next = text.trim() && !text.includes(prompt) ? `${text}\n\n${prompt}` : prompt;
+      if (next === prompt) {
+        setFoldedPastes([]);
+        setPasteNoticeId(null);
+      }
+      setText(next);
       input.current?.focus();
     }
   }, [prompt]);
@@ -797,7 +936,11 @@ export const Composer = memo(function Composer({
       sendLock.current ||
       disabled ||
       busy ||
-      (!text.trim() && !attachments.length && !uploads.length && !foldedPastes.length)
+      (!text.trim() &&
+        !attachments.length &&
+        !uploads.length &&
+        !quoteChips.length &&
+        !foldedPastes.length)
     )
       return;
     sendLock.current = true;
@@ -806,6 +949,13 @@ export const Composer = memo(function Composer({
     setError("");
     void Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
     const sentText = text;
+    // Chips leave the draft with the send and come back whole if it fails,
+    // comments included; queued and offline sends carry them serialized in
+    // the message parts below, ahead of the user's own words.
+    const sentQuotes = takeQuoteChips(quoteKey);
+    setEditingQuote(null);
+    const quoteText = serializeQuoteChips(sentQuotes);
+    const quoteParts: ContentPart[] = quoteText ? [{ type: "text", text: quoteText }] : [];
     const sentPastes = foldedPastes;
     const sentNoticeId = pasteNoticeId;
     const baseAttachments = attachments;
@@ -816,6 +966,7 @@ export const Composer = memo(function Composer({
     try {
       adoptedParts = await attachmentQueue(queueKey).adopt(sentUploadIds);
     } catch (e) {
+      restoreQuoteChips(quoteKey, sentQuotes);
       sendLock.current = false;
       setBusy(false);
       if (e instanceof UploadFailedError) {
@@ -841,8 +992,9 @@ export const Composer = memo(function Composer({
     // Folded pastes ride through the token builder as sentinels at their
     // anchors and expand into pasted text parts, so a paste sends as text
     // content where it was pasted and its own tokens stay literal (#41).
+    // Quote chips serialize ahead of the user's own words.
     const buildMessage = (skillItems: SkillInfo[]): UserMessage => ({
-      parts: assembleMessageParts(
+      parts: [...quoteParts, ...assembleMessageParts(
         sentDraft,
         expandFoldedPastes(
           convertTypedSlashSkills(
@@ -861,7 +1013,7 @@ export const Composer = memo(function Composer({
         ),
         sentText,
         sentRefs,
-      ),
+      )],
     });
     const visualMessage = buildMessage(skillCatalog);
     // `$skill`, `@mention` and a typed `/skill` all need the computer's skill list.
@@ -961,6 +1113,7 @@ export const Composer = memo(function Composer({
       lastPrompt.current = "";
       onPromptConsumed?.();
     } catch (e) {
+      restoreQuoteChips(quoteKey, sentQuotes);
       if (outgoingId !== undefined) {
         sendTransition.cancel(outgoingId);
         setText(sentText);
@@ -1401,7 +1554,8 @@ export const Composer = memo(function Composer({
     },
     ...(onStop ? [{ title: "Stop agent", icon: "stop.fill" as const, destructive: true, onPress: onStop }] : []),
   ];
-  const empty = !text.trim() && !attachments.length && !uploads.length && !foldedPastes.length;
+  const empty =
+    !text.trim() && !attachments.length && !uploads.length && !quoteChips.length && !foldedPastes.length;
   const pasteNotice = foldedPastes.find((paste) => paste.id === pasteNoticeId) ?? null;
   // The inline undo: the chip goes away and the text returns to where it
   // was pasted, anchored pastes after it shifting with the restored text.
@@ -1642,6 +1796,20 @@ export const Composer = memo(function Composer({
           },
         ]}
       >
+        {!departed && quoteChips.length > 0 && (
+          <View style={{ gap: 6, padding: 4 }}>
+            {quoteChips.map((chip) => (
+              <QuoteChipRow
+                key={chip.id}
+                chip={chip}
+                draftKey={quoteKey}
+                currentThreadId={thread?.id}
+                editing={editingQuote === chip.id}
+                onEdit={() => setEditingQuote(editingQuote === chip.id ? null : chip.id)}
+              />
+            ))}
+          </View>
+        )}
         {!departed && (attachments.length > 0 || uploads.length > 0 || foldedPastes.length > 0) && (
           <View>
             <ScrollView
