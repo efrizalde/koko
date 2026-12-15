@@ -67,6 +67,8 @@ fn main() {
     add::<NoteSummary>(&mut types, "NoteSummary");
     add::<NotesChangedNotification>(&mut types, "NotesChangedNotification");
     add::<MessagePin>(&mut types, "MessagePin");
+    add::<ManualUnreadMark>(&mut types, "ManualUnreadMark");
+    add::<ThreadsUnreadChangedNotification>(&mut types, "ThreadsUnreadChangedNotification");
     add::<TaskItem>(&mut types, "TaskItem");
     add::<TaskItemsChangedNotification>(&mut types, "TaskItemsChangedNotification");
     add::<Schedule>(&mut types, "Schedule");

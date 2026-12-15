@@ -3,7 +3,7 @@
 // threads and activity, and the reader's sidebar preferences. App state
 // (projects, threads, the open thread) stays in `state.ts`.
 import { useSyncExternalStore } from 'react'
-import type { ThreadPending } from '../../../../packages/koko-client/src/threadAttention.ts'
+import { mergeUnread, type ThreadPending } from '../../../../packages/koko-client/src/threadAttention.ts'
 import type { MentionReminder } from '../../../../packages/koko-client/src/mentionReminders.ts'
 import type {
   MachineId,
@@ -12,6 +12,7 @@ import type {
   ProviderStatus,
   Thread,
   ThreadActivityState,
+  ManualUnreadMark,
   ThreadId,
 } from '../../../../packages/koko-client/src/types.ts'
 
@@ -78,7 +79,12 @@ export interface NavState {
   activity: Record<ThreadId, ThreadActivityState>
   /** What a thread's own waiting request asks for, and what its delegated agents wait on (`threads.list` activity). */
   pending: Record<ThreadId, ThreadPending>
-  /** Turns that finished while the reader looked elsewhere (desktop "done" notifications). */
+  /** Turns that finished while the reader looked elsewhere (desktop "done" notifications). This device's own
+   * marks, kept with the nav prefs; a manual mark is the daemon's (`manualUnread`). */
+  automaticUnread: Record<ThreadId, true>
+  /** Every device's manual "mark unread" marks from the daemon (#50), synced live. */
+  manualUnread: NavManualUnreadMark[]
+  /** What rows and attention read: `automaticUnread` plus every manual mark. Derived in `setNav`. */
   unread: Record<ThreadId, true>
   /** Personal `@you` reminders in group threads (#443): independent of `unread`, settled only by viewing or dismissing. */
   mentionReminders: MentionReminder[]
@@ -109,6 +115,9 @@ export interface NavState {
   spaceViews: Record<string, NavEntry>
 }
 
+/** A manual mark plus the machine whose daemon holds it; absent for this window's daemon. */
+export type NavManualUnreadMark = ManualUnreadMark & { machineId?: MachineId }
+
 export const DEFAULT_FILTER: SidebarFilter = { threads: 'all', agent: null, tag: null }
 
 const initialNav: NavState = {
@@ -131,6 +140,8 @@ const initialNav: NavState = {
   children: {},
   activity: {},
   pending: {},
+  automaticUnread: {},
+  manualUnread: [],
   unread: {},
   mentionReminders: [],
   dismissed: {},
@@ -155,7 +166,19 @@ const listeners = new Set<() => void>()
 export const getNav = () => nav
 
 export function setNav(patch: Partial<NavState> | ((s: NavState) => Partial<NavState>)) {
-  const next = typeof patch === 'function' ? patch(nav) : patch
+  const given = typeof patch === 'function' ? patch(nav) : patch
+  // `unread` is derived: writers set `automaticUnread` or `manualUnread`, and
+  // the union rows read is rebuilt here so no writer can clear one kind by
+  // writing the other. A patch naming `unread` alone is read as automatic
+  // (older callers and fixtures).
+  const next: Partial<NavState> = { ...given }
+  if (next.automaticUnread === undefined && next.unread !== undefined) next.automaticUnread = next.unread
+  if (next.automaticUnread !== undefined || next.manualUnread !== undefined) {
+    const merged = mergeUnread(next.automaticUnread ?? nav.automaticUnread, next.manualUnread ?? nav.manualUnread)
+    const same = Object.keys(merged).length === Object.keys(nav.unread).length
+      && Object.keys(merged).every((id) => nav.unread[id])
+    next.unread = same ? nav.unread : merged
+  }
   let changed = false
   for (const key in next) if (next[key as keyof NavState] !== nav[key as keyof NavState]) changed = true
   if (!changed) return

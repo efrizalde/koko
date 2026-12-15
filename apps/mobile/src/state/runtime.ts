@@ -571,6 +571,10 @@ const randomId = () => {
 };
 /** This phone's id for `network.client_grant`, read at boot. */
 let phoneDeviceId = "koko-mobile";
+/** This phone's stable device id, for per-device daemon state (manual unread marks). */
+export function thisDeviceId(): string {
+  return phoneDeviceId;
+}
 let hub: MachineHub | undefined;
 let cacheFile: ReturnType<typeof machineCacheFile> | undefined;
 /**

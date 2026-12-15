@@ -2655,6 +2655,22 @@ export interface MessagePin {
   reverted?: boolean;
 }
 
+/** One device's manual "mark unread" on a thread (#50). The daemon keeps
+ * the marks, so every client of the thread's machine reflects them and they
+ * survive restarts. A mark is scoped to the device that made it; `token`
+ * names this instance, and a read receipt must carry it to clear the mark. */
+export interface ManualUnreadMark {
+  thread_id: ThreadId;
+  device_id: string;
+  token: string;
+  marked_at: string;
+}
+
+export const THREADS_UNREAD_CHANGED_NOTIFICATION = "threads.unread.changed";
+export interface ThreadsUnreadChangedNotification {
+  marks: ManualUnreadMark[];
+}
+
 /** A generated summary of a thread's settled history, cached with the thread. A reading aid only. */
 export interface ThreadRecap {
   /** Markdown with Objective / Decisions / Current state / Open items sections. */
@@ -6480,6 +6496,15 @@ export interface Methods {
   "threads.pins.set": [
     { thread_id: ThreadId; message_id: MessageId; pinned: boolean },
     MessagePin[],
+  ];
+  /** Every device's manual unread marks on this machine. */
+  "threads.unread.list": [Empty, ManualUnreadMark[]];
+  /** Mark or clear this device's manual unread mark; clearing needs the
+   * mark's token, a tokenless or stale receipt changes nothing. Returns
+   * the whole list. */
+  "threads.unread.set": [
+    { thread_id: ThreadId; device_id: string; unread: boolean; token?: string },
+    ManualUnreadMark[],
   ];
   "daemon.info": [Empty, DaemonInfo];
   "daemon.activity": [Empty, DaemonActivity];
