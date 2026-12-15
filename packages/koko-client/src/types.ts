@@ -3767,6 +3767,7 @@ export interface ModelMapping {
 }
 
 export interface UsageSettings {
+  untracked_providers?: ProviderKind[];
   model_prices?: ModelPrice[];
   model_mappings?: ModelMapping[];
 }
@@ -4097,6 +4098,7 @@ export interface UsageSummaryResult {
 }
 
 export interface UsageLimitsParams {
+  untracked_providers?: ProviderKind[];
   /** Answer from the daemon's cache now; stale providers re-read in the background and arrive as `usage.limits.changed`. */
   cached?: boolean;
   /** Re-read every provider now, even if fresh. */

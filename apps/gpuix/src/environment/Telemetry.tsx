@@ -2,7 +2,7 @@ import { useEffect, useState, type ReactNode } from 'react'
 import { RpcCallError } from '../../../../packages/koko-client/src/client.ts'
 import { formatBytes } from '../../../../packages/koko-client/src/machineUtilities.ts'
 import { asError } from '../../../../packages/koko-client/src/problem.ts'
-import { codes, providerDisplayName, USAGE_LIMITS_CHANGED_NOTIFICATION, type MachineLoad, type Thread, type UsageLimitsResult } from '../../../../packages/koko-client/src/types.ts'
+import { codes, providerDisplayName, PROVIDER_DISPLAY_NAME, type ProviderKind, USAGE_LIMITS_CHANGED_NOTIFICATION, type MachineLoad, type Thread, type UsageLimitsResult } from '../../../../packages/koko-client/src/types.ts'
 import { useRefreshPoint } from '../coordinator/rotation.ts'
 import { useControls } from '../kit/controls.ts'
 import { useWindowVisible } from '../kit/Spin.tsx'
@@ -16,6 +16,7 @@ import { isWindowFocused } from '../shell/window.ts'
 import { requireThreadClient, useApp, useFrozenPane, useThreadLive } from '../state.ts'
 import { ink, Label, useTheme } from '../ui.tsx'
 import { setUsageAnchor } from '../usage/accounts.ts'
+import { useSettings } from '../settings/store.ts'
 import { useLimitFillMode } from '../usage/fillMode.ts'
 import { DetailRow, DetailSection, EmptyDetail } from './detailParts.tsx'
 import { capacity, threadLimits } from './telemetryData.ts'
@@ -59,6 +60,8 @@ function Live({ machineId, children }: { machineId?: string; children: ReactNode
 export function UsageDetails(props: Props) {
   const { scope, thread, machineId } = props
   const { kind, instance } = thread.provider
+  const { settings } = useSettings()
+  if (settings?.usage?.untracked_providers?.includes(kind)) return null
   return <DetailSection scope={scope} id="usage" title="Usage limits" summary={providerDisplayName(kind)}>
     <Live machineId={machineId}><Limits key={`${scope}:${kind}:${instance}`} {...props} /></Live>
   </DetailSection>
@@ -89,7 +92,7 @@ function Limits({ thread, machineId }: Props) {
       try {
         const client = requireThreadClient(null, machineId)
         unsubscribe ??= client.onNotification(USAGE_LIMITS_CHANGED_NOTIFICATION, data => receive(data as UsageLimitsResult))
-        const result = await client.call('usage.limits', { cached: true, instances: [{ kind, instance }] })
+        const result = await client.call('usage.limits', { cached: true, untracked_providers: (Object.keys(PROVIDER_DISPLAY_NAME) as ProviderKind[]).filter(provider => provider !== kind), instances: [{ kind, instance }] })
         if (!disposed && at === revision) receive(result)
       } catch (e) {
         if (!disposed && at === revision) setError(asError(e))

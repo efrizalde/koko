@@ -3789,6 +3789,9 @@ method!(UsageSummary, "usage.summary", Some(Scope::OrchestrationRead), UsageSumm
 /// report, and, until the first read, the last stored report.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct UsageLimitsParams {
+    /// Providers excluded from usage tracking.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub untracked_providers: std::collections::BTreeSet<crate::ProviderKind>,
     /// Answer from the cache at once. Providers whose values are older than
     /// their freshness window are re-read in the background and arrive as a
     /// `usage.limits.changed` notification. Without it the call waits for
@@ -3811,6 +3814,14 @@ pub struct UsageLimitsParams {
     /// in `machines`. Accounts without a known email never merge.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pooled: bool,
+}
+impl UsageLimitsResult {
+    pub fn exclude_providers(&mut self, excluded: &std::collections::BTreeSet<crate::ProviderKind>) {
+        self.providers.retain(|entry| !excluded.contains(&entry.provider));
+        self.accounts.retain(|entry| !excluded.contains(&entry.provider));
+        self.refreshing.retain(|kind| !excluded.contains(kind));
+        self.quota_sources.retain(|entry| !excluded.contains(&entry.provider));
+    }
 }
 /// Where a provider's current limits came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -4175,6 +4186,9 @@ pub struct UsageDetailRow {
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize, JsonSchema)]
 pub struct PeerUsageSnapshotParams {
+    /// Providers excluded from usage tracking.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub untracked_providers: std::collections::BTreeSet<crate::ProviderKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub since: Option<chrono::DateTime<chrono::Utc>>,
 }

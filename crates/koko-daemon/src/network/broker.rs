@@ -1532,7 +1532,12 @@ impl LoginBroker {
         let limits = state
             .orchestrator
             .usage()
-            .limits(UsageLimitsParams { cached: true, instances: vec![instance.clone()], ..Default::default() })
+            .limits(UsageLimitsParams {
+                cached: true,
+                instances: vec![instance.clone()],
+                untracked_providers: ProviderKind::EVERY.into_iter().filter(|kind| *kind != instance.kind).collect(),
+                ..Default::default()
+            })
             .await;
         let default =
             crate::provider_accounts::resolve(&state.settings.get().providers.get(&instance.kind).cloned().unwrap_or_default(), None, None);

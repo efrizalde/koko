@@ -3525,6 +3525,9 @@ pub enum WritingStyle {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct UsageSettings {
+    /// Providers excluded from usage tracking.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub untracked_providers: std::collections::BTreeSet<ProviderKind>,
     /// Custom prices by model id, USD per million tokens.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub model_prices: Vec<ModelPrice>,
@@ -3536,7 +3539,7 @@ pub struct UsageSettings {
 
 impl UsageSettings {
     pub fn is_empty(&self) -> bool {
-        self.model_prices.is_empty() && self.model_mappings.is_empty()
+        self.untracked_providers.is_empty() && self.model_prices.is_empty() && self.model_mappings.is_empty()
     }
 
     /// The model whose totals `model` counts toward, following mappings
