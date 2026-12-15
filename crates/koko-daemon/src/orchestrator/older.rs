@@ -116,7 +116,8 @@ impl Orchestrator {
 
     /// `threads.unarchive`: the thread is idle again, at the top of its project's list, out of Older with its
     /// inactivity clock restarted. A worktree that cleanup removed comes back with the next message
-    /// (`restore_worktree_if_cleaned`). Delegated agents and subagent threads it had stay archived.
+    /// (`restore_worktree_if_cleaned`). Finished children archived with it come back with it, exactly
+    /// that set (#457); children archived separately and subagent threads stay archived.
     pub fn unarchive_thread(&self, thread_id: ThreadId) -> Result<Thread> {
         let current = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("Thread not found."))?;
         if current.subagent.is_some() {
@@ -130,7 +131,17 @@ impl Orchestrator {
         }
         let _command = self.inner.commands.lock().map_err(|_| anyhow!("command lock poisoned"))?;
         self.inner.store.thread_unarchive(thread_id, Utc::now())?;
-        self.update_thread(self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("Thread not found."))?)
+        let restored = self.update_thread(self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("Thread not found."))?)?;
+        // Exactly the batch that went with it (#457): each carries this
+        // thread's id in `archived_with`; a child archived on its own, before
+        // or after, does not and stays archived.
+        for child in self.inner.store.threads_archived_with(thread_id)? {
+            if self.inner.store.thread_unarchive(child.id, Utc::now())? {
+                let child = self.inner.store.thread_get(child.id)?.ok_or_else(|| anyhow!("Thread not found."))?;
+                self.update_thread(child)?;
+            }
+        }
+        Ok(restored)
     }
 }
 

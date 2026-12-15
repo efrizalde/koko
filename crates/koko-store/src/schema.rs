@@ -1015,6 +1015,15 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE threads ADD COLUMN branch TEXT;
     COMMIT;
     ",
+    // The thread a finished child was archived with (#457): set only by the
+    // archive cascade, cleared by restoring or archiving the child on its
+    // own, so restoring a parent returns exactly the set that went with it.
+    // A thread upsert never touches it.
+    "
+    BEGIN;
+    ALTER TABLE threads ADD COLUMN archived_with TEXT;
+    COMMIT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {

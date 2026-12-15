@@ -891,7 +891,7 @@ impl Orchestrator {
                 if self.inner.store.thread_get(thread_id)?.is_none() {
                     return Ok(true);
                 }
-                self.archive_thread(thread_id).await?;
+                self.archive_thread_for_cleanup(thread_id).await?;
                 Ok(true)
             }
             ScheduleSessionAction::Delete => {

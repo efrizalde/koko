@@ -16,13 +16,14 @@ import { showToast } from "../ui/Toast";
 
 /** Archive a thread, then "Thread archived · Undo" for five seconds. Rejects when the archive failed. */
 export async function archiveThread(threadId: string) {
-  await mutate("threads.archive", { thread_id: threadId });
-  showArchivedToast(threadId);
+  const result = await mutate("threads.archive", { thread_id: threadId });
+  showArchivedToast(threadId, result?.archived_child_thread_ids?.length ?? 0);
 }
 
-/** "Thread archived · Undo": Undo brings the thread back. */
-export function showArchivedToast(threadId: string) {
-  showToast("Thread archived", { title: "Undo", icon: "arrow.uturn.backward", onPress: () => void unarchiveThread(threadId) }, 5000);
+/** "Thread archived · Undo": Undo brings the thread (and children archived with it, #457) back. */
+export function showArchivedToast(threadId: string, archivedChildren = 0) {
+  const label = archivedChildren ? `Thread archived with ${archivedChildren} child thread${archivedChildren === 1 ? "" : "s"}` : "Thread archived";
+  showToast(label, { title: "Undo", icon: "arrow.uturn.backward", onPress: () => void unarchiveThread(threadId) }, 5000);
 }
 
 /** Bring an archived thread back as idle. A failure is a toast with Try again; resolves false then. */

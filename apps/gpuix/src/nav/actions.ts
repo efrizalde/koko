@@ -88,7 +88,7 @@ export async function setThreadSettled(thread: StateThread, settle: boolean) {
 }
 
 /** The sidebar's Archived row counts this machine's archived threads; it moves at once, and the next list read corrects it. */
-function countArchived(projectId: string, by: 1 | -1) {
+function countArchived(projectId: string, by: number) {
   const counts = { ...getState().archivedCounts }
   const next = (counts[projectId] ?? 0) + by
   if (next > 0) counts[projectId] = next
@@ -101,8 +101,11 @@ export async function archiveThread(threadId: ThreadId) {
   const attempt = newChats.get(threadId)
   const owner = rpc({ thread: threadId })
   const listed = getState().threads.find((t) => t.id === threadId) as StateThread | undefined
+  let archivedChildren = 0
   try {
-    await owner.call('threads.archive', { thread_id: threadId })
+    // Finished children archived with it (#457): the Undo toast names them.
+    const result = await owner.call('threads.archive', { thread_id: threadId })
+    archivedChildren = result.archived_child_thread_ids?.length ?? 0
   } catch (error) {
     // A failed create may have saved its row before failing. Dismiss only when its owner confirms it is missing.
     if (!(error instanceof RpcCallError) || error.code !== codes.NOT_FOUND ||
@@ -116,9 +119,9 @@ export async function archiveThread(threadId: ThreadId) {
   }
   if (attempt?.state === 'failed' && newChats.get(threadId) === attempt) newChats.forget(threadId)
   markArchived(threadId)
-  if (listed && !listed.machineId && !listed.parent_thread_id) countArchived(listed.project_id, 1)
+  if (listed && !listed.machineId && !listed.parent_thread_id) countArchived(listed.project_id, 1 + archivedChildren)
   if (!listed?.parent_thread_id) {
-    toast('Thread archived', {
+    toast(archivedChildren ? `Thread archived with ${archivedChildren} child thread${archivedChildren === 1 ? '' : 's'}` : 'Thread archived', {
       id: `archived:${threadId}`,
       duration: 5000,
       action: {

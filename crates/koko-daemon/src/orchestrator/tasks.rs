@@ -350,7 +350,7 @@ impl Orchestrator {
             Ok(started) => started,
             Err(error) => {
                 if client_thread.is_none() {
-                    let _ = self.archive_thread(thread.id).await;
+                    let _ = self.archive_thread_for_cleanup(thread.id).await;
                 }
                 return Err(error);
             }
@@ -360,7 +360,7 @@ impl Orchestrator {
         if let Err(error) = self.send_with_id(thread.id, message_id.unwrap_or_else(Uuid::now_v7), message, false, retryable).await {
             self.rollback_task_run(&started, thread.id, previous_status);
             if client_thread.is_none() {
-                let _ = self.archive_thread(thread.id).await;
+                let _ = self.archive_thread_for_cleanup(thread.id).await;
             }
             return Err(error);
         }
@@ -617,14 +617,14 @@ impl Orchestrator {
             Ok(recorded) => recorded,
             Err(error) => {
                 self.rollback_task_runs(&previous, thread.id);
-                let _ = self.archive_thread(thread.id).await;
+                let _ = self.archive_thread_for_cleanup(thread.id).await;
                 return Err(error);
             }
         };
 
         if let Err(error) = self.send(thread.id, message).await {
             self.rollback_task_runs(&previous, thread.id);
-            let _ = self.archive_thread(thread.id).await;
+            let _ = self.archive_thread_for_cleanup(thread.id).await;
             return Err(error);
         }
         let store = &self.inner.store;
@@ -1748,6 +1748,7 @@ mod tests {
                 moved: None,
                 older_at: None,
                 keep_out_of_older: false,
+                archived_with: None,
                 diff_layout: None,
                 branch: None,
                 tags: Vec::new(),

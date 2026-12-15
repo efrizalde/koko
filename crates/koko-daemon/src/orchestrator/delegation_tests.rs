@@ -1048,12 +1048,15 @@ async fn archiving_the_parent_archives_children_and_removes_only_safe_worktrees(
     assert!(path(&dirty).join("scratch.txt").exists());
     assert_eq!(state(&unmerged), Some(WorktreeState::Kept));
     assert!(branches.contains(&branch(&unmerged)) && branches.contains(&branch(&dirty)), "unmerged branches are never deleted: {branches}");
-    for result in [&clean, &dirty, &merged, &unmerged, &shared] {
+    for result in [&clean, &dirty, &merged, &unmerged] {
         assert_eq!(t.delegation(&result["task_id"]).status, ThreadStatus::Archived);
     }
     assert_eq!(t.fixture.store.thread_get(t.parent.id).unwrap().unwrap().status, ThreadStatus::Archived);
-    assert_eq!(shared_agent.interrupts.load(Ordering::SeqCst), 1, "a running child is stopped before it is archived");
-    assert_eq!(t.delegation(&shared["task_id"]).delegation.unwrap().status, DelegationStatus::Cancelled);
+    // A person's archive leaves a running child running (#457); only a
+    // cleanup archive stops it.
+    assert_eq!(t.delegation(&shared["task_id"]).status, ThreadStatus::Running);
+    assert_eq!(shared_agent.interrupts.load(Ordering::SeqCst), 0, "a running child is not stopped by archiving its parent");
+    assert_eq!(t.delegation(&shared["task_id"]).delegation.unwrap().status, DelegationStatus::Running);
     assert!(t.delegation(&shared["task_id"]).delegation.unwrap().worktree_state.is_none());
 
     // A kept worktree is removed on request: not without force, then force discards it but keeps unmerged branches.
@@ -1244,7 +1247,7 @@ async fn a_missing_worktree_directory_never_deletes_an_unmerged_branch() {
         std::fs::remove_dir_all(path(result)).unwrap();
     }
 
-    t.fixture.orchestrator.archive_thread(t.parent.id).await.unwrap();
+    t.fixture.orchestrator.archive_thread_for_cleanup(t.parent.id).await.unwrap();
 
     let state = |result: &serde_json::Value| t.delegation(&result["task_id"]).delegation.unwrap().worktree_state;
     let branches = branch_list(&t.fixture.root);
@@ -1283,7 +1286,7 @@ async fn a_stopping_parent_cannot_delegate_and_the_flag_lifts_afterwards() {
 }
 
 #[tokio::test]
-async fn stop_cancels_a_whole_tree_and_interrupts_every_agent() {
+async fn a_cleanup_archive_cancels_a_whole_tree_and_interrupts_every_agent() {
     let t = Delegating::new().await;
     let a = t.delegate(json!({"task": "tree a"})).await;
     let b = t.delegate(json!({"task": "tree b"})).await;
@@ -1293,7 +1296,7 @@ async fn stop_cancels_a_whole_tree_and_interrupts_every_agent() {
     let grand = t.fixture.tool(&child_a, &live_a, "g", "koko_agent_delegate", json!({"task": "tree grand"})).await.unwrap();
     let grand_agent = t.agent("tree grand").await;
 
-    t.fixture.orchestrator.archive_thread(t.parent.id).await.unwrap();
+    t.fixture.orchestrator.archive_thread_for_cleanup(t.parent.id).await.unwrap();
 
     for result in [&a, &b, &grand] {
         let thread = t.delegation(&result["task_id"]);

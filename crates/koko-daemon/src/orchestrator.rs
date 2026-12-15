@@ -27,6 +27,7 @@ mod account_switch;
 mod accounts;
 mod agent_items;
 mod antigravity_rules;
+mod archive_cascade;
 mod askpass;
 pub(crate) mod audio_capability;
 mod background_compaction;
@@ -2537,6 +2538,7 @@ impl Orchestrator {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            archived_with: None,
             diff_layout: None,
             branch: None,
             tags: Vec::new(),
@@ -2783,6 +2785,7 @@ impl Orchestrator {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            archived_with: None,
             diff_layout: None,
             branch,
             tags: Vec::new(),
@@ -2968,9 +2971,12 @@ impl Orchestrator {
         Ok(thread)
     }
 
-    /// Archive a thread and, with it, every agent it delegated work to. Running
-    /// children are stopped first; delegated worktrees are removed when safe.
-    pub async fn archive_thread(&self, thread_id: ThreadId) -> Result<()> {
+    /// Archive a thread for cleanup (a schedule's sessions being deleted, a
+    /// run that never started rolled back): every agent it delegated work to
+    /// goes with it, running children stopped first, delegated worktrees
+    /// removed when safe. A person's archive is `archive_thread`
+    /// (`archive_cascade.rs`), which leaves active children alone.
+    pub async fn archive_thread_for_cleanup(&self, thread_id: ThreadId) -> Result<()> {
         self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread not found"))?;
         // The parent goes first (flagged, then archived with its session closed) so
         // it cannot delegate more; then the cascade, rescanned until nothing runs.
@@ -3005,7 +3011,11 @@ impl Orchestrator {
             // Archiving a project's Coordinator frees its slot: a new one can be created.
             t.coordinator_project_id = None;
             t.status = ThreadStatus::Archived;
+            t.archived_with = None;
             self.update_thread(t)?;
+            // A single archive is not part of a parent's batch (#457); the
+            // cascade re-marks the children it takes after this returns.
+            self.inner.store.thread_set_archived_with(thread_id, None)?;
             self.inner.previews.revoke_thread(thread_id);
             self.emit(thread_id, None, EventPayload::ThreadArchived)?;
             self.subagents_archive_below(thread_id)?;
@@ -9394,6 +9404,7 @@ mod tests {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            archived_with: None,
             diff_layout: None,
             branch: None,
             tags: Vec::new(),
@@ -9821,6 +9832,7 @@ mod tests {
                 moved: None,
                 older_at: None,
                 keep_out_of_older: false,
+                archived_with: None,
                 diff_layout: None,
                 branch: None,
                 tags: Vec::new(),
@@ -14251,6 +14263,7 @@ for line in sys.stdin:
     include!("orchestrator/schedules_tests.rs");
     include!("orchestrator/schedules_remote_tests.rs");
     include!("orchestrator/older_tests.rs");
+    include!("orchestrator/archive_cascade_tests.rs");
     include!("orchestrator/diff_layout_tests.rs");
     include!("orchestrator/branch_notice_tests.rs");
     include!("orchestrator/tags_tests.rs");

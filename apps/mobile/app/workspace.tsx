@@ -201,18 +201,25 @@ export default function Workspace() {
                     title="Archive thread"
                     leading="archivebox"
                     onPress={() =>
-                      confirm({
-                        title: "Archive this thread?",
-                        message: "You can find it in the Archived filter in Threads.",
-                        confirm: "Archive",
-                        destructive: false,
-                        onConfirm: () =>
-                          void run(async () => {
-                            await rpc("threads.archive", { thread_id: thread.id });
-                            showArchivedToast(thread.id);
-                            router.dismissTo("/library");
-                          }),
-                      })
+                      void (async () => {
+                        // Finished children archive with it (#457): name how many.
+                        const preview = await rpc("threads.archive_preview", { thread_id: thread.id }).catch(() => null);
+                        const children = preview?.archived_child_thread_ids?.length ?? 0;
+                        confirm({
+                          title: "Archive this thread?",
+                          message: children
+                            ? `${children} finished child thread${children === 1 ? "" : "s"} will archive with it. You can find them in the Archived filter in Threads.`
+                            : "You can find it in the Archived filter in Threads.",
+                          confirm: "Archive",
+                          destructive: false,
+                          onConfirm: () =>
+                            void run(async () => {
+                              const result = await rpc("threads.archive", { thread_id: thread.id });
+                              showArchivedToast(thread.id, result?.archived_child_thread_ids?.length ?? 0);
+                              router.dismissTo("/library");
+                            }),
+                        });
+                      })()
                     }
                   />
                 )}

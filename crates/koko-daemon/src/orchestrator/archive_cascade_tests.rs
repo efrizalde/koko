@@ -1,0 +1,140 @@
+// Included into the parent fixture module: archiving with finished children (#457).
+
+fn cascade_child(fixture: &Fixture, parent: ThreadId, status: DelegationStatus) -> Thread {
+    let mut child = fixture.thread(ThreadStatus::Idle);
+    child.parent_thread_id = Some(parent);
+    child.delegation = Some(DelegationInfo {
+        task_id: Uuid::now_v7(),
+        operation_id: Uuid::now_v7(),
+        parent_thread_id: parent,
+        depth: 1,
+        role: DelegationRole::General,
+        workspace: DelegationWorkspace::Shared,
+        default_override: None,
+        owns: Vec::new(),
+        status,
+        result: None,
+        error: None,
+        files_touched: Vec::new(),
+        conflicts: Vec::new(),
+        base_commit: None,
+        branch: None,
+        head_commit: None,
+        diffstat: None,
+        worktree_state: None,
+        started_at: chrono::Utc::now(),
+        completed_at: (status != DelegationStatus::Running).then(chrono::Utc::now),
+        parent_notified: true,
+    });
+    fixture.store.thread_upsert(&child).unwrap();
+    child
+}
+
+fn cascade_status(fixture: &Fixture, id: ThreadId) -> ThreadStatus {
+    fixture.store.thread_get(id).unwrap().unwrap().status
+}
+
+#[tokio::test]
+async fn archiving_a_parent_archives_finished_children_and_restore_returns_exactly_that_set() {
+    let fixture = Fixture::new();
+    let o = &fixture.orchestrator;
+    let parent = fixture.thread(ThreadStatus::Idle);
+    fixture.store.thread_upsert(&parent).unwrap();
+    let finished = cascade_child(&fixture, parent.id, DelegationStatus::Completed);
+    let grandchild = cascade_child(&fixture, finished.id, DelegationStatus::Failed);
+    let separate = cascade_child(&fixture, parent.id, DelegationStatus::Completed);
+    // Archived on its own before the parent: not part of the batch.
+    o.archive_thread(separate.id).await.unwrap();
+
+    let archived = o.archive_thread(parent.id).await.unwrap();
+    assert_eq!(archived.len(), 2, "the finished child and its finished child go with the parent");
+    assert!(archived.contains(&finished.id) && archived.contains(&grandchild.id));
+    for id in [parent.id, finished.id, grandchild.id, separate.id] {
+        assert_eq!(cascade_status(&fixture, id), ThreadStatus::Archived);
+    }
+    assert_eq!(fixture.store.thread_get(finished.id).unwrap().unwrap().archived_with, Some(parent.id));
+    assert_eq!(fixture.store.thread_get(separate.id).unwrap().unwrap().archived_with, None);
+    // Counts include the cascaded children, not the separately archived one.
+    assert_eq!(fixture.store.archived_thread_counts(Some(fixture.project.id)).unwrap(), vec![(fixture.project.id, 3)]);
+
+    // A bulk archive naming the child again does not error or lose the marker.
+    assert!(o.archive_thread(finished.id).await.unwrap().is_empty());
+    assert_eq!(fixture.store.thread_get(finished.id).unwrap().unwrap().archived_with, Some(parent.id));
+
+    o.unarchive_thread(parent.id).unwrap();
+    for id in [parent.id, finished.id, grandchild.id] {
+        assert_eq!(cascade_status(&fixture, id), ThreadStatus::Idle, "exactly the batch comes back");
+    }
+    assert_eq!(cascade_status(&fixture, separate.id), ThreadStatus::Archived, "archived separately stays archived");
+    assert_eq!(fixture.store.thread_get(finished.id).unwrap().unwrap().archived_with, None);
+}
+
+#[tokio::test]
+async fn pinned_running_waiting_and_other_project_children_stay_active() {
+    let fixture = Fixture::new();
+    let o = &fixture.orchestrator;
+    let parent = fixture.thread(ThreadStatus::Idle);
+    fixture.store.thread_upsert(&parent).unwrap();
+
+    let mut pinned = cascade_child(&fixture, parent.id, DelegationStatus::Completed);
+    pinned.pinned = true;
+    fixture.store.thread_upsert(&pinned).unwrap();
+    let pinned_grandchild = cascade_child(&fixture, pinned.id, DelegationStatus::Completed);
+
+    let running = cascade_child(&fixture, parent.id, DelegationStatus::Running);
+    let mut awaiting = cascade_child(&fixture, parent.id, DelegationStatus::Completed);
+    awaiting.status = ThreadStatus::AwaitingApproval;
+    fixture.store.thread_upsert(&awaiting).unwrap();
+
+    let mut other_project = cascade_child(&fixture, parent.id, DelegationStatus::Completed);
+    other_project.project_id = Uuid::now_v7();
+    // A new row, so the project change lands (an upsert keeps project_id).
+    other_project.id = Uuid::now_v7();
+    fixture.store.thread_upsert(&other_project).unwrap();
+
+    let queued = cascade_child(&fixture, parent.id, DelegationStatus::Completed);
+    o.enqueue(methods::QueuedMessage { id: Uuid::now_v7(), thread_id: queued.id, message: UserMessage::text("later") }).unwrap();
+
+    let waiting_limit = cascade_child(&fixture, parent.id, DelegationStatus::Completed);
+    let wait = serde_json::json!({
+        "until": (chrono::Utc::now() + chrono::Duration::hours(1)).to_rfc3339(),
+        "account": { "kind": "claude-code", "instance": "default" },
+        "message_id": Uuid::now_v7(),
+    });
+    fixture.store.meta_set(&format!("account_wait:{}", waiting_limit.id), &wait.to_string()).unwrap();
+
+    let asking = cascade_child(&fixture, parent.id, DelegationStatus::Completed);
+    fixture
+        .store
+        .approval_insert(&ApprovalRequest {
+            id: Uuid::now_v7(),
+            thread_id: asking.id,
+            turn_id: Uuid::now_v7(),
+            tool_call_id: None,
+            tool_name: "AskUserQuestion".into(),
+            input: serde_json::json!({}),
+            summary: "a question".into(),
+            suggestions: Vec::new(),
+            created_at: chrono::Utc::now(),
+            questions: Vec::new(),
+        })
+        .unwrap();
+
+    let finished = cascade_child(&fixture, parent.id, DelegationStatus::Cancelled);
+
+    let archived = o.archive_thread(parent.id).await.unwrap();
+    assert_eq!(archived, vec![finished.id], "only the finished child goes");
+    for (id, why) in [
+        (pinned.id, "pinned"),
+        (pinned_grandchild.id, "a pinned child's subtree"),
+        (running.id, "running or never started"),
+        (awaiting.id, "awaiting approval"),
+        (other_project.id, "another project"),
+        (queued.id, "queued"),
+        (waiting_limit.id, "waiting on a usage limit"),
+        (asking.id, "waiting on user input"),
+    ] {
+        assert_ne!(cascade_status(&fixture, id), ThreadStatus::Archived, "{why} stays active");
+    }
+    assert_eq!(cascade_status(&fixture, parent.id), ThreadStatus::Archived);
+}

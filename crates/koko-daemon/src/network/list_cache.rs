@@ -46,6 +46,7 @@ fn bounded(mut value: NetworkListSnapshot) -> NetworkListSnapshot {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            archived_with: None,
             diff_layout: None,
             branch: None,
             tags: Vec::new(),
