@@ -1,6 +1,6 @@
 // Bindable commands: chord parsing and matching, built-in collisions, and shipped defaults.
 import { expect, test } from 'bun:test'
-import { builtinCollision, chordCaps, chordFromEvent, chordMatches, commandChord, conflictingCommand, evaluateWhen, formatChord, isCustomized, moveBinding, parseChord, resetAllBindings, resetCommandBinding, sanitizeBindings, searchCommands, SELECTION_COMMANDS, setCommandBinding, validateChord } from './keybindings.ts'
+import { builtinCollision, chordCaps, chordFromEvent, chordMatches, commandChord, conflictingCommand, evaluateWhen, formatChord, isCustomized, moveBinding, NAV_COMMANDS, parseChord, resetAllBindings, resetCommandBinding, sanitizeBindings, searchCommands, SELECTION_COMMANDS, setCommandBinding, validateChord } from './keybindings.ts'
 import { setKeyPlatform } from '../platform/keys.ts'
 
 test('chords parse and format round-trip', () => {
@@ -67,6 +67,24 @@ test('quote and save ship unbound and take a binding', () => {
   expect(commandChord('cite-selection')).toEqual({ key: 'q', mod: true, alt: false, shift: true })
   setCommandBinding('cite-selection', null)
   expect(commandChord('cite-selection')).toBeNull()
+})
+
+test('the recent-thread switcher ships on mod+o, clear of tab cycling, and rebinds', () => {
+  const restore = setKeyPlatform('darwin')
+  try {
+    const chord = parseChord(NAV_COMMANDS.find(command => command.id === 'recent-thread-switcher')?.defaultChord)!
+    expect(chord).toEqual({ key: 'o', mod: true, alt: false, shift: false })
+    expect(chordMatches(chord, { key: 'o', modifiers: { cmd: true } })).toBe(true)
+    // ⌃Tab cycles the open thread's tabs; the switcher never takes it.
+    expect(chordMatches(chord, { key: 'tab', modifiers: { ctrl: true } })).toBe(false)
+    expect(commandChord('recent-thread-switcher')).toEqual(chord)
+    // Settings lists it as a bindable command, not a fixed built-in.
+    expect(builtinCollision(chord)).toBeNull()
+    expect(searchCommands('recent thread').map((command) => command.id)).toEqual(['recent-thread-switcher'])
+    setCommandBinding('recent-thread-switcher', 'alt+o')
+    expect(commandChord('recent-thread-switcher')).toEqual({ key: 'o', mod: false, alt: true, shift: false })
+    setCommandBinding('recent-thread-switcher', 'mod+o')
+  } finally { restore() }
 })
 
 test('recording requires a modifier except for function keys, and warns about layout typing', () => {
@@ -141,5 +159,5 @@ test('search finds unassigned commands, not only bound ones', () => {
   expect(searchCommands('unassigned').map((command) => command.id)).toEqual(['cite-selection', 'save-selection-to-note'])
   expect(searchCommands('quote').map((command) => command.id)).toEqual(['cite-selection'])
   expect(searchCommands('mod+shift+j').map((command) => command.id)).toEqual(['start-side-chat-from-selection'])
-  expect(searchCommands('')).toHaveLength(3)
+  expect(searchCommands('')).toHaveLength(4)
 })
