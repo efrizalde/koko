@@ -5,7 +5,7 @@ import { bodyFraming, openRelay, rewriteRelayHead } from './relay.ts'
 test('relay keeps the page credentials, rejects foreign origins and authority-form targets', () => {
   const head = rewriteRelayHead('POST /api?x=1 HTTP/1.1\r\nHost: 127.0.0.1:5321\r\nCookie: page=1\r\nAuthorization: Bearer app\r\nConnection: keep-alive\r\nContent-Length: 5\r\n\r\n', '127.0.0.1:4237', '/preview-proxy/T1', 5321)
   expect(head).toContain('POST /preview-proxy/T1/api?x=1 HTTP/1.1\r\nHost: 127.0.0.1:4237')
-  expect(head).toContain('cookie: page=1'); expect(head).toContain('authorization: Bearer app'); expect(head).toContain('Connection: keep-alive')
+  expect(head).toContain('cookie: page=1'); expect(head).toContain('range: bytes=2-5'); expect(head).toContain('if-range: "abc"') // a media seek's validator reaches the daemon (#471) expect(head).toContain('authorization: Bearer app'); expect(head).toContain('Connection: keep-alive')
   expect(head.match(/connection:/gi)).toHaveLength(1)
   for (const request of ['CONNECT example.com:443', 'GET http://evil/', 'GET //evil/']) expect(() => rewriteRelayHead(`${request} HTTP/1.1\r\nHost: 127.0.0.1:5321\r\n\r\n`, 'daemon:9', '/preview-proxy/T1', 5321)).toThrow()
   for (const host of ['evil.example:5321', '127.0.0.1:5322', '127.0.0.1:5321\r\nHost: evil']) expect(() => rewriteRelayHead(`GET / HTTP/1.1\r\nHost: ${host}\r\n\r\n`, 'daemon:9', '/preview-proxy/T1', 5321)).toThrow('421')

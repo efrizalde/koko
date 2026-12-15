@@ -920,7 +920,7 @@ pub const MAX_WRITE_BYTES: usize = 2 * 1024 * 1024;
 /// An opaque on-disk version: modification time (ns), size and, on Unix, the inode and change time. Cheap to read. Timestamps
 /// can be coarse (a same-length save within one clock tick keeps both), so the inode is what makes an atomic replace always
 /// change it, and the change time catches in-place writes that restore the old modification time.
-fn file_version(meta: &std::fs::Metadata) -> String {
+pub(crate) fn file_version(meta: &std::fs::Metadata) -> String {
     let modified =
         meta.modified().ok().and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok()).map(|time| time.as_nanos()).unwrap_or(0);
     #[cfg(unix)]
@@ -928,7 +928,12 @@ fn file_version(meta: &std::fs::Metadata) -> String {
         use std::os::unix::fs::MetadataExt;
         format!("{modified:x}-{:x}-{:x}-{:x}.{:x}", meta.len(), meta.ino(), meta.ctime(), meta.ctime_nsec())
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        format!("{modified:x}-{:x}-{:x}-{:x}", meta.len(), meta.creation_time(), meta.last_write_time())
+    }
+    #[cfg(not(any(unix, windows)))]
     format!("{modified:x}-{:x}", meta.len())
 }
 
