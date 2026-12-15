@@ -185,11 +185,13 @@ impl Orchestrator {
         let policy_changed = before.thread_policy.keeps_thread() != draft.thread_policy.keeps_thread() || before.machine != draft.machine;
         // Content that isn't what was approved pauses it; content that is (an edit undone) stays paused until resumed.
         let enabled = runnable && was_runnable && before.enabled;
-        let next_run_at = match (enabled, timing_changed || before.next_run_at.is_none()) {
-            (false, _) => None,
-            (true, false) => before.next_run_at,
-            (true, true) => Self::first_due(&ScheduleDraft { enabled: true, ..draft.clone() }, zone, now)?,
-        };
+        // A finish-relative schedule with no due time has a run going (#299): its end sets the next one.
+        let next_run_at =
+            match (enabled, timing_changed || (before.next_run_at.is_none() && before.timing.after_finish_minutes().is_none())) {
+                (false, _) => None,
+                (true, false) => before.next_run_at,
+                (true, true) => Self::first_due(&ScheduleDraft { enabled: true, ..draft.clone() }, zone, now)?,
+            };
         let mut after = Schedule {
             name: draft.name,
             prompt: draft.prompt,

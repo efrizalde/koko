@@ -29,6 +29,7 @@ mod github_issues;
 mod github_review;
 mod gitlab;
 mod harness_updates;
+mod helper_health;
 mod http;
 mod integrations;
 mod keep_awake;

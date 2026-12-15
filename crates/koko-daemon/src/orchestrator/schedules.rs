@@ -17,6 +17,16 @@
 //! are one run (`occurrences` counts them), and the next due time is the first one after now. `run_once` runs
 //! it then, as a catch-up; `skip` records it as skipped.
 //!
+//! **Finish-relative intervals and bounded runs** (#299). An `after_finish` timing is due its interval
+//! after the previous run ends, however it ends (completed, failed, stopped, skipped at launch, or a
+//! missed run skipped on wake); while that run goes, the schedule has no due time, so missed-run rules
+//! can never double-fire it, and a restart that cut its launch off before any accepted receipt restores
+//! the saved due time instead of counting an attempt. At most [`MAX_PARALLEL_RUNS`] runs of this machine's
+//! schedules execute at once; due runs past the cap wait unclaimed, in due order, with the wait on the
+//! schedule (`waiting_reason`), and pausing or deleting the schedule stops the waiting run. Run now waits
+//! for a slot the same way. A run on a machine that does not report its end frees its slot and restarts
+//! its interval at launch, since its finish can never be known here.
+//!
 //! **Overlap** (T3 Code's rule). A run for the kept thread waits in that thread's queue while a turn is in
 //! progress, and starts when it ends. One run of a schedule waits there at most: while it does, later runs are
 //! skipped instead of piling up prompts. A run that starts a new thread always starts.
@@ -95,6 +105,9 @@ pub(crate) const MISSED_GRACE: chrono::Duration = chrono::Duration::minutes(10);
 const LOOP_TICK: Duration = Duration::from_secs(30);
 /// Missed due times are counted up to this many.
 const CATCH_UP_CAP: u32 = 10_000;
+/// The most schedule runs executing at once on this machine (#299); due runs past it wait for a slot.
+/// Generous on purpose: it bounds catch-up bursts after sleep, not ordinary parallelism.
+pub(crate) const MAX_PARALLEL_RUNS: usize = 8;
 const NAME_MAX_CHARS: usize = 120;
 const PROMPT_MAX_BYTES: usize = 64 * 1024;
 const COMMAND_MAX_BYTES: usize = 16 * 1024;
@@ -120,6 +133,13 @@ pub(super) struct ScheduleState {
     wake: Mutex<WakeGate>,
     /// Schedules whose due run is waiting for that confirmation, for `waiting_reason` and the run note.
     wake_held: Mutex<HashSet<ScheduleId>>,
+    /// Schedules whose due run is waiting for a free run slot (#299), for `waiting_reason`.
+    slot_held: Mutex<HashSet<ScheduleId>>,
+    /// Schedules whose Run now is waiting for a free run slot (#299), for `waiting_reason`.
+    slot_held_manual: Mutex<HashSet<ScheduleId>>,
+    /// Slots promised to Run now calls that have not claimed yet, so concurrent claims stay under the cap.
+    /// Held across the due-claim loop, which never awaits.
+    slot_reserved: Mutex<usize>,
     /// The shared-schedule files the last read could not use.
     repo_problems: Mutex<Vec<RepoScheduleProblem>>,
 }
@@ -144,6 +164,16 @@ pub enum ScheduleError {
 pub(super) enum Placement {
     Here,
     Peer { id: String, name: String },
+}
+
+/// One thread a schedule's runs started, as `schedule_session_threads` reads it (#301).
+#[derive(Debug, Clone)]
+struct SessionThread {
+    thread_id: ThreadId,
+    /// Empty: this machine.
+    machine_id: String,
+    machine_name: String,
+    in_progress: bool,
 }
 
 fn first_line(prompt: &str) -> String {
@@ -264,9 +294,21 @@ impl Orchestrator {
     /// A schedule as clients get it: `home_machine_id` names this machine.
     pub fn stamp(&self, mut schedule: Schedule) -> Schedule {
         schedule.home_machine_id = self.remote_hub().map(|hub| hub.self_id()).unwrap_or_default();
-        let held = self.inner.schedules.wake_held.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains(&schedule.id);
-        schedule.waiting_reason =
-            held.then(|| self.inner.schedules.wake.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).waiting_reason().to_string());
+        // A wait shows only while the schedule is on: pausing or deleting it stops the waiting run (#299).
+        let wake_held = schedule.enabled
+            && self.inner.schedules.wake_held.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains(&schedule.id);
+        let slot_held = (schedule.enabled
+            && self.inner.schedules.slot_held.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains(&schedule.id))
+            || self.inner.schedules.slot_held_manual.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).contains(&schedule.id);
+        schedule.waiting_reason = if wake_held {
+            Some(self.inner.schedules.wake.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).waiting_reason().to_string())
+        } else if slot_held {
+            Some(format!(
+                "Waiting for a slot: {MAX_PARALLEL_RUNS} schedule runs are already going on this computer. It runs when one finishes."
+            ))
+        } else {
+            None
+        };
         schedule
     }
 
@@ -302,7 +344,7 @@ impl Orchestrator {
 
     /// `schedules.create`: here, or on the fixed member it runs on when that member keeps its own schedules.
     pub async fn schedule_create_routed(&self, draft: ScheduleDraft) -> Result<Schedule> {
-        match self.adopting_member(&draft.machine) {
+        match self.adopting_member(&draft.machine, &draft.timing) {
             Some(target) => {
                 let schedule = self.new_schedule(draft)?;
                 Ok(self.schedule_hand_over(&schedule, &[], &target).await.map_err(HandOver::into_error)?)
@@ -316,7 +358,7 @@ impl Orchestrator {
         let schedule = self.inner.store.schedule_get(params.id)?.ok_or(ScheduleError::NotFound)?;
         Self::refuse_shared_edit(&schedule)?;
         if schedule.machine != params.draft.machine
-            && let Some(target) = self.adopting_member(&params.draft.machine)
+            && let Some(target) = self.adopting_member(&params.draft.machine, &params.draft.timing)
         {
             return self.schedule_move(SchedulesMoveParams { id: params.id, machine_id: target.id, draft: Some(params.draft) }).await;
         }
@@ -325,13 +367,16 @@ impl Orchestrator {
 
     /// The member a schedule with this Runs on is kept by, when that isn't this machine: a fixed member that lists
     /// `schedules.home.v1`. One that doesn't (or hasn't said yet) leaves the schedule here.
-    fn adopting_member(&self, machine: &ScheduleMachine) -> Option<super::remote_delegation::RemoteTarget> {
+    fn adopting_member(&self, machine: &ScheduleMachine, timing: &ScheduleTiming) -> Option<super::remote_delegation::RemoteTarget> {
         let ScheduleMachine::Fixed { machine_id, .. } = machine else { return None };
         let hub = self.remote_hub()?;
         if hub.self_id() == *machine_id {
             return None;
         }
-        hub.target(machine_id).filter(|target| has_feature(target, features::SCHEDULES_HOME_V1))
+        hub.target(machine_id).filter(|target| {
+            has_feature(target, features::SCHEDULES_HOME_V1)
+                && (timing.after_finish_minutes().is_none() || has_feature(target, features::SCHEDULES_AFTER_FINISH_V1))
+        })
     }
 
     /// `schedules.move`: hand the schedule (with `draft`'s changes) and its run history to another member, then delete
@@ -355,6 +400,16 @@ impl Orchestrator {
             .ok_or_else(|| ScheduleError::Invalid("That machine is no longer in your network. Choose another one.".into()))?;
         if target.features.is_some() && !has_feature(&target, features::SCHEDULES_HOME_V1) {
             return Err(ScheduleError::Invalid(format!("Update Koko on {} to keep schedules there.", target.name)).into());
+        }
+        if params.draft.as_ref().map_or(&schedule.timing, |draft| &draft.timing).after_finish_minutes().is_some()
+            && target.features.is_some()
+            && !has_feature(&target, features::SCHEDULES_AFTER_FINISH_V1)
+        {
+            return Err(ScheduleError::Invalid(format!(
+                "Update Koko on {} to keep a schedule that counts from when its runs finish.",
+                target.name
+            ))
+            .into());
         }
         if !target.online || target.paused {
             return Err(ScheduleError::Invalid(format!("{} is offline. Move this schedule when it’s back.", target.name)).into());
@@ -538,6 +593,14 @@ impl Orchestrator {
                 run
             })
             .collect();
+        // A finish-relative schedule handed over mid-run has no due time and its run's end is reported to
+        // the old home, if anywhere: restart its interval here so it can never stall (#299).
+        if schedule.enabled
+            && schedule.next_run_at.is_none()
+            && let Some(minutes) = schedule.timing.after_finish_minutes()
+        {
+            schedule.next_run_at = Some(Utc::now() + chrono::Duration::minutes(i64::from(minutes)));
+        }
         self.inner.store.schedule_adopt(&schedule, &runs).map_err(internal)?;
         self.publish_schedule(schedule.id);
         let stored = self.inner.store.schedule_get(schedule.id).map_err(internal)?.ok_or_else(|| internal(anyhow!("schedule vanished")))?;
@@ -649,11 +712,18 @@ impl Orchestrator {
         self.inner.store.schedule_get(schedule.id)?.ok_or_else(|| ScheduleError::NotFound.into())
     }
 
-    pub fn schedule_set_enabled(&self, params: SchedulesSetEnabledParams) -> Result<Schedule> {
+    /// `schedules.set_enabled`. Pausing also stops a run still in progress (#301): the pause lands first,
+    /// so no new run can claim while the current one is being stopped. A run on a machine that cannot be
+    /// reached keeps going there; the pause itself still applies.
+    pub async fn schedule_set_enabled(&self, params: SchedulesSetEnabledParams) -> Result<Schedule> {
         let schedule = self.inner.store.schedule_get(params.id)?.ok_or(ScheduleError::NotFound)?;
         // A shared schedule is checked first: one that says it's on but isn't approved can't be confirmed on.
         if let Some(repo) = &schedule.repo {
-            return self.shared_set_enabled(schedule.clone(), repo.clone(), params.enabled);
+            let updated = self.shared_set_enabled(schedule.clone(), repo.clone(), params.enabled)?;
+            if !params.enabled {
+                self.schedule_stop_in_progress(&updated).await;
+            }
+            return Ok(updated);
         }
         if schedule.enabled == params.enabled {
             return Ok(schedule);
@@ -667,7 +737,215 @@ impl Orchestrator {
         {
             return Err(ScheduleError::Invalid("Its time has passed. Pick a new time, then resume it.".into()).into());
         }
-        self.schedule_update(SchedulesUpdateParams { id: params.id, draft })
+        let updated = self.schedule_update(SchedulesUpdateParams { id: params.id, draft })?;
+        if !params.enabled {
+            self.schedule_stop_in_progress(&updated).await;
+        }
+        Ok(updated)
+    }
+
+    /// The threads this schedule's runs started, each once, with the machine it is on (empty: here) and
+    /// whether a run in it is still in progress. The kept thread counts even when no run records it yet.
+    fn schedule_session_threads(&self, schedule: &Schedule) -> Result<Vec<SessionThread>> {
+        let mut out: Vec<SessionThread> = Vec::new();
+        let mut push = |thread_id: ThreadId, machine_id: &str, machine_name: &str, in_progress: bool| match out
+            .iter_mut()
+            .find(|row| row.thread_id == thread_id && row.machine_id == machine_id)
+        {
+            Some(row) => row.in_progress |= in_progress,
+            None => out.push(SessionThread {
+                thread_id,
+                machine_id: machine_id.to_string(),
+                machine_name: machine_name.to_string(),
+                in_progress,
+            }),
+        };
+        for run in self.inner.store.schedule_runs(schedule.id, u32::MAX)? {
+            if let Some(thread_id) = run.thread_id {
+                let in_progress =
+                    run.ended_at.is_none() && matches!(run.outcome, ScheduleRunOutcome::Started | ScheduleRunOutcome::Starting);
+                push(thread_id, &run.machine_id, &run.machine_name, in_progress);
+            }
+        }
+        if let Some(thread_id) = schedule.thread_id {
+            push(thread_id, &schedule.thread_machine_id, "", false);
+        }
+        Ok(out)
+    }
+
+    /// Stop the runs of this schedule still in progress, here and on the machines they started on.
+    /// Returns how many were stopped and the names of machines that could not be asked.
+    async fn schedule_stop_in_progress(&self, schedule: &Schedule) -> (u32, Vec<String>) {
+        let rows = match self.schedule_session_threads(schedule) {
+            Ok(rows) => rows.into_iter().filter(|row| row.in_progress).collect::<Vec<_>>(),
+            Err(error) => {
+                tracing::warn!(schedule = %schedule.id, %error, "could not read a schedule's runs to stop them");
+                return (0, Vec::new());
+            }
+        };
+        self.schedule_sessions_act(schedule, &rows, ScheduleSessionAction::Stop).await
+    }
+
+    /// Do `action` to `rows` (this schedule's session threads): the ones here directly, the rest by asking
+    /// their machine (`peer.schedules.sessions`, only where it lists `schedules.sessions.v1`). Returns how
+    /// many threads it reached and the names of machines it could not reach or that refused some.
+    async fn schedule_sessions_act(
+        &self,
+        schedule: &Schedule,
+        rows: &[SessionThread],
+        action: ScheduleSessionAction,
+    ) -> (u32, Vec<String>) {
+        let mut touched = 0u32;
+        let mut unreachable: Vec<String> = Vec::new();
+        let mut by_machine: Vec<(String, String, Vec<ThreadId>)> = Vec::new();
+        for row in rows {
+            match by_machine.iter_mut().find(|(id, _, _)| *id == row.machine_id) {
+                Some((_, _, ids)) => ids.push(row.thread_id),
+                None => by_machine.push((row.machine_id.clone(), row.machine_name.clone(), vec![row.thread_id])),
+            }
+        }
+        for (machine_id, machine_name, thread_ids) in by_machine {
+            let here = machine_id.is_empty() || self.remote_hub().is_some_and(|hub| hub.self_id() == machine_id);
+            if here {
+                for thread_id in thread_ids {
+                    match self.schedule_session_act_here(thread_id, action).await {
+                        Ok(true) => touched += 1,
+                        Ok(false) => {}
+                        Err(error) => tracing::warn!(%thread_id, %error, "could not settle a schedule's session thread"),
+                    }
+                }
+                continue;
+            }
+            let name = self
+                .remote_hub()
+                .and_then(|hub| hub.target(&machine_id))
+                .map(|target| target.name)
+                .unwrap_or_else(|| machine_label(&machine_name).to_string());
+            match self.schedule_sessions_peer(schedule.id, &machine_id, thread_ids.clone(), action).await {
+                Some(reached) => {
+                    touched += reached;
+                    if (reached as usize) < thread_ids.len() {
+                        unreachable.push(name);
+                    }
+                }
+                None => unreachable.push(name),
+            }
+        }
+        (touched, unreachable)
+    }
+
+    /// Ask one machine to settle some of this schedule's session threads. `None`: it cannot be asked
+    /// (offline, gone, or too old to list `schedules.sessions.v1`).
+    async fn schedule_sessions_peer(
+        &self,
+        schedule_id: ScheduleId,
+        machine_id: &str,
+        thread_ids: Vec<ThreadId>,
+        action: ScheduleSessionAction,
+    ) -> Option<u32> {
+        let hub = self.remote_hub()?;
+        let target = hub.target(machine_id)?;
+        if !target.online || target.paused || !has_feature(&target, features::SCHEDULES_SESSIONS_V1) {
+            return None;
+        }
+        let params = PeerSchedulesSessionsParams { schedule_id, thread_ids, action };
+        let value = serde_json::to_value(params).ok()?;
+        match hub.call(machine_id, methods::PeerSchedulesSessions::NAME, value).await {
+            Ok(value) => serde_json::from_value::<PeerSchedulesSessionsResult>(value).ok().map(|result| result.touched),
+            Err(error) => {
+                tracing::warn!(machine = %target.name, ?error, "could not settle a schedule's sessions there");
+                None
+            }
+        }
+    }
+
+    /// One session thread on this machine. `false`: it was already gone (for stop), or is not this
+    /// schedule's to touch when a peer asked (checked by the caller).
+    async fn schedule_session_act_here(&self, thread_id: ThreadId, action: ScheduleSessionAction) -> Result<bool> {
+        match action {
+            ScheduleSessionAction::Stop => {
+                let Some(thread) = self.inner.store.thread_get(thread_id)? else { return Ok(false) };
+                if matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
+                    // A run that just started may not have its agent session up yet; pausing or
+                    // deleting right then must still stop it, so wait for the session to appear.
+                    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+                    loop {
+                        match self.stop_thread(thread_id, "the schedule was paused or deleted").await {
+                            Ok(()) => break,
+                            Err(error)
+                                if error.to_string().contains("no live session")
+                                    && tokio::time::Instant::now() < deadline
+                                    && self.inner.store.thread_get(thread_id)?.is_some_and(|thread| {
+                                        matches!(thread.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval)
+                                    }) =>
+                            {
+                                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                            }
+                            Err(error) => return Err(error),
+                        }
+                    }
+                }
+                Ok(true)
+            }
+            ScheduleSessionAction::Archive => {
+                if self.inner.store.thread_get(thread_id)?.is_none() {
+                    return Ok(true);
+                }
+                self.archive_thread(thread_id).await?;
+                Ok(true)
+            }
+            ScheduleSessionAction::Delete => {
+                if self.inner.store.thread_get(thread_id)?.is_none() {
+                    return Ok(true);
+                }
+                // Archiving first stops the turn, closes the session, cleans worktrees and tells clients
+                // the thread left their lists; the row and its history go after.
+                self.archive_thread(thread_id).await?;
+                self.inner.store.thread_delete(thread_id)?;
+                Ok(true)
+            }
+        }
+    }
+
+    /// `peer.schedules.sessions`: the home machine settles the threads this schedule's runs started here.
+    /// Each thread must carry the schedule's own row, so a member cannot name arbitrary threads.
+    pub(super) async fn peer_schedules_sessions(
+        &self,
+        params: PeerSchedulesSessionsParams,
+    ) -> Result<PeerSchedulesSessionsResult, RpcError> {
+        if params.thread_ids.len() > 1000 {
+            return Err(RpcError::invalid_params("at most 1000 session threads at a time"));
+        }
+        let internal = super::remote_delegation::internal;
+        let mut touched = 0u32;
+        for thread_id in params.thread_ids {
+            if self.inner.store.thread_get(thread_id).map_err(internal)?.is_none() {
+                // Already gone is the state archive and delete ask for; for stop there is nothing to stop.
+                if params.action != ScheduleSessionAction::Stop {
+                    touched += 1;
+                }
+                continue;
+            }
+            if !self.thread_started_by_schedule(thread_id, params.schedule_id).map_err(internal)? {
+                continue;
+            }
+            if self.schedule_session_act_here(thread_id, params.action).await.map_err(internal)? {
+                touched += 1;
+            }
+        }
+        Ok(PeerSchedulesSessionsResult { touched })
+    }
+
+    /// Whether this thread's first turns carry the schedule's row: it is a session that schedule started.
+    fn thread_started_by_schedule(&self, thread_id: ThreadId, schedule_id: ScheduleId) -> Result<bool> {
+        Ok(self.inner.store.events_for_thread(thread_id)?.iter().take(100).any(|event| {
+            match &event.payload {
+            EventPayload::TurnStarted { message, .. } => message.parts.iter().any(|part| {
+                matches!(part, ContentPart::SystemRow { kind: SystemRowKind::Schedule, schedule_id: Some(id), .. } if *id == schedule_id)
+            }),
+            _ => false,
+        }
+        }))
     }
 
     /// `schedules.keep_thread`: point the kept thread at another thread, or at none for a new one. The
@@ -714,21 +992,66 @@ impl Orchestrator {
         self.inner.store.schedule_get(params.id)?.ok_or_else(|| ScheduleError::NotFound.into())
     }
 
-    pub fn schedule_delete(&self, id: ScheduleId) -> Result<()> {
-        if let Some(schedule) = self.inner.store.schedule_get(id)?
-            && schedule.repo.as_ref().is_some_and(|repo| repo.retired_at.is_none())
-        {
+    /// `schedules.delete` (#301): stop a run still in progress, do what was chosen with the threads its
+    /// runs started, then remove the schedule and its run history. The schedule is paused first so no new
+    /// run claims while its sessions are being settled; when archiving or deleting them cannot reach a
+    /// machine that holds some, the schedule stays (paused) and the error says why.
+    pub async fn schedule_delete(&self, params: SchedulesDeleteParams) -> Result<SchedulesDeleteResult> {
+        let Some(schedule) = self.inner.store.schedule_get(params.id)? else {
+            return Err(ScheduleError::NotFound.into());
+        };
+        if schedule.repo.as_ref().is_some_and(|repo| repo.retired_at.is_none()) {
             return Err(ScheduleError::Invalid(
                 "This schedule comes from the repository. Remove it from .koko/schedules.json; its run history stays here until you delete it."
                     .into(),
             )
             .into());
         }
-        if !self.inner.store.schedule_delete(id)? {
+        if schedule.enabled {
+            let mut paused = schedule.clone();
+            paused.enabled = false;
+            paused.next_run_at = None;
+            paused.updated_at = Utc::now();
+            self.inner.store.schedule_save(&paused)?;
+            self.publish_schedule(params.id);
+        }
+        let schedule = self.inner.store.schedule_get(params.id)?.ok_or(ScheduleError::NotFound)?;
+        let rows = self.schedule_session_threads(&schedule)?;
+        let mut result = SchedulesDeleteResult::default();
+        match params.sessions {
+            ScheduleSessionsOnDelete::Keep => {
+                let in_progress: Vec<_> = rows.iter().filter(|row| row.in_progress).cloned().collect();
+                let (stopped, unreachable) = self.schedule_sessions_act(&schedule, &in_progress, ScheduleSessionAction::Stop).await;
+                result.stopped = stopped;
+                result.unreachable = unreachable;
+            }
+            ScheduleSessionsOnDelete::Archive | ScheduleSessionsOnDelete::Delete => {
+                let action = if params.sessions == ScheduleSessionsOnDelete::Archive {
+                    ScheduleSessionAction::Archive
+                } else {
+                    ScheduleSessionAction::Delete
+                };
+                let (touched, unreachable) = self.schedule_sessions_act(&schedule, &rows, action).await;
+                if !unreachable.is_empty() {
+                    let verb = if action == ScheduleSessionAction::Archive { "archive" } else { "delete" };
+                    return Err(ScheduleError::Invalid(format!(
+                        "Some of this schedule's sessions are on {}, which can't be reached to {verb} them. The schedule is kept, paused. Bring that computer online and try again, or delete the schedule and keep its sessions.",
+                        unreachable.join(", ")
+                    ))
+                    .into());
+                }
+                if action == ScheduleSessionAction::Archive {
+                    result.archived = touched;
+                } else {
+                    result.deleted = touched;
+                }
+            }
+        }
+        if !self.inner.store.schedule_delete(params.id)? {
             return Err(ScheduleError::NotFound.into());
         }
-        self.publish_schedule(id);
-        Ok(())
+        self.publish_schedule(params.id);
+        Ok(result)
     }
 
     pub fn schedule_preview(&self, params: SchedulesPreviewParams) -> SchedulesPreviewResult {
@@ -761,7 +1084,9 @@ impl Orchestrator {
                 .schedules_list(None)
                 .ok()
                 .and_then(|schedules| schedules.iter().filter(|s| s.enabled).filter_map(|s| s.next_run_at).min())
-                .map(|next| (next - Utc::now()).to_std().unwrap_or_default().min(LOOP_TICK))
+                // A due time still in the past after firing is a run waiting (for a wake or a slot, #299):
+                // its release kicks the loop, so wait the tick instead of spinning on it.
+                .map(|next| (next - Utc::now()).to_std().unwrap_or(LOOP_TICK).min(LOOP_TICK))
                 .unwrap_or(LOOP_TICK);
             // Sample closely while a wake is unconfirmed, so stability and input are seen as they happen.
             let wait = if self.inner.schedules.wake.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).is_confirmed() {
@@ -786,6 +1111,21 @@ impl Orchestrator {
         };
         for (mut run, message_id) in starting {
             let delivered = if run.machine_id.is_empty() { self.delivered_thread(message_id) } else { None };
+            // A finish-relative run claimed but never accepted anywhere (#299) is not an attempt: put its
+            // due time back and let normal scheduling run it. An accepted launch (delivered) never runs
+            // twice, and a paused schedule or a manual run keeps the failed marking below.
+            if delivered.is_none()
+                && run.trigger != ScheduleRunTrigger::Manual
+                && let Some(due) = run.due_at
+                && let Ok(Some(schedule)) = self.inner.store.schedule_get(run.schedule_id)
+                && schedule.enabled
+                && schedule.timing.after_finish_minutes().is_some()
+                && matches!(self.inner.store.schedule_restore_due(run.id, run.schedule_id, due), Ok(true))
+            {
+                let _ = self.inner.store.meta_delete_prefix(&format!("{RUN_MESSAGE_PREFIX}{message_id}"));
+                self.publish_schedule(run.schedule_id);
+                continue;
+            }
             match delivered {
                 Some(thread_id) => {
                     run.outcome = ScheduleRunOutcome::Started;
@@ -848,6 +1188,13 @@ impl Orchestrator {
             return Ok(());
         }
         let held = std::mem::take(&mut *self.inner.schedules.wake_held.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+        // Bounded parallel runs (#299): due runs claim in due order while a slot is free; the rest wait
+        // unclaimed, so nothing is lost or doubled and pausing or deleting stops them.
+        let mut schedules = schedules;
+        schedules.sort_by_key(|schedule| (schedule.next_run_at, schedule.created_at, schedule.id));
+        let reserved = self.inner.schedules.slot_reserved.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut active = self.inner.store.schedule_active_run_count()? + *reserved;
+        let mut waiting: Vec<ScheduleId> = Vec::new();
         for schedule in schedules {
             let Some(due) = schedule.next_run_at.filter(|due| schedule.enabled && *due <= now) else { continue };
             let zone = match timing::zone(&schedule.time_zone) {
@@ -866,6 +1213,18 @@ impl Orchestrator {
             };
             let late = now - due > MISSED_GRACE;
             let skip = late && schedule.missed == ScheduleMissed::Skip;
+            // A skipped missed run executes nothing, so it never waits for a slot (#299).
+            if !skip && active >= MAX_PARALLEL_RUNS {
+                waiting.push(schedule.id);
+                continue;
+            }
+            // A finish-relative run's next due time waits for this run to end (#299); a skipped one ends
+            // now, so its interval counts from here.
+            let next = match schedule.timing.after_finish_minutes() {
+                Some(minutes) if skip => Some(now + chrono::Duration::minutes(i64::from(minutes))),
+                Some(_) => None,
+                None => next,
+            };
             let mut run = ScheduleRun {
                 id: Uuid::now_v7(),
                 schedule_id: schedule.id,
@@ -883,7 +1242,7 @@ impl Orchestrator {
                     (false, Some(release)) => Some(release.waited_reason().to_string()),
                     (false, None) => None,
                 },
-                ended_at: None,
+                ended_at: skip.then_some(now),
                 check_output: None,
                 output: None,
             };
@@ -897,10 +1256,29 @@ impl Orchestrator {
             }
             self.publish_schedule(schedule.id);
             if !skip {
+                active += 1;
                 let this = self.clone();
                 let schedule = Schedule { next_run_at: next, ..schedule };
                 tokio::spawn(async move { this.schedule_launch(&schedule, run, message_id).await });
             }
+        }
+        // Publish the waits that started and the ones that ended without claiming (paused, deleted, or a
+        // timing edit moved the due time), so waiting is never silent and never stale (#299).
+        let changed: Vec<ScheduleId> = {
+            let mut slot_held = self.inner.schedules.slot_held.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let changed: Vec<ScheduleId> = waiting
+                .iter()
+                .copied()
+                .filter(|id| !slot_held.contains(id))
+                .chain(slot_held.iter().copied().filter(|id| !waiting.contains(id)))
+                .collect();
+            *slot_held = waiting.iter().copied().collect();
+            changed
+        };
+        drop(reserved);
+        for id in changed {
+            tracing::info!(schedule = %id, "a due schedule's run-slot wait changed");
+            self.publish_schedule(id);
         }
         Ok(())
     }
@@ -917,6 +1295,52 @@ impl Orchestrator {
             };
             return Err(ScheduleError::Invalid(reason.into()).into());
         }
+        // Bounded parallel runs (#299): Run now waits for a free slot too, visibly. Pausing (when it was
+        // on) or deleting the schedule stops the wait; a run of an already-paused schedule still goes.
+        let was_enabled = schedule.enabled;
+        let mut announced = false;
+        loop {
+            {
+                let mut reserved = self.inner.schedules.slot_reserved.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+                if self.inner.store.schedule_active_run_count()? + *reserved < MAX_PARALLEL_RUNS {
+                    *reserved += 1;
+                    break;
+                }
+            }
+            if !announced {
+                announced = true;
+                self.inner.schedules.slot_held_manual.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).insert(id);
+                self.publish_schedule(id);
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            match self.inner.store.schedule_get(id)? {
+                None => {
+                    self.inner.schedules.slot_held_manual.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&id);
+                    return Err(ScheduleError::NotFound.into());
+                }
+                Some(current) if was_enabled && !current.enabled => {
+                    self.inner.schedules.slot_held_manual.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&id);
+                    self.publish_schedule(id);
+                    return Err(ScheduleError::Invalid("The schedule was paused while its run waited for a slot.".into()).into());
+                }
+                _ => {}
+            }
+        }
+        if announced {
+            self.inner.schedules.slot_held_manual.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&id);
+        }
+        // The schedule as it is now, after any wait: an edit during the wait is the one that runs.
+        let schedule = match self.inner.store.schedule_get(id) {
+            Ok(Some(schedule)) => schedule,
+            Ok(None) => {
+                *self.inner.schedules.slot_reserved.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) -= 1;
+                return Err(ScheduleError::NotFound.into());
+            }
+            Err(error) => {
+                *self.inner.schedules.slot_reserved.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) -= 1;
+                return Err(error);
+            }
+        };
         let now = Utc::now();
         let run = ScheduleRun {
             id: Uuid::now_v7(),
@@ -935,10 +1359,26 @@ impl Orchestrator {
             output: None,
         };
         let message_id = Uuid::now_v7();
-        if !self.inner.store.schedule_claim(&run, &ScheduleClaim { expected_due: None, next_run_at: None, message_id })? {
+        let claimed = self.inner.store.schedule_claim(&run, &ScheduleClaim { expected_due: None, next_run_at: None, message_id });
+        // The claimed run counts itself from here; the reservation only covered the claim.
+        *self.inner.schedules.slot_reserved.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) -= 1;
+        if !claimed? {
             return Err(ScheduleError::NotFound.into());
         }
         Ok(self.schedule_launch(&schedule, run, message_id).await)
+    }
+
+    /// A scheduled finish-relative run ended at `ended`: its next due time is the interval after that
+    /// (#299). Manual runs leave the timing alone. The store guard lets a pause, resume or edit win.
+    fn schedule_after_finish_next(&self, schedule_id: ScheduleId, run: &ScheduleRun, ended: DateTime<Utc>) {
+        if run.due_at.is_none() {
+            return;
+        }
+        if let Ok(Some(schedule)) = self.inner.store.schedule_get(schedule_id)
+            && let Some(minutes) = schedule.timing.after_finish_minutes()
+        {
+            let _ = self.inner.store.schedule_next_after_finish(schedule_id, ended + chrono::Duration::minutes(i64::from(minutes)));
+        }
     }
 
     /// Start one claimed run and record how it went. Never fails: a failure is the run's outcome.
@@ -971,6 +1411,9 @@ impl Orchestrator {
             (reason, waited) => reason.or(waited),
         };
         if outcome != ScheduleRunOutcome::Started {
+            // Skipped or failed at launch: the run ended here, so a finish-relative interval counts
+            // from now (#299).
+            run.ended_at = Some(Utc::now());
             let _ = self.inner.store.meta_delete_prefix(&format!("{RUN_MESSAGE_PREFIX}{message_id}"));
             if schedule.thread_policy == ScheduleThreadPolicy::NewEach || schedule.script.is_some() {
                 run.thread_id = None;
@@ -978,6 +1421,14 @@ impl Orchestrator {
         }
         if let Err(error) = self.inner.store.schedule_run_update(&run) {
             tracing::warn!(schedule = %schedule.id, %error, "could not record a schedule run");
+        }
+        if let Some(ended) = run.ended_at {
+            self.schedule_after_finish_next(schedule.id, &run, ended);
+        } else if outcome == ScheduleRunOutcome::Started
+            && run.reason.as_deref().is_some_and(|reason| reason.starts_with("Result not reported"))
+        {
+            // Its finish can never be known here: restart the interval at launch rather than stall (#299).
+            self.schedule_after_finish_next(schedule.id, &run, Utc::now());
         }
         self.inner.schedules.launching.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).remove(&run.id);
         self.publish_schedule(schedule.id);
@@ -1596,7 +2047,10 @@ impl Orchestrator {
             run.outcome = ScheduleRunOutcome::Failed;
             run.reason = Some(reason);
         }
+        let ended = run.ended_at.expect("set above");
         store.schedule_run_update(&run)?;
+        // Completed, failed or stopped: a finish-relative interval counts from this end (#299).
+        self.schedule_after_finish_next(run.schedule_id, &run, ended);
         self.publish_schedule(run.schedule_id);
         if !failed {
             self.schedule_spend_once(&run);

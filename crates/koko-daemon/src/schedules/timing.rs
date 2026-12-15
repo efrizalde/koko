@@ -1,6 +1,8 @@
 //! When a schedule runs next (#297): the presets and a five-field cron line, read in the schedule's time zone.
 //!
-//! * `once` and `every_hours` are instants: elapsed time, unaffected by daylight saving.
+//! * `once`, `every_hours` and `after_finish` are instants: elapsed time, unaffected by daylight saving.
+//!   `after_finish` (#299) counts from the previous run's end, which the scheduler supplies as `after`;
+//!   only its first due time (from creation or resume) and its preview come from here.
 //! * `daily`, `weekly` and `cron` are wall-clock rules. A time that a spring-forward gap skips runs at the first
 //!   moment after the gap (02:30 → 03:30); a time that a fall-back fold repeats runs once, at its first occurrence.
 //!
@@ -231,6 +233,12 @@ pub fn validate(timing: &ScheduleTiming) -> Result<(), String> {
             }
             Ok(())
         }
+        ScheduleTiming::AfterFinish { minutes } => {
+            if *minutes == 0 || *minutes > 24 * 60 * 366 {
+                return Err("Pick between 1 minute and 366 days after the previous run finishes.".into());
+            }
+            Ok(())
+        }
         ScheduleTiming::Daily { time } => parse_time(time).map(|_| ()),
         ScheduleTiming::Weekly { days, time } => {
             if days.is_empty() {
@@ -260,6 +268,7 @@ pub fn next_after(timing: &ScheduleTiming, tz: &TimeZone, after: DateTime<Utc>) 
                 Some(*from + step * (k as i32))
             }
         }
+        ScheduleTiming::AfterFinish { minutes } => Some(after + chrono::Duration::minutes(i64::from(*minutes))),
         ScheduleTiming::Daily { time } => CronSpec::at(parse_time(time)?, 0x7f).next_after(tz, to_jiff(after)).and_then(from_jiff),
         ScheduleTiming::Weekly { days, time } => {
             let mask = days.iter().fold(0u8, |mask, day| mask | (1 << day));
@@ -271,6 +280,10 @@ pub fn next_after(timing: &ScheduleTiming, tz: &TimeZone, after: DateTime<Utc>) 
 
 /// The next `count` due times after `after`.
 pub fn upcoming(timing: &ScheduleTiming, tz: &TimeZone, after: DateTime<Utc>, count: usize) -> Result<Vec<DateTime<Utc>>, String> {
+    // A finish-relative interval has no second due time until the first run ends: preview only that one (#299).
+    if timing.after_finish_minutes().is_some() {
+        return Ok(next_after(timing, tz, after)?.into_iter().collect());
+    }
     let mut times = Vec::with_capacity(count);
     let mut cursor = after;
     while times.len() < count {
@@ -290,6 +303,12 @@ pub fn catch_up(
     now: DateTime<Utc>,
     cap: u32,
 ) -> Result<(u32, Option<DateTime<Utc>>), String> {
+    // A finish-relative interval missed at most the one due time it had: there is no fixed grid of later
+    // due times to coalesce, and its next due time waits for the run that stands for it to finish (#299).
+    if timing.after_finish_minutes().is_some() {
+        validate(timing)?;
+        return Ok((1, None));
+    }
     let mut missed = 1u32;
     let mut cursor = due;
     loop {

@@ -37,12 +37,26 @@ pub enum ScheduleTiming {
     Once { at: DateTime<Utc> },
     /// Every `hours` hours of elapsed time, counted from `from`.
     EveryHours { hours: u32, from: DateTime<Utc> },
+    /// `minutes` after the previous run finishes (#299): the next due time is computed from that run's end,
+    /// however it ended, so a long run pushes the next one out instead of overlapping it. The first run is
+    /// `minutes` after the schedule is created or resumed.
+    AfterFinish { minutes: u32 },
     /// Every day at `time` (`HH:MM`).
     Daily { time: String },
     /// On the chosen weekdays (0 is Sunday) at `time` (`HH:MM`).
     Weekly { days: Vec<u8>, time: String },
     /// A five-field cron line: minute, hour, day of month, month, day of week.
     Cron { expr: String },
+}
+
+impl ScheduleTiming {
+    /// The finish-relative interval in minutes, when this timing is `after_finish` (#299).
+    pub fn after_finish_minutes(&self) -> Option<u32> {
+        match self {
+            ScheduleTiming::AfterFinish { minutes } => Some(*minutes),
+            _ => None,
+        }
+    }
 }
 
 /// Which machine a run starts on.
@@ -175,8 +189,8 @@ pub struct Schedule {
     /// for a person. Set only while `enabled` is false for that reason; resuming or re-pointing clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paused_reason: Option<String>,
-    /// Why a due run is waiting before it starts (a confirmed wake after sleep, #419), worded for a
-    /// person. Set by the home daemon while the wait lasts; never stored.
+    /// Why a due run is waiting before it starts (a confirmed wake after sleep, #419, or a free run slot,
+    /// #299), worded for a person. Set by the home daemon while the wait lasts; never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_reason: Option<String>,
     /// Where the kept thread went, when the schedule is paused because it moved: the thread to point the
@@ -419,6 +433,71 @@ pub struct SchedulesUpdateParams {
 pub struct SchedulesSetEnabledParams {
     pub id: ScheduleId,
     pub enabled: bool,
+}
+
+/// What deleting a schedule does with the threads its runs started (#301). The default keeps them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleSessionsOnDelete {
+    /// The threads stay as they are; a run still in progress is stopped.
+    #[default]
+    Keep,
+    /// Archive exactly the threads this schedule's runs started (its kept thread included).
+    Archive,
+    /// Delete exactly those threads, history included. Delegated children stay, archived and detached.
+    Delete,
+}
+
+/// `schedules.delete`: remove the schedule and its run history, stopping a run still in progress, and do
+/// `sessions` with the threads its runs started. Archiving or deleting them is all-or-nothing across
+/// machines as far as the home machine can tell: when a machine that holds some cannot be reached (or is
+/// too old to be asked), the schedule is kept and the error says so, so the person can retry or keep them.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SchedulesDeleteParams {
+    pub id: ScheduleId,
+    #[serde(default)]
+    pub sessions: ScheduleSessionsOnDelete,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct SchedulesDeleteResult {
+    /// In-progress runs stopped (with `keep`, the threads themselves stay).
+    #[serde(default)]
+    pub stopped: u32,
+    #[serde(default)]
+    pub archived: u32,
+    #[serde(default)]
+    pub deleted: u32,
+    /// Machines whose in-progress run could not be stopped (offline, or too old to be asked), by name.
+    /// Only with `keep`: archiving or deleting refuses instead of leaving some behind.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unreachable: Vec<String>,
+}
+
+/// What a home machine asks the machine a run started on to do with that run's thread (#301,
+/// `peer.schedules.sessions`, sent only to a machine listing `schedules.sessions.v1`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleSessionAction {
+    /// Stop the turn in progress, if any; the thread stays.
+    Stop,
+    Archive,
+    Delete,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct PeerSchedulesSessionsParams {
+    /// The schedule whose runs started these threads. The machine asked checks each thread really carries
+    /// that schedule's row before touching it, so this never becomes a delete-any-thread call.
+    pub schedule_id: ScheduleId,
+    pub thread_ids: Vec<ThreadId>,
+    pub action: ScheduleSessionAction,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct PeerSchedulesSessionsResult {
+    /// Threads the action reached. A thread already gone counts as reached for archive and delete.
+    pub touched: u32,
 }
 
 /// `schedules.keep_thread`: point a schedule that keeps its thread at another thread (the one its kept

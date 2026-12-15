@@ -354,6 +354,7 @@ async fn dispatch_part_3(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             ok(state.orchestrator.switch_continue(p).await.map_err(provider_err)?)
         }
         HarnessUpdatesList::NAME => ok(HarnessUpdatesResult { updates: state.harness_updates.list() }),
+        HelperModelsHealth::NAME => ok(state.orchestrator.helper_health().snapshot()),
         HarnessUpdatesRun::NAME => {
             let p: HarnessUpdateParams = parse(params)?;
             // A disabled or unconfigured agent is refused here, and again
@@ -1096,7 +1097,7 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             if let Some(schedule) = state.store.schedule_get(p.id).map_err(internal)? {
                 require_project(&ctx.principal, schedule.project_id)?;
             }
-            let schedule = state.orchestrator.schedule_set_enabled(p).map_err(schedule_err)?;
+            let schedule = state.orchestrator.schedule_set_enabled(p).await.map_err(schedule_err)?;
             ok(state.orchestrator.stamp(schedule))
         }
         SchedulesKeepThread::NAME => {
@@ -1108,12 +1109,11 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             ok(state.orchestrator.stamp(schedule))
         }
         SchedulesDelete::NAME => {
-            let p: ScheduleRef = parse(params)?;
+            let p: SchedulesDeleteParams = parse(params)?;
             if let Some(schedule) = state.store.schedule_get(p.id).map_err(internal)? {
                 require_project(&ctx.principal, schedule.project_id)?;
             }
-            state.orchestrator.schedule_delete(p.id).map_err(schedule_err)?;
-            ok(Empty {})
+            ok(state.orchestrator.schedule_delete(p).await.map_err(schedule_err)?)
         }
         SchedulesRun::NAME => {
             let p: ScheduleRef = parse(params)?;

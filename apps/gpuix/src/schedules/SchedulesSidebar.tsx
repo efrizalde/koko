@@ -14,7 +14,9 @@ import { useSidebarWidth } from '../shell/layout.ts'
 import { useMachines } from '../machines/index.ts'
 import { MachineBadge } from '../sidebar/MachineBadge.tsx'
 import { listKey, listedProject, viewMachine } from './homes.ts'
-import { machinesNow, newSchedule, openSchedule, projectCopies, sortedSchedules, useSchedules } from './store.ts'
+import { dismissSuggestion, hideSuggestions, machinesNow, newSchedule, openSchedule, projectCopies, sortedSchedules, useSchedules } from './store.ts'
+import { suggestedTemplates, templatePrefill } from './templates.ts'
+import { Button } from '../kit/Button.tsx'
 import { scheduleRepoState, type ScheduleRepoState } from '../../../../packages/koko-client/src/types.ts'
 
 /** A shared schedule's line (#300) while it can't run here: what it waits on, instead of when it runs. */
@@ -117,6 +119,73 @@ export function SchedulesSidebar() {
           )
         })}
       </virtual-list>
+      <Suggested />
+    </div>
+  )
+}
+
+/**
+ * Suggested automations (#301), beside the starter templates on the page: templates with no schedule like
+ * them yet. Draws nothing while the list is loading, failed, hidden with "Not now", or empty. Accepting one
+ * opens the same prefilled, unsaved editor a manually started schedule uses; Dismiss keeps it away for good.
+ */
+function Suggested() {
+  const t = useTheme()
+  const loaded = useSchedules((s) => s.loaded)
+  const failed = useSchedules((s) => !!s.error)
+  const hidden = useSchedules((s) => s.suggestionsHidden)
+  const dismissed = useSchedules((s) => s.dismissedSuggestions)
+  const map = useSchedules((s) => s.schedules)
+  const suggestions = useMemo(
+    () =>
+      hidden
+        ? []
+        : suggestedTemplates({ loaded, failed, scheduleNames: Object.values(map).map((s) => s.name), dismissed: new Set(dismissed) }),
+    [hidden, loaded, failed, map, dismissed],
+  )
+  if (!suggestions.length) return null
+  return (
+    <div testId="schedules-suggested" style={{ display: 'flex', flexDirection: 'column', paddingLeft: 8, paddingRight: 8, paddingBottom: 10 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, paddingLeft: 8, paddingRight: 2, paddingTop: 10, paddingBottom: 4 }}>
+        <Label color={t.textSecondary} size={12} lineHeight={16} weight={600} style={{ flexGrow: 1 }}>Suggested</Label>
+        <Button testId="schedules-suggested-not-now" variant="ghost" size="sm" onClick={hideSuggestions}>Not now</Button>
+      </div>
+      {suggestions.map((template) => {
+        const start = () => {
+          const prefill = templatePrefill(template)
+          newSchedule(prefill.prompt, null, { name: prefill.name, timing: prefill.timing })
+        }
+        return (
+          <div
+            key={template.id}
+            style={{ display: 'flex', alignItems: 'center', gap: 9, minHeight: 44, paddingLeft: 8, paddingRight: 2, borderRadius: 7, hover: { backgroundColor: ink(t, 0.04) } }}
+          >
+            <div
+              testId={`schedules-suggested-${template.id}`}
+              role="button"
+              tabIndex={0}
+              aria-label={`Suggested schedule: ${template.name}`}
+              onClick={start}
+              onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') start() }}
+              style={{ display: 'flex', flexDirection: 'column', gap: 1, flexGrow: 1, minWidth: 0, cursor: 'pointer' }}
+            >
+              <Label color={t.text} size={13} lineHeight={18} truncate style={{ pointerEvents: 'none' }}>{template.name}</Label>
+              <Label color={t.textTertiary} size={12} lineHeight={16} truncate style={{ pointerEvents: 'none' }}>{template.blurb}</Label>
+            </div>
+            <Tip label="Dismiss" side="bottom">
+              <div style={{ display: 'flex', flexShrink: 0 }}>
+                <IconButton
+                  testId={`schedules-suggested-dismiss-${template.id}`}
+                  icon={N.x}
+                  label={`Dismiss ${template.name}`}
+                  glyph={14}
+                  onClick={() => dismissSuggestion(template.id)}
+                />
+              </div>
+            </Tip>
+          </div>
+        )
+      })}
     </div>
   )
 }

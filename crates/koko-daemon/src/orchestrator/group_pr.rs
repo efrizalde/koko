@@ -344,7 +344,7 @@ impl Orchestrator {
             target.name,
             diff.chars().take(20000).collect::<String>()
         );
-        let text = self.one_shot_any(thread, &prompt).await?;
+        let text = self.one_shot_any(thread, methods::HelperTextFeature::CommitMessages, &prompt).await?;
         Ok(text.trim().trim_matches('`').trim().to_string())
     }
 
@@ -379,7 +379,7 @@ impl Orchestrator {
             thread.title,
             diff.chars().take(24000).collect::<String>()
         );
-        let text = self.one_shot_any(thread, &prompt).await?;
+        let text = self.one_shot_any(thread, methods::HelperTextFeature::PullRequestText, &prompt).await?;
         Ok(parse_pr_text(&text, &thread.title))
     }
 

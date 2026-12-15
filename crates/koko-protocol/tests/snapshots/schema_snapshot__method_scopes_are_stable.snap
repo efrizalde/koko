@@ -102,6 +102,8 @@ expression: scopes
   - "network:admin"
 - - harness_updates.run_all
   - "network:admin"
+- - helper_models.health
+  - "orchestration:read"
 - - daemon_update.status
   - "orchestration:read"
 - - daemon_update.check
@@ -639,6 +641,8 @@ expression: scopes
 - - schedules.move
   - "orchestration:operate"
 - - peer.schedules.adopt
+  - "machine:delegate"
+- - peer.schedules.sessions
   - "machine:delegate"
 - - schedules.approve
   - "orchestration:operate"
