@@ -2,7 +2,7 @@
 // only against known targets, and malformed table delimiters repair without
 // touching code or a delimiter still streaming in.
 import { expect, test } from 'bun:test'
-import { repairTables, resolveWikiLinks, splitAlerts, tableCells, wikiKey, wikiTargets } from './mdDialects.ts'
+import { linkifyBareUrls, repairTables, resolveWikiLinks, splitAlerts, tableCells, wikiKey, wikiTargets } from './mdDialects.ts'
 
 test('all five alert kinds split out with labeled bodies', () => {
   for (const kind of ['NOTE', 'TIP', 'IMPORTANT', 'WARNING', 'CAUTION']) {
@@ -68,4 +68,25 @@ test('unrecoverable tables and streaming delimiters stay readable text', () => {
 test('escaped pipes do not split cells', () => {
   expect(tableCells('| a \\| b | c |')).toEqual(['a | b', 'c'])
   expect(repairTables('| a \\| b | c |\n| --- |\n| 1 | 2 |')).toBe('| a \\| b | c |\n| --- | --- |\n| 1 | 2 |')
+})
+
+test('bare URLs before CJK punctuation autolink without swallowing it', () => {
+  expect(linkifyBareUrls('See https://example.com/path。 Next')).toBe('See [https://example.com/path](https://example.com/path)。 Next')
+  expect(linkifyBareUrls('見て https://example.com/path、次')).toBe('見て [https://example.com/path](https://example.com/path)、次')
+  expect(linkifyBareUrls('（https://example.com/path）')).toBe('（[https://example.com/path](https://example.com/path)）')
+  expect(linkifyBareUrls('(see https://example.com/path)。')).toBe('(see [https://example.com/path](https://example.com/path))。')
+})
+
+test('bare URL linkifying leaves code, existing links, and plain URLs alone by default', () => {
+  expect(linkifyBareUrls('`https://example.com/path。`')).toBe('`https://example.com/path。`')
+  expect(linkifyBareUrls('[docs](https://example.com/path)。')).toBe('[docs](https://example.com/path)。')
+  expect(linkifyBareUrls('<https://example.com/path>。')).toBe('<https://example.com/path>。')
+  expect(linkifyBareUrls('See https://example.com/path next')).toBe('See https://example.com/path next')
+  expect(linkifyBareUrls('See https://example.com/path next', { all: true })).toBe('See [https://example.com/path](https://example.com/path) next')
+  expect(linkifyBareUrls('See https://example.com/a_(b) next', { all: true })).toBe('See [https://example.com/a_(b)](https://example.com/a_(b)) next')
+})
+
+test('unknown wiki links can render as plain text', () => {
+  const resolve = (target: string) => (wikiKey(target) === 'known' ? 'koko://note/abc' : null)
+  expect(resolveWikiLinks('[[Known]] and [[Missing|the missing one]]', resolve, { unknown: 'plain' })).toBe('[Known](<koko://note/abc>) and the missing one')
 })

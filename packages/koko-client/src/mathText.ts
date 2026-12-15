@@ -18,6 +18,7 @@ export function isMathLanguage(language?: string): boolean {
 const FENCE = /^ {0,3}(`{3,}|~{3,})(.*)$/
 const DISPLAY_DOLLAR_OPEN = /^ {0,3}\$\$(.*)$/
 const DISPLAY_BRACKET_OPEN = /^ {0,3}\\\[(.*)$/
+const FOOTNOTE_DEFINITION = /^ {0,3}(?:>[ \t]?)* {0,3}(?:(?:[-+*]|\d{1,9}[.)])[ \t]+)?\[\^[^\]\s]+\]:/
 const MATH_FENCE_HINT = /(?:`{3,}|~{3,})[ \t]*(?:math|latex|tex|katex)\b/im
 
 /** A cheap test that comes before any splitting: most Markdown has no math and is left alone. */
@@ -137,6 +138,9 @@ export function splitMath(source: string): MathSegment[] {
       }
     }
 
+    // A footnote definition whose text starts with inline `$$…$$` (or `\[…\]`) stays a footnote:
+    // splitting the formula out would orphan the definition marker from its body.
+    if (FOOTNOTE_DEFINITION.test(line)) { prose.push(line); continue }
     const inline = sameLineDisplay(line)
     if (inline) {
       if (inline.before.trim()) prose.push(inline.before)

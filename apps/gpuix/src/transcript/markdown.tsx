@@ -34,7 +34,7 @@ import { IconButton } from '../kit/IconButton.tsx'
 import { T } from './glyphs.ts'
 import { reportError, useRowState } from './store.ts'
 import { chipifyKokoRefs } from './refs.ts'
-import { repairTables, resolveWikiLinks, splitAlerts, wikiKey, wikiTargets } from './mdDialects.ts'
+import { linkifyBareUrls, repairTables, resolveWikiLinks, splitAlerts, wikiKey, wikiTargets } from './mdDialects.ts'
 import { AlertCallout } from './AlertCallout.tsx'
 import { useFileRefs } from './fileRefs.ts'
 import { useNotes, openNote } from '../notes/store.ts'
@@ -783,7 +783,7 @@ export const Prose = memo(function Prose({ text, definitions, linkedVideos: show
     const wiki = wikiResolve ? resolveWikiLinks(repaired, wikiResolve) : repaired
     const chips = refs || wiki !== repaired ? chipifyKokoRefs(wiki, id => notes.find(n => n.id === id), id => tasks[id]) : wiki
     const linked = chips.includes('`') ? linkifyFileRefs(chips, fileOf) : chips
-    const unlinked = unlinkFileLinks(linked, refused)
+    const unlinked = linkifyBareUrls(unlinkFileLinks(linked, refused))
     return mathOn ? rewriteInlineMath(unlinked) : unlinked
   }, [refs, notes, tasks, fileOf, refused, wikiResolve, mathOn])
   // Display formulas split out first (#75); alerts split inside each prose segment.
@@ -1059,7 +1059,7 @@ export const FencedMarkdown = memo(function FencedMarkdown({ document = false, d
     if (e.value) void openMarkdownHref(e.value, { threadId })
   }, [threadId])
   const hostProps = props.onLinkClick ? props : { ...props, onLinkClick: defaultLinkClick }
-  const source = useMemo(() => (skipRepair ? (props.source ?? '') : repairTables(props.source ?? '')), [props.source, skipRepair])
+  const source = useMemo(() => (skipRepair ? (props.source ?? '') : linkifyBareUrls(repairTables(props.source ?? ''))), [props.source, skipRepair])
   const mathOn = useMathEnabled()
   const blocks = useMemo((): FencedBlock[] | null => {
     const special = splitSpecialBlocks(source)
@@ -1167,7 +1167,8 @@ export const BoundedMarkdown = memo(function BoundedMarkdown({ text, tone = 'bri
   const transform = useCallback((segment: string) => {
     const repaired = repairTables(segment)
     const wiki = wikiResolve ? resolveWikiLinks(repaired, wikiResolve) : repaired
-    return showLinkedVideos && !stream && wiki.includes('`') ? linkifyFileRefs(wiki, fileOf) : wiki
+    const linked = showLinkedVideos && !stream && wiki.includes('`') ? linkifyFileRefs(wiki, fileOf) : wiki
+    return linkifyBareUrls(linked)
   }, [wikiResolve, showLinkedVideos, stream, fileOf])
   // Text pieces, the images that stand on their own lines between them, and alert callouts, in order.
   const pieces = useMemo(() => splitImages(text, definitions).flatMap((segment): Piece[] =>

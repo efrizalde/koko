@@ -36,6 +36,17 @@ import { AuthedImage } from "./AuthedImage";
 import { diffRuns, isDiffLanguage } from "../../../../packages/koko-client/src/diffFence";
 import { splitTables, tableCopyPayload, type TableCopyFormat } from "../../../../packages/koko-client/src/tableCopy";
 import { MenuButton } from "./ActionMenu";
+import {
+  ALERT_LABELS,
+  linkifyBareUrls,
+  repairTables,
+  resolveWikiLinks,
+  splitAlerts,
+  wikiKey,
+  type AlertKind,
+} from "../../../../packages/koko-client/src/mdDialects";
+import { useNotes } from "../state/notes";
+import { useTasks } from "../state/tasks";
 import { showToast } from "./Toast";
 import { failedToast } from "./failedToast";
 
@@ -69,7 +80,9 @@ function RefText({ text, checklist }: { text: string; checklist?: boolean }) {
     </>
   );
 }
-function Inline({ text, checklist }: { text: string; checklist?: boolean }) {
+function Inline({ text: rawText, checklist }: { text: string; checklist?: boolean }) {
+  // No native autolinker here: bare URLs become links, CJK punctuation excluded (#55).
+  const text = linkifyBareUrls(rawText, { all: true });
   const { colors } = useTheme();
   const { textScale } = useTextScale();
   const fileContext = useContext(ChatFileContext);
@@ -307,17 +320,70 @@ export const Code = memo(function Code({
     </View>
   );
 });
-export const Markdown = memo(function Markdown({
-  text,
-  chat = false,
-  settled = true,
-}: {
+type MarkdownProps = {
   text: string;
   /** A message in a conversation: references read their title and notice deletions. */
   chat?: boolean;
   /** False while the reply still streams: the last paragraph may still grow, so its table offers no copy yet. */
   settled?: boolean;
-}) {
+};
+
+export const Markdown = memo(function Markdown(props: MarkdownProps) {
+  // Only a reply naming wiki targets subscribes to the notes/tasks lists (#55).
+  return props.text.includes("[[") ? <WikiMarkdown {...props} /> : <MarkdownBody {...props} resolveWiki={null} />;
+});
+
+/** Wiki links resolved against the phone's notes and tasks, like the desktop transcript. */
+function WikiMarkdown(props: MarkdownProps) {
+  const notes = useNotes();
+  const tasks = useTasks();
+  const resolveWiki = useMemo(() => {
+    const byKey = new Map<string, string>();
+    for (const note of notes.notes) {
+      if (note.title.trim()) byKey.set(wikiKey(note.title), `koko://note/${note.id}`);
+      byKey.set(wikiKey(note.id), `koko://note/${note.id}`);
+    }
+    for (const task of tasks.tasks) {
+      if (task.title.trim() && !byKey.has(wikiKey(task.title))) byKey.set(wikiKey(task.title), `koko://task/${task.id}`);
+      if (task.key && !byKey.has(wikiKey(task.key))) byKey.set(wikiKey(task.key), `koko://task/${task.id}`);
+    }
+    return (target: string) => byKey.get(wikiKey(target)) ?? null;
+  }, [notes.notes, tasks.tasks]);
+  return <MarkdownBody {...props} resolveWiki={resolveWiki} />;
+}
+
+const ALERT_COLORS: Record<AlertKind, "secondary" | "positive" | "accent" | "warning" | "negative"> = {
+  note: "secondary",
+  tip: "positive",
+  important: "accent",
+  warning: "warning",
+  caution: "negative",
+};
+
+/** A GitHub-style alert as a labeled callout: the kind's text label, never color alone (#55). */
+function AlertCallout({ kind, body, settled }: { kind: AlertKind; body: string; settled: boolean }) {
+  const { colors } = useTheme();
+  const color = colors[ALERT_COLORS[kind]];
+  return (
+    <View
+      accessible
+      accessibilityLabel={ALERT_LABELS[kind]}
+      style={{ borderStartWidth: 3, borderColor: color, paddingStart: 12, paddingVertical: 2, gap: 4 }}
+    >
+      <T variant="label" style={{ color }}>{ALERT_LABELS[kind]}</T>
+      {body.split(/\n\s*\n/).filter(Boolean).map((para, i) => (
+        <MarkdownParagraph key={i} para={para} settled={settled} />
+      ))}
+    </View>
+  );
+}
+
+function MarkdownBody({
+  text,
+  chat = false,
+  settled = true,
+  resolveWiki,
+}: MarkdownProps & { resolveWiki: ((target: string) => string | null) | null }) {
   const sections = useMemo(() => text.split(/(```[\s\S]*?(?:```|$))/g), [text]);
   const visible = sections.filter(Boolean);
   return (
@@ -354,23 +420,30 @@ export const Markdown = memo(function Markdown({
               />
             );
           }
-          const paras = section
-            .replace(/^(#{1,6} .+)$/gm, "\n\n$1\n\n")
-            .trim()
-            .split(/\n\s*\n/)
-            .filter(Boolean);
-          return paras.map((para, p) => (
-            <MarkdownParagraph
-              key={`${s}-${p}`}
-              para={para}
-              settled={settled || s < visible.length - 1 || p < paras.length - 1}
-            />
-          ));
+          // The desktop dialects (#55): repaired table delimiters, wiki links
+          // against known notes/tasks (unknown ones plain text), alert callouts.
+          const prepared = resolveWikiLinks(repairTables(section), resolveWiki ?? (() => null), { unknown: "plain" });
+          return splitAlerts(prepared).flatMap((segment, a) => {
+            if (segment.kind === "alert")
+              return [<AlertCallout key={`${s}-${a}`} kind={segment.alert} body={segment.body} settled={settled} />];
+            const paras = segment.text
+              .replace(/^(#{1,6} .+)$/gm, "\n\n$1\n\n")
+              .trim()
+              .split(/\n\s*\n/)
+              .filter(Boolean);
+            return paras.map((para, p) => (
+              <MarkdownParagraph
+                key={`${s}-${a}-${p}`}
+                para={para}
+                settled={settled || s < visible.length - 1 || p < paras.length - 1}
+              />
+            ));
+          });
         })}
       </View>
     </ChatRefs>
   );
-});
+}
 function imageSource(image: MarkdownImage, threadId?: string) {
   if (isRemoteImage(image.target)) return { uri: image.target };
   const path = localImagePath(image.target);
