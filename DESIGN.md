@@ -613,7 +613,12 @@ and picking one remembers it for that thread only, on the thread itself
 so it follows across machines. Settings › Appearance holds the default
 for threads without their own choice; changing it never overwrites a
 thread's choice. The menu stays quiet at rest behind the display-options
-button; no badge announces a remembered layout.
+button; no badge announces a remembered layout. Palette and whitespace
+are per-device reader choices on both platforms: mobile Settings ›
+Appearance › Diffs offers the colorblind palette (blue additions,
+vermillion removals, a solid edge bar for additions and a dashed one for
+removals, so they differ by more than hue) and hiding whitespace-only
+hunks, applied to every mobile diff as soon as they change.
 
 **Recap.** A thread's recap is a generated summary that lives beside the
 chat (a desktop tab, a mobile inspector pane), never inside the transcript

@@ -34,6 +34,8 @@ import { TaskRef } from "./TaskRef";
 import { NoteRef } from "./NoteRef";
 import { AuthedImage } from "./AuthedImage";
 import { diffRuns, isDiffLanguage } from "../../../../packages/koko-client/src/diffFence";
+import { useDiffDisplay } from "../state/diffDisplay";
+import { diffPaletteColors, hideWhitespaceOnlyPatch } from "../state/diffDisplayModel";
 import { splitTables, tableCopyPayload, type TableCopyFormat } from "../../../../packages/koko-client/src/tableCopy";
 import { MenuButton } from "./ActionMenu";
 import {
@@ -192,34 +194,70 @@ function ScrollContent({ style, children }: { style?: ViewStyle; children: React
  * A diff drawn like the desktop's diff rows (#294): removed lines on the removed tint in the removed colour, added lines
  * the same in green, hunk headers muted, context plain. Neighbouring lines of one kind share a row, so a long diff is a
  * few views; the tint runs the full width of the scroll content. Copy reads the exact source from `Code`.
+ * The reader's diff display choices (#43) apply here, so every mobile diff honours them: the colorblind palette swaps
+ * green/red for blue/vermillion and adds an edge bar, solid for additions and dashed for removals, so the two differ by
+ * more than hue; hiding whitespace folds whitespace-only hunks away and says how many went.
  */
 function DiffLines({ text }: { text: string }) {
   const { colors, dark } = useTheme();
   const { textScale } = useTextScale();
-  const runs = useMemo(() => diffRuns(text), [text]);
+  const { diffDisplay } = useDiffDisplay();
+  const filtered = useMemo(
+    () => (diffDisplay.hideWhitespace ? hideWhitespaceOnlyPatch(text) : null),
+    [text, diffDisplay.hideWhitespace],
+  );
+  const shown = filtered?.text ?? text;
+  const runs = useMemo(() => diffRuns(shown), [shown]);
+  const palette = diffPaletteColors(diffDisplay.palette, { add: colors.positive, del: colors.negative });
+  const colorblind = diffDisplay.palette === "colorblind";
   const wash = dark ? "29" : "1F";
-  const ink = { add: colors.positive, del: colors.negative, hunk: colors.secondary, plain: colors.ink };
-  const fill = { add: colors.positive + wash, del: colors.negative + wash, hunk: undefined, plain: undefined };
+  const ink = { add: palette.add, del: palette.del, hunk: colors.secondary, plain: colors.ink };
+  const fill = { add: palette.add + wash, del: palette.del + wash, hunk: undefined, plain: undefined };
+  const note = filtered && filtered.hiddenHunks > 0
+    ? filtered.whitespaceOnly
+      ? "Whitespace-only changes hidden."
+      : `${filtered.hiddenHunks} whitespace-only ${filtered.hiddenHunks === 1 ? "hunk" : "hunks"} hidden.`
+    : null;
   return (
     <View style={{ flexGrow: 1 }}>
-      {runs.map((run, i) => (
-        <View
-          key={i}
-          style={{ paddingHorizontal: 16, flexGrow: 1, backgroundColor: fill[run.kind] }}
-        >
-          <Text
-            selectable
+      {runs.map((run, i) =>
+        shown.trim() ? (
+          <View
+            key={i}
             style={{
-              fontFamily: MONO,
-              fontSize: scaleFont(13, textScale),
-              lineHeight: scaleLine(21, textScale),
-              color: ink[run.kind],
+              paddingHorizontal: 16,
+              flexGrow: 1,
+              backgroundColor: fill[run.kind],
+              ...(colorblind && (run.kind === "add" || run.kind === "del")
+                ? {
+                    borderStartWidth: 3,
+                    borderStartColor: ink[run.kind],
+                    borderStyle: run.kind === "del" ? ("dashed" as const) : ("solid" as const),
+                  }
+                : null),
             }}
           >
-            {run.text || " "}
-          </Text>
+            <Text
+              selectable
+              style={{
+                fontFamily: MONO,
+                fontSize: scaleFont(13, textScale),
+                lineHeight: scaleLine(21, textScale),
+                color: ink[run.kind],
+              }}
+            >
+              {run.text || " "}
+            </Text>
+          </View>
+        ) : null,
+      )}
+      {note ? (
+        <View style={{ paddingHorizontal: 16, paddingVertical: 8 }}>
+          <T variant="footnote" tone="muted">
+            {note}
+          </T>
         </View>
-      ))}
+      ) : null}
     </View>
   );
 }
