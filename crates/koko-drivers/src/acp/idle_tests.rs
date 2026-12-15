@@ -10,7 +10,7 @@ use koko_protocol::{AcpIdleLimit, PermissionMode, ProviderKind, UserMessage};
 use tokio::process::Command;
 
 use super::{AcpFlavor, Startup};
-use crate::{AgentSession, DriverError, DriverEvent, SessionConfig, SpawnedSession};
+use crate::{DriverError, DriverEvent, SessionConfig, SpawnedSession};
 
 /// A plain ACP flavor with a test-sized idle bound (the default is 30 minutes).
 struct Wedge;
