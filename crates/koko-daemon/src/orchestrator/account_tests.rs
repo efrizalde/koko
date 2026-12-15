@@ -984,7 +984,12 @@ async fn a_pending_next_turn_pick_is_stored_shown_and_consumed_once() {
 
     fixture
         .orchestrator
-        .send_client_message(methods::ThreadsSendParams { thread_id: thread.id, message: UserMessage::text("use it"), message_id: None })
+        .send_client_message(methods::ThreadsSendParams {
+            thread_id: thread.id,
+            message: UserMessage::text("use it"),
+            message_id: None,
+            interaction_mode: None,
+        })
         .await
         .unwrap();
     assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().model.as_deref(), Some("sonnet"));
@@ -1017,7 +1022,12 @@ async fn a_dead_pending_pick_queues_with_guidance_and_a_new_pick_releases_it() {
 
     let result = fixture
         .orchestrator
-        .send_client_message(methods::ThreadsSendParams { thread_id: thread.id, message: UserMessage::text("held"), message_id: None })
+        .send_client_message(methods::ThreadsSendParams {
+            thread_id: thread.id,
+            message: UserMessage::text("held"),
+            message_id: None,
+            interaction_mode: None,
+        })
         .await
         .unwrap();
     assert!(result.queued, "the message stays queued");
