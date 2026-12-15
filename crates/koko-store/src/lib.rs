@@ -4757,6 +4757,7 @@ mod orchestration_tests {
             status,
             result: None,
             error: None,
+            terminal_reason: None,
             files_touched: vec!["src/a.rs".into()],
             conflicts: vec![DelegationConflict { path: "src/b.rs".into(), owner_thread_id: Uuid::now_v7(), at: Utc::now() }],
             base_commit: Some("abc".into()),
