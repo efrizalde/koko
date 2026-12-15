@@ -3402,7 +3402,7 @@ pub struct Settings {
     pub older_after: OlderAfter,
     /// How long an ACP agent may go without turn progress before Koko fails the turn as
     /// stopped responding. Applies to turns started after the change.
-    #[serde(default, skip_serializing_if = "AcpIdleLimit::is_provider_default")]
+    #[serde(default)]
     pub acp_idle_limit: AcpIdleLimit,
     /// Accounts across machines: the same on every machine of the network, kept in step by the
     /// daemons themselves (`peer.accounts.sync`). Each daemon maps a key to its own login by email.
@@ -3695,10 +3695,6 @@ pub enum AcpIdleLimit {
 }
 
 impl AcpIdleLimit {
-    pub fn is_provider_default(&self) -> bool {
-        matches!(self, Self::ProviderDefault)
-    }
-
     /// The bound for one ACP flavor: its own default, the fixed choice, or no watchdog.
     pub fn resolve(self, provider_default: Option<std::time::Duration>) -> Option<std::time::Duration> {
         let minutes = match self {
@@ -5439,11 +5435,9 @@ mod compaction_settings_tests {
         assert_eq!(AcpIdleLimit::Off.resolve(flavor), None, "off removes the watchdog");
         assert_eq!(serde_json::to_value(AcpIdleLimit::ProviderDefault).unwrap(), serde_json::json!("provider_default"));
         assert_eq!(serde_json::to_value(AcpIdleLimit::Off).unwrap(), serde_json::json!("off"));
-        // A settings document from before the setting reads as the provider default,
-        // and the default is left out when writing.
+        // A settings document from before the setting reads as the provider default.
         let settings: Settings = serde_json::from_value(serde_json::json!({})).unwrap();
         assert_eq!(settings.acp_idle_limit, AcpIdleLimit::ProviderDefault);
-        assert!(serde_json::to_value(&settings).unwrap().get("acp_idle_limit").is_none());
     }
 
     #[test]
