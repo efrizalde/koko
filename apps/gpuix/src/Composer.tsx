@@ -43,6 +43,7 @@ import {
   isFreeChatProject,
   type AccountSummary,
   type ContentPart,
+  type InteractionMode,
   type MachineId,
   type PermissionMode,
   type ProjectId,
@@ -141,6 +142,7 @@ import { useThreadCommands } from './composer/commands.ts'
 import { tokenIcon } from './composer/token-icons.ts'
 import { accountLead, ModelPicker, ModelTriggerLabel } from './composer/ModelPicker.tsx'
 import { PermissionPicker } from './composer/PermissionPicker.tsx'
+import { InteractionPicker } from './composer/InteractionPicker.tsx'
 import { onlyFullAccess } from '../../../packages/koko-client/src/permissionModes.ts'
 import { MachinePicker } from './composer/MachinePicker.tsx'
 import { chooseMachine, useMachineLists, useMachineTarget } from './composer/machineTarget.ts'
@@ -191,8 +193,9 @@ import {
   sendToThread,
   setQueuedEditing,
   steerQueued,
-  updateQueued,
+  setThreadInteractionMode,
   setThreadMode,
+  updateQueued,
   setThreadModel,
   uploadPath,
   uploadBytes,
@@ -335,6 +338,8 @@ function ThreadComposer({ thread, placeholderEnter }: { thread: StateThread; pla
       canSteer={handoffSelected || canSteer(thread.provider)}
       mode={mode}
       onModeChange={(m) => void setThreadMode(threadId, m, thread.machineId).catch((e) => toastProblem(e, { action: 'change the permission mode', retry: () => void setThreadMode(threadId, m, thread.machineId).catch(() => {}) }))}
+      interactionMode={thread.interaction_mode ?? 'default'}
+      onInteractionModeChange={(m) => void setThreadInteractionMode(threadId, m, thread.machineId).catch((e) => toastProblem(e, { action: 'change the interaction mode', retry: () => void setThreadInteractionMode(threadId, m, thread.machineId).catch(() => {}) }))}
       provider={provider}
       providers={composerProviders}
       accounts={accounts}
@@ -719,6 +724,9 @@ export interface ComposerViewProps {
   lockMode?: boolean
   mode: PermissionMode
   onModeChange: (mode: PermissionMode) => void
+  /** Interaction mode (#111) for an existing thread; absent hides the chip (a new chat picks it after creation). */
+  interactionMode?: InteractionMode
+  onInteractionModeChange?: (mode: InteractionMode) => void
   provider: ProviderInstance | null
   providers: ProviderStatus[]
   accounts: import('../../../packages/koko-client/src/types.ts').AccountSummary[]
@@ -1751,6 +1759,7 @@ export function ComposerView(input: ComposerViewProps) {
     sendClipboard: (target) => void sendClipboardTo(target),
     pasteClipboard: (source) => void readClipboardFrom(source).then((clip) => { if (clip !== null && edit(selection.start, selection.end, clip)) setFeedback('Pasted text') }),
     changeMode: (m) => props.onModeChange?.(m),
+    changeInteractionMode: (m) => props.onInteractionModeChange?.(m),
     refreshModeRefusals: () => refreshModeRefusals(),
     loadPickerRefusals: props.loadPickerRefusals,
     registerModelPicker,
@@ -2045,6 +2054,7 @@ export function ComposerView(input: ComposerViewProps) {
           machines={machines}
           lockMode={props.lockMode}
           mode={mode}
+          interactionMode={props.interactionMode}
           provider={provider}
           providers={providers}
           status={status}
@@ -2099,6 +2109,7 @@ interface ComposerFooterActions {
   sendClipboard: (target: ReturnType<typeof sendTargets>[number]) => void
   pasteClipboard: (source: ReturnType<typeof clipboardSources>[number]) => void
   changeMode: (mode: PermissionMode) => void
+  changeInteractionMode: (mode: InteractionMode) => void
   refreshModeRefusals: () => void
   loadPickerRefusals?: (provider: ProviderInstance) => Promise<import('../../../packages/koko-client/src/types.ts').PickerRefusals>
   registerModelPicker: (open: () => void) => (() => void) | undefined
@@ -2122,6 +2133,7 @@ const ComposerFooter = memo(function ComposerFooter({
   machines,
   lockMode,
   mode,
+  interactionMode,
   provider,
   providers,
   status,
@@ -2167,6 +2179,7 @@ const ComposerFooter = memo(function ComposerFooter({
   machines: ReturnType<typeof useMachines>
   lockMode?: boolean
   mode: PermissionMode
+  interactionMode?: InteractionMode
   provider: ProviderInstance | null
   providers: ProviderStatus[]
   status: ProviderStatus | undefined
@@ -2256,6 +2269,9 @@ const ComposerFooter = memo(function ComposerFooter({
           {stashCount > 0 && <Label color={muted(t, 0.6)} size={11} weight={500}>{String(stashCount)}</Label>}
         </div>
         <PermissionPicker locked={lockMode} mode={mode} kind={provider?.kind} status={status} refusals={modeRefusals} onOpenChange={(open) => open && actionsRef.current.refreshModeRefusals()} onChange={(m) => actionsRef.current.changeMode(m)} />
+        {interactionMode !== undefined && (
+          <InteractionPicker locked={lockMode} mode={interactionMode} onChange={(m) => actionsRef.current.changeInteractionMode(m)} />
+        )}
       </div>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 4, flexGrow: 1, minWidth: 0 }}>
         {machinePicker}

@@ -31,6 +31,7 @@ import type { MentionPart } from '../../../../packages/koko-client/src/userInput
 import type {
   AccountSummary,
   GitBranchesResult,
+  InteractionMode,
   PermissionMode,
   ProjectId,
   ProviderInstance,
@@ -372,6 +373,14 @@ export async function setThreadMode(threadId: ThreadId, mode: PermissionMode, ma
   if (threadClient(threadId, machineId) !== client) return
   await refreshLists()
   if (threadClient(threadId, machineId) === client) await loadTarget(threadId, machineId)
+}
+
+/** Interaction mode (#111): `threads.update`; the thread row carries it back. */
+export async function setThreadInteractionMode(threadId: ThreadId, mode: InteractionMode, machineId?: string) {
+  const client = rpc(threadId, machineId)
+  await client.call('threads.update', { thread_id: threadId, interaction_mode: mode })
+  if (threadClient(threadId, machineId) !== client) return
+  await refreshLists()
 }
 
 /** `chooseTarget` with the thread's target and a new model/effort. */

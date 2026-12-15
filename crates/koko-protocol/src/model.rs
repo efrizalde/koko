@@ -363,6 +363,68 @@ impl PermissionMode {
         [PermissionMode::Supervised, PermissionMode::AcceptEdits, PermissionMode::Auto, PermissionMode::FullAccess];
 }
 
+/// How a turn itself should work, orthogonal to [`PermissionMode`] (#111):
+/// `default` is today's behavior, `plan` inspects and proposes without
+/// mutating, and `debug` follows an evidence-first loop. The mode never
+/// grants permission; it only steers the turn and, for `plan`, refuses
+/// approval-gated mutations. Persisted per thread, overridable per turn, and
+/// recorded on `turn_started` so transcripts explain themselves.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum InteractionMode {
+    #[default]
+    Default,
+    Plan,
+    Debug,
+}
+
+impl InteractionMode {
+    pub const ALL: [InteractionMode; 3] = [InteractionMode::Default, InteractionMode::Plan, InteractionMode::Debug];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            InteractionMode::Default => "default",
+            InteractionMode::Plan => "plan",
+            InteractionMode::Debug => "debug",
+        }
+    }
+
+    /// A stored value this build does not know reads as `default`, never an error.
+    pub fn from_stored(value: Option<&str>) -> Self {
+        match value {
+            Some("plan") => InteractionMode::Plan,
+            Some("debug") => InteractionMode::Debug,
+            _ => InteractionMode::Default,
+        }
+    }
+
+    pub fn is_default(&self) -> bool {
+        *self == InteractionMode::Default
+    }
+
+    /// Whether this mode may mutate files or run mutating commands. Only
+    /// `plan` forbids it; `debug` fixes like a default turn, just
+    /// evidence-first, and neither mode grants extra permission.
+    pub fn allows_mutation(self) -> bool {
+        self != InteractionMode::Plan
+    }
+
+    /// Koko's own steering text for the mode, prepended to the provider's
+    /// copy of the message (never the transcript's). `None` for `default`:
+    /// today's behavior carries no extra instruction.
+    pub fn instruction(self) -> Option<&'static str> {
+        match self {
+            InteractionMode::Default => None,
+            InteractionMode::Plan => Some(
+                "[Koko interaction mode: plan] This turn is for planning only. Inspect the relevant code and state,                  and ask questions when something is genuinely ambiguous, but do not edit, create, or delete files,                  and do not run commands that change files, git state, installed packages, or external systems.                  Read-only inspection is welcome. Approval-gated mutations are refused automatically in this mode,                  so do not attempt them. End the turn with a concrete proposed plan: the goal, the steps in order,                  the files or areas each step touches, how each step is verified, and the risks or open questions.                  Do not start implementing the plan in this turn.",
+            ),
+            InteractionMode::Debug => Some(
+                "[Koko interaction mode: debug] Debug evidence-first. First inspect the current state and reproduce                  the problem, or state plainly why it cannot be reproduced here. Form testable hypotheses and check                  them against evidence before changing anything. Fix the smallest root cause the evidence supports,                  then verify against the original symptom, not only against a new test. End with what you inspected,                  the evidence you found, what you changed (if anything), how the original symptom was verified, and                  any remaining uncertainty. If you are blocked, report the evidence so far and the exact next step                  instead of guessing. This mode grants no extra permission.",
+            ),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct Project {
     pub id: ProjectId,
@@ -733,6 +795,12 @@ pub struct Thread {
     /// a thread upsert never touches it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diff_layout: Option<DiffLayout>,
+    /// The interaction mode chosen for this thread (#111): `plan` or `debug`
+    /// steer every turn until changed; absent on the wire means `default`.
+    /// Only `threads.update` writes it; a thread upsert never touches it, and
+    /// a single turn may override it through `threads.send`.
+    #[serde(default, skip_serializing_if = "InteractionMode::is_default")]
+    pub interaction_mode: InteractionMode,
     /// The branch the checkout was on when this thread last ran, for a local
     /// (non-worktree, single-repository) thread: clients compare it with the
     /// checkout's current branch and warn before a send resumes the thread
@@ -5377,6 +5445,24 @@ mod compaction_settings_tests {
             background_compaction_discarded_text(BackgroundCompactionDiscard::Reverted),
             "Background compaction not used: the conversation was rewound"
         );
+    }
+
+    #[test]
+    fn interaction_modes_steer_without_granting_permission() {
+        assert_eq!(InteractionMode::default(), InteractionMode::Default);
+        assert!(InteractionMode::Default.instruction().is_none(), "default is today's behavior, unsteered");
+        assert!(InteractionMode::Default.allows_mutation() && InteractionMode::Debug.allows_mutation());
+        assert!(!InteractionMode::Plan.allows_mutation(), "only Plan forbids mutation");
+        let plan = InteractionMode::Plan.instruction().unwrap();
+        assert!(plan.contains("planning only") && plan.contains("proposed plan"));
+        let debug = InteractionMode::Debug.instruction().unwrap();
+        assert!(debug.contains("reproduce") && debug.contains("original symptom") && debug.contains("no extra permission"));
+        for mode in InteractionMode::ALL {
+            assert_eq!(InteractionMode::from_stored(Some(mode.as_str())), mode);
+            assert_eq!(serde_json::to_value(mode).unwrap(), serde_json::json!(mode.as_str()));
+        }
+        assert_eq!(InteractionMode::from_stored(None), InteractionMode::Default);
+        assert_eq!(InteractionMode::from_stored(Some("from-a-newer-koko")), InteractionMode::Default, "unknown reads as default");
     }
 
     #[test]

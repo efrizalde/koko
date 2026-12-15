@@ -744,7 +744,12 @@ impl Orchestrator {
             "Continue the interrupted task from the saved conversation. Honor the user's existing instructions, inspect completed work before acting, and do not repeat completed mutations.",
         );
         let result = self
-            .send_client_message(methods::ThreadsSendParams { thread_id: thread.id, message, message_id: Some(params.message_id) })
+            .send_client_message(methods::ThreadsSendParams {
+                thread_id: thread.id,
+                message,
+                message_id: Some(params.message_id),
+                interaction_mode: None,
+            })
             .await;
         if switching
             && result.is_err()

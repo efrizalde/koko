@@ -1847,7 +1847,13 @@ impl Orchestrator {
         if launch.fresh_session {
             self.schedule_fresh_session(thread_id).await?;
         }
-        self.send_client_message(methods::ThreadsSendParams { thread_id, message, message_id: Some(launch.message_id) }).await?;
+        self.send_client_message(methods::ThreadsSendParams {
+            thread_id,
+            message,
+            message_id: Some(launch.message_id),
+            interaction_mode: None,
+        })
+        .await?;
         Ok(ScheduleLaunchResult::Started { thread_id, check_output })
     }
 

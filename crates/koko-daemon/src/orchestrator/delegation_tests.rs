@@ -389,6 +389,7 @@ async fn update_thread_fields_refuses_unsupported_driver_modes() {
         diff_layout: None,
         tags: None,
         move_out_of_older: false,
+        interaction_mode: None,
     };
 
     // Cursor SDK refuses Supervised and AcceptEdits through direct update_thread_fields calls.
@@ -466,7 +467,7 @@ async fn delegate_shared_creates_a_one_shot_child_with_only_the_brief() {
         .unwrap()
         .into_iter()
         .find_map(|event| match event.payload {
-            EventPayload::TurnStarted { message_id, message } => Some((message_id, message)),
+            EventPayload::TurnStarted { message_id, message, .. } => Some((message_id, message)),
             _ => None,
         })
         .expect("the child's first turn started");

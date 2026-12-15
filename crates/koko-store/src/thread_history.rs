@@ -617,6 +617,7 @@ mod tests {
             older_at: None,
             keep_out_of_older: false,
             diff_layout: None,
+            interaction_mode: Default::default(),
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
@@ -796,7 +797,11 @@ mod tests {
             .event_append(
                 first.id,
                 Some(uuid::Uuid::now_v7()),
-                EventPayload::TurnStarted { message_id: uuid::Uuid::now_v7(), message: UserMessage::text("needle in an old turn") },
+                EventPayload::TurnStarted {
+                    message_id: uuid::Uuid::now_v7(),
+                    message: UserMessage::text("needle in an old turn"),
+                    interaction_mode: Default::default(),
+                },
             )
             .unwrap();
         store

@@ -14,7 +14,7 @@ fn quota_recovery_requires_the_latest_interrupted_turn_and_its_own_report() {
     use chrono::Utc;
     let now = 1_800_000_000;
     let turn = Uuid::now_v7();
-    let start = EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("task") };
+    let start = EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("task"), interaction_mode: Default::default() };
     let report = EventPayload::ProviderUsageUpdated {
         usage: ProviderUsage {
             context: None,
@@ -103,7 +103,7 @@ fn target_quota_evidence_matches_full_history_after_each_transition() {
     let thread = fixture.thread(ThreadStatus::Idle);
     let turn = Uuid::now_v7();
     let other_turn = Uuid::now_v7();
-    let start = || EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("task") };
+    let start = || EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("task"), interaction_mode: Default::default() };
     for (owner, payload) in [
         (turn, start()),
         (turn, EventPayload::TurnFailed { error: "5-hour usage limit reached".into(), problem: None }),
@@ -132,7 +132,7 @@ async fn successful_quota_report_does_not_authorize_switch_continue() {
     add_test_account(&fixture, thread.provider.kind, "work");
     let turn = Uuid::now_v7();
     for payload in [
-        EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("finished task") },
+        EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("finished task"), interaction_mode: Default::default() },
         EventPayload::ProviderUsageUpdated {
             usage: ProviderUsage {
                 context: None,
@@ -314,7 +314,8 @@ async fn permission_request_is_pending_during_active_turn_and_applies_at_idle() 
         diff_layout: None,
         tags: None,
         move_out_of_older: false,
-        })
+        interaction_mode: None,
+    })
         .await
         .unwrap();
     assert_eq!(result.permission_mode, PermissionMode::Supervised);
@@ -334,7 +335,7 @@ async fn quota_continuation_retry_uses_existing_admission_receipt_without_switch
     let turn_id = Uuid::now_v7();
     fixture
         .orchestrator
-        .emit(thread.id, Some(turn_id), EventPayload::TurnStarted { message_id, message: UserMessage::text("continuation") })
+        .emit(thread.id, Some(turn_id), EventPayload::TurnStarted { message_id, message: UserMessage::text("continuation"), interaction_mode: Default::default() })
         .unwrap();
     fixture
         .store
@@ -484,7 +485,8 @@ async fn rejected_native_permissions_do_not_persist_or_display_requested_authori
         diff_layout: None,
         tags: None,
         move_out_of_older: false,
-        })
+        interaction_mode: None,
+    })
         .await;
     assert!(rejected.is_err());
     let state = fixture.orchestrator.thread_target(thread.id).unwrap();
@@ -537,7 +539,7 @@ async fn stale_quota_failure_cannot_switch_a_newer_turn() {
         .emit(
             thread.id,
             Some(failed_turn),
-            EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("old task") },
+            EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("old task"), interaction_mode: Default::default() },
         )
         .unwrap();
     fixture
@@ -549,7 +551,7 @@ async fn stale_quota_failure_cannot_switch_a_newer_turn() {
         .emit(
             thread.id,
             Some(Uuid::now_v7()),
-            EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("new task") },
+            EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("new task"), interaction_mode: Default::default() },
         )
         .unwrap();
     let request = methods::ThreadsSwitchContinueParams {
@@ -608,7 +610,8 @@ async fn receiving_modes_are_explicit_target_bound_and_queued_without_reconfigur
                 diff_layout: None,
                 tags: None,
                 move_out_of_older: false,
-                })
+        interaction_mode: None,
+    })
                 .await
                 .unwrap();
             assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().permission_mode, old_mode);
@@ -730,7 +733,8 @@ async fn returning_cursor_account_exposes_compatible_legacy_id_and_accepts_its_e
         diff_layout: None,
         tags: None,
         move_out_of_older: false,
-        })
+        interaction_mode: None,
+    })
         .await
         .unwrap();
     assert_eq!(fixture.store.thread_get(thread.id).unwrap().unwrap().permission_mode, PermissionMode::Auto);

@@ -244,7 +244,11 @@ impl Orchestrator {
         self.emit(
             child_id,
             Some(child.turn_id),
-            EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text(prompt) },
+            EventPayload::TurnStarted {
+                message_id: Uuid::now_v7(),
+                message: UserMessage::text(prompt),
+                interaction_mode: Default::default(),
+            },
         )?;
         Ok(())
     }
@@ -309,6 +313,7 @@ impl Orchestrator {
                     older_at: None,
                     keep_out_of_older: false,
                     diff_layout: None,
+                    interaction_mode: Default::default(),
                     branch: None,
                     tags: Vec::new(),
                     latest_reply_preview: None,

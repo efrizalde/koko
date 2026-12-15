@@ -256,6 +256,7 @@ mod tests {
             members: Vec::new(),
             forked_from: None,
             diff_layout: None,
+            interaction_mode: Default::default(),
             branch: None,
             tags: Vec::new(),
             quoted_from: None,

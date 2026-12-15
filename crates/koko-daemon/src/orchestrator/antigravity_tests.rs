@@ -1190,7 +1190,7 @@ async fn edit_from_here_at_first_checkpoint_preserves_imported_history() {
         .emit(
             thread.id,
             Some(imported_turn),
-            EventPayload::TurnStarted { message_id: MessageId::now_v7(), message: UserMessage::text("imported question") },
+            EventPayload::TurnStarted { message_id: MessageId::now_v7(), message: UserMessage::text("imported question"), interaction_mode: Default::default() },
         )
         .unwrap();
     fixture

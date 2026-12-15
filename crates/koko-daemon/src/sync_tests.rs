@@ -48,6 +48,7 @@ fn thread_in(host: &Host, project: &Project, title: &str, minutes_ago: i64) -> T
         older_at: None,
         keep_out_of_older: false,
         diff_layout: None,
+        interaction_mode: Default::default(),
         branch: None,
         tags: Vec::new(),
         latest_reply_preview: None,
@@ -140,7 +141,11 @@ fn turns_fixture(host: &Host, thread: &Thread, turns: usize, rows: usize, text_b
                 .event_append(
                     thread.id,
                     Some(turn_id),
-                    EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text(format!("Prompt {turn}")) },
+                    EventPayload::TurnStarted {
+                        message_id: Uuid::now_v7(),
+                        message: UserMessage::text(format!("Prompt {turn}")),
+                        interaction_mode: Default::default(),
+                    },
                 )
                 .unwrap();
             for row in 0..rows {
@@ -666,7 +671,11 @@ async fn a_first_load_stays_inside_its_transfer_budget() {
             .event_append(
                 long.id,
                 Some(turn_id),
-                EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text(format!("Prompt {turn}")) },
+                EventPayload::TurnStarted {
+                    message_id: Uuid::now_v7(),
+                    message: UserMessage::text(format!("Prompt {turn}")),
+                    interaction_mode: Default::default(),
+                },
             )
             .unwrap();
         for call in 0..10 {
@@ -797,7 +806,14 @@ async fn find_reaches_unloaded_history_and_full_tool_results_in_order_and_bounde
     let mut tool_start = 0;
     for turn in 0..20 {
         let turn_id = Uuid::now_v7();
-        append(turn_id, EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text(format!("Prompt {turn}")) });
+        append(
+            turn_id,
+            EventPayload::TurnStarted {
+                message_id: Uuid::now_v7(),
+                message: UserMessage::text(format!("Prompt {turn}")),
+                interaction_mode: Default::default(),
+            },
+        );
         if turn == 1 {
             // A result far larger than pages carry: the match is past every byte a page or stub holds.
             tool_start = append(

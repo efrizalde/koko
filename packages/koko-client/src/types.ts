@@ -188,6 +188,14 @@ export interface ProviderInstance {
 export type PermissionMode =
   "supervised" | "accept-edits" | "auto" | "full-access";
 
+/**
+ * How a turn itself should work, orthogonal to `PermissionMode` (#111):
+ * `plan` inspects and proposes without mutating (approval-gated mutations are
+ * refused), `debug` follows an evidence-first loop, `default` is today's
+ * behavior. Persisted per thread; a send may override it for one turn.
+ */
+export type InteractionMode = "default" | "plan" | "debug";
+
 /** One effort an agent definitively refused. An absent `effort` means the
  * model takes no effort at all; an absent `model` means every model. */
 export interface RefusedEffort {
@@ -479,6 +487,8 @@ export interface Thread {
    * follows the client's default layout.
    */
   diff_layout?: DiffLayout | null;
+  /** The interaction mode chosen for this thread (#111). Absent means `default`. */
+  interaction_mode?: InteractionMode;
   /**
    * The branch the checkout was on when this thread last ran, for a local
    * (non-worktree, single-repository) thread. Clients compare it with the
@@ -1662,7 +1672,7 @@ export type EventPayload =
   /** A thread message changed state after it was created. Sent on the sender's thread and the recipient's. */
   | { kind: "thread_message_updated"; message: ThreadMessageRecord }
   | { kind: "thread_message_resolved"; message_id: MessageId; resolution: HeldResolution }
-  | { kind: "turn_started"; message_id: MessageId; message: UserMessage }
+  | { kind: "turn_started"; message_id: MessageId; message: UserMessage; interaction_mode?: InteractionMode }
   | { kind: "turn_resumed" }
   | { kind: "session_transitioned"; from: ProviderInstance; to: ProviderInstance; native_resume: boolean; text: string; handoff_summary?: string | null; handoff_source?: HandoffSource | null; carried_facts?: string | null }
   /** `/clear` (`threads.session.clear`): the next turn starts a fresh provider session. Daemons with `session.clear.v1`. */
@@ -3191,6 +3201,8 @@ export interface ThreadsUpdateParams {
   diff_layout?: DiffLayout | null;
   /** The thread's tags, replaced whole; absent leaves them, `[]` clears them. */
   tags?: string[];
+  /** The thread's interaction mode (#111); absent leaves it, `default` resets it. */
+  interaction_mode?: InteractionMode;
 }
 
 export interface ThreadsArchiveParams {
@@ -3206,6 +3218,8 @@ export interface ThreadsSendParams {
   thread_id: ThreadId;
   message: UserMessage;
   message_id?: MessageId | null;
+  /** Interaction mode for this turn only (#111); absent uses the thread's mode. */
+  interaction_mode?: InteractionMode;
 }
 
 export interface ThreadsSendResult {

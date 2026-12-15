@@ -1486,6 +1486,7 @@ impl Orchestrator {
             older_at: None,
             keep_out_of_older: false,
             diff_layout: None,
+            interaction_mode: Default::default(),
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
@@ -1531,7 +1532,7 @@ impl Orchestrator {
                 body: brief,
             }],
         };
-        if let Err(error) = self.send_with_id(child_id, message_id, message, false, false).await {
+        if let Err(error) = self.send_with_id(child_id, message_id, message, false, false, None).await {
             let reason = cap_error(format!("The agent could not start: {error}"));
             let _ = self.delegation_update(child_id, |info| {
                 info.status = DelegationStatus::Failed;

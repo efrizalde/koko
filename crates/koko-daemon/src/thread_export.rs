@@ -1325,7 +1325,11 @@ mod tests {
     fn turn(store: &Store, thread: &Thread, prompt: UserMessage, answer: &str) {
         let turn_id = TurnId::now_v7();
         store
-            .event_append(thread.id, Some(turn_id), EventPayload::TurnStarted { message_id: MessageId::now_v7(), message: prompt })
+            .event_append(
+                thread.id,
+                Some(turn_id),
+                EventPayload::TurnStarted { message_id: MessageId::now_v7(), message: prompt, interaction_mode: Default::default() },
+            )
             .unwrap();
         store
             .event_append(

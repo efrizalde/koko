@@ -357,7 +357,7 @@ impl Orchestrator {
         };
 
         let retryable = message_id.is_some();
-        if let Err(error) = self.send_with_id(thread.id, message_id.unwrap_or_else(Uuid::now_v7), message, false, retryable).await {
+        if let Err(error) = self.send_with_id(thread.id, message_id.unwrap_or_else(Uuid::now_v7), message, false, retryable, None).await {
             self.rollback_task_run(&started, thread.id, previous_status);
             if client_thread.is_none() {
                 let _ = self.archive_thread(thread.id).await;
@@ -1739,6 +1739,7 @@ mod tests {
                 older_at: None,
                 keep_out_of_older: false,
                 diff_layout: None,
+                interaction_mode: Default::default(),
                 branch: None,
                 tags: Vec::new(),
                 latest_reply_preview: None,
@@ -1793,7 +1794,7 @@ mod tests {
     }
 
     fn turn_started() -> EventPayload {
-        EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("go") }
+        EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("go"), interaction_mode: Default::default() }
     }
 
     fn turn_completed(stop_reason: StopReason) -> EventPayload {
