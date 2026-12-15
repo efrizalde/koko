@@ -890,8 +890,11 @@ mod schedule_tests {
         let schedule = t.fixture.orchestrator.schedule_create(t.draft(timing(), ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce)).unwrap();
         let other = t.fixture.orchestrator.schedule_create(t.draft(timing(), ScheduleThreadPolicy::NewEach, ScheduleMissed::RunOnce)).unwrap();
         let mine = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap().thread_id.unwrap();
+        eventually(|| async { (t.drivers.lock().unwrap().len() == 1).then_some(()) }).await;
         t.finish_turn().await;
         let theirs = t.fixture.orchestrator.schedule_run_now(other.id).await.unwrap().thread_id.unwrap();
+        // finish_turn ends the last agent's turn, so wait for this run's agent to exist first.
+        eventually(|| async { (t.drivers.lock().unwrap().len() == 2).then_some(()) }).await;
         t.finish_turn().await;
 
         // A peer asking to delete a thread this schedule did not start touches nothing.
