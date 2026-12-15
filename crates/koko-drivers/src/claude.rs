@@ -1539,6 +1539,7 @@ impl ClaudeSession {
         self.emit(DriverEvent::TurnFailed {
             problem: Some(crate::failure::stalled_start_problem(ProviderKind::ClaudeCode, &detail)),
             error: detail,
+            accounting: None,
         })
         .await;
         self.child.kill().await;
@@ -2256,15 +2257,21 @@ impl ClaudeSession {
                 .and_then(Value::as_str)
                 .is_some_and(|text| crate::failure::classify(ProviderKind::ClaudeCode, text).is_some());
         let ev = match subtype {
-            _ if named_failure && !matches!(terminal, "aborted_streaming" | "aborted") => {
-                DriverEvent::turn_failed(ProviderKind::ClaudeCode, v.get("result").and_then(Value::as_str).unwrap_or_default())
-            }
+            _ if named_failure && !matches!(terminal, "aborted_streaming" | "aborted") => DriverEvent::turn_failed_with_accounting(
+                ProviderKind::ClaudeCode,
+                v.get("result").and_then(Value::as_str).unwrap_or_default(),
+                crate::TurnAccounting { usage, cost_usd, duration_ms },
+            ),
             "success" => DriverEvent::TurnCompleted { stop_reason: StopReason::Completed, usage, cost_usd, duration_ms, anchors },
             "error_max_turns" => DriverEvent::TurnCompleted { stop_reason: StopReason::MaxTurns, usage, cost_usd, duration_ms, anchors },
             _ if terminal == "aborted_streaming" || terminal == "aborted" => {
                 DriverEvent::TurnCompleted { stop_reason: StopReason::Interrupted, usage, cost_usd, duration_ms, anchors }
             }
-            _ => DriverEvent::turn_failed(ProviderKind::ClaudeCode, if errors.is_empty() { format!("claude: {subtype}") } else { errors }),
+            _ => DriverEvent::turn_failed_with_accounting(
+                ProviderKind::ClaudeCode,
+                if errors.is_empty() { format!("claude: {subtype}") } else { errors },
+                crate::TurnAccounting { usage, cost_usd, duration_ms },
+            ),
         };
         self.emit(ev).await;
     }
@@ -2904,7 +2911,7 @@ mod tests {
             .handle_frame(json!({"type":"result", "subtype":"success", "is_error":true, "result":"Invalid API key · Please run /login",
             "total_cost_usd":0, "duration_ms":1, "usage":{}}))
             .await;
-        let Some(DriverEvent::TurnFailed { error, problem }) = rx.recv().await else { panic!("the turn must fail, not complete") };
+        let Some(DriverEvent::TurnFailed { error, problem, .. }) = rx.recv().await else { panic!("the turn must fail, not complete") };
         assert_eq!(error, "Invalid API key · Please run /login");
         let problem = problem.expect("a signed-out problem");
         assert_eq!((problem.kind, problem.subject.as_deref()), (koko_protocol::rpc::ProblemKind::SignedOut, Some("claude")));
@@ -4113,7 +4120,7 @@ pub(crate) mod harness_gap_tests {
         let reader = session.clone();
         tokio::spawn(async move { reader.read_loop().await });
         tokio::spawn(watch_startup(session.clone(), initialized, std::time::Duration::from_millis(50)));
-        let DriverEvent::TurnFailed { error, problem } = next_event(&mut rx).await else { panic!("the turn must fail") };
+        let DriverEvent::TurnFailed { error, problem, .. } = next_event(&mut rx).await else { panic!("the turn must fail") };
         assert!(error.contains("didn't answer its startup request"), "{error}");
         let problem = problem.expect("a problem clients can word");
         assert_eq!((problem.kind, problem.subject.as_deref()), (koko_protocol::rpc::ProblemKind::Internal, Some("claude")));

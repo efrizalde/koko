@@ -1451,6 +1451,7 @@ impl CodexSession {
         self.emit(DriverEvent::TurnFailed {
             error: format!("Codex stopped responding while it retried: {message}"),
             problem: Some(problem),
+            accounting: None,
         })
         .await;
         if let (Some(thread_id), Some(turn_id)) = (thread_id, turn_id) {
@@ -2117,7 +2118,11 @@ impl CodexSession {
                     _ => {
                         let error = turn.pointer("/error/message").and_then(|m| m.as_str()).unwrap_or("turn failed").to_string();
                         let problem = crate::failure::classify_codex(turn.pointer("/error/codexErrorInfo"), &error);
-                        DriverEvent::TurnFailed { error, problem }
+                        DriverEvent::TurnFailed {
+                            error,
+                            problem,
+                            accounting: Some(Box::new(crate::TurnAccounting { usage, cost_usd: None, duration_ms })),
+                        }
                     }
                 };
                 self.emit(ev).await;

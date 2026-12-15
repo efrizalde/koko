@@ -507,7 +507,7 @@ mod schedule_tests {
         let run = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
         assert_eq!(run.outcome, ScheduleRunOutcome::Started);
         let agent = eventually(|| async { t.drivers.lock().unwrap().first().cloned() }).await;
-        agent.tx.send(DriverEvent::TurnFailed { error: "socket closed".into(), problem: None }).await.unwrap();
+        agent.tx.send(DriverEvent::TurnFailed { error: "socket closed".into(), problem: None, accounting: None }).await.unwrap();
         let failed = eventually(|| async { t.runs(schedule.id).into_iter().find(|run| run.outcome == ScheduleRunOutcome::Failed) }).await;
         assert_eq!((failed.id, failed.thread_id), (run.id, run.thread_id), "the run keeps its thread to open");
         assert_eq!(failed.reason.as_deref(), Some("The run failed. Open its thread to see why."));

@@ -109,7 +109,7 @@ impl AgentSession for ScriptedClaudeSession {
                     },
                 ],
                 ScriptedAnswer::MissingConversationResult => {
-                    vec![DriverEvent::TurnFailed { error: GONE.into(), problem: None }, exit(GONE)]
+                    vec![DriverEvent::TurnFailed { error: GONE.into(), problem: None, accounting: None }, exit(GONE)]
                 }
                 ScriptedAnswer::MissingConversationExit => vec![exit(GONE)],
                 ScriptedAnswer::MissingOtherConversationExit => {
@@ -119,7 +119,7 @@ impl AgentSession for ScriptedClaudeSession {
                     let gone = "No conversation found with session ID: fresh-session";
                     vec![
                         DriverEvent::SessionBound { session_id: "fresh-session".into(), model: None },
-                        DriverEvent::TurnFailed { error: gone.into(), problem: None },
+                        DriverEvent::TurnFailed { error: gone.into(), problem: None, accounting: None },
                         exit(gone),
                     ]
                 }

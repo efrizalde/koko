@@ -439,7 +439,11 @@ impl AcpFlavor for AgyAcp {
             .with_subject("antigravity")
             .with_copy("Antigravity stopped responding", "Send your message again to continue.")
             .with_action(ProblemAction::retry("Try again"));
-        DriverEvent::TurnFailed { error: "Antigravity stopped responding. Send your message again.".into(), problem: Some(problem) }
+        DriverEvent::TurnFailed {
+            error: "Antigravity stopped responding. Send your message again.".into(),
+            problem: Some(problem),
+            accounting: None,
+        }
     }
 
     fn prompt_mark(&self, session_id: &str) -> Option<i64> {
@@ -477,6 +481,7 @@ impl AcpFlavor for AgyAcp {
                 DriverEvent::TurnFailed {
                     error: "You have reached your Antigravity quota for this period.".into(),
                     problem: Some(crate::failure::rate_limited_problem(ProviderKind::Antigravity, &detail)),
+                    accounting: None,
                 }
             }
             _ => event,
@@ -725,6 +730,7 @@ fn prompt_failure(error: &agent_client_protocol::Error) -> DriverEvent {
         return DriverEvent::TurnFailed {
             error: "Antigravity stopped unexpectedly. Send your message again.".into(),
             problem: Some(problem),
+            accounting: None,
         };
     }
     failed(&text, false)

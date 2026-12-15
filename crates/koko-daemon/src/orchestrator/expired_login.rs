@@ -1,0 +1,257 @@
+//! A turn whose own stored Claude Code login token expired (#107).
+//!
+//! The turn stays open while Claude Code refreshes its login through its own
+//! auth-status path (`koko_drivers::login_refresh`, under a lock shared by
+//! every recovery for the account). When the stored login is fresh again the
+//! same turn is re-prompted in place once, with a notice in the transcript;
+//! real input that arrived during the wait is sent instead of the synthetic
+//! continuation. The failed attempt's usage and cost ride in the turn's
+//! `pending_completion`, so they settle exactly once with whatever ends the
+//! turn: the continuation, a second failure, or Stop during the wait.
+//! Recovery is attempted at most once per turn, never for a subagent thread
+//! or a Koko-internal turn, and never for a login another machine lent
+//! (`login_borrow.rs` owns those).
+
+use super::*;
+use koko_drivers::login_refresh::{LoginRefresh, refresh_claude_login};
+
+/// The continuation sent when no real input arrived during the wait.
+const CONTINUATION: &str = "Your previous request failed because the login token had expired, before any response arrived. \
+The login has been refreshed. Carry on from where you left off.";
+
+/// A turn waiting for its login to be refreshed. Held in `ActiveTurn` while
+/// the refresh runs; whoever takes it first (the refresh finishing, or Stop)
+/// settles what happens next, so the turn is continued or ended exactly once.
+pub(super) struct LoginRecoveryWait {
+    /// The failure that started the wait, reported as-is if recovery fails.
+    pub(super) error: String,
+    pub(super) problem: Option<koko_protocol::rpc::Problem>,
+    /// Input that arrived during the wait: (id, as written, as sent to the
+    /// provider). Sent in place of the synthetic continuation, in order.
+    pub(super) user_messages: Vec<(MessageId, UserMessage, UserMessage)>,
+}
+
+impl Orchestrator {
+    /// A Claude Code turn failed. When it may be an expired stored login,
+    /// hold the turn open and refresh the login in the background; the turn
+    /// then continues in place or fails with the retained error. Returns
+    /// whether the failure was taken over. Call while holding `live.turn`.
+    pub(super) fn plan_expired_login_recovery(
+        &self,
+        thread_id: ThreadId,
+        live: &Arc<LiveSession>,
+        turn: &mut ActiveTurn,
+        error: &str,
+        problem: &Option<koko_protocol::rpc::Problem>,
+        accounting: &Option<Box<koko_drivers::TurnAccounting>>,
+    ) -> bool {
+        if turn.provider != ProviderKind::ClaudeCode
+            || turn.internal.is_some()
+            || turn.login_recovery_attempted
+            || turn.login_recovery.is_some()
+            || live.is_released()
+        {
+            return false;
+        }
+        let signed_out = problem.as_ref().map(|problem| problem.kind == koko_protocol::rpc::ProblemKind::SignedOut).unwrap_or_else(|| {
+            koko_drivers::failure::classify(ProviderKind::ClaudeCode, error)
+                .is_some_and(|problem| problem.kind == koko_protocol::rpc::ProblemKind::SignedOut)
+        });
+        if !signed_out {
+            return false;
+        }
+        let Some(thread) = self.inner.store.thread_get(thread_id).ok().flatten() else { return false };
+        // Subagent contexts never retry on their own; the parent turn decides.
+        if thread.subagent.is_some() || thread.provider.kind != ProviderKind::ClaudeCode {
+            return false;
+        }
+        // A login another machine lent is recovered by borrowing again, never here.
+        if self.login_broker().is_some_and(|broker| broker.binding(thread.provider.kind, &thread.provider.instance).is_some()) {
+            return false;
+        }
+        let Ok(env) = self.account_environment(&thread) else { return false };
+        let settings = self.inner.settings.get();
+        let binary = settings.providers.get(&ProviderKind::ClaudeCode).and_then(|provider| provider.binary.clone()).map(PathBuf::from);
+        let context = koko_drivers::ProbeContext { binary, cwd: Some(PathBuf::from(&thread.cwd)), env };
+        turn.login_recovery_attempted = true;
+        // The failed attempt's accounting settles with the turn's end.
+        if let Some(accounting) = accounting {
+            let carried = PendingTurnCompletion {
+                stop_reason: StopReason::Completed,
+                usage: accounting.usage.clone(),
+                cost_usd: accounting.cost_usd,
+                duration_ms: accounting.duration_ms,
+                anchors: TurnAnchors::default(),
+            };
+            match turn.pending_completion.as_mut() {
+                Some(pending) => pending.merge(carried.stop_reason, carried.usage, carried.cost_usd, carried.duration_ms, carried.anchors),
+                None => turn.pending_completion = Some(carried),
+            }
+        }
+        turn.login_recovery = Some(LoginRecoveryWait { error: error.to_string(), problem: problem.clone(), user_messages: Vec::new() });
+        tracing::info!(%thread_id, turn_id = %turn.id, "the login token may have expired; refreshing it and holding the turn open");
+        let (this, live, turn_id, error) = (self.clone(), live.clone(), turn.id, error.to_string());
+        tokio::spawn(async move {
+            let outcome = refresh_claude_login(&context, &error).await;
+            this.finish_login_recovery(thread_id, &live, turn_id, outcome).await;
+        });
+        true
+    }
+
+    /// The refresh answered. Continue the held turn in place when the login
+    /// is fresh; otherwise fail it with the retained error. A wait Stop (or
+    /// the process exiting) already claimed settles nothing here.
+    async fn finish_login_recovery(&self, thread_id: ThreadId, live: &Arc<LiveSession>, turn_id: TurnId, outcome: LoginRefresh) {
+        let wait = {
+            let mut turn = live.turn.lock().await;
+            match turn.as_mut().filter(|turn| turn.id == turn_id) {
+                Some(turn) => turn.login_recovery.take(),
+                None => None,
+            }
+        };
+        let Some(wait) = wait else { return };
+        if outcome != LoginRefresh::Fresh {
+            tracing::info!(%thread_id, %turn_id, ?outcome, "the login was not refreshed; the turn fails as it would have");
+            self.fail_login_recovery(thread_id, live, wait).await;
+            return;
+        }
+        let _ = self.emit(
+            thread_id,
+            Some(turn_id),
+            EventPayload::ProviderNotice {
+                level: NoticeLevel::Info,
+                text: "Login token had expired; refreshed and continued".into(),
+                data: None,
+                problem: None,
+            },
+        );
+        let prompts: Vec<(String, UserMessage)> = if wait.user_messages.is_empty() {
+            vec![(Uuid::now_v7().to_string(), UserMessage::text(CONTINUATION))]
+        } else {
+            wait.user_messages.iter().map(|(id, _, provider)| (id.to_string(), provider.clone())).collect()
+        };
+        for (message_id, message) in prompts {
+            if let Err(error) = live.session.send_message(&message_id, &message).await {
+                tracing::warn!(%thread_id, %turn_id, %error, "the refreshed login's continuation could not be sent");
+                self.fail_login_recovery(thread_id, live, wait).await;
+                return;
+            }
+        }
+    }
+
+    /// Recovery did not continue the turn: real input held during the wait
+    /// queues for the next turn instead of being lost, and the retained
+    /// failure ends this one (its accounting settles in the failure path).
+    async fn fail_login_recovery(&self, thread_id: ThreadId, live: &Arc<LiveSession>, wait: LoginRecoveryWait) {
+        for (id, message, _) in &wait.user_messages {
+            let queued = methods::QueuedMessage { id: *id, thread_id, message: message.clone() };
+            if let Err(error) = self.enqueue(queued) {
+                tracing::warn!(%thread_id, %error, "input held during the login refresh could not be queued");
+            }
+        }
+        let _ = self
+            .process_driver_event(
+                thread_id,
+                live,
+                DriverEvent::TurnFailed { error: wait.error, problem: wait.problem, accounting: None },
+                false,
+            )
+            .await;
+    }
+
+    /// Stop for a thread whose turn waits for its login to refresh: the turn
+    /// ends interrupted now, settling the failed attempt's retained usage
+    /// and cost, and the refresh finishing later finds nothing to continue.
+    /// Returns whether Stop is done here.
+    pub(super) async fn stop_login_recovery(&self, thread_id: ThreadId) -> bool {
+        let Some(live) = self.inner.sessions.lock().await.get(&thread_id).cloned() else { return false };
+        let claimed = {
+            let mut turn = live.turn.lock().await;
+            match turn.as_mut() {
+                Some(turn) if turn.login_recovery.is_some() => {
+                    turn.login_recovery = None;
+                    Some(turn.id)
+                }
+                _ => None,
+            }
+        };
+        let Some(turn_id) = claimed else { return false };
+        tracing::info!(%thread_id, %turn_id, "stopped a turn waiting for its login to refresh");
+        let _ = self
+            .process_driver_event(
+                thread_id,
+                &live,
+                DriverEvent::TurnCompleted {
+                    stop_reason: StopReason::Interrupted,
+                    usage: Usage::default(),
+                    cost_usd: None,
+                    duration_ms: 0,
+                    anchors: TurnAnchors::default(),
+                },
+                false,
+            )
+            .await;
+        true
+    }
+
+    /// The provider exited while its turn waited for a login refresh: fail
+    /// the turn with the retained error and settle its accounting, instead
+    /// of reporting the exit as a new failure.
+    pub(super) fn fail_retained_login_recovery(&self, thread_id: ThreadId, turn: &mut ActiveTurn) -> bool {
+        let Some(wait) = turn.login_recovery.take() else { return false };
+        self.record_failed_accounting(thread_id, turn.id, turn.pending_completion.take(), None);
+        let _ = self.emit(thread_id, Some(turn.id), EventPayload::TurnFailed { error: wait.error.clone(), problem: wait.problem });
+        if let Ok(Some(mut thread)) = self.inner.store.thread_get(thread_id) {
+            thread.status = ThreadStatus::Failed;
+            let _ = self.update_thread(thread);
+        }
+        self.delegation_turn_finished(thread_id, turn.id, delegation::TurnOutcome::Failed(wait.error));
+        true
+    }
+
+    /// Record a failed attempt's usage and cost exactly once, merging what
+    /// the turn carried from an earlier attempt with this failure's own.
+    pub(super) fn record_failed_accounting(
+        &self,
+        thread_id: ThreadId,
+        turn_id: TurnId,
+        carried: Option<PendingTurnCompletion>,
+        accounting: Option<Box<koko_drivers::TurnAccounting>>,
+    ) {
+        let mut usage = Usage::default();
+        let mut cost_usd = None;
+        let mut duration_ms = 0;
+        let mut reported = false;
+        if let Some(carried) = carried {
+            usage.add(&carried.usage);
+            cost_usd = carried.cost_usd;
+            duration_ms = carried.duration_ms;
+            reported = true;
+        }
+        if let Some(accounting) = accounting {
+            usage.add(&accounting.usage);
+            cost_usd = match (cost_usd, accounting.cost_usd) {
+                (Some(left), Some(right)) => Some(left + right),
+                (left, right) => left.or(right),
+            };
+            duration_ms = duration_ms.saturating_add(accounting.duration_ms);
+            reported = true;
+        }
+        if !reported {
+            return;
+        }
+        let Ok(Some(thread)) = self.inner.store.thread_get(thread_id) else { return };
+        if let Err(error) = self.inner.store.usage_insert(&TurnUsageRow {
+            turn_id,
+            thread_id,
+            provider: thread.provider.kind,
+            model: thread.model.clone(),
+            usage,
+            cost_usd,
+            duration_ms,
+            at: Utc::now(),
+        }) {
+            tracing::warn!(%thread_id, %turn_id, %error, "could not record a failed attempt's usage");
+        }
+    }
+}
