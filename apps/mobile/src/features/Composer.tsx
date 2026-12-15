@@ -13,7 +13,6 @@ import * as Haptics from "expo-haptics";
 import { router } from "expo-router";
 import { Fragment, memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Image,
   Keyboard,
   Platform,
   ScrollView,
@@ -110,7 +109,10 @@ import {
   type SendReceipt,
   type SendSource,
 } from "../state/sendTransition";
-import { imageSource } from "./MessagePart";
+import { imageSource, thumbnailSource } from "./MessagePart";
+import { AuthedImage } from "../ui/AuthedImage";
+import { budgetLabel } from "../../../../packages/koko-client/src/attachmentBudget";
+import { admitFiles, draftBudgetUsage } from "../state/attachmentBudgetModel";
 import { AttachmentTextPreview } from "./AttachmentTextPreview";
 import { isTextAttachment } from "../../../../packages/koko-client/src/mediaTypes";
 import { mergeRestoreText } from "../../../../packages/koko-client/src/questionDrafts";
@@ -251,10 +253,11 @@ function UploadChip({
           style={isImage ? { width: 72, height: 72 } : { paddingLeft: 12, paddingRight: 28, paddingVertical: 8 }}
         >
           {isImage ? (
-            <Image
+            <AuthedImage
               // The staged copy is deleted once the upload lands; the chip
-              // then shows the asset itself.
-              source={entry.state === "done" && entry.result ? imageSource(entry.result, undefined, entry.meta.owner) : { uri: entry.meta.uri }}
+              // then shows the asset's thumbnail, falling back to the asset.
+              source={entry.state === "done" && entry.result ? (thumbnailSource(entry.result, entry.meta.owner) ?? imageSource(entry.result, undefined, entry.meta.owner)) : { uri: entry.meta.uri }}
+              fallbackSource={entry.state === "done" && entry.result ? imageSource(entry.result, undefined, entry.meta.owner) : undefined}
               accessibilityLabel={entry.meta.name}
               style={{ width: 72, height: 72, borderRadius: 16, opacity: entry.state === "failed" ? 0.55 : 1 }}
               resizeMode="cover"
@@ -421,6 +424,14 @@ export const Composer = memo(function Composer({
     if (rect) setCameraOrigin(rect);
   }
   async function landPhoto(uri: string): Promise<SendRect | null> {
+    const admission = admitFiles(
+      draftBudgetUsage(
+        attachments.map((entry) => entry.part),
+        uploads.map((entry) => ({ size: entry.result?.size ?? entry.meta.size })),
+      ),
+      [{ name: "Photo" }],
+    );
+    if (admission.refused.length) throw new Error(admission.refused[0]!.reason);
     const entry = await stageAttachment(
       queueKey,
       { uri, name: `Photo-${Date.now()}.jpg`, mimeType: "image/jpeg" },
@@ -554,6 +565,16 @@ export const Composer = memo(function Composer({
             } as ContentPart),
         })),
       ]),
+    [attachments, uploads],
+  );
+  // The per-message attachment budget, shown beside the chips and enforced
+  // when files are added (the shared numbers the desktop composer uses).
+  const budget = useMemo(
+    () =>
+      draftBudgetUsage(
+        attachments.map((entry) => entry.part),
+        uploads.map((entry) => ({ size: entry.result?.size ?? entry.meta.size })),
+      ),
     [attachments, uploads],
   );
   const segments = useMemo(
@@ -911,26 +932,43 @@ export const Composer = memo(function Composer({
           });
       if (picked.canceled) return;
       setError("");
+      // The budget is checked before anything stages: files that fit are
+      // added, the rest are refused by name with the reason.
+      const named = picked.assets.map((asset) => ({
+        asset,
+        name:
+          "name" in asset
+            ? asset.name
+            : (asset.fileName ?? `Photo-${Date.now()}.jpg`),
+        size:
+          "size" in asset
+            ? asset.size
+            : "fileSize" in asset
+              ? asset.fileSize
+              : undefined,
+      }));
+      const admission = admitFiles(budget, named);
+      const accepted = new Set(admission.accepted);
+      if (admission.refused.length)
+        setError(
+          admission.refused
+            .map((refused) => `${refused.name}: ${refused.reason}`)
+            .join("\n"),
+        );
       // Each file stages and pre-uploads on its own (bounded in the queue);
       // one bad file does not stop the rest, and a failed upload retries
       // alone from its chip.
-      for (const asset of picked.assets) {
+      for (const { asset, name, size } of named.filter((entry) =>
+        accepted.has(entry),
+      )) {
         try {
           await stageAttachment(
             queueKey,
             {
               uri: asset.uri,
-              name:
-                "name" in asset
-                  ? asset.name
-                  : (asset.fileName ?? `Photo-${Date.now()}.jpg`),
+              name,
               mimeType: asset.mimeType,
-              size:
-                "size" in asset
-                  ? asset.size
-                  : "fileSize" in asset
-                    ? asset.fileSize
-                    : undefined,
+              size,
             },
             uploadOwner,
             attachments.flatMap((entry) => (entry.label ? [entry.label] : [])),
@@ -1205,6 +1243,18 @@ export const Composer = memo(function Composer({
           onCatalog={setSkillCatalog}
           onDismiss={() => setDismissed(triggerKey)}
           onPick={(part) => {
+            // An attachment picked from the menu counts against the same budget.
+            if (part.type === "attachment" && partToken(part) === null) {
+              const admission = admitFiles(budget, [
+                { name: part.name, size: part.size },
+              ]);
+              if (admission.refused.length) {
+                setError(
+                  `${part.name}: ${admission.refused[0]!.reason}`,
+                );
+                return;
+              }
+            }
             const literal = pickedToken(part, selectedParts) ?? undefined;
             const next = insertComposerPart(text, selection, part, true, literal);
             setText(next.text);
@@ -1264,12 +1314,14 @@ export const Composer = memo(function Composer({
                 const part = entry.part;
                 const mention = entry.label ? `@${entry.label}` : null;
                 const key = sendPartKey(part, index);
-                const source = imageSource(
-                  part,
+                const localUri =
                   part.type === "attachment"
                     ? attachmentUris.current.get(part.asset_id)
-                    : undefined,
-                );
+                    : undefined;
+                const original = imageSource(part, localUri);
+                // A chip loads the thumbnail, falling back to the original.
+                const thumb = localUri ? undefined : thumbnailSource(part);
+                const source = thumb ?? original;
                 return (
                   <Animated.View
                     key={key}
@@ -1329,8 +1381,9 @@ export const Composer = memo(function Composer({
                         }
                       >
                         {source ? (
-                          <Image
+                          <AuthedImage
                             source={source}
+                            fallbackSource={thumb ? original : undefined}
                             accessibilityLabel={contextLabel(part)}
                             style={{
                               width: 72,
@@ -1433,6 +1486,14 @@ export const Composer = memo(function Composer({
                 />
               ))}
             </ScrollView>
+            <T
+              variant="caption"
+              tone="muted"
+              accessibilityLabel={`Attachments ${budgetLabel(budget)}`}
+              style={{ paddingHorizontal: 4, paddingTop: 2 }}
+            >
+              {`Attachments ${budgetLabel(budget)}`}
+            </T>
           </View>
         )}
 
