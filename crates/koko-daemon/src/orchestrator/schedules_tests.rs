@@ -378,12 +378,12 @@ mod schedule_tests {
             }
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
+        let driver_count = t.drivers.lock().unwrap().len();
+        let session_keys: Vec<_> = t.fixture.orchestrator.inner.sessions.lock().await.keys().copied().collect();
         assert!(
-            t.fixture.orchestrator.inner.sessions.lock().await.contains_key(&thread_id),
-            "no live session: first {first:?}, threads {:?}, drivers {}, sessions {:?}, events {:?}",
+            session_keys.contains(&thread_id),
+            "no live session: first {first:?}, threads {:?}, drivers {driver_count}, sessions {session_keys:?}, events {:?}",
             t.threads(),
-            t.drivers.lock().unwrap().len(),
-            t.fixture.orchestrator.inner.sessions.lock().await.keys().collect::<Vec<_>>(),
             t.fixture.store.events_for_thread(thread_id).unwrap().iter().map(|event| format!("{:?}", event.payload)).collect::<Vec<_>>()
         );
         // The turn is still running: the next run steers into it instead of waiting behind it.
@@ -404,7 +404,22 @@ mod schedule_tests {
             "the prompt joined the running turn"
         );
         t.finish_turn().await;
-        let ended = eventually(|| async { t.runs(schedule.id).into_iter().find(|run| run.id == steered.id && run.ended_at.is_some()) }).await;
+        let mut ended = None;
+        for _ in 0..200 {
+            ended = t.runs(schedule.id).into_iter().find(|run| run.id == steered.id && run.ended_at.is_some());
+            if ended.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let ended = ended.unwrap_or_else(|| {
+            panic!(
+                "steered run never ended: runs {:?}, threads {:?}, events {:?}",
+                t.runs(schedule.id),
+                t.threads(),
+                t.fixture.store.events_for_thread(thread_id).unwrap().iter().map(|event| format!("{:?}", event.payload)).collect::<Vec<_>>()
+            )
+        });
         assert_eq!(ended.outcome, ScheduleRunOutcome::Started);
 
         // Unsafe to steer (the schedule now names another model): the run queues, shows queued,
