@@ -184,7 +184,7 @@ function onEvent(event: ThreadEvent) {
     }
     case 'turn_completed': {
       // A finished turn the reader did not watch (desktop `announce` → "done").
-      if (event.stop_reason !== 'completed') return
+      if (event.stop_reason !== 'completed' || event.quiet) return
       const thread = getState().threads.find((t) => t.id === event.thread_id && !t.machineId)
       if (!thread || thread.parent_thread_id || (getState().selectedId === event.thread_id && !getState().selectedMachineId)) return
       if (!getNav().unread[event.thread_id]) setNav({ unread: { ...getNav().unread, [event.thread_id]: true } })

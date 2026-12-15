@@ -2087,6 +2087,7 @@ impl Orchestrator {
                     cost_usd: None,
                     duration_ms: 0,
                     terminal_message_id: None,
+                    quiet: false,
                 },
             )?;
             self.emit(
@@ -2135,7 +2136,10 @@ impl Orchestrator {
 
     // ---- persistence helpers ----
 
-    pub(crate) fn emit(&self, thread_id: ThreadId, turn_id: Option<TurnId>, payload: EventPayload) -> Result<ThreadEvent> {
+    pub(crate) fn emit(&self, thread_id: ThreadId, turn_id: Option<TurnId>, mut payload: EventPayload) -> Result<ThreadEvent> {
+        // A scheduled check with no reply settles quietly before its completion is stored or
+        // broadcast, so the event itself tells clients to leave no done marker (`schedules.rs`).
+        self.schedule_quiet_settle(thread_id, turn_id, &mut payload);
         // For a task run's thread the task lock spans the append and the task update,
         // so its events reach the task in the order they were stored.
         let task_order = self.task_event_guard(thread_id, &payload);
@@ -2216,6 +2220,18 @@ impl Orchestrator {
             thread.tags = current.tags;
         }
         thread.updated_at = Utc::now();
+        // A quiet scheduled check keeps its pre-turn place in the list: the first thread
+        // update after its completion restores that time instead of bumping it. A stale
+        // restore (no update followed the check) is dropped, never applied late.
+        if let Ok(Some(restore)) = self.inner.store.meta_get(&format!("quiet_restore:{}", thread.id)) {
+            let _ = self.inner.store.meta_delete_prefix(&format!("quiet_restore:{}", thread.id));
+            if let Some((before, at)) = restore.rsplit_once('|')
+                && at.parse::<i64>().is_ok_and(|at| Utc::now().timestamp_millis() - at < 120_000)
+                && let Ok(before) = chrono::DateTime::parse_from_rfc3339(before)
+            {
+                thread.updated_at = before.with_timezone(&Utc);
+            }
+        }
         self.inner.store.thread_upsert(&thread)?;
         let ev = self.emit(thread.id, None, EventPayload::ThreadUpdated { thread: thread.clone() })?;
         thread.last_seq = ev.seq;
@@ -3363,6 +3379,7 @@ impl Orchestrator {
         }
         // Any new turn brings a thread back from Older.
         self.older_turn_started(&mut thread)?;
+        self.schedule_turn_starting(&thread, turn_id, message_id)?;
         let thread = self.update_thread(thread)?;
         let startup_started = std::time::Instant::now();
         self.emit(thread.id, Some(turn_id), EventPayload::TurnStarted { message_id, message: message.clone() })?;
@@ -7556,7 +7573,7 @@ impl Orchestrator {
                 self.emit(
                     thread_id,
                     Some(turn_id),
-                    EventPayload::TurnCompleted { stop_reason, usage, cost_usd, duration_ms, terminal_message_id },
+                    EventPayload::TurnCompleted { stop_reason, usage, cost_usd, duration_ms, terminal_message_id, quiet: false },
                 )?;
                 self.inner.usage.turn_finished(t.provider.kind);
                 t.status = ThreadStatus::Idle;
@@ -7640,6 +7657,7 @@ impl Orchestrator {
                             cost_usd: None,
                             duration_ms: 0,
                             terminal_message_id: None,
+                            quiet: false,
                         },
                     )?;
                     self.emit(
@@ -10420,6 +10438,7 @@ mod tests {
                     cost_usd: None,
                     duration_ms: 1,
                     terminal_message_id: None,
+                    quiet: false,
                 },
             )
             .unwrap();

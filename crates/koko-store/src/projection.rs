@@ -2277,6 +2277,7 @@ mod rotation_tests {
                     cost_usd: None,
                     duration_ms: 1,
                     terminal_message_id: None,
+                    quiet: false,
                 },
             ),
             started(3, "r1"),
@@ -2359,6 +2360,7 @@ mod rotation_tests {
                     cost_usd: None,
                     duration_ms: 1,
                     terminal_message_id: None,
+                    quiet: false,
                 },
             ),
             event(
@@ -2458,6 +2460,7 @@ mod rotation_tests {
                     cost_usd: None,
                     duration_ms: 1,
                     terminal_message_id: None,
+                    quiet: false,
                 },
             )
         };
@@ -2648,6 +2651,7 @@ mod session_marker_tests {
             cost_usd: None,
             duration_ms: 1,
             terminal_message_id: None,
+            quiet: false,
         }
     }
 
@@ -2706,6 +2710,7 @@ mod session_marker_tests {
             cost_usd: None,
             duration_ms: 10,
             terminal_message_id: None,
+            quiet: false,
         };
         let events = vec![
             ev(1, turn(2), EventPayload::TurnStarted { message_id: MessageId::from_u128(11), message: UserMessage::text("one") }),

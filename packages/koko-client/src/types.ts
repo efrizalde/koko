@@ -1738,6 +1738,8 @@ export type EventPayload =
       cost_usd: number | null;
       duration_ms: number;
       terminal_message_id?: MessageId | null;
+      /** A scheduled check that succeeded with no reply and settled quietly: no done marker, no completion notification. */
+      quiet?: boolean;
     }
   | { kind: "session_imported"; provider: ProviderKind; session_id: string }
   | { kind: "provider_commands_updated"; commands: ProviderCommand[] }

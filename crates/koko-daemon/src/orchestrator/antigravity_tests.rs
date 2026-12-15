@@ -1217,6 +1217,7 @@ async fn edit_from_here_at_first_checkpoint_preserves_imported_history() {
                 cost_usd: None,
                 duration_ms: 0,
                 terminal_message_id: None,
+                quiet: false,
             },
         )
         .unwrap();

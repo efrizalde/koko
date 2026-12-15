@@ -121,6 +121,7 @@ async fn fork_turn_side_chats_keep_steered_messages_and_pins_but_not_pending_wor
             cost_usd: None,
             duration_ms: 1,
             terminal_message_id: None,
+            quiet: false,
         },
     ] {
         store.event_append(thread.id, Some(turn), payload).unwrap();

@@ -31,6 +31,7 @@ fn finished_turn(fixture: &Fixture, thread: &Thread, text: &str, used: u64, expi
         cost_usd: None,
         duration_ms: 1,
         terminal_message_id: None,
+        quiet: false,
     });
     turn_id
 }

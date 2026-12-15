@@ -101,7 +101,7 @@ onThreadEvent((event) => {
       return;
     }
     case "turn_completed": {
-      if (event.stop_reason !== "completed" || isThreadOpen(event.thread_id)) return;
+      if (event.stop_reason !== "completed" || event.quiet || isThreadOpen(event.thread_id)) return;
       const thread = getState().threads.find((t) => t.id === event.thread_id);
       if (!thread || thread.parent_thread_id || state.unread[event.thread_id]) return;
       publish({ unread: { ...state.unread, [event.thread_id]: true } });

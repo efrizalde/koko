@@ -51,6 +51,16 @@
 //! no second report, and one for a deleted schedule is dropped. A machine without `schedules.report.v1` reports
 //! nothing: its runs stay `started`, with a reason saying so.
 //!
+//! **Quiet checks.** A run whose turn succeeds with no reply settles its thread quietly: it
+//! moves to Settled/Older at once (`older.rs`), the completion carries `quiet` so clients leave
+//! no done marker and send no completion notification, and the thread keeps its pre-turn place
+//! in the list. A reply is assistant text, a shown report or image, a user-facing request, or a
+//! successful `koko_preview_open`/`koko_html_publish` call; other tool calls are not replies,
+//! and tool names inside file contents or results never count. A pinned, opted-out or waiting
+//! thread (unanswered request, queued or held message, active work) stays put, and lifting that
+//! later does not settle it for that check. History stays readable; a later real reply or any
+//! new turn un-settles normally.
+//!
 //! **Home.** The machine that keeps a schedule (stores it, fires its timer, records its runs) is its home. A schedule
 //! whose Runs on is a fixed member listing `schedules.home.v1` lives on that member: `schedules.create` here hands
 //! it over with `peer.schedules.adopt`, a `schedules.update` that changes Runs on to such a member moves it, and
@@ -1952,6 +1962,82 @@ impl Orchestrator {
         })
     }
 
+    /// A turn is starting (`send`): remember where its thread sat in the list, so a quiet
+    /// scheduled check can leave it there instead of bumping it to the top.
+    pub(super) fn schedule_turn_starting(&self, thread: &Thread, turn_id: TurnId, message_id: MessageId) -> Result<()> {
+        let store = &self.inner.store;
+        if store.meta_get(&format!("{RUN_MESSAGE_PREFIX}{message_id}"))?.is_some_and(|value| !value.is_empty()) {
+            store.meta_set(&format!("{RUN_PRE_TURN_PREFIX}{turn_id}"), &thread.updated_at.to_rfc3339())?;
+        }
+        Ok(())
+    }
+
+    /// From `emit`, before a `TurnCompleted` is stored or broadcast: a scheduled check that
+    /// succeeded with no reply settles its thread quietly and marks the completion `quiet`, so
+    /// no client shows a done marker or sends a completion notification for it. Anything that
+    /// cannot be proven quiet stays a normal completion.
+    pub(super) fn schedule_quiet_settle(&self, thread_id: ThreadId, turn_id: Option<TurnId>, payload: &mut EventPayload) {
+        let EventPayload::TurnCompleted { stop_reason: StopReason::Completed, terminal_message_id, quiet } = payload else { return };
+        if terminal_message_id.is_some() {
+            return;
+        }
+        match self.schedule_quiet_settle_inner(thread_id, turn_id) {
+            Ok(settled) => *quiet = settled,
+            Err(error) => tracing::warn!(%thread_id, error = format!("{error:#}"), "could not settle a quiet scheduled check"),
+        }
+    }
+
+    fn schedule_quiet_settle_inner(&self, thread_id: ThreadId, turn_id: Option<TurnId>) -> Result<bool> {
+        let store = &self.inner.store;
+        let Some(turn_id) = turn_id else { return Ok(false) };
+        // Only a turn a schedule started: its run is followed under this key until it ends.
+        if store.meta_get(&format!("{RUN_TURN_PREFIX}{turn_id}"))?.is_none_or(|value| value.is_empty()) {
+            return Ok(false);
+        }
+        let Some(thread) = store.thread_get(thread_id)? else { return Ok(false) };
+        // Safeguards: a pinned or opted-out thread stays put, as does one that is not a plain
+        // top-level thread or is already archived or failed.
+        if thread.pinned
+            || thread.keep_out_of_older
+            || thread.parent_thread_id.is_some()
+            || thread.subagent.is_some()
+            || thread.delegation.is_some()
+            || thread.coordinator_project_id.is_some()
+            || !matches!(thread.status, ThreadStatus::Running | ThreadStatus::Idle)
+        {
+            return Ok(false);
+        }
+        // Waiting on the user or on work stays put, and lifting it later settles nothing:
+        // no marker is left behind for that check.
+        let waiting = !store.approvals_pending(Some(thread_id))?.is_empty()
+            || !store.queue_list(Some(thread_id))?.is_empty()
+            || store.delegation_active_count(thread_id)? > 0
+            || store.runtime_tasks_for_thread(thread_id)?.iter().any(|task| task.status.is_active())
+            || store
+                .thread_message_list_for_thread(
+                    thread_id,
+                    Some(&[ThreadMessageState::Held, ThreadMessageState::Queued, ThreadMessageState::Steered]),
+                    200,
+                )?
+                .iter()
+                .any(|message| message.to_thread_id == thread_id);
+        if waiting {
+            return Ok(false);
+        }
+        if turn_has_reply(&store.turn_reply_events(thread_id, turn_id)?) {
+            return Ok(false);
+        }
+        let now = Utc::now();
+        store.meta_set(&format!("quiet_settled:{thread_id}"), &now.to_rfc3339())?;
+        store.thread_set_older(thread_id, Some(now))?;
+        // Keep its pre-turn place in the list: the thread update that follows this completion
+        // restores `updated_at` instead of bumping it (`write_thread_update`).
+        if let Some(before) = store.meta_get(&format!("{RUN_PRE_TURN_PREFIX}{turn_id}"))?.filter(|value| !value.is_empty()) {
+            store.meta_set(&format!("quiet_restore:{thread_id}"), &format!("{before}|{}", now.timestamp_millis()))?;
+        }
+        Ok(true)
+    }
+
     /// Follow the turn `message_id` starts, so the run records how it ended.
     fn track_schedule_message(&self, message_id: Uuid, run_id: ScheduleRunId) {
         self.follow_run_message(message_id, &run_id.to_string());
@@ -1993,6 +2079,7 @@ impl Orchestrator {
         let key = format!("{RUN_TURN_PREFIX}{turn_id}");
         let Some(value) = store.meta_get(&key)?.filter(|value| !value.is_empty()) else { return Ok(()) };
         store.meta_delete_prefix(&key)?;
+        store.meta_delete_prefix(&format!("{RUN_PRE_TURN_PREFIX}{turn_id}"))?;
         if let Some(remote) = RemoteRun::decode(&value) {
             // The schedule moved here since the run started: it is a run of this machine's own now.
             if let Some(run) = store.schedule_run_get(remote.run_id)? {
@@ -2087,6 +2174,40 @@ const FRESH_SUFFIX: &str = ":fresh";
 /// `meta` keys that follow a run's turn: its message id, then its turn id, to the run id.
 const RUN_MESSAGE_PREFIX: &str = "schedule_run_message:";
 const RUN_TURN_PREFIX: &str = "schedule_run_turn:";
+/// `meta` key of a schedule turn's thread `updated_at` before the turn started.
+const RUN_PRE_TURN_PREFIX: &str = "schedule_run_pre_turn:";
+
+/// Whether a turn replied to the reader: assistant text, a shown report or image, a request
+/// that faced the user, or a successful user-facing send/show tool call. Other tool calls do
+/// not count, and only a call's own recorded name is read, never tool names mentioned inside
+/// file contents, inputs or results.
+fn turn_has_reply(events: &[ThreadEvent]) -> bool {
+    let mut shown: HashSet<&str> = HashSet::new();
+    for event in events {
+        match &event.payload {
+            EventPayload::AssistantMessageCompleted { origin, text, .. } if origin.is_root() && !text.trim().is_empty() => return true,
+            EventPayload::HtmlPublished { .. } => return true,
+            EventPayload::ImageReceived { origin, .. } if origin.is_root() => return true,
+            EventPayload::ApprovalRequested { .. }
+            | EventPayload::UserInputRequested { .. }
+            | EventPayload::AsyncQuestionsRequested { .. }
+            | EventPayload::BrowserOpenRequested { .. } => return true,
+            EventPayload::ToolCallStarted { call, origin } if origin.is_root() => {
+                // Harnesses namespace app tools (`mcp__koko__koko_preview_open`); the recorded
+                // name's last segment is the tool itself.
+                let name = call.name.rsplit("__").next().unwrap_or(&call.name);
+                if matches!(name, "koko_preview_open" | "koko_html_publish") {
+                    shown.insert(call.id.as_str());
+                }
+            }
+            EventPayload::ToolCallCompleted { tool_call_id, is_error, .. } if !is_error && shown.contains(tool_call_id.as_str()) => {
+                return true;
+            }
+            _ => {}
+        }
+    }
+    false
+}
 const RESTART_REASON: &str = "Koko stopped before this run started. The next run is on schedule.";
 
 /// The failure's headline when Koko could word it; the thread shows the rest.
@@ -2264,4 +2385,59 @@ fn run_failure(error: &anyhow::Error) -> String {
     let text = format!("{error}");
     let line = text.lines().next().unwrap_or("The run didn't start.").trim();
     if line.is_empty() { "The run didn't start.".into() } else { line.chars().take(400).collect() }
+}
+
+#[cfg(test)]
+mod quiet_tests {
+    use super::*;
+
+    fn event(payload: EventPayload) -> ThreadEvent {
+        ThreadEvent { seq: 1, thread_id: Uuid::now_v7(), turn_id: Some(Uuid::now_v7()), at: Utc::now(), payload }
+    }
+
+    fn call(id: &str, name: &str, input: serde_json::Value) -> ThreadEvent {
+        event(EventPayload::ToolCallStarted {
+            call: ToolCall { id: id.into(), name: name.into(), input, parent_id: None },
+            origin: EventOrigin::Root,
+        })
+    }
+
+    fn done(id: &str, is_error: bool) -> ThreadEvent {
+        event(EventPayload::ToolCallCompleted {
+            tool_call_id: id.into(),
+            output: serde_json::json!("koko_html_publish"),
+            output_omitted: false,
+            stream_recoverable: false,
+            is_error,
+        })
+    }
+
+    #[test]
+    fn only_a_real_reply_counts() {
+        assert!(!turn_has_reply(&[]));
+        assert!(!turn_has_reply(&[event(EventPayload::AssistantMessageCompleted {
+            message_id: Uuid::now_v7(),
+            origin: EventOrigin::Root,
+            text: "  \n".into(),
+            thinking: None,
+        })]));
+        assert!(turn_has_reply(&[event(EventPayload::AssistantMessageCompleted {
+            message_id: Uuid::now_v7(),
+            origin: EventOrigin::Root,
+            text: "Build is red".into(),
+            thinking: None,
+        })]));
+        // Other tool calls are not replies, even when their input or result mentions a
+        // user-facing tool name (a file the check read, say).
+        assert!(!turn_has_reply(&[
+            call("1", "bash", serde_json::json!({"command": "grep koko_html_publish notes.md"})),
+            done("1", false),
+            call("2", "koko_thread_send", serde_json::json!({"body": "hi"})),
+            done("2", false),
+        ]));
+        // Showing a report counts, by its event or by the successful call that showed it.
+        assert!(turn_has_reply(&[call("1", "mcp__koko__koko_preview_open", serde_json::json!({})), done("1", false)]));
+        assert!(!turn_has_reply(&[call("1", "koko_preview_open", serde_json::json!({})), done("1", true)]), "a failed show showed nothing");
+        assert!(!turn_has_reply(&[call("1", "koko_html_publish", serde_json::json!({}))]), "started is not shown");
+    }
 }

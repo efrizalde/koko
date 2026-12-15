@@ -37,6 +37,7 @@ fn conversation(fixture: &Fixture, thread: &Thread) {
         cost_usd: None,
         duration_ms: 1,
         terminal_message_id: None,
+        quiet: false,
     });
 }
 

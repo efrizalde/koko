@@ -1141,6 +1141,7 @@ async fn a_follow_up_over_rpc_reopens_the_run_and_every_broadcast_keeps_task_and
         cost_usd: None,
         duration_ms: 1,
         terminal_message_id: None,
+        quiet: false,
     };
     let started = || EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: UserMessage::text("go") };
     let in_step = |task: &TaskItem| match task.status {
