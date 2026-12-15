@@ -1,6 +1,7 @@
 import { ArchivedBar } from './archive/ArchivedBar.tsx'
 import { SettledWork } from './archive/SettledWork.tsx'
 import { Composer } from './Composer.tsx'
+import { ReadOnlyBar } from './composer/ReadOnlyBar.tsx'
 import { useMeasureComposerOverlay } from './composer/height.ts'
 import { useLaunch, useLaunchMotion } from './draft/Morph.tsx'
 import { MoveBar } from './fork/MoveBar.tsx'
@@ -24,6 +25,10 @@ export function ThreadPage({ selectedId, onOpenMain }: { selectedId: string; onO
   const pane = usePaneAccess()
   // Until the transcript loads, the listed thread already gives the composer its thread (no draft composer flashes in).
   const listed = useApp((s) => (s.open.thread ? null : s.threads.find((th) => th.id === selectedId && !th.subagent) ?? null))
+  // Read-only is a durable property of the thread (archived, moved, inbound, `read_only`), so the
+  // listed copy already decides it before the transcript loads: an older chat never opens with a
+  // composer that accepts a send only to fail, and a transient load failure changes nothing here.
+  const shown = thread ?? listed
   const launch = useLaunch(pane.id, selectedId)
   const motion = useLaunchMotion(launch)
   return (
@@ -46,7 +51,7 @@ export function ThreadPage({ selectedId, onOpenMain }: { selectedId: string; onO
           )}
           {!blocking && (
             <ErrorBoundary label="the composer" compact>
-              {thread?.status === 'archived' && !thread.subagent ? <ArchivedBar thread={thread} {...((thread as { machineId?: string }).machineId ? { machineId: (thread as { machineId?: string }).machineId! } : {})} /> : thread?.moved ? <MoveBar thread={thread} {...((thread as { machineId?: string }).machineId ? { machineId: (thread as { machineId?: string }).machineId! } : {})} /> : thread?.inbound ? <InboundBar thread={thread} /> : thread?.subagent ? thread.provider.kind === 'claude-code' ? <NativeSubagentComposer key={thread.id} thread={thread} /> : <SubagentBar thread={thread} /> : <Composer thread={thread ?? listed} placeholderEnter={motion.placeholderEnter} />}
+              {shown?.status === 'archived' && !shown.subagent ? <ArchivedBar thread={shown} {...((shown as { machineId?: string }).machineId ? { machineId: (shown as { machineId?: string }).machineId! } : {})} /> : shown?.moved ? <MoveBar thread={shown} {...((shown as { machineId?: string }).machineId ? { machineId: (shown as { machineId?: string }).machineId! } : {})} /> : shown?.inbound ? <InboundBar thread={shown} /> : shown?.subagent ? shown.provider.kind === 'claude-code' ? <NativeSubagentComposer key={shown.id} thread={shown} /> : <SubagentBar thread={shown} /> : shown?.read_only ? <ReadOnlyBar /> : <Composer thread={shown} placeholderEnter={motion.placeholderEnter} />}
             </ErrorBoundary>
           )}
         </div>

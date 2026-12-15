@@ -38,7 +38,7 @@ import { responseImages } from '../../../../packages/koko-client/src/responseIma
 import { chunkRuns, isAgentLaunchBlock, isDelegationLaunchBlock, isOrchestrationBlock } from '../shared/lib/workChunks.ts'
 import { buildWorkHierarchy, shouldRevealLiveText, type Block, type TurnGroup } from '../../../../packages/koko-client/src/transcript.ts'
 import type { ContentPart, Diff, Problem, RuntimeTask, ThreadId } from '../../../../packages/koko-client/src/types.ts'
-import { removePending, usePendingSend } from '../composer/pending.ts'
+import { removePending, updatePending, usePendingSend } from '../composer/pending.ts'
 import { machineName } from '../composer/outbox.ts'
 import { updateWaitingLabel, waitingLabel } from '../../../../packages/koko-client/src/pendingSends.ts'
 import { useNewChat } from '../composer/newChats.ts'
@@ -148,7 +148,7 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
   const firstUserId = useApp(s => (subagent ? s.open.blocks.find(b => b.kind === 'user')?.id : undefined))
   // An optimistic send the daemon rejected (`composer/pending.ts`): its bubble stays, with Retry and Edit, and no turn runs.
   const send = usePendingSend(threadId, group.user?.id)
-  const failed = send?.state === 'failed'
+  const failed = send?.state === 'failed' && !send.dismissed
   // A new chat in worktree mode: its first turn starts once the daemon has made the worktree (`composer/newChats.ts`).
   const chat = useNewChat(threadId)
   const preparing = !!chat && chat.worktree && chat.state === 'creating' && chat.messageId === group.user?.id
@@ -241,7 +241,7 @@ export const Turn = memo(function Turn({ group, threadId, isLast, threadRunning,
       {group.user && (
         <div ref={promptRef} highlight={promptMark.highlight} testId={`turn-user:${group.user.id}`} style={{ paddingBottom: running ? 20 : 16 }}>
           <UserBubble parts={group.user.message.parts} at={group.user.at} id={group.user.id} seq={group.user.seq} source={group.user.seq != null && !send ? { threadId, seq: group.user.seq } : undefined} clampLines={subagent ? SUBAGENT_PROMPT_CLAMP_LINES : undefined} clampLabel={subagent ? 'Show full prompt' : undefined} clampTestId={subagent ? 'subagent-prompt-toggle' : undefined} edit={!subagent && !send && !preparing ? { threadId, turnId: group.turnId, disabled: threadRunning || running } : undefined} pinThreadId={subagent ? undefined : threadId} threadId={threadId} interactionMode={group.user.interactionMode} />
-          {failed && <SendFailed threadId={threadId} id={send.id} error={send.error} parts={group.user.message.parts} />}
+          {failed && <SendFailed threadId={threadId} id={send.id} error={send.error} parts={group.user.message.parts} newChat={chat?.state === 'failed' && chat.messageId === send.id} />}
           {waiting && !running && <div testId={`send-waiting:${send!.id}`} style={{ display: 'flex', justifyContent: 'flex-end', paddingTop: 6 }}><Label color={muted(t)} size={12} lineHeight={16}>{waiting}</Label></div>}
         </div>
       )}
@@ -753,15 +753,19 @@ function FailedTurn({ threadId, error, problem, parts, projectId }: { threadId: 
   return <TurnTextProblem error={error} projectId={projectId} />
 }
 
-/** Under a rejected send: what went wrong, Retry (same message id, so a send the daemon did take is not doubled) and Edit
- * (back into the composer). */
-function SendFailed({ threadId, id, error, parts }: { threadId: ThreadId; id: string; error?: string; parts: ContentPart[] }) {
+/** Under a rejected send: a label naming the failure, its detail, Retry (same message id, so a send the daemon
+ * did take is not doubled), Edit (back into the composer) and Dismiss (the prompt stays, this row goes). */
+function SendFailed({ threadId, id, error, parts, newChat = false }: { threadId: ThreadId; id: string; error?: string; parts: ContentPart[]; newChat?: boolean }) {
   const t = useTheme()
   return (
     <Rise kind="row" style={{ alignItems: 'flex-end', width: '100%' }}>
       {/* Below the bubble's hover footer (Copy, Save to note), which reaches 28 px under it. */}
-      {/* The reason wraps instead of truncating: its last clause is usually what to do next. */}
-      <div testId="send-failed" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6, paddingTop: 30, maxWidth: '80%' }}>
+      {/* Label plus detail: the label names the failure, the detail says what to do next and wraps
+          instead of truncating, since its last clause is usually the actionable part. */}
+      <div testId="send-failed" role="alert" style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 6, paddingTop: 30, maxWidth: '80%' }}>
+        <Label color={t.v('--destructive')} size={META.size} lineHeight={META.lineHeight} weight={600} style={{ textAlign: 'right' }}>
+          {newChat ? 'This chat could not start' : 'Not sent'}
+        </Label>
         <Label color={t.v('--destructive')} size={META.size} lineHeight={META.lineHeight} style={{ textAlign: 'right' }}>
           {/* `composer/failure.ts` wrote the reason: what happened, what to do, and that the text is saved. */}
           {error ?? "Koko didn’t answer. Try again. Your message is saved."}
@@ -771,6 +775,9 @@ function SendFailed({ threadId, id, error, parts }: { threadId: ThreadId; id: st
           <Button variant="ghost" size="sm" testId="send-edit" onClick={() => {
             if (restoreToComposer(`thread:${threadId}`, parts, messageText(parts))) removePending(threadId, id)
           }}>Edit</Button>
+          {/* Dismiss hides only this row: the prompt bubble above stays readable and copyable, and
+              sending from the composer still retries the chat first (`composer/store.ts`). */}
+          <Button variant="ghost" size="sm" testId="send-dismiss" onClick={() => updatePending(threadId, id, { dismissed: true })}>Dismiss</Button>
         </div>
       </div>
     </Rise>
