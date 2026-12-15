@@ -335,10 +335,10 @@ impl Store {
                         role: ThreadFindRole::Assistant,
                         at: *at,
                     };
-                    if query.is_some() {
-                        if let Some(thinking) = thinking {
-                            parts.push((origin(ThreadFindPart::Reasoning), Cow::Borrowed(thinking.as_str())));
-                        }
+                    if query.is_some()
+                        && let Some(thinking) = thinking
+                    {
+                        parts.push((origin(ThreadFindPart::Reasoning), Cow::Borrowed(thinking.as_str())));
                     }
                     parts.push((origin(ThreadFindPart::Message), Cow::Borrowed(text.as_str())));
                 }
