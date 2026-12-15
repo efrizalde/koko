@@ -133,7 +133,8 @@ fn timing_label(timing: &ScheduleTiming) -> String {
 fn render(schedule: &Schedule) {
     let next = match (&schedule.waiting_reason, schedule.enabled, schedule.next_run_at) {
         (Some(reason), _, _) => reason.clone(),
-        (_, false, _) => "paused".to_string(),
+        // Paused by the daemon itself: say why, with the way out (#460).
+        (_, false, _) => schedule.paused_reason.clone().unwrap_or_else(|| "paused".to_string()),
         (_, true, Some(next)) => format!("next {}", next.with_timezone(&Local).format("%a %Y-%m-%d %H:%M")),
         (_, true, None) => "waiting for the current run to finish".to_string(),
     };

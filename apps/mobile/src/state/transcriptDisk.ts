@@ -263,8 +263,13 @@ export function createTranscriptDisk(store: TranscriptCacheStore, privacy: Trans
     enabled: privacy.enabled,
     limits: { maxEntries: privacy.maxEntries, maxBytes: privacy.maxBytes, ttlMs: privacy.ttlMs },
     validate: isCachedThread,
-    // A missing native module or a full disk only costs the cache; the app reads the machine as before.
-    onError: () => {},
+    // A missing native module or a full disk only costs the cache; the app
+    // reads the machine as before. The failure is logged (message only, never
+    // cached content) so a persistent index failure is diagnosable (#475)
+    // instead of a silent repeated eviction skip.
+    onError: (error) => {
+      console.warn(`[koko cache] transcript cache storage failure: ${error instanceof Error ? error.message : "unknown"}`);
+    },
   });
 }
 

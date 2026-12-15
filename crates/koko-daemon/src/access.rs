@@ -604,11 +604,25 @@ pub async fn listeners(state: &crate::state::AppState) -> Vec<std::net::SocketAd
 
 /// Validate and filter advertised daemon endpoints: plain `ws://`/`http://` is permitted only on
 /// loopback, Tailscale, or private LAN addresses; public hosts must use TLS (`wss://`/`https://`).
+/// Discovered tunnel fake-IP addresses (198.18.0.0/15) are rejected here as well as in discovery,
+/// so no discovery path can lead an invitation with one.
 pub fn filter_advertised_endpoints(urls: Vec<String>) -> Vec<String> {
-    urls.into_iter().filter(|raw| is_safe_advertised_endpoint(raw)).collect()
+    filter_advertised_endpoints_inner(urls, false)
 }
 
-fn is_safe_advertised_endpoint(raw: &str) -> bool {
+/// Like [`filter_advertised_endpoints`] for addresses the user explicitly configured as the
+/// advertised address: a deliberate choice in the tunnel fake-IP range is still honored, since
+/// that range is not reachable from the public internet and the user may genuinely route
+/// through it.
+fn filter_configured_endpoints(urls: Vec<String>) -> Vec<String> {
+    filter_advertised_endpoints_inner(urls, true)
+}
+
+fn filter_advertised_endpoints_inner(urls: Vec<String>, configured: bool) -> Vec<String> {
+    urls.into_iter().filter(|raw| is_safe_advertised_endpoint(raw, configured)).collect()
+}
+
+fn is_safe_advertised_endpoint(raw: &str, configured: bool) -> bool {
     let Ok(url) = reqwest::Url::parse(raw.trim()) else {
         return false;
     };
@@ -635,7 +649,11 @@ fn is_safe_advertised_endpoint(raw: &str) -> bool {
                 return match ip {
                     std::net::IpAddr::V4(v4) => {
                         let o = v4.octets();
-                        v4.is_loopback() || v4.is_private() || v4.is_link_local() || (o[0] == 100 && (64..=127).contains(&o[1]))
+                        v4.is_loopback()
+                            || v4.is_private()
+                            || v4.is_link_local()
+                            || (o[0] == 100 && (64..=127).contains(&o[1]))
+                            || (configured && crate::discovery::is_tunnel_fake_ip(v4))
                     }
                     std::net::IpAddr::V6(v6) => {
                         let seg = v6.segments();
@@ -723,7 +741,7 @@ pub fn prioritize_endpoints(mut endpoints: Vec<String>, mode: koko_protocol::Tai
 pub async fn endpoints(state: &crate::state::AppState) -> Vec<String> {
     let configured = state.advertised_urls.read().unwrap().clone();
     if !configured.is_empty() {
-        return filter_advertised_endpoints(configured);
+        return filter_configured_endpoints(configured);
     }
     let mode = state.settings.get().access.tailscale_mode;
     prioritize_endpoints(filter_advertised_endpoints(crate::discovery::endpoints(&listeners(state).await).await), mode)
@@ -1097,6 +1115,8 @@ mod tests {
             "ws://192.168.1.20:4173/ws".into(),
             "ws://127.0.0.1:4173/ws".into(),
             "ws://203.0.113.10:4173/ws".into(),
+            "ws://198.18.0.1:4173/ws".into(),
+            "ws://198.19.0.1:4173/ws".into(),
             "http://example.com:4173".into(),
             "wss://user:pass@example.com/ws".into(),
             "ws://100.64.0.2:4173/ws?token=leak".into(),
@@ -1104,6 +1124,12 @@ mod tests {
         assert_eq!(
             filtered,
             vec!["wss://node.example.com:4173/ws", "ws://100.64.0.2:4173/ws", "ws://192.168.1.20:4173/ws", "ws://127.0.0.1:4173/ws",]
+        );
+        // The same tunnel fake-IP address is honored when the user explicitly
+        // configured it as the advertised address, and only then.
+        assert_eq!(
+            filter_configured_endpoints(vec!["ws://198.18.0.1:4173/ws".into(), "ws://203.0.113.10:4173/ws".into()]),
+            vec!["ws://198.18.0.1:4173/ws"]
         );
     }
 

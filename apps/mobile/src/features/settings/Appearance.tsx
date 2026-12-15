@@ -4,6 +4,9 @@ import { T } from "../../ui/primitives";
 import { StepSlider } from "../../ui/StepSlider";
 import { TEXT_SCALES, textScaleLabel } from "../../ui/textScale";
 import { space, useTextScale, useTheme, type Appearance } from "../../ui/theme";
+import { useDiffDisplay } from "../../state/diffDisplay";
+import type { DiffPalette } from "../../state/diffDisplayModel";
+import { ToggleRow } from "./common";
 
 export const APPEARANCE_LABELS: Record<Appearance, string> = {
   system: "Match device",
@@ -11,8 +14,14 @@ export const APPEARANCE_LABELS: Record<Appearance, string> = {
   dark: "Dark",
 };
 
+const DIFF_PALETTE_LABELS: Record<DiffPalette, string> = {
+  default: "Default",
+  colorblind: "Colorblind-friendly",
+};
+
 export function AppearanceSettings() {
   const { appearance, setAppearance, colors } = useTheme();
+  const { diffDisplay, setDiffDisplay } = useDiffDisplay();
   const { textScale, setTextScale } = useTextScale();
   // The end marks stay one size, so the control itself never moves under the finger.
   const mark = (fontSize: number) => (
@@ -60,6 +69,26 @@ export function AppearanceSettings() {
       </InsetGroup>
       <SectionFooter inset>
         Applies to conversations, lists and menus on this phone, on top of your device's text size.
+      </SectionFooter>
+      <SectionHeader title="Diffs" inset />
+      <InsetGroup>
+        {(["default", "colorblind"] as const).map((value) => (
+          <ListRow
+            key={value}
+            title={DIFF_PALETTE_LABELS[value]}
+            subtitle={value === "colorblind" ? "Blue additions, vermillion removals, marked at the edge" : undefined}
+            checked={value === diffDisplay.palette}
+            onPress={() => setDiffDisplay({ palette: value })}
+          />
+        ))}
+        <ToggleRow
+          title="Hide whitespace-only changes"
+          value={diffDisplay.hideWhitespace}
+          onChange={(value) => setDiffDisplay({ hideWhitespace: value })}
+        />
+      </InsetGroup>
+      <SectionFooter inset>
+        Applies to diffs on this phone as soon as you change it, without reloading them.
       </SectionFooter>
     </>
   );

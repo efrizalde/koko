@@ -1,8 +1,24 @@
 //! Select the provider before probing a CLI or asking for credentials.
 use crate::{bitbucket, github, gitlab};
-use anyhow::{Result, bail};
+use anyhow::{Result, bail, ensure};
 use koko_protocol::methods::*;
 use std::path::Path;
+
+/// A rename title the host will take: trimmed, non-empty, one line, within the
+/// host's character limit. The words never quote the title back.
+pub(crate) fn rename_title(raw: Option<&str>, limit: usize, noun: &str) -> Result<String> {
+    let title = raw.unwrap_or_default().trim();
+    ensure!(!title.is_empty(), "Write a title before saving.");
+    ensure!(!title.contains(['\n', '\r']), "Keep the {noun} title on one line.");
+    ensure!(title.chars().count() <= limit, "Keep the {noun} title to {limit} characters or fewer.");
+    Ok(title.to_owned())
+}
+
+/// A host error with the title taken out: a refusal may quote what it refused,
+/// and the title must not ride into runner error messages.
+pub(crate) fn without_title(message: &str, title: &str) -> String {
+    if title.is_empty() { message.to_owned() } else { message.replace(title, "the new title") }
+}
 
 pub(crate) enum Forge {
     Github,
@@ -83,6 +99,19 @@ impl Forge {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rename_titles_are_trimmed_bounded_and_never_quoted() {
+        assert_eq!(rename_title(Some("  Fix the thing  "), 256, "pull request").unwrap(), "Fix the thing");
+        assert!(rename_title(Some("   "), 256, "pull request").is_err());
+        assert!(rename_title(None, 256, "pull request").is_err());
+        assert!(rename_title(Some("two\nlines"), 256, "pull request").is_err());
+        let long = "é".repeat(257);
+        let error = rename_title(Some(&long), 256, "pull request").unwrap_err().to_string();
+        assert!(error.contains("256") && !error.contains(&long), "{error}");
+        assert_eq!(rename_title(Some(&"é".repeat(255)), 255, "merge request").unwrap().chars().count(), 255);
+        assert_eq!(without_title("refused \"Secret title\" here", "Secret title"), "refused \"the new title\" here");
+    }
+
     #[tokio::test]
     async fn public_remotes_need_no_cli_to_select_the_provider() {
         let dir = Path::new(".");

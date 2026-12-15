@@ -140,6 +140,12 @@ test('a remote turn that completes in the open thread, or stops for another reas
   expect(failed.unread()).toEqual({})
 })
 
+test('a quiet scheduled check leaves no unread mark', async () => {
+  const { vps, unread } = await setup({ selected: { id: 'other' } })
+  vps.emit({ kind: 'turn_completed', seq: 9, thread_id: 'r1', stop_reason: 'completed', quiet: true })
+  expect(unread()).toEqual({})
+})
+
 test('a remote approval reads that machine again and shows its pending badge and activity', async () => {
   const { vps, live, runTimers, published } = await setup()
   const reads = vps.reads
