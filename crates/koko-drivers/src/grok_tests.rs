@@ -168,7 +168,7 @@ fn grok_completion_notices_settle_only_named_foreground_prompts() {
 #[test]
 fn grok_errors_that_are_json_or_startup_failures_get_plain_headlines() {
     let failed = |result: Value| {
-        let DriverEvent::TurnFailed { error, problem } =
+        let DriverEvent::TurnFailed { error, problem, .. } =
             completion_event(&PromptComplete { prompt_id: None, stop_reason: Some("error".into()), agent_result: Some(result) }, 1)
         else {
             panic!("a failed turn")
@@ -392,7 +392,7 @@ fn completion_notices_and_failed_prompts_name_usage_limits_and_xai_errors() {
     };
     assert!(matches!(done("end_turn", None), DriverEvent::TurnCompleted { stop_reason: StopReason::Completed, duration_ms: 5, .. }));
     assert!(matches!(done("cancelled", None), DriverEvent::TurnCompleted { stop_reason: StopReason::Interrupted, .. }));
-    let DriverEvent::TurnFailed { error, problem } = done("error", Some(json!("Model overloaded, try again later"))) else { panic!() };
+    let DriverEvent::TurnFailed { error, problem, .. } = done("error", Some(json!("Model overloaded, try again later"))) else { panic!() };
     assert_eq!(error, "Model overloaded, try again later");
     assert_eq!(problem.and_then(|problem| problem.subject).as_deref(), Some("network"));
     let DriverEvent::TurnFailed { problem, .. } = done("rate_limit", None) else { panic!() };

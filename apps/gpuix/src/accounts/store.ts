@@ -2,6 +2,7 @@
 // other machine of the set is read through the hub (`clientFor`, never a new relay) once it is online, again when one of
 // its sign-ins finishes or its settings change, and never on a timer: a list asks that daemon to probe identities.
 // With one machine nothing extra is read.
+import { latestSettings } from '../settings/store.ts'
 import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import type { KokoClient } from '../../../../packages/koko-client/src/client.ts'
 import {
@@ -102,10 +103,15 @@ export function readMachine(machineId: MachineId, { probe = false, refresh = fal
     const features = info?.features ?? featuresOf(client)
     const scopes = (info ?? client.info)?.scopes
     if (!state.remote[machineId]) patchRemote(machineId, { features, scopes })
+    const readLimits = async () => {
+      const settings = latestSettings() ?? await getClient()?.call('settings.get', {})
+      if (!settings) throw new Error('Provider tracking settings are unavailable')
+      return client.call('usage.limits', { untracked_providers: settings.usage?.untracked_providers, cached: true, all_accounts: true, ...(refresh ? { refresh: true } : {}) })
+    }
     const [accounts, providers, limits] = await Promise.allSettled([
       client.call('providers.accounts.list', probe ? { refresh: true } : {}),
       client.call('providers.list', {}),
-      client.call('usage.limits', { cached: true, all_accounts: true, ...(refresh ? { refresh: true } : {}) }),
+      readLimits(),
     ])
     if (accounts.status === 'rejected') { patchRemote(machineId, { state: isMethodNotFound(accounts.reason) ? 'legacy' : 'unreachable', features, scopes }); return }
     const list = accounts.value.accounts ?? []

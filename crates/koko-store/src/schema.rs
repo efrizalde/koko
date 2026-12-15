@@ -1015,6 +1015,14 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE threads ADD COLUMN branch TEXT;
     COMMIT;
     ",
+    // The interaction mode chosen for one thread (#111): 'plan' or 'debug';
+    // NULL is the default behavior. Only `threads.update` writes it; a thread
+    // upsert never touches it.
+    "
+    BEGIN;
+    ALTER TABLE threads ADD COLUMN interaction_mode TEXT;
+    COMMIT;
+    ",
 ];
 
 pub fn migrate(conn: &Connection) -> Result<()> {

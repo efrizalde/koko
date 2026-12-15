@@ -1,5 +1,7 @@
 import { actOnThreadFile, absoluteThreadFile } from '../transcript/threadFiles.ts'
 import { MarkdownPreview } from './MarkdownPreview.tsx'
+import { SvgFilePreview, TablePreview } from './FilePreview.tsx'
+import { previewKind } from './previewFiles.ts'
 import { VirtualCode, type SyntaxDocument } from '../native/syntax.tsx'
 import { acquireSyntax, cachedRead, forgetRead, peekSyntax, rememberRead } from './fileCache.ts'
 import { adoptRead, bufferKey, discardBuffer, EDITABLE_BYTES, getBuffer, noteGone, openBuffer, overwriteBuffer, readFile, releaseBuffer, reloadBuffer, saveBuffer, setBufferText, useBufferState, type FileRoot } from './fileBuffers.ts'
@@ -20,6 +22,7 @@ import type { FileEntry, FilesReadResult } from '../../../../packages/koko-clien
 
 import { ISLAND } from '../MatrixLoader.tsx'
 import { asError, problemOf } from '../../../../packages/koko-client/src/problem.ts'
+import { directoryMissKey, permanentMissKind, sharedNegativeCache } from '../../../../packages/koko-client/src/negativeCache.ts'
 import { toastProblem } from '../problems/toast.ts'
 import { toast } from '../shell/toasts.tsx'
 import { N } from '../nav/glyphs.ts'
@@ -77,13 +80,31 @@ export function Explorer({ projectId, thread, rootKind = 'project', width }: { p
   // Folders and files "Show in Koko Explorer" asked for that a listing leaves out (dist, build, target, dot-folders…): the daemon
   // lists such a folder when asked by name, it only never offers it as a child, so the tree adds the row itself.
   const [pinned, setPinned] = useState<Record<string, 'directory' | 'file'>>({})
-  const fetchDir = useCallback((dir: string): Promise<FileEntry[]> => {
+  const fetchDir = useCallback((dir: string, explicit = false): Promise<FileEntry[]> => {
+    // A deleted or denied directory is remembered at directory level for a short window (#479),
+    // scoped to this account, device and normalized path: remounts serve the error instead of
+    // re-probing, while Retry and "Show in Koko Explorer" (explicit) always probe again.
+    const account = activeEnvironment().id
+    const root = rootKind === 'thread' ? `${ownProjectId(thread)}/${thread.id}` : ownProjectId(thread)
+    const missKey = directoryMissKey(machineOfThreadId(thread.id) ?? 'local', `${root}/${dir}`)
+    const remembered = sharedNegativeCache.lookup(account, missKey, explicit)
+    if (remembered) {
+      const failure = Object.assign(Error(remembered.kind === 'permission' ? 'Permission denied' : 'No such directory'), {
+        data: { problem: { kind: remembered.kind, detail: dir || root } },
+      })
+      if (live.current) { setError(failure); setListings((previous) => ({ ...previous, [dir]: 'error' })) }
+      return Promise.reject(failure)
+    }
+    const probe = sharedNegativeCache.begin(account)
     setListings((previous) => ({ ...previous, [dir]: 'loading' }))
     // `callThread` rejects for an away machine ("SatyaMas is offline" in the tree's error) instead of throwing into the dock.
     return callThread(thread.id, 'files.list', { project_id: ownProjectId(thread), path: dir, ...(rootKind === 'thread' ? { thread_id: thread.id } : {}) }).then((result) => {
+      sharedNegativeCache.forget(account, missKey)
       if (live.current) setListings((previous) => ({ ...previous, [dir]: result.entries }))
       return result.entries
     }, (e) => {
+      const miss = permanentMissKind(e)
+      if (miss) sharedNegativeCache.record(probe, missKey, miss)
       if (live.current) { setError(asError(e)); setListings((previous) => ({ ...previous, [dir]: 'error' })) }
       throw e
     })
@@ -91,7 +112,7 @@ export function Explorer({ projectId, thread, rootKind = 'project', width }: { p
   const load = useCallback((dir: string, retry = false) => {
     if (!retry && requested.current.has(dir)) return
     requested.current.add(dir)
-    void fetchDir(dir).catch(() => {})
+    void fetchDir(dir, retry).catch(() => {})
   }, [fetchDir])
   useEffect(() => { load('') }, [load])
   // Follow the checkout on disk (#591): re-list the root and the expanded folders on the file
@@ -112,11 +133,21 @@ export function Explorer({ projectId, thread, rootKind = 'project', width }: { p
       void (async () => {
         const changed: Record<string, FileEntry[]> = {}
         for (const dir of dirs) {
+          const account = activeEnvironment().id
+          const root = rootKind === 'thread' ? `${ownProjectId(thread)}/${thread.id}` : ownProjectId(thread)
+          const missKey = directoryMissKey(machineOfThreadId(thread.id) ?? 'local', `${root}/${dir}`)
+          if (sharedNegativeCache.lookup(account, missKey)) continue
+          const probe = sharedNegativeCache.begin(account)
           try {
             const result = await callThread(thread.id, 'files.list', { project_id: ownProjectId(thread), path: dir, ...(rootKind === 'thread' ? { thread_id: thread.id } : {}) })
+            sharedNegativeCache.forget(account, missKey)
             const before = diskState.current.listings[dir]
             if (!Array.isArray(before) || !sameEntries(before, result.entries)) changed[dir] = result.entries
-          } catch { /* keep the old rows; the next tick retries */ }
+          } catch (e) {
+            const miss = permanentMissKind(e)
+            if (miss) sharedNegativeCache.record(probe, missKey, miss)
+            /* keep the old rows; the next tick retries */
+          }
           if (!live.current) return
         }
         if (Object.keys(changed).length) {
@@ -147,7 +178,7 @@ export function Explorer({ projectId, thread, rootKind = 'project', width }: { p
         for (const [index, part] of parts.entries()) {
           const dir = real.join('/'), last = index === parts.length - 1
           requested.current.add(dir)
-          const entries = await fetchDir(dir)
+          const entries = await fetchDir(dir, true)
           const entry = entries.find(e => e.name === part) ?? entries.find(e => same(e.name, part))
           // A listing hides dot-names and some folders, never an ordinary file: that one is gone.
           if (!entry && last && !part.startsWith('.')) { toast(`Couldn’t find ${part} in the ${rootKind === 'thread' ? 'worktree' : 'project'}. It may have been moved or deleted.`); return }
@@ -297,7 +328,7 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
   const owner = projectId ? `p:${projectId}` : `t:${threadId}`
   // Decided when the viewer mounts: the loaded file enters as `t-pane` unless it was opened from the keyboard or is cached.
   const [play] = useState(() => !instant && !cachedRead(owner, path))
-  const markdownFile = /\.(md|mdx|markdown)$/i.test(path)
+  const kind = previewKind(path)
   const project = useApp((s) => s.projects.find((p) => p.id === projectId))
   const thread = useApp((s) => threadId ? s.threads.find((th) => th.id === threadId) : undefined)
   const absolutePath = threadId ? absoluteThreadFile(threadId, path, projectId ? 'project' : 'thread') : project ? `${project.path}/${path}` : null
@@ -310,7 +341,8 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
   const [error, setError] = useState<Error | null>(null)
   const errorRef = useRef(error)
   errorRef.current = error
-  const [preview, setPreview] = useState(() => markdownFile)
+  const [preview, setPreview] = useState(() => !!kind)
+  useEffect(() => { setPreview(!!previewKind(path)) }, [path])
   const [reload, setReload] = useState(0)
   const editable = !!file && !file.binary && !file.truncated && !file.read_only && file.size <= EDITABLE_BYTES
   const buffer = useBufferState(key)
@@ -409,7 +441,8 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
   useEffect(() => {
     if (file && threadId && (file.binary || /\.(?:pdf|mp4|mov|mkv|webm|avi|zip|docx?|xlsx?|pptx?)$/i.test(path))) void actOnThreadFile(threadId, absolutePath ?? path, 'open')
   }, [file?.binary, threadId, path, absolutePath])
-  const canPreview = markdownFile && !!file && !file.binary
+  // A truncated read is incomplete text: previewing it would present a partial table or drawing as whole.
+  const canPreview = !!kind && !!file && !file.binary && !file.truncated
   const showPreview = preview && canPreview
   const showPreviewRef = useRef(showPreview)
   showPreviewRef.current = showPreview
@@ -433,7 +466,7 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
     <div style={{ display: 'flex', alignItems: 'center', gap: 6, height: 36, paddingLeft: 10, paddingRight: 4, flexShrink: 0, borderBottomWidth: 0.6, borderColor: t.borderLight }}>
       <Label color={t.textSecondary} size={11} truncate style={{ flexGrow: 1 }}>{path.replaceAll('/', ' › ')}</Label>
       {(buffer?.saving || buffer?.dirty) && <div testId={buffer.saving ? 'file-saving' : 'file-unsaved'} style={{ display: 'flex', flexShrink: 0 }}><Label color={t.textTertiary} size={11}>{buffer.saving ? 'Saving…' : 'Unsaved'}</Label></div>}
-      {canPreview && <Button size="sm" onClick={() => setPreview(!preview)}>{showPreview ? 'Source' : 'Preview'}</Button>}
+      {canPreview && <Button size="sm" testId="file-preview-toggle" onClick={() => setPreview(!preview)}>{showPreview ? kind === 'table' ? 'Raw' : 'Source' : 'Preview'}</Button>}
       <Menu align="end" minWidth={220} testId="dock-file-actions" trigger={() => <IconButton icon={N.ellipsis} label="File actions" />}>
         <MenuItem id="save" label="Save" shortcut="⌘S" disabled={!buffer?.dirty || buffer.saving} onSelect={save} testId="file-action-save" />
         <MenuCheckboxItem id="wrap" label="Wrap lines" checked={wrap} onCheckedChange={setWrapLines} testId="file-action-wrap" />
@@ -465,7 +498,9 @@ export const FileViewer = memo(function FileViewer({ projectId, threadId, path, 
     <ErrorLine error={error ?? (buffer?.conflict || (buffer?.gone && buffer.dirty) ? null : buffer?.error ?? null)} action={error ? 'open the file' : `save ${path.split('/').pop()}`} retry={error ? () => setReload((n) => n + 1) : save} />
     {file ? <Rise kind="pane" play={play} style={{ flexGrow: 1, minHeight: 0, minWidth: 0 }}>{file.binary ? <DockEmpty icon={N.note} title="Binary file" body="Open this file in your editor to view it." /> : <>
       {!editable && <ReadOnlyNote size={file.size} outside={file.read_only} />}
-      {showPreview ? <MarkdownPreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} threadId={threadId} file={path} editable={editable && !!key} onChange={key ? (next) => setBufferText(key, next) : undefined} /> : editable && key && buffer ? <FileEditor key={key} bufferKey={key} path={path} wrap={wrap} line={line} handle={editor} onSelectLines={threadId ? noteLineSelection : undefined} />
+      {showPreview ? kind === 'table' ? <TablePreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} path={path} />
+        : kind === 'svg' ? <SvgFilePreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} path={path} />
+        : <MarkdownPreview key={path} source={(key ? getBuffer(key)?.text : undefined) ?? file.content} threadId={threadId} file={path} editable={editable && !!key} onChange={key ? (next) => setBufferText(key, next) : undefined} /> : editable && key && buffer ? <FileEditor key={key} bufferKey={key} path={path} wrap={wrap} line={line} handle={editor} onSelectLines={threadId ? noteLineSelection : undefined} />
         : <FileCode content={file.content} path={path} line={line} wrap={wrap} onSelectLines={threadId ? noteLineSelection : undefined} />}
     </>}</Rise> : !error && <LoadingLines testId="dock-file-loading" />}
     {lineSelection && threadId && <FileQuoteBar key={`${lineSelection.startLine}-${lineSelection.endLine}-${lineSelection.x}-${lineSelection.y}`} selection={lineSelection} threadId={threadId} onClose={() => setLineSelection(null)} />}

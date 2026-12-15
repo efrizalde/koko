@@ -31,7 +31,7 @@ import { muted, popoverStyle, PopupLayer, surfaceShadow } from '../composer/Menu
 import { Icon } from '../icons.tsx'
 import { hoverTrigger, useHover } from '../kit/hover.tsx'
 import { Kbd } from '../kit/Kbd.tsx'
-import { isEmacsCtrl, keyCaps, shortcutLabel } from '../platform/keys.ts'
+import { isEmacsCtrl, keyCaps, shortcutLabel, type KeyMods } from '../platform/keys.ts'
 import { kitOverlayOpen } from '../kit/AlertDialog.tsx'
 import { TOOLTIP_DELAY_MS, TOOLTIP_SKIP_MS } from '../kit/hoverController.ts'
 import { ink, Label, useTheme } from '../ui.tsx'
@@ -60,7 +60,7 @@ export const navDialogOpen = () => openDialogs > 0
 // Keys are routed once, at the root panel (native key events bubble from the focused submenu up through the
 // root), to the level that owns them: the deepest one the keyboard or pointer last touched.
 
-type MenuKeyEvent = { key?: string; modifiers?: { ctrl: boolean } }
+type MenuKeyEvent = { key?: string; modifiers?: KeyMods }
 type PointerPayload = { x?: number; y?: number }
 
 interface Entry {
@@ -234,11 +234,15 @@ function useMenuLevel(tree: MenuTree, depth: number, closeSelf: () => void) {
   }, [tree, depth, renderer])
   const onKeyDown = (e: MenuKeyEvent) => {
     if (e.key === 'escape') return depth > 0 ? closeSelf() : tree.close()
-    if (e.key === 'left' && depth > 0) return closeSelf()
+    // Only the bare arrows step between levels: a modified ←/→ is a navigation chord, not a submenu step.
+    const bare = !e.modifiers?.cmd && !e.modifiers?.ctrl && !e.modifiers?.alt && !e.modifiers?.shift
+    if (e.key === 'left' && depth > 0) return bare ? closeSelf() : undefined
     // → opens a submenu from the keyboard, and so do Enter and Space on its trigger (focus moves in, first item lit).
     const sub = entries.current.find((en) => en.key === activeRef.current && en.openSub && !en.disabled)
-    if (e.key === 'right' || ((e.key === 'enter' || e.key === 'space') && sub)) {
-      sub?.openSub?.(true)
+    if (e.key === 'right') {
+      if (bare) sub?.openSub?.(true)
+    } else if ((e.key === 'enter' || e.key === 'space') && sub) {
+      sub.openSub?.(true)
     } else if (e.key === 'down' || (e.key === 'n' && isEmacsCtrl(e.modifiers))) move(1)
     else if (e.key === 'up' || (e.key === 'p' && isEmacsCtrl(e.modifiers))) move(-1)
     else if ((e.key === 'enter' || e.key === 'space') && activeRef.current) pick(activeRef.current)
@@ -482,6 +486,17 @@ export function ContextMenu({
   )
 }
 
+/** Longest description line a menu row carries, visible and accessible alike; past it the row would outgrow the menu. */
+export const MENU_DESCRIPTION_LIMIT = 120
+
+/** A row's description as shown and announced: one line, capped, and absent when blank (the row then renders undescribed). */
+export function menuDescription(description?: string): string | undefined {
+  const line = description?.replace(/\s+/g, ' ').trim()
+  if (!line) return undefined
+  const chars = [...line]
+  return chars.length <= MENU_DESCRIPTION_LIMIT ? line : `${chars.slice(0, MENU_DESCRIPTION_LIMIT - 1).join('').trimEnd()}…`
+}
+
 /** A menu row: optional 16px icon, label, trailing shortcut, detail or `trailing` node (a status glyph with its own `Tip`). */
 export function MenuItem({
   id,
@@ -505,7 +520,7 @@ export function MenuItem({
   label: string
   /** After the label and detail: a small status glyph. It keeps the pointer, so a `Tip` around it can say what it means. */
   trailing?: ReactNode
-  /** A second, muted line that says what the item does (the Projects "+" menu); the icon then sits on the first line. */
+  /** A second, muted line that says what the item does (the Projects "+" menu); the icon then sits on the first line. Capped by `menuDescription` and exposed as the row's accessible description. */
   description?: string
   shortcut?: string
   detail?: string
@@ -527,9 +542,19 @@ export function MenuItem({
   )
   const active = menu.active === id && !disabled
   const color = destructive ? t.red : t.text
+  const described = menuDescription(description)
   return (
     <div
       testId={testId}
+      {...(described
+        ? {
+            role: checked === undefined ? 'menuitem' : keepOpen ? 'menuitemcheckbox' : 'menuitemradio',
+            'aria-label': label,
+            'aria-description': described,
+            ...(checked !== undefined ? { 'aria-checked': checked } : {}),
+            ...(disabled ? { 'aria-disabled': true } : {}),
+          }
+        : {})}
       onMouseMove={(e) => {
         if (!disabled) menu.hover(id, e)
       }}
@@ -541,23 +566,23 @@ export function MenuItem({
       onClick={() => menu.pick(id)}
       style={{
         display: 'flex',
-        alignItems: description ? 'flex-start' : 'center',
+        alignItems: described ? 'flex-start' : 'center',
         gap: 8,
         minHeight: 26,
         paddingLeft: 8,
         paddingRight: 8,
-        paddingTop: description ? 5 : 1,
-        paddingBottom: description ? 6 : 1,
+        paddingTop: described ? 5 : 1,
+        paddingBottom: described ? 6 : 1,
         borderRadius: 8,
         opacity: disabled ? 0.64 : 1,
         ...(active ? { backgroundColor: t.buttonSecondaryHover } : {}),
       }}
     >
-      {iconNode ?? (icon && <Icon source={icon} size={16} color={destructive ? t.red : ink(t, t.variant === 'dark' ? 0.8 : 0.8)} style={description ? { marginTop: 2 } : undefined} />)}
-      {description ? (
+      {iconNode ?? (icon && <Icon source={icon} size={16} color={destructive ? t.red : ink(t, t.variant === 'dark' ? 0.8 : 0.8)} style={described ? { marginTop: 2 } : undefined} />)}
+      {described ? (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 1, flexGrow: 1, minWidth: 0 }}>
           <Label color={color} lineHeight={20} truncate>{label}</Label>
-          <Label color={muted(t, 0.72)} size={12} lineHeight={16}>{description}</Label>
+          <Label color={muted(t, 0.72)} size={12} lineHeight={16}>{described}</Label>
         </div>
       ) : (
         <Label color={color} truncate style={{ flexGrow: 1 }}>

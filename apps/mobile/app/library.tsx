@@ -278,6 +278,7 @@ export default function Library() {
       children: [
         { title: "Projects", icon: "folder", onPress: () => router.push("/projects") },
         { title: "Pull requests", icon: "arrow.triangle.pull", onPress: () => router.push("/pulls") },
+        { title: "Schedules", icon: "calendar", onPress: () => router.push("/schedules") },
         {
           title: "Activity",
           icon: "waveform.path",

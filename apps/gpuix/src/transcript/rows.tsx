@@ -13,6 +13,7 @@ import { provisionCardInput, provisionRecordText } from '../../../../packages/ko
 import { answerRowText, visualAnswerInput } from '../../../../packages/koko-client/src/visualAnswer.ts'
 import { coordinatorCardLine, cardPartsText } from '../../../../packages/koko-client/src/coordinatorCards.ts'
 import { recordText, requestRecord } from '../../../../packages/koko-client/src/requestCards.ts'
+import { approvalEndLabel } from '../../../../packages/koko-client/src/approvalOutcome.ts'
 import { RequestRecordRow } from './RequestRecord.tsx'
 import { SignInChip } from './SignInChip.tsx'
 import { ForkOpen } from './ForkNotice.tsx'
@@ -186,21 +187,22 @@ export function approvalRowText(approval: ApprovalRequest, decision: ApprovalDec
   if (record) return recordText(record)
   const coordinator = coordinatorCardLine(approval, decision, live)
   if (coordinator) return cardPartsText(coordinator)
+  const ended = approvalEndLabel(decision)
   const connector = connectorApproval(approval)
   if (connector) {
     const target = connector.app ? `${connector.connector} to use ${connector.app}` : connector.connector
-    return decision ? (decision.decision === 'deny' ? `Declined ${target}` : `Allowed ${target}`) : `Waiting to allow ${target}`
+    return ended ? `${ended} ${target}` : decision ? (decision.decision === 'deny' ? `Declined ${target}` : `Allowed ${target}`) : `Waiting to allow ${target}`
   }
   const computer = computerConsent(approval)
   if (computer) {
     const target = computer.foreground ? `foreground control of ${computer.app}` : `control of ${computer.app}`
-    return decision ? (decision.decision === 'deny' ? `Declined ${target}` : `Allowed ${target}`) : `Waiting to allow ${target}`
+    return ended ? `${ended} ${target}` : decision ? (decision.decision === 'deny' ? `Declined ${target}` : `Allowed ${target}`) : `Waiting to allow ${target}`
   }
-  if (isUserInput(approval)) return decision ? (decision.decision === 'deny' ? 'Input request declined' : 'Answers submitted') : 'Waiting for your input'
+  if (isUserInput(approval)) return ended ? `${ended} input request` : decision ? (decision.decision === 'deny' ? 'Input request declined' : 'Answers submitted') : 'Waiting for your input'
   const notesTasks = notesTasksConsent(approval)
   if (notesTasks && notesTasks.summary)
-    return `${decision ? (decision.decision === 'deny' ? 'Declined: ' : 'Allowed: ') : 'Waiting to allow: '}${notesTasks.summary}`
-  return `${decision ? (decision.decision === 'deny' ? 'Declined ' : 'Approved ') : 'Waiting to approve '}${approval.summary || approval.tool_name}`
+    return ended ? `${ended} ${notesTasks.summary}` : `${decision ? (decision.decision === 'deny' ? 'Declined: ' : 'Allowed: ') : 'Waiting to allow: '}${notesTasks.summary}`
+  return ended ? `${ended} ${approval.summary || approval.tool_name}` : `${decision ? (decision.decision === 'deny' ? 'Declined ' : 'Approved ') : 'Waiting to approve '}${approval.summary || approval.tool_name}`
 }
 
 export const isTaskActive = (task: RuntimeTask) => task.status === 'pending' || task.status === 'running' || task.status === 'waiting' || task.status === 'stopping'

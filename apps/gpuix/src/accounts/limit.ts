@@ -52,6 +52,10 @@ export interface AccountAway {
   account?: UnifiedAccount
   /** Its name, when known. */
   name: string | null
+  /** Why it can't be used, when the daemon said (a lender's message). */
+  reason?: string
+  /** When the status was last checked; a new episode re-shows a dismissed banner. */
+  checkedAt?: string
 }
 
 /** Whether the machine's account list says the login can't be used: removed there, signed out, or its lender away. */
@@ -87,5 +91,5 @@ export function accountAway(machines: readonly MachineAccounts[], groups: readon
   if (!(unavailable ?? listedAway(machines, machineId, provider, instance))) return null
   const summary = machines.find((m) => m.machineId === machineId)?.accounts.find((a) => a.provider.kind === provider.kind && a.provider.instance === instance)
   const account = accountAt(groups, machineId, { kind: provider.kind, instance })
-  return { provider: { kind: provider.kind, instance }, ...(account && !account.terminalOnly ? { account } : {}), name: account && !account.terminalOnly ? account.name : summary && instance !== CLI_INSTANCE ? summary.name : null }
+  return { provider: { kind: provider.kind, instance }, ...(account && !account.terminalOnly ? { account } : {}), name: account && !account.terminalOnly ? account.name : summary && instance !== CLI_INSTANCE ? summary.name : null, ...(summary?.broker?.message ? { reason: summary.broker.message } : {}), ...(summary?.checked_at ? { checkedAt: summary.checked_at } : {}) }
 }
