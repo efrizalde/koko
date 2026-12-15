@@ -372,7 +372,20 @@ mod schedule_tests {
         let first = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
         let thread_id = first.thread_id.unwrap();
         // Wait until the live session exists, so steering is not refused while the agent starts.
-        eventually(|| async { t.fixture.orchestrator.inner.sessions.lock().await.get(&thread_id).cloned() }).await;
+        for _ in 0..200 {
+            if t.fixture.orchestrator.inner.sessions.lock().await.contains_key(&thread_id) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(
+            t.fixture.orchestrator.inner.sessions.lock().await.contains_key(&thread_id),
+            "no live session: first {first:?}, threads {:?}, drivers {}, sessions {:?}, events {:?}",
+            t.threads(),
+            t.drivers.lock().unwrap().len(),
+            t.fixture.orchestrator.inner.sessions.lock().await.keys().collect::<Vec<_>>(),
+            t.fixture.store.events_for_thread(thread_id).unwrap().iter().map(|event| format!("{:?}", event.payload)).collect::<Vec<_>>()
+        );
         // The turn is still running: the next run steers into it instead of waiting behind it.
         let steered = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
         assert_eq!(
