@@ -91,6 +91,7 @@ async fn pinned_running_waiting_and_other_project_children_stay_active() {
     let mut elsewhere = fixture.project.clone();
     elsewhere.id = Uuid::now_v7();
     elsewhere.name = "elsewhere".into();
+    elsewhere.path = format!("{}/elsewhere", fixture.project.path);
     fixture.store.project_insert(&elsewhere).unwrap();
     other_project.project_id = elsewhere.id;
     // A new row, so the project change lands (an upsert keeps project_id);
