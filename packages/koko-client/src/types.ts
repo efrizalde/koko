@@ -4842,6 +4842,8 @@ export interface PrViewer {
   can_disable_auto_merge: boolean
   /** May take a draft out of draft. */
   can_mark_ready: boolean
+  /** May rename the title. Absent from older daemons: show no rename pencil. */
+  can_rename?: boolean
   /** Allowed merge methods in the order squash, merge, rebase. */
   merge_methods: MergeMethod[]
   /** The signed-in account's login, when the host said. */
@@ -4927,13 +4929,16 @@ export type PrActionKind =
   | "enqueue"
   | "dequeue"
   | "update_branch"
-  | "mark_ready";
+  | "mark_ready"
+  | "rename";
 export interface PrInlineComment { path: string; line: number; side: string; body: string }
 export interface PrActionParams { project_id: ProjectId; number: number; action: PrActionKind; body?: string; inline_comments?: PrInlineComment[]; head_sha?: string; thread_id?: ThreadId; for_repair?: boolean; repo?: string
   /** `merge` and `enable_auto_merge`: squash (default) | merge | rebase. */
   merge_method?: MergeMethod
   /** `merge`: bypass branch protection ("Merge anyway"); GitHub refuses unless the account may. */
   admin?: boolean
+  /** `rename`: the new title. */
+  title?: string
 }
 
 // GitHub Actions (ADE-97): workflow runs, jobs and steps, bounded job logs, reruns, cancel and dispatch.
