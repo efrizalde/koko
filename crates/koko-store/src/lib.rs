@@ -56,7 +56,7 @@ pub use tasks::{
 pub use thread_history::{ThreadHistoryMessage, ThreadHistoryReadPage, ThreadHistorySearchPage, ThreadSearchFilters};
 pub use transcript_page::{
     WHOLE_TURN_EXTRA_ENTRIES, transcript_entry_bytes, transcript_page, transcript_page_budget_ref, transcript_page_ref,
-    transcript_page_ref_with,
+    transcript_page_ref_with, with_opening_prompt,
 };
 
 pub use projection::{

@@ -2079,6 +2079,22 @@ pub struct TranscriptPageBudget {
     pub max_rows: u32,
     pub max_bytes: u32,
 }
+/// The skipped middle of a turn too long for the opening page (#532): the page
+/// carries the turn's starting message, then this gap, then its latest rows.
+/// `next_before_seq` still points at the first loaded row after the gap, so
+/// ordinary older paging fills the gap (deduplicating the starting message)
+/// and then continues into earlier history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct TranscriptOpeningGap {
+    pub turn_id: crate::TurnId,
+    /// Sequence of the starting message the page pulled in.
+    pub after_seq: crate::EventSeq,
+    /// Sequence of the first loaded row after the gap.
+    pub before_seq: crate::EventSeq,
+    /// Rows between the starting message and the loaded tail.
+    pub skipped_rows: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct ThreadsGetResult {
     #[serde(default)]
@@ -2099,6 +2115,9 @@ pub struct ThreadsGetResult {
     /// Cursor for the next older page; absent when all earlier entries are present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_before_seq: Option<crate::EventSeq>,
+    /// Present only on an opening page whose one turn outgrew the page (#532).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opening_gap: Option<TranscriptOpeningGap>,
     pub pending_approvals: Vec<ApprovalRequest>,
     /// Durable latest-state task projection for this thread.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

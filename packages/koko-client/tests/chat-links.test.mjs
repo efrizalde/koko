@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { chatLink, kokoRef, kokoRefsIn, splitKokoRefs } from "../src/chatLinks.ts";
-import { createHistoryPagingGate, EARLIER_HISTORY_ENTRIES, EARLIER_HISTORY_PAGE, historyPageShowedNothing, historyTop } from "../src/historyPaging.ts";
+import { createHistoryPagingGate, EARLIER_HISTORY_ENTRIES, EARLIER_HISTORY_PAGE, historyPageShowedNothing, historyTop, openAnchor, openingGapFilled } from "../src/historyPaging.ts";
 
 test("chat references separate connected files from external URLs and preserve location suffixes", () => {
   for (const [input, path, line] of [
@@ -120,4 +120,23 @@ test("a scheme-like directory with no separator before it, or a web URL, is not 
   assert.deepEqual(chatLink("file:///work/a,b.ts"), { kind: "file", path: "/work/a,b.ts" });
   const url = "https://example.com/?files=a.ts,file:///b.ts";
   assert.deepEqual(chatLink(url), { kind: "external", url });
+});
+
+test("opening at the last message is opt-in and yields to restore and notifications", () => {
+  const long = { enabled: true, restored: false, replyHeight: 2000, viewportHeight: 800 };
+  assert.equal(openAnchor(long), "last-message");
+  assert.equal(openAnchor({ ...long, enabled: false }), "tail", "off by default behaves as today");
+  assert.equal(openAnchor({ ...long, restored: true }), "restore", "a scrolled-up place wins");
+  assert.equal(openAnchor({ ...long, notification: true }), "tail", "notification opens are unchanged");
+  assert.equal(openAnchor({ ...long, replyHeight: 800 }), "tail", "a short reply stays at the end");
+  assert.equal(openAnchor({ ...long, viewportHeight: 0 }), "tail", "unmeasured viewport does not guess");
+});
+
+test("the opening gap clears only when paging reaches its starting message", () => {
+  const gap = { after_seq: 4 };
+  assert.equal(openingGapFilled(gap, 16), false);
+  assert.equal(openingGapFilled(gap, 5), false);
+  assert.equal(openingGapFilled(gap, 4), true);
+  assert.equal(openingGapFilled(gap, null), true);
+  assert.equal(openingGapFilled(null, 16), false);
 });

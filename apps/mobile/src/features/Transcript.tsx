@@ -225,12 +225,14 @@ export const TranscriptRow = memo(function TranscriptRow({
   focused,
   expansions,
   onToggleWork,
+  onLoadGap,
 }: {
   row: TurnRow;
   threadId: string;
   focused: boolean;
   expansions: Map<string, boolean>;
   onToggleWork: (turnId: string) => void;
+  onLoadGap?: () => void;
 }) {
   const { colors } = useTheme();
   const [visible, setVisible] = useState(false);
@@ -238,6 +240,17 @@ export const TranscriptRow = memo(function TranscriptRow({
     useCallback((token) => setVisible(token.isViewable), []),
     "transcript",
   );
+  if (row.kind === "gap")
+    return (
+      <View style={{ paddingTop: space.md, flexDirection: "row", alignItems: "center", gap: space.sm }}>
+        <T variant="footnote" tone="secondary" style={{ flexShrink: 1 }}>
+          {`${row.skippedRows} earlier ${row.skippedRows === 1 ? "row" : "rows"} in this turn ${row.skippedRows === 1 ? "isn't" : "aren't"} loaded`}
+        </T>
+        <Tap label="Load the skipped part of this turn" onPress={onLoadGap} hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}>
+          <T variant="footnote" style={{ fontWeight: "600" }}>Load</T>
+        </Tap>
+      </View>
+    );
   if (row.kind === "work")
     return (
       <View style={{ paddingTop: space.md }}>

@@ -1,4 +1,5 @@
-import { createHistoryPagingGate, HISTORY_PREFETCH_SCREENS } from "../../../../packages/koko-client/src/historyPaging";
+import { createHistoryPagingGate, HISTORY_PREFETCH_SCREENS, openAnchor } from "../../../../packages/koko-client/src/historyPaging";
+import { useOpenAtLastMessage } from "../../src/state/openAtLast";
 import { isCoordinatorThread } from "../../../../packages/koko-client/src/coordinator";
 import { canSteer } from "../../../../packages/koko-client/src/steering";
 import { isChildThread, isSubagentThread, subagentThreadPhase } from "../../../../packages/koko-client/src/subagents";
@@ -276,6 +277,7 @@ function ThreadScreenBody() {
   const [error, setError] = useState<ProblemModel | "">("");
   // A saved reading place (#397) starts the list away from the end, so
   // follow-to-bottom cannot yank it before the restore decision below.
+  const openAtLast = useOpenAtLastMessage();
   const [away, setAway] = useState(
     () => !!readReadingPosition(machineHub().machineOfThread(id) ?? "", id),
   );
@@ -283,6 +285,12 @@ function ThreadScreenBody() {
   const [following, setFollowing] = useState(
     () => !readReadingPosition(machineHub().machineOfThread(id) ?? "", id),
   );
+  // Hidden until the open-at-last-message decision lands (#532), so the tail
+  // never flashes before the anchor scroll.
+  const [aligning, setAligning] = useState(
+    () => openAtLast && !readReadingPosition(machineHub().machineOfThread(id) ?? "", id),
+  );
+  const [listHeight, setListHeight] = useState(0);
   const [historyError, setHistoryError] = useState<ProblemModel | "">("");
   const expansions = useRef(new Map<string, boolean>()).current;
   const [expandedTurns, setExpandedTurns] = useState<ReadonlySet<string>>(
@@ -299,8 +307,8 @@ function ThreadScreenBody() {
   const transcriptBlocks = useMemo(() => withPending(snapshot.blocks, pendingSent), [snapshot.blocks, pendingSent]);
   useEffect(() => settlePending(id, snapshot.blocks), [id, snapshot.blocks]);
   const baseRows = useMemo(
-    () => projectRows(transcriptBlocks, expandedTurns),
-    [projectRows, transcriptBlocks, expandedTurns],
+    () => projectRows(transcriptBlocks, expandedTurns, snapshot.openingGap),
+    [projectRows, transcriptBlocks, expandedTurns, snapshot.openingGap],
   );
   const projectOutgoing = useMemo(() => createOutgoingProjection(), [id]);
   const outgoingRows = useMemo(
@@ -320,6 +328,7 @@ function ThreadScreenBody() {
     const saved = readReadingPosition(machineHub().machineOfThread(id) ?? "", id);
     setFollowing(!saved);
     setAway(!!saved);
+    setAligning(openAtLast && !saved);
     userScrolled.current = false;
     nearEnd.current = !saved;
     expansions.clear();
@@ -549,6 +558,50 @@ function ThreadScreenBody() {
     // Rows and seqs are read live inside run(); this decides once per visit.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, readingScope, snapshot.loaded, connection.open, restoreDeadline, rowsReady, caughtUp]);
+
+  // Open at your last message (#532): with no saved place (restore wins above)
+  // and the setting on, anchor on the last user message when the reply below
+  // it is taller than the screen; a short reply stays at the end following.
+  const anchoredFor = useRef("");
+  const anchorPages = useRef(0);
+  useEffect(() => { anchoredFor.current = ""; anchorPages.current = 0; }, [id]);
+  useEffect(() => {
+    if (!aligning) return;
+    const timer = setTimeout(() => { anchoredFor.current = id; setAligning(false); setFollowing(true); }, 1500);
+    return () => clearTimeout(timer);
+  }, [aligning, id]);
+  useEffect(() => {
+    if (!openAtLast || !snapshot.loaded || !rows.length || !listHeight) return;
+    if (anchoredFor.current === id) return;
+    if (userScrolled.current) { anchoredFor.current = id; setAligning(false); return; }
+    if (readReadingPosition(readingScope, id)) { anchoredFor.current = id; setAligning(false); return; }
+    let index = -1;
+    for (let i = rows.length - 1; i >= 0; i--) {
+      const row = rows[i]!;
+      if (row.kind === "block" && row.block.kind === "user") { index = i; break; }
+    }
+    if (index < 0 && snapshot.nextBeforeSeq !== null && anchorPages.current < 8) {
+      if (!snapshot.loadingEarlier) { anchorPages.current++; void loadEarlier(id).catch(() => undefined); }
+      return;
+    }
+    anchoredFor.current = id;
+    setAligning(false);
+    if (index < 0) return;
+    let replyHeight = (rows.length - index) * 170;
+    try {
+      const state = list.current?.getState();
+      const top = state?.positionByKey(rows[index]!.key);
+      if (state && top !== undefined && state.contentLength > top) replyHeight = state.contentLength - top;
+    } catch {
+      // The row-count estimate still separates a long reply from a short one.
+    }
+    const decision = openAnchor({ enabled: true, restored: false, replyHeight, viewportHeight: listHeight });
+    if (decision !== "last-message") { setFollowing(true); setAway(false); return; }
+    setFollowing(false);
+    setAway(true);
+    nearEnd.current = false;
+    requestAnimationFrame(() => list.current?.scrollToIndex({ index, animated: false, viewPosition: 0 }));
+  }, [id, openAtLast, snapshot.loaded, snapshot.nextBeforeSeq, snapshot.loadingEarlier, rows, listHeight, readingScope]);
   // Leaving the thread or backgrounding the app keeps the latest place.
   useEffect(() => {
     const sub = AppState.addEventListener("change", (next) => {
@@ -602,6 +655,11 @@ function ThreadScreenBody() {
       setError(problemFor(e, "stop the agent", { params: { thread_id: id } })),
     );
   }, [id]);
+  const loadGap = useCallback(() => {
+    setFollowing(false);
+    setHistoryError("");
+    void loadEarlier(id).catch((e) => setHistoryError(problemFor(e, "load earlier messages", { params: { thread_id: id } })));
+  }, [id]);
   const renderItem = useCallback(
     ({ item }: { item: TurnRow }) => (
       <TranscriptRow
@@ -610,18 +668,35 @@ function ThreadScreenBody() {
         focused={focused}
         expansions={expansions}
         onToggleWork={toggleWork}
+        onLoadGap={loadGap}
       />
     ),
-    [id, focused, expansions, toggleWork],
+    [id, focused, expansions, toggleWork, loadGap],
   );
-  const jump = useCallback(() => {
-    setFollowing(true);
+  const jump = useCallback((anchor = false) => {
     userScrolled.current = false;
+    // With the setting on, sending moves the anchor to the new message (#532).
+    if (anchor && openAtLast) {
+      const rowsNow = readingLive.current.rows;
+      let index = -1;
+      for (let i = rowsNow.length - 1; i >= 0; i--) {
+        const row = rowsNow[i]!;
+        if (row.kind === "block" && row.block.kind === "user") { index = i; break; }
+      }
+      if (index >= 0) {
+        setFollowing(false);
+        setAway(true);
+        nearEnd.current = false;
+        requestAnimationFrame(() => list.current?.scrollToIndex({ index, animated: false, viewPosition: 0 }));
+        return;
+      }
+    }
+    setFollowing(true);
     setAway(false);
     list.current?.scrollToEnd({ animated: false });
-  }, []);
+  }, [openAtLast]);
   useEffect(() => {
-    if (outgoing) jump();
+    if (outgoing) jump(true);
   }, [outgoing?.id, jump]);
   // When a turn ends, completed work folds into a single row and the iOS list can
   // strand its native scroll anchor at the top. If the reader was following the
@@ -662,7 +737,7 @@ function ThreadScreenBody() {
         message,
       });
       steeringAttempt.current = null;
-      jump();
+      jump(true);
       return { threadId: id, messageId: receipt.message_id };
     },
     [id, jump],
@@ -710,7 +785,7 @@ function ThreadScreenBody() {
         const receipt = await sendWithPending(id, message);
         return receipt ? { threadId: id, messageId: receipt.message_id } : undefined;
       }
-      jump();
+      jump(true);
     },
     [id, thread?.status, queued.length, jump, subagent],
   );
@@ -793,6 +868,7 @@ function ThreadScreenBody() {
               }
             }}
             initialScrollAtEnd
+            style={{ opacity: aligning ? 0 : 1 }}
             estimatedItemSize={170}
             drawDistance={400}
             recycleItems={false}
@@ -846,7 +922,7 @@ function ThreadScreenBody() {
               captureReading();
             }}
             scrollEventThrottle={16}
-            onLayout={(event) => { scrollGeometry.current.height = event.nativeEvent.layout.height; }}
+            onLayout={(event) => { scrollGeometry.current.height = event.nativeEvent.layout.height; setListHeight(event.nativeEvent.layout.height); }}
             onStartReached={({ distanceFromStart }) => {
               scrollGeometry.current.distance = distanceFromStart;
               prefetchEarlier();
