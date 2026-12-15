@@ -64,6 +64,7 @@ import {
   createTurnRows,
   type TurnRow,
 } from "../../src/state/turnRows";
+import { useTranscriptDensity } from "../../src/state/transcriptDensity";
 import { clearPinJump, pendingPinJump, pinNeedsExpand, pinRowIndex, subscribePinJump } from "../../src/state/pins";
 import { flushReadingPositions, readReadingPosition, rememberReadingPosition } from "../../src/state/readingPosition";
 import { planRestore, restoreOffset, scrollSample } from "../../src/state/readingPositionModel";
@@ -302,13 +303,16 @@ function ThreadScreenBody() {
     [app.error, app.activeId],
   );
   const projectRows = useMemo(() => createTurnRows(id), [id]);
+  // Transcript density (#38): this device's choice applies to the row
+  // projection at once; the list keeps its place through its row keys.
+  const { density } = useTranscriptDensity();
   // Failed follow-ups stay as bubbles with Retry and Edit until the real message arrives.
   const pendingSent = usePendingSends(id);
   const transcriptBlocks = useMemo(() => withPending(snapshot.blocks, pendingSent), [snapshot.blocks, pendingSent]);
   useEffect(() => settlePending(id, snapshot.blocks), [id, snapshot.blocks]);
   const baseRows = useMemo(
-    () => projectRows(transcriptBlocks, expandedTurns, snapshot.openingGap),
-    [projectRows, transcriptBlocks, expandedTurns, snapshot.openingGap],
+    () => projectRows(transcriptBlocks, expandedTurns, density, snapshot.openingGap),
+    [projectRows, transcriptBlocks, expandedTurns, density, snapshot.openingGap],
   );
   const projectOutgoing = useMemo(() => createOutgoingProjection(), [id]);
   const outgoingRows = useMemo(
