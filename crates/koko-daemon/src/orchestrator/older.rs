@@ -201,7 +201,7 @@ impl Orchestrator {
             }
             None => {
                 self.inner.store.thread_unarchive(thread_id, Utc::now())?;
-                self.update_thread(self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("Thread not found.")))?
+                self.update_thread(self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("Thread not found."))?)?
             }
         };
         // Exactly the batch that went with it (#457): each carries this
