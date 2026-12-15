@@ -532,6 +532,24 @@ export function DraftComposer({ tray, extras = {} }: { tray?: ReactNode; extras?
             if (live()) void selectPaneThread(pane.id, id)
             return
           }
+          if (target && target.state !== 'online') {
+            // An away machine's chat is saved in this machine's outbox before the draft page is
+            // left: a failed local write throws here, so the draft and its attachments stay put
+            // with the error and no waiting chat is shown. A context switch during the write
+            // publishes nothing into the new context; the stored item restores on return.
+            const messageId = crypto.randomUUID()
+            const result = await create(sent, messageId)
+            if (!live()) return
+            clearQuotedFrom()
+            drafts.drop(draftKey)
+            extras.onLaunch?.(threadId, snapshot)
+            let first = true
+            launchNewChat({ paneId: pane.id, threadId, thread, message: sent, worktree, messageId, machine: { id: target.machineId, name: target.name }, create: async (firstMessage, firstId) => {
+              if (first) { first = false; return result }
+              return create(firstMessage, firstId)
+            } })
+            return
+          }
           // The prompt now belongs to the thread: drop the saved draft before the page switches, so no composer reloads it.
           clearQuotedFrom()
           drafts.drop(draftKey)
