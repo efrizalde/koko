@@ -10,7 +10,7 @@ import { fstatSync, readFileSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { render, useGpuixRequired } from '@gpuix/react'
 import { useEffect, useState, type ReactNode } from 'react'
-import { onWindowKeyDown } from './nav/keys.ts'
+import { onWindowKeyDown, onWindowKeyUp } from './nav/keys.ts'
 import { clearQuoteSelection, noteWindowSelectionChange } from './transcript/quoteSelection.ts'
 import { installSelectionKeys } from './transcript/selectionActions.ts'
 import { markUserInput } from './platform/userInput.ts'
@@ -169,6 +169,8 @@ render(
     show: !hasSavedFrame(),
     // Window shortcuts (⌘N, ⌘B, ⌘K, ⌘[ ⌘], ⌘↑, ⌘,): `nav/keys.ts`.
     onKeyDown: (event) => { markUserInput(); onWindowKeyDown(event) },
+    // The recent-thread switcher's hold release, where no modifier reader exists (#553).
+    onKeyUp: (event) => { onWindowKeyUp(event) },
     // A collapsed text selection takes its selection toolbar with it (`transcript/quoteSelection.ts`).
     onSelectionChange: (event) => {
       noteWindowSelectionChange(!!event.value)

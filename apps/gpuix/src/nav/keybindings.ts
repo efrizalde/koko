@@ -33,7 +33,19 @@ export const SELECTION_COMMANDS: readonly BindableCommand[] = [
   { id: 'start-side-chat-from-selection', label: 'Start side chat from selection', defaultChord: 'mod+shift+j' },
 ]
 
-const COMMANDS = new Map(SELECTION_COMMANDS.map((command) => [command.id, command]))
+/**
+ * Navigation commands with a shipped chord (#553). The recent-thread
+ * switcher's default is ⌘O (Ctrl+O elsewhere): free on every platform, and
+ * clear of ⌃Tab, which cycles the open thread's tabs. Rebinding it here is
+ * what makes the chord configurable like the selection commands; a binding
+ * with no hold modifier (a bare key, or Shift alone) switches at once
+ * instead of holding to preview (`nav/threadSwitcher.ts`).
+ */
+export const NAV_COMMANDS: readonly BindableCommand[] = [
+  { id: 'recent-thread-switcher', label: 'Switch to recent thread', defaultChord: 'mod+o' },
+]
+
+const COMMANDS = new Map([...SELECTION_COMMANDS, ...NAV_COMMANDS].map((command) => [command.id, command]))
 
 /** Parse `mod+shift+q` / `alt+q` / `q`; null when the string names no chord. */
 export function parseChord(text: string | null | undefined): Chord | null {
@@ -92,6 +104,7 @@ export const BUILTIN_CHORDS: readonly { chord: string; label: string }[] = [
   { chord: 'mod+shift+u', label: 'Mark unread' },
   { chord: 'mod+shift+a', label: 'Next thread needing attention' },
   { chord: 'mod+shift+c', label: 'Copy link or path' },
+  { chord: 'mod+o', label: 'Switch to recent thread' },
   { chord: 'mod+\\', label: 'Split' },
   { chord: 'mod+shift+\\', label: 'Split vertically' },
   { chord: 'mod+[', label: 'Back' },
