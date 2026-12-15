@@ -2950,6 +2950,8 @@ export type ScheduleId = string;
 export type ScheduleTiming =
   | { kind: "once"; at: string }
   | { kind: "every_hours"; hours: number; from: string }
+  /** Due `minutes` after the previous run finishes. */
+  | { kind: "after_finish"; minutes: number }
   | { kind: "daily"; time: string }
   /** `days`: 0 is Sunday. */
   | { kind: "weekly"; days: number[]; time: string }
@@ -3037,7 +3039,7 @@ export interface Schedule extends ScheduleDraft {
   home_machine_id?: string;
   /** Why the daemon paused it on its own (the kept thread moved), worded for a person. */
   paused_reason?: string | null;
-  /** Why a due run is waiting before it starts (a confirmed wake after sleep), worded for a person. Set by the home daemon while the wait lasts. */
+  /** Why a due run is waiting before it starts (a confirmed wake after sleep, or a free run slot), worded for a person. Set by the home daemon while the wait lasts. */
   waiting_reason?: string | null;
   /** Where the kept thread went, when the schedule is paused because it moved. */
   moved_thread?: MovedThreadTarget | null;

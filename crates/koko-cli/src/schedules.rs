@@ -35,6 +35,9 @@ pub struct CreateArgs {
     /// Every N hours from now.
     #[arg(long)]
     every_hours: Option<u32>,
+    /// Every N minutes after the previous run finishes.
+    #[arg(long)]
+    after_finish_minutes: Option<u32>,
     /// Every day at HH:MM.
     #[arg(long)]
     daily: Option<String>,
@@ -79,7 +82,7 @@ pub enum SchedulesCmd {
         #[arg(long, short)]
         project: Option<String>,
     },
-    /// Create a schedule. Give exactly one of --at, --every-hours, --daily, --weekly or --cron.
+    /// Create a schedule. Give exactly one of --at, --every-hours, --after-finish-minutes, --daily, --weekly or --cron.
     Create(Box<CreateArgs>),
     /// Run a schedule now, outside its timing.
     Run { id: ScheduleId },
@@ -103,6 +106,8 @@ fn timing_label(timing: &ScheduleTiming) -> String {
         ScheduleTiming::Once { at } => format!("once at {}", at.with_timezone(&Local).format("%Y-%m-%d %H:%M")),
         ScheduleTiming::EveryHours { hours: 1, .. } => "every hour".into(),
         ScheduleTiming::EveryHours { hours, .. } => format!("every {hours} hours"),
+        ScheduleTiming::AfterFinish { minutes: 1 } => "1 minute after each run finishes".into(),
+        ScheduleTiming::AfterFinish { minutes } => format!("{minutes} minutes after each run finishes"),
         ScheduleTiming::Daily { time } => format!("daily at {time}"),
         ScheduleTiming::Weekly { days, time } => {
             format!("{} at {time}", days.iter().filter_map(|day| DAYS.get(*day as usize)).copied().collect::<Vec<_>>().join(", "))
@@ -112,10 +117,11 @@ fn timing_label(timing: &ScheduleTiming) -> String {
 }
 
 fn render(schedule: &Schedule) {
-    let next = match (schedule.enabled, schedule.next_run_at) {
-        (false, _) => "paused".to_string(),
-        (true, Some(next)) => format!("next {}", next.with_timezone(&Local).format("%a %Y-%m-%d %H:%M")),
-        (true, None) => "done".to_string(),
+    let next = match (&schedule.waiting_reason, schedule.enabled, schedule.next_run_at) {
+        (Some(reason), _, _) => reason.clone(),
+        (_, false, _) => "paused".to_string(),
+        (_, true, Some(next)) => format!("next {}", next.with_timezone(&Local).format("%a %Y-%m-%d %H:%M")),
+        (_, true, None) => "waiting for the current run to finish".to_string(),
     };
     println!("{}  {:<28} {:<26} {}", schedule.id, schedule.name, timing_label(&schedule.timing), next);
 }
@@ -137,20 +143,25 @@ fn parse_at(text: &str) -> Result<DateTime<Utc>> {
 fn timing_from(
     at: Option<String>,
     every_hours: Option<u32>,
+    after_finish_minutes: Option<u32>,
     daily: Option<String>,
     weekly: Option<String>,
     time: Option<String>,
     cron: Option<String>,
 ) -> Result<ScheduleTiming> {
-    let given =
-        [at.is_some(), every_hours.is_some(), daily.is_some(), weekly.is_some(), cron.is_some()].iter().filter(|given| **given).count();
+    let given = [at.is_some(), every_hours.is_some(), after_finish_minutes.is_some(), daily.is_some(), weekly.is_some(), cron.is_some()]
+        .iter()
+        .filter(|given| **given)
+        .count();
     if given != 1 {
-        return Err(anyhow!("Give exactly one of --at, --every-hours, --daily, --weekly or --cron."));
+        return Err(anyhow!("Give exactly one of --at, --every-hours, --after-finish-minutes, --daily, --weekly or --cron."));
     }
     Ok(if let Some(at) = at {
         ScheduleTiming::Once { at: parse_at(&at)? }
     } else if let Some(hours) = every_hours {
         ScheduleTiming::EveryHours { hours, from: Utc::now() }
+    } else if let Some(minutes) = after_finish_minutes {
+        ScheduleTiming::AfterFinish { minutes }
     } else if let Some(time) = daily {
         ScheduleTiming::Daily { time }
     } else if let Some(days) = weekly {
@@ -189,6 +200,7 @@ pub async fn run(client: &Client, cmd: SchedulesCmd, json: bool) -> Result<()> {
                 machine,
                 at,
                 every_hours,
+                after_finish_minutes,
                 daily,
                 weekly,
                 time,
@@ -203,7 +215,7 @@ pub async fn run(client: &Client, cmd: SchedulesCmd, json: bool) -> Result<()> {
                 prompt,
             } = *args;
             let project_id = crate::resolve_project(client, &project, false).await?;
-            let timing = timing_from(at, every_hours, daily, weekly, time, cron)?;
+            let timing = timing_from(at, every_hours, after_finish_minutes, daily, weekly, time, cron)?;
             let machine = match machine.as_deref() {
                 None => ScheduleMachine::Home,
                 Some("any") => ScheduleMachine::Any,
