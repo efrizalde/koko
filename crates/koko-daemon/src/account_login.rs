@@ -1053,7 +1053,8 @@ impl AccountLogins {
             // A named account that went to someone else waits for Keep; nothing about it changes before.
             let pending = instance != "default" && (changed.is_some() || duplicate_of.is_some());
             if !pending {
-                self.apply_sign_in_again(state, &provider_instance, &identity, Some(crate::account_identity::digest(&spec.env))).await;
+                self.apply_sign_in_again(state, &provider_instance, &identity, Some(crate::account_identity::context_digest(&context)))
+                    .await;
             }
             self.update(id, |login| {
                 login.signed_in = false;

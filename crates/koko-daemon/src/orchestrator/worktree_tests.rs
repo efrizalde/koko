@@ -322,6 +322,76 @@ async fn a_delivery_receipt_separated_from_its_checkout_by_a_scan_batch_is_honor
     fixture.orchestrator.workspace_transition_delivered(thread.id, pending).unwrap();
     let (_, pending) = fixture.orchestrator.workspace_transition_message(&thread, &message).unwrap();
     assert_eq!(pending, None, "the receipt across the batch boundary is honored");
+
+fn emit_persisted_task(
+    fixture: &Fixture,
+    thread: &Thread,
+    id: &str,
+    kind: RuntimeTaskKind,
+    status: RuntimeTaskStatus,
+    backgrounded: bool,
+) {
+    let now = chrono::Utc::now();
+    let task = RuntimeTask {
+        id: id.into(),
+        thread_id: thread.id,
+        origin_turn_id: Uuid::now_v7(),
+        started_seq: 0,
+        updated_seq: 0,
+        kind,
+        status,
+        title: id.into(),
+        detail: None,
+        provider_type: None,
+        parent_id: None,
+        tool_call_id: None,
+        provider_thread_id: None,
+        model: None,
+        effort: None,
+        backgrounded,
+        last_tool_name: None,
+        usage: None,
+        stats: RuntimeTaskStats::default(),
+        capabilities: RuntimeTaskCapabilities::default(),
+        started_at: now,
+        updated_at: now,
+        completed_at: (!status.is_active()).then_some(now),
+    };
+    let payload = if status.is_active() {
+        EventPayload::RuntimeTaskStarted { task }
+    } else {
+        EventPayload::RuntimeTaskCompleted { task }
+    };
+    fixture.orchestrator.emit(thread.id, None, payload).unwrap();
+}
+
+// Inspection and repair preparation require the lsof or /proc process-ownership backend.
+#[cfg(unix)]
+#[tokio::test]
+async fn persisted_tasks_block_worktree_inspection_but_backgrounded_processes_do_not_block_repair() {
+    let (fixture, thread) = ordinary_worktree_fixture().await;
+    let head = Repo::new(&thread.cwd).rev_parse("HEAD").await.unwrap();
+    record_pr_receipt(&fixture, &thread, 7, &head, true);
+    let params = repair_checkout_params(&thread, 7, &head);
+    let task_blocker = |blockers: &[String]| blockers.iter().any(|b| b.contains("Stop agents and background processes"));
+
+    // A finished task blocks neither check.
+    emit_persisted_task(&fixture, &thread, "finished", RuntimeTaskKind::Agent, RuntimeTaskStatus::Running, false);
+    emit_persisted_task(&fixture, &thread, "finished", RuntimeTaskKind::Agent, RuntimeTaskStatus::Completed, false);
+    assert!(!task_blocker(&fixture.orchestrator.worktree_inspect(thread.id).await.unwrap().blockers));
+    fixture.orchestrator.pr_checkout_at_head(&params, &head, thread.clone()).await.unwrap();
+
+    // A backgrounded process blocks inspection, but repair preparation exempts it.
+    emit_persisted_task(&fixture, &thread, "bg-process", RuntimeTaskKind::Process, RuntimeTaskStatus::Running, true);
+    assert!(task_blocker(&fixture.orchestrator.worktree_inspect(thread.id).await.unwrap().blockers));
+    fixture.orchestrator.pr_checkout_at_head(&params, &head, thread.clone()).await.unwrap();
+
+    // A backgrounded monitor is exempt too; a foreground agent is not.
+    emit_persisted_task(&fixture, &thread, "bg-monitor", RuntimeTaskKind::Monitor, RuntimeTaskStatus::Waiting, true);
+    fixture.orchestrator.pr_checkout_at_head(&params, &head, thread.clone()).await.unwrap();
+    emit_persisted_task(&fixture, &thread, "agent", RuntimeTaskKind::Agent, RuntimeTaskStatus::Running, true);
+    let error = fixture.orchestrator.pr_checkout_at_head(&params, &head, thread.clone()).await.unwrap_err();
+    assert!(error.to_string().contains("Finish foreground tasks"), "{error}");
 }
 
 // Repair preparation requires the lsof or /proc process-ownership backend.
@@ -506,6 +576,37 @@ async fn a_worktree_that_fails_half_way_can_be_created_again_with_the_same_id() 
     run_git(&fixture.root, &["config", "--unset", "core.hooksPath"]);
     let wt = fixture.orchestrator.create_worktree(&fixture.project, thread.id, None).await.unwrap();
     assert_eq!(Repo::new(&wt.path).current_branch().await, Some(format!("koko/{}", thread.id)));
+}
+
+/// Workspace creation and the first checkpoint snapshot (the first send's
+/// preparation) succeed on an empty commit and on a sparse checkout that
+/// excludes every tracked file, instead of bouncing the first message.
+#[tokio::test]
+async fn empty_and_sparse_only_worktrees_accept_the_first_snapshot() {
+    // Empty commit.
+    let mut fixture = Fixture::new();
+    std::fs::create_dir_all(&fixture.root).unwrap();
+    run_git(&fixture.root, &["init", "-q"]);
+    run_git(&fixture.root, &["config", "core.autocrlf", "false"]);
+    run_git(&fixture.root, &["commit", "-q", "--allow-empty", "-m", "empty"]);
+    fixture.project.is_git = true;
+    fixture.store.project_update(&fixture.project).unwrap();
+    let thread = fixture.thread(ThreadStatus::Idle);
+    let wt = fixture.orchestrator.create_worktree(&fixture.project, thread.id, None).await.unwrap();
+    Repo::new(&wt.path).snapshot("first").await.unwrap();
+
+    // Sparse checkout excluding every tracked file.
+    let mut fixture = Fixture::new();
+    init_project_repo(&fixture.root);
+    run_git(&fixture.root, &["config", "core.sparseCheckout", "true"]);
+    std::fs::write(fixture.root.join(".git/info/sparse-checkout"), "/*\n!/*\n").unwrap();
+    run_git(&fixture.root, &["read-tree", "-mu", "HEAD"]);
+    fixture.project.is_git = true;
+    fixture.store.project_update(&fixture.project).unwrap();
+    let thread = fixture.thread(ThreadStatus::Idle);
+    let wt = fixture.orchestrator.create_worktree(&fixture.project, thread.id, None).await.unwrap();
+    assert!(!PathBuf::from(&wt.path).join("tracked.txt").exists(), "the sparse scope holds no file");
+    Repo::new(&wt.path).snapshot("first").await.unwrap();
 }
 
 #[cfg(windows)]

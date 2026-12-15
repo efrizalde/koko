@@ -75,6 +75,10 @@ test("requests go to the machine that owns the thing, with that machine's own to
   assert.deepEqual(requests.assetSource("a 1"), { uri: "http://localhost/assets/a%201", headers: { authorization: "Bearer fixture" } });
   // A machine, or a thread listed on it.
   assert.deepEqual(requests.assetSource("a1", { machineId: "other" }), { uri: "https://other.example/assets/a1", headers: { authorization: "Bearer other-token" } });
+  // A tile's thumbnail is the same asset on the same machine, at the thumb route.
+  assert.equal(requests.assetThumbnailSource("a1", { machineId: "other" })?.uri, "https://other.example/assets/a1/thumb");
+  assert.equal(requests.agentImageThumbnailSource("t-other", "koko://asset/abc-123")?.uri, "https://other.example/assets/abc-123/thumb");
+  assert.equal(requests.agentImageThumbnailSource("thread", "/w/a.png"), undefined);
   assert.equal(requests.threadImageSource("t-other", "/w/a b.png")?.uri, "https://other.example/threads/t-other/image?path=%2Fw%2Fa%20b.png");
   assert.equal(requests.threadImageSource("thread", "x.png")?.headers.authorization, "Bearer fixture");
   assert.equal(requests.machineClient("other")?.request("/x").url, "https://other.example/x");

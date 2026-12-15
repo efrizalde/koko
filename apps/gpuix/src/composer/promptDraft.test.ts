@@ -116,6 +116,22 @@ describe('recallHistory', () => {
     ])
     expect(history.map((h) => h.draft.text)).toEqual(['first', 'second', 'third'])
   })
+
+  test('consecutive duplicates list once and attachment-only prompts are skipped', () => {
+    const attachment: ContentPart = { type: 'attachment', asset_id: 'a1' as never, name: 'log.txt', media_type: 'text/plain', size: 3 }
+    const history = recallHistory([
+      user('m1', [{ type: 'text', text: 'again' }]),
+      user('m2', [{ type: 'text', text: 'again' }]),
+      user('m3', [attachment]),
+      user('m4', [{ type: 'image', media_type: 'image/png', data: 'AAAA' }]),
+      user('m5', [{ type: 'text', text: 'other' }]),
+      user('m6', [{ type: 'text', text: 'again' }]),
+      // The same words with a different attachment are a different prompt.
+      user('m7', [{ type: 'text', text: 'again @file1' }, attachment]),
+      user('m8', [{ type: 'text', text: 'again @file1' }, attachment]),
+    ])
+    expect(history.map((h) => h.id)).toEqual(['m1', 'm5', 'm6', 'm7'])
+  })
 })
 
 describe('recall walk', () => {
@@ -133,7 +149,8 @@ describe('recall walk', () => {
     const up2 = recallUp(up1.state, history, up1.draft)
     expect(up2.kind === 'show' && up2.draft.text).toBe('first')
     if (up2.kind !== 'show') return
-    expect(recallUp(up2.state, history, up2.draft).kind).toBe('none')
+    // ↑ on the oldest entry is consumed without moving, so the caret stays.
+    expect(recallUp(up2.state, history, up2.draft).kind).toBe('stay')
     const down1 = recallDown(up2.state, history)
     expect(down1.kind === 'show' && down1.draft.text).toBe('second')
     if (down1.kind !== 'show') return
@@ -150,5 +167,58 @@ describe('recall walk', () => {
     if (up.kind !== 'show') throw new Error('expected show')
     expect(recallEdited(up.state, 'second').index).toBe(1)
     expect(recallEdited(up.state, 'second!').index).toBeNull()
+  })
+
+  test('attachments alone do not block the walk, and walking past the newest restores them exactly', () => {
+    const current = partsToDraft([
+      { type: 'attachment', asset_id: 'a9' as never, name: 'notes.txt', media_type: 'text/plain', size: 9 },
+    ])
+    const up = recallUp(idleRecall(), history, current)
+    if (up.kind !== 'show') throw new Error('expected show')
+    expect(up.draft.text).toBe('second')
+    expect(up.state.saved).toEqual(current)
+    const down = recallDown(up.state, history)
+    if (down.kind !== 'restore') throw new Error('expected restore')
+    expect(down.draft).toEqual(current)
+    expect(down.draft.attachments.map((a) => a.asset_id)).toEqual(['a9'])
+  })
+
+  test('a history that shrinks mid-browse clamps to the oldest entry instead of jumping', () => {
+    const longer = recallHistory([
+      user('m1', [{ type: 'text', text: 'first' }]),
+      user('m2', [{ type: 'text', text: 'second' }]),
+      user('m3', [{ type: 'text', text: 'third' }]),
+    ])
+    const up = recallUp(idleRecall(), longer, empty)
+    if (up.kind !== 'show') throw new Error('expected show')
+    expect(up.draft.text).toBe('third')
+    // A reload leaves only the two older prompts: both arrows land on the
+    // oldest remaining entry, not the newest and not the saved draft.
+    const shrunk = longer.slice(0, 2)
+    const clampedUp = recallUp(up.state, shrunk, up.draft)
+    expect(clampedUp.kind === 'show' && clampedUp.draft.text).toBe('first')
+    const clampedDown = recallDown(up.state, shrunk)
+    expect(clampedDown.kind === 'show' && clampedDown.draft.text).toBe('first')
+    // Nothing left at all: the saved draft comes back.
+    const gone = recallDown(up.state, [])
+    expect(gone.kind).toBe('restore')
+  })
+
+  test('a recalled prompt restores its tokens as tokens, matching Edit on the message', () => {
+    const parts: ContentPart[] = [
+      { type: 'text', text: 'fix ' },
+      { type: 'file_mention', path: 'src/app.ts' },
+      { type: 'text', text: ' with ' },
+      { type: 'skill', name: 'review', path: '/skills/review' },
+      { type: 'text', text: ' for ' },
+      { type: 'mention', name: 'login-task', path: 'tasks/login', display_name: 'Fix login' },
+    ]
+    const walk = recallHistory([user('m1', parts)])
+    const up = recallUp(idleRecall(), walk, empty)
+    if (up.kind !== 'show') throw new Error('expected show')
+    // The same draft Edit builds from the message's parts, chips included.
+    expect(up.draft).toEqual(partsToDraft(parts))
+    const refs = draftReferences(up.draft.references)
+    expect(buildStructuredTextParts(up.draft.text, refs.mentioned, [...refs.picked.values()], refs.threads, [], refs.mentions)).toEqual(parts)
   })
 })

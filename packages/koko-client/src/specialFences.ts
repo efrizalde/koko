@@ -79,7 +79,7 @@ function parseDetailsInner(rawInner: string): { summary: string; body: string } 
  * Finds the end index (exclusive, in `lines`) of a closed `<details>...</details>` block starting at line `start`,
  * skipping nested fenced code blocks so literal `</details>` inside code examples does not terminate early.
  */
-function findDetailsClose(lines: readonly string[], start: number): { closeLine: number; tagStart: number; inlineEnd: number } | null {
+function findDetailsClose(lines: readonly string[], start: number, tagName = 'details'): { closeLine: number; tagStart: number; inlineEnd: number } | null {
   let depth = 0
   let fence: { char: string; len: number } | null = null
   for (let i = start; i < lines.length; i++) {
@@ -94,7 +94,7 @@ function findDetailsClose(lines: readonly string[], start: number): { closeLine:
       continue
     }
     // Scan `<details` and `</details>` occurrences in left-to-right order on this line.
-    const tags = line.matchAll(/<\/?details\b[^>]*>/gi)
+    const tags = line.matchAll(new RegExp(`<\\/?${tagName}\\b[^>]*>`, 'gi'))
     for (const tag of tags) {
       if (tag[0].startsWith('</')) {
         depth--
@@ -107,6 +107,25 @@ function findDetailsClose(lines: readonly string[], start: number): { closeLine:
   return null
 }
 
+
+const MID_LINE_HTML_RE = /<(details|div)\b[^>]*>/i
+
+/** A `<details>`/`<div>` opened mid-line (prose before it), outside a code span, or null. */
+function midLineHtmlOpen(line: string): { tag: 'details' | 'div'; index: number; tagText: string } | null {
+  const match = MID_LINE_HTML_RE.exec(line)
+  if (!match || match.index === 0 || !line.slice(0, match.index).trim()) return null
+  if (line[match.index - 1] === '\\') return null
+  // An odd run of backticks before the tag means it sits inside a code span.
+  const ticks = line.slice(0, match.index).replace(/\\`/g, '').match(/`+/g)
+  if (ticks && ticks.reduce((sum, run) => sum + run.length, 0) % 2 === 1) return null
+  return { tag: match[1]!.toLowerCase() as 'details' | 'div', index: match.index, tagText: match[0] }
+}
+
+/** The line with details/div/summary tags removed, so enclosed text stays visible while a block streams. */
+function stripHtmlBlockTags(line: string): string {
+  return line.replace(/<\/summary\s*>/gi, ': ').replace(/<\/?(?:details|div|summary)\b[^>]*>/gi, '')
+}
+
 /**
  * Splits a Markdown string into prose segments, closed special fences (`diff`/`patch`, `mermaid`, `svg`,
  * `suggestion`), and closed top-level `<details>...</details>` disclosures. Unclosed blocks stay prose so
@@ -115,7 +134,8 @@ function findDetailsClose(lines: readonly string[], start: number): { closeLine:
 export function splitSpecialBlocks(source: string): SpecialMarkdownBlock[] | null {
   const hasFence = source.includes('```') || source.includes('~~~')
   const hasDetails = /<details\b/i.test(source)
-  if (!hasFence && !hasDetails) return null
+  const hasDiv = /<div\b/i.test(source)
+  if (!hasFence && !hasDetails && !hasDiv) return null
 
   const rawLines = source.split('\n')
   const lines = rawLines.map(stripCr)
@@ -124,6 +144,7 @@ export function splitSpecialBlocks(source: string): SpecialMarkdownBlock[] | nul
   let lifted = false
   let afterBlank = true
   let indentedCode = false
+  let strippingHtmlTags = false
 
   const flush = () => {
     const text = prose.join('\n')
@@ -184,6 +205,52 @@ export function splitSpecialBlocks(source: string): SpecialMarkdownBlock[] | nul
         }
       }
       i = close
+      continue
+    }
+
+    // A `<details>`/`<div>` opened mid-line: the native HTML handling can hide the enclosed
+    // text, so a closed details lifts like a line-start one, a closed div unwraps to its
+    // inner Markdown, and an unclosed one (still streaming) drops its tags so the text
+    // already arrived stays visible until the close lands.
+    const mid = midLineHtmlOpen(line)
+    if (mid) {
+      const closed = findDetailsClose(lines, i, mid.tag)
+      const before = line.slice(0, mid.index)
+      if (!closed) {
+        lifted = true
+        strippingHtmlTags = true
+        prose.push(stripHtmlBlockTags(rawLine))
+        afterBlank = false
+        continue
+      }
+      lifted = true
+      const startOffset = mid.index + mid.tagText.length
+      let rawInner: string
+      if (closed.closeLine === i) {
+        rawInner = line.slice(startOffset, closed.tagStart)
+      } else {
+        const closeLineText = lines[closed.closeLine]!
+        const middle = lines.slice(i + 1, closed.closeLine)
+        const lastHead = closed.tagStart > 0 ? closeLineText.slice(0, closed.tagStart) : ''
+        rawInner = [line.slice(startOffset), ...middle, lastHead].join('\n')
+      }
+      const tail = lines[closed.closeLine]!.slice(closed.inlineEnd)
+      if (mid.tag === 'details') {
+        if (before.trim()) prose.push(before.trimEnd())
+        flush()
+        const attrs = mid.tagText.slice('<details'.length, -1)
+        const isOpen = /\bopen(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?\b/i.test(attrs)
+        const { summary, body } = parseDetailsInner(rawInner)
+        out.push({ kind: 'details', summary, body, open: isOpen })
+        if (tail.trim()) prose.push(tail.trim())
+      } else {
+        prose.push(`${before}${rawInner}${tail}`)
+      }
+      i = closed.closeLine
+      continue
+    }
+    if (strippingHtmlTags && /<\/?(?:details|div|summary)\b/i.test(line)) {
+      prose.push(stripHtmlBlockTags(rawLine))
       continue
     }
 
@@ -287,7 +354,7 @@ export function splitStreamingSettledTail(text: string): { settled: string; tail
       break
     }
 
-    if (DETAILS_OPEN_RE.test(line)) {
+    if (DETAILS_OPEN_RE.test(line) || midLineHtmlOpen(line)?.tag === 'details') {
       const closed = findDetailsClose(clean, i)
       if (closed) {
         lastSettledEnd = closed.closeLine + 1

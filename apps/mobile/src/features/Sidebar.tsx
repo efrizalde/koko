@@ -361,6 +361,7 @@ export function Sidebar() {
     ...(attention.length
       ? [{ title: "Mark all as read", icon: "checkmark.circle" as const, onPress: () => dismissAttention(attention.map((i) => i.thread)) }]
       : []),
+    { title: "Schedules", icon: "calendar", onPress: () => router.navigate("/schedules") },
     { title: "Resume a session", icon: "clock.arrow.circlepath", onPress: () => router.navigate("/sessions") },
   ];
 

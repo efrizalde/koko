@@ -249,6 +249,16 @@ fn requires_step_up(state: &AppState, principal: &Principal, method: &str, scope
     ) {
         return false;
     }
+    // Gateway servers run commands on this machine and hold its credentials (#201).
+    if matches!(
+        method,
+        methods::McpGatewaySetEnabled::NAME
+            | methods::McpGatewaySaveServer::NAME
+            | methods::McpGatewayRemoveServer::NAME
+            | methods::McpGatewayCheck::NAME
+    ) {
+        return true;
+    }
     if scope == Scope::TerminalOperate {
         return !matches!(method, methods::TerminalsList::NAME | methods::TerminalsSubscribe::NAME | methods::TerminalsUnsubscribe::NAME);
     }

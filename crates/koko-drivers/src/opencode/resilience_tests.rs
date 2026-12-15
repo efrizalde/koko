@@ -1363,7 +1363,7 @@ async fn approvals_asked_while_the_stream_was_down_are_surfaced_and_answered_one
     let mut withdrawn: Vec<&str> = events
         .iter()
         .filter_map(|event| match event {
-            DriverEvent::PermissionWithdrawn { request_id } => Some(request_id.as_str()),
+            DriverEvent::PermissionWithdrawn { request_id, .. } => Some(request_id.as_str()),
             _ => None,
         })
         .collect();

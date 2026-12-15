@@ -30,6 +30,8 @@ import { Button, Empty, ErrorBanner, Field, Icon, IconButton, T, Tap } from "../
 import { showToast } from "../ui/Toast";
 import { MONO, gutter, radius, space, useTheme, type Colors } from "../ui/theme";
 import { Working } from "../ui/Working";
+import { useDiffDisplay } from "../state/diffDisplay";
+import { diffPaletteColors } from "../state/diffDisplayModel";
 
 const BADGE: Record<FileStatus, string> = {
   added: "A",
@@ -49,8 +51,8 @@ const STATUS_WORD: Record<FileStatus, string> = {
   type_changed: "Type changed",
   unknown: "Changed",
 };
-const badgeColor = (status: FileStatus, colors: Colors) =>
-  status === "added" ? colors.positive : status === "deleted" ? colors.negative : status === "modified" ? colors.warning : colors.accent;
+const badgeColor = (status: FileStatus, colors: Colors, palette: { add: string; del: string }) =>
+  status === "added" ? palette.add : status === "deleted" ? palette.del : status === "modified" ? colors.warning : colors.accent;
 
 /** `a/b/c.ts` → name `c.ts`, directory `a/b`. */
 function splitPath(path: string) {
@@ -59,16 +61,19 @@ function splitPath(path: string) {
 }
 
 function Counts({ additions, deletions }: { additions: number; deletions: number }) {
+  const { colors } = useTheme();
+  const { diffDisplay } = useDiffDisplay();
+  const palette = diffPaletteColors(diffDisplay.palette, { add: colors.positive, del: colors.negative });
   if (!additions && !deletions) return null;
   return (
     <View style={{ flexDirection: "row", gap: space.xs }}>
       {additions > 0 && (
-        <T variant="footnote" tone="positive" style={{ fontVariant: ["tabular-nums"] }}>
+        <T variant="footnote" style={{ color: palette.add, fontVariant: ["tabular-nums"] }}>
           +{additions}
         </T>
       )}
       {deletions > 0 && (
-        <T variant="footnote" tone="negative" style={{ fontVariant: ["tabular-nums"] }}>
+        <T variant="footnote" style={{ color: palette.del, fontVariant: ["tabular-nums"] }}>
           −{deletions}
         </T>
       )}
@@ -78,8 +83,13 @@ function Counts({ additions, deletions }: { additions: number; deletions: number
 
 function ChangeRow({ file, shown, onPress, separator }: { file: FileChange; shown: string; onPress: () => void; separator: boolean }) {
   const { colors } = useTheme();
+  const { diffDisplay } = useDiffDisplay();
   const { name, dir } = splitPath(shown);
-  const tint = badgeColor(file.status, colors);
+  const tint = badgeColor(
+    file.status,
+    colors,
+    diffPaletteColors(diffDisplay.palette, { add: colors.positive, del: colors.negative }),
+  );
   return (
     <Tap
       label={`${shown}, ${STATUS_WORD[file.status]}${isGeneratedFile(file) ? ", generated file" : ""}, ${file.additions} added, ${file.deletions} removed`}

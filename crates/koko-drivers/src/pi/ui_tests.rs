@@ -129,7 +129,7 @@ async fn permission_response_after_stop_is_rejected_and_withdrawal_owns_cancella
     let wire = harness.wire().await;
     assert_eq!(wire["id"], "stopped");
     assert_eq!(wire["cancelled"], true);
-    assert!(matches!(harness.next_event().await, DriverEvent::PermissionWithdrawn { request_id } if request_id == "stopped"));
+    assert!(matches!(harness.next_event().await, DriverEvent::PermissionWithdrawn { request_id, .. } if request_id == "stopped"));
 }
 
 #[tokio::test]

@@ -78,9 +78,7 @@ impl Orchestrator {
                 blockers.push("Stop running sessions using this worktree first.".into());
             }
             if Path::new(&owner.cwd).starts_with(&wt.path)
-                && koko_store::project_runtime_tasks(&self.inner.store.events_for_thread(owner.id)?)
-                    .iter()
-                    .any(|task| task.status.is_active())
+                && self.inner.store.runtime_tasks_for_thread(owner.id)?.iter().any(|task| task.status.is_active())
             {
                 blockers.push("Stop agents and background processes using this worktree first.".into());
                 break;
@@ -515,7 +513,7 @@ impl Orchestrator {
                 !matches!(owner.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval),
                 "Finish foreground agents using this worktree before preparing repair."
             );
-            let active_foreground = koko_store::project_runtime_tasks(&self.inner.store.events_for_thread(owner.id)?).iter().any(|task| {
+            let active_foreground = self.inner.store.runtime_tasks_for_thread(owner.id)?.iter().any(|task| {
                 task.status.is_active() && !(task.backgrounded && matches!(task.kind, RuntimeTaskKind::Process | RuntimeTaskKind::Monitor))
             });
             ensure!(!active_foreground, "Finish foreground tasks using this worktree before preparing repair.");

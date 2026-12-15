@@ -182,6 +182,7 @@ impl LeadRepo {
             status,
             result: None,
             error: None,
+            terminal_reason: None,
             files_touched: Vec::new(),
             conflicts: Vec::new(),
             base_commit: None,
