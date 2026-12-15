@@ -69,6 +69,9 @@ export const MODEL_IMAGE_INPUT_SUBJECT = "model_image_input"
 /** `Problem.subject` of a send stopped before persisting because its model is known not to accept audio input. The draft survives; switching model or declaring audio support in settings lets the same message send. */
 export const MODEL_AUDIO_INPUT_SUBJECT = "model_audio_input"
 
+/** `Problem.subject` of a turn the provider refused because the request was too large; the next ordinary message continues without the oversized attachments. */
+export const REQUEST_TOO_LARGE_SUBJECT = "request_too_large"
+
 /** `Problem.subject`s of a send refused by its agent's update, and of an update request refused because one is already running or the agent is off. The daemon names the agent in its title and hint; the send stays retryable under the same message id. */
 export const AGENT_UPDATE_FAILED_SUBJECT = "agent_update_failed"
 export const AGENT_UPDATE_TIMED_OUT_SUBJECT = "agent_update_timed_out"
@@ -559,6 +562,14 @@ function turnFailureView(failure: TurnFailure, context: TurnFailureContext): Pro
       body: reset ? `${reset} ${actionHint}` : actionHint,
       action: { id: "use_another_account", label: "Use another account", params: { provider: tool } },
     })
+  }
+  if (problem.kind === "invalid_input" && problem.subject === REQUEST_TOO_LARGE_SUBJECT) {
+    return {
+      title: "The request was too large",
+      body: "Send a follow-up and Koko will continue this thread without resending the oversized attachments.",
+      secondary: copyDetail,
+      retryable: false,
+    }
   }
   if (problem.kind === "offline" && problem.subject === "network") {
     return view({
