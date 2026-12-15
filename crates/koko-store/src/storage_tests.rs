@@ -397,8 +397,15 @@ fn provider_commands_are_written_only_when_they_change_within_a_session() {
     assert!(!store.provider_commands_changed(thread.id, &list(&["a"])).unwrap());
     assert!(store.provider_commands_changed(thread.id, &list(&["a", "b"])).unwrap());
     let instance = ProviderInstance::default_for(ProviderKind::ClaudeCode);
-    let transition =
-        EventPayload::SessionTransitioned { from: instance.clone(), to: instance, native_resume: false, text: "switched".into() };
+    let transition = EventPayload::SessionTransitioned {
+        from: instance.clone(),
+        to: instance,
+        native_resume: false,
+        text: "switched".into(),
+        handoff_summary: None,
+        handoff_source: None,
+        carried_facts: None,
+    };
     store.event_append(thread.id, None, transition).unwrap();
     assert!(store.provider_commands_changed(thread.id, &list(&["a"])).unwrap(), "a transition cleared the list");
 }

@@ -688,7 +688,10 @@ export function applyEvent(state: ThreadState, ev: ThreadEvent): ThreadState {
     case "session_transitioned":
       // No text: an account switch whose accounts share the conversation; its "Switched to" line stands alone.
       if (!ev.text) return { ...state, providerUsage: undefined, providerCommands: [], lastSeq: ev.seq }
-      return { ...state, providerUsage: undefined, providerCommands: [], blocks: [...blocks, { kind: "notice", id: `notice:${ev.seq}`, turnId: ev.turn_id ?? latestConversationTurnId(blocks), at, seq: ev.seq, level: "info", text: ev.text }], lastSeq: ev.seq }
+      // A harness switch's record carries its handoff summary and the facts
+      // Koko carried, expandable on the row: visible, not hidden prompt text.
+      const data = ev.handoff_summary ? { kind: "harness_switch", from: ev.from, to: ev.to, summary: ev.handoff_summary, source: ev.handoff_source ?? null, facts: ev.carried_facts ?? null } : undefined
+      return { ...state, providerUsage: undefined, providerCommands: [], blocks: [...blocks, { kind: "notice", id: `notice:${ev.seq}`, turnId: ev.turn_id ?? latestConversationTurnId(blocks), at, seq: ev.seq, level: "info", text: ev.text, ...(data ? { data } : {}) }], lastSeq: ev.seq }
     case "provider_usage_updated": {
       const after = ev.usage.context?.used_tokens
       const idle = after === undefined ? -1 : findIdleCompaction(blocks, turnId)

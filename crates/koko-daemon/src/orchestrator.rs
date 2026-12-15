@@ -35,6 +35,7 @@ mod change_report;
 mod child_questions;
 mod claude_sessions;
 mod delegation;
+mod event_pump;
 mod federated_tools;
 pub(crate) mod fork_machine;
 mod fork_turn;
@@ -43,6 +44,7 @@ pub(crate) mod group_git;
 mod group_pr;
 mod group_transfer;
 mod groups;
+mod harness_switch;
 mod idle_compaction;
 pub(crate) mod image_capability;
 pub(crate) mod inbound;
@@ -784,6 +786,9 @@ struct LiveSession {
     instructions_unconfirmed: AtomicBool,
     /// Pending and serialized mid-turn steers for this session.
     steers: SteerTracker,
+    /// Health of this session's provider event pump (#149): quarantined
+    /// events, degradation and recovery, for notices and diagnostics.
+    pump_health: std::sync::Mutex<event_pump::PumpHealth>,
 }
 
 #[derive(Default)]
@@ -1911,6 +1916,13 @@ impl Orchestrator {
                 if !self.session_parked(thread_id, &live).await? || live.last_activity() != last_activity {
                     // Work can start and finish while the sweep is selecting
                     // candidates. Give that newly quiet session its full grace.
+                    continue;
+                }
+                if live.pump_health.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).snapshot().blocks_quiet_settlement() {
+                    // A degraded event pump's silence is Koko failing to
+                    // record the provider, not the provider going quiet
+                    // (#149). Revalidated here, under the sessions lock,
+                    // alongside activity and ownership.
                     continue;
                 }
                 // A Coordinator far into its budget writes a handoff before its
@@ -3180,6 +3192,16 @@ impl Orchestrator {
                 audio_model_label = audio_label;
             }
         }
+        // An armed harness switch executes on this send (#218): the current
+        // harness writes its handoff first (or Koko derives one), under the
+        // admission gate so the arm cannot change underneath it. A compact
+        // request is not a switch send, and a message the target cannot take
+        // (an image for a text-only model) refuses before any handoff turn.
+        if !is_compact_message(&message) && !held_by(image_capability, audio_capability, &message) {
+            // Boxed: the send future is already deep (schedules and relays
+            // recurse through it), and the handoff future must not grow it.
+            Box::pin(self.prepare_harness_switch(&current, &selected_target, selected_mode)).await?;
+        }
         self.restore_worktree_if_cleaned(&current).await?;
         // The branch this send resumes on, read before the command gate (the
         // gate is a plain mutex and git is async). Applied only once the send
@@ -4420,6 +4442,7 @@ impl Orchestrator {
         }
         if !is_compact_message(&message) {
             self.inner.store.meta_set(&format!("handoff:{}", thread.id), "")?;
+            self.switch_context_delivered(thread.id)?;
             if let Some(sequence) = workspace_transition {
                 self.workspace_transition_delivered(thread.id, sequence)?;
             }
@@ -6359,6 +6382,7 @@ impl Orchestrator {
             context_usage: std::sync::Mutex::new(None),
             instructions_unconfirmed: AtomicBool::new(instructions_unconfirmed),
             steers: SteerTracker::default(),
+            pump_health: Default::default(),
         });
         let recorded = (|| -> Result<()> {
             self.inner.store.meta_set_many(&[
@@ -6746,25 +6770,43 @@ impl Orchestrator {
         Ok(())
     }
 
-    /// Translate driver events into thread events until the provider exits.
-    async fn pump(self, thread_id: ThreadId, live: Arc<LiveSession>, mut events: tokio::sync::mpsc::Receiver<DriverEvent>) {
-        // Why the provider ended, for a turn it ended in the middle of.
-        let mut exit_error: Option<String> = None;
-        while let Some(ev) = events.recv().await {
-            if let DriverEvent::Exited { code, error: Some(error) } = &ev {
-                exit_error = Some(exit_detail(*code, error));
-            }
-            // Exited is terminal even when the public driver handle retains a
-            // sender. Waiting for channel EOF would keep that handle (and its
-            // background tasks) alive forever, notably with Pi/OMP.
-            let exited = matches!(ev, DriverEvent::Exited { .. });
-            if let Err(e) = self.handle_driver_event(thread_id, &live, ev).await {
-                tracing::error!(%thread_id, error = %e, "failed to persist driver event");
-            }
-            if exited {
-                break;
-            }
+    /// Surface a pump health transition in the thread, once per
+    /// transition. Best effort: the notice travels the same event path
+    /// whose failure it reports, so a failed notice is only logged and
+    /// never counted as another quarantined provider event.
+    fn note_pump_transition(&self, thread_id: ThreadId, transition: event_pump::PumpTransition) {
+        let (level, text) = match transition {
+            event_pump::PumpTransition::Degraded => (
+                NoticeLevel::Warning,
+                "Some agent output could not be saved. The session is still running and Koko keeps retrying; a few updates may be missing.",
+            ),
+            event_pump::PumpTransition::Recovered => (NoticeLevel::Info, "Agent output is saving again."),
+        };
+        if let Err(error) = self.emit(thread_id, None, EventPayload::ProviderNotice { level, text: text.into(), data: None, problem: None })
+        {
+            tracing::warn!(%thread_id, %error, "could not record the event-pump health notice");
         }
+    }
+
+    /// Translate driver events into thread events until the provider exits.
+    async fn pump(self, thread_id: ThreadId, live: Arc<LiveSession>, events: tokio::sync::mpsc::Receiver<DriverEvent>) {
+        // The pump loop quarantines a failed event and keeps draining
+        // admitted events in order (#149); Exited is terminal even when
+        // the public driver handle retains a sender, because waiting for
+        // channel EOF would keep that handle (and its background tasks)
+        // alive forever, notably with Pi/OMP.
+        let exit = event_pump::run_event_pump(
+            events,
+            &live.pump_health,
+            |event| {
+                let this = self.clone();
+                let live = live.clone();
+                async move { this.handle_driver_event(thread_id, &live, event).await }
+            },
+            |transition| self.note_pump_transition(thread_id, transition),
+        )
+        .await;
+        let exit_error = exit.exit_error;
         self.inner.retained_sessions.lock().await.retain(|_, (_, current)| !Arc::ptr_eq(current, &live));
         // An idle session retired for an update must not remove its replacement.
         let cleanup_barrier = {
@@ -9435,6 +9477,7 @@ mod tests {
             context_usage: std::sync::Mutex::new(None),
             instructions_unconfirmed: AtomicBool::new(false),
             steers: SteerTracker::default(),
+            pump_health: Default::default(),
         });
         orchestrator
             .handle_driver_event(
@@ -9831,6 +9874,7 @@ mod tests {
                 context_usage: std::sync::Mutex::new(None),
                 instructions_unconfirmed: AtomicBool::new(false),
                 steers: SteerTracker::default(),
+                pump_health: Default::default(),
             });
             self.orchestrator.inner.sessions.lock().await.insert(thread.id, live.clone());
             (live, closes, messages)
@@ -9869,6 +9913,7 @@ mod tests {
                 context_usage: std::sync::Mutex::new(None),
                 instructions_unconfirmed: AtomicBool::new(false),
                 steers: SteerTracker::default(),
+                pump_health: Default::default(),
             });
             self.orchestrator.inner.sessions.lock().await.insert(thread.id, live.clone());
             self.orchestrator.send(thread.id, UserMessage::text("inspect workspace")).await.unwrap();
@@ -11360,6 +11405,7 @@ mod tests {
             context_usage: std::sync::Mutex::new(None),
             instructions_unconfirmed: AtomicBool::new(false),
             steers: SteerTracker::default(),
+            pump_health: Default::default(),
         });
         fixture.orchestrator.inner.sessions.lock().await.insert(thread.id, live.clone());
 
@@ -11447,6 +11493,7 @@ mod tests {
             context_usage: std::sync::Mutex::new(None),
             instructions_unconfirmed: AtomicBool::new(false),
             steers: SteerTracker::default(),
+            pump_health: Default::default(),
         });
         fixture.orchestrator.inner.sessions.lock().await.insert(thread.id, live.clone());
 
@@ -14118,6 +14165,7 @@ for line in sys.stdin:
             context_usage: std::sync::Mutex::new(None),
             instructions_unconfirmed: AtomicBool::new(false),
             steers: SteerTracker::default(),
+            pump_health: Default::default(),
         });
         fixture.orchestrator.inner.sessions.lock().await.insert(thread.id, live.clone());
         fixture.orchestrator.send(thread.id, UserMessage::text("delegate")).await.unwrap();
@@ -14217,4 +14265,5 @@ for line in sys.stdin:
     include!("orchestrator/rewind_tests.rs");
     include!("orchestrator/fork_turn_tests.rs");
     include!("orchestrator/recap_tests.rs");
+    include!("orchestrator/harness_switch_tests.rs");
 }

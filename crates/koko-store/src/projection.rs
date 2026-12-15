@@ -873,10 +873,22 @@ fn apply_transcript_event(
                     out.push(TranscriptEntry::RuntimeTask { turn_id, seq: incoming.started_seq, at: incoming.started_at, task: incoming });
                 }
             }
-            EventPayload::SessionTransitioned { text, .. } => {
+            EventPayload::SessionTransitioned { from, to, text, handoff_summary, handoff_source, carried_facts, .. } => {
                 // No text: an account switch whose accounts share the conversation; its "Switched to" line stands alone.
                 if let Some(turn_id) = turn_id.or(last_turn_id_value).filter(|_| !text.is_empty()) {
-                    out.push(TranscriptEntry::Notice { turn_id, seq: ev.seq, level: NoticeLevel::Info, text: text.clone(), at: ev.at, data: None, problem: None });
+                    // A harness switch's summary and carried facts ride on the
+                    // row, expandable in clients (#218), same shape live events build.
+                    let data = handoff_summary.as_ref().map(|summary| {
+                        serde_json::json!({
+                            "kind": "harness_switch",
+                            "from": from,
+                            "to": to,
+                            "summary": summary,
+                            "source": handoff_source,
+                            "facts": carried_facts,
+                        })
+                    });
+                    out.push(TranscriptEntry::Notice { turn_id, seq: ev.seq, level: NoticeLevel::Info, text: text.clone(), at: ev.at, data, problem: None });
                 }
             }
             // `/clear` and a model/effort change happen between turns: each is a line after the last one.

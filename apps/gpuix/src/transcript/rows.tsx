@@ -19,6 +19,7 @@ import { ForkOpen } from './ForkNotice.tsx'
 import { HookNotice } from './HookNotice.tsx'
 import { AccountNoticeRow } from './AccountNotice.tsx'
 import { accountNotice } from '../../../../packages/koko-client/src/accountNotices.ts'
+import { harnessSwitchDetails, harnessSwitchNotice, type HarnessSwitchNotice } from '../../../../packages/koko-client/src/harnessSwitch.ts'
 import { HistoryRow } from './HistoryBlock.tsx'
 import { forkNotice, forkNoticeText } from '../../../../packages/koko-client/src/forkMachine.ts'
 import type { LoginRecipe } from '../../../../packages/koko-client/src/loginRecipes.ts'
@@ -461,6 +462,8 @@ export const WorkRow = memo(function WorkRow({
     }
     case 'notice': {
       if (block.hooks) return <HookNotice title={block.text} hooks={block.hooks} />
+      const switched = harnessSwitchNotice(block.data)
+      if (switched) return <HarnessSwitchRow blockId={block.id} text={block.text} notice={switched} rise={tree.rise} lines={tree.lines} />
       const account = accountNotice(block.data)
       if (account) return <AccountNoticeRow threadId={ctx.threadId} text={block.text} notice={account} />
       // A fork notice ("Forked to satyamas") offers the new thread beside its words.
@@ -486,6 +489,36 @@ export const WorkRow = memo(function WorkRow({
       return null
   }
 })
+
+/** A harness switch record (#218): one line naming both harnesses, expanding to the handoff summary and carried facts. */
+function HarnessSwitchRow({ blockId, text, notice, rise, lines }: { blockId: string; text: string; notice: HarnessSwitchNotice; rise: ReturnType<typeof useTreeSlot>['rise']; lines: React.ReactNode }) {
+  const t = useTheme()
+  const [open, setOpen] = useRowState(`harness-switch:${blockId}`, false)
+  return (
+    <div paintTransform={rise} style={{ position: 'relative', display: 'flex', flexDirection: 'column', paddingTop: 4, paddingBottom: 4, minWidth: 0 }}>
+      <div
+        testId="harness-switch-toggle"
+        role="button"
+        tabIndex={0}
+        aria-label={text}
+        aria-expanded={open}
+        onClick={() => setOpen(!open)}
+        onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') setOpen(!open) }}
+        style={{ display: 'flex', alignItems: 'flex-start', gap: 8, minWidth: 0, cursor: 'pointer', borderRadius: 7, paddingLeft: 2, paddingRight: 2, hover: { backgroundColor: t.hover } }}
+      >
+        <RowIcon box={20} size={16} source={T.alert} color={muted(t)} />
+        <Para color={muted(t)} lineHeight={ROW_LINE} selectable style={{ flexGrow: 1 }}>{text}</Para>
+        <Chevron open={open} size={12} color={muted(t, 0.7)} />
+      </div>
+      <Collapse open={open} testId="harness-switch-panel">
+        <div style={{ marginLeft: 28, marginTop: 6, padding: 12, borderRadius: 12, borderWidth: 1, borderColor: t.border }}>
+          <BoundedMarkdown text={harnessSwitchDetails(notice)} tone="muted" />
+        </div>
+      </Collapse>
+      {lines}
+    </div>
+  )
+}
 
 // ---- tool rows ----
 
