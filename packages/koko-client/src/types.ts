@@ -472,6 +472,12 @@ export interface Thread {
   older_at?: string | null;
   /** The person chose "Never move to Older" for this thread. */
   keep_out_of_older?: boolean;
+  /** Set while snoozed until a deadline (#47): out of the active and needs-attention lists until it wakes. */
+  snoozed_until?: string | null;
+  /** Snoozed with no deadline; only Wake or an early-wake event brings it back. Never with `snoozed_until`. */
+  snoozed_indefinitely?: boolean;
+  /** When the last timed snooze reached its deadline: clients restore unread and remind at most once per value. */
+  snooze_woke_at?: string | null;
   /**
    * Plain text of the latest completed main-agent reply, Markdown stripped and cut to about 240 characters with
    * "…". Filled on `threads.list`, `threads.get` and peer list snapshots, never on a thread inside an event: keep
@@ -3347,6 +3353,10 @@ export interface ThreadsUpdateParams {
    * thread to the client's default; a value remembers it for this thread only.
    */
   diff_layout?: DiffLayout | null;
+  /** Snooze until this instant; absent leaves the snooze, null wakes the thread. */
+  snoozed_until?: string | null;
+  /** Snooze with no deadline (`true`) or clear an indefinite snooze (`false`). */
+  snooze_indefinitely?: boolean;
   /** The thread's tags, replaced whole; absent leaves them, `[]` clears them. */
   tags?: string[];
   /** The thread's interaction mode (#111); absent leaves it, `default` resets it. */
@@ -3360,6 +3370,8 @@ export interface ThreadsArchiveParams {
 /** Bring an archived thread back as idle; its worktree returns with the next message. Children stay archived. */
 export interface ThreadsUnarchiveParams {
   thread_id: ThreadId;
+  /** Archive Undo: restore this pre-archive `updated_at` so the thread keeps its exact place. */
+  restore_updated_at?: string;
 }
 
 export interface ThreadsSendParams {

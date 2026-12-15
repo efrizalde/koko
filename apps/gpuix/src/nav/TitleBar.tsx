@@ -44,7 +44,8 @@ import { UI_ZOOM_STEPS, availableSteps, resetZoom, useUiZoom, zoomIn, zoomOut } 
 import { IconButton } from '../kit/IconButton.tsx'
 import { callThread, getState, set, useApp, usePaneAccess, focusPane, getFocusedPaneId } from '../state.ts'
 import { ink, Label, LOGO_SVG, ProviderMark, REDUCED_MOTION, useTheme } from '../ui.tsx'
-import { archiveThread, updateThread } from './actions.ts'
+import { archiveThread, togglePin, updateThread } from './actions.ts'
+import { SnoozeMenuItems } from '../sidebar/snoozeMenu.tsx'
 import { N } from './glyphs.ts'
 import { goBack, goForward, newThread, openThread, useNavigationAvailability } from './history.ts'
 import { Menu, MenuItem, MenuSeparator, muted, Tip } from './overlay.tsx'
@@ -537,9 +538,9 @@ export const ThreadHeader = memo(function ThreadHeader({ leafId: given, size = '
                 id="pin"
                 icon={thread.pinned ? N.pinFilled : N.pin}
                 label={thread.pinned ? 'Unpin' : 'Pin'}
-                onSelect={() => void updateThread(thread.id, { pinned: !thread.pinned }).catch((e) => toastProblem(e, { action: thread.pinned ? 'unpin the thread' : 'pin the thread', projectId: thread.project_id }))}
+                onSelect={() => void togglePin(thread).catch((e) => toastProblem(e, { action: thread.pinned ? 'unpin the thread' : 'pin the thread', projectId: thread.project_id }))}
               />
-              <MenuSeparator />
+              <SnoozeMenuItems thread={thread} />
               <MenuItem
                 id="archive"
                 icon={N.archive}

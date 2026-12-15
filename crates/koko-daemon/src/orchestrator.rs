@@ -84,6 +84,7 @@ pub use schedules::ScheduleError;
 mod secret_request;
 mod session_clear;
 mod settle;
+mod snooze;
 mod spaces;
 mod subagent_messaging;
 pub(crate) mod subagents;
@@ -511,6 +512,9 @@ impl Orchestrator {
             }
             if name == thread_rename::TOOL {
                 return self.execute_thread_rename(thread, arguments);
+            }
+            if name == snooze::TOOL {
+                return self.execute_thread_snooze(thread, arguments);
             }
             let mut value = self.inner.app_tools.execute(thread_id, name, arguments).await?;
             if name == "koko_thread_context" {
@@ -2247,6 +2251,9 @@ impl Orchestrator {
         ) {
             self.track_child_question(&ev);
         }
+        // A snoozed thread wakes at once for an approval, a question, a failure
+        // or a new message: it never silently blocks behind the snooze.
+        self.wake_on_event(thread_id, &ev.payload);
         if matches!(ev.payload, EventPayload::ApprovalRequested { .. }) {
             // A timer-fired schedule run does not wait forever for permission (#460).
             self.schedule_permission_requested(&ev);
@@ -2310,6 +2317,10 @@ impl Orchestrator {
             thread.branch = current.branch;
             // Only `threads.update`'s tag edit changes them; a stale copy must not undo it.
             thread.tags = current.tags;
+            // Only the snooze paths (`snooze.rs`) change these; a stale copy must not undo them.
+            thread.snoozed_until = current.snoozed_until;
+            thread.snoozed_indefinitely = current.snoozed_indefinitely;
+            thread.snooze_woke_at = current.snooze_woke_at;
             // Only `threads.update`'s interaction-mode choice changes it; a stale copy must not undo it.
             thread.interaction_mode = current.interaction_mode;
         }
@@ -2647,6 +2658,9 @@ impl Orchestrator {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            snoozed_until: None,
+            snoozed_indefinitely: false,
+            snooze_woke_at: None,
             diff_layout: None,
             interaction_mode: Default::default(),
             branch: None,
@@ -2894,6 +2908,9 @@ impl Orchestrator {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            snoozed_until: None,
+            snoozed_indefinitely: false,
+            snooze_woke_at: None,
             diff_layout: None,
             interaction_mode: Default::default(),
             branch,
@@ -3024,9 +3041,10 @@ impl Orchestrator {
         if t.inbound.is_some() {
             return Err(inbound::record_thread_refused(&t));
         }
-        let only_quiet = (params.diff_layout.is_some() || params.tags.is_some() || params.interaction_mode.is_some())
-            && params.title.is_none()
-            && params.pinned.is_none()
+        // Pinning, snoozing, waking and the interaction mode are organizing like a tag edit: they
+        // publish quietly, keeping `updated_at`, so Undo restores the exact
+        // prior place in the lists.
+        let only_quiet = params.title.is_none()
             && params.permission_mode.is_none()
             && params.model.is_none()
             && params.effort.is_none()
@@ -3038,6 +3056,11 @@ impl Orchestrator {
         }
         if let Some(p) = params.pinned {
             t.pinned = p;
+            // The quiet publish re-reads the row, so the pin lands in the store
+            // first (a thread upsert writes `pinned` and nothing organizing).
+            if only_quiet {
+                self.inner.store.thread_upsert(&t)?;
+            }
         }
         self.update_older_fields(&t, params.keep_out_of_older, params.move_out_of_older)?;
         if let Some(m) = params.permission_mode {
@@ -3055,6 +3078,7 @@ impl Orchestrator {
         if let Some(tags) = params.tags {
             self.inner.store.thread_set_tags(t.id, &normalize_thread_tags(&tags))?;
         }
+        self.update_snooze_fields(&t, params.snoozed_until, params.snooze_indefinitely)?;
         if let Some(mode) = params.interaction_mode {
             self.inner.store.thread_set_interaction_mode(t.id, mode)?;
             t.interaction_mode = mode;
@@ -3118,6 +3142,8 @@ impl Orchestrator {
         }
         {
             let _command = self.inner.commands.lock().map_err(|_| anyhow!("command lock poisoned"))?;
+            // Archiving ends any snooze: an unarchived thread comes back awake.
+            self.inner.store.thread_wake_snooze(thread_id, None)?;
             let mut t = self.inner.store.thread_get(thread_id)?.ok_or_else(|| anyhow!("thread not found"))?;
             // Archiving a project's Coordinator frees its slot: a new one can be created.
             t.coordinator_project_id = None;
@@ -4545,6 +4571,11 @@ impl Orchestrator {
         );
 
         let mut workspace_transition = None;
+        // The pre-delivery snapshot a successful send may mark checked for
+        // checkout notices, set only when the check ran and found none
+        // pending. A notice appended while the provider starts sits above
+        // this sequence, so marking it can never skip that notice.
+        let mut workspace_checked_through = None;
         let delivery = if is_compact_message(&message) {
             if !self.commit_resent_turn(turn_id, &live, resend.as_ref()).await {
                 return Ok(());
@@ -4555,6 +4586,9 @@ impl Orchestrator {
             match self.portable_message(&thread, &message).and_then(|portable| self.workspace_transition_message(&thread, &portable)) {
                 Ok((workspace_message, transition)) => {
                     workspace_transition = transition;
+                    if transition.is_none() {
+                        workspace_checked_through = Some(thread.last_seq);
+                    }
                     // A brief the user changed since this Coordinator's session began
                     // rides in front of the next message, in the provider's copy only.
                     let brief_update = self.lead_brief_update(&thread, &live).await.unwrap_or_else(|error| {
@@ -4697,6 +4731,8 @@ impl Orchestrator {
             self.switch_context_delivered(thread.id)?;
             if let Some(sequence) = workspace_transition {
                 self.workspace_transition_delivered(thread.id, sequence)?;
+            } else if let Some(through) = workspace_checked_through {
+                self.mark_workspace_transition_checked(thread.id, through)?;
             }
         }
         tracing::info!(
@@ -9880,6 +9916,9 @@ mod tests {
             moved: None,
             older_at: None,
             keep_out_of_older: false,
+            snoozed_until: None,
+            snoozed_indefinitely: false,
+            snooze_woke_at: None,
             diff_layout: None,
             interaction_mode: Default::default(),
             branch: None,
@@ -10319,6 +10358,9 @@ mod tests {
                 moved: None,
                 older_at: None,
                 keep_out_of_older: false,
+                snoozed_until: None,
+                snoozed_indefinitely: false,
+                snooze_woke_at: None,
                 diff_layout: None,
                 interaction_mode: Default::default(),
                 branch: None,
@@ -14539,6 +14581,8 @@ for line in sys.stdin:
                 keep_out_of_older: None,
                 diff_layout: None,
                 tags: None,
+                snoozed_until: None,
+                snooze_indefinitely: None,
                 move_out_of_older: false,
                 interaction_mode: None,
             })
@@ -14818,6 +14862,7 @@ for line in sys.stdin:
     include!("orchestrator/schedules_tests.rs");
     include!("orchestrator/schedules_remote_tests.rs");
     include!("orchestrator/older_tests.rs");
+    include!("orchestrator/snooze_tests.rs");
     include!("orchestrator/diff_layout_tests.rs");
     include!("orchestrator/branch_notice_tests.rs");
     include!("orchestrator/tags_tests.rs");

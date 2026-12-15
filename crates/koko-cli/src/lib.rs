@@ -2727,7 +2727,7 @@ pub async fn run() -> Result<()> {
             println!("archived");
         }
         Cmd::Unarchive { thread } => {
-            client.call::<ThreadsUnarchive>(ThreadsUnarchiveParams { thread_id: thread.parse()? }).await?;
+            client.call::<ThreadsUnarchive>(ThreadsUnarchiveParams { thread_id: thread.parse()?, restore_updated_at: None }).await?;
             println!("unarchived");
         }
         Cmd::Checkpoints { thread } => {
