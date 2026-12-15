@@ -371,9 +371,18 @@ mod schedule_tests {
         assert_eq!(schedule.delivery, ScheduleDelivery::SteerOrStart);
         let first = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
         let thread_id = first.thread_id.unwrap();
+        // Wait until the agent actually has the prompt, so its live session can take a steer.
+        let agent = eventually(|| async { t.drivers.lock().unwrap().last().cloned() }).await;
+        eventually(|| async { agent.transcript().await.contains("nightly build").then_some(()) }).await;
         // The turn is still running: the next run steers into it instead of waiting behind it.
         let steered = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
-        assert_eq!((steered.outcome, steered.queued, steered.thread_id), (ScheduleRunOutcome::Started, false, Some(thread_id)));
+        assert_eq!(
+            (steered.outcome, steered.queued, steered.thread_id),
+            (ScheduleRunOutcome::Started, false, Some(thread_id)),
+            "reason {:?}, thread {:?}",
+            steered.reason,
+            t.threads().into_iter().find(|thread| thread.id == thread_id)
+        );
         assert_eq!(t.turns_started(thread_id), 1, "no second turn was started");
         assert!(t.fixture.store.queue_list(Some(thread_id)).unwrap().is_empty(), "nothing queued");
         let events = t.fixture.store.events_for_thread(thread_id).unwrap();
