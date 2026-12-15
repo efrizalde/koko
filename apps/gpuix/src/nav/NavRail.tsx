@@ -1,6 +1,7 @@
 // The app rail (`views/NavRail.tsx` + `views/RailUsage.tsx`): Home, Notes,
 // Tasks, Pull requests and Usage under one sliding pill, then the plan-usage
 // rings and Settings at the foot. Every button has a tooltip on the right.
+import { useSettings, useSettingsConnection } from '../settings/store.ts'
 import { FILL_ISLAND } from '../MatrixLoader.tsx'
 import { useTasks } from '../tasks/store.ts'
 import { useEffect, useState } from 'react'
@@ -90,7 +91,10 @@ export function NavRail() {
           style={{ position: 'absolute', left: 0, top: 6, width: 36, height: 36, borderRadius: 10, backgroundColor: railActive(t), pointerEvents: 'none', ...(PATCHED_NATIVE ? {} : { top: 6 + Math.max(index, 0) * STEP, opacity: index < 0 ? 0 : 1 }) }}
         />
         {RAIL_ITEMS.map((item) => (
-          <RailButton key={item.page} icon={item.icon} label={item.label} active={item.page === destination} onClick={() => goPage(item.page)} testId={`rail-${item.page}`} />
+          <RailButton key={item.page} icon={item.icon} label={item.label} active={item.page === destination} onClick={() => {
+            if (item.page === 'usage') setNav({ usageTab: 'usage' })
+            goPage(item.page)
+          }} testId={`rail-${item.page}`} />
         ))}
       </div>
       {spacesShown ? <RailSpaces /> : <div style={{ flexGrow: 1 }} />}
@@ -188,13 +192,15 @@ function toneColor(t: Theme, tone: ReturnType<typeof limitTone>) {
 /** One ring per agent, filled by the reader's chosen direction from its default account's tightest limit, read on whichever machine has it;
  *  hovering opens its card. */
 function RailUsage() {
+  useSettingsConnection()
+  const { settings } = useSettings()
   const own = useNav((s) => s.limits)
   const view = useAccountsEverywhere()
   // One shared card (`RailUsage.tsx`: 80 ms open, 100 ms close): moving to the next ring carries it over
   // without replaying it. The controller keeps one card visible app-wide and applies every leave.
   const { ctl, state } = useHover<ProviderKind>({ delay: 80, closeDelay: 100, hoverable: true })
   const now = Date.now()
-  const glance = railEntries(view.groups, own, view.primaryId)
+  const glance = railEntries(view.groups, own, view.primaryId).filter(rail => !settings?.usage?.untracked_providers?.includes(rail.kind))
   if (glance.length === 0) return null
   return (
     <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6 }}>
@@ -255,7 +261,7 @@ function UsageRing({
         aria-label={`${used === null ? `${PROVIDER_NAMES[rail.kind] ?? rail.kind}: not read since reset` : `${PROVIDER_NAMES[rail.kind] ?? rail.kind}: ${limitScreenReaderText(used)}`}`}
         onMouseEnter={onEnter}
         onMouseLeave={onLeave}
-        onClick={() => goPage('usage')}
+        onClick={() => { setNav({ usageTab: 'limits' }); goPage('usage') }}
         paintTransform={pressTransform()}
         style={{
           display: 'flex',
@@ -335,7 +341,7 @@ function UsageCard({ rail, view }: { rail: RailEntry; view: UnifiedView }) {
         <Label color={t.text} size={14} weight={500} truncate style={{ flexGrow: 1 }}>
           {name}
         </Label>
-        <div testId="usage-card-details" onClick={() => goPage('usage')} style={{ ...cardRow, ...pressRow(t, t.buttonSecondaryHover) }}>
+        <div testId="usage-card-details" onClick={() => { setNav({ usageTab: 'limits' }); goPage('usage') }} style={{ ...cardRow, ...pressRow(t, t.buttonSecondaryHover) }}>
           <Label color={small}>Usage details</Label>
         </div>
       </div>
@@ -350,13 +356,13 @@ function UsageCard({ rail, view }: { rail: RailEntry; view: UnifiedView }) {
           <div key={`${limit.window_minutes ?? ''}-${limit.name}`} style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
             <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 12 }}>
               <Label color={t.text} truncate>
-                {limitLabel(limit, entry.provider)}
+                {limitLabel(limit)}
               </Label>
               <Label color={small}>{limitUsageLabel(limit, now)}</Label>
             </div>
             {fill !== null && (
               // `LimitMeter`: a 4px track filled by the chosen direction, and a tick where even spending would leave it.
-              <div role="meter" aria-label={limitLabel(limit, entry.provider)} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(fill)} aria-valuetext={limitUsageScreenReaderText(limit, now)} style={{ position: 'relative', paddingTop: 3, paddingBottom: 3 }}>
+              <div role="meter" aria-label={limitLabel(limit)} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(fill)} aria-valuetext={limitUsageScreenReaderText(limit, now)} style={{ position: 'relative', paddingTop: 3, paddingBottom: 3 }}>
                 <div style={{ height: 4, borderRadius: 2, overflow: 'hidden', backgroundColor: ink(t, 0.1), display: 'flex' }}>
                   <div
                     style={{

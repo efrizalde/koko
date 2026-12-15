@@ -2,7 +2,7 @@ import { useState } from "react";
 import { View } from "react-native";
 import { router } from "expo-router";
 import type { ContentPart } from "../state/protocol";
-import { assetSource, machineSource, type RequestOwner } from "../state/machineRequests";
+import { assetSource, assetThumbnailSource, type RequestOwner } from "../state/machineRequests";
 import { Icon, T, Tap, styles } from "../ui/primitives";
 import { radius } from "../ui/theme";
 import { AgentResultsList, ThreadMessageCard } from "./OrchestrationParts";
@@ -26,12 +26,12 @@ export function imageSource(part: ContentPart, localUri?: string, owner?: Reques
   return undefined;
 }
 
-/** The daemon's thumbnail of an attachment image: shown while the original loads in the preview (#395). */
+/** The daemon's thumbnail of an attachment image: what a tile loads, and what stands behind the preview while the original loads (#395). */
 export function thumbnailSource(part: ContentPart, owner?: RequestOwner) {
   if (part.type === "attachment" && part.media_type.startsWith("image/"))
-    return machineSource(`/assets/${encodeURIComponent(part.asset_id)}/thumb`, owner);
+    return assetThumbnailSource(part.asset_id, owner);
   if (part.type === "media" && part.media.mime.startsWith("image/"))
-    return machineSource(`/assets/${encodeURIComponent(part.media.hash)}/thumb`, owner);
+    return assetThumbnailSource(part.media.hash, owner);
   return undefined;
 }
 
@@ -83,12 +83,17 @@ export function MessagePart({
   selectable?: boolean;
   fillImage?: boolean;
 }) {
-  const source = imageSource(part, localUri, owner);
+  const original = imageSource(part, localUri, owner);
+  // A tile loads the daemon's thumbnail and falls back to the original when
+  // the machine has none to give; a copy already on the phone loads as is.
+  const thumb = localUri ? undefined : thumbnailSource(part, owner);
+  const source = thumb ?? original;
   if (source)
     return (
       <AuthedImage
         fadeDuration={0}
         source={source}
+        fallbackSource={thumb ? original : undefined}
         accessibilityLabel="Attached image"
         style={{
           width: fillImage ? "100%" : 220,

@@ -124,7 +124,7 @@ export class RemoteLive {
         return
       case 'turn_completed': {
         // A finished turn the reader did not watch (the same rule as `live.ts`).
-        if (event.stop_reason !== 'completed') return
+        if (event.stop_reason !== 'completed' || event.quiet) return
         const state = this.deps.state()
         const thread = state.threads.find((t) => t.id === event.thread_id && t.machineId === machineId)
         if (!thread || thread.parent_thread_id) return

@@ -9,7 +9,7 @@ import { editorHasFocus, noteEditorFocus } from '../dock/editorFocus.ts'
 import { setNav } from '../nav/store.ts'
 import { findRowIndex, pageInTarget, type FindRowInfo } from './jump.ts'
 import { nthMatch, stepIndex, targetOf } from './model.ts'
-import { closeFind, getFind } from './store.ts'
+import { closeFind, findCount, findDay, findKey, findRange, getFind } from './store.ts'
 import { onFindKey } from './keys.ts'
 
 const hit = (seq: number, part: ThreadFindHit['part'], offset: number): ThreadFindHit => ({ seq, part, item_id: `item-${seq}`, offset, length: 5, snippet: '' })
@@ -80,6 +80,27 @@ describe('jumping to a match in unloaded history', () => {
 })
 
 const press = (key: string, modifiers: Partial<NonNullable<EventPayload['modifiers']>>) => onFindKey({ key, modifiers: { cmd: false, ctrl: false, alt: false, shift: false, ...modifiers } } as unknown as EventPayload)
+
+describe('date range and honest counts', () => {
+  test('inclusive days become a half-open daemon range; impossible days and reversed ranges refuse', () => {
+    const range = findRange('2026-12-01', '2026-12-02')!
+    expect(new Date(range.from_at!).getDate()).toBe(1)
+    expect(new Date(range.to_at!).getDate()).toBe(3)
+    expect(findRange('', '2026-12-02')!.from_at).toBeUndefined()
+    expect(findRange('2026-02-30', '')).toBeNull()
+    expect(findRange('2026-12-03', '2026-12-02')).toBeNull()
+    expect(findDay('2026-2-3')).toBeNull()
+  })
+
+  test('the count uses the whole-history total, and a date-only search counts too', () => {
+    const base = { query: 'zebra', from: '', to: '', searchedKey: findKey('zebra', '', ''), status: 'done' as const, hits: [hit(1, 'message', 0)], truncated: true, total: 1234, index: 0, failure: null }
+    expect(findCount(base)).toBe('1 of 1234')
+    expect(findCount({ ...base, total: null })).toBe('1 of 1+')
+    expect(findCount({ ...base, query: '', from: '2026-12-01', searchedKey: findKey('', '2026-12-01', ''), total: 40 })).toBe('1 of 40')
+    expect(findCount({ ...base, hits: [], total: 0, truncated: false })).toBe('No results')
+    expect(findCount({ ...base, hits: [], total: null, status: 'searching', searchedKey: '' })).toBe('Searching…')
+  })
+})
 
 describe('⌘F', () => {
   let restore: (() => void) | null = null

@@ -151,3 +151,81 @@ export function markUnreadSignals(signals: AttentionSignals, threadId: string): 
   unread[threadId] = true;
   return { unread, attentionDismissals };
 }
+
+/** The unread record attention reads: finished-unseen marks plus every device's manual mark (#50). */
+export function mergeUnread(
+  automatic: Readonly<Record<string, unknown>> | undefined,
+  manual: readonly { thread_id: string }[] | undefined,
+): Record<string, true> {
+  const unread: Record<string, true> = {};
+  for (const id of Object.keys(automatic ?? {})) if (automatic?.[id]) unread[id] = true;
+  for (const mark of manual ?? []) unread[mark.thread_id] = true;
+  return unread;
+}
+
+/** This device's manual mark on a thread, if it made one. */
+export function ownManualMark<T extends { thread_id: string; device_id: string }>(
+  manual: readonly T[] | undefined,
+  threadId: string,
+  deviceId: string,
+): T | undefined {
+  return manual?.find((mark) => mark.thread_id === threadId && mark.device_id === deviceId);
+}
+
+/**
+ * Whether "Mark unread" is offered: a thread that waits for input (its own
+ * request or a delegated agent's) or errored already asks for the reader,
+ * so the action is hidden there. Children and archived threads never take
+ * a manual mark.
+ */
+export function canMarkUnread(thread: Thread, signals: AttentionSignals = {}): boolean {
+  if (thread.parent_thread_id || thread.subagent || thread.status === "archived") return false;
+  if (thread.status === "awaiting-approval" || thread.status === "failed") return false;
+  if (signals.pending?.[thread.id]?.child) return false;
+  return true;
+}
+
+/** What the below-the-fold pill names: waiting threads first, else unread ones. */
+export interface BelowFoldAttention {
+  kind: "waiting" | "unread";
+  /** Distinct threads below the fold in the named kind. */
+  count: number;
+  /** The first such thread in list order; the pill scrolls to it. */
+  threadId: string;
+  /** That thread's title, for naming it in the pill. */
+  title: string;
+}
+
+/**
+ * The pill for attention below the sidebar's fold. `rows` is the visible
+ * list in display order with each row's viewport state; only rows below
+ * the last visible one count, and a row with no visible anchor (the list
+ * has not reported, or the anchor left) names nothing, so the pill cannot
+ * stick. One mark per thread: a thread both waiting and unread counts
+ * once, as waiting, and any waiting thread below the fold takes
+ * precedence over unread ones. Null when nothing below needs the reader.
+ */
+export function belowFoldAttention(
+  rows: readonly { thread: Thread | null; visible: boolean }[],
+  signals: AttentionSignals,
+): BelowFoldAttention | null {
+  let fold = -1;
+  rows.forEach((row, index) => {
+    if (row.visible) fold = index;
+  });
+  if (fold < 0) return null;
+  const waiting: Thread[] = [];
+  const unread: Thread[] = [];
+  const seen = new Set<string>();
+  for (const { thread } of rows.slice(fold + 1)) {
+    if (!thread || seen.has(thread.id)) continue;
+    seen.add(thread.id);
+    if (attentionKind(thread, signals) === "blocked") waiting.push(thread);
+    else if (thread.status !== "archived" && !thread.parent_thread_id && !thread.subagent && signals.unread?.[thread.id])
+      unread.push(thread);
+  }
+  const named = waiting.length ? { kind: "waiting" as const, threads: waiting } : unread.length ? { kind: "unread" as const, threads: unread } : null;
+  if (!named) return null;
+  const first = named.threads[0]!;
+  return { kind: named.kind, count: named.threads.length, threadId: first.id, title: first.title };
+}

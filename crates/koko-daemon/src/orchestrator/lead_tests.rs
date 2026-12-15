@@ -195,6 +195,7 @@ async fn children_of_the_lead_and_every_thread_with_the_switch_on_get_the_projec
             status: DelegationStatus::Running,
             result: None,
             error: None,
+            terminal_reason: None,
             files_touched: vec![],
             conflicts: vec![],
             base_commit: None,

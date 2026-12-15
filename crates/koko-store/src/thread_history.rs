@@ -151,7 +151,7 @@ impl Store {
             })?;
             let mut found = Vec::with_capacity(limit as usize + 1);
             while let Some(row) = rows.next()? {
-                found.push(SearchRow { thread: row_to_thread(row)?, rank: row.get(35)?, created_second: row.get(36)? });
+                found.push(SearchRow { thread: row_to_thread(row)?, rank: row.get(36)?, created_second: row.get(37)? });
             }
             let has_more = found.len() > limit as usize;
             found.truncate(limit as usize);
@@ -280,7 +280,7 @@ fn search_sql() -> String {
          )
          SELECT id,project_id,title,provider_kind,provider_instance,model,effort,permission_mode,status,
                 worktree_path,worktree_branch,cwd,provider_session_id,pinned,created_at,updated_at,last_seq,
-                parent_thread_id,coordinator_project_id,subagent,delegation,members,origin,inbound,moved,older_at,keep_out_of_older,forked_from,diff_layout,quoted_from,tags,branch,snoozed_until,snoozed_indefinitely,snooze_woke_at,preference_rank,created_second
+                parent_thread_id,coordinator_project_id,subagent,delegation,members,origin,inbound,moved,older_at,keep_out_of_older,forked_from,diff_layout,quoted_from,tags,branch,snoozed_until,snoozed_indefinitely,snooze_woke_at,interaction_mode,preference_rank,created_second
          FROM candidates
          WHERE (created_second<:snapshot_second OR (created_second=:snapshot_second AND id<=:snapshot_id))
            AND (:cursor_rank IS NULL OR preference_rank>:cursor_rank
@@ -620,6 +620,7 @@ mod tests {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             diff_layout: None,
+            interaction_mode: Default::default(),
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,
@@ -799,7 +800,11 @@ mod tests {
             .event_append(
                 first.id,
                 Some(uuid::Uuid::now_v7()),
-                EventPayload::TurnStarted { message_id: uuid::Uuid::now_v7(), message: UserMessage::text("needle in an old turn") },
+                EventPayload::TurnStarted {
+                    message_id: uuid::Uuid::now_v7(),
+                    message: UserMessage::text("needle in an old turn"),
+                    interaction_mode: Default::default(),
+                },
             )
             .unwrap();
         store
@@ -931,6 +936,7 @@ mod tests {
                             folder: None,
                         }],
                     },
+                    interaction_mode: Default::default(),
                 },
             )
             .unwrap();

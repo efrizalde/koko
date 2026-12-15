@@ -463,7 +463,8 @@ mod tests {
                 ContentPart::Image { media_type: "image/png".into(), data: "aGk=".into() },
             ],
         };
-        let mut payload = EventPayload::TurnStarted { message_id: uuid::Uuid::nil(), message: message.clone() };
+        let mut payload =
+            EventPayload::TurnStarted { message_id: uuid::Uuid::nil(), message: message.clone(), interaction_mode: Default::default() };
         let refs = externalize_payload(&mut payload, &media).unwrap();
         assert_eq!(refs.len(), 1);
         let EventPayload::TurnStarted { message: mut stored, .. } = payload else { unreachable!() };

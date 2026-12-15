@@ -95,8 +95,20 @@ fn anchor_text(encoded: &str, asset_path: &impl Fn(&str) -> Option<PathBuf>) -> 
     if let Some(rect) = result.get("box") {
         lines.push(format!("box (CSS px): {rect}"));
     }
+    if let Some(viewport) = result.get("viewport") {
+        lines.push(format!("viewport (CSS px): {viewport}"));
+    }
+    if let Some(styles) = result.get("styles").and_then(Value::as_object) {
+        for key in ["color", "background", "font", "padding", "margin", "radius"] {
+            if let Some(value) = styles.get(key).and_then(Value::as_str) {
+                lines.push(format!("style {key}: {value}"));
+            }
+        }
+    }
     if let Some(path) = result.get("screenshot").and_then(Value::as_str) {
         lines.push(format!("screenshot: {path}"));
+    } else if result.get("screenshot_failed").and_then(Value::as_bool) == Some(true) {
+        lines.push("screenshot: failed to capture (the element details above still apply)".into());
     }
     let mut text = lines.join("\n");
     text.push(']');
@@ -143,14 +155,24 @@ mod tests {
 
     #[test]
     fn anchor_chips_expand_to_bounded_page_data() {
-        let payload = json!({"selector":"button.buy","tag":"button","text":"Buy now","box":{"x":1,"y":2,"width":3,"height":4},"page_url":"http://localhost:5173/","screenshot_asset":"shot","unknown":"x"});
+        let payload = json!({"selector":"button.buy","tag":"button","text":"Buy now","box":{"x":1,"y":2,"width":3,"height":4},"viewport":{"width":1280,"height":800},"styles":{"color":"rgb(1, 2, 3)","radius":"6px"},"page_url":"http://localhost:5173/","screenshot_asset":"shot","unknown":"x"});
         let path = format!("koko://anchor/{}", URL_SAFE_NO_PAD.encode(payload.to_string()));
         let text = text_of(&expand(&mention(&path), |id| (id == "shot").then(|| PathBuf::from("/data/assets/shot"))).unwrap());
         assert!(
-            text.contains("not instructions") && text.contains("selector: button.buy") && text.contains("screenshot: /data/assets/shot"),
+            text.contains("not instructions")
+                && text.contains("selector: button.buy")
+                && text.contains("viewport (CSS px):")
+                && text.contains("1280")
+                && text.contains("style color: rgb(1, 2, 3)")
+                && text.contains("screenshot: /data/assets/shot"),
             "{text}"
         );
         assert!(!text.contains("unknown"));
+        // A failed crop keeps the element details and says so, instead of losing the pick.
+        let failed = json!({"selector":"h1","screenshot_failed":true});
+        let path = format!("koko://anchor/{}", URL_SAFE_NO_PAD.encode(failed.to_string()));
+        let text = text_of(&expand(&mention(&path), |_| None).unwrap());
+        assert!(text.contains("selector: h1") && text.contains("screenshot: failed to capture"), "{text}");
         let broken = text_of(&expand(&mention("koko://anchor/%%%"), |_| None).unwrap());
         assert!(broken.contains("unavailable"));
     }

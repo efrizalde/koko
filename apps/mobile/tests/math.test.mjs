@@ -1,0 +1,32 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import {
+  hasMath,
+  rewriteInlineMath,
+  splitMath,
+  texToUnicode,
+} from "../../../packages/koko-client/src/mathText.ts";
+
+// The mobile Markdown view draws these pieces (#75): display formulas split
+// out before paragraphs, inline formulas rewritten in place, copy reading the
+// segment source. The rendering itself is exercised on device; the pieces
+// and their rules are pinned here.
+test("display formulas split out, blank lines inside included, source kept for copy", () => {
+  const segments = splitMath("Before\n\n\\[\na+b\n\nc+d\n\\]\n\nAfter $x^2$ and \\(\\alpha\\)");
+  assert.deepEqual(segments.map((s) => s.kind), ["markdown", "math", "markdown"]);
+  assert.equal(segments[1].source, "\\[\na+b\n\nc+d\n\\]");
+  assert.equal(texToUnicode(segments[1].tex.split("\n")[1]), "a+b");
+});
+
+test("math fences typeset; other fences and prices stay literal", () => {
+  assert.deepEqual(splitMath("```math\nx^2\n```"), [
+    { kind: "math", tex: "x^2", source: "x^2", fence: true },
+  ]);
+  assert.equal(hasMath("costs $5 and $10"), true);
+  assert.equal(rewriteInlineMath("costs $5 and $10"), "costs $5 and $10");
+  assert.equal(rewriteInlineMath("paid $5, see @src/a.ts and ($x^2$)"), "paid $5, see @src/a.ts and (`x²`)");
+});
+
+test("an unclosed display formula stays prose while it streams", () => {
+  assert.deepEqual(splitMath("Result: \\[a +"), [{ kind: "markdown", text: "Result: \\[a +" }]);
+});

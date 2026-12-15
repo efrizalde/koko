@@ -11,6 +11,7 @@ import { execFile, spawn, spawnSync, type ChildProcess } from 'node:child_proces
 import { appendFileSync, existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import path from 'node:path'
+import { readText as readWinClipboard, windowsClipboard, writeText as writeWinClipboard, type WinClipboardCalls } from './winClipboard.ts'
 
 export type OsName = 'macos' | 'windows' | 'linux'
 export interface OsContext {
@@ -575,16 +576,39 @@ function runCommands(cmds: Cmd[], ctx: OsContext, options: { missing: string }) 
 }
 
 const clipboardMissing = (verb: string, ctx: OsContext) => `${verb} needs ${clipboardTools(ctx)}. Install it, then try again.`
+let winClipboard: (platform: NodeJS.Platform) => WinClipboardCalls | null = windowsClipboard
+/** Test seam: the Win32 clipboard calls `winClipboard.ts` binds (null: as if they could not load). */
+export function setWindowsClipboardForTests(calls: WinClipboardCalls | null | undefined) {
+  winClipboard = calls === undefined ? windowsClipboard : (platform) => platform === 'win32' ? calls : null
+}
+/**
+ * Windows without an addon binding: the clipboard in process through user32 (#235), so a copy spawns no PowerShell.
+ * Returns false when the calls cannot load or the clipboard stays busy, and the caller runs the PowerShell commands.
+ */
+function winWrite(text: string, ctx: OsContext): boolean {
+  if (osName(ctx.platform) !== 'windows') return false
+  const calls = winClipboard(ctx.platform)
+  if (!calls) return false
+  try { writeWinClipboard(calls, text); return true } catch { return false }
+}
+function winRead(ctx: OsContext): string | null {
+  if (osName(ctx.platform) !== 'windows') return null
+  const calls = winClipboard(ctx.platform)
+  if (!calls) return null
+  try { return readWinClipboard(calls) } catch { return null }
+}
 /** Put text on the clipboard. */
 export async function writeClipboardText(text: string, ctx: OsContext = osContext()): Promise<void> {
   const h = native(ctx)
   if (h?.writeClipboardText) return void h.writeClipboardText(text)
+  if (winWrite(text, ctx)) return
   await runFirst(clipboardWriteCommands(ctx), { input: text, missing: clipboardMissing('Copying', ctx), timeout: 5000, discardOutput: true })
 }
-/** `writeClipboardText` that finishes before it returns, for macOS's ⌘X (`pbcopy` is instant). Off macOS use the async one: a spawn can take a second. */
+/** `writeClipboardText` that finishes before it returns, for macOS's ⌘X (`pbcopy` is instant) and Windows' in-process clipboard. On Linux use the async one: a spawn can take a second. */
 export function writeClipboardTextSync(text: string, ctx: OsContext = osContext()): void {
   const h = native(ctx)
   if (h?.writeClipboardText) return void h.writeClipboardText(text)
+  if (winWrite(text, ctx)) return
   runFirstSync(clipboardWriteCommands(ctx), { input: text, missing: clipboardMissing('Copying', ctx), discardOutput: true })
 }
 /** The window's native text selection (composer, editor, transcript), or null when nothing is selected. */
@@ -607,6 +631,8 @@ export function clearNativeSelection() {
 export async function readClipboardText(ctx: OsContext = osContext()): Promise<string> {
   const h = native(ctx)
   if (h?.readClipboardText) return h.readClipboardText() ?? ''
+  const text = winRead(ctx)
+  if (text !== null) return text
   return (await runFirst(clipboardReadCommands(ctx), { missing: clipboardMissing('Pasting', ctx), timeout: 5000 })).stdout
 }
 

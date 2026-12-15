@@ -1194,6 +1194,7 @@ mod tests {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             diff_layout: None,
+            interaction_mode: Default::default(),
             branch: None,
             tags: Vec::new(),
             latest_reply_preview: None,

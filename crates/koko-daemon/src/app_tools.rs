@@ -742,6 +742,7 @@ mod tests {
                 snoozed_indefinitely: false,
                 snooze_woke_at: None,
                 diff_layout: None,
+                interaction_mode: Default::default(),
                 branch: None,
                 tags: Vec::new(),
                 latest_reply_preview: None,
@@ -957,7 +958,7 @@ mod tests {
             .event_append(
                 fixture.other_thread.id,
                 Some(turn_id),
-                EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: referenced },
+                EventPayload::TurnStarted { message_id: Uuid::now_v7(), message: referenced, interaction_mode: Default::default() },
             )
             .unwrap();
         fixture

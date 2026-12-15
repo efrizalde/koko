@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url'
 import path from 'node:path'
 import type { ReactNode } from 'react'
 
-const { Menu, MenuItem, MenuSub } = await import('./overlay.tsx')
+const { Menu, MenuItem, MenuSub, MENU_DESCRIPTION_LIMIT, menuDescription } = await import('./overlay.tsx')
 const { ThemeProvider } = await import('../ui.tsx')
 const entry = createRequire(import.meta.url).resolve('@gpuix/react')
 const { createRoot, flushSync } = await import(pathToFileURL(path.join(path.dirname(entry), 'reconciler/reconciler.js')).href)
@@ -44,6 +44,7 @@ function harness() {
     close: () => { flushSync(() => root.render(null)) },
     render: (node: ReactNode) => { flushSync(() => root.render(node)) },
     find: (testId: string) => walk(rootId).find(id => custom.get(id)?.testId === testId)!,
+    props: (testId: string) => custom.get(walk(rootId).find(id => custom.get(id)?.testId === testId)!),
     fire: (id: number, payload: Record<string, unknown>) => flushSync(() => handleGpuixEvent({ elementId: id, ...payload }, renderer)),
   }
 }
@@ -55,11 +56,11 @@ function menuHarness() {
   const h = harness()
   const picked: string[] = []
   h.render(<ThemeProvider><Menu testId="root" open trigger={() => <div />}>
-    <MenuItem id="terminal" label="New terminal" onSelect={() => {}} />
+    <MenuItem id="terminal" testId="terminal" label="New terminal" description={'Opens a shell here. '.repeat(12)} onSelect={() => {}} />
     <MenuSub id="remote" testId="remote" label="New terminal on…">
       <MenuItem id="satya" testId="satya" label="SatyaMas" onSelect={() => picked.push('SatyaMas')} />
     </MenuSub>
-    <MenuItem id="preview" label="Browser" onSelect={() => {}} />
+    <MenuItem id="preview" testId="preview" label="Browser" description="  " onSelect={() => {}} />
   </Menu></ThemeProvider>)
   return { ...h, picked }
 }
@@ -89,6 +90,47 @@ test('entering the submenu keeps it open; leaving the whole tree closes it', asy
     expect(h.find('remote-menu')).toBeDefined()
     h.fire(h.find('remote-menu'), { eventType: 'mouseLeave', x: 600, y: 400 })
     await pause()
+    expect(h.find('remote-menu')).toBeUndefined()
+  } finally { h.close() }
+})
+
+test('a described row exposes its capped description as its accessible description; a blank one renders undescribed', () => {
+  const h = menuHarness()
+  try {
+    const described = h.props('terminal')!
+    expect(described.role).toBe('menuitem')
+    expect(described['aria-label']).toBe('New terminal')
+    expect(described['aria-description'].length).toBe(MENU_DESCRIPTION_LIMIT)
+    expect(described['aria-description'].endsWith('…')).toBe(true)
+    const plain = h.props('preview')!
+    expect(plain.role).toBeUndefined()
+    expect(plain['aria-label']).toBeUndefined()
+    expect(plain['aria-description']).toBeUndefined()
+  } finally { h.close() }
+})
+
+test('menuDescription keeps a short line, collapses whitespace, and drops a blank one', () => {
+  expect(menuDescription('Copy full path')).toBe('Copy full path')
+  expect(menuDescription('  Opens\n  a shell  ')).toBe('Opens a shell')
+  expect(menuDescription('   ')).toBeUndefined()
+  expect(menuDescription(undefined)).toBeUndefined()
+  expect(menuDescription('x'.repeat(MENU_DESCRIPTION_LIMIT))).toHaveLength(MENU_DESCRIPTION_LIMIT)
+  expect(menuDescription('x'.repeat(MENU_DESCRIPTION_LIMIT + 1))).toBe(`${'x'.repeat(MENU_DESCRIPTION_LIMIT - 1)}…`)
+})
+
+test('only the bare Right arrow opens a submenu and only the bare Left arrow leaves it', () => {
+  const h = menuHarness()
+  try {
+    const root = h.find('root-menu')
+    h.fire(root, { eventType: 'keyDown', key: 'down' })
+    h.fire(root, { eventType: 'keyDown', key: 'down' })
+    h.fire(root, { eventType: 'keyDown', key: 'right', modifiers: { alt: true } })
+    expect(h.find('remote-menu')).toBeUndefined()
+    h.fire(root, { eventType: 'keyDown', key: 'right' })
+    expect(h.find('remote-menu')).toBeDefined()
+    h.fire(root, { eventType: 'keyDown', key: 'left', modifiers: { alt: true } })
+    expect(h.find('remote-menu')).toBeDefined()
+    h.fire(root, { eventType: 'keyDown', key: 'left' })
     expect(h.find('remote-menu')).toBeUndefined()
   } finally { h.close() }
 })

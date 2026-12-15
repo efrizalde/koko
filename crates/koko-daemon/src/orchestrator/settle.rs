@@ -21,6 +21,28 @@ impl Orchestrator {
         pids
     }
 
+    /// Every live and retained session's harness process, with its thread. The
+    /// same pid under two threads is a server they share.
+    pub(crate) async fn all_harness_pids(&self) -> Vec<(ThreadId, u32)> {
+        let mut pids: Vec<(ThreadId, u32)> = self
+            .inner
+            .sessions
+            .lock()
+            .await
+            .iter()
+            .filter_map(|(thread_id, live)| live.session.pid().map(|pid| (*thread_id, pid)))
+            .collect();
+        pids.extend(
+            self.inner
+                .retained_sessions
+                .lock()
+                .await
+                .iter()
+                .filter_map(|((thread_id, _), (_, live))| live.session.pid().map(|pid| (*thread_id, pid))),
+        );
+        pids
+    }
+
     /// Whether the thread's live session has work: a turn, an approval or provider background work.
     pub(crate) async fn thread_busy(&self, thread_id: ThreadId) -> bool {
         let live = self.inner.sessions.lock().await.get(&thread_id).cloned();

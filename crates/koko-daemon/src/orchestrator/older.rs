@@ -1,4 +1,7 @@
-//! Older threads and unarchive.
+//! Older threads and unarchive. A scheduled check that finds nothing also lands here at once
+//! (`quiet_settled:` meta, set in `schedules.rs`): the same Settled/Older place, without waiting
+//! out the inactivity period, until a new turn or a safeguard (pin, opt-out, waiting work) lifts
+//! it out; lifting a safeguard afterwards does not settle it again for that check.
 //!
 //! A top-level thread with no turn for the `older_after` setting's time moves to its project's Older group
 //! (`threads.older_at`). It is only a place in the list: nothing is archived, stopped or removed, and its worktree is
@@ -38,12 +41,16 @@ impl OlderSweeps {
 
 /// Whether a thread belongs in Older under `after`.
 fn belongs_in_older(row: &OlderRow, after: Option<chrono::Duration>, now: DateTime<Utc>) -> bool {
+    if row.pinned || row.keep_out_of_older || row.waiting || !matches!(row.status, ThreadStatus::Idle | ThreadStatus::Failed) {
+        return false;
+    }
+    // A quiet scheduled check settles at once, even when Older itself is set to Never: the
+    // setting governs inactivity, not a check that had nothing to report.
+    if row.quiet_settled {
+        return true;
+    }
     let Some(after) = after else { return false };
-    !row.pinned
-        && !row.keep_out_of_older
-        && !row.waiting
-        && matches!(row.status, ThreadStatus::Idle | ThreadStatus::Failed)
-        && now.signed_duration_since(row.active_at) >= after
+    now.signed_duration_since(row.active_at) >= after
 }
 
 /// The moves one sweep makes: each thread whose place changes, with its new `older_at` (`None`: out of Older).
@@ -72,6 +79,11 @@ impl Orchestrator {
     pub(super) fn apply_older(&self, after: Option<chrono::Duration>, now: DateTime<Utc>) -> Result<usize> {
         let moves = plan(&self.inner.store.older_candidates()?, after, now);
         for (thread_id, older_at) in &moves {
+            if older_at.is_none() {
+                // Leaving Settled spends the quiet check: lifting the safeguard that took it
+                // out does not settle it again for that check.
+                let _ = self.inner.store.meta_delete_prefix(&format!("quiet_settled:{thread_id}"));
+            }
             if let Err(error) = self.publish_older(*thread_id, |store| store.thread_set_older(*thread_id, *older_at).map(drop)) {
                 tracing::warn!(%thread_id, %error, "could not move a thread to or from Older");
             }
@@ -96,6 +108,8 @@ impl Orchestrator {
 
     /// A turn is starting: the thread leaves Older. The caller then writes the thread, which publishes it.
     pub(super) fn older_turn_started(&self, thread: &mut Thread) -> Result<()> {
+        // A new turn un-settles normally, quiet check or not.
+        self.inner.store.meta_delete_prefix(&format!("quiet_settled:{}", thread.id))?;
         if thread.older_at.take().is_some() {
             self.inner.store.thread_set_older(thread.id, None)?;
         }
@@ -105,10 +119,19 @@ impl Orchestrator {
     /// "Never move to Older" and "Move out of Older" (`threads.update`). The caller then writes the thread, which
     /// publishes it and brings it to the top of its list.
     pub(super) fn update_older_fields(&self, thread: &Thread, keep_out: Option<bool>, move_out: bool) -> Result<()> {
+        if thread.pinned || keep_out == Some(true) {
+            // Pinning or opting out lifts a quiet settlement for good: undoing it later does
+            // not settle the thread again for that check.
+            self.inner.store.meta_delete_prefix(&format!("quiet_settled:{}", thread.id))?;
+            if thread.pinned && thread.older_at.is_some() {
+                self.inner.store.thread_set_older(thread.id, None)?;
+            }
+        }
         if let Some(keep) = keep_out {
             self.inner.store.thread_set_keep_out_of_older(thread.id, keep)?;
         }
         if move_out && thread.older_at.is_some() {
+            self.inner.store.meta_delete_prefix(&format!("quiet_settled:{}", thread.id))?;
             self.inner.store.thread_restart_older_clock(thread.id, Utc::now())?;
         }
         Ok(())
@@ -166,6 +189,7 @@ mod tests {
             older_at: None,
             active_at: now - chrono::Duration::days(days_idle),
             waiting: false,
+            quiet_settled: false,
         }
     }
 
@@ -219,6 +243,28 @@ mod tests {
         assert_eq!(plan(&[pinned.clone(), turned.clone()], WEEK, now), vec![(pinned.thread_id, None), (turned.thread_id, None)]);
         assert_eq!(plan(std::slice::from_ref(&settled), None, now), vec![(settled.thread_id, None)], "turning it off empties Older");
         assert_eq!(plan(std::slice::from_ref(&settled), Some(chrono::Duration::days(30)), now), vec![(settled.thread_id, None)]);
+    }
+
+    #[test]
+    fn a_quiet_check_settles_at_once_and_safeguards_lift_it_out() {
+        let now = Utc::now();
+        let mut quiet = row(0, now);
+        quiet.quiet_settled = true;
+        assert_eq!(plan(std::slice::from_ref(&quiet), WEEK, now), vec![(quiet.thread_id, Some(now))], "no inactivity wait");
+        assert_eq!(plan(std::slice::from_ref(&quiet), None, now).len(), 1, "even when Older is Never");
+        let mut settled = quiet.clone();
+        settled.older_at = Some(now);
+        assert!(plan(std::slice::from_ref(&settled), WEEK, now).is_empty(), "already settled");
+        for lift in [
+            |row: &mut OlderRow| row.pinned = true,
+            |row: &mut OlderRow| row.keep_out_of_older = true,
+            |row: &mut OlderRow| row.waiting = true,
+            |row: &mut OlderRow| row.status = ThreadStatus::Running,
+        ] {
+            let mut lifted = settled.clone();
+            lift(&mut lifted);
+            assert_eq!(plan(std::slice::from_ref(&lifted), WEEK, now), vec![(lifted.thread_id, None)]);
+        }
     }
 
     #[test]

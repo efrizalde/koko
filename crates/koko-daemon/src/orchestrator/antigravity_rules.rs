@@ -244,7 +244,15 @@ mod tests {
             payload,
         };
         let events = vec![
-            event(1, Some(t1), EventPayload::TurnStarted { message_id: MessageId::now_v7(), message: UserMessage::text("turn 1") }),
+            event(
+                1,
+                Some(t1),
+                EventPayload::TurnStarted {
+                    message_id: MessageId::now_v7(),
+                    message: UserMessage::text("turn 1"),
+                    interaction_mode: Default::default(),
+                },
+            ),
             event(
                 2,
                 Some(t1),
@@ -255,7 +263,15 @@ mod tests {
                     thinking: None,
                 },
             ),
-            event(3, Some(t2), EventPayload::TurnStarted { message_id: MessageId::now_v7(), message: UserMessage::text("turn 2") }),
+            event(
+                3,
+                Some(t2),
+                EventPayload::TurnStarted {
+                    message_id: MessageId::now_v7(),
+                    message: UserMessage::text("turn 2"),
+                    interaction_mode: Default::default(),
+                },
+            ),
             event(
                 4,
                 Some(t2),
@@ -266,7 +282,15 @@ mod tests {
                     thinking: None,
                 },
             ),
-            event(5, Some(t3), EventPayload::TurnStarted { message_id: MessageId::now_v7(), message: UserMessage::text("turn 3") }),
+            event(
+                5,
+                Some(t3),
+                EventPayload::TurnStarted {
+                    message_id: MessageId::now_v7(),
+                    message: UserMessage::text("turn 3"),
+                    interaction_mode: Default::default(),
+                },
+            ),
             // Rewind recorded AFTER `through = 4`, undoing t2 (and t3).
             event(
                 6,
@@ -276,6 +300,7 @@ mod tests {
                     commit: "abc".into(),
                     files_restored: true,
                     conversation: RewindConversation::Forked,
+                    removed_turn_ids: Vec::new(),
                 },
             ),
         ];

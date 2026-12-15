@@ -16,7 +16,8 @@ import { buildRows, type Row } from './sidebar/model.ts'
 import { cursorHome, focusableRowKeys, stepCursor } from './sidebar/cursor.ts'
 import { noteRegionFocus, registerFocusRegion, useActiveRegion } from './nav/focusRegions.ts'
 import type { RowKeyEvent, RowKeyboard } from './sidebar/rows.tsx'
-import { attentionItems, type AttentionKind } from '../../../packages/koko-client/src/threadAttention.ts'
+import { attentionItems, belowFoldAttention, type AttentionKind } from '../../../packages/koko-client/src/threadAttention.ts'
+import { dismissAllAttention } from './nav/manualUnread.ts'
 import { orderedMentionReminders } from '../../../packages/koko-client/src/mentionReminders.ts'
 import { dismissGroupMentionReminders, jumpToMention } from './nav/mentions.ts'
 import { BlockRow, inProjectBlock, setReorderContext } from './sidebar/reorder.tsx'
@@ -100,7 +101,7 @@ export function Sidebar() {
   const sidebarView = useNav(s => s.sidebarView)
   const activityCollapsed = useNav(s => s.activityCollapsed)
   const settled = useNav(s => s.settled)
-  const pending = useNav(s => s.sidebarView === 'activity' || s.attentionFilter ? s.pending : undefined)
+  const pending = useNav((s) => s.pending)
   const activity = useNav(s => s.sidebarView === 'activity' || s.filter.threads === 'working' ? s.activity : EMPTY_ACTIVITY)
   const unread = useNav((s) => s.unread)
   const dismissed = useNav((s) => s.dismissed)
@@ -181,7 +182,9 @@ export function Sidebar() {
   }, [rows])
   const threadRows = useRef(threadMap)
   threadRows.current = threadMap
+  const [visibleKeys, setVisibleKeys] = useState<readonly string[]>([])
   const onVisibleRows = useCallback((keys: readonly string[]) => {
+    setVisibleKeys((current) => (current.length === keys.length && current.every((key, index) => key === keys[index]) ? current : keys))
     prefetchVisible(keys.flatMap((key) => { const thread = threadRows.current.get(key); return thread ? [thread] : [] }))
   }, [])
 
@@ -392,6 +395,20 @@ export function Sidebar() {
   const t = useTheme()
   // `sidebar-surface-enter`: the actions and the list rise 4px into place when the panel appears (not at launch, not from the keyboard).
   const [enter] = useState(surfaceEnters)
+  // The below-the-fold pill (#50): waiting threads below the viewport take
+  // precedence over unread ones; it tracks rows entering and leaving both
+  // sets live and disappears when none remain below.
+  const belowFold = useMemo(() => {
+    const visible = new Set(visibleKeys)
+    const rowByKey = new Map(rows.map((row) => [row.key, row]))
+    return belowFoldAttention(
+      entries.map((entry) => {
+        const row = rowByKey.get(entry.key)
+        return { thread: row?.kind === 'thread' ? row.thread : null, visible: visible.has(entry.key) }
+      }),
+      { unread, attentionDismissals, pending, now: attentionNow },
+    )
+  }, [entries, rows, visibleKeys, unread, attentionDismissals, pending, attentionNow])
 
   return (
     <div onMouseDown={() => noteRegionFocus('sidebar')} style={{ display: 'flex', flexDirection: 'column', width: '100%', height: '100%', ...(activeRegion === 'sidebar' && keyboardNav ? { boxShadow: [{ offsetX: 0, offsetY: 0, blurRadius: 0, spreadRadius: 1, color: t.v('--ring'), inset: true }] } : {}) }}>
@@ -423,10 +440,35 @@ export function Sidebar() {
         <PrimaryAction icon={N.clock} label="Resume session" onClick={openCurrentSessions} testId="resume-session" />
       </div>
       <SectionLabel text={space && spaceCount >= 2 ? space.name : undefined} sticky={sticky?.kind === 'project' || sticky?.kind === 'section' ? sticky : null} onReturn={returnToHeader} />
-      <div testId="sidebar-viewport" ref={setBoxNode} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0 }}>
+      <div testId="sidebar-viewport" ref={setBoxNode} style={{ display: 'flex', flexDirection: 'column', flexGrow: 1, minHeight: 0, position: 'relative' }}>
         <SidebarMachines.Provider value={machineNames}>
           <SidebarWindow key={sidebarView} list={listNode} box={boxNode} setList={setListNode} onVisible={onVisibleRows} onSticky={setStickyKey} entries={entries} />
         </SidebarMachines.Provider>
+        {belowFold && (
+          <div
+            testId="sidebar-below-fold-pill"
+            role="button"
+            tabIndex={0}
+            aria-label={belowFold.kind === 'waiting'
+              ? `${belowFold.count} waiting for you below, first ${belowFold.title || 'Untitled'}. Scroll to it`
+              : `${belowFold.count} unread below, first ${belowFold.title || 'Untitled'}. Scroll to it`}
+            onClick={() => focusRow(belowFold.threadId)}
+            onKeyDown={(e) => { if (e.key === 'enter' || e.key === 'space') focusRow(belowFold.threadId) }}
+            style={{
+              position: 'absolute', bottom: 10, alignSelf: 'center', display: 'flex', alignItems: 'center', gap: 6, maxWidth: 248,
+              height: 26, paddingLeft: 10, paddingRight: 10, borderRadius: 999, cursor: 'pointer',
+              backgroundColor: t.surface, borderWidth: 1, borderColor: t.border,
+              boxShadow: [{ offsetX: 0, offsetY: 2, blurRadius: 8, spreadRadius: 0, color: 'rgba(0, 0, 0, 0.18)' }],
+            }}
+          >
+            <div style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: KIND_DOT[belowFold.kind === 'waiting' ? 'blocked' : 'done'](t) }} />
+            <Label color={t.text} size={12} weight={500} truncate>
+              {belowFold.kind === 'waiting'
+                ? `${belowFold.count} waiting below · ${belowFold.title || 'Untitled'}`
+                : `${belowFold.count} unread below · ${belowFold.title || 'Untitled'}`}
+            </Label>
+          </div>
+        )}
       </div>
       </Rise>
       <MachinesFooter />
@@ -634,11 +676,7 @@ function NotificationBell() {
   const items = useMemo(() => attentionItems(threads, { unread, attentionDismissals, pending, now: attentionNow }), [threads, unread, attentionDismissals, pending, attentionNow])
   const top = items[0]?.kind
   const toggle = () => setNav({ attentionFilter: !getNav().attentionFilter })
-  const dismissAll = () => {
-    const dismissals = { ...getNav().attentionDismissals }
-    for (const item of items) dismissals[item.thread.id] = item.thread.last_seq
-    setNav({ unread: {}, attentionDismissals: dismissals })
-  }
+  const dismissAll = () => dismissAllAttention(items)
   return (
     <div
       style={{ display: 'flex' }}

@@ -18,6 +18,7 @@ import { toastProblem } from '../problems/toast.ts'
 import { bufferKeysForThread, dirtyBufferKeys, getBuffer, onBufferText, saveBuffer, subscribeBuffers } from './fileBuffers.ts'
 import { leaveDecision, registerFileLeaveGuard, registerThreadLeaveGuard } from './leaveGuard.ts'
 import { requestCloseDirty } from '../tabs/closeDirtyRequest.ts'
+import './saveRetry.ts' // a connection-failed save retries on reconnect, autosave on or off (#592)
 
 export const AUTOSAVE_DEFAULT_MS = 2000
 export const AUTOSAVE_MIN_MS = 500
@@ -69,7 +70,7 @@ export function useAutosaveDelayMs(): number {
 }
 
 /** The slice of a buffer the scheduler reads. */
-export interface AutosaveBufferState { dirty: boolean; saving: boolean; conflict: unknown; error: Error | null }
+export interface AutosaveBufferState { dirty: boolean; saving: boolean; conflict: unknown; gone?: boolean; error: Error | null }
 
 export interface AutosaverDeps {
   enabled(): boolean
@@ -95,7 +96,7 @@ export function createAutosaver(deps: AutosaverDeps) {
   }
   const eligible = (key: string) => {
     const buffer = deps.buffer(key)
-    return !!buffer && buffer.dirty && !buffer.conflict
+    return !!buffer && buffer.dirty && !buffer.conflict && !buffer.gone
   }
   const arm = (key: string) => {
     cancel(key)
@@ -114,7 +115,7 @@ export function createAutosaver(deps: AutosaverDeps) {
       if (after.dirty && !after.conflict) arm(key) // typed during the save: the new text waits its own idle span
       return
     }
-    if (after.conflict) { conflicted.add(key); return } // the conflict bar is the notice; waits for Overwrite / Reload
+    if (after.conflict || after.gone) { conflicted.add(key); return } // the conflict bar is the notice; waits for Overwrite / Reload
     if (notify && !episodes.has(key)) { episodes.add(key); deps.notify(key, after.error ?? new Error('The file could not be saved.')) }
     // No timer: the next edit (or an explicit save) retries, per the failure rule.
   }
@@ -125,7 +126,7 @@ export function createAutosaver(deps: AutosaverDeps) {
     const buffer = deps.buffer(key)
     if (!buffer) { cancel(key); episodes.delete(key); conflicted.delete(key); known.delete(key); return }
     if (!buffer.dirty) { cancel(key); if (!buffer.error) episodes.delete(key); return }
-    if (buffer.conflict) { cancel(key); conflicted.add(key); return }
+    if (buffer.conflict || buffer.gone) { cancel(key); conflicted.add(key); return }
     arm(key)
   }
 
@@ -133,7 +134,7 @@ export function createAutosaver(deps: AutosaverDeps) {
   function stateChanged(key: string) {
     const buffer = deps.buffer(key)
     if (!buffer) { cancel(key); episodes.delete(key); conflicted.delete(key); known.delete(key); return }
-    if (buffer.conflict) { cancel(key); conflicted.add(key); return }
+    if (buffer.conflict || buffer.gone) { cancel(key); conflicted.add(key); return }
     if (!buffer.dirty) { cancel(key); conflicted.delete(key); if (!buffer.error) episodes.delete(key); return }
     // The conflict cleared without a save: the kept edits autosave after the idle delay, like fresh typing.
     if (conflicted.delete(key)) arm(key)

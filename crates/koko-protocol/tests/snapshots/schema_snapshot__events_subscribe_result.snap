@@ -90,6 +90,17 @@ expression: schema_for!(EventsSubscribeResult)
           ],
           "format": "int64"
         },
+        "opening_gap": {
+          "description": "Present only on an opening page whose one turn outgrew the page (#532).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TranscriptOpeningGap"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "pending_approvals": {
           "type": "array",
           "items": {
@@ -601,6 +612,10 @@ expression: schema_for!(EventsSubscribeResult)
             }
           ]
         },
+        "interaction_mode": {
+          "description": "The interaction mode chosen for this thread (#111): `plan` or `debug`\nsteer every turn until changed; absent on the wire means `default`.\nOnly `threads.update` writes it; a thread upsert never touches it, and\na single turn may override it through `threads.send`.",
+          "$ref": "#/$defs/InteractionMode"
+        },
         "branch": {
           "description": "The branch the checkout was on when this thread last ran, for a local\n(non-worktree, single-repository) thread: clients compare it with the\ncheckout's current branch and warn before a send resumes the thread\non a different one. Absent for worktree and group threads, a detached\nor non-git checkout, and threads that have not run since this was\nrecorded. Only thread creation and a send write it; a thread upsert\nnever clears it.",
           "type": [
@@ -1001,6 +1016,17 @@ expression: schema_for!(EventsSubscribeResult)
             "null"
           ]
         },
+        "terminal_reason": {
+          "description": "The named reason the child ended (or, while `status` is still running,\nthe reason its receipt is held by a quota recovery wait).",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DelegationTerminalReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "files_touched": {
           "description": "Repo-relative paths the child edited, deduplicated, at most 200.",
           "type": "array",
@@ -1147,6 +1173,21 @@ expression: schema_for!(EventsSubscribeResult)
           "description": "Cut off by a daemon restart.",
           "type": "string",
           "const": "interrupted"
+        }
+      ]
+    },
+    "DelegationTerminalReason": {
+      "description": "Why a delegated child ended, when Koko can name it. Kept on the delegation\nwhile a quota recovery wait holds its receipt, so the classification\nsurvives the wait, a restart, and the trip back from another machine\ninstead of collapsing into a generic failure.",
+      "oneOf": [
+        {
+          "description": "The child's model could not be used (unknown, unsupported, or no access).",
+          "type": "string",
+          "const": "model_unavailable"
+        },
+        {
+          "description": "The child's account ran out of quota or hit its usage limit.",
+          "type": "string",
+          "const": "quota_exhausted"
         }
       ]
     },
@@ -1587,6 +1628,15 @@ expression: schema_for!(EventsSubscribeResult)
       "enum": [
         "unified",
         "split"
+      ]
+    },
+    "InteractionMode": {
+      "description": "How a turn itself should work, orthogonal to [`PermissionMode`] (#111):\n`default` is today's behavior, `plan` inspects and proposes without\nmutating, and `debug` follows an evidence-first loop. The mode never\ngrants permission; it only steers the turn and, for `plan`, refuses\napproval-gated mutations. Persisted per thread, overridable per turn, and\nrecorded on `turn_started` so transcripts explain themselves.",
+      "type": "string",
+      "enum": [
+        "default",
+        "plan",
+        "debug"
       ]
     },
     "TranscriptEntry": {
@@ -2116,6 +2166,14 @@ expression: schema_for!(EventsSubscribeResult)
             "conversation": {
               "$ref": "#/$defs/RewindConversation",
               "default": "forked"
+            },
+            "removed_turn_ids": {
+              "description": "Turns this rewind removed; see the rewind event. Absent on\nentries projected from rewinds recorded before the ids were kept.",
+              "type": "array",
+              "items": {
+                "type": "string",
+                "format": "uuid"
+              }
             },
             "at": {
               "type": "string",
@@ -3264,6 +3322,17 @@ expression: schema_for!(EventsSubscribeResult)
             "null"
           ]
         },
+        "terminal_reason": {
+          "description": "The named reason the child ended, when Koko can name it.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DelegationTerminalReason"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "workspace": {
           "$ref": "#/$defs/DelegationWorkspace",
           "default": "shared"
@@ -4252,6 +4321,38 @@ expression: schema_for!(EventsSubscribeResult)
           "type": "string",
           "const": "notice"
         }
+      ]
+    },
+    "TranscriptOpeningGap": {
+      "description": "The skipped middle of a turn too long for the opening page (#532): the page\ncarries the turn's starting message, then this gap, then its latest rows.\n`next_before_seq` still points at the first loaded row after the gap, so\nordinary older paging fills the gap (deduplicating the starting message)\nand then continues into earlier history.",
+      "type": "object",
+      "properties": {
+        "turn_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "after_seq": {
+          "description": "Sequence of the starting message the page pulled in.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "before_seq": {
+          "description": "Sequence of the first loaded row after the gap.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "skipped_rows": {
+          "description": "Rows between the starting message and the loaded tail.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "turn_id",
+        "after_seq",
+        "before_seq",
+        "skipped_rows"
       ]
     }
   }

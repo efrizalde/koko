@@ -13,7 +13,16 @@ import { Image, Platform, type ImageSourcePropType } from "react-native";
 import { ImageDownloadQueue } from "../state/imageDownloadsModel";
 
 type Source = { uri: string; headers?: Record<string, string> };
-type Props = Omit<ComponentProps<typeof Image>, "source"> & { source: ImageSourcePropType | Source | undefined };
+type Props = Omit<ComponentProps<typeof Image>, "source"> & {
+  source: ImageSourcePropType | Source | undefined;
+  /** Shown when `source` fails to load (a tile's thumbnail falls back to the original); `onError` fires only when this fails too, or there is none. */
+  fallbackSource?: ImageSourcePropType | Source | undefined;
+};
+
+const uriOf = (source: Props["source"]): string | undefined =>
+  source && typeof source === "object" && !Array.isArray(source) && typeof (source as Source).uri === "string"
+    ? (source as Source).uri
+    : undefined;
 
 function fileName(uri: string): string {
   // FNV-1a over the URL: stable, and the same image is fetched once.
@@ -61,26 +70,47 @@ const needsDownload = (source: Props["source"]): source is Source & { headers: R
   Platform.OS === "android" && !!source && typeof source === "object" && !Array.isArray(source) &&
   typeof (source as Source).uri === "string" && !!(source as Source).headers && /^https?:/i.test((source as Source).uri);
 
-export function AuthedImage({ source, onError, ...props }: Props) {
-  const download_ = needsDownload(source);
+export function AuthedImage({ source, fallbackSource, onError, ...props }: Props) {
+  // The URI that failed: while it is still the asked-for source, the
+  // fallback stands in; a new source starts over from itself.
+  const [failedUri, setFailedUri] = useState<string | null>(null);
+  const sourceUri = uriOf(source);
+  const fallbackUri = uriOf(fallbackSource);
+  const fellBack = !!fallbackSource && !!sourceUri && failedUri === sourceUri && fallbackUri !== sourceUri;
+  const active = fellBack ? fallbackSource : source;
+  const canFallBack = !fellBack && !!fallbackSource && !!sourceUri && fallbackUri !== sourceUri;
+  const download_ = needsDownload(active);
   const [file, setFile] = useState<{ from: string; uri: string } | null>(null);
   useEffect(() => {
-    if (!needsDownload(source)) return;
-    headersByUri.set(source.uri, source.headers);
-    const hold = downloads.acquire(source.uri);
+    if (!needsDownload(active)) return;
+    headersByUri.set(active.uri, active.headers);
+    const hold = downloads.acquire(active.uri);
     let live = true;
     hold.promise.then(
-      (uri) => live && setFile({ from: source.uri, uri }),
-      (error: unknown) =>
-        live && onError?.({ nativeEvent: { error: String((error as Error)?.message ?? error) } } as never),
+      (uri) => live && setFile({ from: active.uri, uri }),
+      (error: unknown) => {
+        if (!live) return;
+        if (canFallBack) setFailedUri(sourceUri!);
+        else onError?.({ nativeEvent: { error: String((error as Error)?.message ?? error) } } as never);
+      },
     );
     return () => {
       live = false;
       hold.release();
     };
-  }, [download_ ? source.uri : null]);
-  if (!download_) return <Image {...props} source={source as ImageSourcePropType | undefined} onError={onError} />;
-  const shown = file?.from === source.uri ? { uri: file.uri } : undefined;
+  }, [download_ ? active.uri : null]);
+  if (!download_)
+    return (
+      <Image
+        {...props}
+        source={active as ImageSourcePropType | undefined}
+        onError={(event) => {
+          if (canFallBack) setFailedUri(sourceUri!);
+          else onError?.(event);
+        }}
+      />
+    );
+  const shown = file?.from === active.uri ? { uri: file.uri } : undefined;
   return (
     <Image
       {...props}
@@ -88,8 +118,9 @@ export function AuthedImage({ source, onError, ...props }: Props) {
       onError={(event) => {
         // The downloaded file itself failed to decode: forget it so a retry
         // fetches the original again instead of serving the same bytes.
-        downloads.evict(source.uri);
-        onError?.(event);
+        downloads.evict(active.uri);
+        if (canFallBack) setFailedUri(sourceUri!);
+        else onError?.(event);
       }}
     />
   );

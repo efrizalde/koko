@@ -58,6 +58,9 @@ import { G } from '../composer/glyphs.ts'
 import { N } from './glyphs.ts'
 import { canMoveNavHistory, goBack, goForward, goPage, isNavEntryValid, newThread, openThread } from './history.ts'
 import { goToNextAttention, markThreadUnread } from './attention.ts'
+import { chordCaps, commandChord } from './keybindings.ts'
+import { SWITCHER_COMMAND, switchToPreviousThread, switcherList } from './threadSwitcher.ts'
+import { canMarkUnread } from '../../../../packages/koko-client/src/threadAttention.ts'
 import { copyActiveSurface } from './copySurfaceAction.ts'
 import { Dialog, muted } from './overlay.tsx'
 import { Kbd } from '../kit/Kbd.tsx'
@@ -110,6 +113,9 @@ function PaletteDialog() {
     return id && !isFreeChatProject(id) ? (s.projects.find((p) => p.id === id) ?? null) : null
   })
   const selectedId = useApp((s) => s.selectedId)
+  const pending = useNav((s) => s.pending)
+  const selectedThread = selectedId ? threads.find((thread) => thread.id === selectedId) : undefined
+  const canMark = !!selectedThread && canMarkUnread(selectedThread, { pending })
   // Where "Add a secret" writes: the open thread's workspace, or the draft project's folder.
   const secretProjectId = useApp((s) => (!s.selectedId && s.draft.projectId && !isFreeChatProject(s.draft.projectId) ? s.draft.projectId : null))
   const inSplit = useSplitRoot().kind === 'split'
@@ -231,10 +237,13 @@ function PaletteDialog() {
       ...(settingsOpen || canMoveNavHistory(history, -1, isNavEntryValid)
         ? [{ id: 'go-back', label: 'Go back', keywords: 'back previous history navigate return', group: 'Suggested' as const, icon: <Icon source={N.arrowLeft} size={15} color={muted(t, 1)} />, meta: kbd(shortcutCaps(SHORTCUT.back)), run: () => void goBack() }]
         : []),
+      ...(page === 'home' && switcherList().entries.length > 1
+        ? [{ id: 'recent-thread', label: 'Switch to recent thread', keywords: 'recent previous switch bounce thread mru', group: 'Suggested' as const, icon: <Icon source={N.clock} size={15} color={muted(t, 1)} />, meta: commandChord(SWITCHER_COMMAND) ? kbd(chordCaps(commandChord(SWITCHER_COMMAND)!)) : undefined, run: () => void switchToPreviousThread() }]
+        : []),
       ...(!settingsOpen && canMoveNavHistory(history, 1, isNavEntryValid)
         ? [{ id: 'go-forward', label: 'Go forward', keywords: 'forward next history navigate', group: 'Suggested' as const, icon: <Icon source={N.arrowRight} size={15} color={muted(t, 1)} />, meta: kbd(shortcutCaps(SHORTCUT.forward)), run: () => void goForward() }]
         : []),
-      ...(selectedId && page === 'home'
+      ...(selectedId && canMark && page === 'home'
         ? [{ id: 'mark-unread', label: 'Mark thread unread', keywords: 'unread mark flag later revisit attention', group: 'Suggested' as const, icon: <Icon source={N.bell} size={15} color={muted(t, 1)} />, meta: kbd(shortcutCaps(SHORTCUT.markUnread)), run: () => markThreadUnread(selectedId) }]
         : []),
       ...(page === 'home'
@@ -425,7 +434,7 @@ function PaletteDialog() {
       return { groups: grouped([...rest, ...threadRows]), counts, archivedLoaded }
     }
     return { groups: grouped(activeMatched), counts, archivedLoaded }
-  }, [archived, notes, threads, projects, taskMap, spaceId, spaces, spacesOn, selectedId, secretProjectId, inSplit, history, settingsOpen, page, query, tab, t, renamable, groupsOn, renderer])
+  }, [archived, notes, threads, projects, taskMap, spaceId, spaces, spacesOn, selectedId, canMark, secretProjectId, inSplit, history, settingsOpen, page, query, tab, t, renamable, groupsOn, renderer])
 
   const flat = groups.flatMap((g) => g.items)
   const active = Math.min(highlight, Math.max(0, flat.length - 1))

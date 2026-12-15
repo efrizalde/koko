@@ -1128,6 +1128,7 @@ impl Orchestrator {
             snoozed_indefinitely: false,
             snooze_woke_at: None,
             diff_layout: None,
+            interaction_mode: Default::default(),
             branch: None,
             tags: normalize_thread_tags(&params.tags),
             latest_reply_preview: None,

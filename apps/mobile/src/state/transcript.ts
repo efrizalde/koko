@@ -1,4 +1,5 @@
 import * as shared from "../../../../packages/koko-client/src/transcript.ts";
+import { openingGapFilled } from "../../../../packages/koko-client/src/historyPaging.ts";
 import type {
   RuntimeTask,
   ThreadEvent,
@@ -92,12 +93,13 @@ export function prependHistory(
   const activity = { ...base.taskActivity };
   for (const [id, blocks] of Object.entries(older.taskActivity))
     activity[id] = mergeBlocks(activity[id] ?? [], blocks);
-  let next = {
+  let next: ThreadState = {
     ...base,
     blocks: mergeBlocks(base.blocks, older.blocks),
     taskActivity: activity,
     nextBeforeSeq: older.nextBeforeSeq,
     loadingEarlier: false,
+    openingGap: openingGapFilled(base.openingGap, older.nextBeforeSeq) ? null : base.openingGap ?? null,
   };
   for (const event of events) next = applyEvent(next, event);
   return next;
@@ -177,5 +179,6 @@ export function applyEvent(
     taskActivity: state.taskActivity,
     nextBeforeSeq: state.nextBeforeSeq,
     loadingEarlier: state.loadingEarlier,
+    openingGap: state.openingGap ?? null,
   };
 }
