@@ -3521,6 +3521,10 @@ pub struct Settings {
     pub compaction: CompactionSettings,
     /// How long a thread goes without a turn before it moves to its project's Older group.
     pub older_after: OlderAfter,
+    /// How long an ACP agent may go without turn progress before Koko fails the turn as
+    /// stopped responding. Applies to turns started after the change.
+    #[serde(default)]
+    pub acp_idle_limit: AcpIdleLimit,
     /// Accounts across machines: the same on every machine of the network, kept in step by the
     /// daemons themselves (`peer.accounts.sync`). Each daemon maps a key to its own login by email.
     #[serde(default, skip_serializing_if = "AccountsShared::is_empty")]
@@ -3789,6 +3793,46 @@ impl OlderAfter {
             Self::SevenDays => Some(chrono::Duration::days(7)),
             Self::ThirtyDays => Some(chrono::Duration::days(30)),
         }
+    }
+}
+
+/// The idle-progress watchdog for ACP turns: an agent that stays alive but makes no turn
+/// progress (content, tool calls, plan updates) for this long has its turn failed as
+/// stopped responding, instead of showing "Working" forever. Waiting on the user or on a
+/// running tool, and host sleep, never count. `ProviderDefault` keeps each ACP flavor's
+/// own generous bound; a fixed choice replaces it for every flavor; `Off` removes the
+/// backstop, so a wedged agent can hold its turn (and the messages queued behind it)
+/// until the user interrupts it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AcpIdleLimit {
+    #[default]
+    ProviderDefault,
+    FiveMinutes,
+    TenMinutes,
+    FifteenMinutes,
+    TwentyMinutes,
+    ThirtyMinutes,
+    SixtyMinutes,
+    TwoHours,
+    Off,
+}
+
+impl AcpIdleLimit {
+    /// The bound for one ACP flavor: its own default, the fixed choice, or no watchdog.
+    pub fn resolve(self, provider_default: Option<std::time::Duration>) -> Option<std::time::Duration> {
+        let minutes = match self {
+            Self::ProviderDefault => return provider_default,
+            Self::Off => return None,
+            Self::FiveMinutes => 5,
+            Self::TenMinutes => 10,
+            Self::FifteenMinutes => 15,
+            Self::TwentyMinutes => 20,
+            Self::ThirtyMinutes => 30,
+            Self::SixtyMinutes => 60,
+            Self::TwoHours => 120,
+        };
+        Some(std::time::Duration::from_secs(minutes * 60))
     }
 }
 
@@ -4297,6 +4341,7 @@ impl Default for Settings {
             network: NetworkSettings::default(),
             compaction: CompactionSettings::default(),
             older_after: OlderAfter::default(),
+            acp_idle_limit: AcpIdleLimit::default(),
             accounts_shared: AccountsShared::default(),
             thread_cleanup: BTreeMap::new(),
             usage: UsageSettings::default(),
@@ -5528,6 +5573,22 @@ mod compaction_settings_tests {
             background_compaction_discarded_text(BackgroundCompactionDiscard::Reverted),
             "Background compaction not used: the conversation was rewound"
         );
+    }
+
+    #[test]
+    fn the_acp_idle_limit_resolves_per_flavor() {
+        use std::time::Duration;
+        let flavor = Some(Duration::from_secs(15 * 60));
+        assert_eq!(AcpIdleLimit::ProviderDefault.resolve(flavor), flavor, "the flavor keeps its own bound");
+        assert_eq!(AcpIdleLimit::ProviderDefault.resolve(None), None, "a flavor with no bound stays unbounded");
+        assert_eq!(AcpIdleLimit::FiveMinutes.resolve(flavor), Some(Duration::from_secs(5 * 60)));
+        assert_eq!(AcpIdleLimit::TwoHours.resolve(None), Some(Duration::from_secs(120 * 60)), "a fixed choice bounds every flavor");
+        assert_eq!(AcpIdleLimit::Off.resolve(flavor), None, "off removes the watchdog");
+        assert_eq!(serde_json::to_value(AcpIdleLimit::ProviderDefault).unwrap(), serde_json::json!("provider_default"));
+        assert_eq!(serde_json::to_value(AcpIdleLimit::Off).unwrap(), serde_json::json!("off"));
+        // A settings document from before the setting reads as the provider default.
+        let settings: Settings = serde_json::from_value(serde_json::json!({})).unwrap();
+        assert_eq!(settings.acp_idle_limit, AcpIdleLimit::ProviderDefault);
     }
 
     #[test]
