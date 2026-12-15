@@ -71,6 +71,8 @@ export interface OptimisticThreadInput {
   coordinatorProjectId?: ProjectId | null;
   /** The selection this chat was started from, so its source line shows before the daemon lists it. */
   quotedFrom?: QuotedFrom | null;
+  /** The model-comparison group this run belongs to (#42), so siblings cross-link before the daemon lists them. */
+  comparisonGroupId?: string | null;
   now?: Date;
 }
 
@@ -94,6 +96,7 @@ export function optimisticThread(input: OptimisticThreadInput): Thread {
     provider_session_id: null,
     pinned: false,
     quoted_from: input.quotedFrom ?? null,
+    comparison_group_id: input.comparisonGroupId ?? null,
     created_at: at,
     updated_at: at,
     last_seq: 0,

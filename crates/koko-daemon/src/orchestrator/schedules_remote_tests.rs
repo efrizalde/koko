@@ -294,6 +294,7 @@ mod schedule_remote_tests {
                 members: None,
                 base_branches: None,
                 quoted_from: None,
+                comparison_group_id: None,
             })
             .await
             .unwrap()
@@ -557,6 +558,7 @@ mod schedule_home_tests {
                 members: None,
                 base_branches: None,
                 quoted_from: None,
+                comparison_group_id: None,
             })
             .await
             .unwrap()

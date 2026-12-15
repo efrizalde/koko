@@ -1995,6 +1995,10 @@ pub struct ThreadsCreateParams {
     /// as its source linkage. The quoted text itself travels in `message`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quoted_from: Option<QuotedFrom>,
+    /// The model-comparison group this run belongs to (#42): siblings started
+    /// from the same prompt share one client-chosen id. Recorded on the thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comparison_group_id: Option<String>,
 }
 method!(ThreadsCreate, "threads.create", Some(Scope::OrchestrationOperate), ThreadsCreateParams, Thread);
 
