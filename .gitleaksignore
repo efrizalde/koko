@@ -25,3 +25,5 @@ e686b7389d4be3daf892c5abdf631a404f5ed437:crates/koko-daemon/src/thread_export.rs
 # The thread export scrubber's test feeds it a fake, bodyless PEM block (feat/thread-export); it is not a key.
 # Synthetic replayed-challenge hex in the readiness proof test (assembled in source since the next commit); never a credential.
 cd289e9127c21cf700fe99db00394029662e044e:crates/koko-client/src/readiness.rs:generic-api-key:103
+# Synthetic api_key value in the unrecognized-event diagnostics redaction test; the history scan reads every branch, so it blocks unrelated PRs until recorded here.
+1633a33fb24291b916129a2c4ee114b0c89a6383:crates/koko-drivers/src/diagnostics.rs:generic-api-key:603
