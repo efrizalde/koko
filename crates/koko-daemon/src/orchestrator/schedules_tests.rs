@@ -113,7 +113,20 @@ mod schedule_tests {
         }
 
         async fn finish_turn_with(&self, text: &str) {
-            let agent = eventually(|| async { self.drivers.lock().unwrap().last().cloned() }).await;
+            self.finish_agent(None, text).await;
+        }
+
+        /// End the turn of the `index`th agent process (the latest when `None`): a new thread
+        /// per run spawns a new process, and the previous one would swallow the finish.
+        async fn finish_agent(&self, index: Option<usize>, text: &str) {
+            let agent = eventually(|| async {
+                let drivers = self.drivers.lock().unwrap();
+                match index {
+                    Some(index) => drivers.get(index).cloned(),
+                    None => drivers.last().cloned(),
+                }
+            })
+            .await;
             eventually(|| async { agent.transcript().await.contains("nightly build").then_some(()) }).await;
             agent.finish(text).await;
             eventually(|| async { self.threads().iter().all(|thread| thread.status == ThreadStatus::Idle).then_some(()) }).await;
@@ -281,7 +294,7 @@ mod schedule_tests {
         let run = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
         let thread_id = run.thread_id.unwrap();
         let before = t.fixture.store.thread_get(thread_id).unwrap().unwrap().updated_at;
-        t.finish_turn_with("").await;
+        t.finish_agent(Some(0), "").await;
         let settled = t.fixture.store.thread_get(thread_id).unwrap().unwrap();
         assert!(settled.older_at.is_some(), "a no-reply check settles");
         assert!(settled.updated_at < before, "and keeps its pre-turn place in the list, not the turn-start bump");
@@ -293,14 +306,14 @@ mod schedule_tests {
         // A real reply behaves as today.
         let run = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
         let replied = run.thread_id.unwrap();
-        t.finish_turn_with("Build is red").await;
+        t.finish_agent(Some(1), "Build is red").await;
         assert!(t.fixture.store.thread_get(replied).unwrap().unwrap().older_at.is_none());
         assert_eq!(quiet_of(replied), Some(false));
 
         // A pinned thread stays put, and unpinning later does not settle it for that check.
         let run = t.fixture.orchestrator.schedule_run_now(schedule.id).await.unwrap();
         let pinned = run.thread_id.unwrap();
-        let agent = eventually(|| async { t.drivers.lock().unwrap().last().cloned() }).await;
+        let agent = eventually(|| async { t.drivers.lock().unwrap().get(2).cloned() }).await;
         eventually(|| async { agent.transcript().await.contains("nightly build").then_some(()) }).await;
         let pin = |pinned_flag: bool| methods::ThreadsUpdateParams {
             thread_id: pinned,
