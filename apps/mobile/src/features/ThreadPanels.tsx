@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { StyleSheet, View } from "react-native";
 import type { AccountSummary, Thread, ThreadTargetState } from "../state/protocol";
 import { hasSignIn } from "../../../../packages/koko-client/src/machineAgents";
+import { armedHarnessSwitch, armedHarnessSwitchLabel } from "../../../../packages/koko-client/src/harnessSwitch";
 import { errorText, loadThread, rpc, threadMachine } from "../state/runtime";
 import { MenuButton } from "../ui/ActionMenu";
 import { Button, ErrorBanner, Icon, T } from "../ui/primitives";
@@ -40,8 +41,14 @@ function Panel({ children }: { children: ReactNode }) {
 export function ThreadPanels({ thread }: { thread: Thread | null | undefined }) {
   const [target, setTarget] = useState<ThreadTargetState | null>(null);
   const id = thread?.id;
+  const fetchedAt = useRef(0);
+  // Arming a switch writes no event, so the thread object the picker reloads
+  // is the signal; throttle so streaming updates do not spam the daemon.
   useEffect(() => {
     if (!id) return;
+    const now = Date.now();
+    if (now - fetchedAt.current < 1500 && fetchedAt.current !== 0) return;
+    fetchedAt.current = now;
     let alive = true;
     rpc("threads.target.get", { thread_id: id })
       .then((result) => alive && setTarget(result))
@@ -49,13 +56,52 @@ export function ThreadPanels({ thread }: { thread: Thread | null | undefined }) 
     return () => {
       alive = false;
     };
-  }, [id, thread?.status, thread?.permission_mode]);
+  }, [id, thread]);
   if (!thread || !target) return null;
   return (
     <>
+      {!!armedHarnessSwitch(thread, target.target) && <ArmedSwitch thread={thread} target={target} onApplied={setTarget} />}
       {!!target.pending_permission_mode && <PermissionChange thread={thread} target={target} onApplied={setTarget} />}
       {target.quota_limited && <LimitRecovery thread={thread} />}
     </>
+  );
+}
+
+/** The armed harness switch (#218): nothing has changed yet; the next send switches, Cancel leaves it untouched. */
+function ArmedSwitch({ thread, target, onApplied }: { thread: Thread; target: ThreadTargetState; onApplied: (next: ThreadTargetState | null) => void }) {
+  const { colors } = useTheme();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  return (
+    <Panel>
+      <View style={{ flexDirection: "row", gap: space.sm, alignItems: "center" }}>
+        <Icon name="arrow.triangle.swap" size={16} color={colors.secondary} />
+        <T variant="footnote" tone="secondary" style={{ flex: 1 }}>
+          {armedHarnessSwitchLabel(thread, target.target)}
+        </T>
+        <Button
+          size="medium"
+          busy={busy}
+          onPress={() => {
+            setBusy(true);
+            setError("");
+            rpc("threads.target.set", {
+              thread_id: thread.id,
+              target: { provider: thread.provider, model: thread.model ?? undefined, effort: thread.effort ?? undefined },
+              inherit_account: true,
+            })
+              .then(() => rpc("threads.target.get", { thread_id: thread.id }))
+              .then(onApplied)
+              .then(() => loadThread(thread.id))
+              .catch((e) => setError(errorText(e, "cancel the switch")))
+              .finally(() => setBusy(false));
+          }}
+        >
+          Cancel
+        </Button>
+      </View>
+      <ErrorBanner error={error} />
+    </Panel>
   );
 }
 

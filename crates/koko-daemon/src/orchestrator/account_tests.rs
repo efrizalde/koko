@@ -90,6 +90,9 @@ fn quota_recovery_requires_the_latest_interrupted_turn_and_its_own_report() {
         to: ProviderInstance { kind: ProviderKind::Codex, instance: "work".into() },
         native_resume: false,
         text: "Switched account".into(),
+        handoff_summary: None,
+        handoff_source: None,
+        carried_facts: None,
     }]));
     assert!(!accounts::quota_limited_turn(ThreadStatus::Failed, &switched, now));
 }
@@ -112,6 +115,7 @@ fn target_quota_evidence_matches_full_history_after_each_transition() {
         (other_turn, EventPayload::TurnFailed { error: "weekly quota".into(), problem: None }),
         (turn, EventPayload::SessionTransitioned {
             from: thread.provider.clone(), to: thread.provider.clone(), native_resume: false, text: "transition".into(),
+            handoff_summary: None, handoff_source: None, carried_facts: None,
         }),
     ] {
         fixture.orchestrator.emit(thread.id, Some(owner), payload).unwrap();

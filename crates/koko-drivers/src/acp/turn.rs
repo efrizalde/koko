@@ -238,7 +238,7 @@ pub(crate) async fn settle_prompt<'a, C: Completion>(
     answer: impl Future<Output = DriverEvent> + Send + 'a,
     prompt_id: &str,
     started: std::time::Instant,
-    completions: &mut mpsc::UnboundedReceiver<C>,
+    completions: &mut mpsc::Receiver<C>,
     commands: &mut mpsc::Receiver<SessionCommand>,
     grace: Duration,
     control: impl PromptControl<'a>,
@@ -254,7 +254,7 @@ pub(crate) async fn settle_watched<'a, C: Completion>(
     answer: impl Future<Output = DriverEvent> + Send + 'a,
     prompt_id: &str,
     started: std::time::Instant,
-    completions: &mut mpsc::UnboundedReceiver<C>,
+    completions: &mut mpsc::Receiver<C>,
     commands: &mut mpsc::Receiver<SessionCommand>,
     grace: Duration,
     mut control: impl PromptControl<'a>,
@@ -483,7 +483,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_steer_carries_the_turn_on_until_the_next_prompt_ends() {
-        let (_completions_tx, mut completions) = mpsc::unbounded_channel::<std::convert::Infallible>();
+        let (_completions_tx, mut completions) = mpsc::channel::<std::convert::Infallible>(64);
         let (commands_tx, mut commands) = mpsc::channel::<SessionCommand>(4);
         let (steer_tx, steer_rx) = oneshot::channel();
         let (done_tx, done_rx) = oneshot::channel();
@@ -508,7 +508,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn an_agent_that_does_not_steer_or_a_stopping_turn_hands_the_input_back() {
-        let (_completions_tx, mut completions) = mpsc::unbounded_channel::<std::convert::Infallible>();
+        let (_completions_tx, mut completions) = mpsc::channel::<std::convert::Infallible>(64);
         let (commands_tx, mut commands) = mpsc::channel::<SessionCommand>(4);
         let (steer_tx, steer_rx) = oneshot::channel();
         commands_tx.send(SessionCommand::Steer { blocks: vec![], reply: steer_tx }).await.unwrap();
@@ -551,7 +551,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_prompt_whose_command_outlives_it_ends_once_the_reply_to_it_closes() {
-        let (_completions_tx, mut completions) = mpsc::unbounded_channel::<std::convert::Infallible>();
+        let (_completions_tx, mut completions) = mpsc::channel::<std::convert::Infallible>(64);
         let (_commands_tx, mut commands) = mpsc::channel::<SessionCommand>(4);
         let activity = std::sync::Mutex::new(Activity::new());
         activity.lock().unwrap().tools.insert("c1".into(), true);
@@ -589,7 +589,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_command_whose_end_never_comes_holds_its_prompt_only_while_agy_is_heard_from() {
-        let (_completions_tx, mut completions) = mpsc::unbounded_channel::<std::convert::Infallible>();
+        let (_completions_tx, mut completions) = mpsc::channel::<std::convert::Infallible>(64);
         let (_commands_tx, mut commands) = mpsc::channel::<SessionCommand>(4);
         let activity = std::sync::Mutex::new(Activity::new());
         activity.lock().unwrap().tools.insert("c1".into(), true);
@@ -618,7 +618,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_reply_that_never_closes_still_ends_and_stop_ends_a_held_turn() {
-        let (_completions_tx, mut completions) = mpsc::unbounded_channel::<std::convert::Infallible>();
+        let (_completions_tx, mut completions) = mpsc::channel::<std::convert::Infallible>(64);
         let (commands_tx, mut commands) = mpsc::channel::<SessionCommand>(4);
         let activity = std::sync::Mutex::new(Activity::new());
         activity.lock().unwrap().reply_open = true;
@@ -672,7 +672,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_silent_prompt_fails_but_waiting_on_a_tool_the_user_or_a_sleeping_host_does_not() {
-        let (_completions_tx, mut completions) = mpsc::unbounded_channel::<std::convert::Infallible>();
+        let (_completions_tx, mut completions) = mpsc::channel::<std::convert::Infallible>(64);
         let (_commands_tx, mut commands) = mpsc::channel::<SessionCommand>(4);
         let activity = std::sync::Mutex::new(Activity::new());
         let limit = Duration::from_secs(60);

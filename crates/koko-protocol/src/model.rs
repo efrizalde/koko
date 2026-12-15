@@ -3000,6 +3000,17 @@ pub enum HandoffStatus {
     },
 }
 
+/// Who wrote a harness switch's handoff summary (#218).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HandoffSource {
+    /// The previous harness wrote it in a Koko-internal turn before the switch.
+    PreviousHarness,
+    /// The previous harness was signed out or unavailable: Koko derived the
+    /// summary from the transcript, and the record says so.
+    Transcript,
+}
+
 /// One repository's HEAD when a rotation happened.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RepoHead {
