@@ -104,6 +104,8 @@ fn main() {
     method::<DaemonInfoMethod>(&mut methods);
     method::<DaemonShutdown>(&mut methods);
     method::<DaemonActivityMethod>(&mut methods);
+    method::<DaemonDrain>(&mut methods);
+    method::<DaemonDrainCancel>(&mut methods);
     method::<StorageStatsGet>(&mut methods);
     method::<StorageReclaim>(&mut methods);
     method::<SessionsList>(&mut methods);
@@ -298,6 +300,8 @@ fn main() {
     method::<GitLog>(&mut methods);
     method::<GitBranches>(&mut methods);
     method::<GitCommit>(&mut methods);
+    method::<GitCommitDraft>(&mut methods);
+    method::<GitPush>(&mut methods);
     method::<PrCreate>(&mut methods);
     method::<PrCreateGroup>(&mut methods);
     method::<PrList>(&mut methods);
@@ -416,6 +420,7 @@ fn main() {
     method::<PeerSchedulesReport>(&mut methods);
     method::<SchedulesMove>(&mut methods);
     method::<PeerSchedulesAdopt>(&mut methods);
+    method::<PeerSchedulesSessions>(&mut methods);
     method::<SchedulesApprove>(&mut methods);
     method::<SchedulesShare>(&mut methods);
     method::<ThreadsForkNote>(&mut methods);

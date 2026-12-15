@@ -81,7 +81,7 @@ async fn group_commit_fans_out_and_never_adds_nested_members_to_the_folder() {
     std::fs::write(folder.join("README.md"), "two\n").unwrap();
     std::fs::write(folder.join("api/new.rs"), "x\n").unwrap();
     assert!(fixture.orchestrator.group_has_changes(&thread).await);
-    let result = fixture.orchestrator.group_commit(&thread, Some("Update docs".into())).await.unwrap();
+    let result = fixture.orchestrator.group_commit(&thread, Some("Update docs".into()), true).await.unwrap();
     let repos: Vec<_> = result.commits.iter().map(|c| c.repo.as_str()).collect();
     assert_eq!(repos, [".", "api"]);
     assert_eq!(result.commit, result.commits[0].commit);
@@ -89,7 +89,7 @@ async fn group_commit_fans_out_and_never_adds_nested_members_to_the_folder() {
     assert_eq!(git_in(&folder.join("api"), &["log", "-1", "--format=%s"]), "Update docs");
     assert_eq!(git_in(&folder.join("web"), &["rev-list", "--count", "HEAD"]), "1");
     assert!(!fixture.orchestrator.group_has_changes(&thread).await);
-    let error = fixture.orchestrator.group_commit(&thread, Some("Again".into())).await.unwrap_err();
+    let error = fixture.orchestrator.group_commit(&thread, Some("Again".into()), true).await.unwrap_err();
     assert_eq!(error.to_string(), "nothing to commit");
 }
 

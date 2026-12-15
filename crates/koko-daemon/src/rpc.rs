@@ -112,6 +112,20 @@ async fn dispatch_part_1(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             });
             ok(Empty {})
         }
+        DaemonDrain::NAME => {
+            if !crate::auth::is_bootstrap(state, &ctx.principal) {
+                return Err(RpcError::new(codes::FORBIDDEN, "daemon drain requires the local bootstrap client"));
+            }
+            let p: DaemonDrainParams = parse_or_default(params)?;
+            let timeout = p.timeout_ms.map(std::time::Duration::from_millis).unwrap_or(crate::drain::DEFAULT_TIMEOUT);
+            ok(crate::drain::drain(state, p.reason.as_deref().unwrap_or("a restart"), timeout).await)
+        }
+        DaemonDrainCancel::NAME => {
+            if !crate::auth::is_bootstrap(state, &ctx.principal) {
+                return Err(RpcError::new(codes::FORBIDDEN, "daemon drain requires the local bootstrap client"));
+            }
+            ok(crate::drain::cancel(state).await)
+        }
         SessionsList::NAME => {
             let p: SessionsListParams = parse(params)?;
             if let Some(id) = p.project_id {
@@ -1097,7 +1111,7 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             if let Some(schedule) = state.store.schedule_get(p.id).map_err(internal)? {
                 require_project(&ctx.principal, schedule.project_id)?;
             }
-            let schedule = state.orchestrator.schedule_set_enabled(p).map_err(schedule_err)?;
+            let schedule = state.orchestrator.schedule_set_enabled(p).await.map_err(schedule_err)?;
             ok(state.orchestrator.stamp(schedule))
         }
         SchedulesKeepThread::NAME => {
@@ -1109,12 +1123,11 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             ok(state.orchestrator.stamp(schedule))
         }
         SchedulesDelete::NAME => {
-            let p: ScheduleRef = parse(params)?;
+            let p: SchedulesDeleteParams = parse(params)?;
             if let Some(schedule) = state.store.schedule_get(p.id).map_err(internal)? {
                 require_project(&ctx.principal, schedule.project_id)?;
             }
-            state.orchestrator.schedule_delete(p.id).map_err(schedule_err)?;
-            ok(Empty {})
+            ok(state.orchestrator.schedule_delete(p).await.map_err(schedule_err)?)
         }
         SchedulesRun::NAME => {
             let p: ScheduleRef = parse(params)?;
@@ -1149,6 +1162,8 @@ async fn dispatch_part_8(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
             let p: QueuedMessage = parse(params)?;
             require_thread_project(state, &ctx.principal, p.thread_id)?;
             require_message_mentions_project(state, &ctx.principal, &p.message)?;
+            // A new queue write is new work: refused retryably during a drain (#305).
+            state.drain.refuse_if_closed().map_err(|e| bad(e.into()))?;
             state.orchestrator.enqueue(p).map_err(bad)?;
             ok(Empty {})
         }
@@ -1439,6 +1454,8 @@ async fn dispatch_part_9(state: &AppState, ctx: &ConnectionCtx, method: &str, sl
                 (None, None) => return Err(RpcError::invalid_params("thread_id or cwd is required")),
             };
             require_terminal_folder(&cwd)?;
+            // A new terminal is new work: refused retryably during a drain (#305).
+            state.drain.refuse_if_closed().map_err(|e| bad(e.into()))?;
             let t = state.terminals.create(p.terminal_id, p.thread_id, cwd, p.cols, p.rows, p.command).map_err(internal)?;
             ok(t.info())
         }
@@ -2145,22 +2162,61 @@ async fn dispatch_part_14(state: &AppState, ctx: &ConnectionCtx, method: &str, s
         GitCommit::NAME => {
             let p: GitCommitParams = parse(params)?;
             let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            if matches!(t.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
+                return Err(RpcError::invalid_params("An agent run is in progress. Committing pauses until it finishes."));
+            }
+            let include_unstaged = p.include_unstaged.unwrap_or(true);
+            let message = p.message.filter(|message| !message.trim().is_empty());
             if !t.members.is_empty() {
                 if !state.orchestrator.group_has_changes(&t).await {
                     return Err(RpcError::invalid_params("nothing to commit"));
                 }
-                return ok(state.orchestrator.group_commit(&t, p.message).await.map_err(provider_err)?);
+                return ok(state.orchestrator.group_commit(&t, message, include_unstaged).await.map_err(provider_err)?);
             }
             let cwd = std::path::PathBuf::from(&t.cwd);
+            if let Some(blocker) = crate::github::write_blocker(&cwd).await {
+                return Err(RpcError::invalid_params(blocker));
+            }
             if !crate::github::has_changes(&cwd).await {
                 return Err(RpcError::invalid_params("nothing to commit"));
             }
-            let message = match p.message {
+            if !include_unstaged && !crate::github::has_staged(&cwd).await {
+                return Err(RpcError::invalid_params("Nothing is staged. Stage files first, or include unstaged changes."));
+            }
+            let message = match message {
                 Some(m) => m,
                 None => state.orchestrator.generate_commit_message(&t).await.map_err(provider_err)?,
             };
-            let commit = crate::github::commit_all(&cwd, &message).await.map_err(bad)?;
-            ok(GitCommitResult { commit, message, commits: Vec::new() })
+            let commit = crate::github::commit_changes(&cwd, &message, include_unstaged, &[]).await.map_err(bad)?;
+            let ahead = crate::github::unpushed_count(&cwd).await;
+            ok(GitCommitResult { commit, message, commits: Vec::new(), ahead })
+        }
+        GitCommitDraft::NAME => {
+            let p: GitCommitDraftParams = parse(params)?;
+            let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            // A group generates one message per member at commit time; there is
+            // no single draft to prefill without forcing one message on all.
+            if !t.members.is_empty() {
+                return ok(GitCommitDraftResult { message: String::new() });
+            }
+            let message = state.orchestrator.generate_commit_message(&t).await.map_err(provider_err)?;
+            ok(GitCommitDraftResult { message })
+        }
+        GitPush::NAME => {
+            let p: GitPushParams = parse(params)?;
+            let t = require_thread_project(state, &ctx.principal, p.thread_id)?;
+            if matches!(t.status, ThreadStatus::Running | ThreadStatus::AwaitingApproval) {
+                return Err(RpcError::invalid_params("An agent run is in progress. Pushing pauses until it finishes."));
+            }
+            if !t.members.is_empty() {
+                return ok(state
+                    .orchestrator
+                    .group_push(&t, p.force, p.confirm_branch.as_deref(), p.confirm_remote.as_deref())
+                    .await
+                    .map_err(bad)?);
+            }
+            let cwd = std::path::PathBuf::from(&t.cwd);
+            ok(crate::github::push_branch(&cwd, p.force, p.confirm_branch.as_deref(), p.confirm_remote.as_deref()).await.map_err(bad)?)
         }
         PrCreate::NAME => {
             let p: PrCreateParams = parse(params)?;

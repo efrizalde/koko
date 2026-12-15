@@ -876,6 +876,32 @@ impl Store {
         self.with(|c| Ok(c.query_row(&format!("{THREAD_SELECT} WHERE id = ?1"), [id.to_string()], row_to_thread).optional()?))
     }
 
+    /// Delete one thread and its history for good (#301: deleting a schedule's sessions). Rows that point
+    /// at it without cascading are settled first: children are detached (they stay, as archived by the
+    /// caller), inter-thread messages go, and its thread note moves to Recently deleted
+    /// as a removed project's notes do. Usage accounting stays: it is the machine's record of spend, not
+    /// the conversation. Returns whether the thread was there.
+    pub fn thread_delete(&self, id: ThreadId) -> Result<bool> {
+        self.with(|c| {
+            let tx = c.unchecked_transaction()?;
+            let key = id.to_string();
+            let title: Option<String> = tx.query_row("SELECT title FROM threads WHERE id = ?1", [&key], |r| r.get(0)).optional()?;
+            let Some(title) = title else { return Ok(false) };
+            tx.execute(
+                "UPDATE notes SET deleted_at = COALESCE(deleted_at, ?2), origin = COALESCE(origin, ?3) WHERE thread_id = ?1",
+                params![key, Utc::now().to_rfc3339(), title],
+            )?;
+            tx.execute("UPDATE threads SET parent_thread_id = NULL WHERE parent_thread_id = ?1", [&key])?;
+            tx.execute("DELETE FROM thread_messages WHERE from_thread_id = ?1 OR to_thread_id = ?1", [&key])?;
+            tx.execute("DELETE FROM subagent_messages WHERE thread_id = ?1", [&key])?;
+            // Per-thread meta (account override, handoff, live identity, …) is keyed `prefix:<id>`.
+            tx.execute("DELETE FROM meta WHERE key LIKE '%:' || ?1", [&key])?;
+            let changed = tx.execute("DELETE FROM threads WHERE id = ?1", [&key])?;
+            tx.commit()?;
+            Ok(changed == 1)
+        })
+    }
+
     pub fn threads_list(&self, project_id: Option<ProjectId>, include_archived: bool) -> Result<Vec<Thread>> {
         self.with(|c| {
             let mut sql = String::from(THREAD_SELECT);
@@ -4447,6 +4473,25 @@ mod orchestration_tests {
             store.thread_upsert(&thread).unwrap();
         }
         assert_eq!(store.thread_provider_kinds().unwrap(), vec![ProviderKind::ClaudeCode, ProviderKind::Codex]);
+    }
+
+    #[test]
+    fn deleting_a_thread_detaches_its_children_and_leaves_others() {
+        let store = Store::open_in_memory().unwrap();
+        let project = project(&store);
+        let parent = thread(&project, None, None);
+        let child = thread(&project, Some(parent.id), None);
+        let other = thread(&project, None, None);
+        for row in [&parent, &child, &other] {
+            store.thread_upsert(row).unwrap();
+        }
+        store.meta_set(&format!("handoff:{}", parent.id), "x").unwrap();
+        assert!(store.thread_delete(parent.id).unwrap());
+        assert!(store.thread_get(parent.id).unwrap().is_none());
+        assert_eq!(store.thread_get(child.id).unwrap().unwrap().parent_thread_id, None, "children stay, detached");
+        assert!(store.thread_get(other.id).unwrap().is_some());
+        assert!(store.meta_get(&format!("handoff:{}", parent.id)).unwrap().is_none());
+        assert!(!store.thread_delete(parent.id).unwrap(), "deleting twice is harmless");
     }
 
     fn delegation(parent: ThreadId, status: DelegationStatus) -> DelegationInfo {

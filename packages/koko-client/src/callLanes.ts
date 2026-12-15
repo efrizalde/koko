@@ -48,6 +48,8 @@ export const SLOW_METHODS: readonly string[] = [
   "git.log",
   "git.branches",
   "git.commit",
+  "git.commit_draft",
+  "git.push",
   "threads.diff",
   "threads.fork",
   "threads.checkpoints",

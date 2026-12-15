@@ -367,7 +367,9 @@ async fn verify_release_archive(key: &Path, signature: &Path, archive: &Path) ->
     Ok(())
 }
 
-async fn install(state: &AppState, client: &reqwest::Client, release: &Release) -> Result<()> {
+/// Install the release. `Ok(false)` means the drain deferred: work started
+/// during the download, admission has resumed, and the caller waits and retries.
+async fn install(state: &AppState, client: &reqwest::Client, release: &Release) -> Result<bool> {
     let version = &release.version;
     let key = std::env::var_os("KOKO_RELEASE_PUBLIC_KEY")
         .filter(|path| !path.is_empty())
@@ -417,6 +419,20 @@ async fn install(state: &AppState, client: &reqwest::Client, release: &Release) 
             .await?
         }
     };
+    // Drain before the swap (#305): admission closes, so work that started
+    // during the download is named as a blocker instead of being interrupted
+    // by the restart, and nothing new can start between the check and the
+    // swap. No wait here: the busy check already waited, and a deferral
+    // resumes admission and retries on the next pass.
+    let drain = crate::drain::drain(state, "an update", Duration::ZERO).await;
+    if !drain.settled {
+        let mut record = state.daemon_updates.get();
+        record.download_percent = None;
+        record.status = Status::Waiting;
+        record.message = format!("{version} is ready. Waiting for running work to finish ({})", crate::drain::summarize(&drain.blockers));
+        state.daemon_updates.save(&state.store, record);
+        return Ok(false);
+    }
     let mut record = state.daemon_updates.get();
     record.download_percent = None;
     record.message = format!("Installing {version}…");
@@ -476,7 +492,7 @@ async fn install(state: &AppState, client: &reqwest::Client, release: &Release) 
     if result.is_ok() {
         let _ = std::fs::remove_file(&archive_path);
     }
-    result
+    result.map(|()| true)
 }
 
 // ---- scheduling --------------------------------------------------------------
@@ -613,7 +629,11 @@ pub async fn tick(state: AppState) {
         _ = state.shutdown.cancelled() => Err(anyhow!("Update interrupted by daemon shutdown. Retry the update.")),
     };
     match result {
-        Ok(()) => {
+        Ok(false) => {
+            // The drain deferred and admission resumed; look again next pass.
+            state.daemon_updates.requested.store(true, Ordering::SeqCst);
+        }
+        Ok(true) => {
             record.status = Status::Restarting;
             record.message = format!("Restarting on {latest}");
             finish(record);
@@ -623,6 +643,9 @@ pub async fn tick(state: AppState) {
             state.shutdown.cancel();
         }
         Err(error) => {
+            // A settled drain kept admission closed for the swap; a failed
+            // install resumes it instead of leaving the daemon closed.
+            crate::drain::cancel(&state).await;
             record.status = Status::Failed;
             record.message = format!("{error:#}");
             finish(record);

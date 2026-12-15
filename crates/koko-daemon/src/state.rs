@@ -87,6 +87,8 @@ pub struct Inner {
     pub environment_id: String,
     pub started_at: DateTime<Utc>,
     pub shutdown: CancellationToken,
+    /// Admission gate for draining in-flight work before a restart or update (#305).
+    pub drain: crate::drain::DrainGate,
     /// Open WebSocket connections. Maintained by `ws::run`.
     pub connections: std::sync::atomic::AtomicUsize,
     /// When the daemon last had no clients, sessions, terminals, or queued
@@ -203,6 +205,7 @@ impl AppState {
             .with_remote_hub(hub)
             .with_login_broker(login_broker.clone());
         orchestrator.usage().set_bound_reader(login_broker);
+        let drain = orchestrator.drain_gate();
         let provider_catalogs = orchestrator.provider_catalog_cache();
         network.set_enabled(settings.get().network.enabled);
         network.refresh_trusted_relays(&settings);
@@ -261,6 +264,7 @@ impl AppState {
                 environment_id,
                 started_at: Utc::now(),
                 shutdown,
+                drain,
                 connections: std::sync::atomic::AtomicUsize::new(0),
                 idle_since: std::sync::RwLock::new(None),
                 on_battery: std::sync::RwLock::new(None),
