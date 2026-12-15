@@ -2210,17 +2210,18 @@ mod tests {
         let terminal = manager.create(None, None, std::env::temp_dir().display().to_string(), 80, 24, None).unwrap();
         terminal.write(b"printf 'x\\033]133;D;3\\007'\n").unwrap();
         let mut finished = None;
-        assert!(
-            wait_until(|| {
-                while let Ok(report) = activity.try_recv() {
-                    if report.kind == TerminalActivityKind::CommandFinished {
-                        finished = Some(report);
-                    }
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while finished.is_none() && Instant::now() < deadline {
+            while let Ok(report) = activity.try_recv() {
+                if report.kind == TerminalActivityKind::CommandFinished {
+                    finished = Some(report);
                 }
-                finished.is_some()
-            }),
-            "the OSC command finish never reported"
-        );
+            }
+            if finished.is_none() {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+        }
+        assert!(finished.is_some(), "the OSC command finish never reported");
         let finished = finished.unwrap();
         assert_eq!(finished.exit_code, Some(3));
         assert!(finished.duration_ms.is_some(), "the report carries how long the command ran");

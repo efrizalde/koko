@@ -22,7 +22,7 @@ import { environmentKey } from '../shell/environment.ts'
 import { toast } from '../shell/toasts.tsx'
 import { isWindowFocused } from '../shell/window.ts'
 import { getGroups, rememberedGroups, subscribeTabs } from '../split/store.ts'
-import { getClient, getPane, getState } from '../state.ts'
+import { getPane, getState, localClient } from '../state.ts'
 import { tabKey, type Tab } from '../tabs/model.ts'
 import { openTab, selectTab } from '../tabs/open.ts'
 import { terminalAttention, terminalNoticeText, type TerminalNotice } from './attention.ts'
@@ -109,13 +109,13 @@ function viewingTerminals(known: Map<string, Known>): Set<string> {
   return viewing
 }
 
-let owner: ReturnType<typeof getClient> = null
+let owner: ReturnType<typeof localClient> = null
 let stops: (() => void)[] = []
 
 /** Follow terminal activity on every machine. Called once by the app shell,
  * next to `startAgentToasts`; safe to call again after a reconnect. */
 export function startTerminalNotifications() {
-  const client = getClient()
+  const client = localClient()
   if (owner === client && stops.length) return
   for (const stop of stops) stop()
   stops = []
