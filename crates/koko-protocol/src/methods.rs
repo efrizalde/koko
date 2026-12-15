@@ -4301,6 +4301,21 @@ pub struct GitStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
     pub dirty_files: u32,
+    /// Files with staged changes (index differs from HEAD).
+    #[serde(default)]
+    pub staged_files: u32,
+    /// Files with unstaged or untracked changes.
+    #[serde(default)]
+    pub unstaged_files: u32,
+    /// Files with merge conflicts.
+    #[serde(default)]
+    pub conflicted_files: u32,
+    /// A git operation in progress (`merge`, `rebase`, `cherry-pick`, `revert`, `bisect`); writes pause while one runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
+    /// The remote a push goes to (`origin` when present, else the first remote).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<String>,
     pub ahead: u32,
     pub behind: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -4396,9 +4411,12 @@ method!(GitBranches, "git.branches", Some(Scope::OrchestrationRead), GitBranches
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitCommitParams {
     pub thread_id: ThreadId,
-    /// Omit to generate a message from the diff.
+    /// Omit to generate a message from the diff. A given message is committed exactly as written.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
+    /// Stage every change first. Omit (older clients) or `true`: all changes; `false`: staged changes only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub include_unstaged: Option<bool>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct GitCommitResult {
@@ -4408,6 +4426,10 @@ pub struct GitCommitResult {
     /// Group threads: every member committed, in project order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub commits: Vec<RepoCommit>,
+    /// Commits on HEAD that no remote branch has yet (the primary's, for a group), so a
+    /// commit without a push can say how far ahead it left the branch.
+    #[serde(default)]
+    pub ahead: u32,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct RepoCommit {
@@ -4416,6 +4438,52 @@ pub struct RepoCommit {
     pub message: String,
 }
 method!(GitCommit, "git.commit", Some(Scope::OrchestrationOperate), GitCommitParams, GitCommitResult);
+
+/// The generated draft a commit form prefills, editable before anything is committed.
+/// Group threads return an empty message: each member generates its own at commit time.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GitCommitDraftParams {
+    pub thread_id: ThreadId,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GitCommitDraftResult {
+    pub message: String,
+}
+method!(GitCommitDraft, "git.commit_draft", Some(Scope::OrchestrationOperate), GitCommitDraftParams, GitCommitDraftResult);
+
+/// Push the current branch on its own, separate from committing. A force push
+/// (`--force-with-lease`) needs `confirm_branch` and `confirm_remote` to name
+/// exactly the branch and remote being overwritten.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GitPushParams {
+    pub thread_id: ThreadId,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub force: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm_branch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confirm_remote: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct GitPushResult {
+    pub branch: String,
+    pub remote: String,
+    /// Commits still not on any remote branch after the push (normally 0).
+    #[serde(default)]
+    pub ahead: u32,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forced: bool,
+    /// Group threads: every member pushed, in project order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub repos: Vec<RepoPush>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct RepoPush {
+    pub repo: String,
+    pub branch: String,
+    pub remote: String,
+}
+method!(GitPush, "git.push", Some(Scope::OrchestrationOperate), GitPushParams, GitPushResult);
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct PullRequest {
@@ -7631,6 +7699,8 @@ registry!(
     GitLog,
     GitBranches,
     GitCommit,
+    GitCommitDraft,
+    GitPush,
     PrCreate,
     PrCreateGroup,
     PrList,

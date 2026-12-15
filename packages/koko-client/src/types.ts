@@ -4419,6 +4419,16 @@ export interface GitStatus {
   is_git: boolean;
   branch?: string | null;
   dirty_files: number;
+  /** Files with staged changes. Absent from an older daemon. */
+  staged_files?: number;
+  /** Files with unstaged or untracked changes. Absent from an older daemon. */
+  unstaged_files?: number;
+  /** Files with merge conflicts. Absent from an older daemon. */
+  conflicted_files?: number;
+  /** A git operation in progress (`merge`, `rebase`, ...); writes pause while one runs. */
+  operation?: string | null;
+  /** The remote a push goes to (`origin` when present, else the first remote). */
+  remote?: string | null;
   ahead: number;
   behind: number;
   upstream?: string | null;
@@ -4467,7 +4477,42 @@ export interface GitBranchesResult {
 
 export interface GitCommitParams {
   thread_id: ThreadId;
+  /** Omit to generate a message. A given message is committed exactly as written. */
   message?: string;
+  /** Stage every change first. Omit or true: all changes; false: staged only. */
+  include_unstaged?: boolean;
+}
+
+export interface GitCommitDraftParams {
+  thread_id: ThreadId;
+}
+
+export interface GitCommitDraftResult {
+  /** The generated draft to prefill, editable. Empty for a group thread (each member generates its own). */
+  message: string;
+}
+
+export interface GitPushParams {
+  thread_id: ThreadId;
+  /** Force push (`--force-with-lease`); needs both confirmations naming the branch and remote. */
+  force?: boolean;
+  confirm_branch?: string;
+  confirm_remote?: string;
+}
+
+export interface RepoPush {
+  repo: string;
+  branch: string;
+  remote: string;
+}
+
+export interface GitPushResult {
+  branch: string;
+  remote: string;
+  ahead?: number;
+  forced?: boolean;
+  /** Group threads: every member pushed, in project order. */
+  repos?: RepoPush[];
 }
 
 export interface GitCommitResult {
@@ -4476,6 +4521,8 @@ export interface GitCommitResult {
   message: string;
   /** Group threads: every member committed, in project order. */
   commits?: RepoCommit[];
+  /** Commits on HEAD that no remote branch has yet. */
+  ahead?: number;
 }
 
 export interface RepoCommit {
@@ -6577,6 +6624,8 @@ export interface Methods {
   "git.log": [GitLogParams, GitLogResult];
   "git.branches": [GitBranchesParams, GitBranchesResult];
   "git.commit": [GitCommitParams, GitCommitResult];
+  "git.commit_draft": [GitCommitDraftParams, GitCommitDraftResult];
+  "git.push": [GitPushParams, GitPushResult];
   "github.pr.create": [PrCreateParams, PullRequest];
   "github.pr.create_group": [PrCreateGroupParams, PrCreateGroupResult];
   "github.pr.list": [PrListParams, PrListResult];
