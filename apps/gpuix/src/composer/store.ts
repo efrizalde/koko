@@ -437,8 +437,24 @@ export async function sendToThread(threadId: ThreadId, message: UserMessage, del
       await inflight.get(threadId)
       await client.call('queue.add', item)
     } catch (e) {
+      // The thread's machine is away: the follow-up waits in this machine's outbox instead, as a
+      // waiting bubble once the local write lands. If that write fails, the throw below hands the
+      // draft and its attachments back to the composer and no waiting state is shown.
+      const machine = e instanceof OfflineError ? machineOfThreadId(threadId) : undefined
+      if (!machine) {
+        patch((d) => ({ queued: { ...d.queued, [threadId]: (d.queued[threadId] ?? []).filter((m) => m.id !== item.id) } }))
+        throw e
+      }
+      addPending({ id: item.id, threadId, message, at: new Date().toISOString(), delivery: 'send', state: 'sending' })
+      try {
+        await queueSend(machine, { thread_id: threadId, message, message_id: item.id })
+      } catch (queueError) {
+        removePending(threadId, item.id)
+        patch((d) => ({ queued: { ...d.queued, [threadId]: (d.queued[threadId] ?? []).filter((m) => m.id !== item.id) } }))
+        throw queueError
+      }
       patch((d) => ({ queued: { ...d.queued, [threadId]: (d.queued[threadId] ?? []).filter((m) => m.id !== item.id) } }))
-      throw e
+      return item.id
     } finally { queueing.delete(item.id) }
     if (threadClient(threadId) === client) await loadQueue(threadId)
     return item.id
@@ -474,10 +490,21 @@ async function deliverPending(send: PendingSend) {
     else await rpc(send.threadId).call('threads.steer', { thread_id: send.threadId, id: send.id, message: send.message })
     updatePending(send.threadId, send.id, { state: 'accepted' })
   } catch (e) {
-    // The thread's machine is away: the message waits in the outbox and goes when the machine returns.
-    const machine = send.delivery === 'send' && e instanceof OfflineError ? machineOfThreadId(send.threadId) : undefined
+    // The thread's machine is away: the message (a send or a steer alike) waits in the outbox and
+    // goes when the machine returns, shown waiting only after the local queue write lands.
+    const machine = e instanceof OfflineError ? machineOfThreadId(send.threadId) : undefined
     if (machine) {
-      try { return await queueSend(machine, { thread_id: send.threadId, message: send.message, message_id: send.id }) } catch (queueError) { e = queueError }
+      try { return await queueSend(machine, { thread_id: send.threadId, message: send.message, message_id: send.id }) } catch (queueError) {
+        // The local write failed, so the send was never accepted: the draft and its attachments go
+        // back to the composer for editing and retry, and no bubble stays behind. With no composer
+        // showing the thread, the failed bubble keeps the message instead of losing it.
+        if (restoreToComposer(`thread:${send.threadId}`, send.message.parts, send.message.parts.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join(''))) {
+          removePending(send.threadId, send.id)
+          void import('../problems/toast.ts').then(({ toastProblem }) => toastProblem(queueError, { action: 'queue your message for the other machine' })).catch(() => {})
+          return
+        }
+        e = queueError
+      }
     }
     updatePending(send.threadId, send.id, { state: 'failed', error: sendFailure(e) })
   }
@@ -794,12 +821,14 @@ export function launchNewChat(opts: {
   worktree: boolean
   /** Makes the thread with `thread_id` = `threadId` and delivers `message` with `message_id` = `messageId`. */
   create: NewChatCreate
+  /** The first message's id, when the create already ran under it (an away machine's queued create). */
+  messageId?: string
   /** The chat is made on another machine (`thread.machineId`); its name says who a waiting send waits for. */
   machine?: { id: MachineId; name: string }
 }): ThreadId {
   const paneId = opts.paneId ?? getFocusedPaneId()
   const client = rpc()
-  const send: PendingSend = { id: crypto.randomUUID(), threadId: opts.threadId, message: opts.message, at: new Date().toISOString(), delivery: 'send', state: 'sending' }
+  const send: PendingSend = { id: opts.messageId ?? crypto.randomUUID(), threadId: opts.threadId, message: opts.message, at: new Date().toISOString(), delivery: 'send', state: 'sending' }
   addPending(send)
   const started = newChats.start({ threadId: opts.threadId, messageId: send.id, message: opts.message, worktree: opts.worktree, thread: opts.thread, ...(opts.machine ? { machineId: opts.machine.id, machineName: opts.machine.name } : {}) }, opts.create)
   track(opts.threadId, started.then((chat) => {

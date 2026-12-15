@@ -91,9 +91,21 @@ fn name<T: serde::Serialize>(value: T) -> Result<String> {
 impl Store {
     // ---- outbox ----
 
-    /// Queue an item. A repeated `operation_id` returns the first item and writes nothing.
+    /// Queue an item. A repeated `operation_id` returns the first item and writes nothing. A new
+    /// item is committed with `synchronous = FULL`, so the caller may call the send accepted (and
+    /// clear the composer) only once the queued write is durable, not merely in the WAL; the
+    /// connection's usual `NORMAL` is restored before returning, success or failure.
     pub fn outbox_insert(&self, item: &OutboxItem) -> Result<OutboxItem> {
         self.with(|c| {
+            c.pragma_update(None, "synchronous", "FULL")?;
+            let result = Self::outbox_insert_durable(c, item);
+            let _ = c.pragma_update(None, "synchronous", "NORMAL");
+            result
+        })
+    }
+
+    fn outbox_insert_durable(c: &rusqlite::Connection, item: &OutboxItem) -> Result<OutboxItem> {
+        {
             if let Some(existing) =
                 c.query_row(&format!("{OUTBOX_SELECT} WHERE operation_id = ?1"), [item.operation_id.to_string()], row_to_item).optional()?
             {
@@ -159,7 +171,7 @@ impl Store {
                 ],
             )?;
             Ok(c.query_row(&format!("{OUTBOX_SELECT} WHERE operation_id = ?1"), [item.operation_id.to_string()], row_to_item)?)
-        })
+        }
     }
 
     pub fn outbox_get(&self, id: Uuid) -> Result<Option<OutboxItem>> {
@@ -637,6 +649,16 @@ mod tests {
         let mut attempted = rows[0].clone();
         attempted.operation_id = Uuid::now_v7();
         assert!(store.outbox_insert(&attempted).is_err(), "never mutate an operation that may have reached the owner");
+    }
+
+    #[test]
+    fn a_queued_item_is_committed_durably_and_the_connection_setting_is_restored() {
+        let store = store();
+        let saved = store.outbox_insert(&item(Uuid::now_v7(), "m2", Utc::now())).unwrap();
+        assert_eq!(store.outbox_get(saved.id).unwrap().unwrap().id, saved.id);
+        // NORMAL is 1, FULL is 2: the durable commit must not leave the whole store on FULL.
+        let synchronous: i64 = store.with(|c| Ok(c.pragma_query_value(None, "synchronous", |row| row.get(0))?)).unwrap();
+        assert_eq!(synchronous, 1);
     }
 
     #[test]
