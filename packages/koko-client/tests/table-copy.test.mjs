@@ -130,3 +130,20 @@ test("payloads: HTML carries the TSV fallback, others are text only", () => {
   assert.deepEqual(tableCopyPayload(table, "csv"), { text: tableCsv(table) });
   assert.equal(tableCopyPayload(table, "markdown").html, undefined);
 });
+
+test("exporting a table preserves a formula's raw TeX in every format", () => {
+  const table = onlyTable(
+    ["| Formula | Note |", "| --- | --- |", "| $x^2$ | \\(\\alpha+\\beta\\) |", "| $$y$$ | \\[z\\] |", "| $5 and $10 | **$a*b$** |"].join("\n"),
+  );
+  for (const format of ["markdown", "csv", "spreadsheet"]) {
+    const { text } = tableCopyPayload(table, format);
+    assert.ok(text.includes("$x^2$"), format);
+    assert.ok(text.includes("\\(\\alpha+\\beta\\)"), format);
+    assert.ok(text.includes("$$y$$"), format);
+    assert.ok(text.includes("\\[z\\]"), format);
+    assert.ok(text.includes("$5 and $10"), format);
+  }
+  assert.ok(tableCopyPayload(table, "html").html.includes("\\(\\alpha+\\beta\\)"));
+  assert.equal(cellText("**$a*b$**"), "$a*b$");
+  assert.equal(cellHtml("$a<b$"), "$a&lt;b$");
+});
